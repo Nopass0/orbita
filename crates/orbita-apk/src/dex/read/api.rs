@@ -1,0 +1,235 @@
+//! Host-only cross-reference of Android method IDs for compatibility work.
+//! A method ID does not imply execution, reachability, or a valid program.
+//! This parser cannot construct a Program and does not issue permissions.
+use super::*;
+use alloc::collections::BTreeSet;
+
+const DEX_BYTES: usize = 16 * 1024 * 1024;
+const TOTAL_BYTES: usize = 64 * 1024 * 1024;
+const METHODS: usize = 512 * 1024;
+const SYMBOL_WORK: usize = 96 * 1024 * 1024;
+const OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+
+/// Read-only, host-side comparison with the Android method resolver.
+/// Each signature is listed once even if referenced from several DEX files.
+/// A matching resolver entry does not prove that the method's arguments,
+/// return value, instructions or runtime permissions are supported.
+#[derive(Debug)]
+pub struct AndroidApi {
+    /// Number of DEX files in the archive.
+    pub files: usize,
+    /// Number of distinct platform descriptors for which a handler exists.
+    pub matched: usize,
+    /// Android method references ordered by exact DEX signature.
+    pub methods: BTreeMap<String, bool>,
+}
+
+struct Limits {
+    symbols: usize,
+    methods: usize,
+    output: usize,
+}
+
+impl AndroidApi {
+    /// Examine canonical classes.dex, classes2.dex, etc. in an in-memory APK.
+    /// This checks ZIP CRC and DEX header integrity, not publisher signatures.
+    /// No Android code runs, no data is extracted to the host filesystem.
+    pub fn inspect(bytes: &[u8]) -> Result<Self> {
+        let index = orbita_zip::Index::open(bytes)?;
+        let files = index.names().filter(|s| crate::headers::is_dex(s)).count();
+        if !index.names().any(|s| s == "AndroidManifest.xml") {
+            return Err(Error::Manifest);
+        }
+        if files == 0 || files > 32 {
+            return Err(Error::Multidex);
+        }
+        let mut report = Self {
+            files,
+            matched: 0,
+            methods: BTreeMap::new(),
+        };
+        let mut budget = Limits {
+            symbols: SYMBOL_WORK,
+            methods: METHODS,
+            output: OUTPUT_BYTES,
+        };
+        let mut remaining = TOTAL_BYTES;
+        for number in 1..=files {
+            let data = index
+                .android_dex(number, remaining)?
+                .ok_or(Error::Multidex)?;
+            remaining = remaining.checked_sub(data.len()).ok_or(Error::Limit)?;
+            report.add(&File(&data), &mut budget)?;
+        }
+        Ok(report)
+    }
+
+    fn add(&mut self, d: &File<'_>, budget: &mut Limits) -> Result<()> {
+        d.check_header(DEX_BYTES)?;
+        // Read only table references. Per-table bounds here are independent
+        // from the much smaller executable class and instruction budgets.
+        let mut end = 112;
+        for (offset, width, _) in SECTIONS {
+            let limit = if offset == 56 { 1 << 20 } else { 1 << 16 };
+            let mut section = d.section(offset, width, limit)?;
+            if let Some(start) = section.next() {
+                if start < end {
+                    return Err(Bad);
+                }
+                end = start + (section.len() + 1) * width;
+            }
+        }
+        if end > d.word(108)? {
+            return Err(Bad);
+        }
+        d.data(d.word(52)?, 4)?;
+        let strings = Table::read(d, 56, 4)?;
+        let types = Table::read(d, 64, 4)?;
+        let protos = Table::read(d, 72, 12)?;
+        let mut local = BTreeSet::new();
+        for def in d.section(96, 32, 1 << 16)? {
+            let index = d.word(def)?;
+            types.at(index)?;
+            if !local.insert(index) {
+                return Err(Bad);
+            }
+        }
+        let rows = d.section(88, 8, 1 << 16)?;
+        budget.methods = budget.methods.checked_sub(rows.len()).ok_or(Error::Limit)?;
+        let mut symbol = |index| -> Result<String> {
+            let value = d.string(d.word(strings.at(index)?)?)?;
+            budget.symbols = budget
+                .symbols
+                .checked_sub(value.len() + 1)
+                .ok_or(Error::Limit)?;
+            Ok(value)
+        };
+        let type_id = |index| d.word(types.at(index)?);
+        for row in rows {
+            let class = d.u16(row)?;
+            if local.contains(&class) {
+                continue;
+            }
+            let owner = symbol(type_id(class)?)?;
+            if !owner.starts_with("Landroid/") || owner.starts_with("Landroid/support/") {
+                continue;
+            }
+            let name = symbol(d.word(row + 4)?)?;
+            let at = protos.at(d.u16(row + 2)?)?;
+            strings.at(d.word(at)?)?;
+            let ret = symbol(type_id(d.word(at + 4)?)?)?;
+            let mut descriptor = String::from("(");
+            let parameters = d.word(at + 8)?;
+            let mut count = 0;
+            if parameters != 0 {
+                d.data(parameters, 4)?;
+                count = d.word(parameters)?;
+                if count > 128 {
+                    return Err(Error::Limit);
+                }
+                for i in 0..count {
+                    let arg = symbol(type_id(d.u16(parameters + 4 + i * 2)?)?)?;
+                    descriptor.push_str(&arg);
+                    if descriptor.len() > 4096 {
+                        return Err(Error::Limit);
+                    }
+                }
+            }
+            descriptor.push(')');
+            descriptor.push_str(&ret);
+            let id = format!("{owner}->{name}{descriptor}");
+            if !id.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Bad);
+            }
+            if self.methods.contains_key(&id) {
+                continue;
+            }
+            if self.methods.len() >= 65536 {
+                return Err(Error::Limit);
+            }
+            budget.output = budget.output.checked_sub(id.len()).ok_or(Error::Limit)?;
+            let p = Proto {
+                descriptor,
+                count: count as u8,
+            };
+            let matched = Target::framework(&owner, false, &name, &p).is_ok();
+            self.methods.insert(id, matched);
+            self.matched += usize::from(matched);
+        }
+        Ok(())
+    }
+}
+
+struct Table {
+    start: usize,
+    count: usize,
+    width: usize,
+}
+
+impl Table {
+    fn read(d: &File<'_>, offset: usize, width: usize) -> Result<Self> {
+        Ok(Self {
+            start: d.word(offset + 4)?,
+            count: d.word(offset)?,
+            width,
+        })
+    }
+
+    fn at(&self, index: usize) -> Result<usize> {
+        if index >= self.count {
+            return Err(Bad);
+        }
+        let size = index.checked_mul(self.width).ok_or(Bad)?;
+        self.start.checked_add(size).ok_or(Bad)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aggregate_costs_apply_before_a_report_is_published() {
+        let index =
+            orbita_zip::Index::open(include_bytes!("../../../tests/details/Details.apk")).unwrap();
+        let data = index.android_dex(1, TOTAL_BYTES).unwrap().unwrap();
+        for (symbols, methods, output) in [
+            (0, METHODS, OUTPUT_BYTES),
+            (SYMBOL_WORK, 0, OUTPUT_BYTES),
+            (SYMBOL_WORK, METHODS, 0),
+        ] {
+            let mut report = AndroidApi {
+                files: 1,
+                matched: 0,
+                methods: BTreeMap::new(),
+            };
+            let mut budget = Limits {
+                symbols,
+                methods,
+                output,
+            };
+            assert_eq!(report.add(&File(&data), &mut budget), Err(Error::Limit));
+            assert!(report.methods.is_empty());
+        }
+    }
+
+    #[test]
+    fn reference_offsets_must_be_in_bounds() {
+        let table = Table {
+            start: 112,
+            count: 2,
+            width: 12,
+        };
+        assert_eq!(table.at(1), Ok(124));
+        assert_eq!(table.at(2), Err(Bad));
+        assert_eq!(table.at(usize::MAX), Err(Bad));
+        assert_eq!(
+            Table {
+                start: usize::MAX,
+                ..table
+            }
+            .at(1),
+            Err(Bad)
+        );
+    }
+}

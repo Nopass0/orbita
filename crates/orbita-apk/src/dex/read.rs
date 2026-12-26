@@ -1,4 +1,8 @@
+#[cfg(any(unix, windows))]
+mod api;
 mod arrays;
+#[cfg(any(unix, windows))]
+pub use api::AndroidApi;
 mod classes;
 pub(super) mod io;
 mod link;
@@ -104,10 +108,10 @@ impl<'a> File<'a> {
         }
         String::from_utf16(&chars).map_err(|_| Bad)
     }
-    fn check(&self, budget: &mut link::Budget) -> Result<()> {
+    fn check_header(&self, limit: usize) -> Result<()> {
         let bytes = self.0;
         if bytes.len() < 112
-            || bytes.len() > crate::DEX_LIMIT
+            || bytes.len() > limit
             || !bytes.starts_with(b"dex\n")
             || self.word(32)? != bytes.len()
             || self.word(36)? != 112
@@ -131,6 +135,11 @@ impl<'a> File<'a> {
         if self.word(96)? == 0 || self.word(44)? != 0 || self.word(48)? != 0 {
             return Err(Error::Version);
         }
+        Ok(())
+    }
+
+    fn check(&self, budget: &mut link::Budget) -> Result<()> {
+        self.check_header(crate::DEX_LIMIT)?;
         let mut end = 112;
         for (i, (pos, width, limit)) in link::SECTIONS.into_iter().enumerate() {
             budget.charge(i, self.word(pos)?)?;

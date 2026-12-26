@@ -25,6 +25,8 @@ pub use activity::{
     ExternalIntent, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest,
     Preferences, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
 };
+#[cfg(any(unix, windows))]
+pub use dex::AndroidApi;
 pub use headers::Diagnostic;
 pub use signature::Signature;
 

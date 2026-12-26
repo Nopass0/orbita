@@ -21,6 +21,8 @@ pub(crate) use power::PowerOp;
 mod preferences;
 pub(crate) use preferences::Access;
 mod read;
+#[cfg(any(unix, windows))]
+pub use read::AndroidApi;
 pub(crate) use read::SECTIONS;
 mod web;
 pub(crate) use web::WebCall;

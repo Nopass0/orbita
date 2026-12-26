@@ -1,5 +1,7 @@
 use super::*;
 mod aliases;
+#[cfg(any(unix, windows))]
+mod android_api;
 mod archives;
 mod basket;
 mod callbacks;

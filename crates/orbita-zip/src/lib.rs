@@ -103,6 +103,29 @@ impl<'a> Index<'a> {
         self.archive.header(name)
     }
 
+    /// Host diagnostics can inspect one canonical Android DEX member at a time.
+    /// This is intentionally unavailable in firmware and bare-metal builds.
+    /// The caller supplies its remaining aggregate budget. No caller passes a
+    /// path and the normal metadata and installation bounds are unchanged.
+    #[cfg(any(unix, windows))]
+    pub fn android_dex(&self, number: usize, remaining: usize) -> Result<Option<Vec<u8>>> {
+        const MAX: usize = 16 * 1024 * 1024;
+        let name = match number {
+            1 => alloc::string::String::from("classes.dex"),
+            2..=32 => alloc::format!("classes{number}.dex"),
+            _ => return Err(Error::Limit),
+        };
+        if self
+            .archive
+            .0
+            .get(name.as_str())
+            .is_some_and(|e| e.packed.len() > MAX + 64 * 1024)
+        {
+            return Err(Error::Limit);
+        }
+        self.archive.extract(&name, MAX.min(remaining))
+    }
+
     /// Read one small metadata entry, checking the compressed size as
     /// well as the inflated size. No unbounded stream can reach inflate.
     pub fn metadata(&self, name: &str) -> Result<Option<Vec<u8>>> {
@@ -340,6 +363,37 @@ mod tests {
             assert_eq!(summary.prefix.as_deref(), Some(&bytes[..HEADER_BYTES]));
             assert!(zip.header("b").is_none());
             assert_eq!(zip.extract("a", bytes.len()), Err(Error::Integrity));
+        }
+    }
+
+    #[test]
+    #[cfg(any(unix, windows))]
+    fn android_diagnostic_requires_an_exact_member_crc_and_both_size_limits() {
+        let bytes = alloc::vec![80; METADATA + 1];
+        let packed = miniz_oxide::deflate::compress_to_vec(&bytes, 6);
+        for deflated in [false, true] {
+            let value = Entry {
+                packed: if deflated { &packed } else { &bytes },
+                size: bytes.len(),
+                crc: crc32fast::hash(&bytes),
+                deflated,
+            };
+            let mut archive = Archive(BTreeMap::new());
+            archive.0.insert("classes.dex", value);
+            let mut index = Index { archive };
+            assert_eq!(index.metadata("classes.dex"), Err(Error::Limit));
+            assert_eq!(index.android_dex(0, usize::MAX), Err(Error::Limit));
+            assert_eq!(index.android_dex(33, usize::MAX), Err(Error::Limit));
+            assert_eq!(index.android_dex(2, usize::MAX), Ok(None));
+            assert_eq!(index.android_dex(1, METADATA), Err(Error::Limit));
+            assert_eq!(
+                index.android_dex(1, bytes.len()).unwrap().as_deref(),
+                Some(bytes.as_slice())
+            );
+            index.archive.0.get_mut("classes.dex").unwrap().crc ^= 1;
+            assert_eq!(index.android_dex(1, usize::MAX), Err(Error::Integrity));
+            index.archive.0.get_mut("classes.dex").unwrap().size = 16 * 1024 * 1024 + 1;
+            assert_eq!(index.android_dex(1, usize::MAX), Err(Error::Limit));
         }
     }
 

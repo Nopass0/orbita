@@ -5,11 +5,12 @@ use std::{fs::File, io::Read, path::PathBuf};
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--review] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--review | --android-api] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let manifest = first == "--manifest";
     let review = first == "--review";
-    let path = PathBuf::from(if manifest || review {
+    let api = first == "--android-api";
+    let path = PathBuf::from(if manifest || review || api {
         args.next().ok_or(usage)?
     } else {
         first
@@ -42,6 +43,26 @@ fn main() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if data.len() as u64 != stat.len() {
         return Err("the source changed during reading".into());
+    }
+    #[cfg(not(any(unix, windows)))]
+    if api {
+        return Err("Android API inspection requires a Unix or Windows host".into());
+    }
+    #[cfg(any(unix, windows))]
+    if api {
+        let report = orbita_apk::AndroidApi::inspect(&data).map_err(|e| e.describe(false))?;
+        println!("Static Android method IDs. Signature, code and runtime permissions unverified.");
+        println!(
+            "DEX {} | distinct {} | known {} | missing {}",
+            report.files,
+            report.methods.len(),
+            report.matched,
+            report.methods.len() - report.matched
+        );
+        for (id, known) in report.methods {
+            println!("{} {id}", if known { "known" } else { "missing" });
+        }
+        return Ok(());
     }
     if review {
         let package = Package::inspect(data).map_err(|e| e.describe(false))?;
