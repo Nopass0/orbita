@@ -779,7 +779,11 @@ pub(super) fn review(
     } else {
         (
             l.text("Подпись APK v2 верна", "Valid APK v2 signature"),
-            l.text("Без доступа к файлам и сети", "No file or network access"),
+            if info.permissions.iter().any(|s| s == "android.permission.INTERNET") {
+                l.text("Сайт только с разрешения", "Web access requires approval")
+            } else {
+                l.text("Без доступа к файлам и сети", "No file or network access")
+            },
             t.ink,
         )
     };

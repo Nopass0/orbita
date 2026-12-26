@@ -9,6 +9,8 @@ mod preferences;
 pub(crate) use preferences::Access;
 mod read;
 pub(crate) use read::SECTIONS;
+mod web;
+pub(crate) use web::WebCall;
 mod strings;
 pub(crate) use strings::StringOp;
 
@@ -87,6 +89,7 @@ pub(super) enum Node {
     Auto,
     Spinner,
     Grid,
+    Web,
 }
 impl Node {
     pub(super) fn container(self) -> bool {
@@ -125,6 +128,7 @@ impl Node {
             AUTO => Ok(Self::Auto),
             SPINNER => Ok(Self::Spinner),
             GRID => Ok(Self::Grid),
+            web::WEB => Ok(Self::Web),
             LIST_VIEW => Ok(Self::List),
             _ => Err(Error::Framework),
         }
@@ -139,6 +143,8 @@ pub(super) enum Field {
     Strings(Option<u8>),
     Preferences,
     Int,
+    ClientOwner,
+    WebCallback,
     View,
     String,
 }
@@ -146,6 +152,7 @@ pub(super) enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Local(usize),
+    Web(WebCall),
     Initializer,
     Preferences(Access),
     Navigate(Navigation),
@@ -235,6 +242,7 @@ pub(super) enum Op {
     Platform(u8, &'static str),
     NewAdapter(u8),
     NewIntent(u8),
+    NewClient(u8),
     NewBuilder(u8),
     Class(u8, usize),
     GetObject(u8, u8, u8),
@@ -328,6 +336,8 @@ pub(super) struct Program {
     pub screens: alloc::collections::BTreeMap<usize, Screen>,
     pub arrays: Vec<Vec<u16>>,
     pub persistent: bool,
+    pub web_load: bool,
+    pub web_alert: Option<usize>,
 }
 
 /// All handlers belong to exactly one validated Activity definition.
@@ -370,6 +380,9 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if let Some(target) = web::resolve(owner, name, p) {
+            return Ok(target);
+        }
         if let Some(op) = drops::resolve(owner, name, &p.descriptor) {
             return Ok(Self {
                 call: Drop(op),
@@ -498,6 +511,7 @@ impl Target {
                 "<init>",
                 "(Landroid/content/Context;)V",
             ) => (Construct(Node::from_class(owner)?), false),
+            (web::WEB, "<init>", "(Landroid/content/Context;)V") => (Construct(Node::Web), false),
             (ACTIVITY, "setContentView", ONE_VIEW) => (SetContent, false),
             (_, "setContentView", ONE_VIEW) if own => (SetContent, false),
             (_, "setTitle", "(Ljava/lang/CharSequence;)V") if own || owner == ACTIVITY => {

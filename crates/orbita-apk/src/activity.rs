@@ -25,9 +25,11 @@ pub(crate) mod preferences;
 mod radio;
 mod strings;
 mod watchers;
+mod web;
 pub use input::TextInput;
 pub use platform::Toast;
 pub use preferences::Preferences;
+pub use web::WebRequest;
 pub(crate) const MAX_UNITS: u16 = 128;
 
 const STEPS: usize = 4096;
@@ -37,6 +39,8 @@ const NODES: usize = crate::resources::MAX_NODES;
 /// A concrete Android widget represented by a native Orbita control.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Widget {
+    /// A system-controlled WebView. Empty until the user approves its origin.
+    WebView,
     /// An Android TextView.
     Text,
     /// A plain, single-line Android EditText.
@@ -248,6 +252,9 @@ impl Activity {
 #[cfg_attr(test, derive(Debug))]
 enum Value {
     This,
+    WebSettings(usize),
+    WebClient,
+    JsResult,
     Class(usize),
     Intent(u8),
     Uri(u8),
@@ -297,6 +304,7 @@ impl Value {
             (self, kind),
             (Self::Int(0), _)
                 | (Self::Int(_), Field::Int)
+                | (Self::This, Field::ClientOwner)
                 | (Self::Object(_), Field::View)
                 | (Self::Store(_), Field::Preferences)
                 | (
@@ -384,6 +392,7 @@ impl Object {
 
 #[derive(Clone)]
 struct State {
+    web: web::WebState,
     screen: crate::dex::Screen,
     intent: intents::Intent,
     pending: Option<intents::Action>,
@@ -543,6 +552,7 @@ impl State {
                     Node::Text if o.list_item.is_some() => self.row_kind(object)?,
                     Node::Text => Widget::Text,
                     Node::Edit | Node::Auto => Widget::Edit,
+                    Node::Web => Widget::WebView,
                     Node::Spinner => Widget::Spinner,
                     Node::Seek => Widget::SeekBar,
                     Node::Progress => Widget::ProgressBar,
@@ -600,6 +610,17 @@ impl State {
                     columns: children.len() as u8,
                 });
             }
+        }
+        let web_node = views.iter().find(|v| v.kind == Widget::WebView);
+        if let Some(view) = web_node {
+            if views.len() != 1
+                || self.web.node != Some(view.object)
+                || self.web.request.url.is_empty()
+            {
+                return Err(Error::Framework);
+            }
+        } else if !self.web.request.url.is_empty() {
+            return Err(Error::Framework);
         }
         let title = self.title.unwrap_or(Value::Int(0)).text(p, self)?;
         if title.contains('\n') {
@@ -976,6 +997,7 @@ impl State {
                 }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
+                Op::NewClient(dst) => frame.put(dst, self.web_client()?),
                 Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
@@ -1029,10 +1051,15 @@ impl State {
                     actor,
                     field,
                 } => {
-                    if frame.get(actor)? != Value::This {
+                    let index = usize::from(field);
+                    let expected = if p.fields[index] == Field::ClientOwner {
+                        Value::WebClient
+                    } else {
+                        Value::This
+                    };
+                    if frame.get(actor)? != expected {
                         return Err(Bad);
                     }
-                    let index = usize::from(field);
                     if store {
                         let value = frame.get(register)?;
                         if !value.matches(p.fields[index]) {
@@ -1103,6 +1130,7 @@ impl State {
                         && matches!(
                             target,
                             Call::Preferences(_)
+                                | Call::Web(_)
                                 | Call::Navigate(_)
                                 | Call::SetAdapter
                                 | Call::BindAdapter(_)
@@ -1125,6 +1153,7 @@ impl State {
                         && matches!(
                             target,
                             Call::Preferences(_)
+                                | Call::Web(_)
                                 | Call::Navigate(_)
                                 | Call::SetDragListener
                                 | Call::CopyText
@@ -1139,6 +1168,10 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::Web(op) => {
+                            frame.result = self.web_call(p, op, params, budget)?;
+                            None
+                        }
                         Call::FilledArray
                         | Call::Format
                         | Call::ApplicationContext

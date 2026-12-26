@@ -1,5 +1,6 @@
 //! Resolve all DEX declarations without class loading or a system class path.
-//! Helpers may expose static methods and encoded integral constants only.
+//! Helpers expose static methods and constants. A single bounded WebChromeClient
+//! can retain a reference to its owning Activity and receive alert events.
 use super::*;
 use alloc::collections::BTreeSet;
 
@@ -7,6 +8,7 @@ pub(super) const MAX_CLASSES: usize = 32;
 
 pub(super) struct Symbols {
     pub owner: usize,
+    pub client: Option<usize>,
     pub fields: Vec<Field>,
     pub bodies: BTreeMap<usize, Body>,
     pub screens: BTreeMap<usize, Handlers>,
@@ -148,6 +150,7 @@ pub(super) fn read(
     let mut owners = BTreeSet::new();
     let mut symbols = Symbols {
         owner: usize::MAX,
+        client: None,
         fields: Vec::new(),
         bodies: BTreeMap::new(),
         screens: BTreeMap::new(),
@@ -177,7 +180,12 @@ pub(super) fn read(
         if !owners.insert(name) || d.word(def + 4)? & 0x600 != 0 {
             return Err(Bad);
         }
+        let client = !screen && parent == web::CHROME;
+        if client && (!web::client_name(name) || symbols.client.replace(owner).is_some()) {
+            return Err(Error::Framework);
+        }
         if !entry
+            && !client
             && (package.is_empty()
                 || name.rsplit_once('/').map(|(p, _)| p) != Some(package)
                 || !name.ends_with(';')
@@ -203,7 +211,7 @@ pub(super) fn read(
             if entry {
                 symbols.owner = owner;
             }
-        } else if parent != "Ljava/lang/Object;" {
+        } else if !client && parent != "Ljava/lang/Object;" {
             return Err(Error::Framework);
         }
         let interfaces = d.word(def + 12)?;
@@ -230,7 +238,7 @@ pub(super) fn read(
             }
         }
         let mut at = d.word(def + 24)?;
-        if at == 0 && !screen && d.word(def + 28)? == 0 {
+        if at == 0 && !screen && !client && d.word(def + 28)? == 0 {
             continue;
         }
         d.data(at, 1)?;
@@ -244,7 +252,8 @@ pub(super) fn read(
             || instances > fields.len()
             || direct > 128
             || virtuals > 128
-            || (!screen && (instances != 0 || virtuals != 0))
+            || (!screen && !client && (instances != 0 || virtuals != 0))
+            || (client && (instances > 1 || statics > 0))
         {
             return Err(Error::Version);
         }
@@ -269,6 +278,10 @@ pub(super) fn read(
                     return Err(Bad);
                 }
                 let kind = match (is_static, member.ty) {
+                    (false, ty) if client && ty == activity => Field::ClientOwner,
+                    _ if client => return Err(Error::Framework),
+                    (false, web::CALLBACK) if entry => Field::WebCallback,
+                    (false, web::WEB) if screen => Field::View,
                     (true, "I") => Field::Static(if i < supplied {
                         integer(d, &mut values)?
                     } else {
@@ -304,7 +317,7 @@ pub(super) fn read(
                 if method.class != owner
                     || access & 0x520 != 0
                     || code == 0
-                    || (!screen && access & 8 == 0 && string(method.name)? != "<init>")
+                    || (!screen && !client && access & 8 == 0 && string(method.name)? != "<init>")
                 {
                     return Err(Error::Framework);
                 }

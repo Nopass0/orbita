@@ -187,6 +187,12 @@ impl Desktop {
     pub(super) fn poll_browsers(&mut self) {
         for i in 0..self.windows.len() {
             let w = &mut self.windows[i];
+            if let App::Packages(packages) = &mut w.app {
+                if !w.closing && packages.poll_web(self.sys.as_mut()) {
+                    self.ui.anims.mark_active();
+                }
+                continue;
+            }
             let App::Browser(browser) = &mut w.app else {
                 continue;
             };

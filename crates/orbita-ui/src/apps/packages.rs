@@ -73,6 +73,14 @@ fn inspect(path: &str, sys: &mut dyn SystemPort) -> Result<Candidate, String> {
 }
 
 impl Packages {
+    pub(crate) fn cancel_web(&mut self, sys: &mut dyn SystemPort) {
+        self.android.cancel_web(sys);
+    }
+
+    pub(crate) fn poll_web(&mut self, sys: &mut dyn SystemPort) -> bool {
+        self.android.poll_web(sys)
+    }
+
     /// Open the catalog or review one literal user-selected file. No code
     /// is executed and no installation starts before confirmation.
     pub fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {

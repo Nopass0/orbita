@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-web"></a>
+
+### Android WebView в госте
+
+| QRMan, внешний адрес | Open Web, локальная страница | Ответ Android |
+| --- | --- | --- |
+| [![Адрес QRMan](media/orbita-dec26-69-apk-qrman.webp)](media/orbita-dec26-69-apk-qrman.webp) | [![Страница в мобильном приложении](media/orbita-dec26-69-apk-web-surface.webp)](media/orbita-dec26-69-apk-web-surface.webp) | [![Сообщение Activity](media/orbita-dec26-69-apk-web-callback.webp)](media/orbita-dec26-69-apk-web-callback.webp) |
+
+Сборка 69g от 26 декабря 2026 года, QEMU x86-64, 2 vCPU, 480×1040.
+[Два гостевых прогона](apk-webview.md). QRMan получил отказ при запросе
+доступа к внешнему сайту. В Open Web JavaScript запросил ответ локального
+сервера, после чего DEX добавил префикс «Android · » и показал Toast.
+
 <a id="dec26-apk-share"></a>
 
 ### CopyText без отдельного ярлыка

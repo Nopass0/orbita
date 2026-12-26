@@ -158,3 +158,40 @@ fn narrow_sheet_requires_scrolling_the_full_address_before_enabling_open() {
     assert_eq!(opens(&cx), [url.as_str()]);
     assert!(app.link.is_none());
 }
+
+#[test]
+fn webview_asks_before_starting_and_revokes_on_replacement_or_close() {
+    let mut d = setup();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let sample = include_bytes!("../../../../../../orbita-apk/tests/web/Web.apk");
+    cx.sys.write_file(SRC, sample).unwrap();
+    let mut packages = Packages::new(Some(SRC), cx.sys);
+    let app = &mut packages.android;
+    app.poll(&mut cx);
+    for _ in 0..2 {
+        cx.ui.now += 2.;
+        app.event(&mut cx, Event::Confirm);
+    }
+    let point = Vec2::new(330., 583.);
+    frame(app, &mut cx, 0., false, point);
+    frame(app, &mut cx, 0.29, true, point);
+    frame(app, &mut cx, 1., false, point);
+    assert!(app.web.is_none() && app.web_prompt.is_some());
+    for down in [false, true, false] {
+        frame(app, &mut cx, 0.1, down, point);
+    }
+    assert!(app.web.is_some() && app.web_prompt.is_none());
+    assert!(opens(&cx).is_empty());
+    app.cancel_web(cx.sys);
+    assert!(app.web.is_none());
+    for down in [false, false, true, false] {
+        frame(app, &mut cx, 0.5, down, point);
+    }
+    assert!(app.web.is_some());
+    cx.sys
+        .write_file(&installed_path("dev.orbita.web").unwrap(), b"changed")
+        .unwrap();
+    assert!(app.poll_web(cx.sys));
+    assert!(app.web.is_none() && matches!(app.page, Page::Failed(Error::Storage)));
+}

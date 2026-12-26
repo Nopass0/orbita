@@ -20,6 +20,7 @@ mod text_share;
 #[cfg(all(test, feature = "system"))]
 mod tests;
 mod view;
+mod web;
 
 type Review = Result<Package, Error>;
 
@@ -87,6 +88,8 @@ pub(super) struct Android {
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
     link: Option<links::Prompt>,
+    web_prompt: Option<links::Prompt>,
+    web: Option<web::Surface>,
 }
 
 pub(super) enum Frame {
@@ -161,6 +164,7 @@ impl Android {
         self.receiver = None;
         self.offer = None;
         self.link = None;
+        self.web_prompt = None;
         self.page = page;
         self.entered = None;
         self.scroll = 0.;
@@ -577,6 +581,7 @@ impl Android {
                 .requests
                 .push(Request::AppDesign(AppKind::Packages, ShellDesign::Edit)),
             Event::Back if matches!(self.page, Page::Running { .. }) => {
+                self.cancel_web(cx.sys);
                 if let Err(e) = self.dispatch(cx, event) {
                     self.set(Page::Failed(e))
                 }
@@ -636,6 +641,9 @@ impl Android {
         }
         if self.offer.is_some() {
             self.share_ui(cx, body);
+            return Frame::Rendered;
+        }
+        if self.web_consent(cx, body) {
             return Frame::Rendered;
         }
         let was_visible = !matches!(self.page, Page::Hidden);
@@ -750,10 +758,15 @@ impl Android {
             Page::Running {
                 activity, editors, ..
             } => {
-                if self.receiver.is_some() && activity.accepts_drop() {
-                    cx.ui.drop_android(main, cx.wid);
+                if let Some(web) = self.web.as_mut() {
+                    web.draw(cx, main, activity, editors);
+                    None
+                } else {
+                    if self.receiver.is_some() && activity.accepts_drop() {
+                        cx.ui.drop_android(main, cx.wid);
+                    }
+                    runner::draw(cx, main, activity, &mut self.scroll, editors, self.sequence)
                 }
-                runner::draw(cx, main, activity, &mut self.scroll, editors, self.sequence)
             }
             Page::Hidden => None,
         };

@@ -6,6 +6,10 @@ use alloc::vec;
 
 pub(super) struct Compiler<'a> {
     pub owner: usize,
+    pub client: Option<usize>,
+    pub client_init: Option<usize>,
+    pub launcher: usize,
+    pub file_callback: bool,
     pub screens: &'a alloc::collections::BTreeMap<usize, usize>,
     pub methods: &'a [Ref],
     pub field_owners: &'a [usize],
@@ -99,8 +103,11 @@ impl Compiler<'_> {
                     }
                 }
                 0x22 => {
-                    let ty = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
-                    if ty == intents::INTENT {
+                    let index = usize::from(take()?);
+                    let ty = *self.types.get(index).ok_or(Bad)?;
+                    if self.client == Some(index) && self.owner == self.launcher {
+                        Op::NewClient(a()?)
+                    } else if ty == intents::INTENT {
                         Op::NewIntent(a()?)
                     } else if ty == strings::BUILDER {
                         Op::NewBuilder(a()?)
@@ -126,7 +133,9 @@ impl Compiler<'_> {
                     }
                 }
                 0x23 => {
-                    if self.types.get(usize::from(take()?)).copied() != Some("[Ljava/lang/Object;")
+                    let ty = self.types.get(usize::from(take()?)).copied();
+                    if ty != Some("[Ljava/lang/Object;")
+                        && !(self.file_callback && ty == Some("[Landroid/net/Uri;"))
                     {
                         return Err(Error::Framework);
                     }
@@ -170,7 +179,13 @@ impl Compiler<'_> {
                 0x52 | 0x54 | 0x55 | 0x59 | 0x5b | 0x5c => {
                     let field = take()?;
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    if self.field_owners.get(usize::from(field)) != Some(&self.owner)
+                    let owner = self.field_owners.get(usize::from(field)).ok_or(Bad)?;
+                    let client_callback = *ty == Field::WebCallback
+                        && self.file_callback
+                        && self.client == Some(self.owner)
+                        && *owner == self.launcher;
+                    if (*owner != self.owner && !client_callback)
+                        || (*ty == Field::WebCallback && !self.file_callback)
                         || matches!(
                             ty,
                             Field::Static(_)
@@ -213,8 +228,21 @@ impl Compiler<'_> {
                             // Enter other Activity classes only through a checked explicit Intent.
                             return Err(Error::Framework);
                         }
+                        if self.client == Some(m.class)
+                            && (self.owner != self.launcher
+                                || self.client_init != Some(usize::from(method))
+                                || !matches!(code, 0x70 | 0x76))
+                        {
+                            return Err(Error::Framework);
+                        }
                         *self.targets.get(usize::from(method)).ok_or(Bad)?
                     };
+                    if (info.call == Call::Web(WebCall::Denied) && !self.file_callback)
+                        || (info.call == Call::Web(WebCall::ClientInit)
+                            && self.client != Some(self.owner))
+                    {
+                        return Err(Error::Framework);
+                    }
                     if info.call == Call::Initializer
                         || argc > 5
                         || argc != info.argc
@@ -299,6 +327,10 @@ mod tests {
             .collect::<Vec<_>>();
         Compiler {
             owner: 0,
+            client: None,
+            client_init: None,
+            launcher: 0,
+            file_callback: false,
             screens: &Default::default(),
             methods: &[],
             field_owners: &[],

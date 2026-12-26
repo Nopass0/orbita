@@ -23,6 +23,16 @@ pub(super) fn read(bytes: &[u8], res: &mut Resources, ids: &BTreeSet<u32>) -> Re
     {
         return Err(Bad);
     }
+    if tree.items.iter().any(|item| item.kind == Node::Web)
+        && tree
+            .items
+            .iter()
+            .filter(|item| !item.kind.container())
+            .count()
+            != 1
+    {
+        return Err(Bad);
+    }
     if tree.items.is_empty()
         || tree.items.iter().enumerate().any(|(index, item)| {
             item.kind.container()
@@ -70,6 +80,7 @@ impl Visitor for Tree<'_> {
             return Err(Error::Limit);
         }
         let kind = match tag {
+            "WebView" | "android.webkit.WebView" => Node::Web,
             "GridView" | "android.widget.GridView" => Node::Grid,
             "RadioButton" | "android.widget.RadioButton" => Node::Radio,
             "RadioGroup" | "android.widget.RadioGroup"
@@ -107,6 +118,7 @@ impl Visitor for Tree<'_> {
                 false
             }
             Some(Node::Column) if kind != Node::Scroll => false,
+            Some(Node::Row) if kind == Node::Web => false,
             Some(Node::RadioGroup) if kind == Node::Radio => false,
             Some(Node::Row) if !kind.container() && !kind.editable() && kind != Node::Spinner => {
                 if self

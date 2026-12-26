@@ -18,7 +18,9 @@ mod signature;
 pub mod storage;
 mod xml;
 
-pub use activity::{Activity, MAX_DROP_BYTES, Preferences, TextInput, Toast, View, Widget};
+pub use activity::{
+    Activity, MAX_DROP_BYTES, Preferences, TextInput, Toast, View, WebRequest, Widget,
+};
 pub use headers::Diagnostic;
 pub use signature::Signature;
 
@@ -395,7 +397,16 @@ impl Info {
             remaining -= bytes.len();
             files.push(bytes);
         }
-        dex::Program::parse(&files, class, &self.activities)
+        let program = dex::Program::parse(&files, class, &self.activities)?;
+        if program.web_load
+            && !self
+                .permissions
+                .iter()
+                .any(|s| s == "android.permission.INTERNET")
+        {
+            return Err(Error::Framework);
+        }
+        Ok(program)
     }
 }
 

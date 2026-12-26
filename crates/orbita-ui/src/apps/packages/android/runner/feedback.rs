@@ -11,6 +11,10 @@ pub(super) struct Feedback {
 }
 
 impl Feedback {
+    pub(super) fn alert(&mut self, text: String, now: f64) {
+        self.message = Some((Toast { text, long: true }, now));
+    }
+
     pub fn begin(&mut self, cx: &mut AppCx, app: &mut Activity) {
         if !cx.focused
             || cx.ui.panning()

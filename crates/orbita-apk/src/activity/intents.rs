@@ -13,7 +13,7 @@ const MAX_EXTRAS: usize = 8;
 #[derive(Clone)]
 pub(super) struct Intent {
     target: usize,
-    incoming_text: bool,
+    pub(super) incoming_text: bool,
     extras: BTreeMap<String, Scalar>,
 }
 
@@ -192,6 +192,7 @@ impl State {
     ) -> Result<Self> {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         let mut state = Self {
+            web: Default::default(),
             screen,
             intent,
             pending: None,

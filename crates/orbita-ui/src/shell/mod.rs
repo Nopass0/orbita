@@ -876,6 +876,9 @@ impl Desktop {
                     browser.freeze_media();
                     browser.cancel(self.sys.as_mut());
                 }
+                if let App::Packages(packages) = &mut w.app {
+                    packages.cancel_web(self.sys.as_mut());
+                }
                 if let App::Video(video) = &mut w.app {
                     video.cancel_open();
                     video.suspend(true);

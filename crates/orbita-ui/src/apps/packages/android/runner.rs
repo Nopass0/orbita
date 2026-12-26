@@ -33,6 +33,34 @@ fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
 }
 
 impl Editors {
+    pub(super) fn embedded(
+        &mut self,
+        cx: &mut AppCx,
+        area: Rect,
+        app: &mut Activity,
+        page: &mut crate::apps::browser::WebView,
+    ) {
+        if let Some(message) = page.take_alert() {
+            if !app.web_alert(&message).unwrap_or(false) {
+                self.feedback.alert(message, cx.ui.now);
+            }
+        }
+        self.feedback.begin(cx, app);
+        let overlay = self.feedback.layout(cx, area);
+        let held = overlay
+            .filter(|(r, _)| r.contains(cx.ui.mouse))
+            .map(|_| cx.ui.hold_input());
+        page.ui(cx, area);
+        if let Some(input) = held {
+            cx.ui.resume_input(input);
+        }
+        if let Some((bounds, opacity)) = overlay {
+            cx.ui.push_clip(area, 0.);
+            self.feedback.draw(cx, bounds, opacity);
+            cx.ui.pop_clip();
+        }
+    }
+
     #[cfg(all(test, feature = "system"))]
     pub(super) fn message(&self) -> Option<&str> {
         self.feedback.message()

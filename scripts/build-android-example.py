@@ -31,6 +31,7 @@ EXAMPLES = {
     "split": ("Split", "SplitActivity"),
     "reader": ("Reader", "ReaderActivity"),
     "links": ("Links", "LinksActivity"),
+    "web": ("Web", "WebActivity"),
     "echo": ("Echo", "EchoActivity"),
     "inspector": ("Inspector", "InspectorActivity"),
     "transit": ("Transit", "TransitActivity"),
@@ -52,6 +53,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
         classes = [source / f"{name}.java"]
+        if example == "web":
+            classes.append(source / "BrowserClient.java")
         if example == "fares":
             classes.append(source / "CostActivity.java")
         if example == "jot":
@@ -77,7 +80,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot","fares"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web"}
                        else [classes_dir / f"{name}.class"])
         secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
         # Both APKs share the very same sources and Android resources as
@@ -160,6 +163,8 @@ if __name__ == "__main__":
                          help="compile a bill splitter using StringBuilder and integer parsing")
     samples.add_argument("--inspector", action="store_const", dest="example", const="inspector",
                          help="compile a file prefix inspector using ContentResolver streams")
+    samples.add_argument("--web", action="store_const", dest="example", const="web",
+                         help="compile a WebView with an app-local alert callback")
     samples.add_argument("--echo", action="store_const", dest="example", const="echo",
                          help="compile the one-shot ACTION_SEND text receiver")
     samples.add_argument("--links", action="store_const", dest="example", const="links",

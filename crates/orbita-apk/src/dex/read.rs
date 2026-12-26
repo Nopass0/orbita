@@ -188,6 +188,8 @@ impl Program {
             screens: BTreeMap::new(),
             xml_clicks: BTreeMap::new(),
             persistent: false,
+            web_load: false,
+            web_alert: None,
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
@@ -331,6 +333,7 @@ impl<'a> Tables<'a> {
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let classes::Symbols {
             owner,
+            client,
             mut fields,
             mut bodies,
             mut screens,
@@ -352,6 +355,11 @@ impl<'a> Tables<'a> {
         };
         let mut targets = Vec::new();
         let mut clinit = None;
+        let mut chrome = web::Client::default();
+        let mut activity_result = None;
+        if client.is_some() && owner == usize::MAX {
+            return Err(Error::Framework);
+        }
         for (i, m) in methods.iter().enumerate() {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
@@ -375,6 +383,16 @@ impl<'a> Tables<'a> {
                 continue;
             };
             let is_static = body.access & 8 != 0;
+            if Some(m.class) == client {
+                chrome.declare(name, &proto.descriptor, class(owner)?, body.access, i)?;
+            } else if client.is_some()
+                && m.class == owner
+                && name == "onActivityResult"
+                && proto.descriptor == web::RESULT
+                && (is_static || activity_result.replace(i).is_some())
+            {
+                return Err(Error::Framework);
+            }
             let argc = proto.count + u8::from(!is_static);
             // XML cannot name private, static, synthetic or framework
             // methods. Resolve only public void callbacks in this Activity
@@ -441,7 +459,11 @@ impl<'a> Tables<'a> {
                 return Err(Bad);
             }
             targets.push(Target {
-                call: if static_literals {
+                // Platform callbacks are dispatched only by trusted events.
+                // A DEX invoke cannot manufacture a result or file grant.
+                call: if static_literals
+                    || [chrome.alert, chrome.chooser, activity_result].contains(&Some(i))
+                {
                     Call::Initializer
                 } else {
                     Call::Local(method_base + i)
@@ -451,6 +473,11 @@ impl<'a> Tables<'a> {
                 returns: !proto.descriptor.ends_with(")V"),
             });
         }
+        if client.is_some() && chrome.init.is_none() {
+            return Err(Error::Framework);
+        }
+        out.web_alert = out.web_alert.or(chrome.alert.map(|i| method_base + i));
+        out.web_load |= targets.iter().any(|t| t.call == Call::Web(WebCall::Load));
         let screens = screens
             .into_iter()
             .map(|(id, mut h)| {
@@ -500,6 +527,10 @@ impl<'a> Tables<'a> {
             }
             let (mut ops, guard) = code::Compiler {
                 owner: methods[i].class,
+                client,
+                client_init: chrome.init,
+                launcher: owner,
+                file_callback: [chrome.chooser, activity_result].contains(&Some(i)),
                 methods,
                 field_owners: &field_owners,
                 screens: &screen_ids,

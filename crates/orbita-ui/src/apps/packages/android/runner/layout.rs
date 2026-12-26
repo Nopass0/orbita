@@ -62,7 +62,7 @@ impl Metrics {
                         Widget::Text => (text_height(view) + self.leading)
                             .max(if view.long_press { 44. } else { 0. }),
                         Widget::ListRow | Widget::ChoiceRow | Widget::GridCell => self.list,
-                        Widget::Spinner => self.input,
+                        Widget::WebView | Widget::Spinner => self.input,
                         Widget::SeekBar => self.toggle.max(44.),
                         Widget::ProgressBar => self.toggle * 0.5,
                         Widget::Edit => self.input,

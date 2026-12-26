@@ -6,6 +6,7 @@ use orbita_web::Address;
 
 pub(super) struct Prompt {
     destination: Address,
+    embedded: Option<(bool, bool)>,
     opened: Option<f64>,
     offset: f32,
     layout: Option<Layout>,
@@ -37,7 +38,13 @@ enum Ink {
 impl Layout {
     // Cache paragraph breaks across frames, including the longest allowed
     // path. Unlike a title bar, this sheet must show every URL character.
-    fn build(cx: &mut AppCx, width: f32, package: &str, url: &Address) -> Self {
+    fn build(
+        cx: &mut AppCx,
+        width: f32,
+        package: &str,
+        url: &Address,
+        embedded: Option<(bool, bool)>,
+    ) -> Self {
         let lang = cx.settings.language;
         let mut height = 0.;
         let mut rows = Vec::new();
@@ -63,7 +70,28 @@ impl Layout {
             gap * 2.,
         );
         add(package, text::BODY_MD, Ink::Body, 2.);
-        let (note, ink) = if url.secure() {
+        if let Some((javascript, storage)) = embedded {
+            let scripting = if javascript {
+                lang.text("JavaScript включён", "JavaScript enabled")
+            } else {
+                lang.text("JavaScript выключен", "JavaScript disabled")
+            };
+            let data = if storage {
+                lang.text("Хранилище до закрытия", "Temporary storage")
+            } else {
+                lang.text("Хранилище выключено", "Storage disabled")
+            };
+            add(
+                &format!("{scripting} · {data}"),
+                text::BODY_SM,
+                Ink::Body,
+                gap,
+            );
+        }
+        let (note, ink) = if embedded.is_some() && url.secure() {
+            (lang.text("Разрешение только для этого сайта и только до закрытия. Файлы, загрузки и история браузера недоступны.",
+                       "Allow this site only until the view closes. No file access, downloads or browser history."), Ink::Secondary)
+        } else if url.secure() {
             (lang.text(
                 "Сайт получит адрес ссылки. Сохранение файла потребует отдельного подтверждения.",
                 "The site will receive the link address. Saving a file requires separate confirmation.",
@@ -125,6 +153,7 @@ impl Android {
         } else if let Some(destination) = address {
             self.link = Some(Prompt {
                 destination,
+                embedded: None,
                 opened: None,
                 offset: 0.,
                 layout: None,
@@ -197,7 +226,27 @@ impl Android {
 }
 
 impl Prompt {
-    fn render(&mut self, cx: &mut AppCx, body: Rect, package: &str, sequence: u64) -> Option<bool> {
+    pub(super) fn embedded(request: &orbita_apk::WebRequest) -> Option<Self> {
+        Some(Self {
+            destination: destination(&request.url)?,
+            embedded: Some((request.javascript, request.dom_storage)),
+            opened: None,
+            offset: 0.,
+            layout: None,
+        })
+    }
+
+    pub(super) fn url(&self) -> &Address {
+        &self.destination
+    }
+
+    pub(super) fn render(
+        &mut self,
+        cx: &mut AppCx,
+        body: Rect,
+        package: &str,
+        sequence: u64,
+    ) -> Option<bool> {
         let now = cx.ui.now;
         let born = *self.opened.get_or_insert(now);
         let age = now - born;
@@ -219,7 +268,13 @@ impl Prompt {
             .as_ref()
             .is_none_or(|l| l.width != line_width || l.lang != lang || l.gap != gap)
         {
-            self.layout = Some(Layout::build(cx, line_width, package, &self.destination));
+            self.layout = Some(Layout::build(
+                cx,
+                line_width,
+                package,
+                &self.destination,
+                self.embedded,
+            ));
             self.offset = 0.;
         }
         let layout = self.layout.as_ref()?;
@@ -254,7 +309,9 @@ impl Prompt {
                 t.accent_text,
             );
             let heading = heading.split_left(gap).1;
-            let title = if heading.w < 200. {
+            let title = if self.embedded.is_some() {
+                lang.text("Открыть в приложении?", "Open inside the app?")
+            } else if heading.w < 200. {
                 lang.text("Открыть ссылку?", "Open link?")
             } else {
                 lang.text("Открыть в браузере?", "Open in browser?")

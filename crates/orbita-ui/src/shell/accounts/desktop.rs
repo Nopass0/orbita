@@ -93,6 +93,9 @@ impl Desktop {
                 photos.cancel_read(false);
                 photos.suspend_camera();
             }
+            if let App::Packages(packages) = &mut w.app {
+                packages.cancel_web(self.sys.as_mut());
+            }
             if let App::Browser(browser) = &mut w.app {
                 browser.freeze_media();
             }
