@@ -1,5 +1,6 @@
 [package]
 name = "elf"
+default-run = "elf"
 version = "0.1.0"
 edition = "2024"
 
@@ -7,6 +8,14 @@ edition = "2024"
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
+
+[features]
+v8-worker = []
+
+[[bin]]
+name = "v8-engine"
+path = "src/bin/v8-engine.rs"
+required-features = ["v8-worker"]
 
 [dependencies]
 lzma-rust2 = { version = "=0.27.0", default-features = false, features = ["std", "xz"] }

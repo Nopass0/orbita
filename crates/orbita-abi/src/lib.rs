@@ -774,6 +774,22 @@ pub mod nr {
     /// Control the caller's registered SDK window. No target ID or pointers.
     /// See [crate::window::Command] and [crate::window::ACCEPTED].
     pub const VIEW_WINDOW: u64 = 189;
+    /// One private, framed channel between a document and its script worker.
+    /// The worker cannot name a tab, process, file, socket, or other recipient.
+    pub const SCRIPT_READ: u64 = 190;
+    pub const SCRIPT_WRITE: u64 = 191;
+    /// Read immutable runtime bytes into (a1, a2) from offset a3.
+    pub const SCRIPT_BUNDLE: u64 = 192;
+    /// Upper bound for one script request (2.5 MiB).
+    pub const SCRIPT_REQUEST_LIMIT: usize = 2_621_440;
+    /// Upper bound for one reply.
+    pub const SCRIPT_REPLY_LIMIT: usize = 524_288;
+    /// Maximum bytes copied per runtime read.
+    pub const SCRIPT_BUNDLE_CHUNK: usize = 256 * 1024;
+    /// A parked read resumed. User memory was never pinned during the wait.
+    pub const SCRIPT_READY: u64 = 0x4f42_5638_0000_0001;
+    /// Matched one reply to the outstanding request.
+    pub const SCRIPT_ACK: u64 = 0x4f42_5638_0000_0002;
     /// An opted-in interactive owner can present an RGB24 surface at Full HD.
     /// This is not a grant to submit browser replies or audio buffers.
     pub const fn window_frame_len(width: u64, height: u64) -> Option<usize> {

@@ -13,6 +13,8 @@ extern crate alloc;
 
 mod file_snapshot;
 pub mod vpn;
+/// Bounded document-worker messages and cancellation.
+pub mod script;
 pub mod nearby;
 #[cfg(feature = "test-kit")]
 pub mod bluetooth;
@@ -253,9 +255,9 @@ pub enum DebugUsb {
 
 /// Largest V8 request including its protocol header. A large classic source
 /// is sent separately from the document snapshot.
-pub const V8_REQUEST_LIMIT: usize = (2 << 20) + (512 << 10);
+pub const V8_REQUEST_LIMIT: usize = orbita_abi::nr::SCRIPT_REQUEST_LIMIT;
 /// Browser messages must fit the same response budget as the Wasm engine.
-pub const V8_REPLY_LIMIT: usize = 512 << 10;
+pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 
 /// Private, ordered, non-blocking channel for one live document. The guest
 /// receives no general file, network, display or other application handles.

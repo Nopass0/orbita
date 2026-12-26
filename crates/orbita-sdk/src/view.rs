@@ -8,6 +8,8 @@ pub use orbita_abi::window::{Decorations, FrameInput, WindowAction};
 mod hosted;
 /// Context menus and menu buttons in OV01 HTML.
 pub mod menu;
+/// Isolated script-engine channel.
+pub mod script;
 /// Streaming RGB frames for media windows.
 pub mod media;
 /// Process-side workspace requests and replies.

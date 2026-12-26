@@ -179,7 +179,7 @@ def build(manifest, name, output):
     cache = ROOT / "target/orbita-std"
     cache.mkdir(parents=True, exist_ok=True)
     library = sources(cache)
-    env = application_env(os.environ, library, require_kernel_rng=name in ("browser", "elf", "std-demo"))
+    env = application_env(os.environ, library, require_kernel_rng=name in ("browser", "elf", "v8-engine", "std-demo"))
     cc = [compiler]
     if "clang" in Path(compiler).stem.lower():
         cc.append("--target=x86_64-unknown-none-elf")
@@ -205,6 +205,8 @@ def build(manifest, name, output):
                    "-Zbuild-std-features=compiler-builtins-mem", "--",
                    "-Crelocation-model=static", "-Cstrip=symbols", "-Clink-arg=-T" + str(PORT / "app.ld"),
                    "-Clink-arg=-eorb_main", *objects]
+        if name == "v8-engine" and manifest == (ROOT / "apps/elf/Cargo.toml").resolve():
+            command.insert(command.index("--"), "--features=v8-worker")
         if name in ("video", "browser", "explorer", "images"):
             command.insert(command.index("-Clink-arg=-T" + str(PORT / "app.ld")),
                            "-Clink-arg=--defsym=__orb_large_heap=1")

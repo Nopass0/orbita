@@ -16,6 +16,8 @@ mod stack;
 mod store;
 mod toolchain;
 mod upstream;
+#[cfg(any(feature = "v8-worker", test))]
+pub use runtime::v8::serve as serve_v8;
 use orbita_sdk::{
     abi::{self, nr},
     context::{self, Registers, Stop},

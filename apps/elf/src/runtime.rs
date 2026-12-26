@@ -28,6 +28,8 @@ mod sockets;
 mod system;
 mod tasks;
 mod unix;
+#[cfg(any(feature = "v8-worker", test))]
+pub(crate) mod v8;
 pub(crate) mod wayland;
 mod writeback;
 use files::Descriptor;
@@ -85,6 +87,8 @@ struct Machine<'a> {
     notices: Option<Box<notifications::Bus>>,
     metrics: Option<Box<metrics::Counters>>,
     ip: ip::Policy,
+    #[cfg(any(feature = "v8-worker", test))]
+    script: Option<Box<v8::Channel>>,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
     locks: locks::Registry,
@@ -122,6 +126,8 @@ impl<'a> Machine<'a> {
             notices: None,
             metrics: None,
             ip: ip::Policy::Online,
+            #[cfg(any(feature = "v8-worker", test))]
+            script: None,
             output: Vec::new(),
             vm: Memory::default(),
             locks: locks::Registry::default(),
@@ -391,6 +397,12 @@ impl<'a> Machine<'a> {
         Ok(0)
     }
     fn syscall(&mut self, r: &mut Registers, args: [u64; 6]) -> Result<u64> {
+        #[cfg(any(feature = "v8-worker", test))]
+        if let Some(channel) = &mut self.script
+            && let std::ops::ControlFlow::Break(result) = channel.intercept(&mut self.vm, r.rax, args)
+        {
+            return result;
+        }
         let [a, b, c, d, _, _] = args;
         match r.rax {
             9 => self.mmap(args),

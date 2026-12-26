@@ -11,6 +11,8 @@ test-kit = ["orbita-ui/test-kit", "orbita-hw/bluetooth-lab"]
 server = []
 phone = ["usb-debug"]
 usb-debug = ["xhci-firmware-probe"]
+# Private one-document V8 integration test, with a pinned local fixture.
+v8-probe = ["test-kit"]
 web-online-trace = ["orbita-net/web-timing", "orbita-ui/web-timing"]
 web-online-proxy = ["web-online-trace", "orbita-net/https-egress-probe"]
 gpu-reset-smoke = []

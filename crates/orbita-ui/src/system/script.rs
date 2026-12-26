@@ -1,0 +1,209 @@
+//! One private, nonblocking exchange per browser document. Owned buffers
+//! cross the two endpoints. Neither ever stores a borrowed user pointer.
+use super::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
+use alloc::vec::Vec;
+use core::task::Poll;
+
+enum State {
+    Idle,
+    Ready(Vec<u8>),
+    Running,
+    Reply(Vec<u8>),
+    Closed,
+}
+
+/// A single in-flight request. Use a monotonic millisecond clock at both ends.
+pub struct Exchange {
+    state: State,
+    deadline: Option<u64>,
+    cold: bool,
+}
+
+// The first reply includes unpacking the pinned engine in software emulation.
+// Once the isolate has started no repeated cold-start allowance is granted.
+const BOOT_MS: u64 = 120_000;
+const STEP_MS: u64 = 10_000;
+
+impl Exchange {
+    /// Open a new channel, including a limit on startup with no messages.
+    pub fn new(now: u64) -> Self {
+        Self {
+            state: State::Idle,
+            deadline: Some(now.saturating_add(BOOT_MS)),
+            cold: true,
+        }
+    }
+
+    /// Cancel and discard any outstanding request or reply.
+    pub fn close(&mut self) {
+        self.state = State::Closed;
+        self.deadline = None;
+    }
+
+    /// The worker can be reaped, even if its last call was a parked read.
+    pub fn closed(&mut self, now: u64) -> bool {
+        if self.deadline.is_some_and(|end| now >= end) {
+            self.close();
+        }
+        matches!(self.state, State::Closed)
+    }
+
+    /// Enqueue exactly one request. A failed send closes this document.
+    pub fn send(&mut self, packet: Vec<u8>, now: u64) -> bool {
+        if self.closed(now)
+            || !matches!(self.state, State::Idle)
+            || !(1..=V8_REQUEST_LIMIT).contains(&packet.len())
+        {
+            self.close();
+            return false;
+        }
+        if !self.cold {
+            self.deadline = Some(now.saturating_add(STEP_MS));
+        }
+        self.state = State::Ready(packet);
+        true
+    }
+
+    /// The caller may wake a parked read when data arrives or at shutdown.
+    pub fn ready(&mut self, now: u64) -> bool {
+        self.closed(now) || matches!(self.state, State::Ready(_))
+    }
+
+    /// Returns a request once. A pending result asks the scheduler to park.
+    pub fn request(&mut self, capacity: usize, now: u64) -> Poll<Option<Vec<u8>>> {
+        if self.closed(now) || !(1..=V8_REQUEST_LIMIT).contains(&capacity) {
+            self.close();
+            return Poll::Ready(None);
+        }
+        match &self.state {
+            State::Idle | State::Reply(_) => {
+                if !self.cold {
+                    self.deadline = None;
+                }
+                Poll::Pending
+            }
+            State::Ready(packet) if packet.len() <= capacity => {
+                let State::Ready(bytes) = core::mem::replace(&mut self.state, State::Running)
+                else {
+                    unreachable!()
+                };
+                Poll::Ready(Some(bytes))
+            }
+            _ => {
+                self.close();
+                Poll::Ready(None)
+            }
+        }
+    }
+
+    /// Match a response only to the outstanding request. A parked worker
+    /// may sleep indefinitely between user actions after the initial reply.
+    pub fn reply(&mut self, bytes: &[u8], now: u64) -> bool {
+        if self.closed(now)
+            || !matches!(self.state, State::Running)
+            || !(1..=V8_REPLY_LIMIT).contains(&bytes.len())
+        {
+            self.close();
+            return false;
+        }
+        let mut result = Vec::new();
+        if result.try_reserve_exact(bytes.len()).is_err() {
+            self.close();
+            return false;
+        }
+        result.extend_from_slice(bytes);
+        self.state = State::Reply(result);
+        // A worker must return to a parked read after replying. Never
+        // leave a running user context with no deadline.
+        self.deadline = Some(now.saturating_add(STEP_MS));
+        self.cold = false;
+        true
+    }
+
+    /// Browser-side poll. None indicates a terminal error, never a replay.
+    pub fn receive(&mut self, now: u64) -> Poll<Option<Vec<u8>>> {
+        if self.closed(now) {
+            return Poll::Ready(None);
+        }
+        if !matches!(self.state, State::Reply(_)) {
+            return Poll::Pending;
+        }
+        let State::Reply(bytes) = core::mem::replace(&mut self.state, State::Idle) else {
+            unreachable!()
+        };
+        Poll::Ready(Some(bytes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    #[test]
+    fn waiting_never_touches_a_different_document_or_replays() {
+        let mut one = Exchange::new(0);
+        let mut two = Exchange::new(0);
+        assert_eq!(one.request(64, 3), Poll::Pending);
+        assert!(one.send(vec![42], 6));
+        assert_eq!(one.request(64, 9), Poll::Ready(Some(vec![42])));
+        assert!(!two.ready(9));
+        assert_eq!(two.receive(9), Poll::Pending);
+        assert!(one.reply(&[5], 10));
+        assert_eq!(one.request(64, 11), Poll::Pending);
+        assert_eq!(one.receive(12), Poll::Ready(Some(vec![5])));
+        assert_eq!(one.receive(13), Poll::Pending);
+        assert!(!one.ready(999_999));
+        assert!(one.send(vec![1], 1_000_000));
+        assert!(one.ready(1_000_001));
+        one.close();
+        assert_eq!(one.request(64, 1_000_002), Poll::Ready(None));
+        assert!(!one.send(vec![8], 1_000_003));
+    }
+
+    #[test]
+    fn deadlines_cover_queued_and_running_work_and_do_not_restart() {
+        let mut x = Exchange::new(10);
+        assert!(x.send(vec![1], BOOT_MS));
+        assert!(x.closed(BOOT_MS + 10));
+        let mut y = Exchange::new(50);
+        assert!(y.send(vec![1], 70));
+        assert!(y.request(1, 80).is_ready());
+        assert!(y.reply(&[1], 90));
+        assert!(y.receive(100).is_ready());
+        assert!(y.send(vec![1], 120));
+        assert!(y.request(1, 200).is_ready());
+        assert!(!y.reply(&[2], 120 + STEP_MS));
+        assert_eq!(y.receive(121 + STEP_MS), Poll::Ready(None));
+    }
+
+    #[test]
+    fn a_worker_spinning_after_reply_still_expires() {
+        let mut x = Exchange::new(0);
+        assert!(x.send(vec![1], 0));
+        assert!(x.request(1, 1).is_ready());
+        assert!(x.reply(&[1], 2));
+        assert!(x.receive(3).is_ready());
+        assert!(x.closed(2 + STEP_MS));
+    }
+
+    #[test]
+    fn invalid_order_and_oversized_messages_fail_closed() {
+        let mut x = Exchange::new(0);
+        assert!(!x.reply(&[1], 1));
+        assert!(x.closed(1));
+        let mut x = Exchange::new(0);
+        assert!(!x.send(vec![0; V8_REQUEST_LIMIT + 1], 0));
+        let mut x = Exchange::new(0);
+        assert!(x.send(vec![1, 2], 0));
+        assert_eq!(x.request(1, 1), Poll::Ready(None));
+        let mut x = Exchange::new(0);
+        assert!(x.send(vec![4], 0));
+        assert!(!x.send(vec![5], 1));
+        let mut x = Exchange::new(0);
+        assert!(x.send(vec![4], 0));
+        assert!(x.request(1, 1).is_ready());
+        assert!(!x.reply(&vec![0; V8_REPLY_LIMIT + 1], 1));
+        assert!(x.closed(2));
+    }
+}
