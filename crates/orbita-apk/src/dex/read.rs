@@ -431,6 +431,12 @@ impl<'a> Tables<'a> {
             }
             // Android dispatches these methods. In particular, an invoke
             // must never be able to fabricate a user-granted result.
+            let key_callback = handler.is_some()
+                && matches!(name, "onKeyDown" | "onKeyUp")
+                && proto.descriptor == keys::CALLBACK;
+            if key_callback && body.access & 7 != 1 {
+                return Err(Error::Framework);
+            }
             let camera_callback = handler.is_some()
                 && matches!(
                     (name, proto.descriptor.as_str()),
@@ -443,6 +449,8 @@ impl<'a> Tables<'a> {
             let special = handler.and_then(|h| match (name, proto.descriptor.as_str()) {
                 ("<init>", "()V") => Some(&mut h.init),
                 ("onCreate", BUNDLE) => Some(&mut h.create),
+                ("onKeyDown", keys::CALLBACK) => Some(&mut h.key_handlers[0]),
+                ("onKeyUp", keys::CALLBACK) => Some(&mut h.key_handlers[1]),
                 ("onRequestPermissionsResult", camera::PERMISSIONS) => {
                     Some(&mut h.permission_result)
                 }
@@ -481,6 +489,7 @@ impl<'a> Tables<'a> {
                 // Platform callbacks are dispatched only by trusted events.
                 // A DEX invoke cannot manufacture a result or file grant.
                 call: if static_literals
+                    || key_callback
                     || camera_callback
                     || [chrome.alert, chrome.chooser, activity_result].contains(&Some(i))
                 {

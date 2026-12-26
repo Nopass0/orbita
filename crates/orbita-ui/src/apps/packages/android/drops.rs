@@ -80,6 +80,9 @@ impl Packages {
     /// Revoke an outstanding consent dialog before hiding the user session.
     pub(crate) fn revoke_drop(&mut self) {
         self.android.revoke_camera();
+        if let Page::Running { activity, .. } = &mut self.android.page {
+            activity.reset_keys();
+        }
         let offer = self.android.offer.take();
         let link = self.android.link.take();
         if offer.is_some() || link.is_some() {

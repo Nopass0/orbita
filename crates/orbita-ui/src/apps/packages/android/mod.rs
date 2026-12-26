@@ -15,6 +15,7 @@ use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 
 mod camera;
 mod drops;
+mod keys;
 mod links;
 mod runner;
 #[cfg(all(test, feature = "system"))]
@@ -120,6 +121,7 @@ enum Event {
     LongClick(usize),
     Seek(usize, u16, bool),
     Input(usize, String),
+    Keys(Vec<orbita_apk::KeyEvent>),
 }
 
 impl Job {
@@ -484,6 +486,19 @@ impl Android {
         let mut link = None;
         match event {
             Event::Click(i) => link = activity.click_for_link(i)?,
+            Event::Keys(keys) => {
+                if self
+                    .receiver
+                    .as_ref()
+                    .and_then(|r| r.current_id(cx.sys))
+                    .is_none()
+                {
+                    return Err(Error::Storage);
+                }
+                if activity.key_events(&keys)? {
+                    cx.ui.keys_taken = true;
+                }
+            }
             Event::Seek(i, value, dragging) => activity.seek(i, value, dragging)?,
             Event::LongClick(i) => {
                 if activity.long_click(i)? {
@@ -643,7 +658,7 @@ impl Android {
                     self.set(Page::Failed(e));
                 }
             }
-            Event::LongClick(_) | Event::Click(_) | Event::Seek(..)
+            Event::LongClick(_) | Event::Click(_) | Event::Seek(..) | Event::Keys(_)
                 if cx.ui.now >= self.armed_at && cx.focused =>
             {
                 if let Err(e) = self.dispatch(cx, event) {
@@ -655,6 +670,16 @@ impl Android {
     }
 
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
+        if (self.link.is_some()
+            || self.offer.is_some()
+            || self.web.is_some()
+            || self.web_prompt.is_some()
+            || !cx.focused
+            || cx.ui.now < self.armed_at)
+            && let Page::Running { activity, .. } = &mut self.page
+        {
+            activity.reset_keys();
+        }
         if self.camera_ui(cx, body) {
             return Frame::Rendered;
         }
@@ -809,6 +834,11 @@ impl Android {
         }
         if cx.focused && cx.ui.input.pressed(Key::Escape) {
             event = Some(Event::Back)
+        } else if event.is_none()
+            && cx.ui.now >= self.armed_at
+            && let Page::Running { activity, .. } = &mut self.page
+        {
+            event = keys::collect(cx, activity);
         }
         if let Some(action) = event {
             self.event(cx, action)

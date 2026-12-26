@@ -237,6 +237,26 @@ def download(phone, site, read, expect, key, line, library):
     return downloaded
 
 
+def key_exercise(phone, installed, key):
+    # Send through the VM keyboard, not an interpreter or testing API.
+    area = (43, 466, 437, 575)
+    start = phone.frame("pad", lambda f: not default_action(f, android["SHEET"])
+                        and fraction(f, installed, android["SHEET"]) > 0.07
+                        and android["contrast"](f, area, 45) > 95)
+    key("right")
+    phone.settle(3)
+    released = phone.frame("right", lambda f: fraction(f, start, area, 40) > 0.012)
+    key("q")
+    phone.settle(2)
+    phone.frame("ignored", lambda f: fraction(f, released, area, 28) < 0.001)
+    key("up")
+    phone.settle(3)
+    up = phone.frame("up", lambda f: fraction(f, released, area, 25) > 0.003)
+    key("ret")
+    phone.settle(3)
+    phone.frame("enter", lambda f: fraction(f, up, area, 25) > 0.003)
+
+
 def exercise(phone, site, read, expect, key, line, library):
     saved = site.installed
     downloaded = download(phone, site, read, expect, key, line, library)
@@ -255,6 +275,9 @@ def exercise(phone, site, read, expect, key, line, library):
         require(not release["four_lines"](installed), "release unexpectedly launched")
         return
     tap(phone, 340, 944, 2)
+    if getattr(site, "pad", False):
+        key_exercise(phone, installed, key)
+        return
     if site.alias:
         number = android["COUNTER"]
         first = phone.frame("alias-20", lambda f: fraction(f, installed, android["SHEET"]) > 0.07
@@ -406,10 +429,13 @@ def run(options, file, followup=None, tls_peer=None):
         server.third_party = options.release
         server.jot = options.jot
         server.alias = options.alias
+        server.pad = getattr(options, "pad", False)
         server.home_icon = options.home_icon
         server.followup = followup.read_bytes() if followup else None
         if server.followup:
             server.installed, server.endpoint = links_saved, "/links.apk"
+        elif server.pad:
+            server.installed, server.endpoint = "/home/user/Android/dev.orbita.pad.apk", "/pad.apk"
         elif options.alias:
             server.installed, server.endpoint = android["SAVED"], "/clicks.apk"
         elif options.release:
@@ -444,6 +470,8 @@ if __name__ == "__main__":
     parser.add_argument("--library", action="store_true",
                         help="enter package review from the Downloads library")
     examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--pad", action="store_true",
+                          help="check hardware key callbacks in a focused Activity")
     examples.add_argument("--ecdsa", action="store_true",
                           help="install the Transit fixture signed with ECDSA P-256")
     examples.add_argument("--links", action="store_true",
@@ -460,6 +488,10 @@ if __name__ == "__main__":
     options = release["parse"](parser)
     if options.link_frames and (not options.links or options.arm):
         parser.error("--link-frames requires --links and the x86-64 phone")
+    if options.pad:
+        if options.home_icon or options.reboot:
+            parser.error("--pad tests foreground events in a single boot")
+        fixture = fixture.parent.parent / "pad/Pad.apk"
     if options.ecdsa:
         fixture = fixture.with_name("Transit-EC.apk")
     if options.multidex:
@@ -484,6 +516,8 @@ if __name__ == "__main__":
         options.home_icon |= options.alias
         options.reboot |= options.jot or options.home_icon
         run(options, alias if options.alias else (jot if options.jot else fixture))
+        if options.pad:
+            print("ARM64_APK_KEYS_PASS" if options.arm else "X86_64_APK_KEYS_PASS")
         if options.ecdsa:
             print("ARM64_APK_ECDSA_PASS" if options.arm else "X86_64_APK_ECDSA_PASS")
         if options.multidex:

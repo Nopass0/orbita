@@ -41,6 +41,7 @@ pub(super) struct Handlers {
     pub change: Option<usize>,
     pub long_click: Option<usize>,
     pub list_click: Option<usize>,
+    pub key_handlers: [Option<usize>; 2],
     pub permission_result: Option<usize>,
     pub capture_result: Option<usize>,
 }
@@ -69,6 +70,7 @@ impl Handlers {
             drag: self.drag,
             list_click: self.list_click,
             list_activity: self.list,
+            key_handlers: self.key_handlers,
             permission_result: self.permission_result,
             capture_result: self.capture_result,
             radio: self.radio,

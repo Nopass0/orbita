@@ -19,8 +19,8 @@ pub mod storage;
 mod xml;
 
 pub use activity::{
-    Activity, CameraRequest, CameraThumbnail, MAX_DROP_BYTES, Preferences, TextInput, Toast, View,
-    WebRequest, Widget,
+    Activity, CameraRequest, CameraThumbnail, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS,
+    Preferences, TextInput, Toast, View, WebRequest, Widget,
 };
 pub use headers::Diagnostic;
 pub use signature::Signature;

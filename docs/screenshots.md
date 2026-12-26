@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-keys"></a>
+
+### Проверка в гостевой системе
+
+| Стрелка вправо | Стрелка вверх | Enter |
+| --- | --- | --- |
+| [![Первое нажатие, код 22](media/orbita-dec26-69-apk-pad-right.webp)](media/orbita-dec26-69-apk-pad-right.webp) | [![Второе нажатие, код 19](media/orbita-dec26-69-apk-pad-up.webp)](media/orbita-dec26-69-apk-pad-up.webp) | [![Третье нажатие, код 66](media/orbita-dec26-69-apk-pad-enter.webp)](media/orbita-dec26-69-apk-pad-enter.webp) |
+
+26 декабря 2026 года телефон 69k в QEMU x86-64 скачал через
+браузер и установил `Pad.apk` размером 8 396 байт. Между двумя
+стрелками сценарий нажал `Q`. Область ответа осталась неизменной.
+После отпускания Enter счётчик показал три нажатия. Получены
+`X86_64_APK_WEB_PASS` и `X86_64_APK_KEYS_PASS`.
+
 <a id="dec26-apk-camera"></a>
 
 ### Из видоискателя в Android Activity

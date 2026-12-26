@@ -33,6 +33,7 @@ EXAMPLES = {
     "links": ("Links", "LinksActivity"),
     "context": ("Context", "ContextActivity"),
     "camera": ("Camera", "CameraActivity"),
+    "pad": ("Pad", "PadActivity"),
     "web": ("Web", "WebActivity"),
     "echo": ("Echo", "EchoActivity"),
     "inspector": ("Inspector", "InspectorActivity"),
@@ -166,6 +167,8 @@ if __name__ == "__main__":
                          help="compile a bill splitter using StringBuilder and integer parsing")
     samples.add_argument("--inspector", action="store_const", dest="example", const="inspector",
                          help="compile a file prefix inspector using ContentResolver streams")
+    samples.add_argument("--pad", action="store_const", dest="example", const="pad",
+                         help="compile a hardware button and KeyEvent callback example")
     samples.add_argument("--camera", action="store_const", dest="example", const="camera",
                          help="compile a permission and system camera sample (android.jar API >= 23)")
     samples.add_argument("--context", action="store_const", dest="example", const="context",

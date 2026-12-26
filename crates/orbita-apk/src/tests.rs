@@ -4,6 +4,7 @@ mod basket;
 mod callbacks;
 mod camera;
 mod headers;
+mod keys;
 mod locale;
 mod multidex;
 mod split;

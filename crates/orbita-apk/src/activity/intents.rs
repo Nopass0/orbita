@@ -126,6 +126,7 @@ impl Activity {
                 return Err(Bad);
             }
             state.camera = Default::default();
+            state.keys = Default::default();
         }
         match state.pending.take() {
             // Only click_for_link can consume a URL. Never queue a redirect
@@ -201,6 +202,7 @@ impl State {
         let mut state = Self {
             web: Default::default(),
             camera: Default::default(),
+            keys: Default::default(),
             screen,
             intent,
             pending: None,

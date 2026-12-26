@@ -7,6 +7,8 @@ mod drops;
 pub(crate) use drops::DropOp;
 mod intents;
 pub(crate) use intents::Navigation;
+mod keys;
+pub(crate) use keys::KeyOp;
 mod preferences;
 pub(crate) use preferences::Access;
 mod read;
@@ -160,6 +162,7 @@ pub(super) enum Call {
     Local(usize),
     Web(WebCall),
     Camera(CameraOp),
+    Key(KeyOp),
     Initializer,
     Preferences(Access),
     Navigate(Navigation),
@@ -372,6 +375,7 @@ pub(super) struct Screen {
     pub selected: Option<usize>,
     pub item_click: Option<usize>,
     pub list_activity: bool,
+    pub key_handlers: [Option<usize>; 2],
     pub permission_result: Option<usize>,
     pub capture_result: Option<usize>,
 }
@@ -398,6 +402,9 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
         if let Some(target) = camera::resolve(owner, own, name, p) {
             return Ok(target);
         }

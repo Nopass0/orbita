@@ -18,6 +18,8 @@ mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod input;
 mod intents;
+mod keys;
+pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
 mod list;
 mod meter;
 #[cfg(test)]
@@ -267,6 +269,7 @@ enum Value {
     CameraIntent,
     CameraExtras,
     CameraBitmap,
+    Key(KeyEvent, u16),
     Resources,
     PackageName,
     Class(usize),
@@ -411,6 +414,7 @@ impl Object {
 struct State {
     web: web::WebState,
     camera: camera::CameraState,
+    keys: keys::Keys,
     screen: crate::dex::Screen,
     intent: intents::Intent,
     pending: Option<intents::Action>,
@@ -1220,6 +1224,10 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::Key(op) => {
+                            frame.result = Some(keys::call(op, params)?);
+                            None
+                        }
                         Call::Camera(op) => {
                             frame.result = self.camera_call(p, op, params, budget)?;
                             None
