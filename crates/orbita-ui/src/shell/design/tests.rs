@@ -65,11 +65,17 @@ fn menus_are_localized_customizable_and_do_not_turn_markup_into_commands() {
 #[test]
 fn stock_resources_match_registered_actions_and_window_sizes() {
     let d = ShellDesign::bundled();
-    assert_eq!(d.shortcuts.len(), 14);
+    assert_eq!(d.shortcuts.len(), 10);
     assert_eq!(d.shortcuts[8].action.kind, AppKind::Browser);
-    assert_eq!(d.shortcuts[7].action.kind, AppKind::Phone);
-    assert_eq!(d.shortcuts[7].action.arg, Some("contacts"));
-    let legacy = LAYOUT.replace("data-action=\"contacts\"", "data-action=\"video\"");
+    assert_eq!(d.shortcuts[7].action.kind, AppKind::Photos);
+    assert_eq!(d.shortcuts[7].action.arg, Some("camera"));
+    let keys: Vec<_> = d.shortcuts.iter().map(|s| s.action.name).collect();
+    assert!(keys.contains(&"camera"));
+    assert_eq!(d.shortcuts.iter().filter(|e| e.matches("camera")).count(), 1);
+    for retired in ["contacts", "network", "display", "appearance", "security"] {
+        assert!(!keys.contains(&retired), "stock launcher still exposes {retired}");
+    }
+    let legacy = LAYOUT.replace("data-action=\"camera\"", "data-action=\"video\"");
     assert_eq!(ShellDesign::parse(&legacy, STYLE).unwrap().shortcuts[7].action.kind, AppKind::Video);
     // The optional SDK workspace has its own, smaller launcher.
     assert_eq!(d.pins, [AppKind::About,AppKind::Files,AppKind::Terminal,
@@ -83,7 +89,7 @@ fn stock_resources_match_registered_actions_and_window_sizes() {
     assert!(d.shortcuts[6].matches("фото"));
     assert!(d.shortcuts[6].matches("photos"));
     for alias in ["фото","видео","аудио","photos","images","audio","video"] {
-        assert_eq!(d.shortcuts.iter().filter(|e|e.matches(alias)).count(),1);
+        assert_eq!(d.shortcuts.iter().filter(|e|e.matches(alias)).count(),1, "alias {alias}");
     }
 }
 

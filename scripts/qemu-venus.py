@@ -7,7 +7,29 @@ import shutil
 import subprocess
 from contextlib import contextmanager
 
-from gui_fixture import actions, arguments, gui, run
+try:
+    from gui_fixture import actions, arguments, gui, run
+except ModuleNotFoundError:  # also support `python -m unittest scripts.test_venus`
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from gui_fixture import actions, arguments, gui, run
+
+
+def configure_sdl_environment(*, windows=None):
+    """Select a display driver that exists on the current host.
+
+    SDL's Linux ``offscreen`` driver is not shipped by the Windows QEMU
+    builds. Leaving the Windows driver selected lets QEMU create the GL
+    context while the verifier still communicates through QMP.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        os.environ.pop("SDL_VIDEODRIVER", None)
+    else:
+        os.environ.setdefault("SDL_VIDEODRIVER", "offscreen")
+    os.environ.setdefault("EGL_PLATFORM", "surfaceless")
 
 
 def verify(log, *, virgl_only=False, physical=False, reset=False):
@@ -147,8 +169,7 @@ def main():
     args = parser.parse_args()
     if args.cold:
         os.environ["MESA_SHADER_CACHE_DISABLE"] = "true"
-    os.environ.setdefault("SDL_VIDEODRIVER", "offscreen")
-    os.environ.setdefault("EGL_PLATFORM", "surfaceless")
+    configure_sdl_environment()
     graphics = "virtio-vga-gl"
     if not args.virgl_only:
         graphics += ",venus=on,blob=on,hostmem=256M"

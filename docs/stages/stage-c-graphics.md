@@ -1155,3 +1155,19 @@ p95 составил 10,99 мс при 3440×1440. Один из 120 кадро�
 показали p95 кадра 10,16 мс вместо 18,43. Сохранились 16 превышений
 бюджета на 748 кадров и задержки совмещённой смены темы.
 [Результаты](../render-performance.md#помощь-растеризатору-после-кванта-приложения).
+
+## 2026-12-26 · 🔄 VirGL smoke на Windows QEMU
+
+В `scripts/gui_fixture.py` добавлен выбор memory backend для graphics-сценариев.
+Linux сохраняет `memory-backend-memfd`, а Windows QEMU использует обычную
+память машины, поскольку его сборка не содержит этот QOM-тип. В
+`scripts/qemu-venus.py` Windows больше не получает Linux-only
+`SDL_VIDEODRIVER=offscreen`.
+
+Host-проверки `test_venus`, `test_qemu_parallel_ui`, `test_qemu_virgl_media` и
+`test_gui_smoke` прошли 39 тестов. QEMU `--virgl-only` прошёл на Windows
+с одним boot без panic. Получены `virgl context ready`,
+`display compositor=VirGL scanout=virtio-gpu`, `gui first frame on GPU` и
+`backend=virgl-submit frame_p95_ms=35.73` в wrapper-сценарии.
+Полный Venus-режим отдельно не прошёл, потому что установленный
+`virglrenderer` сообщает `Render server support was not enabled`.

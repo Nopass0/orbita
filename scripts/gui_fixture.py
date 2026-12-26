@@ -102,6 +102,24 @@ def arguments(description):
     return parser
 
 
+def graphics_qemu_args(graphics, *, windows=None):
+    """Return a portable QEMU graphics prefix for the requested device.
+
+    Linux uses a shared memfd so VirGL/Venus can share host memory. The
+    Windows QEMU builds used by local smoke tests do not provide the
+    ``memory-backend-memfd`` QOM type, so they use the normal machine RAM
+    backend and keep the same virtio-vga device and SDL scanout.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        return ["-machine", "q35", "-vga", "none", "-device", graphics,
+                "-display", "sdl,gl=on"]
+    return ["-object", "memory-backend-memfd,id=ram,size=768M,share=on",
+            "-machine", "q35,memory-backend=ram", "-vga", "none",
+            "-device", graphics, "-display", "sdl,gl=on"]
+
+
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False):
     out = args.out.resolve()
@@ -139,9 +157,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             for head in range(displays):
                 command += ["-device", f"virtio-tablet-pci,display=video,head={head},serial=orbita-panel-{head}"]
         elif graphics:
-            command += ["-object", "memory-backend-memfd,id=ram,size=768M,share=on",
-                        "-machine", "q35,memory-backend=ram", "-vga", "none",
-                        "-device", graphics, "-display", "sdl,gl=on"]
+            command += graphics_qemu_args(graphics)
         else:
             command += ["-machine", "q35", "-vga", "std", "-display", "none"]
         command += [

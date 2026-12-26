@@ -121,7 +121,7 @@ def has_panic(log):
 def finished(log):
     """The serial device may make a partial status line visible to the host."""
     return (re.search(r"autorun3 elf-probe exit=-?\d+ ring3", log) is not None
-            or has_panic(log) or "gui stats" in log)
+            or has_panic(log))
 
 
 def verify(suite, log):

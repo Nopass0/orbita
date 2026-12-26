@@ -20,6 +20,13 @@ class PortableFixture(unittest.TestCase):
         self.assertTrue(runner["finished"](success))
         self.assertTrue(runner["finished"](success.replace("=0", "=1")))
 
+    def test_gui_stats_do_not_finish_before_the_elf_probe(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        self.assertFalse(runner["finished"]("gui stats updates_per_s=60"))
+        self.assertTrue(runner["finished"](
+            "gui stats updates_per_s=60\n"
+            "Orbita OS: autorun3 elf-probe exit=0 ring3"))
+
     def test_rustc_opening_panic_runtime_is_not_a_guest_panic(self):
         runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
         trace = "[app] elf: open /usr/lib/rustlib/x86_64-alpine-linux-musl/lib/libpanic_unwind-abc.rlib flags=88000"

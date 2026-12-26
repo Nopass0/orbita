@@ -2382,3 +2382,13 @@ WHPX, Q35, 4 vCPU, 1536 МиБ, e1000, UEFI GOP 1920×1080,
 в `scripts/qemu-browser-paint.py --require-early`. На снимке уже
 различимы текст и фон. После загрузки скрипта карточка меняет цвет,
 ссылка получает новый адрес. [Проверка и время](sdk-browser.md#первое-отображение-статьи).
+
+### 26 декабря 2026 · Windows PE32+ в Orbita
+
+![Результат запуска hello.exe](media/qemu-compat-windows-result.png)
+
+QEMU q35, TCG, 4 vCPU, 768 МиБ, UEFI GOP 1920×1080, масштаб 100%.
+Сценарий `scripts/qemu-compat.py` выполнил `hello.elf` и `hello.exe` из
+проверенного набора. На кадре показана итоговая карточка Windows PE32+
+с кодом 27 и выводом `Hello from Windows`. В том же запуске Linux ELF
+вернул `Hello from Linux`, маркер проверки — `COMPAT_ELF_PE_CONSOLE_PASS`.

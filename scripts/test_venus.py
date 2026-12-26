@@ -4,6 +4,8 @@ import runpy
 import unittest
 
 verify = runpy.run_path(str(Path(__file__).with_name("qemu-venus.py")))["verify"]
+configure_sdl_environment = runpy.run_path(str(Path(__file__).with_name("qemu-venus.py")))["configure_sdl_environment"]
+graphics_qemu_args = runpy.run_path(str(Path(__file__).with_name("gui_fixture.py")))["graphics_qemu_args"]
 
 FRAME = """UEFI entry reached
 virgl context ready
@@ -22,6 +24,25 @@ Venus vkCmdDispatch compose RGBA8 65536/65536 readback=exact
 
 
 class GraphicsSmoke(unittest.TestCase):
+    def test_windows_sdl_does_not_select_linux_offscreen_driver(self):
+        import os
+        previous = os.environ.get("SDL_VIDEODRIVER")
+        os.environ["SDL_VIDEODRIVER"] = "offscreen"
+        try:
+            configure_sdl_environment(windows=True)
+            self.assertNotIn("SDL_VIDEODRIVER", os.environ)
+        finally:
+            if previous is None:
+                os.environ.pop("SDL_VIDEODRIVER", None)
+            else:
+                os.environ["SDL_VIDEODRIVER"] = previous
+
+    def test_windows_graphics_prefix_avoids_linux_memfd(self):
+        windows = graphics_qemu_args("virtio-vga-gl", windows=True)
+        self.assertNotIn("memory-backend-memfd", windows)
+        self.assertIn("memory-backend-memfd", " ".join(
+            graphics_qemu_args("virtio-vga-gl", windows=False)))
+
     def test_readback_is_required_before_success(self):
         verify(COMPUTE + VULKAN)
         for missing in ("65536/65536", "reply=shm", "gui first frame", "vkCreateDevice OK"):

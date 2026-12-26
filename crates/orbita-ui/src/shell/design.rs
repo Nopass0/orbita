@@ -75,6 +75,13 @@ const ACTIONS: &[LaunchEntry] = &[
         style: 6,
     },
     LaunchEntry {
+        name: "camera",
+        kind: AppKind::Photos,
+        arg: Some("camera"),
+        glyph: Icon::ICamera,
+        style: 6,
+    },
+    LaunchEntry {
         name: "contacts",
         kind: AppKind::Phone,
         arg: Some("contacts"),
@@ -149,7 +156,11 @@ impl Shortcut {
     }
 
     pub fn matches(&self, query: &str) -> bool {
-        query.is_empty() || self.search.contains(query) || self.action.kind.media_alias(query)
+        query.is_empty()
+            || self.search.contains(query)
+            // A shortcut with an argument is a distinct view of the app. Do
+            // not make the gallery aliases also match the camera tile.
+            || self.action.arg.is_none() && self.action.kind.media_alias(query)
     }
 }
 
@@ -310,7 +321,14 @@ fn layout(text: &str) -> Option<Layout> {
             action,
             en: en.into(),
             ru: ru.into(),
-            search: format!("{ru}\n{en}\n{name}\n{}", action.kind.key()).to_lowercase(),
+            // A section such as `camera` or `archives` is a distinct view.
+            // Keep its search index separate from the base app key so a
+            // gallery query does not also select the camera tile.
+            search: if action.arg.is_none() {
+                format!("{ru}\n{en}\n{name}\n{}", action.kind.key()).to_lowercase()
+            } else {
+                format!("{ru}\n{en}\n{name}").to_lowercase()
+            },
         });
     }
     if shortcuts.is_empty()

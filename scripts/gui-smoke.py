@@ -407,7 +407,10 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
     before = disk_sync_count(args.serial)
     key("kp_enter")
     wait_for_disk_sync(args.serial, before)
-    typed("ca")
+    # `ca` is intentionally ambiguous now (`cat`, `cargo`, `call`). Start
+    # from the complete built-in name so the next Tab exercises filename
+    # completion instead of appending to an unresolved command prefix.
+    typed("cat")
     key("tab")
     typed("a.t")
     key("tab")

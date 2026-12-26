@@ -724,3 +724,23 @@ Ninja различает входной файл и свежую цель. В `r
 - Прошли 57 тестов памяти и 1 пример документации, release UEFI собран.
   Дальше проверить верхнюю границу на реальном оборудовании и хранение
   больших деревьев исходников на файловой системе вне загрузочной кучи.
+
+### 2026-12-26 · ✅ QEMU-проверка Linux ELF и Windows PE32+
+
+Сценарий `scripts/qemu-compat.py` прошёл на свежем UEFI-ядре и штатном
+пакетном образе с существующими проверенными `hello.elf` и `hello.exe`.
+В госте проверены `compat inspect`, запуск Linux ELF с выводом `Hello from
+Linux`, запуск Windows PE32+ с CRLF-выводом `Hello from Windows`, карточка
+подтверждения и два интерактивных повтора. Получен маркер
+`COMPAT_ELF_PE_CONSOLE_PASS`, загрузка одна, паник нет.
+
+Host-тесты совместимости прошли так: `orbita-compat` 26/26,
+`orbita-shell` compat 4/4, `orbita-ui` compat 11/11. Пересборка примеров
+через `scripts/build-compat-examples.py` на Windows не выполнена, поскольку
+в окружении отсутствует GNU `as`; QEMU использовал ранее проверенные байты.
+
+Воспроизводимая команда проверки:
+
+```text
+python -B scripts/qemu-compat.py --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi --pkg target/orbita-pkg.img --verifier target/release/examples/gui_workflow_disk.exe --code target/qemu-firmware/edk2-x86_64-code.fd --vars target/qemu-firmware/edk2-vars.fd --qemu "C:\Program Files\qemu\qemu-system-x86_64.exe" --out target/compat-qemu-run1
+```
