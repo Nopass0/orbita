@@ -41,12 +41,16 @@ def add_statement_probes(core: Path) -> None:
 #include <stdint.h>
 extern const uint8_t *orbita_buffer;
 extern uint32_t orbita_source;
-extern void orbita_point(uint32_t source, uint32_t line);
+extern int orbita_break(uint32_t source, uint32_t line);
+extern void orbita_point(uint32_t source, uint32_t line, const void *rows, uint32_t count);
 #endif
 """)
+    insert("quickjs.c", "static JSValue JS_CallInternal(JSContext *caller_ctx,",
+           '#ifdef ORBITA_INSPECT\n#include "inspect.inc"\n#endif\n')
     insert("quickjs.c", "        CASE(OP_nop):\n", """        CASE(OP_orbita_point):
 #ifdef ORBITA_INSPECT
-            orbita_point(get_u32(pc), get_u32(pc + 4));
+            if (orbita_break(get_u32(pc), get_u32(pc + 4)))
+                orbita_capture(ctx, sf, get_u32(pc), get_u32(pc + 4));
 #endif
             pc += 8;
             BREAK;
@@ -95,7 +99,7 @@ def build(temp: Path) -> None:
             environ.get("CLANG", "clang-19"),
             "--target=wasm32-wasi",
             "--sysroot=" + environ.get("WASI_SYSROOT", "/usr"),
-            "-I" + str(core), "-I" + str(temp),
+            "-I" + str(core), "-I" + str(temp), "-I" + str(ENGINE),
             # Select QuickJS's portable switch dispatch on Wasm. Clang
             # otherwise lowers the computed goto to one huge branch table.
             # Its maximum branch cost is charged at *every* JS opcode.

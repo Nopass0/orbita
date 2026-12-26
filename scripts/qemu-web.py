@@ -502,6 +502,26 @@ def check_sources(key, server, command, capture, serial, base):
     wait_for(server, "/gauge.js", serial, timeout=160, count=2)
     gui["wait_for_gui_cycles"](serial, 4)
     require_area(capture("debug-entry"), (35, 80, 114), 4500)
+    if getattr(server, "stack", False):
+        press("f8")
+        closed = capture("debug-call")
+        press("f7")
+        opened = capture("debug-stack")
+        require_area(opened, (35, 80, 114), 4500)
+        if sum(a != b for a, b in zip(closed[2][::9], opened[2][::9])) < 2500:
+            raise RuntimeError("the call stack did not become visible")
+        if server.seen.count("/reading/6") != 1:
+            raise RuntimeError("a debugger snapshot resumed JavaScript")
+        press("esc")
+        press("f8")
+        wait_for(server, "/reading/6", serial, timeout=160, count=2)
+        gui["wait_for_gui_cycles"](serial, 3)
+        require_area(capture("debug-resumed"), (15, 111, 102), 4500)
+        if (server.seen != ["/gauge", "/gauge.js", "/reading/6"] * 2
+                or serial.read_text(errors="replace").count("UEFI entry reached") != 1):
+            raise RuntimeError(f"unexpected navigation during pause {server.seen!r}")
+        print("BROWSER_STACK_PASS snapshot, return and resume in one document")
+        return
     press("ctrl", "f10")
     # Now stopped on line two. Place a real breakpoint on the first body
     # statement of the loop. Remove it there, step again and resume.
@@ -1007,6 +1027,7 @@ def main():
     scenario.add_argument("--bundle", action="store_true", help="test Webpack dynamic chunk loading")
     scenario.add_argument("--pypi", action="store_true", help="opt in to a static replay of PyPI Requests")
     scenario.add_argument("--theatre", action="store_true", help="test native video fullscreen and MessageChannel")
+    scenario.add_argument("--stack", action="store_true", help="inspect JS call stack and local values while paused")
     scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
@@ -1041,11 +1062,12 @@ def main():
                 "/opened": ("text/plain", b"entered"),
                 "/closed": ("text/plain", b"left"),
             }
-        server.debugger = args.sources
+        server.stack = args.stack
+        server.debugger = args.sources or args.stack
         if server.debugger:
             server.sources = {
                 "/gauge": ("text/html", (TEST_SITE / "debugger.html").read_bytes()),
-                "/gauge.js": ("text/javascript", (TEST_SITE / "gauge.js").read_bytes()),
+                "/gauge.js": ("text/javascript", (TEST_SITE / ("stack.js" if args.stack else "gauge.js")).read_bytes()),
                 "/reading/6": ("text/plain", b"received"),
             }
         server.journal = args.journal

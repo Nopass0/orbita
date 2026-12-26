@@ -814,6 +814,61 @@ mod statements {
     }
 
     #[test]
+    fn trace_reads_primitives_without_touching_getters_or_proxies_and_drops_on_resume() {
+        let d = Arc::new(Debugger::default());
+        let mut realm = Realm::new([72; SEED_BYTES]).unwrap().with_debugger(Some(d));
+        let code = r#"globalThis.touched = 0;
+function outer() {
+    return sample("Море", 2.75, new Proxy({}, { get() { touched++; throw 1; } }));
+}
+function sample(place, size, object) {
+    const active = true;
+    const station = "Норд 🌊";
+    const count = -3;
+    const missing = null;
+    const sensor = { get label() { touched++; return "wrong"; } };
+    debugger;
+    return size + count;
+}
+globalThis.answer = outer();"#;
+        let step = realm.start_source(code, Mode::Script, TIME, 7);
+        assert_eq!(stop(&mut realm, step), Some(point(11)));
+        let trace = realm.trace().unwrap();
+        assert_eq!(trace.frames[0].function, "sample");
+        assert_eq!(trace.frames[0].line, 11);
+        assert_eq!(trace.frames[1].function, "outer");
+        assert_eq!(trace.frames[1].line, 3);
+        for (name, value, argument) in [
+            ("place", "\"Море\"", true),
+            ("size", "2.75", true),
+            ("object", "Object", true),
+            ("active", "true", false),
+            ("station", "\"Норд 🌊\"", false),
+            ("count", "-3", false),
+            ("missing", "null", false),
+            ("sensor", "Object", false),
+        ] {
+            let local = trace
+                .locals
+                .iter()
+                .find(|v| v.name == name)
+                .unwrap_or_else(|| panic!("missing {name}"));
+            assert_eq!(
+                (local.value.as_str(), local.argument),
+                (value, argument),
+                "{name}"
+            );
+        }
+        let step = realm.resume(TIME);
+        assert_eq!(stop(&mut realm, step), None);
+        assert!(realm.trace().is_none());
+        assert_eq!(
+            eval(&mut realm, "answer + '/' + touched", Mode::Value).unwrap(),
+            "-0.25/0"
+        );
+    }
+
+    #[test]
     fn only_selected_source_buffers_stop_and_debugger_keyword_is_not_a_page_callback() {
         let d = Arc::new(Debugger::default());
         let mut realm = Realm::new([92; SEED_BYTES])

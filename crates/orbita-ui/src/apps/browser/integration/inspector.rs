@@ -218,6 +218,12 @@ fn sources_reload_step_break_and_resume_an_external_script_in_both_layouts() {
         assert!(!sys.requests.iter().any(|u| u.ends_with("/temperature")));
         press(&mut tab, &mut sys, &mut ui, width, Key::F(8), false);
         assert_eq!(tab.session.paused_at(), at(5));
+        assert_eq!(tab.session.trace().unwrap().frames[0].line, 5);
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(7), false);
+        press(&mut tab, &mut sys, &mut ui, width, Key::Down, false);
+        press(&mut tab, &mut sys, &mut ui, width, Key::Escape, false);
+        assert_eq!(tab.session.paused_at(), at(5));
+        assert!(tab.inspector.is_some());
         assert_ne!(tab.document.title, "Ready 6");
         press(&mut tab, &mut sys, &mut ui, width, Key::F(12), false);
         assert!(tab.session.paused_at().is_none() && tab.session.recording.is_none());

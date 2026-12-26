@@ -10,7 +10,7 @@ access. The WebAssembly artifact is a private engine for JavaScript execution.
 The pinned QuickJS-NG core is modified by add_statement_probes() in
 scripts/build-js.py for optional debugger stops. Both compilers share the
 resulting private opcode layout. Only explicitly selected script buffers
-get probes in the reactor. Local sources include realm.c and the DOM and
+get probes in the reactor. Local sources include realm.c, inspect.inc for bounded snapshots, and the DOM and
 event bootstrap assembled from crates/orbita-ui/src/apps/browser/script
 in the order listed in scripts/build-js.py and compiled by bootstrap.c.
 The loader accepts only this built-in bytecode, never bytes supplied by a page.

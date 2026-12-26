@@ -1,6 +1,7 @@
 //! Read original page and script text. The inspector can opt a single
 //! reload into QuickJS statement probes. No source is rewritten.
 mod lines;
+mod trace;
 use super::*;
 use crate::apps::{
     browser::{MAX_DOCUMENT, Media},
@@ -31,6 +32,8 @@ pub(super) struct Sources {
     reveal: bool,
     pub restart: bool,
     warning: bool,
+    trace: trace::TraceView,
+    code_height: f32,
 }
 
 fn can_restart(tab: &Tab) -> bool {
@@ -48,12 +51,22 @@ fn name(url: &str) -> String {
 }
 
 impl Sources {
+    pub fn dismiss_trace(&mut self, ui: &mut Ui, scope: u64) -> bool {
+        if !self.trace.open {
+            return false;
+        }
+        self.trace.toggle(ui, scope);
+        self.reveal = true;
+        true
+    }
+
     pub fn paused(&mut self, tab: &Tab) -> bool {
         let point = tab.session.paused_at();
         if self.stopped == point {
             return false;
         }
         self.stopped = point;
+        self.trace.reset();
         if let Some(at) = point {
             self.index = usize::from(at.source);
             self.selected = (at.line - 1) as usize;
@@ -115,6 +128,7 @@ impl Sources {
 
     fn choose(&mut self, index: usize) {
         self.index = index;
+        self.trace.open = false;
         self.selected = 0;
         self.scroll = 0.;
         self.column = 0;
@@ -155,6 +169,15 @@ impl Sources {
                     self.warning = !rec.controls.set(point, !self.marked(tab));
                 }
             }
+            COPY if self.trace.open => {
+                if let Some(value) = tab
+                    .session
+                    .trace()
+                    .and_then(|trace| self.trace.selected(trace))
+                {
+                    self.warning = ui.clipboard.set_text(&value).is_err();
+                }
+            }
             COPY => {
                 if let Some(line) = self.lines.from(self.selected).next() {
                     self.warning = ui.clipboard.set_text(line).is_err();
@@ -174,6 +197,13 @@ impl Sources {
         let active = tab.session.recording.is_some();
         let paused = tab.session.paused_at();
         let n = Self::count(tab);
+        let details = tab
+            .session
+            .trace()
+            .is_some_and(|trace| !trace.frames.is_empty());
+        if !details {
+            self.trace.open = false;
+        }
         self.update(tab);
         let (toolbar, rest) = area.split_top(35.);
         let running = paused.is_none();
@@ -222,6 +252,11 @@ impl Sources {
                     Icon::IFlag,
                     l.text("Точка останова  F9", "Toggle breakpoint  F9"),
                     self.program().is_some(),
+                ),
+                COPY if self.trace.open => (
+                    Icon::ICopy,
+                    l.text("Копировать значение", "Copy value"),
+                    details,
                 ),
                 _ => (
                     Icon::ICopy,
@@ -276,9 +311,18 @@ impl Sources {
             String::from(l.text("Просмотр", "Read only"))
         };
         let w = ui.p.measure(&text::LABEL_SM, &state) + 10.;
+        let w = if details { (w + 27.).max(149.) } else { w };
         let (file, status) = head.split_right(w.min(head.w * 0.65));
         ui.p.text_in(file, &text::LABEL_MD, &self.title, t.ink, 0.);
-        ui.p.text_in(status, &text::LABEL_SM, &state, ink, 1.);
+        if details && !self.warning {
+            self.trace.control(ui, scope, l, status, &state);
+            if ui.focus == Some(focus) && !ui.keys_taken && ui.input.pressed(Key::F(7)) {
+                self.trace.toggle(ui, scope);
+                self.reveal = true;
+            }
+        } else {
+            ui.p.text_in(status, &text::LABEL_SM, &state, ink, 1.);
+        }
         if ui.focus == Some(focus) && !ui.keys_taken {
             let input = &ui.input;
             let key = if input.pressed(Key::F(8)) {
@@ -305,6 +349,16 @@ impl Sources {
             self.perform(ui, tab, a);
             self.update(tab);
         }
+        let body = if let Some(trace) = tab.session.trace() {
+            let code = self.trace.panel(ui, scope, body, trace, l);
+            if self.code_height != code.h {
+                self.code_height = code.h;
+                self.reveal = true;
+            }
+            code
+        } else {
+            body
+        };
         if body.h < 9. {
             return;
         }
@@ -327,7 +381,7 @@ impl Sources {
         let step = d.code_line;
         let cell = ui.p.measure(&text::MONO_SM, "0").max(1.);
         let columns = (((body.w - d.code_gutter - 12.) / cell) as usize).max(1);
-        if ui.focus == Some(focus) && !ui.keys_taken {
+        if !self.trace.open && ui.focus == Some(focus) && !ui.keys_taken {
             let keys = &ui.input;
             let last = self.lines.len - 1;
             let page = ((body.h / step) as usize).max(1);

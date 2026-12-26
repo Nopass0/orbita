@@ -150,6 +150,9 @@ impl Tab {
             }
             let input = &ui.input;
             if input.pressed(Key::Escape) && (owns || tools.pick || ui.focus.is_none()) {
+                if tools.panel == SOURCES && tools.sources.dismiss_trace(ui, key) {
+                    return true;
+                }
                 if tools.pick {
                     tools.pick = false;
                     ui.keys_taken = true;

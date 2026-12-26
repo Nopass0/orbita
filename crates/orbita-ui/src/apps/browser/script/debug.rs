@@ -77,6 +77,10 @@ impl Drop for Recording {
 }
 
 impl Session {
+    pub fn trace(&self) -> Option<&orbita_js::Trace> {
+        self.paused.as_ref()?.0.trace()
+    }
+
     pub fn paused_at(&self) -> Option<Point> {
         self.paused.as_ref().map(|(_, point)| *point)
     }

@@ -32,9 +32,13 @@ static char script_url[URL_MAX_BYTES + 1] = "page.js";
 // Exact buffer identity excludes eval, dependencies and nested compilations.
 const uint8_t *orbita_buffer;
 uint32_t orbita_source;
-WEB(point) void debug_point(uint32_t source, uint32_t line);
-void orbita_point(uint32_t source, uint32_t line) {
-    debug_point(source, line);
+WEB(should_pause) int debug_break(uint32_t source, uint32_t line);
+WEB(point) void debug_point(uint32_t source, uint32_t line, const void *rows, uint32_t count);
+int orbita_break(uint32_t source, uint32_t line) {
+    return debug_break(source, line);
+}
+void orbita_point(uint32_t source, uint32_t line, const void *rows, uint32_t count) {
+    debug_point(source, line, rows, count);
 }
 
 WEB(web_random) int secure_random(uint8_t *dst, size_t length);

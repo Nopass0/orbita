@@ -3,8 +3,10 @@
 //! Calls into this module originate in QuickJS bytecode dispatch.
 
 use super::{Caller, Host, MESSAGE_BYTES, Realm};
-use alloc::sync::Arc;
+use alloc::{boxed::Box, sync::Arc};
+mod trace;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+pub use trace::{CallSite, Local, Trace};
 
 /// A one-based script ordinal and a one-based original source line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,7 @@ impl Debugger {
 pub(super) struct Probes {
     attached: Option<Arc<Debugger>>,
     pub paused: Option<Point>,
+    pub trace: Option<Box<Trace>>,
 }
 
 impl Probes {
@@ -109,23 +112,56 @@ impl Realm {
         self.store.data_mut().debug.attached = controls;
         self
     }
+    /// Snapshot of the top function and its synchronous callers.
+    pub fn trace(&self) -> Option<&Trace> {
+        self.store.data().debug.trace.as_deref()
+    }
+
     /// Returns a position only while a debugger stoppage awaits resume.
     pub fn paused_at(&self) -> Option<Point> {
         self.store.data().debug.paused
     }
 }
 
-pub(super) fn point(mut c: Caller<Host>, id: i32, line: i32) -> Result<(), wasmi::Error> {
-    let point = Point {
+fn position(id: i32, line: i32) -> Point {
+    Point {
         source: u16::try_from(id).unwrap_or_default(),
         line: (line as u32) & 0x7fff_ffff,
-    };
-    if point.valid()
-        && let Some(debugger) = &c.data().debug.attached
-        && debugger.hit(point, line < 0)
-    {
-        c.data_mut().debug.paused = Some(point);
-        return Err(wasmi::Error::new("paused at a JavaScript statement"));
     }
-    Ok(())
+}
+
+// The fast path runs at every marked statement. The reactor only reads
+// argument slots or walks the call stack after a positive decision.
+pub(super) fn should_pause(c: Caller<Host>, id: i32, line: i32) -> i32 {
+    let point = position(id, line);
+    i32::from(
+        point.valid()
+            && c.data()
+                .debug
+                .attached
+                .as_ref()
+                .is_some_and(|d| d.hit(point, line < 0)),
+    )
+}
+
+pub(super) fn point(
+    mut c: Caller<Host>,
+    id: i32,
+    line: i32,
+    ptr: i32,
+    count: i32,
+) -> Result<(), wasmi::Error> {
+    let point = position(id, line);
+    // A fuel yield between the probe and this call may detach the owner.
+    if !point.valid() || !c.data().debug.active() {
+        return Ok(());
+    }
+    let trace = c
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .and_then(|memory| Trace::read(memory.data(&c), ptr, count));
+    let debug = &mut c.data_mut().debug;
+    debug.trace = trace.map(Box::new);
+    debug.paused = Some(point);
+    Err(wasmi::Error::new("paused at a JavaScript statement"))
 }

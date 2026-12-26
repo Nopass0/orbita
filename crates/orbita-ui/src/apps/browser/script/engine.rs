@@ -106,6 +106,10 @@ pub(super) enum State {
 }
 
 impl Engine {
+    pub(super) fn trace(&self) -> Option<&orbita_js::Trace> {
+        self.realm.trace()
+    }
+
     fn idle(lease: Lease, realm: Realm) -> State {
         State::Resident(Box::new(Self {
             _lease: lease,

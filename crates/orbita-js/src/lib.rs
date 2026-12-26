@@ -11,7 +11,7 @@
 extern crate alloc;
 
 mod debug;
-pub use debug::{Debugger, Point};
+pub use debug::{CallSite, Debugger, Local, Point, Trace};
 mod imports;
 pub use imports::ImportMap;
 mod limits;
@@ -194,6 +194,7 @@ fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     linker.func_wrap("orbita", "style", style::probe)?;
     linker.func_wrap("orbita", "request", modules::request)?;
     linker.func_wrap("orbita", "receive", modules::receive)?;
+    linker.func_wrap("orbita", "should_pause", debug::should_pause)?;
     linker.func_wrap("orbita", "point", debug::point)?;
     Ok(linker)
 }
@@ -462,6 +463,7 @@ impl Realm {
                 Pending::Fuel(call) => call.resume(&mut self.store),
                 Pending::Statement(call) => {
                     self.store.data_mut().debug.paused = None;
+                    self.store.data_mut().debug.trace = None;
                     call.resume(&mut self.store, &[])
                 }
                 Pending::Module(call) => {
