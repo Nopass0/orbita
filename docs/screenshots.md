@@ -1,5 +1,31 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-archive"></a>
+
+### Из «Загрузок» через «Обзор APK» к запуску без сети
+
+| Выбор файла системой | Передача копии | ID и версия в приложении |
+| --- | --- | --- |
+| [![Выбор APK](media/orbita-dec26-69-apk-archive-choose.webp)](media/orbita-dec26-69-apk-archive-choose.webp) | [![Запрос на передачу копии](media/orbita-dec26-69-apk-archive-confirm.webp)](media/orbita-dec26-69-apk-archive-confirm.webp) | [![Метаданные в Activity](media/orbita-dec26-69-apk-archive-metadata.webp)](media/orbita-dec26-69-apk-archive-metadata.webp) |
+
+| Проверка в установщике | После перезапуска без сети | Долгое нажатие |
+| --- | --- | --- |
+| [![Карточка установки](media/orbita-dec26-69-apk-archive-review.webp)](media/orbita-dec26-69-apk-archive-review.webp) | [![Оригинальный Hello World Self-Aware](media/orbita-dec26-69-apk-archive-open.webp)](media/orbita-dec26-69-apk-archive-open.webp) | [![Уведомление APK](media/orbita-dec26-69-apk-archive-toast.webp)](media/orbita-dec26-69-apk-archive-toast.webp) |
+
+26 декабря 2026 года на 69r в QEMU x86-64 браузер телефона получил
+с локального HTTP-сервера оригинал Hello World Self-Aware (120 512 байт)
+и тестовое приложение «Обзор APK» (12 557 байт). Отмена первого запроса
+оставила установщик закрытым. После второго запроса «Обзор APK»
+показал ID и версию 1.1.0. Переход к системной карточке ничего не записал
+до нажатия **Установить**.
+
+После перезагрузки с тем же диском без сетевого адаптера первое нажатие
+на ярлык открыло карточку приложения. Кнопка **Открыть** запустила
+оригинальный код DEX. Приложение отличило короткое касание от удержания
+и записало текст в свой частный буфер. После исчезновения уведомления
+сценарий снова сравнил все байты APK с исходным релизом. Проверка
+`X86_64_APK_ARCHIVE_LOCAL_HTTP_OFFLINE_OPEN_PASS` прошла.
+
 <a id="dec26-github-apk"></a>
 
 ### Загрузка APK с GitHub по HTTPS
