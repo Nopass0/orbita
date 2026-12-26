@@ -3,36 +3,18 @@
 use super::{
     Document, Fonts, Fragment, Geometry, Problem, Rect, Vec2,
     flow::Lines,
+    grid::Plan,
     position::{self, Anchor},
 };
 use crate::apps::browser::{css::Placement, document::Kind};
 use alloc::vec::Vec;
 use taffy::{
     geometry::Size,
-    prelude::{AvailableSpace, Display, GridTemplateComponent, TaffyTree, auto, length},
-    style::{RepetitionCount, Style},
+    prelude::{AvailableSpace, Display, TaffyTree, auto, length},
+    style::Style,
 };
 
 const MAX_CSS_POSITION: f32 = 4_194_304.;
-
-fn fit_tracks(style: &mut Style, children: usize) {
-    for template in [
-        &mut style.grid_template_columns,
-        &mut style.grid_template_rows,
-    ] {
-        let fixed = template.len().saturating_sub(1);
-        for track in template {
-            if let GridTemplateComponent::Repeat(repeat) = track
-                && let RepetitionCount::Count(limit) = &mut repeat.count
-            {
-                let needed = children
-                    .saturating_sub(fixed)
-                    .div_ceil(repeat.tracks.len().max(1));
-                *limit = needed.clamp(1, usize::from(*limit)) as u16;
-            }
-        }
-    }
-}
 
 pub(super) fn reflow(
     doc: &Document,
@@ -60,6 +42,7 @@ pub(super) fn reflow(
         counts[parent] += 1;
     }
     let mut viewport_children = Vec::new();
+    let mut adaptive = Vec::new();
     for (idx, item) in doc.boxes.iter().enumerate() {
         let mut style = item.layout.clone();
         if matches!(item.decor.position, Placement::Static | Placement::Sticky) {
@@ -73,7 +56,16 @@ pub(super) fn reflow(
             if item.end - idx > 512 {
                 style.display = Display::Block;
             } else {
-                fit_tracks(&mut style, usize::from(counts[idx]));
+                let plan = Plan::for_box(
+                    &style,
+                    usize::from(counts[idx]),
+                    width / scale,
+                    doc.view.height,
+                );
+                if plan.adaptive() {
+                    plan.apply(&mut style);
+                    adaptive.push((idx, plan));
+                }
             }
         }
         let id = match item.kind {
@@ -113,33 +105,60 @@ pub(super) fn reflow(
         width: AvailableSpace::Definite(width / scale),
         height: AvailableSpace::Definite(doc.view.height),
     };
-    let mut failed = false;
-    engine
-        .compute_layout_with_measure(root, viewport, |inputs, _, context, style| {
-            taffy::compute_leaf_layout(
-                inputs,
-                style,
-                |_, _| 0.,
-                |known, available| {
-                    let Some(&(first, end)) = context.as_deref() else {
-                        return Size::ZERO;
-                    };
-                    if failed {
-                        return Size::ZERO;
-                    }
-                    match lines.measure(first..end, known, available) {
-                        Ok(size) => size,
-                        Err(_) => {
-                            failed = true;
-                            Size::ZERO
+    // One bounded correction for all adaptive containers. Taffy reuses
+    // unchanged nodes. Ordinary layouts never enter the second pass.
+    for initial in [true, false] {
+        let mut failed = false;
+        engine
+            .compute_layout_with_measure(root, viewport, |inputs, _, context, style| {
+                taffy::compute_leaf_layout(
+                    inputs,
+                    style,
+                    |_, _| 0.,
+                    |known, available| {
+                        let Some(&(first, end)) = context.as_deref() else {
+                            return Size::ZERO;
+                        };
+                        if failed {
+                            return Size::ZERO;
                         }
-                    }
-                },
-            )
-        })
-        .map_err(|_| Problem::Limit)?;
-    if failed {
-        return Err(Problem::Limit);
+                        match lines.measure(first..end, known, available) {
+                            Ok(size) => size,
+                            Err(_) => {
+                                failed = true;
+                                Size::ZERO
+                            }
+                        }
+                    },
+                )
+            })
+            .map_err(|_| Problem::Limit)?;
+        if failed {
+            return Err(Problem::Limit);
+        }
+        if !initial || adaptive.is_empty() {
+            break;
+        }
+        let mut corrected = false;
+        for &(idx, estimate) in &adaptive {
+            let id = nodes[idx];
+            let l = engine.layout(id).map_err(|_| Problem::Limit)?;
+            let count = Plan::for_box(
+                &doc.boxes[idx].layout,
+                usize::from(counts[idx]),
+                l.content_box_width(),
+                l.content_box_height(),
+            );
+            if count != estimate {
+                let mut style = engine.style(id).map_err(|_| Problem::Limit)?.clone();
+                count.apply(&mut style);
+                engine.set_style(id, style).map_err(|_| Problem::Limit)?;
+                corrected = true;
+            }
+        }
+        if !corrected {
+            break;
+        }
     }
     output.reserve(nodes.len());
     fragments.reserve(doc.spans.len());

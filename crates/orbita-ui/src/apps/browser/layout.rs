@@ -2,6 +2,7 @@
 
 mod boxes;
 mod flow;
+mod grid;
 mod position;
 mod preview;
 pub(super) mod symbols;
@@ -834,6 +835,77 @@ mod tests {
             let text = l.boxes[i + 1].fragments.start;
             assert!((center - l.fragments[text].bounds.center().y).abs() < 1.);
         }
+    }
+
+    #[test]
+    fn auto_fill_uses_the_container_and_adapts_across_zoom() {
+        let mut doc = Document::html(
+            r#"<style>
+        body { margin:0 }
+        main { width:100%; max-width:660px; }
+        section { display:grid; padding:0 10px; border:1px solid; gap:20px;
+            grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); grid-auto-rows:40px; }
+        </style><main><section>
+            <div id=a></div><div id=b></div><div id=c></div><div id=d></div>
+        </section></main>"#,
+            true,
+        )
+        .unwrap();
+        let mut layout = Layout::default();
+        let mut fonts = Fonts::new();
+        for (width, zoom, columns) in [
+            (1100., 100, 2),
+            (390., 100, 1),
+            (840., 125, 2),
+            (650., 150, 1),
+            (442., 100, 2),
+        ] {
+            let scale = zoom as f32 / 100.;
+            doc.prepare(super::super::css::Viewport {
+                width: width / scale,
+                ..Default::default()
+            })
+            .unwrap();
+            layout.reflow(&doc, &mut fonts, width, zoom).unwrap();
+            let a = by_id(&doc, &layout, "a");
+            let b = by_id(&doc, &layout, "b");
+            let c = by_id(&doc, &layout, "c");
+            assert!((a.x - 11. * scale).abs() < 0.2);
+            let available = (width / scale).min(660.) - 22.;
+            if columns == 2 {
+                assert_eq!(a.y, b.y);
+                assert!((b.x - a.right() - 20. * scale).abs() < 0.2);
+                assert!((b.right() - a.x - available * scale).abs() < 0.2);
+                assert!((c.y - a.y - 60. * scale).abs() < 0.2);
+            } else {
+                assert!((a.w - available * scale).abs() < 0.2);
+                assert!((b.y - a.y - 60. * scale).abs() < 0.2);
+            }
+        }
+    }
+
+    #[test]
+    fn auto_fit_collapses_empty_columns_while_fill_keeps_them() {
+        let doc = Document::html(
+            r#"<style>
+        body{margin:0}
+        main{display:grid;gap:10px;max-width:650px;grid-auto-rows:30px}
+        #fit {grid-template-columns:repeat(auto-fit,minmax(25%,1fr))}
+        #fill{grid-template-columns:repeat(auto-fill,minmax(25%,1fr))}
+        #whole{grid-template-columns:repeat(auto-fill,100%)}
+        </style><main id=fit><div id=f1></div><div id=f2></div></main>
+        <main id=fill><div id=a1></div><div id=a2></div></main>
+        <main id=whole><div id=w1></div><div id=w2></div></main>"#,
+            true,
+        )
+        .unwrap();
+        let mut layout = Layout::default();
+        layout.reflow(&doc, &mut Fonts::new(), 1100., 100).unwrap();
+        assert_eq!(by_id(&doc, &layout, "f1").w, 320.);
+        assert_eq!(by_id(&doc, &layout, "a1").w, 210.);
+        let full = by_id(&doc, &layout, "w1");
+        assert_eq!(full.w, 650.);
+        assert_eq!(full.bottom() + 10., by_id(&doc, &layout, "w2").y);
     }
 
     #[test]

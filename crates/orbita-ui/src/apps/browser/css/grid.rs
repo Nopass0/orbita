@@ -3,13 +3,12 @@
 mod areas;
 
 use super::{
+    GRID_TRACKS as TRACKS,
     syntax::{arg, boundary, words},
     values::{Units, number, ratio},
 };
-use alloc::vec::Vec;
-use taffy::prelude::*;
-
-const TRACKS: usize = 32;
+use alloc::{string::String, vec::Vec};
+use taffy::{prelude::*, style::RepetitionCount};
 
 fn low(raw: &str, u: Units) -> Option<MinTrackSizingFunction> {
     match raw {
@@ -36,8 +35,9 @@ fn high(raw: &str, u: Units) -> Option<MaxTrackSizingFunction> {
 
 fn track(raw: &str, u: Units) -> Option<TrackSizingFunction> {
     if let Some(s) = arg(raw, "minmax") {
-        let (a, b) = s.split_once(',')?;
-        return Some(minmax(low(a.trim(), u)?, high(b.trim(), u)?));
+        let index = boundary(s, |c| c == b',');
+        let (a, b) = (s[..index].trim(), s.get(index + 1..)?.trim());
+        return Some(minmax(low(a, u)?, high(b, u)?));
     }
     if raw.ends_with("fr") {
         return Some(minmax(auto(), high(raw, u)?));
@@ -64,111 +64,93 @@ fn terms(mut raw: &str) -> impl Iterator<Item = &str> {
 }
 
 pub(super) fn template(style: &mut Style, horizontal: bool, raw: &str, u: Units) -> Option<()> {
-    let mut tracks = Vec::new();
-    let mut fit = None;
+    let mut tracks = Vec::<GridTemplateComponent<String>>::new();
+    let mut minimum = 0;
+    let mut automatic = false;
     let mut names = Vec::<Vec<_>>::new();
     let mut named = 0usize;
     if raw != "none" {
         for term in terms(raw) {
             if let Some(group) = term.strip_prefix('[') {
                 let group = group.strip_suffix(']')?;
-                // An auto-fit repeat remains one compact component until
-                // the box tree reveals the number of visible children.
-                let index = match fit {
-                    None => tracks.len(),
-                    Some((_, count, repeats)) => tracks.len() + 1 - count * repeats,
-                };
-                names.resize_with(index + 1, Vec::new);
+                names.resize_with(tracks.len() + 1, Vec::new);
                 for name in group.split_ascii_whitespace() {
                     named += 1;
                     if named > TRACKS {
                         return None;
                     }
-                    names[index].push(areas::ident(name)?);
+                    names[tracks.len()].push(areas::ident(name)?);
                 }
                 continue;
             }
-            if tracks.len() >= TRACKS {
+            if minimum >= TRACKS {
                 return None;
             }
-            if let Some(repeated) = arg(term, "repeat") {
-                let (n, body) = repeated.split_once(',')?;
-                let first = tracks.len();
-                for part in words(body) {
-                    if tracks.len() >= TRACKS {
-                        return None;
-                    }
-                    tracks.push(track(part, u)?);
-                }
-                let count = tracks.len() - first;
-                if count == 0 {
+            let Some(repeated) = arg(term, "repeat") else {
+                tracks.push(GridTemplateComponent::Single(track(term, u)?));
+                minimum += 1;
+                continue;
+            };
+            let (n, body) = repeated.split_once(',')?;
+            let mut group = Vec::new();
+            for part in words(body) {
+                if minimum + group.len() >= TRACKS {
                     return None;
                 }
-                let repeats = if matches!(n.trim(), "auto-fit" | "auto-fill") {
-                    let first = words(body).next()?;
-                    let min = arg(first, "minmax")
-                        .and_then(|s| s.split_once(','))
-                        .map_or(first, |(s, _)| s);
-                    let available = if horizontal {
-                        u.view.width
+                group.push(track(part, u)?);
+            }
+            if group.is_empty() {
+                return None;
+            }
+            match n.trim() {
+                kind @ ("auto-fit" | "auto-fill") => {
+                    if automatic {
+                        return None;
+                    }
+                    automatic = true;
+                    minimum += group.len();
+                    // Only the computed style retains the adaptive count.
+                    // layout::grid replaces it with a bounded integer for
+                    // both the provisional and final Taffy trees.
+                    let count = if kind == "auto-fit" {
+                        RepetitionCount::AutoFit
                     } else {
-                        u.view.height
+                        RepetitionCount::AutoFill
                     };
-                    let basis = u.pixels(min)?.max(32.);
-                    ((available / basis) as usize).clamp(1, TRACKS / count)
-                } else {
-                    n.trim().parse::<usize>().ok()?
-                };
-                if repeats == 0 || repeats > (TRACKS - first) / count {
-                    return None;
+                    tracks.push(repeat(count, group));
                 }
-                if n.trim() == "auto-fit" {
-                    if fit.is_some() {
+                count => {
+                    let repeats = count.parse::<usize>().ok()?;
+                    if repeats == 0 || repeats > (TRACKS - minimum) / group.len() {
                         return None;
                     }
-                    fit = Some((first, count, repeats));
+                    minimum += repeats * group.len();
+                    for _ in 0..repeats {
+                        tracks.extend(group.iter().copied().map(GridTemplateComponent::Single));
+                    }
                 }
-                for _ in 1..repeats {
-                    tracks.extend_from_within(first..first + count);
-                }
-            } else {
-                tracks.push(track(term, u)?);
             }
         }
         if tracks.is_empty() {
             return None;
         }
+        if automatic
+            && !tracks.iter().all(|t| match t {
+                GridTemplateComponent::Single(s) => s.has_fixed_component(),
+                GridTemplateComponent::Repeat(r) => {
+                    r.tracks.iter().all(|s| s.has_fixed_component())
+                }
+            })
+        {
+            return None;
+        }
     }
-    let target = if horizontal {
+    if horizontal {
         style.grid_template_column_names = names;
-        &mut style.grid_template_columns
+        style.grid_template_columns = tracks;
     } else {
         style.grid_template_row_names = names;
-        &mut style.grid_template_rows
-    };
-    target.clear();
-    // The child count is not known until the box tree is complete.
-    // Carry a *bounded* repetition count there so auto-fit can collapse
-    // its unused tracks without unbounded allocation by the layout engine.
-    if let Some((start, count, repeats)) = fit {
-        target.extend(
-            tracks[..start]
-                .iter()
-                .copied()
-                .map(GridTemplateComponent::Single),
-        );
-        target.push(repeat(
-            repeats as u16,
-            tracks[start..start + count].to_vec(),
-        ));
-        target.extend(
-            tracks[start + count * repeats..]
-                .iter()
-                .copied()
-                .map(GridTemplateComponent::Single),
-        );
-    } else {
-        target.extend(tracks.into_iter().map(GridTemplateComponent::Single));
+        style.grid_template_rows = tracks;
     }
     Some(())
 }

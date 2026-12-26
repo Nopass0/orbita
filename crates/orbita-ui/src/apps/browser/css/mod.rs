@@ -23,6 +23,7 @@ use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 use selector::Selector;
 use syntax::{boundary, split, uncomment};
 
+pub(super) const GRID_TRACKS: usize = 32;
 const STYLES: usize = 4_096;
 // This sentinel can never name a node in a bounded document.
 const USER_AGENT: u16 = u16::MAX;
