@@ -24,17 +24,20 @@ action = (204, 915, 465, 972)
 field = (43, 260, 215, 318)
 
 
-def pick_receiver(phone, key):
+def pick_receiver(phone, key, *, release=False):
     # No launch from the install page. Use the editor on the home screen.
     mobile = android["mobile"]
-    home = gui_fixture.gui["read_ppm"](phone.out / "home.ppm")[2]
+    reference = "shortcut.ppm" if release else "home.ppm"
+    home = gui_fixture.gui["read_ppm"](phone.out / reference)[2]
     phone.swipe(236, 1035, 237, 650)
     phone.frame("return", lambda f: fraction(f, home, mobile["GRID"]) < 0.025
                 and fraction(f, home, mobile["DOCK"]) < 0.025)
     tap(phone, 404, 355, 2)
     editor = phone.frame("editor", lambda f: fraction(f, home, mobile["GRID"]) > 0.5)
-    for code in ("o", "r", "b", "i", "t", "a", "spc", "6", "9"):
-        key(code)
+    text = "https://example.org/" if release else "orbita 69"
+    for char in text:
+        key(*{" ": ("spc",), ":": ("shift", "semicolon"), "/": ("slash",),
+              ".": ("dot",)}.get(char, (char,)))
     phone.settle(2)
     key("ctrl", "a")
     phone.settle(2)

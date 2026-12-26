@@ -1,5 +1,48 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-sview"></a>
+
+### Поделиться ссылкой с sView URL opener
+
+| Установка | Открытие с рабочего стола | Выбор получателя в редакторе |
+| --- | --- | --- |
+| [![Подписанный APK](media/orbita-dec26-69-apk-sview-installed.webp)](media/orbita-dec26-69-apk-sview-installed.webp) | [![Первый запуск MAIN](media/orbita-dec26-69-apk-sview-main.webp)](media/orbita-dec26-69-apk-sview-main.webp) | [![Выбор приложения](media/orbita-dec26-69-apk-sview-picker.webp)](media/orbita-dec26-69-apk-sview-picker.webp) |
+
+| Проверка строки | Два действия из DEX | Отсутствует приложение sView |
+| --- | --- | --- |
+| [![Подтверждение передачи строки](media/orbita-dec26-69-apk-sview-typed.webp)](media/orbita-dec26-69-apk-sview-typed.webp) | [![Действия для изображения и видео](media/orbita-dec26-69-apk-sview-sent.webp)](media/orbita-dec26-69-apk-sview-sent.webp) | [![Уведомление об отсутствии получателя](media/orbita-dec26-69-apk-sview-image.webp)](media/orbita-dec26-69-apk-sview-image.webp) |
+
+Проверен [релиз v3](https://github.com/JackDesBwa/sViewURL/releases/tag/v3)
+приложения `org.desbwa.sviewurl`. Исходный [APK](https://github.com/JackDesBwa/sViewURL/releases/download/v3/sViewURL.apk)
+весит 20 814 байт. В нём DEX 035, 6 классов и 44 ссылки на методы.
+SHA-256 файла `a68501fd8a7fef120bc2b6dc122f0bb8eb7924679ed1b12a45b1547cf85b8950`.
+SHA-256 сертификата `f04f50ee6bf2e3e70d6621beeb4651260cb72fcb95f37f0d898121f1b5dd4897`.
+
+Сборка 69t, QEMU x86-64, 2 vCPU, 480×1040. Android apksig проверил
+подпись. Браузер Orbita скачал APK с временного HTTP-сервера на хосте.
+Установщик проверил подпись v2. Содержимое загрузки и установленной
+копии совпало с файлом релиза побайтно. Для запуска гостя перезагрузили
+с отключённой сетевой картой. При открытии с рабочего стола получена
+инструкция. На кадре 69t длинный текст обрезан справа.
+
+После выделения `https://example.org/` в редакторе, Ctrl+E, выбора
+приложения и подтверждения DEX получил `ACTION_SEND` с `EXTRA_TEXT`.
+Вызваны оба [обработчика](https://github.com/JackDesBwa/sViewURL/blob/v3/src/main/java/org/desbwa/sviewurl/MainActivity.java).
+Каждый запрашивает конкретный компонент отдельного приложения
+`com.sview`. Оно отсутствует, поэтому Orbita сообщила об ошибке,
+оставила кнопки доступными и никому не передала ссылку.
+Просмотр изображения и воспроизведение видео этим тестом не проверяются.
+
+```sh
+python3 -B scripts/qemu-apk-sview.py --download --out target/apk-sview \
+  --efi /path/to/phone/EFI/BOOT/BOOTX64.EFI
+```
+
+Для локальных копий замените `--download` на `--apk /path/to/sViewURL.apk
+--apksig /path/to/apksig.jar`. Флаг `--verify-only` выполняет только проверку
+релиза. Результаты полного прогона в журнале — `SVIEW_SIGNATURE_V2_PASS`
+и `X86_64_APK_SVIEW_INTERACTIVE_SEND_PASS`.
+
 <a id="dec26-webcam"></a>
 
 ### Камера на сайте HTTPS
