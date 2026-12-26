@@ -16,6 +16,7 @@ use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 mod archive;
 mod camera;
 mod content;
+mod display;
 mod drops;
 mod keys;
 mod links;
@@ -806,6 +807,11 @@ impl Android {
     }
 
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
+        let design = cx.ui.views.packages;
+        let area = body.inset(design.inset);
+        let title = Rect { h: 42., ..area };
+        let main = Rect::new(area.x, title.bottom() + 12., area.w, (area.h - 54.).max(1.));
+        self.sync_display(cx, main);
         if (self.link.is_some()
             || self.offer.is_some()
             || self.web.is_some()
@@ -840,10 +846,6 @@ impl Android {
         if !was_visible && !show_tabs {
             return Frame::Native;
         }
-        let design = cx.ui.views.packages;
-        let area = body.inset(design.inset);
-        let title = Rect { h: 42., ..area };
-        let main = Rect::new(area.x, title.bottom() + 12., area.w, (area.h - 54.).max(1.));
         let mut event = None;
         if was_visible {
             self.poll(cx);

@@ -1,0 +1,98 @@
+//! Exact read-only descriptors for window-local resource configuration.
+use super::*;
+
+const METRICS: &str = "Landroid/util/DisplayMetrics;";
+const CONFIG: &str = "Landroid/content/res/Configuration;";
+const LOCALE: &str = "Ljava/util/Locale;";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Attribute {
+    WidthPx,
+    HeightPx,
+    Density,
+    DensityDpi,
+    WidthDp,
+    HeightDp,
+    SmallestWidthDp,
+    ConfigDpi,
+    FontScale,
+    Orientation,
+    UiMode,
+    Locale,
+}
+
+impl Attribute {
+    pub(super) fn opcode(self) -> u8 {
+        // iget-object for Locale, iget for all 32-bit scalars.
+        if self == Self::Locale { 0x54 } else { 0x52 }
+    }
+}
+
+pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
+    use Attribute::*;
+    Some(Field::Configuration(match (owner, name, ty) {
+        (METRICS, "widthPixels", "I") => WidthPx,
+        (METRICS, "heightPixels", "I") => HeightPx,
+        (METRICS, "density" | "scaledDensity", "F") => Density,
+        (METRICS, "densityDpi", "I") => DensityDpi,
+        (CONFIG, "screenWidthDp", "I") => WidthDp,
+        (CONFIG, "screenHeightDp", "I") => HeightDp,
+        (CONFIG, "smallestScreenWidthDp", "I") => SmallestWidthDp,
+        (CONFIG, "densityDpi", "I") => ConfigDpi,
+        (CONFIG, "fontScale", "F") => FontScale,
+        (CONFIG, "orientation", "I") => Orientation,
+        (CONFIG, "uiMode", "I") => UiMode,
+        (CONFIG, "locale", LOCALE) => Locale,
+        _ => return None,
+    }))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DisplayOp {
+    Metrics,
+    Config,
+    DefaultLocale,
+    Language,
+    Script,
+    Country,
+    Tag,
+    Round,
+}
+
+pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
+    use DisplayOp::*;
+    let op = match (owner, name, p.descriptor.as_str()) {
+        (RESOURCES, "getDisplayMetrics", "()Landroid/util/DisplayMetrics;") => Metrics,
+        (RESOURCES, "getConfiguration", "()Landroid/content/res/Configuration;") => Config,
+        (LOCALE, "getDefault", "()Ljava/util/Locale;") => DefaultLocale,
+        (LOCALE, "getLanguage", "()Ljava/lang/String;") => Language,
+        (LOCALE, "getScript", "()Ljava/lang/String;") => Script,
+        (LOCALE, "getCountry", "()Ljava/lang/String;") => Country,
+        (LOCALE, "toLanguageTag", "()Ljava/lang/String;") => Tag,
+        ("Ljava/lang/Math;", "round", "(F)I") => Round,
+        _ => return None,
+    };
+    let is_static = matches!(op, Round | DefaultLocale);
+    Some(Target {
+        call: Call::Display(op),
+        argc: p.count + u8::from(!is_static),
+        is_static,
+        returns: true,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_fields_bind_the_exact_type_and_owner() {
+        assert!(field(CONFIG, "locale", LOCALE).is_some());
+        assert!(field(CONFIG, "locale", STRING).is_none());
+        assert!(field(METRICS, "density", "I").is_none());
+        assert!(field(METRICS, "density", "F").is_some());
+        assert!(field(CONFIG, "widthPixels", "I").is_none());
+        assert!(field(METRICS, "orientation", "I").is_none());
+        assert!(field(CONFIG, "serial", STRING).is_none());
+    }
+}

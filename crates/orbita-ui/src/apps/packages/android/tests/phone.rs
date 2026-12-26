@@ -637,3 +637,57 @@ fn android_profile_reports_the_selected_shell_without_real_device_ids() {
     );
     assert!(title.ends_with("\n0\nunknown"));
 }
+
+#[test]
+fn android_display_uses_the_activity_surface_scale_and_theme_on_both_shells() {
+    let src = "/home/user/viewport.apk";
+    let apk = include_bytes!("../../../../../../orbita-apk/tests/viewport/Viewport.apk");
+    let mut phone = Guest::open(src, apk);
+    for _ in 0..2 {
+        phone.tap(340., 944.);
+        phone.settle();
+    }
+    let title = &phone.views()[0].text;
+    let mut lines = title.lines();
+    let pixels = lines.next().unwrap().strip_suffix(" px").unwrap();
+    let dp = lines.next().unwrap().strip_suffix(" dp").unwrap();
+    assert_eq!(pixels, dp);
+    let (w, h) = dp.split_once(" × ").unwrap();
+    assert!((380..=442).contains(&w.parse::<i32>().unwrap()));
+    assert!((750..950).contains(&h.parse::<i32>().unwrap()));
+    assert!(title.contains("\n160 dpi\n48 dp = 48 px\nPortrait"));
+    assert_eq!(title.lines().last(), Some("ru"));
+
+    let mut desktop = setup();
+    desktop.sys.write_file(src, apk).unwrap();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut desktop, &mut requests);
+    let mut app = Android::default();
+    assert!(app.route(src, cx.sys));
+    app.poll(&mut cx);
+    cx.ui.p.scale = 1.5;
+    cx.ui.theme.mode = crate::tokens::ThemeMode::Dark;
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        app.sync_display(&cx, Rect::new(0., 0., 330., 480.));
+        app.event(&mut cx, Event::Confirm);
+    }
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    assert_eq!(
+        activity.views()[0].text,
+        "474 × 657 px\n316 × 438 dp\n240 dpi\n48 dp = 72 px\nPortrait · Dark\nru"
+    );
+    cx.ui.p.scale = 1.;
+    cx.ui.theme.mode = crate::tokens::ThemeMode::Light;
+    app.sync_display(&cx, Rect::new(10., 10., 430., 219.));
+    let Page::Running { activity, .. } = &mut app.page else {
+        panic!()
+    };
+    activity.click(1).unwrap();
+    assert_eq!(
+        activity.views()[0].text,
+        "416 × 177 px\n416 × 177 dp\n160 dpi\n48 dp = 48 px\nLandscape · Light\nru"
+    );
+}

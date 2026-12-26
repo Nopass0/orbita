@@ -22,6 +22,8 @@ mod camera;
 pub use camera::{CameraRequest, CameraThumbnail};
 mod content;
 pub use content::MediaRequest;
+mod display;
+pub use display::Viewport;
 mod documents;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
@@ -325,6 +327,9 @@ enum Value {
     MediaBitmap,
     Key(KeyEvent, u16),
     Resources,
+    Metrics,
+    Configuration,
+    Locale,
     PackageName,
     PackageManager,
     InstalledPackages,
@@ -1099,6 +1104,10 @@ impl State {
                         return Err(Bad);
                     }
                 }
+                Op::DisplayRead { dst, actor, member } => {
+                    let value = p.viewport.ok_or(Bad)?.read(frame.get(actor)?, member)?;
+                    frame.put(dst, value);
+                }
                 Op::PackageRead { dst, actor, member } => {
                     let value = self.package_field(p, frame.get(actor)?, member, budget)?;
                     frame.put(dst, value);
@@ -1165,6 +1174,15 @@ impl State {
                         frame.get(index)?.int()?,
                         frame.get(value)?,
                     )?;
+                }
+                Op::ToFloat(a, b) => {
+                    let n = frame.get(b)?.int()? as f32;
+                    frame.put(a, Value::Int(n.to_bits() as i32));
+                }
+                Op::FloatToInt(a, b) => {
+                    let n = f32::from_bits(frame.get(b)?.int()? as u32);
+                    // Both Java and Rust saturate at the integer bounds and map NaN to zero.
+                    frame.put(a, Value::Int(n as i32));
                 }
                 Op::Neg(a, b) => frame.put(a, Value::Int(frame.get(b)?.int()?.wrapping_neg())),
                 Op::Cast(r, ty) => {
@@ -1357,6 +1375,10 @@ impl State {
                             frame.result = Some(self.catalog_call(p, op, params, budget)?);
                             None
                         }
+                        Call::Display(op) => {
+                            frame.result = Some(self.display_call(p, op, params, budget)?);
+                            None
+                        }
                         Call::Camera(op) => {
                             frame.result = self.camera_call(p, op, params, budget)?;
                             None
@@ -1508,6 +1530,18 @@ fn arithmetic(op: u8, x: i32, y: i32) -> Result<i32> {
         8 => x.wrapping_shl(y as u32),
         9 => x.wrapping_shr(y as u32),
         10 => (x as u32).wrapping_shr(y as u32) as i32,
+        // Binary 32-bit float opcodes, including their two-address forms.
+        22..=25 => {
+            let x = f32::from_bits(x as u32);
+            let y = f32::from_bits(y as u32);
+            let result = match op {
+                22 => x + y,
+                23 => x - y,
+                24 => x * y,
+                _ => x / y,
+            };
+            result.to_bits() as i32
+        }
         _ => return Err(Bad),
     })
 }

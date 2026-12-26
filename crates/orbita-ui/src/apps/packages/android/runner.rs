@@ -197,6 +197,14 @@ pub(super) struct Images<'a> {
     pub attachment: Option<&'a crate::system::Thumbnail>,
 }
 
+pub(super) fn viewport(r: Rect) -> (Rect, f32) {
+    let area = Rect {
+        h: (r.h - 42.).max(1.),
+        ..r
+    };
+    (area, (area.w - 14.).clamp(1., 442.))
+}
+
 pub(super) fn draw(
     cx: &mut AppCx,
     r: Rect,
@@ -251,12 +259,8 @@ pub(super) fn draw(
         if rejected { t.danger } else { t.ink_muted },
         0.5,
     );
-    let area = Rect {
-        h: (r.h - 42.).max(1.),
-        ..r
-    };
+    let (area, width) = viewport(r);
     let [start, before, end, _] = app.insets().map(f32::from);
-    let width = (area.w - 14.).clamp(1., 442.);
     let grid = app.arrange_grid((width - s.inset * 2. - start - end).max(1.) as u16);
     let mut captions = core::mem::take(&mut editors.captions);
     captions.prepare(&mut cx.ui.p.fonts, app, width - s.inset * 2. - start - end);

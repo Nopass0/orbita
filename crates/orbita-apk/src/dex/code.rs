@@ -199,7 +199,17 @@ impl Compiler<'_> {
                 0x52 | 0x54 | 0x55 | 0x59 | 0x5b | 0x5c => {
                     let field = take()?;
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    if let Field::Package(member) = *ty {
+                    if let Field::Configuration(member) = *ty {
+                        // Reject writes and wrong-width or object accesses.
+                        if code != member.opcode() {
+                            return Err(Bad);
+                        }
+                        Op::DisplayRead {
+                            dst: x()?,
+                            actor: y()?,
+                            member,
+                        }
+                    } else if let Field::Package(member) = *ty {
                         // iget and iget-object are the only valid forms.
                         if code != if member == Member::Code { 0x52 } else { 0x54 } {
                             return Err(Bad);
@@ -338,7 +348,9 @@ impl Compiler<'_> {
                     }
                 }
                 0x7b => Op::Neg(x()?, y()?),
-                0x90..=0x9a => {
+                0x82 => Op::ToFloat(x()?, y()?),
+                0x87 => Op::FloatToInt(x()?, y()?),
+                0x90..=0x9a | 0xa6..=0xa9 => {
                     let pair = take()?;
                     Op::Math {
                         operation: code - 0x90,
@@ -347,7 +359,7 @@ impl Compiler<'_> {
                         right: self.reg(pair >> 8)?,
                     }
                 }
-                0xb0..=0xba => Op::Math {
+                0xb0..=0xba | 0xc6..=0xc9 => Op::Math {
                     operation: code - 0xb0,
                     dst: x()?,
                     left: x()?,
@@ -389,6 +401,10 @@ impl Compiler<'_> {
 mod tests {
     use super::*;
     fn read(code: &[u16]) -> Result<Vec<Op>> {
+        with_fields(code, &[])
+    }
+
+    fn with_fields(code: &[u16], fields: &[Field]) -> Result<Vec<Op>> {
         let bytes = code
             .iter()
             .flat_map(|word| word.to_le_bytes())
@@ -409,12 +425,47 @@ mod tests {
             outs: 2,
             types: &[],
             targets: &[],
-            fields: &[],
+            fields,
             strings: &[],
             returns: false,
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn display_attributes_reject_writes_static_reads_and_mismatched_opcodes() {
+        let density = Field::Configuration(Attribute::Density);
+        let locale = Field::Configuration(Attribute::Locale);
+        let fields = [density, locale];
+        let read = |op, field| with_fields(&[op, field, 0x0e], &fields);
+        assert!(matches!(
+            read(0x1052, 0).unwrap()[0],
+            Op::DisplayRead {
+                dst: 0,
+                actor: 1,
+                member: Attribute::Density
+            }
+        ));
+        assert!(matches!(
+            read(0x1054, 1).unwrap()[0],
+            Op::DisplayRead {
+                member: Attribute::Locale,
+                ..
+            }
+        ));
+        for (opcode, field) in [
+            (0x1052, 1),
+            (0x1054, 0),
+            (0x1055, 0),
+            (0x1059, 0),
+            (0x105b, 1),
+            (0x0060, 0),
+            (0x0062, 1),
+            (0x1052, 2),
+        ] {
+            assert!(read(opcode, field).is_err());
+        }
     }
 
     #[test]

@@ -23,7 +23,7 @@ mod xml;
 pub use activity::{
     APK_MIME, Activity, CameraRequest, CameraThumbnail, ExternalIntent, KeyCode, KeyEvent,
     MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Preferences, TextInput, Toast, View,
-    VisiblePackage, WebRequest, Widget,
+    Viewport, VisiblePackage, WebRequest, Widget,
 };
 pub use headers::Diagnostic;
 pub use signature::Signature;

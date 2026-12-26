@@ -5,6 +5,8 @@ pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
 pub(crate) use camera::CameraOp;
 mod code;
+mod display;
+pub(crate) use display::{Attribute, DisplayOp};
 mod drops;
 pub(crate) use drops::DropOp;
 mod intents;
@@ -150,6 +152,7 @@ impl Node {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
     Package(Member),
+    Configuration(Attribute),
     ArchiveUri,
     Static(i32),
     StaticBoolean(bool),
@@ -173,6 +176,7 @@ pub(super) enum Call {
     Web(WebCall),
     Camera(CameraOp),
     Catalog(CatalogOp),
+    Display(DisplayOp),
     Key(KeyOp),
     Initializer,
     Preferences(Access),
@@ -289,6 +293,11 @@ pub(super) enum Op {
     ClipboardCast(u8),
     BitmapCast(u8),
     PackageCast(u8),
+    DisplayRead {
+        dst: u8,
+        actor: u8,
+        member: Attribute,
+    },
     PackageRead {
         dst: u8,
         actor: u8,
@@ -299,6 +308,8 @@ pub(super) enum Op {
     New(u8, Node),
     Cast(u8, Option<Node>),
     Neg(u8, u8),
+    ToFloat(u8, u8),
+    FloatToInt(u8, u8),
     Field {
         store: bool,
         register: u8,
@@ -379,6 +390,7 @@ pub(super) struct Listener {
 
 pub(super) struct Program {
     pub device: crate::DeviceProfile,
+    pub viewport: Option<crate::Viewport>,
     pub listeners: alloc::collections::BTreeMap<usize, Listener>,
     pub strings: Vec<String>,
     pub package_name: String,
@@ -444,6 +456,9 @@ impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
         if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = display::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = catalog::resolve(owner, own, name, p) {

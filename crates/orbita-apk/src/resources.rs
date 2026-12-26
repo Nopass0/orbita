@@ -160,6 +160,10 @@ impl Resources {
     pub(crate) fn reference(&self, id: u32) -> Result<u16> {
         self.strings.get(&id).copied().ok_or(Bad)
     }
+    pub(crate) fn locale_parts(&self) -> (&str, &str, &str) {
+        self.translations.selected_parts()
+    }
+
     pub(crate) fn select_language(&mut self, tag: &str) {
         self.translations.select(tag);
     }

@@ -132,7 +132,9 @@ struct Member<'a> {
 }
 
 fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
-    crate::device::field(owner, name, ty).or_else(|| catalog::field(owner, name, ty))
+    crate::device::field(owner, name, ty)
+        .or_else(|| display::field(owner, name, ty))
+        .or_else(|| catalog::field(owner, name, ty))
 }
 
 fn resource_class(name: &str, root: &str) -> bool {

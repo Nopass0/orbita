@@ -107,6 +107,19 @@ pub(super) struct Translations {
 }
 
 impl Translations {
+    pub(super) fn selected_parts(&self) -> (&str, &str, &str) {
+        fn ascii(bytes: &[u8]) -> &str {
+            core::str::from_utf8(bytes)
+                .unwrap_or_default()
+                .trim_end_matches('\0')
+        }
+        (
+            ascii(&self.selected.language),
+            ascii(&self.selected.script),
+            ascii(&self.selected.region),
+        )
+    }
+
     pub(super) fn insert(&mut self, locale: Locale, index: u16, text: &str) -> Result<()> {
         if self.values.len() >= MAX_TRANSLATIONS || self.bytes + text.len() > MAX_TRANSLATED_BYTES {
             return Err(Error::Limit);

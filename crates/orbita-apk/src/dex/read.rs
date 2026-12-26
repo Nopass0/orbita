@@ -194,6 +194,7 @@ impl Program {
         }
         let mut out = Self {
             device: Default::default(),
+            viewport: None,
             arrays: Vec::new(),
             entry: usize::MAX,
             screens: BTreeMap::new(),
