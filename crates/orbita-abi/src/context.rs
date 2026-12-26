@@ -40,6 +40,11 @@ pub const DISCARD: u64 = 6;
 /// The target keeps its own protection. Arguments are target address,
 /// length and an encoded source address plus destination slot.
 pub const ALIAS: u64 = 7;
+/// Import already shared file pages from a parked space of this runtime.
+/// The arguments match [ALIAS], but the slot names the source, not the
+/// destination. Both ranges must be user-accessible. A read-only source
+/// cannot back a writable target.
+pub const ALIAS_FROM: u64 = 8;
 /// Per-process inactive slots, numbered 1 through this inclusive bound.
 pub const PARKED_SPACES: usize = 7;
 
@@ -57,6 +62,21 @@ pub fn alias_source(value: u64) -> Option<(u64, u32)> {
     let source = value & !4095;
     let slot = (value & 4095) as u32;
     alias_argument(source, slot).map(|_| (source, slot))
+}
+
+/// [ALIAS_FROM] always needs a parked source. Never interpret slot zero
+/// as a fallback to the current address space.
+pub fn parked_alias_source(value: u64) -> Option<(u64, u32)> {
+    alias_source(value).filter(|&(_, slot)| slot != 0)
+}
+
+#[test]
+fn parked_alias_rejects_active_or_out_of_range_slots() {
+    assert_eq!(parked_alias_source(MAP_BASE), None);
+    assert_eq!(parked_alias_source(MAP_BASE | 1), Some((MAP_BASE, 1)));
+    assert_eq!(parked_alias_source(MAP_BASE | (PARKED_SPACES as u64 + 1)), None);
+    assert_eq!(parked_alias_source(HIGH | 1), None);
+    assert_eq!(parked_alias_source(FIXED_BASE | 1), None);
 }
 
 #[test]

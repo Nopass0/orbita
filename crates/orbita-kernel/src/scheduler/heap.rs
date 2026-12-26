@@ -227,14 +227,14 @@ fn flush(root: u64) {
 /// Mutate up to one 2 MiB chunk of a single process. The root and its
 /// process state remain pinned on the BSP until the final TLB invalidation.
 pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
-    use orbita_abi::context::{ALIAS, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PROTECT, RELEASE};
+    use orbita_abi::context::{ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PROTECT, RELEASE};
     const _: () = assert!(
         orbita_abi::context::MAP_BASE == sparse::BASE
             && orbita_abi::context::HIGH == sparse::END
             && orbita_abi::context::MAP_CHUNK == sparse::LIMIT
     );
     let root = read_cr3();
-    if !owns_context(root) || (req.a1 != ALIAS && req.a4 > 7) {
+    if !owns_context(root) || (!matches!(req.a1, ALIAS | ALIAS_FROM) && req.a4 > 7) {
         return None;
     }
     let mut guard = SCHEDULER.lock();
@@ -246,6 +246,23 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
     }
     let mut mem = CloneFrames::new();
     let (addr, len, prot) = (req.a2, req.a3, req.a4);
+    if req.a1 == ALIAS_FROM {
+        // A slot is a handle in this loader's private family. No PID,
+        // external page table or physical address is accepted from the app.
+        let (source, slot) = orbita_abi::context::parked_alias_source(req.a4)?;
+        let parked = heap.parked.get(slot as usize - 1)?.as_ref()?;
+        if !Arc::ptr_eq(&heap.aliases, &parked.aliases) {
+            return None;
+        }
+        let displaced = heap.aliases.lock().share_from(
+            &mut mem, parked.root, root, source, addr, len,
+        )?;
+        flush(root);
+        for frame in displaced {
+            free_frame(frame);
+        }
+        return Some(());
+    }
     if req.a1 == ALIAS {
         let (source, slot) = orbita_abi::context::alias_source(req.a4)?;
         let target_root = if slot == 0 {

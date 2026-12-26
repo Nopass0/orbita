@@ -82,6 +82,21 @@ pub unsafe fn alias_range(slot: u32, source: u64, target: u64, len: u64) -> bool
     call(nr::USER_PAGES, orbita_abi::context::ALIAS, target, len, argument) == 1
 }
 
+/// Share already mapped pages of a parked source with the current root.
+/// An older kernel rejects the operation without changing either mapping.
+///
+/// # Safety
+/// The source and destination must be stopped contexts of this runtime.
+/// The caller checks that both mappings refer to the same shared file and
+/// offset and that the descriptor permits the target access. No outstanding
+/// Rust reference may refer to either range until the alias is released.
+pub unsafe fn alias_from(slot: u32, source: u64, target: u64, len: u64) -> bool {
+    let Some(argument) = orbita_abi::context::alias_argument(source, slot) else {
+        return false;
+    };
+    slot != 0 && call(nr::USER_PAGES, orbita_abi::context::ALIAS_FROM, target, len, argument) == 1
+}
+
 /// Exchange both sparse and fixed mappings with a private slot, initially empty.
 /// Native runtime code, stack and heap outside both windows stay mapped.
 ///

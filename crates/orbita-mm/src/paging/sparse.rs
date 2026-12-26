@@ -424,6 +424,66 @@ mod tests {
     }
 
     #[test]
+    fn import_from_parked_range_retains_rights_and_survives_source_teardown() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 11]);
+        let parked = 9 * PAGE;
+        let dst = BASE + 13 * PAGE;
+        commit(&mut mem, parked, BASE, PAGE, 3, &frames(4)).unwrap();
+        commit(&mut mem, 0, dst, PAGE, 1, &frames(8)[4..]).unwrap();
+        let mut refs = Aliases::default();
+        let mut freed = refs.share_from(&mut mem, parked, 0, BASE, dst, PAGE).unwrap();
+        let before = leaf(&mem, parked, BASE).unwrap().1 & ADDR_MASK;
+        mem.frame_mut(before).unwrap()[3] = 42;
+        let target = leaf(&mem, 0, dst).unwrap().1;
+        assert_eq!(target & ADDR_MASK, before);
+        assert_eq!(target & WRITABLE, 0);
+        assert_eq!(refs.extra(), 1);
+        for root in [parked, 0] {
+            detach(&mut mem, root).release(&mem, |f| {
+                if refs.release(f) {
+                    freed.push(f);
+                }
+            });
+            if root == parked {
+                assert!(!freed.contains(&before));
+                assert_eq!(mem.frame(target & ADDR_MASK).unwrap()[3], 42);
+            }
+        }
+        freed.sort_unstable();
+        assert_eq!(freed, frames(8));
+        assert_eq!(refs.extra(), 0);
+    }
+
+    #[test]
+    fn import_rejects_inaccessible_pages_and_cannot_upgrade_a_read_only_source() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+        let mut refs = Aliases::default();
+        let parked = 11 * PAGE;
+        let dst = BASE + 5 * PAGE;
+        commit(&mut mem, parked, BASE, 2 * PAGE, 3, &frames(5)).unwrap();
+        commit(&mut mem, 0, dst, 2 * PAGE, 3, &frames(10)[5..]).unwrap();
+        for (source, target) in [(1, 3), (0, 1), (3, 0)] {
+            protect(&mut mem, parked, BASE + PAGE, PAGE, source).unwrap();
+            protect(&mut mem, 0, dst + PAGE, PAGE, target).unwrap();
+            let saved = mem.0.clone();
+            assert!(refs.share_from(&mut mem, parked, 0, BASE, dst, 2 * PAGE).is_none());
+            assert_eq!(mem.0, saved);
+            assert_eq!(refs.extra(), 0);
+        }
+        for (root, source, at, size) in [
+            (0, dst, dst, PAGE),
+            (parked, BASE - PAGE, dst, PAGE),
+            (parked, BASE, dst + 2 * PAGE, PAGE),
+            (parked, BASE, dst, LIMIT + PAGE),
+            (parked, BASE, dst, 0),
+            (parked, BASE, dst + 1, PAGE),
+        ] {
+            assert!(refs.share_from(&mut mem, root, 0, source, at, size).is_none());
+            assert_eq!(refs.extra(), 0);
+        }
+    }
+
+    #[test]
     fn alias_validation_never_partially_replaces_a_destination() {
         let mut mem = Ram(vec![[0; ENTRIES]; 12]);
         let mut refs = Aliases::default();

@@ -37,6 +37,32 @@ impl Aliases {
         false
     }
 
+    /// Import a range from another stopped root of this family. Check both
+    /// complete spans before updating the ledger. Unlike a fork, this is a
+    /// new mapping after exec, so protected and read-only pages may not be
+    /// imported with greater user permissions.
+    pub fn share_from(
+        &mut self,
+        mem: &mut dyn FrameMemory,
+        parked: u64,
+        active: u64,
+        source: u64,
+        target: u64,
+        len: u64,
+    ) -> Option<Vec<u64>> {
+        if parked == active {
+            return None;
+        }
+        for (src, dst) in range(source, len)?.zip(range(target, len)?) {
+            let from = leaf(mem, parked, src)?.1;
+            let to = leaf(mem, active, dst)?.1;
+            if from & to & super::USER == 0 || to & !from & super::WRITABLE != 0 {
+                return None;
+            }
+        }
+        self.share(mem, parked, active, source, target, len)
+    }
+
     /// Replace a committed destination range with additional mappings of
     /// the source frames. Rights remain independent and belong to the
     /// destination leaves. No physical frame number comes from user space.
