@@ -254,7 +254,7 @@ impl Change {
                     return Err(Fault::Message);
                 };
                 let level = key(level)?;
-                if level > 6 {
+                if level > 7 {
                     return Err(Fault::Message);
                 }
                 notes.push((level as u8, text(message, 1024)?));

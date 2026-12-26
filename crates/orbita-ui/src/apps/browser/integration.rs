@@ -5,6 +5,7 @@ mod children;
 mod compat;
 mod late_scripts;
 mod overlay;
+mod webview;
 use super::*;
 
 // Keep these JS-heavy scenarios serial so concurrent workspace tests
@@ -63,6 +64,7 @@ struct Broker {
     assets: Vec<(u64, String)>,
     clients: Vec<orbita_web::BrowserClient>,
     site: Option<compat::StaticSite>,
+    embedded: Option<&'static str>,
     released: Vec<u64>,
     cancelled: Vec<String>,
     posts: Vec<orbita_web::Post>,
@@ -202,6 +204,16 @@ impl SystemPort for Broker {
             });
         }
         let url = self.routes.remove(&ticket).expect("duplicate poll");
+        if url == BASE && let Some(page) = self.embedded {
+            return Ok(HttpProgress::Complete {
+                url,
+                status: 200,
+                content_type: "text/html".into(),
+                wire_length: Some(page.len()),
+                content_range: None,
+                body: page.as_bytes().to_vec(),
+            });
+        }
         if let Some(site) = &self.site {
             let body = site.styles.get(&url).expect("unvalidated request").clone();
             return Ok(HttpProgress::Complete {

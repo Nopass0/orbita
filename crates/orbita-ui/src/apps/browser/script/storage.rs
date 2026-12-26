@@ -110,9 +110,18 @@ pub(in crate::apps::browser) struct Stores {
     origin: Option<String>,
     seen: u64,
     cleared: bool,
+    disabled: bool,
 }
 
 impl Stores {
+    /// An embedded page has no storage authority unless explicitly enabled.
+    pub fn isolated(enabled: bool) -> Self {
+        Self {
+            disabled: !enabled,
+            ..Self::default()
+        }
+    }
+
     pub fn share_window(&mut self, other: &Self) {
         self.window = other.window.clone();
     }
@@ -125,6 +134,9 @@ impl Stores {
     }
 
     pub(super) fn open(&mut self, url: &str) -> Option<Snapshot> {
+        if self.disabled {
+            return None;
+        }
         self.origin = Address::parse(url)
             .and_then(|address| address.resolve("/"))
             .map(Address::into_string);

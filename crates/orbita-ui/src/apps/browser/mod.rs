@@ -29,8 +29,10 @@ mod resources;
 mod script;
 mod suggest;
 mod tabs;
+mod webview;
 mod worker;
 pub use tabs::BrowserApp;
+pub use webview::WebView;
 #[cfg(test)]
 mod integration;
 #[cfg(test)]

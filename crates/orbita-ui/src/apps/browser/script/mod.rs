@@ -280,6 +280,7 @@ impl Page<'_> {
 #[derive(Default)]
 pub(super) struct Session {
     pub console: console::Console,
+    pub alert: Option<String>,
     pub recording: Option<Box<Recording>>,
     paused: Option<(Box<Engine>, orbita_js::Point)>,
     interactive: bool,
@@ -771,7 +772,12 @@ impl Session {
                 self.ready = Some(realm);
                 self.errors = self.errors.saturating_add(change.errors);
                 for (level, note) in change.notes.drain(..) {
-                    self.console.push(self.now, level, &note);
+                    if level == 7 {
+                        self.console.push(self.now, 1, &note);
+                        self.alert.get_or_insert(note);
+                    } else {
+                        self.console.push(self.now, level, &note);
+                    }
                 }
                 self.watch_geometry = change.watch_geometry;
                 self.watch_scroll = change.watch_scroll;

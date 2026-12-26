@@ -505,6 +505,7 @@ Object.assign(win, {
     queueMicrotask:enqueueMicrotask, performance:{now:()=>now}, devicePixelRatio:1,
     URL, AbortController, AbortSignal, DOMException,
     fetch, Headers, Request, Response, XMLHttpRequest, URLSearchParams, FormData, matchMedia,
+    alert(message=""){recordConsole(7,[String(message)]);},
     console:{
         log(...a){recordConsole(0,a);},info(...a){recordConsole(1,a);},
         debug(...a){recordConsole(2,a);},warn(...a){recordConsole(3,a);},
