@@ -135,6 +135,21 @@ pub fn accessible(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
     (BASE..END).contains(&at) && leaf(mem, root, at).is_some_and(|(_, v)| v & USER != 0)
 }
 
+/// Validate an exact output buffer in the current sparse area. Both
+/// endpoints may be unaligned, including a scalar spanning adjacent pages.
+/// The caller must prevent mapping changes until the copy completes.
+pub fn writable(mem: &dyn FrameMemory, root: u64, at: u64, len: u64) -> bool {
+    if len == 0 || len > LIMIT || at < BASE {
+        return false;
+    }
+    let Some(end) = at.checked_add(len).filter(|end| *end <= END) else {
+        return false;
+    };
+    (at & !(PAGE - 1)..end).step_by(PAGE as usize).all(|page| {
+        leaf(mem, root, page).is_some_and(|(_, flags)| flags & (USER | WRITABLE) == USER | WRITABLE)
+    })
+}
+
 /// Apply read-only, writable or inaccessible status atomically. This changes
 /// no physical ownership. Only a fully committed range can be protected.
 pub fn protect(
@@ -841,6 +856,29 @@ mod tests {
             assert_eq!(protect_with_flush(&mut mem, 0, start, len, prot), None);
             assert_eq!(mem.0, before);
         }
+    }
+
+    #[test]
+    fn unaligned_kernel_outputs_check_every_user_page_before_writing() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 8]);
+        commit(&mut mem, 0, BASE, 3 * PAGE, 3, &frames(6)).unwrap();
+        let start = BASE + PAGE - 1;
+        assert!(writable(&mem, 0, start, PAGE + 2));
+        for (start, len) in [
+            (BASE, 0), (BASE - 1, 2), (END - 1, 2), (u64::MAX - 1, 4),
+            (BASE, LIMIT + 1), (BASE + 3 * PAGE - 1, 2),
+        ] {
+            assert!(!writable(&mem, 0, start, len));
+        }
+        for rights in [1, 5, 0] {
+            protect(&mut mem, 0, BASE + PAGE, PAGE, rights).unwrap();
+            assert!(writable(&mem, 0, start, 1));
+            assert!(!writable(&mem, 0, start, 2));
+            assert!(!writable(&mem, 0, start, PAGE + 2));
+            assert!(writable(&mem, 0, BASE + 2 * PAGE, 1));
+        }
+        protect(&mut mem, 0, BASE + PAGE, PAGE, 3).unwrap();
+        assert!(writable(&mem, 0, start, 16));
     }
 
     #[test]
