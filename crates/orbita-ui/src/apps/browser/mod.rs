@@ -428,7 +428,7 @@ impl Tab {
     }
 
     fn accept(&mut self, bytes: Vec<u8>, content_type: &str) -> Result<(), Problem> {
-        if bytes.len() > MAX_DOCUMENT {
+        if bytes.len() > orbita_apk::MAX_APK {
             return Err(Problem::Limit);
         }
         let ty = content_type;
@@ -448,6 +448,10 @@ impl Tab {
             || (content_type.is_empty() && (path.ends_with(".html") || path.ends_with(".htm")));
         let kind = if let Some(apk) = download::Android::detect(&content_type, &path, &bytes) {
             Media::Android(apk)
+        } else if bytes.len() > MAX_DOCUMENT {
+            // A server-supplied MIME or file name alone cannot raise the
+            // document budget. The APK directory must have checked out.
+            return Err(Problem::Limit);
         } else if let Some(media) = resources::Preview::detect(&content_type, &path, &bytes) {
             Media::Preview(media)
         } else if html {

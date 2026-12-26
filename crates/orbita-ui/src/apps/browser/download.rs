@@ -186,6 +186,51 @@ mod tests {
 
     #[cfg(feature = "system")]
     #[test]
+    fn larger_archives_are_only_offered_after_a_complete_directory_check() {
+        use crate::apps::browser::{MAX_DOCUMENT, Media, Problem};
+        use crate::system::DemoSystem;
+        use alloc::vec;
+
+        // Insert an unreferenced block before the ZIP directory. Directory
+        // validation is not a signature check or authority to install.
+        let pos = SAMPLE.len() - 22;
+        assert_eq!(&SAMPLE[pos..pos + 4], b"PK\x05\x06");
+        let offset = u32::from_le_bytes(SAMPLE[pos + 16..pos + 20].try_into().unwrap()) as usize;
+        let pad = orbita_apk::MAX_APK - SAMPLE.len();
+        let mut bytes = SAMPLE[..offset].to_vec();
+        bytes.resize(offset + pad, 0);
+        bytes.extend_from_slice(&SAMPLE[offset..]);
+        bytes[pos + pad + 16..pos + pad + 20]
+            .copy_from_slice(&((offset + pad) as u32).to_le_bytes());
+        let mut sys = DemoSystem::boxed();
+        let mut tab = Tab::new(None, sys.as_mut());
+        let mime = "application/vnd.android.package-archive";
+        tab.history[0] = "https://example.org/package.apk?latest".into();
+        assert_eq!(
+            tab.accept(vec![1; MAX_DOCUMENT + 1], mime),
+            Err(Problem::Limit)
+        );
+        assert_eq!(
+            tab.accept(bytes[..bytes.len() - 1].to_vec(), mime),
+            Err(Problem::Limit)
+        );
+        assert_eq!(tab.accept(bytes.clone(), "text/plain"), Err(Problem::Limit));
+        assert_eq!(
+            tab.accept(vec![0; bytes.len() + 1], mime),
+            Err(Problem::Limit)
+        );
+        assert!(tab.source.is_none());
+        assert_eq!(tab.accept(bytes, mime), Err(Problem::Binary));
+        assert_eq!(
+            tab.source.as_ref().unwrap().kind,
+            Media::Android(Android::Incoming)
+        );
+        assert!(tab.downloads.is_empty());
+        assert!(sys.android_catalog().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
     fn android_download_keeps_untrusted_urls_out_of_paths() {
         use crate::apps::browser::{Media, Problem};
         use crate::system::DemoSystem;

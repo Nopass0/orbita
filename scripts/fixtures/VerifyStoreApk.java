@@ -1,0 +1,27 @@
+import com.android.apksig.ApkVerifier;
+import java.io.File;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+
+/** Test-only pins for the two exact upstream releases in qemu-apk-stores.py. */
+public final class VerifyStoreApk {
+    public static void main(String[] args) throws Exception {
+        if (args.length != 2) throw new IllegalArgumentException("expected product and APK");
+        String signer = switch (args[0]) {
+            case "droidify" -> "ed8859c55af311162658b94af982b9f091dcd27628d4de3486d1217ebf3c9935";
+            case "neostore" -> "c5860146138b7799bb9d0617c398c1e5241550f558252a3f97b2a51f15263ef7";
+            default -> throw new IllegalArgumentException("unknown test product");
+        };
+        ApkVerifier.Result result = new ApkVerifier.Builder(new File(args[1])).build().verify();
+        if (!result.isVerified() || !result.isVerifiedUsingV2Scheme()
+                || result.getSignerCertificates().size() != 1) {
+            throw new IllegalArgumentException("unexpected Android signature");
+        }
+        byte[] cert = result.getSignerCertificates().get(0).getEncoded();
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(cert);
+        if (!HexFormat.of().formatHex(hash).equals(signer)) {
+            throw new IllegalArgumentException("unexpected test release signer");
+        }
+        System.out.println("STORE_SIGNATURE_V2_PASS " + args[0]);
+    }
+}

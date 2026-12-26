@@ -342,9 +342,12 @@ impl NetworkStack {
             return Err(scope::DENIED);
         }
         let connection = if group.is_some() { "keep-alive" } else { "close" };
+        let mut decoder = Decoder::with_origin(scope.cors().cloned());
+        decoder.range = scope.range();
+        if matches!(scope, Scope::Navigation) && post.is_none() && client.is_some() {
+            decoder.browser_navigation(target.url.target());
+        }
         let request = Wire::encode(&target.url, post, connection, scope.cors(), scope.range(), identity);
-        let mut decoder=Decoder::with_origin(scope.cors().cloned());
-        decoder.range=scope.range();
         let port = target.url.port();
         let endpoint = if let Some(address) = target.address {
             scope.destination(self,address)?;

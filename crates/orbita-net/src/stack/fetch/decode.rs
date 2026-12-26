@@ -5,8 +5,21 @@ use orbita_web::{ByteRange, ContentRange, CorsOrigin};
 
 const HEADERS: usize = 16 * 1024;
 const BODY: usize = 2 * 1024 * 1024;
+// Matches orbita_apk::MAX_APK. The transport does not depend on DEX or ZIP.
+// The browser still validates the ZIP directory before offering a download.
+const APK_BODY: usize = 8 * 1024 * 1024;
+const APK_LARGE: &str = "Размер APK превышает 8 МиБ";
 const INVALID: &str = "Некорректный ответ HTTP";
 const LARGE: &str = "Размер ответа превышает 2 МиБ";
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Apk {
+    #[default]
+    Disabled,
+    Navigation,
+    Filename,
+    Framed,
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 enum Framing {
@@ -36,6 +49,7 @@ pub(super) struct Decoder {
     pub(super) range: Option<ByteRange>,
     pub(super) content_range: Option<ContentRange>,
     partial_length: Option<usize>,
+    apk: Apk,
     interim: u8,
     framing: Framing,
     line: Vec<u8>,
@@ -48,6 +62,54 @@ impl Decoder {
             origin,
             ..Self::default()
         }
+    }
+
+    /// Called only for a top-level browser GET, after redirect resolution.
+    /// An extension in the query string or Content-Disposition never counts.
+    pub(super) fn browser_navigation(&mut self, target: &str) {
+        let path = target.split('?').next().unwrap_or("");
+        self.apk = if path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("apk"))
+        {
+            Apk::Filename
+        } else {
+            Apk::Navigation
+        };
+    }
+
+    fn permits_apk(&self) -> bool {
+        if self.status != 200
+            || self.origin.is_some()
+            || self.range.is_some()
+            || !matches!(self.encoding, None | Some(Coding::Identity))
+            || !matches!(self.apk, Apk::Navigation | Apk::Filename)
+        {
+            return false;
+        }
+        let mime = self.content_type.split(';').next().unwrap_or("").trim();
+        mime.eq_ignore_ascii_case("application/vnd.android.package-archive")
+            || self.apk == Apk::Filename
+                && [
+                    "application/octet-stream",
+                    "application/zip",
+                    "application/x-zip-compressed",
+                ]
+                .iter()
+                .any(|name| mime.eq_ignore_ascii_case(name))
+    }
+
+    fn body_end(&self, n: usize) -> Result<usize, &'static str> {
+        let (limit, error) = if self.apk == Apk::Framed {
+            (APK_BODY, APK_LARGE)
+        } else {
+            (BODY, LARGE)
+        };
+        self.body
+            .len()
+            .checked_add(n)
+            .filter(|&size| size <= limit)
+            .ok_or(error)
     }
 
     fn headers(&mut self) -> Result<(), &'static str> {
@@ -68,6 +130,7 @@ impl Decoder {
         let mut persistent = version == Some("HTTP/1.1") && self.status == 200 && self.interim == 0;
         let mut allowed = false;
         let mut typed = false;
+        let mut duplicate_type = false;
         let mut content_range = None;
         let mut expose = false;
         let mut valid_names = true;
@@ -119,11 +182,9 @@ impl Decoder {
                 if self.total.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
                     return Err(INVALID);
                 }
-                let n = value.parse::<usize>().map_err(|_| INVALID)?;
-                if n > BODY {
-                    return Err(LARGE);
-                }
-                self.total = Some(n);
+                // Delay the bound until the final header. Content-Type can
+                // follow Content-Length; no payload allocation happens here.
+                self.total = Some(value.parse::<usize>().map_err(|_| INVALID)?);
             } else if key.eq_ignore_ascii_case("Location")
                 && matches!(self.status, 301 | 302 | 303 | 307 | 308)
             {
@@ -138,6 +199,7 @@ impl Decoder {
                 if typed && (self.origin.is_some() || self.range.is_some()) {
                     return Err(INVALID);
                 }
+                duplicate_type |= typed;
                 typed = true;
                 self.content_type = String::from(value);
             } else if key.eq_ignore_ascii_case("Content-Range") && self.status >= 200 {
@@ -185,6 +247,15 @@ impl Decoder {
         // the first byte of an unapproved body enters the decoder buffer.
         if self.origin.is_some() && !allowed {
             return Err(DENIED);
+        }
+        // A connection closed midway through an unframed response must
+        // never turn a partial transfer into a large install candidate.
+        if !duplicate_type && (chunked || self.total.is_some()) && self.permits_apk() {
+            self.apk = Apk::Framed;
+            self.policy.deny();
+        }
+        if let Some(length) = self.total {
+            self.body_end(length)?;
         }
         // Even when Content-Range is hidden by CORS, its interval must
         // match this request before any bytes can be consumed by a page.
@@ -262,9 +333,7 @@ impl Decoder {
                                 }
                                 let hex = core::str::from_utf8(digits).map_err(|_| INVALID)?;
                                 let n = usize::from_str_radix(hex, 16).map_err(|_| INVALID)?;
-                                if n > BODY - self.body.len() {
-                                    return Err(LARGE);
-                                }
+                                self.body_end(n)?;
                                 self.framing = if n == 0 {
                                     Framing::Trailers
                                 } else {
@@ -298,14 +367,32 @@ impl Decoder {
                         Framing::Chunk(remaining) => input.len().min(remaining),
                         _ => input.len(),
                     };
-                    if n > BODY - self.body.len() {
-                        return Err(LARGE);
-                    }
-                    if self
-                        .partial_length
-                        .is_some_and(|limit| self.body.len() + n > limit)
-                    {
+                    let end = self.body_end(n)?;
+                    if self.partial_length.is_some_and(|limit| end > limit) {
                         return Err(INVALID);
+                    }
+                    if self.apk == Apk::Framed && end > BODY {
+                        if self.body.len() <= BODY
+                            && !self
+                                .body
+                                .iter()
+                                .chain(&input[..n])
+                                .take(4)
+                                .copied()
+                                .eq(*b"PK\x03\x04")
+                        {
+                            return Err(INVALID);
+                        }
+                        // Once a real transfer crosses 2 MiB reserve the
+                        // known remaining length. For chunked bodies avoid
+                        // doubling an arbitrary receive buffer past 8 MiB.
+                        if self.body.capacity() < end {
+                            let target = self.total.unwrap_or_else(|| end.next_power_of_two());
+                            let extra = target.checked_sub(self.body.len()).ok_or(INVALID)?;
+                            self.body
+                                .try_reserve_exact(extra)
+                                .map_err(|_| "Недостаточно памяти для APK")?;
+                        }
                     }
                     self.body.extend_from_slice(&input[..n]);
                     input = &input[n..];
@@ -341,6 +428,104 @@ impl Decoder {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    const TYPE: &str = "Content-Type: application/vnd.android.package-archive";
+
+    fn navigation(path: &str) -> Decoder {
+        let mut decoder = Decoder::default();
+        decoder.browser_navigation(path);
+        decoder
+    }
+
+    #[test]
+    fn apk_budget_only_for_explicit_top_level_framed_responses() {
+        use alloc::format;
+        let size = BODY + 1;
+        let start = format!("HTTP/1.1 200 OK\r\nContent-Length: {size}\r\n");
+        let apk = format!("{start}{TYPE}\r\n\r\n");
+        assert_eq!(Decoder::default().feed(apk.as_bytes(), false), Err(LARGE));
+        let binary = format!("{start}Content-Type: Application/Octet-Stream; q=1\r\n\r\n");
+        assert_eq!(
+            navigation("/page?name=.apk").feed(binary.as_bytes(), false),
+            Err(LARGE)
+        );
+        assert_eq!(
+            navigation("/file.ApK?latest").feed(binary.as_bytes(), false),
+            Ok(false)
+        );
+        for bad in [
+            format!("{start}Content-Type: text/html\r\n\r\n"),
+            format!("{start}Content-Type: text/html\r\n{TYPE}\r\n\r\n"),
+            format!("{start}{TYPE}\r\nContent-Encoding: gzip\r\n\r\n"),
+            format!("HTTP/1.1 404 Missing\r\n{TYPE}\r\nContent-Length: {size}\r\n\r\n"),
+            format!("HTTP/1.1 103 Early Hints\r\n{TYPE}\r\n\r\n{start}\r\n"),
+        ] {
+            assert_eq!(
+                navigation("/file.apk").feed(bad.as_bytes(), false),
+                Err(LARGE)
+            );
+        }
+        let mut eof = navigation("/a.apk");
+        assert!(
+            !eof.feed(
+                format!("HTTP/1.1 200 OK\r\n{TYPE}\r\n\r\n").as_bytes(),
+                false
+            )
+            .unwrap()
+        );
+        assert_eq!(eof.feed(&vec![0; size], true), Err(LARGE));
+        let mut fake = navigation("/a.apk");
+        assert!(!fake.feed(apk.as_bytes(), false).unwrap());
+        assert_eq!(fake.feed(&vec![0; size], true), Err(INVALID));
+        let mut next = navigation("/file");
+        for chunk in apk.as_bytes().chunks(5) {
+            assert!(!next.feed(chunk, false).unwrap());
+        }
+        assert_eq!(next.body.capacity(), 0);
+        assert!(!next.feed(b"PK\x03\x04", false).unwrap());
+        assert!(next.feed(&vec![0; size - 4], true).unwrap());
+        assert_eq!(next.body.len(), size);
+    }
+
+    #[test]
+    fn apk_lengths_never_wrap_and_interrupted_downloads_do_not_complete() {
+        use alloc::format;
+        let start = format!("HTTP/1.1 200 OK\r\n{TYPE}\r\nContent-Length: ");
+        for size in [usize::MAX, APK_BODY + 1] {
+            let wire = format!("{start}{size}\r\n\r\n");
+            let mut d = navigation("/a.apk");
+            assert_eq!(d.feed(wire.as_bytes(), false), Err(APK_LARGE));
+            assert_eq!(d.body.capacity(), 0);
+        }
+        let mut interrupted = navigation("/a.apk");
+        let wire = format!("{start}{APK_BODY}\r\n\r\nPK\x03\x04");
+        assert_eq!(
+            interrupted.feed(wire.as_bytes(), true),
+            Err("Обрыв ответа HTTP")
+        );
+        let chunked = format!(
+            "HTTP/1.1 200 OK\r\n{TYPE}\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nPK\x03\x04\r\n"
+        );
+        for n in [usize::MAX, APK_BODY - 3] {
+            let mut d = navigation("/a.apk");
+            assert!(!d.feed(chunked.as_bytes(), false).unwrap());
+            assert_eq!(
+                d.feed(format!("{n:x}\r\n").as_bytes(), false),
+                Err(APK_LARGE)
+            );
+            assert_eq!(d.body.len(), 4);
+        }
+        let mut d = navigation("/a.apk");
+        let next = format!("{chunked}{:x}\r\n", APK_BODY - 4);
+        assert!(!d.feed(next.as_bytes(), false).unwrap());
+        assert!(!d.feed(&vec![0; APK_BODY - 4], false).unwrap());
+        assert_eq!(d.feed(b"\r\n0\r\n", true), Err("Обрыв ответа HTTP"));
+        let mut d = navigation("/a.apk");
+        assert!(!d.feed(next.as_bytes(), false).unwrap());
+        assert!(!d.feed(&vec![0; APK_BODY - 4], false).unwrap());
+        assert!(d.feed(b"\r\n0\r\n\r\n", true).unwrap());
+        assert_eq!(d.body.len(), APK_BODY);
+    }
 
     #[test]
     fn split_chunk_headers_extensions_trailers_and_binary() {

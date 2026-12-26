@@ -1,14 +1,15 @@
 //! Local static report of the manifest and limited header previews.
 //! No DEX program or shared library is loaded for execution.
-use orbita_apk::Info;
+use orbita_apk::{Info, Package};
 use std::{fs::File, io::Read, path::PathBuf};
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--review] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let manifest = first == "--manifest";
-    let path = PathBuf::from(if manifest {
+    let review = first == "--review";
+    let path = PathBuf::from(if manifest || review {
         args.next().ok_or(usage)?
     } else {
         first
@@ -20,12 +21,16 @@ fn main() -> Result<(), String> {
     let stat = file.metadata().map_err(|e| e.to_string())?;
     let limit = if manifest {
         256 * 1024
+    } else if review {
+        orbita_apk::MAX_APK
     } else {
         orbita_zip::MAX_INDEX
     };
     if !stat.is_file() || stat.len() > limit as u64 {
         return Err(if manifest {
             "select a binary AndroidManifest.xml of at most 256 KiB"
+        } else if review {
+            "select a local APK of at most 8 MiB"
         } else {
             "select a local APK of at most 64 MiB"
         }
@@ -37,6 +42,18 @@ fn main() -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if data.len() as u64 != stat.len() {
         return Err("the source changed during reading".into());
+    }
+    if review {
+        let package = Package::inspect(data).map_err(|e| e.describe(false))?;
+        println!("Reviewer {} · {} bytes", package.info().id, package.size());
+        match package.compatible() {
+            Ok(()) => println!("Compatible with this DEX interpreter. Not executed."),
+            Err(e) => println!("Installation unavailable · {}", e.describe(false)),
+        }
+        for row in &package.info().diagnostics {
+            println!("{}", row.text(false));
+        }
+        return Ok(());
     }
     let info = if manifest {
         Info::manifest(&data)
