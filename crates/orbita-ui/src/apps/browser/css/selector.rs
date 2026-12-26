@@ -1,13 +1,14 @@
 //! Right-to-left selectors indexed by their last compound. An invalid pseudo
 //! or combinator discards its selector, never broadens it to match all nodes.
 mod ordinal;
+pub(super) mod presence;
 mod relative;
 
 use ordinal::{Order, Ordinal};
 
 use super::{
     Viewport,
-    syntax::{boundary, split, unquote},
+    syntax::{boundary, hex_escape, split, unquote},
 };
 use crate::apps::browser::dom::Tree;
 use alloc::{boxed::Box, format, string::String, vec::Vec};
@@ -77,13 +78,9 @@ fn named(s: &mut &str) -> Option<String> {
     while let Some(c) = s.chars().next() {
         if c == '\\' {
             *s = &s[1..];
-            let count = s.bytes().take(6).take_while(u8::is_ascii_hexdigit).count();
-            if count > 0 {
-                key.push(char::from_u32(u32::from_str_radix(&s[..count], 16).ok()?)?);
-                *s = &s[count..];
-                if s.starts_with(' ') {
-                    *s = &s[1..];
-                }
+            if let Some((digits, span)) = hex_escape(s.as_bytes()) {
+                key.push(char::from_u32(u32::from_str_radix(&s[..digits], 16).ok()?)?);
+                *s = &s[span..];
             } else {
                 let ch = s.chars().next()?;
                 key.push(ch);

@@ -153,7 +153,9 @@ const IMPORT_RESERVE: usize = preload::HINTS;
 // remaining capacity across other tabs and direct navigation.
 const PARALLEL: usize = orbita_web::HTTP_SLOTS - 2;
 const TOTAL: usize = 8 * 1024 * 1024;
-const STYLES: usize = 768 * 1024;
+// The same document-wide budget includes every stylesheet and import.
+// Compiled rule, declaration and candidate counts remain independent.
+const STYLES: usize = TOTAL / 2;
 const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 const INLINE_BYTES: usize = 384 * 1024;
 const PAGE_PIXELS: usize = 1536 * 1024;

@@ -3,18 +3,37 @@
 
 use alloc::{borrow::Cow, string::String};
 
+/// A hexadecimal escape owns one following CSS whitespace character.
+/// Treat CRLF as one character whether scanning or decoding a name.
+pub(super) fn hex_escape(tail: &[u8]) -> Option<(usize, usize)> {
+    let digits = tail
+        .iter()
+        .take(6)
+        .take_while(|c| c.is_ascii_hexdigit())
+        .count();
+    if digits == 0 {
+        return None;
+    }
+    let extra = match &tail[digits..] {
+        [b'\r', b'\n', ..] => 2,
+        [b' ' | b'\t' | b'\r' | b'\n' | 0x0c, ..] => 1,
+        _ => 0,
+    };
+    Some((digits, digits + extra))
+}
+
 /// Prefix before the first requested delimiter at depth zero.
 pub(super) fn boundary(input: &str, delimiter: impl Fn(u8) -> bool) -> usize {
     let mut depth = 0u32;
     let mut quote = None;
-    let mut escaped = false;
+    let mut escaped_until = 0;
     for (i, c) in input.bytes().enumerate() {
-        if escaped {
-            escaped = false;
+        if i < escaped_until {
             continue;
         }
         if c == b'\\' {
-            escaped = true;
+            escaped_until =
+                i + 1 + hex_escape(&input.as_bytes()[i + 1..]).map_or(1, |(_, span)| span);
             continue;
         }
         if let Some(q) = quote {

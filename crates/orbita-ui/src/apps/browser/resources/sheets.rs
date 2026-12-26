@@ -172,6 +172,54 @@ mod tests {
     }
 
     #[test]
+    fn component_bundle_keeps_late_rules_across_dom_changes_and_rejects_overflow() {
+        let mut d = Document::html(
+            r#"<link rel="stylesheet" href="/app.css"><p class="actual">Hi</p>"#,
+            true,
+        )
+        .unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut d, PAGE, Preferences::default());
+        let request = r.queue.pop_front().unwrap();
+        let mut css =
+            ".unused button:hover{color:red;min-height:50px;display:inline-block}".repeat(55_000);
+        css.push_str(".next{width:75px}.old,.actual{width:68px}");
+        assert!(css.len() > 3_600_000 && css.len() <= super::super::STYLES);
+        let root = request.key;
+        send(
+            &mut r,
+            &mut d,
+            request,
+            "https://example.test/app.css",
+            &css,
+        );
+        r.publish_styles(&mut d);
+        assert_eq!(r.failures, 0);
+        assert_eq!(r.css_bytes, css.len());
+        assert_eq!(d.styles[&root].len(), css.len());
+        d.prepare(Viewport::default()).unwrap();
+        assert!(d.boxes.iter().any(|b| b.layout.size.width == length(68.)));
+        let node = d.tree.nodes.iter_mut().find(|n| n.tag == "p").unwrap();
+        node.attrs
+            .iter_mut()
+            .find(|(name, _)| name == "class")
+            .unwrap()
+            .1 = "next".into();
+        d.restyle(true);
+        d.prepare(Viewport::default()).unwrap();
+        assert!(d.boxes.iter().any(|b| b.layout.size.width == length(75.)));
+        assert!(!d.boxes.iter().any(|b| b.layout.size.width == length(68.)));
+
+        // A second sheet cannot consume the first allocation a second time.
+        let over = " ".repeat(super::super::STYLES - r.css_bytes + 1);
+        let new = Request::local(root, Role::Sheet, "https://example.test/app.css".into());
+        send(&mut r, &mut d, new, "https://example.test/app.css", &over);
+        assert_eq!(r.failures, 1);
+        assert_eq!(r.css_bytes, css.len());
+        assert_eq!(d.styles[&root].len(), css.len());
+    }
+
+    #[test]
     fn initial_css_holds_the_first_frame_while_imports_load_but_never_hides_it_again() {
         let mut d = Document::html(
             r#"<link rel="stylesheet" href="/a.css"><p>Hi</p><img src="/photo.png">"#,

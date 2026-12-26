@@ -129,7 +129,10 @@ impl Sheet {
             ..scope
         };
         for (ordinal, section) in sections(source).enumerate() {
-            if self.rules.len() >= STYLES || self.declarations.len() >= DECLARATIONS {
+            if self.rules.len() >= STYLES
+                || self.declarations.len() >= DECLARATIONS
+                || self.presence.as_ref().is_some_and(|p| p.exhausted())
+            {
                 return;
             }
             let (header, body) = match section {
@@ -227,16 +230,33 @@ impl Sheet {
     }
 
     fn publish(&mut self, selectors: &str, body: &str, scope: Scope<'_>) {
-        let Some(block) = self.block(body, scope.query) else {
-            return;
-        };
-        self.blocks[block].layer = scope.layer;
+        let mut shared = None;
         for selector in split(selectors, b',').take(LIST) {
             if self.rules.len() >= STYLES {
                 return;
             }
+            if self.presence.as_mut().is_some_and(|p| p.skip(selector)) {
+                continue;
+            }
             let Some(selector) = Selector::parse(selector) else {
                 continue;
+            };
+            if self
+                .presence
+                .as_ref()
+                .is_some_and(|p| !p.possible(&selector))
+            {
+                continue;
+            }
+            let block = if let Some(index) = shared {
+                index
+            } else {
+                let Some(index) = self.block(body, scope.query) else {
+                    return;
+                };
+                self.blocks[index].layer = scope.layer;
+                shared = Some(index);
+                index
             };
             self.dynamic |= selector.dynamic;
             self.index[selector.generated]

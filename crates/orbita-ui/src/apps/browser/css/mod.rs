@@ -21,7 +21,7 @@ pub(super) use values::Units;
 
 use super::dom::Tree;
 use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
-use selector::Selector;
+use selector::{Selector, presence::Presence};
 use syntax::{boundary, split, uncomment};
 
 pub(super) const GRID_TRACKS: usize = 32;
@@ -79,6 +79,7 @@ pub(super) struct Sheet {
     scope: u16,
     layers: layers::Layers,
     expanded: usize,
+    presence: Option<Presence>,
     origin: Option<orbita_web::Address>,
     normalized: usize,
     declarations: Vec<Declaration>,
@@ -238,6 +239,9 @@ impl Sheet {
         if !enabled {
             return sheet;
         }
+        // Keep room for the rules that can actually match a component.
+        // DOM edits call restyle, rebuilding this filter from the new tree.
+        sheet.presence = Presence::large(tree, external, imports);
         for n in &tree.nodes {
             let source = match n.tag.as_str() {
                 "style" if n.css_enabled() => &n.text,
@@ -269,6 +273,7 @@ impl Sheet {
             sheet.compile(&uncomment(source), query, nested);
             sheet.origin = None;
         }
+        sheet.presence = None;
         // Verified reading styles are not DOM nodes or addressable sheets.
         // Limit them to the light tree, even when a shadow style was last.
         if let Some(css) = user_style {
