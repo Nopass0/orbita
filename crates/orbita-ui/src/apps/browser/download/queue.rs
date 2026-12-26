@@ -1,9 +1,9 @@
-//! A native click may request a download, never a name on disk. One
+//! A native click requests a download. A separate Save writes it. One
 //! in-memory queue travels with each window library, separate in private
 //! mode. Retire all its HTTP tickets before dropping the last owner.
-use super::{Android, remote_label};
+use super::{Android, ArchiveName, names, remote_label};
 use crate::{
-    apps::browser::{MAX_DOCUMENT, Panel, Problem, Tab, forms, location, resources, save_download},
+    apps::browser::{MAX_DOCUMENT, Panel, Problem, Tab, forms, location, resources, save_response},
     system::{HttpProgress, SystemPort},
 };
 use alloc::{string::String, vec::Vec};
@@ -120,8 +120,8 @@ impl Job {
         if bytes.len() > MAX_DOCUMENT {
             return Err(Problem::Limit);
         }
-        let zip = bytes.starts_with(b"PK\x03\x04") || bytes.starts_with(b"PK\x05\x06");
-        let gz = bytes.len() >= 10 && bytes.starts_with(&[31, 139, 8]) && (bytes[3] & 0xe0) == 0;
+        let zip = names::zip(bytes);
+        let gz = names::gzip(bytes);
         match archive(&self.url).or_else(|| archive(url)) {
             Some(Archive::Wheel) if zip => Ok("whl"),
             Some(Archive::Zip) if zip => Ok("zip"),
@@ -299,10 +299,15 @@ impl Tab {
         i: usize,
         sys: &mut dyn SystemPort,
     ) -> Option<Result<String, String>> {
-        let State::Ready { bytes, ext } = &self.files.jobs.get(i)?.state else {
+        let job = self.files.jobs.get(i)?;
+        let State::Ready { bytes, ext } = &job.state else {
             return None;
         };
-        let result = save_download(sys, "Orbita", ext, bytes);
+        let archive = job
+            .label()
+            .and_then(|label| ArchiveName::parse(label, bytes))
+            .filter(|name| name.matches(ext));
+        let result = save_response(sys, "Orbita", ext, bytes, archive);
         if let Ok(path) = &result {
             self.track_download(sys, path);
             self.files.dismiss(i, sys);

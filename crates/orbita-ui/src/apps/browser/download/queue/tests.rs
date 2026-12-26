@@ -191,7 +191,7 @@ fn only_a_save_persists_bytes_and_the_private_list_never_leaks() {
     tab.files.jobs.push(Job { state, ..file });
     assert!(tab.downloads.is_empty());
     let path = tab.save_file(0, &mut sys).unwrap().unwrap();
-    assert!(path.starts_with("/home/user/Загрузки/Orbita-") && path.ends_with(".zip"));
+    assert_eq!(path, "/home/user/Загрузки/book.zip");
     assert_eq!(sys.read_file(&path).unwrap(), body);
     assert_eq!(tab.downloads, [path]);
     assert!(Tab::new(None, &mut sys).downloads.is_empty());

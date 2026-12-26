@@ -1,6 +1,8 @@
 //! Explicit file and Android download flow. Web content can supply bytes, never a
 //! path, package-manager operation, preselected confirmation or launch.
 mod controls;
+mod names;
+pub(super) use names::ArchiveName;
 mod queue;
 use super::{DOWNLOADS, Tab};
 use crate::{
@@ -61,7 +63,7 @@ impl Android {
     }
 }
 
-// A remote label is display-only. Do not show queries, directory names,
+// This label is for display. Do not show queries, directory names,
 // bidi overrides or misleading path separators in the download card.
 fn remote_label(url: &str) -> Option<&str> {
     let label = url.split(['?', '#']).next()?.rsplit('/').next()?;
@@ -80,6 +82,18 @@ impl super::Source {
     /// path with an opaque ID. Prefer a name that agrees with the actual
     /// download kind. Never retain the signed query or use it as a name.
     pub(super) fn set_download_name(&mut self, final_url: &str, requested: Option<&str>) {
+        // Prefer a readable package name over a redirect's opaque CDN id.
+        // Treat binary archives as passive data, never as install requests.
+        if matches!(self.kind, super::Media::Binary)
+            && let Some(label) = [Some(final_url), requested]
+                .into_iter()
+                .flatten()
+                .filter_map(remote_label)
+                .find(|s| ArchiveName::parse(s, &self.bytes).is_some())
+        {
+            self.display_name = Some(label.into());
+            return;
+        }
         let ext = match self.kind {
             super::Media::Android(_) => Some("apk"),
             super::Media::Binary if self.archive => Some("zip"),
@@ -250,6 +264,32 @@ mod tests {
         ] {
             assert_eq!(remote_label(path), None);
         }
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn direct_package_save_omits_search_and_keeps_mixed_case_collisions_intact() {
+        use crate::apps::browser::Problem;
+        use crate::system::DemoSystem;
+        let mut sys = DemoSystem::boxed();
+        let port = sys.as_mut();
+        let mut tab = Tab::new(None, port);
+        tab.history[0] = "https://files.example.org/b/pip-25.3-py3-none-any.whl?private=1#tail".into();
+        let body = b"PK\x03\x04sample";
+        assert_eq!(
+            tab.accept(body.to_vec(), "application/octet-stream"),
+            Err(Problem::Binary)
+        );
+        let first = format!("{DOWNLOADS}/Pip-25.3-py3-none-any.WHL");
+        port.mkdir(DOWNLOADS).unwrap();
+        port.write_file(&first, b"existing").unwrap();
+        let next = tab.save(port).unwrap();
+        assert_eq!(next, format!("{DOWNLOADS}/pip-25.3-py3-none-any (1).whl"));
+        assert_eq!(port.read_file(&first).unwrap(), b"existing");
+        assert_eq!(port.read_file(&next).unwrap(), body);
+        let another = tab.save(port).unwrap();
+        assert!(another.ends_with(" (2).whl"));
+        assert_eq!(tab.downloads, [next, another]);
     }
 
     #[cfg(feature = "system")]

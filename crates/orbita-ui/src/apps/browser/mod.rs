@@ -961,10 +961,12 @@ impl Tab {
             Media::Android(_) => "apk",
             Media::Preview(media) => media.extension,
         };
-        // Never use an untrusted URL or response header as a path. A unique
-        // generated name prevents overwriting a previous download. Saving an
-        // APK only writes its bytes, never opening the installer by itself.
-        let path = save_download(sys, "Orbita", ext, &source.bytes)?;
+        // Preserve package identifiers for passive archive formats. APKs and
+        // unrecognised payloads always get a generated name.
+        let archive = source.display_name.as_deref()
+            .filter(|_| matches!(source.kind, Media::Binary))
+            .and_then(|label| download::ArchiveName::parse(label, &source.bytes));
+        let path = save_response(sys, "Orbita", ext, &source.bytes, archive)?;
         source.saved = Some(path.clone());
         if let Media::Android(state) = &mut source.kind
             && let Some(saved) = download::Android::saved(&path)
@@ -997,17 +999,33 @@ impl Tab {
     }
 }
 
-// Only browser-owned static stems and extensions may cross this boundary.
+// Exported reports use static stems and extensions.
 fn save_download(
     sys: &mut dyn SystemPort,
     stem: &'static str,
     ext: &'static str,
     bytes: &[u8],
 ) -> Result<String, String> {
+    save_response(sys, stem, ext, bytes, None)
+}
+
+// The downloads directory and suffix always come from the browser. Check
+// every collision, including mixed case, before writing a single byte.
+fn save_response(
+    sys: &mut dyn SystemPort,
+    stem: &'static str,
+    ext: &'static str,
+    bytes: &[u8],
+    archive: Option<download::ArchiveName<'_>>,
+) -> Result<String, String> {
     sys.mkdir(DOWNLOADS)?;
     let entries = sys.list_dir(DOWNLOADS)?;
-    let name = (1..=entries.len() + 1)
-        .map(|n| format!("{stem}-{n}.{ext}"))
+    let candidate = |i| match archive {
+        Some(archive) => archive.leaf(i),
+        None => format!("{stem}-{}.{ext}", i + 1),
+    };
+    let name = (0..=entries.len())
+        .map(candidate)
         .find(|name| !entries.iter().any(|e| e.name.eq_ignore_ascii_case(name)))
         .ok_or_else(|| String::from("No available file name"))?;
     let path = format!("{DOWNLOADS}/{name}");

@@ -190,7 +190,7 @@ def visit(qmp, out, root, verifier, args, host):
             before = time.monotonic()
             key("ctrl", "s")
             _, _, _, persisted = actions(qmp, out, root, verifier, "saved")
-            content = persisted("Загрузки/Orbita-1.bin")
+            content = persisted("Загрузки/pip-25.3-py3-none-any.whl")
             checked = time.monotonic()
             digest = hashlib.sha256(content).hexdigest()
             if digest != WHEEL_SHA256 or len(content) != WHEEL_SIZE:
