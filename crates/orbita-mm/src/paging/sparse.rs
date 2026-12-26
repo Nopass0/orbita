@@ -484,6 +484,137 @@ mod tests {
     }
 
     #[test]
+    fn private_copy_preserves_bytes_and_rights_then_isolates_writes_and_teardown() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+        let parked = 11 * PAGE;
+        let dst = BASE + 7 * PAGE;
+        commit(&mut mem, parked, BASE, PAGE, 5, &frames(4)).unwrap();
+        commit(&mut mem, 0, dst, 2 * PAGE, 1, &frames(9)[4..]).unwrap();
+        let mut refs = Aliases::default();
+        assert_eq!(refs.private_count(&mem, 0, dst, 2 * PAGE), Some(0));
+        let mut freed = refs
+            .share_from(&mut mem, parked, 0, BASE, dst, PAGE)
+            .unwrap();
+        let from = leaf(&mem, parked, BASE).unwrap().1 & ADDR_MASK;
+        mem.frame_mut(from).unwrap()[ENTRIES - 1] = 42;
+        let before = leaf(&mem, 0, dst).unwrap().1;
+        let unshared = leaf(&mem, 0, dst + PAGE).unwrap().1;
+        assert_eq!(refs.private_count(&mem, 0, dst, 2 * PAGE), Some(1));
+        refs.private_copy(&mut mem, 0, dst, 2 * PAGE, &[10 * PAGE])
+            .unwrap();
+        assert_eq!(refs.extra(), 0);
+        assert_eq!(leaf(&mem, 0, dst + PAGE).unwrap().1, unshared);
+        let after = leaf(&mem, 0, dst).unwrap().1;
+        assert_eq!(before & !ADDR_MASK, after & !ADDR_MASK);
+        assert_eq!(after & ADDR_MASK, 10 * PAGE);
+        assert_eq!(mem.frame(from), mem.frame(10 * PAGE));
+        protect(&mut mem, 0, dst, PAGE, 3).unwrap();
+        mem.frame_mut(10 * PAGE).unwrap()[ENTRIES - 1] = 99;
+        assert_eq!(mem.frame(from).unwrap()[ENTRIES - 1], 42);
+        for root in [0, parked] {
+            detach(&mut mem, root).release(&mem, |f| {
+                if refs.release(f) {
+                    freed.push(f);
+                }
+            });
+        }
+        freed.sort_unstable();
+        assert_eq!(freed, frames(10));
+    }
+
+    #[test]
+    fn private_copy_requires_all_fresh_frames_and_every_leaf_read_only() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+        let mut refs = Aliases::default();
+        commit(&mut mem, 0, BASE, 4 * PAGE, 1, &frames(7)).unwrap();
+        let dst = BASE + 2 * PAGE;
+        refs.share(&mut mem, 0, 0, BASE, dst, 2 * PAGE).unwrap();
+        assert_eq!(refs.private_count(&mem, 0, dst, 2 * PAGE), Some(2));
+        let before = mem.0.clone();
+        for bad in [
+            &[][..],
+            &[8 * PAGE],
+            &[8 * PAGE, 0],
+            &[8 * PAGE, 8 * PAGE],
+            &[8 * PAGE, 9 * PAGE + 1],
+            &[8 * PAGE, 4 * PAGE],
+            &[8 * PAGE, 12 * PAGE],
+            &[8 * PAGE, 9 * PAGE, 10 * PAGE],
+        ] {
+            assert!(refs.private_copy(&mut mem, 0, dst, 2 * PAGE, bad).is_none());
+            assert_eq!(mem.0, before);
+            assert_eq!(refs.extra(), 2);
+        }
+        for (start, len) in [
+            (BASE - PAGE, PAGE),
+            (dst, 3 * PAGE),
+            (dst, LIMIT + PAGE),
+            (dst, 0),
+            (dst + 1, PAGE),
+            (dst, PAGE + 1),
+        ] {
+            assert!(refs.private_count(&mem, 0, start, len).is_none());
+        }
+        for prot in [0, 3] {
+            protect(&mut mem, 0, dst + PAGE, PAGE, prot).unwrap();
+            let before = mem.0.clone();
+            assert!(refs.private_count(&mem, 0, dst, 2 * PAGE).is_none());
+            assert!(
+                refs.private_copy(&mut mem, 0, dst, 2 * PAGE, &[8 * PAGE, 9 * PAGE])
+                    .is_none()
+            );
+            assert_eq!(mem.0, before);
+            assert_eq!(refs.extra(), 2);
+        }
+    }
+
+    #[test]
+    fn private_copy_of_repeated_local_aliases_retains_one_original() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 9]);
+        let mut refs = Aliases::default();
+        commit(&mut mem, 0, BASE, 3 * PAGE, 1, &frames(6)).unwrap();
+        mem.frame_mut(4 * PAGE).unwrap()[0] = 77;
+        for n in 1..3 {
+            refs.share(&mut mem, 0, 0, BASE, BASE + n * PAGE, PAGE)
+                .unwrap();
+        }
+        assert_eq!(refs.private_count(&mem, 0, BASE, 3 * PAGE), Some(2));
+        refs.private_copy(&mut mem, 0, BASE, 3 * PAGE, &[7 * PAGE, 8 * PAGE])
+            .unwrap();
+        let mut backing = [0; 3];
+        for (n, frame) in backing.iter_mut().enumerate() {
+            *frame = leaf(&mem, 0, BASE + n as u64 * PAGE).unwrap().1 & ADDR_MASK;
+            assert_eq!(mem.frame(*frame).unwrap()[0], 77);
+        }
+        backing.sort_unstable();
+        assert_eq!(backing, [4 * PAGE, 7 * PAGE, 8 * PAGE]);
+        assert_eq!(refs.extra(), 0);
+    }
+
+    #[test]
+    fn alias_ledger_reclaims_multiple_banks_and_unshared_neighbours() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 1029]);
+        let mut refs = Aliases::default();
+        commit(&mut mem, 0, BASE, LIMIT, 1, &frames(515)).unwrap();
+        commit(&mut mem, 0, BASE + LIMIT, LIMIT, 1, &frames(1028)[515..]).unwrap();
+        let mut freed = refs
+            .share(&mut mem, 0, 0, BASE, BASE + LIMIT, LIMIT)
+            .unwrap();
+        assert_eq!(refs.extra(), 512);
+        for at in [BASE, BASE + LIMIT] {
+            unmap(&mut mem, 0, at, LIMIT, |f| {
+                if refs.release(f) {
+                    freed.push(f);
+                }
+            })
+            .unwrap();
+            assert_eq!(refs.extra(), 0);
+        }
+        freed.sort_unstable();
+        assert_eq!(freed, frames(1028));
+    }
+
+    #[test]
     fn alias_validation_never_partially_replaces_a_destination() {
         let mut mem = Ram(vec![[0; ENTRIES]; 12]);
         let mut refs = Aliases::default();

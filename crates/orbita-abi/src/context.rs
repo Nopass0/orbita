@@ -45,6 +45,10 @@ pub const ALIAS: u64 = 7;
 /// destination. Both ranges must be user-accessible. A read-only source
 /// cannot back a writable target.
 pub const ALIAS_FROM: u64 = 8;
+/// Detach aliases in a readable, non-writable sparse range of the active
+/// context. Arguments are address, length and zero. Preserve all access
+/// bits and bytes. A failed request leaves all mappings unchanged.
+pub const PRIVATE_COPY: u64 = 9;
 /// Per-process inactive slots, numbered 1 through this inclusive bound.
 pub const PARKED_SPACES: usize = 7;
 

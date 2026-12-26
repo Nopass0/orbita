@@ -227,7 +227,9 @@ fn flush(root: u64) {
 /// Mutate up to one 2 MiB chunk of a single process. The root and its
 /// process state remain pinned on the BSP until the final TLB invalidation.
 pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
-    use orbita_abi::context::{ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PROTECT, RELEASE};
+    use orbita_abi::context::{
+        ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PRIVATE_COPY, PROTECT, RELEASE,
+    };
     const _: () = assert!(
         orbita_abi::context::MAP_BASE == sparse::BASE
             && orbita_abi::context::HIGH == sparse::END
@@ -416,6 +418,18 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
             })?;
             heap.sparse_frames += count;
             heap.root = root;
+        }
+        PRIVATE_COPY if prot == 0 => {
+            // Keep the root and its alias ledger pinned throughout planning,
+            // allocation and publication. Leaf count and rights stay fixed.
+            let mut ledger = heap.aliases.lock();
+            let count = ledger.private_count(&mem, root, addr, len)?;
+            if count == 0 {
+                return Some(());
+            }
+            with_fresh_frames(count, |frames| {
+                ledger.private_copy(&mut mem, root, addr, len, frames)
+            })?;
         }
         PROTECT => {
             let change = sparse::protect_with_flush(&mut mem, root, addr, len, prot)?;

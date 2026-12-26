@@ -87,14 +87,27 @@ pub unsafe fn alias_range(slot: u32, source: u64, target: u64, len: u64) -> bool
 ///
 /// # Safety
 /// The source and destination must be stopped contexts of this runtime.
-/// The caller checks that both mappings refer to the same shared file and
-/// offset and that the descriptor permits the target access. No outstanding
-/// Rust reference may refer to either range until the alias is released.
+/// The caller checks file identity, offset and access. For immutable file
+/// data, neither mapping may be writable. Before allowing any private
+/// mutation, detach the corresponding pages with [private_copy]. No live
+/// Rust reference may refer to either range while changing its mapping.
 pub unsafe fn alias_from(slot: u32, source: u64, target: u64, len: u64) -> bool {
     let Some(argument) = orbita_abi::context::alias_argument(source, slot) else {
         return false;
     };
     slot != 0 && call(nr::USER_PAGES, orbita_abi::context::ALIAS_FROM, target, len, argument) == 1
+}
+
+/// Make each page of a read-only sparse range private without changing its
+/// contents or rights. The aligned length must be in `4096..=MAP_CHUNK`.
+/// A single unshared page can be used to check support. False means no
+/// changes, including on older kernels or allocation failure.
+///
+/// # Safety
+/// The caller owns the stopped context and must have no live references,
+/// active stack or running code referring to the mapping being changed.
+pub unsafe fn private_copy(address: u64, len: u64) -> bool {
+    call(nr::USER_PAGES, orbita_abi::context::PRIVATE_COPY, address, len, 0) == 1
 }
 
 /// Exchange both sparse and fixed mappings with a private slot, initially empty.
