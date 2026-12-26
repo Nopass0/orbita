@@ -89,13 +89,17 @@ linter:
 
 aliases:
   vm: "cargo kernel --locked && cargo run --locked --release -p orbita-vm --features window -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --window --network"
+  vm-test: "cargo kernel --locked --features test-kit --target-dir target/orbita-vm-test && cargo run --locked --release -p orbita-vm --features window -- boot target/orbita-vm-test/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-test-5g.img --window --network"
+  vm-test-soft: "python scripts/vm_software.py desktop-test"
   vm-phone: "cargo kernel --locked --features phone --target-dir target/orbita-vm-phone && cargo run --locked --release -p orbita-vm --features window -- boot target/orbita-vm-phone/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-phone-5g.img --window --phone --network"
   runvm-soft: "python scripts/vm_software.py terminal"
   vm-soft: "python scripts/vm_software.py desktop"
   vm-phone-soft: "python scripts/vm_software.py phone"
   runvm: "cargo kernel --locked && cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal --network"
   setup: 'python scripts\build_budget.py -- python scripts\build-setup.py'
+  setup-test: 'python scripts\build_budget.py -- python scripts\build-setup.py --test-kit'
   live: 'python scripts\build_budget.py -- python scripts\build-live.py'
+  live-test: 'python scripts\build_budget.py -- python scripts\build-live.py --test-kit'
   vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 768 32 --network --accel=auto --resolution=1280x720"
   vm-offline: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"
   run: 'set "ORBITA_SKIP_BUILD=0" && scripts\qemu-run.cmd'

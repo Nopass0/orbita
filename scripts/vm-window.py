@@ -138,8 +138,11 @@ class Input:
 
 
 @contextmanager
-def private_display(work, out, scale, phone=False):
-    for tool in ("Xvfb", "xfwm4", "dbus-run-session", "xprop", "xwininfo", "import"):
+def private_display(work, out, scale, phone=False, *, manager=True):
+    tools = ("Xvfb", "xprop", "xwininfo", "import")
+    if manager:
+        tools += ("xfwm4", "dbus-run-session")
+    for tool in tools:
         if not shutil.which(tool):
             raise RuntimeError(f"{tool} is required")
     width, height = (1920, 1440) if phone else MONITORS[scale]
@@ -156,6 +159,14 @@ def private_display(work, out, scale, phone=False):
             for key in ("WAYLAND_DISPLAY", "SESSION_MANAGER", "DBUS_SESSION_BUS_ADDRESS",
                         "DESKTOP_AUTOSTART_ID"):
                 env.pop(key, None)
+            if not manager:
+                # A single-window boot test needs no host desktop session.
+                controls = Input(env["DISPLAY"])
+                try:
+                    yield controls, env
+                finally:
+                    controls.close(controls.display)
+                return
             cmd = ["dbus-run-session", "--", "xfwm4", "--compositor=off", "--sm-client-disable"]
             with (out / "wm.log").open("wb") as log:
                 wm = subprocess.Popen(cmd, env=env, start_new_session=True, stdout=log, stderr=log)

@@ -69,6 +69,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 [Чтение Markdown](docs/screenshots.md#dec26-markdown) ·
 [Два экрана UEFI](docs/screenshots.md#dec26-gop) ·
 [Тестовый комплект](docs/screenshots.md#dec26-testkit) ·
+[Примеры в Orbita VM](docs/screenshots.md#dec26-vmkit) ·
 [Загрузка APK из браузера](docs/screenshots.md#dec24-install) ·
 [Оформление телефона](docs/screenshots.md#dec24-63-lens) · [Браузер на двух экранах](docs/screenshots.md#dec24-browser-sites) ·
 [Телефон ARM64](docs/arm-phone.md) · [Датчики, камера, вход и запуск APK](docs/screenshots.md#dec24-handset-devices)

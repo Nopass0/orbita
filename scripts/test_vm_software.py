@@ -30,6 +30,18 @@ class SoftwareTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "CMake tools"):
                 configure_windows({"ProgramFiles": tmp, "ProgramFiles(x86)": tmp, "PATH": tmp})
 
+    def test_test_kit_uses_its_own_build_directory_and_disk(self):
+        kernel, run = commands("desktop-test")
+        self.assertEqual(kernel, ["cargo", "kernel", "--locked", "--features", "test-kit",
+                                  "--target-dir", "target/orbita-vm-test"])
+        self.assertIn("target/orbita-vm-test/x86_64-orbita-uefi/release/orbita-kernel.efi", run)
+        self.assertIn("target/orbita-vm-test-5g.img", run)
+        self.assertIn("software,window", run)
+        self.assertIn("--window", run)
+        self.assertIn("--network", run)
+        self.assertNotIn("--host-loopback", run)
+        self.assertNotIn("--phone", run)
+
     def test_launch_rebuilds_matching_kernel_and_separates_disks(self):
         for profile in ("terminal", "phone", "desktop"):
             kernel, run = commands(profile)

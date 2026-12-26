@@ -65,12 +65,14 @@ def configure_windows(env):
 def commands(profile):
     phone = profile == "phone"
     gui = profile != "terminal"
-    target = "target/orbita-vm-phone" if phone else "target"
+    feature, suffix = {"phone": ("phone", "-phone"),
+                       "desktop-test": ("test-kit", "-test")}.get(profile, ("", ""))
+    target = "target/orbita-vm" + suffix if feature else "target"
     build = ["cargo", "kernel", "--locked"]
-    if phone:
-        build += ["--features", "phone", "--target-dir", target]
+    if feature:
+        build += ["--features", feature, "--target-dir", target]
     features = "software,window" if gui else "software"
-    disk = "target/orbita-vm-phone-5g.img" if phone else "target/orbita-vm-5g.img"
+    disk = "target/orbita-vm" + suffix + "-5g.img"
     run = ["cargo", "run", "--locked", "--release", "-p", "orbita-vm",
            "--features", features, "--", "boot",
            f"{target}/x86_64-orbita-uefi/release/orbita-kernel.efi", disk,
@@ -82,7 +84,7 @@ def commands(profile):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("profile", choices=["terminal", "desktop", "phone"])
+    parser.add_argument("profile", choices=["terminal", "desktop", "phone", "desktop-test"])
     args = parser.parse_args()
     env = os.environ.copy()
     if os.name == "nt":
