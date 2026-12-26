@@ -436,7 +436,10 @@ impl Layout {
                                 .is_empty()
                         })
                     {
-                        if opacity > 0. && !item.disabled && doc.tree.nodes[item.node].tag == "video" {
+                        if opacity > 0.
+                            && !item.disabled
+                            && doc.tree.nodes[item.node].tag == "video"
+                        {
                             resources.visible_video = undrawn;
                         }
                         resources.show_live(doc.tree.nodes[item.node].key, true);
@@ -451,7 +454,8 @@ impl Layout {
                         d.cover,
                         !interactive || doc.tree.nodes[item.node].has("controls"),
                         doc.tree.nodes[item.node].has("loop"),
-                        doc.tree.nodes[item.node].tag == "video" && !doc.tree.nodes[item.node].has("disablepictureinpicture"),
+                        doc.tree.nodes[item.node].tag == "video"
+                            && !doc.tree.nodes[item.node].has("disablepictureinpicture"),
                     );
                 }
                 if let Some(held) = held {
@@ -534,12 +538,17 @@ impl Layout {
         text.size *= scale;
         text.line *= scale;
         text.tracking *= scale;
-        ui.p.text(
-            Vec2::new(r.x, r.y),
-            &text,
-            &span.content[f.range.clone()],
-            color,
-        );
+        if let Some(symbol) = style.symbol {
+            let size = text.size.min(r.h);
+            ui.icon(symbol, r.center_box(size, size), color);
+        } else {
+            ui.p.text(
+                Vec2::new(r.x, r.y),
+                &text,
+                &span.content[f.range.clone()],
+                color,
+            );
+        }
         ui.p.pop_opacity();
     }
 }

@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec26-browser-css"></a>
+
+## 26 декабря 2026 года · Резервная страница PyPI
+
+| ПК | Телефон |
+|---|---|
+| ![Заголовок Requests и ссылки на ПК](media/orbita-dec26-desktop-browser-css.webp) | ![Пиктограммы и навигация на телефоне](media/orbita-dec26-phone-browser-css.webp) |
+
+`scripts/qemu-web.py --pypi` загружает настоящие HTML и CSS страницы
+Requests через временный HTTP-сервер. На втором снимке добавлен `--phone`.
+В обоих гостях отключены скрипты и изображения. Жёлтое предупреждение
+приходит из разметки `noscript` сайта.
+
 <a id="dec26-apk-web"></a>
 
 ### Android WebView в госте

@@ -6,7 +6,7 @@ mod generated;
 
 use super::{
     Problem,
-    css::{Computed, Decoration, Ink, Sheet, Units, Viewport},
+    css::{Computed, Decoration, Flow, Ink, Marker, Sheet, Units, Viewport},
     dom::{Node, Tree},
 };
 use crate::{gfx::Paint, tokens::text};
@@ -85,15 +85,20 @@ impl Document {
     }
 
     pub fn html(input: &str, use_css: bool) -> Result<Self, Problem> {
-        Self::html_styled(input, use_css, None)
+        Self::html_styled(input, use_css, false, None)
     }
 
     pub fn html_styled(
         input: &str,
         use_css: bool,
+        scripts: bool,
         user_style: Option<alloc::sync::Arc<str>>,
     ) -> Result<Self, Problem> {
-        let tree = Tree::parse(input)?;
+        let tree = if scripts {
+            Tree::with_scripts(input, true)?
+        } else {
+            Tree::parse(input)?
+        };
         let mut document = Self {
             title: tree.title(),
             user_style,
@@ -256,6 +261,44 @@ impl Output<'_> {
         Ok(at)
     }
 
+    /// A block made exclusively of inline boxes or parallel floats
+    /// forms wrapping rows. Mixed paragraph-and-float layouts retain the
+    /// block fallback until the line breaker can reserve exclusion areas.
+    fn row(&mut self, parent: usize) {
+        use taffy::prelude::{AlignItems, FlexDirection, FlexWrap, JustifyContent};
+        let first = parent + 1;
+        if self.boxes[parent].layout.display != Display::Block || first == self.boxes.len() {
+            return;
+        }
+        let flow = self.boxes[first].decor.flow;
+        if flow == Flow::Block {
+            return;
+        }
+        let mut i = first;
+        while i < self.boxes.len() {
+            let child = &self.boxes[i];
+            if child.decor.flow != flow {
+                return;
+            }
+            i = child.end;
+        }
+        let owner = &mut self.boxes[parent];
+        owner.layout.display = Display::Flex;
+        owner.layout.flex_wrap = FlexWrap::Wrap;
+        owner.layout.align_items = AlignItems::START;
+        if flow == Flow::FloatEnd {
+            owner.layout.flex_direction = FlexDirection::RowReverse;
+        } else if flow == Flow::InlineBox {
+            owner.layout.justify_content = if owner.ink.align == 1. {
+                JustifyContent::FLEX_END
+            } else if owner.ink.align == 0.5 {
+                JustifyContent::CENTER
+            } else {
+                JustifyContent::FLEX_START
+            };
+        }
+    }
+
     fn drop_space(&mut self, parent: usize) {
         if self
             .spans
@@ -383,6 +426,7 @@ impl Output<'_> {
                 if frame.own {
                     self.drop_space(frame.parent);
                     self.boxes[frame.parent].end = self.boxes.len();
+                    self.row(frame.parent);
                 }
                 css.pop(frame.vars);
             }
@@ -404,7 +448,7 @@ impl Output<'_> {
             };
             let mut style = Computed::initial(n, i, inherited, u);
             let vars = css.apply(t, i, |k, v| style.apply(k, v, inherited, root, view));
-            if style.hidden || style.layout.display == Display::None {
+            if style.hidden || style.clipped || style.layout.display == Display::None {
                 css.pop(vars);
                 i = n.end;
                 continue;
@@ -448,6 +492,16 @@ impl Output<'_> {
                 .boxes
                 .get(parent)
                 .is_some_and(|b| matches!(b.layout.display, Display::Flex | Display::Grid));
+            // A single glyph from an icon font participates in its text
+            // run. A separate block here would force the label to a new line.
+            if style.ink.symbol_font && n.end == i + 1 && style.layout.display == Display::Block {
+                style.inline = true;
+            }
+            if style.decor.flow != Flow::Block {
+                style.inline = false;
+            } else if style.inline_box && !style.inline {
+                style.decor.flow = Flow::InlineBox;
+            }
             let own = !style.contents
                 && (!style.inline
                     || grouped
@@ -459,6 +513,11 @@ impl Output<'_> {
                             | super::css::Placement::Sticky
                     ));
             let mut ink = style.ink;
+            if !own {
+                // Text alignment belongs to the line container. An inline
+                // icon with text-align:center must not center its label.
+                ink.align = inherited.align;
+            }
             if !own && let Some(Paint::Solid(background)) = style.decor.fill {
                 ink.background = Some(background);
             }
@@ -489,14 +548,25 @@ impl Output<'_> {
             } else {
                 parent
             };
-            if n.tag == "li" {
-                let label = if t.nodes[n.parent].tag == "ol" {
-                    let start = t.nodes[n.parent].get("start").parse::<i32>().unwrap_or(1);
-                    format!("{}. ", i64::from(start) + n.position as i64 - 1)
-                } else {
-                    String::from("• ")
+            if style.list_item {
+                let label = match ink.marker {
+                    Marker::Decimal => {
+                        let start = t.nodes[n.parent].get("start").parse::<i32>().unwrap_or(1);
+                        let value = n
+                            .get("value")
+                            .parse::<i32>()
+                            .map(i64::from)
+                            .unwrap_or(i64::from(start) + n.position as i64 - 1);
+                        format!("{value}. ")
+                    }
+                    Marker::Disc => String::from("• "),
+                    Marker::Circle => String::from("◦ "),
+                    Marker::Square => String::from("▪ "),
+                    Marker::None => String::new(),
                 };
-                self.text(element, &label, ink, false)?;
+                if !label.is_empty() {
+                    self.text(element, &label, ink, false)?;
+                }
             }
             if n.tag == "xmp" {
                 self.text(element, &n.text, ink, true)?;
@@ -546,6 +616,42 @@ fn intrinsic(n: &Node, s: &mut Style, natural: Option<(usize, usize)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn noscript_fallback_sheet_and_body_depend_on_script_policy() {
+        let html = r#"<head><noscript><link href="/off.css" rel=stylesheet></noscript></head><body>
+            <noscript><h1>Fallback</h1></noscript><main>Actual</main></body>"#;
+        for scripting in [true, false] {
+            let doc = Document::html_styled(html, true, scripting, None).unwrap();
+            assert_ne!(doc.tree.nodes.iter().any(|n| n.tag == "link"), scripting);
+            assert_ne!(doc.spans.iter().any(|s| s.content == "Fallback"), scripting);
+            assert!(doc.spans.iter().any(|s| s.content == "Actual"));
+        }
+    }
+
+    #[test]
+    fn floated_navigation_wraps_on_desktop_and_stacks_on_phone() {
+        let mut d = Document::html(
+            r#"<style>li {float:left} ul {list-style:none}
+            @media (max-width:600px){li{float:none}}</style>
+            <ul><li>One</li><li>Two</li></ul>"#,
+            true,
+        )
+        .unwrap();
+        for (width, expected) in [(850., Display::Flex), (390., Display::Block)] {
+            d.prepare(Viewport {
+                width,
+                ..Viewport::default()
+            })
+            .unwrap();
+            let list = d
+                .boxes
+                .iter()
+                .find(|b| d.tree.nodes[b.node].tag == "ul")
+                .unwrap();
+            assert_eq!(list.layout.display, expected);
+        }
+    }
+
     #[test]
     fn reuses_rules_on_resize_and_updates_visible_spans() {
         let mut d=Document::html("<main><a href='x'>A</a><p>B <em>C</em></p></main><style>@media (max-width:480px) {p{display:none}}</style>",true).unwrap();

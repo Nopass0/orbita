@@ -507,7 +507,11 @@ impl Tree {
         )
     }
 
-    pub fn parse(mut input: &str) -> Result<Self, Problem> {
+    pub fn parse(input: &str) -> Result<Self, Problem> {
+        Self::with_scripts(input, false)
+    }
+
+    pub fn with_scripts(mut input: &str, scripts: bool) -> Result<Self, Problem> {
         if input.len() > MAX_DOCUMENT {
             return Err(Problem::Limit);
         }
@@ -580,7 +584,13 @@ impl Tree {
                 b.body()?;
             }
             b.implied(&tag);
-            let text = if tag == "template" {
+            // With scripting enabled, fallback markup is inert raw text.
+            // Do not enqueue fallback stylesheets, images, or nested scripts.
+            let fallback = scripts && tag == "noscript";
+            let text = if fallback {
+                raw_text(&mut input, &tag);
+                String::new()
+            } else if tag == "template" {
                 template_text(&mut input, &mut events)?.into()
             } else if raw(&tag) {
                 let raw = raw_text(&mut input, &tag);
@@ -592,7 +602,7 @@ impl Tree {
             } else {
                 String::new()
             };
-            let open = !void(&tag) && !raw(&tag) && !token.ends_with('/');
+            let open = !fallback && !void(&tag) && !raw(&tag) && !token.ends_with('/');
             b.add(
                 Node {
                     tag,

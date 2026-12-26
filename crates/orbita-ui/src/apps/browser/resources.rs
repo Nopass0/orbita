@@ -335,6 +335,7 @@ pub(super) struct Resources {
     pub failures: usize,
     used: usize,
     css_bytes: usize,
+    pending_style_since: Option<u64>,
     style_count: u32,
     style_encodings: BTreeMap<u32, Charset>,
     script_bytes: usize,
@@ -644,7 +645,11 @@ impl Resources {
                 // A new URL reusing the same DOM node needs its own activation.
                 self.pip = None;
             }
-            if self.fullscreen.as_ref().is_some_and(|video| !self.seen.contains_key(&(Role::Movie, video.key))) {
+            if self
+                .fullscreen
+                .as_ref()
+                .is_some_and(|video| !self.seen.contains_key(&(Role::Movie, video.key)))
+            {
                 self.fullscreen = None;
                 self.visible_video = None;
             }
@@ -809,6 +814,26 @@ impl Resources {
             || self.playlist.as_ref().is_some_and(Playlist::indexing)
     }
 
+    // A page can have dozens of linked styles. Recompiling every preceding
+    // sheet, rebuilding the layout and painting once per response quickly
+    // becomes quadratic. Batch nearby arrivals without waiting indefinitely
+    // for a slow stylesheet or a nested import. Failure also ends the batch.
+    fn publish_styles(&mut self, doc: &mut Document) {
+        let Some(started) = self.pending_style_since else {
+            return;
+        };
+        let pending = self
+            .queue
+            .iter()
+            .chain(self.loading.iter().map(|r| &r.request))
+            .chain(self.verifying.iter().map(|r| &r.request))
+            .any(|r| matches!(r.role, Role::Sheet | Role::StyleImport));
+        if !pending || self.now.saturating_sub(started) >= 300 {
+            self.pending_style_since = None;
+            doc.restyle(true);
+        }
+    }
+
     pub fn blocking(&self) -> bool {
         self.queue
             .iter()
@@ -820,6 +845,7 @@ impl Resources {
     /// A setting change revokes the queued and in-flight work it owns.
     /// Keep unrelated network tickets, sources and script state alive.
     pub fn restrict(&mut self, sys: &mut dyn SystemPort, prefs: Preferences) {
+        self.pending_style_since = None;
         self.external = prefs.external;
         self.revoke_fetches(prefs.external, prefs.scripts);
         let allowed = |role: Role| match role {
@@ -1133,7 +1159,8 @@ impl Resources {
                         doc.styles.insert(key, text);
                     }
                     self.queue.make_contiguous().sort_by_key(|q| q.role);
-                    doc.restyle(true);
+                    self.pending_style_since.get_or_insert(self.now);
+                    self.publish_styles(doc);
                     return;
                 }
             }
@@ -1461,6 +1488,7 @@ impl Resources {
                 }
             }
         }
+        self.publish_styles(doc);
         true
     }
 }

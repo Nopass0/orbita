@@ -30,6 +30,7 @@ ENTRY = {"github": "/rust-lang/rust", "pypi": "/project/requests/"}
 PAIRS = {"both": ("youtube", "twitch"), "developer": ("github", "pypi", "crates")}
 TEST = "apps::browser::integration::compat::static_replay"
 CAP = 2 * 1024 * 1024
+VIEWS = ((1100, 700), (390, 810), (930, 390))
 
 
 class NoRedirect(request.HTTPRedirectHandler):
@@ -152,7 +153,29 @@ def exception_text(exc):
     return str(exc)[:160]
 
 
-def replay(name, mobile, binary):
+def save_views(source, output, name, mobile):
+    """Keep only the three native raster outputs, never the fetched source."""
+    profile = "mobile" if mobile else "desktop"
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output, prefix=".web-paint-") as stage:
+        prepared = []
+        for width, height in VIEWS:
+            raster = source / f"page-{width}x{height}.ppm"
+            header = f"P6\n{width} {height}\n255\n".encode("ascii")
+            if raster.stat().st_size != len(header) + 3 * width * height:
+                raise ValueError(f"unexpected image size in {raster.name}")
+            data = raster.read_bytes()
+            if not data.startswith(header):
+                raise ValueError(f"unexpected image header in {raster.name}")
+            path = Path(stage) / f"{name}-{profile}-{width}x{height}.ppm"
+            path.write_bytes(data)
+            prepared.append(path)
+        for path in prepared:
+            path.replace(output / path.name)
+            print(f"Saved {output / path.name}")
+
+
+def replay(name, mobile, binary, paint=None):
     args = ([str(binary.resolve())] if binary else
             ["cargo", "test", "--locked", "-p", "orbita-ui", "--lib", "--"])
     with tempfile.TemporaryDirectory(prefix="orbita-web-") as root:
@@ -163,6 +186,8 @@ def replay(name, mobile, binary):
             urls.append(url)
         (target / "urls.json").write_text(json.dumps(urls))
         env = dict(os.environ, ORBITA_STATIC_SITE=str(target))
+        if paint is not None:
+            env["ORBITA_STATIC_PAINT"] = "1"
         env.setdefault("CARGO_BUILD_JOBS", "1")
         env.setdefault("CARGO_INCREMENTAL", "0")
         result = subprocess.run(args + ["--exact", TEST, "--ignored", "--nocapture"],
@@ -172,6 +197,8 @@ def replay(name, mobile, binary):
         if result.returncode == 0 and "test result: ok. 1 passed;" not in result.stdout:
             print("No static replay test in this build", file=sys.stderr)
             return False
+        if result.returncode == 0 and paint is not None:
+            save_views(target, paint, name, mobile)
         return result.returncode == 0
 
 
@@ -180,6 +207,8 @@ def main():
     parser.add_argument("--public", choices=(*TARGETS, *PAIRS),
                         help="opt in to public HTTPS using the configured network")
     parser.add_argument("--binary", type=Path, help="existing orbita-ui test executable")
+    parser.add_argument("--paint", type=Path, metavar="DIR",
+                        help="save native PPM renders at three viewport sizes for each profile")
     args = parser.parse_args()
     targets = PAIRS.get(args.public, (args.public or "fixture",))
     passed = True
@@ -188,7 +217,7 @@ def main():
             profile = "mobile" if mobile else "desktop"
             print(f"Static layout only, {name} ({profile})", flush=True)
             try:
-                passed &= replay(name, mobile, args.binary)
+                passed &= replay(name, mobile, args.binary, args.paint)
             except (ValueError, OSError) as exc:
                 print(f"  unavailable: {exception_text(exc)}", flush=True)
                 passed = False

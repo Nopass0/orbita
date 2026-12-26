@@ -109,6 +109,81 @@ fn static_replay() {
         );
         blank &= layout.fragments.is_empty();
     }
+    if env::var_os("ORBITA_STATIC_PAINT").is_some() {
+        for (width, height, touch) in [(1100, 700, false), (390, 810, true), (930, 390, true)] {
+            ui.touch = touch;
+            ui.begin(&FrameInput {
+                width,
+                height,
+                time: 0.1,
+                scale: 1.,
+                ..Default::default()
+            });
+            tab.page(
+                &mut AppCx {
+                    ui: &mut ui,
+                    sys: &mut sys,
+                    stats: &Stats::default(),
+                    settings: &mut Settings::default(),
+                    requests: &mut Vec::new(),
+                    focused: true,
+                    wid: 10,
+                },
+                Rect::new(0., 0., width as f32, height as f32),
+                None,
+            );
+            ui.end();
+            assert!(tab.problem.is_none());
+            ui.p.end_frame();
+            let (frame, atlas) = ui.p.frame_and_atlas();
+            let mut renderer = crate::gfx::soft::SoftRenderer::new(width, height);
+            let mut target = vec![0u32; (width * height) as usize];
+            renderer.render(frame, atlas, &mut target, width as usize);
+            let mut ppm = alloc::format!("P6\n{width} {height}\n255\n").into_bytes();
+            for color in target {
+                ppm.extend_from_slice(&color.to_be_bytes()[1..]);
+            }
+            fs::write(root.join(alloc::format!("page-{width}x{height}.ppm")), ppm).unwrap();
+            let icons = tab
+                .document
+                .spans
+                .iter()
+                .filter(|s| s.style.symbol.is_some())
+                .count();
+            let unknown = tab
+                .document
+                .spans
+                .iter()
+                .filter(|s| {
+                    s.style.symbol.is_none()
+                        && s.content
+                            .chars()
+                            .any(|ch| (0xE000..=0xF8FF).contains(&(ch as u32)))
+                })
+                .count();
+            for span in tab
+                .document
+                .spans
+                .iter()
+                .filter(|s| {
+                    s.style.symbol.is_none()
+                        && s.content
+                            .chars()
+                            .any(|ch| (0xE000..=0xF8FF).contains(&(ch as u32)))
+                })
+                .take(8)
+            {
+                std::println!(
+                    "Unresolved glyph U+{:04X}, symbol family = {}",
+                    span.content.chars().next().unwrap() as u32,
+                    span.style.symbol_font
+                );
+            }
+            std::println!(
+                "raster {width} x {height}, {icons} icons, {unknown} private characters without a fallback"
+            );
+        }
+    }
     tab.cancel(&mut sys);
     assert!(
         !blank,

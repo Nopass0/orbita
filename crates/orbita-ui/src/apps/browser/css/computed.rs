@@ -14,6 +14,16 @@ use crate::{
 };
 use taffy::{prelude::*, style::Overflow};
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Marker {
+    #[default]
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+    None,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct Ink {
     pub text: TextStyle,
@@ -30,6 +40,9 @@ pub(crate) struct Ink {
     pub opacity: f32,
     pub local_alpha: f32,
     pub target: usize,
+    pub marker: Marker,
+    pub symbol_font: bool,
+    pub symbol: Option<crate::icons::Icon>,
 }
 
 impl Default for Ink {
@@ -49,6 +62,9 @@ impl Default for Ink {
             opacity: 1.,
             local_alpha: 1.,
             target: 0,
+            marker: Marker::default(),
+            symbol_font: false,
+            symbol: None,
         }
     }
 }
@@ -61,6 +77,15 @@ pub(crate) enum Placement {
     Absolute,
     Fixed,
     Sticky,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) enum Flow {
+    #[default]
+    Block,
+    InlineBox,
+    FloatStart,
+    FloatEnd,
 }
 
 #[derive(Default, Clone, Copy, PartialEq)]
@@ -76,6 +101,7 @@ pub(crate) struct Decoration {
     pub round: f32,
     pub shadow: Option<Shadow>,
     pub clip: bool,
+    pub flow: Flow,
     pub cover: bool,
     pub translate: [f32; 2],
     pub relative: [f32; 2],
@@ -93,6 +119,9 @@ pub(crate) struct Computed {
     pub background: super::background::Background,
     pub(super) animation: animation::Specs,
     pub inline: bool,
+    pub list_item: bool,
+    pub inline_box: bool,
+    pub clipped: bool,
     pub hidden: bool,
     pub contents: bool,
     pub disabled: bool,
@@ -173,6 +202,11 @@ impl Computed {
         let tag = n.tag.as_str();
         let mut ink = parent;
         ink.target = index;
+        ink.marker = match tag {
+            "ol" => Marker::Decimal,
+            "ul" | "menu" => Marker::Disc,
+            _ => parent.marker,
+        };
         ink.local_alpha = 1.;
         let mut layout = Style {
             display: Display::Block,
@@ -288,6 +322,9 @@ impl Computed {
             animation: Default::default(),
             background: Default::default(),
             inline,
+            list_item: tag == "li",
+            inline_box: false,
+            clipped: false,
             hidden,
             contents: false,
             disabled: n.has("disabled"),
@@ -302,6 +339,9 @@ impl Computed {
             animation: Default::default(),
             background: Default::default(),
             inline: false,
+            list_item: false,
+            inline_box: false,
+            clipped: false,
             hidden: false,
             contents: false,
             disabled: false,
@@ -331,6 +371,8 @@ impl Computed {
         }
         match key {
             "display" => {
+                self.list_item = raw == "list-item";
+                self.inline_box = matches!(raw, "inline-block" | "inline-flex" | "inline-grid");
                 self.contents = raw == "contents";
                 self.inline = matches!(raw, "inline" | "contents");
                 s.display = match raw {
@@ -364,7 +406,39 @@ impl Computed {
                     set_size(text, n);
                 }
             }
+            "float" => {
+                d.flow = match raw {
+                    "left" | "inline-start" => Flow::FloatStart,
+                    "right" | "inline-end" => Flow::FloatEnd,
+                    "none" | "initial" | "unset" => Flow::Block,
+                    _ => d.flow,
+                }
+            }
+            "clip-path" => {
+                self.clipped = matches!(
+                    raw,
+                    "inset(50%)" | "inset(100%)" | "circle(0)" | "circle(0%)"
+                );
+            }
+            "list-style-type" | "list-style" => {
+                for name in raw.split_ascii_whitespace() {
+                    text.marker = match name {
+                        "none" => Marker::None,
+                        "disc" | "initial" => Marker::Disc,
+                        "circle" => Marker::Circle,
+                        "square" => Marker::Square,
+                        "decimal" => Marker::Decimal,
+                        "inherit" | "unset" => parent.marker,
+                        _ => continue,
+                    };
+                    break;
+                }
+            }
             "font-family" => {
+                text.symbol_font = raw
+                    .as_bytes()
+                    .windows(12)
+                    .any(|part| part.eq_ignore_ascii_case(b"font awesome"));
                 text.text.face = font(
                     weight(text.text.face),
                     raw.contains("mono") || raw.contains("Courier"),

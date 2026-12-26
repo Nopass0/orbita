@@ -517,6 +517,7 @@ impl Tab {
             Media::Html => Document::html_styled(
                 &text,
                 self.prefs.css,
+                self.prefs.scripts,
                 if self.private {
                     None
                 } else {

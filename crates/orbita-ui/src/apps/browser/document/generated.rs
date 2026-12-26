@@ -93,6 +93,55 @@ fn content(node: &Node, mut raw: &str) -> Option<String> {
     None
 }
 
+/// Private-use codepoints have no universal meaning. Resolve them only
+/// when the computed family is Font Awesome. Use the system icon palette
+/// so a web page cannot install a font into the shell or draw outside its run.
+fn pictogram(text: &str) -> Option<crate::icons::Icon> {
+    use crate::icons::Icon::*;
+    let mut chars = text.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    Some(match ch as u32 {
+        0xf002 => ISearch,
+        0xf004 => IHeart,
+        0xf005 => IStar,
+        0xf007 => IUser,
+        0xf00c | 0xf058 => ICheck,
+        0xf00d | 0xf057 | 0xf05e => IClose,
+        0xf015 => IHome,
+        0xf019 | 0xf358 => IDownload,
+        0xf022 | 0xf0c9 | 0xf03a => IList,
+        0xf023 => ILock,
+        0xf024 => IFlag,
+        0xf02d => IBook,
+        0xf040 => IPencil,
+        0xf04b | 0xf144 => IPlay,
+        0xf053 => IChevL,
+        0xf054 => IChevR,
+        0xf055 | 0xf067 => IPlus,
+        0xf056 | 0xf068 => IMinus,
+        0xf05a | 0xf06a | 0xf071 => IInfo,
+        0xf06e => IEye,
+        0xf073 | 0xf133 => ICalendar,
+        0xf077 => IChevU,
+        0xf078 => IChevD,
+        0xf08e | 0xf35d => IOpenExternal,
+        0xe13c | 0xf09b | 0xf0c3 | 0xf126 | 0xf1c9 => ICode,
+        0xf09e => ISignal,
+        0xf0ac | 0xf1ab => IGlobe,
+        0xf0c1 => ILink,
+        0xf0c5 => ICopy,
+        0xf11c => IKeypad,
+        0xf15b => IFile,
+        0xf1b2 => IArchive,
+        0xf1da => IHistory,
+        0xf3ed | 0xf577 => IShield,
+        _ => return None,
+    })
+}
+
 impl Output<'_> {
     pub(super) fn generated(
         &mut self,
@@ -131,7 +180,7 @@ impl Output<'_> {
         });
         css.pop(vars);
         let Some(text) = text else { return Ok(()) };
-        if style.hidden || style.layout.display == Display::None {
+        if style.hidden || style.clipped || style.layout.display == Display::None {
             return Ok(());
         }
         let grouped = self
@@ -149,6 +198,9 @@ impl Output<'_> {
                         | super::super::css::Placement::Sticky
                 ));
         let mut ink = style.ink;
+        if ink.symbol_font {
+            ink.symbol = pictogram(&text);
+        }
         if !block {
             if let Some(Paint::Solid(color)) = style.decor.fill {
                 ink.background = Some(color)
@@ -189,6 +241,34 @@ mod tests {
             .iter()
             .map(|s| s.content.as_str())
             .collect::<String>()
+    }
+
+    #[test]
+    fn icon_font_fallback_uses_the_effective_family_and_keeps_adjacent_text_inline() {
+        let d = Document::html(r#"<style>
+            i {--family:"Font Awesome 7 Free";display:inline-block;font-family:var(--family);--icon:"\f002"}
+            i:before {content:var(--icon)}
+            b:before {content:"\f002"}
+            </style><p><i></i>Search</p><b></b>"#, true).unwrap();
+        assert_eq!(d.spans.len(), 3);
+        assert_eq!(d.spans[0].style.symbol, Some(crate::icons::Icon::ISearch));
+        assert_eq!(d.spans[1].content, "Search");
+        assert!(d.spans[1].break_before.is_none());
+        assert_eq!(d.spans[2].style.symbol, None);
+    }
+
+    #[test]
+    fn list_markers_follow_inheritance_and_display() {
+        let d = Document::html(
+            r#"<style>
+            nav ul {list-style-type:none}
+            li.box {display:block} li.special {list-style:disc inside}
+            </style><nav><ul><li>A</li><li>B</li><li class="special">C</li></ul></nav>
+            <ol start=6><li>D</li><li class=box>E</li><li value=10>F</li></ol>"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(words(&d).replace(' ', ""), "AB•C6.DE10.F");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 """Network-free tests for the public HTML and CSS collector."""
 import runpy
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -77,6 +78,25 @@ class Collector(unittest.TestCase):
                                 (body, b'@import "more.css"')):
             with self.assertRaises(RuntimeError):
                 collect(document, sheet)
+
+    def test_paint_exports_only_completed_rasters_and_separates_user_agents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            output = source / "frames"
+            (source / "0").write_text("HTML must remain temporary")
+            with mock.patch.dict(compat["save_views"].__globals__, {"VIEWS": [(2, 1), (3, 1)]}):
+                (source / "page-2x1.ppm").write_bytes(b"P6\n2 1\n255\nabcdef")
+                (source / "page-3x1.ppm").write_bytes(b"P6\n3 1\n255\nshort")
+                with self.assertRaises(ValueError):
+                    compat["save_views"](source, output, "fixture", True)
+                self.assertFalse(list(output.iterdir()))
+                (source / "page-3x1.ppm").write_bytes(b"P6\n3 1\n255\nabcdefghi")
+                for phone in (True, False):
+                    compat["save_views"](source, output, "fixture", phone)
+                self.assertEqual(sorted(p.name for p in output.iterdir()), [
+                    "fixture-desktop-2x1.ppm", "fixture-desktop-3x1.ppm",
+                    "fixture-mobile-2x1.ppm", "fixture-mobile-3x1.ppm",
+                ])
 
     def test_reject_redirect_and_cors_and_non_stylesheets_before_body(self):
         self.assertIsNone(compat["NoRedirect"]().redirect_request())

@@ -126,6 +126,39 @@ mod tests {
     }
 
     #[test]
+    fn linked_style_batch_finishes_on_last_response_or_bounded_delay() {
+        for wait in [false, true] {
+            let mut d = Document::html(r#"<link rel="stylesheet" href="/a.css"><link rel="stylesheet" href="/b.css"><p>Hello</p>"#,true).unwrap();
+            let mut r = Resources::default();
+            r.scan(&mut d, PAGE, Preferences::default());
+            let first = r.queue.pop_front().unwrap();
+            send(
+                &mut r,
+                &mut d,
+                first,
+                "https://example.test/a.css",
+                "p{width:40px}",
+            );
+            assert!(!d.needs_layout());
+            r.now = if wait { 300 } else { 299 };
+            r.publish_styles(&mut d);
+            assert_eq!(d.needs_layout(), wait);
+            d.prepare(Viewport::default()).unwrap();
+            let last = r.queue.pop_front().unwrap();
+            send(
+                &mut r,
+                &mut d,
+                last,
+                "https://example.test/b.css",
+                "p{width:50px}",
+            );
+            assert!(d.needs_layout());
+            d.prepare(Viewport::default()).unwrap();
+            assert!(d.boxes.iter().any(|b| b.layout.size.width == length(50.)));
+        }
+    }
+
+    #[test]
     fn redirect_bases_order_queries_and_layer_priority_survive_reversed_delivery() {
         let mut doc = Document::html(
             r#"<link rel="stylesheet" href="/main.css"><p id="test">A</p>"#,

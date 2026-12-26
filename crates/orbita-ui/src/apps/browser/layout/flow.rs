@@ -29,7 +29,13 @@ impl<'a> Lines<'a> {
             remaining = remaining
                 .checked_sub(span.content.len())
                 .ok_or(Problem::Limit)?;
-            let offsets = fonts.caret_positions(&span.style.text, &span.content);
+            let offsets = if span.style.symbol.is_some() {
+                // A native icon occupies its own em box. Measuring the
+                // missing private glyph would use a question mark's width.
+                alloc::vec![0., span.style.text.size * 1.25]
+            } else {
+                fonts.caret_positions(&span.style.text, &span.content)
+            };
             let mut first = 0;
             let mut min_content = 0_f32;
             for (idx, c) in span.content.chars().enumerate() {
