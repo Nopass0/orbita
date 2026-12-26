@@ -6,6 +6,7 @@ mod feedback;
 mod layout;
 mod list;
 mod meter;
+mod paragraphs;
 use crate::ui::TextEdit;
 use orbita_apk::{View, Widget};
 
@@ -22,6 +23,7 @@ fn em_width(ems: u8, size: f32, padding: [u16; 4], cell_limit: f32) -> f32 {
 #[derive(Default)]
 pub(super) struct Editors {
     feedback: feedback::Feedback,
+    captions: paragraphs::Cache,
     fields: Vec<(usize, TextEdit)>,
     rejected_until: f64,
     previous: Option<(u64, f32)>,
@@ -81,7 +83,7 @@ impl Editors {
         cx: &AppCx,
         sequence: u64,
         app: &Activity,
-        metrics: layout::Metrics,
+        metrics: layout::Metrics<'_>,
         available: f32,
         target: &mut f32,
     ) {
@@ -161,6 +163,19 @@ impl Editors {
         }
         None
     }
+}
+
+fn label_style(view: &View) -> TextStyle {
+    let mut style = if view.kind == Widget::Button || view.text_sp.is_some_and(|n| n >= 20.) {
+        text::TITLE_MD
+    } else {
+        text::BODY_LG
+    };
+    if let Some(size) = view.text_sp {
+        style.size = size;
+        style.line = line_height(view);
+    }
+    style
 }
 
 fn line_height(view: &View) -> f32 {
@@ -243,7 +258,9 @@ pub(super) fn draw(
     let [start, before, end, _] = app.insets().map(f32::from);
     let width = (area.w - 14.).clamp(1., 442.);
     let grid = app.arrange_grid((width - s.inset * 2. - start - end).max(1.) as u16);
-    let (metrics, h) = layout::Metrics::fit(s, app, area.h);
+    let mut captions = core::mem::take(&mut editors.captions);
+    captions.prepare(&mut cx.ui.p.fonts, app, width - s.inset * 2. - start - end);
+    let (metrics, h) = layout::Metrics::measure(s, app, area.h, Some(&captions));
     editors.reveal(cx, sequence, app, metrics, area.h, scroll);
     editors.feedback.begin(cx, app);
     let overlay = editors.feedback.layout(cx, area);
@@ -406,22 +423,14 @@ pub(super) fn draw(
             } else {
                 t.ink
             };
-            let mut style = if v.kind == Widget::Button || v.text_sp.is_some_and(|n| n >= 20.) {
-                text::TITLE_MD
-            } else {
-                text::BODY_LG
-            };
-            if let Some(size) = v.text_sp {
-                style.size = size;
-                style.line = line_height(v)
-            }
+            let style = label_style(v);
             let ink = v.color.map_or(ink, |argb| {
                 let paper = s.sheet(t);
                 let wanted = paper.mix(Color::rgb_hex(argb & 0xffffff), (argb >> 24) as f32 / 255.);
                 crate::tokens::on_surface(wanted, paper)
             });
             let line = line_height(v);
-            let mut baseline = row.center().y - text_height(v) * 0.5;
+            let mut baseline = row.center().y - metrics.text_height(v) * 0.5;
             let align = if v.centered {
                 0.5
             } else if v.right_aligned {
@@ -434,13 +443,22 @@ pub(super) fn draw(
             } else {
                 (row.w - 10.).max(1.)
             };
-            for part in v.text.split('\n') {
-                let bounds = Rect::new(row.x, baseline, row.w, line);
+            let mut draw = |part: &str| {
+                let x = row.x + (row.w - text_width) * align;
+                let bounds = Rect::new(x, baseline, text_width, line);
                 if !bounds.intersect(&card).is_empty() {
-                    let label = cx.ui.p.ellipsize(&style, part, text_width);
-                    cx.ui.p.text_in(bounds, &style, &label, ink, align);
+                    cx.ui.p.text_in(bounds, &style, part, ink, align);
                 }
                 baseline += line * v.spacing;
+            };
+            if let Some(lines) = captions.lines(v) {
+                for line in lines {
+                    draw(line);
+                }
+            } else {
+                for part in v.text.split('\n') {
+                    draw(part);
+                }
             }
             if v.long_press && editors.feedback.long_press(cx, key, hit, clipped) {
                 event = Some(Event::LongClick(index))
@@ -463,6 +481,7 @@ pub(super) fn draw(
         editors.feedback.draw(cx, bounds, opacity);
         cx.ui.pop_clip();
     }
+    editors.captions = captions;
     event
 }
 

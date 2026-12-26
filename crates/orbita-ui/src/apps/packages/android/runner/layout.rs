@@ -4,7 +4,8 @@ use super::*;
 use crate::apps::packages::design::Design;
 
 #[derive(Clone, Copy)]
-pub(super) struct Metrics {
+pub(super) struct Metrics<'a> {
+    captions: Option<&'a paragraphs::Cache>,
     pub gap: f32,
     pub inset: f32,
     key: f32,
@@ -25,10 +26,11 @@ pub(super) fn reveal(target: &mut f32, top: f32, height: f32, viewport: f32) {
     *target = (*target).max(lower).min(upper);
 }
 
-impl Metrics {
-    fn from_style(s: Design, amount: f32) -> Self {
+impl<'a> Metrics<'a> {
+    fn from_style(s: Design, amount: f32, captions: Option<&'a paragraphs::Cache>) -> Self {
         let shrink = |regular: f32, compact: f32| regular - (regular - compact).max(0.) * amount;
         Self {
+            captions,
             gap: shrink(s.gap, s.compact_gap),
             inset: shrink(s.inset, s.compact_inset),
             key: shrink(s.key_height, s.compact_height),
@@ -41,8 +43,18 @@ impl Metrics {
         }
     }
 
-    pub(super) fn fit(s: Design, app: &Activity, available: f32) -> (Self, f32) {
-        let mut full = Self::from_style(s, 0.);
+    #[cfg(test)]
+    fn fit(s: Design, app: &Activity, available: f32) -> (Self, f32) {
+        Self::measure(s, app, available, None)
+    }
+
+    pub(super) fn measure(
+        s: Design,
+        app: &Activity,
+        available: f32,
+        captions: Option<&'a paragraphs::Cache>,
+    ) -> (Self, f32) {
+        let mut full = Self::from_style(s, 0., captions);
         let h = full.total(app);
         if h <= available {
             // Only share spare vertical space. Minimum touch sizes and
@@ -54,37 +66,44 @@ impl Metrics {
             }
             return (full, h);
         }
-        let small = Self::from_style(s, 1.);
+        let small = Self::from_style(s, 1., captions);
         let min = small.total(app);
         if min >= available {
             return (small, min);
         }
-        let target = Self::from_style(s, ((h - available) / (h - min)).clamp(0., 1.));
+        let target = Self::from_style(s, ((h - available) / (h - min)).clamp(0., 1.), captions);
         (target, target.total(app))
+    }
+
+    pub(super) fn text_height(&self, view: &View) -> f32 {
+        if let Some(spans) = self.captions.and_then(|c| c.spans(view)) {
+            let gaps = spans.len().saturating_sub(1);
+            return line_height(view) * (1. + view.spacing * gaps as f32);
+        }
+        text_height(view)
     }
 
     pub(super) fn row(&self, row: &[View]) -> f32 {
         row.iter()
             .map(|view| {
-                let base =
-                    match view.kind {
-                        Widget::Text => (text_height(view) + self.leading)
-                            .max(if view.long_press { 44. } else { 0. }),
-                        Widget::ListRow | Widget::ChoiceRow | Widget::GridCell => self.list,
-                        Widget::WebView | Widget::Spinner => self.input,
-                        Widget::ImageView => f32::from(view.image_height),
-                        Widget::SeekBar => self.toggle.max(44.),
-                        Widget::ProgressBar => self.toggle * 0.5,
-                        Widget::Edit => self.input,
-                        Widget::CheckBox
-                        | Widget::Switch
-                        | Widget::RadioButton
-                        | Widget::ToggleButton => self.toggle,
-                        Widget::Button => {
-                            let h = if row.len() > 1 { self.key } else { self.button };
-                            h.max(text_height(view) + 8.)
-                        }
-                    };
+                let base = match view.kind {
+                    Widget::Text => (self.text_height(view) + self.leading)
+                        .max(if view.long_press { 44. } else { 0. }),
+                    Widget::ListRow | Widget::ChoiceRow | Widget::GridCell => self.list,
+                    Widget::WebView | Widget::Spinner => self.input,
+                    Widget::ImageView => f32::from(view.image_height),
+                    Widget::SeekBar => self.toggle.max(44.),
+                    Widget::ProgressBar => self.toggle * 0.5,
+                    Widget::Edit => self.input,
+                    Widget::CheckBox
+                    | Widget::Switch
+                    | Widget::RadioButton
+                    | Widget::ToggleButton => self.toggle,
+                    Widget::Button => {
+                        let h = if row.len() > 1 { self.key } else { self.button };
+                        h.max(text_height(view) + 8.)
+                    }
+                };
                 base + f32::from(view.padding[1] + view.padding[3])
                     + self.extra_per_weight * view.weight
             })
