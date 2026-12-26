@@ -77,9 +77,8 @@ pub(super) fn panel_for(action: &str) -> Option<Panel> {
     })
 }
 
-/// Controls sit on a single trusted colour exported by the document, never
-/// on top of a page's own labels or icons. Blend once in the native pass.
-/// A pale page under light text (or the inverse) needs a stronger tint.
+/// Bound the tint against the sampled edge. The actual backdrop is captured
+/// once, after page painting, and shared by the three trusted controls.
 fn tint(opacity: f32, strength: f32, edge: f32, ink: f32) -> f32 {
     let opposition = if ink > 0.5 { edge } else { 1. - edge };
     let floor = ((opposition - 0.24) / opposition.max(0.01)).clamp(0., 1.);
@@ -98,7 +97,12 @@ fn shell_button(ui: &mut Ui, r: Rect, radius: f32, fill: crate::Color, glass: Op
         radius,
         Shadow::new(0., 2., 7., -2., crate::Color::BLACK.fade(0.11)),
     );
-    ui.p.rect(r, radius, Paint::Solid(shade.with_alpha(alpha)));
+    let color = shade.with_alpha(alpha);
+    if ui.touch && ui.views.browser.bottom && alpha < 0.995 {
+        ui.lens(r, radius, color);
+    } else {
+        ui.p.rect(r, radius, Paint::Solid(color));
+    }
     ui.p.inset_highlight(r, radius, t.glass_highlight.fade(0.52));
 }
 
@@ -349,11 +353,13 @@ impl Tab {
         };
         let floating = phone && d.toolbar_glass;
         let glass = if floating {
-            // Cover the protected band once. A flat translucent fill avoids
-            // both a second backdrop sample and a gradient behind the domain.
+            // The bottom controls float over the live document. The top
+            // layout and narrow desktop windows retain a dedicated strip.
             let (top, bottom_edge) = self.phone_colors(ui);
             let edge = if bottom { bottom_edge } else { top };
-            ui.p.rect(bar, 0., Paint::Solid(edge));
+            if !bottom || !ui.touch {
+                ui.p.rect(bar, 0., Paint::Solid(edge));
+            }
             let strength = ui.look.glass as f32 * 0.01 * ui.look.blur.min(1.);
             Some(tint(d.phone_tint, strength, edge.luma(), t.ink.luma()))
         } else {
@@ -429,7 +435,7 @@ impl Tab {
         };
         if phone {
             let r = row.surface.inset_xy(2., 0.);
-            let radius = d.address_radius.min(size * 0.5);
+            let radius = if floating { r.h * 0.5 } else { d.address_radius.min(size * 0.5) };
             let fill = d.address.color(t);
             shell_button(
                 ui,
@@ -568,17 +574,16 @@ impl Tab {
                 };
                 (0.7 * p, 0.3)
             };
+            let track = if floating && bottom && ui.touch {
+                // Keep progress inside the address pill, away from the document.
+                let r = row.surface.inset_xy((size * 0.38).min(row.surface.w * 0.2), 0.);
+                Rect::new(r.x, r.bottom() - d.progress_height - 2., r.w, d.progress_height)
+            } else {
+                Rect::new(bar.x, if bottom { bar.y } else { bar.bottom() - d.progress_height },
+                    bar.w, d.progress_height)
+            };
             ui.p.rect(
-                Rect::new(
-                    bar.x + bar.w * x,
-                    if bottom {
-                        bar.y
-                    } else {
-                        bar.bottom() - d.progress_height
-                    },
-                    bar.w * w,
-                    d.progress_height,
-                ),
+                Rect::new(track.x + track.w * x, track.y, track.w * w, track.h),
                 1.,
                 Paint::Solid(t.accent_line),
             );

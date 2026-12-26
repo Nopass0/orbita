@@ -16,6 +16,9 @@
 
 extern crate alloc;
 
+mod overlay;
+pub(crate) use overlay::Overlay;
+
 use alloc::vec::Vec;
 use hashbrown::HashMap;
 
@@ -220,6 +223,7 @@ struct Xform {
 /// перевыделяются между кадрами).
 pub struct Painter {
     frame: Frame,
+    overlays: Option<alloc::boxed::Box<Overlay>>,
     cursor: Option<core::ops::Range<usize>>,
     /// Система шрифтов и атлас глифов.
     pub fonts: Fonts,
@@ -252,6 +256,7 @@ impl Painter {
     pub(super) fn try_new() -> Option<Painter> {
         Some(Painter {
             frame: Frame::default(),
+            overlays: None,
             cursor: None,
             fonts: Fonts::try_new()?,
             scale: 1.0,

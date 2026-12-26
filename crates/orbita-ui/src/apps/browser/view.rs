@@ -43,6 +43,19 @@ impl Tab {
     /// Render the navigation bar, selected panel and any live transfer.
     /// Network progress is driven separately by [`Self::poll`].
     pub(super) fn content(&mut self, cx: &mut AppCx, body: Rect) {
+        let mut overlay = None;
+        self.draw_content(cx, body, &mut overlay);
+        if let Some(layer) = overlay {
+            cx.ui.p.finish_overlay(layer);
+        }
+    }
+
+    fn draw_content(
+        &mut self,
+        cx: &mut AppCx,
+        body: Rect,
+        overlay: &mut Option<alloc::boxed::Box<crate::gfx::painter::Overlay>>,
+    ) {
         self.device = super::client::Device::read(cx.settings, cx.ui.touch);
         self.session.now = (cx.ui.now * 1000.) as u64;
         if self.session.timed() {
@@ -195,7 +208,18 @@ impl Tab {
                 Status::Warning,
             ));
         }
-        let (mut area, action) = self.toolbar(cx, body);
+        // Input is routed to trusted chrome first. Paint it last, above
+        // the page and above DevTools, but below suggestions and popups.
+        let style = cx.ui.views.browser;
+        let floating = cx.ui.touch && style.toolbar_glass && style.bottom;
+        if floating {
+            *overlay = Some(cx.ui.p.begin_overlay());
+        }
+        let controls = body.split_bottom(cx.ui.gesture_inset).0;
+        let (mut area, action) = self.toolbar(cx, controls);
+        if let Some(layer) = overlay.as_mut() {
+            cx.ui.p.suspend_overlay(layer);
+        }
         if let Some(key) = action {
             cx.ui.hide_keyboard = key != "find";
             if let Some(p) = chrome::panel_for(key) {
@@ -357,25 +381,45 @@ impl Tab {
             return;
         }
         let d = cx.ui.views.browser;
-        cx.ui
-            .p
-            .rect(area, 0., Paint::Solid(d.paper.color(cx.ui.theme)));
+        let paper = d.paper.color(cx.ui.theme);
+        let edge = area.bottom();
+        let inset = if floating { (body.bottom() - edge).max(0.) } else { 0. };
+        let painted = Rect { h: area.h + inset, ..area };
+        cx.ui.p.rect(painted, 0., Paint::Solid(paper));
         let area = self.file_shelf(cx, area);
+        let content = self.panel == Panel::Page && area.bottom() >= edge - 0.5;
+        let inspector = content && self.inspector.is_some() && self.url() != location::HOME;
+        let under = if content && !inspector && self.problem.is_none() { inset } else { 0. };
+        if inspector && inset > 0. {
+            cx.ui.p.rect(Rect::new(area.x, edge, area.w, inset), 0.,
+                Paint::Solid(d.inspect_fill.color(cx.ui.theme)));
+        }
+        let area = Rect { h: area.h + under, ..area };
+        // Shield web handlers (including raw DOM motion/press events) from
+        // a gesture on chrome. Preserve typing after the pointer leaves.
+        let on_controls = under > 0. && cx.ui.mouse.y >= edge
+            && painted.contains(cx.ui.mouse)
+            && (cx.ui.left_pressed() || cx.ui.left_released() || cx.ui.right_pressed()
+                || cx.ui.input.buttons.has(crate::MouseButtons::LEFT));
+        let held = on_controls.then(|| cx.ui.hold_input());
         let opacity = self.motion.reveal(cx.ui, self.panel, self.awaiting_page());
         cx.ui.p.push_opacity(opacity);
         match self.panel {
-            Panel::Page if self.url() == location::HOME => self.home(cx, area),
+            Panel::Page if self.url() == location::HOME => self.home(cx, area, under),
             Panel::Page if self.inspector.is_some() => self.inspect_page(cx, scope, area, advance),
             Panel::Page => {
                 let pane = self.page_viewport(area, d);
                 cx.ui.push_clip(area, 0.);
-                self.page(cx, pane, advance);
+                self.page_underlay(cx, pane, advance, under);
                 self.content_menu(cx, pane);
                 cx.ui.pop_clip();
             }
             _ => self.library(cx, area),
         }
         cx.ui.p.pop_opacity();
+        if let Some(held) = held {
+            cx.ui.resume_input(held);
+        }
     }
 
     pub(super) fn save_notice(&mut self, cx: &mut AppCx) {
@@ -407,6 +451,10 @@ impl Tab {
     }
 
     pub(super) fn page(&mut self, cx: &mut AppCx, pane: Rect, advance: Option<bool>) {
+        self.page_underlay(cx, pane, advance, 0.);
+    }
+
+    fn page_underlay(&mut self, cx: &mut AppCx, pane: Rect, advance: Option<bool>, under: f32) {
         let scope = id2(id2(cx.id("document"), self.slot), self.epoch);
         let lang = self.language;
         let ui = &mut cx.ui;
@@ -585,20 +633,23 @@ impl Tab {
             cx.focused && self.find.is_none() && !self.session.hidden && ui.popup.is_none();
         let held = ui.keys_taken;
         ui.keys_taken |= !owns_keys;
+        // Keep the last link and the focused field reachable above chrome
+        // without reducing the CSS viewport or clipping the page background.
+        let reachable = viewport.split_bottom(under.min((viewport.h - 1.).max(0.))).0;
         self.forms.keyboard(
             ui,
             scope,
             &self.document,
             &self.layout,
             &mut self.scroll,
-            viewport,
+            reachable,
             owns_keys,
             self.session.enabled,
             changed,
         );
         let offset = ui.scroll(
             id2(scope, 1),
-            viewport,
+            reachable,
             self.layout.height,
             &mut self.scroll,
         );

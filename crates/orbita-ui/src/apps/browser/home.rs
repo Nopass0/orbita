@@ -66,7 +66,7 @@ fn site_label(ui: &mut Ui, area: Rect, url: &str, compact: bool) {
 }
 
 impl Tab {
-    pub(super) fn home(&mut self, cx: &mut AppCx, area: Rect) {
+    pub(super) fn home(&mut self, cx: &mut AppCx, area: Rect, under: f32) {
         let scope = id2(cx.id("new-tab"), self.slot);
         let search = id2(cx.id("browser"), 3);
         let l = self.language;
@@ -158,8 +158,9 @@ impl Tab {
             0.
         };
         let height = top + brand + 54. + tools + favorites + history + 32.;
-        let bias = ((area.h - height) * 0.37).max(0.);
-        let scroll = ui.scroll(id2(scope, 4), area, height, &mut self.scroll);
+        let safe = area.split_bottom(under.min((area.h - 1.).max(0.))).0;
+        let bias = ((safe.h - height) * 0.37).max(0.);
+        let scroll = ui.scroll(id2(scope, 4), safe, height, &mut self.scroll);
         let origin = area.y + bias + top - scroll;
         if picker {
             scenes::picker(

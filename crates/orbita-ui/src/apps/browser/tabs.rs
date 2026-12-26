@@ -74,6 +74,17 @@ impl BrowserApp {
         }
     }
 
+    /// The native toolbar keeps the gesture strip free of clickable controls.
+    /// SDK views, full-screen video and the tab grid own their existing bounds.
+    pub(crate) fn paints_gesture_area(&self, ui: &Ui) -> bool {
+        let design = ui.views.browser;
+        ui.touch && design.bottom && design.toolbar_glass && self.sdk.is_none() && !self.overview
+            && self.tabs.get(self.active).is_some_and(|tab| {
+                tab.panel == super::Panel::Page && tab.resources.fullscreen.is_none()
+                    && tab.resources.pip.is_none() && !tab.session.camera.active()
+            })
+    }
+
     /// Top and bottom colors beneath the phone status and gesture areas.
     /// The caller owns all indicators and contrast in those areas.
     pub fn phone_colors(&self, ui: &Ui) -> (crate::Color, crate::Color) {

@@ -713,6 +713,15 @@ impl Desktop {
         let can_customize = home && !finding && !browsing && gesture.is_none() && !self.center_open;
         let level = phone.customize.progress(self, can_customize);
         let held = (level > 0. || phone.customize.open).then(|| self.ui.hold_input());
+        // Let the document reach the device edge. The gesture recognizer still
+        // owns its strip and the keyboard button always has its own hit area.
+        let extend = !phone.keyboard && visible <= 0.001 && !text_input
+            && browser.is_some_and(|i| matches!(&self.windows[i].app,
+                App::Browser(tab) if tab.paints_gesture_area(&self.ui)));
+        if extend {
+            self.ui.gesture_inset = bottom.h;
+            area.h += bottom.h;
+        }
         let clip = if (entering.is_some() || leaving.is_some()) && grid > 0.001 && visible < 0.001 {
             full.union(&area)
         } else { area };
@@ -773,6 +782,7 @@ impl Desktop {
             }
         }
         self.ui.pop_clip();
+        self.ui.gesture_inset = 0.;
         if let Some(i) = web && let App::Browser(browser) = &self.windows[i].app {
             let (upper, _) = browser.phone_colors(&self.ui);
             self.phone_status(&time, top, false, crate::tokens::on_media(upper), upper.fade(bar), None);

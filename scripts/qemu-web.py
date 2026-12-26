@@ -906,6 +906,11 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     if getattr(server, "debugger", False):
         check_sources(key, server, command, capture, serial, base)
         return
+    if getattr(server, "toolbar", False):
+        from web_toolbar import check
+        check(handset, key, server, command, capture, serial, base, wait_for,
+              button_center, require_area)
+        return
     if getattr(server, "canvas", False):
         check_canvas(tap, key, server, command, capture, serial, base)
         return
@@ -1113,6 +1118,7 @@ def main():
     scenario.add_argument("--theatre", action="store_true", help="test native video fullscreen and MessageChannel")
     scenario.add_argument("--stack", action="store_true", help="inspect JS call stack and local values while paused")
     scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
+    scenario.add_argument("--toolbar", action="store_true", help="phone toolbar above a scrolling site")
     scenario.add_argument("--canvas", action="store_true", help="paint and update a native 2D canvas")
     scenario.add_argument("--storage", action="store_true", help="exercise local and session storage with DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
@@ -1126,6 +1132,8 @@ def main():
     args = parser.parse_args()
     if not args.verifier.is_file():
         parser.error("build gui_workflow_disk or provide --verifier")
+    if args.toolbar and not args.phone:
+        parser.error("--toolbar requires --phone")
     if args.current_date and not args.cache:
         parser.error("--current-date requires --cache")
     if args.brotli and not (args.sites or args.lit):
@@ -1156,6 +1164,10 @@ def main():
                 "/gauge.js": ("text/javascript", (TEST_SITE / ("stack.js" if args.stack else "gauge.js")).read_bytes()),
                 "/reading/6": ("text/plain", b"received"),
             }
+        server.toolbar = args.toolbar
+        if server.toolbar:
+            from web_toolbar import sources
+            server.sources = sources(TEST_SITE)
         server.canvas = args.canvas
         if server.canvas:
             server.sources = {

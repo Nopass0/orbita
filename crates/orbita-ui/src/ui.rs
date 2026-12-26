@@ -499,6 +499,8 @@ pub struct Ui {
     pub look: Look,
     /// A desktop window has already sampled the scene below its native toolbar.
     pub(crate) window_glass: bool,
+    /// Physical gesture area available to the foreground browser for painting only.
+    pub(crate) gesture_inset: f32,
     /// Хранилище анимаций.
     pub anims: Anims,
     /// Время кадра (сек).
@@ -602,6 +604,7 @@ impl Ui {
             theme: tokens::DARK,
             look: Look::default(),
             window_glass: false,
+            gesture_inset: 0.,
             anims: Anims::new(),
             now: 0.0,
             dt: 1.0 / 60.0,
