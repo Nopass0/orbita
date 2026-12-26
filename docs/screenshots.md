@@ -1,5 +1,29 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-devices"></a>
+
+### Обновление темы и показания батареи в приложениях Android
+
+| Тёмная тема | После выбора светлой темы |
+| --- | --- |
+| [![Тёмная тема](media/orbita-dec26-69-viewport-dark.webp)](media/orbita-dec26-69-viewport-dark.webp) | [![После выбора светлой темы](media/orbita-dec26-69-viewport-light.webp)](media/orbita-dec26-69-viewport-light.webp) |
+
+На телефоне 69vpn в QEMU смена темы из центра управления вызвала
+`onConfigurationChanged` в приложении [Viewport](apk-viewport.md).
+Обновление строки произошло без нажатия на кнопку APK.
+
+| Новый заряд наверху, прежнее значение в APK | Повторный запрос показал зарядку |
+| --- | --- |
+| [![Новый заряд наверху, прежнее значение в APK](media/orbita-dec26-69-battery-snapshot.webp)](media/orbita-dec26-69-battery-snapshot.webp) | [![Повторный запрос показал зарядку](media/orbita-dec26-69-battery-charging.webp)](media/orbita-dec26-69-battery-charging.webp) |
+
+| Заряд 0 % | Батарея отсутствует |
+| --- | --- |
+| [![Заряд 0 %](media/orbita-dec26-69-battery-zero.webp)](media/orbita-dec26-69-battery-zero.webp) | [![Батарея отсутствует](media/orbita-dec26-69-battery-absent.webp)](media/orbita-dec26-69-battery-absent.webp) |
+
+Источник показаний в тесте [Charge](apk-battery.md) — эмулятор модема.
+При отключении батареи значок исчез с экрана. Все кадры сохранены с
+виртуального телефона 480 × 1040 без сжатия с потерями.
+
 <a id="dec26-usb-volume"></a>
 
 ### 26 декабря · Кнопка громкости на USB HID

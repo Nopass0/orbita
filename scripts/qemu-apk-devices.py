@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Test Android battery snapshots and configuration events in an Orbita phone.
+
+A private HTTP server hosts one D8 fixture. A private VM serial channel
+supplies power telemetry. No host profile or physical modem is accessed.
+"""
+from contextlib import ExitStack, closing
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+import runpy
+import socket
+import threading
+
+import gui_fixture
+import orbita_devices
+
+HERE = Path(__file__).resolve().parent
+pin = runpy.run_path(str(HERE / "qemu-apk-pin.py"))
+device = runpy.run_path(str(HERE / "qemu-devices.py"))
+marker = device["marker"]
+web, android = pin["web"], pin["android"]
+tap, require = pin["tap"], pin["require"]
+fraction, primary = pin["fraction"], pin["primary"]
+
+
+def configuration_changed(dark, light):
+    # The palette itself inverts the pixels. Compare the glyph masks, not
+    # RGB values. Only "Dark" → "Light" should differ on this fixed device.
+    def distance(left, top, right, bottom, minimum):
+        positions = [3 * (row * 480 + x) for row in range(top, bottom) for x in range(left, right)]
+        old = {i for i in positions if dark[i] >= 145}
+        new = {i for i in positions if light[i] <= 125}
+        require(min(len(old), len(new)) >= minimum, "missing viewport text")
+        return len(old ^ new) / len(old | new)
+
+    require(distance(42, 416, 300, 511, 850) < .07, "viewport numbers changed with theme")
+    require(distance(42, 518, 110, 542, 135) < .07, "orientation changed")
+    require(distance(110, 518, 200, 542, 80) > .65, "theme callback did not update the label")
+    require(distance(42, 542, 95, 565, 18) < .10, "language changed")
+
+
+def change_theme(phone, initial):
+    mobile = android["mobile"]
+    phone.swipe(449, 9, 452, 430)
+    phone.settle(2)
+    right = phone.frame("controls", lambda f: mobile["brightness_at"](f, dimmed=False))
+    tap(phone, *mobile["THEME_TILE"], 3)
+    phone.frame("controls-light", lambda f: fraction(f, right, mobile["GRID"]) > .58
+                and mobile["intensity"](f, mobile["PANEL_BACKDROP"]) > 150)
+    phone.swipe(238, 1024, 240, 536)
+    phone.settle(3)
+    # No tap on Refresh: the activity's onConfigurationChanged handler
+    # must replace Dark with Light by itself after the panel is dismissed.
+    light = phone.frame("light", lambda f: mobile["intensity"](f, (75, 310, 405, 750)) > 150)
+
+    configuration_changed(initial, light)
+
+
+def battery(phone, station, initial):
+    def publish(value, match):
+        offset = len(phone.log.read_text(errors="replace"))
+        with station.lock:
+            station.battery = value
+            station.send([station.power()])
+        marker(phone, match, offset)
+        phone.settle(2)
+
+    row = pin["buttons"](initial)[-1]
+    area = (46, row - 133, 434, row - 36)
+    publish((12, True), "percent: 12, direction: Charging")
+    phone.frame("snapshot", lambda f: fraction(f, initial, area, 32) < .001)
+    tap(phone, 240, row, 3)
+    charging = phone.frame("charging", lambda f: fraction(f, initial, area, 32) > .005)
+    publish((0, False), "percent: 0")
+    tap(phone, 240, row, 3)
+    zero = phone.frame("zero", lambda f: fraction(f, charging, area, 32) > .005)
+    publish(None, "battery None")
+    tap(phone, 240, row, 3)
+    phone.frame("absent", lambda f: fraction(f, zero, area, 32) > .005)
+
+
+def exercise(phone, site, read, expect, key, line, station):
+    if station:
+        marker(phone, "battery Some(Battery { percent: 87")
+    saved = web["download"](phone, site, read, expect, key, line, False)
+    action = pin["content"]["action"]
+    review = phone.frame("review", lambda f: primary(f, action)
+                         and fraction(f, saved, android["SHEET"]) > .07)
+    require(read(site.installed) is None, "review installed the fixture")
+    tap(phone, 340, 944, 2)
+    expect(site.installed, site.body)
+    phone.frame("installed", lambda f: fraction(f, review, android["SHEET"], 35) > .022)
+    tap(phone, 340, 944, 3)
+    initial = phone.frame("initial", lambda f: len(pin["buttons"](f)) == 1 and not primary(f, action))
+    if station:
+        battery(phone, station, initial)
+    else:
+        change_theme(phone, initial)
+    require(read(site.installed) == read(web["source"]) == site.body, "fixture changed")
+    require(site.requests == [site.endpoint], "unexpected network activity")
+    android["check_log"](phone)
+    print("X86_64_APK_DEVICES_PASS " + site.endpoint, flush=True)
+
+
+def modem(station, stream):
+    with stream.makefile("rb") as reader, stream.makefile("wb") as writer:
+        try:
+            station.serve(reader, writer)
+        except OSError:
+            pass
+
+
+def run(args):
+    name = "charge" if args.battery else "viewport"
+    fixture = pin["FIXTURES"] / name / f"{name.title()}.apk"
+    installed = f"/home/user/Android/dev.orbita.{name}.apk"
+    with ExitStack() as stack:
+        site = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), web["Download"]))
+        site.body, site.endpoint, site.installed = fixture.read_bytes(), f"/{name}.apk", installed
+        site.delivered, site.requests = threading.Event(), []
+        station = None
+        devices, fds = (), ()
+        if args.battery:
+            station = orbita_devices.Modem()
+            local, remote = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+            stack.enter_context(closing(local))
+            stack.enter_context(closing(remote))
+            worker = threading.Thread(target=modem, args=(station, local), daemon=True)
+            worker.start()
+            fds = (remote.fileno(),)
+            devices = orbita_devices.arguments(f"socket,id=at,fd={fds[0]}")
+
+        def guest(qmp, out, root, verifier):
+            if station:
+                remote.close()
+            phone = android["Phone"](qmp, out, root)
+            disk = android["Disk"](root, verifier, source=web["source"], example=fixture, saved=installed)
+            key, line, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
+            exercise(phone, site, disk.read,
+                     lambda path, data: check(path.removeprefix("/home/user/"), data),
+                     key, line, station)
+
+        host = threading.Thread(target=site.serve_forever, daemon=True)
+        host.start()
+        try:
+            gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
+                            devices=devices, pass_fds=fds)
+        finally:
+            site.shutdown()
+            host.join(timeout=3)
+            if station:
+                remote.close()
+                worker.join(timeout=3)
+
+
+if __name__ == "__main__":
+    parser = gui_fixture.arguments(__doc__)
+    parser.add_argument("--battery", action="store_true", help="test BatteryManager instead of configuration")
+    run(parser.parse_args())

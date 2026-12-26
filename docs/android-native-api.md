@@ -40,6 +40,8 @@ flowchart TD
 | Вызов Android | Что делает Orbita | Проверяемый пример и граница |
 |---|---|---|
 | `Activity.onCreate`, `View.OnClickListener`, `TextView` | Строит элементы из ресурсов и кода, передаёт нажатия в DEX | [Integer](apk.md) считает внутри приложения, [Hello World Self-Aware](apk-release.md) обрабатывает удержание. Произвольный Android UI пока не поддержан. |
+| `Resources`, `DisplayMetrics`, `onConfigurationChanged` | Выдаёт размер области окна, масштаб, тему и язык. Учитывает `configChanges` | [Viewport](apk-viewport.md) сменил метку темы после нажатия в центре управления. |
+| `BatteryManager`, `ACTION_BATTERY_CHANGED` | Передаёт снимок последнего показания для этого устройства | [Charge](apk-battery.md) на тестовом телефоне различает заряд 0 % и отсутствие датчика. |
 | `View.setOnClickListener` | Связывает анонимный класс или обработчик D8 с экземпляром Activity | [«Закрепить строку»](apk-listeners.md) хранит текст в обработчике и снимает его по нажатию. |
 | `EditText`, `ListView`, `Spinner`, `SeekBar` | Передаёт текст, выбор и изменение значения в обработчик приложения | [Words и списки](apk-list.md), [элементы управления](apk-controls.md). Ввод проверяем и на экранной клавиатуре. |
 | `SharedPreferences`, явный `Intent` внутри пакета | Читает состояние приложения и открывает следующую Activity с данными | [Transit и Jot](apk-state.md). После холодного старта сверяем сохранённое значение. |
