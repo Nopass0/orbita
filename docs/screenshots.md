@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec26-pypi-context"></a>
+
+### Контекстное меню на живой странице PyPI
+
+| Действие | Меню открыто | После закрытия |
+| --- | --- | --- |
+| Правая кнопка, ПК | [![Меню ссылок, ПК](media/orbita-dec26-69-pypi-pc-menu.webp)](media/orbita-dec26-69-pypi-pc-menu.webp) | [![Страница на ПК](media/orbita-dec26-69-pypi-pc-new.webp)](media/orbita-dec26-69-pypi-pc-new.webp) |
+| Удержание, телефон | [![Меню ссылок, телефон](media/orbita-dec26-69-pypi-phone-menu.webp)](media/orbita-dec26-69-pypi-phone-menu.webp) | [![Страница на телефоне](media/orbita-dec26-69-pypi-phone-new.webp)](media/orbita-dec26-69-pypi-phone-new.webp) |
+
+[Измерения и условия теста](browser-performance.md#контроль-открытой-страницы-в-госте).
+В каждом госте начальные сценарии завершились без ошибок. Прокси отклонил
+10 из 23 запросов, в том числе сторонние изображения.
+
 <a id="dec26-apk-adaptive"></a>
 
 ### Адаптивный значок DocumentsUI Shortcut

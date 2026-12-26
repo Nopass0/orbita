@@ -19,7 +19,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from gui_fixture import actions, arguments, gui, run, touch
+from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 from web_timings import REPLY, summary
 from web_playback import thumb, transport
 
@@ -96,6 +96,55 @@ def open_browser(qmp, out, root, verifier, phone):
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](log, 1)
     return key, handset
+
+
+def context_probe(qmp, out, root, handset, key):
+    """Exercise the link under the blue PyPI logo on a clean guest.
+    Compare the popup area with the same page before and after Escape.
+    A transient hover, a cursor or a whole-page navigation cannot pass.
+    """
+    before = gui["read_ppm"](out / "online-page.ppm")
+    x, y = (37, 90) if handset else (544, 357)
+    if before[:2] != ((480, 1040) if handset else (1920, 1080)):
+        raise RuntimeError("unexpected dimensions for PyPI link test")
+    serial = root / "serial.log"
+    if handset:
+        handset.move(x, y)
+        handset.button(True)
+        try:
+            # The hold threshold is 480 ms of guest time. A slow TCG
+            # frame can take longer than that while running JS.
+            gui["wait_for_gui_cycles"](serial, 3)
+            time.sleep(1.1)
+        finally:
+            handset.button(False)
+    else:
+        move_pointer(qmp, x, y)
+        for down in (True, False):
+            qmp.call("input-send-event", events=[
+                dict(type="btn", data=dict(button="right", down=down))])
+            gui["wait_for_gui_cycles"](serial, 1)
+
+    def snap(name):
+        gui["wait_for_gui_cycles"](serial, 3)
+        time.sleep(.35)
+        path = out / f"online-{name}.ppm"
+        qmp.call("screendump", filename=str(path))
+        return gui["read_ppm"](path)
+
+    opened = snap("menu")
+    key("esc")
+    closed = snap("dismissed")
+    def delta(frame):
+        return sum(abs(before[2][i] - frame[2][i]) > 20
+                   for row in range(y + 10, y + 186, 2)
+                   for col in range(x + 12, x + 240, 2)
+                   for i in [(row * before[0] + col) * 3 + 1])
+    changed, remaining = delta(opened), delta(closed)
+    if changed < 1300 or remaining * 3 > changed:
+        raise RuntimeError(f"PyPI link menu not shown/dismissed ({changed}/{remaining})")
+    print(f"BROWSER_ONLINE_LINK_MENU_PASS {changed}/{remaining}", flush=True)
+    return dict(opened=changed, dismissed=remaining, gesture="hold" if handset else "right")
 
 
 def visit(qmp, out, root, verifier, args, host):
@@ -216,6 +265,8 @@ def visit(qmp, out, root, verifier, args, host):
     report.update(host=host, phone=args.phone, events=events, responses=replies, download=download, playback=playback,
                   masthead_visible_by_s=first_style,
                   observed_s=round(time.monotonic() - start, 3))
+    if args.context and first_style is not None:
+        report["context"] = context_probe(qmp, out, root, handset, key)
     (out / "network.json").write_text(json.dumps(
         report,
         ensure_ascii=False, indent=2), encoding="utf-8")
@@ -263,6 +314,8 @@ def visit(qmp, out, root, verifier, args, host):
             missing.append("rendered PyPI masthead")
         if missing:
             raise RuntimeError("missing " + ", ".join(missing))
+        if args.context and "context" not in report:
+            raise RuntimeError("PyPI header did not become available for the context menu")
         print("BROWSER_ONLINE_PYPI_RESOURCES_PASS", flush=True)
 
 
@@ -274,6 +327,8 @@ def main():
     p.add_argument("--ca", type=Path, help="additional PEM issuer only for this temporary proxy guest")
     p.add_argument("--domain", action="append", default=[], help="additional public proxy destination")
     p.add_argument("--seconds", type=int, default=90)
+    p.add_argument("--context", action="store_true",
+                   help="open and dismiss the PyPI link menu with a right click or a phone hold")
     p.add_argument("--scripts", action="store_true",
                    help="require error-free publication of the initial script batch")
     p.add_argument("--frames", action="store_true",
@@ -284,6 +339,8 @@ def main():
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if args.context and (args.webm or args.download or args.url != PYPI):
+        p.error("--context requires the default PyPI page")
     if args.frames and not args.webm:
         p.error("--frames requires --webm")
     if args.scripts and (args.webm or args.download):
