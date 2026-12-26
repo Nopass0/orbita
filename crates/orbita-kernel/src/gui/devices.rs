@@ -40,6 +40,29 @@ impl PlatformDevices {
         self.bluetooth.pointer.clone()
     }
 
+    #[cfg(feature = "test-kit")]
+    pub(super) fn bluetooth(&self) -> orbita_ui::system::bluetooth::Summary {
+        use orbita_hw::bluetooth::{lab::Status, usb::State};
+        use orbita_ui::system::bluetooth::{Controller, Mouse, Summary};
+        Summary {
+            usb: crate::usb::bluetooth().map(|(count, state)| match state {
+                _ if count > 1 => Controller::Multiple(count),
+                State::Idle => Controller::Available,
+                State::Queued | State::Reading => Controller::Reading,
+                State::Complete { le, .. } => Controller::Complete { le },
+                State::Failed(_) => Controller::Failed,
+            }),
+            virtual_mouse: self.bluetooth.last.map(|status| match status {
+                Status::Starting => Mouse::Starting,
+                Status::Scanning => Mouse::Scanning,
+                Status::Connecting => Mouse::Connecting,
+                Status::Discovering => Mouse::Discovering,
+                Status::Ready => Mouse::Ready,
+                Status::Closed => Mouse::Closed,
+            }),
+        }
+    }
+
     pub(super) fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> {
         self.serial.as_ref()?;
         Some(&mut self.link)

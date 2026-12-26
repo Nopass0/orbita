@@ -482,7 +482,11 @@ impl App {
             AppKind::Browser => App::Browser(browser::BrowserApp::new(arg, sys)),
             AppKind::Native => App::Native(native::NativeView::default()),
             #[cfg(feature = "test-kit")]
-            AppKind::Hardware => App::Hardware(hardware::Hardware::new()),
+            AppKind::Hardware => {
+                let mut hw = hardware::Hardware::new();
+                hw.reveal(arg);
+                App::Hardware(hw)
+            }
         }
     }
 

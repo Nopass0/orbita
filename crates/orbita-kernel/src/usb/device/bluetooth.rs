@@ -96,6 +96,11 @@ impl Device {
         !host.failed && self.route.direct() && host.status(self.port) & ((1 << 17) | 3) == 3
     }
 
+    /// Snapshot only. Do not touch hardware from a settings paint pass.
+    pub(in crate::usb) fn bluetooth_status(&self) -> Option<State> {
+        self.bluetooth.as_ref().map(|a| a.query.state())
+    }
+
     pub(in crate::usb) fn inspect_hci(&mut self, host: &Host, generation: u64) -> bool {
         if self
             .bluetooth

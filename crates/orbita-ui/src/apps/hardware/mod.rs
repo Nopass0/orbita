@@ -71,6 +71,19 @@ impl Hardware {
         }
     }
 
+    /// Settings can reveal the Bluetooth controllers without authorizing
+    /// a query. Preserve the existing view when reopened with no argument.
+    pub(crate) fn reveal(&mut self, arg: Option<&str>) {
+        if arg == Some("bluetooth") {
+            self.group = Group::Usb;
+            self.search = TextEdit::new("bluetooth");
+            self.query.clear();
+            self.active = None;
+            self.closing = None;
+            self.checked = None;
+        }
+    }
+
     fn refresh(&mut self, cx: &mut AppCx, force: bool) {
         let now = cx.ui.now;
         let screen = cx.ui.screen();

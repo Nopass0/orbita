@@ -11,7 +11,7 @@ impl Section {
             Self::Appearance => {
                 "тема фон обои картинка светлая тёмная темная акцент цвет интерфейс эффекты анимации blur theme light dark colour wallpaper background animation"
             }
-            Self::Network => "сеть интернет ethernet wi-fi wifi адрес ip internet",
+            Self::Network => "сеть интернет ethernet wi-fi wifi адрес ip internet bluetooth блютуз ble nearby передача рядом hci",
             Self::Sound => "громкость динамики музыка микшер звук volume speakers mixer audio",
             Self::Account => "пользователь профиль имя пароль вход блокировка код пин администратор права user name profile login lock password pin admin root",
             Self::Display => {

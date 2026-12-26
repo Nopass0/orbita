@@ -30,7 +30,7 @@ impl Pointer {
 #[derive(Default)]
 pub(super) struct Lab {
     port: Option<Port>,
-    last: Option<Status>,
+    pub(super) last: Option<Status>,
     pub(super) pointer: Pointer,
 }
 

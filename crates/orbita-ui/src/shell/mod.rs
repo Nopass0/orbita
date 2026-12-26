@@ -706,8 +706,10 @@ impl Desktop {
         }
         #[cfg(feature = "test-kit")]
         if kind == AppKind::Hardware
-            && let Some(id) = self.windows.iter().find(|w| !w.closing && w.kind() == kind).map(|w| w.id)
+            && let Some(window) = self.windows.iter_mut().find(|w| !w.closing && w.kind() == kind)
         {
+            if let App::Hardware(hw) = &mut window.app { hw.reveal(arg); }
+            let id = window.id;
             self.set_minimized(id, false);
             self.focus(id);
             return id;

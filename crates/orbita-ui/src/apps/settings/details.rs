@@ -1,4 +1,6 @@
 //! Data and actions for Settings pages whose content depends on the host.
+#[cfg(feature = "test-kit")]
+mod bluetooth;
 use super::*;
 use crate::{
     apps::{AppKind, draw_app_icon},
@@ -66,7 +68,7 @@ impl SettingsApp {
                         y+=g.h+spacing;
                     }
                 }
-                "wireless"=>{Self::wireless(cx,g);y+=144.+spacing;continue;}
+                "wireless"=>{y+=Self::wireless(cx,g)+spacing;continue;}
                 "airplane"|"cellular"=>{
                     let Some(r)=cx.stats.devices.radio else {continue};
                     group(cx.ui,g);
@@ -104,7 +106,7 @@ impl SettingsApp {
                 "vpn" if cx.sys.vpn(crate::system::vpn::Access(())).is_some()=>78.+spacing,
                 "ethernet"=>84.+spacing+if cx.sys.ethernet().is_some(){308.+spacing}else{0.},
                 "nearby" if cx.sys.nearby().is_some_and(|link|link.status().online)=>78.+spacing,
-                "wireless"=>144.+spacing,
+                "wireless"=>Self::wireless_height(cx)+spacing,
                 "airplane"|"cellular" if cx.stats.devices.radio.is_some()=>78.+spacing,
                 _=>0.,
             };
@@ -210,15 +212,23 @@ impl SettingsApp {
         if response.clicked{cx.requests.push(Request::Nearby(None));}
     }
 
-    fn wireless(cx:&mut AppCx,a:Rect){
+    fn wireless_height(_cx:&AppCx)->f32{
+        #[cfg(feature = "test-kit")]
+        if _cx.sys.bluetooth().both() {return 208.;}
+        144.
+    }
+
+    fn wireless(cx:&mut AppCx,a:Rect)->f32{
         let lang=cx.settings.language;
-        let group_rect = Rect::new(a.x, a.y, a.w, 144.);
+        let group_rect = Rect::new(a.x, a.y, a.w, Self::wireless_height(cx));
         group(cx.ui, group_rect);
         for (index, title) in [WIFI_LABEL, "Bluetooth"].into_iter().enumerate() {
             let top = group_rect.y + 8. + 64. * index as f32;
             if index > 0 {
                 divider(cx.ui, group_rect, top);
             }
+            #[cfg(feature = "test-kit")]
+            if index==1 && bluetooth::rows(cx,group_rect,top) {continue;}
             if index==1 && cx.sys.nearby().is_some_and(|link|link.status().online) {
                 let row=Rect::new(group_rect.x,top,group_rect.w,64.);
                 row_label(cx.ui,row,top,title,Some(lang.text("Передача рядом · в ВМ","Nearby sharing · VM")));
@@ -234,6 +244,7 @@ impl SettingsApp {
                 Some(lang.text("Драйвер не подключён", "No driver attached")),
             );
         }
+        group_rect.h
     }
 
     pub(super) fn notifications(&mut self, cx: &mut AppCx, a: Rect) {

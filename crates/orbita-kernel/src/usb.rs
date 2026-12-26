@@ -354,6 +354,17 @@ pub(crate) fn poll(time: f64) -> Input {
     input
 }
 
+/// The GUI only observes the most recent driver state, without MMIO.
+#[cfg(feature = "test-kit")]
+pub(crate) fn bluetooth() -> Option<(u16,orbita_hw::bluetooth::usb::State)> {
+    let state=USB.try_lock()?;
+    let mut adapters=state.buses.iter().filter(|b|!b.host.failed)
+        .flat_map(|b|b.devices.iter().filter_map(Device::bluetooth_status));
+    let first=adapters.next()?;
+    let count=adapters.fold(1u16,|n,_|n.saturating_add(1));
+    Some((count,first))
+}
+
 /// Queue a read-only HCI inspection for one still-attached USB generation.
 /// Never issue USB traffic from this foreground UI call.
 #[cfg(feature = "test-kit")]

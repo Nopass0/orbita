@@ -243,6 +243,11 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "test-kit")]
+    fn bluetooth(&self) -> orbita_ui::system::bluetooth::Summary {
+        self.devices.bluetooth()
+    }
+
+    #[cfg(feature = "test-kit")]
     fn inspect_usb_hci(&mut self, instance: u64) -> bool {
         crate::usb::inspect_hci(instance)
     }

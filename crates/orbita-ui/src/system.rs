@@ -14,6 +14,8 @@ extern crate alloc;
 mod file_snapshot;
 pub mod vpn;
 pub mod nearby;
+#[cfg(feature = "test-kit")]
+pub mod bluetooth;
 pub use file_snapshot::FileSnapshot;
 pub(crate) use file_snapshot::ReadFault;
 
@@ -315,6 +317,9 @@ pub trait SystemPort {
     /// Advance the nonblocking device controller at a monotonic timestamp.
     /// Missing capabilities are absent even on the portrait desktop.
     fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { Default::default() }
+    /// A snapshot of explicitly attached Bluetooth transports.
+    #[cfg(feature = "test-kit")]
+    fn bluetooth(&self) -> bluetooth::Summary { Default::default() }
     /// The device inspector can request two local information fields.
     /// Only an explicit click on the active USB generation may call this.
     #[cfg(feature = "test-kit")]
