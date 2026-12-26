@@ -1,4 +1,6 @@
 mod accounts;
+mod vpn;
+pub use vpn::VpnCommand;
 mod android;
 mod compat;
 pub use compat::{interactive_compat, interactive_compat_job};
@@ -222,6 +224,11 @@ pub enum ServerCommand {
 /// Keeping this as a trait keeps `orbita-shell` a pure `no_std` library
 /// with no dependency on kernel internals.
 pub trait ShellHost {
+    /// Run a local, administrator-authorized VPN operation.
+    fn vpn(&mut self, _fs: &MemoryVolume, _command: VpnCommand<'_>) -> Result<String, String> {
+        Err(String::from("network service unavailable"))
+    }
+
     /// Submit the Orbita VM graphics diagnostic and report guest-verified pixels.
     fn vm_gpu_test(&mut self) -> Result<String, String> {
         Err(String::from("vmgpu: requires Orbita VM"))
@@ -501,6 +508,7 @@ impl ShellRuntime {
                 None => CommandResult::err("ifconfig: no running stack", Some(String::from("ifconfig failed"))),
             },
             "ifconfig" => CommandResult::err("ifconfig: read-only, usage ifconfig", Some(String::from("ifconfig failed"))),
+            "vpn" => vpn::command(env, fs, host, &args),
             "ping" => command_ping(host, &args),
             "fetch" => command_fetch(env, fs, host, &args),
             "server" => command_server(env, fs, host, &args),
@@ -664,6 +672,7 @@ fn help_text() -> CommandResult {
             "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
             "history  uname  meminfo  gpuinfo  vmgpu  apps  services  svcrun  events  desktop",
             "launch <app-id>  netcfg  ifconfig  ping <ip>  which <cmd>  motd  env  export",
+            "vpn [status|ready|list|show NAME.conf|up NAME.conf|down]",
             "fetch start <url> | poll | save <new-file> | cancel",
             "server start [port] [lan] | publish <file> | status | stop",
             "module new|edit|build|reload|load|run|watch|unwatch|stop <name> [i32] / list / sample / cancel",
@@ -1282,7 +1291,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "ui", "icon", "icons", "glass", "center", "developer", "sensors", "module",
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
-        "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "ping",
+        "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "chrome", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
@@ -2170,6 +2179,12 @@ mod file_command_tests {
         fn fetch(&mut self, _: &mut MemoryVolume, command: FetchCommand<'_>) -> Result<String, String> {
             Ok(format!("{command:?}"))
         }
+        fn vpn(&mut self, _: &MemoryVolume, command: VpnCommand<'_>) -> Result<String, String> {
+            match command {
+                VpnCommand::Ready => Err("offline".into()),
+                _ => Ok(format!("{command:?}")),
+            }
+        }
         fn server(&mut self, _: &mut MemoryVolume, command: ServerCommand) -> Result<String, String> {
             Ok(format!("{command:?}"))
         }
@@ -2226,6 +2241,42 @@ mod file_command_tests {
             assert_ne!(command(line).0, 0, "{line}");
         }
         assert_ne!(run(&mut fs, "server start").0, 0);
+    }
+
+    #[test]
+    fn vpn_status_and_profile_names_round_trip_in_scripts() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        for (line, expected) in [
+            ("vpn", "Status"), ("vpn list", "List"),
+            (r#"vpn show "Local lab.conf""#, r#"Show("Local lab.conf")"#),
+            ("vpn up office.conf", r#"Up("office.conf")"#),
+            ("vpn ready || vpn down", "Down"),
+        ] {
+            let (rc, text) = run_with_host(&mut fs, &mut host, line);
+            assert_eq!(rc, 0, "{line}: {text}");
+            assert!(text.contains(expected), "{line}: {text}");
+        }
+        assert_ne!(run(&mut fs, "vpn list").0, 0);
+        for line in ["vpn ready", "vpn show", "vpn down now", "vpn up ../a.conf",
+            "vpn up /tmp/a.conf", "vpn up .hidden.conf", "vpn up a.conf b.conf", "vpn up a"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, line).0, 0, "{line}");
+        }
+    }
+
+    #[test]
+    fn vpn_commands_require_real_administrator_identity() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "test", "1M", "80x25", 1));
+        env.enter_account("guest", 1001, false, "");
+        env.set_var("USER", "root");
+        for line in ["vpn", "vpn list", "vpn up office.conf", "vpn down"] {
+            let mut out = CapturedOutput::default();
+            ShellRuntime::new().execute_line(&mut env, &mut fs, &mut out, &mut host, line);
+            assert_ne!(env.last_status(), 0);
+            assert!(out.text.contains("administrator required"));
+        }
     }
 
     #[test]

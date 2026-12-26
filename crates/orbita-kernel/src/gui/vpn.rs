@@ -1,5 +1,6 @@
 //! Session and filesystem boundary for Settings. The profile source stays
 //! in the current user's regular file. The renderer only sees public policy.
+pub(crate) mod terminal;
 use super::{KernelPort, unix_time};
 use alloc::{format, string::String, vec::Vec};
 use orbita_fs::{FsError, MemoryVolume};
@@ -53,36 +54,60 @@ fn folder(fs: &MemoryVolume) -> Result<bool, Problem> {
     Ok(true)
 }
 
+fn load_profile(
+    fs: &MemoryVolume,
+    owner: Option<u32>,
+    name: &str,
+) -> Result<(Profile, Config), Problem> {
+    if !vpn::profile_name(name) {
+        return Err(Problem::File);
+    }
+    let path = format!("{}/{name}", vpn::DIRECTORY);
+    let meta = fs.metadata_literal_file(&path).map_err(|_| Problem::File)?;
+    if meta.size_bytes > MAX_CONFIG as u64 {
+        return Err(Problem::Large);
+    }
+    let bytes = fs
+        .regular_file_range(meta.inode, 0, MAX_CONFIG)
+        .map_err(|_| Problem::File)?;
+    if bytes.len() as u64 != meta.size_bytes {
+        return Err(Problem::File);
+    }
+    let config = Config::parse(bytes).map_err(problem)?;
+    let profile = Profile {
+        name: name.into(),
+        owner,
+        file: FileSnapshot::new(meta.inode.0, meta.generation, meta.size_bytes),
+        policy: summary(config.plan()),
+    };
+    Ok((profile, config))
+}
+
+fn profile_list(fs: &MemoryVolume) -> Result<Vec<String>, Problem> {
+    if !folder(fs)? {
+        return Ok(Vec::new());
+    }
+    let mut names: Vec<_> = fs
+        .list_path(vpn::DIRECTORY)
+        .map_err(|_| Problem::File)?
+        .entries
+        .into_iter()
+        .filter(|e| e.metadata.is_file() && vpn::profile_name(&e.name))
+        .map(|e| e.name)
+        .collect();
+    names.sort_unstable();
+    Ok(names)
+}
+
 impl KernelPort {
     fn load_vpn(&self, name: &str) -> Result<(Profile, Config), Problem> {
         if !self.admin() {
             return Err(Problem::Access);
         }
-        if !vpn::profile_name(name) {
-            return Err(Problem::File);
-        }
         // SAFETY: only the GUI thread owns the current session and volume
         // here. The read-only slice does not escape this synchronous call.
         let (fs, owner) = unsafe { (&*self.k.fs, (*self.k.env).login_uid()) };
-        let path = format!("{}/{name}", vpn::DIRECTORY);
-        let meta = fs.metadata_literal_file(&path).map_err(|_| Problem::File)?;
-        if meta.size_bytes > MAX_CONFIG as u64 {
-            return Err(Problem::Large);
-        }
-        let bytes = fs
-            .regular_file_range(meta.inode, 0, MAX_CONFIG)
-            .map_err(|_| Problem::File)?;
-        if bytes.len() as u64 != meta.size_bytes {
-            return Err(Problem::File);
-        }
-        let config = Config::parse(bytes).map_err(problem)?;
-        let profile = Profile {
-            name: name.into(),
-            owner,
-            file: FileSnapshot::new(meta.inode.0, meta.generation, meta.size_bytes),
-            policy: summary(config.plan()),
-        };
-        Ok((profile, config))
+        load_profile(fs, owner, name)
     }
 
     pub(super) fn forget_vpn(&mut self) {
@@ -153,19 +178,7 @@ impl Service for KernelPort {
         }
         // SAFETY: read-only metadata snapshot between filesystem operations.
         let fs = unsafe { &*self.k.fs };
-        if !folder(fs)? {
-            return Ok(Vec::new());
-        }
-        let mut names: Vec<_> = fs
-            .list_path(vpn::DIRECTORY)
-            .map_err(|_| Problem::File)?
-            .entries
-            .into_iter()
-            .filter(|e| e.metadata.is_file() && vpn::profile_name(&e.name))
-            .map(|e| e.name)
-            .collect();
-        names.sort_unstable();
-        Ok(names)
+        profile_list(fs)
     }
 
     fn preview(&self, name: &str) -> Result<Profile, Problem> {

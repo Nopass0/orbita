@@ -44,6 +44,7 @@ impl ProcessHost for ShellProcessHost<'_> {
 /// Adapter exposing kernel services (process execution, process table,
 /// networking) to the shell through the [`orbita_shell::ShellHost`] trait.
 pub(crate) struct KernelShellHost<'a> {
+    pub(crate) vpn_name: Option<&'a mut Option<String>>,
     pub(crate) preferences: Option<&'a mut orbita_ui::shell::Settings>,
     pub(crate) background: Option<bool>,
     pub(crate) process_engine: &'a mut Option<ProcessEngine>,
@@ -200,6 +201,11 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             ),
             None => String::from("HTTP stopped"),
         })
+    }
+
+    fn vpn(&mut self, fs: &orbita_fs::MemoryVolume, command: orbita_shell::VpnCommand<'_>)
+        -> Result<String, String> {
+        crate::gui::vpn::terminal::execute(self, fs, command)
     }
 
     fn network_status(&self) -> Option<String> {

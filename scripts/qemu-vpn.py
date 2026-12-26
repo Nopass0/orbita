@@ -20,7 +20,11 @@ def main(exercise):
     parser = arguments(__doc__)
     parser.add_argument("--peer", type=Path, default=Path("target/debug/examples/gui_vpn_peer"))
     parser.add_argument("--phone", action="store_true")
+    parser.add_argument("--shell", action="store_true",
+                        help="exercise the VPN commands instead of the settings panel")
     args = parser.parse_args()
+    if args.shell:
+        exercise = exercise_shell
     log = args.out.resolve() / "peer.log"
     peer = None
 
@@ -40,7 +44,7 @@ def main(exercise):
             peer.wait(timeout=5)
 
 
-def open_security(qmp, out, root, verifier, phone):
+def open_terminal(qmp, out, root, phone):
     kit = Kit(qmp, out, root)
     device = None
     if phone:
@@ -52,6 +56,11 @@ def open_security(qmp, out, root, verifier, phone):
         gui["wait_ready"](kit.serial, "software", 155)
         kit.key("ctrl", "alt", "t")
         kit.cycles(2)
+    return kit, device
+
+
+def open_security(qmp, out, root, verifier, phone):
+    kit, device = open_terminal(qmp, out, root, phone)
     kit.text("open settings security")
     kit.key("ret")
     kit.cycles(3)
@@ -77,6 +86,53 @@ def check_panel(shot, phone, stage):
     connect_button = stage in ("preview", "off")
     if active != (green > 40) or connect_button != (blue > 1800):
         raise AssertionError(f"unexpected {stage} panel, green={green} blue={blue}")
+
+
+def exercise_shell(qmp, out, root, verifier, phone):
+    kit, _ = open_terminal(qmp, out, root, phone)
+    _, _, _, persisted = actions(qmp, out, root, verifier, "vpn")
+    log = out / "peer.log"
+
+    def command(line, file=None):
+        kit.text(line + (" > /home/user/" + file if file else ""))
+        kit.key("ret")
+        kit.cycles()
+        if file:
+            data = persisted(file)
+            if any(key in data for key in (b"PrivateKey", b"PresharedKey", b"PublicKey")):
+                raise AssertionError("unexpected key in VPN command output")
+            return data.rstrip()
+
+    if command("vpn list", "list.txt") != b"Local lab.conf":
+        raise AssertionError("missing local VPN profile")
+    info = command('vpn show "Local lab.conf"', "info.txt")
+    if b"route=10.83.0.2/32" not in info or b"mode=split" not in info:
+        raise AssertionError("missing split policy before connection")
+    if "VPN_HANDSHAKE_REPLY" in log.read_text():
+        raise AssertionError("inspection started a connection")
+    command('vpn up "Local lab.conf"')
+    wait_for(log, 35, lambda s: "VPN_HANDSHAKE_REPLY" in s, "WireGuard handshake")
+    data = command("vpn ready && ping 10.83.0.2", "vpn.txt")
+    if b"reply from 10.83.0.2: icmp_seq=1 (rx=" not in data:
+        raise AssertionError("no echo reply over the authenticated tunnel")
+    wait_for(log, 35, lambda s: "VPN_ECHO_VERIFIED" in s, "verified ICMP request")
+    fields = command("vpn status", "state.txt")
+    if not all(value in fields.splitlines() for value in (
+        b"vpn=connected rx_bytes=56 tx_bytes=56",
+        b"profile=Local lab.conf",
+        b"route=10.83.0.2/32",
+    )):
+        raise AssertionError("missing connection, counters or active policy")
+    if not phone:
+        kit.capture("vpn-terminal")
+    command("vpn down")
+    if command("vpn status", "off.txt") != b"vpn=off":
+        raise AssertionError("tunnel still active after vpn down")
+    guest = kit.serial.read_text(errors="replace")
+    mobile["verify_boot"](guest)
+    if "PrivateKey" in guest or "PresharedKey" in guest:
+        raise AssertionError("unexpected configuration in the guest log")
+    print("X86_64_VPN_SHELL_PASS", "phone" if phone else "desktop", flush=True)
 
 
 def exercise(qmp, out, root, verifier, phone):

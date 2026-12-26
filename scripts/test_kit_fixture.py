@@ -47,6 +47,7 @@ class Kit:
         special = {
             " ": ("spc",), "-": ("minus",), "_": ("shift", "minus"),
             ".": ("dot",), ",": ("comma",), "/": ("slash",),
+            '"': ("shift", "apostrophe"), "&": ("shift", "7"),
             ":": ("shift", "semicolon"), "=": ("equal",), ">": ("shift", "dot"),
         }
         for ch in value:

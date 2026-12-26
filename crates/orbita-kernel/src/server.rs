@@ -101,6 +101,7 @@ pub(crate) fn run(
                     platform::log_line("");
                     if !line.trim().is_empty() {
                         let mut host = KernelShellHost {
+                            vpn_name: None,
                             preferences: None,
                             background: None,
                             process_engine: procs,

@@ -53,7 +53,7 @@ mod monitors;
 mod raster;
 mod thumbnails;
 mod accounts;
-mod vpn;
+pub(crate) mod vpn;
 mod playback;
 mod devices;
 pub(crate) use raster::log_desktop;
@@ -128,6 +128,7 @@ impl KernelPort {
         let mut host = unsafe {
             KernelShellHost {
                 preferences,
+                vpn_name: Some(&mut self.vpn_name),
                 background: Some(false),
                 process_engine: &mut *self.k.procs,
                 net_stack: &mut *self.k.net,
