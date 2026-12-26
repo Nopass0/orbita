@@ -8,6 +8,8 @@ mod network;
 mod panels;
 mod sources;
 mod storage;
+#[cfg(test)]
+mod toolbar_tests;
 mod transfers;
 use super::{Panel, Tab, document::Kind, forms::Forms, location};
 use crate::{
@@ -82,6 +84,22 @@ fn captions(l: Language) -> [(&'static str, Icon); 7] {
         (l.text("Исходники", "Sources"), Icon::IFile),
         (l.text("Данные", "Storage"), Icon::IDrive),
     ]
+}
+
+/// Keep each tool recognisable as the panel is docked and resized. Short
+/// translated names must not hide their glyphs on just a handful of tabs.
+fn tab_face(ui: &mut Ui, area: Rect, glyph: Icon, name: &str, ink: Color, labels: bool) {
+    let edge = if ui.touch { 19.0_f32 } else { 17.0_f32 }.min(area.w.max(0.));
+    let icon = if labels {
+        let text_width = ui.p.measure(&text::LABEL_SM, name);
+        let group = area.center_box(edge + 6. + text_width, area.h);
+        let (icon, label) = group.split_left(edge);
+        ui.p.text_in(label.split_left(6.).1, &text::LABEL_SM, name, ink, 0.5);
+        icon.center_box(edge, edge)
+    } else {
+        area.center_box(edge, edge)
+    };
+    ui.icon(glyph, icon, ink);
 }
 
 impl Tab {
@@ -488,9 +506,14 @@ impl Inspector {
             ui.hide_keyboard = true;
         }
         let width = (nav.w / d.inspector.iter().len() as f32).min(123.);
+        let items = captions(l);
+        let labels = width >= 80.
+            && d.inspector
+                .iter()
+                .all(|i| ui.p.measure(&text::LABEL_SM, items[i].0) + 37. <= width);
         for (position, i) in d.inspector.iter().enumerate() {
             let button = Rect::new(nav.x + position as f32 * width, nav.y, width, nav.h);
-            let (name, glyph) = captions(l)[i];
+            let (name, glyph) = items[i];
             let id = id2(scope, 10 + i as u64);
             let chosen = self.panel == i;
             let hit = ui.interact(id, button);
@@ -507,16 +530,7 @@ impl Inspector {
                 Paint::Solid(t.accent.fade(0.12 * k + hover * 0.065)),
             );
             let ink = t.ink.mix(t.accent_text, k);
-            let measure = ui.p.measure(&text::LABEL_SM, name);
-            if measure + 14. < width {
-                ui.p.text_in(button, &text::LABEL_SM, name, ink, 0.5);
-            } else {
-                ui.icon(
-                    glyph,
-                    button.center_box(17f32.min(width), 17f32.min(width)),
-                    ink,
-                );
-            }
+            tab_face(ui, button, glyph, name, ink, labels);
             if hit.hovered {
                 ui.cursor = CursorKind::Hand;
                 ui.show_tooltip(name, button);
