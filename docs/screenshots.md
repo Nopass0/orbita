@@ -1,5 +1,16 @@
 # Галерея Orbita OS
 
+<a id="dec26-devtools-network"></a>
+
+### Браузер и вкладка «Сеть»
+
+[![Язык страницы, этапы загрузки и тайминги CSS](media/guest-browser-network-2026-12-26.webp)](media/guest-browser-network-2026-12-26.webp)
+
+Локальная страница показывает `navigator.userAgent` и список языков
+из JavaScript. Внизу видна вкладка «Сеть» после F12 с измерениями
+первой загрузки и реального запроса CSS. В QEMU TCG с Intel 82576 сервер
+также получил `/language/ru`. [Как повторить](drivers/ethernet.md).
+
 <a id="dec26-ble-settings"></a>
 
 ### 26 декабря · Два независимых подключения в разделе «Сеть»

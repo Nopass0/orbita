@@ -61,10 +61,45 @@ def html_fixture(shape, kib, proof):
             + b"</head><body>Orbita network test</body></html>")
 
 
+def inspector_page(proof):
+    """A real, local QuickJS document with one verifiable stylesheet."""
+    return f"""<!doctype html><html lang=ru><head><meta charset=utf-8>
+    <title>Orbita · Сетевые запросы</title>
+    <link rel="stylesheet" href="{proof}"></head><body>
+    <p class="label">ORBITA · БРАУЗЕР</p>
+    <h1>Сетевые запросы</h1>
+    <p>Локальный документ с внешней таблицей стилей.</p>
+    <p id="profile"></p>
+    <script>
+    document.querySelector('#profile').textContent =
+        navigator.userAgent + ' · ' + navigator.languages.join(' / ');
+    if (navigator.userAgent === 'OrbitaBrowser/1.0' &&
+        navigator.language === navigator.languages[0]) {{
+        fetch('/language/' + navigator.language);
+    }}
+    </script></body></html>""".encode("utf-8")
+
+
+def inspector_language(entries, proof):
+    """Validate only the synthetic endpoints and two public request headers."""
+    if len(entries) != 3:
+        raise RuntimeError("expected the document, stylesheet and one JavaScript fetch")
+    language = {"ru,en;q=0.8": "ru", "en,ru;q=0.8": "en"}.get(entries[0][2])
+    if not language or any(ua != "OrbitaBrowser/1.0" or header != entries[0][2]
+                           for _, ua, header in entries):
+        raise RuntimeError("inconsistent browser identification or language")
+    if {path for path, _, _ in entries} != {"/", proof, "/language/" + language}:
+        raise RuntimeError("navigator.language and HTTP language differ")
+    return language
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     """Local, uncached and deterministic apart from the per-boot nonce."""
 
     def do_GET(self):
+        if self.server.capture_network:
+            self.server.profiles.append((
+                self.path, self.headers.get("User-Agent"), self.headers.get("Accept-Language")))
         if self.path == "/":
             self.server.started = time.monotonic()
             body, mime = self.server.payload, "text/html"
@@ -72,6 +107,13 @@ class Site(http.server.BaseHTTPRequestHandler):
             self.server.seconds = time.monotonic() - self.server.started
             self.server.received.set()
             body, mime = b"body { color: #246; }", "text/css"
+            if self.server.capture_network:
+                body = (b"body{background:#f5f8ff;color:#283747}"
+                        b"h1{color:#173955;font-size:28px}.label{color:#1665ad}"
+                        b"#profile{color:#07755d}")
+        elif self.server.capture_network and self.path in ("/language/en", "/language/ru"):
+            body, mime = b"ok", "text/plain"
+            self.server.script.set()
         else:
             self.send_error(404)
             return
@@ -164,6 +206,54 @@ def http_frames(stream, port, timing=None):
     return rx, tx
 
 
+def capture_inspector(qmp, serial, timeout, key, script):
+    """Read the actual guest tool panes. Do not write to the page or disk."""
+    def screenshot(stem):
+        offset = len(UI["read_serial"](serial))
+        UI["wait_for"](serial, timeout, lambda s: "gui timings backend=gop" in s[offset:],
+                       "desktop compositor with browser open")
+        time.sleep(.45)
+        path = serial.with_name(stem + ".ppm").resolve()
+        qmp.call("screendump", filename=str(path))
+        w, h, rgb = UI["read_ppm"](path)
+        if (w, h) != (1920, 1080):
+            raise RuntimeError("browser inspector capture requires 1920x1080")
+        return b"".join(rgb[(y * w + 450) * 3:(y * w + 1460) * 3]
+                        for y in range(480, 830))
+
+    before = screenshot("page")
+    key("f12")
+    elements = screenshot("elements")
+    if UI["changed"](before, elements) < 3000:
+        raise RuntimeError("F12 did not open the inspector")
+    def move(x, y):
+        qmp.call("input-send-event", events=[
+            {"type": "abs", "data": {"axis": axis, "value": round(pos * 32767 / size)}}
+            for axis, pos, size in [("x", x, 1920), ("y", y, 1080)]])
+        time.sleep(.25)
+
+    def tab(x):
+        move(x, 666)
+        for down in (True, False):
+            qmp.call("input-send-event", events=[
+                {"type": "btn", "data": {"button": "left", "down": down}}])
+            time.sleep(.25)
+        move(1610, 545)
+
+    if not script.is_set():
+        # Capture the real JS error for diagnosis before failing the test.
+        tab(700)
+        screenshot("console")
+        raise RuntimeError("missing navigator language fetch, see console.ppm")
+
+    # Network is the second tab of the default 1920 × 1080 workspace.
+    tab(502)
+    network = screenshot("network")
+    if UI["changed"](elements, network) < 3000:
+        raise RuntimeError("inspector did not switch to Network")
+    key("f12")
+
+
 def exercise(qmp, server, serial, model, timeout, reconnect, link_only, capture_config, start_unplugged=False):
     def wait(marker, count=1):
         return UI["wait_for"](serial, timeout, lambda s: s.count(marker) >= count, marker)
@@ -247,6 +337,12 @@ def exercise(qmp, server, serial, model, timeout, reconnect, link_only, capture_
     UI["media"]["parallel"]["helpers"]["check_panic"](log)
     if log.count("UEFI entry reached") != 1:
         raise RuntimeError("expected a single UEFI entry")
+    if server.capture_network:
+        if "no secure entropy" in log:
+            raise RuntimeError("guest lacks the entropy required by QuickJS")
+        capture_inspector(qmp, serial, timeout, key, server.script)
+        lang = inspector_language(server.profiles, server.proof)
+        print(f"{model}: matching HTTP and navigator language={lang}, Network panel captured")
     key("ctrl", "w")
     wait("desktop job browser exit=0")
     if capture_config:
@@ -302,6 +398,9 @@ def guest_args(args, model, scratch, state):
         "-drive", f"if=pflash,format=raw,file={scratch / 'vars.fd'}",
         "-drive", f"format=raw,file=fat:rw:{esp}",
     ]
+    if args.capture_network:
+        # QuickJS requires a secure seed. No physical device is passed through.
+        cmd += ["-device", "virtio-rng-pci"]
     if model == "unbound":
         # Ethernet segment with no host backend. No QEMU userspace gateway.
         return cmd + ["-netdev", "hubport,id=wire,hubid=0",
@@ -323,7 +422,11 @@ def run(args, server, model):
     state = args.out / model
     state.mkdir()
     server.proof = f"/{secrets.token_hex(12)}.css"
-    server.payload = html_fixture(args.shape, args.kib, server.proof)
+    server.profiles = []
+    server.script = threading.Event()
+    server.capture_network = args.capture_network
+    server.payload = (inspector_page(server.proof) if args.capture_network
+                      else html_fixture(args.shape, args.kib, server.proof))
     server.received = threading.Event()
     with tempfile.TemporaryDirectory(dir=state) as temp, (state / "qemu.log").open("xb") as err:
         cmd = guest_args(args, model, Path(temp), state)
@@ -374,6 +477,8 @@ def main():
                         help="split NIC packet times at the final HTML response segment")
     parser.add_argument("--min-http-frames", type=int, default=0,
                         help="require a minimum number of HTTP frames in each direction")
+    parser.add_argument("--capture-network", action="store_true",
+                        help="open a local QuickJS page and capture the browser's Network panel")
     parser.add_argument("--capture-config", action="store_true",
                         help="capture the guest terminal running ifconfig after the browser exits")
     parser.add_argument("--start-unplugged", action="store_true",
@@ -383,7 +488,9 @@ def main():
         parser.error("--start-unplugged requires --models with one supported NIC per guest")
     if args.min_http_frames < 0:
         parser.error("--min-http-frames cannot be negative")
-    if ((args.capture_config or args.min_http_frames or args.http_timing)
+    if args.capture_network and (args.http_timing or args.min_http_frames):
+        parser.error("--capture-network uses a small page, separate from throughput measurements")
+    if ((args.capture_config or args.capture_network or args.min_http_frames or args.http_timing)
             and (args.link_only or "unbound" in args.models)):
         parser.error("timings, frame counts and screenshots require a browser test with a supported NIC")
     if not 1 <= args.kib <= 1024:

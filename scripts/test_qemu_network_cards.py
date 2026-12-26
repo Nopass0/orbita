@@ -33,6 +33,31 @@ def count(packets, *, order="<", link=1, trailer=b"", timing=None):
     return CARDS["http_frames"](io.BytesIO(content), PORT, timing)
 
 
+class Inspector(unittest.TestCase):
+    def test_requires_one_matching_fetch_and_the_original_css(self):
+        for header, lang in [("ru,en;q=0.8", "ru"), ("en,ru;q=0.8", "en")]:
+            rows = [(path, "OrbitaBrowser/1.0", header)
+                    for path in ("/", "/language/" + lang, "/one.css")]
+            check = CARDS["inspector_language"]
+            self.assertEqual(check(rows, "/one.css"), lang)
+            for invalid in (rows[:2], rows + [rows[1]],
+                            [rows[0], ("/language/bad", rows[1][1], header), rows[2]],
+                            [rows[0], (rows[1][0], "wrong", header), rows[2]],
+                            [rows[0], (rows[1][0], rows[1][1], None), rows[2]]):
+                with self.assertRaises(RuntimeError):
+                    check(invalid, "/one.css")
+            with self.assertRaises(RuntimeError):
+                check(rows, "/other.css")
+
+    def test_probe_uses_the_browser_runtime(self):
+        markup = CARDS["inspector_page"]("/sample.css").decode("utf-8")
+        self.assertIn('href="/sample.css"', markup)
+        self.assertIn("navigator.userAgent", markup)
+        self.assertIn("fetch('/language/' + navigator.language)", markup)
+        self.assertNotIn("http://", markup)
+        self.assertNotIn("https://", markup)
+
+
 class HtmlFixtures(unittest.TestCase):
     def test_workloads_have_the_same_length_and_terminal_url_position(self):
         for kib in (1, 768, 1024):
