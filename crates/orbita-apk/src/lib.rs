@@ -245,6 +245,9 @@ pub struct Info {
     pub target_sdk: Option<u32>,
     /// Qualified main activity class with the LAUNCHER category.
     pub launcher: Option<String>,
+    /// Explicitly exported, unprotected SEND receiver for plain text only.
+    /// This is a share target, not authorization to run on boot or launch.
+    pub text_receiver: Option<String>,
     /// Enabled, exported alias selecting the launcher class, if any.
     /// Only the resolved, previously declared real class enters DEX.
     pub launcher_alias: Option<String>,
@@ -380,7 +383,11 @@ impl Info {
         if self.custom_application || !valid_id(&self.id) {
             return Err(Error::Framework);
         }
-        let class = self.launcher.as_deref().ok_or(Error::Launcher)?;
+        let class = self
+            .launcher
+            .as_deref()
+            .or(self.text_receiver.as_deref())
+            .ok_or(Error::Launcher)?;
         let mut remaining = DEX_LIMIT;
         let mut files = Vec::with_capacity(names.len());
         for &name in names {
@@ -551,6 +558,9 @@ impl Package {
     /// Require both runtime compatibility and a verified v2 certificate.
     pub fn installable(&self) -> Result<()> {
         self.compatible()?;
+        if self.share_only() && self.uses_preferences() {
+            return Err(Error::Framework);
+        }
         self.signer().map(|_| ())
     }
 
@@ -590,6 +600,28 @@ impl Package {
         self.previous = None;
     }
 
+    /// An APK with no launcher can expose a short-lived SEND activity.
+    /// It can only be invoked with explicitly supplied plain text.
+    pub fn share_only(&self) -> bool {
+        self.info.launcher.is_none() && self.info.text_receiver.is_some()
+    }
+
+    /// Predicate for the shell's one-line SEND editor. The runtime also
+    /// rejects an empty submission even though it is a valid edit state.
+    pub fn accepts_share_edit(text: &str) -> bool {
+        activity::preferences::plain(text)
+    }
+
+    /// Deliver one user-confirmed text value to a share-only Activity.
+    /// The result is app-local plain text and cannot modify a system service.
+    pub fn send_text(&self, text: &str) -> Result<TextReply> {
+        self.installable()?;
+        if !self.share_only() || self.uses_preferences() {
+            return Err(Error::Framework);
+        }
+        Activity::send_text(self.program.as_ref().map_err(|e| *e)?, text)
+    }
+
     /// Execute a fresh Activity constructor and onCreate after the user
     /// explicitly chooses to launch this package.
     pub fn launch(self) -> Result<Activity> {
@@ -608,6 +640,9 @@ impl Package {
     /// snapshot from another APK cannot be supplied to this application.
     pub fn launch_with(self, prefs: Preferences) -> Result<Activity> {
         self.installable()?;
+        if self.share_only() {
+            return Err(Error::Launcher);
+        }
         #[cfg(feature = "storage")]
         if let Some(bound) = &prefs.binding
             && !bound.matches(&self)
@@ -616,6 +651,16 @@ impl Package {
         }
         Activity::new(self.program?, prefs)
     }
+}
+
+/// Result returned by an explicitly invoked text receiver. Both strings
+/// are supplied by the untrusted program and belong to this invocation.
+pub struct TextReply {
+    /// Optional message created by the application.
+    pub message: Option<Toast>,
+    /// Plain text written to the application's private clipboard.
+    /// Only the user can decide whether to export it to another app.
+    pub text: Option<String>,
 }
 
 #[cfg(test)]

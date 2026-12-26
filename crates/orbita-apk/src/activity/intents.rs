@@ -13,6 +13,7 @@ const MAX_EXTRAS: usize = 8;
 #[derive(Clone)]
 pub(super) struct Intent {
     target: usize,
+    incoming_text: bool,
     extras: BTreeMap<String, Scalar>,
 }
 
@@ -20,6 +21,7 @@ impl Intent {
     pub(super) fn new(target: usize) -> Self {
         Self {
             target,
+            incoming_text: false,
             extras: BTreeMap::new(),
         }
     }
@@ -53,6 +55,33 @@ impl Draft {
 }
 
 impl Activity {
+    pub(crate) fn send_text(p: &Program, text: &str) -> Result<crate::TextReply> {
+        if text.trim().is_empty() || !preferences::plain(text) {
+            return Err(Error::State);
+        }
+        let mut intent = Intent::new(p.entry);
+        intent.incoming_text = true;
+        intent.extras.insert(
+            String::from("android.intent.extra.TEXT"),
+            Scalar::Text(String::from(text)),
+        );
+        let state = State::begin(p, intent, Preferences::default(), None)?;
+        // Headless handlers must complete synchronously without redirecting
+        // to another application, opening a UI or mutating persistent state.
+        if !matches!(state.pending, Some(Action::Finish)) || state.content.is_some() {
+            return Err(Error::Framework);
+        }
+        if let Some(value) = &state.private_clip
+            && !preferences::plain(value)
+        {
+            return Err(Error::State);
+        }
+        Ok(crate::TextReply {
+            message: state.toast,
+            text: state.private_clip,
+        })
+    }
+
     /// Number of screens, including the visible one. No cross-app stack.
     pub fn depth(&self) -> usize {
         if self.closed {
@@ -182,7 +211,9 @@ impl State {
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
         state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.
-        if state.pending.is_some() {
+        if state.pending.is_some()
+            && !(state.intent.incoming_text && matches!(state.pending, Some(Action::Finish)))
+        {
             return Err(Bad);
         }
         Ok(state)
@@ -257,6 +288,21 @@ impl State {
                 receiver
             }
             (Current, Value::This) => Value::CurrentIntent,
+            (ReadAction | ReadType, Value::CurrentIntent) if self.intent.incoming_text => {
+                let value = if op == ReadAction {
+                    "android.intent.action.SEND"
+                } else {
+                    "text/plain"
+                };
+                b.charge(value.len())?;
+                self.keep_text(value, &mut b.live)?
+            }
+            (ReadData, Value::CurrentIntent) if self.intent.incoming_text => Value::Int(0),
+            (UriText, Value::Uri(_)) => {
+                let value = b.uri(receiver)?;
+                b.charge(value.len())?;
+                self.keep_text(&value, &mut b.live)?
+            }
             (Init, Value::Intent(i)) if arg(1)? == Value::This => {
                 let Value::Class(target) = arg(2)? else {
                     return Err(Bad);

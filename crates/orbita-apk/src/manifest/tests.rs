@@ -100,3 +100,71 @@ fn aliases_cannot_chain_collide_reference_external_targets_or_look_forward() {
     assert_eq!(c.info.launcher_alias.as_deref(), Some("dev.local.Icon"));
     assert_eq!(alias(&mut c, &[]), Err(Bad));
 }
+
+#[test]
+fn text_share_needs_one_enabled_exported_default_filter_without_uri_constraints() {
+    for variant in [
+        "ok",
+        "private",
+        "implicit",
+        "protected",
+        "split",
+        "mime",
+        "uri",
+        "disabled",
+    ] {
+        let mut c = context(&[]);
+        let mut activity = attrs(&[("name", ".Receive")]);
+        if variant != "implicit" {
+            let flag = if variant == "private" {
+                "false"
+            } else {
+                "true"
+            };
+            activity.0.insert("exported", Value::String(flag));
+        }
+        if variant == "protected" {
+            activity
+                .0
+                .insert("permission", Value::String("local.PRIVATE"));
+        }
+        if variant == "disabled" {
+            activity.0.insert("enabled", Value::String("false"));
+        }
+        c.enter("application", "activity", activity, 2).unwrap();
+        c.enter("activity", "intent-filter", attrs(&[]), 3).unwrap();
+        c.enter(
+            "intent-filter",
+            "action",
+            attrs(&[("name", "android.intent.action.SEND")]),
+            4,
+        )
+        .unwrap();
+        if variant == "split" {
+            c.leave("intent-filter", 3);
+            c.enter("activity", "intent-filter", attrs(&[]), 3).unwrap();
+        }
+        c.enter(
+            "intent-filter",
+            "category",
+            attrs(&[("name", "android.intent.category.DEFAULT")]),
+            4,
+        )
+        .unwrap();
+        let mime = if variant == "mime" {
+            "image/*"
+        } else {
+            "text/*"
+        };
+        c.enter("intent-filter", "data", attrs(&[("mimeType", mime)]), 4)
+            .unwrap();
+        if variant == "uri" {
+            c.enter("intent-filter", "data", attrs(&[("scheme", "content")]), 4)
+                .unwrap();
+        }
+        c.leave("intent-filter", 3);
+        c.leave("activity", 2);
+        assert_eq!(c.info.text_receiver.is_some(), variant == "ok", "{variant}");
+        assert_eq!(c.info.launcher, None);
+    }
+}

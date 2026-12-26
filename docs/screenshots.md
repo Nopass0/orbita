@@ -1,5 +1,24 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-share"></a>
+
+### CopyText без отдельного ярлыка
+
+В сборке 69f Orbita Phone проверено подлинное приложение
+[CopyText 1.0](https://github.com/AbdurazaaqMohammed/CopyText/releases/tag/1.0).
+Оно не объявляет экран для запуска из меню. После установки в карточке
+доступна кнопка **Поделиться…**. Введите строку, нажмите **Отправить**.
+Только тогда срабатывает Android `ACTION_SEND`. Результат можно отклонить
+или перенести в системный буфер отдельной кнопкой **Скопировать**.
+
+| Подпись и фильтр | Результат DEX | Проверка вставки |
+| --- | --- | --- |
+| [![CopyText в установщике](media/orbita-dec26-69-apk-copy-review.webp)](media/orbita-dec26-69-apk-copy-review.webp) | [![Ответ CopyText](media/orbita-dec26-69-apk-copy-reply.webp)](media/orbita-dec26-69-apk-copy-reply.webp) | [![Проверка через Ctrl+V](media/orbita-dec26-69-apk-copy-paste.webp)](media/orbita-dec26-69-apk-copy-paste.webp) |
+
+Сборка 69f, 26 декабря 2026 года. QEMU x86-64, 2 vCPU, программная
+отрисовка, virtio-2d, 480×1040. [Проверка](apk-share.md) сверяет байты
+с оригиналом APK и повторную вставку текста в том же госте.
+
 <a id="dec26-scope"></a>
 
 ## 26 декабря 2026 года · Инспектор JavaScript в точке остановки

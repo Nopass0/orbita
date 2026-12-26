@@ -465,6 +465,9 @@ pub const ANDROID_FACTS: [&str; 5] = ["version", "sdk", "dex", "activity", "perm
 /// Human actions. The review cannot omit confirmation or hide the back button.
 pub const ANDROID_REVIEW: [&str; 3] = ["back", "remove", "confirm"];
 
+/// User actions for a one-shot plain-text SEND handler.
+pub const ANDROID_TEXT: [&str; 2] = ["cancel", "submit"];
+
 /// Non-interactive rows of an app-local message. Scope always stays visible.
 pub const ANDROID_MESSAGE: [&str; 2] = ["scope", "message"];
 
@@ -525,6 +528,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "android-origin" => &ANDROID_ORIGIN,
         "android-facts" => &ANDROID_FACTS,
         "android-review" => &ANDROID_REVIEW,
+        "android-text" => &ANDROID_TEXT,
         "android-message" => &ANDROID_MESSAGE,
         "compat-facts" => &COMPAT_FACTS,
         "compat-review" => &COMPAT_REVIEW,

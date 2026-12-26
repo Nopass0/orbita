@@ -16,6 +16,7 @@ use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 mod drops;
 mod links;
 mod runner;
+mod text_share;
 #[cfg(all(test, feature = "system"))]
 mod tests;
 mod view;
@@ -50,6 +51,7 @@ enum Page {
     Catalog(Vec<Entry>),
     PcList(Vec<Entry>),
     Console(compat::Panel),
+    TextShare(Box<text_share::Panel>),
     Loading(Job),
     Metadata {
         info: orbita_apk::Info,
@@ -99,6 +101,7 @@ enum Event {
     RunConsole,
     CopyConsole,
     EditConsole,
+    ShareText,
     Native,
     RefreshNative,
     Files,
@@ -171,7 +174,7 @@ impl Android {
     pub(super) fn replace_review(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
         !matches!(
             self.page,
-            Page::Running { .. } | Page::Console(compat::Panel::Running(_)) | Page::Hidden
+            Page::Running { .. } | Page::TextShare(_) | Page::Console(compat::Panel::Running(_)) | Page::Hidden
         ) && self.route(path, sys)
     }
 
@@ -418,6 +421,11 @@ impl Android {
                 let Page::Review { package, logo, .. } = core::mem::take(&mut self.page) else {
                     return Err(Error::State);
                 };
+                if package.share_only() {
+                    self.set(Page::TextShare(Box::new(text_share::Panel::new(package))));
+                    self.armed_at = cx.ui.now + 0.42;
+                    return Ok(());
+                }
                 let receiver = drops::Recipient::capture(
                     cx.sys,
                     &path,
@@ -508,7 +516,7 @@ impl Android {
             && matches!(event, Event::Back)
             && matches!(
                 self.page,
-                Page::Running { .. } | Page::Console(compat::Panel::Review(_))
+                Page::Running { .. } | Page::TextShare(_) | Page::Console(compat::Panel::Review(_))
             )
         {
             cx.ui.focus = None;
@@ -537,6 +545,22 @@ impl Android {
                 {
                     self.set(Page::Console(compat::Panel::Review(*program)));
                     self.armed_at = cx.ui.now + 0.42;
+                }
+            }
+            Event::ShareText if cx.focused && cx.ui.now >= self.armed_at => {
+                if let Page::TextShare(panel) = &mut self.page {
+                    match panel.submit(cx) {
+                        Ok(true) => {
+                            self.entered = None;
+                            self.scroll = 0.;
+                            self.sequence = self.sequence.wrapping_add(1);
+                            self.armed_at = cx.ui.now + 0.55;
+                            cx.ui.focus = None;
+                            cx.ui.hide_keyboard = true;
+                        }
+                        Ok(false) => {}
+                        Err(e) => self.set(Page::Failed(e)),
+                    }
                 }
             }
             Event::CopyConsole if cx.ui.now >= self.armed_at => {
@@ -681,6 +705,7 @@ impl Android {
                 None
             }
             Page::Failed(e) => view::failure(cx, main, *e),
+            Page::TextShare(panel) => panel.draw(cx, main, &mut self.scroll, self.sequence),
             Page::Catalog(entries) | Page::PcList(entries) => view::list(
                 cx,
                 main,

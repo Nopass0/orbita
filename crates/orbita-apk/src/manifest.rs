@@ -1,5 +1,5 @@
-//! Android binary XML. Only explicit Android attributes and a MAIN/LAUNCHER
-//! pair inside a single Activity or eligible alias select an entry.
+//! Android binary XML. MAIN/LAUNCHER and plain-text SEND/DEFAULT are
+//! independent entry points. Never combine attributes from multiple filters.
 #[cfg(test)]
 mod tests;
 use super::xml::{self, Attrs, Value, Visitor, visible};
@@ -23,6 +23,10 @@ struct Context {
     activity_icon: Option<u32>,
     main: bool,
     launcher: bool,
+    send: bool,
+    default_category: bool,
+    mime_text: bool,
+    other_data: bool,
 }
 
 fn qualified(id: &str, name: &str) -> Result<String> {
@@ -179,12 +183,29 @@ impl Visitor for Context {
             (3, "activity" | "activity-alias", "intent-filter") => {
                 self.main = false;
                 self.launcher = false;
+                self.send = false;
+                self.default_category = false;
+                self.mime_text = false;
+                self.other_data = false;
             }
             (4, "intent-filter", "action") => {
-                self.main |= attrs.text("name") == Some("android.intent.action.MAIN")
+                self.main |= attrs.text("name") == Some("android.intent.action.MAIN");
+                self.send |= attrs.text("name") == Some("android.intent.action.SEND");
             }
             (4, "intent-filter", "category") => {
-                self.launcher |= attrs.text("name") == Some("android.intent.category.LAUNCHER")
+                self.launcher |= attrs.text("name") == Some("android.intent.category.LAUNCHER");
+                self.default_category |=
+                    attrs.text("name") == Some("android.intent.category.DEFAULT");
+            }
+            (4, "intent-filter", "data") => {
+                if attrs.0.len() == 1
+                    && matches!(attrs.text("mimeType"), Some("text/*" | "text/plain"))
+                {
+                    self.mime_text = true;
+                } else {
+                    // Do not interpret a scheme, URI grant, stream or file MIME as plain text.
+                    self.other_data = true;
+                }
             }
             _ => {}
         }
@@ -192,6 +213,19 @@ impl Visitor for Context {
     }
 
     fn leave(&mut self, tag: &str, depth: usize) {
+        if depth == 3
+            && tag == "intent-filter"
+            && self.send
+            && self.default_category
+            && self.mime_text
+            && !self.other_data
+            && self.alias.is_none()
+            && self.info.text_receiver.is_none()
+            && let Some(class) = &self.activity
+            && self.exported.contains(class)
+        {
+            self.info.text_receiver = Some(class.clone());
+        }
         if depth == 3
             && tag == "intent-filter"
             && self.main

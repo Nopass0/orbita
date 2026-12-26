@@ -16,6 +16,7 @@ pub(crate) struct Design {
     pub(super) certificate_columns: usize,
     pub(super) facts: Order<5>,
     pub(super) review: Order<3>,
+    pub(super) text_actions: Order<2>,
     pub(super) message: Order<2>,
     pub(super) compat_facts: Order<4>,
     pub(super) compat_review: Order<2>,
@@ -66,6 +67,11 @@ impl Design {
             },
             facts: h.nav("android-facts", sdk::ANDROID_FACTS, &["dex", "permissions"])?,
             review: h.nav("android-review", sdk::ANDROID_REVIEW, &sdk::ANDROID_REVIEW)?,
+            text_actions: h.nav_or_default(
+                "android-text",
+                sdk::ANDROID_TEXT,
+                &sdk::ANDROID_TEXT,
+            )?,
             message: h.nav_or_default(
                 "android-message",
                 sdk::ANDROID_MESSAGE,
@@ -243,6 +249,12 @@ mod tests {
     #[test]
     fn android_design_keeps_approval_and_isolation_in_rust() {
         assert!(Design::parse(HTML, CSS).is_ok());
+        assert!(sdk::allows("android-text", "submit"));
+        assert!(!sdk::allows("android-text", "clipboard"));
+        for action in ["submit", "cancel"] {
+            let button = alloc::format!("<button data-action=\"{action}\"></button>");
+            assert!(Design::parse(&HTML.replace(&button, ""), CSS).is_err());
+        }
         assert!(sdk::allows("android-message", "scope"));
         assert!(!sdk::allows("android-message", "paste"));
         assert!(

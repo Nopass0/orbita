@@ -10,7 +10,7 @@ const OUTPUT_BYTES: usize = 1024;
 /// Its plain text is untrusted. It has no associated action.
 #[derive(Clone)]
 pub struct Toast {
-    /// Text of a resource from the current application's snapshot.
+    /// Untrusted resource or plain text supplied by the current application.
     pub text: String,
     /// Whether Android's LENGTH_LONG was requested.
     pub long: bool,
@@ -186,19 +186,34 @@ impl State {
                 self.private_clip = Some(text.into_owned());
                 return Ok(None);
             }
-            (MakeToast, [This, Value::Int(id), Value::Int(duration @ (0 | 1))]) => {
-                Value::Toast(p.resources.reference(*id as u32)?, *duration == 1)
-            }
-            (ShowToast, [Value::Toast(id, long)]) => {
-                let text = p.resources.text(*id)?;
+            (MakeToast | MakeTextToast, [This, value, Value::Int(duration @ (0 | 1))]) => {
+                if b.messages.len() >= ARRAY_COUNT {
+                    return Err(Error::Budget);
+                }
+                let text = match (call, value) {
+                    (MakeToast, Value::Int(id)) => {
+                        String::from(p.resources.text(p.resources.reference(*id as u32)?)?)
+                    }
+                    (MakeTextToast, v) if *v != Value::Int(0) => {
+                        v.snapshot(self)?.string_ref(p, self)?.into_owned()
+                    }
+                    _ => return Err(Bad),
+                };
                 b.charge(text.len())?;
-                if !crate::xml::visible(text, 160) || !input::valid(text, 128) {
+                if !crate::xml::visible(&text, 160) || !input::valid(&text, 128) {
                     return Err(Bad);
                 }
-                self.toast = Some(Toast {
-                    text: String::from(text),
-                    long: *long,
+                let slot = b.messages.len() as u8;
+                b.messages.push(Toast {
+                    text,
+                    long: *duration == 1,
                 });
+                Value::Toast(slot)
+            }
+            (ShowToast, [Value::Toast(id)]) => {
+                let message = b.messages.get(usize::from(*id)).ok_or(Bad)?.clone();
+                b.charge(message.text.len())?;
+                self.toast = Some(message);
                 return Ok(None);
             }
             (Format, [This, Value::Int(id), Value::Array(slot)]) => {

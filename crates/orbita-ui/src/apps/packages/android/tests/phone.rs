@@ -58,6 +58,39 @@ impl Guest {
 }
 
 #[test]
+fn android_text_share_runs_only_after_send_and_exports_only_after_copy() {
+    let mut d = Guest::open(
+        "/home/user/echo.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/echo/Echo.apk"),
+    );
+    d.0.ui.clipboard.set_text("private").unwrap();
+    d.tap(340., 944.); // Install.
+    d.settle();
+    d.tap(340., 944.); // Open the system editor, no DEX yet.
+    d.settle();
+    assert!(matches!(d.page(), Page::TextShare(_)));
+    d.tap(340., 944.); // Empty text cannot start a receiver.
+    d.settle();
+    assert_eq!(d.0.ui.clipboard.text(), "private");
+    d.tap(220., 292.);
+    d.settle();
+    d.tap(35., 952.); // 123
+    d.tap(29., 776.);
+    d.tap(76., 776.);
+    d.tap(445., 952.); // Enter only dismisses the keyboard.
+    d.settle();
+    d.tap(340., 944.); // Send to DEX.
+    d.settle();
+    assert_eq!(d.0.ui.clipboard.text(), "private");
+    d.tap(340., 944.); // Explicit export to the system clipboard.
+    d.settle();
+    assert_eq!(d.0.ui.clipboard.text(), "Echo: 12");
+    d.tap(92., 944.);
+    d.settle();
+    assert!(matches!(d.page(), Page::Catalog(_)));
+}
+
+#[test]
 fn android_phone_edit_count_switch_and_reset_only_receive_foreground_taps() {
     let mut d = Guest::open(
         "/home/user/words.apk",

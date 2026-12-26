@@ -1,0 +1,269 @@
+//! Explicit user-to-APK text delivery. An APK cannot open this editor with
+//! a payload, read the clipboard, or export its reply without another tap.
+use super::*;
+use crate::ui::TextEdit;
+use orbita_apk::TextReply;
+
+pub(super) struct Panel {
+    package: Package,
+    field: TextEdit,
+    rejected: bool,
+    reply: Option<TextReply>,
+    copied: bool,
+    wrap_width: f32,
+    lines: Vec<(usize, usize)>,
+}
+
+impl Panel {
+    pub(super) fn new(package: Package) -> Self {
+        Self {
+            package,
+            field: TextEdit::new(""),
+            rejected: false,
+            reply: None,
+            copied: false,
+            wrap_width: 0.,
+            lines: Vec::new(),
+        }
+    }
+
+    fn ready(&self) -> bool {
+        if let Some(reply) = &self.reply {
+            reply.text.as_ref().is_some_and(|text| !text.is_empty())
+        } else {
+            !self.rejected && !self.field.text.trim().is_empty()
+        }
+    }
+
+    pub(super) fn submit(&mut self, cx: &mut AppCx) -> Result<bool, Error> {
+        if !cx.focused || !self.ready() {
+            return Ok(false);
+        }
+        cx.sys.android_apply(Operation::Check, &self.package)?;
+        if let Some(reply) = &self.reply {
+            let output = reply.text.as_deref().ok_or(Error::State)?;
+            cx.ui
+                .clipboard
+                .set_text(output)
+                .map_err(|_| Error::Storage)?;
+            self.copied = true;
+            self.reply = None;
+            self.lines.clear();
+            self.wrap_width = 0.;
+        } else {
+            self.reply = Some(self.package.send_text(&self.field.text)?);
+            self.copied = false;
+        }
+        self.field.set("");
+        self.rejected = false;
+        Ok(true)
+    }
+
+    pub(super) fn draw(
+        &mut self,
+        cx: &mut AppCx,
+        area: Rect,
+        scroll: &mut f32,
+        sequence: u64,
+    ) -> Option<Event> {
+        use view::text_line;
+        let s = cx.ui.views.packages;
+        let t = cx.ui.theme;
+        let l = cx.settings.language;
+        let controls = Rect::new(area.x, area.bottom() - s.control, area.w, s.control);
+        let content = Rect::new(
+            area.x,
+            area.y,
+            area.w,
+            (controls.y - area.y - s.gap).max(1.),
+        );
+        let inset = s.inset.min(16.);
+        let w = (content.w - inset * 2. - 12.).max(1.);
+        if !cx.focused {
+            text_line(
+                cx.ui,
+                content,
+                &text::LABEL_MD,
+                l.text("Текст скрыт", "Text hidden"),
+                t.ink_muted,
+                0.5,
+            );
+            return None;
+        }
+        let reply = self.reply.as_ref();
+        let output = reply.and_then(|r| r.text.as_deref()).unwrap_or("");
+        if reply.is_some() && self.wrap_width != w {
+            self.lines = cx.ui.p.fonts.wrap(&text::MONO_MD, output, w);
+            self.wrap_width = w;
+        }
+        let detail = if reply.is_some() {
+            text::MONO_MD.line * self.lines.len() as f32 + s.fact
+        } else {
+            s.edit_height + s.fact
+        };
+        let h = inset * 2. + 4. * s.fact + detail + s.gap;
+        let offset = cx
+            .ui
+            .scroll(cx.id("android-text-sheet"), content, h, scroll);
+        cx.ui.push_clip(content, 0.);
+        let frame = Rect::new(content.x, content.y - offset, content.w - 12., h);
+        cx.ui.p.rect(frame, s.radius, Paint::Solid(s.sheet(t)));
+        let mut row = Rect::new(frame.x + inset, frame.y + inset, w, s.fact);
+        let info = self.package.info();
+        text_line(cx.ui, row, &text::TITLE_MD, &info.label, t.ink, 0.);
+        row.y += s.fact;
+        text_line(cx.ui, row, &text::MONO_SM, &info.id, t.ink_muted, 0.);
+        row.y += s.fact + s.gap;
+        if let Some(result) = reply {
+            text_line(
+                cx.ui,
+                row,
+                &text::LABEL_MD,
+                l.text("Ответ приложения", "Application reply"),
+                t.accent_text,
+                0.,
+            );
+            row.y += row.h;
+            if let Some(message) = &result.message {
+                text_line(cx.ui, row, &text::BODY_SM, &message.text, t.ink_muted, 0.);
+            }
+            row.y += row.h;
+            row.h = text::MONO_MD.line;
+            for &(start, end) in &self.lines {
+                cx.ui
+                    .p
+                    .text_in(row, &text::MONO_MD, &output[start..end], t.ink, 0.);
+                row.y += row.h;
+            }
+            row.h = s.fact;
+            text_line(
+                cx.ui,
+                row,
+                &text::LABEL_MD,
+                l.text("Буфер системы не изменён", "System clipboard unchanged"),
+                t.accent_text,
+                0.,
+            );
+        } else {
+            text_line(
+                cx.ui,
+                row,
+                &text::LABEL_MD,
+                l.text("Текст для приложения", "Text for this application"),
+                t.accent_text,
+                0.,
+            );
+            row.y += row.h;
+            row.h = s.edit_height;
+            // Keep steady frames allocation-free. Compare strings only
+            // when an edit could dismiss a previous status message.
+            let before = ((self.rejected || self.copied)
+                && (!cx.ui.input.text.is_empty() || !cx.ui.input.keys.is_empty()))
+                .then(|| self.field.text.clone());
+            let (sent, rejected) = cx.ui.filtered_field(
+                id2(cx.id("android-send-text"), sequence),
+                row,
+                &mut self.field,
+                l.text("Введите текст", "Enter text"),
+                None,
+                512,
+                &Package::accepts_share_edit,
+            );
+            if before.is_some_and(|prior| prior != self.field.text) {
+                self.rejected = false;
+                self.copied = false;
+            }
+            self.rejected |= rejected;
+            if sent.clicked {
+                cx.ui.focus = None;
+                cx.ui.hide_keyboard = true;
+            }
+            row.y += row.h;
+            row.h = s.fact;
+            let (hint, ink) = if self.rejected {
+                (
+                    l.text("Проверьте длину и символы", "Check length and characters"),
+                    t.danger,
+                )
+            } else if self.copied {
+                (
+                    l.text("Скопировано в буфер системы", "Copied to system clipboard"),
+                    t.accent_text,
+                )
+            } else {
+                (
+                    l.text("Только эта строка", "Only this line will be shared"),
+                    t.ink_muted,
+                )
+            };
+            text_line(cx.ui, row, &text::BODY_SM, hint, ink, 0.);
+            row.y += row.h;
+            text_line(
+                cx.ui,
+                row,
+                &text::BODY_SM,
+                l.text(
+                    "Не отправляйте пароли и коды",
+                    "Keep passwords and codes private",
+                ),
+                t.ink_muted,
+                0.,
+            );
+        }
+        cx.ui.pop_clip();
+        let mut x = controls.x;
+        let mut event = None;
+        let ready = self.ready();
+        let back = (controls.w * 0.35).min(156.);
+        for action in s.text_actions.iter() {
+            let cancel = action == 0;
+            let width = if cancel {
+                back
+            } else {
+                controls.w - back - s.gap
+            };
+            let rect = Rect {
+                x,
+                w: width,
+                ..controls
+            };
+            let (label, style) = if cancel {
+                (l.text("Закрыть", "Close"), ButtonKind::Neutral)
+            } else if self.reply.is_some() {
+                (l.text("Скопировать", "Copy"), ButtonKind::Primary)
+            } else {
+                (l.text("Отправить", "Send"), ButtonKind::Primary)
+            };
+            if cancel || ready {
+                let id = id2(
+                    cx.id(if cancel {
+                        "android-text-close"
+                    } else {
+                        "android-text-submit"
+                    }),
+                    sequence,
+                );
+                if cx
+                    .ui
+                    .button(id, rect, label, style, ButtonSize::Md, None)
+                    .clicked
+                {
+                    event = Some(if cancel {
+                        Event::Back
+                    } else {
+                        Event::ShareText
+                    });
+                }
+            } else {
+                cx.ui.p.rect(
+                    rect,
+                    s.radius.min(rect.h * 0.5),
+                    Paint::Solid(t.stroke_subtle),
+                );
+                text_line(cx.ui, rect, &text::LABEL_MD, label, t.ink_muted, 0.5);
+            }
+            x += width + s.gap;
+        }
+        event
+    }
+}

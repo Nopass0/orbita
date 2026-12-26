@@ -6,6 +6,7 @@ mod headers;
 mod locale;
 mod multidex;
 mod split;
+mod text_share;
 
 const COUNTER: &[u8] = include_bytes!("../tests/counter/Counter.apk");
 

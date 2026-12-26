@@ -9,6 +9,10 @@ pub(super) const INTENT: &str = "Landroid/content/Intent;";
 pub(crate) enum Navigation {
     Init,
     ParseUri,
+    UriText,
+    ReadAction,
+    ReadData,
+    ReadType,
     InitView,
     InitEmpty,
     InitAction,
@@ -32,6 +36,10 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> O
     let activity = own || matches!(owner, ACTIVITY | LIST_ACTIVITY);
     Some(match (owner, name, descriptor) {
         ("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;") => ParseUri,
+        ("Landroid/net/Uri;", "toString", "()Ljava/lang/String;") => UriText,
+        (INTENT, "getAction", "()Ljava/lang/String;") => ReadAction,
+        (INTENT, "getData", "()Landroid/net/Uri;") => ReadData,
+        (INTENT, "getType", "()Ljava/lang/String;") => ReadType,
         (INTENT, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V") => InitView,
         (INTENT, "<init>", "()V") => InitEmpty,
         (INTENT, "<init>", "(Ljava/lang/String;)V") => InitAction,

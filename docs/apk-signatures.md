@@ -165,3 +165,10 @@ QEMU x86-64 с двумя vCPU и временным томом OrbitaFS.
 | Проверка v2 | Обновление | Восстановленная заметка |
 | --- | --- | --- |
 | [![Установить Jot](media/orbita-dec26-69-apk-verified.webp)](media/orbita-dec26-69-apk-verified.webp) | [![Сертификат совпадает](media/orbita-dec26-69-apk-upgrade.webp)](media/orbita-dec26-69-apk-upgrade.webp) | [![Заметка 12 345](media/orbita-dec26-69-apk-restored.webp)](media/orbita-dec26-69-apk-restored.webp) |
+
+
+На той же сборке прошли отдельные проверки отказа
+`X86_64_APK_REJECT_CERTIFICATE_PASS` и `X86_64_APK_REJECT_CONTENT_PASS`.
+В первом случае новый APK был подписан другим сертификатом, во втором
+один байт изменился после подписи. Установленная версия и её сохранённые
+настройки в обоих случаях остались неизменны.

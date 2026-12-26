@@ -171,6 +171,7 @@ pub(super) enum Call {
     NewClip,
     SetClip,
     MakeToast,
+    MakeTextToast,
     ShowToast,
     SetLongListener,
     SetDragListener,
@@ -475,6 +476,11 @@ impl Target {
                 "makeText",
                 "(Landroid/content/Context;II)Landroid/widget/Toast;",
             ) => (MakeToast, true),
+            (
+                "Landroid/widget/Toast;",
+                "makeText",
+                "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;",
+            ) => (MakeTextToast, true),
             ("Landroid/widget/Toast;", "show", "()V") => (ShowToast, false),
             (
                 TEXT | BUTTON | VIEW,
@@ -625,6 +631,7 @@ impl Target {
                     | GetService
                     | NewClip
                     | MakeToast
+                    | MakeTextToast
                     | FindView
                     | GetId
                     | GetString

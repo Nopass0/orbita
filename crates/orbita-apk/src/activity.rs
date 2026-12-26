@@ -268,7 +268,7 @@ enum Value {
     Clipboard,
     Resolver,
     Clip(u8),
-    Toast(u16, bool),
+    Toast(u8),
     Resource(u16),
     Editable(usize),
     Input(u16),
@@ -412,6 +412,7 @@ struct Budget {
     builders: Vec<Option<Vec<u16>>>,
     transfer: Option<drops::Grant>,
     clips: Vec<Value>,
+    messages: Vec<Toast>,
     live: [bool; input::SLOTS],
 }
 impl Budget {
@@ -428,6 +429,7 @@ impl Budget {
             builders: Vec::new(),
             transfer: None,
             clips: Vec::new(),
+            messages: Vec::new(),
             live: state.live_inputs()?,
         })
     }
@@ -1111,6 +1113,7 @@ impl State {
                                 | Call::NewClip
                                 | Call::SetClip
                                 | Call::MakeToast
+                                | Call::MakeTextToast
                                 | Call::ShowToast
                         )
                     {
@@ -1146,6 +1149,7 @@ impl State {
                         | Call::NewClip
                         | Call::SetClip
                         | Call::MakeToast
+                        | Call::MakeTextToast
                         | Call::ShowToast
                         | Call::Integer
                         | Call::ObjectInit => {

@@ -117,6 +117,7 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
                 activity.title()
             }
         }
+        Page::TextShare(_) => l.text("Отправка текста", "Share text"),
         Page::Review { deleting: true, .. } => l.text("Удаление", "Remove app"),
         Page::Review {
             installed: true, ..
@@ -437,6 +438,7 @@ pub(super) fn review(
     let s = cx.ui.views.packages;
     let l = cx.settings.language;
     use orbita_apk::Signature;
+    let share_only = matches!(&sheet, Sheet::Package { package, .. } if package.share_only());
     let (signature, previous) = match &sheet {
         Sheet::Package { package, .. } => (Some(package.signature()), package.update_from()),
         Sheet::Manifest { .. } => (None, None),
@@ -637,10 +639,11 @@ pub(super) fn review(
                 ),
             ),
             3 => (
-                "Activity",
+                if share_only { "SEND · text/plain" } else { "Activity" },
                 String::from(
                     info.launcher
                         .as_deref()
+                        .or(info.text_receiver.as_deref())
                         .and_then(|v| v.rsplit('.').next())
                         .unwrap_or("—"),
                 ),
@@ -854,6 +857,8 @@ pub(super) fn review(
                 let button = Rect { x, w, ..controls };
                 let (kind, label) = if deleting {
                     (ButtonKind::Danger, l.text("Удалить", "Remove"))
+                } else if installed && share_only {
+                    (ButtonKind::Primary, l.text("Поделиться…", "Share…"))
                 } else if installed {
                     (ButtonKind::Primary, l.text("Открыть", "Open"))
                 } else if previous.is_some() {
