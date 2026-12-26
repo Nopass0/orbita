@@ -775,7 +775,9 @@ impl Computed {
             }
             "column-gap" | "grid-column-gap" => set!(s.gap.width, u.length(raw)),
             "row-gap" | "grid-row-gap" => set!(s.gap.height, u.length(raw)),
-            _ if key.starts_with("grid-") => grid::apply(s, key, raw, u),
+            _ if key.starts_with("grid-") => {
+                let _ = grid::apply(s, key, raw, u);
+            }
             "transform" | "translate" | "scale" => d.transform(key, raw, u),
             _ if key.starts_with("transition") => animation::transition(d, key, raw),
             _ if key.starts_with("animation") => self.animation.apply(key, raw),

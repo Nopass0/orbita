@@ -837,6 +837,86 @@ mod tests {
     }
 
     #[test]
+    fn named_areas_follow_mobile_queries_instead_of_dom_order() {
+        // The narrow variant reserves an empty cell to line up the value
+        // with the version above it, as on package provenance pages.
+        let mut doc = Document::html(r#"<style>
+        body{margin:0}
+        @supports (grid-template-areas:"marker version value") and (grid-area:version) {
+            main{display:grid;grid-template-columns:24px 84px minmax(0,1fr);
+                 grid-template-areas:"marker version value";gap:3px 15px;grid-auto-rows:30px}
+            #version{grid-area:version} #value{grid-area:value} #marker{grid-area:marker}
+            @media(max-width:600px) {
+                main {grid-template-areas:"marker version"". value";grid-template-columns:24px 1fr}
+            }
+        }
+        </style><main><div id=value>abcdef</div><div id=version>2.1</div><div id=marker>+</div></main>"#,true).unwrap();
+        let mut layout = Layout::default();
+        let mut fonts = Fonts::new();
+        for (width, zoom) in [
+            (960., 100),
+            (600., 100),
+            (720., 125),
+            (390., 150),
+            (601., 100),
+        ] {
+            let scale = zoom as f32 / 100.;
+            doc.prepare(super::super::css::Viewport {
+                width: width / scale,
+                coarse: width < 600.,
+                ..Default::default()
+            })
+            .unwrap();
+            layout.reflow(&doc, &mut fonts, width, zoom).unwrap();
+            let marker = by_id(&doc, &layout, "marker");
+            let version = by_id(&doc, &layout, "version");
+            let value = by_id(&doc, &layout, "value");
+            let fits = |a: f32, b: f32| (a - b).abs() < 0.2;
+            assert!(
+                fits(marker.x, 0.) && fits(marker.w, 24. * scale),
+                "{marker:?}"
+            );
+            assert!(
+                fits(version.x, 39. * scale) && fits(version.y, marker.y),
+                "{version:?}"
+            );
+            if width / scale <= 600. {
+                assert!(
+                    fits(value.x, version.x) && fits(value.y, version.y + 33. * scale),
+                    "{value:?}"
+                );
+            } else {
+                assert!(
+                    fits(value.x, version.right() + 15. * scale) && fits(value.y, marker.y),
+                    "{value:?}"
+                );
+            }
+            assert!(fits(value.right(), width));
+        }
+    }
+
+    #[test]
+    fn named_and_numeric_grid_lines_span_tracks_and_preserve_empty_cells() {
+        let d = Document::html(
+            r#"<style>
+        body{margin:0}
+        main {display:grid;grid-template-columns:[left]50px[mid text]1fr[right];
+              grid-template-rows:25px 40px 18px;gap:4px}
+        #title {grid-area:1 / 1 / 2 / -1}
+        #side {grid-row:2/span 2;grid-column:left/mid}
+        #body {grid-column:text/right;grid-row:3}
+        </style><main><div id=body></div><div id=side></div><div id=title></div></main>"#,
+            true,
+        )
+        .unwrap();
+        let mut l = Layout::default();
+        l.reflow(&d, &mut Fonts::new(), 390., 100).unwrap();
+        assert_eq!(by_id(&d, &l, "title"), Rect::new(0., 0., 390., 25.));
+        assert_eq!(by_id(&d, &l, "side"), Rect::new(0., 29., 50., 62.));
+        assert_eq!(by_id(&d, &l, "body"), Rect::new(54., 73., 336., 18.));
+    }
+
+    #[test]
     fn flex_grid_and_breakpoint_layout_survive_real_fonts_and_zoom() {
         let mut d = Document::html(
             r#"

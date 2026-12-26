@@ -223,6 +223,9 @@ fn declaration(property: &str, value: &str) -> bool {
         "gap" | "grid-gap" | "column-gap" | "row-gap" | "border-radius" | "padding" | "inset" => {
             words(value).count() <= 4 && words(value).all(|v| units.length(v).is_some())
         }
+        p if p.starts_with("grid-") => {
+            super::grid::apply(&mut Default::default(), p, value, units).is_some()
+        }
         "margin" => words(value).count() <= 4 && words(value).all(|v| units.inset(v).is_some()),
         "aspect-ratio" => aspect(value).is_some(),
         "justify-content" | "align-content" | "align-items" | "place-items" => matches!(
