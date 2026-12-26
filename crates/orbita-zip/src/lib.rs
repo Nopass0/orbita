@@ -126,6 +126,27 @@ impl<'a> Index<'a> {
         self.archive.extract(&name, MAX.min(remaining))
     }
 
+    /// Borrow a stored Android resource table for indexed, read-only
+    /// previews. Compressed tables still share the small metadata limit.
+    /// No other member gets this larger budget. CRC is checked both ways.
+    pub fn android_resources(&self) -> Result<Option<alloc::borrow::Cow<'a, [u8]>>> {
+        use alloc::borrow::Cow;
+        const NAME: &str = "resources.arsc";
+        let Some(entry) = self.archive.0.get(NAME) else {
+            return Ok(None);
+        };
+        if entry.deflated {
+            return Ok(self.metadata(NAME)?.map(Cow::Owned));
+        }
+        if entry.size > 4 * 1024 * 1024 {
+            return Err(Error::Limit);
+        }
+        if entry.packed.len() != entry.size || crc32fast::hash(entry.packed) != entry.crc {
+            return Err(Error::Integrity);
+        }
+        Ok(Some(Cow::Borrowed(entry.packed)))
+    }
+
     /// Read one small metadata entry, checking the compressed size as
     /// well as the inflated size. No unbounded stream can reach inflate.
     pub fn metadata(&self, name: &str) -> Result<Option<Vec<u8>>> {
@@ -395,6 +416,36 @@ mod tests {
             index.archive.0.get_mut("classes.dex").unwrap().size = 16 * 1024 * 1024 + 1;
             assert_eq!(index.android_dex(1, usize::MAX), Err(Error::Limit));
         }
+    }
+
+    #[test]
+    fn large_resource_previews_borrow_only_the_exact_stored_table_after_crc() {
+        let raw = alloc::vec![7; METADATA + 1];
+        let mut index = Index {
+            archive: Archive(BTreeMap::new()),
+        };
+        let entry = || Entry {
+            packed: &raw,
+            size: raw.len(),
+            crc: crc32fast::hash(&raw),
+            deflated: false,
+        };
+        index.archive.0.insert("nested/resources.arsc", entry());
+        assert_eq!(index.android_resources(), Ok(None));
+        index.archive.0.insert("resources.arsc", entry());
+        assert_eq!(index.metadata("resources.arsc"), Err(Error::Limit));
+        let view = index.android_resources().unwrap().unwrap();
+        assert!(core::ptr::eq(&*view, raw.as_slice()));
+        fn resource<'a, 'b>(i: &'a mut Index<'b>) -> &'a mut Entry<'b> {
+            i.archive.0.get_mut("resources.arsc").unwrap()
+        }
+        resource(&mut index).deflated = true;
+        assert_eq!(index.android_resources(), Err(Error::Limit));
+        resource(&mut index).deflated = false;
+        resource(&mut index).crc ^= 1;
+        assert_eq!(index.android_resources(), Err(Error::Integrity));
+        resource(&mut index).size = 4 * 1024 * 1024 + 1;
+        assert_eq!(index.android_resources(), Err(Error::Limit));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! paths outside the resource type, and unrecognized Android qualifiers.
 use super::*;
 
-fn path(name: &str, kind: &str, extension: &str) -> bool {
+pub(super) fn path(name: &str, kind: &str, extension: &str) -> bool {
     let Some(stem) = name
         .strip_prefix("res/")
         .and_then(|p| p.strip_suffix(extension))

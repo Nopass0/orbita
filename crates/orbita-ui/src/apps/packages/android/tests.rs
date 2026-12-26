@@ -663,6 +663,7 @@ fn android_view_only_manifest_cannot_be_installed_removed_or_run() {
     info.components
         .push(("Service", "dev.orbita.test.Service".into()));
     app.set(Page::Metadata {
+        logo: None,
         info,
         size,
         source: SOURCE.into(),

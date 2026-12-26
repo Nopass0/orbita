@@ -2,6 +2,7 @@
 //! type tables and optional translations. Sizes and offsets are relative to their chunk.
 use super::*;
 mod icon;
+pub(in crate::resources) mod preview;
 use locale::{Locale, MAX_VARIANTS};
 use xml::{pool, short, word};
 

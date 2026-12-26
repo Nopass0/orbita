@@ -95,7 +95,7 @@ fn main() -> Result<(), String> {
     let info = if manifest {
         Info::manifest(&data)
     } else {
-        Info::metadata(&data)
+        Info::preview(&data)
     }
     .map_err(|e| e.describe(false))?;
     println!("Source {path:?}");
@@ -114,6 +114,11 @@ fn main() -> Result<(), String> {
     println!("minSdk {:?} targetSdk {:?}", info.min_sdk, info.target_sdk);
     if !manifest {
         println!("DEX {} · ABI {}", info.dex_files, info.abis.join(", "));
+        println!(
+            "Unverified label {:?} · Launcher PNG {} bytes",
+            info.label,
+            info.preview_png.as_ref().map_or(0, Vec::len)
+        );
     }
     println!("Launcher {}", info.launcher.as_deref().unwrap_or("-"));
     if let Some(alias) = info.launcher_alias.as_deref() {

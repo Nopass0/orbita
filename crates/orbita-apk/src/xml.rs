@@ -24,7 +24,7 @@ fn len8(b: &[u8], p: &mut usize) -> Result<usize> {
     Ok(((first & 127) << 8) | last)
 }
 
-fn decode(b: &[u8], utf8: bool) -> Result<String> {
+pub(super) fn decode(b: &[u8], utf8: bool) -> Result<String> {
     if utf8 {
         let mut p = 0;
         let units = len8(b, &mut p)?;

@@ -278,6 +278,9 @@ pub struct Info {
     /// Optional app icon resource referenced by the launcher or application.
     /// Only local static PNG entries are eligible for menu presentation.
     pub icon: Option<u32>,
+    /// Untrusted raster from this APK’s own launcher resource, only populated
+    /// by [Info::preview]. The UI validates and decodes it once per card.
+    pub preview_png: Option<Vec<u8>>,
     /// Requested permission identifiers. These are informational only.
     pub permissions: Vec<String>,
     /// Number of root classes*.dex entries.
@@ -316,11 +319,26 @@ impl Info {
     /// Inspect the local directory, AndroidManifest.xml and bounded headers.
     /// No package snapshot, signature trust or execution handle is produced.
     pub fn metadata(bytes: &[u8]) -> Result<Self> {
+        Self::read_metadata(bytes, false)
+    }
+
+    /// Read the same non-executable metadata, optionally resolving a default
+    /// label and raster launcher icon. Display data confers no authority.
+    pub fn preview(bytes: &[u8]) -> Result<Self> {
+        Self::read_metadata(bytes, true)
+    }
+
+    fn read_metadata(bytes: &[u8], visuals: bool) -> Result<Self> {
         let index = orbita_zip::Index::open(bytes)?;
         let raw = index
             .metadata("AndroidManifest.xml")?
             .ok_or(Error::Manifest)?;
-        let (mut info, _) = Self::entries(&raw, index.names())?;
+        let (mut info, label) = Self::entries(&raw, index.names())?;
+        if visuals && (label.is_some() || info.icon.is_some()) {
+            // A malformed optional table must not hide the manifest or
+            // change the executable-package validation path.
+            let _ = resources::preview(&index, &mut info, label);
+        }
         info.diagnostics = headers::inspect(&info, index.names(), |name| index.header(name));
         Ok(info)
     }

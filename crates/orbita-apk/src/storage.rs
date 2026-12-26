@@ -58,7 +58,7 @@ pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
 /// borrowed bytes stay in this profile. Only manifest facts cross into UI.
 pub fn metadata(fs: &MemoryVolume, path: &str) -> Result<(Info, usize)> {
     let bytes = literal_limit(fs, path, orbita_zip::MAX_INDEX)?;
-    Ok((Info::metadata(bytes)?, bytes.len()))
+    Ok((Info::preview(bytes)?, bytes.len()))
 }
 
 /// Inspect a local manifest without copying the full file or executing DEX.

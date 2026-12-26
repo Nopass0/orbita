@@ -3,6 +3,7 @@
 mod layout;
 mod locale;
 mod table;
+pub(super) use table::preview::resolve as preview;
 
 use super::{Error, Error::Resources as Bad, Result, dex::Node, xml};
 use alloc::{

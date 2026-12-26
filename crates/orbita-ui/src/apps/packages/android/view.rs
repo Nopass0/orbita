@@ -452,6 +452,7 @@ pub(super) enum Sheet<'a> {
     },
     Manifest {
         info: &'a orbita_apk::Info,
+        logo: Option<&'a icon_pack::Tile>,
         size: usize,
         source: &'a str,
     },
@@ -490,14 +491,19 @@ pub(super) fn review(
             logo,
             false,
         ),
-        Sheet::Manifest { info, size, source } => (
+        Sheet::Manifest {
+            info,
+            size,
+            source,
+            logo,
+        } => (
             info,
             size,
             false,
             false,
             Some(Error::Limit),
             source,
-            None,
+            logo,
             true,
         ),
     };

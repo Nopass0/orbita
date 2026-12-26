@@ -63,6 +63,7 @@ enum Page {
     Loading(Job),
     Metadata {
         info: orbita_apk::Info,
+        logo: Option<icon_pack::Tile>,
         size: usize,
         source: String,
     },
@@ -379,7 +380,11 @@ impl Android {
                 if !job.remove && job.candidate.is_none() && job.sent_text.is_none() =>
             {
                 match cx.sys.android_metadata(&job.path) {
-                    Ok((info, size)) => Page::Metadata {
+                    Ok((mut info, size)) => Page::Metadata {
+                        logo: info
+                            .preview_png
+                            .take()
+                            .and_then(|png| icon_pack::android(&png, None)),
                         info,
                         size,
                         source: job.path.clone(),
@@ -896,11 +901,17 @@ impl Android {
             Vec2::new(0., design.distance * (1. - progress)),
         );
         let inner = match &mut self.page {
-            Page::Metadata { info, size, source } => view::review(
+            Page::Metadata {
+                info,
+                size,
+                source,
+                logo,
+            } => view::review(
                 cx,
                 main,
                 view::Sheet::Manifest {
                     info,
+                    logo: logo.as_ref(),
                     size: *size,
                     source,
                 },

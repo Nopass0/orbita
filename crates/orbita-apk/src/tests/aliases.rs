@@ -60,6 +60,42 @@ fn a_missing_or_oversized_alias_picture_does_not_replace_the_snapshot() {
 }
 
 #[test]
+fn preview_uses_only_manifest_bound_resources_and_never_upgrades_the_package() {
+    let preview = Info::preview(ALIAS).unwrap();
+    let actual = Package::inspect(ALIAS.to_vec()).unwrap();
+    assert_eq!(preview.preview_png.as_deref(), actual.icon());
+    assert!(actual.info().preview_png.is_none());
+    assert!(Info::metadata(ALIAS).unwrap().preview_png.is_none());
+
+    let archive = Archive::open(ALIAS).unwrap();
+    let extract = |n| archive.extract(n, 65536).unwrap().unwrap();
+    let manifest = extract("AndroidManifest.xml");
+    let path = archive.names().find(|n| n.ends_with(".png")).unwrap();
+    let png = extract(path);
+    let table = extract("resources.arsc");
+    let check = |table: &[u8], image: &[u8]| {
+        let data = zip(&[
+            ("AndroidManifest.xml", &manifest),
+            ("resources.arsc", table),
+            (path, image),
+            ("res/other.png", &png),
+        ]);
+        let info = Info::preview(&data).unwrap();
+        assert_eq!(info.id, preview.id);
+        assert!(info.preview_png.is_none());
+    };
+    check(&table, b"bad image");
+    check(&table, &alloc::vec![0; 160 * 1024 + 1]);
+    for end in [0, 1, 7, 12, table.len() - 1] {
+        check(&table[..end], &png);
+    }
+    let mut other = table;
+    let strings_len = u32::from_le_bytes(other[16..20].try_into().unwrap()) as usize;
+    other[12 + strings_len + 12] ^= 1; // UTF-16 package name
+    check(&other, &png);
+}
+
+#[test]
 fn isolated_manifest_never_claims_to_have_seen_archive_members() {
     let zip = Archive::open(ALIAS).unwrap();
     let manifest = zip.extract("AndroidManifest.xml", 65536).unwrap().unwrap();
