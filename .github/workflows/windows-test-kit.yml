@@ -1,0 +1,54 @@
+name: Windows test-kit VM
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-test-kit.yml'
+      - 'scripts/package-test-kit-vm.py'
+      - 'scripts/test-kit-vm.cmd'
+      - 'scripts/vm_distribution_notices.py'
+
+permissions:
+  contents: read
+
+jobs:
+  whp-desktop:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          components: rust-src
+          targets: x86_64-unknown-none,x86_64-unknown-uefi
+      - name: Check VM packaging rules
+        run: |
+          py -3 scripts/test_package_test_kit_vm.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          py -3 scripts/test_vm_software.py
+      - name: Build the desktop test image
+        run: cargo kernel --locked --features test-kit --target-dir target/orbita-vm-test
+      - name: Build the native WHP runner and verify the ZIP
+        run: |
+          py -3 scripts/package-test-kit-vm.py --efi target/orbita-vm-test/x86_64-orbita-uefi/release/orbita-kernel.efi --output target/Orbita-VM-Windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath target/Orbita-VM-Windows-x64.zip -DestinationPath target/Windows-kit
+          foreach ($file in @('Start-Orbita.cmd','EFI/BOOT/BOOTX64.EFI','bin/orbita-vm.exe','SHA256SUMS.txt')) {
+            if (!(Test-Path -LiteralPath "target/Windows-kit/$file" -PathType Leaf)) { throw "Missing $file" }
+          }
+      # The artifact itself is a ZIP. Upload its verified contents so the
+      # launcher is accessible immediately after a single extraction.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Orbita-VM-Windows-x64
+          path: target/Windows-kit/
+          if-no-files-found: error
+          retention-days: 14
