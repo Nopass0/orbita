@@ -39,6 +39,10 @@ fn send(stream: &Local, fields: &[wire::Arg<'_>], object: u32, opcode: u16) {
 }
 
 fn begin(m: &mut Machine<'_>, stream: &Local) {
+    configure(m, stream, false)
+}
+
+fn configure(m: &mut Machine<'_>, stream: &Local, decorate: bool) {
     send(stream, &[Word(2)], 1, 1);
     for (name, class, version, id) in [
         (1, "wl_compositor", 4, 3),
@@ -56,12 +60,32 @@ fn begin(m: &mut Machine<'_>, stream: &Local) {
     send(stream, &[Word(7)], 3, 0);
     send(stream, &[Word(8), Word(7)], 5, 2);
     send(stream, &[Word(9)], 8, 1);
+    if decorate {
+        send(
+            stream,
+            &[
+                Word(6),
+                Text("zxdg_decoration_manager_v1"),
+                Word(1),
+                Word(15),
+            ],
+            2,
+            0,
+        );
+        send(stream, &[Word(16), Word(9)], 15, 1);
+        send(stream, &[Word(1)], 16, 1);
+    }
     send(stream, &[], 7, 6);
     let response = output(m, stream);
+    let mut mode = None;
     let mut serial = None;
     let mut at = 0;
     while let Some((mut r, used)) = Request::read(&response[at..]).unwrap() {
-        if (r.id, r.opcode) == (8, 0) {
+        if (r.id, r.opcode) == (16, 0) {
+            mode = Some(r.word().unwrap());
+            r.done().unwrap();
+        } else if (r.id, r.opcode) == (8, 0) {
+            assert_eq!(mode, decorate.then_some(2));
             serial = Some(r.word().unwrap());
             r.done().unwrap();
         }
@@ -227,4 +251,128 @@ fn malformed_pool_extents_fail_before_any_frame_allocation() {
     let mut raw = [0u8; 4];
     assert!(m.vm.read_shared_range(0, 0, &mut raw).is_err());
     assert!(m.vm.read_shared_range(3, u64::MAX, &mut raw).is_err());
+}
+
+#[test]
+fn pointer_requires_a_live_presented_extent_and_preserves_logical_pixels() {
+    let mut fs = Store::new();
+    let (mut m, stream, _) = connected(&mut fs);
+    let display = m.display.as_mut().unwrap();
+    display.interactive = true;
+    for client in &mut display.clients {
+        client.interactive = true;
+    }
+    begin(&mut m, &stream);
+    send(
+        &stream,
+        &[Word(4), Text("wl_seat"), Word(4), Word(12)],
+        2,
+        0,
+    );
+    send(&stream, &[Word(13)], 12, 0);
+    output(&mut m, &stream);
+    let display = m.display.as_mut().unwrap();
+    let owner = Rc::new((60, 33));
+    let Some(Object::Surface(s)) = display.clients[0].objects.get_mut(&7) else {
+        panic!()
+    };
+    s.owner = Some(owner.clone());
+    assert!(!display.click(&Rc::new((60, 33)), 0, 0).unwrap());
+    assert!(!display.click(&owner, 60, 0).unwrap());
+    assert!(!display.click(&owner, 1, 33).unwrap());
+    assert!(display.click(&owner, 50, 31).unwrap());
+    let reply = output(&mut m, &stream);
+    let mut at = 0;
+    let mut previous = 0;
+    for opcode in [0, 2, 3, 3] {
+        let (mut msg, len) = Request::read(&reply[at..]).unwrap().unwrap();
+        assert_eq!((msg.id, msg.opcode), (13, opcode));
+        let first = msg.word().unwrap();
+        if opcode != 2 {
+            assert!(first > previous);
+            previous = first;
+        }
+        match opcode {
+            0 | 2 => {
+                if opcode == 0 {
+                    assert_eq!(msg.word(), Ok(7));
+                }
+                assert_eq!((msg.word(), msg.word()), (Ok(50 << 8), Ok(31 << 8)));
+            }
+            3 => {
+                let _ms = msg.word().unwrap();
+                assert_eq!(msg.word(), Ok(0x110));
+                assert_eq!(msg.word(), Ok(if at + len == reply.len() { 0 } else { 1 }));
+            }
+            _ => unreachable!(),
+        }
+        msg.done().unwrap();
+        at += len;
+    }
+    assert_eq!(at, reply.len());
+    send(&stream, &[Word(0), Word(0), Word(0)], 7, 1);
+    send(&stream, &[], 7, 6);
+    output(&mut m, &stream);
+    assert!(!m.display.as_mut().unwrap().click(&owner, 50, 31).unwrap());
+}
+
+#[test]
+fn display_without_input_never_exposes_a_pointer() {
+    let mut fs = Store::new();
+    let (mut m, stream, _) = connected(&mut fs);
+    begin(&mut m, &stream);
+    send(
+        &stream,
+        &[Word(4), Text("wl_seat"), Word(4), Word(12)],
+        2,
+        0,
+    );
+    let reply = output(&mut m, &stream);
+    let (mut msg, _) = Request::read(&reply).unwrap().unwrap();
+    assert_eq!((msg.id, msg.opcode, msg.word()), (12, 0, Ok(0)));
+    send(&stream, &[Word(13)], 12, 0);
+    output(&mut m, &stream);
+    assert!(m.display.as_ref().unwrap().clients.is_empty());
+}
+
+#[test]
+fn desktop_owns_the_title_bar_and_client_must_release_the_decoration_first() {
+    for release in [true, false] {
+        let mut fs = Store::new();
+        let (mut m, stream, _) = connected(&mut fs);
+        m.display.as_mut().unwrap().interactive = true;
+        configure(&mut m, &stream, true);
+        send(&stream, &[Word(1)], 8, 4);
+        send(&stream, &[], 15, 0);
+        send(&stream, &[], 16, 2);
+        if release {
+            send(&stream, &[], 16, 0);
+        }
+        send(&stream, &[], 9, 0);
+        output(&mut m, &stream);
+        assert_eq!(
+            m.display.as_ref().unwrap().clients.len(),
+            usize::from(release)
+        );
+    }
+}
+
+#[test]
+fn hidden_capture_cannot_bind_the_interactive_decoration_extension() {
+    let mut fs = Store::new();
+    let (mut m, stream, _) = connected(&mut fs);
+    begin(&mut m, &stream);
+    send(
+        &stream,
+        &[
+            Word(6),
+            Text("zxdg_decoration_manager_v1"),
+            Word(1),
+            Word(15),
+        ],
+        2,
+        0,
+    );
+    output(&mut m, &stream);
+    assert!(m.display.as_ref().unwrap().clients.is_empty());
 }

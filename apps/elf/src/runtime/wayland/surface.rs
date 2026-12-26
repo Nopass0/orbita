@@ -7,11 +7,16 @@ use std::rc::Rc;
 pub(super) struct Surface {
     pub shell: Option<u32>,
     top: Option<u32>,
+    decoration: Option<u32>,
     pending: Option<(u32, Rc<Buffer>)>,
     callbacks: Vec<u32>,
     configure: Option<u32>,
     ready: bool,
     entered: bool,
+    detach: bool,
+    // Object IDs can be reused after delete_id, including by a second
+    // connection. A fresh reference identifies each mapped extent.
+    pub owner: Option<Rc<(u32, u32)>>,
 }
 
 impl Client {
@@ -38,6 +43,7 @@ impl Client {
             1 => {
                 let buffer = r.word()?;
                 let _offset = (r.word()?, r.word()?);
+                s.detach = buffer == 0;
                 s.pending = if buffer == 0 {
                     None
                 } else {
@@ -66,12 +72,26 @@ impl Client {
                 // A commit has no arguments. Validate the entire message
                 // before a request can publish a frame or release a buffer.
                 r.done()?;
+                if std::mem::take(&mut s.detach) {
+                    s.owner = None;
+                    s.configure = None;
+                    s.ready = false;
+                    s.entered = false;
+                    for id in s.callbacks.drain(..) {
+                        self.callback(id, ms)?;
+                    }
+                    return Ok(true);
+                }
                 if let (Some(shell), Some(top)) = (s.shell, s.top)
                     && !s.ready
                     && s.configure.is_none()
                 {
                     let serial = self.next_serial();
                     s.configure = Some(serial);
+                    if let Some(decoration) = s.decoration {
+                        // SERVER_SIDE precedes the corresponding xdg_surface.configure.
+                        event(&mut self.output, decoration, 0, &[Word(2)])?;
+                    }
                     event(&mut self.output, top, 0, &[Word(960), Word(600), Word(0)])?;
                     event(&mut self.output, shell, 0, &[Word(serial)])?;
                 }
@@ -80,7 +100,12 @@ impl Client {
                         if !s.ready {
                             return Err("buffer attached before initial configure");
                         }
-                        let image = handle.sample(cx)?;
+                        let mut image = handle.sample(cx)?;
+                        let extent = (image.width, image.height);
+                        if s.owner.as_deref() != Some(&extent) {
+                            s.owner = Some(Rc::new(extent));
+                        }
+                        image.owner = s.owner.clone();
                         if !s.entered {
                             if let Some((output, _)) = self
                                 .objects
@@ -147,11 +172,52 @@ impl Client {
         Ok(true)
     }
 
+    pub(super) fn add_decoration(&mut self, id: u32, top: u32) -> Result<()> {
+        let Some(&Object::Toplevel(base)) = self.objects.get(&top) else {
+            return Err("decoration needs a top-level");
+        };
+        let s = self.base(base)?;
+        if s.top != Some(top)
+            || s.decoration.is_some()
+            || s.pending.is_some()
+            || s.ready
+            || s.configure.is_some()
+        {
+            return Err("duplicate or late top-level decoration");
+        }
+        s.decoration = Some(id);
+        self.create(id, Object::Decoration(base))
+    }
+
+    pub(super) fn decoration(&mut self, r: &mut Request<'_>, base: u32) -> Result<bool> {
+        let s = self.base(base)?;
+        if s.decoration != Some(r.id) {
+            return Err("stale decoration");
+        }
+        let opcode = r.opcode;
+        match opcode {
+            0 => {
+                s.decoration = None;
+                return Ok(false);
+            }
+            // A requested mode is a preference. This compositor owns the
+            // desktop title bar, so all preferences resolve to SERVER_SIDE.
+            1 if matches!(r.word()?, 1 | 2) => {}
+            2 => {}
+            _ => return Err("invalid decoration mode"),
+        }
+        Ok(true)
+    }
+
     pub(super) fn toplevel(&mut self, r: &mut Request<'_>, base: u32) -> Result<bool> {
         match r.opcode {
             0 => {
                 let s = self.base(base)?;
+                if s.decoration.is_some() {
+                    return Err("top-level decoration still alive");
+                }
                 s.top = None;
+                s.owner = None;
                 s.ready = false;
                 s.configure = None;
                 s.entered = false;

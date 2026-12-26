@@ -54,6 +54,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 
 ## Рабочий стол, телефон и сервер в QEMU
 
+[Уведомление Linux в Orbita](docs/screenshots.md#dec26-gdbus) · [Запуск программ x86-64](docs/elf-runtime.md) ·
 [Уведомления из приложения](docs/app-notifications.md) · [Модули и горячая замена](docs/modules.md) · [Сборка в телефоне](docs/screenshots.md#dec24-modules) ·
 [Приём вызова во время жеста](docs/screenshots.md#dec24-arm64-ring) ·
 [Ярлыки APK](docs/screenshots.md#dec24-arm64-android-shortcuts) · [AV1 и VP9](docs/screenshots.md#dec24-codecs) ·

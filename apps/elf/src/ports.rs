@@ -45,6 +45,7 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("dash", "/usr/bin/dash"),
     ("steam-installer", "/usr/games/steam"),
     ("telegram", "/Telegram/Telegram"),
+    ("gdbus", "/usr/bin/gdbus"),
     ("servo", "/servo/servoshell"),
     ("servo-media", "/servo/servoshell"),
     ("zed", "/zed.app/bin/zed"),
@@ -348,7 +349,7 @@ pub fn load(fs: &mut Store, profile: &str) -> Result<(), String> {
 
 /// Debian profile roots share the GNU loader and merged /usr layout.
 fn glibc_root(profile: &str) -> bool {
-    matches!(profile, "servo" | "servo-media" | "zed" | "chrome" | "dash" | "steam-installer" | "telegram")
+    matches!(profile, "servo" | "servo-media" | "zed" | "chrome" | "dash" | "steam-installer" | "telegram" | "gdbus")
 }
 
 fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
@@ -489,6 +490,12 @@ pub(super) fn chromium_fixture(source: &mut Store, profile: &str) -> Result<Stor
     if !matches!(profile, "chromium" | "chrome") {
         return Err("unsupported browser profile".into());
     }
+    listed_archives(source, profile)
+}
+
+/// A packaged profile may include probe metadata and other files. Copy only
+/// archives selected by our own catalog, never arguments, links or a home.
+fn listed_archives(source: &mut Store, profile: &str) -> Result<Store, String> {
     let mut root = Store::new();
     for item in packages(profile) {
         let key = format!("/archives/{}", item.id);
@@ -497,6 +504,24 @@ pub(super) fn chromium_fixture(source: &mut Store, profile: &str) -> Result<Stor
     }
     load_profiles(&mut root, &[profile], true)?;
     Ok(root)
+}
+
+/// Explicit, read-only desktop preview from the opt-in profile image.
+/// The delivery archive belongs to /pkg. Never invoke commands from it.
+pub(super) fn bundled(profile: &str) -> Result<Store, String> {
+    let (path, max) = match profile {
+        "telegram" => ("/pkg/telegram.tgz", 192 << 20),
+        "gdbus" => ("/pkg/gdbus.tgz", 8 << 20),
+        _ => return Err("unknown preview profile".into()),
+    };
+    let file = File::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    if !(1..=max).contains(&size) {
+        return Err("invalid size for desktop profile".into());
+    }
+    let mut source = Store::new();
+    source.archive(BufReader::with_capacity(65536, file.take(size)))?;
+    listed_archives(&mut source, profile)
 }
 
 pub(super) fn load_fixture(tree: &mut Store, profile: &str) -> Result<(), String> {
@@ -531,6 +556,34 @@ mod tests {
     }
 
     #[test]
+    fn gdbus_shares_only_required_gnu_libraries_with_the_desktop_client() {
+        let pins = dependency_union(&["gdbus"]).unwrap();
+        assert_eq!(entry("gdbus"), Some("/usr/bin/gdbus"));
+        assert_eq!(pins.len(), 10);
+        assert!(pins.iter().any(|p| p.id == "deb-libatomic1"));
+        assert!(pins.iter().all(|p| p.url.starts_with("https://deb.debian.org/debian/")));
+        assert!(pins.iter().map(|p| p.bytes).sum::<u64>() < 6_000_000);
+        assert!(dependency_union(&["gdbus", "chromium"]).is_err());
+        assert_eq!(dependency_union(&["gdbus", "telegram"]).unwrap().len(), 68);
+        assert!(bundled("other").is_err());
+    }
+
+    #[test]
+    fn bundled_client_requires_pinned_archives_in_a_clean_root() {
+        let mut source = Store::new();
+        source.insert("/home/.config", b"ignored".to_vec());
+        source.insert("/test.args", b"ignored".to_vec());
+        source.insert("/Telegram/Telegram", b"not a package".to_vec());
+        assert!(listed_archives(&mut source, "telegram").err().unwrap().contains("missing /archives/"));
+        for p in packages("telegram") {
+            source.insert(&format!("/archives/{}", p.id), vec![0; 16]);
+        }
+        assert!(listed_archives(&mut source, "telegram").err().unwrap().contains("checksum mismatch"));
+        assert_eq!(source.file("/test.args").unwrap().as_slice(), b"ignored");
+        assert_eq!(source.file("/home/.config").unwrap().as_slice(), b"ignored");
+    }
+
+    #[test]
     fn telegram_reuses_gnu_libraries_without_installing_a_shell_or_another_browser() {
         let pins = dependency_union(&["telegram"]).unwrap();
         assert_eq!(entry("telegram"), Some("/Telegram/Telegram"));
@@ -543,7 +596,8 @@ mod tests {
         for id in ["deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0", "deb-libpangoft2-1_0-0",
                    "deb-libwayland-client0", "deb-libwayland-cursor0", "deb-libwayland-egl1",
                    "deb-fonts-dejavu-core", "deb-libgtk-3-0t64", "deb-libxkbcommon0",
-                   "deb-xkb-data", "deb-libc-bin"] {
+                   "deb-xkb-data", "deb-libc-bin", "deb-libegl1", "deb-libglvnd0",
+                   "deb-libwayland-server0", "deb-libvulkan1", "deb-libgles2"] {
             assert!(pins.iter().any(|p| p.id == id));
         }
         assert!(!pins.iter().any(|p| matches!(p.id, "chrome" | "servo" | "musl" | "deb-dash")));

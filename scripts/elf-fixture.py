@@ -184,6 +184,8 @@ def script(suite: str):
         return ["servo"], [["@profile", "servo"], ["@" + suite]]
     if suite in SERVO_PAGES:
         return ["servo"], [["@profile", "servo"], ["@servo-page", SERVO_PAGES[suite]]]
+    if suite == "gdbus":
+        return ["gdbus"], [["@profile", "gdbus"], ["@offline", "/usr/bin/gdbus", "help"]]
     if suite in TELEGRAM_PROBES:
         # Separate the GNU loader's dependency listing from entering the
         # original application. These probes never attach a network device.
@@ -329,7 +331,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
     raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS or suite in CHROMIUM_PROBES
-           or suite in ("memory-pie", "process-pidfd", "chromium", "chrome", "dash", "steam-installer", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
+           or suite in ("memory-pie", "process-pidfd", "chromium", "chrome", "dash", "steam-installer", "gdbus", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -575,7 +577,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "process-pidfd", "memory", "memory-pie", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "chrome", "dash", "steam-installer", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "process-pidfd", "memory", "memory-pie", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "chrome", "dash", "steam-installer", "gdbus", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

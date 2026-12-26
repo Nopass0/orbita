@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Boot one trusted --elf-smoke fixture on new, disposable virtual disks."""
+"""Boot one ELF probe or an offline --profile-fixture in a disposable VM."""
 import argparse
 import contextlib
 import re
@@ -127,6 +127,11 @@ REQUIRED = {
     "telegram-link": ["[app] elf: @profile exit=0",
                       "[app] elf: starting @offline\t/lib64/ld-linux-x86-64.so.2\t--list\t/Telegram/Telegram",
                       "[app] elf: @offline exit=0"],
+    "gdbus-desktop": ["desktop: load elf pid=", "desktop: native window opened elf pid=",
+                      "[app] elf: gdbus ready", "[app] elf: gdbus exit=0 notifications=1"],
+    "telegram-desktop": ["desktop: load elf pid=", "desktop: native window opened elf pid=",
+                         "[app] elf: Wayland view presented ",
+                         "[app] elf: Wayland view updated after pointer input"],
     "telegram-window": ["[app] elf: @profile exit=0",
                         "[app] elf: starting @telegram-frame",
                         "[app] elf: @telegram-frame exit=0"],
@@ -298,23 +303,24 @@ def echo_server():
 
 
 def network_devices(suite):
-    if suite in TELEGRAM_PROBES or suite == "process-pidfd":
+    if suite in TELEGRAM_PROBES or suite in ("process-pidfd", "telegram-desktop", "gdbus-desktop"):
         return ["-nic", "none"]
     return ["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
 
 
 def guest_timings(suite, log):
     browser = suite in CHROME_FRAMES or suite in ("chrome-dom", "chromium-dom", *CHROME_PROFILES)
-    if not browser and suite not in TELEGRAM_PROBES:
+    if not browser and suite not in (*TELEGRAM_PROBES, "telegram-desktop", "gdbus-desktop"):
         return None
     catalog = runpy.run_path(str(Path(__file__).with_name("elf-fixture.py")))["catalog"]
     if browser:
         return chromium["timings"](log, suite.split("-")[0], catalog,
                                    packages_only=suite in CHROME_PROFILES)
     measure = runpy.run_path(str(Path(__file__).with_name("elf_timings.py")))["package_timings"]
-    costs = measure(log, "telegram", catalog)
+    profile = "gdbus" if suite == "gdbus-desktop" else "telegram"
+    costs = measure(log, profile, catalog)
     if costs is None or "[app] elf: browser engine=" in log:
-        raise ValueError("expected one Telegram package timing without a browser measurement")
+        raise ValueError(f"expected one {profile} package timing without a browser measurement")
     return costs
 
 
@@ -347,6 +353,9 @@ def boot(args):
            "-drive", f"if=pflash,format=raw,readonly=on,file={args.code}",
            "-drive", f"if=pflash,format=raw,file={out/'vars.fd'}",
            "-drive", f"format=raw,file=fat:rw:{out/'esp'}"]
+    if args.suite in ("telegram-desktop", "gdbus-desktop"):
+        cmd += ["-fw_cfg", "opt/ovmf/XResolution,string=1920",
+                "-fw_cfg", "opt/ovmf/YResolution,string=1080", "-device", "virtio-rng-pci"]
     print("Guest log", serial, flush=True)
     start = time.monotonic()
     peer = echo_server() if args.suite == "tcp" else contextlib.nullcontext()
@@ -360,9 +369,20 @@ def boot(args):
     with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                 creationflags=priority) as proc:
         try:
-            helper["Qmp"](proc.stdout, proc.stdin)
-            log = helper["wait_for"](serial, args.timeout, finished, args.suite)
-            png = verify(args.suite, log)
+            qmp = helper["Qmp"](proc.stdout, proc.stdin)
+            if args.suite in ("telegram-desktop", "gdbus-desktop"):
+                desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
+                try:
+                    log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
+                                             args.suite.removesuffix("-desktop"))
+                except Exception:
+                    if proc.poll() is None:
+                        qmp.call("screendump", filename=str(out / "failure.ppm"))
+                    raise
+                png = None
+            else:
+                log = helper["wait_for"](serial, args.timeout, finished, args.suite)
+                png = verify(args.suite, log)
             if png is not None:
                 name = "telegram" if args.suite == "telegram-window" else "servo"
                 filename = CHROME_FRAMES.get(args.suite, name) + ".png"

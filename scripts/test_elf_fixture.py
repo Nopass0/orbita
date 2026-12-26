@@ -154,6 +154,38 @@ class PortableFixture(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(fixture["catalog"](["chrome"]))
 
+    def test_gdbus_is_a_pinned_debian_profile_without_a_network_device(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        fixture = runpy.run_path(str(Path(__file__).with_name("elf-fixture.py")))
+        profiles, commands = fixture["script"]("gdbus")
+        self.assertEqual(profiles, ["gdbus"])
+        self.assertEqual(commands[-1], ["@offline", "/usr/bin/gdbus", "help"])
+        pins = list(fixture["catalog"](profiles))
+        self.assertEqual(len(pins), 10)
+        self.assertIn("deb-libatomic1", {p[0] for p in pins})
+        self.assertTrue(all(row[3].startswith("https://deb.debian.org/debian/") for row in pins))
+        self.assertLess(sum(row[1] for row in pins), 6_000_000)
+        self.assertEqual(runner["network_devices"]("gdbus-desktop"), ["-nic", "none"])
+        with self.assertRaises(ValueError):
+            runner["guest_timings"]("gdbus-desktop", "missing timings")
+
+    def test_telegram_desktop_is_offline_and_requires_a_visible_button(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
+        self.assertEqual(runner["network_devices"]("telegram-desktop"), ["-nic", "none"])
+        for frame in [(0, 0, b""), (400, 200, b"truncated"),
+                      (400, 200, bytes([42, 157, 226]) * 80000),
+                      (400, 200, bytes([255]) * 240000)]:
+            self.assertIsNone(desktop["welcome_button"](frame))
+        button = (200, 150, 110)
+        self.assertTrue(desktop["past_header"](frame, button))
+        self.assertFalse(desktop["past_header"]((400, 200, b""), button))
+        partial = bytes([38, 160, 229]) * 400 * 45 + bytes([255]) * 400 * 155 * 3
+        self.assertFalse(desktop["past_header"]((400, 200, partial), button))
+        self.assertEqual(desktop["transition"](frame, frame, (200, 100, 110)), 0)
+        with self.assertRaises(ValueError):
+            desktop["transition"](frame, (400, 1, b""), (200, 100, 110))
+
     def test_telegram_reuses_gnu_libraries_and_probes_have_no_network(self):
         runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
         for name, program in (

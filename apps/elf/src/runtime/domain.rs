@@ -82,9 +82,8 @@ impl Address {
 pub(super) struct Namespace(BTreeMap<Key, Weak<RefCell<Queue>>>);
 impl Namespace {
     /// Reserve a socket inside this ELF family only. No host filesystem
-    /// name or OS socket is ever opened by the display.
-    pub(super) fn display_listener(&mut self) -> Result<Named> {
-        let path = "/run/user/1000/wayland-0";
+    /// name or OS socket is ever opened by the internal service.
+    pub(super) fn service_listener(&mut self, path: &'static str) -> Result<Named> {
         let mut raw = vec![1, 0];
         raw.extend_from_slice(path.as_bytes());
         raw.push(0);

@@ -16,6 +16,8 @@ mod events;
 mod files;
 mod ip;
 mod locks;
+pub(crate) mod notification_demo;
+mod notifications;
 #[cfg(any(test, target_os = "orbita"))]
 mod outbound;
 mod process;
@@ -79,6 +81,7 @@ struct Machine<'a> {
     driver: Option<driver::Bridge>,
     domain: domain::Namespace,
     display: Option<Box<wayland::Display>>,
+    notices: Option<Box<notifications::Bus>>,
     ip: ip::Policy,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
@@ -114,6 +117,7 @@ impl<'a> Machine<'a> {
             driver: None,
             domain: domain::Namespace::default(),
             display: None,
+            notices: None,
             ip: ip::Policy::Online,
             output: Vec::new(),
             vm: Memory::default(),
@@ -599,8 +603,13 @@ impl<'a> Machine<'a> {
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
             let result = self.syscall(regs, args);
-            if self.display.is_some() && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307) {
+            if (self.display.is_some() || self.notices.is_some())
+                && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)
+            {
                 self.service_display();
+                if let Some(bus) = &mut self.notices {
+                    bus.pump();
+                }
             }
             if result == Err(11) && self.defer_local_io(n, args) {
                 self.rotate(regs, false)?;

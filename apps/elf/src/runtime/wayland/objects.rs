@@ -1,5 +1,5 @@
 //! Core display, registry, output and shared-memory interfaces. Expose only
-//! implemented versions. This compositor has one output and no input devices.
+//! implemented versions. Only a foreground frame view exposes pointer input.
 use super::Object::*;
 use super::{Client, Frame, Object, Pixels, Request, Result, Text, Word, event, shm};
 use std::rc::Rc;
@@ -10,6 +10,7 @@ const GLOBALS: &[(&str, u32)] = &[
     ("wl_output", 2),
     ("wl_seat", 4),
     ("xdg_wm_base", 1),
+    ("zxdg_decoration_manager_v1", 1),
 ];
 
 impl Object {
@@ -19,7 +20,8 @@ impl Object {
             Registry => "wl_registry",
             Compositor => "wl_compositor",
             Output => "wl_output",
-            Seat => "wl_seat",
+            Seat(_) => "wl_seat",
+            Pointer(_) => "wl_pointer",
             Shm => "wl_shm",
             Pool(_) => "wl_shm_pool",
             Buffer(_) => "wl_buffer",
@@ -29,6 +31,8 @@ impl Object {
             Shell => "xdg_wm_base",
             ShellSurface(_) => "xdg_surface",
             Toplevel(_) => "xdg_toplevel",
+            DecorationManager => "zxdg_decoration_manager_v1",
+            Decoration(_) => "zxdg_toplevel_decoration_v1",
         }
     }
 }
@@ -82,14 +86,20 @@ impl Client {
                 Ok(())
             }
             "wl_seat" => {
-                self.create(id, Seat)?;
-                event(&mut self.output, id, 0, &[Word(0)])?;
+                self.create(id, Seat(version))?;
+                event(
+                    &mut self.output,
+                    id,
+                    0,
+                    &[Word(u32::from(self.interactive))],
+                )?;
                 if version >= 2 {
                     event(&mut self.output, id, 1, &[Text("orbita")])?;
                 }
                 Ok(())
             }
             "xdg_wm_base" => self.create(id, Shell),
+            "zxdg_decoration_manager_v1" if self.interactive => self.create(id, DecorationManager),
             _ => Err("unknown display global"),
         }
     }
@@ -115,6 +125,9 @@ impl Client {
                 let id = r.word()?;
                 self.create(id, Registry)?;
                 for (index, &(name, version)) in GLOBALS.iter().enumerate() {
+                    if !self.interactive && name == "zxdg_decoration_manager_v1" {
+                        continue;
+                    }
                     event(
                         &mut self.output,
                         id,
@@ -124,6 +137,11 @@ impl Client {
                 }
             }
             (Registry, 0) => self.bind(&mut r)?,
+            (Seat(version), 0) if self.interactive => {
+                let pointer = super::pointer::Pointer::new(*version);
+                self.create(r.word()?, Pointer(pointer))?;
+            }
+            (Pointer(pointer), _) => retain = pointer.request(&mut r, &self.objects)?,
             (Compositor, 0) => self.create(r.word()?, Surface(Default::default()))?,
             (Compositor, 1) => self.create(r.word()?, Region)?,
             (Region, 0) | (Buffer(_), 0) | (Pool(_), 1) | (Shell, 0) => retain = false,
@@ -164,6 +182,9 @@ impl Client {
             }
             (ShellSurface(base), _) => retain = self.shell_surface(&mut r, *base)?,
             (Toplevel(base), _) => retain = self.toplevel(&mut r, *base)?,
+            (DecorationManager, 0) => retain = false,
+            (DecorationManager, 1) => self.add_decoration(r.word()?, r.word()?)?,
+            (Decoration(base), _) => retain = self.decoration(&mut r, *base)?,
             _ => return Err("unsupported Wayland request"),
         }
         r.done()?;

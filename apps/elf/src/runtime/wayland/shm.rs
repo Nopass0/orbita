@@ -132,6 +132,7 @@ impl Buffer {
         raw.truncate(dst);
         Ok(Frame {
             rgb: raw,
+            owner: None,
             width: self.w,
             height: self.h,
         })

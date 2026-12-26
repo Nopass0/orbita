@@ -68,6 +68,7 @@ mod tests {
     fn packed_rows_are_exact_and_lengths_are_checked() {
         let mut frame = Frame {
             width: 2,
+            owner: None,
             height: 2,
             rgb: vec![3, 7, 100, 1, 8, 90, 52, 103, 19, 52, 103, 19],
         };

@@ -1,0 +1,8 @@
+:root { padding: 18px; gap: 9px; background: var(--surface-base); }
+h1 { height: 34px; font-size: 20px; font-weight: 700; color: var(--ink); text-align: left; }
+p { height: 20px; color: var(--ink-muted); font-size: 13px; text-align: left; }
+#source { font-size: 12px; color: var(--accent-text); }
+#status { height: 28px; padding: 7px; color: var(--accent-text); background: var(--accent-soft); font-size: 13px; border-radius: 9px; text-align: left; }
+button { height: 38px; font-size: 14px; border-radius: 10px; transition-duration: 130ms; }
+#send { background: var(--accent); color: var(--on-accent); }
+#close { background: var(--surface-raised); color: var(--ink); }

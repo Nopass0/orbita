@@ -1,5 +1,16 @@
 # Галерея Orbita OS
 
+<a id="dec26-gdbus"></a>
+
+### Уведомление Linux-приложения в Orbita
+
+ПК, QEMU, 1920 × 1080, масштаб 100 %, программный рендер, UEFI GOP.
+
+После нажатия «Отправить» клиент `/usr/bin/gdbus` из Debian отправил сообщение через гостевую службу D-Bus и получил `(uint32 1,)`. В правом верхнем углу виден системный баннер, в окне — подтверждение. Гость загружен без сетевого устройства.
+
+[![GDBus перед отправкой уведомления](media/guest-linux-gdbus-ready-2026-12-26.webp)](media/guest-linux-gdbus-ready-2026-12-26.webp)
+[![Настоящее уведомление GDBus на рабочем столе](media/guest-linux-gdbus-sent-2026-12-26.webp)](media/guest-linux-gdbus-sent-2026-12-26.webp)
+
 <a id="dec26-wireguard-rules"></a>
 
 ### Маршруты в настройках WireGuard

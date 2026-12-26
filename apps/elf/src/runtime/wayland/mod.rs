@@ -13,6 +13,7 @@ use std::{
 };
 
 mod objects;
+mod pointer;
 mod session;
 mod shm;
 pub(crate) use session::{capture_telegram, window};
@@ -33,6 +34,7 @@ pub(crate) struct Frame {
     pub(crate) rgb: Vec<u8>,
     pub(crate) width: u32,
     pub(crate) height: u32,
+    pub(crate) owner: Option<Rc<(u32, u32)>>,
 }
 
 pub(super) struct Display {
@@ -40,6 +42,7 @@ pub(super) struct Display {
     clients: Vec<Client>,
     start: Instant,
     diagnostic: bool,
+    interactive: bool,
     frame: Option<Frame>,
 }
 
@@ -47,11 +50,12 @@ impl Display {
     pub(super) fn new(namespace: &mut Namespace) -> Result<Self> {
         Ok(Self {
             socket: namespace
-                .display_listener()
+                .service_listener("/run/user/1000/wayland-0")
                 .map_err(|_| "Wayland socket in use")?,
             clients: Vec::new(),
             start: Instant::now(),
             diagnostic: false,
+            interactive: false,
             frame: None,
         })
     }
@@ -62,7 +66,9 @@ impl Display {
                 if trace {
                     println!("elf: Wayland client connected");
                 }
-                self.clients.push(Client::new(stream));
+                let mut client = Client::new(stream);
+                client.interactive = self.interactive;
+                self.clients.push(client);
             }
         }
         let ms = self.start.elapsed().as_millis() as u32;
@@ -126,7 +132,8 @@ enum Object {
     Registry,
     Compositor,
     Output,
-    Seat,
+    Seat(u32),
+    Pointer(pointer::Pointer),
     Shm,
     Pool(Pool),
     Buffer(Rc<Buffer>),
@@ -136,6 +143,8 @@ enum Object {
     Shell,
     ShellSurface(u32),
     Toplevel(u32),
+    DecorationManager,
+    Decoration(u32),
 }
 
 struct Client {
@@ -146,6 +155,7 @@ struct Client {
     output: Vec<u8>,
     serial: u32,
     trace_budget: u32,
+    interactive: bool,
     current: u32,
 }
 
@@ -159,6 +169,7 @@ impl Client {
             output: Vec::new(),
             serial: 0,
             trace_budget: 128,
+            interactive: false,
             current: 0,
         }
     }
@@ -236,7 +247,7 @@ impl Client {
                 break;
             }
             let mut scratch = [0; 8192];
-            let (n, rights) = match self.socket.receive_display(&mut scratch) {
+            let (n, rights) = match self.socket.receive_service(&mut scratch) {
                 Ok((0, _)) => return Ok(false),
                 Ok(data) => data,
                 Err(11) => break,

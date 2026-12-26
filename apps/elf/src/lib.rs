@@ -38,6 +38,8 @@ fn cli(args: &[String]) -> Result<i32, String> {
                     "elf list | install NAME [DIR] | build tcc [DIR] | --test | [OPTIONS] PROGRAM [ARGS]"
                 );
                 println!("Options: --window --offline --trace --root FILE.tgz --with PROFILE --project DIR");
+                println!("Offline display from /pkg/telegram.tgz: bg elf --bundle telegram");
+                println!("GDBus notification test: bg elf notify or bg elf --bundle gdbus");
                 println!("Inputs: --input FILE --input-as FILE RELATIVE_PATH");
                 println!("Outputs: --export FILE --export-from RELATIVE_PATH FILE");
                 println!("elf [--offline] build node [--configure | --base] [DIR]");
@@ -95,6 +97,25 @@ fn cli(args: &[String]) -> Result<i32, String> {
             [cmd, profile, rest @ ..] if cmd == "install" && rest.len() <= 1 => {
                 ports::install(profile, rest.first().map(std::path::Path::new))?;
                 return Ok(0);
+            }
+            [name] if name == "notify" && args.len() == original.len() => {
+                let mut root = store::Store::new();
+                ports::load(&mut root, "gdbus")?;
+                return runtime::notification_demo::show(&mut root);
+            }
+            [flag, client] if flag == "--bundle" && client == "gdbus" && args.len() == original.len() => {
+                let mut root = ports::bundled("gdbus")?;
+                return runtime::notification_demo::show(&mut root);
+            }
+            [flag, client] if flag == "--bundle" && client == "telegram" => {
+                if !original[..original.len() - args.len()].iter()
+                    .all(|arg| matches!(arg.as_str(), "--trace" | "--offline" | "--window"))
+                {
+                    return Err("bundled client requires an isolated profile".into());
+                }
+                let mut root = ports::bundled("telegram")?;
+                return runtime::wayland::window(
+                    &mut root, &["/Telegram/Telegram".into()], trace, true);
             }
             [flag, rest @ ..] if flag == "--window" => {
                 window = true;
