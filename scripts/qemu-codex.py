@@ -2,14 +2,14 @@
 """Run the Linux x64 CLI on a disposable disk, with no network or user account.
 
 The input package disk contains the original program at /pkg/codex-linux. See
-docs/abi-and-apps.md. The test only runs --version and --help, and reads
+docs/abi-and-apps.md. The test runs --version, --help and optionally features list. It reads
 the exact bytes saved by shell redirection from the guest's data disk.
 """
 import re
 from gui_fixture import actions, arguments, gui, run
 
 
-def exercise(qmp, out, root, verifier, *, name):
+def exercise(qmp, out, root, verifier, *, name, features):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "codex")
 
@@ -48,15 +48,29 @@ def exercise(qmp, out, root, verifier, *, name):
         raise RuntimeError(f"unexpected preview {top[:160]!r}")
     command("cat preview")
     capture("help")
+    labels = ["version", "help"]
+    if features:
+        command(f"/pkg/{name} features list > features; pwd")
+        listing = persisted("features")
+        (out / "features.txt").write_bytes(listing)
+        names = {line.split()[0] for line in listing.splitlines() if line.strip()}
+        if not {b"shell_tool", b"unified_exec", b"multi_agent"}.issubset(names):
+            raise RuntimeError(f"unexpected feature listing {listing[:180]!r}")
+        command("cat features | head 6")
+        capture("features")
+        labels.append("features")
     log = serial.read_text(errors="replace")
     records = re.findall(r"native: Linux ring3 pid=(\d+) calls=(\d+) exit=(\d+) "
                          r"load_ms=(\d+) run_ms=(\d+) peak_threads=(\d+) unknown=(\d+)", log)
-    if (log.count("UEFI entry reached") != 1 or len(records) != 2 or records[0][0] == records[1][0]
+    if (log.count("UEFI entry reached") != 1 or len(records) != len(labels)
+            or len({r[0] for r in records}) != len(labels)
+            or any(int(r[6]) for r in records[:2])
             or any(r[2] != "0" or int(r[5]) < 2 for r in records)
             or any(s in log for s in ("PANIC:", "Exception Type", "desktop: load elf",
-                                      "app elf exited", "[app] elf:", "unowned frame"))):
+                                      "app elf exited", "[app] elf:", "unowned frame",
+                                      "could not create PATH aliases"))):
         raise RuntimeError(f"invalid process results {records!r}")
-    for label, (pid, calls, status, load, run_ms, threads, unknown) in zip(("version", "help"), records):
+    for label, (pid, calls, status, load, run_ms, threads, unknown) in zip(labels, records):
         print(f"{label} pid={pid} calls={calls} exit={status} load_ms={load} run_ms={run_ms}"
               f" peak_threads={threads} unknown={unknown}")
     (out / "version.txt").write_bytes(version)
@@ -67,6 +81,7 @@ def exercise(qmp, out, root, verifier, *, name):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--short-name", action="store_true", help="use the short FAT name /pkg/codex")
+    parser.add_argument("--features-list", action="store_true", help="also load CLI configuration and list features")
     opts = parser.parse_args()
     name = "codex" if opts.short_name else "codex-linux"
-    run(opts, lambda *ctx: exercise(*ctx, name=name), cpus=1, memory_mib=3072)
+    run(opts, lambda *ctx: exercise(*ctx, name=name, features=opts.features_list), cpus=1, memory_mib=3072)
