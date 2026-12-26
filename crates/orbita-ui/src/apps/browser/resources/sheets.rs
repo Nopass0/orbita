@@ -7,6 +7,7 @@ use alloc::{string::String, vec::Vec};
 
 const IMPORTS: u32 = 24;
 const DEPTH: usize = 4;
+const FIRST_PAINT_LIMIT_MS: u64 = 6_000;
 
 fn pending<'a>(
     rules: &'a mut [Entry],
@@ -29,6 +30,49 @@ fn pending<'a>(
 }
 
 impl Resources {
+    pub fn remaining_styles(&self) -> usize {
+        self.queue
+            .iter()
+            .chain(self.loading.iter().map(|r| &r.request))
+            .chain(self.verifying.iter().map(|r| &r.request))
+            .filter(|r| matches!(r.role, Role::Sheet | Role::StyleImport))
+            .count()
+    }
+
+    // Only a new document can enter this state. A late stylesheet added by
+    // script or a preference change must never hide already visible content.
+    pub fn begin_first_paint(&mut self, now: u64) {
+        self.waiting_for_styles = (self.remaining_styles() != 0).then_some(now);
+    }
+
+    pub fn waiting_for_styles(&self) -> bool {
+        self.waiting_for_styles.is_some()
+    }
+
+    // Keep the navigation indicator until the initial styles (including
+    // imports) complete. A stalled stylesheet must not hide the page forever.
+    // Once visible, continue batching nearby arrivals to avoid a full reflow
+    // per response. Failures count as completion too.
+    pub fn publish_styles(&mut self, doc: &mut Document) {
+        if self.waiting_for_styles.is_none() && self.pending_style_since.is_none() {
+            return;
+        }
+        let pending = self.remaining_styles() != 0;
+        let first = self.waiting_for_styles.is_some();
+        if let Some(start) = self.waiting_for_styles {
+            if pending && self.now.saturating_sub(start) < FIRST_PAINT_LIMIT_MS {
+                return;
+            }
+            self.waiting_for_styles = None;
+        }
+        if let Some(start) = self.pending_style_since
+            && (first || !pending || self.now.saturating_sub(start) >= 300)
+        {
+            self.pending_style_since = None;
+            doc.restyle(true);
+        }
+    }
+
     fn schedule_css(&mut self, source: &str, parents: &[String], charset: Charset) -> Vec<Entry> {
         let mut rules = Vec::new();
         let Some(base) = parents.last() else {
@@ -123,6 +167,76 @@ mod tests {
             "text/css",
             css.as_bytes().to_vec(),
         );
+    }
+
+    #[test]
+    fn initial_css_holds_the_first_frame_while_imports_load_but_never_hides_it_again() {
+        let mut d = Document::html(
+            r#"<link rel="stylesheet" href="/a.css"><p>Hi</p><img src="/photo.png">"#,
+            true,
+        )
+        .unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut d, PAGE, Preferences::default());
+        r.begin_first_paint(20_000);
+        r.now = 20_400;
+        assert!(r.waiting_for_styles());
+        assert_eq!(r.remaining_styles(), 1);
+        let first = r.queue.pop_front().unwrap();
+        send(
+            &mut r,
+            &mut d,
+            first,
+            "https://example.test/a.css",
+            "@import 'b.css'; p{width:50px}",
+        );
+        assert_eq!(r.remaining_styles(), 1);
+        r.now += 400;
+        r.publish_styles(&mut d);
+        assert!(r.waiting_for_styles());
+        assert!(!d.needs_layout());
+        let import = r.queue.pop_front().unwrap();
+        assert!(import.role == Role::StyleImport);
+        r.failed(import);
+        r.publish_styles(&mut d);
+        assert!(d.needs_layout());
+        assert!(r.busy(), "a picture is still queued");
+        assert!(!r.waiting_for_styles());
+        d.prepare(Viewport::default()).unwrap();
+        assert!(d.boxes.iter().any(|b| b.layout.size.width == length(50.)));
+        r.queue.push_front(Request::local(
+            13,
+            Role::Sheet,
+            "https://example.test/late.css".into(),
+        ));
+        r.publish_styles(&mut d);
+        assert!(!r.waiting_for_styles());
+    }
+
+    #[test]
+    fn a_stalled_first_sheet_is_bounded_and_late_styles_still_apply() {
+        let mut d =
+            Document::html(r#"<link rel="stylesheet" href="/a.css"><p>Hi</p>"#, true).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut d, PAGE, Preferences::default());
+        r.begin_first_paint(9_000);
+        r.now = 9_000 + FIRST_PAINT_LIMIT_MS - 1;
+        r.publish_styles(&mut d);
+        assert!(r.waiting_for_styles());
+        r.now += 1;
+        r.publish_styles(&mut d);
+        assert!(!r.waiting_for_styles());
+        assert!(!d.needs_layout());
+        let late = r.queue.pop_front().unwrap();
+        send(
+            &mut r,
+            &mut d,
+            late,
+            "https://example.test/a.css",
+            "p{width:30px}",
+        );
+        assert!(d.needs_layout());
+        assert!(!r.waiting_for_styles());
     }
 
     #[test]

@@ -533,8 +533,13 @@ impl Tab {
             self.session.configure(&self.document, self.prefs.scripts);
             self.resources
                 .scan(&mut self.document, &self.history[self.current], self.prefs);
+            self.resources.begin_first_paint(self.session.now);
         }
         Ok(())
+    }
+
+    fn awaiting_page(&self) -> bool {
+        self.pending.is_some() || (self.problem.is_none() && self.resources.waiting_for_styles())
     }
 
     fn is_loading(&self) -> bool {
@@ -594,7 +599,18 @@ impl Tab {
         if self.session.hidden {
             self.resources.hide_live();
         }
+        let held = self.resources.waiting_for_styles();
         let work = self.resources.poll(sys, &mut self.document, url);
+        // One present before the initial geometry snapshot. Unlike waiting
+        // on nonempty layout boxes, yielding once cannot stall a headless
+        // WebView, a background tab or a document with no visible boxes.
+        if held
+            && !self.resources.waiting_for_styles()
+            && self.session.enabled
+            && !self.session.hidden
+        {
+            return true;
+        }
         if self
             .source
             .as_ref()
@@ -784,6 +800,7 @@ impl Tab {
     /// Stop an outstanding transfer without publishing partial content.
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
         self.resources.cancel(sys);
+        self.resources.publish_styles(&mut self.document);
         self.session = Default::default();
         if let Some(transfer) = self.pending.take() {
             sys.http_cancel(transfer.ticket);

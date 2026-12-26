@@ -341,6 +341,7 @@ pub(super) struct Resources {
     used: usize,
     css_bytes: usize,
     pending_style_since: Option<u64>,
+    waiting_for_styles: Option<u64>,
     style_count: u32,
     style_encodings: BTreeMap<u32, Charset>,
     script_bytes: usize,
@@ -819,26 +820,6 @@ impl Resources {
             || self.playlist.as_ref().is_some_and(Playlist::indexing)
     }
 
-    // A page can have dozens of linked styles. Recompiling every preceding
-    // sheet, rebuilding the layout and painting once per response quickly
-    // becomes quadratic. Batch nearby arrivals without waiting indefinitely
-    // for a slow stylesheet or a nested import. Failure also ends the batch.
-    fn publish_styles(&mut self, doc: &mut Document) {
-        let Some(started) = self.pending_style_since else {
-            return;
-        };
-        let pending = self
-            .queue
-            .iter()
-            .chain(self.loading.iter().map(|r| &r.request))
-            .chain(self.verifying.iter().map(|r| &r.request))
-            .any(|r| matches!(r.role, Role::Sheet | Role::StyleImport));
-        if !pending || self.now.saturating_sub(started) >= 300 {
-            self.pending_style_since = None;
-            doc.restyle(true);
-        }
-    }
-
     pub fn blocking(&self) -> bool {
         self.queue
             .iter()
@@ -851,6 +832,9 @@ impl Resources {
     /// Keep unrelated network tickets, sources and script state alive.
     pub fn restrict(&mut self, sys: &mut dyn SystemPort, prefs: Preferences) {
         self.pending_style_since = None;
+        if !prefs.css {
+            self.waiting_for_styles = None;
+        }
         self.external = prefs.external;
         self.revoke_fetches(prefs.external, prefs.scripts);
         let allowed = |role: Role| match role {
@@ -941,6 +925,7 @@ impl Resources {
         self.replies.clear();
         self.bodies.clear();
         self.cancelled = true;
+        self.waiting_for_styles = None;
         if self.group != 0 {
             sys.http_close_assets(core::mem::take(&mut self.group));
         }
@@ -1277,7 +1262,10 @@ impl Resources {
         }
         let rolling = self.poll_live(sys, doc, page);
         if !self.busy() {
-            return rolling;
+            // A settings change may have removed the last network ticket.
+            let waiting = self.waiting_for_styles();
+            self.publish_styles(doc);
+            return rolling || waiting;
         }
         if !self.captions.poll(sys) {
             self.failures += 1;

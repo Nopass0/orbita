@@ -33,7 +33,7 @@ impl Tab {
             ui.icon(Icon::IShield, r, t.accent_text);
         } else if self.panel != super::Panel::Page {
             ui.icon(self.panel.visual(self.language).1, r, t.ink_muted);
-        } else if self.pending.is_some() {
+        } else if self.awaiting_page() {
             ui.activity(r, t.accent_text);
         } else if self.session.asleep() {
             ui.icon(Icon::IMoon, r, t.ink_muted);

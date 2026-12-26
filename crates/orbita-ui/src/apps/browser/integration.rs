@@ -64,6 +64,7 @@ struct Broker {
     assets: Vec<(u64, String)>,
     clients: Vec<orbita_web::BrowserClient>,
     site: Option<compat::StaticSite>,
+    waiting_frame: Option<(u64, u64, u32, bool)>,
     embedded: Option<&'static str>,
     released: Vec<u64>,
     cancelled: Vec<String>,
@@ -539,7 +540,23 @@ fn start(html: &str) -> Tab {
 fn drain(tab: &mut Tab, sys: &mut Broker) {
     for _ in 0..256 {
         tab.session.now = tab.session.now.saturating_add(20);
-        if !tab.poll(sys) {
+        let changed = tab.poll(sys);
+        // The first draw of a page with linked sheets shows loading
+        // progress only. Present once on release, as the shell does, before
+        // consuming more script work in this network-draining test loop.
+        if let Some((slot, epoch, width, touch)) = sys.waiting_frame
+            && (tab.slot, tab.epoch) == (slot, epoch)
+            && !tab.session.hidden
+            && !tab.awaiting_page()
+        {
+            sys.waiting_frame = None;
+            let mut ui = Ui::new();
+            ui.now = tab.session.now as f64 / 1000.;
+            ui.touch = touch;
+            frame(tab, sys, &mut ui, width, None, false);
+            continue;
+        }
+        if !changed {
             // A visible document can request a fresh presentation between
             // a blocking response and script startup. Mirror the desktop.
             if tab.session.starting()
@@ -580,6 +597,11 @@ fn frame_with_text(
     button: bool,
     text: &str,
 ) {
+    if tab.resources.waiting_for_styles() {
+        sys.waiting_frame = Some((tab.slot, tab.epoch, width, ui.touch));
+    } else if sys.waiting_frame.is_some_and(|f| f.0 == tab.slot) {
+        sys.waiting_frame = None;
+    }
     let input = FrameInput {
         text: text.into(),
         time: ui.now + 0.1,
@@ -634,6 +656,30 @@ fn button(t: &Tab, ui: &Ui, tag: &str) -> Rect {
 fn click(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, point: Vec2) {
     frame(t, sys, ui, width, Some(point), true);
     frame(t, sys, ui, width, Some(point), false);
+}
+
+#[test]
+fn first_visible_layout_uses_linked_styles_before_scripts_measure_it() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<link rel="stylesheet" href="/style.css"><button id="run">Test</button>
+           <script>document.title=String(document.querySelector('#run').getBoundingClientRect().width)</script>"#,
+    );
+    let mut ui = Ui::new();
+    ui.touch = true;
+    for _ in 0..2 {
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        assert!(tab.awaiting_page());
+        assert!(tab.layout.boxes.is_empty());
+        assert!(tab.poll(&mut sys));
+    }
+    assert!(!tab.awaiting_page());
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    assert_eq!(button(&tab, &ui, "run").w, 159.);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.document.title, "159");
 }
 
 #[test]

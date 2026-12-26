@@ -344,9 +344,7 @@ impl Tab {
         cx.ui
             .p
             .rect(area, 0., Paint::Solid(d.paper.color(cx.ui.theme)));
-        let opacity = self
-            .motion
-            .reveal(cx.ui, self.panel, self.pending.is_some());
+        let opacity = self.motion.reveal(cx.ui, self.panel, self.awaiting_page());
         cx.ui.p.push_opacity(opacity);
         match self.panel {
             Panel::Page if self.url() == location::HOME => self.home(cx, area),
@@ -395,15 +393,19 @@ impl Tab {
         let lang = self.language;
         let ui = &mut cx.ui;
         let t = ui.theme;
-        if let Some(job) = &self.pending {
-            let msg = if job.received == 0 {
-                lang.text("Загрузка…", "Loading…").into()
-            } else {
-                format!(
+        if self.awaiting_page() {
+            let msg = match &self.pending {
+                Some(job) if job.received == 0 => lang.text("Загрузка…", "Loading…").into(),
+                Some(job) => format!(
                     "{}  {} KiB",
                     lang.text("Получено", "Received"),
                     job.received.div_ceil(1024)
-                )
+                ),
+                None => format!(
+                    "{}  {}",
+                    lang.text("Осталось файлов стилей", "Stylesheets remaining"),
+                    self.resources.remaining_styles()
+                ),
             };
             let r = pane.center_box(pane.w, 87.);
             let (spinner, label) = r.split_top(48.);

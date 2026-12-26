@@ -15,7 +15,7 @@ impl Tab {
         } else if self.url() == location::HOME {
             self.colors
                 .unwrap_or_else(|| super::home::scenes::edges(ui, self.prefs.palette, self.private))
-        } else if self.problem.is_some() || self.pending.is_some() || !self.prefs.css {
+        } else if self.problem.is_some() || self.awaiting_page() || !self.prefs.css {
             (paper, paper)
         } else {
             self.colors.unwrap_or((paper, paper))
