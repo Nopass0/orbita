@@ -14,6 +14,7 @@ pub(crate) enum Symbol {
     Donation,
     Mail,
     Menu,
+    Triangle { up: bool },
     Warning,
 }
 
@@ -26,6 +27,17 @@ impl Symbol {
         };
         match self {
             Self::Native(icon) => ui.icon(icon, r, ink),
+            Self::Triangle { up } => {
+                let (base, tip) = if up { (0.8, 0.2) } else { (0.2, 0.8) };
+                ui.p.polyline(
+                    &[point(0.08, base), point(0.92, base), point(0.50, tip)],
+                    true,
+                    0.,
+                    0.7,
+                    Paint::Solid(ink),
+                    r,
+                );
+            }
             Self::Donation => {
                 // A coin over a slot, kept inside the text run even at
                 // small sizes. No dependency on a downloaded web font.

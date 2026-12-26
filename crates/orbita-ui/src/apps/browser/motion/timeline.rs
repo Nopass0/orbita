@@ -1,15 +1,29 @@
 //! Paint-only CSS animation state, keyed by DOM node and animation name.
 //! A change of layout or target color preserves elapsed time. Editing the
 //! animation name creates a fresh clock. CSS pauses never accumulate time.
-use super::super::css::animation::{BORDER, FILL, OPACITY, RADIUS, SHADOW, TEXT, TRANSFORM, Track};
+use super::super::css::animation::{
+    BORDER, BOTTOM_LEFT, BOTTOM_RIGHT, FILL, OPACITY, SHADOW, TEXT, TOP_LEFT, TOP_RIGHT, TRANSFORM,
+    Track,
+};
 use super::{Values, blend, mix, shadow};
 use crate::gfx::Paint;
 use alloc::{string::String, vec::Vec};
 
-const PARTS: [u8; 7] = [FILL, TEXT, BORDER, RADIUS, SHADOW, OPACITY, TRANSFORM];
+const PARTS: [u16; 10] = [
+    FILL,
+    TEXT,
+    BORDER,
+    SHADOW,
+    OPACITY,
+    TRANSFORM,
+    TOP_LEFT,
+    TOP_RIGHT,
+    BOTTOM_RIGHT,
+    BOTTOM_LEFT,
+];
 
 impl Values {
-    fn interpolate(&mut self, property: u8, a: Self, b: Self, t: f32) {
+    fn interpolate(&mut self, property: u16, a: Self, b: Self, t: f32) {
         let v = t.clamp(0., 1.);
         match property {
             FILL => {
@@ -42,9 +56,9 @@ impl Values {
             }
             BORDER => self.d.border = blend(a.d.border, b.d.border, v),
             SHADOW => self.d.shadow = shadow(a.d.shadow, b.d.shadow, v),
-            RADIUS => {
-                self.d.radius = mix(a.d.radius, b.d.radius, t).clamp(0., 4096.);
-                self.d.round = mix(a.d.round, b.d.round, t).clamp(0., 0.5);
+            TOP_LEFT | TOP_RIGHT | BOTTOM_RIGHT | BOTTOM_LEFT => {
+                let i = (property.trailing_zeros() - TOP_LEFT.trailing_zeros()) as usize;
+                self.d.corners.interpolate(i, a.d.corners, b.d.corners, t);
             }
             OPACITY => self.opacity = mix(a.opacity, b.opacity, t).clamp(0., 1.),
             TRANSFORM => {
@@ -210,7 +224,7 @@ mod tests {
         assert!(frame(&mut motion, &mut ui, &doc, &layout, 0.5));
         let (d, alpha) = motion.paint(section, key, doc.boxes[section].decor, 1.);
         assert_eq!(alpha, 0.25);
-        assert_eq!(d.radius, 12.);
+        assert_eq!(d.corners.resolve(original, 1.), crate::Radii::all(12.));
         assert!(d.fill == Some(Paint::Solid(Color::rgb_hex(0x218177))));
         let r = motion.project(section).apply(original);
         assert_eq!(r.w, original.w * 1.25);
@@ -257,7 +271,10 @@ mod tests {
         assert!(!frame(&mut motion, &mut ui, &doc, &layout, 4.));
         let (d, a) = motion.paint(section, key, doc.boxes[section].decor, 1.);
         assert_eq!(a, 0.8);
-        assert_eq!(d.radius, 10.);
+        assert_eq!(
+            d.corners.resolve(layout.boxes[section].bounds, 1.),
+            crate::Radii::all(10.)
+        );
         doc.animations.get_mut(&(key, 0)).unwrap()[0].spec.paused = false;
         assert!(frame(&mut motion, &mut ui, &doc, &layout, 10.));
         assert!(frame(&mut motion, &mut ui, &doc, &layout, 10.5));
@@ -265,8 +282,9 @@ mod tests {
             motion
                 .paint(section, key, doc.boxes[section].decor, 1.)
                 .0
-                .radius,
-            20.
+                .corners
+                .resolve(layout.boxes[section].bounds, 1.),
+            crate::Radii::all(20.)
         );
         doc.prepare(Viewport {
             reduced_motion: true,
@@ -274,6 +292,68 @@ mod tests {
         })
         .unwrap();
         assert!(doc.animations.is_empty());
+    }
+
+    #[test]
+    fn individual_corners_animate_without_moving_or_unlocking_their_neighbors() {
+        let doc = Document::html(
+            r#"<style>
+            @keyframes curve {
+                from {border-radius:0}
+                50% {border-bottom-right-radius:20px}
+                to {border-radius:50% 40% 30% 20%}
+            }
+            section{border-top-left-radius:9px!important;animation:curve 1s linear both}
+            </style><section></section>"#,
+            true,
+        )
+        .unwrap();
+        let section = &doc.boxes[index(&doc, "section")];
+        let key = doc.tree.nodes[section.node].key;
+        let track = &doc.animations[&(key, 0)][0];
+        for (progress, expected) in [
+            (0., [9., 0., 0., 0.]),
+            (0.25, [9., 5., 10., 2.5]),
+            (0.5, [9., 10., 20., 5.]),
+            (1., [9., 20., 15., 10.]),
+        ] {
+            let mut value = Values {
+                d: section.decor,
+                foreground: None,
+                opacity: 1.,
+            };
+            track.apply(&mut value, progress);
+            let radii = value
+                .d
+                .corners
+                .resolve(Rect::new(0., 0., 100., 50.), 1.)
+                .to_array();
+            for (actual, want) in radii.into_iter().zip(expected) {
+                assert!((actual - want).abs() < 0.01, "{progress}: {radii:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn percentage_transition_uses_the_live_box_size_and_zoom() {
+        let doc = Document::html(
+            "<style>section{border-radius:10px}aside{border-radius:50%;transition:border-bottom-left-radius 1s linear}</style><section></section><aside></aside>",
+            true,
+        ).unwrap();
+        let sample = |name| Values {
+            d: doc.boxes[index(&doc, name)].decor,
+            foreground: None,
+            opacity: 1.,
+        };
+        let middle = sample("section").blend(sample("aside"), 0.5);
+        let box_ = Rect::new(0., 0., 100., 50.);
+        let c = middle.d.corners;
+        assert_eq!(c.resolve(box_, 1.).to_array(), [25., 25., 25., 17.5]);
+        assert_eq!(c.resolve(box_, 2.).to_array(), [25., 25., 25., 22.5]);
+        assert_eq!(
+            c.resolve(Rect::new(0., 0., 40., 24.), 1.).to_array(),
+            [12., 12., 12., 11.]
+        );
     }
 
     #[test]

@@ -3,9 +3,9 @@
 use super::{
     Units,
     syntax::{arg, split, words},
-    values::{color, paint, ratio},
+    values::{ratio, themed_color, themed_paint},
 };
-use crate::{geom::Rect, gfx::Paint, math};
+use crate::{Color, geom::Rect, gfx::Paint, math};
 use alloc::{format, string::String, vec::Vec};
 use orbita_web::Address;
 
@@ -19,7 +19,14 @@ fn token(raw: &str) -> Option<&str> {
     let text = arg(raw, "url").or_else(|| arg(raw, "URL"))?;
     let name = if text.starts_with(['"', '\'']) {
         let quote = text.chars().next()?;
-        text[1..].strip_suffix(quote)?
+        let value = text[1..].strip_suffix(quote)?;
+        // Generated SVGs commonly put single-quoted attributes inside a
+        // double-quoted URL. Never relax quoting rules for HTTP addresses.
+        if inline_svg(value) && !value.contains([quote, '\\']) && !value.contains(char::is_control)
+        {
+            return Some(value);
+        }
+        value
     } else {
         if text.contains(char::is_whitespace) {
             return None;
@@ -31,6 +38,28 @@ fn token(raw: &str) -> Option<&str> {
         && !name.contains(['"', '\'', '\\'])
         && !name.contains(char::is_control))
     .then_some(name)
+}
+
+fn inline_svg(value: &str) -> bool {
+    value.split_once(',').is_some_and(|(head, body)| {
+        !body.is_empty()
+            && matches!(
+                head,
+                "data:image/svg+xml"
+                    | "data:image/svg+xml;utf8"
+                    | "data:image/svg+xml;charset=utf-8"
+                    | "data:image/svg+xml;base64"
+            )
+    })
+}
+
+pub(super) fn mask_url(raw: &str) -> Option<&str> {
+    let mut fields = words(raw);
+    let url = token(fields.next()?)?;
+    if !inline_svg(url) || fields.any(|s| !matches!(s, "no-repeat" | "center")) {
+        return None;
+    }
+    Some(url)
 }
 
 fn find(raw: &str) -> Option<(&str, &str)> {
@@ -107,6 +136,7 @@ impl Offset {
 enum Size {
     #[default]
     Natural,
+    Stretch,
     Cover,
     Contain,
     Width(Offset),
@@ -168,6 +198,7 @@ impl Layer {
             return;
         }
         self.size = match (first, second) {
+            (Some("100%"), Some("100%")) => Size::Stretch,
             (Some("cover"), None) => Size::Cover,
             (Some("contain"), None) => Size::Contain,
             (Some("auto"), None | Some("auto")) => Size::Natural,
@@ -201,13 +232,18 @@ impl Layer {
         let w = image.0 as f32;
         let h = image.1 as f32;
         let k = match self.size {
+            Size::Stretch => 1.,
             Size::Natural => scale,
             Size::Cover => (area.w / w).max(area.h / h),
             Size::Contain => (area.w / w).min(area.h / h),
             Size::Width(v) => v.value(area.w, scale) / w,
             Size::Height(v) => v.value(area.h, scale) / h,
         };
-        let (w, h) = (w * k, h * k);
+        let (w, h) = if matches!(self.size, Size::Stretch) {
+            (area.w, area.h)
+        } else {
+            (w * k, h * k)
+        };
         if !(1.0..=8192.).contains(&w) || !(1.0..=8192.).contains(&h) {
             return;
         }
@@ -238,13 +274,76 @@ impl Layer {
 }
 
 #[derive(Default)]
+enum Mask {
+    #[default]
+    None,
+    Unsupported,
+    Local(String),
+    Resolved(u32),
+}
+
+#[derive(Default)]
 pub(in crate::apps::browser) struct Background {
     pub src: String,
     layer: Layer,
+    current_color: bool,
+    mask: Mask,
+    stretch: bool,
 }
 impl Background {
+    /// Resolve currentColor after the cascade, even when color is declared
+    /// later. A mask with no supported image stays transparent. Never use
+    /// an unsupported mask as a normal background URL or a solid tile.
+    pub fn finish(&mut self, ink: Color, fill: &mut Option<Paint>) {
+        if self.current_color {
+            *fill = Some(Paint::Solid(ink));
+        }
+        if matches!(self.mask, Mask::None) {
+            return;
+        }
+        self.src.clear();
+        let color = fill.replace(Paint::Solid(Color::TRANSPARENT));
+        let (Mask::Local(url), Some(Paint::Solid(color))) = (&mut self.mask, color) else {
+            return;
+        };
+        if color.a == 0. {
+            return;
+        }
+        self.src = core::mem::take(url);
+        self.mask = Mask::Resolved(color.to_bgra_u32());
+        self.layer = Layer {
+            once: [true, true],
+            position: [Offset::Fraction(0.5); 2],
+            size: if self.stretch {
+                Size::Stretch
+            } else {
+                Size::Contain
+            },
+            ..Default::default()
+        };
+    }
+
     pub(super) fn apply(&mut self, name: &str, raw: &str, u: Units, fill: &mut Option<Paint>) {
         match name {
+            "mask" | "-webkit-mask" | "mask-image" | "-webkit-mask-image" => {
+                if matches!(name, "mask" | "-webkit-mask") {
+                    self.stretch = false;
+                }
+                self.mask = match raw {
+                    "none" | "initial" | "unset" => Mask::None,
+                    _ => mask_url(raw).map_or(Mask::Unsupported, |url| Mask::Local(url.into())),
+                };
+            }
+            "mask-size" | "-webkit-mask-size" => {
+                self.stretch = matches!(raw, "100% 100%" | "100%");
+            }
+            "background" | "background-color" if raw.eq_ignore_ascii_case("currentcolor") => {
+                self.current_color = true;
+                if name == "background" {
+                    self.src.clear();
+                    self.layer = Default::default();
+                }
+            }
             "background-size" => self.layer.size(raw, u),
             "background-repeat" => {
                 self.layer.repeat(raw);
@@ -264,36 +363,41 @@ impl Background {
                 };
             }
             "background-color" => {
-                if let Some(c) = color(raw) {
+                if let Some(c) = themed_color(raw, u.view.dark) {
+                    self.current_color = false;
                     *fill = Some(Paint::Solid(c))
                 }
             }
             "background" | "background-image" => {
                 let shorthand = name == "background";
-                if raw == "none" {
+                if raw == "none" || shorthand && matches!(raw, "0 0" | "0% 0%") {
                     self.src.clear();
                     self.layer.overlay = None;
                     if shorthand {
                         self.layer = Default::default();
-                        *fill = None;
+                        self.current_color = false;
+                        // Explicitly cancel the native button surface.
+                        *fill = Some(Paint::Solid(Color::TRANSPARENT));
                     } else if !matches!(fill, Some(Paint::Solid(_))) {
                         *fill = None;
                     }
                     return;
                 }
                 let Some((_, src)) = find(raw) else {
-                    if let Some(p) = paint(raw) {
+                    if let Some(p) = themed_paint(raw, u.view.dark) {
                         self.src.clear();
                         self.layer.overlay = None;
                         if shorthand {
                             self.layer = Default::default();
                         }
+                        self.current_color = false;
                         *fill = Some(p)
                     }
                     return;
                 };
                 if shorthand {
                     self.layer = Default::default();
+                    self.current_color = false;
                     *fill = None;
                 }
                 self.src = src.into();
@@ -305,7 +409,7 @@ impl Background {
                         }
                         break;
                     }
-                    self.layer.overlay = paint(part);
+                    self.layer.overlay = themed_paint(part, u.view.dark);
                 }
             }
             _ => {}
@@ -321,7 +425,7 @@ impl Background {
                 if token(word).is_some() || self.layer.repeat(word) {
                     continue;
                 }
-                if let Some(c) = color(word) {
+                if let Some(c) = themed_color(word, u.view.dark) {
                     *fill = Some(Paint::Solid(c));
                     continue;
                 }
@@ -350,7 +454,8 @@ impl Background {
 #[derive(Default)]
 pub(in crate::apps::browser) struct Registry {
     pub pending: bool,
-    pub urls: Vec<String>,
+    // Masks with the same SVG and different colors own distinct surfaces.
+    pub urls: Vec<(String, Option<u32>)>,
     pub keys: Vec<Option<u32>>,
     layers: Vec<Layer>,
 }
@@ -359,13 +464,18 @@ impl Registry {
         if bg.src.is_empty() || self.layers.len() >= MAX_LAYERS {
             return 0;
         }
-        let id = if let Some(i) = self.urls.iter().position(|name| *name == bg.src) {
+        let color = match bg.mask {
+            Mask::Resolved(color) => Some(color),
+            _ => None,
+        };
+        let source = (bg.src, color);
+        let id = if let Some(i) = self.urls.iter().position(|entry| *entry == source) {
             i
         } else {
             if self.urls.len() >= MAX_URLS {
                 return 0;
             }
-            self.urls.push(bg.src);
+            self.urls.push(source);
             self.urls.len() - 1
         };
         bg.layer.url = id as u8;

@@ -67,9 +67,9 @@ impl Tab {
                 ui.push_clip(map(parent.apply(clip)), 0.);
             }
             let factor = scale * tr.scale;
-            let radius = (style.radius * factor * layout.zoom as f32 / 100.)
-                .max(style.round * bounds.w.min(bounds.h))
-                .min(bounds.h * 0.5);
+            let radii = style
+                .corners
+                .resolve(bounds, factor * layout.zoom as f32 / 100.);
             if !matches!(item.kind, Kind::Lines { .. }) {
                 ui.p.push_opacity(opacity);
                 let fill = style.fill.or_else(|| match item.kind {
@@ -78,18 +78,13 @@ impl Tab {
                     _ => None,
                 });
                 if let Some(fill) = fill {
-                    ui.p.rect(bounds, radius, fill);
+                    ui.p.rect(bounds, radii, fill);
                     paints += 1;
                 }
                 if style.border_visible
                     && let Some(edge) = style.border
                 {
-                    ui.p.stroke_rect(
-                        bounds,
-                        radius,
-                        (factor * geo.border[0]).clamp(0.5, 2.),
-                        edge,
-                    );
+                    ui.p.stroke_rect(bounds, radii, (factor * geo.border[0]).clamp(0.5, 2.), edge);
                 }
                 if images > 0 && matches!(item.kind, Kind::Image | Kind::Video) {
                     let photo = match self.resources.surfaces.get(&node.key) {
@@ -108,6 +103,7 @@ impl Tab {
                         } else {
                             r.center_box(w as f32 * k, h as f32 * k)
                         };
+                        let radius = radii.tl.min(radii.tr).min(radii.bl.min(radii.br));
                         ui.p.bitmap_card(fit, radius, t.surface_raised, || Some(pic.image.clone()));
                         images -= 1;
                         paints += 1;

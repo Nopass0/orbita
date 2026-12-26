@@ -149,6 +149,7 @@ mod tests {
         let picture = Picture::decode(
             br#"<svg width="16" height="11"><rect width="16" height="11" fill="red"/></svg>"#,
             16 * 11,
+            None,
         )
         .unwrap();
         let pixels = picture.charge.0;

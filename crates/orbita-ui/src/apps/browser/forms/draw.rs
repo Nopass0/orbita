@@ -240,7 +240,7 @@ impl Forms {
         item: &Element,
         outer: Rect,
         inner: Rect,
-        radius: f32,
+        radius: crate::Radii,
     ) {
         let i = item.node;
         let n = &tree.nodes[i];

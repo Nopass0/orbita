@@ -185,6 +185,7 @@ impl Output<'_> {
         });
         css.pop(vars);
         let Some(text) = text else { return Ok(()) };
+        style.finish_background();
         if style.hidden || style.clipped || style.layout.display == Display::None {
             return Ok(());
         }
@@ -210,9 +211,15 @@ impl Output<'_> {
                         | super::super::css::Placement::Sticky
                 ));
         let mut ink = style.ink;
-        if ink.symbol_font {
-            ink.symbol = pictogram(&text);
-        }
+        // Generated dropdown indicators may be absent from the bundled
+        // text face. Unlike private-use codes, these have a Unicode meaning.
+        use super::super::layout::symbols::Symbol;
+        ink.symbol = match text.as_str() {
+            "▼" | "▾" => Some(Symbol::Triangle { up: false }),
+            "▲" | "▴" => Some(Symbol::Triangle { up: true }),
+            _ if ink.symbol_font => pictogram(&text),
+            _ => None,
+        };
         if !block {
             if let Some(Paint::Solid(color)) = style.decor.fill {
                 ink.background = Some(color)
@@ -253,6 +260,29 @@ mod tests {
             .iter()
             .map(|s| s.content.as_str())
             .collect::<String>()
+    }
+
+    #[test]
+    fn generated_dropdown_indicators_keep_their_text_and_direction() {
+        use crate::apps::browser::layout::symbols::Symbol;
+        let doc = Document::html(
+            r#"<style>i::after{content:"▼"} .active i::after{content:"▲"}</style>
+            <button>Menu<i></i></button><button class=active>Menu<i></i></button>"#,
+            true,
+        )
+        .unwrap();
+        let icons: alloc::vec::Vec<_> = doc
+            .spans
+            .iter()
+            .filter_map(|span| span.style.symbol.map(|icon| (span.content.as_str(), icon)))
+            .collect();
+        assert_eq!(
+            icons,
+            [
+                ("▼", Symbol::Triangle { up: false }),
+                ("▲", Symbol::Triangle { up: true }),
+            ]
+        );
     }
 
     #[test]

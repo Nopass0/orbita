@@ -405,13 +405,16 @@ impl Layout {
             );
             if !matches!(item.kind, Kind::Lines { .. }) {
                 ui.p.push_opacity(opacity);
-                let radius = d.radius.max(d.round * r.w.min(r.h) / scale) * scale;
+                let radii = d.corners.resolve(r, scale);
+                // Bitmap clips support one circular radius. Never cut off
+                // a square corner when the neighboring one is rounded.
+                let radius = radii.tl.min(radii.tr).min(radii.bl.min(radii.br));
                 if let Some(mut s) = d.shadow {
                     s.dx *= scale;
                     s.dy *= scale;
                     s.blur *= scale;
                     s.spread *= scale;
-                    ui.p.shadow(r, radius, s);
+                    ui.p.shadow(r, radii, s);
                 }
                 let fill = d.fill.or_else(|| match item.kind {
                     Kind::Field => Some(Paint::Solid(t.surface_base)),
@@ -421,7 +424,7 @@ impl Layout {
                 if let Some(paint) = fill
                     && canvas != Some(index)
                 {
-                    ui.p.rect(r, radius, paint);
+                    ui.p.rect(r, radii, paint);
                     if matches!(item.kind, Kind::Box)
                         && let Some(edges) = &mut edges
                     {
@@ -446,7 +449,7 @@ impl Layout {
                     let colors = d.border_colors(ink);
                     if top == right && top == left && top == bottom && colors == [colors[0]; 4] {
                         if top > 0. {
-                            ui.p.stroke_rect(r, radius, top, colors[0]);
+                            ui.p.stroke_rect(r, radii, top, colors[0]);
                         }
                     } else {
                         for (edge, ink) in [
@@ -478,7 +481,7 @@ impl Layout {
                         item,
                         r,
                         transform.apply(geo.content).translate(delta),
-                        radius,
+                        radii,
                     );
                 }
                 if matches!(item.kind, Kind::Image | Kind::Video) {

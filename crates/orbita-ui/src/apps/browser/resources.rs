@@ -172,8 +172,11 @@ pub(super) struct Picture {
 }
 
 impl Picture {
-    fn decode(data: &[u8], budget: usize) -> Option<Self> {
+    fn decode(data: &[u8], budget: usize, mask: Option<u32>) -> Option<Self> {
         let vector = vector::looks_like_svg(data);
+        if !vector && mask.is_some() {
+            return None;
+        }
         let motion = if vector {
             None
         } else {
@@ -184,14 +187,16 @@ impl Picture {
         } else {
             let image = if vector {
                 use crate::gfx::bitmap::{crc32, svg};
-                let bitmap = svg::render(
+                let bitmap = svg::render_masked(
                     data,
                     svg::Options {
                         pixels: budget,
                         ..Default::default()
                     },
+                    mask,
                 )?;
-                (crc32(data) as usize, alloc::sync::Arc::new(bitmap))
+                let tag = crc32(data) ^ mask.unwrap_or(0).rotate_left(9);
+                (tag as usize, alloc::sync::Arc::new(bitmap))
             } else {
                 web_photo(data, budget)?
             };
@@ -1206,9 +1211,14 @@ impl Resources {
             {
                 let budget = self.budget();
                 if budget > 0 {
+                    let mask = if req.role == Role::Background {
+                        self.backgrounds.masks.get(&key).copied()
+                    } else {
+                        None
+                    };
                     self.decode = Some(Decode {
                         request: req,
-                        work: Work::new(move |_| Picture::decode(&body, budget)),
+                        work: Work::new(move |_| Picture::decode(&body, budget, mask)),
                     });
                     return;
                 }

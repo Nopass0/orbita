@@ -102,6 +102,16 @@ fn area(path: &Path, matrix: Transform, canvas: &Canvas, stroke: f32) -> Option<
 /// Unsupported passive elements are ignored. If any resource budget is
 /// exhausted the caller receives no partial image.
 pub fn render(bytes: &[u8], options: Options) -> Option<BitmapWallpaper> {
+    render_masked(bytes, options, None)
+}
+
+/// An SVG used as a CSS alpha mask takes its final color from the host
+/// element. Flatten opacity only after compositing overlapping SVG shapes.
+pub(crate) fn render_masked(
+    bytes: &[u8],
+    options: Options,
+    mask: Option<u32>,
+) -> Option<BitmapWallpaper> {
     if bytes.len() > MAX_BYTES || options.pixels == 0 {
         return None;
     }
@@ -121,7 +131,22 @@ pub fn render(bytes: &[u8], options: Options) -> Option<BitmapWallpaper> {
     if root.tag_name().name() != "svg" {
         return None;
     }
-    let canvas = Canvas::new(root, options)?;
+    let mut canvas = Canvas::new(root, options)?;
+    // Most CSS icon masks use 1em dimensions. Rasterize small ones once
+    // at higher resolution. The source and destination budgets still apply.
+    if mask.is_some()
+        && options.size.is_none()
+        && canvas.width.max(canvas.height) <= 32
+        && (canvas.width * canvas.height * 9) as usize <= options.pixels
+    {
+        canvas = Canvas::new(
+            root,
+            Options {
+                size: Some((canvas.width * 3, canvas.height * 3)),
+                ..options
+            },
+        )?;
+    }
     let mut ids = Ids::new();
     for el in root.descendants().filter(|n| n.is_element()) {
         if el.attributes().len() > 64 {
@@ -224,14 +249,24 @@ pub fn render(bytes: &[u8], options: Options) -> Option<BitmapWallpaper> {
     let mut pixels = Vec::new();
     pixels.try_reserve_exact(surface.pixels().len()).ok()?;
     let mut opaque = true;
-    for c in surface.pixels() {
-        opaque &= c.alpha() == 255;
-        pixels.push(u32::from_be_bytes([
-            c.alpha(),
-            c.red(),
-            c.green(),
-            c.blue(),
-        ]));
+    if let Some(mask) = mask {
+        let [a, r, g, b] = mask.to_be_bytes();
+        let mul = |x: u8, y: u8| ((x as u16 * y as u16 + 127) / 255) as u8;
+        for c in surface.pixels() {
+            let a = mul(a, c.alpha());
+            opaque &= a == 255;
+            pixels.push(u32::from_be_bytes([a, mul(a, r), mul(a, g), mul(a, b)]));
+        }
+    } else {
+        for c in surface.pixels() {
+            opaque &= c.alpha() == 255;
+            pixels.push(u32::from_be_bytes([
+                c.alpha(),
+                c.red(),
+                c.green(),
+                c.blue(),
+            ]));
+        }
     }
     Some(BitmapWallpaper {
         width: canvas.width as usize,

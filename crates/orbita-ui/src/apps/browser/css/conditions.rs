@@ -182,7 +182,14 @@ fn feature(text: &str, view: Viewport) -> bool {
 }
 
 fn declaration(property: &str, value: &str) -> bool {
-    if value.is_empty() || value.contains(['{', '}', ';']) {
+    if matches!(
+        property,
+        "mask" | "mask-image" | "-webkit-mask" | "-webkit-mask-image"
+    ) {
+        return matches!(value, "none" | "unset" | "initial")
+            || super::background::mask_url(value).is_some();
+    }
+    if (value.is_empty() && !property.starts_with("--")) || value.contains(['{', '}', ';']) {
         return false;
     }
     let units = Units {
@@ -192,9 +199,12 @@ fn declaration(property: &str, value: &str) -> bool {
     };
     match property {
         p if p.starts_with("--") => p.len() > 2 && !p.contains(char::is_whitespace),
+        "color-scheme" => values::scheme(value, false, false).is_some(),
         "display" => matches!(
             value,
             "grid"
+                | "initial"
+                | "unset"
                 | "inline-grid"
                 | "flex"
                 | "inline-flex"
@@ -212,6 +222,8 @@ fn declaration(property: &str, value: &str) -> bool {
         ),
         "pointer-events" => matches!(value, "none" | "auto"),
         "box-sizing" => matches!(value, "border-box" | "content-box"),
+        "mask-size" | "-webkit-mask-size" => matches!(value, "100% 100%" | "100%" | "contain"),
+        "color" | "background-color" if value == "currentcolor" => true,
         "color" | "background-color" | "border-color" => values::color(value).is_some(),
         "background" | "background-image" => {
             values::paint(value).is_some() || super::background::recognized(value)
@@ -260,7 +272,14 @@ fn declaration(property: &str, value: &str) -> bool {
         "padding-inline" | "padding-block" | "gap" | "grid-gap" => {
             values::pair(value, |v| units.length(v)).is_some()
         }
-        "border-radius" | "padding" => values::edges(value, |v| units.length(v)).is_some(),
+        "border-radius"
+        | "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-right-radius"
+        | "border-bottom-left-radius" => {
+            super::corners::Corners::default().update(property, value, units)
+        }
+        "padding" => values::edges(value, |v| units.length(v)).is_some(),
         "margin" | "inset" => values::edges(value, |v| units.inset(v)).is_some(),
         p if p == "grid" || p.starts_with("grid-") => {
             super::grid::apply(&mut Default::default(), p, value, units).is_some()

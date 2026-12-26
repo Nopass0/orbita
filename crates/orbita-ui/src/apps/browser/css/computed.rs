@@ -45,6 +45,7 @@ pub(crate) struct Ink {
     pub alt_text: bool,
     pub symbol: Option<super::super::layout::symbols::Symbol>,
     pub border_box: bool,
+    pub dark_scheme: bool,
 }
 
 impl Default for Ink {
@@ -69,6 +70,7 @@ impl Default for Ink {
             alt_text: false,
             symbol: None,
             border_box: false,
+            dark_scheme: false,
         }
     }
 }
@@ -104,8 +106,7 @@ pub(crate) struct Decoration {
     // Pack the four overrides as RGBA8 rather than four optional float colors.
     pub(in crate::apps::browser) edge_colors: [u32; 4],
     pub(in crate::apps::browser) edges: u8,
-    pub radius: f32,
-    pub round: f32,
+    pub corners: super::corners::Corners,
     pub shadow: Option<Shadow>,
     pub clip: bool,
     pub flow: Flow,
@@ -116,7 +117,7 @@ pub(crate) struct Decoration {
     pub transition: f32,
     pub delay: f32,
     pub curve: Curve,
-    pub properties: u8,
+    pub properties: u16,
 }
 
 pub(crate) struct Computed {
@@ -213,6 +214,16 @@ fn is_control(tag: &str) -> bool {
 }
 
 impl Computed {
+    pub fn finish_background(&mut self) {
+        let default = if self.ink.dark_scheme {
+            Color::WHITE
+        } else {
+            Color::BLACK
+        };
+        self.background
+            .finish(self.ink.color.unwrap_or(default), &mut self.decor.fill);
+    }
+
     pub fn initial(n: &Node, index: usize, parent: Ink, u: Units) -> Self {
         let tag = n.tag.as_str();
         let mut ink = parent;
@@ -369,10 +380,14 @@ impl Computed {
         let s = &mut self.layout;
         let text = &mut self.ink;
         let d = &mut self.decor;
+        let dark = text.dark_scheme;
+        let color = |raw: &str| super::values::themed_color(raw, dark);
         let u = Units {
             em: text.text.size,
             root,
-            view,
+            // Within a property, colors follow the element's scheme.
+            // Media queries always use the original viewport preference.
+            view: Viewport { dark, ..view },
         };
         let set_size = |ink: &mut Ink, px: f32| {
             let line = ink.text.line / ink.text.size;
@@ -387,7 +402,17 @@ impl Computed {
             };
         }
         match key {
+            "color-scheme" => set!(
+                text.dark_scheme,
+                super::values::scheme(raw, parent.dark_scheme, view.dark)
+            ),
             "display" => {
+                // The initial value is inline. A mobile media query can
+                // reset a control that an earlier rule hid with none.
+                let raw = match raw {
+                    "initial" | "unset" => "inline",
+                    other => other,
+                };
                 self.list_item = raw == "list-item";
                 self.inline_box = matches!(raw, "inline-block" | "inline-flex" | "inline-grid");
                 self.contents = raw == "contents";
@@ -401,6 +426,12 @@ impl Computed {
                     | "table-cell" | "contents" => Display::Block,
                     _ => s.display,
                 };
+            }
+            "color"
+                if raw.eq_ignore_ascii_case("currentcolor")
+                    || matches!(raw, "inherit" | "unset") =>
+            {
+                text.color = parent.color;
             }
             "color" => set!(text.color, color(raw).map(Some)),
             "font-size" => {
@@ -541,7 +572,13 @@ impl Computed {
                     text.local_alpha = v;
                 }
             }
-            "background"
+            "mask"
+            | "-webkit-mask"
+            | "mask-image"
+            | "-webkit-mask-image"
+            | "mask-size"
+            | "-webkit-mask-size"
+            | "background"
             | "background-color"
             | "background-image"
             | "background-position"
@@ -550,14 +587,12 @@ impl Computed {
             | "background-repeat"
             | "background-size" => self.background.apply(key, raw, u, &mut d.fill),
             "box-shadow" => d.shadow = u.shadow(raw),
-            "border-radius" => {
-                let value = words(raw).next().unwrap_or("");
-                d.round = ratio(value).unwrap_or(0.).clamp(0., 0.5);
-                d.radius = if d.round == 0. {
-                    u.pixels(value).unwrap_or(0.).clamp(0., 4096.)
-                } else {
-                    0.
-                };
+            "border-radius"
+            | "border-top-left-radius"
+            | "border-top-right-radius"
+            | "border-bottom-right-radius"
+            | "border-bottom-left-radius" => {
+                d.corners.update(key, raw, u);
             }
             "border-color" => {
                 if let Some(c) = color(raw) {

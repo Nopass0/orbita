@@ -498,6 +498,7 @@ impl Output<'_> {
             };
             let mut style = Computed::initial(n, i, inherited, u);
             let vars = css.apply(t, i, |k, v| style.apply(k, v, inherited, root, view));
+            style.finish_background();
             if style.hidden || style.clipped || style.layout.display == Display::None {
                 css.pop(vars);
                 i = n.end;

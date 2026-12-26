@@ -75,3 +75,41 @@ fn transformed_linear_gradient_and_percentages() {
     assert!(right & 255 > 200, "{right:x}");
     assert_eq!(image.pixels[5 * 20], 0);
 }
+
+#[test]
+fn alpha_mask_composites_once_and_preserves_coverage_and_budget() {
+    let svg = br#"<svg viewBox="0 0 3 1">
+        <rect width="1" height="1" fill="red" opacity=".5"/>
+        <rect x="1" width="1" height="1" fill="blue"/>
+        <rect x="1" width="1" height="1" fill="green"/>
+    </svg>"#;
+    let options = Options {
+        size: Some((3, 1)),
+        pixels: 3,
+        ..Default::default()
+    };
+    let masked = render_masked(svg, options, Some(0x80ff8000)).unwrap();
+    assert_eq!(masked.pixels.as_slice(), &[0x40402000, 0x80804000, 0]);
+    assert!(!masked.is_opaque());
+    assert!(
+        render_masked(
+            svg,
+            Options {
+                pixels: 2,
+                ..options
+            },
+            Some(0xffffffff)
+        )
+        .is_none()
+    );
+    let small = render_masked(
+        svg,
+        Options {
+            size: None,
+            ..options
+        },
+        Some(0xffffffff),
+    )
+    .unwrap();
+    assert_eq!(small.dimensions(), (3, 1));
+}

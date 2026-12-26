@@ -16,21 +16,29 @@ const DEFINITIONS: usize = 128;
 const OFFSETS: usize = 64;
 const ACTIVE_STOPS: usize = 1024;
 
-pub(crate) const FILL: u8 = 1;
-pub(crate) const TEXT: u8 = 2;
-pub(crate) const BORDER: u8 = 4;
-pub(crate) const RADIUS: u8 = 8;
-pub(crate) const SHADOW: u8 = 16;
-pub(crate) const OPACITY: u8 = 32;
-pub(crate) const TRANSFORM: u8 = 64;
-pub(crate) const ALL: u8 = 127;
+pub(crate) const FILL: u16 = 1;
+pub(crate) const TEXT: u16 = 2;
+pub(crate) const BORDER: u16 = 4;
+pub(crate) const SHADOW: u16 = 8;
+pub(crate) const OPACITY: u16 = 16;
+pub(crate) const TRANSFORM: u16 = 32;
+pub(crate) const TOP_LEFT: u16 = 64;
+pub(crate) const TOP_RIGHT: u16 = 128;
+pub(crate) const BOTTOM_RIGHT: u16 = 256;
+pub(crate) const BOTTOM_LEFT: u16 = 512;
+const CORNERS: u16 = TOP_LEFT | TOP_RIGHT | BOTTOM_RIGHT | BOTTOM_LEFT;
+pub(crate) const ALL: u16 = FILL | TEXT | BORDER | SHADOW | OPACITY | TRANSFORM | CORNERS;
 
-pub(super) fn property(name: &str) -> u8 {
+pub(super) fn property(name: &str) -> u16 {
     match name {
         "background" | "background-color" => FILL,
         "color" => TEXT,
         "border-color" => BORDER,
-        "border-radius" => RADIUS,
+        "border-radius" => CORNERS,
+        "border-top-left-radius" => TOP_LEFT,
+        "border-top-right-radius" => TOP_RIGHT,
+        "border-bottom-right-radius" => BOTTOM_RIGHT,
+        "border-bottom-left-radius" => BOTTOM_LEFT,
         "box-shadow" => SHADOW,
         "opacity" => OPACITY,
         "transform" | "translate" | "scale" => TRANSFORM,
@@ -315,14 +323,14 @@ pub(crate) struct Values {
 #[derive(Clone, Copy)]
 pub(crate) struct Stop {
     pub at: f32,
-    pub mask: u8,
+    pub mask: u16,
     pub curve: Option<Curve>,
     pub value: Values,
 }
 pub(crate) struct Track {
     pub spec: Spec,
     pub stops: Vec<Stop>,
-    pub mask: u8,
+    pub mask: u16,
 }
 
 pub(super) struct Definition {
@@ -387,7 +395,7 @@ impl Cascade<'_> {
         {
             return tracks;
         }
-        let locked = self.declarations.iter().fold(0u8, |bits, (_, id)| {
+        let locked = self.declarations.iter().fold(0u16, |bits, (_, id)| {
             let declaration = &self.sheet.declarations[*id];
             if declaration.important {
                 bits | property(&declaration.name)
@@ -418,7 +426,7 @@ impl Cascade<'_> {
             }
             self.animated += definition.offsets.len();
             let mut stops = Vec::new();
-            let mut mask = 0u8;
+            let mut mask = 0u16;
             let mut at = 0;
             while at < definition.offsets.len() {
                 let offset = definition.offsets[at].0;
@@ -436,10 +444,10 @@ impl Cascade<'_> {
                         if decl.important {
                             continue;
                         }
-                        let bit = property(&decl.name);
-                        if (bit == 0 && decl.name != "animation-timing-function")
-                            || (bit & locked) != 0
-                        {
+                        // One !important corner does not lock the other
+                        // three when a keyframe uses the shorthand.
+                        let bit = property(&decl.name) & !locked;
+                        if bit == 0 && decl.name != "animation-timing-function" {
                             continue;
                         }
                         let mut expanded = String::new();

@@ -152,7 +152,7 @@ impl Units {
             {
                 n[i] = v;
                 i += 1;
-            } else if let Some(c) = color(value) {
+            } else if let Some(c) = themed_color(value, self.view.dark) {
                 ink = c;
             } else {
                 return None;
@@ -230,12 +230,46 @@ pub(super) fn side<T: Copy>(edges: &mut Rect<T>, name: &str, v: Option<T>) {
 }
 
 pub(super) fn color(raw: &str) -> Option<Color> {
-    parse_color(raw.trim(), 0)
+    themed_color(raw, false)
 }
 
-fn parse_color(raw: &str, depth: u8) -> Option<Color> {
+pub(super) fn scheme(raw: &str, inherited: bool, preferred: bool) -> Option<bool> {
+    match raw {
+        "normal" | "initial" => return Some(false),
+        "inherit" | "unset" => return Some(inherited),
+        _ => {}
+    }
+    let (mut light, mut dark, mut only) = (false, false, false);
+    for term in raw.split_ascii_whitespace() {
+        match term {
+            "light" => light = true,
+            "dark" => dark = true,
+            "only" if !only => only = true,
+            _ => return None,
+        }
+    }
+    (light || dark).then_some(dark && (preferred || !light))
+}
+
+pub(super) fn themed_color(raw: &str, dark: bool) -> Option<Color> {
+    parse_color(raw.trim(), 0, dark)
+}
+
+fn parse_color(raw: &str, depth: u8, dark: bool) -> Option<Color> {
     if raw.len() > 256 || raw.is_empty() || depth >= 6 {
         return None;
+    }
+    if let Some(args) = arg(raw, "light-dark") {
+        if args.ends_with(',') {
+            return None;
+        }
+        let mut choices = split(args, b',');
+        let day = parse_color(choices.next()?, depth + 1, dark)?;
+        let night = parse_color(choices.next()?, depth + 1, dark)?;
+        return choices
+            .next()
+            .is_none()
+            .then_some(if dark { night } else { day });
     }
     if let Some(args) = arg(raw, "color-mix") {
         // CSS Color 5. Omitted weights are complementary. Totals below
@@ -262,7 +296,7 @@ fn parse_color(raw: &str, depth: u8) -> Option<Color> {
             if parts.next().is_some() || weight.is_some_and(|v| !(0. ..=1.).contains(&v)) {
                 return None;
             }
-            Some((parse_color(name, depth + 1)?, weight))
+            Some((parse_color(name, depth + 1, dark)?, weight))
         };
         let (left, a) = stop(args.next()?)?;
         let (right, b) = stop(args.next()?)?;
@@ -287,6 +321,11 @@ fn parse_color(raw: &str, depth: u8) -> Option<Color> {
 }
 
 pub(super) fn paint(raw: &str) -> Option<Paint> {
+    themed_paint(raw, false)
+}
+
+pub(super) fn themed_paint(raw: &str, dark: bool) -> Option<Paint> {
+    let color = |s: &str| themed_color(s, dark);
     if let Some(c) = color(raw) {
         return Some(Paint::Solid(c));
     }
@@ -373,6 +412,35 @@ pub(super) fn paint(raw: &str) -> Option<Paint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn theme_functions_preserve_nested_tokens_and_reject_invalid_arguments() {
+        let pair = "light-dark(rgb(1, 2, 3), color-mix(in srgb, white, black))";
+        assert_eq!(themed_color(pair, false), Some(Color::rgb_hex(0x010203)));
+        assert_eq!(
+            themed_color(pair, true),
+            Some(Color::rgba(0.5, 0.5, 0.5, 1.))
+        );
+        assert!(matches!(
+            themed_paint("linear-gradient(light-dark(red,blue),white)", true),
+            Some(Paint::Linear { c0, .. }) if c0 == Color::rgb_hex(0x0000ff)
+        ));
+        for bad in [
+            "light-dark(red)",
+            "light-dark(red,blue,)",
+            "light-dark(red,,blue)",
+            "light-dark(red,fake)",
+            "light-dark(red,blue,green)",
+        ] {
+            assert_eq!(themed_color(bad, false), None, "{bad}");
+        }
+        assert!(super::super::conditions::supports(
+            "(color:light-dark(white,black))"
+        ));
+        assert!(!super::super::conditions::supports(
+            "(color:light-dark(white,))"
+        ));
+    }
+
     #[test]
     fn mixed_colors_use_premultiplied_alpha_and_reject_invalid_weights() {
         assert_eq!(

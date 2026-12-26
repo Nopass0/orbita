@@ -5,6 +5,7 @@ pub(super) mod animation;
 pub(super) mod background;
 mod computed;
 mod conditions;
+mod corners;
 mod curve;
 mod grid;
 mod grouping;
@@ -106,6 +107,7 @@ struct Block {
 const VARIABLE: u8 = 1;
 const FONT_SIZE: u8 = 2;
 const CONTENT: u8 = 4;
+const COLOR_SCHEME: u8 = 8;
 
 struct Declaration {
     scope: u16,
@@ -325,12 +327,15 @@ impl Sheet {
             } else {
                 false
             };
-            if value.is_empty() {
+            // A custom property can expand to zero tokens. This differs
+            // from the guaranteed-invalid value produced by "initial".
+            if value.is_empty() && !name.starts_with("--") {
                 continue;
             }
-            self.responsive |= ["vw", "vh", "vmin", "vmax", "auto-fit", "auto-fill"]
-                .iter()
-                .any(|p| value.contains(p));
+            self.responsive |= name == "color-scheme"
+                || ["vw", "vh", "vmin", "vmax", "auto-fit", "auto-fill"]
+                    .iter()
+                    .any(|p| value.contains(p));
             let value =
                 if name == "background" || name == "background-image" || name.starts_with("--") {
                     let Some(value) =
@@ -344,6 +349,7 @@ impl Sheet {
                 };
             let kind = match name.as_str() {
                 "font-size" => FONT_SIZE,
+                "color-scheme" => COLOR_SCHEME,
                 "content" => CONTENT,
                 _ if name.starts_with("--") => VARIABLE,
                 _ => 0,
@@ -576,7 +582,21 @@ impl<'a> Cascade<'a> {
             for &(_, id) in &self.declarations {
                 let decl = &self.sheet.declarations[id];
                 if decl.kind == VARIABLE && self.vars.len() < VARIABLES {
-                    self.vars.push((&decl.name, &decl.value));
+                    // An explicit inherit must bypass any less specific
+                    // declaration on this node. The parent slice also
+                    // excludes other generated content on this element.
+                    let value = if decl.value.eq_ignore_ascii_case("inherit")
+                        || decl.value.eq_ignore_ascii_case("unset")
+                    {
+                        self.vars[..start]
+                            .iter()
+                            .rev()
+                            .find(|(k, _)| *k == decl.name)
+                            .map_or("initial", |(_, value)| *value)
+                    } else {
+                        decl.value.as_str()
+                    };
+                    self.vars.push((&decl.name, value));
                 }
             }
         }
@@ -590,18 +610,20 @@ impl<'a> Cascade<'a> {
                 emit(&decl.name, &decl.value);
             }
         };
-        // Lengths expressed in em use the element's final font size.
-        if self.kinds & FONT_SIZE != 0 {
+        // em lengths and light-dark() colors depend on the final computed
+        // values on this element, regardless of source order.
+        let early = FONT_SIZE | COLOR_SCHEME;
+        if self.kinds & early != 0 {
             for &(_, id) in &self.declarations {
                 let decl = &self.sheet.declarations[id];
-                if decl.kind == FONT_SIZE {
+                if decl.kind & early != 0 {
                     apply(decl);
                 }
             }
         }
         for &(_, id) in &self.declarations {
             let decl = &self.sheet.declarations[id];
-            if decl.kind & (VARIABLE | FONT_SIZE) == 0 {
+            if decl.kind & (VARIABLE | early) == 0 {
                 apply(decl);
             }
         }
@@ -638,6 +660,7 @@ fn expand(
             .rev()
             .find(|(k, _)| *k == key.trim())
             .map(|p| p.1)
+            .filter(|v| !v.eq_ignore_ascii_case("initial"))
             .or(fallback);
         let Some(v) = v else {
             return false;
@@ -684,6 +707,128 @@ mod tests {
         }
         assert!(!media("(pointer: coarse)", Viewport::default()));
         assert!(!media("print", Viewport::default()));
+    }
+
+    #[test]
+    fn empty_variables_and_initial_choose_complementary_theme_values() {
+        let t = Tree::parse(
+            r#"<style>
+            :root { --day:initial; --night: ; --Text:navy; --text:aqua }
+            @media (prefers-color-scheme:dark) { :root { --day: ; --night:INITIAL } }
+            p { --Text:red; --text:blue; --Text:inherit; --text:unset;
+                color:var(--day,var(--Text))var(--night,var(--text)) }
+            .forced { --day:initial!important; --night: ; --day: ; }
+            </style><p>Auto</p><p class=forced>Forced light</p>"#,
+        )
+        .unwrap();
+        let sheet = Sheet::load(&t, &BTreeMap::new(), true);
+        for (dark, first) in [(false, "navy"), (true, "aqua")] {
+            let mut cascade = sheet.resolve(Viewport {
+                dark,
+                ..Viewport::default()
+            });
+            cascade.apply(&t, 0, |_, _| ());
+            for (node, expected) in t.children(t.body).zip([first, "navy"]) {
+                let mut result = String::new();
+                let scope = cascade.apply(&t, node, |name, value| {
+                    if name == "color" {
+                        result = value.into();
+                    }
+                });
+                assert_eq!(result, expected);
+                cascade.pop(scope);
+            }
+        }
+    }
+
+    #[test]
+    fn responsive_search_keeps_one_visible_field_with_the_current_theme() {
+        use super::super::document::{Document, Kind};
+        use crate::{Color, gfx::Paint};
+        let mut doc = Document::html(
+            r#"<style>:root { --light:initial; --dark: ; }
+            @media (prefers-color-scheme:dark) { :root { --light: ; --dark:initial } }
+            .lg, .sm { color:var(--light,black)var(--dark,#f9f7ec);
+                background:var(--light,#fff)var(--dark,#313030) }
+            .sm { display:none }
+            @media only screen and (width<=820px) {
+                .lg { display:none }
+                .sm { display:unset }
+            }</style><form><input class=lg placeholder="Enter search">
+            <input class=sm placeholder="Search"></form>"#,
+            true,
+        )
+        .unwrap();
+        for (width, dark, class) in [
+            (1100., true, "lg"),
+            (390., true, "sm"),
+            (820., false, "sm"),
+            (821., false, "lg"),
+        ] {
+            doc.prepare(Viewport {
+                width,
+                dark,
+                ..Default::default()
+            })
+            .unwrap();
+            let mut fields = doc.boxes.iter().filter(|e| matches!(e.kind, Kind::Field));
+            let field = fields.next().unwrap();
+            assert!(fields.next().is_none());
+            assert_eq!(doc.tree.nodes[field.node].get("class"), class);
+            assert_eq!(
+                field.ink.color,
+                Some(Color::rgb_hex(if dark { 0xf9f7ec } else { 0 }))
+            );
+            assert_eq!(
+                field.decor.fill,
+                Some(Paint::Solid(Color::rgb_hex(if dark {
+                    0x313030
+                } else {
+                    0xffffff
+                })))
+            );
+        }
+    }
+
+    #[test]
+    fn inherited_and_forced_schemes_apply_before_colors_and_recompute_without_media_queries() {
+        use super::super::document::Document;
+        use crate::{Color, gfx::Paint};
+        let mut doc = Document::html(
+            r#"<style>
+            :root { color-scheme:light dark }
+            section { background:light-dark(white,black); color:light-dark(black,white) }
+            #fixed { border:1px solid light-dark(red,blue); color-scheme:only light }
+            </style>
+            <section id=auto>System</section><section id=fixed>Light</section>"#,
+            true,
+        )
+        .unwrap();
+        for dark in [false, true, false] {
+            doc.prepare(Viewport {
+                dark,
+                ..Default::default()
+            })
+            .unwrap();
+            let element = |id| {
+                doc.boxes
+                    .iter()
+                    .find(|e| doc.tree.nodes[e.node].get("id") == id)
+                    .unwrap()
+            };
+            let auto = element("auto");
+            let fixed = element("fixed");
+            assert_eq!(
+                auto.ink.color,
+                Some(if dark { Color::WHITE } else { Color::BLACK })
+            );
+            assert_eq!(
+                auto.decor.fill,
+                Some(Paint::Solid(if dark { Color::BLACK } else { Color::WHITE }))
+            );
+            assert_eq!(fixed.ink.color, Some(Color::BLACK));
+            assert_eq!(fixed.decor.border, Some(Color::rgb_hex(0xff0000)));
+        }
     }
 
     #[test]
