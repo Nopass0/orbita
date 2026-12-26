@@ -1,6 +1,9 @@
 //! Right-to-left selectors indexed by their last compound. An invalid pseudo
 //! or combinator discards its selector, never broadens it to match all nodes.
+mod ordinal;
 mod relative;
+
+use ordinal::{Order, Ordinal};
 
 use super::{
     Viewport,
@@ -48,7 +51,7 @@ enum Test {
     Focus,
     FocusVisible,
     FocusWithin,
-    Nth(i32, i32),
+    Nth(Ordinal),
     Group(Vec<Compound>, bool),
     Has(Vec<Selector>),
 }
@@ -132,32 +135,6 @@ fn attribute(raw: &str) -> Option<Test> {
     })
 }
 
-fn nth(value: &str) -> Option<Test> {
-    let (a, b) = match value {
-        "odd" => (2, 1),
-        "even" => (2, 0),
-        _ => {
-            let v = value.replace(' ', "");
-            if let Some((scale, shift)) = v.split_once('n') {
-                let a = match scale {
-                    "" | "+" => 1,
-                    "-" => -1,
-                    _ => scale.parse().ok()?,
-                };
-                let b = if shift.is_empty() {
-                    0
-                } else {
-                    shift.parse().ok()?
-                };
-                (a, b)
-            } else {
-                (0, v.parse().ok()?)
-            }
-        }
-    };
-    Some(Test::Nth(a, b))
-}
-
 impl Compound {
     fn parse(mut s: &str, depth: usize, allow_has: bool) -> Option<Self> {
         if depth > 3 || s.is_empty() {
@@ -215,9 +192,18 @@ impl Compound {
                                 _ => Test::Focus,
                             }
                         }
-                        "nth-child" => {
+                        "first-of-type" => Test::Nth(Ordinal::one(Order::Type)),
+                        "last-of-type" => Test::Nth(Ordinal::one(Order::LastType)),
+                        "only-of-type" => Test::Nth(Ordinal::one(Order::OnlyType)),
+                        "nth-child" | "nth-last-child" | "nth-of-type" | "nth-last-of-type" => {
+                            let order = match name.as_str() {
+                                "nth-child" => Order::Child,
+                                "nth-last-child" => Order::LastChild,
+                                "nth-of-type" => Order::Type,
+                                _ => Order::LastType,
+                            };
                             s = s.strip_prefix('(')?;
-                            nth(balanced(&mut s, b')')?)?
+                            Test::Nth(Ordinal::parse(order, balanced(&mut s, b')')?)?)
                         }
                         "has" if allow_has => {
                             s = s.strip_prefix('(')?;
@@ -312,9 +298,9 @@ impl Compound {
             }
             Test::Root => i == 0,
             Test::Empty => n.end == i + 1 && n.text.is_empty(),
-            Test::First => n.position == 1,
-            Test::Last => n.position == t.nodes[n.parent].elements,
-            Test::Only => n.position == 1 && t.nodes[n.parent].elements == 1,
+            Test::First => i == 0 || n.position == 1,
+            Test::Last => i == 0 || n.position == t.nodes[n.parent].elements,
+            Test::Only => i == 0 || (n.position == 1 && t.nodes[n.parent].elements == 1),
             Test::Link => n.tag == "a" && n.has("href"),
             Test::Enabled => {
                 matches!(n.tag.as_str(), "input" | "select" | "button" | "textarea")
@@ -338,15 +324,7 @@ impl Compound {
                 }
                 target == Some(i) && (!matches!(test, Test::FocusVisible) || view.focus_visible)
             }
-            Test::Nth(a, b) => {
-                let delta = n.position as i64 - i64::from(*b);
-                let a = i64::from(*a);
-                if a == 0 {
-                    delta == 0
-                } else {
-                    delta % a == 0 && delta / a >= 0
-                }
-            }
+            Test::Nth(ordinal) => ordinal.matches(t, i, work),
             Test::Group(options, negative) => {
                 options.iter().any(|q| q.test(t, i, view, work)) != *negative
             }

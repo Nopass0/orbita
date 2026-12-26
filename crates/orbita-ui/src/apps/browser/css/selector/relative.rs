@@ -22,7 +22,7 @@ impl Work {
         self.remaining == 0
     }
 
-    fn visit(&mut self) -> bool {
+    pub(super) fn visit(&mut self) -> bool {
         self.remaining = self.remaining.saturating_sub(1);
         !self.exhausted()
     }
