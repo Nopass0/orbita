@@ -36,6 +36,7 @@ EXAMPLES = {
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
     "catalog": ("Catalog", "CatalogActivity"),
+    "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
     "attach": ("Attachment", "AttachmentActivity"),
     "web": ("Web", "WebActivity"),
@@ -183,6 +184,8 @@ if __name__ == "__main__":
                          help="compile a file prefix inspector using ContentResolver streams")
     samples.add_argument("--attach", action="store_const", dest="example", const="attach",
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
+    samples.add_argument("--archive", action="store_const", dest="example", const="archive",
+                         help="select one APK and request a separate native installer review")
     samples.add_argument("--folders", action="store_const", dest="example", const="folders",
                          help="compile a DocumentsContract folder shortcut")
     samples.add_argument("--catalog", action="store_const", dest="example", const="catalog",

@@ -25,7 +25,7 @@ pub(super) enum Ref {
 pub(super) struct Grant {
     action: i32,
     pub(super) mime: &'static str,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     positions: [Option<usize>; STREAMS],
     opened: usize,
 }
@@ -35,6 +35,19 @@ impl Grant {
         let mut grant = Self::new(mime, bytes)?;
         grant.action = DROP;
         Ok(grant)
+    }
+
+    pub(super) fn archive(bytes: Arc<Vec<u8>>) -> Result<Self> {
+        if bytes.len() > MAX_DROP_BYTES {
+            return Err(Error::Budget);
+        }
+        Ok(Self {
+            action: DROP,
+            mime: APK_MIME,
+            bytes,
+            positions: [None; STREAMS],
+            opened: 0,
+        })
     }
 
     fn new(mime: &'static str, bytes: Vec<u8>) -> Result<Self> {
@@ -58,7 +71,7 @@ impl Grant {
         Ok(Self {
             action: START,
             mime,
-            bytes,
+            bytes: Arc::new(bytes),
             positions: [None; STREAMS],
             opened: 0,
         })
@@ -206,6 +219,14 @@ impl State {
             (Count, [Obj(Ref::Clip)]) => Int(1),
             (ItemAt, [Obj(Ref::Clip), Int(0)]) => Obj(Ref::Item),
             (Uri, [Obj(Ref::Item)]) => Obj(Ref::Uri),
+            (Scheme, [Value::ArchiveUri]) if mime == APK_MIME => Value::Platform("content"),
+            (Path, [Value::ArchiveUri]) if mime == APK_MIME => Value::ArchivePath,
+            (String, [Value::ArchiveUri]) if mime == APK_MIME => {
+                Value::Platform("content://orbita.local/selection.apk")
+            }
+            (Type, [Value::Resolver, Value::ArchiveUri]) if mime == APK_MIME => {
+                Value::Platform(APK_MIME)
+            }
             (Scheme, [Obj(Ref::Uri)]) => Value::Platform("content"),
             // The string cannot be turned back into a Ref::Uri.
             (String, [Obj(Ref::Uri)]) => Value::Platform("content://orbita.local/selection"),
@@ -225,7 +246,10 @@ impl State {
                 }
                 self.keep_text(s, &mut b.live)?
             }
-            (Open, [Value::Resolver, Obj(Ref::Uri)]) => {
+            (Open, [Value::Resolver, key])
+                if matches!(key, Obj(Ref::Uri))
+                    || (*key == Value::ArchiveUri && mime == APK_MIME) =>
+            {
                 let id = grant.opened;
                 *grant.positions.get_mut(id).ok_or(Error::Budget)? = Some(0);
                 grant.opened += 1;

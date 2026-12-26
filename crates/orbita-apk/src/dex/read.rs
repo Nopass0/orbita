@@ -204,6 +204,7 @@ impl Program {
             package_name: package.into(),
             catalog: Vec::new(),
             reads_catalog: false,
+            install_declared: false,
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),

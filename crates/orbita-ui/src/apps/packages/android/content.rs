@@ -3,7 +3,7 @@
 //! one-shot sharing review and bounded snapshot copy.
 use super::*;
 use crate::system::{FileSnapshot, Thumbnail};
-use orbita_apk::{MAX_DROP_BYTES, MediaRequest};
+use orbita_apk::{APK_MIME, MAX_DROP_BYTES, MediaRequest};
 
 const FOLDERS: &[&str] = &[
     "/home/user/Изображения",
@@ -12,7 +12,16 @@ const FOLDERS: &[&str] = &[
     "/home/user/Рабочий стол",
     "/home/user",
 ];
+const DOWNLOADS: &[&str] = &["/home/user/Загрузки", "/home/user/Downloads"];
 const MAX_ITEMS: usize = 96;
+
+pub(super) fn download(path: &str) -> bool {
+    user_apk(path)
+        && drops::extension(path).is_some()
+        && path
+            .rsplit_once('/')
+            .is_some_and(|(folder, _)| DOWNLOADS.contains(&folder))
+}
 
 struct Item {
     path: String,
@@ -35,6 +44,7 @@ pub(super) struct Picker {
 fn media_type(path: &str) -> Option<&'static str> {
     Some(
         match drops::extension(path)?.to_ascii_lowercase().as_str() {
+            "apk" if download(path) => APK_MIME,
             "png" => "image/png",
             "jpg" | "jpeg" => "image/jpeg",
             "webp" => "image/webp",
@@ -59,10 +69,15 @@ impl Picker {
     // Inspect at most one of the native library's folders per frame. Keep
     // row order stable even as more directories finish loading.
     fn advance(&mut self, cx: &mut AppCx, request: MediaRequest) {
+        let folders = if request.mime() == APK_MIME {
+            DOWNLOADS
+        } else {
+            FOLDERS
+        };
         if self.items.len() >= MAX_ITEMS {
-            self.next = FOLDERS.len();
+            self.next = folders.len();
         }
-        if let Some(&directory) = FOLDERS.get(self.next) {
+        if let Some(&directory) = folders.get(self.next) {
             self.next += 1;
             cx.ui.anims.mark_active();
             let mut entries = cx.sys.list_dir(directory).unwrap_or_default();
@@ -174,7 +189,10 @@ impl Picker {
         let (caption, content) = rest.split_top(26.);
         let (list, button) = content.split_bottom(s.button + s.gap);
         let picture = request.mime().starts_with("image/");
-        let title = if picture {
+        let archive = request.mime() == APK_MIME;
+        let title = if archive {
+            lang.text("Выберите APK", "Choose an APK")
+        } else if picture {
             lang.text("Выберите фото", "Choose a photo")
         } else {
             lang.text("Выберите видео", "Choose a video")
@@ -193,7 +211,11 @@ impl Picker {
         let row_h = (s.control + 30.).max(72.);
         let mut result = None;
         if self.items.is_empty() {
-            let label = if self.next < FOLDERS.len() {
+            let label = if archive && self.next < DOWNLOADS.len() {
+                lang.text("Поиск в загрузках…", "Checking Downloads…")
+            } else if archive {
+                lang.text("В загрузках нет APK", "No APKs in Downloads")
+            } else if self.next < FOLDERS.len() {
                 lang.text("Поиск в медиатеке…", "Looking in your library…")
             } else {
                 lang.text("Подходящих файлов нет", "No matching files")
@@ -236,7 +258,9 @@ impl Picker {
                     .bitmap_card(thumb, 10., t.surface_raised, || Some(image.clone()));
             } else {
                 cx.ui.icon(
-                    if picture {
+                    if archive {
+                        Icon::IArchive
+                    } else if picture {
                         Icon::IImage
                     } else {
                         Icon::IFilmstrip

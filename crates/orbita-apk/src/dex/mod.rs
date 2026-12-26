@@ -148,6 +148,7 @@ impl Node {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
     Package(Member),
+    ArchiveUri,
     Static(i32),
     Label(&'static str),
     Literal(u16),
@@ -357,6 +358,7 @@ pub(super) struct Program {
     pub package_name: String,
     pub catalog: Vec<crate::VisiblePackage>,
     pub reads_catalog: bool,
+    pub install_declared: bool,
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,

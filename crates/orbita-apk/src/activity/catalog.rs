@@ -90,6 +90,21 @@ impl Package {
     }
 }
 
+const SELECTED: u8 = u8::MAX;
+const _: () = assert!(MAX_INSTALLED < SELECTED as usize);
+
+fn row<'a>(
+    p: &'a Program,
+    selected: Option<&'a VisiblePackage>,
+    index: u8,
+) -> Result<&'a VisiblePackage> {
+    if index == SELECTED {
+        selected.ok_or(Bad)
+    } else {
+        p.catalog.get(usize::from(index)).ok_or(Bad)
+    }
+}
+
 impl State {
     fn public_text(&mut self, b: &mut Budget, value: &str) -> Result<Value> {
         b.charge(value.len())?;
@@ -109,13 +124,18 @@ impl State {
         };
         Ok(match (op, params) {
             (Manager, [This]) => Pm,
+            (Archive, [Pm, Value::ArchivePath, Int(0)]) if b.archive.is_some() => {
+                Value::PackageInfo(SELECTED)
+            }
+            (Archive, [Pm, _, Int(0)]) => Int(0),
             (Installed, [Pm, Int(0)]) if !p.catalog.is_empty() => List,
             (Size, [List]) => Int(p.catalog.len() as i32),
             (At, [List, Int(index)]) if *index >= 0 && (*index as usize) < p.catalog.len() => {
                 Value::PackageInfo(*index as u8)
             }
             (Label, [Pm, App(i)]) | (LoadLabel, [App(i), Pm]) => {
-                self.public_text(b, &p.catalog.get(usize::from(*i)).ok_or(Bad)?.label)?
+                let archive = b.archive.clone();
+                self.public_text(b, &row(p, archive.as_deref(), *i)?.label)?
             }
             // APKs cannot initiate a PackageInstaller session in this profile.
             (CanInstall, [Pm]) => Int(0),
@@ -135,7 +155,8 @@ impl State {
             (Value::PackageInfo(i), m) if m != Member::AppId => i,
             _ => return Err(Bad),
         };
-        let row = p.catalog.get(usize::from(index)).ok_or(Bad)?;
+        let archive = b.archive.clone();
+        let row = row(p, archive.as_deref(), index)?;
         match member {
             Member::Id | Member::AppId => self.public_text(b, &row.id),
             Member::Application => Ok(Value::ApplicationInfo(index)),

@@ -1,0 +1,7 @@
+<resources>
+    <string name="title">APK inspector</string>
+    <string name="intro">No package selected</string>
+    <string name="choose">Choose an APK</string>
+    <string name="review">Review in installer</string>
+    <string name="cancel">Selection cancelled</string>
+</resources>

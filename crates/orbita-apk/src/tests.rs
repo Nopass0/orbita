@@ -1,5 +1,6 @@
 use super::*;
 mod aliases;
+mod archives;
 mod basket;
 mod callbacks;
 mod camera;

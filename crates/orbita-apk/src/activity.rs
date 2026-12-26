@@ -12,6 +12,8 @@ use alloc::{
     vec::Vec,
 };
 
+mod archives;
+pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
 pub use bitmap::MediaBitmap;
 mod catalog;
@@ -208,7 +210,7 @@ impl Activity {
     /// listeners share the same execution budget. A failed callback leaves
     /// the previous fields, selection and visible controls untouched.
     pub fn click(&mut self, index: usize) -> Result<()> {
-        self.tap(index, None)
+        self.tap(index, None, false)
     }
 
     /// Dispatch a foreground tap and return an optional ACTION_VIEW request.
@@ -217,11 +219,28 @@ impl Activity {
     /// network access, filesystem operation or automatic download is implied.
     pub fn click_for_link(&mut self, index: usize) -> Result<Option<Arc<str>>> {
         let mut request = None;
-        self.tap(index, Some(&mut request))?;
+        self.tap(index, Some(&mut request), false)?;
+        match request {
+            Some(ExternalIntent::Browser(uri)) => Ok(Some(uri)),
+            Some(ExternalIntent::ReviewArchive) => Err(Bad),
+            None => Ok(None),
+        }
+    }
+
+    /// Return a request only from this tap. The caller must still confirm
+    /// any review against the exact snapshot and ask before installation.
+    pub fn click_for_handoff(&mut self, index: usize) -> Result<Option<ExternalIntent>> {
+        let mut request = None;
+        self.tap(index, Some(&mut request), true)?;
         Ok(request)
     }
 
-    fn tap(&mut self, index: usize, output: Option<&mut Option<Arc<str>>>) -> Result<()> {
+    fn tap(
+        &mut self,
+        index: usize,
+        output: Option<&mut Option<ExternalIntent>>,
+        allow_archive: bool,
+    ) -> Result<()> {
         if self.closed || self.state.camera.pending.is_some() || self.state.media.is_some() {
             return Err(Bad);
         }
@@ -259,14 +278,22 @@ impl Activity {
             let frame = Frame::new(p, handler, &[Value::This, Value::Object(target)])?;
             state.run(p, frame, &mut budget)?;
         }
-        if let Some(output) = output
-            && matches!(state.pending, Some(intents::Action::View(_)))
-            && let Some(intents::Action::View(uri)) = state.pending.take()
-        {
-            // Commit the screen before handing the request to the caller.
-            self.publish(state)?;
-            *output = Some(uri);
-            return Ok(());
+        if let Some(output) = output {
+            let action = match state.pending.as_ref() {
+                Some(intents::Action::View(uri)) => Some(ExternalIntent::Browser(Arc::clone(uri))),
+                Some(intents::Action::ReviewArchive) if allow_archive => {
+                    Some(ExternalIntent::ReviewArchive)
+                }
+                _ => None,
+            };
+            if let Some(action) = action {
+                state.pending = None;
+                state.revoke_archive();
+                // Only deliver the request after successful publication.
+                self.publish(state)?;
+                *output = Some(action);
+                return Ok(());
+            }
         }
         self.publish(state)
     }
@@ -297,6 +324,8 @@ enum Value {
     Intent(u8),
     Uri(u8),
     Document(documents::Folder),
+    ArchiveUri,
+    ArchivePath,
     FileHandler,
     Builder(u8),
     Transfer(drops::Ref),
@@ -343,6 +372,7 @@ impl Value {
         matches!(
             (self, kind),
             (Self::Int(0), _)
+                | (Self::ArchiveUri, Field::ArchiveUri)
                 | (Self::Int(_), Field::Int)
                 | (Self::This, Field::ClientOwner)
                 | (Self::Object(_), Field::View)
@@ -470,6 +500,7 @@ struct Budget {
     transfer: Option<drops::Grant>,
     selected: bool,
     picture: Option<MediaBitmap>,
+    archive: Option<Arc<VisiblePackage>>,
     clips: Vec<Value>,
     messages: Vec<Toast>,
     live: [bool; input::SLOTS],
@@ -490,6 +521,7 @@ impl Budget {
             transfer: None,
             selected: false,
             picture: None,
+            archive: None,
             clips: Vec::new(),
             messages: Vec::new(),
             live: state.live_inputs()?,
@@ -1248,6 +1280,7 @@ impl State {
                     // clipboard writes or implicit delegation to another listener.
                     if budget.transfer.is_some()
                         && !budget.selected_bitmap_call(target, params)
+                        && !budget.selected_archive_call(target)
                         && !matches!(
                             (target, &*params),
                             (

@@ -34,6 +34,7 @@
 | Вызов или поле | Поддержка |
 | --- | --- |
 | `getPackageManager()` | Менеджер видимых приложений текущего профиля |
+| `getPackageArchiveInfo(path, 0)` | Данные [выбранного APK](apk-archive.md) только в обработчике результата выбора |
 | `getInstalledPackages(0)` | Чтение списка через `List.size` и `List.get` |
 | `PackageInfo` | `packageName`, `versionName`, `versionCode` и `applicationInfo` |
 | `ApplicationInfo` | `packageName`, `loadLabel` и `PackageManager.getApplicationLabel` |

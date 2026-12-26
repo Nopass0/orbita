@@ -52,7 +52,8 @@ flowchart TD
 | `ACTION_GET_CONTENT`, `ContentResolver` | Даёт временный URI и чтение одной подтверждённой копии | [«Вложение»](apk-content.md) на 69l прочитало PNG и AVI. При отказе возвращается `RESULT_CANCELED`. |
 | `ImageView.setImageURI`, `BitmapFactory.decodeStream` | Использует системный декодер и общую память для чтения пикселей и вывода изображения | [«Просмотр»](apk-image-view.md) на 69m вывел фото обоими способами, прочитал разрешение 960 × 540 и значение R 4. |
 | `DocumentsContract`, `Intent.resolveActivity`, `startActivity` | После завершения ярлыка спрашивает разрешение открыть домашнюю папку. APK не получает доступ к хранилищу | [Folders](apk-documents.md) проверяет неизвестный пакет и системный обработчик. Покрыты отказ, блокировка, смена окна и подмена APK. |
-| `PackageManager.getInstalledPackages(0)` | Возвращает собственный пакет. Для других APK профиля требует объявленного разрешения и отдельного согласия | [Catalog](apk-package-manager.md) на 69n прочитал ID и версии двух APK после подтверждения. Установка пакетов через API Android пока недоступна. |
+| `PackageManager.getInstalledPackages(0)` | Возвращает собственный пакет. Для других APK профиля требует объявленного разрешения и отдельного согласия | [Catalog](apk-package-manager.md) на 69n прочитал ID и версии двух APK после подтверждения. Прямая установка через `PackageInstaller` пока недоступна. |
+| `getPackageArchiveInfo`, `ACTION_INSTALL_PACKAGE` | [Сведения о выбранном APK и переход в системный установщик](apk-archive.md) | Для просмотра карточки нужно отдельное нажатие. Установка требует ручного подтверждения. |
 
 ## Очередь работ
 

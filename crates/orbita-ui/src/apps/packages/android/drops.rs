@@ -6,8 +6,9 @@ use crate::{
     gfx::bitmap::photos::{Output, Task},
     system::FileSnapshot,
 };
-use orbita_apk::MAX_DROP_BYTES;
+use orbita_apk::{APK_MIME, MAX_DROP_BYTES};
 
+#[derive(Clone)]
 pub(super) struct Recipient {
     path: String,
     package_id: String,
@@ -49,6 +50,7 @@ pub(super) struct Offer {
     opened: Option<f64>,
     copying: Option<Vec<u8>>,
     decoding: Option<(Arc<Vec<u8>>, PhotoJob)>,
+    reviewing: Option<(Box<Job>, f64)>,
 }
 
 impl Offer {
@@ -61,6 +63,7 @@ impl Offer {
             opened: None,
             copying: None,
             decoding: None,
+            reviewing: None,
         }
     }
 }
@@ -103,6 +106,7 @@ fn mime_type(path: &str) -> Option<&'static str> {
 impl Packages {
     /// Revoke an outstanding consent dialog before hiding the user session.
     pub(crate) fn revoke_drop(&mut self) {
+        self.android.revoke_archive();
         self.android.revoke_camera();
         self.android.picker = None;
         self.android.visibility = None;
@@ -188,6 +192,7 @@ impl Packages {
             opened: None,
             copying: None,
             decoding: None,
+            reviewing: None,
         });
         Ok(())
     }
@@ -218,13 +223,30 @@ impl Android {
         }
         let data = offer.copying.get_or_insert_with(Vec::new);
         let mut image = None;
-        if offer.decoding.is_none() {
+        if offer.decoding.is_none() && offer.reviewing.is_none() {
             let done = offer
                 .stamp
                 .read_step_bounded(sys, &offer.path, data, COPY_STEP)
                 .map_err(|_| Error::Changed)?;
             if !done {
                 return Ok(None);
+            }
+            if offer.mime == APK_MIME {
+                if !offer.attachment
+                    || !content::download(&offer.path)
+                    || data.len() as u64 != offer.stamp.size()
+                    || data.len() > MAX_DROP_BYTES
+                {
+                    return Err(Error::Changed);
+                }
+                let job = Job {
+                    path: offer.path.clone(),
+                    work: Work::Ready(Arc::new(core::mem::take(data))),
+                    sent_text: None,
+                    remove: false,
+                    candidate: None,
+                };
+                offer.reviewing = Some((Box::new(job), now));
             }
             if offer.attachment && offer.mime.starts_with("image/") && activity.wants_media_bitmap()
             {
@@ -234,6 +256,32 @@ impl Android {
                 let work = PhotoJob::new(Task::AndroidImage(Arc::clone(&bytes)));
                 offer.decoding = Some((bytes, work));
             }
+        }
+        if let Some((job, since)) = offer.reviewing.as_mut() {
+            if now < *since || now - *since > 45. {
+                return Err(Error::Budget);
+            }
+            let Poll::Ready(result) = job.poll(sys) else {
+                return Ok(None);
+            };
+            let package = result?;
+            let owner = self
+                .receiver
+                .as_ref()
+                .filter(|r| r.current(sys))
+                .ok_or(Error::Changed)?;
+            if sys.share_snapshot(&offer.path) != Some(offer.stamp) {
+                return Err(Error::Changed);
+            }
+            activity.archive_result(&package)?;
+            if activity.needs_save() {
+                sys.android_save(activity)?;
+            }
+            self.archive = activity.retains_archive().then(|| {
+                archive::Selection::new(offer.path.clone(), offer.stamp, owner.clone(), package)
+            });
+            self.attachment = None;
+            return Ok(Some(true));
         }
         if let Some((_, job)) = offer.decoding.as_mut() {
             let Poll::Ready(output) = job.pump(sys, now) else {
@@ -313,6 +361,7 @@ impl Android {
             Err(Error::Changed) => {
                 l.text("Файл или получатель изменился", "File or recipient changed")
             }
+            Err(error) if offer.mime == APK_MIME => error.describe(l == Language::Russian),
             Err(_) => l.text(
                 "Получатель не смог прочитать копию",
                 "The receiver could not read the copy",
@@ -380,10 +429,14 @@ impl Android {
             .p
             .rect(card, design.radius, Paint::Solid(design.sheet(t)));
         let line = |dy| Rect::new(card.x + 13., card.y + dy, (card.w - 26.).max(1.), 24.);
-        let title = if offer.decoding.is_some() {
+        let title = if offer.reviewing.is_some() {
+            l.text("Проверка подписи APK", "Verifying APK signature")
+        } else if offer.decoding.is_some() {
             l.text("Открываем фото", "Opening photo")
         } else if copying {
             l.text("Подготовка копии", "Preparing copy")
+        } else if offer.mime == APK_MIME {
+            l.text("Передать копию APK?", "Share an APK copy?")
         } else {
             l.text("Передать копию?", "Share a copy?")
         };
@@ -391,7 +444,11 @@ impl Android {
         let filename = offer.path.rsplit('/').next().unwrap_or("");
         let detail = format!(
             "{} · {} {}",
-            offer.mime,
+            if offer.mime == APK_MIME {
+                "APK"
+            } else {
+                offer.mime
+            },
             offer.stamp.size(),
             l.text("байт", "bytes")
         );
@@ -424,7 +481,7 @@ impl Android {
                 0.5,
             );
             if let Some(data) = &offer.copying {
-                let fraction = if offer.decoding.is_some() {
+                let fraction = if offer.decoding.is_some() || offer.reviewing.is_some() {
                     1.
                 } else {
                     data.len() as f32 / offer.stamp.size().max(1) as f32

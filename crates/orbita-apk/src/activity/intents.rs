@@ -31,6 +31,7 @@ impl Intent {
 pub(super) enum Action {
     Start(Intent),
     View(Arc<str>),
+    ReviewArchive,
     Files { finished: bool },
     Finish,
 }
@@ -41,6 +42,7 @@ pub(super) enum Draft {
     Local(Intent),
     Files(documents::Files),
     Capture,
+    Archive { bound: bool },
     Media(Option<&'static str>),
     Web { view: bool, data: Option<Arc<str>> },
 }
@@ -48,6 +50,7 @@ pub(super) enum Draft {
 impl Draft {
     fn freeze(&self) -> Result<Action> {
         match self {
+            Self::Archive { bound: true } => Ok(Action::ReviewArchive),
             Self::Files(request) if request.resolved() => Ok(Action::Files { finished: false }),
             Self::Local(target) => Ok(Action::Start(target.clone())),
             Self::Web {
@@ -116,6 +119,7 @@ impl Activity {
         let parent = self.history.last().ok_or(Bad)?;
         let (views, title) = parent.visible(&self.program)?;
         let mut state = self.history.pop().ok_or(Bad)?;
+        state.revoke_archive();
         state.preferences = prefs;
         state.private_clip = clip;
         self.state = state;
@@ -129,14 +133,17 @@ impl Activity {
             if state.camera.pending.is_some() || state.media.is_some() {
                 return Err(Bad);
             }
+            state.revoke_archive();
             state.camera = Default::default();
             state.media_view = None;
             state.keys = Default::default();
         }
         match state.pending.take() {
-            // Only click_for_link can consume a URL. Never queue a redirect
+            // Only foreground taps may consume external requests. Never queue a redirect
             // from another event for a later, unrelated user gesture.
-            Some(Action::View(_) | Action::Files { .. }) => return Err(Bad),
+            Some(Action::ReviewArchive | Action::View(_) | Action::Files { .. }) => {
+                return Err(Bad);
+            }
             Some(Action::Finish) if !self.history.is_empty() => {
                 return self.resume(state.preferences, state.private_clip);
             }
@@ -259,6 +266,40 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let receiver = arg(0)?;
         let result = match (op, receiver) {
+            (AddFlags, Value::Intent(i))
+                if matches!(
+                    b.intents.get(usize::from(i)),
+                    Some(Some(Draft::Archive { bound: true }))
+                ) =>
+            {
+                self.check_review(p, b)?;
+                // FLAG_GRANT_READ_URI_PERMISSION. No write or persistent grants.
+                if arg(1)? != Value::Int(1) {
+                    return Err(Bad);
+                }
+                receiver
+            }
+            (SetData | SetDataType, Value::Intent(i)) if arg(1)? == Value::ArchiveUri => {
+                self.check_review(p, b)?;
+                if op == SetDataType && arg(2)?.string_ref(p, self)? != APK_MIME {
+                    return Err(Bad);
+                }
+                let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                if !matches!(
+                    slot,
+                    Some(
+                        Draft::Archive { bound: false }
+                            | Draft::Web {
+                                view: true,
+                                data: None
+                            }
+                    )
+                ) {
+                    return Err(Bad);
+                }
+                *slot = Some(Draft::Archive { bound: true });
+                receiver
+            }
             (
                 BuildRoot | BuildDocument | Copy | Resolve | LaunchIntent | SetPackage | AddFlags,
                 _,
@@ -285,6 +326,7 @@ impl State {
                 b.uris.push(Arc::from(raw.as_ref()));
                 Value::Uri(at as u8)
             }
+            (ReadData, Value::Selection) if b.archive.is_some() => Value::ArchiveUri,
             (ReadData, Value::Selection) if b.transfer.is_some() => {
                 Value::Transfer(drops::Ref::Uri)
             }
@@ -335,6 +377,21 @@ impl State {
                     return Ok(None);
                 }
                 let view = op != InitEmpty;
+                if view {
+                    let action = arg(1)?.string_ref(p, self)?;
+                    let bound = op == InitView && arg(2)? == Value::ArchiveUri;
+                    if action == "android.intent.action.INSTALL_PACKAGE"
+                        || (action == "android.intent.action.VIEW" && bound)
+                    {
+                        self.check_review(p, b)?;
+                        let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                        if slot.is_some() || (op == InitView && !bound) {
+                            return Err(Bad);
+                        }
+                        *slot = Some(Draft::Archive { bound });
+                        return Ok(None);
+                    }
+                }
                 if view && arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
                     return Err(Bad);
                 }
@@ -425,6 +482,9 @@ impl State {
                         .get(usize::from(i))
                         .and_then(Option::as_ref)
                         .ok_or(Bad)?;
+                    if matches!(intent, Draft::Archive { .. }) {
+                        self.check_review(p, b)?;
+                    }
                     intent.freeze()?
                 } else {
                     Action::Finish

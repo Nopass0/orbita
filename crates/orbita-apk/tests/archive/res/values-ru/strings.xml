@@ -1,0 +1,7 @@
+<resources>
+    <string name="title">Обзор APK</string>
+    <string name="intro">Пакет не выбран</string>
+    <string name="choose">Выбрать APK</string>
+    <string name="review">Открыть в установщике</string>
+    <string name="cancel">Выбор отменён</string>
+</resources>

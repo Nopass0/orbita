@@ -1,4 +1,5 @@
 use super::*;
+mod archive;
 use crate::input::MouseButtons;
 
 const APK: &[u8] = include_bytes!("../../../../../../orbita-apk/tests/attach/Attachment.apk");

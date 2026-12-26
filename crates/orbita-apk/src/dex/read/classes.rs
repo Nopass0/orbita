@@ -348,6 +348,7 @@ pub(super) fn read(
                         | TOGGLE_BUTTON | SEEK | PROGRESS | COMPOUND | LAYOUT | SCROLL | VIEW
                         | LIST_VIEW | AUTO | SPINNER | GRID,
                     ) => Field::View,
+                    (false, "Landroid/net/Uri;") if screen => Field::ArchiveUri,
                     (false, preferences::STORE) => Field::Preferences,
                     (false, STRING | CHAR_SEQUENCE) => Field::String,
                     _ => return Err(Error::Framework),

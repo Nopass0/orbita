@@ -5,7 +5,7 @@ use super::*;
 pub(super) const ACTION: &str = "android.intent.action.GET_CONTENT";
 pub(super) const OPENABLE: &str = "android.intent.category.OPENABLE";
 
-/// A foreground request to select one image or one video. No private data
+/// A foreground request to select one image, video or APK. No private data
 /// has reached the application at this point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MediaRequest {
@@ -15,6 +15,7 @@ pub struct MediaRequest {
 
 pub(super) fn requested(mime: &str) -> Result<&'static str> {
     [
+        APK_MIME,
         "image/*",
         "video/*",
         "image/jpeg",
@@ -74,6 +75,7 @@ impl Activity {
     /// Forget a picker in a backgrounded, locked or replaced window. This
     /// method cannot run a callback and cannot issue a data grant.
     pub fn revoke_media(&mut self) {
+        self.state.revoke_archive();
         self.state.media = None;
         self.state.media_view = None;
     }
@@ -100,9 +102,7 @@ impl Activity {
         {
             return Err(Bad);
         }
-        let mut state = self.state.clone();
-        let callback = state.screen.activity_result.ok_or(Bad)?;
-        let mut budget = Budget::new(&state)?;
+        let mut budget = Budget::new(&self.state)?;
         let (result, data) = if let Some((mime, bytes)) = item {
             if bytes.len() > MAX_DROP_BYTES {
                 return Err(Error::Budget);
@@ -117,6 +117,18 @@ impl Activity {
         } else {
             (0, Value::Int(0))
         };
+        self.selection_event(request, budget, result, data)
+    }
+
+    pub(super) fn selection_event(
+        &mut self,
+        request: MediaRequest,
+        mut budget: Budget,
+        result: i32,
+        data: Value,
+    ) -> Result<()> {
+        let mut state = self.state.clone();
+        let callback = state.screen.activity_result.ok_or(Bad)?;
         let args = [
             Value::This,
             Value::Int(i32::from(request.code)),
@@ -165,6 +177,7 @@ impl State {
                 self.camera_prompt(b, CameraRequest::Capture(code))
             }
             intents::Draft::Media(Some(mime)) => {
+                self.revoke_archive();
                 self.media = Some(MediaRequest { mime, code });
                 self.media_view = None;
                 b.gesture = false;

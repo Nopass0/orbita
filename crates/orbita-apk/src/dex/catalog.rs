@@ -20,6 +20,7 @@ pub(crate) enum Member {
 pub(crate) enum CatalogOp {
     Manager,
     Installed,
+    Archive,
     Size,
     At,
     LoadLabel,
@@ -48,6 +49,11 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
             Manager
         }
         (MANAGER, "getInstalledPackages", "(I)Ljava/util/List;") => Installed,
+        (
+            MANAGER,
+            "getPackageArchiveInfo",
+            "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;",
+        ) => Archive,
         (MANAGER, "canRequestPackageInstalls", "()Z") => CanInstall,
         (
             MANAGER,

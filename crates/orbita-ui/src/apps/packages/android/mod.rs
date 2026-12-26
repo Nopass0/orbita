@@ -13,6 +13,7 @@ use core::task::Poll;
 use orbita_abi::appearance::Language;
 use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 
+mod archive;
 mod camera;
 mod content;
 mod drops;
@@ -92,6 +93,7 @@ pub(super) struct Android {
     offsets: Vec<f32>,
     camera: camera::Bridge,
     picker: Option<content::Picker>,
+    archive: Option<archive::Selection>,
     visibility: Option<visibility::Consent>,
     attachment: Option<crate::system::Thumbnail>,
     receiver: Option<drops::Recipient>,
@@ -173,6 +175,7 @@ impl Job {
 impl Android {
     fn set(&mut self, page: Page) {
         self.camera = camera::Bridge::default();
+        self.archive = None;
         self.picker = None;
         self.visibility = None;
         self.attachment = None;
@@ -402,6 +405,7 @@ impl Android {
     }
 
     fn confirm(&mut self, cx: &mut AppCx) -> Result<(), Error> {
+        self.check_archive(cx);
         if !cx.focused || self.visibility.is_some() {
             return Ok(());
         }
@@ -439,6 +443,7 @@ impl Android {
                     cx.sys.android_apply(Operation::Install, package)?;
                     lang.text("Приложение установлено", "Application installed")
                 };
+                self.archive = None;
                 *installed = true;
                 source.clone_from(&path);
                 self.sequence = self.sequence.wrapping_add(1);
@@ -525,9 +530,9 @@ impl Android {
             return Ok(());
         };
         let before = activity.depth();
-        let mut link = None;
+        let mut handoff = None;
         match event {
-            Event::Click(i) => link = activity.click_for_link(i)?,
+            Event::Click(i) => handoff = activity.click_for_handoff(i)?,
             Event::Keys(keys) => {
                 if self
                     .receiver
@@ -558,9 +563,18 @@ impl Android {
         if activity.needs_save() {
             cx.sys.android_save(activity)?;
         }
-        if let Some(raw) = link {
-            self.request_link(cx, &raw);
-            return Ok(());
+        if let Some(request) = handoff {
+            return match request {
+                orbita_apk::ExternalIntent::Browser(raw) => {
+                    self.archive = None;
+                    self.request_link(cx, &raw);
+                    Ok(())
+                }
+                orbita_apk::ExternalIntent::ReviewArchive => self.handoff_archive(cx),
+            };
+        }
+        if !activity.retains_archive() {
+            self.archive = None;
         }
         let after = activity.depth();
         if before == after {
@@ -730,6 +744,7 @@ impl Android {
         {
             activity.reset_keys();
         }
+        self.check_archive(cx);
         if self.visibility_ui(cx, body) || self.camera_ui(cx, body) || self.media_ui(cx, body) {
             return Frame::Rendered;
         }

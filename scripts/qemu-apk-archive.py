@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Review a real downloaded APK from a second Android application in Orbita Phone.
+
+A local server normally supplies both files. With --public-release the phone
+itself retrieves the pinned first file from GitHub over HTTPS. The second
+file always comes from this repository. Only the local test reboots, without
+a network device, to execute the verified third-party application.
+"""
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+import runpy
+import tempfile
+import threading
+
+import gui_fixture
+
+HERE = Path(__file__).resolve().parent
+content = runpy.run_path(str(HERE / "qemu-apk-content.py"))
+web, choices = content["web"], content["choices"]
+android, release, require = web["android"], web["release"], web["require"]
+tap, fraction, primary = web["tap"], web["fraction"], web["default_action"]
+fixture = HERE.parent / "crates/orbita-apk/tests/archive/Archive.apk"
+installed = "/home/user/Android/dev.orbita.archive.apk"
+action = content["action"]
+source, second, target = web["source"], web["next_source"], release["SAVED"]
+
+
+def public_address(key):
+    for c in release["APK"][0]:
+        if c.isupper():
+            key("shift", c.lower())
+        else:
+            key(*{".": ("dot",), "-": ("minus",), "/": ("slash",),
+                  ":": ("shift", "semicolon")}.get(c, (c,)))
+    key("ret")
+
+
+def download(phone, site, read, expect, key, line, public):
+    home = phone.frame("home")
+    tap(phone, 74, 337, 2)
+    phone.frame("browser", lambda f: fraction(f, home, web["center"], 50) > 0.80)
+    key("ctrl", "l")
+    phone.settle()
+    if public:
+        public_address(key)
+    else:
+        line(f"http://10.0.2.2:{site.server_port}/hello.apk")
+        require(site.delivered.wait(40), "missing local release request")
+    phone.settle(3)
+    button = (123, 550, 357, 605)
+    offer = phone.frame("release-offer", lambda f: primary(f, button))
+    require(read(source) is None and read(target) is None, "automatic save or installation")
+    tap(phone, 239, 593, 2)
+    expect(source, site.body)
+    expect(web["index"], source.encode())
+    saved = phone.frame("release-saved", lambda f: fraction(f, offer, web["center"], 35) > 0.008)
+    site.endpoint, site.body = "/archive.apk", fixture.read_bytes()
+    site.delivered.clear()
+    key("ctrl", "l")
+    phone.settle()
+    line(f"http://10.0.2.2:{site.server_port}/archive.apk")
+    require(site.delivered.wait(40), "missing inspector request")
+    phone.settle(3)
+    offer = phone.frame("archive-offer", lambda f: primary(f, button)
+                        and fraction(f, saved, web["center"], 35) > 0.008)
+    require(read(second) is None and read(installed) is None, "inspector auto-installed")
+    tap(phone, 239, 593, 2)
+    expect(second, site.body)
+    expect(web["index"], f"{source}\n{second}".encode())
+    phone.frame("archive-saved", lambda f: fraction(f, offer, web["center"], 35) > 0.008)
+    require(read(installed) is None and read(target) is None, "must only be downloads")
+    require(read("/home/user/untrusted.apk") is None, "accepted name from server")
+    tap(phone, 239, 593, 2)
+
+
+def exercise(phone, disk, site, key, line, expect, public):
+    read = disk.read
+    download(phone, site, read, expect, key, line, public)
+    reviewed = phone.frame("archive-review", lambda f: primary(f, action))
+    tap(phone, 340, 944, 2)
+    expect(installed, site.body)
+    phone.frame("archive-installed", lambda f: fraction(f, reviewed, android["SHEET"], 35) > 0.022)
+    tap(phone, 340, 944, 4)
+    opened = phone.frame("inspector", lambda f: len(choices(f)) == 2 and not primary(f, action))
+    cancelled = content["choose"](phone, opened, "cancelled", False, False)
+    require(read(target) is None, "selection cancellation installed the file")
+    tap(phone, 238, choices(cancelled)[1], 2)
+    phone.frame("no-selection", lambda f: fraction(f, cancelled, android["SHEET"], 32) < 0.002)
+    info = content["choose"](phone, cancelled, "selected", False, True)
+    require(read(target) is None, "reading package metadata installed the file")
+    tap(phone, 238, choices(info)[1], 3)
+    review = phone.frame("native-review", lambda f: primary(f, action)
+                         and fraction(f, reviewed, android["SHEET"], 28) > 0.025)
+    require(read(target) is None, "opening the review silently accepted it")
+    tap(phone, 340, 944, 2)
+    disk.expect(True)
+    confirmed = phone.frame("installed", lambda f: fraction(f, review, android["SHEET"], 35) > 0.022)
+    require(not release["four_lines"](confirmed), "unexpected launch")
+    require(read(installed) == read(second) == site.body, "inspector changed")
+    require(site.requests == (["/archive.apk"] if public else ["/hello.apk", "/archive.apk"]),
+            "unexpected HTTP requests")
+    android["check_log"](phone)
+
+
+def run(args):
+    with tempfile.TemporaryDirectory(prefix="orbita-apk-archive-") as work:
+        other = release["fixtures"](args, Path(work).resolve())
+        if args.verify_only:
+            return
+        with ThreadingHTTPServer(("127.0.0.1", 0), web["Download"]) as site:
+            site.body, site.endpoint = other.read_bytes(), "/hello.apk"
+            site.delivered, site.requests, site.home_icon = threading.Event(), [], True
+
+            def guest(qmp, out, root, verifier):
+                phone = android["Phone"](qmp, out, root)
+                disk = android["Disk"](root, verifier, source=source, example=other, saved=target)
+                key, line, _, check = gui_fixture.actions(qmp, out, root, verifier, "archive")
+                exercise(phone, disk, site, key, line,
+                         lambda name, data: check(name.removeprefix("/home/user/"), data),
+                         args.public_release)
+
+            def offline(qmp, out, root, verifier):
+                phone = android["Phone"](qmp, out, root)
+                disk = android["Disk"](root, verifier, source=source, example=other, saved=target)
+                disk.expect(True)
+                reviewed = web["open_review"](phone, site)
+                require(not release["four_lines"](reviewed), "shortcut skipped manual launch")
+                release["interact"](phone)
+                disk.expect(True)
+                android["check_log"](phone)
+
+            host = threading.Thread(target=site.serve_forever, daemon=True)
+            host.start()
+            try:
+                gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
+                                reboot=None if args.public_release else offline, offline_reboot=True)
+            finally:
+                site.shutdown()
+                host.join(timeout=3)
+    mode = "GITHUB_HTTPS" if args.public_release else "LOCAL_HTTP_OFFLINE_OPEN"
+    print(f"X86_64_APK_ARCHIVE_{mode}_PASS", flush=True)
+
+
+if __name__ == "__main__":
+    parser = gui_fixture.arguments(__doc__)
+    parser.add_argument("--apk", type=Path, help="Hello World Self-Aware 1.1.0")
+    parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")
+    parser.add_argument("--download", action="store_true", help="fetch missing pinned test inputs")
+    parser.add_argument("--verify-only", action="store_true", help="verify pinned inputs only")
+    parser.add_argument("--public-release", action="store_true",
+                        help="fetch pinned GitHub release in the guest, install only")
+    run(parser.parse_args())
