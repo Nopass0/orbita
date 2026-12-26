@@ -63,6 +63,7 @@ orbita-core = { path = "../orbita-core" }
 orbita-desktop = { path = "../orbita-desktop" }
 orbita-drivers = { path = "../orbita-drivers" }
 orbita-fs = { path = "../orbita-fs" }
+orbita-zip = { path = "../orbita-zip" }
 orbita-hw = { path = "../orbita-hw" }
 orbita-mm = { path = "../orbita-mm" }
 orbita-net = { path = "../orbita-net" }
@@ -88,5 +89,6 @@ rdrand = { version = "0.8", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 
 [build-dependencies]
+orbita-zip = { path = "../orbita-zip" }
 naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in", "spv-out"] }
 orbita-ui = { path = "../orbita-ui", default-features = false }

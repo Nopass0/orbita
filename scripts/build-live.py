@@ -51,14 +51,25 @@ def main():
                         help="total ORBITA.DAT size in the image (4–1024 MiB)")
     parser.add_argument("--test-kit", action="store_true",
                         help="include desktop guide, test apps and hardware diagnostics")
+    parser.add_argument("--v8-native", type=Path, metavar="WORKER.orbimg",
+                        help="embed a standalone V8 worker on the Live medium")
     args = parser.parse_args()
+    if args.v8_native:
+        args.v8_native = args.v8_native.resolve()
+        if args.v8_native.suffix != ".orbimg" or not args.v8_native.is_file():
+            parser.error("--v8-native needs a local .orbimg file")
     if not 4 <= args.profile_mib <= 1024:
         parser.error("--profile-mib must be from 4 to 1024")
     os.chdir(ROOT)
-    subprocess.run(["cargo", "run", "--locked", "--release", "-p", "orbita-build", "--", "pack-all"], check=True)
-    env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target/orbita-pkg.img"))
+    selection = ["--v8-browser", args.v8_native] if args.v8_native else []
+    subprocess.run(["cargo", "run", "--locked", "--release", "-p", "orbita-build", "--",
+                    "pack-all", *selection], check=True)
+    disk = "orbita-v8-browser-pkg.img" if args.v8_native else "orbita-pkg.img"
+    env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target" / disk))
     cache = "target/live-test-build" if args.test_kit else "target/live-build"
     features = "live-usb,test-kit" if args.test_kit else "live-usb"
+    if args.v8_native:
+        features += ",v8-browser"
     subprocess.run(["cargo", "kernel", "--locked", "--features", features,
                     "--target-dir", cache], check=True, env=env)
     name = "Orbita-Live-Test" if args.test_kit else "Orbita-Live"

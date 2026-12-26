@@ -27,6 +27,36 @@ def sample_efi():
     return pe
 
 
+class BuildProfile(unittest.TestCase):
+    def test_native_worker_and_delivery_are_always_selected_together(self):
+        from unittest.mock import patch
+        build = runpy.run_path(str(Path(__file__).with_name("build-live.py")))
+        main = build["main"]
+        with tempfile.TemporaryDirectory() as td:
+            worker = Path(td).resolve() / "standalone.orbimg"
+            worker.write_bytes(b"worker")
+            for kit in (True, False):
+                for native in (True, False):
+                    argv = ["build-live.py"] + (["--test-kit"] if kit else [])
+                    if native:
+                        argv.extend(["--v8-native", str(worker)])
+                    with (patch("sys.argv", argv), patch("os.chdir"), patch("subprocess.run") as run,
+                          patch.dict(main.__globals__, {"publish": lambda *a, **k: None})):
+                        main()
+                    self.assertEqual(run.call_count, 2)
+                    pack, kernel = run.call_args_list
+                    args = pack.args[0]
+                    self.assertEqual(args[args.index("pack-all") + 1:],
+                                     ["--v8-browser", worker] if native else [])
+                    path = Path(kernel.kwargs["env"]["ORBITA_LIVE_PACKAGES"])
+                    self.assertEqual(path.name, "orbita-v8-browser-pkg.img" if native else "orbita-pkg.img")
+                    flags = kernel.args[0]
+                    features = flags[flags.index("--features") + 1].split(",")
+                    self.assertIn("live-usb", features)
+                    self.assertEqual("v8-browser" in features, native)
+                    self.assertEqual("test-kit" in features, kit)
+
+
 class LiveImageTests(unittest.TestCase):
     def image(self, source, profile_mib=live.DEFAULT_PROFILE_MIB):
         # Read through a file mapping. Do not allocate a second 300+ MiB

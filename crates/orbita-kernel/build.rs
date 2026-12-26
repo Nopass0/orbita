@@ -82,9 +82,9 @@ fn main() {
     let metadata = fs::metadata(&source).expect("inspect live package image");
     assert!(
         metadata.is_file()
-            && (512..=16 * 1024 * 1024).contains(&metadata.len())
+            && (512..=orbita_zip::volume::MAX_BYTES as u64).contains(&metadata.len())
             && metadata.len() % 512 == 0,
-        "live package image must be a regular, sector-aligned FAT file of 512 B–16 MiB"
+        "live package image must be a regular, sector-aligned FAT file of 512 B–128 MiB"
     );
     if let Some(s) = source.to_str().filter(|s| !s.contains(['\r', '\n'])) {
         println!("cargo:rerun-if-changed={s}");
@@ -93,6 +93,21 @@ fn main() {
     }
     let bytes = fs::read(source).expect("read live package image");
     assert_eq!(bytes.get(510..512), Some(&[0x55, 0xaa][..]), "bad FAT signature");
+    let compress = bytes.len() > 16 << 20;
+    // The guest must never guess the format of a corrupt block index by
+    // trying to mount its contents as a plain FAT volume.
+    println!("cargo:rustc-env=ORBITA_EMBEDDED_COMPRESSED={}", u8::from(compress));
+    let bytes = if compress {
+        let encoded = orbita_zip::volume::pack(&bytes).expect("encode immutable delivery");
+        // Verify exactly the path the guest will take, including tail blocks.
+        let mut disk = orbita_zip::volume::Volume::open(&encoded).expect("validate delivery index");
+        for (i, sector) in bytes.chunks_exact(512).enumerate() {
+            assert_eq!(disk.sector(i as u32).expect("verify live sector"), sector);
+        }
+        encoded
+    } else {
+        bytes
+    };
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     fs::write(output.join("live-packages.img"), bytes).expect("stage immutable embedded packages");
 }

@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+pub mod volume;
 use Error::Archive as Bad;
 
 /// Hard upper bound for any borrowed ZIP32 archive.

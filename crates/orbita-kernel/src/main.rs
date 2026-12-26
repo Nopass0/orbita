@@ -764,7 +764,7 @@ fn kernel_main(
     #[cfg(not(any(feature = "live-usb", feature = "installed")))]
     let package_device = esp_disk.as_mut().map(|disk| disk as &mut dyn orbita_fs::diskfs::SectorDevice);
     #[cfg(any(feature = "live-usb", feature = "installed"))]
-    let mut embedded = live::EmbeddedPackages;
+    let mut embedded = live::EmbeddedPackages::new();
     #[cfg(any(feature = "live-usb", feature = "installed"))]
     let package_device = Some(&mut embedded as &mut dyn orbita_fs::diskfs::SectorDevice);
     if let Some(esp) = package_device {
@@ -805,7 +805,7 @@ fn kernel_main(
                         else if cfg!(feature = "installed") { "embedded system image" }
                         else { "esp" };
                     #[cfg(feature = "v8-runtime")]
-                    if !headless && !LIVE_USB {
+                    if !headless && (!LIVE_USB || shell_fs.file_version("/pkg/v8-engine.orbimg").is_ok()) {
                         abi::script::pin(&shell_fs);
                     }
                     println!("Orbita OS: pkg delivery staged {staged} bundle(s) from {source}");

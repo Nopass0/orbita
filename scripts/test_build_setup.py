@@ -1,5 +1,6 @@
 """Host packaging tests with simulated EFI files and no disks or network."""
 from pathlib import Path
+from itertools import product
 import hashlib
 import importlib.util
 import tempfile
@@ -72,10 +73,20 @@ class TestBuild(unittest.TestCase):
             with self.assertRaises(ValueError):
                 setup.publish("unused", *self.files, path)
 
+    def test_worker_must_be_a_local_image_before_compiling(self):
+        for path in (self.root / "missing.orbimg", self.files[0], self.folder):
+            with self.assertRaises(ValueError), patch.object(setup, "command") as command:
+                setup.build(self.root, v8_native=path)
+            command.assert_not_called()
+
     def test_trace_has_distinct_build_flags(self):
-        for trace, test_kit in ((False, False), (True, False), (False, True), (True, True)):
+        native = self.root / "engine.orbimg"
+        native.write_bytes(b"worker")
+        for trace, test_kit, standalone in product((False, True), repeat=3):
             suffix = b",test-kit" if test_kit else b""
-            cache = self.root / f"{trace}-{test_kit}"
+            if standalone:
+                suffix += b",v8-browser"
+            cache = self.root / f"{trace}-{test_kit}-{standalone}"
             built = cache / setup.TARGET / "release"
             built.mkdir(parents=True)
             payload = built / "orbita-kernel.efi"
@@ -84,7 +95,8 @@ class TestBuild(unittest.TestCase):
             def compile_step(*args, **kwargs):
                 builds.append(tuple(map(str, args)))
                 if "kernel" in args:
-                    self.assertIn("ORBITA_LIVE_PACKAGES", kwargs["env"])
+                    self.assertEqual(Path(kwargs["env"]["ORBITA_LIVE_PACKAGES"]).name,
+                                     "orbita-v8-browser-pkg.img" if standalone else "orbita-pkg.img")
                     payload.write_bytes(args[args.index("--features") + 1].encode())
                 elif "--target" in args:
                     env = kwargs["env"]
@@ -93,7 +105,9 @@ class TestBuild(unittest.TestCase):
                     self.assertIn("wizard,trace" if trace else "wizard", args)
 
             with patch.object(setup, "command", compile_step):
-                host, loader, demo, installed = setup.build(cache, trace, test_kit)
+                host, loader, demo, installed = setup.build(cache, trace, test_kit, native if standalone else None)
+            expected = ("--v8-browser", str(native)) if standalone else ()
+            self.assertEqual(builds[0][builds[0].index("pack-all") + 1:], expected)
             self.assertEqual(len(builds), 5)
             self.assertTrue(all("--locked" in args for args in builds))
             self.assertEqual(loader, built / "orbita-setup.efi")

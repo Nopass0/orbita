@@ -2379,6 +2379,7 @@ dependencies = [
  "orbita-ui",
  "orbita-video",
  "orbita-virgl",
+ "orbita-zip",
  "r-efi 5.3.0",
  "rand_chacha",
  "rand_core",
