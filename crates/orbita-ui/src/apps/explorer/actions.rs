@@ -3,6 +3,7 @@
 use alloc::{string::String, vec::Vec};
 use crate::{icons::Icon, system::DirEntry, ui::MenuItem};
 use super::tags::{Tag, Tags};
+use super::AppKind;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
@@ -13,7 +14,7 @@ pub(crate) enum Target {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
-    Open, Run, Wallpaper, InstallIcon, Share, ShareWithApp, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
+    Open, OpenWith, OpenIn(AppKind), Labels, Run, Wallpaper, InstallIcon, Share, ShareWithApp, Copy, Delete, Tag(Tag), Separator, NewDir, NewFile, Refresh, Terminal,
 }
 
 impl Target {
@@ -49,8 +50,15 @@ impl Target {
         if matches!(self, Self::File { nearby: true, .. }) {
             actions.push(Share);
         }
-        actions.extend(super::tags::Tag::ALL.map(Tag));
-        actions.extend([Separator, Delete]);
+        if let Self::File { path, .. } = self {
+            if path.rsplit_once('.').is_some_and(|(_, ext)| {
+                ["html", "htm", "txt", "md", "js", "mjs", "css", "json", "xml", "svg"]
+                    .iter().any(|e| ext.eq_ignore_ascii_case(e))
+            }) {
+                actions.push(OpenWith);
+            }
+        }
+        actions.extend([Labels, Separator, Delete]);
         actions
     }
 
@@ -69,8 +77,17 @@ impl Target {
             InstallIcon => MenuItem::new(lang.text("В коллекцию значков","Add to icon library"),Some(Icon::IPlus)),
             Run => MenuItem::new(lang.text("Запустить скрипт", "Run script"), Some(Icon::ITerminal)),
             Copy => MenuItem::new(lang.text("Копировать путь", "Copy path"), Some(Icon::ICopy)),
-            Tag(tag) => MenuItem::new(tag.title(lang), Some(tags.icon(*tag))).image(tags.custom(*tag))
-                .checked(self.path().is_some_and(|path| tags.has(*tag, path))),
+            OpenWith => MenuItem::new(lang.text("Открыть с помощью", "Open with"), Some(Icon::IOpenExternal))
+                .submenu(alloc::vec![
+                    MenuItem::new(lang.text("Редактор", "Editor"), Some(Icon::ICode)),
+                    MenuItem::new(lang.text("Браузер", "Browser"), Some(Icon::IGlobe)),
+                ]),
+            Labels => MenuItem::new(lang.text("Метки", "Tags"), Some(Icon::IBookmark))
+                .submenu(super::tags::Tag::ALL.into_iter().map(|tag|
+                    MenuItem::new(tag.title(lang), Some(tags.icon(tag))).image(tags.custom(tag))
+                        .checked(self.path().is_some_and(|path| tags.has(tag, path)))
+                ).collect()),
+            OpenIn(_) | Tag(_) => unreachable!("child choices only"),
             Delete => MenuItem::new(lang.text("Удалить", "Delete"), Some(Icon::ITrash)).kbd("Del").danger(),
             Separator => MenuItem::sep(),
             NewDir => MenuItem::new(lang.text("Новая папка", "New folder"), Some(Icon::IPlus)),
@@ -82,6 +99,16 @@ impl Target {
 
     pub(crate) fn choice(&self, index: usize) -> Option<Action> {
         self.actions().get(index).copied()
+    }
+
+    pub(crate) fn select(&self, index: usize, child: Option<usize>) -> Option<Action> {
+        match (self.choice(index)?, child) {
+            (Action::Labels, Some(n)) => Tag::ALL.get(n).copied().map(Action::Tag),
+            (Action::OpenWith, Some(n)) => [AppKind::Editor, AppKind::Browser]
+                .get(n).copied().map(Action::OpenIn),
+            (Action::Labels | Action::OpenWith, None) | (_, Some(_)) => None,
+            (action, None) => Some(action),
+        }
     }
 
     pub(crate) fn path(&self) -> Option<&str> {
@@ -108,6 +135,26 @@ pub(crate) fn script_command(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn submenu_rows_are_scoped_and_never_implicitly_delete_or_execute() {
+        let target = Target::File { path: "/style.CSS".into(), script: false, nearby: false, apps: false };
+        let rows = target.actions();
+        let tags = rows.iter().position(|v| *v == Action::Labels).unwrap();
+        let with = rows.iter().position(|v| *v == Action::OpenWith).unwrap();
+        assert_eq!(target.select(with, Some(0)), Some(Action::OpenIn(AppKind::Editor)));
+        assert_eq!(target.select(with, Some(1)), Some(Action::OpenIn(AppKind::Browser)));
+        assert_eq!(target.select(with, None), None);
+        assert_eq!(target.select(with, Some(2)), None);
+        for (i, tag) in Tag::ALL.into_iter().enumerate() {
+            assert_eq!(target.select(tags, Some(i)), Some(Action::Tag(tag)));
+        }
+        assert_eq!(target.select(tags, None), None);
+        assert_eq!(target.select(tags, Some(Tag::ALL.len())), None);
+        assert_eq!(target.select(rows.len() - 1, Some(0)), None);
+        assert_eq!(target.select(rows.len() - 1, None), Some(Action::Delete));
+        assert!(!Target::Directory("/style.CSS".into()).actions().contains(&Action::OpenWith));
+    }
+
     #[test]
     fn menus_distinguish_folders_documents_and_scripts() {
         assert_eq!(Target::Directory("/x".into()).choice(1), Some(Action::Terminal));

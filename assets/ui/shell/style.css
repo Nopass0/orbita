@@ -11,6 +11,7 @@
 #desktop label { color: #ffffffff; background: #090d1bad; }
 #popup { border-radius: 14px; }
 #popup .surface { opacity: 96%; }
+#popup .submenu { opacity: 82%; }
 #drag { max-width: 350px; height: 64px; border-radius: 16px; padding: 10px; transition-duration: 140ms; }
 #drag .preview { display: flex; width: 44px; border-radius: 10px; }
 #drag .stack { display: flex; gap: 3px; }

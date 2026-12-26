@@ -338,9 +338,12 @@ impl ExplorerApp {
         }
     }
 
-    fn context_action(&mut self, choice: usize, cx: &mut AppCx) {
+    fn context_action(&mut self, (choice, child): (usize, Option<usize>), cx: &mut AppCx) {
         let target = self.context.clone();
-        match target.choice(choice) {
+        match target.select(choice, child) {
+            Some(Action::OpenIn(app)) => if let Some(path) = target.path() {
+                cx.requests.push(Request::Open(app, Some(path.into())));
+            },
             Some(Action::Open) => match target {
                 Target::Directory(path) => self.go(&path, cx.sys),
                 Target::File { path, .. } => open_document(path, cx.requests),

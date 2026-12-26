@@ -22,6 +22,7 @@ mod liquid;
 mod liquid_segments;
 pub use liquid_segments::Segment;
 mod spectrum;
+mod submenu;
 pub(crate) use liquid::ControlStyle;
 
 use alloc::string::String;
@@ -346,6 +347,8 @@ pub struct MenuItem {
     pub checked: bool,
     /// Разделитель вместо пункта.
     pub separator: bool,
+    /// Optional second level, captured together with the parent actions.
+    pub children: Vec<MenuItem>,
 }
 
 impl MenuItem {
@@ -363,7 +366,15 @@ impl MenuItem {
             informational: false,
             checked: false,
             separator: false,
+            children: Vec::new(),
         }
+    }
+
+    /// Group related choices into a single expandable command.
+    pub fn submenu(mut self, children: Vec<MenuItem>) -> Self {
+        self.disabled |= children.is_empty();
+        self.children = children;
+        self
     }
 
     /// Read-only label in a menu. It is skipped by keyboard navigation
@@ -478,11 +489,12 @@ pub(crate) struct HeldInput {
 pub(crate) struct PopupSurface {
     pub radius: f32,
     pub opacity: f32,
+    pub branch_opacity: f32,
 }
 
 impl Default for PopupSurface {
     fn default() -> Self {
-        Self { radius: 14., opacity: 0.96 }
+        Self { radius: 14., opacity: 0.96, branch_opacity: 0.82 }
     }
 }
 
@@ -550,7 +562,9 @@ pub struct Ui {
     pub clipboard: Clipboard,
     /// Открытое всплывающее меню.
     pub popup: Option<Popup>,
-    popup_result: Option<(Id, usize)>,
+    popup_result: Option<(Id, usize, Option<usize>)>,
+    branch: Option<submenu::Branch>,
+    branch_delay: Option<(usize, f64)>,
     // Menus are immutable snapshots. Measure and retain their geometry only
     // for their lifetime, even for a scrollable list of several hundred items.
     popup_extent: Option<(f32, f32, f32)>,
@@ -637,6 +651,8 @@ impl Ui {
             clipboard: Clipboard::default(),
             popup: None,
             popup_result: None,
+            branch: None,
+            branch_delay: None,
             popup_extent: None, popup_scroll: 0., popup_reveal: false,
             popup_keyboard_row: None,
             popup_pointer: Vec2::ZERO,
@@ -973,13 +989,19 @@ impl Ui {
 
     /// Результат выбора в меню, открытом элементом `owner` (один раз).
     pub fn take_popup_result(&mut self, owner: Id) -> Option<usize> {
-        match self.popup_result {
-            Some((o, i)) if o == owner => {
-                self.popup_result = None;
-                Some(i)
-            }
+        match self.take_popup_path(owner) {
+            Some((parent, None)) => Some(parent),
             _ => None,
         }
+    }
+
+    /// Read the stable parent and optional child indices once. Unrelated
+    /// widgets never consume this menu's selection.
+    pub fn take_popup_path(&mut self, owner: Id) -> Option<(usize, Option<usize>)> {
+        let (key, parent, child) = self.popup_result?;
+        if key != owner { return None; }
+        self.popup_result = None;
+        Some((parent, child))
     }
 
     /// Открывает всплывающее меню.
@@ -987,6 +1009,8 @@ impl Ui {
         let now = self.now;
         self.anims.start(id2(owner, 0x77), 0.0, 1.0, motion::BASE, Ease::Out, now);
         self.popup_pointer = self.mouse;
+        self.branch = None;
+        self.branch_delay = None;
         self.popup_extent = None;
         self.popup_scroll = 0.;
         self.popup_reveal = false;
@@ -1035,7 +1059,12 @@ impl Ui {
             });
             self.popup_consumed_until_release = held;
         }
+        if self.branch.is_some() && self.popup.is_some() {
+            self.route_child_keys();
+            return;
+        }
         let (Some(popup), Some(mut row)) = (&self.popup, self.popup_keyboard_row) else { return };
+        let mut enter_branch = false;
         let mut completion = None;
         let mut choice = None;
         for (index, ev) in self.input.keys.iter().enumerate().filter(|(_, ev)| ev.down) {
@@ -1069,8 +1098,12 @@ impl Ui {
                         self.popup_reveal = true;
                     }
                 }
+                Key::Right | Key::Enter if !popup.items[row].children.is_empty() => {
+                    enter_branch = true;
+                    break;
+                }
                 Key::Enter | Key::Escape => {
-                    if ev.key == Key::Enter { choice = Some((popup.owner, row)); }
+                    if ev.key == Key::Enter { choice = Some((popup.owner, row, None)); }
                     completion = Some((index, ev.key));
                     break;
                 }
@@ -1086,7 +1119,12 @@ impl Ui {
         self.input.text.clear();
         self.keys_taken = true;
         if self.popup_keyboard_row != Some(row) { self.popup_pointer = self.mouse; }
-        if completion.is_some() {
+        if enter_branch {
+            let owner = popup.owner;
+            let first = submenu::initial(&popup.items[row].children);
+            self.open_branch(owner, row, first);
+            self.popup_reveal = true;
+        } else if completion.is_some() {
             self.popup_result = choice;
             self.popup = None;
             self.popup_keyboard_row = None;
@@ -1681,7 +1719,8 @@ impl Ui {
         let fg = if item.danger { t.danger } else { item.color.unwrap_or(t.ink) };
         let ic = if item.danger { t.danger } else { item.icon_color.unwrap_or(t.ink_muted.mix(t.accent_text, h)) };
         let mut x = r.x + 12.0;
-        if item.checked {
+        let trailing_check = item.checked && (item.image.is_some() || item.icon.is_some());
+        if item.checked && !trailing_check {
             self.icon(Icon::ICheck, Rect::new(x, r.y + (r.h - 16.0) * 0.5, 16.0, 16.0), t.accent_text);
         } else if item.image.as_deref().is_some_and(|name|
             crate::apps::icon_pack::library::draw(self,name,Rect::new(x, r.center().y-10.,20.,20.))) {
@@ -1692,8 +1731,15 @@ impl Ui {
         if gutter || item.checked || item.icon.is_some() || item.image.is_some() {
             x += 30.0;
         }
-        self.p.text_in(Rect::new(x, r.y, (r.right() - x - kbd_w - 12.).max(0.), r.h), &text::BODY_MD, &item.label, fg, 0.0);
-        if let Some(k) = item.kbd {
+        let suffix = if !item.children.is_empty() { Some(Icon::IChevR) }
+            else if trailing_check { Some(Icon::ICheck) } else { None };
+        let room = if suffix.is_some() { 26. } else { kbd_w };
+        let width = (r.right() - x - room - 12.).max(0.);
+        self.p.text_in(Rect::new(x, r.y, width, r.h), &text::BODY_MD, &item.label, fg, 0.0);
+        if let Some(mark) = suffix {
+            self.icon(mark, Rect::new(r.right()-26., r.center().y-8.,16.,16.),
+                if item.checked { t.accent_text } else { ic });
+        } else if let Some(k) = item.kbd {
             let st = tokens::TextStyle { face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0 };
             self.p.text_in(Rect::new(r.right() - kbd_w - 12.0, r.y, kbd_w, r.h), &st, k, t.ink_muted, 1.0);
         }
@@ -1728,7 +1774,9 @@ impl Ui {
                 }
                 height += row_h;
                 label = label.max(self.p.measure(&text::BODY_MD, &item.label));
-                if let Some(key) = item.kbd {
+                if !item.children.is_empty() || (item.checked && (item.image.is_some() || item.icon.is_some())) {
+                    kbd = kbd.max(26.);
+                } else if let Some(key) = item.kbd {
                     kbd = kbd.max(self.p.measure(&st_kbd, key));
                 }
             }
@@ -1747,6 +1795,13 @@ impl Ui {
         }
         let y = y.clamp(screen.y + 8., (screen.bottom() - h - 8.).max(screen.y + 8.));
         let r = Rect::new(x.max(screen.x + 8.), y, w, h);
+        let branching = popup.items.iter().any(|it| !it.children.is_empty());
+        if branching && self.branch.as_ref().is_some_and(|b| b.compact) {
+            if self.draw_branch(&popup, screen, r, row_h, self.popup_scroll) {
+                self.popup = Some(popup);
+            }
+            return;
+        }
         self.layer(LAYER_POPUP, r);
         let k = self.anims.get(id2(popup.owner, 0x77), self.now).unwrap_or(1.0);
         if !self.anims.finished(id2(popup.owner, 0x77), self.now) {
@@ -1755,9 +1810,7 @@ impl Ui {
         // `ob-pop`: из translateY(6px) scale(.97) и прозрачности.
         self.p.push_opacity(k);
         self.p.push_transform(Vec2::new(r.center().x, r.y), 0.97 + 0.03 * k, Vec2::new(0.0, 6.0 * (1.0 - k)));
-        let style = self.menu_style();
-        let shadow = self.menu_shadow();
-        self.p.glass(r, self.popup_surface.radius, &style, &shadow);
+        self.paint_menu_panel(r, branching);
         let viewport = r.inset(6.);
         let mut target = self.popup_scroll;
         if core::mem::take(&mut self.popup_reveal) {
@@ -1789,6 +1842,7 @@ impl Ui {
             }
         }
         let mut chosen = None;
+        let mut hover = None;
         for (i, it) in popup.items.iter().enumerate() {
             if yy > viewport.bottom() { break; }
             if yy + row_h < viewport.y {
@@ -1802,7 +1856,9 @@ impl Ui {
             }
             let row = Rect::new(r.x + 6.0, yy + 1.0, (r.w - if content_h > viewport.h { 22. } else { 12. }).max(0.), (row_h - 2.).max(0.));
             self.push_clip(row, 0.);
-            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, self.popup_keyboard_row.map(|row| row == i), gutter) {
+            if branching && !it.disabled && self.hovering(row) { hover = Some(i); }
+            let selected = self.branch.as_ref().map(|b| b.parent).or(self.popup_keyboard_row);
+            if self.menu_row(id2(popup.owner, 0x1000 + i as u64), row, it, kbd_w, selected.map(|row| row == i), gutter) {
                 chosen = Some(i);
             }
             self.pop_clip();
@@ -1811,8 +1867,17 @@ impl Ui {
         self.pop_clip();
         self.p.pop_transform();
         self.p.pop_opacity();
+        if branching {
+            self.choose_branch(&popup, hover, &mut chosen, moved);
+            if chosen.is_none() && self.branch.is_some() {
+                if self.draw_branch(&popup, screen, r, row_h, offset) {
+                    self.popup = Some(popup);
+                }
+                return;
+            }
+        }
         if let Some(i) = chosen {
-            self.popup_result = Some((popup.owner, i));
+            self.popup_result = Some((popup.owner, i, None));
             self.anims.mark_active();
             self.popup = None;
         } else if self.now != popup.opened
@@ -2159,6 +2224,33 @@ mod tests {
         sample(100.,80.,true,1.3);
         assert_eq!(sample(180.,82.,true,1.35),(after,false,false));
         assert_eq!(sample(190.,92.,true,1.4),(after,false,false));
+    }
+
+    #[test]
+    fn popup_submenu_keeps_the_owner_and_returns_a_single_leaf() {
+        let mut ui = Ui::new();
+        let owner = id("tags");
+        let mouse = Vec2::new(380., 270.);
+        ui.begin(&frame_input(mouse, 0, 1.));
+        ui.open_keyboard_popup(owner, Vec2::new(18., 15.), 225., alloc::vec![
+            MenuItem::new("Tags", None).submenu(alloc::vec![
+                MenuItem::new("First", None), MenuItem::sep(), MenuItem::new("Last", None),
+            ]),
+        ]);
+        ui.draw_popup();
+        ui.end();
+        for (i, key) in [Key::Right, Key::Left, Key::Right, Key::Down, Key::Enter].into_iter().enumerate() {
+            let mut input = frame_input(mouse, 0, 2. + i as f64);
+            input.keys.push(KeyEvent { key, down: true, mods: Modifiers::default() });
+            ui.begin(&input);
+            ui.route_popup_keyboard();
+            ui.draw_popup();
+            ui.end();
+        }
+        assert_eq!(ui.take_popup_path(id("other")), None);
+        assert_eq!(ui.take_popup_path(owner), Some((0, Some(2))));
+        assert_eq!(ui.take_popup_path(owner), None);
+        assert!(!ui.popup_open_for(owner));
     }
 
     #[test]

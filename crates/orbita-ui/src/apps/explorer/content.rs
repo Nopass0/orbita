@@ -392,7 +392,7 @@ impl ExplorerApp {
                 self.context.items_in(&self.tags, lang),
             );
         }
-        if let Some(choice) = cx.ui.take_popup_result(ctx_id) {
+        if let Some(choice) = cx.ui.take_popup_path(ctx_id) {
             self.context_action(choice, cx);
         } else if let Some(i) = open {
             self.open_entry(i, cx);

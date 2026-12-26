@@ -444,6 +444,7 @@ impl ShellDesign {
             label_background: rgba(take("#desktop label", "background")?)?,
             popup_surface: crate::ui::PopupSurface {
                 radius: px(take("#popup", "border-radius").unwrap_or("14px"), 0, 24)?,
+                branch_opacity: number(take("#popup .submenu", "opacity").unwrap_or("82%"), "%", 68, 100)? / 100.,
                 opacity: number(take("#popup .surface", "opacity").unwrap_or("96%"), "%", 92, 100)? / 100.,
             },
             drag_width: px(take("#drag", "max-width").unwrap_or("350px"), 160, 512)?,

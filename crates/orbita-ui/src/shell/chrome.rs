@@ -277,11 +277,12 @@ pub fn desktop_icons(d: &mut Desktop) {
     if d.design.icons && style.desktop_files != super::skin::DesktopFiles::Hidden {
         super::hardware_shortcut::paint(d,rows,capacity);
     }
-    if let Some(index) = d.ui.take_popup_result(menu) {
+    if let Some((index, child)) = d.ui.take_popup_path(menu) {
         if let Some(target) = d.file_menu.take() {
             if let Some(path) = target.path() {
                 let directory = matches!(target,Target::Directory(_));
-                match target.choice(index) {
+                match target.select(index, child) {
+                    Some(Action::OpenIn(app)) => { d.open(app, Some(path)); }
                     Some(Action::Open) => open=Some((path.into(),directory)),
                     Some(Action::ShareWithApp) => d.requests.push(Request::ShareWithApp(path.into())),
                     Some(Action::Share) => d.requests.push(Request::Nearby(Some(path.into()))),

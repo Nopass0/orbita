@@ -145,7 +145,7 @@ impl ExplorerApp {
             6 => self.rearrange(self.order, !self.descending),
             8..=11 => {
                 self.context = Target::Background;
-                self.context_action(row - 8, cx);
+                self.context_action((row - 8, None), cx);
                 self.browsing = false;
             }
             13 => cx.requests.push(Request::AppDesign(
