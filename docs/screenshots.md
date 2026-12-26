@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-envelope"></a>
+
+### Передача заметки в другую Activity
+
+[Envelope](apk-bundle.md) в Orbita Phone x86-64, сборка 69envelope.
+QEMU, 480 × 1040, программный рендер, вывод virtio-2d, масштаб 100 %.
+После Preview открыт исходный текст из Bundle. Проверен и обратный
+переход по кнопке Edit.
+
+| Редактор заметки | Исходная строка и её длина |
+| --- | --- |
+| [![Редактор заметки](media/orbita-dec26-69-envelope-note.webp)](media/orbita-dec26-69-envelope-note.webp) | [![Исходная строка и её длина](media/orbita-dec26-69-envelope-preview.webp)](media/orbita-dec26-69-envelope-preview.webp) |
+
 <a id="dec26-apk-fetch"></a>
 
 ### Установка второго APK через DownloadManager и GitHub

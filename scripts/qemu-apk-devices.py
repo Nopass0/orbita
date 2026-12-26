@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test Android battery snapshots and configuration events in an Orbita phone.
+"""Test Android device snapshots, configuration and Intent values in an Orbita phone.
 
 A private HTTP server hosts one D8 fixture. A private VM serial channel
 supplies power telemetry. No host profile or physical modem is accessed.
@@ -79,6 +79,19 @@ def battery(phone, station, initial):
     phone.frame("absent", lambda f: fraction(f, zero, area, 32) > .005)
 
 
+def envelope(phone, initial):
+    # The signed example copies text and scalar values, edits both copies,
+    # then uses a local explicit intent. Compare both widgets and Back.
+    row = pin["buttons"](initial)[-1]
+    area = (45, 406, 435, 627)
+    tap(phone, 240, row, 3)
+    detail = phone.frame("preview", lambda f: len(pin["buttons"](f)) == 1
+                         and fraction(f, initial, area, 16) > .04)
+    tap(phone, 240, pin["buttons"](detail)[0], 3)
+    phone.frame("editor", lambda f: pin["buttons"](f) == [row]
+                and fraction(f, initial, area, 22) < .002)
+
+
 def exercise(phone, site, read, expect, key, line, station):
     if station:
         marker(phone, "battery Some(Battery { percent: 87")
@@ -94,6 +107,8 @@ def exercise(phone, site, read, expect, key, line, station):
     initial = phone.frame("initial", lambda f: len(pin["buttons"](f)) == 1 and not primary(f, action))
     if station:
         battery(phone, station, initial)
+    elif site.endpoint == "/envelope.apk":
+        envelope(phone, initial)
     else:
         change_theme(phone, initial)
     require(read(site.installed) == read(web["source"]) == site.body, "fixture changed")
@@ -111,7 +126,7 @@ def modem(station, stream):
 
 
 def run(args):
-    name = "charge" if args.battery else "viewport"
+    name = "charge" if args.battery else "envelope" if args.envelope else "viewport"
     fixture = pin["FIXTURES"] / name / f"{name.title()}.apk"
     installed = f"/home/user/Android/dev.orbita.{name}.apk"
     with ExitStack() as stack:
@@ -155,5 +170,7 @@ def run(args):
 
 if __name__ == "__main__":
     parser = gui_fixture.arguments(__doc__)
-    parser.add_argument("--battery", action="store_true", help="test BatteryManager instead of configuration")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--battery", action="store_true", help="test BatteryManager instead of configuration")
+    mode.add_argument("--envelope", action="store_true", help="test Bundle snapshots across two activities")
     run(parser.parse_args())
