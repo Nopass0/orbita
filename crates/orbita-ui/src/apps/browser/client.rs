@@ -56,8 +56,29 @@ impl Device {
 }
 
 impl Tab {
+    // One private profile survives same-tab navigation. Its policy id
+    // cannot collide with an asset group issued to any other document.
+    pub(super) fn network_profile(&mut self) -> BrowserClient {
+        let mut profile = self.device.profile(self.language, self.prefs);
+        if self.private {
+            if self.transport_partition == 0 {
+                self.transport_partition =
+                    super::resources::Resources::fresh_group().unwrap_or(u64::MAX);
+            }
+            profile.transport_partition = self.transport_partition;
+        }
+        profile
+    }
+
+    pub(super) fn release_profile(&mut self, sys: &mut dyn crate::system::SystemPort) {
+        let partition = core::mem::take(&mut self.transport_partition);
+        if partition != 0 && partition != u64::MAX {
+            sys.http_close_assets(partition);
+        }
+    }
+
     pub(super) fn identity(&mut self) -> BrowserClient {
-        self.resources.client = self.device.profile(self.language, self.prefs);
+        self.resources.client = self.network_profile();
         self.resources.identity()
     }
 }
@@ -65,6 +86,32 @@ impl Tab {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_transport_ids_are_distinct_from_an_asset_or_tab_slot() {
+        let mut normal = Tab::blank(7);
+        let mut private = Tab::blank(7);
+        let mut peer = Tab::blank(7);
+        private.private = true;
+        peer.private = true;
+        let regular = normal.identity();
+        let first = private.identity();
+        let other = peer.identity();
+        assert_eq!(regular.transport_partition, 0);
+        assert_ne!(first.transport_partition, 0);
+        assert_ne!(first.transport_partition, other.transport_partition);
+        assert_ne!(first.transport_partition, first.document);
+        assert_ne!(first.transport_partition, regular.document);
+        private.resources = Default::default();
+        let next = private.identity();
+        assert_ne!(next.document, first.document);
+        assert_eq!(first.transport_partition, next.transport_partition);
+        private.release_profile(&mut crate::system::NullSystem);
+        assert_ne!(
+            private.identity().transport_partition,
+            first.transport_partition
+        );
+    }
 
     #[test]
     fn region_disclosure_requires_an_explicit_setting_and_a_real_location() {

@@ -211,6 +211,7 @@ impl BrowserApp {
         for tab in &mut self.tabs {
             tab.files.release(sys);
             tab.cancel(sys);
+            tab.release_profile(sys);
         }
     }
 
@@ -256,6 +257,7 @@ impl BrowserApp {
             return;
         }
         self.tabs[index].cancel(sys);
+        self.tabs[index].release_profile(sys);
         if self.active == index {
             self.select(if index + 1 < self.tabs.len() {
                 index + 1

@@ -53,9 +53,11 @@ impl NetworkStack {
         self.forget_cached(group);
         self.fetch.addresses.forget(group);
         self.fetch.grants.forget(group);
+        self.fetch.hsts.close(group);
         for job in &mut self.fetch.jobs {
             if let Some(identity) = &mut job.request.identity
-                && identity.client.document == group
+                && (identity.client.document == group
+                    || identity.client.transport_partition == group)
             {
                 identity.client.document = 0;
                 identity.client.allow_hints = false;

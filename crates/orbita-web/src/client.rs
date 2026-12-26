@@ -25,6 +25,10 @@ pub enum BrowserRequest<'a> {
 pub struct BrowserClient {
     /// Opaque document id, never serialized on the wire.
     pub document: u64,
+    /// Opaque browser policy scope. The normal session uses zero. A
+    /// private tab or embedded reader owns a separate short-lived id.
+    /// Never transmitted, even during a redirect.
+    pub transport_partition: u64,
     /// Touch handset or desktop.
     pub mobile: bool,
     /// English or Russian desktop locale.

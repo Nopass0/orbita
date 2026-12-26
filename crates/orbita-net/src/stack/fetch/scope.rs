@@ -165,6 +165,11 @@ impl NetworkStack {
         request: BrowserRequest<'_>,
         client: Option<BrowserClient>,
     ) -> Result<u64, &'static str> {
+        // Validate the destination after any HSTS upgrade. This also
+        // prevents an old insecure document from reading an HTTPS body
+        // through a same-origin request that changed schemes.
+        let upgraded = self.fetch.hsts.initial(url, self.tcp_now, client)?;
+        let url = upgraded.as_ref().map_or(url, Address::as_str);
         let pair = |doc: &str, error: &'static str| -> Result<_, &'static str> {
             Ok((
                 Address::parse(doc).ok_or(error)?,

@@ -122,6 +122,14 @@ impl Address {
         self.0.scheme() == "https"
     }
 
+    /// Apply an authenticated Strict-Transport-Security rule. The URL
+    /// parser has already normalized HTTP's default port (including an
+    /// explicit 80). Other ports, escaped path and query are preserved.
+    pub fn into_https(mut self) -> Option<Self> {
+        self.0.set_scheme("https").ok()?;
+        Self::checked(self.0)
+    }
+
     /// ASCII host for DNS and certificate checking.
     pub fn host(&self) -> &str {
         self.0.host_str().unwrap()

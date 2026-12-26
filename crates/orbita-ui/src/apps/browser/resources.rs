@@ -1303,15 +1303,18 @@ impl Resources {
         identity
     }
 
-    fn asset_group(&mut self) -> u64 {
+    pub(super) fn fresh_group() -> Option<u64> {
         // Independent of element keys, URLs, and tab slots. Never
         // allow a stale socket to migrate to a later document.
         use core::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(1);
+        NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .ok()
+    }
+
+    fn asset_group(&mut self) -> u64 {
         if self.group == 0 {
-            self.group = NEXT
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
-                .unwrap_or(0);
+            self.group = Self::fresh_group().unwrap_or(0);
         }
         self.group
     }

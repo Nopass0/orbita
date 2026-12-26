@@ -39,6 +39,7 @@ pub(super) struct Decoder {
     pub(super) status: u16,
     pub(super) policy: super::cache::Policy,
     pub(super) hints: super::client::Hints,
+    pub(super) hsts: Option<super::hsts::Policy>,
     pub(super) content_type: String,
     pub(super) total: Option<usize>,
     pub(super) body: Vec<u8>,
@@ -165,6 +166,7 @@ impl Decoder {
         let mut allowed = false;
         let mut typed = false;
         let mut duplicate_type = false;
+        let mut saw_hsts = false;
         let mut content_range = None;
         let mut expose = false;
         let mut valid_names = true;
@@ -175,6 +177,15 @@ impl Decoder {
                 || value.bytes().any(|b| b.is_ascii_control() && b != b'\t')
             {
                 return Err(INVALID);
+            }
+            // RFC 6797 section 8.1 uses only the first field, even if
+            // malformed. Interim hints and trailers cannot set policy.
+            if self.status >= 200
+                && !saw_hsts
+                && key.eq_ignore_ascii_case("Strict-Transport-Security")
+            {
+                saw_hsts = true;
+                self.hsts = super::hsts::Policy::parse(value);
             }
             if self.status >= 200
                 && let Some(origin) = &self.origin

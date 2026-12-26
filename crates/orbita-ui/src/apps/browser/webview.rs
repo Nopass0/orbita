@@ -120,6 +120,7 @@ impl WebView {
     /// Revoke outstanding tickets and forget the DOM and both storage areas.
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
         if let Some(mut page) = self.page.take() {
+            page.release_profile(sys);
             page.cancel(&mut Port {
                 sys,
                 origin: &self.origin,

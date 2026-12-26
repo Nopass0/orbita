@@ -131,6 +131,7 @@ struct Tab {
     trace: Option<(u64, &'static str, [u32; 8], u8)>,
     slot: u64,
     private: bool,
+    transport_partition: u64,
     owns_library: bool,
     library_parent: Option<u64>,
     epoch: u64,
@@ -195,6 +196,7 @@ impl Tab {
         Self {
             slot,
             private: false,
+            transport_partition: 0,
             owns_library: false,
             library_parent: None,
             epoch: 0,
@@ -625,9 +627,9 @@ impl Tab {
         {
             return false;
         }
-        let url = &self.history[self.current];
         self.resources.now = self.session.now;
-        self.resources.client = self.device.profile(self.language, self.prefs);
+        self.resources.client = self.network_profile();
+        let url = &self.history[self.current];
         if self.session.hidden {
             self.resources.hide_live();
         }
@@ -896,7 +898,7 @@ impl Tab {
             // paint, a script quantum or another tab must not add a frame
             // of latency before opening the CSS and JS connections.
             self.resources.now = self.session.now;
-            self.resources.client = self.device.profile(self.language, self.prefs);
+            self.resources.client = self.network_profile();
             self.resources.poll(sys, &mut self.document, &self.history[self.current]);
         }
         self.visit(sys);

@@ -67,6 +67,9 @@ fn activity_js_alert_storage_and_fetch_use_only_the_consented_origin() {
         let (sys, alert) = run(true, storage);
         assert_eq!(sys.requests, [BASE, "https://example.test/answer"]);
         assert!(sys.clients.iter().all(|c| c.mobile && !c.allow_hints));
+        let scope = sys.clients[0].transport_partition;
+        assert_ne!(scope, 0);
+        assert!(sys.clients.iter().all(|c| c.transport_partition == scope));
         assert!(sys.workers > 0);
         assert_eq!(
             alert.as_deref(),
@@ -101,5 +104,8 @@ fn refusing_non_http_urls_and_cancelling_activity_revokes_the_ticket() {
     view.cancel(&mut sys);
     view.cancel(&mut sys);
     assert_eq!(sys.cancelled, [BASE]);
+    let scope = sys.clients[0].transport_partition;
+    assert_ne!(scope, 0);
+    assert!(sys.released.contains(&scope));
     assert!(!view.poll(&mut sys));
 }

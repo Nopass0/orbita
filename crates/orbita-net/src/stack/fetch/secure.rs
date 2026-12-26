@@ -403,6 +403,13 @@ mod tests {
     // Return the number of fetch polls, polls with client data, largest
     // per-poll batch and total ciphertext received by the local peer.
     fn native_transfer(post: bool, window: usize) -> (usize, usize, usize, usize) {
+        transfer_profile(post, window, false)
+    }
+
+    fn transfer_profile(post: bool, window: usize, hsts: bool) -> (usize, usize, usize, usize) {
+        use orbita_web::{BrowserClient, BrowserRequest};
+        let mut profile = BrowserClient::default();
+        profile.document = 13;
         use super::super::{Endpoint, FetchProgress, NetworkStack};
 
         let mut net = NetworkStack::new();
@@ -413,6 +420,9 @@ mod tests {
             let payload = "X".repeat(orbita_web::POST_LIMIT);
             let form = orbita_web::Post::new("text/plain", payload).unwrap();
             net.fetch_post(url, url, None, form).unwrap()
+        } else if hsts {
+            net.fetch_browser(url, profile, BrowserRequest::Navigate, None)
+                .unwrap()
         } else {
             net.fetch_start(url, None).unwrap()
         };
@@ -457,6 +467,20 @@ mod tests {
                 assert_eq!(body, b"file");
                 assert_eq!(final_url, url);
                 assert_eq!(request, expected);
+                if hsts {
+                    let next = net
+                        .fetch_browser(
+                            "http://localhost:8443/next",
+                            profile,
+                            BrowserRequest::Navigate,
+                            None,
+                        )
+                        .unwrap();
+                    let next = net.fetch.jobs.iter().find(|j| j.ticket == next).unwrap();
+                    assert_eq!(next.url.as_str(), "https://localhost:8443/next");
+                    assert!(next.tls.is_some());
+                    assert_eq!(next.port, 8443);
+                }
                 return (poll, batches, largest, total);
             }
             net.tcp_pump();
@@ -490,9 +514,12 @@ mod tests {
                     );
                 }
                 assert_eq!(peer.server_name(), Some("localhost"));
-                peer.writer()
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile")
-                    .unwrap();
+                let response: &[u8] = if hsts {
+                    b"HTTP/1.1 200 OK\r\nStrict-Transport-Security: max-age=600\r\nContent-Length: 4\r\n\r\nfile"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile"
+                };
+                peer.writer().write_all(response).unwrap();
                 peer.send_close_notify();
                 sent = true;
             }
@@ -507,6 +534,11 @@ mod tests {
             net.tcp_pump();
         }
         panic!("native HTTPS exchange did not finish")
+    }
+
+    #[test]
+    fn verified_tls_response_activates_hsts_before_the_next_socket() {
+        transfer_profile(false, 65535, true);
     }
 
     #[test]

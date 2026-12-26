@@ -6,6 +6,7 @@ mod address_cache;
 mod cache;
 mod client;
 mod decode;
+mod hsts;
 mod encoding;
 mod request;
 mod resolve;
@@ -86,6 +87,7 @@ pub(super) struct Fetches {
     idle: Vec<persistent::Idle>,
     cache: cache::Cache,
     grants: client::Grants,
+    hsts: hsts::Store,
 }
 
 #[derive(Debug)]
@@ -151,17 +153,27 @@ fn parse(url: &str) -> Result<Target, &'static str> {
     Ok(Target { url, address })
 }
 
-fn redirect(base: &Address, location: &str, hops: u8, changing_to_get:bool) -> Result<Address, &'static str> {
-    let next = base
-        .resolve(location)
-        .ok_or("Недопустимый адрес перенаправления")?;
-    if base.secure() && !next.secure() {
-        return Err("Перенаправление с HTTPS на HTTP заблокировано");
+impl NetworkStack {
+    fn redirect(
+        &self,
+        base: &Address,
+        location: &str,
+        hops: u8,
+        changing_to_get: bool,
+        client: Option<BrowserClient>,
+    ) -> Result<Address, &'static str> {
+        let next = base
+            .resolve(location)
+            .ok_or("Недопустимый адрес перенаправления")?;
+        let next = self.fetch.hsts.enforce(next, self.tcp_now, client)?;
+        if base.secure() && !next.secure() {
+            return Err("Перенаправление с HTTPS на HTTP заблокировано");
+        }
+        if hops >= REDIRECTS || (base == &next && !changing_to_get) {
+            return Err("Слишком много перенаправлений HTTP");
+        }
+        Ok(next)
     }
-    if hops >= REDIRECTS || (base == &next && !changing_to_get) {
-        return Err("Слишком много перенаправлений HTTP");
-    }
-    Ok(next)
 }
 
 /// Move the new endpoint to an unused slot owned by the client, if available.
@@ -610,21 +622,23 @@ impl NetworkStack {
                 Ok(progress)
             }
             Ok(true) => {
-                if let Endpoint::Tcp(id) = job.endpoint
-                    && !self.park(id, &mut job)
-                {
-                    self.release_fetch_socket(id);
+                if let Endpoint::Tcp(id) = job.endpoint {
+                    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+                    self.remember_transport(&job);
+                    if !self.park(id, &mut job) {
+                        self.release_fetch_socket(id);
+                    }
                 }
                 if let Some(location) = &job.decoder.location {
                     // A POST -> GET transition may legitimately point back
                     // at the submitted URL. A repeated GET is still a loop.
                     let get=job.request.post.is_some() && matches!(job.decoder.status,301|302|303);
-                    let next = redirect(&job.url, location, job.hops,get)?;
+                    let client = job.request.identity.map(|id| id.client);
+                    let next = self.redirect(&job.url, location, job.hops, get, client)?;
                     if !job.scope.allows_redirect(&job.url,&next) {
                         return Err("Перенаправление ресурса на другой источник заблокировано");
                     }
                     let post=if !get && matches!(job.decoder.status,307|308){job.request.post.take()}else{None};
-                    let client = job.request.identity.map(|id| id.client);
                     self.begin_fetch(next.as_str(),job.dns,ticket,job.hops+1,job.scope,post,client)?;
                     return Ok(FetchProgress::Receiving {
                         received: 0,
@@ -1073,6 +1087,7 @@ mod tests {
 
     #[test]
     fn redirects_refuse_downgrade_invalid_urls_and_loops() {
+        let net = NetworkStack::new();
         let base = Address::parse("https://example.org/test").unwrap();
         for name in [
             "http://example.org/",
@@ -1082,11 +1097,11 @@ mod tests {
             "/test#same",
             "https://example.org/test",
         ] {
-            assert!(redirect(&base, name, 0,false).is_err(), "{name}");
+            assert!(net.redirect(&base, name, 0, false, None).is_err(), "{name}");
         }
-        assert!(redirect(&base, "/different", REDIRECTS,false).is_err());
+        assert!(net.redirect(&base, "/different", REDIRECTS, false, None).is_err());
         assert_eq!(
-            redirect(&base, "//other.org/path", 1,false).unwrap().as_str(),
+            net.redirect(&base, "//other.org/path", 1, false, None).unwrap().as_str(),
             "https://other.org/path"
         );
         let mut d = Decoder::default();
