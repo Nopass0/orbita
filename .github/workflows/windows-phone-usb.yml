@@ -1,0 +1,57 @@
+name: Orbita Phone USB for Windows
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/windows-phone-usb.yml'
+      - 'tools/orbita-phone-usb/**'
+      - 'scripts/package-phone-usb.py'
+      - 'scripts/test_package_phone_usb.py'
+      - 'scripts/phone-usb.cmd'
+      - 'scripts/vm_distribution_notices.py'
+      - 'docs/phone-usb.md'
+
+permissions:
+  contents: read
+
+jobs:
+  phone-usb:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Test USB discovery, board profiles and package allowlist
+        run: |
+          cargo test --locked -p orbita-phone-usb
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          py -3 -B scripts/test_package_phone_usb.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          py -3 -B scripts/test_package_test_kit_vm.py
+      - name: Build USB utility and test the extracted EXE without real devices
+        run: |
+          py -3 -B scripts/package-phone-usb.py --output target/Orbita-Phone-USB-Windows-x64.zip
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Expand-Archive -LiteralPath target/Orbita-Phone-USB-Windows-x64.zip -DestinationPath target/phone-usb-win
+          foreach ($file in @('Scan-USB.cmd','README.md','orbita-phone-usb.exe','SHA256SUMS.txt','THIRD-PARTY.txt')) {
+            if (!(Test-Path -LiteralPath "target/phone-usb-win/$file" -PathType Leaf)) { throw "Missing $file" }
+          }
+          & .\target\phone-usb-win\orbita-phone-usb.exe scan --mock multiple --json target\mock.json --html target\mock.html
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $report = Get-Content -Raw -LiteralPath target/mock.json | ConvertFrom-Json
+          if (!$report.simulation -or $report.devices.Count -ne 3) { throw 'Unexpected synthetic report' }
+          if (!(Select-String -Quiet -LiteralPath target/mock.html -Pattern 'Android ARM64')) { throw 'Missing ABI in HTML output' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Orbita-Phone-USB-Windows-x64
+          path: target/phone-usb-win/
+          if-no-files-found: error
+          retention-days: 14

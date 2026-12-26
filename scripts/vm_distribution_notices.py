@@ -1,4 +1,4 @@
-"""Collect notices for exactly the normal host and desktop dependency graphs."""
+"""Collect notices only for the release components being packaged."""
 import json
 from pathlib import Path
 import re
@@ -9,16 +9,21 @@ def cargo(root, *args):
     return subprocess.check_output(["cargo", *args], cwd=root).decode("utf-8")
 
 
-def dependencies(root, host):
+def dependencies(root, host, *, phone_usb=False):
     found = {}
-    for package, feature, target in (("orbita-vm", "window", host),
-                                     ("orbita-kernel", "test-kit", "x86_64-unknown-uefi")):
+    graphs = (("orbita-vm", "window", host),
+              ("orbita-kernel", "test-kit", "x86_64-unknown-uefi"))
+    if phone_usb:
+        graphs = (("orbita-phone-usb", None, host),)
+    for package, feature, target in graphs:
         # 'tree' limits the list to linked packages. Metadata resolves the
         # local manifests without assuming a particular Cargo registry path.
-        tree = cargo(root, "tree", "--locked", "-p", package, "--features", feature,
+        features = ("--features", feature) if feature else ()
+        enabled = ("--features", package + "/" + feature) if feature else ()
+        tree = cargo(root, "tree", "--locked", "-p", package, *features,
                      "--target", target, "--prefix", "none", "--edges", "normal", "--format", "{p}")
         packages = json.loads(cargo(root, "metadata", "--locked", "--filter-platform", target,
-                                    "--features", package + "/" + feature, "--format-version", "1"))["packages"]
+                                    *enabled, "--format-version", "1"))["packages"]
         manifests = {(p["name"], p["version"]): p for p in packages}
         for line in tree.splitlines():
             match = re.match(r"^(\S+) v(\S+)", line)
@@ -31,9 +36,10 @@ def dependencies(root, host):
     return found
 
 
-def add_notices(files, root, platform):
-    for path in sorted((root / "assets/fonts").glob("OFL-*.txt")):
-        files["licenses/fonts/" + path.name] = path.read_bytes()
+def add_notices(files, root, platform, *, phone_usb=False):
+    if not phone_usb:
+        for path in sorted((root / "assets/fonts").glob("OFL-*.txt")):
+            files["licenses/fonts/" + path.name] = path.read_bytes()
     manifest = [
         "Orbita VM and test-kit kernel. Cargo package licenses and source locations.",
         "Generated from the hardware-only host and desktop test-kit dependency graphs.",
@@ -42,7 +48,10 @@ def add_notices(files, root, platform):
         "The original MPL-2.0 ucs2 source is bundled under licenses/ucs2-*/.",
         "",
     ]
-    for key, package in sorted(dependencies(root, platform).items()):
+    if phone_usb:
+        manifest = ["Orbita Phone USB. Cargo package licenses and source locations.",
+                    *manifest[2:4], ""]
+    for key, package in sorted(dependencies(root, platform, phone_usb=phone_usb).items()):
         spdx = package["license"] or "see package"
         if package["source"] is None:
             manifest.append(f"{key} | {spdx} | workspace")

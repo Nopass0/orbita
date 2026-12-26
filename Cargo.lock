@@ -2428,6 +2428,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbita-phone-usb"
+version = "0.1.0"
+dependencies = [
+ "p256",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "orbita-platform"
 version = "0.1.0"
 dependencies = [

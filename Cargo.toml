@@ -35,6 +35,7 @@ members = [
     "crates/orbita-ui",
     "crates/orbita-virgl",
     "crates/orbita-web",
+    "tools/orbita-phone-usb",
     "tools/orbita-setup",
     "tools/orbita-vm",
 ]

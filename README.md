@@ -22,6 +22,7 @@
 [Первые пять минут и команды](docs/test-kit.md) · [Снимки](docs/screenshots.md#dec26-testkit)
 · [Сборка и запуск VM](docs/test-kit-vm.md) · [Флешка для демо](docs/setup.md)
 · [WireGuard на ПК и телефоне](docs/vpn.md)
+· [Проверка смартфона по USB](docs/phone-usb.md)
 
 Выполните `dmx vm-test` для запуска в **Orbita VM** или `dmx setup-test`
 для сборки `dist/Orbita-Setup-Test.zip`. На рабочем столе откройте
