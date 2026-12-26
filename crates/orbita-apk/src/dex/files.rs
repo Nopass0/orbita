@@ -37,7 +37,9 @@ pub(crate) enum FileOp {
     StartInput,
     StartOutput,
     Read,
+    ReadBlock,
     Write,
+    WriteBlock,
     Available,
     CloseInput,
     CloseOutput,
@@ -45,6 +47,16 @@ pub(crate) enum FileOp {
 }
 
 impl FileOp {
+    pub(crate) fn input(op: DropOp) -> Option<Self> {
+        Some(match op {
+            DropOp::Read => Self::Read,
+            DropOp::ReadBlock => Self::ReadBlock,
+            DropOp::Available => Self::Available,
+            DropOp::Close => Self::CloseInput,
+            _ => return None,
+        })
+    }
+
     pub(super) fn stream(self) -> bool {
         use FileOp::*;
         matches!(
@@ -54,7 +66,9 @@ impl FileOp {
                 | StartInput
                 | StartOutput
                 | Read
+                | ReadBlock
                 | Write
+                | WriteBlock
                 | Available
                 | CloseInput
                 | CloseOutput
@@ -108,11 +122,13 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
             | "(Ljava/lang/String;Z)V",
         ) => StartOutput,
         (INPUT, "read", "()I") => Read,
+        (INPUT, "read", "([B)I" | "([BII)I") => ReadBlock,
         (INPUT, "available", "()I") => Available,
         (INPUT, "close", "()V") => CloseInput,
-        (OUTPUT, "write", "(I)V") => Write,
-        (OUTPUT, "flush", "()V") => Flush,
-        (OUTPUT, "close", "()V") => CloseOutput,
+        (OUTPUT | "Ljava/io/OutputStream;", "write", "(I)V") => Write,
+        (OUTPUT | "Ljava/io/OutputStream;", "write", "([B)V" | "([BII)V") => WriteBlock,
+        (OUTPUT | "Ljava/io/OutputStream;", "flush", "()V") => Flush,
+        (OUTPUT | "Ljava/io/OutputStream;", "close", "()V") => CloseOutput,
         _ => return None,
     };
     Some(Target {

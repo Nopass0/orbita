@@ -80,12 +80,12 @@ impl Grant {
     /// A real, previously opened stream may have been closed by Java.
     /// Invalid or revoked grants and exhausted budgets remain hard errors.
     pub(super) fn fault(&self, op: DropOp, args: &[Value]) -> Option<crate::dex::Fault> {
-        let [Value::Transfer(Ref::Stream(slot))] = args else {
+        let [Value::Transfer(Ref::Stream(slot)), ..] = args else {
             return None;
         };
         let pos = usize::from(*slot);
         (self.action == DROP
-            && matches!(op, DropOp::Read | DropOp::Available)
+            && matches!(op, DropOp::Read | DropOp::ReadBlock | DropOp::Available)
             && pos < self.opened
             && self.positions.get(pos) == Some(&None))
         .then_some(crate::dex::Fault::Io)
@@ -213,6 +213,24 @@ impl State {
                 (Uri, [Value::ClipItem(i)]) if usize::from(*i) < b.clips.len() => Int(0),
                 _ => return Err(Bad),
             }));
+        }
+        if let (ReadBlock, [Obj(Ref::Stream(id)), tail @ ..]) = (op, args) {
+            let (array, range) = b.block(tail)?;
+            let grant = b
+                .transfer
+                .as_mut()
+                .filter(|g| g.action == DROP)
+                .ok_or(Bad)?;
+            let position = grant
+                .positions
+                .get_mut(usize::from(*id))
+                .and_then(Option::as_mut)
+                .ok_or(Bad)?;
+            return Ok(Some(bytes::read(
+                &mut b.bytes[array][range],
+                &grant.bytes,
+                position,
+            )?));
         }
         let grant = b.transfer.as_mut().ok_or(Bad)?;
         let mime = grant.mime;
@@ -443,7 +461,39 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_ne!(stream, second);
+        let buffer = b.new_bytes(Int(4)).unwrap();
+        assert_eq!(
+            s.drop_call(
+                p,
+                DropOp::ReadBlock,
+                &[second, buffer, Int(2), Int(3)],
+                &mut b
+            ),
+            Err(Bad)
+        );
+        assert_eq!(
+            s.drop_call(
+                p,
+                DropOp::ReadBlock,
+                &[second, buffer, Int(1), Int(3)],
+                &mut b
+            ),
+            Ok(Some(Int(2)))
+        );
+        assert_eq!(b.bytes[0], [0, 0, 255, 0]);
+        assert_eq!(
+            s.drop_call(p, DropOp::ReadBlock, &[second, buffer], &mut b),
+            Ok(Some(Int(-1)))
+        );
+        assert_eq!(
+            s.drop_call(p, DropOp::ReadBlock, &[stream, buffer], &mut b),
+            Err(Bad)
+        );
         b.transfer.as_mut().unwrap().action = END;
+        assert_eq!(
+            s.drop_call(p, DropOp::ReadBlock, &[second, buffer], &mut b),
+            Err(Bad)
+        );
         assert_eq!(s.drop_call(p, DropOp::Read, &[second], &mut b), Err(Bad));
         assert_eq!(
             s.drop_call(p, DropOp::Data, &[Obj(Ref::Event)], &mut b),

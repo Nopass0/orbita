@@ -15,6 +15,7 @@ use alloc::{
 mod archives;
 pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
+mod bytes;
 pub use bitmap::MediaBitmap;
 mod catalog;
 pub use catalog::VisiblePackage;
@@ -368,6 +369,9 @@ enum Value {
     Integer(i32),
     Platform(&'static str),
     Array(u8),
+    Bytes(u8),
+    NewString(u8),
+    Utf8,
     Adapter(u8),
     Strings(u8),
     Store(u8),
@@ -539,6 +543,8 @@ struct Budget {
     steps: usize,
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
+    bytes: Vec<Vec<u8>>,
+    strings: u8,
     handlers: Vec<listeners::Pending>,
     layouts: Vec<Option<f32>>,
     adapters: Vec<Option<list::Adapter>>,
@@ -568,6 +574,8 @@ impl Budget {
             steps: STEPS,
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
+            bytes: Vec::new(),
+            strings: 0,
             handlers: Vec::new(),
             layouts: Vec::new(),
             adapters: Vec::new(),
@@ -1165,6 +1173,7 @@ impl State {
                 Op::ArrayLength(dst, array) => {
                     let len = match frame.get(array)? {
                         Value::PermissionNames | Value::GrantResults(_) => 1,
+                        Value::Bytes(i) => budget.bytes(i)?.len(),
                         Value::Array(i) => budget.arrays.get(usize::from(i)).ok_or(Bad)?.len(),
                         a => p.words(a)?.len(),
                     };
@@ -1229,6 +1238,18 @@ impl State {
                         (a, i) => p.word(a, i)?,
                     };
                     frame.put(dst, value);
+                }
+                Op::Utf8(dst) => frame.put(dst, Value::Utf8),
+                Op::NewString(dst) => frame.put(dst, budget.new_string()?),
+                Op::NewBytes(dst, count) => frame.put(dst, budget.new_bytes(frame.get(count)?)?),
+                Op::GetByte(dst, array, index) => {
+                    frame.put(dst, budget.get_byte(frame.get(array)?, frame.get(index)?)?);
+                }
+                Op::PutByte(value, array, index) => {
+                    budget.put_byte(frame.get(array)?, frame.get(index)?, frame.get(value)?)?;
+                }
+                Op::ToByte(dst, src) => {
+                    frame.put(dst, Value::Int(i32::from(frame.get(src)?.int()? as i8)));
                 }
                 Op::NewArray(dst, count) => {
                     let n = frame.get(count)?.int()?;
@@ -1361,6 +1382,14 @@ impl State {
                     for (slot, r) in params.iter_mut().zip(args) {
                         *slot = frame.get(r)?
                     }
+                    // A generic InputStream receiver keeps the provenance of
+                    // the object that was actually returned by the framework.
+                    let target = match (target, params.first()) {
+                        (Call::Drop(kind), Some(Value::Private(_))) => {
+                            Call::File(crate::dex::FileOp::input(kind).ok_or(Bad)?)
+                        }
+                        _ => target,
+                    };
                     if matches!(target, Call::Snapshot | Call::Length | Call::CharAt)
                         && let Some(Value::Styled(index)) = params.first().copied()
                     {
@@ -1480,6 +1509,10 @@ impl State {
                         }
                         Call::Download(op) => {
                             frame.result = self.download_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Bytes(op) => {
+                            frame.result = self.byte_call(p, op, params, budget, frame)?;
                             None
                         }
                         Call::File(op) => {

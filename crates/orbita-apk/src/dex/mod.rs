@@ -1,5 +1,7 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
+mod bytes;
+pub(crate) use bytes::{ByteOp, Encoding};
 mod catalog;
 pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
@@ -163,6 +165,7 @@ impl Node {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
+    Utf8,
     Package(Member),
     Configuration(Attribute),
     ArchiveUri,
@@ -193,6 +196,7 @@ pub(super) enum Call {
     Power(PowerOp),
     Network(NetworkOp),
     File(FileOp),
+    Bytes(ByteOp),
     Download(DownloadOp),
     Key(KeyOp),
     Initializer,
@@ -310,6 +314,12 @@ pub(super) enum Op {
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
     NewArray(u8, u8),
+    NewBytes(u8, u8),
+    NewString(u8),
+    Utf8(u8),
+    GetByte(u8, u8, u8),
+    PutByte(u8, u8, u8),
+    ToByte(u8, u8),
     PutObject(u8, u8, u8),
     ClipboardCast(u8),
     DownloadClass(u8),
@@ -498,6 +508,9 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = bytes::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = files::resolve(owner, own, name, p) {

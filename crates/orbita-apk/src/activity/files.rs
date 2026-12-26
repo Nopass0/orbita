@@ -296,6 +296,28 @@ impl State {
                 b.files.init(first, kind, stream)?;
                 return Ok(None);
             }
+            ReadBlock => {
+                let (id, range) = b.block(&args[1..])?;
+                match b.files.slot(first)? {
+                    Reader(data, pos) => bytes::read(&mut b.bytes[id][range], data, pos)?,
+                    Closed(Flavor::Input) => return Err(Failure::Checked(Fault::Io)),
+                    _ => return Err(Bad.into()),
+                }
+            }
+            WriteBlock => {
+                let (id, range) = b.block(&args[1..])?;
+                match b.files.slot(first)? {
+                    Writer(_, data) => {
+                        if data.len() + range.len() > tree::MAX_FILE {
+                            return Err(Error::Limit.into());
+                        }
+                        Arc::make_mut(data).extend_from_slice(&b.bytes[id][range]);
+                    }
+                    Closed(Flavor::Output) => return Err(Failure::Checked(Fault::Io)),
+                    _ => return Err(Bad.into()),
+                }
+                return Ok(None);
+            }
             Read | Available => match b.files.slot(first)? {
                 Reader(data, pos) if op == Available => Int((data.len() - *pos) as i32),
                 Reader(data, pos) => match data.get(*pos) {

@@ -78,7 +78,22 @@ pub(super) fn private_streams(ops: &[Op]) -> bool {
                 target: Call::File(kind),
                 ..
             } => has_stream |= kind.stream(),
-            Op::Move(..)
+            Op::Invoke {
+                target: Call::Drop(kind),
+                ..
+            } if FileOp::input(*kind).is_some() => has_stream = true,
+            Op::Invoke {
+                target: Call::Bytes(_),
+                ..
+            }
+            | Op::NewBytes(..)
+            | Op::GetByte(..)
+            | Op::PutByte(..)
+            | Op::ToByte(..)
+            | Op::ArrayLength(..)
+            | Op::NewString(..)
+            | Op::Utf8(..)
+            | Op::Move(..)
             | Op::Const(..)
             | Op::Label(..)
             | Op::Result(..)
@@ -194,7 +209,11 @@ impl Pending {
                     op,
                     Op::Invoke {
                         target: Call::Drop(
-                            DropOp::Open | DropOp::Read | DropOp::Available | DropOp::Close
+                            DropOp::Open
+                                | DropOp::Read
+                                | DropOp::ReadBlock
+                                | DropOp::Available
+                                | DropOp::Close
                         ),
                         ..
                     }

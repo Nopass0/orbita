@@ -29,6 +29,7 @@ pub(crate) enum DropOp {
     Open,
     Available,
     Read,
+    ReadBlock,
     Close,
 }
 
@@ -56,6 +57,7 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<DropOp> {
         (RESOLVER, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;") => Open,
         (STREAM, "available", "()I") => Available,
         (STREAM, "read", "()I") => Read,
+        (STREAM, "read", "([B)I" | "([BII)I") => ReadBlock,
         (STREAM, "close", "()V") => Close,
         _ => return None,
     })

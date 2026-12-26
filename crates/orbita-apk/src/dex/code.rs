@@ -132,6 +132,8 @@ impl Compiler<'_> {
                         Op::NewListener(a()?, handler.init.ok_or(Bad)?)
                     } else if self.client == Some(index) && self.owner == self.launcher {
                         Op::NewClient(a()?)
+                    } else if ty == STRING {
+                        Op::NewString(a()?)
                     } else if ty == files::FILE {
                         Op::NewPrivate(a()?, Flavor::File)
                     } else if ty == files::INPUT {
@@ -178,12 +180,14 @@ impl Compiler<'_> {
                 0x21 => Op::ArrayLength(x()?, y()?),
                 0x23 => {
                     let ty = self.types.get(usize::from(take()?)).copied();
-                    if ty != Some("[Ljava/lang/Object;")
-                        && !(self.file_callback && ty == Some("[Landroid/net/Uri;"))
-                    {
-                        return Err(Error::Framework);
+                    match ty {
+                        Some("[B") => Op::NewBytes(x()?, y()?),
+                        Some("[Ljava/lang/Object;") => Op::NewArray(x()?, y()?),
+                        Some("[Landroid/net/Uri;") if self.file_callback => {
+                            Op::NewArray(x()?, y()?)
+                        }
+                        _ => return Err(Error::Framework),
                     }
-                    Op::NewArray(x()?, y()?)
                 }
                 0x44 => {
                     let pair = take()?;
@@ -192,6 +196,16 @@ impl Compiler<'_> {
                 0x46 => {
                     let pair = take()?;
                     Op::GetObject(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
+                }
+                0x48 | 0x4f => {
+                    let pair = take()?;
+                    let array = self.reg(pair & 255)?;
+                    let index = self.reg(pair >> 8)?;
+                    if code == 0x48 {
+                        Op::GetByte(a()?, array, index)
+                    } else {
+                        Op::PutByte(a()?, array, index)
+                    }
                 }
                 0x4d => {
                     let pair = take()?;
@@ -205,6 +219,7 @@ impl Compiler<'_> {
                         (0x62, Field::Strings(Some(slot))) => Op::StaticArray(a()?, *slot),
                         (0x62, Field::Literal(index)) => Op::Label(a()?, *index),
                         (0x62, Field::Device(field)) => Op::Device(a()?, *field),
+                        (0x62, Field::Utf8) => Op::Utf8(a()?),
                         (0x62, Field::Label(s)) => Op::Platform(a()?, s),
                         _ => return Err(Bad),
                     }
@@ -265,6 +280,7 @@ impl Compiler<'_> {
                                 ty,
                                 Field::Static(_)
                                     | Field::StaticBoolean(_)
+                                    | Field::Utf8
                                     | Field::Device(_)
                                     | Field::Label(_)
                                     | Field::Literal(_)
@@ -381,6 +397,7 @@ impl Compiler<'_> {
                 0x7b => Op::Neg(x()?, y()?),
                 0x82 => Op::ToFloat(x()?, y()?),
                 0x87 => Op::FloatToInt(x()?, y()?),
+                0x8d => Op::ToByte(x()?, y()?),
                 0x90..=0x9a | 0xa6..=0xa9 => {
                     let pair = take()?;
                     Op::Math {
