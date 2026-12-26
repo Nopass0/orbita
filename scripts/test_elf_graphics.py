@@ -1,5 +1,6 @@
 """Offline contract tests for optional Servo and desktop profile proofs."""
 import base64
+import gzip
 import hashlib
 import io
 from pathlib import Path
@@ -177,6 +178,17 @@ class ServoProof(unittest.TestCase):
     def test_pre_script_color_fails_even_with_an_intact_png(self):
         with self.assertRaisesRegex(ValueError, "CSS/JS pixel"):
             graphics["verify"](report(png("f59852")))
+
+    def test_profile_end_markers_straddle_a_tar_record_boundary(self):
+        data = b"a" * (18 * 512)
+        records = [("one", len(data), hashlib.sha256(data).hexdigest(), "url")]
+        packed = archive([("archives/one", data)])
+        raw = gzip.decompress(packed)
+        self.assertEqual(len(raw), 2 * tarfile.RECORDSIZE)
+        profile["verify"](io.BytesIO(packed), records)
+        for bad in (raw + bytes(512), raw[:-1] + b"x", raw[:tarfile.RECORDSIZE]):
+            with self.assertRaises(ValueError):
+                profile["verify"](io.BytesIO(gzip.compress(bad)), records)
 
     def test_profile_archive_checks_all_hashes_before_packing(self):
         records = [("one", 3, hashlib.sha256(b"abc").hexdigest(), "url")]

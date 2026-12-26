@@ -18,7 +18,11 @@ def verify(source, packages):
             block = stream.read(512)
             if block == bytes(512):
                 tail = stream.read(tarfile.RECORDSIZE + 1)
-                if len(tail) < 512 or len(tail) >= tarfile.RECORDSIZE or len(tail) % 512 or any(tail):
+                # If the first end block finishes a record, tarfile emits
+                # the second end block and padding as one complete record.
+                if (len(tail) < 512 or len(tail) > tarfile.RECORDSIZE or len(tail) % 512
+                        or (len(tail) == tarfile.RECORDSIZE and stream.tell() % tarfile.RECORDSIZE)
+                        or any(tail)):
                     raise ValueError("invalid profile trailer")
                 break
             info = tarfile.TarInfo.frombuf(block, encoding="utf-8", errors="strict")
