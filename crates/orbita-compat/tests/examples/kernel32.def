@@ -3,3 +3,6 @@ EXPORTS
     GetStdHandle
     WriteFile
     ExitProcess
+    CreateFileW
+    ReadFile
+    CloseHandle

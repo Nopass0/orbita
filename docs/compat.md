@@ -329,8 +329,19 @@ PE32 с I386 использует 4-байтовые адреса в табли�
 и вернуть выбор в тот же контекст.
 
 В тестовой сборке на рабочем столе откройте Lab → Apps. В папке лежат
-`hello32.exe` и `window32.exe` для x86 и `hello.exe` и `window.exe` для
-x64. Для сборки из одинаковых исходников на Linux x86-64 используйте
+`hello32.exe`, `window32.exe` и `reader32.exe` для x86, а также `hello.exe`,
+`window.exe` и `reader.exe` для x64. [Пример чтения](../crates/orbita-compat/tests/examples/reader.rs)
+вызывает `CreateFileW` с семью аргументами, передаёт данные в стандартный
+поток порциями по 32 байта и вызывает `CloseHandle`. Программа запрашивает
+`note.txt`, поэтому отсутствие привязки или выбор файла с другим именем
+завершается с кодом 2. Передаётся только снимок выбранного файла.
+
+```sh
+compat run --input /home/user/Lab/Apps/note.txt /home/user/Lab/Apps/reader32.exe
+compat run --input /home/user/Lab/Apps/note.txt /home/user/Lab/Apps/reader.exe
+```
+
+Для сборки из одинаковых исходников на Linux x86-64 используйте
 `rustup target add i686-pc-windows-msvc` и
 `python3 scripts/build-compat-examples.py --win32 --verify --out crates/orbita-compat/tests/examples`.
 Проверка `scripts/qemu-compat.py` выполняет обе команды. Параметр `--x86`
@@ -634,6 +645,7 @@ cargo test --locked -p orbita-ui --lib compat
 cargo build --release --locked -p orbita-build --example gui_workflow_disk
 python3 scripts/qemu-compat.py --efi "$DESKTOP_EFI" --out target/compat-pc
 python3 scripts/qemu-compat-window.py --efi "$DESKTOP_EFI" --out target/compat-window
+python3 scripts/qemu-compat-window.py --x86 --efi "$DESKTOP_EFI" --out target/compat-window-x86
 python3 scripts/qemu-compat.py --phone --efi "$PHONE_EFI" --out target/compat-phone
 ```
 

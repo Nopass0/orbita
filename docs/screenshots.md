@@ -1,5 +1,15 @@
 # Галерея Orbita OS
 
+<a id="dec26-win32"></a>
+
+### Windows x86 и x64 в Orbita
+
+| Консольные программы Linux x64, Windows x64 и Windows x86 | Диалог Windows x86 | После нажатия «ОК» |
+| --- | --- | --- |
+| [![Вывод трёх программ](media/orbita-dec26-69-win-both-console.webp)](media/orbita-dec26-69-win-both-console.webp) | [![Вопрос из программы](media/orbita-dec26-69-win32-dialog.webp)](media/orbita-dec26-69-win32-dialog.webp) | [![Результат из window32.exe](media/orbita-dec26-69-win32-result.webp)](media/orbita-dec26-69-win32-result.webp) |
+
+26 декабря 2026 года, загрузка 69windows, QEMU TCG, 2 vCPU, GOP 1920 × 1080. Сценарий [проверки](compat.md#воспроизводимая-проверка) сравнил данные, которые две консольные программы Windows записали в файлы. Оконное приложение `window32.exe` открывалось дважды. Два разных ответа вернули `6 x 7 = 42` и `Cancelled`. Каждый результат вставлен в терминал через буфер обмена и проверен на диске. Кадры сохранены без потерь. Эти маленькие исполняемые файлы из исходников проекта проверяют профиль `compat`.
+
 <a id="dec26-apk-return"></a>
 
 ### Из APK в браузер и обратно по подтверждённой ссылке

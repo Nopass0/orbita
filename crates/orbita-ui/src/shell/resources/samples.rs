@@ -2,8 +2,9 @@
 //! the ordinary user volume. Nothing is executed or installed automatically.
 use orbita_fs::{FsError, MemoryVolume};
 
-const PREVIOUS: &str = "/home/user/.orbita-lab-v1";
-const MARKER: &str = "/home/user/.orbita-lab-v2";
+const INITIAL: &str = "/home/user/.orbita-lab-v1";
+const PREVIOUS: &str = "/home/user/.orbita-lab-v2";
+const MARKER: &str = "/home/user/.orbita-lab-v3";
 const GUIDE: &str = "/home/user/Рабочий стол/Старт.md";
 const APPS: &str = "/home/user/Lab/Apps";
 const SCRIPTS: &str = "/home/user/Lab/Scripts";
@@ -32,6 +33,18 @@ const FILES: &[(&str, &[u8])] = &[
     (
         "/home/user/Lab/Apps/window32.exe",
         include_bytes!("../../../../orbita-compat/tests/examples/window32.exe"),
+    ),
+    (
+        "/home/user/Lab/Apps/reader.exe",
+        include_bytes!("../../../../orbita-compat/tests/examples/reader.exe"),
+    ),
+    (
+        "/home/user/Lab/Apps/reader32.exe",
+        include_bytes!("../../../../orbita-compat/tests/examples/reader32.exe"),
+    ),
+    (
+        "/home/user/Lab/Apps/note.txt",
+        "Добро пожаловать в Orbita OS!\r\n".as_bytes(),
     ),
     (
         "/home/user/Lab/Apps/Counter.apk",
@@ -84,20 +97,28 @@ pub fn install(fs: &mut MemoryVolume) -> Result<usize, FsError> {
         Err(FsError::NotFound) => {}
         Err(e) => return Err(e),
     }
-    // If the old Kit already ran, add only the two new programs. Do not
-    // restore a guide, script or application that the user deleted.
-    let upgrade = match fs.metadata_literal_file(PREVIOUS) {
-        Ok(_) => true,
-        Err(FsError::NotFound) => false,
+    // Add new examples only. Keep existing edits and respect deletions.
+    let previous_version = match fs.metadata_literal_file(PREVIOUS) {
+        Ok(_) => 2,
+        Err(FsError::NotFound) => match fs.metadata_literal_file(INITIAL) {
+            Ok(_) => 1,
+            Err(FsError::NotFound) => 0,
+            Err(e) => return Err(e),
+        },
         Err(e) => return Err(e),
     };
     for path in ["/home/user/Рабочий стол", APPS, SCRIPTS] {
-        if upgrade && path != APPS { continue; }
+        if previous_version != 0 && path != APPS { continue; }
         fs.create_dir_all(path)?;
     }
     let mut created = 0;
     for &(path, bytes) in FILES {
-        if upgrade && !path.ends_with("32.exe") { continue; }
+        let added = match path.rsplit('/').next() {
+            Some("reader.exe" | "reader32.exe" | "note.txt") => 3,
+            Some("hello32.exe" | "window32.exe") => 2,
+            _ => 1,
+        };
+        if added <= previous_version { continue; }
         match fs.stat_path_nofollow(path) {
             Ok(_) => continue,
             Err(FsError::NotFound) => {
@@ -136,7 +157,7 @@ mod tests {
     fn guide_is_on_desktop_binaries_are_real_and_examples_are_not_reseeded() {
         let mut p = ready();
         assert!(p.read_file(GUIDE).unwrap().starts_with(b"# "));
-        assert_eq!(p.list_dir(APPS).unwrap().len(), 9);
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 12);
         assert_eq!(p.list_dir(SCRIPTS).unwrap().len(), 6);
         let rev = p.fs.revision();
         assert_eq!(install(&mut p.fs), Ok(0));
@@ -166,13 +187,25 @@ mod tests {
     fn older_kits_receive_only_new_examples_and_keep_user_edits() {
         let mut p = ShellPort::demo("x86_64", "GOP");
         p.fs.create_dir_all(APPS).unwrap();
-        p.fs.create_file_path(PREVIOUS, b"1").unwrap();
+        p.fs.create_file_path(INITIAL, b"1").unwrap();
         let custom = "/home/user/Lab/Apps/hello32.exe";
         p.fs.create_file_path(custom, b"custom").unwrap();
-        assert_eq!(install(&mut p.fs), Ok(1));
+        assert_eq!(install(&mut p.fs), Ok(4));
         assert_eq!(p.fs.read_file_path(custom).unwrap(), b"custom");
-        assert_eq!(p.list_dir(APPS).unwrap().len(), 2);
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 5);
         assert!(p.fs.stat_path_nofollow(GUIDE).is_err());
+        assert_eq!(install(&mut p.fs), Ok(0));
+    }
+    #[test]
+    fn adding_readers_respects_the_users_note_and_deleted_examples() {
+        let mut p = ShellPort::demo("x86_64", "GOP");
+        p.fs.create_dir_all(APPS).unwrap();
+        p.fs.create_file_path(PREVIOUS, b"1").unwrap();
+        let note = "/home/user/Lab/Apps/note.txt";
+        p.fs.create_file_path(note, b"my words").unwrap();
+        assert_eq!(install(&mut p.fs), Ok(2));
+        assert_eq!(p.fs.read_file_path(note).unwrap(), b"my words");
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 3);
         assert_eq!(install(&mut p.fs), Ok(0));
     }
     #[test]
@@ -183,6 +216,8 @@ mod tests {
             ("compat run /home/user/Lab/Apps/hello.elf", 23, "Hello from Linux"),
             ("compat run /home/user/Lab/Apps/hello.exe", 27, "Hello from Windows"),
             ("compat run /home/user/Lab/Apps/hello32.exe", 27, "Hello from Windows"),
+            ("compat run --input /home/user/Lab/Apps/note.txt /home/user/Lab/Apps/reader32.exe", 0, "Добро пожаловать"),
+            ("compat run --input /home/user/Lab/Apps/note.txt /home/user/Lab/Apps/reader.exe", 0, "Добро пожаловать"),
             ("compat inspect /home/user/Lab/Apps/hello32.exe", 0, "PE32 · x86"),
             ("android inspect /home/user/Lab/Apps/Counter.apk", 0, "Counter"),
         ] {

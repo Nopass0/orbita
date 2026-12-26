@@ -57,7 +57,9 @@ fn review(
     } else {
         &[]
     };
-    let rows = s.compat_facts.iter().count() + imports.len();
+    let expanded = matches!(&*program, Reviewed::Binary { show_imports: true, .. });
+    let mut toggle = false;
+    let rows = s.compat_facts.iter().count() + if expanded { imports.len() } else { 0 };
     // Reserve the action row and the argument field while a phone keyboard
     // appears. Only the facts scroll, so focus never leaves the field.
     let header = if s.icon + 32. + 2. * s.gap + 16. + s.fact * rows as f32 > content.h {
@@ -117,10 +119,30 @@ fn review(
     for field in s.compat_facts.iter() {
         let (label, value) = program.field(field, l);
         let (key, detail) = row.split_left((row.w * 0.38).min(152.));
+        let details = field == 3 && !imports.is_empty();
+        let detail = if details {
+            let id = cx.id("compat-imports");
+            let hit = cx.ui.interact(id, row.intersect(&content));
+            let hover = cx.ui.hover_t(id, hit.hovered || hit.down);
+            if hover > 0. {
+                cx.ui.p.rect(row.inset(-2.), 7., Paint::Solid(t.accent.fade(hover * 0.1)));
+            }
+            toggle = armed && hit.clicked;
+            let (text, edge) = detail.split_right(24.);
+            cx.ui.icon(
+                if expanded { Icon::IChevU } else { Icon::IChevD },
+                edge.center_box(16., 16.),
+                t.accent_text,
+            );
+            text
+        } else {
+            detail
+        };
         line(cx.ui, key, &text::BODY_MD, label, t.ink_muted, 0.);
-        line(cx.ui, detail, &text::LABEL_MD, &value, t.ink, 1.);
+        let ink = if details { t.accent_text } else { t.ink };
+        line(cx.ui, detail, &text::LABEL_MD, &value, ink, 1.);
         row.y += row_h;
-        if field == 3 {
+        if details && expanded {
             for name in imports {
                 if !row.intersect(&content).is_empty() {
                     line(cx.ui, row, &text::MONO_SM, name, t.ink_muted, 1.)
@@ -130,6 +152,13 @@ fn review(
         }
     }
     cx.ui.pop_clip();
+    if toggle && let Reviewed::Binary { show_imports, .. } = program {
+        *show_imports = !expanded;
+        if expanded {
+            *scroll = 0.;
+        }
+        cx.ui.anims.mark_active();
+    }
     program.arguments().draw(cx, input, sequence);
     let (note, choose, caption_input) = if let Some(binding) = program.input() {
         binding.control(cx, note, sequence, armed)

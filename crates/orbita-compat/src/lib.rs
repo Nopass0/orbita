@@ -227,8 +227,8 @@ impl Error {
                 "Check the file name and arguments",
             ),
             Self::Format => (
-                "Нужен исполняемый ELF64 или PE32+",
-                "Expected an ELF64 or PE32+ executable",
+                "Нужен исполняемый ELF64, PE32 или PE32+",
+                "Expected an ELF64, PE32 or PE32+ executable",
             ),
             Self::Architecture => (
                 "Нужен Windows x86/x64 или Linux x86-64",

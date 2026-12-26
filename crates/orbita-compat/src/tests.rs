@@ -20,6 +20,31 @@ fn gnu_static_elf_entry_stack_arguments_and_exit() {
 }
 
 #[test]
+fn both_windows_abis_read_only_the_selected_document_in_multiple_calls() {
+    let text = "Данные Orbita · строка с UTF-8\r\n".repeat(3);
+    for exe in [
+        include_bytes!("../tests/examples/reader32.exe").as_slice(),
+        include_bytes!("../tests/examples/reader.exe").as_slice(),
+    ] {
+        let task = Task::new("reader.exe", exe.to_vec(), &[]).unwrap();
+        let denied = task.clone().run().unwrap();
+        assert_eq!(denied.code, 2);
+        assert!(denied.stdout.is_empty());
+        let wrong = task
+            .clone()
+            .with_input("other.txt", text.as_bytes().to_vec())
+            .unwrap();
+        assert_eq!(wrong.run().unwrap().code, 2);
+        let open = task
+            .with_input("note.txt", text.as_bytes().to_vec())
+            .unwrap();
+        let out = open.run().unwrap();
+        assert_eq!(out.code, 0);
+        assert_eq!(out.stdout, text);
+    }
+}
+
+#[test]
 fn both_pe_machines_decode_the_iat_and_use_the_executables_own_return_code() {
     for (bytes, bits) in [(WIN32, 32), (WINDOWS, 64)] {
         let task = Task::new("same.exe", bytes.to_vec(), &[]).unwrap();

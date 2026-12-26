@@ -24,47 +24,41 @@ def build(output, verify, win32=False):
         run("as", "--64", SAMPLES / "linux.S", "-o", "linux.o")
         run("ld", "-m", "elf_x86_64", "-static", "--build-id=none",
             "-z", "noexecstack", "-o", "hello.elf", "linux.o")
-        # Rust's installed x86-64 UEFI target can emit freestanding COFF
-        # objects. The final image is linked separately for the Windows
-        # console subsystem and uses the Microsoft x64 calling convention.
-        run(Path(sysroot) / "bin/rustc", "--edition=2024", "--crate-type=lib", "--emit=obj",
-            "-C", "panic=abort", "-C", "opt-level=s", "-C", "codegen-units=1",
-            "--target", "x86_64-unknown-uefi", SAMPLES / "windows.rs", "-o", "windows.obj")
-        run(linker, "-flavor", "link", "/lib", "/machine:x64",
-            f"/def:{SAMPLES / 'kernel32.def'}", "/out:kernel32.lib")
-        run(linker, "-flavor", "link", "/subsystem:console", "/machine:x64",
-            "/nodefaultlib", "/entry:mainCRTStartup", "/Brepro", "/out:hello.exe",
-            "windows.obj", "kernel32.lib")
-        run(Path(sysroot) / "bin/rustc", "--edition=2024", "--crate-type=lib", "--emit=obj",
-            "-C", "panic=abort", "-C", "opt-level=s", "-C", "codegen-units=1",
-            "--target", "x86_64-unknown-uefi", SAMPLES / "window.rs", "-o", "window.obj")
-        run(linker, "-flavor", "link", "/lib", "/machine:x64",
-            f"/def:{SAMPLES / 'user32.def'}", "/out:user32.lib")
-        run(linker, "-flavor", "link", "/subsystem:windows", "/machine:x64",
-            "/nodefaultlib", "/entry:WinMainCRTStartup", "/Brepro", "/out:window.exe",
-            "window.obj", "kernel32.lib", "user32.lib")
-        files = ("hello.elf", "hello.exe", "window.exe")
+        # Emit freestanding COFF for the Microsoft x64 ABI or 32-bit stdcall.
+        # The file and console samples deliberately use identical Rust sources.
+        files = ["hello.elf"]
+        targets = [("x64", "x86_64-unknown-uefi", "")]
         if win32:
-            # Keep the standard undecorated PE import names, mapping LLVM's
-            # stdcall symbol names to the import-library thunks at link time.
+            targets.append(("x86", "i686-pc-windows-msvc", "32"))
+        for arch, triple, suffix in targets:
+            libraries = []
             for lib in ("kernel32", "user32"):
-                run(linker, "-flavor", "link", "/lib", "/machine:x86",
-                    f"/def:{SAMPLES / (lib + '.def')}", f"/out:{lib}-x86.lib")
-            library = ["kernel32-x86.lib", "user32-x86.lib"]
-            imports = {"GetStdHandle": 4, "WriteFile": 20, "ExitProcess": 4, "MessageBoxW": 16}
-            aliases = [f"/alternatename:_{name}@{size}=_{name}" for name, size in imports.items()]
+                archive = f"{lib}-{arch}.lib"
+                run(linker, "-flavor", "link", "/lib", f"/machine:{arch}",
+                    f"/def:{SAMPLES / (lib + '.def')}", f"/out:{archive}")
+                libraries.append(archive)
+            aliases = []
+            if arch == "x86":
+                # The object uses decorated stdcall names, the PE import table
+                # uses ordinary KERNEL32 and USER32 export names.
+                imports = {"GetStdHandle": 4, "WriteFile": 20, "ExitProcess": 4, "MessageBoxW": 16,
+                           "CreateFileW": 28, "ReadFile": 20, "CloseHandle": 4}
+                aliases = [f"/alternatename:_{name}@{size}=_{name}" for name, size in imports.items()]
             for source, target, subsystem, entry in (
-                ("windows", "hello32", "console", "mainCRTStartup"),
-                ("window", "window32", "windows", "WinMainCRTStartup"),
+                ("windows", "hello", "console", "mainCRTStartup"),
+                ("window", "window", "windows", "WinMainCRTStartup"),
+                ("reader", "reader", "console", "mainCRTStartup"),
             ):
+                image = target + suffix + ".exe"
+                obj = source + ".obj"
                 run(Path(sysroot) / "bin/rustc", "--edition=2024", "--crate-type=lib",
                     "--emit=obj", "-C", "panic=abort", "-C", "opt-level=s",
-                    "-C", "codegen-units=1", "--target", "i686-pc-windows-msvc",
-                    SAMPLES / (source + ".rs"), "-o", target + ".obj")
-                run(linker, "-flavor", "link", f"/subsystem:{subsystem}", "/machine:x86",
-                    "/nodefaultlib", f"/entry:{entry}", "/Brepro", f"/out:{target}.exe",
-                    target + ".obj", *library, *aliases)
-                files += (target + ".exe",)
+                    "-C", "codegen-units=1", "--target", triple, SAMPLES / (source + ".rs"),
+                    "-o", obj)
+                run(linker, "-flavor", "link", f"/subsystem:{subsystem}", f"/machine:{arch}",
+                    "/nodefaultlib", f"/entry:{entry}", "/Brepro", f"/out:{image}",
+                    obj, *libraries, *aliases)
+                files.append(image)
         if not verify:
             output.mkdir(parents=True, exist_ok=True)
             if any((output / name).exists() for name in files):

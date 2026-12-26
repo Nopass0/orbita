@@ -69,6 +69,7 @@ pub(in crate::apps::packages) enum Reviewed {
     Binary {
         task: Task,
         info: Info,
+        show_imports: bool,
         portable: Option<alloc::sync::Arc<orbita_compat::Portable>>,
         input: Option<Box<input::Binding>>,
         arguments: Box<Arguments>,
@@ -168,6 +169,10 @@ impl Reviewed {
 
     pub(super) fn field(&self, field: usize, l: Language) -> (&'static str, String) {
         match (field, self) {
+            (0, Self::Binary { info, .. }) => {
+                let arch = if info.bits == 32 { "x86" } else { "x64" };
+                (l.text("Формат", "Format"), format!("{} · {arch}", self.title()))
+            }
             (0, _) => (l.text("Формат", "Format"), String::from(self.title())),
             (1, program) => {
                 let bytes = match program {
@@ -298,6 +303,7 @@ impl Panel {
         Ok(Self::Review(Reviewed::Binary {
             task: reviewed.task,
             info: reviewed.info,
+            show_imports: false,
             portable: reviewed.portable,
             input,
             arguments: Default::default(),
