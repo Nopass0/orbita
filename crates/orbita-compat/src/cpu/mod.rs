@@ -1,6 +1,7 @@
 //! Closed interpreter for integer console code. Decoding uses iced-x86
 //! without any assembler or encoder. Unsupported operations stop the task.
 mod arithmetic;
+mod fill;
 mod registers;
 mod vector;
 
@@ -26,6 +27,8 @@ struct Cpu {
     imports: Vec<(u64, Api)>,
     mem: Memory,
     console: Console,
+    fill: Option<fill::Fill>,
+    fill_probe: Option<u64>,
 }
 
 impl Cpu {
@@ -37,6 +40,13 @@ impl Cpu {
             Platform::Linux => regs[SP] = mem.linux(plan.entry, argv)?,
             Platform::Windows => {
                 (regs[SP], console.narrow, console.unicode) = mem.windows(argv)?;
+                if plan
+                    .imports
+                    .iter()
+                    .any(|(_, a)| matches!(a, Api::GetModuleFileNameW))
+                {
+                    console.prepare_module(argv.first().ok_or(Error::Arguments)?)?;
+                }
                 if plan.imports.iter().any(|(_, a)| matches!(a, Api::ArgvW)) {
                     console.prepare_argv(argv);
                 }
@@ -58,6 +68,8 @@ impl Cpu {
             flags: Flags::default(),
             mem,
             console,
+            fill: None,
+            fill_probe: None,
         })
     }
 
@@ -246,6 +258,11 @@ impl Cpu {
     }
 
     fn step(&mut self) -> Result<Option<u32>> {
+        if let Some(fill) = self.fill {
+            if fill.apply(self)? {
+                return Ok(None);
+            }
+        }
         let i = {
             let data = self.mem.fetch(self.ip)?;
             let mut decoder = Decoder::try_with_ip(64, data, self.ip, DecoderOptions::NONE)
@@ -301,6 +318,7 @@ impl Cpu {
         }
         match op {
             Cld => {}
+            Movd | Movq => self.narrow_vector(&i)?,
             Movaps | Movups | Movdqa | Movdqu | Xorps | Pxor => self.vector(&i)?,
             Bswap => {
                 let value = self.read(&i, 0)?;
@@ -368,7 +386,19 @@ impl Cpu {
                 self.regs[BP] = self.pop()?;
             }
             Ret if i.code() == Code::Retnq => self.ip = self.pop()?,
-            Call | Jmp => return self.transfer(&i, op == Call),
+            Call | Jmp => {
+                if op == Jmp
+                    && i.op0_kind() == OpKind::NearBranch64
+                    && i.near_branch_target() < i.ip()
+                    && self.fill_probe != Some(i.ip())
+                {
+                    self.fill_probe = Some(i.ip());
+                    if let Some(fill) = fill::Fill::inspect(&self.mem, i) {
+                        self.fill = Some(fill);
+                    }
+                }
+                return self.transfer(&i, op == Call);
+            }
             Jrcxz => {
                 if self.regs[CX] == 0 {
                     self.ip = i.near_branch_target()

@@ -19,6 +19,42 @@ pub(super) struct Arguments {
 }
 
 impl Console {
+    pub fn prepare_module(&mut self, name: &str) -> Result<()> {
+        if name.is_empty()
+            || name.len() > 128
+            || name.contains([':', '"', '<', '>', '|', '?', '*', '/', '\\'])
+        {
+            return Err(Error::Arguments);
+        }
+        self.module = utf16(&alloc::format!("C:\\{name}"));
+        Ok(())
+    }
+
+    pub(super) fn module_name(
+        &mut self,
+        mem: &mut Memory,
+        module: u64,
+        out: u64,
+        capacity: u32,
+    ) -> Result<Reply> {
+        if module != 0 || self.module.is_empty() {
+            return self.failure(126); // ERROR_MOD_NOT_FOUND
+        }
+        if capacity == 0 {
+            return self.failure(122); // ERROR_INSUFFICIENT_BUFFER
+        }
+        let count = self.module.len() / 2;
+        if (capacity as usize) < count {
+            let mut prefix = self.module[..capacity as usize * 2].to_vec();
+            prefix[capacity as usize * 2 - 2..].fill(0);
+            mem.write(out, &prefix)?;
+            self.last_error = 122;
+            return Ok(Reply::Value(u64::from(capacity)));
+        }
+        mem.write(out, &self.module)?;
+        Ok(Reply::Value((count - 1) as u64))
+    }
+
     pub fn prepare_argv(&mut self, argv: &[String]) {
         self.arguments.line = utf16(&windows_line(argv));
         self.arguments.args = argv.iter().map(|s| utf16(s)).collect();
@@ -74,6 +110,106 @@ mod tests {
     use super::super::Api;
     use super::*;
     use crate::{image::Plan, memory::STACK_BASE};
+
+    #[test]
+    fn module_path_is_a_bounded_name_in_the_virtual_root() {
+        let mut mem =
+            Memory::new(&Plan::read(include_bytes!("../../tests/examples/hello.exe")).unwrap())
+                .unwrap();
+        let mut console = Console::default();
+        let p = STACK_BASE;
+        for bad in ["", "../secret", r"C:\\app.exe", "app:more", "app?"] {
+            assert_eq!(console.prepare_module(bad), Err(Error::Arguments));
+        }
+        console.prepare_module("Код.exe").unwrap();
+        let call = Api::GetModuleFileNameW;
+        let full = utf16(r"C:\Код.exe");
+        assert_eq!(
+            console.windows(&mut mem, call, [1, p, 200, 0], p),
+            Ok(Reply::Value(0))
+        );
+        assert_eq!(console.last_error, 126);
+        assert_eq!(
+            console.windows(&mut mem, call, [0, 0, 0, 0], p),
+            Ok(Reply::Value(0))
+        );
+        assert_eq!(console.last_error, 122);
+        mem.write(p, b"unchanged").unwrap();
+        assert_eq!(
+            console.windows(&mut mem, call, [0, p, 3, 0], p),
+            Ok(Reply::Value(3))
+        );
+        assert_eq!(console.last_error, 122);
+        assert_eq!(mem.read(p, 6).unwrap(), utf16("C:"));
+        assert_eq!(mem.read(p + 6, 3).unwrap(), b"ged");
+        assert_eq!(
+            console.windows(&mut mem, call, [0, p, 1, 0], p),
+            Ok(Reply::Value(1))
+        );
+        assert_eq!(mem.number(p, 2).unwrap(), 0);
+        assert_eq!(
+            console.windows(&mut mem, call, [0, p, 11, 0], p),
+            Ok(Reply::Value(10))
+        );
+        assert_eq!(mem.read(p, full.len()).unwrap(), full);
+        assert_eq!(
+            console.windows(&mut mem, call, [0, u64::MAX, 64, 0], p),
+            Err(Error::Address)
+        );
+    }
+
+    #[test]
+    fn closed_pipes_never_reopen_and_another_process_keeps_its_own() {
+        let mut mem =
+            Memory::new(&Plan::read(include_bytes!("../../tests/examples/hello.exe")).unwrap())
+                .unwrap();
+        let mut c = Console::default();
+        let mut other = Console::default();
+        let p = STACK_BASE;
+        mem.write(p, b"first").unwrap();
+        for handle in [1, 2, INPUT_HANDLE] {
+            let args = [handle, p, 5, p + 16];
+            assert_eq!(
+                c.windows(&mut mem, Api::CloseHandle, args, p),
+                Ok(Reply::Value(1))
+            );
+            for api in [
+                Api::GetFileType,
+                Api::CloseHandle,
+                Api::ReadFile,
+                Api::WriteFile,
+                Api::WriteConsoleA,
+                Api::WriteConsoleW,
+            ] {
+                assert_eq!(c.windows(&mut mem, api, args, p), Ok(Reply::Value(0)));
+                assert_eq!(c.last_error, 6);
+            }
+            assert_eq!(
+                other.windows(&mut mem, Api::GetFileType, args, p),
+                Ok(Reply::Value(3))
+            );
+        }
+        assert!(c.stdout.is_empty() && c.stderr.is_empty());
+        assert_eq!(mem.number(p + 16, 4).unwrap(), 0);
+        assert_eq!(
+            c.windows(&mut mem, Api::GetEnvironmentVariableW, [p, p, 5, 0], p),
+            Ok(Reply::Value(0))
+        );
+        assert_eq!(c.last_error, 203);
+        assert_eq!(
+            c.windows(&mut mem, Api::FindFirstFileW, [p, p, 0, 0], p),
+            Ok(Reply::Value(u64::MAX))
+        );
+        assert_eq!(c.last_error, 5);
+        for api in [Api::FindNextFileW, Api::FindClose] {
+            assert_eq!(
+                c.windows(&mut mem, api, [1, p, 0, 0], p),
+                Ok(Reply::Value(0))
+            );
+            assert_eq!(c.last_error, 6);
+        }
+        assert_eq!(mem.read(p, 5).unwrap(), b"first");
+    }
 
     #[test]
     fn argument_translation_requires_the_reviewed_text_and_count_pointer() {

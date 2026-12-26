@@ -201,7 +201,8 @@ pub struct Output {
     pub stderr: String,
     /// Reported platform exit code.
     pub code: u32,
-    /// Executed guest instruction count.
+    /// Interpreter steps consumed. A repeated instruction or a checked
+    /// byte fill may process up to 32 bytes in one step.
     pub instructions: u32,
 }
 

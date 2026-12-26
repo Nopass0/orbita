@@ -144,6 +144,7 @@ fn main() {
         _ if action.starts_with("seed-sbase=")
             || action.starts_with("seed-gunzip=")
             || action.starts_with("seed-w64=")
+            || action.starts_with("seed-config=")
             || action.starts_with("seed-xxd=") => {
             // Only the named fixtures on a fresh test disk. External programs
             // are copied as bytes. No host command runs on the input files.
@@ -152,6 +153,8 @@ fn main() {
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
             let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
                 &[("echo.elf", b"\x7fELF"), ("echo.exe", b"MZ")]
+            } else if kind == "seed-config" {
+                &[("pkg-config.exe", b"MZ")]
             } else if kind == "seed-xxd" {
                 &[
                     ("xxd.exe", b"MZ"),

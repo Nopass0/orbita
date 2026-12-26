@@ -17,6 +17,12 @@ pub(super) enum Api {
     SetLastError,
     MultiByteToWideChar,
     WideCharToMultiByte,
+    CloseHandle,
+    GetModuleFileNameW,
+    GetEnvironmentVariableW,
+    FindFirstFileW,
+    FindNextFileW,
+    FindClose,
     GetStdHandle,
     WriteFile,
     ReadFile,
@@ -55,6 +61,12 @@ impl Api {
             b"SetLastError" => Self::SetLastError,
             b"MultiByteToWideChar" => Self::MultiByteToWideChar,
             b"WideCharToMultiByte" => Self::WideCharToMultiByte,
+            b"CloseHandle" => Self::CloseHandle,
+            b"GetModuleFileNameW" => Self::GetModuleFileNameW,
+            b"GetEnvironmentVariableW" => Self::GetEnvironmentVariableW,
+            b"FindFirstFileW" => Self::FindFirstFileW,
+            b"FindNextFileW" => Self::FindNextFileW,
+            b"FindClose" => Self::FindClose,
             b"GetStdHandle" => Self::GetStdHandle,
             b"WriteFile" => Self::WriteFile,
             b"ReadFile" => Self::ReadFile,
@@ -78,6 +90,12 @@ impl Api {
             Self::SetLastError => "SetLastError",
             Self::MultiByteToWideChar => "MultiByteToWideChar",
             Self::WideCharToMultiByte => "WideCharToMultiByte",
+            Self::CloseHandle => "CloseHandle",
+            Self::GetModuleFileNameW => "GetModuleFileNameW",
+            Self::GetEnvironmentVariableW => "GetEnvironmentVariableW",
+            Self::FindFirstFileW => "FindFirstFileW",
+            Self::FindNextFileW => "FindNextFileW",
+            Self::FindClose => "FindClose",
             Self::GetStdHandle => "GetStdHandle",
             Self::WriteFile => "WriteFile",
             Self::ReadFile => "ReadFile",
@@ -112,11 +130,21 @@ pub(super) struct Console {
     arguments: win32::Arguments,
     last_error: u32,
     converted_input: usize,
+    module: Vec<u8>,
     pub narrow: u64,
     pub unicode: u64,
 }
 
 impl Console {
+    fn pipe(&self, handle: u64) -> Option<usize> {
+        let index = match handle {
+            INPUT_HANDLE => 0,
+            1 | 2 => handle as usize,
+            _ => return None,
+        };
+        (!self.closed[index]).then_some(index)
+    }
+
     fn failure(&mut self, code: u32) -> Result<Reply> {
         self.last_error = code;
         Ok(Reply::Value(0))
@@ -238,10 +266,24 @@ impl Console {
                 self.last_error = 6; // ERROR_INVALID_HANDLE, the streams are pipes.
                 Ok(result)
             }
-            Api::GetFileType => match a {
-                1 | 2 | INPUT_HANDLE => Ok(Reply::Value(3)), // FILE_TYPE_PIPE
-                _ => self.failure(6),
+            Api::GetFileType if self.pipe(a).is_some() => Ok(Reply::Value(3)), // FILE_TYPE_PIPE
+            Api::GetFileType => self.failure(6),
+            Api::CloseHandle => match self.pipe(a) {
+                Some(index) => {
+                    self.closed[index] = true;
+                    Ok(Reply::Value(1))
+                }
+                None => self.failure(6),
             },
+            Api::GetModuleFileNameW => self.module_name(mem, a, b, c as u32),
+            // There is no inherited environment. A search handle cannot be
+            // created or used, even when a host file happens to have the name.
+            Api::GetEnvironmentVariableW => self.failure(if a == 0 { 87 } else { 203 }),
+            Api::FindFirstFileW => {
+                self.last_error = 5;
+                Ok(Reply::Value(u64::MAX))
+            }
+            Api::FindNextFileW | Api::FindClose => self.failure(6),
             Api::GetLastError => Ok(Reply::Value(u64::from(self.last_error))),
             Api::SetLastError => {
                 self.last_error = a as u32;
@@ -253,7 +295,7 @@ impl Console {
                 self.last_error = 5; // ERROR_ACCESS_DENIED
                 Ok(Reply::Value(u64::MAX))
             }
-            Api::SetFilePointerEx => self.failure(if matches!(a, 1 | 2 | INPUT_HANDLE) {
+            Api::SetFilePointerEx => self.failure(if self.pipe(a).is_some() {
                 1 // ERROR_INVALID_FUNCTION
             } else {
                 6 // ERROR_INVALID_HANDLE
@@ -263,6 +305,11 @@ impl Console {
                 mem.virtual_alloc(b).map(Reply::Value)
             }
             Api::VirtualAlloc => Err(Error::Service),
+            Api::ReadFile | Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW
+                if matches!(a, 1 | 2 | INPUT_HANDLE) && self.pipe(a).is_none() =>
+            {
+                self.failure(6)
+            }
             Api::ReadFile => {
                 if a != INPUT_HANDLE
                     || d == 0

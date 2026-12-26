@@ -16,11 +16,11 @@ class UpstreamFixture(unittest.TestCase):
         with TemporaryDirectory() as temp:
             root = Path(temp)
             source = root / "untrusted"
-            for xxd, size in ((True, 44688), (False, 44184)):
+            for profile, (_, size, _) in upstream["WINDOWS"].items():
                 for length in (size - 1, size, size + 1):
                     source.write_bytes(b"MZ" + bytes(length - 2))
                     with self.assertRaises(ValueError):
-                        upstream["prepare_windows"](source, root, xxd=xxd)
+                        upstream["prepare_windows"](source, root, profile)
                     self.assertEqual(list(root.iterdir()), [source])
 
     def test_hex_columns_decode_and_denial_each_require_exact_output(self):
@@ -29,18 +29,26 @@ class UpstreamFixture(unittest.TestCase):
             "decoded": "Orbita · Windows\n".encode("utf-8"),
             "denied": b"xxd: error opening input file: sample.bin\n",
         }
-        self.assertEqual([label for label, _ in upstream["XXD_CASES"]], list(expected))
+        self.assertEqual([label for label, _, _ in upstream["CASES"]["xxd"]], list(expected))
         for label, data in expected.items():
             for changed in [b"", data[:-1], data + data, data.lower(), b"not available\n"]:
                 if changed != data:
-                    self.assertFalse(upstream["verify"](changed, label, False, False, xxd=True))
-            self.assertTrue(upstream["verify"](data, label, False, False, xxd=True))
-            self.assertFalse(upstream["verify"](data, label, True, False))
-        self.assertFalse(upstream["verify"](expected["denied"], "bad", False, False, xxd=True))
+                    self.assertFalse(upstream["verify"](changed, label, "xxd"))
+            self.assertTrue(upstream["verify"](data, label, "xxd"))
+            self.assertFalse(upstream["verify"](data, label, "w64"))
+        self.assertFalse(upstream["verify"](expected["denied"], "bad", "xxd"))
 
     def test_previous_linux_and_windows_markers_are_disjoint(self):
         verify = upstream["verify"]
-        for windows, line in ((True, b"Version: 2026-09-15"), (False, b"1.2.4 DECOMPRESS_ONLY")):
-            self.assertTrue(verify(line, "version", windows, False))
-            self.assertFalse(verify(line, "version", not windows, False))
-            self.assertFalse(verify(line, "version", windows, False, xxd=True))
+        for profile, line in (("w64", b"Version: 2026-09-15"),
+                              ("gunzip", b"1.2.4 DECOMPRESS_ONLY"), ("config", b"0.35.0\n")):
+            for other in upstream["CASES"]:
+                self.assertEqual(verify(line, "version", other), profile == other)
+
+    def test_config_reports_the_virtual_search_path_and_a_missing_dependency(self):
+        verify = upstream["verify"]
+        self.assertTrue(verify(b"/lib/pkgconfig;/share/pkgconfig\n", "search", "config"))
+        self.assertFalse(verify(b"/usr/lib/pkgconfig\n", "search", "config"))
+        self.assertTrue(verify(b"pkg-config: could not find package 'sample'\n", "missing", "config"))
+        self.assertFalse(verify(b"0.35.0\n", "missing", "config"))
+        self.assertEqual([c[2] for c in upstream["CASES"]["config"]], [0, 0, 1])
