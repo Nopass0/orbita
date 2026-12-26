@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 from web_actions import CRATES, complete, controls_visible, probe as action_probe
 from web_timings import REPLY, summary
+from web_origins import HOSTS, probe as origin_probe
 from web_archive import PROJECT, verify as archive_probe
 from web_playback import chart_frames, chart_transport, thumb, transport
 
@@ -440,6 +441,8 @@ def main():
     p.add_argument("--frames", action="store_true",
                    help="with --webm or --hls, require advancing decoder timestamps in the guest")
     target = p.add_mutually_exclusive_group()
+    target.add_argument("--origins", action="store_true",
+                        help="measure YouTube and Twitch home page responses, no playback")
     target.add_argument("--url", default=PYPI)
     target.add_argument("--archive", action="store_true",
                         help="click the pinned Requests source archive on PyPI and verify the saved file")
@@ -448,6 +451,12 @@ def main():
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if args.origins:
+        if args.actions or args.context or args.scripts or args.frames or args.domain:
+            p.error("--origins uses only its two built-in hosts and no actions")
+        args.url = f"https://{HOSTS[0]}/"
+        if args.proxy:
+            args.domain = list(HOSTS[1:])
     if args.archive:
         if args.context or args.actions:
             p.error("--archive requires its own page interaction")
@@ -483,7 +492,11 @@ def main():
     with tempfile.TemporaryDirectory(prefix="orbita-online-") as work:
         if args.build:
             args.efi = build(args, Path(work), host)
-        run(args, lambda *params: visit(*params, args, host), network=True, portrait=args.phone)
+        if args.origins:
+            run(args, lambda *params: origin_probe(*params, args, open_browser),
+                network=True, portrait=args.phone)
+        else:
+            run(args, lambda *params: visit(*params, args, host), network=True, portrait=args.phone)
 
 
 if __name__ == "__main__":
