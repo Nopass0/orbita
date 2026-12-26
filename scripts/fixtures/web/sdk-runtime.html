@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<title>Coastal stations</title>
+<style>
+body{background:#f5f9fc;color:#183952}
+main{max-width:720px;margin:0 auto;padding:30px}
+h1{font-size:36px;margin:8px 0 24px}
+.eyebrow{color:#245e70;font-weight:700}
+section{color:white;padding:25px;border-radius:20px;background:#803c49}
+section.ready{background:#13695c}
+h2{font-size:34px}
+</style>
+<main>
+<div class="eyebrow">COASTAL STATIONS   /   07</div>
+<h1>North harbour</h1>
+<section id="card"><div>Tide gauge</div><h2 id="out">Awaiting reading</h2></section>
+<p><a href="/second">Next observation</a></p>
+</main>
+<script>
+function label() { return "author_marker"; }
+const card = document.getElementById("card");
+const path = new URL(document.URL).pathname;
+if (card && typeof Node.prototype.previousPage === "undefined" &&
+    typeof globalThis.__orbitaRandom === "undefined" &&
+    label.toString().includes("author_marker")) {
+    Node.prototype.previousPage = path;
+    const gauge = new TextEncoder().encode(path).length;
+    document.getElementById("out").textContent = gauge + " m";
+    card.className = "ready";
+    fetch("/ready" + path + "/" + gauge);
+}
+</script></html>

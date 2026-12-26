@@ -1788,6 +1788,23 @@ fn measure_browser_first_script_on_fresh_documents() {
 }
 
 #[test]
+fn repeated_http_documents_get_independent_sdk_runtimes() {
+    let source = include_str!("../../../scripts/fixtures/web/sdk-runtime.html");
+    let (origin, worker) = server(vec![
+        ("/first", "text/html", source.into()),
+        ("/ready/first/6", "text/plain", "ok".into()),
+        ("/second", "text/html", source.into()),
+        ("/ready/second/7", "text/plain", "ok".into()),
+    ]);
+    let mut browser = Browser::new(None, Language::English);
+    for (path, expected) in [("first", "6 m"), ("second", "7 m")] {
+        let result = page(&mut browser, "open", &format!("{origin}/{path}"));
+        assert!(text(&result).contains(expected), "{}", text(&result));
+    }
+    worker.join().unwrap();
+}
+
+#[test]
 fn trusted_runtime_preserves_author_debug_info_and_fresh_document_state() {
     // Bytecode is shared, while the DOM, author text and prototypes are
     // private to each document. The source-only build has the same rules.
