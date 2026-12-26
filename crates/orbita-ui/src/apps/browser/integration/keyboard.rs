@@ -16,7 +16,8 @@ fn send(
         width: 390,
         height: 750,
         scale: 1.,
-        mods,
+        // Alt has already been released when this frame starts.
+        mods: Modifiers { alt: false, ..mods },
         keys: vec![
             KeyEvent {
                 key,
@@ -259,5 +260,18 @@ fn focus_without_scrolling_moves_keyboard_to_a_distant_tab_panel() {
         assert!(tab.url().ends_with("#files"));
         assert_eq!(focused(&tab), "files");
         assert_eq!(tab.scroll == 0., prevent, "scroll={}", tab.scroll);
+        let alt = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        send(&mut tab, &mut sys, &mut ui, Key::Left, alt, true, true);
+        assert!(tab.url().ends_with("#files"), "shell kept the shortcut");
+        send(&mut tab, &mut sys, &mut ui, Key::Left, alt, true, false);
+        assert!(!tab.url().ends_with("#files"), "Back after releasing Alt");
+        send(&mut tab, &mut sys, &mut ui, Key::Right, alt, true, false);
+        assert!(tab.url().ends_with("#files"), "Forward after releasing Alt");
+        assert!(sys.requests.is_empty());
+        assert_eq!(tab.session.errors, 0);
+        assert_eq!(tab.session.fault, None);
     }
 }

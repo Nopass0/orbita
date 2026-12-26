@@ -136,8 +136,17 @@ impl Tab {
             bookmark = input.ctrl('d');
             save = input.ctrl('s');
             reload = input.ctrl('r') || input.pressed(Key::F(5));
-            back = input.mods.alt && input.pressed(Key::Left);
-            next = input.mods.alt && input.pressed(Key::Right);
+            // On a slow frame Alt can be released before we draw. Use
+            // the modifiers captured with the arrow, just like Ctrl+L.
+            let alt = |key| {
+                input
+                    .keys
+                    .iter()
+                    .any(|k| k.down && k.mods.alt && k.key == key)
+            };
+            back = alt(Key::Left);
+            next = alt(Key::Right);
+            ui.keys_taken |= back || next;
             if ui.focus != Some(address)
                 && ui.focus != Some(search)
                 && ui.focus != Some(home)
