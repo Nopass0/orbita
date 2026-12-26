@@ -163,6 +163,13 @@ impl State {
         b: &mut Budget,
     ) -> Result<Option<Value>> {
         use CameraOp::*;
+        // Intent.getExtras is shared by ordinary intents and camera results.
+        // Keep the opaque camera bundle on its own permission-checked path.
+        if let (Extras, [receiver]) = (op, args)
+            && *receiver != Value::CameraIntent
+        {
+            return self.intent_extras(*receiver, b).map(Some);
+        }
         if self.intent.incoming_text || self.web.confirming.is_some() {
             return Err(Bad);
         }

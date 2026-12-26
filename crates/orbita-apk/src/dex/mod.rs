@@ -12,7 +12,7 @@ pub(crate) use download::DownloadOp;
 mod drops;
 pub(crate) use drops::DropOp;
 mod intents;
-pub(crate) use intents::{Navigation, UriPart};
+pub(crate) use intents::{Navigation, UriPart, bundle::BundleOp};
 mod keys;
 mod listeners;
 pub(crate) use keys::KeyOp;
@@ -284,6 +284,7 @@ pub(super) enum Op {
     Device(u8, crate::device::Property),
     NewAdapter(u8),
     NewIntent(u8),
+    NewBundle(u8),
     NewClient(u8),
     NewListener(u8, usize),
     NewLayout(u8),

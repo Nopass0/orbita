@@ -6,18 +6,22 @@ use crate::dex::Navigation;
 use alloc::collections::BTreeMap;
 use preferences::Scalar;
 
+mod bundle;
 mod uri;
 
 const MAX_DEPTH: usize = 4;
 const MAX_INTENTS: usize = 4;
 const MAX_EXTRAS: usize = 8;
 
+// Outer Option records absent extras. A present key can also hold null.
+pub(super) type Values = BTreeMap<String, Option<Scalar>>;
+
 #[derive(Clone)]
 pub(super) struct Intent {
     target: usize,
     pub(super) incoming_text: bool,
     pub(super) main: bool,
-    extras: BTreeMap<String, Scalar>,
+    extras: Option<Values>,
 }
 
 impl Intent {
@@ -26,7 +30,7 @@ impl Intent {
             target,
             incoming_text: false,
             main: false,
-            extras: BTreeMap::new(),
+            extras: None,
         }
     }
 }
@@ -80,10 +84,10 @@ impl Intent {
         }
         let mut intent = Intent::new(p.entry);
         intent.incoming_text = true;
-        intent.extras.insert(
+        intent.extras = Some(BTreeMap::from([(
             String::from("android.intent.extra.TEXT"),
-            Scalar::Text(String::from(text)),
-        );
+            Some(Scalar::Text(String::from(text))),
+        )]));
         Ok(intent)
     }
 }
@@ -296,6 +300,7 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let receiver = arg(0)?;
         let result = match (op, receiver) {
+            (Bundle(action), _) => return self.bundle_call(p, action, args, b),
             (AddFlags, Value::Intent(i))
                 if matches!(
                     b.intents.get(usize::from(i)),
@@ -607,48 +612,31 @@ impl State {
             (PutInt | PutFlag | PutText, Value::Intent(i)) => {
                 let key = self.name(p, arg(1)?, b)?;
                 let value = match op {
-                    PutInt => Scalar::Integer(arg(2)?.int()?),
+                    PutInt => Some(Scalar::Integer(arg(2)?.int()?)),
                     PutFlag if matches!(arg(2)?, Value::Int(0 | 1)) => {
-                        Scalar::Flag(arg(2)?.int()? != 0)
+                        Some(Scalar::Flag(arg(2)?.int()? != 0))
                     }
-                    PutText if arg(2)? != Value::Int(0) && arg(2)?.matches(Field::String) => {
+                    PutText if arg(2)? == Value::Int(0) => None,
+                    PutText if arg(2)?.matches(Field::String) => {
                         let text = arg(2)?.text(p, self)?;
                         if !preferences::plain(&text) {
                             return Err(Error::Limit);
                         }
                         b.charge(text.len())?;
-                        Scalar::Text(text)
+                        Some(Scalar::Text(text))
                     }
                     _ => return Err(Bad),
                 };
-                let Draft::Local(intent) = b
-                    .intents
-                    .get_mut(usize::from(i))
-                    .and_then(Option::as_mut)
-                    .ok_or(Bad)?
-                else {
-                    return Err(Bad);
-                };
-                intent.extras.insert(key, value);
-                if intent.extras.len() > MAX_EXTRAS {
-                    return Err(Error::Budget);
-                }
+                let values = b.local_intent(i)?.extras.get_or_insert_with(Values::new);
+                bundle::insert(values, key, value)?;
                 receiver
             }
             (ReadInt | ReadFlag | ReadText | Contains, _) => {
                 let key = self.name(p, arg(1)?, b)?;
-                let intent = match receiver {
-                    Value::CurrentIntent => &self.intent,
-                    Value::Intent(i) => {
-                        match b.intents.get(usize::from(i)).and_then(Option::as_ref) {
-                            Some(Draft::Local(intent)) => intent,
-                            _ => return Err(Bad),
-                        }
-                    }
-                    _ => return Err(Bad),
-                };
-                match (op, intent.extras.get(&key)) {
-                    (Contains, value) => Value::Int(i32::from(value.is_some())),
+                let intent = self.intent_for(receiver, b)?;
+                let extra = intent.extras.as_ref().and_then(|v| v.get(&key));
+                match (op, extra.and_then(Option::as_ref)) {
+                    (Contains, _) => Value::Int(i32::from(extra.is_some())),
                     (ReadInt, Some(Scalar::Integer(v))) => Value::Int(*v),
                     (ReadFlag, Some(Scalar::Flag(v))) => Value::Int(i32::from(*v)),
                     (ReadText, Some(Scalar::Text(v))) => {

@@ -107,10 +107,16 @@ python3 scripts/qemu-apk-manager.py --apk HelloWorldSelfAware-1.1.0-android.apk 
 
 ## Прогон 69net18
 
-В QEMU x86-64 с экраном 480 × 1040 и virtio-2d проверена цепочка
+В QEMU x86-64 с экраном 480 × 1040, масштабом 100 %, программной
+растеризацией и выводом virtio-2d проверена цепочка
 `Fetch.apk` → GitHub Releases → [Hello World Self-Aware 1.1.0](apk-release.md).
 Сетевой образ предназначен для испытаний и доверяет тестовому прокси
 только для заданных адресов. В обычной сборке эти параметры отсутствуют.
+
+Тип вывода в этом прогоне определён по строкам загрузки
+`scanout=virtio-2d` и `virtio-2d presented 1 heads`. У сборки 69net18
+метка `gui timings backend=gop` в сводке времени распространялась и на
+этот программный режим. Ускорение VirGL в данном тесте выключено.
 
 Первая попытка отменена. Во второй получен один HTTPS-ответ после
 перенаправления с GitHub на `release-assets.githubusercontent.com`.

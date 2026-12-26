@@ -132,6 +132,8 @@ impl Compiler<'_> {
                         Op::NewFilter(a()?)
                     } else if ty == download::REQUEST {
                         Op::NewDownload(a()?)
+                    } else if ty == intents::bundle::CLASS {
+                        Op::NewBundle(a()?)
                     } else if ty == intents::INTENT {
                         Op::NewIntent(a()?)
                     } else if ty == strings::BUILDER {

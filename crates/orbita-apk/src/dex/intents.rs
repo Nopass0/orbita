@@ -1,6 +1,7 @@
 //! Activity targets stay inside the same package. ACTION_VIEW can supply
 //! untrusted URI text to a caller that handles foreground taps explicitly.
 //! No component lookup or system action runs here.
+pub(super) mod bundle;
 use super::{ACTIVITY, CONTEXT, LIST_ACTIVITY};
 
 pub(super) const INTENT: &str = "Landroid/content/Intent;";
@@ -21,6 +22,7 @@ pub(crate) enum UriPart {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Navigation {
+    Bundle(bundle::BundleOp),
     Init,
     BuildRoot,
     BuildDocument,
@@ -61,6 +63,9 @@ pub(crate) enum Navigation {
 
 pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> Option<Navigation> {
     use Navigation::*;
+    if let Some(op) = bundle::resolve(owner, name, descriptor) {
+        return Some(Bundle(op));
+    }
     let activity = own || matches!(owner, ACTIVITY | LIST_ACTIVITY);
     const DOCUMENTS: &str = "Landroid/provider/DocumentsContract;";
     const URI: &str = "(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;";
@@ -121,12 +126,18 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> O
             "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
         ) => SetDataType,
         (INTENT, "<init>", "(Landroid/content/Context;Ljava/lang/Class;)V") => Init,
-        (INTENT, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") => {
+        (
+            INTENT,
+            "putExtra",
+            "(Ljava/lang/String;Ljava/lang/CharSequence;)Landroid/content/Intent;",
+        )
+        | (INTENT, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") => {
             PutText
         }
         (INTENT, "putExtra", "(Ljava/lang/String;I)Landroid/content/Intent;") => PutInt,
         (INTENT, "putExtra", "(Ljava/lang/String;Z)Landroid/content/Intent;") => PutFlag,
-        (INTENT, "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;") => ReadText,
+        (INTENT, "getCharSequenceExtra", "(Ljava/lang/String;)Ljava/lang/CharSequence;")
+        | (INTENT, "getStringExtra", "(Ljava/lang/String;)Ljava/lang/String;") => ReadText,
         (INTENT, "getIntExtra", "(Ljava/lang/String;I)I") => ReadInt,
         (INTENT, "getBooleanExtra", "(Ljava/lang/String;Z)Z") => ReadFlag,
         (INTENT, "hasExtra", "(Ljava/lang/String;)Z") => Contains,

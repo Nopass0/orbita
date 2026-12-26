@@ -2,7 +2,7 @@
 //! carry a reference to a system service. No host clipboard is accessible.
 use super::*;
 
-const ARRAY_COUNT: usize = 32;
+pub(super) const ARRAY_COUNT: usize = 32;
 const ARGUMENTS: usize = 16;
 const OUTPUT_BYTES: usize = 1024;
 

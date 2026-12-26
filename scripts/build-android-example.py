@@ -42,6 +42,7 @@ EXAMPLES = {
     "charge": ("Charge", "ChargeActivity"),
     "fetch": ("Fetch", "FetchActivity"),
     "details": ("Details", "DetailsActivity"),
+    "envelope": ("Envelope", "EnvelopeActivity"),
     "relay": ("Relay", "NoteActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
@@ -68,6 +69,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
         classes = [source / f"{name}.java"]
+        if example == "envelope":
+            classes.append(source / "NoteActivity.java")
         if example == "pin":
             classes.append(source / "DetailActivity.java")
         if example == "web":
@@ -107,7 +110,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope"}
                        else [classes_dir / f"{name}.class"])
         secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
         # Both APKs share the very same sources and Android resources as
@@ -226,6 +229,8 @@ if __name__ == "__main__":
                          help="compile the HTTPS DownloadManager handoff example")
     samples.add_argument("--details", action="store_const", dest="example", const="details",
                          help="compile an Android URI and DownloadManager metadata sample")
+    samples.add_argument("--envelope", action="store_const", dest="example", const="envelope",
+                         help="compile a two-Activity example with scalar Bundle snapshots")
     samples.add_argument("--links", action="store_const", dest="example", const="links",
                          help="compile the ACTION_VIEW link and APK handoff example")
     samples.add_argument("--reader", action="store_const", dest="example", const="reader",
