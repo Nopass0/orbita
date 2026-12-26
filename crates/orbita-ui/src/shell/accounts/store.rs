@@ -455,6 +455,44 @@ impl Database {
     }
 }
 
+/// Validate a proposed local administrator for first boot without allocating
+/// a database or running the password hash. Reject characters the desktop
+/// input layer would silently skip and secrets it would truncate.
+pub fn accepts_owner(name: &str, value: &str, pin: bool) -> bool {
+    valid_name(name) && initial_secret(value, pin).is_some()
+}
+
+fn initial_secret(value: &str, pin: bool) -> Option<Secret> {
+    if value.len() > MAX_PASSWORD {
+        return None;
+    }
+    let mut secret = Secret::default();
+    for c in value.chars() {
+        secret.push(c, pin);
+    }
+    (secret.valid(pin) && secret.0.len() == value.len()).then_some(secret)
+}
+
+/// Build a fresh local account record for the installer. Use a fresh salt
+/// from a secure random source for each installation. This API grants no
+/// authority to replace an existing database or unlock a running desktop.
+/// Callers must erase the input buffer after use.
+pub fn provision_owner(
+    name: &str,
+    value: &str,
+    pin: bool,
+    salt: [u8; 16],
+) -> Option<Zeroizing<Vec<u8>>> {
+    if !valid_name(name) || salt == [0; 16] {
+        return None;
+    }
+    let secret = initial_secret(value, pin)?;
+    let answer = Task::new(secret, salt).run()?;
+    let mut db = Database::default();
+    let seed = Enrollment { salt, home: [0; 16] };
+    db.enroll(0, String::from(name), pin, seed, answer).then(|| db.encode())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -478,6 +516,36 @@ mod tests {
         };
         let answer = Answer(Zeroizing::new([n; 32]));
         assert!(db.enroll(0, String::from(name), false, seed, answer));
+    }
+
+    #[test]
+    fn setup_rejects_reserved_names_invalid_or_truncated_secrets_and_empty_salts() {
+        for name in ["", "SYSTEM", "Root", "../a", "а б", "-owner"] {
+            assert!(!accepts_owner(name, "123456", true));
+        }
+        for pin in ["12345", "123x456", "1234567890123", "１２３４５６", "123456\n"] {
+            assert!(!accepts_owner("user", pin, true));
+        }
+        for password in ["short", "        ", "abcdefgh\t", &"x".repeat(MAX_PASSWORD + 1)] {
+            assert!(!accepts_owner("user", password, false));
+        }
+        assert!(accepts_owner("Алиса", "ёж на прогулке", false));
+        assert!(provision_owner("alex", "314159", true, [0; 16]).is_none());
+    }
+
+    #[test]
+    fn setup_publishes_a_single_owner_verifiable_by_the_login_gate() {
+        let salt = [0x5b; 16];
+        let bytes = provision_owner("Alex", "314159", true, salt).unwrap();
+        assert!(!bytes.windows(6).any(|w| w == b"314159"));
+        let db = Database::decode(&bytes).unwrap();
+        assert_eq!(db.users.len(), 1);
+        let owner = &db.users[0];
+        assert!(owner.admin && owner.pin && owner.is_owner());
+        assert_eq!(owner.name, "Alex");
+        assert_eq!(owner.salt, salt);
+        assert!(owner.verifies(&Task::new(secret("314159"), salt).run().unwrap()));
+        assert!(!owner.verifies(&Task::new(secret("314150"), salt).run().unwrap()));
     }
 
     #[test]

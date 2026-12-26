@@ -1,7 +1,7 @@
 //! Local account enrollment and trusted sign-in screens. Only the desktop
 //! owns the authorization token. Applications request actions by name.
 mod store;
-pub use store::{Answer, Authority, Identity, MAX_STORE, Storage, Task};
+pub use store::{Answer, Authority, Identity, MAX_STORE, Storage, Task, accepts_owner, provision_owner};
 
 // Deferred input, rendering and command handling all share one controller.
 mod desktop;
