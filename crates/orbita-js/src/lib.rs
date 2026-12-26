@@ -10,6 +10,8 @@
 
 extern crate alloc;
 
+mod bundle;
+pub use bundle::{BUNDLE_BYTES, BUNDLE_THRESHOLD};
 mod canvas;
 pub use canvas::{CanvasCodec, CanvasFrame};
 mod debug;
@@ -32,7 +34,8 @@ use wasmi::{
 };
 use zeroize::Zeroize;
 
-/// Maximum size of one input or output, in UTF-8 bytes.
+/// Maximum size of a standard message or any output, in UTF-8 bytes.
+/// Larger external classic scripts use [Realm::start_bundle] exclusively.
 pub const MESSAGE_BYTES: usize = 512 * 1024;
 /// Initial randomness requested by QuickJS-NG for its hash keys and Math.random.
 /// Web Crypto never consumes this seed or the state used by Math.random.
@@ -103,6 +106,7 @@ struct Host {
     unix_ns: u64,
     monotonic_ns: u64,
     exchange: modules::Exchange,
+    bundle: Option<String>,
     debug: debug::Probes,
     style: Option<StyleTest>,
     canvas: canvas::Canvas,
@@ -197,6 +201,7 @@ fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     linker.func_wrap("orbita", "canvas", canvas::frame)?;
     linker.func_wrap("orbita", "request", modules::request)?;
     linker.func_wrap("orbita", "receive", modules::receive)?;
+    linker.func_wrap("orbita", "bundle", bundle::receive)?;
     linker.func_wrap("orbita", "should_pause", debug::should_pause)?;
     linker.func_wrap("orbita", "point", debug::point)?;
     Ok(linker)
@@ -218,6 +223,7 @@ fn compile() -> Option<Module> {
 }
 
 enum Pending {
+    Compiled,
     Fuel(TypedResumableCallOutOfFuel<i32>),
     Module(TypedResumableCallHostTrap<i32>),
     Statement(TypedResumableCallHostTrap<i32>),
@@ -233,6 +239,7 @@ pub struct Realm {
     output: TypedFunc<(), i32>,
     size: TypedFunc<(), i32>,
     pending: Option<Pending>,
+    compilation: Option<bundle::Budget>,
     remaining: u64,
     parse_left: u64,
     base_bytes: usize,
@@ -335,6 +342,7 @@ impl Realm {
                 unix_ns: 0,
                 monotonic_ns: 0,
                 exchange: Default::default(),
+                bundle: None,
                 debug: Default::default(),
                 style: None,
                 canvas: canvas::Canvas::default(),
@@ -381,6 +389,7 @@ impl Realm {
             output,
             size,
             pending: None,
+            compilation: None,
             remaining: 0,
             parse_left: 0,
             base_bytes: BASE_SOURCE_BYTES,
@@ -454,6 +463,11 @@ impl Realm {
         self.memory
             .write(&mut self.store, self.input, text.as_bytes())
             .map_err(|_| Error::Input)?;
+        let id = self.begin(text, mode, source);
+        self.step(Some((text.len() as i32, (mode as i32) | id)), unix_ms)
+    }
+
+    fn begin(&mut self, text: &str, mode: Mode, source: u16) -> i32 {
         match mode {
             Mode::Browser => self.startup_credit = Some(0),
             Mode::Value => self.startup_credit = None,
@@ -481,12 +495,11 @@ impl Realm {
         self.base_bytes = BASE_SOURCE_BYTES;
         self.allow_source(text.len());
         self.remaining += self.mount.take(mode, text);
-        let id = if self.script && source != 0 && self.store.data().debug.active() {
+        if self.script && source != 0 && self.store.data().debug.active() {
             i32::from(source) << 8
         } else {
             0
-        };
-        self.step(Some((text.len() as i32, (mode as i32) | id)), unix_ms)
+        }
     }
 
     /// Run at most one more slice. An endless loop, including a self-queuing
@@ -522,6 +535,9 @@ impl Realm {
             Some(input) => self.evaluate.call_resumable(&mut self.store, input),
             None => match self.pending.take().ok_or(Error::Idle)? {
                 Pending::Fuel(call) => call.resume(&mut self.store),
+                Pending::Compiled => self
+                    .evaluate
+                    .call_resumable(&mut self.store, (0, bundle::EXECUTE)),
                 Pending::Statement(call) => {
                     self.store.data_mut().debug.paused = None;
                     self.store.data_mut().debug.trace = None;
@@ -562,7 +578,16 @@ impl Realm {
             // with exhausted Wasm fuel, retire this realm permanently.
             return Poll::Ready(Err(Error::Timeout));
         }
-        if !matches!(status, 0 | 1) {
+        if status == bundle::READY {
+            let Some(budget) = self.compilation.take() else {
+                return Poll::Ready(Err(Error::Stopped));
+            };
+            self.remaining = budget.execution(self.remaining);
+            self.pending = Some(Pending::Compiled);
+            self.stopped = false;
+            return Poll::Pending;
+        }
+        if self.compilation.is_some() || !matches!(status, 0 | 1) {
             return Poll::Ready(Err(Error::Stopped));
         }
         // These two constant getters contain no page-controlled work.

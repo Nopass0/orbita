@@ -14,6 +14,10 @@ static const uint8_t bootstrap[] = {
 #include "browser.inc"
 };
 #define CAPACITY (512u * 1024u)
+#define BUNDLE_LIMIT (2u * 1024u * 1024u)
+#define COMPILE_BUNDLE 6
+#define EXECUTE_BUNDLE 7
+#define BUNDLE_READY 2
 static char message[CAPACITY + 1];
 
 // Native DOM staging sends [9, start, shapes, strings, records]. Only
@@ -95,6 +99,10 @@ static JSContext *context;
 // This callback belongs to the browser bootstrap in this Wasm heap.
 // Plain script-only realms never install or consult it.
 static JSValue finish_script;
+// Only the reactor creates this bytecode. It stays inside a single realm
+// and cannot be used by the page as an input or output channel.
+static JSValue compiled_script;
+static int have_compiled;
 static int have_browser;
 
 static const char *result;
@@ -116,6 +124,7 @@ void orbita_point(uint32_t source, uint32_t line, const void *rows, uint32_t cou
     debug_point(source, line, rows, count);
 }
 
+WEB(bundle) int read_bundle(char *dst, int length);
 WEB(web_random) int secure_random(uint8_t *dst, size_t length);
 
 static size_t random_budget;
@@ -378,7 +387,9 @@ static int interrupt(JSContext *ctx, void *opaque) {
 
 static int run(uint32_t length, int mode) {
     random_budget = WEB_RANDOM_BUDGET;
-    if (length > CAPACITY)
+    int bundle = (mode & 255) == COMPILE_BUNDLE;
+    if (length > (bundle ? BUNDLE_LIMIT : CAPACITY) ||
+        have_compiled != ((mode & 255) == EXECUTE_BUNDLE))
         return -1;
     if (!runtime) {
         runtime = JS_NewRuntime();
@@ -393,13 +404,39 @@ static int run(uint32_t length, int mode) {
     if (result) JS_FreeCString(context, result);
     result = NULL;
     result_len = 0;
-    message[length] = 0;
+    if (!bundle) message[length] = 0;
     orbita_source = (uint32_t)mode >> 8;
     mode &= 255;
     orbita_buffer = orbita_source && (mode == 0 || mode == 2) ? (const uint8_t *)message : NULL;
     int return_value = mode & 1;
     JSValue value;
-    if (mode == 5) {
+    if (bundle) {
+        // The fixed DOM mailbox remains 512 KiB. Allocate temporary
+        // source space within this reactor's existing linear memory cap.
+        char *code = malloc((size_t)length + 1);
+        if (!code) return -1;
+        if (read_bundle(code, length) != (int)length) {
+            free(code);
+            return -1;
+        }
+        code[length] = 0;
+        orbita_buffer = orbita_source ? (const uint8_t *)code : NULL;
+        compiled_script = JS_Eval(context, code, length, script_url,
+                                   JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY);
+        orbita_buffer = NULL;
+        free(code);
+        have_compiled = 1;
+        // A separate host call will charge execution against runtime fuel.
+        // Syntax errors use the normal finishScript and exception path.
+        return BUNDLE_READY;
+    } else if (mode == EXECUTE_BUNDLE) {
+        mode = 0;
+        return_value = 0;
+        have_compiled = 0;
+        value = compiled_script;
+        compiled_script = JS_UNDEFINED;
+        if (!JS_IsException(value)) value = JS_EvalFunction(context, value);
+    } else if (mode == 5) {
         if (length > URL_MAX_BYTES) return -1;
         if (length) memcpy(script_url, message, length + 1);
         else strcpy(script_url, "page.js");
