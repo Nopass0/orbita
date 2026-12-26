@@ -474,6 +474,21 @@ def check_theatre(tap, key, server, command, capture, serial, base, swipe):
     print("BROWSER_THEATRE_PASS MessageChannel, fullscreen and return with one movie", flush=True)
 
 
+def check_pypi(server, command, capture, serial, base):
+    """Exercise the real transport, parser, CSS and rasterizer, without active content."""
+    command(base + "/project/requests/")
+    for route in server.sources:
+        wait_for(server, route, serial, timeout=180)
+    gui["wait_for_gui_cycles"](serial, 4, timeout=180)
+    rendered = capture("pypi")
+    require_area(rendered, (0, 109, 173), 6000)
+    if sorted(server.seen) != sorted(server.sources):
+        raise RuntimeError(f"unexpected requests during static replay {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("BROWSER_PYPI_PASS static Requests page with four CSS resources, no images or JS")
+
+
 def check_sources(key, server, command, capture, serial, base):
     """A fresh page runs once, stops before a second fetch and resumes exactly once."""
     def press(*keys):
@@ -781,6 +796,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     if server.bundle:
         check_bundle(tap, server, command, capture, serial, base)
         return
+    if getattr(server, "pypi", False):
+        check_pypi(server, command, capture, serial, base)
+        return
     if getattr(server, "theatre", False):
         check_theatre(tap, key, server, command, capture, serial, base, handset.swipe if portrait else None)
         return
@@ -987,6 +1005,7 @@ def main():
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
     scenario.add_argument("--bundle", action="store_true", help="test Webpack dynamic chunk loading")
+    scenario.add_argument("--pypi", action="store_true", help="opt in to a static replay of PyPI Requests")
     scenario.add_argument("--theatre", action="store_true", help="test native video fullscreen and MessageChannel")
     scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
@@ -1009,6 +1028,10 @@ def main():
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect, args.bundle)
+        server.pypi = args.pypi
+        if args.pypi:
+            collector = runpy.run_path(str(Path(__file__).with_name("web-compat.py")))
+            server.sources = collector["pypi_sources"](args.phone)
         server.theatre = args.theatre
         if server.theatre:
             server.sources = {
@@ -1040,7 +1063,7 @@ def main():
         worker.start()
         try:
             run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),
-                network=True, portrait=args.phone)
+                seed="seed-web-static" if args.pypi else None, network=True, portrait=args.phone)
         finally:
             server.shutdown()
             worker.join(timeout=5)

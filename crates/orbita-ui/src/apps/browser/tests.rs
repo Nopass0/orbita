@@ -103,6 +103,18 @@ fn static_markup_and_styles_are_decoded_without_active_content() {
 }
 
 #[test]
+fn dense_inline_documents_preserve_links_and_keep_separate_paragraph_and_box_bounds() {
+    let content = "<p>See <a href='/guide'>details</a></p>".repeat(1150);
+    let doc = Document::html(&content, true).unwrap();
+    assert_eq!(doc.spans.len(), 2300);
+    assert_eq!(doc.links.len(), 1150);
+    assert!(matches!(
+        Document::html(&"<div></div>".repeat(6200), true),
+        Err(Problem::Limit)
+    ));
+}
+
+#[test]
 fn malformed_and_excessive_documents_are_bounded() {
     assert!(matches!(
         Document::html(&"<div>".repeat(49), true),

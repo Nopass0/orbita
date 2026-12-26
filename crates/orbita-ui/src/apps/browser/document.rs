@@ -13,8 +13,12 @@ use crate::{gfx::Paint, tokens::text};
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 use taffy::prelude::{Display, Style, length, percent};
 
-const SPANS: usize = 2048;
-const BOXES: usize = 4096;
+// A paragraph and a styled fragment within one paragraph have very
+// different layout costs. Keep the paragraph cap, but allow fragmented
+// inline links, generated icons and highlighted words their own budget.
+const PARAGRAPHS: usize = 2048;
+const INLINE_SPANS: usize = 2048;
+const BOXES: usize = 6144;
 
 pub(super) struct Span {
     pub content: String,
@@ -134,6 +138,16 @@ impl Document {
         if self.tree.nodes.is_empty() || self.boxes.is_empty() {
             return;
         }
+        // A cold page can remain around for the lifetime of the window.
+        // Release geometric growth headroom without dropping DOM identity,
+        // form values, script state or cached media. Do not pay this cost
+        // in the parser or when switching among the three recent tabs.
+        self.tree.nodes.shrink_to_fit();
+        for node in &mut self.tree.nodes {
+            if node.attrs.capacity() > node.attrs.len() {
+                node.attrs.shrink_to_fit();
+            }
+        }
         self.boxes = Vec::new();
         self.links = Vec::new();
         self.animations.clear();
@@ -183,6 +197,7 @@ impl Document {
         self.backgrounds = Default::default();
         self.backgrounds.pending = true;
         let mut out = Output {
+            continuations: 0,
             spans: &mut self.spans,
             animations: &mut self.animations,
             links: &mut self.links,
@@ -215,6 +230,7 @@ struct Frame {
 }
 
 struct Output<'a> {
+    continuations: usize,
     spans: &'a mut Vec<Span>,
     animations: &'a mut BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
     links: &'a mut Vec<String>,
@@ -227,6 +243,13 @@ impl Output<'_> {
         let at = self.boxes.len();
         if at >= BOXES {
             return Err(Problem::Limit);
+        }
+        // Geometric Vec growth at 4096 would leave up to 4095 unused
+        // copies of a layout style in a retained tab.
+        if at >= 4096 && self.boxes.capacity() == at {
+            self.boxes
+                .try_reserve_exact((BOXES - at).min(1024))
+                .map_err(|_| Problem::Limit)?;
         }
         item.end = at + 1;
         self.boxes.push(item);
@@ -296,7 +319,10 @@ impl Output<'_> {
             }
             _ => {}
         }
-        if self.spans.len() >= SPANS {
+        if continued && self.continuations < INLINE_SPANS {
+            self.continuations += 1;
+        }
+        if self.spans.len() >= PARAGRAPHS + self.continuations {
             return Err(Problem::Limit);
         }
         let first = self.spans.len();

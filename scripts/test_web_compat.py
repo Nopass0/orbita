@@ -3,6 +3,7 @@ import runpy
 import unittest
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urljoin
 
 compat = runpy.run_path(str(Path(__file__).with_name("web-compat.py")))
 BASE = "https://www.youtube.com/"
@@ -36,6 +37,46 @@ class Collector(unittest.TestCase):
                     "//www.youtube.com.other.com/style.css", "data:,x.css", "plain.css?x",
                     "index.m3u8", "video.webm", "path%3f.css", "x.css\n", "x" * 2200 + ".css"):
             self.assertIsNone(style(ref), ref)
+
+    def test_developer_pages_are_selected_explicitly_and_quarantined_by_profile(self):
+        self.assertEqual(compat["PAIRS"]["both"], ("youtube", "twitch"))
+        for name, expected in (("github", "https://github.com/rust-lang/rust"),
+                               ("pypi", "https://pypi.org/project/requests/"),
+                               ("crates", "https://crates.io/")):
+            calls = []
+
+            def receive(url, mobile, mime, origin=None):
+                calls.append((url, mobile, mime, origin))
+                return (b'<link rel="stylesheet" href="/one.css">'
+                        b'<link rel="stylesheet" href="https://www.youtube.com/other.css">'
+                        b'<script src="/skip.js"></script>')
+
+            with mock.patch.dict(compat["page"].__globals__, {"get": receive}):
+                self.assertEqual(len(list(compat["page"](name, True))), 2)
+            self.assertEqual(calls[0], (expected, True, "text/html", None))
+            self.assertEqual(calls[1], (urljoin(expected, "/one.css"), True, "text/css", None))
+
+    def test_replay_requires_original_relative_assets_and_four_stylesheets(self):
+        def collect(html, css):
+            def response(url, mobile, mime, origin=None):
+                return html if mime == "text/html" else css
+
+            with mock.patch.dict(compat["page"].__globals__, {"get": response}):
+                return compat["pypi_sources"](True)
+
+        body = b"".join(f'<link rel="stylesheet" href="/static/css/{n}.css">'.encode()
+                        for n in range(4))
+        original = body + b'<script src="unused.js"></script>'
+        assets = collect(original, b"main{color:blue}")
+        self.assertEqual(len(assets), 5)
+        self.assertEqual(assets["/project/requests/"][1], original)
+        self.assertEqual(assets["/static/css/2.css"][1], b"main{color:blue}")
+        for document, sheet in ((b"<base href='/outside/'>" + body, b""),
+                                (body.replace(b"0.css", b"1.css"), b""),
+                                (body.replace(b"/static/", b"https://pypi.org/static/"), b""),
+                                (body, b'@import "more.css"')):
+            with self.assertRaises(RuntimeError):
+                collect(document, sheet)
 
     def test_reject_redirect_and_cors_and_non_stylesheets_before_body(self):
         self.assertIsNone(compat["NoRedirect"]().redirect_request())

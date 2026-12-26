@@ -50,6 +50,22 @@ fn main() {
     }
     assert!(args.next().is_none(), "unexpected argument");
     match action.as_str() {
+        "seed-web-static" => {
+            // This disk exists only for an opt-in static replay. Profile
+            // version 6, 100% zoom, CSS on. No scripts, external resources,
+            // images, persisted history or address suggestions.
+            let mut image = Image(
+                OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()
+            );
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            let prefs = [6, 100, 1, 0, 0, 0, 0];
+            let file = "/home/user/.orbita-browser";
+            assert!(fs.write_file(&mut image, file, &prefs));
+            assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(prefs.as_slice()));
+            image.0.sync_all().unwrap();
+        }
         "seed-web-crypto" => {
             let mut image = Image(
                 OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap()

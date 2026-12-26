@@ -129,6 +129,25 @@ impl BrowserApp {
             tab.session.hidden = self.hidden || self.overview || index != self.active;
             tab.session.cold = self.hidden || !self.recent.contains(&Some(tab.slot));
             let had = tab.pending.is_some();
+            // Parked static documents have no wakeup of their own. Once
+            // their layout is gone, skip rebuilding the per-request client
+            // and ticking an empty resource queue on every desktop frame.
+            // Settings, navigation, live media and pending work always win.
+            if tab.session.cold
+                && tab.session.hidden
+                && !had
+                && tab.retune.is_none()
+                && !tab.session.enabled
+                && tab.document.boxes.is_empty()
+                && !tab.resources.busy()
+                && tab.resources.live_key().is_none()
+                && tab
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| s.kind == super::Media::Html)
+            {
+                continue;
+            }
             updated |= tab.poll(sys);
             if tab.session.cold
                 && tab.session.hidden
@@ -832,6 +851,65 @@ mod tests {
         press(&mut app, Key::Char('w'), true, false);
         assert!(app.closed.is_empty());
         assert_eq!(app.tabs.len(), 1);
+    }
+
+    #[test]
+    fn cold_static_tabs_release_spare_dom_slots_and_restore_without_network() {
+        extern crate std;
+        use super::super::{css, dom};
+        use core::mem::size_of;
+
+        // A reproducible lower bound on the retained allocation. Do not
+        // count string payloads, allocator metadata or process-wide RSS.
+        fn slots(tab: &Tab) -> usize {
+            let nodes = &tab.document.tree.nodes;
+            let attrs = nodes.iter().map(|n| n.attrs.capacity()).sum::<usize>();
+            nodes.capacity() * size_of::<dom::Node>()
+                + attrs * size_of::<(alloc::string::String, alloc::string::String)>()
+        }
+
+        let mut sys = system();
+        let mut browser = BrowserApp::new(None, &mut sys);
+        let body = "<article class='entry'><a href='/next'>Next</a></article>".repeat(100);
+        for i in 0..MAX_TABS {
+            if i != 0 {
+                assert!(browser.add());
+            }
+            let tab = &mut browser.tabs[i];
+            tab.target(alloc::format!("https://example.test/page-{i}"));
+            tab.accept(body.as_bytes().to_vec(), "text/html").unwrap();
+            tab.scroll = i as f32 * 19.;
+        }
+        let before = browser.tabs.iter().map(slots).sum::<usize>();
+        browser.poll(&mut sys);
+        let after = browser.tabs.iter().map(slots).sum::<usize>();
+        std::println!("COLD_DOM tabs={MAX_TABS} warm={WARM} before={before} after={after}");
+        assert!(after < before);
+        for (i, tab) in browser.tabs.iter().enumerate() {
+            assert_eq!(tab.document.boxes.is_empty(), i < MAX_TABS - WARM);
+        }
+        for _ in 0..10 {
+            assert!(!browser.poll(&mut sys));
+        }
+
+        // A global stylesheet setting must wake even the oldest tab.
+        let old = &mut browser.tabs[0];
+        let mut prefs = old.prefs;
+        prefs.css = false;
+        old.apply_preferences(prefs);
+        assert!(browser.poll(&mut sys));
+        assert!(browser.tabs[0].retune.is_none());
+        for i in 0..MAX_TABS {
+            browser.select(i);
+            browser.poll(&mut sys);
+            let tab = &mut browser.tabs[i];
+            tab.document.prepare(css::Viewport::default()).unwrap();
+            assert_eq!(tab.document.links.len(), 100);
+            assert_eq!(tab.document.links[99], "/next");
+            assert_eq!(tab.scroll, i as f32 * 19.);
+            assert_eq!(tab.url(), alloc::format!("https://example.test/page-{i}"));
+        }
+        assert_eq!(sys.ticket, 0);
     }
 
     #[test]

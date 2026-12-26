@@ -8,7 +8,12 @@ use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 mod delta;
 pub(super) use delta::Edits;
 
-pub(super) const NODES: usize = 8_192;
+// Newlines between indented tags often account for half the original
+// DOM. Preserve them for CSS preformatted content, childNodes and JS,
+// without increasing the element, selector or attribute budgets.
+const CONTENT_NODES: usize = 8_192;
+const INDENT_NODES: usize = 4_096;
+pub(super) const NODES: usize = CONTENT_NODES + INDENT_NODES;
 const DEPTH: usize = 48;
 const ATTRS: usize = 64;
 const TOTAL_ATTRS: usize = 16_384;
@@ -331,6 +336,7 @@ struct Builder {
     tree: Tree,
     stack: Vec<usize>,
     attributes: usize,
+    indentation: usize,
     bytes: usize,
 }
 
@@ -340,6 +346,7 @@ impl Builder {
             tree: Tree::default(),
             stack: Vec::new(),
             attributes: 0,
+            indentation: 0,
             bytes: 0,
         }
     }
@@ -361,7 +368,18 @@ impl Builder {
         let nodes = &mut self.tree.nodes;
         let id = nodes.len();
         self.bytes += node.text.len();
-        if id == NODES || self.bytes > MAX_DOCUMENT || (open && self.stack.len() >= DEPTH + 2) {
+        if self.indentation < INDENT_NODES
+            && node.tag == "#text"
+            && node.attrs.is_empty()
+            && node.text.contains(['\n', '\r'])
+            && node.text.bytes().all(|ch| ch.is_ascii_whitespace())
+        {
+            self.indentation += 1;
+        }
+        if id >= CONTENT_NODES + self.indentation
+            || self.bytes > MAX_DOCUMENT
+            || (open && self.stack.len() >= DEPTH + 2)
+        {
             return Err(Problem::Limit);
         }
         if let Some(&parent) = self.stack.last() {
@@ -380,6 +398,12 @@ impl Builder {
         }
         node.end = id + 1;
         let attrs = core::mem::take(&mut node.attrs);
+        // Avoid a geometric jump to 16K slots for one extra text node.
+        if id == CONTENT_NODES && nodes.capacity() == id {
+            nodes
+                .try_reserve_exact(INDENT_NODES)
+                .map_err(|_| Problem::Limit)?;
+        }
         nodes.push(node);
         if open {
             self.stack.push(id);
@@ -791,6 +815,22 @@ impl Tree {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indentation_uses_bounded_extra_slots_without_changing_visible_or_script_content() {
+        let input = "<i></i>\n  ".repeat(5_500);
+        let tree = Tree::parse(&input).unwrap();
+        assert_eq!(tree.nodes.len(), 11_003);
+        assert_eq!(tree.nodes[4].text, "\n  ");
+        assert_eq!(tree.nodes[tree.body].elements, 5_500);
+        for filler in [
+            "<i></i>\n  ".repeat(6_200),
+            "<i></i>x".repeat(4_200),
+            "<i></i> ".repeat(4_200),
+        ] {
+            assert!(matches!(Tree::parse(&filler), Err(Problem::Limit)));
+        }
+    }
 
     #[test]
     fn implied_head_body_ends_entities_and_sibling_positions() {

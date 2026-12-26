@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise native static layout on a fixture or opt-in public home pages.
+"""Exercise native static layout on a fixture or opt-in public pages.
 
-Public mode requests only the service homepage and up to four stylesheet
+Public mode requests only the named entry page and up to four stylesheet
 links. No redirects, cookies, logins, artwork, JS, player, video or sound.
 Files are temporary and are never executable. HTTP failures are errors,
 not a reason to substitute a fixture or a different proxy.
@@ -21,7 +21,13 @@ LOCAL = ROOT / "scripts/fixtures/web"
 TARGETS = {
     "youtube": ("www.youtube.com", "m.youtube.com", "www.ytimg.com"),
     "twitch": ("www.twitch.tv", "m.twitch.tv", "static.twitchcdn.net"),
+    "github": ("github.com", "github.com", "github.githubassets.com"),
+    "pypi": ("pypi.org", "pypi.org"),
+    "crates": ("crates.io", "crates.io"),
 }
+ENTRY = {"github": "/rust-lang/rust", "pypi": "/project/requests/"}
+# Retain the original media pair. An unavailable host never gets a fallback.
+PAIRS = {"both": ("youtube", "twitch"), "developer": ("github", "pypi", "crates")}
 TEST = "apps::browser::integration::compat::static_replay"
 CAP = 2 * 1024 * 1024
 
@@ -99,7 +105,7 @@ def page(name, mobile):
         return
     hosts = TARGETS[name]
     origin = "https://" + hosts[int(mobile)]
-    base = origin + "/"
+    base = origin + ENTRY.get(name, "/")
     html = get(base, mobile, "text/html")
     yield base, html
     links = Links()
@@ -110,10 +116,32 @@ def page(name, mobile):
         if url and url not in attempted:
             attempted.add(url)
             try:
-                cors = None if url.startswith(base) else origin
+                cors = None if url.startswith(origin + "/") else origin
                 yield url, get(url, mobile, "text/css", cors)
             except (ValueError, OSError) as exc:
                 print(f"  stylesheet unavailable: {exception_text(exc)}")
+
+
+def pypi_sources(phone):
+    """Keep original HTML and CSS bytes. Only same-origin relative links may map to the guest."""
+    files = list(page("pypi", phone))
+    url, html = files[0]
+    if url != "https://pypi.org/project/requests/" or b"<base" in html.lower():
+        raise RuntimeError("expected Requests without a base URL override")
+    links = Links()
+    links.feed(html.decode("utf-8"))
+    # Avoid quietly painting an unstyled document if the upstream site or
+    # policy changes. Neither the HTML nor the sheets are written to disk.
+    if len(files) != 5 or len(links.hrefs) != 4:
+        raise RuntimeError("expected four public stylesheets from pypi.org")
+    sources = {"/project/requests/": ("text/html; charset=utf-8", html)}
+    for link, (address, css) in zip(links.hrefs, files[1:]):
+        if (not link.startswith("/static/css/") or address != "https://pypi.org" + link
+                or b"@import" in css.lower()):
+            raise RuntimeError("stylesheet is not a self-contained relative PyPI asset")
+        sources[link] = ("text/css", css)
+    print(f"Collected {len(html)} HTML bytes and {sum(len(item[1]) for item in files[1:])} CSS bytes")
+    return sources
 
 
 def exception_text(exc):
@@ -149,11 +177,11 @@ def replay(name, mobile, binary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--public", choices=("youtube", "twitch", "both"),
+    parser.add_argument("--public", choices=(*TARGETS, *PAIRS),
                         help="opt in to public HTTPS using the configured network")
     parser.add_argument("--binary", type=Path, help="existing orbita-ui test executable")
     args = parser.parse_args()
-    targets = list(TARGETS) if args.public == "both" else [args.public or "fixture"]
+    targets = PAIRS.get(args.public, (args.public or "fixture",))
     passed = True
     for name in targets:
         for mobile in ((False, True) if args.public else (False,)):
