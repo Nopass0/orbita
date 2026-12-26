@@ -75,9 +75,36 @@ pub(super) fn prior(fs: &MemoryVolume, id: &str) -> Result<Option<String>> {
     Ok(Some(name))
 }
 
+// Keep user data only on an exact same-certificate upgrade. Do not
+// overwrite a stale or unrelated record, even if it has the right name.
+pub(super) fn migration(
+    fs: &MemoryVolume,
+    id: &str,
+    previous: Option<[u8; 32]>,
+    next: Option<[u8; 32]>,
+) -> Result<Option<(String, Arc<Vec<u8>>)>> {
+    let name = path(id)?;
+    let Some(saved) = record(fs, &name)? else {
+        return Ok(None);
+    };
+    let (Some(previous), Some(next)) = (previous, next) else {
+        return Err(Error::Changed);
+    };
+    let raw = read(fs, saved)?;
+    decode(raw, id, Some(previous))?;
+    let offset = MAGIC.len() + 1 + id.len();
+    let mut bytes = raw.to_vec();
+    bytes
+        .get_mut(offset..offset + next.len())
+        .ok_or(Error::Storage)?
+        .copy_from_slice(&next);
+    Ok(Some((name, Arc::new(bytes))))
+}
+
 /// Bind a private state snapshot only after the explicit launch decision.
 /// The SHA-256 here identifies the entire reviewed APK, not its publisher.
 pub fn preferences(fs: &MemoryVolume, p: &Package) -> Result<Preferences> {
+    p.installable()?;
     current(fs, p)?;
     let Some(fingerprint) = p.fingerprint else {
         return Ok(Preferences::default());

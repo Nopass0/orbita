@@ -12,6 +12,11 @@ storage = ["dep:orbita-fs"]
 [dependencies]
 adler2 = { version = "2", default-features = false }
 orbita-zip = { path = "../orbita-zip" }
+# Parse the signer certificate with WebPKI, then verify using RustCrypto.
+# These versions also serve Orbita's no_std TLS stack.
+rsa = { version = "0.9.10", default-features = false, features = ["sha2"] }
+rustls-pki-types = { version = "1.16.0", default-features = false, features = ["alloc"] }
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["alloc"] }
 # The DEX header requires SHA-1 as a file integrity checksum.
 sha1 = { version = "0.10.6", default-features = false, features = ["force-soft"] }
 orbita-fs = { path = "../orbita-fs", optional = true }

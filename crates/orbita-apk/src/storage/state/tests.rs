@@ -96,8 +96,8 @@ fn android_pending_preferences_fail_on_switch_replacement_or_another_writer() {
     fs.replace_file_path(DEST, &changed).unwrap();
     assert_eq!(save_preferences(&mut fs, &mut old), Err(Error::Changed));
     let other = Package::inspect(changed).unwrap();
-    assert_eq!(preferences(&fs, &other).err(), Some(Error::Changed));
-    assert_eq!(other.launch_with(snapshot).err(), Some(Error::Changed));
+    assert_eq!(preferences(&fs, &other).err(), Some(Error::SignerInvalid));
+    assert_eq!(other.launch_with(snapshot).err(), Some(Error::SignerInvalid));
     fs.remove_path(DEST).unwrap();
     install(&mut fs, &package()).unwrap();
     assert_eq!(open(&fs).views()[0].text, "Choose a stop");

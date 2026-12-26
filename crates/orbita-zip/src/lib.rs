@@ -67,6 +67,18 @@ pub struct Header {
 /// Validated ZIP32 directory referencing immutable, untrusted input.
 pub struct Archive<'a>(BTreeMap<&'a str, Entry<'a>>);
 
+/// Checked ZIP32 boundaries for an outer package signature. All offsets
+/// refer to the exact slice passed to [Archive::open_with_layout].
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    /// Exclusive end of the final local record, including its descriptor.
+    pub records_end: usize,
+    /// Start of the central directory.
+    pub central: usize,
+    /// Start of the End of Central Directory record, including its comment.
+    pub eocd: usize,
+}
+
 /// Read-only directory of a local archive. This has a separate size policy
 /// from executable packages. No member is copied when indexing the file.
 pub struct Index<'a> {
@@ -76,7 +88,7 @@ pub struct Index<'a> {
 impl<'a> Index<'a> {
     /// Validate the same names, offsets, bounds and headers as Archive.
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
-        let archive = Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024)?;
+        let (archive, _) = Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024)?;
         Ok(Self { archive })
     }
 
@@ -109,10 +121,15 @@ impl<'a> Index<'a> {
 impl<'a> Archive<'a> {
     /// Validate local and central headers, file ranges, metadata and names.
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
+        Self::open_with_layout(bytes).map(|(archive, _)| archive)
+    }
+
+    /// Return the same validated archive and its checked ZIP boundaries.
+    pub fn open_with_layout(bytes: &'a [u8]) -> Result<(Self, Layout)> {
         Self::checked(bytes, MAX_ARCHIVE, 24 * 1024 * 1024)
     }
 
-    fn checked(bytes: &'a [u8], file_limit: usize, total_limit: usize) -> Result<Self> {
+    fn checked(bytes: &'a [u8], file_limit: usize, total_limit: usize) -> Result<(Self, Layout)> {
         if bytes.len() > file_limit {
             return Err(Error::Limit);
         }
@@ -221,7 +238,12 @@ impl<'a> Archive<'a> {
         if pos != end || ranges.windows(2).any(|r| r[0].1 > r[1].0) {
             return Err(Bad);
         }
-        Ok(Self(files))
+        let layout = Layout {
+            records_end: ranges.last().ok_or(Bad)?.1,
+            central,
+            eocd: end,
+        };
+        Ok((Self(files), layout))
     }
 
     /// Enumerate UTF-8 names with no implicit extraction or I/O.

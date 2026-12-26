@@ -9,6 +9,18 @@ mod split;
 
 const COUNTER: &[u8] = include_bytes!("../tests/counter/Counter.apk");
 
+// Unit tests repack portions of our signed fixtures to exercise DEX
+// permutations. The public APK launcher must reject these unsigned ZIPs.
+// Exercise the internal interpreter separately from the trust boundary.
+fn fixture_activity(package: Package) -> Activity {
+    if package.signature() == Signature::NoV2 {
+        assert_eq!(package.installable(), Err(Error::SignerUnsupported));
+        Activity::new(package.program.unwrap(), Preferences::default()).unwrap()
+    } else {
+        package.launch().unwrap()
+    }
+}
+
 #[test]
 fn run_aapt2_and_d8_counter_through_both_click_branches() {
     let package = Package::inspect(COUNTER.to_vec()).unwrap();
@@ -91,7 +103,9 @@ fn native_and_duplicate_dex_metadata_remain_readable_but_do_not_execute() {
     ];
     let mut files = main.to_vec();
     let plain = Package::inspect(zip(&files)).unwrap();
-    assert_eq!(plain.launch().unwrap().views()[1].text, "20");
+    assert_eq!(plain.launch().err(), Some(Error::SignerUnsupported));
+    let plain = Package::inspect(zip(&files)).unwrap();
+    assert_eq!(fixture_activity(plain).views()[1].text, "20");
     files.push(("classes2.dex", &dex));
     let split = Package::inspect(zip(&files)).unwrap();
     assert_eq!(split.info().dex_files, 2);
@@ -270,6 +284,75 @@ mod stored {
         );
     }
 
+    const JOT1: &[u8] = include_bytes!("../tests/jot/Jot-v1.apk");
+    const JOT2: &[u8] = include_bytes!("../tests/jot/Jot-v2.apk");
+    const OTHER_JOT: &[u8] = include_bytes!("../tests/jot/Jot.apk");
+
+    fn jot(bytes: &[u8]) -> Package {
+        Package::inspect(bytes.to_vec()).unwrap()
+    }
+
+    #[test]
+    fn authenticated_update_preserves_only_the_matching_profile_preferences() {
+        let mut fs = volume();
+        let path = installed_path("dev.orbita.jot").unwrap();
+        let old = jot(JOT1);
+        storage::install(&mut fs, &old).unwrap();
+        let prefs = storage::preferences(&fs, &old).unwrap();
+        let mut running = old.launch_with(prefs).unwrap();
+        running.replace_text(1, "Река 🌿").unwrap();
+        running.click(2).unwrap();
+        running.click(2).unwrap();
+        storage::save_preferences(&mut fs, &mut running).unwrap();
+
+        let mut next = jot(JOT2);
+        let installed = Package::inspect_snapshot(storage::snapshot(&fs, &path).unwrap()).unwrap();
+        next.prepare_update(installed).unwrap();
+        assert_eq!(next.update_from(), Some(1));
+        assert_eq!(next.info().long_version_code(), 2);
+        assert_eq!(storage::install(&mut fs, &next), Err(Error::Changed));
+        assert_eq!(fs.read_file_path(&path).unwrap(), JOT1);
+        storage::apply(&mut fs, Operation::Update, &next).unwrap();
+        assert_eq!(fs.read_file_path(&path).unwrap(), JOT2);
+        assert_eq!(storage::update(&mut fs, &next), Err(Error::Changed));
+        running.replace_text(1, "late").unwrap();
+        running.click(2).unwrap();
+        running.click(2).unwrap();
+        assert_eq!(storage::save_preferences(&mut fs, &mut running), Err(Error::Changed));
+        next.finish_update();
+        assert_eq!(next.update_from(), None);
+        let prefs = storage::preferences(&fs, &next).unwrap();
+        let app = next.launch_with(prefs).unwrap();
+        assert_eq!(app.views()[1].text, "Река 🌿");
+    }
+
+    #[test]
+    fn updates_reject_signer_change_wrong_id_replay_downgrade_and_stale_file() {
+        let mut fs = volume();
+        let path = installed_path("dev.orbita.jot").unwrap();
+        let old = jot(JOT1);
+        storage::install(&mut fs, &old).unwrap();
+        let mut next = jot(JOT2);
+        assert_eq!(storage::update(&mut fs, &next), Err(Error::Changed));
+        assert_eq!(next.prepare_update(jot(OTHER_JOT)), Err(Error::SignerChanged));
+        assert_eq!(next.prepare_update(jot(COUNTER)), Err(Error::Changed));
+        assert_eq!(next.prepare_update(jot(JOT2)), Err(Error::VersionNotNewer));
+        assert_eq!(jot(JOT1).prepare_update(jot(JOT2)), Err(Error::VersionNotNewer));
+        let mut changed = JOT1.to_vec();
+        changed[10] ^= 1;
+        assert_eq!(next.prepare_update(jot(&changed)), Err(Error::SignerInvalid));
+        assert_eq!(next.update_from(), None);
+        assert_eq!(storage::install(&mut fs, &jot(&changed)), Err(Error::SignerInvalid));
+
+        next.prepare_update(old).unwrap();
+        fs.replace_file_path(&path, JOT1).unwrap();
+        assert_eq!(storage::update(&mut fs, &next), Err(Error::Changed));
+        assert_eq!(fs.read_file_path(&path).unwrap(), JOT1);
+        fs.replace_file_path(&path, OTHER_JOT).unwrap();
+        assert_eq!(storage::update(&mut fs, &next), Err(Error::Changed));
+        assert_eq!(fs.read_file_path(&path).unwrap(), OTHER_JOT);
+    }
+
     #[test]
     fn local_snapshots_install_once_check_staleness_and_follow_profile_changes() {
         let mut fs = volume();
@@ -430,7 +513,7 @@ fn unsupported_resources_keep_metadata_and_cannot_inflate() {
         assert_eq!(pkg.compatible(), Err(Error::Resources));
         assert!(matches!(pkg.launch(), Err(Error::Resources)));
     };
-    assert_eq!(inspect(&table, &layout).launch().unwrap().views().len(), 21);
+    assert_eq!(fixture_activity(inspect(&table, &layout)).views().len(), 21);
     let mut other = table.clone();
     replace_bytes(&mut other, b"res/layout/main.xml", b"res/layout/../x.xml");
     reject(&other, &layout);

@@ -13,12 +13,14 @@ mod dex;
 mod headers;
 mod manifest;
 mod resources;
+mod signature;
 #[cfg(feature = "storage")]
 pub mod storage;
 mod xml;
 
 pub use activity::{Activity, MAX_DROP_BYTES, Preferences, TextInput, Toast, View, Widget};
 pub use headers::Diagnostic;
+pub use signature::Signature;
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
@@ -52,6 +54,8 @@ pub fn download_candidate(bytes: &[u8]) -> bool {
 pub enum Operation {
     /// Store the user-confirmed APK under its canonical ID.
     Install,
+    /// Replace a verified installed version after explicit review of an upgrade.
+    Update,
     /// Check the on-disk copy before launch or removal.
     Check,
     /// Delete the explicitly confirmed, unchanged installation.
@@ -89,6 +93,14 @@ pub enum Error {
     Framework,
     /// Unimplemented Dalvik instruction.
     Opcode,
+    /// No supported v2 signer was present.
+    SignerUnsupported,
+    /// The signed contents, certificate or signature did not match.
+    SignerInvalid,
+    /// The update did not have the same verified certificate as the installed app.
+    SignerChanged,
+    /// An update requires a strictly newer Android version code.
+    VersionNotNewer,
     /// A type, view hierarchy or state was invalid during execution.
     State,
     /// A step, memory or invocation budget was exhausted.
@@ -120,6 +132,19 @@ impl Error {
             Self::Limit => (
                 "Превышен лимит размера APK или ресурса",
                 "APK or resource exceeds a size limit",
+            ),
+            Self::SignerUnsupported => (
+                "Требуется поддерживаемая подпись APK v2",
+                "Supported APK v2 signature required",
+            ),
+            Self::SignerInvalid => ("Подпись APK не совпадает", "APK signature invalid"),
+            Self::SignerChanged => (
+                "Другой сертификат приложения",
+                "Different signing certificate",
+            ),
+            Self::VersionNotNewer => (
+                "Уже установлена эта или более новая версия",
+                "Same or newer version installed",
             ),
             Self::Archive => ("Неподдерживаемый архив APK", "Unsupported APK archive"),
             Self::Integrity => ("Не совпала контрольная сумма", "Integrity check failed"),
@@ -212,6 +237,8 @@ pub struct Info {
     pub version: String,
     /// Manifest versionCode.
     pub version_code: u32,
+    /// Upper 32 bits of the Android version code, defaulting to zero.
+    pub version_code_major: u32,
     /// Requested minimum Android API level.
     pub min_sdk: Option<u32>,
     /// Requested target Android API level.
@@ -244,6 +271,12 @@ pub struct Info {
 }
 
 impl Info {
+    /// Version used for update ordering. The displayed version name has
+    /// no authority to override the numeric Android version.
+    pub fn long_version_code(&self) -> u64 {
+        (u64::from(self.version_code_major) << 32) | u64::from(self.version_code)
+    }
+
     /// Read an isolated binary AndroidManifest.xml, as emitted by AAPT2.
     /// This never inspects an APK or exposes a handle for installation.
     /// Icons and translated labels requiring resources.arsc are unresolved.
@@ -404,10 +437,20 @@ impl Shortcut {
 /// metadata and program cannot become mismatched when a source file changes.
 pub struct Package {
     bytes: Arc<Vec<u8>>,
+    signature: Signature,
+    previous: Option<Previous>,
     info: Info,
     label: Option<u32>,
     png: Option<Vec<u8>>,
     program: Result<dex::Program>,
+    #[cfg(feature = "storage")]
+    fingerprint: Option<[u8; 32]>,
+}
+
+struct Previous {
+    version: u64,
+    #[cfg(feature = "storage")]
+    bytes: Arc<Vec<u8>>,
     #[cfg(feature = "storage")]
     fingerprint: Option<[u8; 32]>,
 }
@@ -421,7 +464,8 @@ impl Package {
 
     /// Inspect the same immutable bytes across attempts to queue a worker.
     pub fn inspect_snapshot(bytes: Arc<Vec<u8>>) -> Result<Self> {
-        let zip = Archive::open(&bytes)?;
+        let (zip, layout) = Archive::open_with_layout(&bytes)?;
+        let signature = signature::verify(&bytes, layout);
         let (mut info, label) = Info::read(&zip)?;
         info.diagnostics = headers::inspect(&info, zip.names(), |name| zip.header(name));
         let (resources, png) = match resources::Resources::read_with_icon(&zip, &info.id, info.icon)
@@ -445,6 +489,8 @@ impl Package {
             #[cfg(feature = "storage")]
             fingerprint,
             bytes,
+            signature,
+            previous: None,
             info,
             label,
             png,
@@ -477,6 +523,12 @@ impl Package {
         self.png.as_deref()
     }
 
+    /// Android v2 signing identity verified on the exact reviewed bytes.
+    /// This is not a statement about the safety or origin of the publisher.
+    pub fn signature(&self) -> Signature {
+        self.signature
+    }
+
     /// Size of this precise snapshot.
     pub fn size(&self) -> usize {
         self.bytes.len()
@@ -486,6 +538,56 @@ impl Package {
     /// state, an unsupported runtime value or a resource limit.
     pub fn compatible(&self) -> Result<()> {
         self.program.as_ref().map(|_| ()).map_err(|e| *e)
+    }
+
+    fn signer(&self) -> Result<[u8; 32]> {
+        match self.signature {
+            Signature::V2(cert) => Ok(cert),
+            Signature::Invalid => Err(Error::SignerInvalid),
+            Signature::NoV2 | Signature::Unsupported => Err(Error::SignerUnsupported),
+        }
+    }
+
+    /// Require both runtime compatibility and a verified v2 certificate.
+    pub fn installable(&self) -> Result<()> {
+        self.compatible()?;
+        self.signer().map(|_| ())
+    }
+
+    /// Bind a proposed upgrade to a specific, signed installed snapshot.
+    /// Use the immutable installation returned by the profile's snapshot
+    /// operation. Calling this method alone does not change any files.
+    pub fn prepare_update(&mut self, installed: Package) -> Result<()> {
+        self.previous = None;
+        self.installable()?;
+        if installed.info.id != self.info.id {
+            return Err(Error::Changed);
+        }
+        if installed.signer()? != self.signer()? {
+            return Err(Error::SignerChanged);
+        }
+        let version = installed.info.long_version_code();
+        if version >= self.info.long_version_code() {
+            return Err(Error::VersionNotNewer);
+        }
+        self.previous = Some(Previous {
+            version,
+            #[cfg(feature = "storage")]
+            bytes: installed.bytes,
+            #[cfg(feature = "storage")]
+            fingerprint: installed.fingerprint,
+        });
+        Ok(())
+    }
+
+    /// Numeric version of the verified package this review would replace.
+    pub fn update_from(&self) -> Option<u64> {
+        self.previous.as_ref().map(|old| old.version)
+    }
+
+    /// Release the old APK snapshot after committing this replacement.
+    pub fn finish_update(&mut self) {
+        self.previous = None;
     }
 
     /// Execute a fresh Activity constructor and onCreate after the user
@@ -505,6 +607,7 @@ impl Package {
     /// Start with the owning profile's private preferences. A populated
     /// snapshot from another APK cannot be supplied to this application.
     pub fn launch_with(self, prefs: Preferences) -> Result<Activity> {
+        self.installable()?;
         #[cfg(feature = "storage")]
         if let Some(bound) = &prefs.binding
             && !bound.matches(&self)

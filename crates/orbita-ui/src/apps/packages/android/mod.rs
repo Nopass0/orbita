@@ -32,6 +32,9 @@ struct Job {
     path: String,
     work: Work,
     remove: bool,
+    // Hold the proposed version while the existing installation passes
+    // through the same background signature and manifest checks.
+    candidate: Option<Box<Package>>,
 }
 
 struct Entry {
@@ -112,6 +115,25 @@ enum Event {
 
 impl Job {
     fn poll(&mut self, sys: &mut dyn SystemPort) -> Poll<Review> {
+        let package = core::task::ready!(self.review(sys))?;
+        if let Some(mut next) = self.candidate.take() {
+            next.prepare_update(package)?;
+            return Poll::Ready(Ok(*next));
+        }
+        if !self.remove
+            && package.installable().is_ok()
+            && let Some(dest) = installed_path(&package.info().id)
+            && dest != self.path
+            && sys.android_catalog()?.contains(&package.info().id)
+        {
+            self.candidate = Some(Box::new(package));
+            self.work = Work::Ready(sys.android_snapshot(&dest)?);
+            return Poll::Pending;
+        }
+        Poll::Ready(Ok(package))
+    }
+
+    fn review(&mut self, sys: &mut dyn SystemPort) -> Poll<Review> {
         if matches!(self.work, Work::Read) {
             let bytes = sys.android_snapshot(&self.path)?;
             self.work = Work::Ready(bytes);
@@ -198,6 +220,7 @@ impl Android {
             path,
             work: Work::Read,
             remove,
+            candidate: None,
         }));
     }
 
@@ -291,7 +314,7 @@ impl Android {
             return;
         };
         let next = match result {
-            Err(Error::Limit) if !job.remove => match cx.sys.android_metadata(&job.path) {
+            Err(Error::Limit) if !job.remove && job.candidate.is_none() => match cx.sys.android_metadata(&job.path) {
                 Ok((info, size)) => Page::Metadata {
                     info,
                     size,
@@ -346,24 +369,27 @@ impl Android {
             return Err(Error::State);
         };
         if !*deleting {
-            package.compatible()?;
+            package.installable()?;
         }
         let path = installed_path(&package.info().id).ok_or(Error::Storage)?;
         let name = package.info().label.clone();
         match (*installed, *deleting) {
             (false, false) => {
-                cx.sys.android_apply(Operation::Install, package)?;
+                let title = if package.update_from().is_some() {
+                    cx.sys.android_apply(Operation::Update, package)?;
+                    package.finish_update();
+                    lang.text("Приложение обновлено", "Application updated")
+                } else {
+                    cx.sys.android_apply(Operation::Install, package)?;
+                    lang.text("Приложение установлено", "Application installed")
+                };
                 *installed = true;
                 source.clone_from(&path);
                 self.sequence = self.sequence.wrapping_add(1);
                 self.scroll = 0.;
                 self.armed_at = cx.ui.now + 0.55;
                 cx.notify(
-                    Notice::new(
-                        lang.text("Приложение установлено", "Application installed"),
-                        &name,
-                        Status::Success,
-                    )
+                    Notice::new(title, &name, Status::Success)
                     .from_app(AppKind::Packages)
                     .with_file(&path),
                 );

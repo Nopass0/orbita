@@ -436,6 +436,11 @@ pub(super) fn review(
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
     let l = cx.settings.language;
+    use orbita_apk::Signature;
+    let (signature, previous) = match &sheet {
+        Sheet::Package { package, .. } => (Some(package.signature()), package.update_from()),
+        Sheet::Manifest { .. } => (None, None),
+    };
     let (info, size, installed, deleting, unsupported, source, logo, metadata) = match sheet {
         Sheet::Package {
             package,
@@ -448,7 +453,7 @@ pub(super) fn review(
             package.size(),
             installed,
             deleting,
-            package.compatible().err(),
+            package.installable().err(),
             source,
             logo,
             false,
@@ -468,7 +473,18 @@ pub(super) fn review(
     let note = Rect::new(r.x, controls.y - 67., r.w, 58.);
     let content = Rect::new(r.x, r.y, r.w, (note.y - r.y - s.gap).max(1.));
     let count = info.permissions.len();
+    // Never abbreviate an identity to a short prefix. Wrap the 64 hex
+    // digits on both narrow phones and a resized desktop window.
+    let digit = cx.ui.p.measure(&text::MONO_SM, "0").max(1.);
+    let columns = (((content.w - 42.) / digit) as usize).clamp(1, 32);
+    let signature_rows = match signature {
+        Some(Signature::V2(_)) => 1 + 64usize.div_ceil(columns),
+        Some(_) => 1,
+        None => 0,
+    };
     let extras = 1
+        + signature_rows
+        + usize::from(previous.is_some())
         + usize::from(s.facts.contains(3) && info.launcher_alias.is_some())
         + usize::from(metadata)
         + if unsupported.is_some() {
@@ -534,6 +550,44 @@ pub(super) fn review(
     let source = format!("{} · {source}", l.text("Файл", "File"));
     text_line(cx.ui, row, &text::MONO_SM, &source, t.ink_muted, 0.);
     row.y += s.fact;
+    if let Some(old) = previous {
+        let versions = format!("{} · {old} → {}",
+            l.text("Обновление", "Update"), info.long_version_code());
+        text_line(cx.ui, row, &text::LABEL_MD, &versions, t.accent_text, 0.);
+        row.y += s.fact;
+    }
+    if let Some(status) = signature {
+        let (label, ink) = match status {
+            Signature::V2(_) => (
+                l.text("APK v2 · SHA-256 сертификата", "APK v2 · Certificate SHA-256"),
+                t.ink,
+            ),
+            Signature::NoV2 => (l.text("Нет подписи APK v2", "No APK v2 signature"), t.danger),
+            Signature::Unsupported => (
+                l.text("Неподдерживаемая подпись", "Unsupported signature"), t.danger,
+            ),
+            Signature::Invalid => (
+                l.text("Подпись APK v2 неверна", "Invalid APK v2 signature"), t.danger,
+            ),
+        };
+        text_line(cx.ui, row, &text::LABEL_MD, label, ink, 0.);
+        row.y += s.fact;
+        if let Signature::V2(hash) = status {
+            const HEX: &[u8] = b"0123456789abcdef";
+            let mut digits = [0; 64];
+            for (pair, byte) in digits.chunks_exact_mut(2).zip(hash) {
+                pair[0] = HEX[usize::from(byte >> 4)];
+                pair[1] = HEX[usize::from(byte & 15)];
+            }
+            for line in digits.chunks(columns) {
+                if !row.intersect(&content).is_empty() {
+                    let line = core::str::from_utf8(line).unwrap_or_default();
+                    text_line(cx.ui, row, &text::MONO_SM, line, t.ink_muted, 0.);
+                }
+                row.y += s.fact;
+            }
+        }
+    }
     let mut permissions = 0;
     for fact in s.facts.iter() {
         let (key, value) = match fact {
@@ -623,10 +677,7 @@ pub(super) fn review(
                 cx.ui,
                 row,
                 &text::LABEL_MD,
-                l.text(
-                    "Заголовки без проверки подписи",
-                    "Unverified header previews",
-                ),
+                l.text("Ограничения совместимости", "Compatibility limits"),
                 t.ink,
                 0.,
             );
@@ -695,9 +746,15 @@ pub(super) fn review(
             e.describe(l == Language::Russian),
             t.danger,
         )
+    } else if previous.is_some() {
+        (
+            l.text("Сертификат совпадает", "Matching certificate"),
+            l.text("Данные приложения сохранятся", "App data will be preserved"),
+            t.ink,
+        )
     } else {
         (
-            l.text("Подпись не проверена", "Signature unverified"),
+            l.text("Подпись APK v2 верна", "Valid APK v2 signature"),
             l.text("Без доступа к файлам и сети", "No file or network access"),
             t.ink,
         )
@@ -778,6 +835,8 @@ pub(super) fn review(
                     (ButtonKind::Danger, l.text("Удалить", "Remove"))
                 } else if installed {
                     (ButtonKind::Primary, l.text("Открыть", "Open"))
+                } else if previous.is_some() {
+                    (ButtonKind::Primary, l.text("Обновить", "Update"))
                 } else {
                     (ButtonKind::Primary, l.text("Установить", "Install"))
                 };

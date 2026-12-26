@@ -54,6 +54,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 [Переход из APK и установка второго приложения](docs/screenshots.md#dec26-apk-links) ·
 [Отладчик JavaScript](docs/screenshots.md#dec26-sources) ·
 [Полноэкранное видео](docs/screenshots.md#dec26-theatre) ·
+[Обновление подписанного APK](docs/screenshots.md#dec26-apk-update) ·
 [Загрузка APK из браузера](docs/screenshots.md#dec24-install) ·
 [Оформление телефона](docs/screenshots.md#dec24-63-lens) · [Браузер на двух экранах](docs/screenshots.md#dec24-browser-sites) ·
 [Телефон ARM64](docs/arm-phone.md) · [Датчики, камера, вход и запуск APK](docs/screenshots.md#dec24-handset-devices)
@@ -165,8 +166,9 @@ Windows в этом окружении пока не работают.
 
 Два встроенных интерпретатора выполняют [небольшие приложения Android](docs/apk.md)
 и [программы Java](docs/java.md). В «Приложениях» можно посмотреть
-запрошенные разрешения и установить тестовый APK. В госте пока нет
-проверки подписи APK. Используйте только знакомые тестовые примеры.
+запрошенные разрешения, [сверить сертификат и обновить APK](docs/apk-signatures.md).
+Поддерживается часть схемы подписи v2. Перед первой установкой сверяйте
+отпечаток сертификата с данными разработчика.
 В примере [Integer](docs/media/orbita-dec24-prism-integer-result.webp)
 нажатия экранных клавиш вызывают обработчик DEX.
 Telegram для Android требует функций, которых пока нет.

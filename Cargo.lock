@@ -2161,6 +2161,9 @@ dependencies = [
  "crc32fast",
  "orbita-fs",
  "orbita-zip",
+ "rsa",
+ "rustls-pki-types",
+ "rustls-webpki 0.103.17",
  "sha1",
  "sha2",
 ]

@@ -1,0 +1,253 @@
+//! Read Android's APK Signature Scheme v2 envelope. Only package framing
+//! lives here. WebPKI reads the certificate and RustCrypto verifies RSA
+//! and SHA-256. The signed content uses the Android v2 chunk format:
+//! <https://source.android.com/docs/security/features/apksigning/v2>
+//!
+//! A matching self-signed certificate is an identity for updates, never
+//! proof that an author has a particular human name or is trustworthy.
+
+use alloc::vec::Vec;
+use orbita_zip::Layout;
+use rsa::{
+    RsaPublicKey, pkcs1v15, pkcs8::DecodePublicKey, pss, signature::Verifier,
+    traits::PublicKeyParts,
+};
+use rustls_pki_types::CertificateDer;
+use sha2::{Digest, Sha256};
+use webpki::EndEntityCert;
+
+/// Outcome for precisely one immutable APK, not a trust-store assertion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Signature {
+    /// The v2 signature and every Android content digest passed. The value
+    /// is SHA-256 of the DER signing certificate, not the public key alone.
+    V2([u8; 32]),
+    /// No v2 scheme. This includes APKs with only JAR/v1 signatures.
+    NoV2,
+    /// The signer set, scheme or algorithm is outside the supported subset.
+    Unsupported,
+    /// The signature, certificate, block or signed content was inconsistent.
+    Invalid,
+}
+
+const MAGIC: &[u8; 16] = b"APK Sig Block 42";
+const V2: u32 = 0x7109871a;
+const V3: u32 = 0xf05368c0;
+const STRIPPING_PROTECTION: u32 = 0xbeeff00d;
+const RSA_PSS_SHA256: u32 = 0x0101;
+const RSA_PKCS1_SHA256: u32 = 0x0103;
+const CHUNK: usize = 1024 * 1024;
+const MAX_PAIRS: usize = 64;
+const MAX_SIGNER: usize = 128 * 1024;
+
+use Signature::{Invalid, Unsupported};
+type Result<T> = core::result::Result<T, Signature>;
+
+struct Input<'a>(&'a [u8]);
+impl<'a> Input<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (data, tail) = self.0.split_at_checked(n).ok_or(Invalid)?;
+        self.0 = tail;
+        Ok(data)
+    }
+
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(
+            self.take(4)?.try_into().map_err(|_| Invalid)?,
+        ))
+    }
+
+    fn size64(&mut self) -> Result<usize> {
+        let n = u64::from_le_bytes(self.take(8)?.try_into().map_err(|_| Invalid)?);
+        usize::try_from(n).map_err(|_| Invalid)
+    }
+
+    fn field(&mut self) -> Result<&'a [u8]> {
+        let n = self.u32()? as usize;
+        self.take(n)
+    }
+
+    fn end(&self) -> Result<()> {
+        self.0.is_empty().then_some(()).ok_or(Invalid)
+    }
+
+    fn single(&mut self) -> Result<&'a [u8]> {
+        let mut values = Input(self.field()?);
+        let data = values.field()?;
+        // Never silently ignore extra signers or choose a weaker algorithm.
+        if !values.0.is_empty() {
+            return Err(Unsupported);
+        }
+        Ok(data)
+    }
+}
+
+pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {
+    inspect(bytes, zip).map(Signature::V2).unwrap_or_else(|e| e)
+}
+
+fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
+    let prefix = bytes.get(..zip.central).ok_or(Invalid)?;
+    if !prefix.ends_with(MAGIC) {
+        return Err(Signature::NoV2);
+    }
+    let footer = zip.central.checked_sub(24).ok_or(Invalid)?;
+    let size = Input(&prefix[footer..]).size64()?;
+    let start = zip
+        .central
+        .checked_sub(size)
+        .and_then(|pos| pos.checked_sub(8))
+        .ok_or(Invalid)?;
+    // Every byte of each unpacked member must be inside the signed input.
+    if start < zip.records_end || start > footer {
+        return Err(Invalid);
+    }
+    let mut pairs = Input(&prefix[start..footer]);
+    if pairs.size64()? != size {
+        return Err(Invalid);
+    }
+    let mut v2 = None;
+    let mut v3 = false;
+    let mut count = 0;
+    while !pairs.0.is_empty() {
+        count += 1;
+        if count > MAX_PAIRS {
+            return Err(Unsupported);
+        }
+        let length = pairs.size64()?;
+        let mut pair = Input(pairs.take(length)?);
+        match pair.u32()? {
+            V2 => {
+                if v2.replace(pair.0).is_some() {
+                    return Err(Invalid);
+                }
+            }
+            V3 => {
+                if v3 || pair.0.is_empty() {
+                    return Err(Invalid);
+                }
+                v3 = true;
+            }
+            _ => {} // Other schemes and padding have independent identifiers.
+        }
+    }
+
+    let Some(v2) = v2 else {
+        return Err(if v3 { Unsupported } else { Signature::NoV2 });
+    };
+    if v2.len() > MAX_SIGNER {
+        return Err(Unsupported);
+    }
+    let mut block = Input(v2);
+    let mut signer = Input(block.single()?);
+    block.end()?;
+    let signed = signer.field()?;
+    let mut signature = Input(signer.single()?);
+    let spki = signer.field()?;
+    signer.end()?;
+    let scheme = signature.u32()?;
+    let sig = signature.field()?;
+    signature.end()?;
+    let mut data = Input(signed);
+    let mut digest = Input(data.single()?);
+    let leaf = data.single()?;
+    let attrs = data.field()?;
+    // Android apksig writes one optional empty, length-prefixed extension.
+    if data.0 != [0; 4] {
+        data.end()?;
+    }
+    if digest.u32()? != scheme {
+        return Err(Invalid);
+    }
+    let wanted = digest.field()?;
+    digest.end()?;
+    if !matches!(scheme, RSA_PSS_SHA256 | RSA_PKCS1_SHA256) {
+        return Err(Unsupported);
+    }
+    if wanted.len() != 32 || spki.len() > 1024 || leaf.len() > 16 * 1024 {
+        return Err(Invalid);
+    }
+    let der = CertificateDer::from(leaf);
+    let cert = EndEntityCert::try_from(&der).map_err(|_| Invalid)?;
+    if cert.subject_public_key_info().as_ref() != spki {
+        return Err(Invalid);
+    }
+    let key = RsaPublicKey::from_public_key_der(spki).map_err(|_| Invalid)?;
+    if !(2048..=4096).contains(&key.n().bits()) {
+        return Err(Unsupported);
+    }
+    if sig.len() != key.size() {
+        return Err(Invalid);
+    }
+    match scheme {
+        RSA_PKCS1_SHA256 => {
+            let proof = pkcs1v15::Signature::try_from(sig).map_err(|_| Invalid)?;
+            pkcs1v15::VerifyingKey::<Sha256>::new(key)
+                .verify(signed, &proof)
+                .map_err(|_| Invalid)?;
+        }
+        RSA_PSS_SHA256 => {
+            let proof = pss::Signature::try_from(sig).map_err(|_| Invalid)?;
+            pss::VerifyingKey::<Sha256>::new(key)
+                .verify(signed, &proof)
+                .map_err(|_| Invalid)?;
+        }
+        _ => return Err(Unsupported),
+    }
+    attributes(attrs, v3)?;
+    if content(bytes, zip, start)? != wanted {
+        return Err(Invalid);
+    }
+    Ok(Sha256::digest(leaf).into())
+}
+
+fn attributes(raw: &[u8], v3: bool) -> Result<()> {
+    let mut attributes = Input(raw);
+    let mut protected = false;
+    for _ in 0..MAX_PAIRS {
+        if attributes.0.is_empty() {
+            return Ok(());
+        }
+        let mut attr = Input(attributes.field()?);
+        if attr.u32()? == STRIPPING_PROTECTION {
+            if protected || !v3 || attr.u32()? != 3 {
+                return Err(Invalid);
+            }
+            attr.end()?;
+            protected = true;
+        }
+    }
+    Err(Unsupported)
+}
+
+fn content(bytes: &[u8], zip: Layout, start: usize) -> Result<[u8; 32]> {
+    let mut eocd = Vec::from(bytes.get(zip.eocd..).ok_or(Invalid)?);
+    let offset = u32::try_from(start).map_err(|_| Invalid)?;
+    eocd.get_mut(16..20)
+        .ok_or(Invalid)?
+        .copy_from_slice(&offset.to_le_bytes());
+    let sections = [
+        bytes.get(..start).ok_or(Invalid)?,
+        bytes.get(zip.central..zip.eocd).ok_or(Invalid)?,
+        &eocd,
+    ];
+    // ID 0x0103/0x0101 selects Android's 1 MiB chunked SHA-256 digest.
+    // Start a new chunk at each of the three section boundaries.
+    let count: usize = sections.iter().map(|s| s.len().div_ceil(CHUNK)).sum();
+    let mut all = Sha256::new();
+    all.update([0x5a]);
+    all.update(u32::try_from(count).map_err(|_| Invalid)?.to_le_bytes());
+    for section in sections {
+        for part in section.chunks(CHUNK) {
+            let mut chunk = Sha256::new();
+            chunk.update([0xa5]);
+            chunk.update((part.len() as u32).to_le_bytes());
+            chunk.update(part);
+            all.update(chunk.finalize());
+        }
+    }
+    Ok(all.finalize().into())
+}
+
+#[cfg(test)]
+mod tests;

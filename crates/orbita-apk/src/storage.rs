@@ -47,12 +47,11 @@ fn literal_limit<'a>(fs: &'a MemoryVolume, path: &str, limit: usize) -> Result<&
 /// Read an immutable file snapshot after checking the entire directory
 /// chain and rejecting symbolic links.
 pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
-    let bytes = literal(fs, path)?;
-    let mut data = Vec::new();
-    data.try_reserve_exact(bytes.len())
-        .map_err(|_| Error::Limit)?;
-    data.extend_from_slice(bytes);
-    Ok(Arc::new(data))
+    // Pin the same immutable file version after the no-follow checks.
+    // A user edit will detach it, not alter the pending review.
+    literal(fs, path)?;
+    fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
+    fs.file_version(path).map_err(|_| Error::Storage)
 }
 
 /// Fallback for a file that exceeds the ordinary review limits. The
@@ -114,7 +113,10 @@ pub fn catalog(fs: &MemoryVolume) -> Result<Vec<String>> {
 /// Install only a compatible, explicitly confirmed snapshot. Never replace
 /// a user file, a symbolic link, an old version or an unreviewed package.
 pub fn install(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
-    package.compatible()?;
+    package.installable()?;
+    if package.previous.is_some() {
+        return Err(Error::Changed);
+    }
     let id = &package.info().id;
     let dest = installed_path(id).ok_or(Error::Storage)?;
     let (names, total) = entries(fs)?;
@@ -131,7 +133,7 @@ pub fn install(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
         return Err(Error::Changed);
     }
     let prior = state::prior(fs, id)?;
-    fs.replace_file_path(&dest, &package.bytes)
+    fs.install_version(&dest, Arc::clone(&package.bytes))
         .map_err(|_| Error::Storage)?;
     // A manual file removal may have left an old preferences record.
     // Explicit reinstallation, even of identical bytes, must start fresh.
@@ -144,11 +146,49 @@ pub fn install(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
     Ok(())
 }
 
+/// Replace only the exact, single-link, older package from the review.
+/// The private preferences are rebound to the new bytes in the same
+/// volume borrow. No third-party call can run between these operations.
+pub fn update(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
+    package.installable()?;
+    let old = package.previous.as_ref().ok_or(Error::Changed)?;
+    let id = &package.info.id;
+    let dest = installed_path(id).ok_or(Error::Storage)?;
+    // Comparing the pinned immutable file version is constant-time and
+    // fails closed even after a remove/reinstall of identical bytes.
+    let current = snapshot(fs, &dest).map_err(|_| Error::Changed)?;
+    if !Arc::ptr_eq(&current, &old.bytes) {
+        return Err(Error::Changed);
+    }
+    let (_, total) = entries(fs)?;
+    let updated = total
+        .checked_sub(old.bytes.len() as u64)
+        .and_then(|n| n.checked_add(package.size() as u64))
+        .ok_or(Error::Limit)?;
+    if updated > MAX_TOTAL as u64 {
+        return Err(Error::Limit);
+    }
+    let private = state::migration(fs, id, old.fingerprint, package.fingerprint)?;
+    fs.install_version(&dest, Arc::clone(&package.bytes))
+        .map_err(|_| Error::Storage)?;
+    if let Some((path, prefs)) = private
+        && fs.install_version(&path, prefs).is_err()
+    {
+        // The old APK version was already pinned. Restoring it needs no
+        // heap allocation or additional space beyond the original usage.
+        fs.install_version(&dest, Arc::clone(&old.bytes))
+            .map_err(|_| Error::Storage)?;
+        return Err(Error::Storage);
+    }
+    Ok(())
+}
+
 /// Confirm the visible installation still matches the immutable review.
 /// This prevents deleting or opening a subsequently replaced file.
 pub fn current(fs: &MemoryVolume, package: &Package) -> Result<()> {
     let dest = installed_path(&package.info().id).ok_or(Error::Storage)?;
-    if literal(fs, &dest)? != package.bytes.as_slice() {
+    let current = snapshot(fs, &dest)?;
+    if !Arc::ptr_eq(&current, &package.bytes) && current != package.bytes {
         return Err(Error::Changed);
     }
     Ok(())
@@ -169,7 +209,8 @@ pub fn remove(fs: &mut MemoryVolume, package: &Package) -> Result<()> {
 pub fn apply(fs: &mut MemoryVolume, op: Operation, package: &Package) -> Result<()> {
     match op {
         Operation::Install => install(fs, package),
-        Operation::Check => current(fs, package),
+        Operation::Update => update(fs, package),
+        Operation::Check => package.installable().and_then(|_| current(fs, package)),
         Operation::Remove => remove(fs, package),
     }
 }

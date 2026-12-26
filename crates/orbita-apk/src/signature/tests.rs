@@ -1,0 +1,123 @@
+use super::*;
+use orbita_zip::Archive;
+
+const LINKS: &[u8] = include_bytes!("../../tests/links/Links.apk");
+
+fn layout() -> Layout {
+    Archive::open_with_layout(LINKS).unwrap().1
+}
+
+fn changed(at: usize, replacement: &[u8]) -> Signature {
+    let mut bytes = LINKS.to_vec();
+    bytes[at..at + replacement.len()].copy_from_slice(replacement);
+    verify(&bytes, layout())
+}
+
+fn index(part: &[u8]) -> usize {
+    part.as_ptr() as usize - LINKS.as_ptr() as usize
+}
+
+fn block() -> (usize, &'static [u8]) {
+    let footer = layout().central - 24;
+    let start = footer + 16 - Input(&LINKS[footer..]).size64().unwrap();
+    let mut pairs = Input(&LINKS[start + 8..footer]);
+    let length = pairs.size64().unwrap();
+    let mut first = Input(pairs.take(length).unwrap());
+    assert_eq!(first.u32(), Ok(V2));
+    (start, first.0)
+}
+
+#[test]
+fn android_apksig_certificate_and_all_three_content_sections() {
+    let Signature::V2(cert) = verify(LINKS, layout()) else {
+        panic!()
+    };
+    let mut hex = alloc::string::String::new();
+    for byte in cert {
+        use core::fmt::Write;
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    // Independently extracted with Google's ApkVerifier and X509Certificate.getEncoded().
+    assert_eq!(
+        hex,
+        "b7da15abd08670fd43ebc6107c50c5a654a969378e61ac23303afe05cc3e593d"
+    );
+    let zip = layout();
+    for offset in [10, zip.central + 12, zip.eocd + 20] {
+        assert_eq!(changed(offset, &[LINKS[offset] ^ 1]), Invalid);
+    }
+    let mut comment = LINKS.to_vec();
+    comment[zip.eocd + 20] = 1;
+    comment.push(b'.');
+    let (_, commented) = Archive::open_with_layout(&comment).unwrap();
+    assert_eq!(verify(&comment, commented), Invalid);
+}
+
+#[test]
+fn mismatched_certificate_algorithms_spki_signature_or_digest_is_not_verified() {
+    let (_, bytes) = block();
+    let mut signer = Input(Input(bytes).single().unwrap());
+    let mut signed = Input(signer.field().unwrap());
+    let signature = signer.single().unwrap();
+    let key = signer.field().unwrap();
+    let digest = signed.single().unwrap();
+    let certificate = signed.single().unwrap();
+    for part in [signature, key, digest, certificate] {
+        let offset = index(part) + part.len() - 1;
+        assert_eq!(changed(offset, &[LINKS[offset] ^ 1]), Invalid);
+    }
+    assert_eq!(
+        changed(index(signature), &RSA_PSS_SHA256.to_le_bytes()),
+        Invalid
+    );
+    let mut unknown = LINKS.to_vec();
+    for part in [signature, digest] {
+        unknown[index(part)..index(part) + 4].copy_from_slice(&0xffff_u32.to_le_bytes());
+    }
+    assert_eq!(verify(&unknown, layout()), Unsupported);
+}
+
+#[test]
+fn scheme_sets_record_boundaries_and_truncation_are_checked() {
+    let zip = layout();
+    let (start, bytes) = block();
+    let id = index(bytes) - 4;
+    assert_eq!(changed(id, &0u32.to_le_bytes()), Signature::NoV2);
+    assert_eq!(changed(id, &V3.to_le_bytes()), Unsupported);
+    assert_eq!(
+        changed(index(bytes) + bytes.len() + 8, &V2.to_le_bytes()),
+        Invalid
+    );
+    assert_eq!(changed(index(bytes) + 4, &0u32.to_le_bytes()), Unsupported);
+    for offset in [start, start + 8, zip.central - 24] {
+        assert_eq!(changed(offset, &u64::MAX.to_le_bytes()), Invalid);
+    }
+    for offset in [index(bytes), index(bytes) + 4, index(bytes) + 8] {
+        assert_eq!(changed(offset, &u32::MAX.to_le_bytes()), Invalid);
+    }
+    assert_eq!(
+        verify(
+            LINKS,
+            Layout {
+                records_end: start + 1,
+                ..zip
+            }
+        ),
+        Invalid
+    );
+    for length in [0, 23, start, zip.central, zip.eocd, zip.eocd + 19] {
+        assert_eq!(verify(&LINKS[..length], zip), Invalid);
+    }
+}
+
+#[test]
+fn signed_v3_protection_claim_requires_a_v3_block() {
+    let mut attr = [0u8; 12];
+    attr[..4].copy_from_slice(&8u32.to_le_bytes());
+    attr[4..8].copy_from_slice(&STRIPPING_PROTECTION.to_le_bytes());
+    attr[8..].copy_from_slice(&3u32.to_le_bytes());
+    assert_eq!(attributes(&attr, true), Ok(()));
+    assert_eq!(attributes(&attr, false), Err(Invalid));
+    assert_eq!(attributes(&[attr, attr].concat(), true), Err(Invalid));
+    assert_eq!(attributes(&attr[..11], true), Err(Invalid));
+}

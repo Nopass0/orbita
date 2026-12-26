@@ -50,6 +50,7 @@ impl Visitor for Context {
                 }
                 info.id = String::from(id);
                 info.version_code = attrs.number("versionCode").unwrap_or(0);
+                info.version_code_major = attrs.number("versionCodeMajor").unwrap_or(0);
                 info.version = attrs
                     .text("versionName")
                     .filter(|v| visible(v, 80))

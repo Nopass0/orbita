@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-update"></a>
+
+### Подписанное обновление сохраняет заметку
+
+| Jot 1.0 | Подтверждение 1 → 2 | Jot 2.0 |
+| --- | --- | --- |
+| [![Полный отпечаток сертификата](media/orbita-dec26-69-apk-verified.webp)](media/orbita-dec26-69-apk-verified.webp) | [![Тот же сертификат, новая версия](media/orbita-dec26-69-apk-upgrade.webp)](media/orbita-dec26-69-apk-upgrade.webp) | [![Сохранённая заметка в обновлённой программе](media/orbita-dec26-69-apk-restored.webp)](media/orbita-dec26-69-apk-restored.webp) |
+
+Сборка 69e, 26 декабря 2026 года. Orbita Phone, QEMU x86-64, 2 vCPU,
+программная отрисовка, virtio-2d, 480×1040, масштаб 100%.
+Между установками был холодный старт с тем же временным томом.
+[Сценарий](apk-signatures.md) сверил оба APK и привязку настроек
+к новой версии, затем открыл заметку «12 345» в Activity.
+
 <a id="dec26-sdk-js"></a>
 
 ## 26 декабря 2026 года · Гостевой процесс SDK Browser

@@ -36,7 +36,8 @@ EXAMPLES = {
 }
 
 
-def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False):
+def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
+          update=None):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
     if verify_only:
         run(*signer)
@@ -101,6 +102,22 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             "-dname", f"CN=Orbita {EXAMPLES[example][0]} Example", "-storepass", "temporary-counter")
         run(*signer, keys, app)
         run(tools / "aapt2", "dump", "badging", output)
+        if update:
+            # A second genuine APK signed by the same disposable publisher.
+            # Keep app code identical, bump both manifest version fields.
+            upgraded = root / "upgrade.apk"
+            next_manifest = root / "upgrade.xml"
+            text = manifest.read_text(encoding="utf-8")
+            old = 'android:versionCode="1" android:versionName="1.0"'
+            if text.count(old) != 1:
+                raise ValueError("expected the Jot v1 manifest")
+            next_manifest.write_text(text.replace(old, 'android:versionCode="2" android:versionName="2.0"'),
+                                     encoding="utf-8")
+            run(*(upgraded if arg == app else next_manifest if arg == manifest else arg for arg in link))
+            with zipfile.ZipFile(app) as old_file, zipfile.ZipFile(upgraded, "a") as new_file:
+                new_file.writestr(old_file.getinfo("classes.dex"), old_file.read("classes.dex"))
+            run(*signer[:-1], update, keys, upgraded)
+            run(tools / "aapt2", "dump", "badging", update)
 
 
 if __name__ == "__main__":
@@ -139,6 +156,8 @@ if __name__ == "__main__":
     parser.add_argument("--multidex", action="store_true",
                         help="put the second Activity or static helper in classes2.dex")
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--update", type=Path,
+                        help="with --jot sign a second APK as version 2 using the same test certificate")
     parser.add_argument("--verify-only", action="store_true", help="verify an existing --out APK")
     args = parser.parse_args()
     if args.alias and args.example != "counter":
@@ -154,4 +173,11 @@ if __name__ == "__main__":
         args.out.parent.mkdir(parents=True, exist_ok=True)
         if args.out.exists():
             parser.error("choose a fresh --out file to preserve the previous test package")
-    build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex, args.alias)
+    if args.update:
+        if args.example != "jot" or args.multidex or args.verify_only:
+            parser.error("--update requires a fresh single-DEX --jot build")
+        if args.update.exists() or args.update.resolve() == args.out.resolve():
+            parser.error("choose a separate fresh --update file")
+        args.update.parent.mkdir(parents=True, exist_ok=True)
+    build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex,
+          args.alias, args.update.resolve() if args.update else None)

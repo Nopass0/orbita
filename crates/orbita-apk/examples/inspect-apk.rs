@@ -46,7 +46,17 @@ fn main() -> Result<(), String> {
     if review {
         let package = Package::inspect(data).map_err(|e| e.describe(false))?;
         println!("Reviewer {} · {} bytes", package.info().id, package.size());
-        match package.compatible() {
+        match package.signature() {
+            orbita_apk::Signature::V2(cert) => {
+                print!("APK v2 · Certificate SHA-256 ");
+                for byte in cert {
+                    print!("{byte:02x}");
+                }
+                println!();
+            }
+            other => println!("APK v2 · {other:?}"),
+        }
+        match package.installable() {
             Ok(()) => println!("Compatible with this DEX interpreter. Not executed."),
             Err(e) => println!("Installation unavailable · {}", e.describe(false)),
         }

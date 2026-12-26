@@ -88,6 +88,75 @@ fn android_install_never_runs_and_double_click_does_not_accept_next_action() {
 }
 
 #[test]
+fn android_update_waits_for_both_signed_snapshots_and_an_explicit_tap() {
+    const V1: &[u8] = include_bytes!("../../../../../orbita-apk/tests/jot/Jot-v1.apk");
+    const V2: &[u8] = include_bytes!("../../../../../orbita-apk/tests/jot/Jot-v2.apk");
+    const OTHER: &[u8] = include_bytes!("../../../../../orbita-apk/tests/jot/Jot.apk");
+    let mut d = setup();
+    d.enable_phone();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut app = Android::default();
+    let dest = installed_path("dev.orbita.jot").unwrap();
+    cx.sys.write_file(SOURCE, V1).unwrap();
+    app.select(String::from(SOURCE), false);
+    app.poll(&mut cx);
+    cx.ui.now += 1.;
+    app.event(&mut cx, Event::Confirm);
+    assert_eq!(cx.sys.read_file(&dest).unwrap(), V1);
+
+    for (bytes, failure) in [
+        (OTHER, Error::SignerChanged),
+        (V1, Error::VersionNotNewer),
+    ] {
+        cx.sys.write_file(SOURCE, bytes).unwrap();
+        app.select(String::from(SOURCE), false);
+        app.poll(&mut cx);
+        assert!(matches!(app.page, Page::Loading(_)));
+        app.poll(&mut cx);
+        assert!(matches!(app.page, Page::Failed(e) if e == failure));
+        assert_eq!(cx.sys.read_file(&dest).unwrap(), V1);
+    }
+    cx.sys.write_file(SOURCE, V2).unwrap();
+    for confirm in [false, true] {
+        app.select(String::from(SOURCE), false);
+        app.poll(&mut cx);
+        app.poll(&mut cx);
+        assert!(matches!(&app.page, Page::Review{package, installed: false, ..}
+            if package.update_from() == Some(1)));
+        app.event(&mut cx, Event::Confirm); // Stale tap from the previous card.
+        assert_eq!(cx.sys.read_file(&dest).unwrap(), V1);
+        cx.ui.now += 1.;
+        if !confirm {
+            app.event(&mut cx, Event::Back);
+            assert_eq!(cx.sys.read_file(&dest).unwrap(), V1);
+            continue;
+        }
+        app.event(&mut cx, Event::Confirm);
+        app.event(&mut cx, Event::Confirm); // Never launch via double-tap.
+        assert_eq!(cx.sys.read_file(&dest).unwrap(), V2);
+        assert!(matches!(&app.page, Page::Review{package, installed: true, ..}
+            if package.update_from().is_none()));
+    }
+}
+
+#[test]
+fn android_changed_signed_bytes_keep_the_review_read_only() {
+    let mut changed = COUNTER.to_vec();
+    changed[10] ^= 1;
+    let mut d = setup();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut app = Android::default();
+    cx.sys.write_file(SOURCE, &changed).unwrap();
+    app.select(String::from(SOURCE), false);
+    app.poll(&mut cx);
+    cx.ui.now += 1.;
+    assert_eq!(app.confirm(&mut cx), Err(Error::SignerInvalid));
+    assert!(cx.sys.android_catalog().unwrap().is_empty());
+}
+
+#[test]
 fn android_command_only_reaches_review_and_cannot_launch_a_replaced_copy() {
     let mut d = setup();
     d.enable_phone();

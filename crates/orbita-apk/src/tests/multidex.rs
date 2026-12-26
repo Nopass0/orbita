@@ -35,7 +35,7 @@ fn explicit_intent_screen_and_preferences_can_live_in_a_second_dex() {
         assert_eq!(pkg.info().dex_files, 2);
         assert_eq!(pkg.compatible(), Ok(()));
         assert!(pkg.uses_preferences());
-        let mut app = pkg.launch().unwrap();
+        let mut app = fixture_activity(pkg);
         app.replace_text(1, "Луна").unwrap();
         app.click(2).unwrap();
         assert_eq!(app.depth(), 2);
@@ -59,7 +59,7 @@ fn static_helper_calls_resolve_by_owner_name_and_signature_in_either_order() {
     for bytes in [BASKET.to_vec(), repack(BASKET, "classes2.dex", true)] {
         let pkg = Package::inspect(bytes).unwrap();
         assert_eq!(pkg.compatible(), Ok(()));
-        let mut app = pkg.launch().unwrap();
+        let mut app = fixture_activity(pkg);
         app.click(3).unwrap();
         app.click(10).unwrap();
         assert_eq!(app.views()[0].text, "В корзине 2\nСумма 14");
