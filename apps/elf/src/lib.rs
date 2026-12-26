@@ -118,7 +118,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 }
                 let mut root = ports::bundled("telegram")?;
                 return runtime::wayland::window(
-                    &mut root, &["/Telegram/Telegram".into()], trace, true, stats, ports::icons::profile(client));
+                    &mut root, &["/Telegram/Telegram".into()], trace, true, stats, ports::icons::profile(client), true);
             }
             [flag, rest @ ..] if flag == "--window" => {
                 window = true;
@@ -206,7 +206,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
         } else {
             None
         };
-        runtime::wayland::window(&mut overlay, &launch, trace, offline, stats, app)?
+        runtime::wayland::window(&mut overlay, &launch, trace, offline, stats, app, false)?
     } else if stats {
         return Err("--stats requires a Wayland window".into());
     } else if offline {

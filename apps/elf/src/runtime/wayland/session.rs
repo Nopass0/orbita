@@ -178,6 +178,7 @@ pub(crate) fn window(
     offline: bool,
     stats: bool,
     app: Option<&crate::ports::icons::App>,
+    bundled_preview: bool,
 ) -> Result<i32, String> {
     let title = app.map_or("Wayland · Linux", |app| app.title);
     let view = FrameView::show(
@@ -213,6 +214,8 @@ pub(crate) fn window(
     let mut applied = None;
     let mut closing = None;
     let mut visibility = Visibility::default();
+    let mut preview_close = (bundled_preview && offline && client_frame)
+        .then(super::preview::PreviewClose::default);
     let mut next_probe = Instant::now();
     let result = run(
         fs,
@@ -253,6 +256,9 @@ pub(crate) fn window(
                             height,
                             maximized,
                         } => {
+                            if let Some(close) = &mut preview_close {
+                                close.cancel();
+                            }
                             resizing = Some(Size {
                                 width,
                                 height,
@@ -270,6 +276,15 @@ pub(crate) fn window(
                             metrics.presses += u64::from(event == Input::Press);
                             metrics.releases += u64::from(event == Input::Release);
                             metrics.delivered += u64::from(delivered);
+                        }
+                        if let Some(close) = &mut preview_close {
+                            if !delivered {
+                                close.cancel();
+                            } else if close.released(target, x, y, event) && display.close(target)? {
+                                // As with a shell close, give the active toplevel
+                                // a chance to process xdg_toplevel.close first.
+                                closing = Some(Instant::now() + Duration::from_millis(900));
+                            }
                         }
                         clicked = delivered && event == Input::Release;
                     }

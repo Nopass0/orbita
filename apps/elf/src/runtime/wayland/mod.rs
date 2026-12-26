@@ -15,6 +15,7 @@ use std::{
 mod geometry;
 mod objects;
 mod pointer;
+mod preview;
 mod session;
 mod shm;
 pub(crate) use session::{capture_telegram, window};

@@ -628,7 +628,7 @@ python scripts/qemu-elf.py telegram-window "$EFI" target/orbita-elf-smoke-pkg.im
 ```sh
 python scripts/elf-fixture.py telegram-window target/telegram-window.tgz --cache target/telegram-cache
 cargo run --release --locked -p orbita-build -- pack-all --telegram-ready target/telegram-window.tgz
-python scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-ready-pkg.img "$ORBITA_VM_OVMF_CODE" "$ORBITA_VM_OVMF_VARS" --cpus 1 --memory 3072 --timeout 1100 --output target/elf-proof --elf-stats --telegram-preview --telegram-settings
+python scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-ready-pkg.img "$ORBITA_VM_OVMF_CODE" "$ORBITA_VM_OVMF_VARS" --cpus 1 --memory 3072 --timeout 1100 --output target/elf-proof --telegram-direct --telegram-preview --telegram-settings
 ```
 
 Для запуска вручную подключите `target/orbita-telegram-ready-pkg.img`
@@ -637,6 +637,21 @@ python scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-ready-
 На прежних ядрах выполните `pkg install elf`, затем `bg elf --bundle telegram`. При отсутствии
 `/pkg/telegram.ready` сохраняется прежний запуск из `/pkg/telegram.tgz`.
 При ошибке проверки готового файла запуск останавливается.
+
+Параметр `--telegram-direct` проверяет именно команду `bg telegram`
+на новом ядре. Сценарий требует метку подготовленного профиля и прекращает
+проверку при обнаружении установки загрузчика. Если нужны счётчики
+адаптера, замените `--telegram-direct` на `--elf-stats`. Этот вариант
+отдельно устанавливает загрузчик и запускает его с флагом диагностики.
+
+У автономного клиента нет значка в трее и сохраняемого сеанса.
+При полном клике по внешнему крестику его собственной рамки обработчик
+передаёт ввод, затем отправляет `xdg_toplevel.close` и даёт клиенту
+900 мс на завершение. Область кнопки привязана к правому краю поверхности
+именно этой версии Telegram. Выход за её пределы, смена поверхности
+или изменение размера отменяют нажатие. Этот механизм действует только
+в автономном предпросмотре `--bundle telegram`. Установленный клиент
+и другие приложения сами обрабатывают нажатия на свою рамку.
 
 Сборщик сверяет размер и SHA-256 всех 67 исходных пакетов из
 `apps/elf/ports.lock`, затем последовательно разворачивает их
