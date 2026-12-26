@@ -52,7 +52,13 @@ def pypi_line(frame, files):
               (190 if files else 50, 370, 84))
     ox, oy, length = target
     for row in range(y + oy - 18, y + oy + 19):
-        if pixel(frame, x + ox, row - 5) != b"\xec\xec\xec":
+        # On a mouse hover the link tooltip casts a soft shadow across
+        # the neutral strip. Keep the full continuous blue rule below.
+        paper = pixel(frame, x + ox, row - 5)
+        if min(paper) < 215 or max(paper) > 241 or max(paper) - min(paper) > 3:
+            continue
+        below = pixel(frame, x + ox, row + 5)
+        if below[0] < 160 or max(below) - min(below) > 10:
             continue
         i = 3 * (frame[0]*row + x + ox)
         band = frame[2][i:i + length*3]
@@ -148,7 +154,12 @@ def probe(url, out: Path, snap, tap, key):
     # Its late scroll can put an archive link under the original tab, so
     # never click the old coordinates a second time. Use the native Back
     # command, which also exercises popstate and viewport restoration.
-    key("alt", "left")
+    if mobile:
+        # The permanent toolbar sits outside the scrollable page. A touch
+        # on the actual Back button does not assume a physical keyboard.
+        tap(43, 955)
+    else:
+        key("alt", "left")
     closed = wait("description", lambda frame: pypi_line(frame, False) is not None
                   and pypi_line(frame, True) is None and delta(opened, frame, panel) > 250,
                   project=True)

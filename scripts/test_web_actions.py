@@ -35,6 +35,19 @@ def frame(mobile, page, active):
 
 
 class ActionTests(TestCase):
+    def test_hover_shadow_is_allowed_but_a_solid_masthead_is_not(self):
+        from web_actions import pypi_line
+        shot = frame(False, PYPI, True)
+        x, y, _, _ = viewport(shot)
+        for row in range(y + 360, y + 370):
+            i = 3 * (row * shot[0] + x + 180)
+            shot[2][i:i+360] = bytes([225]) * 360
+        self.assertIsNotNone(pypi_line(shot, True))
+        for row in range(y + 360, y + 370):
+            i = 3 * (row * shot[0] + x + 180)
+            shot[2][i:i+360] = b"\x00\x6d\xad" * 120
+        self.assertIsNone(pypi_line(shot, True))
+
     @patch("web_actions.time.sleep")
     def test_roundtrip_between_two_distinct_tabs(self, _):
         for mobile in (True, False):
@@ -44,10 +57,14 @@ class ActionTests(TestCase):
             taps, keys = [], []
             report = probe(PYPI, Path("."), lambda _: next(shots),
                            lambda *point: taps.append(point), lambda *k: keys.append(k))
-            self.assertEqual(keys, [("home",), ("alt", "left")])
+            if mobile:
+                self.assertEqual(taps[1:], [(43, 955)])
+                self.assertEqual(keys, [("home",)])
+            else:
+                self.assertEqual(keys, [("home",), ("alt", "left")])
             self.assertGreater(report["opened"], 250)
             self.assertEqual(report["opened"], report["restored"])
-            self.assertEqual(len(taps), 1)
+            self.assertEqual(len(taps), 2 if mobile else 1)
 
     @patch("web_actions.time.sleep")
     def test_search_stays_within_the_page_and_does_not_submit(self, _):
