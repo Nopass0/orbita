@@ -133,6 +133,8 @@ pub(crate) enum Hint {
 
 /// All state is local to one firmware launch.
 pub struct Wizard {
+    /// Volatile firmware input diagnostics, excluded from installation records.
+    pub input: crate::pointer::devices::Report,
     pub(crate) page: Page,
     pub(crate) focus: Item,
     pub(crate) prefs: Preferences,
@@ -158,6 +160,7 @@ pub struct Wizard {
 impl Default for Wizard {
     fn default() -> Self {
         Self {
+            input: Default::default(),
             page: Page::Home,
             focus: Item::Demo,
             prefs: Preferences::default(),

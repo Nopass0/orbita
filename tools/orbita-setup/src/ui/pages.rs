@@ -1,5 +1,6 @@
 //! Page-level state to view mapping. No I/O is performed by the painter.
 mod finish;
+mod input;
 use super::*;
 use crate::install::Target;
 use orbita_fs::provision::{ESP_MIB, Layout, MIB, MIN_DATA_MIB};
@@ -26,6 +27,10 @@ fn size(mib: u32, lang: Language) -> String {
 
 impl Canvas<'_> {
     pub(super) fn content(&mut self) {
+        if self.w.input.inspecting {
+            self.input_info();
+            return;
+        }
         let next = self.tr("Далее", "Continue");
         let w = self.w;
         let lang = w.prefs.language;
@@ -436,15 +441,26 @@ impl Canvas<'_> {
 
     fn help(&mut self) {
         let ink = self.c.hint;
-        let r = self.rect(454., 32.);
-        self.label(
-            r,
+        let prompt = if self.w.input.keyboard {
             self.tr(
-                "↑ ↓  Выбор       Enter  Запустить       Esc  Выход",
-                "↑ ↓  Choose       Enter  Start       Esc  Exit",
+                "Стрелки двигают указатель    Enter  Нажать    Esc  Вернуться",
+                "Arrows move the pointer    Enter  Click    Esc  Exit pointer mode",
+            )
+        } else {
+            self.tr(
+                "↑ ↓  Выбор      Enter  Запустить      Esc  Выход      F6  Указатель",
+                "↑ ↓  Select      Enter  Start      Esc  Exit      F6  Mouse keys",
+            )
+        };
+        self.label(self.rect(439., 24.), prompt, CAP, ink);
+        self.label(
+            self.rect(465., 24.),
+            self.tr(
+                "F5  Обновить USB      F7  Устройства      F8  Разрешение",
+                "F5  Refresh USB      F7  Devices      F8  Resolution",
             ),
             CAP,
-            ink,
+            self.c.accent,
         );
     }
     fn partitions(&mut self) {

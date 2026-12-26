@@ -7,7 +7,7 @@ All other cases exercise a trace-enabled build from build-setup.py --trace.
 Uses fresh OVMF variables for every boot. No host disks are opened by QEMU.
 """
 from argparse import ArgumentParser
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -143,6 +143,8 @@ def guest(args, name, disks, usb=None):
         "vblk": "virtio-blk-pci,disable-legacy=on",
         "nv": "nvme,serial=OrbitaGuard",
     }
+    if name == "input":
+        command += ["-device", "usb-mouse,bus=xhci.0,port=2,id=setupmouse"]
     if usb:
         devices["usb"] = "usb-storage,bus=xhci.0,port=1,bootindex=1"
     for label, kind in devices.items():
@@ -151,10 +153,24 @@ def guest(args, name, disks, usb=None):
                 "test media must be disposable local files")
         command += ["-drive", f"if=none,format=raw,id={label},file={path}",
                     "-device", f"{kind},drive={label}"]
-    with (folder / "qemu.log").open("wb") as log:
-        proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
+    with ExitStack() as stack, (folder / "qemu.log").open("wb") as log:
+        receiver, fds = None, ()
+        if name == "input-receiver":
+            from setup_hid_receiver import PollingReceiver
+            receiver = PollingReceiver(folder / "qemu.log")
+            stack.callback(receiver.close)
+            fds = (receiver.child.fileno(),)
+            command += ["-chardev", f"socket,id=rx,fd={fds[0]}",
+                        "-device", "usb-redir,chardev=rx,id=receiver,bus=xhci.0,port=2,debug=4"]
+        proc = subprocess.Popen(command, pass_fds=fds, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         try:
+            if receiver:
+                receiver.start()
             session = Session(proc, folder)
+            if receiver:
+                # Deliver descriptors before OVMF enumerates the USB bus.
+                receiver.attach()
+            session.receiver = receiver
             yield session
             session.q.call("quit")
             proc.wait(timeout=12)
@@ -302,14 +318,20 @@ def main():
     for key in ("image", "code", "variables", "output"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
-    parser.add_argument("--case", choices=("all", "demo", "occupied", "install", "release-demo"), default="all")
+    input_cases = ("input", "input-keys", "input-receiver")
+    parser.add_argument("--case", choices=("all", "demo", "occupied", "install", "release-demo", *input_cases),
+                        default="all")
     args = parser.parse_args()
     args.output = args.output.resolve()
     inputs = [args.image, args.code, args.variables]
     if not all(p.is_file() for p in inputs) or any("," in str(p) for p in [*inputs, args.output]):
         parser.error("provide regular local files and paths without commas")
-    if not shutil.which(args.qemu) or (args.case not in ("demo", "release-demo") and not shutil.which("tesseract")):
+    if not shutil.which(args.qemu) or (args.case not in ("demo", "release-demo", *input_cases) and not shutil.which("tesseract")):
         parser.error("install QEMU and Tesseract")
+    if args.case == "input-receiver":
+        probe = subprocess.run([args.qemu, "-device", "usb-redir,help"], capture_output=True, timeout=20)
+        if probe.returncode:
+            parser.error("input-receiver requires QEMU's usb-redir device")
     args.output.mkdir(parents=True, exist_ok=False)
     usb = args.output / "stick.img"
     shutil.copyfile(args.image, usb)
@@ -320,7 +342,10 @@ def main():
     cases = ("demo", "occupied", "install") if args.case == "all" else (args.case,)
     for case in cases:
         with guest(args, case, disks, usb) as session:
-            if case in ("demo", "release-demo"):
+            if case in input_cases:
+                inputs_test = runpy.run_path(str(HERE / "qemu-setup-input.py"))
+                inputs_test["exercise"](session, helpers, mouse=case != "input-keys")
+            elif case in ("demo", "release-demo"):
                 demo(session, release=case == "release-demo")
             else:
                 setup(session, case == "occupied")

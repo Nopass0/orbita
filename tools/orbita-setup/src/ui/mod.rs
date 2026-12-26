@@ -65,7 +65,7 @@ fn pixels(len: usize) -> Result<Vec<u32>> {
 impl Screen {
     /// Only tested landscape firmware modes. Refuse extreme allocations.
     pub fn new(w: usize, h: usize) -> Result<Self> {
-        if !(640..=2560).contains(&w) || !(480..=1600).contains(&h) || w < h {
+        if !orbita_video::boot_mode::setup_fits((w,h)) {
             return Err(Error::Unsupported);
         }
         let scale = (w as f32 / (PANEL_WIDTH + 70.))

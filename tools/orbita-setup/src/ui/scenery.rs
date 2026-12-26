@@ -133,7 +133,27 @@ impl Canvas<'_> {
         if !home {
             self.steps(rail)
         }
-        self.accessibility(rail);
+        if self.w.input.inspecting {
+            self.centered(
+                Rect::new(rail.x, rail.bottom() - 64., rail.w, 40.),
+                self.tr("Проверка ввода", "Input test"),
+                BODY,
+                WHITE,
+            );
+        } else {
+            if self.w.input.keyboard {
+                self.centered(
+                    Rect::new(rail.x, rail.bottom() - 85., rail.w, 24.),
+                    self.tr(
+                        "Указатель    ↑ ↓ ← →   Enter    Esc",
+                        "Mouse keys    ↑ ↓ ← →   Enter    Esc",
+                    ),
+                    CAP,
+                    WHITE,
+                );
+            }
+            self.accessibility(rail);
+        }
     }
 
     fn orbit(&mut self, rail: Rect) {

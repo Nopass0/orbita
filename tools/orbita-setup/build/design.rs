@@ -38,6 +38,7 @@ pub fn compile() {
                 "rail-width" => 248..=296,
                 "corner" => 12..=40,
                 "gutter" => 32..=42,
+                "input-row" => 26..=33,
                 _ => panic!("unknown setup measure {name}"),
             };
             assert!(allowed.contains(&n));
@@ -45,8 +46,30 @@ pub fn compile() {
         }
     }
     let root = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    fs::write(root.join("design.rs"), out).unwrap();
     let html = fs::read_to_string(dir.join("layout.html")).unwrap();
+    let mut columns = html.lines().filter_map(|line| {
+        line.trim()
+            .strip_prefix("<aside id=\"input\" data-columns=\"")?
+            .strip_suffix("\"></aside>")
+    });
+    let row = columns.next().expect("missing input inspector");
+    assert!(columns.next().is_none());
+    let mut indexes = Vec::new();
+    for name in row.split_ascii_whitespace() {
+        let index = ["Device", "Class", "Role"]
+            .iter()
+            .position(|&s| s == name)
+            .expect("unknown inspector column");
+        assert!(!indexes.contains(&index), "duplicate inspector column");
+        indexes.push(index);
+    }
+    assert_eq!(indexes.len(), 3, "missing inspector column");
+    writeln!(
+        out,
+        "pub(super) const INPUT_COLUMNS: [usize; 3] = {indexes:?};"
+    )
+    .unwrap();
+    fs::write(root.join("design.rs"), out).unwrap();
     let groups = [
         ("Home", "Demo Setup"),
         ("Locale", "Language Zone Keyboard Theme Next Back"),

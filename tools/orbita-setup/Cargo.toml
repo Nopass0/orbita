@@ -12,9 +12,11 @@ default = []
 trace = []
 # Ship the same record encoders as the running desktop. Omit the desktop
 # when building just the host-side image tool.
-wizard = ["dep:orbita-ui", "dep:orbita-abi", "dep:libm", "dep:zeroize", "dep:subtle"]
+wizard = ["dep:orbita-hw", "dep:orbita-ui", "dep:orbita-abi", "dep:libm", "dep:zeroize", "dep:subtle"]
 
 [dependencies]
+orbita-hw = { path = "../../crates/orbita-hw", optional = true }
+orbita-video = { path = "../../crates/orbita-video" }
 orbita-fs = { path = "../../crates/orbita-fs" }
 orbita-ui = { path = "../../crates/orbita-ui", optional = true }
 orbita-abi = { path = "../../crates/orbita-abi", optional = true }

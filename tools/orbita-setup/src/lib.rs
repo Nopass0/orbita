@@ -8,6 +8,8 @@ pub mod install;
 pub mod media;
 pub mod payload;
 #[cfg(feature = "wizard")]
+pub mod pointer;
+#[cfg(feature = "wizard")]
 pub mod settings;
 #[cfg(feature = "wizard")]
 pub mod ui;

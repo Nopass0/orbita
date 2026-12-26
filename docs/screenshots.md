@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-usb-receiver"></a>
+
+### Диагностика ввода до запуска ОС
+
+| Движение обычной USB-мыши | Нажатие с составного приёмника |
+| --- | --- |
+| [![USB HID 0627:0001](media/orbita-dec26-69-setup-input-usb.webp)](media/orbita-dec26-69-setup-input-usb.webp) | [![USB HID 1209:0069, интерфейс 1](media/orbita-dec26-69-setup-input-receiver.webp)](media/orbita-dec26-69-setup-input-receiver.webp) |
+
+26 декабря 2026 года. В [мастере UEFI](setup.md) на QEMU TCG с OVMF,
+GOP 1280 × 800, автомасштаб 1,28, F7 показал факт движения и номер
+интерфейса нажатия. [Тест](../scripts/qemu-setup.py) использовал QEMU
+USB Mouse и синтетический приёмник без доступа к USB-устройствам хоста.
+Интерфейс 0 принадлежит клавиатуре, а интерфейс 1 передаёт отчёты мыши
+с 16-битными осями. Это проверка общего формата HID. Физический приёмник
+Razer здесь не подключался.
+
 <a id="dec26-gop"></a>
 
 ### Два экрана UEFI
