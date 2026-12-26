@@ -26,7 +26,7 @@ const TRBS: usize = 256;
 
 static DMA32: spin::Mutex<Option<Pool>> = spin::Mutex::new(None);
 
-/// Reserve low pages only in Live boots with narrow controllers and a high
+/// Reserve low pages only in boots with narrow controllers and a high
 /// heap. The diagnostic feature forces that path even on wide hardware.
 pub(crate) fn reserve_dma32(heap_end: usize) {
     use uefi::boot::{AllocateType, MemoryType, allocate_pages};
@@ -120,6 +120,7 @@ impl Dma {
         // SAFETY: input contexts are reused only after command completion.
         unsafe { ptr::write_bytes(self.address as *mut u8, 0, self.layout.size()) };
     }
+    #[cfg(feature = "live-usb")]
     pub fn copy_in(&self, data: &[u8]) {
         assert!(data.len() <= self.layout.size());
         // SAFETY: the staging page is owned by the driver, distinct from data.
@@ -587,6 +588,7 @@ impl Host {
     }
     /// Check a single storage completion without blocking or consuming HID.
     /// USB polling will deliver unrelated transfers in their original order.
+    #[cfg(feature = "live-usb")]
     pub fn poll_transfer(&mut self, slot: u8, ep: u8, trb: u64) -> Result<Option<Event>> {
         let matches = |event: &Event| event.slot == slot && event.ep == ep && event.trb == trb;
         if let Some(at) = self.pending.iter().position(matches) {

@@ -26,7 +26,7 @@ desktop-images-smoke = []
 native-lifecycle-trace = []
 # Standalone system installed by Orbita Setup, bound to the actual boot ESP.
 installed = []
-live-usb = ["dep:r-efi"]
+live-usb = []
 live-usb-ram-only = ["live-usb"]
 # Exercise narrow DMA on wide QEMU xHCI hardware.
 xhci-dma32 = ["live-usb"]
@@ -41,7 +41,7 @@ keyboard-candidate-probe = []
 keyboard-installed-probe = []
 keyboard-installed-menu = ["keyboard-installed-probe"]
 keyboard-installed-persist = ["keyboard-installed-menu"]
-xhci-firmware-probe = ["dep:r-efi"]
+xhci-firmware-probe = []
 
 [dependencies]
 orbita-apk = { path = "../orbita-apk", features = ["storage"] }
@@ -70,7 +70,7 @@ orbita-ui = { path = "../orbita-ui" }
 orbita-virgl = { path = "../orbita-virgl" }
 uefi = { workspace = true, features = ["alloc"] }
 
-r-efi = { version = "=5.3.0", optional = true }
+r-efi = "=5.3.0"
 
 [target.'cfg(target_os = "uefi")'.dependencies]
 getrandom = { version = "0.2.17", features = ["custom"] }

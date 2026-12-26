@@ -1,10 +1,10 @@
-//! Shared xHCI transport for the Live environment.
+//! Desktop xHCI input. Only Live can bind directly attached storage.
 mod controller;
 mod device;
 
 use alloc::{string::String, vec, vec::Vec};
 use controller::Host;
-use core::fmt::Write;
+use core::{fmt::Write, sync::atomic::{AtomicBool, Ordering}};
 use device::Device;
 use orbita_hw::{
     PciInventory, is_xhci_class,
@@ -198,6 +198,7 @@ struct Inventory {
     disks: usize,
     next_scan: f64,
 }
+static ACTIVE: AtomicBool = AtomicBool::new(false);
 static USB: Mutex<Inventory> = Mutex::new(Inventory {
     buses: Vec::new(),
     disks: 0,
@@ -208,10 +209,16 @@ static USB: Mutex<Inventory> = Mutex::new(Inventory {
 /// the monotonic clock, MMIO and identity-mapped DMA heap are available.
 pub(crate) fn init(pci: &PciInventory) {
     let mut inventory = USB.lock();
-    if !inventory.buses.is_empty() || now() <= 0. {
+    if !inventory.buses.is_empty() {
         return;
     }
+    if now() <= 0. {
+        println!("usb: xHCI skipped (monotonic clock unavailable)");
+        return;
+    }
+    let mut candidates = 0;
     for device in pci.devices().iter().filter(|d| is_xhci_class(d.class_code)) {
+        candidates += 1;
         match Host::start(device) {
             Ok(host) => {
                 println!(
@@ -235,6 +242,7 @@ pub(crate) fn init(pci: &PciInventory) {
             Err(error) => println!("usb: xHCI {} skipped ({})", device.address_string(), error),
         }
     }
+    println!("usb: xHCI candidates={} active={}", candidates, inventory.buses.len());
     if inventory.buses.is_empty() {
         return;
     }
@@ -244,12 +252,16 @@ pub(crate) fn init(pci: &PciInventory) {
         bus.scan(&mut Input::default(), &mut state.disks);
     }
     state.next_scan = now() + 0.25;
+    ACTIVE.store(true, Ordering::Release);
     println!("usb: enumeration complete disks={}", state.disks);
 }
 
 /// Service a bounded batch without waiting for an interrupt report.
 /// Rearm endpoints only after consuming the batch to preserve click edges.
 pub(crate) fn poll(time: f64) -> Input {
+    if !ACTIVE.load(Ordering::Acquire) {
+        return Input::default();
+    }
     let mut inventory = USB.lock();
     let state = &mut *inventory;
     let mut input = Input::default();
@@ -277,6 +289,7 @@ pub(crate) fn poll(time: f64) -> Input {
 }
 
 /// Count issued IDs, including any subsequently detached storage.
+#[cfg(feature = "live-usb")]
 pub(crate) fn disks() -> usize {
     USB.lock().disks
 }
@@ -309,6 +322,7 @@ pub(crate) fn devices() -> String {
     out
 }
 
+#[cfg(feature = "live-usb")]
 fn with_disk<T>(id: usize, f: impl FnOnce(&mut Device, &mut Host) -> T) -> Option<T> {
     let mut usb = USB.lock();
     for bus in &mut usb.buses {
@@ -320,6 +334,7 @@ fn with_disk<T>(id: usize, f: impl FnOnce(&mut Device, &mut Host) -> T) -> Optio
 }
 
 /// Full PCI endpoint, one-based xHCI root port and BOT interface number.
+#[cfg(feature = "live-usb")]
 pub(crate) fn location(disk: usize) -> Option<(orbita_hw::PciAddress, u8, u8)> {
     with_disk(disk, |device, host| {
         if device.parent.is_some() || host.failed {
@@ -330,11 +345,13 @@ pub(crate) fn location(disk: usize) -> Option<(orbita_hw::PciAddress, u8, u8)> {
 }
 
 /// One BOT bulk OUT transfer of at most 64 KiB.
+#[cfg(feature = "live-usb")]
 pub(crate) fn bulk_out(disk: usize, data: &[u8]) -> Result<usize> {
     with_disk(disk, |d, host| d.bulk(host, Some(data), None)).ok_or("no USB disk")?
 }
 
 /// One BOT bulk IN transfer of at most 64 KiB.
+#[cfg(feature = "live-usb")]
 pub(crate) fn bulk_in(disk: usize, data: &mut [u8]) -> Result<usize> {
     with_disk(disk, |d, host| d.bulk(host, None, Some(data))).ok_or("no USB disk")?
 }
@@ -342,12 +359,14 @@ pub(crate) fn bulk_in(disk: usize, data: &mut [u8]) -> Result<usize> {
 /// Copy a complete outgoing command and its payload before returning.
 /// Only the command wrapper is submitted here. The data stage and reply
 /// follow their matching completion events.
+#[cfg(feature = "live-usb")]
 pub(crate) fn start_out(disk: usize, cbw: &[u8; 31], data: &[u8]) -> Result<()> {
     with_disk(disk, |d, host| d.start_out(host, cbw, data)).ok_or("no USB disk")?
 }
 
 /// Advance one BOT command, data or status stage. Unrelated transfers remain
 /// queued. Only a complete 13-byte reply modifies `data`.
+#[cfg(feature = "live-usb")]
 pub(crate) fn poll_status(disk: usize, data: &mut [u8; 13]) -> Result<bool> {
     with_disk(disk, |d, host| d.poll_status(host, data)).ok_or("no USB disk")?
 }

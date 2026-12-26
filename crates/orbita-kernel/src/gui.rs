@@ -1580,12 +1580,8 @@ pub(crate) fn run(
         .take(orbita_video::outputs::MAX_HEADS)
         .collect();
     let mut active_tablet=0;
-    #[cfg(feature = "live-usb")]
     let mut usb_cursor: Option<Vec2> = None;
     let panels=tablets.iter().filter_map(VirtioTablet::panel).fold(0u8,|bits,head|bits | (1<<head));
-    #[cfg(not(feature = "live-usb"))]
-    report_pointer(direct, tablets.len(), panels, 0);
-    #[cfg(feature = "live-usb")]
     let mut reported_mice = None;
 
     let mut gpu = match virgl {
@@ -1904,7 +1900,6 @@ pub(crate) fn run(
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
             true
         });
-        #[cfg(feature = "live-usb")]
         let usb = {
             let usb = crate::usb::poll(input.time);
             if reported_mice != Some(usb.mice) {
@@ -1920,7 +1915,7 @@ pub(crate) fn run(
             }
             usb
         };
-        #[cfg(feature = "live-usb")]
+        keyboard_input |= !usb.keys.is_empty();
         for &sc in &usb.keys {
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);
         }
@@ -1955,8 +1950,7 @@ pub(crate) fn run(
                     active_tablet=i;
                     // A fresh absolute report takes ownership back from
                     // a relative USB mouse, including on a second head.
-                    #[cfg(feature = "live-usb")]
-                    { usb_cursor = None; }
+                    usb_cursor = None;
                     state=Some(report);
                     break;
                 }
@@ -1977,13 +1971,9 @@ pub(crate) fn run(
                 input.buttons = MouseButtons(s.buttons);
                 input.wheel = Vec2::new(0.0, -(s.wheel as f32) * 48.0);
             }
-        } else {
-            #[cfg(feature = "live-usb")]
-            if usb.mice == 0 { keyboard_pointer.apply(&mut input); }
-            #[cfg(not(feature = "live-usb"))]
+        } else if usb.mice == 0 {
             keyboard_pointer.apply(&mut input);
         }
-        #[cfg(feature = "live-usb")]
         if usb.mice > 0 {
             let w = width as f32 / scale;
             let h = height as f32 / scale;

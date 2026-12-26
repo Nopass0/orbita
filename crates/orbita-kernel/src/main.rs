@@ -63,16 +63,17 @@ mod input;
 mod paging_setup;
 mod hosts;
 mod gui;
-#[cfg(any(feature = "xhci-firmware-probe", feature = "live-usb"))]
 mod xhci_firmware;
 #[cfg(any(feature = "live-usb", feature = "installed"))]
 mod live;
 #[cfg(all(feature = "installed", not(feature = "live-usb")))]
 mod installed;
-#[cfg(feature = "live-usb")]
 mod usb;
 
 const LIVE_USB: bool = cfg!(feature = "live-usb");
+// The diagnostic and USB-debug builds reserve their controller for the
+// firmware observer or serial port. Never bind a second driver to it.
+const USB_INPUT: bool = LIVE_USB || !cfg!(any(feature = "xhci-firmware-probe", feature = "server"));
 
 use boot::*;
 use console::*;
@@ -185,8 +186,7 @@ fn main() -> Status {
     });
     let heap_end = (heap_ptr.as_ptr() as usize).saturating_add(heap_pages * PAGE_SIZE);
     let network_dma32 = drivers::reserve_network_dma32(heap_end);
-    #[cfg(feature = "live-usb")]
-    usb::reserve_dma32(heap_end);
+    if USB_INPUT { usb::reserve_dma32(heap_end); }
     drop(gop);
     #[cfg(feature = "live-usb")]
     live::session::identify();
@@ -1049,13 +1049,21 @@ fn kernel_main(
         conf_text,
     );
     if switched { start_workers(); }
+    // USB input requires the identity mappings for MMIO and DMA. It does
+    // not depend on reserving application memory or entering user mode.
+    if USB_INPUT && (LIVE_USB || !headless) {
+        if switched {
+            usb::init(&pci_inventory);
+        } else {
+            println!("usb: xHCI skipped (kernel MMIO mappings unavailable)");
+        }
+    }
     if _apps_reserved {
         if !LIVE_USB {
             paging_setup::maybe_ring3_selftest(&mut frame_allocator, conf_text, switched);
         }
         #[cfg(feature = "live-usb")]
         if switched && paging_setup::prepare_live_apps(&mut frame_allocator) {
-            usb::init(&pci_inventory);
             println!("Orbita OS: live native applications ready (ring 3 only)");
         } else {
             println!("Orbita OS: live native applications disabled (ring 3 unavailable)");
@@ -1536,7 +1544,11 @@ fn build_pci_inventory_report(
         let detail = match orbita_hw::probe_xhci_pci(device) {
             XhciPciProbe::NotXhci => continue,
             XhciPciProbe::WrongHeader => String::from("non-type0 header"),
-            XhciPciProbe::MissingMmio64Bar0 => String::from("no assigned mmio64 BAR0"),
+            XhciPciProbe::MissingMmio64Bar0 => match device.bars[0] {
+                Some(bar) if bar.kind == orbita_hw::PciBarKind::Mmio32 && bar.base >= 0x1000 =>
+                    format!("mmio32 BAR0=0x{:x}", bar.base),
+                _ => String::from("no assigned MMIO BAR0"),
+            },
             XhciPciProbe::Candidate(bar) => format!("mmio64 BAR0=0x{:x}", bar.base),
         };
         lines.push(format!(

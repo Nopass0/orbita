@@ -71,9 +71,14 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
 
     fn jobs(&self) -> String { crate::abi::job_status() }
 
-    #[cfg(feature = "live-usb")]
     fn usb_profile(&self, operation: &str) -> Result<String, &'static str> {
-        crate::live::session::command(operation)
+        #[cfg(feature = "live-usb")]
+        { crate::live::session::command(operation) }
+        #[cfg(not(feature = "live-usb"))]
+        match operation {
+            "devices" => Ok(crate::usb::devices()),
+            _ => Err("USB profile requires Orbita Live"),
+        }
     }
 
     fn exec_app(

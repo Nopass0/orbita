@@ -1,8 +1,8 @@
-//! Read-only firmware PCI I/O before ExitBootServices. Live mode sizes the
+//! Read-only firmware PCI I/O before ExitBootServices. Desktop and Live size the
 //! low DMA reservation. The optional diagnostic targets QEMU only.
 use core::{ffi::c_void, ptr::{self, NonNull}};
 use orbita_hw::bar_resource::{assigned_memory_length, QWORD_HEADER, SINGLE_RESOURCE_BYTES};
-#[cfg(not(feature = "live-usb"))]
+#[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
 use orbita_hw::{bar_resource::{is_qemu_xhci_endpoint, legacy_address}, xhci_layout, xhci_observation::Observation, PciAddress};
 use r_efi::protocols::pci_io as raw;
 use uefi::{Identify, boot::{self, OpenProtocolAttributes, OpenProtocolParams, SearchType}, proto::unsafe_protocol};
@@ -13,7 +13,7 @@ struct PciIo(raw::Protocol);
 
 /// Inspect at most one QEMU xHCI function while firmware still owns the bus.
 /// Any absent or unsupported observation leaves the device untouched.
-#[cfg(not(feature = "live-usb"))]
+#[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
 pub(crate) fn probe_qemu_xhci() -> Option<Observation> {
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {
         orbita_platform::log_line("xhci firmware probe: PCI I/O unavailable");
@@ -52,7 +52,7 @@ fn config(p: &mut raw::Protocol) -> Option<[u32; 4]> {
 }
 
 /// Resolve the read-only firmware location; refuse partial/invalid metadata.
-#[cfg(not(feature = "live-usb"))]
+#[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
 fn location(p: &mut raw::Protocol) -> Option<PciAddress> {
     let (mut segment, mut bus, mut device, mut function) = (usize::MAX, usize::MAX, usize::MAX, usize::MAX);
     let get = p.get_location;
@@ -92,7 +92,7 @@ fn resource_length(p: &mut raw::Protocol) -> Option<usize> {
 }
 
 /// Use firmware PCI I/O for one fixed read; never set decode bits or BARs.
-#[cfg(not(feature = "live-usb"))]
+#[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
 fn report(p: &mut raw::Protocol, address: PciAddress) -> Option<Observation> {
     let mut bar = [0u32; 2];
     let read_config = p.pci.read;
@@ -135,7 +135,6 @@ fn report(p: &mut raw::Protocol, address: PciAddress) -> Option<Observation> {
 /// Size a bounded reservation from xHCI capability registers via UEFI's PCI I/O
 /// protocol. Only the controller class is inspected beyond the PCI header.
 /// No BAR sizing writes, controller ownership changes or retained EFI handles.
-#[cfg(feature = "live-usb")]
 pub(crate) fn dma32_pages(force_32: bool) -> usize {
     use orbita_hw::xhci::dma32::{MAX_PAGES, reserve_pages};
     let Ok(handles) = boot::locate_handle_buffer(SearchType::ByProtocol(&PciIo::GUID)) else {

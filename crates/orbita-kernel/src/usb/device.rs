@@ -10,9 +10,11 @@ use alloc::{vec, vec::Vec};
 use orbita_hw::{
     usb_control::{ConfigurationRead, DataStage, SetupPacket},
     usb_hid::{BootKeyboard, Transition},
-    xhci::bulk::{Stage, Step, Write},
+    xhci::bulk::Write,
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
 };
+#[cfg(feature = "live-usb")]
+use orbita_hw::xhci::bulk::{Stage, Step};
 use orbita_std::println;
 
 const IOC: u32 = 1 << 5;
@@ -168,6 +170,9 @@ impl Device {
                     if p.active { "" } else { " (offline)" }
                 );
             }
+        }
+        if let (Some(id), Some(interface)) = (self.disk, self.storage_interface) {
+            let _ = write!(out, " disk={id} interface={interface}");
         }
         out.push('\n');
     }
@@ -348,7 +353,11 @@ impl Device {
             let data = self.request(host, read.request())?;
             let value = read.validate(&data).map_err(|_| "configuration changed")?;
             let mut candidates = interfaces(&data).ok_or("malformed configuration")?;
-            // A disk behind a hub must never match an EFI root-port binding.
+            // Storage remains exclusive to Live and to directly attached
+            // devices. Enabling desktop input cannot activate a BOT pipe.
+            if !crate::LIVE_USB {
+                candidates.retain(|f| f.driver != Driver::Storage);
+            }
             if self.parent.is_some() {
                 candidates.retain(|f| matches!(f.driver, Driver::Keyboard | Driver::Mouse));
             }
@@ -521,6 +530,10 @@ impl Device {
         true
     }
 
+}
+
+#[cfg(feature = "live-usb")]
+impl Device {
     pub fn attached(&self, host: &Host) -> bool {
         !host.failed && host.status(self.port) & ((1 << 17) | 3) == 3
     }
