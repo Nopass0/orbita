@@ -28,7 +28,32 @@ pub(super) fn javascript_response(mime: &str) -> bool {
     )
 }
 
+impl Request {
+    pub(super) fn classic(&self, doc: &super::Document) -> bool {
+        self.role == Role::Script
+            && doc.tree.index(self.key).is_some_and(|i| {
+                let n = &doc.tree.nodes[i];
+                n.script()
+                    && n.has("src")
+                    && !n.has("nomodule")
+                    && !n.get("type").trim().eq_ignore_ascii_case("module")
+            })
+    }
+}
+
 impl Resources {
+    // The reserve also counts against the normal 8 MiB document budget.
+    // A response must fit before integrity verification and again after it.
+    pub(super) fn script_room(&self, classic: bool) -> usize {
+        let remaining = super::SCRIPT_BYTES
+            .saturating_sub(self.script_bytes.saturating_sub(self.classic_bytes));
+        if classic {
+            (remaining + super::CLASSIC_BYTES.saturating_sub(self.classic_bytes))
+                .min(orbita_js::BUNDLE_BYTES)
+        } else {
+            remaining.min(orbita_js::MESSAGE_BYTES)
+        }
+    }
     pub(in crate::apps::browser) fn queue_script(&mut self, base: &str, n: &Node) -> bool {
         if self.cancelled
             || self.attempts >= REQUESTS
@@ -98,6 +123,41 @@ mod tests {
     }
 
     #[test]
+    fn classic_extensions_do_not_increase_module_limits_or_other_resource_caps() {
+        use super::super::{Document, Preferences};
+        let r = response("application/x-javascript", 200, 1_809_726);
+        assert_eq!(r.script_bytes, 1_809_726);
+        assert_eq!(r.scripts.len(), 1);
+        assert_eq!(r.failures, 0);
+        let page = "https://site.test/start";
+        let mut doc =
+            Document::html("<script type=module src='/chunk.js'></script>", true).unwrap();
+        let mut r = Resources::default();
+        let mut prefs = Preferences::default();
+        prefs.scripts = true;
+        r.scan(&mut doc, page, prefs);
+        let req = r.queue.pop_front().unwrap();
+        let url = req.url.clone();
+        r.receive(
+            &mut doc,
+            req,
+            200,
+            url,
+            "text/javascript",
+            alloc::vec![b' ';orbita_js::MESSAGE_BYTES+1],
+        );
+        assert_eq!(r.failures, 1);
+        assert!(r.scripts.is_empty());
+        r.script_bytes = super::super::SCRIPT_BYTES;
+        assert_eq!(r.script_room(false), 0);
+        assert_eq!(r.script_room(true), orbita_js::BUNDLE_BYTES);
+        r.classic_bytes = super::super::CLASSIC_BYTES;
+        r.script_bytes += r.classic_bytes;
+        assert_eq!(r.script_room(true), 0);
+        assert_eq!(r.script_room(false), 0);
+    }
+
+    #[test]
     fn standardized_legacy_media_types_arrive_at_the_normal_evaluator() {
         for mime in [
             "text/javascript",
@@ -140,7 +200,7 @@ mod tests {
             assert!(r.scripts.is_empty(), "{mime}");
             assert_eq!(r.failures, 1);
         }
-        for (status, size) in [(403, 8), (200, orbita_js::MESSAGE_BYTES + 1)] {
+        for (status, size) in [(403, 8), (200, orbita_js::BUNDLE_BYTES + 1)] {
             let r = response("application/x-javascript", status, size);
             assert!(r.scripts.is_empty());
             assert_eq!(r.failures, 1);

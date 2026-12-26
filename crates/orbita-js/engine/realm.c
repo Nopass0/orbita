@@ -411,6 +411,9 @@ static int run(uint32_t length, int mode) {
     int return_value = mode & 1;
     JSValue value;
     if (bundle) {
+        // An admitted external source can need more compiler working
+        // space. It remains inside the same 16 MiB Wasm and 48 MiB pool.
+        JS_SetMemoryLimit(runtime, 13 * 1024 * 1024);
         // The fixed DOM mailbox remains 512 KiB. Allocate temporary
         // source space within this reactor's existing linear memory cap.
         char *code = malloc((size_t)length + 1);

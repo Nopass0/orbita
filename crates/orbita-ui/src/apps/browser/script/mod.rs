@@ -34,7 +34,11 @@ const MAX_SCRIPTS: usize = 32;
 // modules share the byte and network budgets, but do not consume new script
 // tags or event handlers. Count refusals as well as successful requests.
 const MAX_IMPORTS: usize = 64;
-const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+pub(super) const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+// Only a successful external classic script can use this additional pool.
+// Inline text, ES module graphs, messages and dynamic work retain their caps.
+pub(super) const CLASSIC_BYTES: usize = 3 * 1024 * 1024;
+const CLASSIC_TAGS: usize = 32;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
 
@@ -245,6 +249,7 @@ impl Page<'_> {
         mut recording: Option<&mut Recording>,
     ) -> (u32, usize, usize) {
         let (mut bytes, mut count, mut errors) = (0, 0, 0);
+        let (mut reserved, mut slots) = (CLASSIC_BYTES, CLASSIC_TAGS);
         for n in self
             .doc
             .tree
@@ -268,19 +273,34 @@ impl Page<'_> {
                 }
                 continue;
             }
-            if count >= MAX_SCRIPTS || len > orbita_js::MESSAGE_BYTES || bytes + len > SCRIPT_BYTES
+            let module = n.get("type").trim().eq_ignore_ascii_case("module");
+            let classic = external && !module;
+            let limit = if classic {
+                orbita_js::BUNDLE_BYTES
+            } else {
+                orbita_js::MESSAGE_BYTES
+            };
+            let allowance = if classic { reserved.min(len) } else { 0 };
+            let dedicated = classic && slots != 0;
+            if (!dedicated && count >= MAX_SCRIPTS)
+                || len > limit
+                || bytes + (len - allowance) > SCRIPT_BYTES
             {
                 errors += 1;
                 continue;
             }
-            let module = n.get("type").trim().eq_ignore_ascii_case("module");
             let (base, source) = if external {
                 r.scripts.remove(&n.key).unwrap_or_default()
             } else {
                 (String::from(url), n.text.clone())
             };
-            bytes += len;
-            count += 1;
+            reserved -= allowance;
+            bytes += len - allowance;
+            if dedicated {
+                slots -= 1;
+            } else {
+                count += 1;
+            }
             batch.begin_script(n.key, module, external);
             batch.script(base, source, module, external, recording.as_deref_mut());
         }

@@ -40,7 +40,7 @@ impl Site {
     }
 }
 
-fn measure(mut sys: Broker, entry: &str, body: Vec<u8>, width: u32) {
+fn measure(mut sys: Broker, entry: &str, body: Vec<u8>, width: u32) -> String {
     let mut tab = Tab::blank(1);
     tab.history[0] = String::from(entry);
     tab.address = TextEdit::new(entry);
@@ -51,7 +51,7 @@ fn measure(mut sys: Broker, entry: &str, body: Vec<u8>, width: u32) {
     micros();
     let begin = Instant::now();
     tab.accept(body, "text/html").expect("invalid HTML");
-    for tick in 0..2400 {
+    for tick in 0..12000 {
         tab.session.now = 10 + tick * 20;
         if tick == 0 || (tab.document.needs_layout() && !tab.resources.waiting_for_styles()) {
             frame(&mut tab, &mut sys, &mut ui, width, None, false);
@@ -84,6 +84,44 @@ fn measure(mut sys: Broker, entry: &str, body: Vec<u8>, width: u32) {
         tab.session.errors
     );
     assert_eq!(tab.session.errors, 0);
+    tab.document.title.clone()
+}
+
+#[test]
+fn many_classic_scripts_share_one_initial_budget_and_keep_source_order() {
+    let mut sys = Broker::default();
+    let mut site = Site::default();
+    let mut html = String::from("<title>waiting</title><main>Library test</main>");
+    // Synthetic bodies match a 47-file request fan-out with two large
+    // bundles. The final DOM mutation proves the scripts actually ran.
+    for i in 0..47 {
+        let target = match i {
+            0 => 1_809_726,
+            1 => 1_258_673,
+            _ => 32_803,
+        };
+        let name = alloc::format!("part-{i}.js");
+        let mut code = alloc::format!(
+            "if((globalThis.count||0)!=={i})throw Error('order');globalThis.count={};",
+            i + 1
+        );
+        if i == 46 {
+            code.push_str("document.title='Ready '+count;");
+        }
+        code.push_str("/*");
+        code.push_str(&"x".repeat(target - code.len() - 2));
+        code.push_str("*/");
+        site.files.insert(
+            alloc::format!("https://example.test/{name}"),
+            ("application/x-javascript", code.into_bytes()),
+        );
+        html.push_str(&alloc::format!("<script src='/{name}'></script>"));
+    }
+    sys.replay = Some(site);
+    assert_eq!(
+        measure(sys, "https://example.test/", html.into_bytes(), 480),
+        "Ready 47"
+    );
 }
 
 #[test]
@@ -127,9 +165,14 @@ fn local_script_costs() {
             Some("json") => "application/json",
             _ => continue,
         };
-        let bytes = read(&alloc::format!("{index}"), 512 * 1024);
+        let cap = match path.rsplit('.').next() {
+            Some("js") => orbita_js::BUNDLE_BYTES as u64,
+            Some("css") => 4 * 1024 * 1024,
+            _ => orbita_js::MESSAGE_BYTES as u64,
+        };
+        let bytes = read(&alloc::format!("{index}"), cap);
         total += bytes.len();
-        assert!(total <= 4 * 1024 * 1024);
+        assert!(total <= 8 * 1024 * 1024);
         assert!(
             site.files
                 .insert(url.into_string(), (mime, bytes))

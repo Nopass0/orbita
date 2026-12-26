@@ -1,6 +1,8 @@
 //! A diagnostic guest can report why delivery stopped after a successful GET.
 //! Values are fixed counters. Never retain URLs, snippets, headers or exception text.
-use super::{Resources, Role, SCRIPT_BYTES, STYLES};
+#[cfg(test)]
+use super::SCRIPT_BYTES;
+use super::{Resources, Role, STYLES};
 
 #[derive(Default)]
 pub(super) struct Assets {
@@ -20,11 +22,17 @@ pub(super) struct Assets {
 
 impl Resources {
     /// Called only after a size check or a type guard has rejected an asset.
-    pub(super) fn rejected_type_or_size(&mut self, role: Role, bytes: usize) {
+    pub(super) fn rejected_type_or_size(&mut self, role: Role, bytes: usize, classic: bool) {
+        let limit = if classic {
+            orbita_js::BUNDLE_BYTES
+        } else {
+            orbita_js::MESSAGE_BYTES
+        };
+        let room = self.script_room(classic);
         let a = &mut self.diagnostics;
         match role {
-            Role::Script | Role::Import if bytes > orbita_js::MESSAGE_BYTES => a.large += 1,
-            Role::Script | Role::Import if bytes + self.script_bytes > SCRIPT_BYTES => {
+            Role::Script | Role::Import if bytes > limit => a.large += 1,
+            Role::Script | Role::Import if bytes > room => {
                 a.scripts += 1
             }
             Role::Sheet | Role::StyleImport if bytes + self.css_bytes > STYLES => a.styles += 1,
@@ -71,13 +79,13 @@ impl Resources {
 #[test]
 fn individual_and_document_budgets_are_distinct_from_type() {
     let mut r = Resources::default();
-    r.rejected_type_or_size(Role::Script, 23);
-    r.rejected_type_or_size(Role::Import, orbita_js::MESSAGE_BYTES + 1);
+    r.rejected_type_or_size(Role::Script, 23, false);
+    r.rejected_type_or_size(Role::Import, orbita_js::MESSAGE_BYTES + 1, false);
     r.script_bytes = SCRIPT_BYTES - 1;
-    r.rejected_type_or_size(Role::Script, 1);
-    r.rejected_type_or_size(Role::Script, 2);
+    r.rejected_type_or_size(Role::Script, 1, false);
+    r.rejected_type_or_size(Role::Script, 2, false);
     r.css_bytes = STYLES;
-    r.rejected_type_or_size(Role::Sheet, 7);
+    r.rejected_type_or_size(Role::Sheet, 7, false);
     r.failures = 6;
     let report = r.asset_counts();
     assert_eq!(&report[..5], &[0, 1, 1, 1, 2]);

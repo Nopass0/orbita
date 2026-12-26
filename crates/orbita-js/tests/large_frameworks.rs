@@ -64,3 +64,9 @@ fn classic_umd_scripts() {
         "18.3.1:b",
     );
 }
+
+#[test]
+#[ignore = "requires a local copy of Apache ECharts"]
+fn dense_classic_source() {
+    run(&[("echarts.min.js", 1_034_102)], "echarts.version", "5.6.0");
+}

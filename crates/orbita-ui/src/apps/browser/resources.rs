@@ -156,7 +156,7 @@ const TOTAL: usize = 8 * 1024 * 1024;
 // The same document-wide budget includes every stylesheet and import.
 // Compiled rule, declaration and candidate counts remain independent.
 const STYLES: usize = TOTAL / 2;
-const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+use super::script::{CLASSIC_BYTES, SCRIPT_BYTES};
 const INLINE_BYTES: usize = 384 * 1024;
 const PAGE_PIXELS: usize = 1536 * 1024;
 const ALL_PIXELS: usize = 4 * 1024 * 1024;
@@ -370,6 +370,7 @@ pub(super) struct Resources {
     style_count: u32,
     style_encodings: BTreeMap<u32, Charset>,
     script_bytes: usize,
+    classic_bytes: usize,
     attempts: usize,
     reserved_imports: usize,
     vector_jobs: usize,
@@ -1154,10 +1155,10 @@ impl Resources {
         if let Some(metadata) = req.integrity.take() {
             if (req.role == Role::Sheet && n + self.css_bytes > STYLES)
                 || (matches!(req.role, Role::Script | Role::Import)
-                    && (n > orbita_js::MESSAGE_BYTES || n + self.script_bytes > SCRIPT_BYTES))
+                    && n > self.script_room(req.classic(doc)))
             {
                 #[cfg(feature = "web-timing")]
-                self.rejected_type_or_size(req.role, n);
+                self.rejected_type_or_size(req.role, n, req.classic(doc));
                 self.failed(req);
             } else {
                 self.verifying
@@ -1183,6 +1184,7 @@ impl Resources {
             .to_ascii_lowercase();
         let key = req.key;
         let n = body.len();
+        let classic = req.classic(doc);
         match req.role {
             Role::Caption
                 if matches!(
@@ -1242,9 +1244,7 @@ impl Resources {
                 }
             }
             Role::Script | Role::Import
-                if n <= orbita_js::MESSAGE_BYTES
-                    && n + self.script_bytes <= SCRIPT_BYTES
-                    && scripts::javascript_response(&mime) =>
+                if n <= self.script_room(classic) && scripts::javascript_response(&mime) =>
             {
                 // JavaScript modules always use UTF-8. Classic scripts
                 // may inherit their document's original character set.
@@ -1256,9 +1256,13 @@ impl Resources {
                 } else {
                     Charset::default()
                 };
-                let limit = (SCRIPT_BYTES - self.script_bytes).min(orbita_js::MESSAGE_BYTES);
+                let limit = self.script_room(classic);
                 if let Ok(text) = charset.owned(body, limit) {
-                    self.script_bytes += text.len().max(n);
+                    let charge = text.len().max(n);
+                    self.script_bytes += charge;
+                    if classic {
+                        self.classic_bytes = (self.classic_bytes + charge).min(CLASSIC_BYTES);
+                    }
                     #[cfg(feature = "web-timing")]
                     {
                         self.diagnostics.loaded += 1;
@@ -1339,7 +1343,7 @@ impl Resources {
             _ => {}
         }
         #[cfg(feature = "web-timing")]
-        self.rejected_type_or_size(req.role, n);
+        self.rejected_type_or_size(req.role, n, classic);
         self.failed(req);
     }
 

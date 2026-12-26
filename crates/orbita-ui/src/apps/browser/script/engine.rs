@@ -41,6 +41,7 @@ struct Step {
     code: Cow<'static, str>,
     mode: Mode,
     page: bool,
+    bundle: bool,
     source: u16,
 }
 /// Only the initial batch gets a clock. Measure each worker call on the
@@ -73,6 +74,7 @@ pub(super) struct Batch {
     queue: VecDeque<Step>,
     pub(super) initial_nodes: u16,
     slices: u16,
+    compiler_slices: u32,
     import_slices: u16,
     exceptions: u32,
     messages: alloc::vec::Vec<String>,
@@ -111,6 +113,7 @@ impl Batch {
             code: code.into(),
             mode: Mode::Message,
             page: false,
+            bundle: false,
             source: 0,
         });
     }
@@ -119,6 +122,7 @@ impl Batch {
             code: "".into(),
             mode: Mode::Browser,
             page: false,
+            bundle: false,
             source: 0,
         });
     }
@@ -135,9 +139,11 @@ impl Batch {
             code: url.into(),
             mode: Mode::Base,
             page: false,
+            bundle: false,
             source: 0,
         });
         self.queue.push_back(Step {
+            bundle: external && !module && body.len() > orbita_js::BUNDLE_THRESHOLD,
             code: body.into(),
             mode: if module { Mode::Module } else { Mode::Script },
             page: true,
@@ -252,10 +258,22 @@ impl Engine {
     }
     fn run(mut self: Box<Self>, worker: Execution, epoch: u64) -> State {
         for _ in 0..self.batch.quantum(worker) {
-            self.batch.slices += 1;
-            let initial = self.batch.initial_nodes.saturating_sub(768).min(11_520);
-            if self.batch.slices > MAX_BATCH + initial + self.batch.import_slices {
-                return State::Failed(Fault::Timeout);
+            if self.realm.compiling_bundle() {
+                // Only a genuine in-flight compiler reaches this phase.
+                // No script, promise or nested import receives these slices.
+                const MAX_PARSE: u32 = ((super::SCRIPT_BYTES + super::CLASSIC_BYTES) as u64
+                    * 10_000
+                    / orbita_js::STEP) as u32;
+                self.batch.compiler_slices += 1;
+                if self.batch.compiler_slices > MAX_PARSE {
+                    return State::Failed(Fault::Timeout);
+                }
+            } else {
+                self.batch.slices += 1;
+                let initial = self.batch.initial_nodes.saturating_sub(768).min(11_520);
+                if self.batch.slices > MAX_BATCH + initial + self.batch.import_slices {
+                    return State::Failed(Fault::Timeout);
+                }
             }
             #[cfg(feature = "web-timing")]
             let phase = match self.batch.queue.front() {
@@ -273,8 +291,13 @@ impl Engine {
             let started = self.batch.cost.begin();
             let p = if self.realm.suspended() {
                 self.realm.resume(epoch)
-            } else if let Some(s) = self.batch.queue.front() {
-                self.realm.start_source(&s.code, s.mode, epoch, s.source)
+            } else if let Some(s) = self.batch.queue.front_mut() {
+                if s.bundle {
+                    let text = core::mem::take(&mut s.code).into_owned();
+                    self.realm.start_bundle(text, epoch, s.source)
+                } else {
+                    self.realm.start_source(&s.code, s.mode, epoch, s.source)
+                }
             } else {
                 self.realm.start("__orbita.flush()", Mode::Value, epoch)
             };
