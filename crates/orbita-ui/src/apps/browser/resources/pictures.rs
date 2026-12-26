@@ -6,6 +6,21 @@ use super::super::{
     dom::{Node, Tree},
 };
 
+impl super::Resources {
+    /// Return only an image that passed the resource policy and decoded.
+    /// The selected URL follows picture media queries and srcset density.
+    pub(in crate::apps::browser) fn displayed_image_url(&self, key: u32) -> Option<&str> {
+        if !matches!(self.surfaces.get(&key), Some(super::Surface::Picture(_))) {
+            return None;
+        }
+        let url = self.seen.get(&(super::Role::Image, key))?;
+        if !url.starts_with("https://") && !url.starts_with("http://") {
+            return None;
+        }
+        Some(url)
+    }
+}
+
 const OPTIONS: usize = 64;
 const SOURCES: usize = 16;
 

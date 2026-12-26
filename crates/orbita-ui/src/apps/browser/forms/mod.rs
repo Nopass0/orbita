@@ -1,6 +1,7 @@
 //! Native form controls. Edits belong to the current tab, keyed by DOM node.
 //! A click may schedule a cancelable script event; only its native default
 //! action is retained across slices. Script cannot provide a default action.
+mod context;
 mod draw;
 mod keyboard;
 pub(super) use keyboard::Action as KeyboardAction;
@@ -52,6 +53,7 @@ pub(super) struct Forms {
     double: Option<u32>,
     middle: Option<u32>,
     middle_down: bool,
+    context: context::State,
 }
 
 fn value(s: &str) -> String {

@@ -1,5 +1,6 @@
 //! A link can create a new document only in response to a real action.
 //! The original document, unsaved data and private state must survive.
+mod context;
 use super::super::tabs::links::Destination;
 use super::*;
 use crate::{

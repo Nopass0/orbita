@@ -353,6 +353,7 @@ impl Tab {
                 let pane = self.page_viewport(area, d);
                 cx.ui.push_clip(area, 0.);
                 self.page(cx, pane, advance);
+                self.content_menu(cx, pane);
                 cx.ui.pop_clip();
             }
             _ => self.library(cx, area),
