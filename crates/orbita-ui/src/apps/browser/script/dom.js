@@ -38,12 +38,51 @@ class NodeList extends Array {
 }
 const list = a => Object.setPrototypeOf(a,NodeList.prototype);
 const escape = v => string(v).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
-const decode = s => s.replace(/&(#\d+|#x[\da-f]+|amp|lt|gt|quot|apos|nbsp);/gi, (m, x) => {
-    const v = {amp:"&",lt:"<",gt:">",quot:'"',apos:"'",nbsp:"\u00a0"}[x];
-    if (v) return v;
-    const code = x[1] === "x" ? parseInt(x.slice(2),16) : Number(x.slice(1));
-    return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "\ufffd";
-});
+// The build pins the HTML5 table as 52 ASCII buckets. Common references
+// and strings without any ampersands keep the table cold.
+let namedBuckets;
+function namedReference(name) {
+    const buckets=namedBuckets??=/* HTML5 character references */{};
+    const bucket=buckets[name[0]];
+    if(!bucket) return;
+    const key="|"+name+":", found=bucket.indexOf(key);
+    if(found<0) return;
+    const start=found+key.length, end=bucket.indexOf("|",start);
+    const code=bucket.slice(start,end<0?undefined:end);
+    const comma=code.indexOf(",");
+    return comma<0?String.fromCodePoint(parseInt(code,16)):
+        String.fromCodePoint(parseInt(code.slice(0,comma),16),parseInt(code.slice(comma+1),16));
+}
+const c1="\u20ac\u0081\u201a\u0192\u201e\u2026\u2020\u2021\u02c6\u2030\u0160\u2039\u0152\u008d\u017d\u008f\u0090\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153\u009d\u017e\u0178";
+function decode(s,attribute=false) {
+    return s.replace(/&(#(?:[0-9]+|[xX][\da-fA-F]+);?|[A-Za-z][A-Za-z0-9]{0,30};?)/g,(m,x,at)=>{
+        switch(x) {
+            case "amp;":return "&";
+            case "lt;":return "<";
+            case "gt;":return ">";
+            case "quot;":return '"';
+            case "apos;":return "'";
+            case "nbsp;":return "\u00a0";
+        }
+        if(x[0]==="#") {
+            const n=x[1]==="x" || x[1]==="X"?parseInt(x.slice(2),16):parseInt(x.slice(1),10);
+            if(!n || n>0x10ffff || (n>=0xd800 && n<=0xdfff)) return "\ufffd";
+            return n>=128 && n<160?c1[n-128]:String.fromCodePoint(n);
+        }
+        if(x.endsWith(";")) {
+            const value=namedReference(x);
+            if(value!==undefined) return value;
+        }
+        // Only legacy names can omit ';'. In an attribute a following
+        // alphanumeric or '=' prevents this fallback (e.g. a URL query).
+        for(let len=Math.min(x.length,6);len;--len) {
+            if(attribute && /[A-Za-z0-9=]/.test(s[at+1+len]||"")) break;
+            const value=namedReference(x.slice(0,len));
+            if(value!==undefined) return value+x.slice(len);
+        }
+        return m;
+    });
+}
 function safe(fn) {
     try { return fn(); }
     catch (error) { errors++; recordConsole(4,[error]); }

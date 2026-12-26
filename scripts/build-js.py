@@ -66,6 +66,29 @@ extern void orbita_point(uint32_t source, uint32_t line, const void *rows, uint3
 """)
 
 
+def add_html_entities(bootstrap: bytes) -> bytes:
+    """Compile the pinned HTML5 table into small ASCII search buckets.
+
+    The parser fast path needs no built-in JSON parser, mutable global or
+    allocations for 2,231 keys. A bucket is read only on a named reference.
+    """
+    from html.entities import html5
+    from json import dumps
+
+    canonical = dumps(html5, sort_keys=True, separators=(",", ":")).encode("ascii")
+    if sha256(canonical).hexdigest() != "6e4aa7bfe85770b63debba96312da43534a2a9aba20e83163af7be66e7508a2e":
+        raise SystemExit("unexpected HTML5 character reference table")
+    buckets = {}
+    for name, value in sorted(html5.items()):
+        points = ",".join(format(ord(char), "x") for char in value)
+        buckets[name[0]] = buckets.get(name[0], "") + f"|{name}:{points}"
+    table = dumps(buckets, separators=(",", ":")).encode("ascii")
+    marker = b"/* HTML5 character references */{}"
+    if bootstrap.count(marker) != 1:
+        raise SystemExit("missing or ambiguous HTML5 table marker")
+    return bootstrap.replace(marker, table)
+
+
 def build(temp: Path) -> None:
     archive = Path(sys.argv[1]) if len(sys.argv) > 1 else temp / (SOURCE + ".crate")
     if len(sys.argv) < 2:
@@ -88,7 +111,8 @@ def build(temp: Path) -> None:
     ], cwd=temp, check=True)
     root = ENGINE.parent.parent / "orbita-ui/src/apps/browser/script"
     bootstrap = b"".join((root / (name + ".js")).read_bytes()
-                         for name in ("dom", "elements", "components", "web", "crypto", "encoding", "responsive", "streams", "messages", "browser", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
+                         for name in ("dom", "elements", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
+    bootstrap = add_html_entities(bootstrap)
     compiled = subprocess.run([compiler], input=bootstrap, stdout=subprocess.PIPE,
                               cwd=temp, check=True).stdout
     (temp / "browser.inc").write_text(",".join(map(str, compiled)), encoding="ascii")

@@ -184,3 +184,180 @@ fn client_router_urls_are_data_without_network_or_history_authority() {
     let change = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
     assert!(change.redirect.is_none() && change.routes.is_empty());
 }
+
+#[test]
+fn router_selection_uses_live_dom_text_offsets_and_never_crosses_documents() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r#"
+        const box=document.createElement('div'), strong=document.createElement('strong');
+        const from=document.createTextNode('One '), mid=document.createTextNode('Two'),
+              to=document.createTextNode(' three');
+        strong.append(mid);
+        box.append(from,strong,document.createComment('hidden'),to);
+        document.body.append(box);
+        const selected=document.getSelection();
+        if(selected!==getSelection() || selected.type!=='None') throw Error('identity');
+        let changes=0;
+        document.addEventListener('selectionchange',()=>changes++);
+        selected.setBaseAndExtent(to,3,from,2);
+        const range=selected.getRangeAt(0);
+        if(selected.anchorNode!==to || selected.focusNode!==from || selected.type!=='Range' ||
+           range.commonAncestorContainer!==box || !selected.containsNode(strong) ||
+           !selected.containsNode(to,true) || selected.containsNode(to) ||
+           String(selected)!=='e Two th') throw Error('backwards');
+        const clone=range.cloneRange();
+        clone.selectNodeContents(strong);
+        if(String(clone)!=='Two' || !range.intersectsNode(strong)) throw Error('node');
+        let caught=false;
+        try{range.setStart(mid,42)}catch(e){caught=e.name==='IndexSizeError'}
+        if(!caught) throw Error('offset');
+        selected.removeAllRanges();
+        const detached=document.createRange();
+        detached.selectNodeContents(document.createTextNode('detached'));
+        selected.addRange(detached);
+        if(selected.rangeCount!==0) throw Error('outside');
+        selected.addRange(clone);
+        selected.collapse(to,2);
+    "#,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[changes,selected.type,selected.focusOffset,selected.isCollapsed,String(selected)].join('|')"
+        ),
+        "1|Caret|2|true|"
+    );
+}
+
+#[test]
+fn form_and_svg_link_prototypes_survive_cloning_and_reflect_attributes() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r##"
+        const form=document.createElement('form');
+        const copy=HTMLFormElement.prototype.cloneNode.call(form,true);
+        if(!(copy instanceof HTMLFormElement) || copy.method!=='get')throw Error("form");
+        copy.method="POST";
+        const link=document.createElementNS('http://www.w3.org/2000/svg','a');
+        link.href.baseVal='/news';
+        link.target.baseVal='_blank';
+        const svg=link.cloneNode(true);
+        if(!(svg instanceof SVGAElement) || svg instanceof HTMLAnchorElement ||
+           svg.href!==svg.href || svg.target.animVal!=='_blank')throw Error("svg");
+        svg.setAttribute('href','#test');
+    "##,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[copy.method,link.href.baseVal,svg.href.animVal,document.contentType,document.hasFocus()].join('|')"
+        ),
+        "post|/news|#test|text/html|true"
+    );
+}
+
+#[test]
+fn catalog_numbers_and_utc_dates_follow_the_requested_ui_language() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r#"
+        const en=new Intl.NumberFormat("en-US"),ru=new Intl.NumberFormat("ru-RU");
+        const asNumber=en.format;
+        const d=Date.UTC(2026,11,26);
+        const date=new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeZone:"UTC"});
+        const russian=new Intl.DateTimeFormat("ru-RU",{dateStyle:"long",timeZone:"UTC"});
+        const text=(7).toLocaleString("ru",{minimumFractionDigits:1,maximumFractionDigits:1});
+        const decimal=new Intl.NumberFormat("en",{maximumFractionDigits:2});
+        if (asNumber!==en.format || text!=="7,0" || ru.format(12345.6)!=="12\u00A0345,6" ||
+            en.formatToParts(12345.6).map(p=>p.value).join("")!=="12,345.6")throw Error("numbers");
+        if (Intl.NumberFormat.supportedLocalesOf(["ru-ru","fr","EN"]).join("|")!=="ru-RU|en")
+            throw Error("available locales");
+        if (date.formatToParts(d).map(x=>x.value).join("")!==date.format(d))throw Error("parts");
+        let denied=0;
+        try{new Intl.NumberFormat("en",{minimumFractionDigits:12,maximumFractionDigits:3})}
+        catch(e){denied+=Number(e instanceof RangeError)}
+        try{date.format(NaN)}catch(e){denied+=Number(e instanceof RangeError)}
+    "#,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[asNumber(9132456789),date.format(d),russian.format(d),denied].join('|')"
+        ),
+        "9,132,456,789|Dec 26, 2026|26 декабря 2026 г.|2"
+    );
+}
+
+#[test]
+fn building_disconnected_templates_preserves_the_live_base_and_document_indexes() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r##"
+        const original=document.getElementById("doc");
+        let added=0;
+        const observer=new MutationObserver(rows=>added+=rows.length);
+        observer.observe(document.documentElement,{childList:true,subtree:true,attributes:true});
+        const t=document.createElement("template");
+        t.innerHTML='<section><a ID="doc" id="duplicate" href="more">A &amp; B</a><!--anchor--></section>';
+        const first=t.content.firstChild,copy=t.content.cloneNode(true);
+        const a=copy.firstChild.firstChild;
+        if(!(a instanceof HTMLAnchorElement) || a.id!=="doc" || a.textContent!=="A & B" ||
+           a.href!=="https://example.test/more" || first.lastChild.nodeType!==8 ||
+           first.firstChild===a || a.parentNode!==copy.firstChild || a.isConnected ||
+           document.getElementById("doc")!==original)throw Error("fragment");
+        a.id="link";
+        document.body.appendChild(copy);
+        if(!a.isConnected || copy.childNodes.length || document.getElementById("link")!==a)
+            throw Error("insertion");
+    "##,
+    );
+    assert_eq!(
+        eval(Mode::Value, "[added,first.firstChild.id,a.id].join('|')"),
+        "1|doc|link"
+    );
+}
+
+#[test]
+fn template_references_use_html5_case_longest_match_and_attribute_rules() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r#"
+        const host = document.createElement("template");
+        host.innerHTML = '<p title="&reg=1&amp;mode=2 &copys &copy &eacute;">'
+            +'community&rsquo;s &NotEqualTilde; &Afr; &COPY; &copys &notin; '
+            +'&CounterClockwiseContourIntegral; &unknown; &toString; &amp;lt;'
+            +'</p>';
+        const p = host.content.firstChild;
+        "#,
+    );
+    assert_eq!(
+        eval(Mode::Value, "p.textContent"),
+        "community’s ≂\u{338} 𝔄 © ©s ∉ ∳ &unknown; &toString; &lt;"
+    );
+    assert_eq!(
+        eval(Mode::Value, "p.getAttribute('title')"),
+        "&reg=1&mode=2 &copys © é"
+    );
+}
+
+#[test]
+fn numeric_references_translate_legacy_bytes_and_replace_invalid_code_points() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r#"
+        const host = document.createElement("template");
+        host.innerHTML = "&#128; &#X1F4E6; &#0; &#xD800; &#x110000; &#65! &#x3C; &#no;";
+        "#,
+    );
+    assert_eq!(
+        eval(Mode::Value, "host.content.textContent"),
+        "€ 📦 � � � A! < &#no;"
+    );
+}

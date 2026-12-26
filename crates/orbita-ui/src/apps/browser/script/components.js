@@ -130,6 +130,7 @@ class HTMLTemplateElement extends Element {
 
 function plainElement(tag) {
     switch(tag) {
+        case "form":return Object.setPrototypeOf(new Element(tag),HTMLFormElement.prototype);
         case "a":return Object.setPrototypeOf(new Element(tag),HTMLAnchorElement.prototype);
         case "area":return Object.setPrototypeOf(new Element(tag),HTMLAreaElement.prototype);
         case "script":return new HTMLScriptElement();
@@ -146,21 +147,26 @@ function plainElement(tag) {
     }
 }
 function cloneChildren(old,copy,inert) {
-    for(const node of old.childNodes) copy.appendChild(clone(node,true,inert));
+    for(const node of old.childNodes)
+        appendNewNode(copy,clone(node,true,inert),inert);
     return copy;
 }
 function clone(node,deep,inert) {
-    if(node.nodeType===3) return new Text(node._raw);
-    if(node.nodeType===8) return new Comment(node._raw);
+    if(node.nodeType===3) return fragmentText(node._raw);
+    if(node.nodeType===8) return fragmentText(node._raw,true);
     if(node.nodeType===11) {
         const copy=new DocumentFragment();
         return deep?cloneChildren(node,copy,inert):copy;
     }
     if(node.nodeType!==1) throw new DOMException("Cannot clone this node","NotSupportedError");
     if(node instanceof HTMLTemplateElement) return node.cloneNode(deep);
-    const copy=node.namespaceURI===svgNS?new SVGElement(node.localName):
-        node.namespaceURI===mathNS?new MathMLElement(node.localName):plainElement(node.localName);
-    copy._attrs=new Map(node._attrs);
+    const ns=node.namespaceURI===svgNS?1:node.namespaceURI===mathNS?2:0;
+    const tag=node.localName;
+    let copy;
+    if(ns===0 && (tag==="script" || tag==="audio" || tag==="video" || definitions.size)) {
+        copy=plainElement(tag);
+        if(node._attrs.size) copy._attrs=new Map(node._attrs);
+    }else copy=fragmentElement(tag,ns,node._attrs);
     if(!inert && definitions.size) upgrade(copy);
     if(deep) {
         copy._raw=node._raw;

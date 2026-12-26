@@ -30,11 +30,14 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
         el.localName=tag;
         el.tagName=name;
         if(namespace===1 || namespace===undefined && (tag==="svg" || parent.namespaceURI===svgNS && parent.localName!=="foreignobject")) {
-            Object.setPrototypeOf(el,SVGElement.prototype);
+            Object.setPrototypeOf(el,tag==="a"?SVGAElement.prototype:SVGElement.prototype);
             el.namespaceURI=svgNS;
         }else if(namespace===2 || namespace===undefined && (tag==="math" || parent.namespaceURI===mathNS)){
             Object.setPrototypeOf(el,MathMLElement.prototype);
             el.namespaceURI=mathNS;
+        }else if(tag==="form"){
+            Object.setPrototypeOf(el,HTMLFormElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
         }else if(tag==="a" || tag==="area"){
             Object.setPrototypeOf(el,tag==="a"?HTMLAnchorElement.prototype:HTMLAreaElement.prototype);
             el.namespaceURI="http://www.w3.org/1999/xhtml";

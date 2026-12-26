@@ -114,16 +114,36 @@ function dataset(el) {
         getOwnPropertyDescriptor() { return {enumerable:true,configurable:true}; }
     });
 }
+// A fresh parser/clone tree is private until the operation returns.
+// Linking nodes directly avoids per-token mutation delivery, connectivity
+// walks and invalidating the live document's base URL and ID index. Custom
+// element constructors can expose nodes, so they still use DOM insertion.
+function fragmentText(value,comment=false) {
+    return { __proto__:comment?Comment.prototype:Text.prototype, _key:nextKey++,
+        nodeName:comment?"#comment":"#text",nodeType:comment?8:3,
+        parentNode:null,childNodes:list([]),_raw:value };
+}
+function fragmentElement(tag,ns,attrs) {
+    return initialNode(nextKey++,null,tag,attrs,"",ns);
+}
+function appendNewNode(parent,node,inert) {
+    if(!inert && definitions.size) return parent.appendChild(node);
+    node.parentNode=parent;
+    parent.childNodes.push(node);
+}
 function parseFragment(markup,inert=false) {
     const root=new DocumentFragment(),stack=[root];
     const pattern=/<!--[\s\S]*?-->|<[!?][^>]*>|<\/?[\w:-]+(?:[^<>"']|"[^"]*"|'[^']*')*>|[^<]+|</g;
     let depth=0, count=0;
-    for(const [token] of string(markup).matchAll(pattern)) {
+    const input=string(markup);
+    let result;
+    while((result=pattern.exec(input))!==null) {
+        const token=result[0];
         if(++count>16384 || stack.length>96) throw new DOMException("Fragment limit","QuotaExceededError");
         const current=stack.at(-1), p=current instanceof HTMLTemplateElement?current.content:current;
-        if(token.startsWith("<!--")) p.appendChild(new Comment(token.slice(4,-3)));
+        if(token.startsWith("<!--")) appendNewNode(p,fragmentText(token.slice(4,-3),true),inert);
         else if(token.startsWith("<?") || token.startsWith("<!"))
-            p.appendChild(new Comment(token.slice(token[1]==="!"?2:1,-1)));
+            appendNewNode(p,fragmentText(token.slice(token[1]==="!"?2:1,-1),true),inert);
         else if(token.startsWith("</")) {
             const tag=token.slice(2,-1).trim().toLowerCase();
             for(let n=stack.length-1;n>0;--n) {
@@ -135,19 +155,27 @@ function parseFragment(markup,inert=false) {
             }
         } else if(token.length>1 && token[0]==="<") {
             const tag=token.match(/^<([\w:-]+)/)[1].toLowerCase();
-            const node=tag==="svg" || current.namespaceURI===svgNS && current.localName!=="foreignobject"?
-                new SVGElement(tag):tag==="math" || current.namespaceURI===mathNS?
-                new MathMLElement(tag):plainElement(tag);
+            const ns=tag==="svg" || current.namespaceURI===svgNS && current.localName!=="foreignobject"?
+                1:tag==="math" || current.namespaceURI===mathNS?2:0;
+            const node=ns===0 && (tag==="script" || tag==="audio" || tag==="video" || tag==="template" || definitions.size)?
+                plainElement(tag):fragmentElement(tag,ns);
             const attributes=token.slice(tag.length+1,-1);
-            for(const m of attributes.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g))
-                node.setAttribute(m[1],decode(m[2] ?? m[3] ?? m[4] ?? ""));
+            if(attributes) {
+                const attr=/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g;
+                let m;
+                while((m=attr.exec(attributes))!==null) {
+                    const name=m[1].toLowerCase(),value=m[2]??m[3]??m[4]??"";
+                    if(!node._attrs.has(name))
+                        node._attrs.set(name,value.includes("&")?decode(value,true):value);
+                }
+            }
             if(!inert && !depth && definitions.size) upgrade(node);
-            p.appendChild(node);
+            appendNewNode(p,node,inert);
             if(!empty.has(tag) && !token.endsWith("/>")) {
                 if(node instanceof HTMLTemplateElement) depth++;
                 stack.push(node);
             }
-        } else p.append(decode(token));
+        } else appendNewNode(p,fragmentText(token.includes("&")?decode(token):token),inert);
     }
     return root;
 }
@@ -425,7 +453,29 @@ for (const name of ["disabled","hidden","required","readOnly","multiple","open"]
 }
 const svgNS="http://www.w3.org/2000/svg", mathNS="http://www.w3.org/1998/Math/MathML";
 class SVGElement extends Element {
-    constructor(tag,key){super(tag,key);this.namespaceURI=svgNS;}
+    constructor(tag,key) {
+        super(tag,key);
+        this.namespaceURI=svgNS;
+        if(this.localName==="a") Object.setPrototypeOf(this,SVGAElement.prototype);
+    }
+}
+class SVGAnimatedString {
+    constructor(owner,attr) {
+        if(!(owner instanceof SVGElement)) throw TypeError("Illegal constructor");
+        this._owner=owner;
+        this._attr=attr;
+    }
+    get baseVal() {
+        return this._owner.getAttribute(this._attr)??
+            (this._attr==="href"?this._owner.getAttribute("xlink:href"):null)??"";
+    }
+    set baseVal(value) { this._owner.setAttribute(this._attr,value); }
+    get animVal() { return this.baseVal; }
+}
+class SVGAElement extends SVGElement {
+    constructor() { throw TypeError("Illegal constructor"); }
+    get href() { return this._svgHref??=new SVGAnimatedString(this,"href"); }
+    get target() { return this._svgTarget??=new SVGAnimatedString(this,"target"); }
 }
 class MathMLElement extends Element {
     constructor(tag,key){super(tag,key);this.namespaceURI=mathNS;}
@@ -435,6 +485,15 @@ class MathMLElement extends Element {
 function htmlTag(node,tag) {
     return node instanceof Element && node.localName===tag &&
         node.namespaceURI==="http://www.w3.org/1999/xhtml";
+}
+class HTMLFormElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    static [Symbol.hasInstance](n){return htmlTag(n,"form");}
+    get method() {
+        const value=(this.getAttribute("method")||"").toLowerCase();
+        return value==="post" || value==="dialog" ? value : "get";
+    }
+    set method(value) { this.setAttribute("method",value); }
 }
 class HTMLAnchorElement extends Element {
     constructor(){throw TypeError("Illegal constructor");}
@@ -616,6 +675,8 @@ class Document extends Node {
     // standard document.cookie.split(...) path still needs a string.
     get cookie() { return ""; }
     set cookie(value) { string(value); }
+    get contentType() { return "text/html"; }
+    hasFocus() { return this===doc && !this.hidden; }
     get scrollingElement() { return this.documentElement; }
     get forms() { return this.querySelectorAll("form"); }
     get links() { return this.querySelectorAll("a[href]"); }
@@ -682,6 +743,7 @@ class Document extends Node {
 Object.assign(win, {
     window:win, self:win, top:win, parent:win,
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
+    HTMLFormElement, SVGAElement, SVGAnimatedString,
     HTMLAnchorElement, HTMLAreaElement, HTMLDetailsElement, HTMLSelectElement, HTMLCollection,
     HTMLOptionsCollection, HTMLOptionElement, Option:HTMLOptionElement,
     Text, Comment, Document, DocumentFragment,

@@ -7,10 +7,10 @@
 
 int main(void) {
     // Host-side build input only. Page mailboxes keep their own cap.
-    static char input[256 * 1024 + 2];
+    static char input[320 * 1024 + 2];
     size_t len = fread(input, 1, sizeof(input) - 1, stdin);
     if (!feof(stdin) || ferror(stdin)) {
-        fprintf(stderr, "Cannot read browser bootstrap (limit 256 KiB)\n");
+        fprintf(stderr, "Cannot read browser bootstrap (limit 320 KiB)\n");
         return 1;
     }
     input[len] = '\0';
