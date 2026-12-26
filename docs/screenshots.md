@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+<a id="dec26-webm"></a>
+
+### WebM по прямой ссылке в интернете
+
+[Контрольный ролик WPT](browser-performance.md#воспроизведение-webm)
+из десяти секунд белого поля без звука. На телефоне в трёх кадрах
+видны начало, движение шкалы и возврат к кнопке воспроизведения.
+
+| До нажатия | Воспроизведение | Конец |
+| --- | --- | --- |
+| [![Начало](media/orbita-dec26-69-webm-phone-start.webp)](media/orbita-dec26-69-webm-phone-start.webp) | [![Воспроизведение](media/orbita-dec26-69-webm-phone.webp)](media/orbita-dec26-69-webm-phone.webp) | [![Конец](media/orbita-dec26-69-webm-phone-end.webp)](media/orbita-dec26-69-webm-phone-end.webp) |
+
+[![Воспроизведение той же ссылки на компьютере](media/orbita-dec26-69-webm-pc.webp)](media/orbita-dec26-69-webm-pc.webp)
+
 <a id="dec26-pe-dialog"></a>
 
 ### Кнопки Orbita передают ответ программе Windows

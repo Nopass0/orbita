@@ -21,6 +21,7 @@ from urllib.parse import urlsplit
 
 from gui_fixture import actions, arguments, gui, run, touch
 from web_timings import REPLY, summary
+from web_playback import thumb, transport
 
 PYPI = "https://pypi.org/project/requests/"
 # Ten seconds of synthetic VP8 at 320x240, 30 fps, with no audio track.
@@ -108,6 +109,7 @@ def visit(qmp, out, root, verifier, args, host):
     events = []
     first_style = None
     download = None
+    playback = None
     next_paint = .3
     previous = 0
     shots = iter([1, 4, 10, 20, 40, 80, 120])
@@ -154,6 +156,36 @@ def visit(qmp, out, root, verifier, args, host):
             gui["wait_for_gui_cycles"](serial, 2)
             qmp.call("screendump", filename=str(out / "online-folder.ppm"))
             break
+        if args.webm and elapsed >= next_paint:
+            probe = out / "online-probe.ppm"
+            qmp.call("screendump", filename=str(probe))
+            frame = gui["read_ppm"](probe)
+            controls = transport(frame)
+            pos = thumb(frame, controls) if controls else None
+            observed = round(time.monotonic() - start, 3)
+            if pos is not None:
+                left, right, bar = controls
+                if playback is None:
+                    playback = dict(visible_by_s=observed, positions=[[observed, pos]],
+                                    bar_width=right - left, advanced=False)
+                    probe.replace(out / "online-first.ppm")
+                    print(f"WebM controls and picture visible by {observed}s", flush=True)
+                    playback["click_at_s"] = round(time.monotonic() - start, 3)
+                    if handset:
+                        handset.tap(left + 28, bar)
+                    else:
+                        touch(qmp, left + 28, bar)
+                elif pos > playback["positions"][-1][1]:
+                    playback["positions"].append([observed, pos])
+                    if len(playback["positions"]) == 2:
+                        playback["motion_by_s"] = observed
+                    if pos - playback["positions"][0][1] >= (right - left) * .18:
+                        if not playback["advanced"]:
+                            probe.replace(out / "online-playing.ppm")
+                        playback["advanced"] = True
+                    if len(playback["positions"]) <= 15:
+                        print(f"WebM transport at {observed}s x={pos}", flush=True)
+            next_paint = observed + (.35 if args.phone else .55)
         if args.url == PYPI and first_style is None and elapsed >= next_paint:
             # Classify only a large patch of PyPI's real project masthead,
             # not the browser's own loading indicator. Bound disk overhead
@@ -177,7 +209,7 @@ def visit(qmp, out, root, verifier, args, host):
     replies = [(int(ticket), int(status), int(size), name, mime)
                for ticket, status, size, name, mime in REPLY.findall(log)]
     report = summary(log)
-    report.update(host=host, phone=args.phone, events=events, responses=replies, download=download,
+    report.update(host=host, phone=args.phone, events=events, responses=replies, download=download, playback=playback,
                   masthead_visible_by_s=first_style,
                   observed_s=round(time.monotonic() - start, 3))
     (out / "network.json").write_text(json.dumps(
@@ -191,6 +223,9 @@ def visit(qmp, out, root, verifier, args, host):
         if (host, "video/webm") not in ok:
             raise RuntimeError("no WebM from the selected public origin")
         print("BROWSER_ONLINE_WEBM_RECEIVED", flush=True)
+        if playback is None or not playback["advanced"] or len(playback["positions"]) < 3:
+            raise RuntimeError("no advancing native timeline on the video surface")
+        print("BROWSER_ONLINE_WEBM_TIMELINE_PASS", flush=True)
     elif (host, "text/html") not in ok:
         raise RuntimeError(f"no successful HTML from {host}, inspect the guest screen and log")
     else:

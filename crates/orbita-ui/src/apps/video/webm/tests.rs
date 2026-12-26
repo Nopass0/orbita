@@ -375,3 +375,16 @@ fn mp4_refuses_malformed_or_replaced_coded_descriptions_and_packets() {
         assert!(Movie::parse(Cow::Borrowed(&bytes[..first.end - 1])).is_err());
     }
 }
+
+#[test]
+fn webm_names_accept_only_trailing_zero_padding() {
+    let header = |data: &[u8]| tracks::doc(Element::root(data));
+    header(b"\x42\x82\x86webm\0\0").unwrap();
+    assert!(header(b"\x42\x82\x86webm\0x").is_err());
+    assert!(header(b"\x42\x82\x85webm ").is_err());
+    let mut track = *b"\xae\x97\xd7\x81\x01\x83\x81\x01\x86\x87V_VP8\0\0\xe0\x86\xb0\x81\x60\xba\x81\x40";
+    let read = |data: &[u8]| tracks::read(Element::root(data)).map(|t| t.video.unwrap().size);
+    assert_eq!(read(&track).unwrap(), (96, 64));
+    track[16] = b'x';
+    assert!(read(&track).is_err());
+}

@@ -30,6 +30,16 @@ pub(super) fn replace<T>(dst: &mut Option<T>, value: T) -> Result<()> {
     }
 }
 
+// RFC 8794, String elements permit trailing NUL padding. Old GStreamer
+// muxers write a terminator to both DocType and CodecID. Never discard
+// bytes *after* an interior NUL, or prefix matches could select a decoder.
+fn identifier(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&0, rest)) = bytes.split_last() {
+        bytes = rest;
+    }
+    bytes
+}
+
 pub(super) fn doc(header: Element) -> Result<()> {
     let mut webm = None;
     if header.payload.len() > 4096 {
@@ -37,7 +47,7 @@ pub(super) fn doc(header: Element) -> Result<()> {
     }
     header.children(32, |e| {
         match e.id {
-            0x4282 => replace(&mut webm, e.payload == b"webm")?,
+            0x4282 => replace(&mut webm, identifier(e.payload) == b"webm")?,
             0x42f7 if e.uint()? != 1 => return Err(Error::Codec),
             0x4285 if e.uint()? > 4 => return Err(Error::Codec),
             0x42f2 if e.uint()? > 4 => return Err(Error::Format),
@@ -172,7 +182,7 @@ pub(super) fn read(field: Element) -> Result<Tracks> {
             match e.id {
                 0xd7 => replace(&mut id, e.uint()?)?,
                 0x83 => replace(&mut kind, e.uint()?)?,
-                0x86 => replace(&mut codec, e.payload)?,
+                0x86 => replace(&mut codec, identifier(e.payload))?,
                 0x63a2 => replace(&mut private, e.payload)?,
                 0x23e383 => replace(&mut period, e.uint()?)?,
                 0x56aa => replace(&mut delay, e.uint()?)?,
