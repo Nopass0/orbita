@@ -65,6 +65,15 @@ impl SetupPacket {
         Self([kind, request, value[0], value[1], index[0], index[1], length[0], length[1]])
     }
 
+    /// Read an interface's HID report descriptor (USB HID 1.11 section 7.1.1).
+    /// The caller must have selected this descriptor's configuration.
+    pub const fn read_hid_report(interface: u8, length: u16) -> Option<Self> {
+        if length == 0 || length > 4096 {
+            return None;
+        }
+        Some(Self::new(0x81, 6, 0x2200, interface as u16, length))
+    }
+
     /// Returns a request for the first eight bytes of the device descriptor.
     /// These include the endpoint-zero packet-size field; interpreting it
     /// is the transport's responsibility and depends on speed.

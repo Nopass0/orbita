@@ -7,14 +7,17 @@ use super::{
     now,
 };
 use alloc::{vec, vec::Vec};
+#[cfg(feature = "live-usb")]
+use orbita_hw::xhci::bulk::{Stage, Step};
 use orbita_hw::{
     usb_control::{ConfigurationRead, DataStage, SetupPacket},
-    usb_hid::{BootKeyboard, Transition},
+    usb_hid::{
+        BootKeyboard, Transition,
+        mouse::{Motion, MouseReports},
+    },
     xhci::bulk::Write,
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
 };
-#[cfg(feature = "live-usb")]
-use orbita_hw::xhci::bulk::{Stage, Step};
 use orbita_std::println;
 
 const IOC: u32 = 1 << 5;
@@ -32,10 +35,12 @@ struct Pipe {
     keys: BootKeyboard,
     repeat: Option<(u8, f64)>,
     reported: bool,
+    mouse_reports: Option<MouseReports>,
+    interface: u8,
 }
 
 impl Pipe {
-    fn new(ep: Endpoint, driver: Driver, wide: bool) -> Result<Self> {
+    fn new(ep: Endpoint, driver: Driver, interface: u8, wide: bool) -> Result<Self> {
         Ok(Self {
             endpoint: ep,
             driver,
@@ -54,6 +59,8 @@ impl Pipe {
             keys: BootKeyboard::default(),
             repeat: None,
             reported: false,
+            mouse_reports: None,
+            interface,
         })
     }
     fn arm(&mut self, host: &Host, slot: u8) {
@@ -73,14 +80,15 @@ impl Pipe {
         }
     }
     fn report(&mut self, event: Event, input: &mut Input, changes: &mut u16) -> Result<()> {
-        let mut bytes = [0; 8];
-        let n = event
-            .length(self.endpoint.packet as usize)?
-            .min(bytes.len());
-        self.buffer.copy_out(&mut bytes[..n]);
+        // A wireless receiver may share one 64-byte endpoint among
+        // several report IDs. Preserve the complete transfer length.
+        let mut bytes = [0; 1024];
+        let n = event.length(self.endpoint.packet as usize)?;
+        let bytes = bytes.get_mut(..n).ok_or("oversize HID report")?;
+        self.buffer.copy_out(bytes);
         let action = match self.driver {
             Driver::Keyboard => {
-                let Ok(report) = self.keys.update(&bytes[..n]) else {
+                let Ok(report) = self.keys.update(bytes) else {
                     return Ok(());
                 };
                 for &edge in report.transitions() {
@@ -105,26 +113,38 @@ impl Pipe {
                 !report.transitions().is_empty()
             }
             Driver::Mouse => {
-                let Some((buttons, x, y, wheel)) = mouse(&bytes[..n]) else {
-                    return Ok(());
+                let motion = if let Some(layout) = &self.mouse_reports {
+                    layout.decode(bytes, self.buttons)
+                } else {
+                    mouse(bytes).map(|(buttons, x, y, wheel)| Motion {
+                        buttons,
+                        dx: x.into(),
+                        dy: y.into(),
+                        wheel: wheel.into(),
+                    })
                 };
-                self.buttons = buttons;
-                input.dx += i32::from(x);
-                input.dy += i32::from(y);
-                input.wheel += i32::from(wheel);
-                buttons != 0 || x != 0 || y != 0 || wheel != 0
+                let Some(motion) = motion else { return Ok(()) };
+                self.buttons = motion.buttons;
+                input.dx += i32::from(motion.dx);
+                input.dy += i32::from(motion.dy);
+                input.wheel += i32::from(motion.wheel);
+                motion != Motion::default()
             }
             Driver::Hub => {
-                *changes |= u16::from_le_bytes([bytes[0], bytes[1]]);
+                let Some(&first) = bytes.first() else {
+                    return Ok(());
+                };
+                *changes |= u16::from_le_bytes([first, bytes.get(1).copied().unwrap_or(0)]);
                 false
             }
+            Driver::Hid => return Err("unclassified HID event"),
             Driver::Storage => return Err("unexpected storage event"),
         };
         if action && !self.reported {
             self.reported = true;
             println!(
-                "usb: {:?} first input slot={} ep={}",
-                self.driver, event.slot, event.ep
+                "usb: {:?} first input slot={} ep={} interface={} bytes={}",
+                self.driver, event.slot, event.ep, self.interface, n
             );
         }
         Ok(())
@@ -133,6 +153,8 @@ impl Pipe {
 
 pub(super) struct Device {
     pub port: u8,
+    vendor: u16,
+    product: u16,
     pub slot: u8,
     pub disk: Option<usize>,
     /// The single BOT interface selected on a directly attached device.
@@ -160,7 +182,11 @@ impl Device {
         if let Some((_, downstream, _)) = self.parent {
             let _ = write!(out, ".{downstream}");
         }
-        let _ = write!(out, " slot={} speed={}", self.slot, self.speed);
+        let _ = write!(
+            out,
+            " slot={} speed={} {:04x}:{:04x}",
+            self.slot, self.speed, self.vendor, self.product
+        );
         for p in &self.pipes {
             if p.endpoint.dci & 1 == 1 {
                 let _ = write!(
@@ -169,6 +195,25 @@ impl Device {
                     p.driver,
                     if p.active { "" } else { " (offline)" }
                 );
+                if p.driver == Driver::Mouse {
+                    let mode = match &p.mouse_reports {
+                        Some(map) if map.numbered() => "report-id",
+                        Some(_) => "report",
+                        None => "boot",
+                    };
+                    let _ = write!(out, " if={} {mode} max={}", p.interface, p.endpoint.packet);
+                    if let Some(info) = p
+                        .mouse_reports
+                        .as_ref()
+                        .and_then(MouseReports::pointer_format)
+                    {
+                        let _ = write!(
+                            out,
+                            " id={} bytes={} XY={}/{}",
+                            info.id, info.bytes, info.x_bits, info.y_bits
+                        );
+                    }
+                }
             }
         }
         if let (Some(id), Some(interface)) = (self.disk, self.storage_interface) {
@@ -195,6 +240,8 @@ impl Device {
             changes: 0,
             blocked: false,
             port,
+            vendor: 0,
+            product: 0,
             speed,
             slot: 0,
             disk: None,
@@ -219,6 +266,18 @@ impl Device {
     }
 
     fn request(&mut self, host: &mut Host, setup: SetupPacket) -> Result<Vec<u8>> {
+        self.control_request(host, setup, false)?
+            .ok_or("control error")
+    }
+
+    // A receiver may reject an optional request on one HID interface.
+    // Only an explicit STALL can be recovered. A timeout keeps EP0 pinned.
+    fn control_request(
+        &mut self,
+        host: &mut Host,
+        setup: SetupPacket,
+        optional_hid: bool,
+    ) -> Result<Option<Vec<u8>>> {
         if self.blocked || self.write.busy() {
             return Err("control endpoint offline");
         }
@@ -245,6 +304,17 @@ impl Device {
         // Never touch the shared EP0 data page again after an incomplete TD.
         self.blocked = true;
         let e = host.transfer(self.slot, 1, trb)?;
+        if optional_hid && e.code == 6 {
+            host.recover_control(self.slot, &self.control)?;
+            self.blocked = false;
+            println!(
+                "usb: HID STALL recovered slot={} interface={} request={}",
+                self.slot,
+                setup.to_bytes()[4],
+                setup.to_bytes()[1]
+            );
+            return Ok(None);
+        }
         if e.code != 1 {
             println!(
                 "usb: EP0 port={} request={} completion={}",
@@ -257,7 +327,7 @@ impl Device {
         self.blocked = false;
         let mut bytes = vec![0; usize::from(len)];
         self.data.copy_out(&mut bytes);
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 
     fn slot_context(&self, stride: usize, last: u8) {
@@ -346,10 +416,17 @@ impl Device {
         if desc[..8] != prefix[..] || desc[17] == 0 {
             return Err("bad device descriptor");
         }
+        self.vendor = u16::from_le_bytes([desc[8], desc[9]]);
+        self.product = u16::from_le_bytes([desc[10], desc[11]]);
+        println!(
+            "usb: descriptor port={} slot={} vid={:04x} pid={:04x} configs={}",
+            self.port, self.slot, self.vendor, self.product, desc[17]
+        );
         let mut selected = None;
         for i in 0..desc[17].min(8) {
             let bytes = self.request(host, SetupPacket::read_configuration_header(i))?;
-            let read = ConfigurationRead::new(i, &bytes).map_err(|_| "invalid configuration header")?;
+            let read =
+                ConfigurationRead::new(i, &bytes).map_err(|_| "invalid configuration header")?;
             let data = self.request(host, read.request())?;
             let value = read.validate(&data).map_err(|_| "configuration changed")?;
             let mut candidates = interfaces(&data).ok_or("malformed configuration")?;
@@ -359,7 +436,8 @@ impl Device {
                 candidates.retain(|f| f.driver != Driver::Storage);
             }
             if self.parent.is_some() {
-                candidates.retain(|f| matches!(f.driver, Driver::Keyboard | Driver::Mouse));
+                candidates
+                    .retain(|f| matches!(f.driver, Driver::Keyboard | Driver::Mouse | Driver::Hid));
             }
             if !candidates.is_empty() {
                 selected = Some((value, candidates));
@@ -367,6 +445,13 @@ impl Device {
             }
         }
         let (config, functions) = selected.ok_or("no supported interface")?;
+        let has_hid = functions
+            .iter()
+            .any(|f| matches!(f.driver, Driver::Keyboard | Driver::Mouse | Driver::Hid));
+        if has_hid {
+            // HID report descriptors belong to the selected configuration.
+            self.request(host, SetupPacket::set_configuration(config))?;
+        }
         if let Some(hub) = functions.iter().find(|f| f.driver == Driver::Hub) {
             if functions.len() != 1 || !matches!(self.speed, 1 | 3) {
                 return Err("unsupported hub");
@@ -381,22 +466,76 @@ impl Device {
         let mut last = 1;
         self.storage_interface = orbita_hw::xhci::unique_storage_interface(&functions);
         let mut storage = false;
-        let mut protocols = Vec::new();
         for interface in functions {
-            let driver = interface.driver;
+            let mut driver = interface.driver;
+            let mut reports = None;
+            if matches!(driver, Driver::Keyboard | Driver::Mouse | Driver::Hid)
+                && interrupt_interval(self.speed, interface.input.interval).is_none()
+            {
+                println!(
+                    "usb: HID slot={} interface={} invalid interrupt interval",
+                    self.slot, interface.number
+                );
+                continue;
+            }
+            if matches!(driver, Driver::Mouse | Driver::Hid) {
+                if let Some(setup) = interface
+                    .report_len
+                    .and_then(|len| SetupPacket::read_hid_report(interface.number, len))
+                    && let Some(bytes) = self.control_request(host, setup, true)?
+                {
+                    reports = MouseReports::parse(&bytes, interface.input.packet);
+                }
+                if let Some(layout) = &reports {
+                    // USB reset defaults to Report Protocol (HID 1.11
+                    // 7.2.6). A boot request would discard the descriptor's
+                    // report IDs and high-resolution axes.
+                    driver = Driver::Mouse;
+                    println!(
+                        "usb: HID slot={} interface={} mode=report ids={} layouts={} descriptor={}",
+                        self.slot,
+                        interface.number,
+                        layout.numbered(),
+                        layout.count(),
+                        interface.report_len.unwrap_or(0)
+                    );
+                } else if driver == Driver::Hid {
+                    // A keyboard, touch surface or vendor channel cannot
+                    // become a mouse just because it has interrupt input.
+                    continue;
+                }
+            }
             if driver == Driver::Storage {
                 if storage || self.speed == 2 {
                     continue;
                 }
                 storage = true;
-            } else if driver != Driver::Hub {
-                protocols.push(interface.number);
+            } else if driver != Driver::Hub && reports.is_none() {
+                let setup = SetupPacket::set_boot_protocol(interface.number);
+                if self.control_request(host, setup, true)?.is_none() {
+                    continue;
+                }
+                println!(
+                    "usb: HID slot={} interface={} mode=boot",
+                    self.slot, interface.number
+                );
             }
             for ep in [Some(interface.input), interface.output]
                 .into_iter()
                 .flatten()
             {
-                let pipe = Pipe::new(ep, driver, host.wide)?;
+                let mut pipe = Pipe::new(ep, driver, interface.number, host.wide)?;
+                pipe.mouse_reports = reports.take();
+                if let Some(info) = pipe
+                    .mouse_reports
+                    .as_ref()
+                    .and_then(MouseReports::pointer_format)
+                {
+                    println!(
+                        "usb: pointer slot={} interface={} report_id={} bytes={} x_bits={} y_bits={}",
+                        self.slot, interface.number, info.id, info.bytes, info.x_bits, info.y_bits
+                    );
+                }
                 let offset = (usize::from(ep.dci) + 1) * stride;
                 let size = u32::from(ep.packet);
                 let (kind, interval, avg) = if driver == Driver::Storage {
@@ -428,11 +567,8 @@ impl Device {
             }
             super::delay(0.1 + f64::from(hub.power_ms) / 1000.);
             self.changes = u16::MAX;
-        } else {
+        } else if !has_hid {
             self.request(host, SetupPacket::set_configuration(config))?;
-        }
-        for number in protocols {
-            self.request(host, SetupPacket::set_boot_protocol(number))?;
         }
         for pipe in &mut self.pipes {
             if pipe.driver != Driver::Storage {
@@ -529,7 +665,6 @@ impl Device {
         }
         true
     }
-
 }
 
 #[cfg(feature = "live-usb")]

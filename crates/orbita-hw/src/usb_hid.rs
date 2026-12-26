@@ -1,4 +1,6 @@
-//! USB HID boot-keyboard input reports, independent of controller and bus I/O.
+//! USB HID boot keyboards and descriptor-driven relative mice.
+
+pub mod mouse;
 
 /// Size of the fixed boot-keyboard input report prefix, in bytes.
 pub const BOOT_KEYBOARD_REPORT_LEN: usize = 8;

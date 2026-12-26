@@ -79,6 +79,46 @@ fn composite_boot_hid_and_bulk_keep_their_own_endpoints() {
 }
 
 #[test]
+fn composite_wireless_hid_bounds_reports_per_interface_and_keeps_the_keyboard() {
+    use crate::usb_control::SetupPacket;
+    let mut data = config(4, &[
+        // Keyboard with interrupt OUT for LEDs.
+        9,4,0,0,2,3,1,1,0, 9,0x21,0x11,1,0,1,0x22,63,0,
+        7,5,0x81,3,8,0,8, 7,5,0x01,3,1,0,8,
+        // Boot mouse with an additional physical descriptor.
+        9,4,1,0,1,3,1,2,0, 12,0x21,0x11,1,0,2,0x23,7,0,0x22,101,0,
+        7,5,0x82,3,64,0,1,
+        // Generic HID. Identity is decided by the fetched report descriptor.
+        9,4,2,0,1,3,0,0,0, 9,0x21,0x11,1,0,1,0x22,0x34,0x01,
+        7,5,0x83,3,64,0,1,
+        // Vendor-specific endpoint must never be considered HID.
+        9,4,3,0,1,0xff,1,2,0, 9,0x21,0x11,1,0,1,0x22,44,0, 7,5,0x84,3,64,0,1,
+    ]);
+    let selected = interfaces(&data).unwrap();
+    assert_eq!(selected.len(), 3);
+    assert_eq!(selected[0].driver, Driver::Keyboard);
+    assert_eq!(selected[0].report_len, Some(63));
+    assert_eq!(selected[1].driver, Driver::Mouse);
+    assert_eq!(selected[1].input.dci, 5);
+    assert_eq!(selected[1].report_len, Some(101));
+    assert_eq!(selected[2].driver, Driver::Hid);
+    assert_eq!(selected[2].input.dci, 7);
+    assert_eq!(selected[2].report_len, Some(308));
+    assert_eq!(SetupPacket::read_hid_report(2, 308).unwrap().to_bytes(),
+               [0x81,6,0,0x22,2,0,0x34,1]);
+    assert!(SetupPacket::read_hid_report(2, 0).is_none());
+    assert!(SetupPacket::read_hid_report(2, 4097).is_none());
+    let pos = data.windows(3).position(|s| s == [0x22,0x34,0x01]).unwrap();
+    data[pos+2] = 0x10;
+    assert_eq!(interfaces(&data).unwrap(), selected[..2]);
+    let pos = data.windows(3).position(|s| s == [0x23,7,0]).unwrap();
+    data[pos] = 0x22;
+    let boot = interfaces(&data).unwrap();
+    assert_eq!(boot[1].driver, Driver::Mouse);
+    assert_eq!(boot[1].report_len, None);
+}
+
+#[test]
 fn bad_descriptors_reject_reused_addresses_and_split_pairs() {
     let mut b = config(
         1,
@@ -110,6 +150,7 @@ fn bad_descriptors_reject_reused_addresses_and_split_pairs() {
 fn link_slot_is_never_overwritten_by_a_transfer() {
     let mut p = Producer::default();
     for n in 0..1024 {
+        assert_eq!(p.dequeue(), ((n % 255) * 16, 1 - ((n / 255) % 2) as u32));
         assert_eq!(
             p.reserve(),
             (n % 255, 1 - ((n / 255) % 2) as u32, n % 255 == 254)

@@ -1,0 +1,308 @@
+//! Compile USB HID 1.11 short items into a bounded relative-pointer decoder.
+//! Only Generic Desktop / Mouse applications may supply pointer fields.
+//! Offsets are measured per input Report ID, including padding and other
+//! collections that share the same ID. No allocation happens on a report.
+use alloc::vec::Vec;
+
+const MAX_DESCRIPTOR: usize = 4096;
+const MAX_REPORTS: usize = 16;
+const MOUSE: u32 = 0x0001_0002;
+const X: u32 = 0x0001_0030;
+const Y: u32 = 0x0001_0031;
+const WHEEL: u32 = 0x0001_0038;
+const BUTTON: u32 = 0x0009_0001;
+
+/// A successful parse supplies one or more individually validated layouts.
+pub struct MouseReports {
+    layouts: Vec<Layout>,
+    numbered: bool,
+    packet: usize,
+}
+
+/// First complete pointer layout, for hardware diagnostics. A Report ID
+/// of zero means there is no ID prefix. Bytes include the prefix if used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerFormat {
+    pub id: u8,
+    pub bytes: usize,
+    pub x_bits: u8,
+    pub y_bits: u8,
+}
+
+/// Relative changes with the previous state of unreported buttons preserved.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Motion {
+    pub buttons: u8,
+    pub dx: i16,
+    pub dy: i16,
+    pub wheel: i16,
+}
+
+#[derive(Clone, Copy)]
+struct Field {
+    start: u16,
+    bits: u8,
+}
+
+impl Field {
+    // At most three little-endian bytes for a 16-bit, unaligned axis.
+    fn get(self, data: &[u8]) -> Option<u32> {
+        let start = usize::from(self.start);
+        let end = start + usize::from(self.bits);
+        let bytes = data.get(start / 8..end.div_ceil(8))?;
+        let mut word = 0;
+        for (i, &byte) in bytes.iter().enumerate() {
+            word |= u32::from(byte) << (i * 8);
+        }
+        Some((word >> (start % 8)) & ((1 << self.bits) - 1))
+    }
+
+    fn signed(self, data: &[u8]) -> Option<i16> {
+        let shift = 16 - self.bits;
+        Some(((self.get(data)? as i16) << shift) >> shift)
+    }
+}
+
+#[derive(Default)]
+struct Layout {
+    id: u8,
+    len: usize,
+    buttons: [Option<Field>; 3],
+    axes: [Option<Field>; 3],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Globals {
+    page: u32,
+    bits: u16,
+    count: u16,
+    id: u8,
+    negative: bool,
+}
+
+#[derive(Default)]
+struct Local {
+    usages: Vec<u32>,
+    first: Option<u32>,
+    last: Option<u32>,
+}
+
+impl Local {
+    fn usage(&self, index: u16) -> Option<u32> {
+        if let Some(&usage) = self.usages.get(usize::from(index)) {
+            return Some(usage);
+        }
+        if let (Some(first), Some(last)) = (self.first, self.last) {
+            let usage = first.checked_add(u32::from(index))?;
+            return (usage <= last && usage >> 16 == first >> 16).then_some(usage);
+        }
+        None
+    }
+
+    fn clear(&mut self) {
+        self.usages.clear();
+        self.first = None;
+        self.last = None;
+    }
+}
+
+impl MouseReports {
+    /// Compile the exact interface report descriptor, after SET_CONFIGURATION.
+    /// The transport supplies wMaxPacketSize excluding high-bandwidth flags.
+    pub fn parse(descriptor: &[u8], packet: u16) -> Option<Self> {
+        if !(1..=1024).contains(&packet) || !(1..=MAX_DESCRIPTOR).contains(&descriptor.len()) {
+            return None;
+        }
+        let mut result = Self {
+            layouts: Vec::new(),
+            numbered: false,
+            packet: usize::from(packet),
+        };
+        let mut rest = descriptor;
+        let mut offsets = [0u16; 256];
+        let mut collections = [false; 16];
+        let mut depth: usize = 0;
+        let mut global = Globals::default();
+        let mut stack = Vec::new();
+        let mut local = Local::default();
+        while let Some((&prefix, tail)) = rest.split_first() {
+            let n = [0, 1, 2, 4][usize::from(prefix & 3)];
+            let (bytes, next) = tail.split_at_checked(n)?;
+            rest = next;
+            let mut word = [0; 4];
+            word[..n].copy_from_slice(bytes);
+            let value = u32::from_le_bytes(word);
+            match prefix & 0xfc {
+                0x00 | 0xfc => return None, // reserved, transfer padding or a long item
+                0x04 => global.page = u32::from(u16::try_from(value).ok()?),
+                0x14 => global.negative = bytes.last().is_some_and(|b| b & 0x80 != 0),
+                0x74 => global.bits = value.try_into().ok()?,
+                0x84 => {
+                    if !(1..=255).contains(&value) || offsets[0] != 0 {
+                        return None;
+                    }
+                    global.id = value as u8;
+                    result.numbered = true;
+                }
+                0x94 => global.count = value.try_into().ok()?,
+                0xa4 if stack.len() < 8 => stack.push(global),
+                0xa4 => return None,
+                0xb4 => global = stack.pop()?,
+                key @ (0x08 | 0x18 | 0x28) => {
+                    let code = if n == 4 {
+                        value
+                    } else {
+                        global.page << 16 | value
+                    };
+                    match key {
+                        0x08 => local.usages.push(code),
+                        0x18 => local.first = Some(code),
+                        _ => local.last = Some(code),
+                    }
+                }
+                0xa8 => return None, // alternative delimiter sets are ambiguous
+                0xa0 => {
+                    let parent = depth > 0 && collections[depth - 1];
+                    *collections.get_mut(depth)? = if value == 1 {
+                        local.usage(0) == Some(MOUSE)
+                    } else {
+                        parent
+                    };
+                    depth += 1;
+                }
+                0xc0 => depth = depth.checked_sub(1)?,
+                0x80 => {
+                    if global.bits == 0 || global.count == 0 || result.numbered && global.id == 0 {
+                        return None;
+                    }
+                    let offset = &mut offsets[usize::from(global.id)];
+                    let before = *offset;
+                    *offset = before.checked_add(global.bits.checked_mul(global.count)?)?;
+                    // Constant and array fields occupy bits but cannot move a mouse.
+                    if depth != 0 && collections[depth - 1] && value & 3 == 2 {
+                        if *offset > packet * 8 || global.bits > 16 {
+                            return None;
+                        }
+                        result.fields(global, &local, before, value & 4 != 0)?;
+                    }
+                }
+                _ => {}
+            }
+            if prefix & 12 == 0 {
+                local.clear();
+            }
+        }
+        if depth != 0 || !stack.is_empty() || !rest.is_empty() {
+            return None;
+        }
+        for layout in &mut result.layouts {
+            layout.len = usize::from(offsets[usize::from(layout.id)]).div_ceil(8);
+        }
+        result
+            .layouts
+            .retain(|layout| layout.len + usize::from(result.numbered) <= result.packet);
+        result
+            .layouts
+            .iter()
+            .any(|l| l.axes[0].is_some() && l.axes[1].is_some())
+            .then_some(result)
+    }
+
+    fn fields(&mut self, g: Globals, local: &Local, before: u16, relative: bool) -> Option<()> {
+        for i in 0..g.count {
+            let Some(usage) = local.usage(i) else {
+                continue;
+            };
+            let index = match usage {
+                X | Y | WHEEL if relative && g.negative && g.bits >= 2 => match usage {
+                    X => 0,
+                    Y => 1,
+                    _ => 2,
+                },
+                BUTTON..=0x0009_0003 if !relative => (usage - BUTTON) as usize + 3,
+                _ => continue,
+            };
+            let slot = match self.layouts.iter().position(|l| l.id == g.id) {
+                Some(i) => i,
+                None if self.layouts.len() < MAX_REPORTS => {
+                    self.layouts.push(Layout {
+                        id: g.id,
+                        ..Layout::default()
+                    });
+                    self.layouts.len() - 1
+                }
+                None => return None,
+            };
+            let layout = &mut self.layouts[slot];
+            let field = if index < 3 {
+                &mut layout.axes[index]
+            } else {
+                &mut layout.buttons[index - 3]
+            };
+            if field.is_some() {
+                return None;
+            }
+            *field = Some(Field {
+                start: before + i * g.bits,
+                bits: g.bits as u8,
+            });
+        }
+        Some(())
+    }
+
+    /// An unrelated keyboard, media or vendor report never changes buttons.
+    pub fn decode(&self, data: &[u8], previous: u8) -> Option<Motion> {
+        if data.len() > self.packet {
+            return None;
+        }
+        let (id, data) = if self.numbered {
+            let (&id, payload) = data.split_first()?;
+            (id, payload)
+        } else {
+            (0, data)
+        };
+        let layout = self.layouts.iter().find(|l| l.id == id)?;
+        let data = data.get(..layout.len)?;
+        let mut buttons = previous & 7;
+        for (i, field) in layout.buttons.iter().enumerate() {
+            if let Some(field) = field {
+                buttons = (buttons & !(1 << i)) | ((field.get(data)? != 0) as u8) << i;
+            }
+        }
+        let mut axes = [0; 3];
+        for (value, field) in axes.iter_mut().zip(layout.axes) {
+            if let Some(field) = field {
+                *value = field.signed(data)?;
+            }
+        }
+        Some(Motion {
+            buttons,
+            dx: axes[0],
+            dy: axes[1],
+            wheel: axes[2],
+        })
+    }
+
+    /// Report metadata only. Never log the user's pointer samples.
+    pub fn pointer_format(&self) -> Option<PointerFormat> {
+        self.layouts.iter().find_map(|layout| {
+            Some(PointerFormat {
+                id: layout.id,
+                bytes: layout.len + usize::from(self.numbered),
+                x_bits: layout.axes[0]?.bits,
+                y_bits: layout.axes[1]?.bits,
+            })
+        })
+    }
+
+    pub fn count(&self) -> usize {
+        self.layouts.len()
+    }
+
+    pub fn numbered(&self) -> bool {
+        self.numbered
+    }
+}
+
+#[cfg(test)]
+mod tests;

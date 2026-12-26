@@ -568,6 +568,25 @@ impl Host {
         }
         Ok(e.slot)
     }
+    /// xHCI 4.6.8–9. Only an EP0 STALL completion permits this path.
+    /// Reset to Stopped, skip the failed TD (including its status TRB)
+    /// and preserve the producer cycle across the Link TRB. No new work
+    /// may be submitted if either command fails or times out.
+    pub fn recover_control(&mut self, slot: u8, ring: &Ring) -> Result<()> {
+        if self.failed || slot == 0 || slot > self.layout.slots.min(32) {
+            return Err("invalid control recovery");
+        }
+        let target = u32::from(slot) << 24 | 1 << 16;
+        if self.command(0, target | 14 << 10)? != slot {
+            return Err("control reset slot mismatch");
+        }
+        let (offset, cycle) = ring.next.dequeue();
+        let dequeue = (ring.dma.address + offset as u64) | u64::from(cycle);
+        if self.command(dequeue, target | 16 << 10)? != slot {
+            return Err("control dequeue slot mismatch");
+        }
+        Ok(())
+    }
     pub fn enable(&mut self, port: u8, output: &Dma) -> Result<u8> {
         let slot = self.command(0, 9 << 10 | (self.ports[port as usize].slot_type << 16))?;
         if slot == 0 || slot > self.layout.slots.min(32) {

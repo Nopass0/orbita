@@ -69,6 +69,9 @@ pub enum Driver {
     Keyboard,
     /// HID subclass 1, protocol 2.
     Mouse,
+    /// Non-boot HID input candidate. Only usable after a mouse report
+    /// descriptor was read and validated for this same interface.
+    Hid,
     /// SCSI transparent command set, Bulk-Only Transport.
     Storage,
     /// USB 2.0 hub using its default (single-TT) alternate setting.
@@ -152,6 +155,8 @@ pub struct Endpoint {
 pub struct Interface {
     /// USB interface number for class requests.
     pub number: u8,
+    /// Exact HID report descriptor size from this alternate setting.
+    pub report_len: Option<u16>,
     /// Function bound to this interface.
     pub driver: Driver,
     /// Interrupt IN or bulk IN endpoint.
@@ -205,10 +210,13 @@ pub fn interfaces(data: &[u8]) -> Option<Vec<Interface>> {
         let driver = match &descriptor[5..8] {
             [3, 1, 1] => Some(Driver::Keyboard),
             [3, 1, 2] => Some(Driver::Mouse),
+            [3, 0, _] | [3, 1, 0] => Some(Driver::Hid),
             [8, 6, 0x50] => Some(Driver::Storage),
             [9, 0, 0 | 1] => Some(Driver::Hub),
             _ => None,
         };
+        let mut report_len = None;
+        let mut hid_seen = false;
         let mut input = None;
         let mut output = None;
         let mut endpoints = 0;
@@ -216,6 +224,12 @@ pub fn interfaces(data: &[u8]) -> Option<Vec<Interface>> {
             let d = self::descriptor(data, &mut pos)?;
             if d[1] == 2 {
                 return None;
+            }
+            if default && d[1] == 0x21 && descriptor[5] == 3 {
+                // Never borrow a descriptor from the next interface or
+                // trust ambiguous lengths. A boot mouse can still use boot.
+                report_len = if hid_seen { None } else { hid_report_length(d) };
+                hid_seen = true;
             }
             if d[1] != 5 {
                 continue;
@@ -248,7 +262,7 @@ pub fn interfaces(data: &[u8]) -> Option<Vec<Interface>> {
             match (driver, d[3] & 3, addr >> 7) {
                 (Some(Driver::Storage), 2, 1) if input.is_none() => input = Some(ep),
                 (Some(Driver::Storage), 2, 0) if output.is_none() => output = Some(ep),
-                (Some(Driver::Keyboard | Driver::Mouse | Driver::Hub), 3, 1)
+                (Some(Driver::Keyboard | Driver::Mouse | Driver::Hid | Driver::Hub), 3, 1)
                     if d[6] > 0 && input.is_none() =>
                 {
                     input = Some(ep)
@@ -263,11 +277,13 @@ pub fn interfaces(data: &[u8]) -> Option<Vec<Interface>> {
             if match driver {
                 Driver::Keyboard => input.packet >= 8,
                 Driver::Mouse => input.packet >= 3,
+                Driver::Hid => report_len.is_some(),
                 Driver::Storage => output.is_some(),
                 Driver::Hub => true,
             } {
                 functions.push(Interface {
                     number,
+                    report_len,
                     driver,
                     input,
                     output,
@@ -276,6 +292,17 @@ pub fn interfaces(data: &[u8]) -> Option<Vec<Interface>> {
         }
     }
     (count == usize::from(data[4])).then_some(functions)
+}
+
+fn hid_report_length(hid: &[u8]) -> Option<u16> {
+    let count = usize::from(*hid.get(5)?);
+    if hid.len() != 6 + count * 3 {
+        return None;
+    }
+    let mut descriptors = hid[6..].chunks_exact(3).filter(|d| d[0] == 0x22);
+    let entry = descriptors.next()?;
+    let size = u16::from_le_bytes([entry[1], entry[2]]);
+    ((1..=4096).contains(&size) && descriptors.next().is_none()).then_some(size)
 }
 
 fn descriptor<'a>(data: &'a [u8], cursor: &mut usize) -> Option<&'a [u8]> {
@@ -312,6 +339,12 @@ impl Default for Producer {
     }
 }
 impl Producer {
+    /// Offset and dequeue cycle state of the next unpublished TRB.
+    /// Use only after a stalled endpoint has been reset to Stopped.
+    pub fn dequeue(self) -> (usize, u32) {
+        (self.index * 16, u32::from(self.cycle))
+    }
+
     /// Reserve a usable TRB, returning index, current cycle and whether
     /// the following link must be published with the same cycle.
     pub fn reserve(&mut self) -> (usize, u32, bool) {
