@@ -16,6 +16,7 @@ mod archives;
 pub use archives::{APK_MIME, ExternalIntent};
 mod bitmap;
 mod bytes;
+mod collections;
 pub use bitmap::MediaBitmap;
 mod catalog;
 pub use catalog::VisiblePackage;
@@ -328,6 +329,7 @@ impl Activity {
 enum Value {
     This,
     Application,
+    Group(crate::dex::GroupKind, u8),
     WebSettings(usize),
     WebClient,
     Listener(u8),
@@ -419,6 +421,9 @@ impl Value {
         Ok(self.non_null().string_ref(p, state)?.into_owned())
     }
     fn matches(self, kind: Field) -> bool {
+        if let (Self::Group(owner, _), Field::Group(expected)) = (self, kind) {
+            return owner == expected;
+        }
         matches!(
             (self, kind),
             (Self::Int(0), _)
@@ -517,6 +522,7 @@ impl Object {
 
 #[derive(Clone)]
 struct State {
+    groups: collections::Groups,
     listener_owner: Option<Arc<()>>,
     web: web::WebState,
     camera: camera::CameraState,
@@ -541,6 +547,7 @@ struct State {
 }
 
 struct Budget {
+    groups: [bool; collections::SLOTS],
     steps: usize,
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
@@ -572,6 +579,7 @@ struct Budget {
 impl Budget {
     fn new(state: &State) -> Result<Self> {
         Ok(Self {
+            groups: state.groups.mark(&state.fields)?,
             steps: STEPS,
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
@@ -1242,6 +1250,12 @@ impl State {
                 }
                 Op::Utf8(dst) => frame.put(dst, Value::Utf8),
                 Op::NewString(dst) => frame.put(dst, budget.new_string()?),
+                Op::NewGroup(dst, kind) => frame.put(dst, self.groups.allocate(kind, budget)?),
+                Op::StringCast(reg) => {
+                    if !frame.get(reg)?.matches(Field::String) {
+                        return Err(Bad);
+                    }
+                }
                 Op::NewBytes(dst, count) => frame.put(dst, budget.new_bytes(frame.get(count)?)?),
                 Op::GetByte(dst, array, index) => {
                     frame.put(dst, budget.get_byte(frame.get(array)?, frame.get(index)?)?);
@@ -1321,6 +1335,11 @@ impl State {
                         let value = frame.get(register)?;
                         if !value.matches(p.fields[index]) {
                             return Err(Bad);
+                        }
+                        if let Value::Group(_, id) = value {
+                            // An uninitialized receiver must not become a root
+                            // for a later event or another Activity.
+                            self.groups.items(id)?;
                         }
                         self.fields[index] = value;
                     } else {
@@ -1504,6 +1523,15 @@ impl State {
                                 continue;
                             };
                             frame.result = Some(info);
+                            None
+                        }
+                        Call::Group(op) => {
+                            frame.result = self.group_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Catalog(op) if matches!(params.first(), Some(Value::Group(..))) => {
+                            frame.result =
+                                self.group_call(p, collections::list_op(op)?, params, budget)?;
                             None
                         }
                         Call::Catalog(op) => {

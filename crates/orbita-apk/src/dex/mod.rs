@@ -1,5 +1,7 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
+mod collections;
+pub(crate) use collections::{GroupKind, GroupOp};
 mod bytes;
 pub(crate) use bytes::{ByteOp, Encoding};
 mod catalog;
@@ -177,6 +179,7 @@ pub(super) enum Field {
     Literal(u16),
     Strings(Option<u8>),
     Preferences,
+    Group(GroupKind),
     Int,
     ClientOwner,
     ListenerOwner,
@@ -198,6 +201,7 @@ pub(super) enum Call {
     Network(NetworkOp),
     File(FileOp),
     Bytes(ByteOp),
+    Group(GroupOp),
     Download(DownloadOp),
     Key(KeyOp),
     Initializer,
@@ -317,6 +321,8 @@ pub(super) enum Op {
     GetObject(u8, u8, u8),
     StaticArray(u8, u8),
     NewArray(u8, u8),
+    NewGroup(u8, GroupKind),
+    StringCast(u8),
     NewBytes(u8, u8),
     NewString(u8),
     Utf8(u8),
@@ -512,6 +518,9 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = collections::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = bytes::resolve(owner, name, p) {

@@ -101,6 +101,8 @@ impl Compiler<'_> {
                         "Landroid/text/ClipboardManager;" | "Landroid/content/ClipboardManager;"
                     ) {
                         Op::ClipboardCast(a()?)
+                    } else if matches!(target, STRING | CHAR_SEQUENCE) {
+                        Op::StringCast(a()?)
                     } else if target == power::MANAGER {
                         Op::BatteryCast(a()?)
                     } else if target == network::MANAGER {
@@ -132,6 +134,10 @@ impl Compiler<'_> {
                         Op::NewListener(a()?, handler.init.ok_or(Bad)?)
                     } else if self.client == Some(index) && self.owner == self.launcher {
                         Op::NewClient(a()?)
+                    } else if ty == collections::ARRAY {
+                        Op::NewGroup(a()?, GroupKind::List)
+                    } else if ty == collections::ATOMIC {
+                        Op::NewGroup(a()?, GroupKind::Atomic)
                     } else if ty == STRING {
                         Op::NewString(a()?)
                     } else if ty == files::FILE {
@@ -366,6 +372,10 @@ impl Compiler<'_> {
                             && self.client != Some(self.owner))
                     {
                         return Err(Error::Framework);
+                    }
+                    if matches!(info.call, Call::Group(op) if op.constructor() != matches!(code, 0x70 | 0x76))
+                    {
+                        return Err(Bad);
                     }
                     if info.call == Call::Initializer
                         || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))

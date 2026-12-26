@@ -91,6 +91,7 @@ impl State {
             .fields
             .iter()
             .copied()
+            .chain(self.groups.values(&self.fields))
             .chain(self.title)
             .chain(self.objects.iter().flat_map(|o| [o.text, o.hint]))
             .chain(

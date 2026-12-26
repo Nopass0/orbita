@@ -399,6 +399,10 @@ pub(super) fn read(
                         }
                         Field::Strings(None)
                     }
+                    (false, collections::LIST | collections::ARRAY) if screen => {
+                        Field::Group(GroupKind::List)
+                    }
+                    (false, collections::ATOMIC) if screen => Field::Group(GroupKind::Atomic),
                     (false, "I" | "Z") => Field::Int,
                     (
                         false,

@@ -250,6 +250,7 @@ impl State {
     ) -> Result<Self> {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         let mut state = Self {
+            groups: Default::default(),
             listener_owner: (!p.listeners.is_empty()).then(|| Arc::new(())),
             web: Default::default(),
             camera: Default::default(),

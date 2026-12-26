@@ -42,6 +42,7 @@ EXAMPLES = {
     "viewport": ("Viewport", "ViewportActivity"),
     "charge": ("Charge", "ChargeActivity"),
     "returning": ("Returning", "ReturningActivity"),
+    "queue": ("Queue", "QueueActivity"),
     "application": ("Application", "StartActivity"),
     "bytes": ("Bytes", "BytesActivity"),
     "pocket": ("Pocket", "PocketActivity"),
@@ -224,6 +225,8 @@ if __name__ == "__main__":
                          help="compile an Android ConnectivityManager route status sample")
     samples.add_argument("--returning", action="store_const", dest="example", const="returning",
                          help="compile the single-origin Android VIEW return example")
+    samples.add_argument("--queue", action="store_const", dest="example", const="queue",
+                         help="compile Java List and AtomicReference checkpoints")
     samples.add_argument("--application", action="store_const", dest="example", const="application",
                          help="compile an Application and two Activities sharing private data")
     samples.add_argument("--bytes", action="store_const", dest="example", const="bytes",
