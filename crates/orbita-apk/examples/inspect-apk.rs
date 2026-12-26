@@ -5,12 +5,13 @@ use std::{fs::File, io::Read, path::PathBuf};
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--review | --android-api | --java-api] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--review | --android-api | --java-api | --lifecycle] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let manifest = first == "--manifest";
     let review = first == "--review";
     let java = first == "--java-api";
-    let api = java || first == "--android-api";
+    let lifecycle = first == "--lifecycle";
+    let api = java || lifecycle || first == "--android-api";
     let path = PathBuf::from(if manifest || review || api {
         args.next().ok_or(usage)?
     } else {
@@ -48,6 +49,16 @@ fn main() -> Result<(), String> {
     #[cfg(not(any(unix, windows)))]
     if api {
         return Err("Android API inspection requires a Unix or Windows host".into());
+    }
+    #[cfg(any(unix, windows))]
+    if lifecycle {
+        println!(
+            "Static entry instructions. No APK code executed. Signature and reachability unverified."
+        );
+        for line in orbita_apk::AndroidApi::lifecycle(&data).map_err(|e| e.describe(false))? {
+            println!("{line}");
+        }
+        return Ok(());
     }
     #[cfg(any(unix, windows))]
     if api {

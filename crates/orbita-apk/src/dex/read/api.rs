@@ -1,6 +1,7 @@
 //! Host-only cross-reference of Android method IDs for compatibility work.
 //! A method ID does not imply execution, reachability, or a valid program.
 //! This parser cannot construct a Program and does not issue permissions.
+mod lifecycle;
 use super::*;
 use alloc::collections::BTreeSet;
 
@@ -92,6 +93,58 @@ impl AndroidApi {
     }
 
     fn add(&mut self, d: &File<'_>, budget: &mut Limits, scope: Scope) -> Result<()> {
+        let mut symbols = Symbols::read(d, &mut budget.symbols)?;
+        let mut local = BTreeSet::new();
+        for def in d.section(96, 32, 1 << 16)? {
+            let index = d.word(def)?;
+            symbols.types.at(index)?;
+            if !local.insert(index) {
+                return Err(Bad);
+            }
+        }
+        let rows = d.section(88, 8, 1 << 16)?;
+        budget.methods = budget.methods.checked_sub(rows.len()).ok_or(Error::Limit)?;
+        for row in rows {
+            let class = d.u16(row)?;
+            if local.contains(&class) {
+                continue;
+            }
+            let owner = symbols.ty(class)?;
+            if !scope.includes(&owner) {
+                continue;
+            }
+            let (name, p) = symbols.signature(row)?;
+            let id = format!("{owner}->{name}{}", p.descriptor);
+            if !id.bytes().all(|b| b.is_ascii_graphic()) {
+                return Err(Bad);
+            }
+            if self.methods.contains_key(&id) {
+                continue;
+            }
+            if self.methods.len() >= 65536 {
+                return Err(Error::Limit);
+            }
+            budget.output = budget.output.checked_sub(id.len()).ok_or(Error::Limit)?;
+            let matched = Target::framework(&owner, false, &name, &p).is_ok();
+            self.methods.insert(id, matched);
+            self.matched += usize::from(matched);
+        }
+        Ok(())
+    }
+}
+
+/// The host reports share bounds, checksum checks and signature parsing.
+struct Symbols<'d, 'b> {
+    d: &'d File<'d>,
+    strings: Table,
+    types: Table,
+    protos: Table,
+    methods: Table,
+    work: &'b mut usize,
+}
+
+impl<'d, 'b> Symbols<'d, 'b> {
+    fn read(d: &'d File<'d>, work: &'b mut usize) -> Result<Self> {
         d.check_header(DEX_BYTES)?;
         // Read only table references. Per-table bounds here are independent
         // from the much smaller executable class and instruction budgets.
@@ -113,77 +166,58 @@ impl AndroidApi {
         let strings = Table::read(d, 56, 4)?;
         let types = Table::read(d, 64, 4)?;
         let protos = Table::read(d, 72, 12)?;
-        let mut local = BTreeSet::new();
-        for def in d.section(96, 32, 1 << 16)? {
-            let index = d.word(def)?;
-            types.at(index)?;
-            if !local.insert(index) {
-                return Err(Bad);
-            }
-        }
-        let rows = d.section(88, 8, 1 << 16)?;
-        budget.methods = budget.methods.checked_sub(rows.len()).ok_or(Error::Limit)?;
-        let mut symbol = |index| -> Result<String> {
-            let value = d.string(d.word(strings.at(index)?)?)?;
-            budget.symbols = budget
-                .symbols
-                .checked_sub(value.len() + 1)
-                .ok_or(Error::Limit)?;
-            Ok(value)
-        };
-        let type_id = |index| d.word(types.at(index)?);
-        for row in rows {
-            let class = d.u16(row)?;
-            if local.contains(&class) {
-                continue;
-            }
-            let owner = symbol(type_id(class)?)?;
-            if !scope.includes(&owner) {
-                continue;
-            }
-            let name = symbol(d.word(row + 4)?)?;
-            let at = protos.at(d.u16(row + 2)?)?;
-            strings.at(d.word(at)?)?;
-            let ret = symbol(type_id(d.word(at + 4)?)?)?;
-            let mut descriptor = String::from("(");
-            let parameters = d.word(at + 8)?;
-            let mut count = 0;
-            if parameters != 0 {
-                d.data(parameters, 4)?;
-                count = d.word(parameters)?;
-                if count > 128 {
-                    return Err(Error::Limit);
-                }
-                for i in 0..count {
-                    let arg = symbol(type_id(d.u16(parameters + 4 + i * 2)?)?)?;
-                    descriptor.push_str(&arg);
-                    if descriptor.len() > 4096 {
-                        return Err(Error::Limit);
-                    }
-                }
-            }
-            descriptor.push(')');
-            descriptor.push_str(&ret);
-            let id = format!("{owner}->{name}{descriptor}");
-            if !id.bytes().all(|b| b.is_ascii_graphic()) {
-                return Err(Bad);
-            }
-            if self.methods.contains_key(&id) {
-                continue;
-            }
-            if self.methods.len() >= 65536 {
+        Ok(Self {
+            d,
+            strings,
+            types,
+            protos,
+            methods: Table::read(d, 88, 8)?,
+            work,
+        })
+    }
+
+    fn symbol(&mut self, index: usize) -> Result<String> {
+        let value = self.d.string(self.d.word(self.strings.at(index)?)?)?;
+        *self.work = self.work.checked_sub(value.len() + 1).ok_or(Error::Limit)?;
+        Ok(value)
+    }
+
+    fn ty(&mut self, index: usize) -> Result<String> {
+        self.symbol(self.d.word(self.types.at(index)?)?)
+    }
+
+    fn signature(&mut self, row: usize) -> Result<(String, Proto)> {
+        let d = self.d;
+        let name = self.symbol(d.word(row + 4)?)?;
+        let at = self.protos.at(d.u16(row + 2)?)?;
+        self.strings.at(d.word(at)?)?;
+        let ret = self.ty(d.word(at + 4)?)?;
+        let mut descriptor = String::from("(");
+        let parameters = d.word(at + 8)?;
+        let mut count = 0;
+        if parameters != 0 {
+            d.data(parameters, 4)?;
+            count = d.word(parameters)?;
+            if count > 128 {
                 return Err(Error::Limit);
             }
-            budget.output = budget.output.checked_sub(id.len()).ok_or(Error::Limit)?;
-            let p = Proto {
+            for i in 0..count {
+                let arg = self.ty(d.u16(parameters + 4 + i * 2)?)?;
+                descriptor.push_str(&arg);
+                if descriptor.len() > 4096 {
+                    return Err(Error::Limit);
+                }
+            }
+        }
+        descriptor.push(')');
+        descriptor.push_str(&ret);
+        Ok((
+            name,
+            Proto {
                 descriptor,
                 count: count as u8,
-            };
-            let matched = Target::framework(&owner, false, &name, &p).is_ok();
-            self.methods.insert(id, matched);
-            self.matched += usize::from(matched);
-        }
-        Ok(())
+            },
+        ))
     }
 }
 

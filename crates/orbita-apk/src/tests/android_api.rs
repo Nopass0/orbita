@@ -67,3 +67,23 @@ fn java_dex_symbols_are_a_separate_exact_scope() {
             .all(|symbol| symbol.starts_with("Ljava/") && !android.methods.contains_key(symbol))
     );
 }
+
+#[test]
+fn entry_method_report_checks_all_dex_files_without_launching_the_apk() {
+    let app = include_bytes!("../../tests/application/Application.apk");
+    let report = AndroidApi::lifecycle(app).unwrap().join("\n");
+    assert!(report.starts_with("Application Ldev/orbita/application/JournalApplication;"));
+    assert!(report.contains("known signature Landroid/app/Application;-><init>()V"));
+    assert!(report.contains("known signature Landroid/app/Application;->onCreate()V"));
+    assert!(report.contains("Activity Ldev/orbita/application/StartActivity;"));
+    assert!(!report.contains("Application launches"));
+    assert!(!report.contains("NextActivity"));
+    let split = include_bytes!("../../tests/jot/Jot-split.apk");
+    let report = AndroidApi::lifecycle(split).unwrap();
+    assert!(report[0].starts_with("Activity Ldev/orbita/jot/JotActivity;"));
+    assert!(AndroidApi::lifecycle(&split[..split.len() - 1]).is_err());
+    let (manifest, mut dex) = parts();
+    *dex.last_mut().unwrap() ^= 1;
+    let modified = zip(&[("AndroidManifest.xml", &manifest), ("classes.dex", &dex)]);
+    assert_eq!(AndroidApi::lifecycle(&modified), Err(Error::Integrity));
+}

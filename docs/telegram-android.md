@@ -170,6 +170,26 @@ Telegram X с GitHub и apksig 8.8.2 от Google. Файлы не попадаю
 | --- | --- |
 | [![Вкладка Android](media/orbita-dec26-69-telegram-x-file.webp)](media/orbita-dec26-69-telegram-x-file.webp) | [![Карточка Telegram X](media/orbita-dec26-69-telegram-x-preview.webp)](media/orbita-dec26-69-telegram-x-preview.webp) |
 
+## Первые вызовы в Telegram X
+
+Для исходного APK выпуска 0.29.1.1817 команда `inspect-apk --lifecycle`
+нашла методы классов, указанных в манифесте. Смещения относятся к `classes.dex`.
+Это статическая проверка, без исполнения и предположений о ветвях программы.
+
+| Код метода | Начало | Что поддерживается |
+|---|---|---|
+| `BaseApplication.<init>`, `0x79ae78` | `android.app.Application.<init>()V` и возврат | Прямой вызов базового конструктора теперь распознаётся |
+| `BaseApplication.onCreate`, `0x79ae90` | `android.app.Application.onCreate()V`, затем на смещении `+3` создание объекта `Lmv0;` | Базовый метод распознаётся, произвольное создание объектов недоступно |
+| `MainActivity.<init>`, `0x79de70` | Вызов конструктора `Ljo;` | Требуется поддержка наследования Activity приложения |
+| `MainActivity.onCreate`, `0x79e980` | Вызов `Ljo;->onCreate(Landroid/os/Bundle;)V` | Переход в реализацию родительского класса не поддержан |
+
+Работоспособность ограниченного жизненного цикла `Application` проверена
+отдельно на [подписанном примере](../crates/orbita-apk/tests/application/JournalApplication.java).
+Для Telegram X сопоставление идентификаторов в трёх DEX после этого изменения
+даёт 198 из 4627 сигнатур Android и 93 из 2078 сигнатур Java. Счётчик
+включает обращения за пределами пути запуска. Он не измеряет долю
+работающих функций и не заменяет запуск на устройстве.
+
 ## Что мешает запуску
 
 У уже сохранённого локального файла
@@ -222,6 +242,9 @@ Android SDK Build Tools, Info-ZIP и GNU binutils. Они читают мета�
 
 ```sh
 apk=Telegram-X-0.29.1.1817.apk
+cargo run -p orbita-apk --example inspect-apk -- --lifecycle "$apk"
+cargo run -p orbita-apk --example inspect-apk -- --android-api "$apk"
+cargo run -p orbita-apk --example inspect-apk -- --java-api "$apk"
 sha256sum "$apk"
 apksigner verify --verbose --print-certs "$apk"
 aapt2 dump badging "$apk"
