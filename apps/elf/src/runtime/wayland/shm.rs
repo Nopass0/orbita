@@ -97,24 +97,94 @@ pub(super) struct Buffer {
     format: u32,
 }
 
+/// Every committed buffer is copied while the ELF client is suspended.
+/// The previous implementation also kept only the latest frame per GUI
+/// slice. Defer RGB conversion until that frame will actually be shown.
+#[derive(Default)]
+pub(super) struct Queue {
+    pending: Option<Snapshot>,
+    spare: Vec<u8>,
+    pub(super) metrics: Option<Box<crate::runtime::metrics::Frames>>,
+}
+
+impl Queue {
+    pub(super) fn commit(&mut self, source: &Buffer, cx: &mut Pixels<'_>) -> Result<&mut Snapshot> {
+        let reused = self.spare.capacity() >= source.len as usize;
+        let next = source.snapshot(cx, std::mem::take(&mut self.spare))?;
+        if let Some(stats) = &mut self.metrics {
+            stats.commits += 1;
+            stats.bytes += u64::from(source.len);
+            stats.reused += u64::from(reused);
+            stats.replaced += u64::from(self.pending.is_some());
+        }
+        if let Some(old) = self.pending.replace(next) {
+            self.spare = old.raw;
+        }
+        self.pending.as_mut().ok_or("missing Wayland snapshot")
+    }
+    pub(super) fn take(&mut self) -> Option<Frame> {
+        self.pending.take().map(Snapshot::finish)
+    }
+    pub(super) fn recycle(&mut self, storage: Vec<u8>) {
+        if storage.capacity() <= MAX_FRAME && storage.capacity() >= self.spare.capacity() {
+            self.spare = storage;
+        }
+    }
+    #[cfg(test)]
+    pub(super) fn is_none(&self) -> bool {
+        self.pending.is_none()
+    }
+}
+
+pub(super) struct Snapshot {
+    raw: Vec<u8>,
+    pub(super) owner: Option<Rc<(u32, u32)>>,
+    pub(super) width: u32,
+    pub(super) height: u32,
+    stride: u32,
+    format: u32,
+}
+
 impl Buffer {
+    #[cfg(test)]
     pub fn sample(&self, cx: &mut Pixels<'_>) -> Result<Frame> {
+        Ok(self.snapshot(cx, Vec::new())?.finish())
+    }
+
+    fn snapshot(&self, cx: &mut Pixels<'_>, mut raw: Vec<u8>) -> Result<Snapshot> {
         if !self.file.contains((self.offset + self.len) as usize, cx) {
             return Err("shared buffer no longer backed");
         }
-        let mut raw = vec![0; self.len as usize];
+        let need = self.len as usize;
+        raw.try_reserve_exact(need.saturating_sub(raw.len()))
+            .map_err(|_| "shared buffer allocation")?;
+        raw.resize(need, 0);
         cx.memory
             .read_shared_range(self.file.inode, self.offset as u64, &mut raw)
             .map_err(|_| "buffer has no readable shared mapping")?;
+        Ok(Snapshot {
+            raw,
+            owner: None,
+            width: self.w,
+            height: self.h,
+            stride: self.stride,
+            format: self.format,
+        })
+    }
+}
+
+impl Snapshot {
+    fn finish(self) -> Frame {
+        let mut raw = self.raw;
         // wl_shm ARGB8888 is premultiplied, XRGB8888 has no alpha.
         // Blend transparent decorations over the opaque display backing.
         // The destination advances by three bytes per pixel, so it never
         // overtakes the next unread group of four. Reuse this checked copy
         // instead of allocating a second picture during every commit.
         let mut dst = 0;
-        for y in 0..self.h as usize {
+        for y in 0..self.height as usize {
             let start = y * self.stride as usize;
-            for src in (start..start + self.w as usize * 4).step_by(4) {
+            for src in (start..start + self.width as usize * 4).step_by(4) {
                 let [b, g, r, a]: [u8; 4] = raw[src..src + 4].try_into().unwrap();
                 let pixel = if self.format == 1 || a == 255 {
                     [r, g, b]
@@ -130,11 +200,11 @@ impl Buffer {
             }
         }
         raw.truncate(dst);
-        Ok(Frame {
+        Frame {
             rgb: raw,
-            owner: None,
-            width: self.w,
-            height: self.h,
-        })
+            owner: self.owner,
+            width: self.width,
+            height: self.height,
+        }
     }
 }

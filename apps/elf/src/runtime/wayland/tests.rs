@@ -116,6 +116,8 @@ fn pool_for(m: &mut Machine<'_>, fd: u64) -> Pool {
 fn surface_commit_reads_sent_inode_after_fd_reuse_and_pool_destruction() {
     let mut fs = Store::new();
     let (mut m, stream, p) = connected(&mut fs);
+    assert!(m.display.as_ref().unwrap().frame.metrics.is_none());
+    m.display.as_mut().unwrap().frame.metrics = Some(Box::default());
     begin(&mut m, &stream);
     send(&stream, &[Word(1)], 8, 4);
     let (fd, addr) = shared(&mut m, p);
@@ -151,8 +153,32 @@ fn surface_commit_reads_sent_inode_after_fd_reuse_and_pool_destruction() {
     let mut expected = Vec::new();
     event(&mut expected, 7, 0, &[Word(6)]).unwrap();
     event(&mut expected, 11, 0, &[]).unwrap();
+    // A second commit in this slice still needs its own release and callback.
+    send(&stream, &[Word(11), Word(0), Word(0)], 7, 1);
+    send(&stream, &[Word(13)], 7, 3);
+    send(&stream, &[], 7, 6);
     let reply = output(&mut m, &stream);
     assert!(reply.windows(expected.len()).any(|w| w == expected));
+    let mut at = 0;
+    let mut callbacks = Vec::new();
+    let mut releases = 0;
+    while let Some((r, n)) = Request::read(&reply[at..]).unwrap() {
+        match (r.id, r.opcode) {
+            (12 | 13, 0) => callbacks.push(r.id),
+            (11, 0) => releases += 1,
+            _ => {}
+        }
+        at += n;
+    }
+    assert_eq!(callbacks, [12, 13]);
+    assert_eq!(releases, 2);
+    let stats = m.display.as_ref().unwrap().frame.metrics.as_ref().unwrap();
+    assert_eq!((stats.connected, stats.errors), (1, 0));
+    assert!(stats.requests > 2);
+    assert_eq!((stats.commits, stats.bytes, stats.replaced), (2, 40, 1));
+    // A client may immediately overwrite the buffer after release. Pixels
+    // must have been copied already, even though conversion is deferred.
+    m.vm.write(addr + 4092, &[0; 4]).unwrap();
     let frame = m.display.as_mut().unwrap().frame.take().unwrap();
     assert_eq!((frame.width, frame.height), (2, 2));
     assert_eq!(frame.rgb, [3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10]);
@@ -164,6 +190,9 @@ fn surface_commit_reads_sent_inode_after_fd_reuse_and_pool_destruction() {
     output(&mut m, &stream);
     assert!(m.display.as_ref().unwrap().frame.is_none());
     assert!(m.display.as_ref().unwrap().clients.is_empty());
+    let stats = m.display.as_ref().unwrap().frame.metrics.as_ref().unwrap();
+    assert_eq!((stats.commits, stats.errors), (2, 1));
+    assert!(stats.last.is_some());
 }
 
 #[test]
@@ -375,4 +404,105 @@ fn hidden_capture_cannot_bind_the_interactive_decoration_extension() {
     );
     output(&mut m, &stream);
     assert!(m.display.as_ref().unwrap().clients.is_empty());
+}
+
+#[test]
+fn presentation_reuses_capacity_and_preserves_a_pending_frame_on_read_failure() {
+    let mut fs = Store::new();
+    let (mut m, _, p) = connected(&mut fs);
+    let (fd, addr) = shared(&mut m, p);
+    let pool = pool_for(&mut m, fd);
+    let source = pool.buffer([0, 2, 1, 8, 1]).unwrap();
+    let mut queue = Queue::default();
+    queue.metrics = Some(Box::default());
+    let commit = |m: &mut Machine<'_>, queue: &mut Queue| {
+        queue
+            .commit(
+                &source,
+                &mut Pixels {
+                    fs: &m.fs,
+                    memory: &m.vm,
+                    locks: &mut m.locks,
+                },
+            )
+            .map(|_| ())
+    };
+    m.vm.write(addr, &[0, 1, 2, 3, 4, 5, 6, 7]).unwrap();
+    commit(&mut m, &mut queue).unwrap();
+    let frame = queue.take().unwrap();
+    assert_eq!(frame.rgb, [2, 1, 0, 6, 5, 4]);
+    let storage = frame.rgb.as_ptr();
+    queue.recycle(frame.rgb);
+    m.vm.write(addr, &[9; 8]).unwrap();
+    commit(&mut m, &mut queue).unwrap();
+    m.vm.protect(addr, 4096, 0).unwrap();
+    assert!(commit(&mut m, &mut queue).is_err());
+    let frame = queue.take().unwrap();
+    assert_eq!(frame.rgb.as_ptr(), storage);
+    assert_eq!(frame.rgb, [9; 6]);
+    assert!(queue.is_none());
+    let stats = queue.metrics.unwrap();
+    assert_eq!((stats.commits, stats.reused, stats.replaced), (2, 1, 0));
+}
+
+/// Measure CPU work on a synthetic 978x618 XRGB wl_shm stream. Do not
+/// interpret host timing as a guarantee about UI or guest frame rates.
+#[test]
+#[ignore = "manual comparison of immediate versus deferred conversion"]
+fn conversion_cost_per_presentation() {
+    use std::hint::black_box;
+    let mut fs = Store::new();
+    let (mut m, _, p) = connected(&mut fs);
+    const W: u32 = 978;
+    const H: u32 = 618;
+    const LEN: u32 = W * H * 4;
+    m.vm.write(p, b"rgb\0").unwrap();
+    let fd = m.files(319, [p, 1, 0, 0, 0, 0]).unwrap();
+    m.files(77, [fd, LEN as u64, 0, 0, 0, 0]).unwrap();
+    let addr = m.mmap([0, LEN as u64, 3, 1, fd, 0]).unwrap();
+    let pixels = (0..LEN).map(|i| (i % 251) as u8).collect::<Vec<_>>();
+    m.vm.write(addr, &pixels).unwrap();
+    let file = m.capture(fd as i32).unwrap();
+    let mut cx = Pixels {
+        fs: &m.fs,
+        memory: &m.vm,
+        locks: &mut m.locks,
+    };
+    let pool = Pool::open(file, LEN, &mut cx).unwrap();
+    let buffer = pool.buffer([0, W, H, W * 4, 1]).unwrap();
+    let mut queue = Queue::default();
+    let image = buffer.sample(&mut cx).unwrap();
+    queue.commit(&buffer, &mut cx).unwrap();
+    let previous = queue.take().unwrap();
+    assert_eq!(image.rgb, previous.rgb);
+    queue.recycle(previous.rgb);
+    for depth in [1, 3] {
+        let mut batches = [Vec::new(), Vec::new()];
+        for iteration in 0..20 {
+            for which in [iteration % 2, 1 - iteration % 2] {
+                let start = Instant::now();
+                if which == 0 {
+                    let mut previous = None;
+                    for _ in 0..depth {
+                        previous = Some(black_box(buffer.sample(&mut cx).unwrap()));
+                    }
+                    black_box(previous.unwrap());
+                } else {
+                    for _ in 0..depth {
+                        queue.commit(&buffer, &mut cx).unwrap();
+                    }
+                    let frame = black_box(queue.take().unwrap());
+                    queue.recycle(frame.rgb);
+                }
+                batches[which].push(start.elapsed().as_nanos());
+            }
+        }
+        for batch in &mut batches {
+            batch.sort_unstable();
+        }
+        eprintln!(
+            "978x618 commits={depth} trials=20 immediate_median_ns={} deferred_median_ns={}",
+            batches[0][10], batches[1][10]
+        );
+    }
 }

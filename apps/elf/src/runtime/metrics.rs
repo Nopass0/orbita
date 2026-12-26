@@ -1,0 +1,93 @@
+//! Aggregate counters for --stats. No arguments, paths, titles, text or
+//! input coordinates are captured. Context returns include only real CPU
+//! transitions; a restarted, previously deferred operation is not a new trap.
+#[derive(Default)]
+pub(super) struct Counters {
+    pub(super) calls: u64,
+    pub(super) timers: u64,
+    pub(super) deferred: u64,
+    pub(super) unsupported: u64,
+    io: u64,
+    mapping: u64,
+    sockets: u64,
+    tasks: u64,
+    clock: u64,
+    other: u64,
+    pub(super) presented: u64,
+    pub(super) rgb: u64,
+}
+
+impl Counters {
+    pub(super) fn trap(&mut self, n: u64) {
+        self.calls += 1;
+        let category = match n {
+            0..=8 | 16..=23 | 32 | 33 | 72..=95 | 217 | 257..=269 | 292 | 295 | 296 => &mut self.io,
+            9..=12 | 25..=28 | 149..=152 | 319 => &mut self.mapping,
+            41..=55 | 288 | 299 | 307 => &mut self.sockets,
+            13..=15 | 24 | 34 | 39 | 56..=62 | 186 | 200 | 202 | 218 | 231 | 234 | 247 | 435 => {
+                &mut self.tasks
+            }
+            35 | 96 | 201 | 228..=230 => &mut self.clock,
+            _ => &mut self.other,
+        };
+        *category += 1;
+    }
+
+    pub(super) fn report(
+        &self,
+        phase: &str,
+        output: &Frames,
+        notifications: u32,
+        elapsed_ms: u128,
+    ) {
+        println!(
+            "elf: stats phase={phase} elapsed_ms={elapsed_ms} sdk_context={} timers={} linux_calls={} io={} memory={} sockets={} tasks={} time={} other={} deferred={} enosys={}",
+            self.calls + self.timers,
+            self.timers,
+            self.calls,
+            self.io,
+            self.mapping,
+            self.sockets,
+            self.tasks,
+            self.clock,
+            self.other,
+            self.deferred,
+            self.unsupported
+        );
+        println!(
+            "elf: window phase={phase} connections={} requests={} protocol_errors={} last_error={}",
+            output.connected, output.requests, output.errors, output.last.unwrap_or("none")
+        );
+        println!(
+            "elf: output phase={phase} shm_commits={} shm_bytes={} reused={} replaced={} sdk_frames={} rgb_bytes={} sdk_notifications={notifications}",
+            output.commits, output.bytes, output.reused, output.replaced, self.presented, self.rgb
+        );
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Frames {
+    pub(super) connected: u64,
+    pub(super) requests: u64,
+    pub(super) errors: u64,
+    pub(super) last: Option<&'static str>,
+    pub(super) commits: u64,
+    pub(super) bytes: u64,
+    pub(super) replaced: u64,
+    pub(super) reused: u64,
+}
+
+#[test]
+fn all_traps_have_exactly_one_group_and_retries_do_not_increment_the_trap_total() {
+    let mut s = Counters::default();
+    for n in [0, 9, 42, 56, 228, 999] {
+        s.trap(n);
+    }
+    s.deferred += 1;
+    assert_eq!(s.calls, 6);
+    assert_eq!(
+        [s.io, s.mapping, s.sockets, s.tasks, s.clock, s.other],
+        [1; 6]
+    );
+    assert_eq!(s.deferred, 1);
+}

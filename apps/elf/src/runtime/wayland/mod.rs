@@ -20,7 +20,7 @@ pub(crate) use session::{capture_telegram, window};
 mod surface;
 mod wire;
 
-use shm::{Buffer, Pixels, Pool};
+use shm::{Buffer, Pixels, Pool, Queue};
 use surface::Surface;
 use wire::{Arg::*, Request, event};
 
@@ -43,7 +43,7 @@ pub(super) struct Display {
     start: Instant,
     diagnostic: bool,
     interactive: bool,
-    frame: Option<Frame>,
+    frame: Queue,
 }
 
 impl Display {
@@ -56,13 +56,16 @@ impl Display {
             start: Instant::now(),
             diagnostic: false,
             interactive: false,
-            frame: None,
+            frame: Queue::default(),
         })
     }
 
     fn pump(&mut self, cx: &mut Pixels<'_>, trace: bool) {
         while let Ok((_, stream)) = self.socket.accept(|_| Ok(())) {
             if self.clients.len() < MAX_CLIENTS {
+                if let Some(stats) = &mut self.frame.metrics {
+                    stats.connected += 1;
+                }
                 if trace {
                     println!("elf: Wayland client connected");
                 }
@@ -76,6 +79,10 @@ impl Display {
             .retain_mut(|client| match client.pump(cx, &mut self.frame, ms, trace) {
                 Ok(open) => open,
                 Err(why) => {
+                    if let Some(stats) = &mut self.frame.metrics {
+                        stats.errors += 1;
+                        stats.last = Some(why);
+                    }
                     if trace {
                         println!("elf: Wayland client disconnected: {why}");
                     }
@@ -202,7 +209,7 @@ impl Client {
     fn process(
         &mut self,
         cx: &mut Pixels<'_>,
-        view: &mut Option<Frame>,
+        view: &mut Queue,
         ms: u32,
         trace: bool,
     ) -> Result<()> {
@@ -212,6 +219,9 @@ impl Client {
             let id = r.id;
             let mut object = self.objects.remove(&id).ok_or("unknown object ID")?;
             self.current = id;
+            if let Some(stats) = &mut view.metrics {
+                stats.requests += 1;
+            }
             if trace && self.trace_budget != 0 {
                 println!(
                     "elf: Wayland {}@{id} opcode={} bytes={n}",
@@ -236,7 +246,7 @@ impl Client {
     fn pump(
         &mut self,
         cx: &mut Pixels<'_>,
-        frame: &mut Option<Frame>,
+        frame: &mut Queue,
         ms: u32,
         trace: bool,
     ) -> Result<bool> {

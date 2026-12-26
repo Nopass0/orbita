@@ -1,6 +1,6 @@
 //! A visible top-level is configured before it can attach a pixel buffer.
 //! Only surfaces with an acknowledged xdg-shell role publish frames.
-use super::{Buffer, Client, Frame, Object, Pixels, Request, Result, Word, event};
+use super::{Buffer, Client, Object, Pixels, Queue, Request, Result, Word, event};
 use std::rc::Rc;
 
 #[derive(Default)]
@@ -25,7 +25,7 @@ impl Client {
         r: &mut Request<'_>,
         s: &mut Surface,
         cx: &mut Pixels<'_>,
-        frame: &mut Option<Frame>,
+        frame: &mut Queue,
         ms: u32,
     ) -> Result<bool> {
         let opcode = r.opcode;
@@ -100,7 +100,7 @@ impl Client {
                         if !s.ready {
                             return Err("buffer attached before initial configure");
                         }
-                        let mut image = handle.sample(cx)?;
+                        let image = frame.commit(&handle, cx)?;
                         let extent = (image.width, image.height);
                         if s.owner.as_deref() != Some(&extent) {
                             s.owner = Some(Rc::new(extent));
@@ -116,7 +116,6 @@ impl Client {
                             }
                             s.entered = true;
                         }
-                        *frame = Some(image);
                     }
                     // An ID may already refer to a replacement buffer. Release
                     // only the still-live object that was actually attached.

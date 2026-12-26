@@ -18,6 +18,7 @@ mod ip;
 mod locks;
 pub(crate) mod notification_demo;
 mod notifications;
+mod metrics;
 #[cfg(any(test, target_os = "orbita"))]
 mod outbound;
 mod process;
@@ -82,6 +83,7 @@ struct Machine<'a> {
     domain: domain::Namespace,
     display: Option<Box<wayland::Display>>,
     notices: Option<Box<notifications::Bus>>,
+    metrics: Option<Box<metrics::Counters>>,
     ip: ip::Policy,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
@@ -118,6 +120,7 @@ impl<'a> Machine<'a> {
             domain: domain::Namespace::default(),
             display: None,
             notices: None,
+            metrics: None,
             ip: ip::Policy::Online,
             output: Vec::new(),
             vm: Memory::default(),
@@ -588,10 +591,17 @@ impl<'a> Machine<'a> {
                 // private sparse area. The caller approves the binary and loader.
                 match unsafe { context::enter(regs) } {
                     Some(Stop::Timer) => {
+                        if let Some(stats) = &mut self.metrics {
+                            stats.timers += 1;
+                        }
                         self.rotate(regs, true)?;
                         continue;
                     }
-                    Some(Stop::Syscall) => {}
+                    Some(Stop::Syscall) => {
+                        if let Some(stats) = &mut self.metrics {
+                            stats.trap(regs.rax);
+                        }
+                    }
                     None => {
                         return Err(format!(
                             "cannot resume ip={:#x} sp={:#x} fs={:#x}",
@@ -603,6 +613,9 @@ impl<'a> Machine<'a> {
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
             let result = self.syscall(regs, args);
+            if result == Err(38) && let Some(stats) = &mut self.metrics {
+                stats.unsupported += 1;
+            }
             if (self.display.is_some() || self.notices.is_some())
                 && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)
             {
@@ -612,6 +625,9 @@ impl<'a> Machine<'a> {
                 }
             }
             if result == Err(11) && self.defer_local_io(n, args) {
+                if let Some(stats) = &mut self.metrics {
+                    stats.deferred += 1;
+                }
                 self.rotate(regs, false)?;
                 continue;
             }

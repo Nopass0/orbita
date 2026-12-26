@@ -25,6 +25,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
     let original = args;
     let mut args = args;
     let mut trace = false;
+    let mut stats = false;
     let mut offline = false;
     let mut window = false;
     let mut overlay = store::Store::new();
@@ -37,7 +38,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 println!(
                     "elf list | install NAME [DIR] | build tcc [DIR] | --test | [OPTIONS] PROGRAM [ARGS]"
                 );
-                println!("Options: --window --offline --trace --root FILE.tgz --with PROFILE --project DIR");
+                println!("Options: --window [--stats] --offline --trace --root FILE.tgz --with PROFILE --project DIR");
                 println!("Offline display from /pkg/telegram.tgz: bg elf --bundle telegram");
                 println!("GDBus notification test: bg elf notify or bg elf --bundle gdbus");
                 println!("Inputs: --input FILE --input-as FILE RELATIVE_PATH");
@@ -109,16 +110,20 @@ fn cli(args: &[String]) -> Result<i32, String> {
             }
             [flag, client] if flag == "--bundle" && client == "telegram" => {
                 if !original[..original.len() - args.len()].iter()
-                    .all(|arg| matches!(arg.as_str(), "--trace" | "--offline" | "--window"))
+                    .all(|arg| matches!(arg.as_str(), "--trace" | "--offline" | "--window" | "--stats"))
                 {
                     return Err("bundled client requires an isolated profile".into());
                 }
                 let mut root = ports::bundled("telegram")?;
                 return runtime::wayland::window(
-                    &mut root, &["/Telegram/Telegram".into()], trace, true);
+                    &mut root, &["/Telegram/Telegram".into()], trace, true, stats);
             }
             [flag, rest @ ..] if flag == "--window" => {
                 window = true;
+                args = rest
+            }
+            [flag, rest @ ..] if flag == "--stats" => {
+                stats = true;
                 args = rest
             }
             [flag, rest @ ..] if flag == "--trace" => {
@@ -194,7 +199,9 @@ fn cli(args: &[String]) -> Result<i32, String> {
     }
     let graphical = launch[0] == "/Telegram/Telegram" && !launch.iter().any(|v| v == "-quit");
     let code = if window || graphical {
-        runtime::wayland::window(&mut overlay, &launch, trace, offline)?
+        runtime::wayland::window(&mut overlay, &launch, trace, offline, stats)?
+    } else if stats {
+        return Err("--stats requires a Wayland window".into());
     } else if offline {
         runtime::run_offline(&mut overlay, &launch, trace)?
     } else {

@@ -15,6 +15,7 @@ mod directory;
 mod memfd;
 mod namespace;
 pub(super) mod native;
+mod range;
 mod timestamps;
 
 #[derive(Clone)]
@@ -488,6 +489,7 @@ impl Machine<'_> {
         let fd = a as i32;
         match n {
             319 => self.memfd_create(a, b),
+            436 => self.close_range(a as u32, b as u32, c as u32),
             0 => self.read(fd, b, c, None),
             1 => self.write(fd, b, c, None),
             2 => self.open(CWD, a, b, c),

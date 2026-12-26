@@ -97,6 +97,9 @@ impl Tasks {
             t.local.child_exit(pid, status);
         }
     }
+    pub(super) fn has_siblings(&self) -> bool {
+        !self.pending.is_empty()
+    }
     pub(super) fn exists(&self, tid: u64) -> bool {
         self.pending.iter().any(|t| t.tid == tid)
     }

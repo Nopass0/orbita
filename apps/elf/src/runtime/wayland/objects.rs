@@ -1,7 +1,7 @@
 //! Core display, registry, output and shared-memory interfaces. Expose only
 //! implemented versions. Only a foreground frame view exposes pointer input.
 use super::Object::*;
-use super::{Client, Frame, Object, Pixels, Request, Result, Text, Word, event, shm};
+use super::{Client, Object, Pixels, Queue, Request, Result, Text, Word, event, shm};
 use std::rc::Rc;
 
 const GLOBALS: &[(&str, u32)] = &[
@@ -110,7 +110,7 @@ impl Client {
         mut r: Request<'_>,
         object: &mut Object,
         cx: &mut Pixels<'_>,
-        frame: &mut Option<Frame>,
+        frame: &mut Queue,
         ms: u32,
     ) -> Result<bool> {
         let mut retain = true;

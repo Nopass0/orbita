@@ -13,6 +13,7 @@ fn run(
     trace: bool,
     policy: ip::Policy,
     deadline: Option<Instant>,
+    stats: bool,
     mut present: impl FnMut(&mut Display, Option<Frame>) -> Result<bool, String>,
 ) -> Result<i32, String> {
     let _permit = Permit::enter()?;
@@ -27,6 +28,10 @@ fn run(
         // Keep bounded protocol diagnostics independent of syscall tracing.
         display.diagnostic = deadline.is_some();
         display.interactive = deadline.is_none();
+        if stats {
+            vm.metrics = Some(Box::default());
+            display.frame.metrics = Some(Box::default());
+        }
         if display.interactive {
             vm.notices = super::super::notifications::Bus::start(&mut vm.domain, &vm.fs, &mut env)
                 .map(Box::new);
@@ -37,26 +42,51 @@ fn run(
     }
     vm.expires = deadline;
     let mut regs = vm.load(args, &env)?;
+    let mut next_report = Duration::from_secs(20);
     let result = (|| loop {
         vm.slice_deadline = Some(Instant::now() + Duration::from_millis(16));
         let exit = vm.resume(&mut regs)?;
         let display = vm.display.as_mut().ok_or("display closed")?;
         let frame = display.frame.take();
-        if let Some(status) = exit {
-            if frame.is_some() {
-                present(display, frame)?;
-            }
+        if let Some(status) = exit
+            && frame.is_none()
+        {
             return Ok(status);
         }
+        let bytes = frame.as_ref().map(|image| image.rgb.len());
         if !present(display, frame)? {
-            return Ok(0);
+            return Ok(exit.unwrap_or(0));
+        }
+        if let (Some(size), Some(total)) = (bytes, &mut vm.metrics) {
+            total.presented += 1;
+            total.rgb += size as u64;
+            if total.presented == 1 {
+                report(&vm, "first-frame");
+            }
+        }
+        if let Some(status) = exit {
+            return Ok(status);
+        }
+        if stats && vm.start.elapsed() >= next_report {
+            next_report = vm.start.elapsed() + Duration::from_secs(20);
+            report(&vm, "running");
         }
         // A pointer event must wake a client whose threads all sleep in
         // poll, before it has had an opportunity to issue another syscall.
         vm.service_display();
     })();
+    report(&vm, "end");
     vm.locks.collect(&mut vm.fs, true);
     result
+}
+
+fn report(vm: &Machine<'_>, phase: &str) {
+    if let Some(stats) = &vm.metrics
+        && let Some(output) = vm.display.as_ref().and_then(|d| d.frame.metrics.as_deref())
+    {
+        let notices = vm.notices.as_ref().map_or(0, |bus| bus.accepted());
+        stats.report(phase, output, notices, vm.start.elapsed().as_millis());
+    }
 }
 
 pub(crate) fn capture_telegram(fs: &mut Store, trace: bool) -> Result<Frame, String> {
@@ -69,6 +99,7 @@ pub(crate) fn capture_telegram(fs: &mut Store, trace: bool) -> Result<Frame, Str
         trace,
         ip::Policy::Offline,
         Some(Instant::now() + Duration::from_secs(180)),
+        false,
         |_, frame| {
             if let Some(frame) = frame
                 && frame.width >= 240
@@ -90,6 +121,7 @@ pub(crate) fn window(
     args: &[String],
     trace: bool,
     offline: bool,
+    stats: bool,
 ) -> Result<i32, String> {
     use orbita_sdk::view::{FrameEvent, FrameView, media};
     let title = if args.first().is_some_and(|v| v == "/Telegram/Telegram") {
@@ -111,7 +143,7 @@ pub(crate) fn window(
     let mut shown = None;
     let mut click_pending = false;
     let mut noted = false;
-    run(fs, args, trace, policy, None, |display, frame| {
+    run(fs, args, trace, policy, None, stats, |display, frame| {
         let mut clicked = false;
         match view.wait(1) {
             FrameEvent::Closed => return Ok(false),
@@ -139,6 +171,8 @@ pub(crate) fn window(
                 noted = true;
             }
             shown = frame.owner;
+            // media::present copied the checked user bytes during this ABI call.
+            display.frame.recycle(frame.rgb);
         }
         // A previously queued frame cannot acknowledge this turn's click.
         click_pending |= clicked && !noted;
