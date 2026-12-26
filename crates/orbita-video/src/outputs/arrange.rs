@@ -93,6 +93,7 @@ impl Layout {
                     x: 0,
                     y: 0,
                     scale: 100,
+                    aspect: s.aspect,
                     rotation: 0,
                     fps: 0,
                     hdr: false,
@@ -106,7 +107,7 @@ impl Layout {
                     continue;
                 }
                 s.x = right;
-                right = right.saturating_add(s.mode.width);
+                right = right.saturating_add(s.rect().width as u32);
             }
             match layout.validate(sinks) {
                 Ok(()) => return Ok(layout),

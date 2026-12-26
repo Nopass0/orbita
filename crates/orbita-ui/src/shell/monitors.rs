@@ -2,7 +2,9 @@
 //! mode before it can be kept, and only a kept mode goes into the profile.
 use super::*;
 use crate::ui::{ButtonKind, ButtonSize};
-use orbita_video::outputs::{Driver, Invalid, Layout, PROFILE_LIMIT, Profile, Role, Screen, Sink};
+use orbita_video::outputs::{
+    Aspect, Driver, Invalid, Layout, PROFILE_LIMIT, Profile, Role, Screen, Sink,
+};
 
 const PATH: &str = "/home/user/.orbita-displays";
 const SECONDS: f64 = 15.;
@@ -144,16 +146,16 @@ impl Desktop {
         } else {
             ("UEFI GOP", Driver::Firmware)
         };
-        self.single_display(label,driver,width,height);
+        self.single_display(label, driver, width, height);
     }
 
     /// Direct VM modes follow the host window. Do not expose a list of
     /// firmware resolutions or a disconnected VirtIO monitor.
-    pub fn vm_display(&mut self,width:u32,height:u32) {
-        self.single_display("Orbita VM", Driver::Firmware, width,height);
+    pub fn vm_display(&mut self, width: u32, height: u32) {
+        self.single_display("Orbita VM", Driver::Firmware, width, height);
     }
 
-    fn single_display(&mut self,label:&str,driver:Driver,width:u32,height:u32) {
+    fn single_display(&mut self, label: &str, driver: Driver, width: u32, height: u32) {
         let sinks = alloc::vec![Sink::fixed(label, driver, width, height)];
         if let Ok(layout) = Layout::initial(&sinks) {
             self.attach_displays(sinks, layout)
@@ -166,13 +168,24 @@ impl Desktop {
     // Its orientation is ephemeral and cannot create a desktop profile.
     pub(super) fn request_phone_rotation(&mut self, degrees: u16) {
         let state = &mut self.ui.displays;
-        if self.phone.is_none() || state.previewing() { return }
-        let [panel] = state.sinks.as_slice() else { return };
-        if panel.driver != Driver::Virtio
-            || state.active.screen(panel.id).is_none_or(|s| s.rotation == degrees) {
+        if self.phone.is_none() || state.previewing() {
             return;
         }
-        if let Ok(next) = state.active.edit(&state.sinks, panel.id, |s| s.rotation = degrees) {
+        let [panel] = state.sinks.as_slice() else {
+            return;
+        };
+        if panel.driver != Driver::Virtio
+            || state
+                .active
+                .screen(panel.id)
+                .is_none_or(|s| s.rotation == degrees)
+        {
+            return;
+        }
+        if let Ok(next) = state
+            .active
+            .edit(&state.sinks, panel.id, |s| s.rotation = degrees)
+        {
             state.sensor_rotation = Some(degrees);
             state.request = Some(next);
             self.ui.anims.mark_active();
@@ -474,6 +487,17 @@ fn proposal(l: &Layout, sinks: &[Sink], words: &[&str]) -> Result<Layout, Invali
             x.parse().map_err(|_| Invalid::Placement)?,
             y.parse().map_err(|_| Invalid::Placement)?,
         ),
+        ["aspect", arg] if monitor.driver == Driver::Gop => {
+            let aspect = match *arg {
+                "auto" => monitor.aspect,
+                "off" | "native" => Aspect::Native,
+                ratio => Aspect::CHOICES
+                    .into_iter()
+                    .find(|a| a.label(false) == ratio)
+                    .ok_or(Invalid::Mode)?,
+            };
+            l.edit(sinks, id, |s| s.aspect = aspect)
+        }
         ["fps", arg] => {
             let value = if *arg == "auto" {
                 0
@@ -532,7 +556,7 @@ impl Desktop {
                             .map_or("", |m| m.name.as_str());
                         let label = if d.active.primary == s.id { "*" } else { " " };
                         format!(
-                            "{label}{} {name} {:?} {}x{} @{},{} {}% {}° {} FPS",
+                            "{label}{} {name} {:?} {}x{} @{},{} {}% {}° {} FPS{}",
                             s.id + 1,
                             s.role,
                             s.mode.width,
@@ -541,7 +565,12 @@ impl Desktop {
                             s.y,
                             s.scale,
                             s.rotation,
-                            s.limit()
+                            s.limit(),
+                            if s.aspect == Aspect::Native {
+                                String::new()
+                            } else {
+                                format!(" panel {}", s.aspect.label(false))
+                            }
                         )
                     })
                     .collect()
@@ -551,6 +580,7 @@ impl Desktop {
                 "display N main | extend | mirror | off | left | right | above | below | at X Y"
                     .into(),
                 "display N mode WxH | fps auto | scale 125 | rotate 90 | hdr on".into(),
+                "display N aspect auto | off | 16:9 | 16:10 | 21:9 | 32:9 | 32:10 | 4:3".into(),
             ],
             ["identify"] => {
                 self.ui.displays.identify_until = self.ui.now + 3.;
@@ -642,6 +672,31 @@ mod tests {
         assert_ne!(next, d.ui.displays.active);
         d.display_applied(next, time);
         frame(d, time + 0.1, None);
+    }
+
+    #[test]
+    fn gop_aspect_trial_keeps_physical_timing_and_can_return_to_the_driver_hint() {
+        let mut d = desktop();
+        frame(&mut d, 0., None);
+        d.display_command(None, "1 aspect 32:9");
+        assert!(d.take_display_request().is_none());
+        let mut panel = Sink::gop(0, 1920, 1080, None).unwrap();
+        panel.aspect = Aspect::Super;
+        let sinks = vec![panel];
+        let initial = Layout::initial(&sinks).unwrap();
+        d.attach_displays(sinks, initial.clone());
+        frame(&mut d, 1., None);
+        assert_eq!(d.ui.displays.active.size(), (2560, 720));
+        d.display_command(None, "1 aspect 1000000:1");
+        assert!(d.take_display_request().is_none());
+        apply(&mut d, "1 aspect off", 2.);
+        assert_eq!(d.ui.displays.active.size(), (1920, 1080));
+        apply(&mut d, "1 aspect 21:9", 3.);
+        let screen = d.ui.displays.active.screen(0).unwrap();
+        assert_eq!(screen.mode, initial.screen(0).unwrap().mode);
+        assert_eq!(screen.rect().height, 804);
+        apply(&mut d, "1 aspect auto", 4.);
+        assert_eq!(d.ui.displays.active, initial);
     }
 
     #[test]

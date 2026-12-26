@@ -118,7 +118,12 @@ impl Profile {
                 out.extend_from_slice(&key.serial.to_le_bytes());
                 mode(&mut out, key.native);
                 mode(&mut out, s.mode);
-                out.extend_from_slice(&[s.scale as u8, (s.rotation / 90) as u8, s.fps, 0]);
+                out.extend_from_slice(&[
+                    s.scale as u8,
+                    (s.rotation / 90) as u8,
+                    s.fps,
+                    s.aspect as u8,
+                ]);
                 out.extend_from_slice(&(s.x as u16).to_le_bytes());
                 out.extend_from_slice(&(s.y as u16).to_le_bytes());
             }
@@ -149,7 +154,7 @@ impl Profile {
             let mut screens = Vec::new();
             for row in data.get(2..2 + count * ROW)?.chunks_exact(ROW) {
                 let id = row[0];
-                if row[3] > 1 || row[23] > 3 || row[25] != 0 || id >= 16 {
+                if row[3] > 1 || row[23] > 3 || id >= 16 {
                     return None;
                 }
                 let driver = match row[1] {
@@ -159,6 +164,10 @@ impl Profile {
                     3 => Driver::Gop,
                     _ => return None,
                 };
+                let aspect = Aspect::from_id(row[25])?;
+                if aspect != Aspect::Native && driver != Driver::Gop {
+                    return None;
+                }
                 let role = match row[2] {
                     0 => Role::Extend,
                     1 => Role::Mirror,
@@ -179,6 +188,7 @@ impl Profile {
                     scale: row[22].into(),
                     rotation: u16::from(row[23]) * 90,
                     fps: row[24],
+                    aspect,
                     x: get16(row, 26).into(),
                     y: get16(row, 28).into(),
                 });

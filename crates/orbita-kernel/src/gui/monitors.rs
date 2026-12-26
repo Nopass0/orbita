@@ -4,7 +4,7 @@
 use super::*;
 use orbita_video::{
     Rect,
-    outputs::{Blit, Damage, Layout, MAX_HEADS, Role, Screen, Sink},
+    outputs::{Aspect, Blit, Damage, Layout, MAX_HEADS, Role, Screen, Sink},
 };
 
 struct Buffer {
@@ -95,19 +95,23 @@ impl Monitors {
         records: &crate::boot::FirmwareOutputs,
         desktop: &mut Desktop,
     ) -> Option<Self> {
-        if records.heads().count() < 2 {
+        if records.heads().next().is_none() {
             return None;
         }
         let mut firmware = Vec::new();
         let mut sinks = Vec::new();
         for head in records.heads() {
             let fb = head.fb;
-            sinks.push(Sink::gop(
+            let mut sink = Sink::gop(
                 sinks.len() as u8,
                 fb.width as u32,
                 fb.height as u32,
                 head.panel.bytes(),
-            )?);
+            )?;
+            if let Some((x, y)) = head.shape {
+                sink.aspect = Aspect::recommended(sink.native, x as u32, y as u32);
+            }
+            sinks.push(sink);
             firmware.push(Framebuffer::new(fb));
         }
         let mut host = Self {
@@ -122,7 +126,16 @@ impl Monitors {
             last_poll: now_s(),
             needs_frame: true,
         };
-        let normal = Layout::initial(&sinks).ok()?;
+        let normal = Layout::initial(&sinks)
+            .or_else(|_| {
+                // Never lose a working panel because extending the corrected
+                // canvas would exceed the multi-head budget.
+                for sink in &mut sinks {
+                    sink.aspect = Aspect::Native;
+                }
+                Layout::initial(&sinks)
+            })
+            .ok()?;
         let preferred = desktop.preferred_displays(&sinks);
         let mut selected = None;
         for plan in preferred
@@ -149,6 +162,13 @@ impl Monitors {
                 selected = Some(clone);
             }
         }
+        if selected.is_none() && host.firmware.len() == 1 {
+            sinks[0].aspect = Aspect::Native;
+            let plan = Layout::initial(&sinks).ok()?;
+            if host.configure(&sinks, &plan) {
+                selected = Some(plan);
+            }
+        }
         let applied = selected?;
         host.sinks = sinks;
         desktop.attach_displays(host.sinks.clone(), applied);
@@ -157,6 +177,12 @@ impl Monitors {
 
     pub(super) fn is_firmware(&self) -> bool {
         self.gpu.is_none()
+    }
+
+    /// One untransformed firmware output still presents directly into
+    /// the mapped GOP with no intermediate buffer or extra copy.
+    pub(super) fn direct_gop(&self) -> bool {
+        self.firmware.len() == 1 && self.buffers.is_empty()
     }
 
     pub(super) fn stop(self) {
@@ -316,6 +342,20 @@ impl Monitors {
             return false;
         }
         let (w, h) = next.size();
+        if self.firmware.len() == 1
+            && let [screen] = next.screens.as_slice()
+            && screen.role == Role::Extend
+            && screen.rotation == 0
+            && screen.scale == 100
+            && screen.fps == 0
+            && screen.aspect == Aspect::Native
+        {
+            self.buffers.clear();
+            self.live = next.clone();
+            self.needs_frame = false;
+            println!("Orbita OS: direct GOP canvas={w}x{h}");
+            return true;
+        }
         let mut additions = Vec::new();
         let mut plans = Vec::new();
         let per_pixel = if self.is_firmware() { 20 } else { 10 };
@@ -392,7 +432,7 @@ impl Monitors {
         for b in &self.buffers {
             let s = b.screen;
             println!(
-                "Orbita OS: head {} {:?} {}x{} at {},{} rot={} scale={} cap={}",
+                "Orbita OS: head {} {:?} {}x{} at {},{} rot={} scale={} cap={} aspect={}",
                 s.id,
                 s.role,
                 s.mode.width,
@@ -401,7 +441,8 @@ impl Monitors {
                 s.y,
                 s.rotation,
                 s.scale,
-                s.limit()
+                s.limit(),
+                s.aspect.label(false)
             );
         }
         true

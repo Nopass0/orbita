@@ -7,7 +7,7 @@ use crate::{
     ui::{MenuItem, id},
 };
 use alloc::string::String;
-use orbita_video::outputs::{Driver, Invalid, Layout, Role, SCALES, Screen};
+use orbita_video::outputs::{Aspect, Driver, Invalid, Layout, Role, SCALES, Screen};
 
 #[derive(Default)]
 pub(super) struct Panel {
@@ -25,6 +25,7 @@ struct Drag {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Shape {
     dynamic: bool,
+    firmware: bool,
     multiple: bool,
     details: bool,
 }
@@ -34,6 +35,7 @@ impl Shape {
         let d = &ui.displays;
         Self {
             dynamic: !ui.touch && d.sinks.first().is_some_and(|s| s.driver.configurable()),
+            firmware: d.sinks.first().is_some_and(|s| s.driver == Driver::Gop),
             multiple: d.sinks.len() > 1,
             details: panel.details,
         }
@@ -46,7 +48,8 @@ impl Shape {
             "diagnostics" => d.display_row + if self.details { 98. } else { 0. },
             "role" if self.multiple => d.display_row * if stacked { 2. } else { 1. },
             "identify" if self.multiple => d.display_row,
-            "resolution" | "zoom" | "rotate" | "fps-limit" | "hdr" if self.dynamic => {
+            "aspect" if !self.firmware => 0.,
+            "resolution" | "aspect" | "zoom" | "rotate" | "fps-limit" | "hdr" if self.dynamic => {
                 d.display_row + if stacked && k != "hdr" { 31. } else { 0. }
             }
             _ => 0.,
@@ -527,6 +530,7 @@ impl SettingsApp {
         };
         let (icon, title) = match kind {
             "resolution" => (Icon::IFit, l.text("Разрешение", "Resolution")),
+            "aspect" => (Icon::IFit, l.text("Пропорции панели", "Panel aspect ratio")),
             "zoom" => (Icon::IZoomIn, l.text("Масштаб экрана", "Display scale")),
             "fps-limit" => (Icon::ISpeed, l.text("Лимит кадров", "Frame rate limit")),
             "rotate" => (Icon::IRotate, l.text("Поворот", "Rotation")),
@@ -619,6 +623,28 @@ impl SettingsApp {
                         .active
                         .edit(&cx.ui.displays.sinks, s.id, |p| p.hdr = value)
                 })
+            }
+            "aspect" => {
+                let ru = l == Language::Russian;
+                let choose = |ui: &Ui, a: Aspect| {
+                    ui.displays
+                        .active
+                        .edit(&ui.displays.sinks, s.id, |p| p.aspect = a)
+                };
+                cx.ui
+                    .select_generated(key, target, s.aspect.label(ru), false, |ui| {
+                        Aspect::CHOICES
+                            .iter()
+                            .map(|&a| {
+                                let mut item =
+                                    MenuItem::new(a.label(ru), None).checked(s.aspect == a);
+                                item.disabled = choose(ui, a).is_err();
+                                item
+                            })
+                            .collect()
+                    })
+                    .and_then(|i| Aspect::CHOICES.get(i))
+                    .map(|&a| choose(cx.ui, a))
             }
             "zoom" => {
                 let set = |p: &mut Screen, v| p.scale = v;

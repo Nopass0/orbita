@@ -179,6 +179,8 @@ fn framebuffer(gop: &mut GraphicsOutput) -> Option<FramebufferInfo> {
 pub(crate) struct Head {
     pub(crate) fb: FramebufferInfo,
     pub(crate) panel: Panel,
+    /// Optional user-supplied physical panel size, not a framebuffer mode.
+    pub(crate) shape: Option<(usize, usize)>,
 }
 
 /// Active GOP surfaces with non-overlapping apertures. Physical connector
@@ -205,9 +207,17 @@ impl FirmwareOutputs {
         let first = primary.open_params().handle;
         let panel = firmware::identify(first);
         println!("Orbita OS: GOP monitor 1 preferred={:?}", panel.preferred());
+        #[cfg(not(any(feature = "phone", feature = "server")))]
+        let shape = if crate::vm::active() || from_menu() {
+            None
+        } else {
+            super::requested_dimensions(uefi::cstr16!("orbita-panel.txt"))
+        };
+        #[cfg(any(feature = "phone", feature = "server"))]
+        let shape = None;
         select(primary, heap, &panel, true);
         let mut fb = framebuffer(primary).ok_or(Status::UNSUPPORTED)?;
-        self.0[0] = Some(Head { fb, panel });
+        self.0[0] = Some(Head { fb, panel, shape });
         if !cfg!(feature = "phone")
             && !crate::vm::active()
             && let Ok(handles) =
@@ -251,7 +261,11 @@ impl FirmwareOutputs {
                     panel.preferred()
                 );
                 scanouts[n] = Some(handle);
-                self.0[n] = Some(Head { fb: next, panel });
+                self.0[n] = Some(Head {
+                    fb: next,
+                    panel,
+                    shape: None,
+                });
                 n += 1;
             }
             // Some multi-head firmware may remap the console while setting
@@ -260,7 +274,7 @@ impl FirmwareOutputs {
             if final_fb != fb {
                 fb = final_fb;
                 self.0 = [None; MAX_HEADS];
-                self.0[0] = Some(Head { fb, panel });
+                self.0[0] = Some(Head { fb, panel, shape });
                 println!("Orbita OS: GOP console remapped, using primary only");
             } else {
                 // Firmware for a third connector can also reassign the

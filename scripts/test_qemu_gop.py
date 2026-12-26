@@ -23,6 +23,23 @@ class ScanoutTests(unittest.TestCase):
         mirrored = LOG.replace("head 1 Extend", "head 1 Mirror").replace("at 64,0", "at 0,0")
         check(mirrored, [FRAME, FRAME], (64, 64), True)
 
+    def test_single_direct_and_stretched_scanout_have_different_paths(self):
+        direct = "selected GOP mode 64x64\ngui first frame\ndirect GOP canvas=64x64"
+        check(direct, [FRAME], (64, 64))
+        with self.assertRaisesRegex(AssertionError, "unexpected composition"):
+            check(direct + LOG, [FRAME], (64, 64))
+        panel = """selected GOP mode 1920x1080
+gui first frame
+desktop outputs=1 primary=0 canvas=2560x720 scanout=gop
+head 0 Extend 1920x1080 at 0,0 rot=0 scale=100 cap=0 aspect=32:9
+gop presented 1 heads"""
+        frame = (1920, 1080, FRAME[2] * 507)
+        check(panel, [frame], frame[:2], panel="5120x1440")
+        for bad in (panel.replace("32:9", "16:9"), panel.replace("2560", "1920"),
+                    panel.replace("presented", "requested")):
+            with self.assertRaises(AssertionError):
+                check(bad, [frame], frame[:2], panel="5120x1440")
+
     def test_log_alone_does_not_count_as_a_second_desktop(self):
         for b in (bytes(64 * 64 * 3), bytes([255]) * 64 * 64 * 3):
             with self.assertRaisesRegex(AssertionError, "head 1 is blank"):

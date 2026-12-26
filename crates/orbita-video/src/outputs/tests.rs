@@ -206,6 +206,7 @@ fn blits_rotate_every_pixel_including_nonzero_virtual_origins() {
         y: 3,
         fps: 0,
         hdr: false,
+        aspect: Aspect::Native,
     };
     for rotation in [0, 90, 180, 270] {
         let s = Screen { rotation, ..s };
@@ -252,6 +253,7 @@ fn cropped_fractional_mirror_matches_parallel_strips_and_damage_only() {
             y: 0,
             fps: 0,
             hdr: false,
+            aspect: Aspect::Native,
         };
         let op = Blit::new(screen, src).unwrap();
         let mut expected = vec![0; op.pixels()];
@@ -308,6 +310,7 @@ fn output_pointers_invert_rotation_origin_scaling_and_black_bars() {
         x: 1200,
         y: 50,
         hdr: false,
+        aspect: Aspect::Native,
         fps: 0,
     };
     for (r, expected) in [
@@ -386,4 +389,96 @@ fn ultrawide_gop_group_extends_moves_and_mirrors_without_changing_modes() {
     assert_eq!(decoded.restore(&sinks), Some(left));
     assert!(Sink::gop(1, 7680, 4320, None).is_none());
     assert!(Sink::virtio(0, 5120, 1440, None).is_none());
+}
+#[test]
+fn compensate_only_known_panels_with_a_different_signal_shape() {
+    let full_hd = ModeInfo::new(1920, 1080, 60);
+    assert_eq!(Aspect::recommended(full_hd, 5120, 1440), Aspect::Super);
+    assert_eq!(Aspect::recommended(full_hd, 3840, 1200), Aspect::Dual);
+    for (x, y) in [(3440, 1440), (2560, 1080), (3840, 1600), (5120, 2160)] {
+        assert_eq!(Aspect::recommended(full_hd, x, y), Aspect::Ultra);
+        assert_eq!(
+            Aspect::recommended(ModeInfo::new(x, y, 60), 3440, 1440),
+            Aspect::Native
+        );
+    }
+    for (x, y) in [
+        (0, 0),
+        (0, 1440),
+        (u32::MAX, 1),
+        (1920, 1200),
+        (3840, 2160),
+        (2160, 3840),
+    ] {
+        assert_eq!(Aspect::recommended(full_hd, x, y), Aspect::Native);
+    }
+    for aspect in Aspect::CHOICES {
+        assert_eq!(Aspect::from_id(aspect as u8), Some(aspect));
+    }
+    assert_eq!(Aspect::from_id(7), None);
+    assert_eq!(Aspect::from_id(255), None);
+    let mut sinks = [
+        Sink::gop(0, 1920, 1080, None).unwrap(),
+        Sink::gop(1, 1920, 1080, None).unwrap(),
+    ];
+    sinks[0].aspect = Aspect::Super;
+    let initial = Layout::initial(&sinks).unwrap();
+    assert_eq!(initial.size(), (2560 + 1920, 1080));
+    assert_eq!(initial.source(0).unwrap(), Rect::new(0, 0, 2560, 720));
+    assert_eq!(initial.source(1).unwrap().x, 2560);
+    assert_eq!(initial.screen(0).unwrap().mode, full_hd);
+    let plan = Blit::new(initial.screen(0).unwrap(), initial.source(0).unwrap()).unwrap();
+    assert_eq!(plan.pixels(), 1920 * 1080);
+    assert_eq!(plan.pointer(0., 0.), Some((0, 0)));
+    assert_eq!(plan.pointer(1., 1.), Some((2559, 719)));
+    let mut profile = Profile::default();
+    profile.remember(&sinks, &initial).unwrap();
+    let payload = profile.encode();
+    assert_eq!(
+        Profile::decode(&payload).unwrap().restore(&sinks),
+        Some(initial.clone())
+    );
+    let off = initial
+        .edit(&sinks, 0, |s| s.aspect = Aspect::Native)
+        .unwrap();
+    assert_eq!(off.size(), (3840, 1080));
+    let rotated = initial.edit(&sinks, 0, |s| s.rotation = 90).unwrap();
+    assert_eq!(rotated.source(0).unwrap().width, 720);
+    assert_eq!(rotated.source(0).unwrap().height, 2560);
+}
+
+#[test]
+fn stretched_mirror_bars_map_to_no_controls_and_do_not_bypass_the_blitter() {
+    let sinks = [
+        Sink::gop(0, 1920, 1080, None).unwrap(),
+        Sink::gop(1, 1920, 1080, None).unwrap(),
+    ];
+    let desk = Layout::initial(&sinks).unwrap();
+    let mirror = desk
+        .edit(&sinks, 1, |s| {
+            s.role = Role::Mirror;
+            s.aspect = Aspect::Super;
+        })
+        .unwrap();
+    let plan = Blit::new(mirror.screen(1).unwrap(), mirror.source(1).unwrap()).unwrap();
+    assert_eq!(plan.pointer(0.24, 0.5), None);
+    assert!(plan.pointer(0.25, 0.5).is_some());
+    assert_eq!(plan.pointer(0.75, 0.5), None);
+    assert!(plan.pointer(0.74, 0.5).is_some());
+    let vm = pair();
+    assert_eq!(
+        Layout::initial(&vm)
+            .unwrap()
+            .edit(&vm, vm[0].id, |s| s.aspect = Aspect::Super),
+        Err(Invalid::Mode)
+    );
+    let panel = [Sink::gop(0, 3840, 2160, None).unwrap()];
+    assert_eq!(
+        Layout::initial(&panel)
+            .unwrap()
+            .edit(&panel, 0, |s| s.aspect = Aspect::Super)
+            .unwrap()
+            .size(),
+        (3840, 1080)
+    );
 }

@@ -66,13 +66,20 @@ impl Blit {
         let mut vw = w;
         let mut vh = h;
         if screen.role == Role::Mirror {
-            if w * src.height > h * src.width {
-                vw = (h * src.width / src.height).max(1)
+            // Fit in the panel's physical shape first, then map the bars
+            // back into framebuffer pixels. A 16:9 signal feeding a 32:9
+            // panel must still have bars when mirroring a 16:9 desktop.
+            let (pw, ph) = oriented(screen.aspect.logical(screen.mode), screen.rotation);
+            let x = u64::from(pw) * src.height as u64;
+            let y = u64::from(ph) * src.width as u64;
+            if x > y {
+                vw = (w as u64 * y / x).max(1) as usize;
             } else {
-                vh = (w * src.height / src.width).max(1)
+                vh = (h as u64 * x / y).max(1) as usize;
             }
         }
-        let direct = screen.rotation == 0 && src.width == w && src.height == h;
+        let direct =
+            screen.rotation == 0 && src.width == w && src.height == h && vw == w && vh == h;
         let (x, y) = if direct {
             (Vec::new(), Vec::new())
         } else {

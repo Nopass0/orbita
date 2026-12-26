@@ -7,6 +7,8 @@ use crate::{ModeInfo, Rect, edid};
 use alloc::{format, string::String, vec::Vec};
 
 mod arrange;
+mod aspect;
+pub use aspect::Aspect;
 mod blit;
 mod profile;
 pub use blit::{Blit, Damage};
@@ -54,6 +56,9 @@ pub struct Sink {
     pub driver: Driver,
     /// Requested / preferred output size and nominal refresh.
     pub native: ModeInfo,
+    /// Initial aspect compensation on GOP when the panel's native timing
+    /// is unavailable. Never changes the advertised physical modes.
+    pub aspect: Aspect,
     /// Supported resource sizes and refresh rates, including native.
     pub modes: Vec<ModeInfo>,
     /// Monitor's CTA extension advertises PQ with static metadata.
@@ -72,6 +77,7 @@ impl Sink {
             name: name.into(),
             driver,
             native,
+            aspect: Aspect::Native,
             modes: alloc::vec![native],
             hdr10: false,
             hdr_path: false,
@@ -95,6 +101,10 @@ impl Sink {
         };
         if let Some(meta) = bytes.and_then(edid::parse) {
             sink.serial = identity(&meta);
+            if let Some(timing) = meta.preferred {
+                sink.aspect =
+                    Aspect::recommended(sink.native, timing.width.into(), timing.height.into());
+            }
         }
         Some(sink)
     }
@@ -168,6 +178,7 @@ impl Sink {
             serial,
             name,
             driver: Driver::Virtio,
+            aspect: Aspect::Native,
             native,
             modes,
             hdr10: info.hdr10,
@@ -209,6 +220,8 @@ pub struct Screen {
     pub y: u32,
     /// Scale of this display in percent, before the shell-wide text/UI scale.
     pub scale: u16,
+    /// Physical shape of a stretched display. Only meaningful on GOP.
+    pub aspect: Aspect,
     /// Clockwise rotation in degrees.
     pub rotation: u16,
     /// Frames per second. Zero follows nominal refresh.
@@ -220,7 +233,7 @@ pub struct Screen {
 impl Screen {
     /// Size after rotation and scaling in virtual desktop pixels.
     pub fn rect(self) -> Rect {
-        let (w, h) = oriented(self.mode, self.rotation);
+        let (w, h) = oriented(self.aspect.logical(self.mode), self.rotation);
         let scaled = |v: u32| (u64::from(v) * 100 / u64::from(self.scale.max(1))) as usize;
         Rect::new(self.x as usize, self.y as usize, scaled(w), scaled(h))
     }
@@ -345,6 +358,7 @@ impl Layout {
                 || !sink.modes.contains(&mode)
                 || !matches!(screen.rotation, 0 | 90 | 180 | 270)
                 || !SCALES.contains(&screen.scale)
+                || (screen.aspect != Aspect::Native && sink.driver != Driver::Gop)
                 || (screen.fps != 0 && !(10..=mode.refresh_hz).contains(&screen.fps))
                 || (!sink.driver.configurable()
                     && (screen.role != Role::Extend || screen.rotation != 0 || screen.scale != 100))

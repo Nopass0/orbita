@@ -145,8 +145,8 @@ pub const NETWORK_OPTIONS: [&str; 5] = ["cellular", "airplane", "nearby", "ether
 
 /// Editable groups inside the monitor panel. Each slider or menu applies
 /// to the selected connector and never supplies a path or command string.
-pub const MONITOR_ACTIONS: [&str; 9] = [
-    "arrange", "identify", "role", "resolution", "zoom", "rotate", "fps-limit", "hdr", "diagnostics",
+pub const MONITOR_ACTIONS: [&str; 10] = [
+    "arrange", "identify", "role", "resolution", "aspect", "zoom", "rotate", "fps-limit", "hdr", "diagnostics",
 ];
 
 /// Destinations available in Files. They never accept file paths.

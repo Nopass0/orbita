@@ -79,13 +79,18 @@ pub(crate) fn application_processors() -> ([u8; 7], usize) {
 /// One extra byte distinguishes a full valid record from a truncated prefix.
 #[cfg(not(any(feature = "phone", feature = "server")))]
 fn requested_mode() -> Option<(usize, usize)> {
+    requested_dimensions(cstr16!("orbita-mode.txt"))
+}
+
+#[cfg(not(any(feature = "phone", feature = "server")))]
+fn requested_dimensions(name: &uefi::CStr16) -> Option<(usize, usize)> {
     use orbita_video::boot_mode;
     use uefi::proto::media::file::{File, FileAttribute, FileMode};
 
     let mut fs = boot::get_image_file_system(boot::image_handle()).ok()?;
     let mut root = fs.open_volume().ok()?;
     let mut file = root
-        .open(cstr16!("orbita-mode.txt"), FileMode::Read, FileAttribute::empty())
+        .open(name, FileMode::Read, FileAttribute::empty())
         .ok()?
         .into_regular_file()?;
     let mut record = [0; boot_mode::MAX_BYTES + 1];

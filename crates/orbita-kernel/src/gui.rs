@@ -1747,7 +1747,7 @@ pub(crate) fn run(
     // frame and never waits for the workers to complete.
     macro_rules! present_ready {
         () => {
-            if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut())) {
+            if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut().filter(|h| !h.direct_gop()))) {
                 if updated { timings.presented(stamp, now()); }
                 if !logged_first {
                     println!("Orbita OS: gui first frame (software) async AP");
@@ -1923,7 +1923,7 @@ pub(crate) fn run(
         }
         // Do not infer HiDPI from a wide multi-head canvas. Each
         // software scanout applies its own saved scale after composition.
-        let scale = if outputs.is_some() { 1.0 } else { ui_scale(width, height) };
+        let scale = if outputs.as_ref().is_some_and(|h| !h.direct_gop()) { 1.0 } else { ui_scale(width, height) };
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
         let layout_shortcut = desktop.settings.layout_shortcut;
         #[cfg(feature = "screenshot-notice-open-pilot")]
@@ -1993,7 +1993,7 @@ pub(crate) fn run(
             input.mouse = if cfg!(feature = "phone") && outputs.is_none() {
                 Some(Vec2::new((s.x * full.0 as f32 - origin.0 as f32)/scale,
                           (s.y * full.1 as f32 - origin.1 as f32)/scale))
-            } else if let Some(host) = outputs.as_ref()
+            } else if let Some(host) = outputs.as_ref().filter(|h| !h.direct_gop())
                 && let Some(id) = host.tablet_output(tablets[active_tablet].panel())
             {
                 host.project(id,s.x,s.y).map(|p|p.scale(1./scale))
@@ -2279,7 +2279,7 @@ pub(crate) fn run(
                     );
                     (dmg, rebuilt.map(|(key, end_cache)| (key, end_cache, now())))
                 };
-                if let Some(host) = &mut outputs {
+                if let Some(host) = outputs.as_mut().filter(|h| !h.direct_gop()) {
                     host.rows(&back, width, 0, &[], &dmg);
                     host.flush(now());
                 } else {
