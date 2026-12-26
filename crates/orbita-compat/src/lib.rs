@@ -239,6 +239,11 @@ impl Cancellation {
     }
 }
 
+struct Selected {
+    name: String,
+    data: Vec<u8>,
+}
+
 /// Immutable executable, literal basename and explicitly supplied arguments.
 /// Contains no inherited environment, filesystem handles or host capabilities.
 #[derive(Clone)]
@@ -246,6 +251,7 @@ pub struct Task {
     source: Arc<Vec<u8>>,
     argv: Arc<Vec<String>>,
     stdin: Option<Arc<Vec<u8>>>,
+    selected: Option<Arc<Selected>>,
     signal: Cancellation,
 }
 
@@ -259,7 +265,10 @@ impl Task {
     /// invocation has a fresh, independent cancellation signal.
     pub fn with_arguments(&self, args: &[String]) -> Result<Self> {
         self.signal.check()?;
-        Self::from_snapshot(self.name(), self.source.clone(), self.stdin.clone(), args)
+        let mut next =
+            Self::from_snapshot(self.name(), self.source.clone(), self.stdin.clone(), args)?;
+        next.selected = self.selected.clone();
+        Ok(next)
     }
 
     fn from_snapshot(
@@ -288,6 +297,7 @@ impl Task {
             source,
             argv: Arc::new(argv),
             stdin,
+            selected: None,
             signal: Cancellation(Arc::new(AtomicBool::new(false))),
         })
     }
@@ -297,7 +307,31 @@ impl Task {
         if bytes.len() > MAX_INPUT {
             return Err(Error::Limit);
         }
+        if self.selected.is_some() {
+            return Err(Error::Arguments);
+        }
         self.stdin = Some(Arc::new(bytes));
+        Ok(self)
+    }
+
+    /// Attach one named, read-only memory snapshot for a Windows utility.
+    /// The file must be explicitly selected and cannot accompany stdin.
+    /// Its original path and any parent directory are never visible.
+    pub fn with_input(mut self, name: &str, data: Vec<u8>) -> Result<Self> {
+        self.signal.check()?;
+        if data.len() > MAX_INPUT {
+            return Err(Error::Limit);
+        }
+        if self.selected.is_some() || self.stdin.is_some() || !input_name(name) {
+            return Err(Error::Arguments);
+        }
+        if self.inspect()?.platform != Platform::Windows {
+            return Err(Error::Service);
+        }
+        self.selected = Some(Arc::new(Selected {
+            name: String::from(name),
+            data,
+        }));
         Ok(self)
     }
 
@@ -326,7 +360,14 @@ impl Task {
         self.signal.check()?;
         let plan = image::Plan::read(&self.source)?;
         self.signal.check()?;
-        cpu::run(plan, &self.argv, self.stdin, &self.signal, budget)
+        cpu::run(
+            plan,
+            &self.argv,
+            self.stdin,
+            self.selected,
+            &self.signal,
+            budget,
+        )
     }
 }
 
@@ -346,6 +387,37 @@ pub fn user_path(path: &str) -> bool {
         && path.split('/').count() <= 22
         && !path.contains('\\')
         && !path[1..].split('/').any(|s| matches!(s, "" | "." | ".."))
+}
+
+fn input_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 128
+        || !plain(name)
+        || name.starts_with(['.', ' '])
+        || name.ends_with(['.', ' '])
+        || name.contains(['/', '\\', ':', '<', '>', '"', '|', '?', '*'])
+    {
+        return false;
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or("")
+        .trim_end()
+        .to_ascii_uppercase();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) {
+        return false;
+    }
+    let device = stem
+        .strip_prefix("COM")
+        .or_else(|| stem.strip_prefix("LPT"));
+    !matches!(
+        device,
+        Some("0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+    )
 }
 
 fn plain(value: &str) -> bool {

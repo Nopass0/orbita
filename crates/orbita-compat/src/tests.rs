@@ -170,12 +170,35 @@ fn review_requires_a_regular_file_without_symlinks_in_its_home_path() {
         storage::with_stdin(&fs, task.clone(), "/home/user/hello"),
         Err(Error::Storage)
     ));
+    let windows = Task::new("hello.exe", WINDOWS.to_vec(), &[]).unwrap();
+    assert!(matches!(
+        storage::with_input(&fs, windows.clone(), "/home/user/input"),
+        Err(Error::Limit)
+    ));
+    for forbidden in [
+        "/home/user/link/greeting",
+        "/home/user/hello",
+        "/home/user/bin",
+        "/home/user/bin//greeting",
+        "/etc/name",
+    ] {
+        assert!(matches!(
+            storage::with_input(&fs, windows.clone(), forbidden),
+            Err(Error::Storage)
+        ));
+    }
     fs.replace_file_path("/home/user/input", b"original")
         .unwrap();
+    let named = storage::with_input(&fs, windows, "/home/user/input").unwrap();
     let fed = storage::with_stdin(&fs, task, "/home/user/input").unwrap();
     fs.replace_file_path("/home/user/input", b"changed")
         .unwrap();
     assert_eq!(fed.stdin.unwrap().as_slice(), b"original");
+    let selected = named.selected.unwrap();
+    assert_eq!(
+        (selected.name.as_str(), selected.data.as_slice()),
+        ("input", b"original".as_slice())
+    );
     assert_eq!(
         storage::snapshot(&fs, "/home/user/bin/greeting", &[])
             .unwrap()
@@ -304,4 +327,66 @@ fn reviewed_image_and_input_are_shared_only_as_immutable_bytes_between_runs() {
     assert_eq!(review.clone().run().unwrap().stdout, "Hello from Linux\n");
     review.cancellation().cancel();
     assert!(matches!(review.with_arguments(&[]), Err(Error::Cancelled)));
+}
+
+#[test]
+fn document_binding_is_windows_only_and_mutually_exclusive_with_stdin() {
+    let task = Task::new("hello.exe", WINDOWS.to_vec(), &[]).unwrap();
+    for name in [
+        "",
+        "../test",
+        r"C:\a",
+        ".hidden",
+        "a/b",
+        "txt:stream",
+        "*.pc",
+        "file.",
+        "tail ",
+        "NUL",
+        "con.txt",
+        "Lpt1.pc",
+        "COM²",
+        "bad\n",
+    ] {
+        assert!(
+            matches!(
+                task.clone().with_input(name, Vec::new()),
+                Err(Error::Arguments)
+            ),
+            "{name}"
+        );
+    }
+    assert!(matches!(
+        task.clone().with_input("large", alloc::vec![0;MAX_INPUT+1]),
+        Err(Error::Limit)
+    ));
+    let selected = task
+        .clone()
+        .with_input("文档.pc", b"text".to_vec())
+        .unwrap();
+    assert!(matches!(
+        selected.clone().with_stdin(Vec::new()),
+        Err(Error::Arguments)
+    ));
+    assert!(matches!(
+        selected.clone().with_input("other", Vec::new()),
+        Err(Error::Arguments)
+    ));
+    assert!(matches!(
+        task.with_stdin(Vec::new())
+            .unwrap()
+            .with_input("other", Vec::new()),
+        Err(Error::Arguments)
+    ));
+    let second = selected.with_arguments(&["-p".into()]).unwrap();
+    assert!(Arc::ptr_eq(
+        selected.selected.as_ref().unwrap(),
+        second.selected.as_ref().unwrap()
+    ));
+    assert_eq!(second.argv.len(), 2);
+    let linux = Task::new("hello", LINUX.to_vec(), &[]).unwrap();
+    assert!(matches!(
+        linux.with_input("text", Vec::new()),
+        Err(Error::Service)
+    ));
 }

@@ -1,6 +1,7 @@
 //! Console-only API projections. These operations do not perform a host
 //! syscall, open a DLL, use inherited file handles or write to the host.
 mod crt;
+mod document;
 mod unicode;
 mod win32;
 use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};
@@ -128,6 +129,7 @@ pub(super) struct Console {
     closed: [bool; 3],
     crt: crt::State,
     arguments: win32::Arguments,
+    document: document::Document,
     last_error: u32,
     converted_input: usize,
     module: Vec<u8>,
@@ -136,6 +138,10 @@ pub(super) struct Console {
 }
 
 impl Console {
+    pub fn attach(&mut self, selected: Option<Arc<super::Selected>>) {
+        self.document.source = selected;
+    }
+
     fn pipe(&self, handle: u64) -> Option<usize> {
         let index = match handle {
             INPUT_HANDLE => 0,
@@ -266,8 +272,10 @@ impl Console {
                 self.last_error = 6; // ERROR_INVALID_HANDLE, the streams are pipes.
                 Ok(result)
             }
+            Api::GetFileType if self.document.live(a) => Ok(Reply::Value(1)), // FILE_TYPE_DISK
             Api::GetFileType if self.pipe(a).is_some() => Ok(Reply::Value(3)), // FILE_TYPE_PIPE
             Api::GetFileType => self.failure(6),
+            Api::CloseHandle if document::Document::token(a) => self.close_document(a),
             Api::CloseHandle => match self.pipe(a) {
                 Some(index) => {
                     self.closed[index] = true;
@@ -289,17 +297,21 @@ impl Console {
                 self.last_error = a as u32;
                 Ok(Reply::Value(0))
             }
-            // No namespace of files exists in this profile. Never consult a path
-            // or produce a handle. Standard streams are not seekable.
-            Api::CreateFileW => {
-                self.last_error = 5; // ERROR_ACCESS_DENIED
-                Ok(Reply::Value(u64::MAX))
+            // The only possible file is the user-selected immutable snapshot.
+            Api::CreateFileW => self.open_document(mem, args, sp),
+            Api::ReadFile if document::Document::token(a) => self.read_document(mem, args, sp),
+            Api::WriteFile | Api::WriteConsoleW | Api::WriteConsoleA
+                if document::Document::token(a) =>
+            {
+                self.failure(if self.document.live(a) { 5 } else { 6 })
             }
-            Api::SetFilePointerEx => self.failure(if self.pipe(a).is_some() {
-                1 // ERROR_INVALID_FUNCTION
-            } else {
-                6 // ERROR_INVALID_HANDLE
-            }),
+            Api::SetFilePointerEx => {
+                self.failure(if self.pipe(a).is_some() || self.document.live(a) {
+                    1 // ERROR_INVALID_FUNCTION
+                } else {
+                    6 // ERROR_INVALID_HANDLE
+                })
+            }
             Api::MultiByteToWideChar | Api::WideCharToMultiByte => self.convert(mem, api, args, sp),
             Api::VirtualAlloc if a == 0 && c == 0x3000 && d == 4 => {
                 mem.virtual_alloc(b).map(Reply::Value)

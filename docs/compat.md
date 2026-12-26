@@ -81,6 +81,15 @@ cat result
 в программу не попадают. Допускается двоичный ввод. Без указанного файла
 программа сразу получает конец потока.
 
+Утилитам Windows, принимающим имя входного файла, можно дать
+`compat run --input Документы/app.pc pkg-config.exe --modversion app.pc`.
+Здесь первое `app.pc` выбирает собственный документ, а второе служит
+аргументом утилиты. Программа получает доступ только к копии этого
+файла под коротким именем `app.pc` в виртуальном корне. Имя папки,
+права, дескрипторы ОС и соседние документы ей не передаются.
+Вызов с `--input` не заполняет stdin. Выберите один способ ввода.
+Действуют тот же предел 16 КиБ и запрет ссылок на всех участках пути.
+
 Интерпретатор печатает в терминале номер неподдерживаемой инструкции
 `iced-x86` либо номер отклонённого системного вызова Linux. При такой
 ошибке `echo $?` возвращает 1. При успешном выполнении доступен код
@@ -174,15 +183,15 @@ TLS, потоков и доступа к файловой системе нет.
 
 | Интерфейс | Доступные операции |
 |---|---|
-| `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryW`, `GetConsoleMode` и `GetFileType` |
+| `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryW`, `GetConsoleMode` и `GetFileType` |
 | `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для пустого окружения, отказ `FindFirstFileW`, `FindNextFileW` и `FindClose` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
-| `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу. `CreateFileW` и `SetFilePointerEx` всегда возвращают отказ |
+| `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу. `CreateFileW` только для чтения выбранной копии. `SetFilePointerEx` возвращает отказ |
 | `SHELL32.dll` | `CommandLineToArgvW` только для неизменённой командной строки, возвращённой `GetCommandLineW` |
 | `MSVCRT.dll` | `__getmainargs` без масок путей, `__iob_func`, `exit`, `fclose`, `fflush`, `ferror`, `fputs`, `fputc`, `putchar`, `strlen`, `strcmp`, `strncmp`, ограниченные `fprintf`, `vfprintf`, `perror` |
 
-`GetCurrentDirectoryW` сообщает виртуальный корень `C:\`. Файлов и диска
-Windows за этой строкой нет. `GetConsoleMode` для виртуальных каналов
+`GetCurrentDirectoryW` сообщает виртуальный корень `C:\`. Диск
+Windows к нему не подключается. `GetConsoleMode` для виртуальных каналов
 возвращает 0. `VirtualAlloc` принимает только нулевой базовый адрес,
 `MEM_COMMIT | MEM_RESERVE` и `PAGE_READWRITE`. Отведено до 64 МиБ
 виртуальных адресов в пределах 64 запросов. Страницы выделяются при
@@ -191,10 +200,20 @@ Windows за этой строкой нет. `GetConsoleMode` для вирту�
 
 `GetFileType` сообщает `FILE_TYPE_PIPE` только для трёх стандартных
 потоков задачи. За запросом `CreateFileW` не следует обращение к
-файловой системе. Возвращаются `INVALID_HANDLE_VALUE` и
-`ERROR_ACCESS_DENIED` даже для имени, совпадающего с файлом в
+файловой системе. Без `--input` возвращаются `INVALID_HANDLE_VALUE`
+и `ERROR_ACCESS_DENIED` даже для имени, совпадающего с файлом в
 домашнем каталоге пользователя. `SetFilePointerEx` возвращает ошибку
 без изменения позиции или записи по указателю результата.
+
+[Виртуальный дескриптор документа](../crates/orbita-compat/src/platform/document.rs)
+требует `GENERIC_READ`, `OPEN_EXISTING` и точное имя вместе с регистром
+букв. Допустим также префикс `C:\` или `C:/`. Перебор каталогов, переход
+к родителю, имена устройств Windows, потоки по двоеточию, перезапись
+и асинхронный ввод запрещены. Одновременно разрешено одно открытие.
+Повторное открытие после `CloseHandle` выдаёт новый номер и начинает с
+нулевого смещения. Пределы задачи включают 128 проверок имени,
+64 открытия и 64 КиБ суммарного чтения. Закрытый дескриптор
+остаётся недействительным.
 
 `GetModuleFileNameW` возвращает путь текущего файла в виртуальном
 корне `C:\`. Передача чужого дескриптора модуля отклоняется.
@@ -469,3 +488,26 @@ python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" \
 С диска прочитаны `0.35.0` и `/lib/pkgconfig;/share/pkgconfig`.
 В запросе `--modversion sample` утилита сообщила, что пакет не найден.
 Повторные вызовы в терминале вернули ожидаемые коды 0, 0 и 1.
+
+### Передача файла проекта в pkg-config.exe
+
+```sh
+python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" \
+  --project target/pkg-config.data --out target/compat-project
+```
+
+Сценарий помещает на один диск два обычных файла, `app.pc` с версией
+3.7.2 и `lib.pc` с версией 9.9.9. Для всех запросов выбран только `app.pc`.
+
+```text
+compat run --input app.pc pkg-config.exe --modversion app.pc
+compat run --input app.pc pkg-config.exe --libs --cflags app.pc
+compat run --input app.pc pkg-config.exe --modversion lib.pc
+```
+
+26 декабря 2026 года в сборке 69kd для ПК проверены версия `3.7.2`,
+строка `-DORBITA=1 -lorbitmath -lm` и сообщение об отсутствии `lib.pc`
+с кодом 1. Три ответа сверены побайтно после записи на тестовый диск.
+Повторные интерактивные вызовы вернули 0, 0 и 1. Получен
+`W64DEVKIT_PROJECT_PASS` в QEMU TCG, 2 vCPU, 768 МиБ, GOP 1920 × 1080.
+Флаги выводятся на экран. Программа не запускает компилятор.

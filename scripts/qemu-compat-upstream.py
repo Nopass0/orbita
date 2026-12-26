@@ -23,10 +23,13 @@ XXD = "dc9742c877d76aae7bc20f1970de152e0f2132d68624e7931acd49e80b8fdfc2"
 XXD_BINARY = b"\0\x07\xff\x80" + "Orbita · Windows 🪐\n".encode("utf-8")
 XXD_TEXT = "Orbita · Windows\n".encode("utf-8")
 CONFIG = "1abbdda5bf7b31762677e8131721d6bb9474b1b18a26d266a4d1ab0b304d2a01"
+PROJECT = (b"Name: OrbitaMath\nDescription: Local project\nVersion: 3.7.2\n"
+           b"Libs: -lorbitmath -lm\nCflags: -DORBITA=1\n")
 WINDOWS = {
     "w64": ("make2compdb.exe", 44184, PE),
     "xxd": ("xxd.exe", 44688, XXD),
     "config": ("pkg-config.exe", 46232, CONFIG),
+    "project": ("pkg-config.exe", 46232, CONFIG),
 }
 CASES = {
     "gunzip": (("version", "compat run gunzip -V", 0),
@@ -36,6 +39,9 @@ CASES = {
     "xxd": (("columns", "compat run --stdin sample.bin xxd.exe -p -u -c 8", 0),
             ("decoded", "compat run --stdin source.hex xxd.exe -r -p", 0),
             ("denied", "compat run xxd.exe sample.bin", 2)),
+    "project": (("version", "compat run --input app.pc pkg-config.exe --modversion app.pc", 0),
+                ("flags", "compat run --input app.pc pkg-config.exe --libs --cflags app.pc", 0),
+                ("other", "compat run --input app.pc pkg-config.exe --modversion lib.pc", 1)),
     "config": (("version", "compat run pkg-config.exe --modversion pkg-config", 0),
                ("search", "compat run pkg-config.exe --variable=pc_path pkg-config", 0),
                ("missing", "compat run pkg-config.exe --modversion sample", 1)),
@@ -45,6 +51,7 @@ RESULTS = {
     "w64": ("windows", "W64DEVKIT_MAKE2COMPDB_PASS"),
     "xxd": ("xxd", "W64DEVKIT_XXD_PASS"),
     "config": ("config", "W64DEVKIT_CONFIG_PASS"),
+    "project": ("project", "W64DEVKIT_PROJECT_PASS"),
 }
 
 
@@ -87,12 +94,21 @@ def prepare_windows(source, work, profile):
     if profile == "xxd":
         (work / "sample.bin").write_bytes(XXD_BINARY)
         (work / "source.hex").write_bytes(XXD_TEXT.hex().encode("ascii") + b"\n")
+    elif profile == "project":
+        (work / "app.pc").write_bytes(PROJECT)
+        (work / "lib.pc").write_bytes(PROJECT.replace(b"3.7.2", b"9.9.9"))
     elif profile == "w64":
         (work / "build.txt").write_bytes(b"gcc -o main main.c\n")
     print(f"Verified W64DevKit 2.12.1 {name}", digest, flush=True)
 
 
 def verify(data, label, profile, compressed=False):
+    if profile == "project":
+        return data == {
+            "version": b"3.7.2\n",
+            "flags": b"-DORBITA=1 -lorbitmath -lm\n",
+            "other": b"pkg-config: could not find package 'lib.pc'\n",
+        }.get(label)
     if profile == "config":
         return data == {
             "version": b"0.35.0\n",
@@ -186,6 +202,7 @@ if __name__ == "__main__":
     target.add_argument("--exe", type=Path, help="make2compdb.exe from W64DevKit x64 2.12.1")
     target.add_argument("--xxd", type=Path, help="xxd.exe from W64DevKit x64 2.12.1")
     target.add_argument("--pkg-config", type=Path, help="pkg-config.exe from W64DevKit x64 2.12.1")
+    target.add_argument("--project", type=Path, help="pkg-config.exe with one explicitly selected .pc file")
     parser.add_argument("--compressed", action="store_true",
                         help="DEFLATE fixed Huffman sample for --deb in addition to version")
     args = parser.parse_args()
@@ -197,7 +214,8 @@ if __name__ == "__main__":
             prepare_debian(args.deb, work, args.compressed)
             profile = "gunzip"
         else:
-            candidates = {"w64": args.exe, "xxd": args.xxd, "config": args.pkg_config}
+            candidates = {"w64": args.exe, "xxd": args.xxd, "config": args.pkg_config,
+                          "project": args.project}
             profile, source = next((p, path) for p, path in candidates.items() if path)
             prepare_windows(source, work, profile)
         run(args, lambda *ctx: exercise(*ctx, profile=profile, compressed=args.compressed),

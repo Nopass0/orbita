@@ -15,7 +15,11 @@ fn prepare_run(fs: &MemoryVolume, cwd: &str, file: &str, tail: &[String]) -> Res
             let task = prepare(fs, cwd, program, args)?;
             storage::with_stdin(fs, task, &resolve_path(cwd, input))
         }
-        ("--stdin", _) => Err(Error::Arguments),
+        ("--input", [input, program, args @ ..]) => {
+            let task = prepare(fs, cwd, program, args)?;
+            storage::with_input(fs, task, &resolve_path(cwd, input))
+        }
+        ("--stdin" | "--input", _) => Err(Error::Arguments),
         _ => prepare(fs, cwd, file, tail),
     }
 }
@@ -62,7 +66,7 @@ pub(super) fn command(
 ) -> CommandResult {
     let usage = || {
         CommandResult::err(
-            "compat inspect FILE | compat open FILE | compat run [--stdin INPUT] FILE [args]",
+            "compat inspect FILE | compat open FILE | compat run [--stdin INPUT | --input INPUT] FILE [args]",
             None,
         )
     };
@@ -281,6 +285,36 @@ mod tests {
                 interactive_compat(&fs, env.cwd(), line).unwrap().is_err(),
                 "{line}"
             )
+        }
+    }
+
+    #[test]
+    fn named_windows_input_requires_a_selected_regular_file() {
+        let (env, mut fs) = setup();
+        fs.replace_file_path("/home/user/two words.pc", b"Name: project")
+            .unwrap();
+        fs.create_symlink_path("/home/user/alias", "/home/user/two words.pc")
+            .unwrap();
+        let task = interactive_compat(
+            &fs,
+            env.cwd(),
+            "compat run --input 'two words.pc' hello.exe",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(task.run().unwrap().code, 27);
+        for line in [
+            "compat run --input",
+            "compat run --input file",
+            "compat run --input missing hello.exe",
+            "compat run --input alias hello.exe",
+            "compat run --input /etc/name hello.exe",
+            "compat run --input 'two words.pc' hello",
+        ] {
+            assert!(
+                interactive_compat(&fs, env.cwd(), line).unwrap().is_err(),
+                "{line}"
+            );
         }
     }
 

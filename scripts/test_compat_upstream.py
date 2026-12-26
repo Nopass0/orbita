@@ -52,3 +52,13 @@ class UpstreamFixture(unittest.TestCase):
         self.assertTrue(verify(b"pkg-config: could not find package 'sample'\n", "missing", "config"))
         self.assertFalse(verify(b"0.35.0\n", "missing", "config"))
         self.assertEqual([c[2] for c in upstream["CASES"]["config"]], [0, 0, 1])
+
+    def test_project_dependency_not_selected_is_not_visible(self):
+        verify = upstream["verify"]
+        self.assertTrue(verify(b"3.7.2\n", "version", "project"))
+        self.assertTrue(verify(b"-DORBITA=1 -lorbitmath -lm\n", "flags", "project"))
+        self.assertTrue(verify(b"pkg-config: could not find package 'lib.pc'\n", "other", "project"))
+        self.assertFalse(verify(b"9.9.9\n", "other", "project"))
+        for _, cmd, _ in upstream["CASES"]["project"]:
+            self.assertIn("--input app.pc ", cmd)
+            self.assertNotIn("--input lib.pc ", cmd)

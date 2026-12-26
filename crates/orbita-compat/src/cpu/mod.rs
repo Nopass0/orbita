@@ -456,11 +456,13 @@ pub(super) fn run(
     plan: Plan<'_>,
     argv: &[String],
     stdin: Option<alloc::sync::Arc<Vec<u8>>>,
+    selected: Option<alloc::sync::Arc<super::Selected>>,
     signal: &Cancellation,
     budget: u32,
 ) -> Result<Output> {
     let mut cpu = Cpu::new(plan, argv)?;
     cpu.console.stdin = stdin;
+    cpu.console.attach(selected);
     for step in 0..budget {
         if step & 63 == 0 {
             signal.check()?

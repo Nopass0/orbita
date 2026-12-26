@@ -17,6 +17,13 @@ pub fn with_stdin(fs: &MemoryVolume, task: Task, path: &str) -> Result<Task> {
     task.with_stdin(read(fs, path, MAX_INPUT)?)
 }
 
+/// Bind a single regular file under the user's profile as a read-only
+/// Windows input. The interpreter sees only its basename and copied bytes.
+pub fn with_input(fs: &MemoryVolume, task: Task, path: &str) -> Result<Task> {
+    let name = path.rsplit('/').next().ok_or(Error::Storage)?;
+    task.with_input(name, read(fs, path, MAX_INPUT)?)
+}
+
 fn read(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Vec<u8>> {
     if !super::user_path(path) {
         return Err(Error::Storage);
