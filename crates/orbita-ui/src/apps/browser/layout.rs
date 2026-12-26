@@ -27,7 +27,17 @@ fn alt_width(size: f32) -> f32 {
     size * 1.24
 }
 
-fn alt_icon(ui: &mut Ui, rect: Rect, size: f32, ink: crate::Color) -> Rect {
+fn alt_icon(ui: &mut Ui, rect: Rect, size: f32, line: f32, ink: crate::Color) -> Rect {
+    if line > 0. && rect.h > line * 1.5 {
+        let area = Rect::new(rect.x, rect.y, rect.w, rect.h * 0.5);
+        let side = size.min(area.w).min(area.h);
+        ui.icon(
+            crate::icons::Icon::IImage,
+            area.center_box(side, side),
+            ink.fade(0.82),
+        );
+        return area.translate(Vec2::new(0., area.h));
+    }
     let advance = alt_width(size).min(rect.w);
     let area = Rect::new(rect.x, rect.y, advance, rect.h);
     let side = (size * 0.92).min(advance).min(rect.h);
@@ -579,7 +589,7 @@ impl Layout {
             }
         }
         let r = if style.alt_text && f.range.start == 0 {
-            alt_icon(ui, r, f.text.size * scale, color)
+            alt_icon(ui, r, f.text.size * scale, f.text.line * scale, color)
         } else {
             r
         };
@@ -626,6 +636,51 @@ mod tests {
             .position(|e| d.tree.nodes[e.node].get("id") == id)
             .unwrap();
         l.boxes[i].bounds
+    }
+
+    #[test]
+    fn pending_logo_retains_a_legible_label_and_one_link_at_both_sizes() {
+        let mut doc = Document::html(
+            r#"<style>header{background-color:#0073b7}
+            a{color:#006dad;text-decoration:none;background-color:transparent}
+            .logo{float:left;max-width:50px;padding:15px 0}
+            img{max-width:100%}</style>
+            <header><div><a class="logo" href="/"><img id="icon" alt="PyPI"></a></div></header>
+            <p><a href="/next"><img alt="Copy" style="background:#fff;color:#036"></a></p>"#,
+            true,
+        )
+        .unwrap();
+        let idx = doc.spans.iter().position(|s| s.content == "PyPI").unwrap();
+        let logo = &doc.spans[idx];
+        assert!(logo.style.alt_text && logo.style.link == Some(0));
+        assert!(logo.style.color.unwrap().luma() > 0.8);
+        let other = doc.spans.iter().find(|s| s.content == "Copy").unwrap();
+        assert_eq!(other.style.color, Some(crate::Color::rgb_hex(0x003366)));
+        let mut layout = Layout::default();
+        let mut fonts = Fonts::new();
+        for (width, zoom) in [(390., 100), (1100., 125)] {
+            layout.reflow(&doc, &mut fonts, width, zoom).unwrap();
+            let mut pieces = layout.fragments.iter().filter(|f| f.span == idx);
+            let piece = pieces.next().unwrap();
+            assert!(pieces.next().is_none());
+            assert_eq!(piece.range, 0.."PyPI".len());
+            assert!(piece.bounds.w <= 50. * zoom as f32 / 100. + 1.);
+            assert!(piece.bounds.h > piece.text.line * 1.5);
+        }
+        let key = doc
+            .tree
+            .nodes
+            .iter()
+            .find(|n| n.get("id") == "icon")
+            .unwrap()
+            .key;
+        doc.resize_media(key, (66, 58));
+        assert!(doc.prepare(doc.view).unwrap());
+        layout.invalidate(&doc);
+        layout.reflow(&doc, &mut fonts, 390., 100).unwrap();
+        assert!(doc.spans.iter().all(|s| s.content != "PyPI"));
+        let img = by_id(&doc, &layout, "icon");
+        assert!((img.w - 50.).abs() < 1. && (img.h - 44.).abs() < 1.);
     }
 
     #[test]

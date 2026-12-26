@@ -317,6 +317,28 @@ impl Output<'_> {
         }
     }
 
+    // An unavailable picture inherits the link colour, even when the
+    // author chose it for a different surface than this image. Resolve
+    // only opaque solid fills. Never guess over a gradient or an image.
+    fn alt_surface(&self, mut index: usize) -> Option<crate::Color> {
+        while let Some(item) = self.boxes.get(index) {
+            if item.decor.image != 0 {
+                return None;
+            }
+            match item.decor.fill {
+                Some(Paint::Solid(bg)) if bg.a == 1. => return Some(bg),
+                Some(Paint::Solid(bg)) if bg.a == 0. => (),
+                Some(_) => return None,
+                None => (),
+            }
+            if item.parent >= index {
+                break;
+            }
+            index = item.parent;
+        }
+        None
+    }
+
     fn drop_space(&mut self, parent: usize) {
         if self
             .spans
@@ -546,6 +568,21 @@ impl Output<'_> {
             if fallback {
                 self.media.fallback(n.key);
                 style.ink.alt_text = true;
+                if let Some(fg) = style.ink.color
+                    && fg.a == 1.
+                    && let Some(bg) = match style.decor.fill {
+                        Some(Paint::Solid(bg)) if bg.a != 0. => Some(bg),
+                        Some(Paint::Solid(_)) | None => style
+                            .ink
+                            .background
+                            .filter(|bg| bg.a != 0.)
+                            .or_else(|| self.alt_surface(parent)),
+                        Some(_) => None,
+                    }
+                    && bg.a == 1.
+                {
+                    style.ink.color = Some(crate::tokens::on_surface(fg, bg));
+                }
                 // Honor explicit replacement geometry and keep image-only
                 // rows atomic while individual resources arrive.
                 if style.contents

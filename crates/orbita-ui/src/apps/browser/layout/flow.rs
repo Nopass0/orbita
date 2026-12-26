@@ -133,6 +133,7 @@ impl<'a> Lines<'a> {
     ) -> Result<Size<f32>, Problem> {
         let width = width.max(1.);
         let align = self.spans[range.start].style.align;
+        let standalone = range.len() == 1;
         let mut longest = 0_f32;
         let (mut x, mut y, mut height) = (0., 0., 0_f32);
         let mut row = output.as_ref().map_or(0, |o| o.len());
@@ -157,6 +158,36 @@ impl<'a> Lines<'a> {
             let text = span.style.text;
             let metric = &self.metrics[idx];
             let offsets = &self.advances[metric.offsets.clone()];
+            // A small logo link can fit its entire label but not the
+            // fallback icon beside it. Use the same two rows a broken word
+            // would have occupied, putting the icon above the intact label.
+            if standalone
+                && span.style.alt_text
+                && span.style.link.is_some()
+                && !span.style.nowrap
+                && let Some(peak) = metric.single_line
+                && peak > width + 0.99
+                && peak - super::alt_width(text.size) <= width + 0.99
+            {
+                let label = (peak - super::alt_width(text.size)).max(0.);
+                if let Some(out) = &mut output {
+                    if out.len() >= FRAGMENTS {
+                        return Err(Problem::Limit);
+                    }
+                    let dx = (width - label).max(0.) * 0.5;
+                    out.push(Fragment {
+                        span: idx,
+                        range: 0..span.content.len(),
+                        bounds: Rect::new(dx, 0., label, text.line * 2.),
+                        text,
+                    });
+                    finish(out, row, width, 0., text.line * 2.);
+                }
+                return Ok(Size {
+                    width,
+                    height: text.line * 2.,
+                });
+            }
             let fits = metric
                 .single_line
                 .is_some_and(|peak| span.style.nowrap || x + peak <= width + 0.99);

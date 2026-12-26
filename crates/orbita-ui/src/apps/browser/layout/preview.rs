@@ -155,7 +155,7 @@ impl Tab {
                     font.line *= factor;
                     if font.size >= 6. && text.len() <= 256 {
                         let r = if span.style.alt_text && f.range.start == 0 {
-                            super::alt_icon(ui, r, font.size, ink)
+                            super::alt_icon(ui, r, font.size, font.line, ink)
                         } else {
                             r
                         };
