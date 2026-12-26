@@ -74,6 +74,32 @@ impl NetworkStack {
         }
     }
 
+    // Authority-based exceptions only cover packets of the specific TCP
+    // connection. No global "direct IP" cache, no matching fragments or
+    // listener, no permission to send UDP alongside the stream.
+    fn direct_stream(&self, h: &Ipv4Header, packet: &[u8], incoming: bool) -> bool {
+        if h.protocol != protocol::TCP || h.flags_fragment & !0x4000 != 0 {
+            return false;
+        }
+        let payload = h.payload(packet);
+        if payload.len() < crate::tcp::HEADER_LEN {
+            return false;
+        }
+        let src = (h.source, u16::from_be_bytes([payload[0], payload[1]]));
+        let dst = (h.destination, u16::from_be_bytes([payload[2], payload[3]]));
+        let (local, peer) = if incoming { (dst, src) } else { (src, dst) };
+        self.tcp.iter().any(|ep| {
+            ep.direct_origin
+                && ep.addresses6.is_none()
+                && !matches!(
+                    ep.cb.state,
+                    crate::tcp_state::TcpState::Closed | crate::tcp_state::TcpState::Listen
+                )
+                && (ep.local_ip, ep.local_port) == local
+                && (ep.remote_ip, ep.remote_port) == peer
+        })
+    }
+
     // Last line of defence for egress, including delayed ARP transmissions
     // and IPv6 selected by a dual-stack application. Loopback has no NIC.
     pub(in crate::stack) fn blocked_egress(&self, raw: &[u8]) -> bool {
@@ -84,8 +110,11 @@ impl NetworkStack {
         match frame.ether_type {
             EtherType::Arp => false,
             EtherType::Ipv6 => c.plan.full_ipv4(),
-            EtherType::Ipv4 => Ipv4Header::parse(frame.payload)
-                .is_none_or(|h| h.source == c.interface.address || c.plan.covers(h.destination)),
+            EtherType::Ipv4 => Ipv4Header::parse(frame.payload).is_none_or(|h| {
+                h.source == c.interface.address
+                    || (c.plan.covers(h.destination)
+                        && !self.direct_stream(&h, frame.payload, false))
+            }),
             _ => true,
         }
     }
@@ -114,7 +143,7 @@ impl NetworkStack {
             return true;
         }
         if h.protocol != protocol::UDP {
-            return protected;
+            return protected && !self.direct_stream(h, packet, true);
         }
         let Some(udp) = UdpDatagram::parse(payload, h.source, h.destination, true) else {
             return true;

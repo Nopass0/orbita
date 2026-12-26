@@ -209,6 +209,10 @@ impl NetworkStack {
     }
 
     fn fetch_socket(&mut self, address: IpAddr, port: u16) -> Result<usize, &'static str> {
+        self.fetch_origin(address, port, None)
+    }
+
+    fn fetch_origin(&mut self, address: IpAddr, port: u16, host: Option<&str>) -> Result<usize, &'static str> {
         if address.is_unspecified() || address.is_multicast() || address == IpAddr::V4(Ipv4Addr::BROADCAST) {
             return Err(INVALID_URL);
         }
@@ -230,8 +234,20 @@ impl NetworkStack {
             return Err("Ожидание закрытия соединений HTTP");
         }
         match address {
-            IpAddr::V4(ip) => self.tcp_connect(Ipv4Address(ip.octets()), port),
-            IpAddr::V6(ip) => self.tcp6_connect(resolve::source6(self, ip)?, ip, port),
+            IpAddr::V4(ip) => match host {
+                Some(name) => self.tcp_connect_origin(Ipv4Address(ip.octets()), port, name),
+                None => self.tcp_connect(Ipv4Address(ip.octets()), port),
+            },
+            IpAddr::V6(ip) => {
+                // An IPv4-only provider cannot carry a protected AAAA result.
+                if !ip.is_loopback() && self.vpn.as_ref().is_some_and(|c| {
+                    c.plan.full_ipv4()
+                        || host.and_then(|name| c.plan.rules.for_host(name)) == Some(crate::vpn::Path::Tunnel)
+                }) {
+                    return Err(NO_ROUTE);
+                }
+                self.tcp6_connect(resolve::source6(self, ip)?, ip, port)
+            }
         }.ok_or(NO_ROUTE)?;
         let id = reserve(&mut self.tcp, &mut self.fetch.tcp, free);
         self.tcp_nodelay(id, true);
@@ -402,7 +418,7 @@ impl NetworkStack {
         ) {
             let address = cached?;
             scope.destination_ip(self, address)?;
-            Endpoint::Tcp(self.fetch_socket(address, port)?)
+            Endpoint::Tcp(self.fetch_origin(address, port, Some(target.url.host()))?)
         } else if let Some(owner) = profile.and_then(|key| self.pending_lookup(key, &target.url)) {
             Endpoint::DnsPeer(owner)
         } else {
@@ -452,7 +468,7 @@ impl NetworkStack {
                 return Ok(false);
             };
             job.scope.destination_ip(self, address)?;
-            job.endpoint = Endpoint::Tcp(self.fetch_socket(address, job.port)?);
+            job.endpoint = Endpoint::Tcp(self.fetch_origin(address, job.port, Some(job.url.host()))?);
             job.expires = self.tcp_now.saturating_add(IDLE_MS);
         }
         let Endpoint::Tcp(id) = job.endpoint else {

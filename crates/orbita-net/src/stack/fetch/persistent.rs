@@ -90,9 +90,14 @@ impl NetworkStack {
                     Some((local, remote)) => {
                         super::resolve::source6(self, remote).ok() == Some(local)
                     }
-                    None => self
-                        .route(socket.remote_ip)
-                        .is_some_and(|(iface, _)| iface.up && iface.address == socket.local_ip),
+                    None => {
+                        let route = if socket.direct_origin {
+                            self.route_physical(socket.remote_ip)
+                        } else {
+                            self.route(socket.remote_ip)
+                        };
+                        route.is_some_and(|(iface, _)| iface.up && iface.address == socket.local_ip)
+                    }
                 }
         })
     }

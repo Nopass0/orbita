@@ -5,6 +5,8 @@
 //! A profile never runs shell directives or changes the physical interface.
 
 mod profile;
+mod routing;
+pub use routing::{MAX_RULE_BYTES, Path, Rules};
 pub use profile::{Config, Plan, Route};
 
 /// Reject an overlong file before copying or parsing it.

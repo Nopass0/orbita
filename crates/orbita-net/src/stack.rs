@@ -802,6 +802,7 @@ impl NetworkStack {
                 timers: self.tcp[index].timers.clone(),
                 parent: Some(index),
                 ttl: self.tcp[index].ttl,
+                direct_origin: false,
             };
             child.urgent.inline = self.tcp[index].urgent.inline;
             child.cb.snd_isn = isn;
@@ -905,7 +906,7 @@ impl NetworkStack {
             self.emit_tcp6(id, local, peer, plan, data)
         } else {
             self.tcp_emit(ep.local_ip, ep.local_port, ep.remote_ip, ep.remote_port,
-                          plan, data, ep.ttl, window)
+                          plan, data, ep.ttl, window, ep.direct_origin)
         };
         if plan.flags.has(TcpFlags::ACK) {
             self.tcp[id].flow.advertised = sent.then_some((plan.acknowledgment, window));
@@ -926,6 +927,7 @@ impl NetworkStack {
         payload: &[u8],
         ttl: u8,
         window: u16,
+        direct_origin: bool,
     ) -> bool {
         const MTU: usize = 14 + 20 + crate::tcp::HEADER_LEN + crate::tcp_flow::MSS;
         let mut frame_buf = [0u8; MTU];
@@ -965,7 +967,9 @@ impl NetworkStack {
         };
         self.next_ip_id = self.next_ip_id.wrapping_add(1);
 
-        if let Some(sent) = self.via_tunnel(src_ip, dst_ip, &frame_buf[14..14 + ip_len + tcp_len]) {
+        if !direct_origin
+            && let Some(sent) = self.via_tunnel(src_ip, dst_ip, &frame_buf[14..14 + ip_len + tcp_len])
+        {
             return sent;
         }
         let loopback = self.interfaces.iter().any(|i| i.address == dst_ip);
@@ -980,7 +984,9 @@ impl NetworkStack {
                 .interface_for(src_ip)
                 .map(|i| i.mac)
                 .unwrap_or(MacAddress::ZERO);
-            let next_hop = self.route(dst_ip).map(|(_, hop)| hop).unwrap_or(dst_ip);
+            // Every packet that reaches the NIC must use the physical
+            // gateway, even when the gateway address is itself protected.
+            let Some((_, next_hop)) = self.route_physical(dst_ip) else { return false };
             match self.arp.lookup(next_hop.0) {
                 Some(mac) => (mac, src),
                 None => {
@@ -990,7 +996,7 @@ impl NetworkStack {
                     let packet = frame_buf[14..end].to_vec();
                     if self.pending_arp.len() >= 8 { self.pending_arp.remove(0); }
                     self.pending_arp.push(PendingArp { next_hop, source_mac: src, packet });
-                    self.send_arp_request(next_hop);
+                    self.arp_physical(next_hop);
                     return true;
                 }
             }
@@ -1186,7 +1192,7 @@ impl NetworkStack {
                     source_mac,
                     packet,
                 });
-                self.send_arp_request(next_hop);
+                self.arp_physical(next_hop);
             }
         }
         true
@@ -1354,12 +1360,33 @@ impl NetworkStack {
     pub fn tcp_connect_ttl(&mut self, remote: Ipv4Address, remote_port: u16, ttl: u8) -> Option<usize> {
         if ttl == 0 { return None; }
         let (interface, _) = self.route(remote)?;
-        self.open_stream(interface.address, remote, None, remote_port, ttl)
+        self.open_stream(interface.address, remote, None, remote_port, ttl, false)
+    }
+
+    /// Only the HTTP resolver supplies a name, parsed from the actual URL.
+    /// Local policy can choose a different path from the IP-only decision
+    /// without changing routing for literal addresses, DNS or other tabs.
+    fn tcp_connect_origin(&mut self, remote: Ipv4Address, port: u16, host: &str) -> Option<usize> {
+        if let Some(c) = &self.vpn {
+            match c.plan.path(remote, Some(host)) {
+                crate::vpn::Path::Unavailable => return None,
+                crate::vpn::Path::Direct if c.plan.covers(remote) => {
+                    let (iface, _) = self.route_physical(remote)?;
+                    let local = iface.address;
+                    if local == Ipv4Address::ZERO || local == c.interface.address {
+                        return None;
+                    }
+                    return self.open_stream(local, remote, None, port, 64, true);
+                }
+                _ => {}
+            }
+        }
+        self.tcp_connect(remote, port)
     }
 
     fn open_stream(&mut self, local_ip: Ipv4Address, remote: Ipv4Address,
                    addresses6: Option<(core::net::Ipv6Addr, core::net::Ipv6Addr)>,
-                   remote_port: u16, ttl: u8) -> Option<usize> {
+                   remote_port: u16, ttl: u8, direct_origin: bool) -> Option<usize> {
         let local_port = self.next_ephemeral;
         self.next_ephemeral = self.next_ephemeral.wrapping_add(1).max(49152);
         let isn = self.tcp_isn;
@@ -1380,6 +1407,7 @@ impl NetworkStack {
             timers: Default::default(),
             parent: None,
             ttl,
+            direct_origin,
         });
         let id = self.tcp.len() - 1;
         if let TcpAction::Send(plan) = action {
@@ -2023,7 +2051,7 @@ mod tests {
                     acknowledgment: 12_345 + i as u32,
                     flags: TcpFlags(TcpFlags::ACK),
                 };
-                assert!(stack.tcp_emit(local, 5123, peer, 443, plan, &[], 64, (49152 - i) as u16));
+                assert!(stack.tcp_emit(local, 5123, peer, 443, plan, &[], 64, (49152 - i) as u16, false));
                 let bytes = stack.pending_tx.back().unwrap();
                 if round == 0 {
                     buffers.push(bytes.as_ptr());

@@ -35,6 +35,9 @@ pub struct TcpEndpoint {
     pub parent: Option<usize>,
     /// IPv4 time-to-live for outgoing segments.
     pub ttl: u8,
+    /// An exception authorized for this stream's authority, never for
+    /// other users of the peer address (e.g. other tenants of a CDN).
+    pub(crate) direct_origin: bool,
 }
 
 /// The mark is relative to the unread stream. Keeping the byte in the
@@ -146,6 +149,7 @@ impl TcpEndpoint {
             timers: Default::default(),
             parent: None,
             ttl: 64,
+            direct_origin: false,
         }
     }
 }

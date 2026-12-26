@@ -1,4 +1,4 @@
-use super::{Error, MAX_CONFIG};
+use super::{Error, MAX_CONFIG, Path, Rules};
 use crate::ipv4::Ipv4Address;
 use alloc::vec::Vec;
 use base64ct::{Base64, Encoding};
@@ -45,6 +45,8 @@ pub struct Plan {
     pub listen_port: Option<NonZeroU16>,
     /// Canonical IPv4 prefixes for this peer.
     pub routes: Vec<Route>,
+    /// A separate, locally authorized routing policy. Never read from a server profile.
+    pub rules: Rules,
     /// Optional resolver reachable through this tunnel.
     pub dns: Option<Ipv4Address>,
     /// Maximum inner IPv4 datagram size.
@@ -72,7 +74,7 @@ impl Plan {
 
     /// Check routing policy. Loopback always stays local.
     pub fn covers(&self, ip: Ipv4Address) -> bool {
-        !ip.is_loopback() && self.routes.iter().any(|r| r.contains(ip))
+        self.path(ip, None) == Path::Tunnel
     }
 }
 
@@ -125,6 +127,14 @@ impl Config {
     /// Borrow the public, key-free network settings for review.
     pub fn plan(&self) -> &Plan {
         &self.plan
+    }
+
+    /// Validate a complete replacement before changing any routing choice.
+    /// A policy cannot enlarge AllowedIPs or send the tunnel resolver outside.
+    pub fn set_rules(&mut self, rules: Rules) -> Result<(), Error> {
+        rules.validate(&self.plan)?;
+        self.plan.rules = rules;
+        Ok(())
     }
 
     pub(crate) fn into_parts(self) -> (Plan, wireguard_sans_io::Config) {
@@ -254,6 +264,7 @@ impl Config {
             endpoint: endpoint.ok_or(Error::Endpoint)?,
             listen_port: port,
             routes: routes.ok_or(Error::Routes)?,
+            rules: Rules::default(),
             dns,
             mtu: mtu.unwrap_or(1280),
             keepalive: interval.and_then(NonZeroU16::new),
