@@ -707,6 +707,19 @@ impl Session {
             }
         }
     }
+    fn resume_import(&mut self, answer: Option<(String, String)>) -> Result<(), Fault> {
+        let mut realm = self.ready.take().ok_or(Fault::Engine)?;
+        if let Some((url, text)) = answer
+            && self.script_bytes + text.len() <= SCRIPT_BYTES
+        {
+            self.script_bytes += text.len();
+            realm.deliver(url, text)?;
+        }
+        self.importing = false;
+        self.work = Some(realm.resume(self.offset.saturating_add(self.now)));
+        Ok(())
+    }
+
     fn advance(
         &mut self,
         sys: &mut dyn SystemPort,
@@ -731,15 +744,7 @@ impl Session {
                 let Some(answer) = r.imported.take() else {
                     return Ok(Poll::Pending);
                 };
-                let mut realm = self.ready.take().ok_or(Fault::Engine)?;
-                if let Some((url, text)) = answer
-                    && self.script_bytes + text.len() <= SCRIPT_BYTES
-                {
-                    self.script_bytes += text.len();
-                    realm.deliver(url, text)?;
-                }
-                self.importing = false;
-                self.work = Some(realm.resume(self.offset.saturating_add(self.now)));
+                self.resume_import(answer)?;
             } else if self.initial {
                 if self.hidden {
                     return Ok(Poll::Ready(None));
@@ -805,6 +810,15 @@ impl Session {
                     self.importing = true;
                     self.ready = Some(realm);
                     r.module(p.url, &name);
+                    // A completed speculative load has already passed the
+                    // same origin, MIME, integrity and resource checks.
+                    // Don't spend a UI tick waiting for an answer in hand.
+                    if let Some(answer) = r.imported.take() {
+                        self.resume_import(answer)?;
+                    }
+                }
+                if let Some(work) = &mut self.work {
+                    work.prefetch(sys);
                 }
                 Ok(Poll::Pending)
             }

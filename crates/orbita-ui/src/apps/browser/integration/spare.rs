@@ -100,3 +100,39 @@ fn prefetch_never_runs_on_the_ui_and_only_scripts_use_the_spare() {
     assert!(sys.spare.queued.is_none());
     assert_eq!(sys.workers, 1);
 }
+
+#[test]
+fn a_cached_import_never_inserts_an_idle_tick_on_the_spare() {
+    use super::{JS_SLOT, Ui, frame, start};
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tab = start(
+        r#"<link rel=modulepreload href="/scripts/value.mjs">
+        <script type=module>import {value} from "/scripts/value.mjs";
+        document.title=value+"ready"</script>"#,
+    );
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    sys.spare.enabled = true;
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    let mut dispatched = 0;
+    for _ in 0..96 {
+        let ran = sys.spare.queued.is_some();
+        if ran {
+            sys.spare.advance();
+            dispatched += 1;
+        }
+        tab.session.now += 20;
+        tab.poll(&mut sys);
+        if !tab.session.starting() {
+            break;
+        }
+        if ran && !sys.requests.is_empty() && sys.routes.is_empty() {
+            assert!(sys.spare.queued.is_some(), "stalled after a cache hit");
+        }
+    }
+    assert!(dispatched >= 2);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "module:ready");
+    assert_eq!(sys.requests.len(), 1);
+}

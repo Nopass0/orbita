@@ -16,7 +16,7 @@ const MAX_LIVE: usize = 8;
 // handoffs only while an independent AP is idle. The deadline below
 // counts individual slices, never quanta.
 const WORKER_SLICES: u16 = 8;
-const STARTUP_SLICES: u16 = 48;
+const SPARE_SLICES: u16 = 48;
 // A quarter-sized Wasmi slice keeps foreground quanta short. Preserve
 // the aggregate batch limit. The startup extension remains per node.
 const MAX_BATCH: u16 = 4_096;
@@ -55,6 +55,20 @@ pub(super) struct Batch {
     messages: alloc::vec::Vec<String>,
 }
 impl Batch {
+    // Retain short dispatches for tiny pages and fresh user input. A
+    // busy UI or a file/image decoder must never inherit the larger burst.
+    // A long script on an idle dedicated CPU can run up to six ordinary
+    // quanta, including the microtasks and encoded DOM of dynamic pages.
+    fn quantum(&self, worker: Execution) -> u16 {
+        match worker {
+            Execution::Ui => 1,
+            Execution::Spare if self.initial_nodes > 768 || self.slices >= WORKER_SLICES => {
+                SPARE_SLICES
+            }
+            Execution::Shared | Execution::Spare => WORKER_SLICES,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn initial_messages(&self) -> impl Iterator<Item = &str> {
         self.queue.iter().map(|step| step.code.as_ref())
@@ -200,12 +214,7 @@ impl Engine {
         Work::script(move |worker| self.run(worker, epoch))
     }
     fn run(mut self: Box<Self>, worker: Execution, epoch: u64) -> State {
-        let quantum = match worker {
-            Execution::Ui => 1,
-            Execution::Spare if self.batch.initial_nodes > 768 => STARTUP_SLICES,
-            Execution::Shared | Execution::Spare => WORKER_SLICES,
-        };
-        for _ in 0..quantum {
+        for _ in 0..self.batch.quantum(worker) {
             self.batch.slices += 1;
             let initial = self.batch.initial_nodes.saturating_sub(768).min(11_520);
             if self.batch.slices > MAX_BATCH + initial + self.batch.import_slices {
@@ -256,5 +265,19 @@ impl Engine {
             }
         }
         State::Active(self)
+    }
+}
+
+#[test]
+fn only_a_spare_cpu_amortises_long_script_dispatch() {
+    let mut batch = Batch::default();
+    assert_eq!(batch.quantum(Execution::Spare), WORKER_SLICES);
+    for (nodes, slices) in [(1, WORKER_SLICES), (769, 0), (11_000, 200)] {
+        batch.initial_nodes = nodes;
+        batch.slices = slices;
+        assert_eq!(batch.quantum(Execution::Spare), SPARE_SLICES);
+        assert_eq!(batch.quantum(Execution::Shared), WORKER_SLICES);
+        assert_eq!(batch.quantum(Execution::Ui), 1);
+        assert_eq!(batch.slices, slices);
     }
 }
