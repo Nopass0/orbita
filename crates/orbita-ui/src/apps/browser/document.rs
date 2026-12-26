@@ -3,6 +3,7 @@
 //! never become paint commands or hit targets.
 
 mod generated;
+mod intrinsic;
 
 use super::{
     Problem,
@@ -11,7 +12,7 @@ use super::{
 };
 use crate::{gfx::Paint, tokens::text};
 use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
-use taffy::prelude::{Display, Style, length, percent};
+use taffy::prelude::{Display, Style};
 
 // A paragraph and a styled fragment within one paragraph have very
 // different layout costs. Keep the paragraph cap, but allow fragmented
@@ -62,6 +63,7 @@ pub(super) struct Document {
     pub animations: BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
     pub sheet: Sheet,
     stale: bool,
+    media: intrinsic::Media,
     pub styles: BTreeMap<u32, String>,
     pub user_style: Option<alloc::sync::Arc<str>>,
     pub imports: BTreeMap<u32, super::css::imports::Included>,
@@ -138,16 +140,10 @@ impl Document {
         self.stale = true;
     }
 
-    pub fn resize_media(&mut self, key: u32, size: (usize, usize)) {
-        if self.sizes.insert(key, size) != Some(size) {
-            self.stale = true;
-        }
-    }
-
     /// A fetched stylesheet or intrinsic media size changed after the
     /// last prepare. Its old boxes must not enter a script's first snapshot.
     pub fn needs_layout(&self) -> bool {
-        self.stale
+        self.stale || self.media.resized
     }
 
     // Keep the retained DOM, stylesheet and a short textual preview. The
@@ -167,6 +163,7 @@ impl Document {
             }
         }
         self.boxes = Vec::new();
+        self.media = Default::default();
         self.links = Vec::new();
         self.animations.clear();
         self.spans.truncate(6);
@@ -204,8 +201,15 @@ impl Document {
                     || old.reduced_motion != next.reduced_motion))
             && !self.sheet.interaction_changed(&self.tree, old, next)
         {
-            return Ok(false);
+            // Natural dimensions can change existing boxes without
+            // changing a single matched rule, text run or animation.
+            let resized = core::mem::take(&mut self.media.resized);
+            if resized {
+                self.geometry_revision = self.geometry_revision.wrapping_add(1);
+            }
+            return Ok(resized);
         }
+        self.media = Default::default();
         self.spans.clear();
         self.boxes.clear();
         self.links.clear();
@@ -218,6 +222,7 @@ impl Document {
             animations: &mut self.animations,
             links: &mut self.links,
             boxes: &mut self.boxes,
+            media: &mut self.media,
             backgrounds: &mut self.backgrounds,
         };
         out.build(&self.tree, &self.sheet, &self.sizes, next)?;
@@ -252,6 +257,7 @@ struct Output<'a> {
     animations: &'a mut BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
     links: &'a mut Vec<String>,
     boxes: &'a mut Vec<Element>,
+    media: &'a mut intrinsic::Media,
     backgrounds: &'a mut super::css::background::Registry,
 }
 
@@ -502,6 +508,7 @@ impl Output<'_> {
                 continue;
             }
             if n.tag == "img" && !sizes.contains_key(&n.key) && !n.get("alt").is_empty() {
+                self.media.fallback(n.key);
                 self.text(parent, n.get("alt"), style.ink, false)?;
                 css.pop(vars);
                 i = n.end;
@@ -545,8 +552,13 @@ impl Output<'_> {
             if !own && let Some(Paint::Solid(background)) = style.decor.fill {
                 ink.background = Some(background);
             }
-            if matches!(kind, Kind::Image | Kind::Video) {
-                intrinsic(n, &mut style.layout, sizes.get(&n.key).copied());
+            if own && matches!(kind, Kind::Image | Kind::Video) {
+                self.media.bind(
+                    self.boxes.len(),
+                    n,
+                    &mut style.layout,
+                    sizes.get(&n.key).copied(),
+                );
             }
             if own {
                 if self.animations.len() < 256 {
@@ -637,27 +649,6 @@ impl Output<'_> {
             i += 1;
         }
         Ok(())
-    }
-}
-
-fn intrinsic(n: &Node, s: &mut Style, natural: Option<(usize, usize)>) {
-    let fallback = if n.tag == "audio" {
-        (336, 76)
-    } else if n.tag == "video" {
-        (320, 180)
-    } else {
-        (32, 32)
-    };
-    let (w, h) = natural.unwrap_or(fallback);
-    if s.aspect_ratio.is_none() {
-        s.aspect_ratio = Some((w.max(1) as f32 / h.max(1) as f32).clamp(0.001, 1000.));
-    }
-    s.item_is_replaced = true;
-    if s.size.width.is_auto() && s.size.height.is_auto() {
-        s.size.width = length(w.clamp(1, 8192) as f32);
-    }
-    if s.max_size.width.is_auto() {
-        s.max_size.width = percent(1.);
     }
 }
 
