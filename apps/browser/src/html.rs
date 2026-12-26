@@ -2,7 +2,7 @@
 //! form indices cross into the desktop. Web markup stays in the browser.
 use crate::{
     css::{Computed, Display, Loaded, MAX_SHEETS, Sheet, Visibility},
-    devtools::{Cache, Snapshot},
+    devtools::{Cache, Phase, Snapshot},
     net,
     scripts::{Destination, Outcome, Session},
 };
@@ -337,10 +337,12 @@ impl Document {
         // In a live document its contents are one inert raw-text node.
         let scripting = self.live.is_some();
         let end = inspect_html(input, &mut self.inspector, scripting);
+        self.inspector.timings.finish(Phase::Inspect);
         let mut options = driver::ParseOpts::default();
         options.tree_builder.scripting_enabled = scripting;
         let tree = driver::parse_document(HtmlTreeSink::new(Html::new_document()), options)
             .one(&input[..end]);
+        self.inspector.timings.finish(Phase::Tree);
         let sheet = Sheet::with_links(
             &tree,
             url,
@@ -376,6 +378,7 @@ impl Document {
                 Loaded::One(text)
             },
         );
+        self.inspector.timings.finish(Phase::Styles);
         self.responsive = sheet.responsive.then(|| (Rc::from(input), external));
         if self.responsive.is_some() || self.live.is_some() {
             self.page.appearance.viewport = Some(network.viewport);
@@ -416,6 +419,7 @@ impl Document {
                 self.empty_document(&tree, lang, true);
             }
         }
+        self.inspector.timings.finish(Phase::Layout);
     }
 
     fn no_visible_content(&self) -> bool {
@@ -1531,6 +1535,9 @@ pub fn render_page(
     let mime = content_type.split(';').next().unwrap_or("").trim();
     let html = matches!(mime, "" | "text/html" | "application/xhtml+xml");
     if html || mime.starts_with("text/") || matches!(mime, "application/json" | "application/xml") {
+        if html {
+            doc.inspector.timings.start();
+        }
         let encoding = Encoding::for_bom(&body)
             .map(|(encoding, _)| encoding)
             .or_else(|| charset(&content_type))
@@ -1548,6 +1555,7 @@ pub fn render_page(
         doc.charset = encoding.name();
         doc.inspector.source(&input);
         if html {
+            doc.inspector.timings.finish(Phase::Decode);
             // The inspector keeps the original response. Only the DOM
             // snapshot feeds the tokenizer, and never the desktop SDK parser.
             let from_meta = crate::policy::has_meta_policy(&input);
@@ -1564,6 +1572,7 @@ pub fn render_page(
                 ));
             }
             let external = status == 200 && !from_meta && meta.policy.enabled();
+            doc.inspector.timings.finish(Phase::Policy);
             let rendered = if external {
                 match Session::open(&url, &input, network, cache, &meta, doc.charset) {
                     Ok(Some((session, markup))) => {
@@ -1584,6 +1593,7 @@ pub fn render_page(
                 }
                 None
             };
+            doc.inspector.timings.finish(Phase::Scripts);
             let address = doc
                 .live
                 .as_ref()

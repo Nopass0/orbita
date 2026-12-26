@@ -276,3 +276,68 @@ fn real_redirect_image_restore_and_explicit_reload_use_the_right_transport() {
     assert_ne!(browser.handle("image", "0"), pixels);
     worker.join().unwrap();
 }
+
+#[test]
+fn network_timing_uses_navigation_start_and_rejects_invalid_timestamps() {
+    let mut network = Network::default();
+    let mut response = net::Response {
+        meta: net::Meta {
+            request_ms: 43,
+            response_ms: 91,
+            elapsed_ms: 130,
+            ..Default::default()
+        },
+        url: Url::parse("https://example.org/?private").unwrap(),
+        status: 200,
+        content_type: "text/html".into(),
+        body: Vec::new(),
+    };
+    network.response(&response, "document");
+    response.meta.response_ms = 150;
+    network.response(&response, "document");
+    response.meta.response_ms = 9;
+    network.response(&response, "document");
+    let log = network
+        .inspect(&Snapshot::default(), "network\n0\nTTFB", Language::English)
+        .unwrap();
+    let report = text(&log);
+    assert_eq!(report.matches("TTFB").count(), 1);
+    assert!(report.contains("request +43 ms   TTFB 91 ms   body 39 ms"));
+    assert!(!report.contains("private"));
+}
+
+#[test]
+fn network_inspector_reports_first_html_pass_in_the_requested_language() {
+    let response = net::Response {
+        meta: Default::default(),
+        url: Url::parse("https://example.org/?private").unwrap(),
+        status: 200,
+        content_type: "text/html".into(),
+        body: b"<style>p { color:green }</style><p>private body</p>".to_vec(),
+    };
+    let mut doc = render(response, Language::English);
+    let network = Network::default();
+    let report =
+        |snapshot: &Snapshot, lang| text(&network.inspect(snapshot, "network\n0\n", lang).unwrap());
+    let english = report(&doc.inspector, Language::English);
+    for token in [
+        "Initial load",
+        "Decode",
+        "CSP",
+        "JS",
+        "Tags",
+        "DOM",
+        "CSS",
+        "Layout",
+    ] {
+        assert!(english.contains(token), "missing {token} in {english}");
+    }
+    assert!(!english.contains("private"));
+    let russian = report(&doc.inspector, Language::Russian);
+    assert!(russian.contains("Первая загрузка"));
+    assert!(russian.contains("Вёрстка"));
+    doc.inspector.reset_elements();
+    assert_eq!(report(&doc.inspector, Language::English), english);
+    doc.inspector.invalidate_dom();
+    assert!(!report(&doc.inspector, Language::English).contains("Initial load"));
+}

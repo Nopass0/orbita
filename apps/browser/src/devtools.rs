@@ -1,6 +1,8 @@
 //! Process-local inspector. The UI receives only inert, paginated text in OD1.
 //! Capturing the parser's events avoids a second HTML parse on each tab switch.
 mod cache;
+mod timings;
+pub(crate) use timings::Phase;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +23,7 @@ const ROWS: usize = 40;
 /// Diagnostics belonging to the same snapshot as the displayed document.
 #[derive(Default)]
 pub(crate) struct Snapshot {
+    pub(crate) timings: timings::Timings,
     source: String,
     elements: String,
     console: String,
@@ -32,6 +35,7 @@ pub(crate) struct Snapshot {
 impl Snapshot {
     /// A page may update attributes or listeners without changing any pixels.
     pub(crate) fn invalidate_dom(&mut self) {
+        self.timings = timings::Timings::default();
         self.source.clear();
         self.partial_source = false;
         self.reset_elements();
@@ -171,6 +175,20 @@ impl Network {
             inline(&data.content_type, 192),
             data.url
         );
+        // All three timestamps share the original navigation's clock.
+        // Only the final response carries the request and first-byte marks.
+        if meta.request_ms <= meta.response_ms
+            && meta.response_ms <= meta.elapsed_ms
+            && (!meta.protocol.is_empty() || meta.elapsed_ms != 0)
+        {
+            let _ = write!(
+                row,
+                "\n  request +{} ms   TTFB {} ms   body {} ms",
+                meta.request_ms,
+                meta.response_ms,
+                meta.elapsed_ms - meta.response_ms
+            );
+        }
         if meta.reused {
             row.push_str("\n  connection: reused");
         }
@@ -289,7 +307,10 @@ impl Network {
                 }
                 rows(&snapshot.console);
             }
-            "network" => self.entries.iter().rev().map(String::as_str).for_each(rows),
+            "network" => {
+                snapshot.timings.report(lang, &mut rows);
+                self.entries.iter().rev().map(String::as_str).for_each(rows);
+            }
             "elements" => rows(&snapshot.elements),
             "console" => rows(&snapshot.console),
             _ => rows(&snapshot.source),
