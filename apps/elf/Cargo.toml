@@ -27,6 +27,11 @@ opt-level = "z"
 codegen-units = 1
 lto = true
 
+# XZ range decoding dominates extraction of authenticated Debian archives.
+# Optimise that hot loop without changing the shared SDK and TLS profiles.
+[profile.release.package.lzma-rust2]
+opt-level = 3
+
 [package.metadata.orbita]
 auto = false
 rust_std = true
