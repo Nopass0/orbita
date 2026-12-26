@@ -550,7 +550,7 @@ impl ShellRuntime {
                     _ => {}
                 }
                 launch.extend(args.iter().skip(1).cloned());
-                run_result(false, "ports", host.exec_linux(env, fs, &launch))
+                transport::result(false, "ports", host.exec_linux(env, fs, &launch))
             }
             "cc" => {
                 let mut launch = Vec::from([String::from("cc")]);
@@ -2438,6 +2438,8 @@ mod file_command_tests {
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "--bundle|telegram");
         assert!(run_with_host(&mut fs, &mut host, "which telegram").1.contains("offline"));
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram -quit").1, "telegram|-quit");
+        assert_eq!(run_with_host(&mut fs, &mut host, "bun --version > version").0, 0);
+        assert_eq!(fs.read_file_path("/work/version").unwrap(), b"bun|--version");
         fs.create_file_path("/work/bun", image).unwrap();
         assert_eq!(run_with_host(&mut fs, &mut host, "bg bun").1, "bun");
     }

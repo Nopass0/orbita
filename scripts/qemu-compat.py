@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check two local console programs on an isolated disposable Orbita disk.
 
-The files are built from tests/examples without foreign libraries. The guest
-interprets them as data. QEMU receives no network or external media.
+The files are built from tests/examples without foreign libraries. By default the guest
+interprets them as data. --native-linux uses the trusted local ELF in ring 3. QEMU receives no network or external media.
 """
 from pathlib import Path
 import runpy
@@ -15,7 +15,7 @@ def require(value, detail):
         raise RuntimeError(detail)
 
 
-def exercise(qmp, out, root, verifier, *, portrait):
+def exercise(qmp, out, root, verifier, *, portrait, direct=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "compat")
 
@@ -51,6 +51,22 @@ def exercise(qmp, out, root, verifier, *, portrait):
         approve = lambda: touch(qmp, 1024, 755)
 
     start = capture("terminal")
+    if direct:
+        # The trusted local x86-64 fixture runs under Orbita in ring 3.
+        # Neither the interpreter nor a manually installed loader is used.
+        command("./hello.elf > direct; pwd")
+        transcript = persisted("direct")
+        command("cat direct")
+        capture("direct")
+        require(transcript == b"Hello from Linux\n",
+                f"missing direct ELF output: {transcript[:200]!r}")
+        # hello.elf deliberately invokes exit(23) after its last write.
+        log = serial.read_text(errors="replace")
+        require(log.count("UEFI entry reached") == 1 and "PANIC:" not in log
+                and "pkg install finished" not in log and "app elf exited with code 23" in log,
+                "missing a clean boot-pinned ABI application exit")
+        print("ORBITA_LINUX_DIRECT_PASS", flush=True)
+        return
     command("compat inspect hello.exe > report")
     report = persisted("report")
     require(b"PE32+" in report and b"signature unverified" in report
@@ -99,6 +115,8 @@ def exercise(qmp, out, root, verifier, *, portrait):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--phone", action="store_true", help="480x1040 guest with touch input")
+    parser.add_argument("--native-linux", action="store_true",
+                        help="run the trusted local ELF using the system ABI handler")
     args = parser.parse_args()
-    run(args, lambda *ctx: exercise(*ctx, portrait=args.phone),
+    run(args, lambda *ctx: exercise(*ctx, portrait=args.phone, direct=args.native_linux),
         cpus=2, portrait=args.phone, seed="seed-compat")

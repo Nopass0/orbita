@@ -340,7 +340,13 @@ impl KernelShellHost<'_> {
                 .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
-        let output = run.stdout.join("\n");
+        // The ABI adapter writes a byte stream. Its write boundaries need
+        // not correspond to lines and must not introduce extra newlines.
+        let output = if stock_loader(binary.name(), image) {
+            run.stdout.concat()
+        } else {
+            run.stdout.join("\n")
+        };
         println!("Orbita OS: app {} exited with code {}", binary.name(), run.code);
         Ok((run.code, output))
     }

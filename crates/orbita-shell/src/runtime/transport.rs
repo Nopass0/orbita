@@ -79,8 +79,28 @@ pub(super) fn launch(
     }
     argv.push(String::from(program));
     argv.extend_from_slice(args);
-    let result = host.exec_linux(env, fs, &argv);
-    run_result(background, program, result)
+    result(background, program, host.exec_linux(env, fs, &argv))
+}
+
+/// Keep process diagnostics out of pipes, substitutions and redirected data.
+pub(super) fn result(
+    background: bool,
+    program: &str,
+    execution: Result<(i32, String), String>,
+) -> CommandResult {
+    match execution {
+        Ok((code, stdout)) if !background => CommandResult {
+            stdout,
+            status: code.unsigned_abs(),
+            status_text: Some(if code == 0 {
+                String::from("ok")
+            } else {
+                format!("{program} exited with code {code}")
+            }),
+            clear_screen: false,
+        },
+        other => run_result(background, program, other),
+    }
 }
 
 fn prepared(fs: &MemoryVolume) -> bool {
@@ -126,6 +146,15 @@ pub(super) fn installed(fs: &MemoryVolume, name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_status_is_separate_from_console_bytes() {
+        let run = result(false, "sample", Ok((23, String::from("Hello from Linux\n"))));
+        assert_eq!(run.stdout, "Hello from Linux\n");
+        assert_eq!(run.status, 23);
+        assert!(run.status_text.unwrap().ends_with("23"));
+        assert!(result(false, "quiet", Ok((0, String::new()))).stdout.is_empty());
+    }
 
     #[test]
     fn file_classification_uses_the_image_not_its_suffix() {
