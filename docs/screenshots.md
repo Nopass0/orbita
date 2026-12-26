@@ -10,6 +10,11 @@
 
 [![Список из трёх правил](media/orbita-dec26-69-vpn-saved.webp)](media/orbita-dec26-69-vpn-saved.webp)
 
+Гостевой телефон, QEMU, 480 × 1040, программный рендер, UEFI GOP,
+масштаб 100 %. После добавления записи клавиатура скрыта, доступны все три переключателя.
+
+[![Три правила в Orbita Phone](media/orbita-dec26-69-vpn-rules-phone.webp)](media/orbita-dec26-69-vpn-rules-phone.webp)
+
 <a id="dec26-apk-tint"></a>
 
 ### Android Toast с двумя цветами
