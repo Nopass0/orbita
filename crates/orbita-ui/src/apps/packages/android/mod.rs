@@ -23,6 +23,7 @@ mod runner;
 mod tests;
 mod text_share;
 mod view;
+mod visibility;
 mod web;
 
 type Review = Result<Package, Error>;
@@ -91,6 +92,7 @@ pub(super) struct Android {
     offsets: Vec<f32>,
     camera: camera::Bridge,
     picker: Option<content::Picker>,
+    visibility: Option<visibility::Consent>,
     attachment: Option<crate::system::Thumbnail>,
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
@@ -172,6 +174,7 @@ impl Android {
     fn set(&mut self, page: Page) {
         self.camera = camera::Bridge::default();
         self.picker = None;
+        self.visibility = None;
         self.attachment = None;
         self.receiver = None;
         self.offer = None;
@@ -188,13 +191,15 @@ impl Android {
     /// A new request can supersede a pending review. A running application
     /// belongs to the user and must not be closed by another script.
     pub(super) fn replace_review(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
-        !matches!(
-            self.page,
-            Page::Running { .. }
-                | Page::TextShare(_)
-                | Page::Console(compat::Panel::Running(_) | compat::Panel::Prompt(_))
-                | Page::Hidden
-        ) && self.route(path, sys)
+        self.visibility.is_none()
+            && !matches!(
+                self.page,
+                Page::Running { .. }
+                    | Page::TextShare(_)
+                    | Page::Console(compat::Panel::Running(_) | compat::Panel::Prompt(_))
+                    | Page::Hidden
+            )
+            && self.route(path, sys)
     }
 
     pub(super) fn route(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
@@ -395,6 +400,17 @@ impl Android {
     }
 
     fn confirm(&mut self, cx: &mut AppCx) -> Result<(), Error> {
+        if !cx.focused || self.visibility.is_some() {
+            return Ok(());
+        }
+        self.confirm_with_visibility(cx, None)
+    }
+
+    fn confirm_with_visibility(
+        &mut self,
+        cx: &mut AppCx,
+        visible: Option<Vec<orbita_apk::VisiblePackage>>,
+    ) -> Result<(), Error> {
         let lang = cx.settings.language;
         let Page::Review {
             package,
@@ -445,6 +461,12 @@ impl Android {
                 self.catalog(cx.sys);
             }
             (true, false) => {
+                if visible.is_none() && package.requests_installed_packages() {
+                    cx.sys.android_apply(Operation::Check, package)?;
+                    self.sequence = self.sequence.wrapping_add(1);
+                    self.visibility = Some(visibility::Consent::begin(path, cx)?);
+                    return Ok(());
+                }
                 let values = if package.uses_preferences() {
                     cx.sys.android_preferences(package)?
                 } else {
@@ -461,7 +483,8 @@ impl Android {
                 }
                 let receiver = drops::Recipient::capture(cx.sys, &path, &package.info().id, logo);
                 let signer = package.signature();
-                let mut activity = package.launch_with(values)?;
+                let mut activity =
+                    package.launch_with_catalog(values, visible.unwrap_or_default())?;
                 if activity.needs_save() {
                     cx.sys.android_save(&mut activity)?;
                 }
@@ -694,7 +717,7 @@ impl Android {
         {
             activity.reset_keys();
         }
-        if self.camera_ui(cx, body) || self.media_ui(cx, body) {
+        if self.visibility_ui(cx, body) || self.camera_ui(cx, body) || self.media_ui(cx, body) {
             return Frame::Rendered;
         }
         if self.link.is_some() {

@@ -20,7 +20,8 @@ mod xml;
 
 pub use activity::{
     Activity, CameraRequest, CameraThumbnail, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS,
-    MediaBitmap, MediaRequest, Preferences, TextInput, Toast, View, WebRequest, Widget,
+    MediaBitmap, MediaRequest, Preferences, TextInput, Toast, View, VisiblePackage, WebRequest,
+    Widget,
 };
 pub use headers::Diagnostic;
 pub use signature::Signature;
@@ -678,7 +679,10 @@ impl Package {
         {
             return Err(Error::Changed);
         }
-        Activity::new(self.program?, prefs)
+        let owner = VisiblePackage::from_info(self.info())?;
+        let mut program = self.program?;
+        program.catalog.insert(0, owner);
+        Activity::new(program, prefs)
     }
 }
 

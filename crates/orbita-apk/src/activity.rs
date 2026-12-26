@@ -14,6 +14,8 @@ use alloc::{
 
 mod bitmap;
 pub use bitmap::MediaBitmap;
+mod catalog;
+pub use catalog::VisiblePackage;
 mod camera;
 pub use camera::{CameraRequest, CameraThumbnail};
 mod content;
@@ -278,6 +280,10 @@ enum Value {
     Key(KeyEvent, u16),
     Resources,
     PackageName,
+    PackageManager,
+    InstalledPackages,
+    PackageInfo(u8),
+    ApplicationInfo(u8),
     Class(usize),
     Intent(u8),
     Uri(u8),
@@ -1029,6 +1035,15 @@ impl State {
                 Op::Const(a, n) => frame.put(a, Value::Int(n)),
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
                 Op::Platform(a, s) => frame.put(a, Value::Platform(s)),
+                Op::PackageCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::PackageInfo(_)) {
+                        return Err(Bad);
+                    }
+                }
+                Op::PackageRead { dst, actor, member } => {
+                    let value = self.package_field(p, frame.get(actor)?, member, budget)?;
+                    frame.put(dst, value);
+                }
                 Op::BitmapCast(r) => {
                     if !matches!(
                         frame.get(r)?,
@@ -1201,6 +1216,7 @@ impl State {
                             Call::Preferences(_)
                                 | Call::Web(_)
                                 | Call::Camera(_)
+                                | Call::Catalog(_)
                                 | Call::Navigate(_)
                                 | Call::SetAdapter
                                 | Call::BindAdapter(_)
@@ -1236,6 +1252,7 @@ impl State {
                             Call::Preferences(_)
                                 | Call::Web(_)
                                 | Call::Camera(_)
+                                | Call::Catalog(_)
                                 | Call::Navigate(_)
                                 | Call::SetDragListener
                                 | Call::CopyText
@@ -1252,6 +1269,10 @@ impl State {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
                         Call::Key(op) => {
                             frame.result = Some(keys::call(op, params)?);
+                            None
+                        }
+                        Call::Catalog(op) => {
+                            frame.result = Some(self.catalog_call(p, op, params, budget)?);
                             None
                         }
                         Call::Camera(op) => {

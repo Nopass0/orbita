@@ -91,6 +91,8 @@ impl Compiler<'_> {
                         "Landroid/text/ClipboardManager;" | "Landroid/content/ClipboardManager;"
                     ) {
                         Op::ClipboardCast(a()?)
+                    } else if target == catalog::INFO {
+                        Op::PackageCast(a()?)
                     } else if target == camera::BITMAP {
                         Op::BitmapCast(a()?)
                     } else {
@@ -186,29 +188,41 @@ impl Compiler<'_> {
                 0x52 | 0x54 | 0x55 | 0x59 | 0x5b | 0x5c => {
                     let field = take()?;
                     let ty = self.fields.get(usize::from(field)).ok_or(Bad)?;
-                    let owner = self.field_owners.get(usize::from(field)).ok_or(Bad)?;
-                    let client_callback = *ty == Field::WebCallback
-                        && self.file_callback
-                        && self.client == Some(self.owner)
-                        && *owner == self.launcher;
-                    if (*owner != self.owner && !client_callback)
-                        || (*ty == Field::WebCallback && !self.file_callback)
-                        || matches!(
-                            ty,
-                            Field::Static(_)
-                                | Field::Label(_)
-                                | Field::Literal(_)
-                                | Field::Strings(_)
-                        )
-                        || matches!(code, 0x54 | 0x5b) == (*ty == Field::Int)
-                    {
-                        return Err(Bad);
-                    }
-                    Op::Field {
-                        store: code >= 0x59,
-                        register: x()?,
-                        actor: y()?,
-                        field,
+                    if let Field::Package(member) = *ty {
+                        // iget and iget-object are the only valid forms.
+                        if code != if member == Member::Code { 0x52 } else { 0x54 } {
+                            return Err(Bad);
+                        }
+                        Op::PackageRead {
+                            dst: x()?,
+                            actor: y()?,
+                            member,
+                        }
+                    } else {
+                        let owner = self.field_owners.get(usize::from(field)).ok_or(Bad)?;
+                        let client_callback = *ty == Field::WebCallback
+                            && self.file_callback
+                            && self.client == Some(self.owner)
+                            && *owner == self.launcher;
+                        if (*owner != self.owner && !client_callback)
+                            || (*ty == Field::WebCallback && !self.file_callback)
+                            || matches!(
+                                ty,
+                                Field::Static(_)
+                                    | Field::Label(_)
+                                    | Field::Literal(_)
+                                    | Field::Strings(_)
+                            )
+                            || matches!(code, 0x54 | 0x5b) == (*ty == Field::Int)
+                        {
+                            return Err(Bad);
+                        }
+                        Op::Field {
+                            store: code >= 0x59,
+                            register: x()?,
+                            actor: y()?,
+                            field,
+                        }
                     }
                 }
                 0x24 | 0x25 | 0x6e..=0x72 | 0x74..=0x78 => {

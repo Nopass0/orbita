@@ -4,6 +4,7 @@ mod drops;
 mod keys;
 mod links;
 mod phone;
+mod visibility_tests;
 use crate::{FrameInput, apps::App, shell::Desktop, system::DemoSystem};
 
 const COUNTER: &[u8] = include_bytes!("../../../../../orbita-apk/tests/counter/Counter.apk");

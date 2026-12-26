@@ -137,7 +137,7 @@ fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
         ("Landroid/os/Build$VERSION;", "SDK_INT", "I") => Some(Field::Static(0)),
         ("Landroid/os/Build$VERSION;", "RELEASE", STRING) => Some(Field::Label("Orbita")),
         ("Landroid/os/Build;", "SERIAL" | "UNKNOWN", STRING) => Some(Field::Label("unknown")),
-        _ => None,
+        _ => catalog::field(owner, name, ty),
     }
 }
 

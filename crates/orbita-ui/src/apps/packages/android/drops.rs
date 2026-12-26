@@ -105,6 +105,7 @@ impl Packages {
     pub(crate) fn revoke_drop(&mut self) {
         self.android.revoke_camera();
         self.android.picker = None;
+        self.android.visibility = None;
         self.android.attachment = None;
         if let Page::Running { activity, .. } = &mut self.android.page {
             activity.reset_keys();

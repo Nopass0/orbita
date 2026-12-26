@@ -1,5 +1,7 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
+mod catalog;
+pub(crate) use catalog::{CatalogOp, Member};
 mod camera;
 pub(crate) use camera::CameraOp;
 mod code;
@@ -145,6 +147,7 @@ impl Node {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Field {
+    Package(Member),
     Static(i32),
     Label(&'static str),
     Literal(u16),
@@ -162,6 +165,7 @@ pub(super) enum Call {
     Local(usize),
     Web(WebCall),
     Camera(CameraOp),
+    Catalog(CatalogOp),
     Key(KeyOp),
     Initializer,
     Preferences(Access),
@@ -265,6 +269,12 @@ pub(super) enum Op {
     PutObject(u8, u8, u8),
     ClipboardCast(u8),
     BitmapCast(u8),
+    PackageCast(u8),
+    PackageRead {
+        dst: u8,
+        actor: u8,
+        member: Member,
+    },
     ArrayLength(u8, u8),
     GetInt(u8, u8, u8),
     New(u8, Node),
@@ -344,6 +354,7 @@ pub(crate) fn callback_name(name: &str) -> bool {
 pub(super) struct Program {
     pub strings: Vec<String>,
     pub package_name: String,
+    pub catalog: Vec<crate::VisiblePackage>,
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
@@ -403,6 +414,9 @@ impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
         if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = catalog::resolve(owner, own, name, p) {
             return Ok(target);
         }
         if let Some(target) = camera::resolve(owner, own, name, p) {

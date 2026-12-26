@@ -192,6 +192,7 @@ impl Program {
             camera_declared: false,
             web_alert: None,
             package_name: String::new(),
+            catalog: Vec::new(),
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),

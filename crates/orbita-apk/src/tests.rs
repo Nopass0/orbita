@@ -3,6 +3,7 @@ mod aliases;
 mod basket;
 mod callbacks;
 mod camera;
+mod catalog;
 mod content;
 mod headers;
 mod keys;

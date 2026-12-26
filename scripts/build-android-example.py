@@ -35,6 +35,7 @@ EXAMPLES = {
     "camera": ("Camera", "CameraActivity"),
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
+    "catalog": ("Catalog", "CatalogActivity"),
     "attach": ("Attachment", "AttachmentActivity"),
     "web": ("Web", "WebActivity"),
     "echo": ("Echo", "EchoActivity"),
@@ -171,6 +172,8 @@ if __name__ == "__main__":
                          help="compile a file prefix inspector using ContentResolver streams")
     samples.add_argument("--attach", action="store_const", dest="example", const="attach",
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
+    samples.add_argument("--catalog", action="store_const", dest="example", const="catalog",
+                         help="compile a PackageManager visibility example")
     samples.add_argument("--preview", action="store_const", dest="example", const="preview",
                          help="compile an ImageView and BitmapFactory picker example")
     samples.add_argument("--pad", action="store_const", dest="example", const="pad",

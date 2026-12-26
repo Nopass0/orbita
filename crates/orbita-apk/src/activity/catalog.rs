@@ -1,0 +1,147 @@
+//! Package visibility is an explicit one-launch disclosure. DEX has no
+//! access to archives, signatures, paths, filesystem APIs or other profiles.
+use super::*;
+use crate::dex::{CatalogOp, Member};
+use crate::{Info, MAX_INSTALLED, Package, valid_id};
+
+/// Minimal public metadata. The owning profile constructs each record from
+/// a verified location, with the exact package ID bound to the file name.
+pub struct VisiblePackage {
+    id: String,
+    label: String,
+    version: String,
+    code: u32,
+}
+
+impl VisiblePackage {
+    /// Extract only these fields, dropping all other manifest and DEX information.
+    pub fn from_info(info: &Info) -> Result<Self> {
+        if !valid_id(&info.id) {
+            return Err(Error::Changed);
+        }
+        let copy = |s: &str| {
+            if s.len() > 1024 || s.chars().any(char::is_control) {
+                Err(Error::Limit)
+            } else {
+                Ok(String::from(s))
+            }
+        };
+        Ok(Self {
+            id: info.id.clone(),
+            label: copy(if info.label.is_empty() {
+                &info.id
+            } else {
+                &info.label
+            })?,
+            version: copy(&info.version)?,
+            code: info.version_code,
+        })
+    }
+}
+
+impl Package {
+    /// Ask only for an app that both declares QUERY_ALL_PACKAGES and
+    /// actually references getInstalledPackages in its validated program.
+    pub fn requests_installed_packages(&self) -> bool {
+        !self.share_only()
+            && self
+                .info
+                .permissions
+                .iter()
+                .any(|s| s == "android.permission.QUERY_ALL_PACKAGES")
+            && self.program.as_ref().is_ok_and(|p| {
+                p.methods.iter().flatten().any(|m| {
+                    m.ops.iter().any(|op| {
+                        matches!(
+                            op,
+                            Op::Invoke {
+                                target: Call::Catalog(CatalogOp::Installed),
+                                ..
+                            }
+                        )
+                    })
+                })
+            })
+    }
+
+    /// The trusted shell may add one bounded snapshot after consent.
+    /// Empty input never asks the system for the installed list.
+    pub fn launch_with_catalog(
+        mut self,
+        prefs: Preferences,
+        mut others: Vec<VisiblePackage>,
+    ) -> Result<Activity> {
+        if !others.is_empty() && !self.requests_installed_packages() {
+            return Err(Error::Framework);
+        }
+        if others.len() >= MAX_INSTALLED {
+            return Err(Error::Limit);
+        }
+        others.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        if others.windows(2).any(|w| w[0].id == w[1].id)
+            || others.iter().any(|v| v.id == self.info.id)
+        {
+            return Err(Error::Changed);
+        }
+        if !others.is_empty() {
+            self.program.as_mut().map_err(|e| *e)?.catalog = others;
+        }
+        self.launch_with(prefs)
+    }
+}
+
+impl State {
+    fn public_text(&mut self, b: &mut Budget, value: &str) -> Result<Value> {
+        b.charge(value.len())?;
+        self.keep_text(value, &mut b.live)
+    }
+
+    pub(super) fn catalog_call(
+        &mut self,
+        p: &Program,
+        op: CatalogOp,
+        params: &[Value],
+        b: &mut Budget,
+    ) -> Result<Value> {
+        use CatalogOp::*;
+        use Value::{
+            ApplicationInfo as App, InstalledPackages as List, Int, PackageManager as Pm, This,
+        };
+        Ok(match (op, params) {
+            (Manager, [This]) => Pm,
+            (Installed, [Pm, Int(0)]) if !p.catalog.is_empty() => List,
+            (Size, [List]) => Int(p.catalog.len() as i32),
+            (At, [List, Int(index)]) if *index >= 0 && (*index as usize) < p.catalog.len() => {
+                Value::PackageInfo(*index as u8)
+            }
+            (Label, [Pm, App(i)]) | (LoadLabel, [App(i), Pm]) => {
+                self.public_text(b, &p.catalog.get(usize::from(*i)).ok_or(Bad)?.label)?
+            }
+            // APKs cannot initiate a PackageInstaller session in this profile.
+            (CanInstall, [Pm]) => Int(0),
+            _ => return Err(Error::Framework),
+        })
+    }
+
+    pub(super) fn package_field(
+        &mut self,
+        p: &Program,
+        actor: Value,
+        member: Member,
+        b: &mut Budget,
+    ) -> Result<Value> {
+        let index = match (actor, member) {
+            (Value::ApplicationInfo(i), Member::AppId) => i,
+            (Value::PackageInfo(i), m) if m != Member::AppId => i,
+            _ => return Err(Bad),
+        };
+        let row = p.catalog.get(usize::from(index)).ok_or(Bad)?;
+        match member {
+            Member::Id | Member::AppId => self.public_text(b, &row.id),
+            Member::Application => Ok(Value::ApplicationInfo(index)),
+            Member::Version if row.version.is_empty() => Ok(Value::Int(0)),
+            Member::Version => self.public_text(b, &row.version),
+            Member::Code => Ok(Value::Int(row.code as i32)),
+        }
+    }
+}

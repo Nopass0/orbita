@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-catalog"></a>
+
+### Результат в гостевой системе
+
+| Системный запрос | Собственная запись | Второй установленный APK |
+| --- | --- | --- |
+| [![Согласие](media/orbita-dec26-69-apk-catalog-permission.webp)](media/orbita-dec26-69-apk-catalog-permission.webp) | [![Catalog](media/orbita-dec26-69-apk-catalog-owner.webp)](media/orbita-dec26-69-apk-catalog-owner.webp) | [![Hello World Self-Aware](media/orbita-dec26-69-apk-catalog-other.webp)](media/orbita-dec26-69-apk-catalog-other.webp) |
+
+26 декабря 2026 года на телефоне 69n в QEMU x86-64 после
+подтверждения Catalog увидел две записи. Кнопка переключила
+`dev.orbita.catalog` версии 1.0 на `com.appliberated.helloworldselfaware`
+версии 1.1.0 и обратно. Для второго приложения в этом прогоне
+вместо локализованного названия выведен ID. Сценарий сравнил байты
+установленных APK с исходными файлами и проверил, что браузер
+выполнил единственный запрос `/catalog.apk`. Получен
+`X86_64_APK_PACKAGE_MANAGER_PASS`.
+
 <a id="dec26-webm"></a>
 
 ### WebM по прямой ссылке в интернете
