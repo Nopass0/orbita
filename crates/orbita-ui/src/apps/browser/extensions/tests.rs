@@ -18,6 +18,10 @@ fn zip_is_bounded_and_crc_checked_and_rejects_damaged_central_directory() {
         assert!(Addon::read(&damaged).is_err(), "{i}");
     }
     assert_eq!(Addon::read(&alloc::vec![0;ZIP_LIMIT+1]), Err(Error::Full));
+    // A previously downloaded ZIP may carry a version suffix and a
+    // collision number. Keep it selectable under the original leaf.
+    assert!(safe_candidate(&format!("{}+b (10).zip", "x".repeat(104))));
+    assert!(!safe_candidate(&format!("{}.zip", "x".repeat(125))));
     for file in [
         "a.zip/../a.zip",
         ".user.zip",
@@ -159,7 +163,7 @@ fn review_is_explicit_and_cancel_safe_for_touch_and_mouse() {
             Err(Problem::Binary)
         );
         let path = tab.save(port).unwrap();
-        assert!(path.ends_with(".zip"));
+        assert_eq!(path, format!("{DOWNLOADS}/style.zip"));
         tab.navigate("orbita:extensions", port);
         let mut ui = Ui::new();
         ui.touch = width < 400;
@@ -201,8 +205,10 @@ fn review_is_explicit_and_cancel_safe_for_touch_and_mouse() {
         };
         for confirm in [false, true] {
             click(&mut tab, x, head);
-            assert!(tab.manager_mut().picking.is_some(), "{width}");
-            click(&mut tab, 92., base + 22.);
+            // Other ZIPs, including backup.zip, can sort before the saved file.
+            let names = tab.manager_mut().picking.as_ref().unwrap();
+            let index = names.iter().position(|file| file == "style.zip").unwrap();
+            click(&mut tab, 92., base + 22. + 72. * index as f32);
             assert!(tab.manager_mut().review.is_some());
             assert!(tab.extensions.list.is_empty());
             if !confirm {

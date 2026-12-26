@@ -31,13 +31,13 @@ enum Change {
 }
 
 fn safe_candidate(name: &str) -> bool {
-    name.len() <= 96
+    name.len() <= 128
         && name.to_ascii_lowercase().ends_with(".zip")
         && !name.starts_with('.')
         && !name.contains("..")
         && name
             .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '(' | ')'))
+            .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '.' | '_' | '-' | '+' | '(' | ')'))
 }
 
 fn candidates(sys: &mut dyn SystemPort) -> Result<Vec<String>, Error> {
