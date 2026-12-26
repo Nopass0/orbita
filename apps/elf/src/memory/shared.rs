@@ -11,6 +11,9 @@ pub(super) struct Shared {
     // extent is checked once and the relation survives splitting an area.
     bias: u64,
     pub(super) writable: bool,
+    // An alias imported after exec must not later gain extra permissions
+    // via mprotect or a second alias of the same shared pages.
+    pub(super) ceiling: u32,
 }
 
 impl Memory {
@@ -43,14 +46,23 @@ impl Memory {
     /// Mark a fresh mapping shared and give any parts that overlap an
     /// existing mapping of the same inode the same underlying frames.
     /// On failure the caller discards the entire fresh mapping.
-    pub(crate) fn share(
+    #[cfg(test)]
+    fn share(&mut self, at: u64, len: u64, inode: u64, offset: u64, writable: bool) -> Result<()> {
+        self.share_with(at, len, inode, offset, writable, std::iter::empty())
+    }
+
+    pub(crate) fn share_with<'p>(
         &mut self,
         at: u64,
         len: u64,
         inode: u64,
         offset: u64,
         writable: bool,
+        parked: impl Iterator<Item = &'p Self> + Clone,
     ) -> Result<()> {
+        if self.parked != 0 {
+            return Err(EINVAL);
+        }
         let end = extent(at, len)?;
         if at < MAP_BASE || offset % PAGE != 0 || len % PAGE != 0 {
             return Err(EINVAL);
@@ -59,7 +71,10 @@ impl Memory {
         self.checked(at, len, 0).map_err(|_| ENOMEM)?;
         let first = self.split(at);
         let last = self.split(end);
+        let mut requested = 0;
+        let mut ceiling = 7;
         for a in &self.areas[first..last] {
+            requested |= a.prot;
             if a.shared.is_some() || a.anonymous || !a.backed {
                 return Err(EINVAL);
             }
@@ -79,7 +94,11 @@ impl Memory {
                     let start = a.lo.wrapping_add(shared.bias);
                     let stop = a.hi.wrapping_add(shared.bias);
                     if start <= cursor && cursor < stop {
-                        source = Some(a.lo + (cursor - start));
+                        if requested & !shared.ceiling != 0 {
+                            return Err(13);
+                        }
+                        ceiling &= shared.ceiling;
+                        source = Some((None, a.lo + (cursor - start)));
                         next = limit.min(stop);
                         break;
                     }
@@ -87,8 +106,43 @@ impl Memory {
                         next = next.min(start);
                     }
                 }
-                if let Some(source) = source {
-                    self.alias(source, at + (cursor - offset), next - cursor)?;
+                // Reopening an inherited descriptor after exec replaces all
+                // old mappings. The backing can still be live in another
+                // stopped branch. Never use its address without both an
+                // inode match and overlap in file offsets.
+                if source.is_none() {
+                    let mut denied = false;
+                    'branches: for peer in parked.clone() {
+                        if peer.parked == 0 {
+                            return Err(EINVAL);
+                        }
+                        for area in &peer.areas {
+                            let Some(shared) = area.shared.filter(|s| s.inode == inode) else {
+                                continue;
+                            };
+                            let start = area.lo.wrapping_add(shared.bias);
+                            let stop = area.hi.wrapping_add(shared.bias);
+                            if start > cursor {
+                                next = next.min(start);
+                            } else if cursor < stop {
+                                let allowed = area.prot & shared.ceiling & 3;
+                                if !area.backed || requested == 0 || requested & !allowed != 0 {
+                                    denied = true;
+                                    continue;
+                                }
+                                ceiling &= allowed;
+                                source = Some((Some(peer), area.lo + (cursor - start)));
+                                next = next.min(stop);
+                                break 'branches;
+                            }
+                        }
+                    }
+                    if denied && source.is_none() {
+                        return Err(13);
+                    }
+                }
+                if let Some((peer, source)) = source {
+                    self.alias(peer, source, at + (cursor - offset), next - cursor)?;
                 }
                 cursor = next;
             }
@@ -98,13 +152,14 @@ impl Memory {
                 inode,
                 bias: offset.wrapping_sub(at),
                 writable,
+                ceiling,
             });
         }
         self.merge(first, last);
         Ok(())
     }
 
-    fn alias(&mut self, source: u64, target: u64, length: u64) -> Result<()> {
+    fn alias(&mut self, peer: Option<&Self>, source: u64, target: u64, length: u64) -> Result<()> {
         let mut copied = 0;
         while copied < length {
             let len = (length - copied).min(MAP_CHUNK);
@@ -113,13 +168,27 @@ impl Memory {
             // Both addresses are checked committed guest pages, disjoint
             // from native allocations, and no Rust borrow enters them.
             if !unsafe {
-                orbita_sdk::context::alias_range(0, source + copied, target + copied, len)
+                if let Some(other) = peer {
+                    orbita_sdk::context::alias_from(
+                        other.parked,
+                        source + copied,
+                        target + copied,
+                        len,
+                    )
+                } else {
+                    orbita_sdk::context::alias_range(0, source + copied, target + copied, len)
+                }
             } {
                 return Err(ENOMEM);
             }
             #[cfg(not(target_os = "orbita"))]
             for i in (copied..copied + len).step_by(PAGE as usize) {
-                let original = self.pages.get(&(source + i)).ok_or(ENOMEM)?.clone();
+                let original = peer
+                    .unwrap_or(self)
+                    .pages
+                    .get(&(source + i))
+                    .ok_or(ENOMEM)?
+                    .clone();
                 *self.pages.get_mut(&(target + i)).ok_or(ENOMEM)? = original;
             }
             copied += len;
@@ -175,6 +244,48 @@ mod tests {
         assert_eq!(parent.read(a, 1).unwrap(), [41]);
         assert_eq!(parent.read(a + 2 * PAGE, 1).unwrap(), [42]);
         assert_eq!(parent.read(a + 3 * PAGE, 1).unwrap(), [0]);
+    }
+
+    #[test]
+    fn imports_require_a_shared_file_match_and_never_upgrade_parked_pages() {
+        let mut owner = Memory::default();
+        let source = owner.allocate(3 * PAGE, PAGE, 3).unwrap();
+        owner.share(source, PAGE, 7, PAGE, true).unwrap();
+        owner.share(source + PAGE, PAGE, 0, 0, true).unwrap();
+        owner.write(source, b"s").unwrap();
+        owner.write(source + PAGE, b"a").unwrap();
+        owner.write(source + 2 * PAGE, b"p").unwrap();
+        owner.protect(source, PAGE, 1).unwrap();
+        let parked = owner.fork(1).unwrap();
+        let mut guest = Memory::default();
+        let target = guest.allocate(PAGE, PAGE, 3).unwrap();
+        assert_eq!(
+            guest.share_with(target, PAGE, 7, PAGE, true, [&owner].into_iter()),
+            Err(EINVAL)
+        );
+        assert_eq!(
+            guest.share_with(target, PAGE, 7, PAGE, true, [&parked].into_iter()),
+            Err(13)
+        );
+        assert_eq!(guest.read(target, 1).unwrap(), [0]);
+        guest.protect(target, PAGE, 1).unwrap();
+        guest
+            .share_with(target, PAGE, 7, PAGE, true, [&parked].into_iter())
+            .unwrap();
+        assert_eq!(guest.read(target, 1).unwrap(), b"s");
+        assert_eq!(guest.protect(target, PAGE, 3), Err(13));
+        let new = guest.allocate(PAGE, PAGE, 3).unwrap();
+        assert_eq!(guest.share(new, PAGE, 7, PAGE, true), Err(13));
+        for (inode, offset) in [(8, PAGE), (7, 0), (0, 0)] {
+            let at = guest.allocate(PAGE, PAGE, 3).unwrap();
+            guest
+                .share_with(at, PAGE, inode, offset, true, [&parked].into_iter())
+                .unwrap();
+            assert_eq!(guest.read(at, 1).unwrap(), [0]);
+        }
+        drop(parked);
+        drop(owner);
+        assert_eq!(guest.read(target, 1).unwrap(), b"s");
     }
 
     #[test]

@@ -384,11 +384,13 @@ impl Memory {
         } else {
             self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
         }
-        if prot & 2 != 0
-            && self.areas[self.first(at)..]
-                .iter()
-                .take_while(|area| area.lo < end)
-                .any(|area| area.shared.is_some_and(|s| !s.writable))
+        if self.areas[self.first(at)..]
+            .iter()
+            .take_while(|area| area.lo < end)
+            .any(|area| {
+                area.shared
+                    .is_some_and(|s| prot & !s.ceiling != 0 || (prot & 2 != 0 && !s.writable))
+            })
         {
             return Err(13);
         }

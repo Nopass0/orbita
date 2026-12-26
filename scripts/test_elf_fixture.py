@@ -52,6 +52,18 @@ class PortableFixture(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner["verify"](suite, bad)
 
+    def test_memory_requires_a_live_page_after_the_child_execs(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        marks = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                 "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                 *runner["REQUIRED"]["memory"]]
+        good = "\n".join(marks).replace("elapsed_us \n", "elapsed_us 1\n")
+        runner["verify"]("memory", good)
+        for result in ("shared mmap remap after exec verified", "shared mmap aliases and fork verified",
+                       "fallocate reserve and zero extension verified"):
+            with self.assertRaises(ValueError):
+                runner["verify"]("memory", good.replace(result, ""))
+
     def test_bootstrap_has_no_prepared_compiler_or_library(self):
         for name in ("bootstrap", "node-online", "bun-online"):
             profiles, commands = fixture["script"](name)

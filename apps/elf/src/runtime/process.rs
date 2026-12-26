@@ -223,6 +223,10 @@ impl Family {
     pub(super) fn count(&self) -> usize {
         self.queue.len()
     }
+    pub(super) fn parked_memory(&self) -> impl Iterator<Item = &Memory> + Clone {
+        self.queue.iter().map(|branch| &branch.vm)
+    }
+
     fn slot(&self) -> Result<u32> {
         (1..EXEC_SLOT)
             .find(|slot| self.queue.iter().all(|b| b.vm.slot() != *slot))
@@ -617,6 +621,49 @@ mod tests {
         assert_eq!((r.rax, m.family.count()), (id, 0));
         assert_eq!(m.vm.word(p + 8), Ok(33 << 8));
         assert_eq!(m.wait4([id, 0, 0, 0, 0, 0]), Err(10));
+    }
+
+    #[test]
+    fn remapping_an_inherited_file_after_exec_shares_live_pages_and_retains_fd_access() {
+        const PAGE: u64 = 4096;
+        let mut store = Store::new();
+        store.insert("/bin/tool", sample());
+        store.insert("/home/buffer", vec![0; 12288]);
+        let mut m = Machine::new(&mut store, false);
+        let p = m.vm.allocate(PAGE, PAGE, 3).unwrap();
+        m.vm.write(p, b"/bin/tool\0buffer\0").unwrap();
+        let rw = m.files(2, [p + 10, 2, 0, 0, 0, 0]).unwrap();
+        let ro = m.files(2, [p + 10, 0, 0, 0, 0, 0]).unwrap();
+        let parent = m.mmap([0, PAGE, 3, 1, rw, PAGE]).unwrap();
+        m.vm.put(parent + 8, 42).unwrap();
+        let mut regs = Registers::default();
+        let id = m.fork_process(&regs, [SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
+        regs.rax = id;
+        m.rotate(&mut regs, false).unwrap();
+        m.execve(&mut regs, p, 0, 0).unwrap();
+        assert_eq!(m.mmap([0, PAGE, 3, 1, ro, PAGE]), Err(13));
+        let child = m.mmap([0, 3 * PAGE, 3, 1, rw, 0]).unwrap();
+        assert_ne!(parent, child + PAGE);
+        assert_eq!(m.vm.word(child + PAGE + 8), Ok(42));
+        assert_eq!(m.vm.word(child + 8), Ok(0));
+        assert_eq!(m.vm.word(child + 2 * PAGE + 8), Ok(0));
+        let private = m.mmap([0, PAGE, 3, 2, ro, PAGE]).unwrap();
+        m.vm.put(private + 8, 123).unwrap();
+        assert_eq!(m.vm.word(child + PAGE + 8), Ok(42));
+        let read_only = m.mmap([0, PAGE, 1, 1, ro, PAGE]).unwrap();
+        assert_eq!(m.vm.protect(read_only, PAGE, 3), Err(13));
+        assert_eq!(m.vm.protect(child + PAGE, PAGE, 7), Err(13));
+        m.files(3, [rw, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.put(child + PAGE + 8, 64).unwrap();
+        assert_eq!(m.vm.word(read_only + 8), Ok(64));
+        m.rotate(&mut regs, true).unwrap();
+        assert_eq!(m.family.pid(), 1);
+        assert_eq!(m.vm.word(parent + 8), Ok(64));
+        m.vm.put(parent + 8, 71).unwrap();
+        m.vm.release(parent, PAGE).unwrap();
+        m.rotate(&mut regs, true).unwrap();
+        assert_eq!(m.vm.word(child + PAGE + 8), Ok(71));
+        assert_eq!(m.vm.word(private + 8), Ok(123));
     }
 
     #[test]

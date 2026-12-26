@@ -294,7 +294,14 @@ impl<'a> Machine<'a> {
             self.vm.protect(at, len, prot)?;
         }
         if let Some((inode, writable)) = shared
-            && let Err(error) = self.vm.share(at, len, inode, offset, writable)
+            && let Err(error) = self.vm.share_with(
+                at,
+                len,
+                inode,
+                offset,
+                writable,
+                self.family.parked_memory(),
+            )
         {
             self.vm.release(at, len)?;
             return Err(error);

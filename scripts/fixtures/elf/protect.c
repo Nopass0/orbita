@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -98,7 +99,54 @@ static int alias_test(void) {
     return 0;
 }
 
-int main(void) {
+/* The old child address space is destroyed by exec. A repeated mmap of
+ * the descriptor must still see the parent's live page at the same file
+ * offset. Neither branch calls msync. No pathname survives the unlink. */
+enum { DATA = 33, READER = 34 };
+
+static int import_test(void) {
+    int rw = PROT_READ | PROT_WRITE;
+    if (mmap(NULL, PAGE, rw, MAP_SHARED, READER, PAGE) != MAP_FAILED ||
+        errno != EACCES) return 51;
+    volatile unsigned char *span = mmap(NULL, 3 * PAGE, rw, MAP_SHARED, DATA, 0);
+    if (span == MAP_FAILED || close(DATA) || close(READER)) return 52;
+    if (span[0] || span[PAGE] != 42 || span[2 * PAGE]) return 53;
+    span[PAGE] = 73;
+    span[2 * PAGE - 1] = 86;
+    return munmap((void *)span, 3 * PAGE) ? 54 : 0;
+}
+
+static int reopen_test(void) {
+    const char *path = "/tmp/reopen-test";
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0 || ftruncate(fd, 3 * PAGE) || dup2(fd, DATA) < 0 || close(fd)) return 55;
+    fd = open(path, O_RDONLY);
+    if (fd < 0 || dup2(fd, READER) < 0 || close(fd) || unlink(path)) return 56;
+    volatile unsigned char *page = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                        MAP_SHARED, DATA, PAGE);
+    if (page == MAP_FAILED) return 57;
+    page[0] = 42;
+    pid_t pid = fork();
+    if (pid < 0) return 58;
+    if (!pid) {
+#ifdef __TINYC__
+        execl("/usr/bin/tcc", "tcc", "-run", "/tmp/protect.c", "child", (char *)NULL);
+#else
+        execl("/home/protect", "protect", "child", (char *)NULL);
+#endif
+        _exit(59);
+    }
+    int status;
+    if (close(DATA) || close(READER) || waitpid(pid, &status, 0) != pid ||
+        !WIFEXITED(status)) return 60;
+    if (WEXITSTATUS(status)) return WEXITSTATUS(status);
+    if (page[0] != 73 || page[PAGE - 1] != 86 || munmap((void *)page, PAGE)) return 61;
+    puts("shared mmap remap after exec verified");
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "child")) return import_test();
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
     int rw = PROT_READ | PROT_WRITE;
     char *area = mmap(NULL, 2 * BLOCK, PROT_NONE, flags, -1, 0);
@@ -136,5 +184,6 @@ int main(void) {
     puts("mprotect boundary and hole verified");
     int rc = alias_test();
     if (!rc) rc = sync_test();
-    return rc ? rc : allocate_test();
+    if (!rc) rc = allocate_test();
+    return rc ? rc : reopen_test();
 }
