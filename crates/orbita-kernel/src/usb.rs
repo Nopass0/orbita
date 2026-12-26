@@ -32,7 +32,8 @@ fn delay(seconds: f64) {
 #[derive(Default)]
 pub(crate) struct Input {
     pub keys: Vec<u8>,
-    pub mouse: bool,
+    /// Active HID mouse interfaces in this poll, including idle mice.
+    pub mice: usize,
     pub buttons: u8,
     pub dx: i32,
     pub dy: i32,

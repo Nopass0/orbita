@@ -25,6 +25,11 @@ static EJECT: AtomicBool = AtomicBool::new(false);
 /// Copy the firmware path and deployment marker before ExitBootServices.
 /// No firmware handles, file allocations, or runtime callbacks survive.
 pub(crate) fn identify() {
+    // Strict mode must not even read the portable profile marker.
+    if cfg!(feature = "live-usb-ram-only") {
+        println!("usb: RAM-only build, portable profile disabled");
+        return;
+    }
     match boot_device() {
         Ok(id) => {
             println!(
@@ -171,6 +176,11 @@ pub(crate) struct Session {
 
 impl Session {
     fn open(fs: &mut MemoryVolume, desktop: &mut Desktop) -> Result<Self> {
+        // Independent guard: even an unexpected cached identity cannot open
+        // a disk or construct a writable Store in the strict profile.
+        if cfg!(feature = "live-usb-ram-only") {
+            return Err("strict RAM-only build");
+        }
         let id = ID.lock().take().ok_or("missing firmware identity")?;
         // Never guess between two storage devices, even if both are Orbita clones.
         if usb::disks() != 1 {

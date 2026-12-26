@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "encoding.c"
+#include "web_random.h"
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 static const uint8_t bootstrap[] = {
@@ -27,6 +28,20 @@ static size_t result_len;
 static char script_url[URL_MAX_BYTES + 1] = "page.js";
 
 #define WEB(name) __attribute__((import_module("orbita"), import_name(#name)))
+WEB(web_random) int secure_random(uint8_t *dst, size_t length);
+
+static size_t random_budget;
+
+static int request_random(void *unused, uint8_t *dst, size_t length) {
+    (void)unused;
+    return secure_random(dst, length);
+}
+
+static JSValue web_random(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    (void)self;
+    return fill_random_view(ctx, argc, argv, &random_budget, request_random, NULL);
+}
+
 WEB(resolve) int resolve_module(const char *base, int base_len,
                               const char *name, int name_len,
                               char *dst, int capacity);
@@ -209,6 +224,7 @@ static int copy_value(JSValue value, int status) {
 
 EXPORT(evaluate)
 int evaluate(uint32_t length, int mode) {
+    random_budget = WEB_RANDOM_BUDGET;
     if (length > CAPACITY)
         return -1;
     if (!runtime) {
@@ -246,6 +262,9 @@ int evaluate(uint32_t length, int mode) {
         if (installed >= 0)
             installed = JS_DefinePropertyValueStr(context, global, "__orbitaStyle",
                 JS_NewCFunction(context, probe_style, "styleTest", 5), JS_PROP_CONFIGURABLE);
+        if (installed >= 0)
+            installed = JS_DefinePropertyValueStr(context, global, "__orbitaRandom",
+                JS_NewCFunction(context, web_random, "randomBytes", 1), JS_PROP_CONFIGURABLE);
         if (installed >= 0)
             installed = JS_DefinePropertyValueStr(context, global, "__orbitaCodec",
                 JS_NewCFunction(context, web_codec, "webCodec", 2), JS_PROP_CONFIGURABLE);

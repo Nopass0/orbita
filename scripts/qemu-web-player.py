@@ -71,7 +71,7 @@ class PlayerSite(web["Site"]):
         self.wfile.write(b"." * remaining)
 
 
-def sources(mse=None, pip=False):
+def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
     fixtures = web["TEST_SITE"]
     paths = {
         "/": ("text/html; charset=utf-8", fixtures / "player.html"),
@@ -128,15 +128,21 @@ def sources(mse=None, pip=False):
             html = html.replace(b'data-tracks=', attrs + b' data-tracks=')
         data["/"] = (mime, html.replace(b"muxed", mse.encode()))
         data["/studio-buffering"] = ("text/plain", b"." * 256)
-    if pip:
-        # Keep the optional integration as its own deferred script. User
-        # activation and the player must be shared across classic scripts.
+    # Each optional integration runs in its own deferred classic script
+    # against the same player. No extra MP4 load or synthetic activation.
+    if frames and not preserve_pitch:
         mime, html = data["/"]
-        data["/"] = (mime, html.replace(
-            b"</head>", b'  <script src="/picture.js" defer></script>\n</head>', 1
-        ))
-        data["/picture.js"] = ("text/javascript", (fixtures / "picture.js").read_bytes())
-        for state in ("floating", "inline"):
+        data["/"] = (mime, html.replace(b"<video ", b"<video data-resample ", 1))
+    probes = [(pip, "picture.js", ("floating", "inline")),
+              (frames, "frames.js", ("frame", "rate"))]
+    for enabled, name, states in probes:
+        if not enabled:
+            continue
+        mime, html = data["/"]
+        probe = f'  <script src="/{name}" defer></script>\n</head>'.encode()
+        data["/"] = (mime, html.replace(b"</head>", probe, 1))
+        data["/" + name] = ("text/javascript", (fixtures / name).read_bytes())
+        for state in states:
             data["/studio-" + state] = ("text/plain", b"ack")
     for step in ("ready", "sound", "seek", "playing", "ended"):
         data["/studio-" + step] = ("text/plain", b"ack")
@@ -278,6 +284,10 @@ def exercise(qmp, out, root, reader, server, mobile):
     video["verify_frame"](active, locate(active), 0)
     press(active, (52, 89, 140))
     wait("seek")
+    if server.frames:
+        wait("rate")
+        wait("frame")
+        print("verified 1.25x ratechange, submitted frame at 1.0s and zero drops across seek", flush=True)
     second = shot("seek")
     video["verify_frame"](second, locate(second), 6)
     wav = root / "guest.wav"
@@ -287,7 +297,15 @@ def exercise(qmp, out, root, reader, server, mobile):
     wait("ended")
     last = shot("ended")
     video["verify_frame"](last, locate(last), 11)
-    windows = video["audio_windows"](wav, start)
+    # In the second half of this clip 20 ms contains 8–9 positive
+    # crossings, or 10–11 when played at 1.25x with resampling only.
+    # Disjoint gates and a majority check keep one mode from passing
+    # by finding a handful of matching windows in the other mode.
+    crossings = (7, 10)
+    if server.frames:
+        crossings = (7, 9) if server.preserve_pitch else (10, 12)
+        print(f"checking preservesPitch={server.preserve_pitch}, crossings {crossings}", flush=True)
+    windows = video["audio_windows"](wav, start, crossings=crossings, require_majority=server.frames)
     if windows < 3:
         raise RuntimeError(f"missing decoded samples in AC97 capture ({windows} audible windows)")
     if mobile:
@@ -312,14 +330,23 @@ def main():
     parser.add_argument("--phone", action="store_true", help="tilt a phone through portrait and landscape")
     parser.add_argument("--pip", action="store_true",
                         help="verify the embedded picture detaches before normal playback")
+    parser.add_argument("--frames", action="store_true",
+                        help="check frame callback, playback quality and quarter-step speed after seeking")
+    parser.add_argument("--no-preserve-pitch", action="store_false", dest="preserve_pitch",
+                        help="with --frames, opt out of pitch correction in the page")
     parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "webm", "webm-paired"),
                         help="append fMP4 or WebM through MediaSource with one or two SourceBuffers")
     args = parser.parse_args()
+    if not args.preserve_pitch and not args.frames:
+        parser.error("--no-preserve-pitch requires --frames")
     audio = ["-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
              "-device", "AC97,audiodev=sink"]
     with ThreadingHTTPServer(("127.0.0.1", 0), PlayerSite) as server:
-        server.sources, server.seen, server.posts = sources(args.mse, args.pip), [], {}
+        server.sources = sources(args.mse, args.pip, args.frames, args.preserve_pitch)
+        server.seen, server.posts = [], {}
+        server.preserve_pitch = args.preserve_pitch
         server.pip = args.pip
+        server.frames = args.frames
         server.mse = args.mse
         server.release = threading.Event()
         server.expired = threading.Event()

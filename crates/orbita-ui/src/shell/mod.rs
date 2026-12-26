@@ -808,6 +808,9 @@ impl Desktop {
         let now = self.ui.now;
         self.ui.anims.start(win_key(id, 1), 0.0, 1.0, self.design.window_open, Ease::Out, now);
         self.focus(id);
+        if owner.is_none() && kind == AppKind::Terminal {
+            self.sys.terminal_window(id, true);
+        }
         id
     }
 
@@ -1254,8 +1257,10 @@ impl Desktop {
             let screen=self.ui.monitor_at(w.rect.center());
             self.ui.layer(51_000,screen);
             self.ui.push_clip(screen,0.);
+            let first = self.requests.len();
             w.app.ui(&mut AppCx{ui:&mut self.ui,settings:&mut self.settings,stats:&self.stats,
                 sys:self.sys.as_mut(),requests:&mut self.requests,focused:true,wid:win_key(w.id,0)},screen);
+            scope_window_requests(&mut self.requests[first..], w);
             self.ui.pop_clip();
         }
         if let Some(frame) = picture { self.draw_picture(frame); }
@@ -1319,6 +1324,7 @@ impl Desktop {
                         self.close(f);
                     }
                 }
+                Request::CloseWindow(id) => self.close(id),
                 Request::ShellDesign(action) => self.shell_design(action),
                 Request::AppDesign(kind, action) => self.app_design(kind, action),
                 Request::SettingsDesign(action) => self.settings_design(action),
@@ -1413,6 +1419,9 @@ impl Desktop {
             let saving = w.app.photos().is_some_and(|p| p.saving());
             let keep = saving || !(w.closing && anims.finished(win_key(w.id, 1), now));
             if !keep {
+                if w.owner.is_none() && matches!(w.app, App::Terminal(_)) {
+                    self.sys.terminal_window(w.id, false);
+                }
                 gone.push(w.id);
             }
             keep
@@ -1975,11 +1984,7 @@ impl Desktop {
                 ui.keys_taken = keys_taken;
             }
         }
-        for request in &mut requests[first..] {
-            if let Request::Notify(notice) = request {
-                notice.sender = Some(self.windows[idx].app.kind());
-            }
-        }
+        scope_window_requests(&mut requests[first..], &self.windows[idx]);
         self.requests = requests;
         if !self.windows[idx].minimized && !self.windows[idx].closing {
             self.windows[idx].dock_source(dock_box, dock_start..self.ui.p.instance_count());
@@ -2184,6 +2189,18 @@ impl Desktop {
             _ => return None,
         };
         Some(alloc::vec![out])
+    }
+}
+
+// A delayed save reply can be handled in a background window. Preserve the
+// requesting window even if another request changes focus before dispatch.
+fn scope_window_requests(requests: &mut [Request], window: &Window) {
+    for request in requests {
+        match request {
+            Request::CloseSelf => *request = Request::CloseWindow(window.id),
+            Request::Notify(notice) => notice.sender = Some(window.app.kind()),
+            _ => {}
+        }
     }
 }
 

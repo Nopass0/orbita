@@ -1,7 +1,11 @@
 """Portable tests of the host tool policy used by the Rust std packager."""
 from pathlib import Path
+import platform
 import runpy
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock
@@ -16,7 +20,7 @@ class ApplicationEnvTests(unittest.TestCase):
         parent = {"RUSTFLAGS": "-D warnings"}
         env = TOOLS["application_env"](parent, "lib")
         self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"),
-                         ["-D", "warnings", "--cfg", 'getrandom_backend="rdrand"'])
+                         ["-D", "warnings", "--cfg", 'getrandom_backend="custom"'])
         self.assertEqual(parent, {"RUSTFLAGS": "-D warnings"})
 
     def test_encoded_flags_take_priority_and_keep_argument_boundaries(self):
@@ -24,11 +28,50 @@ class ApplicationEnvTests(unittest.TestCase):
         env = TOOLS["application_env"]({"CARGO_ENCODED_RUSTFLAGS": flags, "RUSTFLAGS": "-A warnings"}, "lib")
         self.assertEqual(env["CARGO_ENCODED_RUSTFLAGS"], flags)
 
+    def test_browser_and_elf_always_require_the_sdk_provider(self):
+        # Launching by absolute path from another directory also works.
+        settings = TOOLS["application_env"]({}, "lib", require_kernel_rng=True)
+        self.assertEqual(settings["CARGO_ENCODED_RUSTFLAGS"].split("\x1f"),
+                         ["--cfg", 'getrandom_backend="custom"'])
+        for flags in ('--cfg=getrandom_backend="rdrand"', '--cfg getrandom_backend="rdrand"'):
+            with self.assertRaisesRegex(ValueError, "kernel getrandom"):
+                TOOLS["application_env"]({"RUSTFLAGS": flags}, "lib", require_kernel_rng=True)
+
     def test_use_project_config_in_normal_builds(self):
         self.assertNotIn("CARGO_ENCODED_RUSTFLAGS", TOOLS["application_env"]({}, "lib"))
 
 
 class LayoutTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux" and platform.machine() == "x86_64"
+                         and all(shutil.which(tool) for tool in ("cc", "ld", "nm")),
+                         "requires x86-64 ELF tools")
+    def test_cached_runtime_stays_outside_preemptible_code(self):
+        with tempfile.TemporaryDirectory(prefix="std fixture ") as tmp:
+            root = Path(tmp)
+            cc = [shutil.which("cc"), "-ffreestanding", "-ffunction-sections", "-c"]
+            sdk = root / "runtime.c"
+            sdk.write_text("void orb_thread_quantum(void) {}\n"
+                           "void orb_switch(void) {}\nvoid thrd_yield(void) {}\n")
+            objects = TOOLS["runtime_objects"](root, cc, [sdk], [])
+            self.assertEqual(objects, TOOLS["runtime_objects"](root, cc, [sdk], []))
+            app = root / "app.c"
+            app.write_text("void orb_main(void) {}\n")
+            subprocess.run([*cc, app, "-o", root / "app.o"], check=True)
+            elf = root / "app.elf"
+            link = ["ld", "-T", TOOLS["PORT"] / "app.ld", "-o", elf, root / "app.o"]
+            subprocess.run([*link, *objects], check=True)
+            symbols = {name: int(value, 16) for value, _, name in
+                       (row.split() for row in subprocess.check_output(["nm", elf], text=True).splitlines())}
+            begin, end = symbols["__orb_preempt_start"], symbols["__orb_preempt_end"]
+            self.assertTrue(begin <= symbols["orb_main"] < end)
+            for name in ("orb_thread_quantum", "orb_switch", "thrd_yield"):
+                self.assertLess(symbols[name], begin)
+            legacy = root / "0-runtime.o"
+            shutil.copyfile(objects[0], legacy)
+            rejected = subprocess.run([*link, legacy], capture_output=True, text=True)
+            self.assertNotEqual(rejected.returncode, 0)
+            self.assertIn("timer handler and scheduler", rejected.stderr)
+
     def image(self):
         image = bytearray(192)
         image[:6] = b"\x7fELF\x02\x01"

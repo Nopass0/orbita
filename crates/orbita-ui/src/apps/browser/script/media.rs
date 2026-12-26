@@ -2,7 +2,7 @@
 //! No handles to mixer streams, no URL or decoder commands from the realm.
 use super::{DefaultAction, Resources};
 use crate::apps::video::Embedded;
-use alloc::string::String;
+use alloc::{string::String, vec::Vec};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Snapshot {
@@ -28,7 +28,8 @@ impl Snapshot {
                 | (u8::from(clip.buffering()) << 1)
                 | (u8::from(clip.loading()) << 2)
                 | (u8::from(clip.muted()) << 3)
-                | (u8::from(clip.has_audio()) << 4),
+                | (u8::from(clip.has_audio()) << 4)
+                | (u8::from(!clip.preserves_pitch()) << 7),
             rate: (clip.rate() * 100.) as u8,
             volume: clip.volume(),
         }
@@ -50,13 +51,58 @@ pub(super) struct Monitor {
     url: String,
     position: u32,
     at: u64,
+    // Attached to already-scheduled cycles only. Querying quality must
+    // not turn a page into a subscriber to every submitted frame.
+    pub(super) quality: Option<(u32, u32, u32)>,
+    watching: Vec<u32>,
+    last_frame: Option<(u32, u32, u64, u64)>,
 }
 impl Monitor {
+    // Only an explicit subscription wakes JS for an uploaded frame. Observe
+    // the current counter when first subscribing so a late request cannot
+    // replay a paused frame. Coalesce slow pages to the latest submission.
+    pub fn subscribe(&mut self, r: &Resources, targets: Vec<u32>) {
+        if targets.is_empty() {
+            self.last_frame = None;
+        } else if let Some((key, _, clip)) = r.loaded_movie()
+            && targets.contains(&key)
+            && !self.watching.contains(&key)
+        {
+            self.last_frame = clip
+                .presented_frame()
+                .map(|(count, stamp, pts)| (key, count, stamp, pts));
+        }
+        self.watching = targets;
+    }
+
+    pub fn video_frame(&mut self, r: &Resources) -> Option<(u32, u32, u64, u64, usize, usize)> {
+        if self.watching.is_empty() {
+            return None;
+        }
+        let (key, _, clip) = r.loaded_movie()?;
+        if !self.watching.contains(&key) {
+            return None;
+        }
+        let (count, stamp, pts) = clip.presented_frame()?;
+        let frame = (key, count, stamp, pts);
+        if self.last_frame == Some(frame) {
+            return None;
+        }
+        self.last_frame = Some(frame);
+        let (width, height) = clip.size();
+        Some((key, count, stamp, pts, width, height))
+    }
+
     pub fn refresh(&mut self) {
         self.previous = None;
     }
     pub fn report(&mut self, r: &Resources, now: u64) -> Option<[Report; 1]> {
+        self.quality = None;
         let (key, url, state, position) = if let Some((key, url, clip)) = r.loaded_movie() {
+            if !clip.audio_only() {
+                let (shown, dropped) = clip.playback_quality();
+                self.quality = Some((key, shown, dropped));
+            }
             (
                 key,
                 url,
@@ -135,6 +181,7 @@ pub(in super::super) struct Control {
     pub volume: Option<u8>,
     pub muted: Option<bool>,
     pub rate: Option<u8>,
+    pub preserve_pitch: Option<bool>,
     pub caption: Option<Option<u32>>,
 }
 
@@ -171,6 +218,9 @@ impl Control {
         if let Some(rate) = self.rate {
             clip.set_rate(f64::from(rate) / 100.);
         }
+        if let Some(preserve) = self.preserve_pitch {
+            clip.set_preserves_pitch(preserve);
+        }
         if let Some(t) = self.seek {
             clip.seek((f64::from(t) / 1000.).min(clip.duration()));
         }
@@ -186,6 +236,28 @@ mod tests {
     use super::super::{Change, DefaultAction, Resources};
     use crate::apps::video::Embedded;
     use alloc::{boxed::Box, format};
+
+    #[test]
+    fn frame_watches_are_bounded_and_rate_packets_use_quarter_steps() {
+        let decode = |targets: &str| {
+            Change::decode(&format!(
+                "[null,[],[],null,false,null,null,0,[false,null,[],false,[],null,{targets}]]"
+            ))
+        };
+        assert_eq!(decode("[1,4]").unwrap().video_watch, [1, 4]);
+        for invalid in ["[-1]", "[0]", "[1,1]", "[2.5]", "[1,2,3,4,5,6,7,8,9]"] {
+            assert!(decode(invalid).is_err());
+        }
+        for speed in 0..=250 {
+            let message = format!(
+                "[null,[],[],null,false,null,null,0,[false,null,[[4,0,null,null,null,{speed}]]]]"
+            );
+            assert_eq!(
+                Change::decode(&message).is_ok(),
+                (1..=8).any(|n| speed == n * 25)
+            );
+        }
+    }
 
     #[test]
     fn media_packets_cannot_start_or_amplify_a_stream_without_native_activation() {
@@ -206,11 +278,19 @@ mod tests {
             r#"[[4,1,0,101,false]]"#,
             r#"[[4,0,500,68,0]]"#,
             r#"[[4,1,0,68,false,151]]"#,
+            r#"[[4,0,null,null,null,125,null,1]]"#,
+            r#"[[4,0,null,null,null,125,-1,false]]"#,
+            r#"[[4,0,null,null,null,125,null]]"#,
+            r#"[[4,0,null,null,null,125,null,false,true]]"#,
             r#"[[4,1,500,68,false],[4,2,0,50,true]]"#,
         ] {
             assert!(decode(invalid).is_err(), "{invalid}");
         }
-        let controls = decode("[[4,1,120,70,false,150]]").unwrap();
+        let both = decode("[[4,0,null,null,null,null,9,true]]").unwrap();
+        assert_eq!(both.media[0].caption, Some(Some(9)));
+        assert_eq!(both.media[0].preserve_pitch, Some(true));
+        let controls = decode("[[4,1,120,70,false,150,null,false]]").unwrap();
+        assert_eq!(controls.media[0].caption, None);
         controls.media[0].apply(&mut r, DefaultAction::None);
         let Some(Surface::Movie(clip)) = r.surfaces.get(&4) else {
             panic!()
@@ -222,6 +302,7 @@ mod tests {
             panic!()
         };
         assert!(clip.playing() && !clip.muted());
+        assert!(!clip.preserves_pitch());
         let louder = decode("[[4,2,null,95,null]]").unwrap();
         louder.media[0].apply(&mut r, DefaultAction::None);
         let Some(Surface::Movie(clip)) = r.surfaces.get(&4) else {

@@ -4,6 +4,7 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
     staged=compact===true;
     edits.clear();
     now=stamp;
+    documentIds.clear();
     doc=win.document=new Document();
     doc.characterSet=doc.charset=doc.inputEncoding=charset;
     handles.set(0,doc);
@@ -55,6 +56,10 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
             }else el.namespaceURI="http://www.w3.org/1999/xhtml";
             el._attrs=new Map(row[3]);
             const id=el._attrs.get("id");
+            // The validated snapshot is in document order, so a duplicate
+            // id never replaces the first matching element in the index.
+            if(id && id.length<=MAX_ID_LENGTH && documentIds.size<MAX_IDS && !documentIds.has(id))
+                documentIds.set(id,el);
             if (id && !(id in win)) Object.defineProperty(win,id,{value:el,writable:true,configurable:true});
         }
         handles.set(key,el);
@@ -126,8 +131,12 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
     try { prevented=!el.dispatchEvent(event); }
     finally { mediaGesture=false; }
 }
-function cycle(stamp,view,rects,event,reply,media,hidden,storage,source) {
+function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFrame,quality) {
     now=stamp;
+    if (quality) {
+        const video=handles.get(quality[0]);
+        if (video instanceof HTMLVideoElement) video._quality=quality;
+    }
     if (storage) hydrateStorage(storage,true);
     if (typeof hidden==="boolean" && hidden!==doc.hidden) {
         doc.hidden=hidden;
@@ -135,6 +144,7 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source) {
         doc.dispatchEvent(new Event("visibilitychange",{bubbles:true}));
     }
     if (view) resize(view,rects);
+    if (videoFrame) receiveVideoFrame(videoFrame);
     if (media) for(const state of media) receiveMedia(state);
     if (source) sourceReply(source);
     if (event) input(event);
@@ -192,7 +202,9 @@ function flush() {
     const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
     const media=mediaPacket();
     const source=sourcePacket(packet,media);
-    if (source) packet.push([watch,nextScroll,media,scroll,storeChanges,source]);
+    const targets=videoTargets();
+    if (targets) packet.push([watch,nextScroll,media,scroll,storeChanges,source,targets]);
+    else if (source) packet.push([watch,nextScroll,media,scroll,storeChanges,source]);
     else if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
     else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
     else if (watch || nextScroll!==null) packet.push([watch,nextScroll]);

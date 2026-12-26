@@ -80,7 +80,7 @@ def exercise(qmp, serial, out):
     log = wait("gui timings backend=gop")
     assert "pointer = virtio-tablet" in log and "boots=1 " in log, "use a fresh disk and virtio tablet"
     key("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(.65)
     suffix = secrets.token_hex(2)
     origin = "/home/user/demo" + suffix

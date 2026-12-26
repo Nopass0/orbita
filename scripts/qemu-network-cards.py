@@ -95,7 +95,7 @@ def exercise(qmp, server, serial, model, timeout, reconnect, link_only):
         print(f"{model}: {selected}, DHCP {LEASE}, reconnect={reconnect}", flush=True)
         return
     key("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(.8)
     command = f"bg browser http://{HOST}:{server.server_port}/"
     for char in command:

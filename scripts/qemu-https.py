@@ -37,6 +37,8 @@ def leaves(directory):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--qemu", default=os.getenv("QEMU_BIN", "qemu-system-x86_64"))
+    parser.add_argument("--virtio-rng", action="store_true",
+                        help="force the guest PCI entropy path and check behavior without the device")
     for opt in ("code", "vars"):
         parser.add_argument("--ovmf-" + opt, default=os.getenv(
             "ORBITA_VM_OVMF_" + opt.upper(), f"/usr/share/OVMF/OVMF_{opt.upper()}_4M.fd"))
@@ -50,15 +52,18 @@ def main():
         openssl(directory, "x509", "-in", "ca.pem", "-outform", "DER", "-out", "ca.der")
         leaves(directory)
         build = directory / "build"
-        subprocess.run(["cargo", "kernel", "--locked", "--features",
-                        "server,orbita-net/https-probe", "--target-dir", build],
+        features = "server,orbita-net/https-probe"
+        if args.virtio_rng:
+            features += ",virtio-rng-probe"
+        subprocess.run(["cargo", "kernel", "--locked", "--features", features, "--target-dir", build],
                        cwd=ROOT, check=True,
                        env=dict(os.environ, ORBITA_HTTPS_PROBE_DER=str(directory / "ca.der")))
-        subprocess.run([sys.executable, "-B", ROOT / "scripts/qemu-server.py",
-                        "--qemu", args.qemu, "--ovmf-code", args.ovmf_code,
-                        "--ovmf-vars", args.ovmf_vars, "--out", directory / "run",
-                        "--efi", build / "x86_64-orbita-uefi/release/orbita-kernel.efi",
-                        "--tls-dir", directory], check=True)
+        for mode in (("virtio", "missing") if args.virtio_rng else ("auto",)):
+            subprocess.run([sys.executable, "-B", ROOT / "scripts/qemu-server.py",
+                            "--qemu", args.qemu, "--ovmf-code", args.ovmf_code,
+                            "--ovmf-vars", args.ovmf_vars, "--out", directory / mode,
+                            "--efi", build / "x86_64-orbita-uefi/release/orbita-kernel.efi",
+                            "--entropy", mode, "--tls-dir", directory], check=True)
 
 
 if __name__ == "__main__":

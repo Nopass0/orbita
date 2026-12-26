@@ -72,7 +72,7 @@ pub(super) fn shallow(source: &str) -> bool {
 fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
     let mut controls = Vec::<Control>::new();
     for row in list(rows, 8)? {
-        let [id, action, time, volume, muted, speed @ ..] = list(row, 7)? else {
+        let [id, action, time, volume, muted, speed @ ..] = list(row, 8)? else {
             return Err(Fault::Message);
         };
         let target = key(id)?;
@@ -102,12 +102,20 @@ fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
         };
         let rate = match speed {
             [value, ..] if !value.is_null() => match key(value)? {
-                n @ (25 | 50 | 100 | 150 | 200) => Some(n as u8),
+                n @ 25..=200 if n % 25 == 0 => Some(n as u8),
                 _ => return Err(Fault::Message),
             },
             _ => None,
         };
-        let caption = if let [_, value] = speed {
+        let preserve_pitch = if let [_, _, value] = speed {
+            Some(value.as_bool().ok_or(Fault::Message)?)
+        } else {
+            None
+        };
+        // JSON encodes a hole as null when only preservesPitch was set.
+        let caption = if let [_, value, ..] = speed
+            && (!value.is_null() || preserve_pitch.is_none())
+        {
             let id = key(value)?;
             Some((id != 0).then_some(id))
         } else {
@@ -116,6 +124,7 @@ fn controls(rows: &Value) -> Result<Vec<Control>, Fault> {
         controls.push(Control {
             caption,
             rate,
+            preserve_pitch,
             key: target,
             state,
             seek,
@@ -249,10 +258,11 @@ impl Change {
             extra
         };
         let mut media = Vec::new();
+        let mut video_watch = Vec::new();
         let mut source = None;
         let mut writes = Vec::new();
         let (watch_geometry, watch_scroll, scroll) = if let [state] = extra {
-            let [watch, y, commands @ ..] = list(state, 6)? else {
+            let [watch, y, commands @ ..] = list(state, 7)? else {
                 return Err(Fault::Message);
             };
             let watch = watch.as_bool().ok_or(Fault::Message)?;
@@ -262,8 +272,19 @@ impl Change {
                 if let [scrolling, extra @ ..] = tail {
                     if let [rows, append @ ..] = extra {
                         writes = super::storage::decode(rows)?;
-                        if let [op] = append {
+                        if let [op, ..] = append
+                            && (!op.is_null() || append.len() == 1)
+                        {
                             source = Some(source_command(op)?);
+                        }
+                        if let [_, targets] = append {
+                            for id in list(targets, 8)? {
+                                let id = key(id)?;
+                                if id == 0 || video_watch.contains(&id) {
+                                    return Err(Fault::Message);
+                                }
+                                video_watch.push(id);
+                            }
                         }
                     }
                     watch_scroll = scrolling.as_bool().ok_or(Fault::Message)?;
@@ -420,6 +441,7 @@ impl Change {
             writes,
             watch_geometry,
             watch_scroll,
+            video_watch,
             media,
             scroll,
             routes,

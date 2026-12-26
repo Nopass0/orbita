@@ -45,6 +45,15 @@ pub fn link(base: &Url, relative: &str) -> Option<Url> {
     base.join(relative).ok().filter(valid)
 }
 
+// RFC 6761 section 6.3. Match a complete DNS label, including absolute
+// spellings. Keep the original host for HTTP, SNI and the document origin.
+fn localhost(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.rsplit('.')
+        .next()
+        .is_some_and(|label| label.eq_ignore_ascii_case("localhost"))
+}
+
 pub fn address(input: &str) -> Option<Url> {
     let s = input.trim();
     if s.is_empty() || s.len() > 4096 || s.chars().any(char::is_control) {
@@ -56,10 +65,10 @@ pub fn address(input: &str) -> Option<Url> {
     } else if s.starts_with("//") {
         Url::parse(&format!("https:{s}")).ok()?
     } else if !authority.contains(char::is_whitespace)
-        && (authority.contains(['.', ':']) || authority == "localhost")
+        && (authority.contains(['.', ':']) || localhost(authority))
     {
         let host = authority.split(':').next()?;
-        let local = host == "localhost"
+        let local = localhost(host)
             || host == "127.0.0.1"
             || host == "10.0.2.2"
             || authority.starts_with("[::1]");
@@ -504,11 +513,18 @@ impl Write for Timed {
 }
 
 fn connect(host: &str, port: u16, start: Instant, public: bool, retry: bool) -> io::Result<Timed> {
-    let mut addresses: Vec<_> = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| io::Error::new(e.kind(), format!("DNS lookup for {host} failed ({e})")))?
-        .take(8)
-        .collect();
+    let mut addresses: Vec<_> = if localhost(host) {
+        vec![
+            std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port)),
+            std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, port)),
+        ]
+    } else {
+        (host, port)
+            .to_socket_addrs()
+            .map_err(|e| io::Error::new(e.kind(), format!("DNS lookup for {host} failed ({e})")))?
+            .take(8)
+            .collect()
+    };
     if public {
         addresses.retain(|a| cdn::public(a.ip()));
         if addresses.is_empty() {
@@ -548,10 +564,9 @@ fn connect(host: &str, port: u16, start: Instant, public: bool, retry: bool) -> 
 }
 
 fn tls(roots: RootCertStore) -> io::Result<Arc<ClientConfig>> {
-    // On Orbita getrandom uses its checked x86 RDRAND backend. Never substitute
-    // a timestamp, weaker generator, or plaintext on a machine without entropy.
+    // Preflight the same provider as rustls before starting a handshake.
     getrandom::fill(&mut [0; 32])
-        .map_err(|_| invalid("TLS: random source unavailable (RDRAND)"))?;
+        .map_err(|_| invalid("TLS: secure random source unavailable"))?;
     let config = ClientConfig::builder_with_provider(rustls_rustcrypto::provider().into())
         .with_safe_default_protocol_versions()
         .map_err(io::Error::other)?

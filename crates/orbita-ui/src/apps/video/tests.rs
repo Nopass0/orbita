@@ -120,7 +120,7 @@ fn player_skips_late_frames_holds_paused_bitmap_and_loops_by_media_time() {
     assert_eq!(p.picture.as_ref().unwrap().index, 23);
     p.step(1);
     p.toggle();
-    p.speed = 4;
+    p.speed = SPEEDS.len() - 1;
     p.tick(201., true);
     assert_eq!(p.position, 2.);
     p.tick(202., false);
@@ -215,6 +215,25 @@ fn real_window_handles_pause_keyboard_seek_drag_and_hidpi() {
 }
 
 #[test]
+fn every_quarter_speed_keeps_video_time_in_step_with_the_mixer() {
+    let movie = demo();
+    let mut clip = Embedded::parse(DEMO.to_vec()).unwrap();
+    assert_eq!(clip.rate(), 1.);
+    for (i, &rate) in SPEEDS.iter().enumerate() {
+        assert_eq!(rate, (i + 1) as f64 / 4.);
+        assert!(clip.set_rate(rate));
+        assert_eq!(clip.rate(), rate);
+        let mut cursor = movie.track(3., rate).unwrap();
+        let frames = core::iter::from_fn(|| cursor.next_sample()).count();
+        assert_eq!(frames, 192000_usize.div_ceil(i + 1));
+    }
+    for bad in [0., -0.5, 1.1, 2.25, f64::NAN] {
+        assert!(!clip.set_rate(bad));
+        assert_eq!(clip.rate(), 2.);
+    }
+}
+
+#[test]
 fn embedded_pcm_advances_without_copying_frames_and_seeks_across_chunks() {
     let movie = demo();
     assert!(movie.has_audio());
@@ -285,6 +304,7 @@ fn ui_sends_audio_only_on_real_playback_transitions() {
             });
         }
         ui.begin(&input);
+        ui.route_popup_keyboard();
         let mut requests = Vec::new();
         settings.mixer.pcm = pcm;
         app.ui(
@@ -325,6 +345,15 @@ fn ui_sends_audio_only_on_real_playback_transitions() {
     assert!(run(&mut app, true, None).is_empty());
     assert!(started(run(&mut app, true, Some(Key::Right))));
     assert!(started(run(&mut app, true, Some(Key::Up))));
+    // Opening the menu and browsing its rows keep the audio binding.
+    // Only activating the checkbox replaces it, at the current speed.
+    assert!(app.player.as_ref().unwrap().preserve_pitch);
+    assert!(run(&mut app, true, Some(Key::Char('s'))).is_empty());
+    assert!(run(&mut app, true, Some(Key::End)).is_empty());
+    assert!(started(run(&mut app, true, Some(Key::Enter))));
+    let player = app.player.as_ref().unwrap();
+    assert!(!player.preserve_pitch);
+    assert_eq!(SPEEDS[player.speed], 1.25);
     assert!(paused(run(&mut app, true, Some(Key::Space))));
     assert!(run(&mut app, true, None).is_empty());
     assert!(started(run(&mut app, true, Some(Key::Space))));

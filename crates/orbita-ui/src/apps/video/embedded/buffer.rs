@@ -113,8 +113,10 @@ impl Embedded {
         let mut player = Player::new(movie);
         player.playing = self.playing();
         player.speed = self.player.speed;
+        player.preserve_pitch = self.player.preserve_pitch;
         player.seek(at);
         self.freeze();
+        self.break_frame_sequence();
         self.buffer = Buffer {
             repeat,
             ..Buffer::default()
@@ -202,8 +204,10 @@ impl Embedded {
         }
         if resync {
             self.freeze();
+            self.break_frame_sequence();
             let mut player = Player::new(movie.clone());
             player.speed = self.player.speed;
+            player.preserve_pitch = self.player.preserve_pitch;
             player.playing = self.playing();
             self.player = player;
             self.buffer.spans.clear();
@@ -242,6 +246,7 @@ impl Embedded {
             updated.picture = self.player.picture.take();
         }
         updated.speed = self.player.speed;
+        updated.preserve_pitch = self.player.preserve_pitch;
         self.buffer.current = next;
         self.player = updated;
     }
@@ -250,6 +255,7 @@ impl Embedded {
         let start = self.buffer.spans.first().map_or(0., |s| s.at);
         let target = seconds.clamp(start, self.duration());
         self.freeze();
+        self.break_frame_sequence();
         if target >= self.buffered() && self.loading() {
             // A seek to the right edge of a full live window must free
             // old groups even when the last painted frame was in group 0.
@@ -284,6 +290,9 @@ impl Embedded {
         self.player.tick(now, false);
         if self.player.revision != revision {
             self.binding = None;
+            if self.player.repeat {
+                self.break_frame_sequence();
+            }
         }
         if before && !self.player.playing && !complete {
             let end = self.buffered();
@@ -399,6 +408,7 @@ mod tests {
     fn hls_live_bounded_timeline_retains_one_previous_group_and_recovers_at_the_edge() {
         let mut clip = Embedded::begin_live(alternate(), 1.).unwrap();
         clip.set_volume(63);
+        clip.set_preserves_pitch(false);
         clip.set_muted(false);
         assert!(clip.set_rate(1.5));
         for _ in 0..3 {
@@ -430,6 +440,7 @@ mod tests {
         assert_eq!(clip.buffered(), 1.);
         assert_eq!(clip.rate(), 1.5);
         assert_eq!(clip.volume(), 63);
+        assert!(!clip.preserves_pitch());
         assert!(!clip.buffering() && clip.playing() && !clip.muted());
         clip.finish_live();
         assert!(!clip.live() && !clip.loading());

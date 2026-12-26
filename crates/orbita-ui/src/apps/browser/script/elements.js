@@ -195,6 +195,10 @@ class Element extends Node {
         const old=this._attrs.get(k);
         if (old!==v) {
             this._attrs.set(k,v);
+            if(k==="id") {
+                documentIds.delete(old);
+                documentIds.delete(v);
+            }
             mark(this);
             if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
         }
@@ -208,6 +212,7 @@ class Element extends Node {
         k=string(k).toLowerCase();
         const old=this._attrs.get(k);
         if (this._attrs.delete(k)) {
+            if(k==="id") documentIds.delete(old);
             mark(this);
             if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
             mutation("attributes",this,k,old);

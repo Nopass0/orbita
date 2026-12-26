@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="theme-color" content="#eff5fa">
+<title>Примерка цвета</title>
+<style>
+  body { margin:0; padding:24px 22px; background:#eff5fa; color:#17324d; }
+  main { max-width:520px; margin:auto; }
+  h1 { font-size:30px; margin:6px 0 18px; }
+  small { color:#526d86; font-size:13px; font-weight:600; }
+  section { background:white; padding:20px; border-radius:20px; }
+  p { color:#445f7a; margin:0 0 18px; }
+  button { display:block; width:100%; height:48px; border:0; border-radius:16px;
+           font-size:16px; font-weight:600; color:white; background:#61738b; }
+  button.ready { background:#305a91; }
+  button.changed { background:#12745c; }
+</style>
+</head>
+<body>
+<main>
+<small>ЛАБОРАТОРИЯ ЦВЕТА</small>
+<h1>Прибрежные оттенки</h1>
+<section>
+<p id="caption">Подготовка палитры…</p>
+<button id="apply">Выбрать цвет</button>
+</section>
+</main>
+<script>
+const result = /* WEB_RANDOM_PROBE */;
+const caption = document.getElementById("caption");
+const apply = document.getElementById("apply");
+if(result==="ok") {
+    const original=crypto.randomUUID();
+    caption.textContent="Синий залив";
+    apply.className="ready";
+    apply.textContent="Сменить оттенок";
+    apply.onclick=()=>{
+        if(crypto.randomUUID()===original) return;
+        const index=crypto.getRandomValues(new Uint8Array(1))[0]%3;
+        caption.textContent=["Морская волна","Сосновый мыс","Зелёная лагуна"][index];
+        apply.className="changed";
+        apply.textContent="Другой вариант";
+    };
+}
+</script>
+</body>
+</html>

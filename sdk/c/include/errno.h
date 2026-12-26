@@ -15,6 +15,7 @@ extern "C" {
 #define ECHILD 10
 #define EPIPE 32
 #define EACCES 13
+#define EFAULT 14
 #define EAGAIN 11
 #define EWOULDBLOCK EAGAIN
 #define ENOTCONN 107

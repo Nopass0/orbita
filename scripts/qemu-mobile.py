@@ -10,6 +10,20 @@ GRID = (12, 293, 468, 571)
 CLOCK = (16, 11, 82, 39)
 RIGHT = (390, 11, 469, 39)
 DOCK = (36, 863, 445, 968)
+# The stock portrait layout puts the brightness rail between y=369 and
+# y=579. The sound profile tile ends at y=345 directly above that rail.
+LEVEL_X = 296
+LEVEL_MIDDLE = 475
+LEVEL_ABOVE = 357
+THEME_TILE = (72, 418)
+# Avoid the percentage, sun glyph, rounded ends and moving fill boundary.
+LEVEL_TOP = (271, 432, 319, 454)
+LEVEL_BASE = (271, 499, 319, 515)
+VOLUME_TOP = (385, 432, 430, 454)
+PANEL_BACKDROP = (10, 840, 470, 975)
+TERMINAL_TITLE = (204, 14, 279, 37)
+TERMINAL_TEXT = (4, 106, 282, 147)
+TERMINAL_KEYS = (4, 943, 471, 984)
 
 
 def fraction(first, second, area, threshold=55):
@@ -31,6 +45,45 @@ def contrast(data, area, delta=80):
         start = 3 * (WIDTH * y + l)
         total += sum(abs(data[start + x * 3 + 1] - data[start + 1]) > delta for x in range(r - l))
     return total
+
+
+def intensity(data, area):
+    left, top, right, bottom = area
+    total = sum(sum(data[3 * (WIDTH * y + left):3 * (WIDTH * y + right)])
+                for y in range(top, bottom))
+    return total / (3 * (right - left) * (bottom - top))
+
+
+def brightness_at(data, *, dimmed):
+    """Check the actual level fill and the independent sound rail."""
+    top, base, volume = (intensity(data, area) for area in (LEVEL_TOP, LEVEL_BASE, VOLUME_TOP))
+    # A featureless white page is not a pair of filled sliders.
+    if base - intensity(data, PANEL_BACKDROP) < 22:
+        return False
+    # At 49%, the upper part of the brightness rail is empty. Its lower
+    # half and the whole volume rail are filled but dimmed together.
+    if dimmed:
+        return top < base / 2 and 100 < base < 180 and abs(base - volume) < 18
+    return min(top, base, volume) > 200 and max(top, base, volume) - min(top, base, volume) < 18
+
+
+def terminal_content(data):
+    return (contrast(data, TERMINAL_TITLE, 60) >= 200 and contrast(data, TERMINAL_TEXT, 60) >= 450
+            and contrast(data, TERMINAL_KEYS, 60) >= 500)
+
+
+def returned_to_terminal(data, reference):
+    # The settings page and terminal can have identical blank dark centres.
+    # Compare the toolbar, stable prompt lines and key row as well.
+    return terminal_content(data) and all(
+        fraction(data, reference, area, 24) < 0.025
+        for area in (TERMINAL_TITLE, TERMINAL_TEXT, TERMINAL_KEYS, GRID)
+    )
+
+
+def verify_boot(log):
+    if "PANIC:" in log or "Exception Type" in log or log.count("UEFI entry reached") != 1:
+        raise RuntimeError("guest rebooted or failed")
 
 
 class Phone:
@@ -150,6 +203,7 @@ def search(qmp, out, root, verifier):
     phone.settle(2)
     phone.frame("find-launched", lambda f: fraction(f, browser, GRID) < 0.056
                 and fraction(f, browser, DOCK) < 0.058)
+    verify_boot(phone.log.read_text(errors="replace"))
     print("PHONE_SEARCH_PASS", flush=True)
 
 
@@ -180,7 +234,8 @@ def exercise(qmp, out, root, _verifier):
     developer_page(phone, enable=True)
     phone.tap(175, 298)
     phone.settle()
-    terminal = phone.frame("terminal", lambda f: fraction(f, home, GRID) > 0.5 and fraction(f, about, GRID) > 0.05)
+    terminal = phone.frame("terminal", lambda f: terminal_content(f) and fraction(f, home, GRID) > 0.5
+                           and fraction(f, about, GRID) > 0.05)
     # Hold the pointer part-way down. The changing seam must follow it
     # before release. With the old tap-only center both tests fail.
     phone.move(44, 14)
@@ -196,23 +251,28 @@ def exercise(qmp, out, root, _verifier):
     phone.settle()
     left = phone.frame("notifications", lambda f: fraction(f, terminal, (11, 680, 468, 982), 25) > 0.60)
     phone.swipe(238, 1024, 240, 536)
-    phone.frame("terminal-return", lambda f: fraction(f, terminal, GRID) < 0.02)
+    phone.frame("terminal-return", lambda f: returned_to_terminal(f, terminal))
     phone.swipe(449, 9, 452, 430)
     phone.settle()
-    right = phone.frame("controls", lambda f: fraction(f, left, (275, 350, 444, 547)) > 0.42)
-    phone.tap(296, 475)
+    right = phone.frame("controls", lambda f: brightness_at(f, dimmed=False)
+                        and fraction(f, left, (275, 350, 444, 547)) > 0.42)
+    phone.tap(LEVEL_X, LEVEL_MIDDLE)
     phone.settle()
-    dim = phone.frame("dim", lambda f: fraction(f, right, (290, 360, 322, 455)) > 0.6)
-    phone.tap(301, 342)
+    phone.frame("dim", lambda f: brightness_at(f, dimmed=True))
+    # Capture the level control first, then drag to its upper limit.
+    # An isolated tap above the rail opens the sound settings instead.
+    phone.swipe(LEVEL_X, LEVEL_MIDDLE, LEVEL_X, LEVEL_ABOVE)
     phone.settle()
-    phone.frame("bright", lambda f: fraction(f, dim, (290, 360, 322, 455)) > 0.6)
-    phone.tap(105, 396)
+    phone.frame("bright", lambda f: brightness_at(f, dimmed=False) and fraction(f, right, GRID) < 0.02)
+    phone.tap(*THEME_TILE)
     phone.settle(2)
-    phone.frame("controls-light", lambda f: fraction(f, right, GRID) > 0.58)
-    phone.tap(103, 399)
+    phone.frame("controls-light", lambda f: fraction(f, right, GRID) > 0.58
+                and brightness_at(f, dimmed=False) and intensity(f, PANEL_BACKDROP) > 150)
+    phone.tap(*THEME_TILE)
     phone.settle(2)
+    phone.frame("controls-dark", lambda f: brightness_at(f, dimmed=False) and fraction(f, right, GRID) < 0.02)
     phone.swipe(237, 1025, 236, 590)
-    phone.frame("controls-dismissed", lambda f: fraction(f, terminal, GRID) < 0.025)
+    phone.frame("controls-dismissed", lambda f: returned_to_terminal(f, terminal))
     # The live app lifts above the home screen, which becomes visible
     # underneath. Dragging back close to the origin cancels the gesture.
     phone.move(239, 1027)
@@ -224,11 +284,10 @@ def exercise(qmp, out, root, _verifier):
     phone.move(240, 1000)
     phone.button(False)
     phone.settle()
-    phone.frame("lift-reversed", lambda f: fraction(f, terminal, GRID) < 0.02
+    phone.frame("lift-reversed", lambda f: returned_to_terminal(f, terminal)
                 and fraction(f, terminal, DOCK) < 0.02)
-    log = phone.log.read_text(errors="replace")
-    if "PANIC:" in log or "Exception Type" in log or log.count("UEFI entry reached") != 1:
-        raise RuntimeError("guest rebooted or failed")
+    verify_boot(phone.log.read_text(errors="replace"))
+    print("PHONE_CONTROLS_PASS", flush=True)
 
 
 if __name__ == "__main__":

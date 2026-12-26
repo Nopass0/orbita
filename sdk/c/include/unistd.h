@@ -6,6 +6,7 @@
  * Linux file-descriptor table. */
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/random.h>
 
 #ifdef __cplusplus
 extern "C" {

@@ -348,3 +348,16 @@ fn a_browser_asset_checks_the_exact_profile_in_addition_to_origin_and_group() {
         b"region-off"
     );
 }
+
+#[test]
+fn an_automatic_dns_change_requires_a_fresh_body_for_the_same_url() {
+    let (mut net, listener) = net();
+    net.interfaces[0].ipv4_dns.push(Ipv4Address::LOCALHOST);
+    fill(&mut net, listener, 11, "first");
+    let hit = net.fetch_asset(CSS, PAGE, None, 11).unwrap();
+    assert_eq!(collect(&mut net, hit), b"first");
+    net.interfaces[0].ipv6_dns.push(core::net::Ipv6Addr::LOCALHOST);
+    fill(&mut net, listener, 11, "next");
+    let hit = net.fetch_asset(CSS, PAGE, None, 11).unwrap();
+    assert_eq!(collect(&mut net, hit), b"next");
+}

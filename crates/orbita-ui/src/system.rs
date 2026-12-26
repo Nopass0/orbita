@@ -308,6 +308,10 @@ pub trait SystemPort {
         orbita_mobile::camera::Capture::Offline
     }
 
+    /// Observe a built-in terminal attaching to or leaving the desktop.
+    /// The id is a window handle, without a process id or command text.
+    fn terminal_window(&mut self, _id: u64, _attached: bool) {}
+
     /// Enqueue a typed modem action. A false result leaves the current state unchanged.
     fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
     /// Launch a registered package directly with at most one literal argument.

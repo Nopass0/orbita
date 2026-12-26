@@ -29,6 +29,7 @@ pub mod usb_storage;
 pub mod virtio;
 pub mod virtio_gpu;
 pub mod virtio_input;
+pub mod virtio_rng;
 pub mod virtio_serial;
 pub mod xhci_layout;
 pub mod xhci_debug;

@@ -139,7 +139,9 @@ impl VirtioPci {
         Self::regions(dev).ok()?.shared
     }
 
-    fn regions(dev: &PciDevice) -> Result<VirtioPci, VirtioError> {
+    /// Locate modern capabilities without enabling bus mastering. Boot-time
+    /// devices may need to reset firmware queues before permitting DMA.
+    pub(crate) fn regions(dev: &PciDevice) -> Result<VirtioPci, VirtioError> {
         let a = dev.address;
         let mut common = None;
         let mut notify = None;
@@ -325,6 +327,13 @@ impl VirtioPci {
     pub fn driver_ok(&mut self) {
         let s = self.r8(C_STATUS);
         self.w8(C_STATUS, s | STATUS_DRIVER_OK);
+    }
+
+    /// Drivers may consume a result only in the negotiated, running state.
+    pub(crate) fn operational(&self) -> bool {
+        const NEEDS_RESET: u8 = 64;
+        let ready = STATUS_ACKNOWLEDGE | STATUS_DRIVER | STATUS_FEATURES_OK | STATUS_DRIVER_OK;
+        self.r8(C_STATUS) & (ready | STATUS_FAILED | NEEDS_RESET) == ready
     }
 
     /// Reads a consistent prefix of the device-specific configuration.

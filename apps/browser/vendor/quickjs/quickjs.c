@@ -2144,14 +2144,25 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
     return ctx;
 }
 
+#ifdef ORBITA_JS
+JSContext *JS_NewContextWithSeed(JSRuntime *rt, uint64_t seed)
+#else
 JSContext *JS_NewContext(JSRuntime *rt)
+#endif
 {
     JSContext *ctx;
 
+#ifdef ORBITA_JS
+    if (!seed)
+        return NULL;
+#endif
     ctx = JS_NewContextRaw(rt);
     if (!ctx)
         return NULL;
 
+#ifdef ORBITA_JS
+    ctx->random_state = seed;
+#endif
     JS_AddIntrinsicBaseObjects(ctx);
     JS_AddIntrinsicDate(ctx);
     JS_AddIntrinsicEval(ctx);
@@ -44558,6 +44569,7 @@ static uint64_t xorshift64star(uint64_t *pstate)
     return x * 0x2545F4914F6CDD1D;
 }
 
+#ifndef ORBITA_JS
 static void js_random_init(JSContext *ctx)
 {
 #ifdef _WIN32
@@ -44573,6 +44585,8 @@ static void js_random_init(JSContext *ctx)
     if (ctx->random_state == 0)
         ctx->random_state = 1;
 }
+
+#endif /* !ORBITA_JS */
 
 static JSValue js_math_random(JSContext *ctx, JSValueConst this_val,
                               int argc, JSValueConst *argv)
@@ -52624,7 +52638,9 @@ void JS_AddIntrinsicBaseObjects(JSContext *ctx)
                                countof(js_string_iterator_proto_funcs));
 
     /* Math: create as autoinit object */
+#ifndef ORBITA_JS
     js_random_init(ctx);
+#endif
     JS_SetPropertyFunctionList(ctx, ctx->global_obj, js_math_obj, countof(js_math_obj));
 
     /* ES6 Reflect: create as autoinit object */

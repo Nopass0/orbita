@@ -180,6 +180,35 @@ function* descendants(root) {
 }
 // Reuse parsed selectors across DOM scans. Predicates consult live attributes,
 // the current tree and form state, so mutations never invalidate a result cache.
+// String selectors only visit elements. Resume at the next sibling on
+// return from a child list, without materializing an array of descendants
+// or suspending a generator for every text and comment node.
+function selectWithin(root,test,id,out) {
+    const stack=[];
+    let items=root.childNodes,i=0;
+    for(;;) {
+        while(i<items.length) {
+            const el=items[i++];
+            if(el.nodeType!==1) continue;
+            if(test?test(el):el._attrs.get("id")===id) {
+                if(!out) return el;
+                out.push(el);
+            }
+            if(el.childNodes.length) {
+                stack.push(items,i);
+                items=el.childNodes;
+                i=0;
+            }
+        }
+        if(!stack.length) return null;
+        i=stack.pop();items=stack.pop();
+    }
+}
+// Keep a small index for repeated document lookups, including misses.
+// Fragments, shadow trees and element scopes always walk their own tree.
+const documentIds=new Map();
+const MAX_IDS=64;
+const MAX_ID_LENGTH=128;
 const selectorCache=new Map();
 const noMatch=()=>false;
 function compound(token) {
@@ -190,7 +219,12 @@ function compound(token) {
         if(part==="*") continue;
         const term=part.slice(1);
         if(part[0]==="#") tests.push(el=>el._attrs.get("id")===term);
-        else if(part[0]===".") tests.push(el=>el.classList.contains(term));
+        else if(part[0]===".") tests.push(el=>{
+            // Most elements do not have a class. Avoid allocating a
+            // DOMTokenList for them or splitting a single matching token.
+            const value=el._attrs.get("class");
+            return value===term || (!!value && value.length>term.length && el.classList.contains(term));
+        });
         else if(part[0]==="[") {
             const m=/^\[\s*([\w:-]+)\s*(?:([|*$^~]?=)\s*(?:"([^"]*)"|'([^']*)'|([^\s\]]+))\s*([iIsS])?)?\s*\]$/.exec(part);
             if(!m) return noMatch;
@@ -313,7 +347,10 @@ function detached(target,node) {
     return items;
 }
 function changedChildren(target,added,removed,prev,next) {
-    if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) baseVersion++;
+    if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) {
+        baseVersion++;
+        if(documentIds.size) documentIds.clear();
+    }
     if (!dirty && incremental && added.length===1 && removed.length===1 &&
         added[0].nodeType===3 && removed[0].nodeType===3 &&
         handles.get(removed[0]._key)===removed[0] && !handles.has(added[0]._key)) {
@@ -459,25 +496,25 @@ class Node extends EventTarget {
     querySelector(selector) {
         if (typeof selector==="string" && /^#[\w-]+$/.test(selector))
             return this.getElementById(selector.slice(1));
-        if (typeof selector==="string" && /^[a-z]+$/.test(selector)) {
-            for (const n of descendants(this)) if (n.localName===selector) return n;
-            return null;
-        }
-        const test=selectorPlan(selector);
-        for (const n of descendants(this)) if (n.nodeType===1 && test(n)) return n;
-        return null;
+        return selectWithin(this,selectorPlan(selector));
     }
     querySelectorAll(selector) {
         const out=[];
-        const test=selectorPlan(selector);
-        for (const n of descendants(this)) if (n.nodeType===1 && test(n)) out.push(n);
+        selectWithin(this,selectorPlan(selector),null,out);
         return list(out);
     }
     getElementsByTagName(name) { return this.querySelectorAll(name); }
     getElementsByClassName(s) { return this.querySelectorAll("." + words(s).join(".")); }
     getElementById(id) {
-        for (const n of descendants(this)) if (n._attrs?.get("id") === id) return n;
-        return null;
+        id=string(id);
+        if(!id) return null;
+        if(this!==doc || id.length>MAX_ID_LENGTH) return selectWithin(this,null,id);
+        const cached=documentIds.get(id);
+        if(cached!==undefined) return cached;
+        const result=selectWithin(this,null,id);
+        if(documentIds.size>=MAX_IDS) documentIds.clear();
+        documentIds.set(id,result);
+        return result;
     }
 }
 Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11});

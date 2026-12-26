@@ -383,7 +383,11 @@ void JS_MarkValue(JSRuntime *rt, JSValueConst val, JS_MarkFunc *mark_func);
 void JS_RunGC(JSRuntime *rt);
 JS_BOOL JS_IsLiveObject(JSRuntime *rt, JSValueConst obj);
 
+#ifdef ORBITA_JS
+JSContext *JS_NewContextWithSeed(JSRuntime *rt, uint64_t seed);
+#else
 JSContext *JS_NewContext(JSRuntime *rt);
+#endif
 void JS_FreeContext(JSContext *s);
 JSContext *JS_DupContext(JSContext *ctx);
 void *JS_GetContextOpaque(JSContext *ctx);

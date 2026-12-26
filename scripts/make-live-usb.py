@@ -18,9 +18,10 @@ RESERVED = 32
 class Layout:
     """Prepared FAT32 volume. Larger profiles use larger clusters to keep boot reads bounded."""
 
-    def __init__(self, profile_mib):
-        if type(profile_mib) is not int or not 4 <= profile_mib <= 1024:
-            raise ValueError("profile size must be an integer from 4 to 1024 MiB for both banks")
+    def __init__(self, profile_mib, *, ram_only=False):
+        if type(profile_mib) is not int or (profile_mib != 0 if ram_only else not 4 <= profile_mib <= 1024):
+            raise ValueError("RAM-only requires zero profile MiB" if ram_only else
+                             "profile size must be an integer from 4 to 1024 MiB for both banks")
         self.profile_bytes = profile_mib * 1024 * 1024
         self.spc = 1 << max(0, (profile_mib - 1).bit_length() - 7)
         self.cluster_bytes = self.spc * S
@@ -41,14 +42,19 @@ CLUSTERS = DEFAULT.clusters
 EOC = 0x0FFFFFFF
 ESP_GUID = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 LIVE_MARKER = b"Orbita OS: live USB (internal storage disabled; verified USB profile only)"
+RAM_ONLY_MARKER = b"Orbita OS: live USB (internal storage disabled; USB profile disabled; RAM-only session)"
 MAX_LOADER = 56 * 1024 * 1024
 README = b"Orbita OS Live\r\nx86-64 UEFI only. Keep ORBITA.DAT in place for persistent sessions.\r\n"
+RAM_ONLY_README = b"Orbita OS Live RAM-only\r\nx86-64 UEFI only. Files and settings are lost on reboot.\r\n"
 
 
-def verify_loader(data):
-    """Reject ordinary kernels and malformed/non-x64/non-application EFI files."""
-    if not 256 <= len(data) <= MAX_LOADER or data[:2] != b"MZ" or LIVE_MARKER not in data:
-        raise ValueError("expected the disk-isolated live-usb EFI, not the standard kernel")
+def verify_loader(data, *, ram_only=False):
+    """Reject ordinary kernels, the wrong Live profile and malformed EFI files."""
+    required = RAM_ONLY_MARKER if ram_only else LIVE_MARKER
+    forbidden = LIVE_MARKER if ram_only else RAM_ONLY_MARKER
+    if (not 256 <= len(data) <= MAX_LOADER or data[:2] != b"MZ"
+            or required not in data or forbidden in data):
+        raise ValueError("expected the selected disk-isolated live-usb EFI, not another profile")
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     if pe + 94 > len(data) or data[pe:pe + 4] != b"PE\0\0":
         raise ValueError("invalid PE header")
@@ -95,12 +101,14 @@ def fat_entry(name, attributes, cluster, size=0):
     return e
 
 
-def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB):
-    """Write a GPT image with the ESP and a reserved portable profile."""
-    verify_loader(loader)
-    volume = Layout(profile_mib)
+def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB, *, ram_only=False):
+    """Write GPT/ESP; strict RAM-only mode has no portable profile."""
+    verify_loader(loader, ram_only=ram_only)
+    volume = Layout(profile_mib, ram_only=ram_only)
+    readme = RAM_ONLY_README if ram_only else README
     image_hash = hashlib.sha256(loader).hexdigest()
-    identity = image_hash if profile_mib == 128 else f"{image_hash}:{profile_mib}"
+    identity = (f"{image_hash}:ram-only" if ram_only else
+                image_hash if profile_mib == 128 else f"{image_hash}:{profile_mib}")
     disk_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"orbita-live:{identity}")
     part_uuid = uuid.uuid5(disk_uuid, "efi")
     table = bytearray(128 * 128)
@@ -148,17 +156,20 @@ def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB):
         put(ESP_START + RESERVED + i * volume.fat_sectors, fat)
     def cluster(c, data):
         put(ESP_START + volume.data + (c - 2) * volume.spc, data)
-    cluster(2, fat_entry(b"ORBITALIVE ",8,0) + fat_entry(b"EFI        ",16,3)
-            + fat_entry(b"README  TXT",32,5,len(README))
-            + fat_entry(b"ORBITA  DAT",32,profile,volume.profile_bytes))
+    root = (fat_entry(b"ORBITALIVE ",8,0) + fat_entry(b"EFI        ",16,3)
+            + fat_entry(b"README  TXT",32,5,len(readme)))
+    if not ram_only:
+        root += fat_entry(b"ORBITA  DAT",32,profile,volume.profile_bytes)
+    cluster(2, root)
     dots3 = fat_entry(b".          ",16,3)+fat_entry(b"..         ",16,0)
     cluster(3, dots3 + fat_entry(b"BOOT       ",16,4))
     dots4 = fat_entry(b".          ",16,4)+fat_entry(b"..         ",16,3)
     cluster(4, dots4 + fat_entry(b"BOOTX64 EFI",32,6,len(loader)))
-    cluster(5, README)
+    cluster(5, readme)
     cluster(6, loader)
-    cluster(profile, struct.pack("<16s16sII", b"ORBITA-PERSIST-1", disk_uuid.bytes_le,
-                                 volume.profile_bytes, volume.profile_bytes ^ 0xffffffff))
+    if not ram_only:
+        cluster(profile, struct.pack("<16s16sII", b"ORBITA-PERSIST-1", disk_uuid.bytes_le,
+                                     volume.profile_bytes, volume.profile_bytes ^ 0xffffffff))
 
 
 def main():
@@ -166,21 +177,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--efi", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new .img file; never a device")
-    parser.add_argument("--profile-mib", type=int, default=DEFAULT_PROFILE_MIB,
-                        help="total ORBITA.DAT size, 4–1024 MiB across two banks (default 256)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--profile-mib", type=int,
+                      help="total ORBITA.DAT size, 4–1024 MiB across two banks (default 256)")
+    mode.add_argument("--ram-only", action="store_true",
+                      help="strict RAM-only EFI, no portable profile file")
     args = parser.parse_args()
-    if not 4 <= args.profile_mib <= 1024:
+    profile_mib = 0 if args.ram_only else (
+        DEFAULT_PROFILE_MIB if args.profile_mib is None else args.profile_mib)
+    if not args.ram_only and not 4 <= profile_mib <= 1024:
         parser.error("--profile-mib must be from 4 to 1024")
     if args.output.suffix != ".img":
         parser.error("output must be a new .img file")
     if not args.efi.is_file() or args.efi.stat().st_size > MAX_LOADER:
         parser.error("EFI must be a regular file no larger than 56 MiB")
     loader = args.efi.read_bytes()
-    verify_loader(loader)
+    verify_loader(loader, ram_only=args.ram_only)
     with args.output.open("xb") as stream:
         if not stat.S_ISREG(args.output.stat().st_mode):
             raise ValueError("not a regular file")
-        write_image(stream, loader, args.profile_mib)
+        write_image(stream, loader, profile_mib, ram_only=args.ram_only)
     with args.output.open("rb") as stream:
         print(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {args.output.name}")
 

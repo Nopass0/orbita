@@ -13,6 +13,16 @@ impl TerminalApp {
     /// shortcuts resolve to the same tab actions as the menu and touch keys.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         if self.hosted {
+            // Hosted terminals use their own find and editing shortcuts, but
+            // closing a tab follows the same lifetime rules as the tab strip.
+            if cx.focused && !cx.ui.keys_taken && cx.ui.popup.is_none()
+                && cx.ui.input.keys.iter().any(|k| {
+                    k.down && k.mods.ctrl && !k.mods.alt && !k.mods.logo && k.key == Key::Char('w')
+                })
+            {
+                self.close_session(cx, self.active);
+                cx.ui.keys_taken = true;
+            }
             let mut area = body;
             if let Some(percent) = self.installing {
                 let (rest, progress) = area.split_bottom(47.);

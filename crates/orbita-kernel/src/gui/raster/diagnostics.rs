@@ -10,7 +10,7 @@ use spin::Mutex;
 // The callback neither owns the display nor borrows renderer state.
 struct Report {
     frame: FrameReport,
-    gpu: bool,
+    backend: &'static str,
     fps: f32,
     ui_ms: f32,
     guest_ms: f32,
@@ -100,7 +100,7 @@ pub(crate) fn log_appearance(change: orbita_abi::appearance::Snapshot) {
 pub(crate) fn report(
     pipeline: Option<&mut Pipeline>,
     frame: FrameReport,
-    gpu: bool,
+    backend: &'static str,
     fps: f32,
     ui_ms: f32,
     guest_ms: f32,
@@ -112,7 +112,7 @@ pub(crate) fn report(
     emit(
         Event::Interval(Report {
             frame,
-            gpu,
+            backend,
             fps,
             ui_ms,
             guest_ms,
@@ -155,7 +155,7 @@ impl Report {
         );
         orbita_std::println!(
             "Orbita OS: gui timings backend={} frame_samples={} frame_p95_ms={:.2} input_samples={} input_p95_ms={:.2}",
-            if self.gpu { "virgl-submit" } else { "gop" },
+            self.backend,
             f.frame.0,
             f.frame.1,
             f.input.0,

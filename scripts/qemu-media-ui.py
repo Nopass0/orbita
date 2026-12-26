@@ -50,9 +50,8 @@ def picture(rgb, width, height, bounds):
 
 
 def photo_menu(rgb):
-    """Shift+F10 places the popup below the photo, above the dock."""
-    return b"".join(rgb[(y * 1920 + 622) * 3:(y * 1920 + 824) * 3]
-                    for y in range(722, 994))
+    """Shift+F10 anchors the popup inside the lower-left of the photo."""
+    return region(rgb, (494, 441, 697, 753))
 
 
 def changed(a, b):
@@ -158,12 +157,12 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
             for axis, pos, limit in (("x", x, 1920), ("y", y, 1080))])
         time.sleep(.18)
 
-    def click(x, y, button="left"):
+    def click(x, y, button="left", double=False):
         move(x, y)
-        for down in (True, False):
+        for down in (True, False) * (2 if double else 1):
             qmp.call("input-send-event", events=[
                 {"type": "btn", "data": {"button": button, "down": down}}])
-            time.sleep(.14)
+            time.sleep(.07 if double else .14)
 
     def close(name):
         offset = len(read_serial(serial))
@@ -189,6 +188,17 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
                 return frame
             time.sleep(.35)
         raise AssertionError(f"{name}: empty picture")
+
+    def close_launcher(name):
+        # Ctrl+Alt+T opens a shell-owned terminal, with no separate job PID.
+        # Bring the terminal above the player even if its window is covered.
+        keys("alt", "tab")
+        time.sleep(.55)
+        covered = capture(name + "-launcher", photo=name == "images")
+        keys("alt", "f4")
+        time.sleep(.7)
+        visible = first_picture(name + "-revealed", photo=name == "images")
+        assert changed(covered, visible) > len(visible) // 5, "launcher did not uncover media"
 
     def motion(name):
         first = first_picture(name)
@@ -265,9 +275,7 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
     measured = timing_reports(read_serial(serial)) if measure else []
     if controls:
         # Confirm the background process is independent of its terminal.
-        click(568, 293)
-        close("terminal")
-        click(841, 280)
+        close_launcher("video")
         move(1480, 852)
         keys("s")
         time.sleep(.20)
@@ -354,9 +362,7 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         time.sleep(.9)
     launch("images")
     if controls:
-        click(568, 293)
-        close("terminal")
-        click(840, 328)
+        close_launcher("images")
         move(1480, 852)
         time.sleep(.5)
     photo = first_picture("images", photo=True)
@@ -376,12 +382,13 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         assert changed(before, menu_region("images-menu")) > 1500, "image keyboard popup"
         keys("esc")
         mark = len(read_serial(serial))
-        click(900, 500)
+        click(900, 500, double=True)
         move(1480, 852)
         wait("desktop: media image 1280x720", mark)
         time.sleep(.55)
         assert capture("images-fit", photo=True) == photo, "fit failed to restore the image"
-        assert changed(before, menu_region("images-fit")) < 1500, "menu still visible"
+        # The popup covers the picture. Compare the same fitted view both times.
+        assert changed(menu_region("images"), menu_region("images-fit")) < 1500, "menu still visible"
     close("images")
     if controls and (detail or decoder):
         keys("ctrl", "alt", "t")

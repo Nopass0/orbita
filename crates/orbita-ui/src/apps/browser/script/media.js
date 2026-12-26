@@ -107,10 +107,17 @@ class HTMLMediaElement extends Element {
         this._gain=v;
         if(this.readyState) mediaWrite(this)[3]=Math.round(v*100);
     }
+    get preservesPitch() { return this._preservePitch??true; }
+    set preservesPitch(value) {
+        value=!!value;
+        if(value===this.preservesPitch) return;
+        this._preservePitch=value;
+        if(this.readyState) mediaWrite(this)[7]=value;
+    }
     get playbackRate() { return this._rate??1; }
     set playbackRate(v) {
         const n=Number(v);
-        if(![0.25,0.5,1,1.5,2].includes(n))
+        if(n<0.25 || n>2 || !Number.isInteger(n*4))
             throw new DOMException("Unsupported playback rate","NotSupportedError");
         if(this.playbackRate===n) return;
         this._rate=n;
@@ -178,7 +185,7 @@ class HTMLMediaElement extends Element {
         mediaWrites.delete(this);
         this._cancelPlay("The source changed");
         const active=this.readyState;
-        this._error=this._source=null;
+        this._error=this._source=this._quality=null;
         this._position=this._duration=this._base=this._buffer=this._played=this._width=this._height=0;
         this._playing=this._waiting=this._loading=this._seeking=this._liveReady=false;
         this._muted=true;
@@ -193,10 +200,66 @@ class HTMLMediaElement extends Element {
         super.removeAttribute(k);
     }
 }
+// Frame callbacks are one-shot subscriptions. No timer runs while paused,
+// and a callback registered by another callback waits for a new picture.
+const frameObservers=new Map();
+let frameToken=0;
+function videoTargets() {
+    if(!frameObservers.size) return null;
+    const ids=[];
+    for(const el of frameObservers.keys()) {
+        if(handles.get(el._key)===el) ids.push(el._key);
+        else frameObservers.delete(el);
+    }
+    return ids.length?ids:null;
+}
+function receiveVideoFrame([key,presentedFrames,presentationTime,pts,width,height]) {
+    const el=handles.get(key), callbacks=frameObservers.get(el);
+    if(!callbacks || doc.hidden) return;
+    for(const id of Array.from(callbacks.keys())) {
+        const fn=callbacks.get(id);
+        if(!fn) continue;
+        callbacks.delete(id);
+        safe(()=>fn(now,{presentationTime,expectedDisplayTime:presentationTime,
+            width,height,mediaTime:pts/1000000,presentedFrames}));
+    }
+    if(!callbacks.size && frameObservers.get(el)===callbacks) frameObservers.delete(el);
+}
+// Snapshots describe native submissions. Calling this API neither starts
+// a frame observer nor wakes a paused player.
+const qualityToken=Symbol();
+class VideoPlaybackQuality {
+    constructor(token,quality) {
+        if(token!==qualityToken) throw TypeError("Illegal constructor");
+        this.creationTime=now;
+        this.droppedVideoFrames=quality?.[2]||0;
+        this.totalVideoFrames=(quality?.[1]||0)+this.droppedVideoFrames;
+        // The decoder rejects damaged pictures before submission.
+        this.corruptedVideoFrames=0;
+        Object.freeze(this);
+    }
+}
 class HTMLVideoElement extends HTMLMediaElement {
     constructor() { super("video"); }
     get videoWidth() { return this._width||0; }
     get videoHeight() { return this._height||0; }
+    getVideoPlaybackQuality() {
+        return new VideoPlaybackQuality(qualityToken,this._quality);
+    }
+    requestVideoFrameCallback(fn) {
+        if(typeof fn!=="function") throw TypeError("A callback is required");
+        let callbacks=frameObservers.get(this);
+        if(callbacks?callbacks.size>=32:frameObservers.size>=8)
+            throw new DOMException("Too many video callbacks","QuotaExceededError");
+        if(!callbacks) frameObservers.set(this,callbacks=new Map());
+        do { frameToken=frameToken%4294967295+1; } while(callbacks.has(frameToken));
+        callbacks.set(frameToken,fn);
+        return frameToken;
+    }
+    cancelVideoFrameCallback(id) {
+        const callbacks=frameObservers.get(this);
+        if(callbacks?.delete(Number(id)>>>0) && !callbacks.size) frameObservers.delete(this);
+    }
 }
 class HTMLAudioElement extends HTMLMediaElement {
     constructor(src) { super("audio");if(src!=null) this.src=src; }
@@ -219,7 +282,8 @@ for(const name of ["preload","poster","crossOrigin","width","height"]){
         set(v){this.setAttribute(name,v)},configurable:true
     });
 }
-Object.assign(win,{TimeRanges,MediaError,HTMLMediaElement,HTMLVideoElement,HTMLAudioElement,Audio:HTMLAudioElement});
+Object.assign(win,{TimeRanges,MediaError,HTMLMediaElement,HTMLVideoElement,
+    VideoPlaybackQuality,HTMLAudioElement,Audio:HTMLAudioElement});
 function receiveMedia([key,source,width,height,time,duration,buffered,flags,volume,rate=100]) {
     const el=handles.get(key);
     if(!(el instanceof HTMLMediaElement)) return;
@@ -247,6 +311,7 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
     const seek=el.seeking,previous=el.currentTime,oldVolume=el._sound;
     const oldDuration=el.duration,oldBuffer=el._buffer,wasLoading=el._loading;
     const initialGain=el.volume, initialRate=el.playbackRate, oldRate=el._reportedRate;
+    const initialPitch=el.preservesPitch;
     el._error=null;
     el._source=source;
     el._width=width;
@@ -260,12 +325,14 @@ function receiveMedia([key,source,width,height,time,duration,buffered,flags,volu
     el._muted=!!(flags&8);
     el._gain=volume/100;
     el._reportedRate=el._rate=rate/100;
+    el._preservePitch=!(flags&128);
     el._sound=volume+(el._muted?128:0);
     if(first && !live && activeSource?._element!==el) el._event("loadstart");
     if(oldDuration!==el.duration) el._event("durationchange");
     if(first) {
         if(initialGain!==el.volume) el.volume=initialGain;
         if(initialRate!==el.playbackRate) el.playbackRate=initialRate;
+        if(initialPitch!==el.preservesPitch) el.preservesPitch=initialPitch;
         if(previous>0) el.currentTime=previous;
         el._event("loadedmetadata");
         el._event("loadeddata");

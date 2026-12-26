@@ -1758,6 +1758,44 @@ fn responsive_style_reflows_without_quickjs_or_script_permissions() {
 }
 
 #[test]
+fn crypto_typed_arrays_limits_and_uuid_are_available_to_page_scripts() {
+    let b = fixture(concat!(
+        "<p id='out'>before</p><script>document.querySelector('#out').textContent=",
+        include_str!("../../../tests/ports/web-random.js"),
+        "</script>"
+    ));
+    assert_eq!(text(&b.document.page), "ok");
+}
+
+#[test]
+fn crypto_uuid_requires_secure_context_and_uses_the_document_origin() {
+    for (url, expected) in [
+        ("http://example.org/", "false|undefined|32"),
+        ("http://localhost.evil.test/", "false|undefined|32"),
+        ("http://127.0.0.1:3443/", "true|function|32"),
+        ("http://[::1]/", "true|function|32"),
+        ("https://example.org/", "true|function|32"),
+    ] {
+        let result = html::render(
+            net::Response {
+                status: 200,
+                url: Url::parse(url).unwrap(),
+                content_type: "text/html".into(),
+                meta: Default::default(),
+                body: br#"<base href="https://elsewhere.test/"><p id="out">before</p>
+                <script>document.querySelector('#out').textContent=[
+                    isSecureContext,typeof crypto.randomUUID,
+                    crypto.getRandomValues(new Uint8Array(32)).length
+                ].join('|');</script>"#
+                    .to_vec(),
+            },
+            Language::English,
+        );
+        assert_eq!(text(&result.page), expected, "{url}");
+    }
+}
+
+#[test]
 fn url_uses_native_parser_and_live_search_params_do_not_grant_network_access() {
     let b = fixture(
         r#"<base href="/notes/"><p id="out">before</p><a href="../résumé">Link</a>

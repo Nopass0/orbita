@@ -9,6 +9,7 @@ separate 64 MiB OrbitaFS disk for each profile in the extracted bundle.
 import argparse
 from contextlib import ExitStack, contextmanager
 import os
+import platform
 from pathlib import Path
 from orbita_disk import create as create_orbitafs
 import orbita_devices
@@ -27,6 +28,36 @@ MARKERS = {
     "server": b"Orbita OS: server ready (COM1, HTTP stopped)",
 }
 DISK_BYTES = 64 * 1024 * 1024
+
+
+def acceleration(program, requested, network):
+    """Prefer hardware only when this QEMU advertises the matching engine."""
+    engine = requested
+    if requested == "auto":
+        engine = "tcg"
+        candidate = None
+        if platform.machine().casefold() in ("x86_64", "amd64"):
+            if sys.platform == "win32":
+                candidate = "whpx"
+            elif sys.platform == "linux" and Path("/dev/kvm").exists():
+                candidate = "kvm"
+        if candidate:
+            available = subprocess.run([program, "-accel", "help"], capture_output=True,
+                                       timeout=10, check=False)
+            if available.returncode == 0 and candidate.encode() in available.stdout.split():
+                engine = candidate
+    name = "whpx,kernel-irqchip=off" if engine == "whpx" else engine
+    options = ["-accel", name]
+    if engine == "tcg":
+        cpu = "qemu64,+rdrand" if network else "qemu64"
+    elif requested == "auto":
+        # If hardware is disabled at runtime, QEMU can still select TCG.
+        # -cpu host would prevent that fallback.
+        options += ["-accel", "tcg"]
+        cpu = "max"
+    else:
+        cpu = "host" if engine == "kvm" else "max"
+    return options + ["-cpu", cpu]
 
 
 def disk_image(directory, name):
@@ -127,8 +158,11 @@ def run(args, work):
     boot = work / "esp/EFI/BOOT"
     boot.mkdir(parents=True)
     shutil.copyfile(root / args.profile / "EFI/BOOT/BOOTX64.EFI", boot / "BOOTX64.EFI")
-    if args.resolution:
-        (work / "esp/orbita-mode.txt").write_bytes(args.resolution.encode("ascii"))
+    resolution = args.resolution or ("1280x720" if args.profile == "desktop" else None)
+    if resolution == "auto":
+        resolution = None
+    if resolution:
+        (work / "esp/orbita-mode.txt").write_bytes(resolution.encode("ascii"))
     shutil.copyfile(args.code, work / "code.fd")
     shutil.copyfile(args.vars, work / "vars.fd")
     disk = disk_image(root / "state" if args.save else work, args.profile)
@@ -144,10 +178,17 @@ def run(args, work):
         "-drive", f"file={image},format=raw,if=none,id=system",
         "-device", "ich9-ahci,id=storage", "-device", "ide-hd,drive=system,bus=storage.0",
         "-drive", "format=raw,file=fat:rw:esp",
-        "-netdev", "user,id=lan", "-device", "e1000,netdev=lan",
         "-device", "virtio-rng-pci",
         "-monitor", "none",
     ]
+    options = acceleration(command[0], args.accel, not args.offline)
+    command += options
+    if args.offline:
+        command += ["-nic", "none"]
+    else:
+        command += ["-netdev", "user,id=lan", "-device", "e1000,netdev=lan"]
+    print("QEMU", *options, "network", "off" if args.offline else "e1000",
+          "desktop GOP request" if resolution else "", resolution or "", flush=True)
     if args.profile == "server":
         command += ["-display", "none", "-vga", "none"]
     else:
@@ -171,7 +212,7 @@ def run(args, work):
         command += orbita_devices.audio_args(args.audio, args.smoke)
     if args.smoke:
         smoke(command + ["-serial", "file:serial.log"], work, MARKERS[args.profile],
-              args.resolution, devices, camera_source, sensors, args.audio)
+              resolution, devices, camera_source, sensors, args.audio)
     elif devices.enabled or camera_source is not None or sensors or args.devices:
         serial = "file:serial.log" if devices.enabled or args.devices else "stdio"
         with spawn(command + ["-serial", serial], work, devices, camera_source, sensors, args.devices) as guest:
@@ -211,8 +252,11 @@ def main():
                         choices=tuple(orbita_sensors.POSES), help="attach a simulated sensor hub")
     parser.add_argument("--devices", action="store_true", help="accept local hardware controls on stdin")
     orbita_devices.audio_option(parser)
-    parser.add_argument("--resolution", choices=["1024x768", "1280x720", "1366x768", "1600x900", "1920x1080"],
-                        help="request a desktop GOP mode from the firmware")
+    parser.add_argument("--accel", choices=("auto", "tcg", "kvm", "whpx"), default="auto",
+                        help="try KVM or WHPX with a TCG fallback, or select one accelerator")
+    parser.add_argument("--offline", action="store_true", help="boot with no Ethernet device")
+    parser.add_argument("--resolution", choices=["auto", "1024x768", "1280x720", "1366x768", "1600x900", "1920x1080"],
+                        help="desktop GOP mode, default 1280x720, use auto for firmware mode selection")
     parser.add_argument("--battery", help="none or 0..100, add + for charging")
     parser.add_argument("--sim", choices=orbita_devices.SLOTS, help="local test modem without voice or carrier")
     parser.add_argument("--signal", type=int, default=18, help="0..31, 99 means unknown")
@@ -238,7 +282,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="orbita-bundle-") as temp:
         try:
             run(args, Path(temp))
-        except (ValueError, OSError) as error:
+        except (ValueError, OSError, subprocess.SubprocessError) as error:
             parser.error(str(error))
 
 

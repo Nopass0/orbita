@@ -5,8 +5,13 @@
 //! The guest still receives F11, Esc, Ctrl+Alt+T and ordinary system keys.
 //! Right Ctrl + Enter toggles fullscreen, + 1 restores native pixel size,
 //! + G switches between smooth and pixel-perfect sampling, + U restores the host cursor, + H shows help.
+mod chrome;
+mod resize;
+use resize::Exchange;
+mod chrome_gpu;
 use super::Error;
 use crate::scanout::Scanout;
+use chrome::{Action, Button, Frame};
 use std::{
     collections::VecDeque,
     sync::{
@@ -40,6 +45,7 @@ type Exit = JoinHandle<Result<(), String>>;
 /// Guest endpoint. Successive presents before a redraw require just one
 /// host wakeup. Input is transferred in order without any blocking recv.
 pub(super) struct Port {
+    exchange: Arc<Exchange>,
     receiver: Receiver<Batch>,
     batch: Batch,
     proxy: EventLoopProxy<Wake>,
@@ -47,6 +53,10 @@ pub(super) struct Port {
 }
 
 impl Port {
+    pub(super) fn replace(&self, texture: wgpu::Texture) {
+        self.exchange.replace(texture);
+    }
+
     pub(super) fn presented(&self) {
         if !self.dirty.swap(true, Ordering::AcqRel) {
             let _ = self.proxy.send_event(Wake::Present);
@@ -54,11 +64,24 @@ impl Port {
     }
 
     pub(super) fn poll(&mut self) -> Option<Event> {
-        if self.batch.is_empty() {
-            self.batch = self.receiver.try_recv().ok()?;
-        }
-        self.batch.pop_front()
+        next_event(&mut self.batch, &self.receiver, || self.exchange.take())
     }
+}
+
+/// Finish an ordered batch before advancing to the next guest mode. A
+/// settled resize is a separate producer and can be the only input.
+fn next_event(
+    batch: &mut Batch,
+    receiver: &Receiver<Batch>,
+    resize: impl FnOnce() -> Option<orbita_proto::vm::DesktopMode>,
+) -> Option<Event> {
+    if batch.is_empty() {
+        if let Some(mode) = resize() {
+            return Some(Event::Resize(mode));
+        }
+        *batch = receiver.try_recv().ok()?;
+    }
+    batch.pop_front()
 }
 
 impl Drop for Port {
@@ -456,12 +479,41 @@ struct Output {
     config: wgpu::SurfaceConfiguration,
     pipe: wgpu::RenderPipeline,
     samples: [wgpu::BindGroup; 2],
+    caption: chrome_gpu::Painter,
     area: Viewport,
     client: PhysicalSize<u32>,
     suspended: bool,
 }
 
 impl Output {
+    fn samples(gpu: &Graphics, pipe: &wgpu::RenderPipeline) -> [wgpu::BindGroup; 2] {
+        use wgpu::*;
+        let device = &gpu.device;
+        let view = gpu.texture.create_view(&Default::default());
+        let layout = pipe.get_bind_group_layout(0);
+        [FilterMode::Linear, FilterMode::Nearest].map(|filter| {
+            let sampler = device.create_sampler(&SamplerDescriptor {
+                mag_filter: filter,
+                min_filter: filter,
+                ..Default::default()
+            });
+            device.create_bind_group(&BindGroupDescriptor {
+                label: Some("Orbita VM direct scanout"),
+                layout: &layout,
+                entries: &[
+                    BindGroupEntry {
+                        binding: 0,
+                        resource: BindingResource::TextureView(&view),
+                    },
+                    BindGroupEntry {
+                        binding: 1,
+                        resource: BindingResource::Sampler(&sampler),
+                    },
+                ],
+            })
+        })
+    }
+
     fn new(gpu: &Graphics, window: &Arc<Window>) -> Result<Self, Error> {
         use wgpu::*;
         let device = &gpu.device;
@@ -523,46 +575,26 @@ impl Output {
             multiview: None,
             cache: None,
         });
-        let view = gpu.texture.create_view(&Default::default());
-        let layout = pipe.get_bind_group_layout(0);
-        let samples = [FilterMode::Linear, FilterMode::Nearest].map(|filter| {
-            let sampler = device.create_sampler(&SamplerDescriptor {
-                mag_filter: filter,
-                min_filter: filter,
-                ..Default::default()
-            });
-            device.create_bind_group(&BindGroupDescriptor {
-                label: Some("Orbita VM direct scanout"),
-                layout: &layout,
-                entries: &[
-                    BindGroupEntry {
-                        binding: 0,
-                        resource: BindingResource::TextureView(&view),
-                    },
-                    BindGroupEntry {
-                        binding: 1,
-                        resource: BindingResource::Sampler(&sampler),
-                    },
-                ],
-            })
-        });
+        let samples = Self::samples(gpu, &pipe);
         let mut out = Self {
             surface,
             config,
             pipe,
             samples,
+            caption: chrome_gpu::Painter::new(device, format),
             area: Viewport::default(),
             client: PhysicalSize::new(0, 0),
             suspended: true,
         };
-        out.resize(gpu, window.inner_size());
+        out.resize(gpu, Frame::for_window(window, window.inner_size()));
         Ok(out)
     }
 
-    fn resize(&mut self, gpu: &Graphics, size: PhysicalSize<u32>) {
+    fn resize(&mut self, gpu: &Graphics, frame: Frame) {
+        let size = frame.size;
         let guest = (gpu.texture.width(), gpu.texture.height());
         self.client = size;
-        self.area = Viewport::fit(size, guest);
+        self.area = frame.viewport(guest);
         if size.width == 0 || size.height == 0 {
             self.suspended = true;
             return;
@@ -582,8 +614,9 @@ impl Output {
         &mut self,
         gpu: &Graphics,
         window: &Window,
-        sharp: bool,
-        started: bool,
+        frame: Frame,
+        status: chrome_gpu::Status,
+        animation: [f32; 6],
     ) -> Result<bool, wgpu::SurfaceError> {
         use wgpu::*;
         if self.suspended {
@@ -601,13 +634,28 @@ impl Output {
                     resolve_target: None,
                     depth_slice: None,
                     ops: Operations {
-                        load: LoadOp::Clear(Color::BLACK),
+                        load: LoadOp::Clear(if frame.header == 0 {
+                            Color::BLACK
+                        } else {
+                            // The resize gutters and any letterboxing use a quiet neutral.
+                            let level = if self.config.format.is_srgb() {
+                                0.004
+                            } else {
+                                0.05
+                            };
+                            Color {
+                                r: level,
+                                g: level * 1.18,
+                                b: level * 1.5,
+                                a: 1.,
+                            }
+                        }),
                         store: StoreOp::Store,
                     },
                 })],
                 ..Default::default()
             });
-            if started {
+            if status.started && self.area.width > 0 && self.area.height > 0 {
                 let a = self.area;
                 // Very large walls may exceed max_texture_dimension_2d.
                 // The compositor performs the final stretch in that case.
@@ -622,9 +670,11 @@ impl Output {
                     1.,
                 );
                 pass.set_pipeline(&self.pipe);
-                pass.set_bind_group(0, &self.samples[usize::from(sharp)], &[]);
+                pass.set_bind_group(0, &self.samples[usize::from(status.sharp)], &[]);
                 pass.draw(0..3, 0..1);
             }
+            self.caption
+                .draw(&mut pass, gpu, &self.config, frame, status, animation);
         }
         gpu.queue.submit([encoder.finish()]);
         window.pre_present_notify();
@@ -639,6 +689,7 @@ struct Host<F> {
     port: Option<Port>,
     queue: Input,
     sender: SyncSender<Batch>,
+    exchange: Arc<Exchange>,
     dirty: Arc<AtomicBool>,
     gpu: Graphics,
     guest: (u32, u32),
@@ -652,6 +703,7 @@ struct Host<F> {
     ctrl: bool,
     help: bool,
     focused: bool,
+    chrome: chrome::Controls,
     cursor_visible: bool,
     mouse: Option<PhysicalPosition<f64>>,
     force_cursor: bool,
@@ -703,6 +755,13 @@ impl<F> Host<F> {
     }
 
     fn cursor(&mut self) {
+        let cursor = self.chrome.desired_cursor();
+        if cursor != self.chrome.cursor
+            && let Some(window) = &self.window
+        {
+            window.set_cursor(cursor);
+            self.chrome.cursor = cursor;
+        }
         let visible = self.phone
             || !self.started
             || !self.focused
@@ -748,12 +807,22 @@ impl<F> Host<F> {
                 Digit1 => {
                     w.set_fullscreen(None);
                     w.set_maximized(false);
-                    let _ = w.request_inner_size(PhysicalSize::new(self.guest.0, self.guest.1));
+                    let profile = if self.phone {
+                        orbita_proto::vm::PHONE
+                    } else {
+                        orbita_proto::vm::DESKTOP
+                    };
+                    let (width, height) = orbita_proto::vm::dimensions(profile);
+                    let content = PhysicalSize::new(width as u32, height as u32);
+                    let _ = w.request_inner_size(Frame::outer(content, w.scale_factor()));
                 }
                 KeyG => self.sharp = !self.sharp,
                 KeyH => self.help = !self.help,
                 KeyU => self.force_cursor = !self.force_cursor,
                 _ => {}
+            }
+            if matches!(key, Enter | Digit1) {
+                self.geometry(Frame::for_window(w, w.inner_size()));
             }
             self.title();
             self.redraw();
@@ -761,14 +830,80 @@ impl<F> Host<F> {
         true
     }
 
+    fn resize_requested(&self, content: PhysicalSize<u32>) {
+        if !self.phone {
+            self.exchange.propose(content);
+        }
+    }
+
+    fn sync_guest_size(&mut self) {
+        if let Some(texture) = self.exchange.current() {
+            self.guest = (texture.width(), texture.height());
+            self.gpu.texture = texture;
+            if let Some(out) = &mut self.output {
+                out.samples = Output::samples(&self.gpu, &out.pipe);
+            }
+            self.remap();
+            self.title();
+        }
+    }
+
+    fn geometry(&mut self, frame: Frame) {
+        if self.chrome.frame == frame {
+            return;
+        }
+        self.chrome.frame = frame;
+        let content = frame.content();
+        if content.width == 0 || content.height == 0 {
+            self.release();
+            return;
+        }
+        self.resize_requested(content);
+        // Update input immediately. The Vulkan swapchain follows at most
+        // once per redraw, even during a burst of interactive resize events.
+        self.remap();
+        self.redraw();
+    }
+
     fn pointer_area(&self) -> Viewport {
-        self.output.as_ref().map_or(Viewport::default(), |o| o.area)
+        self.chrome.frame.viewport(self.guest)
+    }
+
+    fn control(&mut self, action: Option<Action>) {
+        if self.chrome.transition(Instant::now()) {
+            self.redraw();
+        }
+        let (Some(window), Some(action)) = (&self.window, action) else {
+            return;
+        };
+        match action {
+            Action::Move => {
+                let _ = window.drag_window();
+            }
+            Action::Resize(edge) => {
+                let _ = window.drag_resize_window(edge);
+            }
+            Action::Activate(Button::Minimize) => window.set_minimized(true),
+            Action::Activate(Button::Maximize) => window.set_maximized(!window.is_maximized()),
+            Action::Activate(Button::Close) => self.close(),
+        }
     }
 
     fn remap(&mut self) {
-        if self.focused
-            && !self.hidden
-            && self.queue.finger.is_none()
+        if self.hidden || self.queue.finger.is_some() || self.chrome.finger.is_some() {
+            return;
+        }
+        // Guest drags keep their button capture across every host edge.
+        let at = if self.queue.buttons == 0 {
+            self.mouse
+        } else {
+            None
+        };
+        let action = self.chrome.motion(at);
+        self.control(action);
+        if self.chrome.captured() || self.mouse.is_none() {
+            self.queue.inside = false;
+        } else if self.focused
             && let Some(position) = self.mouse
         {
             self.queue.motion(self.pointer_area(), position);
@@ -776,6 +911,7 @@ impl<F> Host<F> {
     }
 
     fn release(&mut self) {
+        self.chrome.reset();
         self.queue.release();
         self.ctrl = false;
     }
@@ -784,18 +920,29 @@ impl<F> Host<F> {
         if self.hidden || self.queue.closing {
             return Ok(());
         }
+        // Wake events can be coalesced while another frame is waiting for paint.
+        self.sync_guest_size();
         let (Some(window), Some(out)) = (&self.window, &mut self.output) else {
             return Ok(());
         };
-        let size = window.inner_size();
-        out.resize(&self.gpu, size);
+        let frame = self.chrome.frame;
+        out.resize(&self.gpu, frame);
         if out.suspended {
             return Ok(());
         }
         let first = self.dirty.swap(false, Ordering::AcqRel) && !self.started;
         self.started |= first;
         self.retry = None;
-        match out.present(&self.gpu, window, self.sharp, self.started) {
+        let status = chrome_gpu::Status {
+            guest: self.guest,
+            started: self.started,
+            phone: self.phone,
+            sharp: self.sharp,
+            focused: self.focused,
+            help: self.help,
+        };
+        let animation = self.chrome.animate(Instant::now());
+        match out.present(&self.gpu, window, frame, status, animation) {
             Ok(suboptimal) => {
                 self.faults = 0;
                 if suboptimal {
@@ -834,24 +981,27 @@ impl<F> Host<F> {
 impl<F: FnOnce(Port) -> Exit> Host<F> {
     fn initialize(&mut self, event_loop: &ActiveEventLoop) -> Result<(), Error> {
         if self.window.is_none() {
-            let mut initial = PhysicalSize::new(self.guest.0, self.guest.1);
-            if let Some(display) = event_loop.primary_monitor() {
+            let display = event_loop.primary_monitor();
+            let scale = display.as_ref().map_or(1., |m| m.scale_factor());
+            let mut initial = Frame::outer(self.guest.into(), scale);
+            if let Some(display) = display {
                 let max = display.size();
                 let budget =
                     PhysicalSize::new((max.width / 10 * 9).max(1), (max.height / 10 * 8).max(1));
                 if initial.width > budget.width || initial.height > budget.height {
-                    let fit = Viewport::fit(budget, self.guest);
-                    initial = PhysicalSize::new(fit.width, fit.height);
+                    let fit = Frame::new(budget, scale, false, false).viewport(self.guest);
+                    initial = Frame::outer(PhysicalSize::new(fit.width, fit.height), scale);
                 }
             }
             let min = if self.phone {
-                PhysicalSize::new(170u32, 300u32)
+                winit::dpi::LogicalSize::new(178., 340.)
             } else {
-                PhysicalSize::new(320, 180)
+                winit::dpi::LogicalSize::new(328., 220.)
             };
             let attrs = Window::default_attributes()
                 .with_title("Orbita VM")
                 .with_window_icon(icon())
+                .with_decorations(false)
                 .with_inner_size(initial)
                 .with_min_inner_size(min)
                 .with_resizable(true);
@@ -862,6 +1012,9 @@ impl<F: FnOnce(Port) -> Exit> Host<F> {
             && let Some(w) = &self.window
         {
             self.output = Some(Output::new(&self.gpu, w)?);
+        }
+        if let Some(window) = &self.window {
+            self.geometry(Frame::for_window(window, window.inner_size()));
         }
         if let (Some(start), Some(port)) = (self.start.take(), self.port.take()) {
             self.worker = Some(start(port));
@@ -889,7 +1042,10 @@ impl<F: FnOnce(Port) -> Exit> ApplicationHandler<Wake> for Host<F> {
 
     fn user_event(&mut self, events: &ActiveEventLoop, wake: Wake) {
         match wake {
-            Wake::Present => self.redraw(),
+            Wake::Present => {
+                self.sync_guest_size();
+                self.redraw();
+            }
             Wake::Detached => {
                 if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
                     events.exit()
@@ -911,6 +1067,7 @@ impl<F: FnOnce(Port) -> Exit> ApplicationHandler<Wake> for Host<F> {
                 } else {
                     self.release();
                 }
+                self.redraw();
             }
             WindowEvent::Occluded(hidden) => {
                 self.hidden = hidden;
@@ -922,19 +1079,20 @@ impl<F: FnOnce(Port) -> Exit> ApplicationHandler<Wake> for Host<F> {
                 }
             }
             WindowEvent::Resized(size) => {
-                if let Some(out) = &mut self.output {
-                    // Resize input space immediately. The swapchain follows
-                    // once per redraw even during continuous interactive resize.
-                    out.area = Viewport::fit(size, self.guest);
-                }
-                if size.width == 0 || size.height == 0 {
-                    self.release();
-                } else {
-                    self.remap();
-                    self.redraw();
+                if let Some(window) = &self.window {
+                    self.geometry(Frame::for_window(window, size));
                 }
             }
-            WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                if let Some(window) = &self.window {
+                    self.geometry(Frame::new(
+                        window.inner_size(),
+                        scale_factor,
+                        window.fullscreen().is_some(),
+                        window.is_maximized(),
+                    ));
+                }
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.paint() {
                     self.failed(events, e);
@@ -964,22 +1122,42 @@ impl<F: FnOnce(Port) -> Exit> ApplicationHandler<Wake> for Host<F> {
                     self.queue.key(code, down, event.repeat);
                 }
             }
-            WindowEvent::CursorMoved { position, .. } if self.queue.finger.is_none() => {
+            WindowEvent::CursorMoved { position, .. }
+                if self.queue.finger.is_none() && self.chrome.finger.is_none() =>
+            {
                 self.mouse = Some(position);
                 self.remap();
             }
-            WindowEvent::CursorLeft { .. } if self.queue.finger.is_none() => {
+            WindowEvent::CursorLeft { .. }
+                if self.queue.finger.is_none() && self.chrome.finger.is_none() =>
+            {
                 self.mouse = None;
-                self.queue.inside = false;
+                self.remap();
             }
-            WindowEvent::MouseInput { state, button, .. } if self.queue.finger.is_none() => {
+            WindowEvent::MouseInput { state, button, .. }
+                if self.queue.finger.is_none() && self.chrome.finger.is_none() =>
+            {
                 let mask = match button {
                     MouseButton::Left => LEFT,
                     MouseButton::Right => 2,
                     MouseButton::Middle => 4,
                     _ => return,
                 };
-                self.queue.button(mask, state == ElementState::Pressed);
+                let down = state == ElementState::Pressed;
+                if self.queue.buttons == 0 && (self.chrome.captured() || self.chrome.over_frame()) {
+                    if mask == LEFT {
+                        let action = self.chrome.button(down, self.mouse, Instant::now());
+                        self.control(action);
+                        if !down {
+                            self.remap();
+                        }
+                    }
+                    return;
+                }
+                self.queue.button(mask, down);
+                if !down {
+                    self.remap();
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let amount = match delta {
@@ -992,6 +1170,31 @@ impl<F: FnOnce(Port) -> Exit> ApplicationHandler<Wake> for Host<F> {
                 self.queue.wheel(amount);
             }
             WindowEvent::Touch(touch) => {
+                if touch.phase == TouchPhase::Started
+                    && self.queue.buttons == 0
+                    && self.queue.finger.is_none()
+                    && self.chrome.finger.is_none()
+                    && self.chrome.frame.on_caption(touch.location)
+                {
+                    self.chrome.finger = Some(touch.id);
+                }
+                if let Some(finger) = self.chrome.finger {
+                    if finger == touch.id {
+                        let pos = (touch.phase != TouchPhase::Cancelled).then_some(touch.location);
+                        let motion = self.chrome.motion(pos);
+                        self.control(motion);
+                        if touch.phase != TouchPhase::Moved {
+                            let down = touch.phase == TouchPhase::Started;
+                            let action = self.chrome.button(down, pos, Instant::now());
+                            self.control(action);
+                            if !down {
+                                self.chrome.finger = None;
+                                self.remap();
+                            }
+                        }
+                    }
+                    return;
+                }
                 let area = self.pointer_area();
                 if touch.phase == TouchPhase::Started
                     && self.queue.finger.is_none()
@@ -1033,10 +1236,17 @@ impl<F: FnOnce(Port) -> Exit> ApplicationHandler<Wake> for Host<F> {
             self.retry = None;
             self.redraw();
         }
+        if self.chrome.next.is_some_and(|at| at <= now) {
+            self.chrome.next = None;
+            self.redraw();
+        }
         let interval = if self.queue.pending.is_empty() { 80 } else { 4 };
         let deadline = now + Duration::from_millis(interval);
         events.set_control_flow(ControlFlow::WaitUntil(
-            self.retry.unwrap_or(deadline).min(deadline),
+            self.retry
+                .unwrap_or(deadline)
+                .min(deadline)
+                .min(self.chrome.next.unwrap_or(deadline)),
         ));
     }
 }
@@ -1077,7 +1287,9 @@ where
     let events = EventLoop::<Wake>::with_user_event().build()?;
     let (sender, receiver) = sync_channel(1);
     let dirty = Arc::new(AtomicBool::new(false));
+    let exchange = Arc::new(Exchange::default());
     let port = Port {
+        exchange: exchange.clone(),
         receiver,
         batch: Batch::new(),
         proxy: events.create_proxy(),
@@ -1089,6 +1301,7 @@ where
         port: Some(port),
         queue: Input::default(),
         sender,
+        exchange,
         dirty,
         gpu,
         guest,
@@ -1104,6 +1317,7 @@ where
         retry: None,
         faults: 0,
         focused: false,
+        chrome: chrome::Controls::default(),
         cursor_visible: true,
         mouse: None,
         force_cursor: false,
@@ -1132,6 +1346,33 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_without_mouse_input_reaches_guest_and_does_not_split_batches() {
+        let (tx, rx) = sync_channel(1);
+        let mut batch = Batch::new();
+        let mode = orbita_proto::vm::DesktopMode::new(1920, 1044).unwrap();
+        let ready = || Some(mode);
+        assert_eq!(
+            next_event(&mut batch, &rx, ready),
+            Some(Event::Resize(mode))
+        );
+        assert_eq!(next_event(&mut batch, &rx, || None), None);
+        let key = |down| Event::Key {
+            scan: 23,
+            extended: false,
+            down,
+        };
+        tx.send(Batch::from([key(true), key(false)])).unwrap();
+        assert_eq!(next_event(&mut batch, &rx, || None), Some(key(true)));
+        tx.send(Batch::from([Event::Close])).unwrap();
+        assert_eq!(next_event(&mut batch, &rx, ready), Some(key(false)));
+        assert_eq!(
+            next_event(&mut batch, &rx, ready),
+            Some(Event::Resize(mode))
+        );
+        assert_eq!(next_event(&mut batch, &rx, || None), Some(Event::Close));
+    }
 
     #[test]
     fn guest_port_moves_to_worker_and_host_does_not_wait_for_a_reader() {

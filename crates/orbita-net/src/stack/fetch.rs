@@ -2,6 +2,7 @@
 //! a single TCP write and one bounded read. The kernel drives TCP separately.
 #[cfg(test)]
 mod cors_tests;
+mod address_cache;
 mod cache;
 mod client;
 mod decode;
@@ -20,6 +21,7 @@ use alloc::{string::String, vec::Vec};
 use alloc::format;
 use core::net::{IpAddr, Ipv4Addr};
 use crate::resolver::FetchDns;
+use address_cache::Profile;
 use decode::Decoder;
 use encoding::{Coding, Inflating};
 use orbita_web::{Address, BrowserClient, BrowserRequest, Post};
@@ -31,7 +33,7 @@ const REDIRECTS: u8 = 6;
 const IDLE_MS: u64 = 15_000;
 const DNS_MS: u64 = 6_000;
 const INVALID_URL: &str = "Некорректный адрес HTTP";
-const NO_ROUTE: &str = "Нет маршрута к серверу";
+use orbita_web::network::{DNS_TIMEOUT, NO_ROUTE};
 
 /// Result of polling an HTTP ticket.
 #[derive(Debug)]
@@ -72,6 +74,7 @@ pub(super) struct Fetches {
     pub(super) udp: Vec<usize>,
     udp6: Vec<usize>,
     dns_id: u16,
+    addresses: address_cache::Cache,
     closing: Vec<(usize, u64)>,
     idle: Vec<persistent::Idle>,
     cache: cache::Cache,
@@ -124,7 +127,9 @@ fn parse(url: &str) -> Result<Target, &'static str> {
         return Err(INVALID_URL);
     }
     let url = Address::parse(url).ok_or(INVALID_URL)?;
-    let address = if url.host() == "localhost" {
+    // RFC 6761 section 6.3. A subdomain of localhost is a loopback origin
+    // just like localhost itself. Never send it to a network resolver.
+    let address = if url.host() == "localhost" || url.host().ends_with(".localhost") {
         Some(Ipv4Address::LOCALHOST)
     } else {
         url.host()
@@ -287,6 +292,13 @@ impl NetworkStack {
         if target.url.secure() {
             return Err("Для HTTPS выберите сборку Orbita с SSE2");
         }
+        let dns = self.effective_dns(dns);
+        // A request queued before the DHCP ACK has no stable profile yet.
+        // Do not use an empty key to share the result with a later lease.
+        let scope = if scope.group().is_some() && target.address.is_none()
+            && dns.servers().next().is_none() && self.awaiting_boot_dns() {
+            Scope::SameOrigin
+        } else { scope };
         let group = scope.group().filter(|_| hops == 0 && post.is_none());
         let identity = self.fetch.grants.identity(&target.url, &scope, client);
         let permit = self.cache_permit(group);
@@ -296,7 +308,8 @@ impl NetworkStack {
         {
             return Ok(());
         }
-        if let Some(idle) = group.and_then(|id| self.take_idle(&target.url, id, dns)) {
+        let profile = group.map(|group| Profile { group, dns, identity });
+        if let Some(idle) = profile.and_then(|key| self.take_idle(&target.url, key)) {
             self.fetch.jobs.push(Job {
                 ticket,
                 permit,
@@ -336,13 +349,19 @@ impl NetworkStack {
         let endpoint = if let Some(address) = target.address {
             scope.destination(self,address)?;
             self.fetch_connect(address, port)?
+        } else if let Some(cached) = profile.and_then(|key|
+            self.fetch.addresses.get(key, &target.url, self.tcp_now)
+        ) {
+            let address = cached?;
+            scope.destination_ip(self, address)?;
+            Endpoint::Tcp(self.fetch_socket(address, port)?)
         } else {
             self.fetch_resolve(target.url.host(), dns)?
         };
-        let expires = self.tcp_now.saturating_add(if target.address.is_some() {
-            IDLE_MS
-        } else {
+        let expires = self.tcp_now.saturating_add(if matches!(endpoint, Endpoint::Dns(_)) {
             DNS_MS
+        } else {
+            IDLE_MS
         });
         self.fetch.jobs.push(Job {
             ticket,
@@ -371,13 +390,20 @@ impl NetworkStack {
         }
         if self.tcp_now >= job.expires {
             return Err(if matches!(job.endpoint, Endpoint::Dns(_)) {
-                "Истекло время ожидания DNS"
+                DNS_TIMEOUT
             } else {
                 "Истекло время ожидания HTTP"
             });
         }
         if let Endpoint::Dns(lookup) = &mut job.endpoint {
-            let Some(address) = lookup.advance(self)? else {
+            let result = lookup.advance(self);
+            if let Some(group) = job.scope.group()
+                && job.hops == 0 && job.request.post.is_none()
+            {
+                let key = Profile { group, dns: job.dns, identity: job.request.identity };
+                self.fetch.addresses.remember(key, &job.url, result, lookup.valid_until, self.tcp_now);
+            }
+            let Some(address) = result? else {
                 return Ok(false);
             };
             job.scope.destination_ip(self, address)?;
@@ -567,6 +593,40 @@ impl NetworkStack {
         }
     }
 
+    /// Revoke reusable state at a carrier transition, even when the next
+    /// network hands out the same gateway and DNS addresses. Preserve files
+    /// already downloaded and local services independent of the link.
+    pub(super) fn reset_fetch_link(&mut self) {
+        self.fetch.addresses = address_cache::Cache::default();
+        self.invalidate_representations();
+        while let Some(conn) = self.fetch.idle.pop() {
+            self.tcp_abort(conn.id);
+        }
+        for index in (0..self.fetch.jobs.len()).rev() {
+            let job = &self.fetch.jobs[index];
+            let lost = match &job.endpoint {
+                Endpoint::Dns(lookup) => lookup.uses_link(),
+                Endpoint::Tcp(id) => self.tcp.get(*id).is_some_and(|socket| {
+                    match socket.addresses6 {
+                        Some((_, peer)) => !peer.is_loopback(),
+                        None => !socket.remote_ip.is_loopback(),
+                    }
+                }),
+                Endpoint::Decoding(_) => false,
+            };
+            if lost {
+                let job = self.fetch.jobs.swap_remove(index);
+                self.fetch.ready.push(Ready {
+                    ticket: job.ticket,
+                    cached: None,
+                    expires: self.tcp_now.saturating_add(60_000),
+                    result: Err(orbita_web::network::LINK_DOWN),
+                });
+                self.cancel_job(job);
+            }
+        }
+    }
+
     fn cancel_job(&mut self, job: Job) {
         match job.endpoint {
             Endpoint::Dns(mut lookup) => lookup.close(self),
@@ -707,6 +767,22 @@ mod tests {
             }
         }
         panic!("request never completed")
+    }
+
+    #[test]
+    fn localhost_subdomains_are_loopback_without_dns_and_keep_their_origin() {
+        let url = "http://Page.Tools.LocalHost:8080/";
+        let target = parse(url).unwrap();
+        assert_eq!(target.address, Some(Ipv4Address::LOCALHOST));
+        assert_eq!(target.url.host(), "page.tools.localhost");
+        for other in ["http://notlocalhost/", "http://localhost.example/"] {
+            assert_eq!(parse(other).unwrap().address, None);
+        }
+        let mut net = NetworkStack::new();
+        net.http_start(8080, false).unwrap();
+        let ticket = net.fetch_start(url, None).unwrap();
+        assert_eq!(drive(&mut net, ticket).2, b"Orbita OS
+");
     }
 
     #[test]

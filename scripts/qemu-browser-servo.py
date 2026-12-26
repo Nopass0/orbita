@@ -258,7 +258,7 @@ def exercise(qmp, server, args):
     # exceed the ordinary workspace timeout on a busy build host.
     wait("gui timings backend=gop", 120)
     keys("ctrl", "alt", "t")
-    wait("desktop: workspace terminal pid=")
+    wait("desktop: builtin terminal opened window=")
     time.sleep(1)
     if args.media or args.missing_profile:
         prefix = "--servo-live-media-fixture " if args.servo_fixture else "--servo-live-media "

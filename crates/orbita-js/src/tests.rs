@@ -569,3 +569,197 @@ fn snapshot_reactor_has_fixed_table_no_start_and_only_stack_pointer_mutable() {
     }
     assert_eq!(found, 2);
 }
+
+fn web_crypto_realm(url: &str) -> Realm {
+    let mut ctx = Realm::new([0xa5; SEED_BYTES]).unwrap();
+    assert_eq!(
+        eval(&mut ctx, "typeof crypto", Mode::Value).unwrap(),
+        "undefined"
+    );
+    eval(&mut ctx, "", Mode::Browser).unwrap();
+    assert_eq!(
+        eval(&mut ctx, "typeof __orbitaRandom", Mode::Value).unwrap(),
+        "undefined"
+    );
+    eval(
+        &mut ctx,
+        &alloc::format!(
+            r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"{url}",[480,920,true,true,false,"ru"],[],100]"#
+        ),
+        Mode::Message,
+    )
+    .unwrap();
+    ctx
+}
+
+#[test]
+fn crypto_integer_arrays_and_uuids_in_a_parked_browser_realm() {
+    let mut ctx = web_crypto_realm("https://example.test/");
+    assert_eq!(
+        eval(
+            &mut ctx,
+            include_str!("../../../tests/ports/web-random.js"),
+            Mode::Value
+        )
+        .unwrap(),
+        "ok"
+    );
+    let first = eval(&mut ctx, "crypto.randomUUID()", Mode::Value).unwrap();
+    let mut restored = park_page(ctx, 16).restore().ok().unwrap();
+    assert_ne!(
+        eval(&mut restored, "crypto.randomUUID()", Mode::Value).unwrap(),
+        first
+    );
+    let mut other = web_crypto_realm("https://example.test/");
+    assert_ne!(
+        eval(&mut other, "crypto.randomUUID()", Mode::Value).unwrap(),
+        first
+    );
+}
+
+#[test]
+fn crypto_quota_is_shared_until_the_evaluation_completes() {
+    let mut ctx = web_crypto_realm("http://example.test/");
+    assert_eq!(
+        eval(
+            &mut ctx,
+            r#"(()=>{
+              if(isSecureContext || "randomUUID" in crypto) return "origin";
+              const target=new Uint8Array(65536);
+              for(let n=0;n<16;n++) crypto.getRandomValues(target);
+              try { crypto.getRandomValues(new Uint8Array(1)); } catch (e) { return e.name; }
+              return "unbounded";
+            })()"#,
+            Mode::Value
+        )
+        .unwrap(),
+        "QuotaExceededError"
+    );
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "crypto.getRandomValues(new Int16Array(8)).length",
+            Mode::Value
+        )
+        .unwrap(),
+        "8"
+    );
+    let mut local = web_crypto_realm("http://localhost/");
+    assert_eq!(
+        eval(&mut local, "typeof crypto.randomUUID", Mode::Value).unwrap(),
+        "function"
+    );
+}
+
+#[test]
+fn selectors_follow_element_preorder_and_return_static_results_after_edits() {
+    let mut realm = Realm::new([3; SEED_BYTES]).unwrap();
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(
+        &mut realm,
+        r##"[0,[
+          [1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],
+          [4,3,"section",[["id","area"]],""],[5,4,"#text",[],"lead"],
+          [6,4,"div",[],""],[7,6,"button",[["id","item"],["class","a"]],""],
+          [8,4,"button",[["id","item"],["class","b"]],""],
+          [9,3,"button",[["id","item"],["class","c"]],""]
+        ],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"##,
+        Mode::Message,
+    )
+    .unwrap();
+    let result = eval(
+        &mut realm,
+        r##"
+        const root=document.getElementById("area");
+        const before=root.querySelectorAll("button");
+        const first=document.querySelector("#item")===before[0];
+        root.prepend(before[1]);
+        const order=Array.from(document.querySelectorAll("button"),x=>x.className).join("");
+        const moved=document.getElementById("item")===before[1];
+        before[1].removeAttribute("id");
+        const changed=root.querySelector("[id=item]")===before[0];
+        root.remove();
+        [first,order,moved,changed,before.length,root.querySelector("section")===null,
+         root.querySelector("button")===before[1],document.querySelector("#item").className].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(result, "true/bac/true/true/2/true/true/c");
+}
+
+#[test]
+fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
+    let mut realm = Realm::new([3; SEED_BYTES]).unwrap();
+    eval(&mut realm, "", Mode::Browser).unwrap();
+    eval(
+        &mut realm,
+        r##"[0,[
+          [1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],
+          [4,3,"div",[["id","one"]],""],[5,3,"div",[["id","two"]],""]
+        ],"https://example.test/",[480,920,true,true,false,"ru"],[],100]"##,
+        Mode::Message,
+    )
+    .unwrap();
+    // The same selector on a scoped element must use a full scan. Count
+    // start and resume calls to compare work independently of host load.
+    let mut steps = |code: &str| {
+        let mut count = 1;
+        let mut step = realm.start(code, Mode::Value, TIME);
+        while step.is_pending() {
+            count += 1;
+            step = realm.resume(TIME);
+        }
+        assert_eq!(step, Poll::Ready(Ok("two".into())));
+        count
+    };
+    let indexed = steps(
+        r##"for(let i=0;i<16;i++)document.querySelector("#two"); document.querySelector("#two").id"##,
+    );
+    let scoped = steps(
+        r##"for(let i=0;i<16;i++)document.body.querySelector("#two"); document.body.querySelector("#two").id"##,
+    );
+    assert!(indexed < scoped, "{indexed} vs {scoped}");
+    let result = eval(
+        &mut realm,
+        r##"
+        const byId=id=>document.getElementById(id);
+        const a=byId("one"), b=byId("two"), missing=byId("next")===null;
+        a.setAttributeNS(null,"ID","next");
+        const renamed=byId("one")===null && document.querySelector("#next")===a;
+        a.id="two";
+        const duplicate=byId("two")===a && byId("next")===null;
+        a.removeAttribute("id");
+        const removed=byId("two")===b;
+        const shadow=a.attachShadow({mode:"open"}), child=b.cloneNode();
+        shadow.append(child);
+        const scoped=shadow.getElementById("two")===child && byId("two")===b;
+        const c=document.createElement("span");
+        c.id="next";
+        document.body.replaceChild(c,b);
+        const replaced=byId("next")===c && byId("two")===null;
+        [missing,renamed,duplicate,removed,scoped,replaced].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(result, "true/true/true/true/true/true");
+    let classes = eval(
+        &mut realm,
+        r##"
+        const hot=()=>document.querySelector(".hot");
+        const empty=hot()===null;
+        a.className="hot";
+        const single=hot()===a;
+        a.className="hotter";
+        const substring=hot()===null;
+        a.className="cold\thot\nneutral";
+        const combined=hot()===a;
+        a.classList.remove("hot");
+        [empty,single,substring,combined,hot()===null].join("/")
+        "##,
+        Mode::Value,
+    )
+    .unwrap();
+    assert_eq!(classes, "true/true/true/true/true");
+}

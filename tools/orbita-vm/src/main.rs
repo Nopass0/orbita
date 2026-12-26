@@ -18,7 +18,7 @@ mod scanout;
 use orbita_vm::{CpuBackend, HostHints, VmPlan, disk::DiskImage};
 use std::{env, ffi::OsString, path::Path, process::ExitCode};
 
-const USAGE: &str = "orbita-vm boot <kernel.efi> <disk.img> [--terminal | --window [--phone]] [--accel=auto|software|kvm|whp] [--frame new.ppm] [--require-gpu] (feature machine)\norbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--accel=auto|kvm|whpx|tcg] [--resolution=1280x720] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
+const USAGE: &str = "orbita-vm boot <kernel.efi> <disk.img> [--terminal | --window [--phone]] [--accel=auto|software|kvm|whp] [--network [--host-loopback]] [--frame new.ppm] [--require-gpu] [--cpu-ui] (feature machine)\norbita-vm probe\norbita-vm pair <init|show|run|status|event|scenario|usb|connect|disconnect|qmp|stats|start|stop> <dir> [...]\norbita-vm build-handset\norbita-vm <run|build-run> qemu <1..4> <384..1024> <1..256> --phone-arm64 [--network] [--audio[=driver]] [--sensors[=portrait|left|right|desk|night]] [--camera[=file.mjpg]] [--smoke] [radio flags]\norbita-vm plan <kvm|whp|software> <vcpus> <ram-mib> <disk-mib>\norbita-vm new-orbitafs <new-file-path> <disk-mib>\norbita-vm new-disk <new-file-path> <disk-mib>\norbita-vm <run|build-run> qemu <vcpus> <ram-mib> <disk-mib> [--phone|--virgl|--vulkan|--displays=1..4] [--accel=auto|kvm|whpx|tcg] [--resolution=1280x720] [--network] [--audio[=driver]] [--smoke] [--battery=none|0..100[+]] [--sim=off|none|pin|search|denied|2g|3g|4g|5g|roaming] [--signal=0..31|99] [--ring=NUMBER] [--devices] [--usb-debug] [--camera[=file.mjpg]] [--sensors[=portrait|left|right|desk|night]]";
 
 /// Runs a host-side subcommand from native arguments, excluding the executable.
 ///
@@ -205,21 +205,36 @@ mod tests {
 
     #[test]
     fn manager_keeps_direct_boot_separate_from_the_qemu_reference() {
-        // `include_str!` sees the checkout bytes. Normalize CRLF so the
-        // configuration contract is tested identically on Windows and Unix.
-        let source = include_str!("../../../dm.yaml").replace("\r\n", "\n");
-        let yaml = source.split_once("\naliases:\n").unwrap().1;
-        let cmd = |name:&str| {
-            let prefix=format!("  {name}: ");
-            let mut aliases=yaml.lines().filter_map(|line|line.strip_prefix(&prefix));
-            let value=aliases.next().unwrap().trim_matches('"');
-            assert!(aliases.next().is_none());
-            value
+        let source = include_str!("../../../dm.yaml");
+        let lf = source.replace("\r\n", "\n");
+        for text in [&lf, &lf.replace('\n', "\r\n")] {
+            check_vm_aliases(text);
+        }
+    }
+
+    fn check_vm_aliases(source: &str) {
+        // str::lines handles both Windows and Unix checkouts, including a
+        // final line without a terminator. Stop at the next YAML section.
+        let mut lines = source.lines();
+        assert!(lines.any(|line| line == "aliases:"), "missing aliases in dm.yaml");
+        let section = lines.take_while(|line| {
+            line.is_empty() || line.starts_with(' ') || line.starts_with('#')
+        });
+        let cmd = |name: &str| {
+            let prefix = format!("  {name}: ");
+            let mut aliases = section.clone().filter_map(|line| line.strip_prefix(&prefix));
+            let value = aliases.next().unwrap_or_else(|| panic!("missing alias {name}"));
+            assert!(aliases.next().is_none(), "duplicate alias {name}");
+            value.trim_matches('"')
         };
-        let terminal=cmd("runvm");
+        let terminal = cmd("runvm");
         assert!(terminal.starts_with("cargo kernel --locked && cargo run --locked --release -p orbita-vm"));
         assert!(terminal.contains("-- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal"));
-        assert!(!terminal.contains("qemu"));
+        for name in ["vm", "vm-phone", "runvm"] {
+            let launch = cmd(name);
+            assert!(launch.contains(" --network"));
+            assert!(!launch.contains("--host-loopback") && !launch.contains("qemu"));
+        }
         assert!(cmd("vm-run").contains("build-run qemu"));
     }
 

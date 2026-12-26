@@ -23,6 +23,7 @@ struct Medium {
     async_job: bool,
     jobs: u32,
     photo_offsets: Vec<usize>,
+    terminal_events: Vec<(u64, bool)>,
 }
 
 type Disk = Rc<RefCell<Medium>>;
@@ -45,6 +46,10 @@ impl ThumbnailTicket<Answer> for Ticket {
 }
 
 impl SystemPort for Backend {
+    fn terminal_window(&mut self, id: u64, attached: bool) {
+        self.disk.borrow_mut().terminal_events.push((id, attached));
+    }
+
     fn account_store(&mut self, _: Authority) -> Storage {
         self.port.env.enable_account_controls();
         let disk = self.disk.borrow();
@@ -971,4 +976,27 @@ fn protected_screen_always_drops_the_pinned_browser_and_its_global_grant() {
     r.enter("123456");
     r.done();
     assert_eq!(read(&r), (None, false));
+}
+
+#[test]
+fn builtin_terminal_lifecycle_excludes_program_windows_and_denied_launches() {
+    let mut rig = Rig::new(true);
+    rig.desktop.open(AppKind::Terminal, None);
+    rig.wait(0.5);
+    assert!(rig.disk.borrow().terminal_events.is_empty());
+
+    let mut rig = Rig::new(false);
+    let id = rig.desktop.open(AppKind::Terminal, None);
+    rig.wait(0.5);
+    let package = rig.desktop.mount_workspace(17, "terminal", None).unwrap();
+    rig.desktop.close(package);
+    rig.wait(0.5);
+    rig.desktop.set_minimized(id, true);
+    rig.desktop.set_minimized(id, false);
+    rig.desktop.close(id);
+    rig.desktop.close(id);
+    assert_eq!(rig.disk.borrow().terminal_events, [(id, true)]);
+    rig.wait(0.5);
+    rig.wait(0.5);
+    assert_eq!(rig.disk.borrow().terminal_events, [(id, true), (id, false)]);
 }

@@ -5,7 +5,9 @@
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 use super::secure;
-use super::{Address, Endpoint, FetchDns, IDLE_MS, Job, NetworkStack, Scope, TcpState, parse};
+use super::{
+    Address, Endpoint, FetchDns, IDLE_MS, Job, NetworkStack, Profile, Scope, TcpState, parse,
+};
 
 const KEEP_MS: u64 = 5_000;
 const CONNECTIONS: usize = 4;
@@ -14,9 +16,8 @@ const MAX_REQUESTS: u8 = 16;
 #[derive(Debug)]
 pub(super) struct Idle {
     pub(super) id: usize,
-    group: u64,
+    profile: Profile,
     origin: Address,
-    dns: FetchDns,
     expires: u64,
     pub(super) count: u8,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -50,6 +51,7 @@ impl NetworkStack {
             return;
         }
         self.forget_cached(group);
+        self.fetch.addresses.forget(group);
         self.fetch.grants.forget(group);
         for job in &mut self.fetch.jobs {
             if let Some(identity) = &mut job.request.identity
@@ -64,7 +66,7 @@ impl NetworkStack {
             }
         }
         for index in (0..self.fetch.idle.len()).rev() {
-            if self.fetch.idle[index].group == group {
+            if self.fetch.idle[index].profile.group == group {
                 self.drop_idle(index);
             }
         }
@@ -82,9 +84,14 @@ impl NetworkStack {
                 && !socket.flow.closing
                 && !socket.flow.reset
                 && socket.flow.pending.is_empty()
-                && self
-                    .route(socket.remote_ip)
-                    .is_some_and(|(iface, _)| iface.up && iface.address == socket.local_ip)
+                && match socket.addresses6 {
+                    Some((local, remote)) => {
+                        super::resolve::source6(self, remote).ok() == Some(local)
+                    }
+                    None => self
+                        .route(socket.remote_ip)
+                        .is_some_and(|(iface, _)| iface.up && iface.address == socket.local_ip),
+                }
         })
     }
 
@@ -111,19 +118,16 @@ impl NetworkStack {
         }
     }
 
-    pub(super) fn take_idle(
-        &mut self,
-        url: &Address,
-        group: u64,
-        dns: FetchDns,
-    ) -> Option<Idle> {
+    pub(super) fn take_idle(&mut self, url: &Address, profile: Profile) -> Option<Idle> {
         self.reap_idle();
         if url.secure() && self.fetch.clock.and_then(|read| read()).is_none() {
             return None;
         }
-        let index = self.fetch.idle.iter().rposition(|conn| {
-            conn.group == group && conn.dns == dns && conn.origin.same_origin(url)
-        })?;
+        let index = self
+            .fetch
+            .idle
+            .iter()
+            .rposition(|conn| conn.profile == profile && conn.origin.same_origin(url))?;
         Some(self.fetch.idle.swap_remove(index))
     }
 
@@ -160,9 +164,12 @@ impl NetworkStack {
         }
         self.fetch.idle.push(Idle {
             id,
-            group,
+            profile: Profile {
+                group,
+                dns: job.dns,
+                identity: job.request.identity,
+            },
             origin,
-            dns: job.dns,
             count: job.reused + 1,
             expires: self.tcp_now.saturating_add(KEEP_MS),
             #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -277,7 +284,12 @@ mod tests {
         let id = net.fetch_asset(ASSET, PAGE, None, group).unwrap();
         let peer = accept(net, listener, id, true);
         assert_eq!(respond(net, peer, id, FIXED), b"red");
-        assert!(net.fetch.idle.iter().any(|item| item.group == group));
+        assert!(
+            net.fetch
+                .idle
+                .iter()
+                .any(|item| item.profile.group == group)
+        );
         peer
     }
     #[test]
@@ -341,6 +353,42 @@ mod tests {
         net.tcp_pump();
         assert!(net.tcp_eof(b).unwrap());
     }
+    #[test]
+    fn idle_connections_cannot_cross_resolver_and_browser_profile_boundaries() {
+        use orbita_web::{BrowserClient, BrowserRequest};
+        let mut net = NetworkStack::new();
+        net.interfaces[0]
+            .ipv4_dns
+            .push(super::super::Ipv4Address::LOCALHOST);
+        let listener = net.tcp_listen(8080);
+        let initial = first(&mut net, listener, 7);
+        // Manual and automatic profiles stay separate even for one resolver.
+        let profile = FetchDns::from_resolv_conf(b"nameserver 127.0.0.1");
+        let ticket = net.fetch_asset(ASSET, PAGE, profile, 7).unwrap();
+        let manual = accept(&mut net, listener, ticket, true);
+        assert_ne!(initial, manual);
+        respond(&mut net, manual, ticket, FIXED);
+        let mut client = BrowserClient::default();
+        client.document = 7;
+        for mobile in [false, true] {
+            client.mobile = mobile;
+            let ticket = net
+                .fetch_browser(ASSET, client, BrowserRequest::Asset(PAGE, 7), profile)
+                .unwrap();
+            let peer = accept(&mut net, listener, ticket, true);
+            assert_ne!(manual, peer);
+            respond(&mut net, peer, ticket, FIXED);
+        }
+        let same = net.fetch_asset(ASSET, PAGE, None, 7).unwrap();
+        read_request(&mut net, same, initial, "/theme.css", true);
+        respond(&mut net, initial, same, FIXED);
+        net.interfaces[0]
+            .ipv6_dns
+            .push(core::net::Ipv6Addr::LOCALHOST);
+        let renewed = first(&mut net, listener, 7);
+        assert_ne!(initial, renewed);
+    }
+
     #[test]
     fn idle_fin_race_reconnects_once_but_a_partial_response_is_never_replayed() {
         let mut net = NetworkStack::new();

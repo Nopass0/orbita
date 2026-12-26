@@ -112,7 +112,9 @@ fn sprite(uv: vec2f, bounds: vec4f) -> vec4f {
 
 // TRANSFER_TO_HOST_3D uses top-down rows in the attached backing.
 fn at(xy: vec2u) -> u32 {
-    return xy.y * surface.size.x + xy.x;
+    // The backdrop starts immediately after the last row. Venus uses a
+    // packed width, direct VM uses an aligned buffer-to-texture pitch.
+    return xy.y * (surface.backdrop / surface.size.y) + xy.x;
 }
 
 fn sample_backdrop(p: vec2i) -> vec3f {

@@ -22,6 +22,20 @@ pub struct Embedded {
     poster: bool,
     volume: u8,
     binding: Option<super::pcm::Binding>,
+    submitted: Option<Submission>,
+}
+
+// Keep track of pictures submitted to the software compositor, not clock
+// advances. A paused redraw, a stale decoder reply and a move into PiP
+// must not increase the browser's presentedFrames counter.
+struct Submission {
+    image: usize,
+    count: u32,
+    // Ordinals are comparable only within a continuous decode sequence.
+    index: Option<u32>,
+    dropped: u32,
+    at_ms: u64,
+    pts_us: u64,
 }
 
 impl Embedded {
@@ -41,6 +55,7 @@ impl Embedded {
             poster: true,
             volume: 100,
             binding: None,
+            submitted: None,
         }
     }
 
@@ -119,6 +134,19 @@ impl Embedded {
         true
     }
 
+    /// Whether playback at a different speed should retain the source pitch.
+    pub(in crate::apps) fn preserves_pitch(&self) -> bool {
+        self.player.preserve_pitch
+    }
+
+    /// Replace the audio cursor on the next draw, without seeking the video.
+    pub(in crate::apps) fn set_preserves_pitch(&mut self, value: bool) {
+        if self.player.preserve_pitch != value {
+            self.player.preserve_pitch = value;
+            self.binding = None;
+        }
+    }
+
     /// Loop only at the real end, never at the edge of a partial HLS index.
     pub fn set_loop(&mut self, yes: bool) {
         self.buffer.repeat = yes;
@@ -189,6 +217,68 @@ impl Embedded {
         self.binding.as_ref().is_some_and(|b| b.owns(track))
     }
 
+    /// Number, submission time and media timestamp of the last visible frame.
+    pub(in crate::apps) fn presented_frame(&self) -> Option<(u32, u64, u64)> {
+        self.submitted
+            .as_ref()
+            .map(|s| (s.count, s.at_ms, s.pts_us))
+    }
+
+    /// Counts for the current source, independent of JS callback frequency.
+    pub(in crate::apps) fn playback_quality(&self) -> (u32, u32) {
+        self.submitted
+            .as_ref()
+            .map_or((0, 0), |s| (s.count, s.dropped))
+    }
+
+    // Seeking, looping or replacing a decoder changes which ordinal is due
+    // next. Keep the source totals, but never bill a seek as missed frames.
+    fn break_frame_sequence(&mut self) {
+        if let Some(frame) = &mut self.submitted {
+            frame.index = None;
+        }
+    }
+
+    fn present(&mut self, ui: &mut Ui, scope: u64, r: Rect) {
+        self.player.draw(ui, scope, r, false);
+        let Some(picture) = &self.player.picture else {
+            return;
+        };
+        let pts = self.buffer.origin() + self.player.movie.time(picture.index);
+        let pts_us = (pts * 1_000_000. + 0.5) as u64;
+        let index = picture.index as u32;
+        let (count, dropped) = if let Some(frame) = &mut self.submitted {
+            if frame.image == picture.identity && frame.pts_us == pts_us {
+                // A same-frame seek can complete without a new image. Do
+                // not re-arm a stale thumbnail awaiting an async decoder.
+                if frame.index.is_none()
+                    && self.buffer.waiting.is_none()
+                    && self.player.movie.at(self.player.position) == picture.index
+                {
+                    frame.index = Some(index);
+                }
+                return;
+            }
+            let missed = frame
+                .index
+                .map_or(0, |last| index.saturating_sub(last).saturating_sub(1));
+            (
+                frame.count.saturating_add(1),
+                frame.dropped.saturating_add(missed),
+            )
+        } else {
+            (1, 0)
+        };
+        self.submitted = Some(Submission {
+            image: picture.identity,
+            count,
+            index: Some(index),
+            dropped,
+            at_ms: (ui.now * 1000.) as u64,
+            pts_us,
+        });
+    }
+
     /// Draw in the browser, advancing the codec on a worker when available.
     /// False signals a damaged frame. The mixer receives a revocable audio
     /// cursor only when an explicit action has enabled sound. Call
@@ -209,14 +299,18 @@ impl Embedded {
                 return false;
             }
         }
-        self.player.draw(cx.ui, scope, r, false);
+        self.present(cx.ui, scope, r);
         if self.buffering() || self.player.pipeline.waiting {
             cx.ui.activity(r.center_box(24., 24.), Color::WHITE);
         }
         if !self.player.pipeline.sound || self.player.pipeline.waiting || !self.has_audio() {
             self.binding = None;
         } else if self.binding.as_ref().is_none_or(|b| !b.live()) {
-            if let Some(mut track) = self.player.movie.track(self.player.position, self.rate()) {
+            if let Some(mut track) = self.player.movie.playback_track(
+                self.player.position,
+                self.rate(),
+                self.preserves_pitch(),
+            ) {
                 self.binding = Some(track.attach(self.volume));
                 cx.requests.push(Request::VideoAudio {
                     owner: cx.wid,
@@ -243,7 +337,7 @@ impl Embedded {
         if self.buffering() || self.player.pipeline.waiting {
             ui.anims.mark_active();
         }
-        self.player.draw(ui, scope, r, false);
+        self.present(ui, scope, r);
         true
     }
 }
@@ -278,8 +372,10 @@ mod tests {
         };
         assert_eq!(clip.size(), (192, 108));
         assert!(!clip.playing());
+        assert_eq!(clip.presented_frame(), None);
         draw(&mut clip, 1.);
         draw(&mut clip, 3.);
+        assert_eq!(clip.presented_frame(), Some((1, 1000, 0)));
         assert_eq!(clip.position(), 0.);
         clip.play();
         draw(&mut clip, 4.);
@@ -287,6 +383,7 @@ mod tests {
         assert_eq!(clip.position(), 1.);
         clip.freeze();
         draw(&mut clip, 45.);
+        assert_eq!(clip.presented_frame(), Some((2, 5000, 1_000_000)));
         assert_eq!(clip.position(), 1.);
         clip.seek(f64::NAN);
         assert_eq!(clip.position(), 1.);
@@ -298,7 +395,53 @@ mod tests {
         assert_eq!(clip.position(), 0.);
         clip.pause();
         draw(&mut clip, 48.);
+        assert_eq!(clip.presented_frame(), Some((3, 46000, 0)));
         assert_eq!(clip.position(), 0.);
+    }
+
+    #[test]
+    fn quality_counts_unsubmitted_frames_but_not_seeks_or_loops() {
+        let mut clip = Embedded::parse(super::super::avi::DEMO.to_vec()).unwrap();
+        let mut ui = Ui::new();
+        let mut show = |clip: &mut Embedded, time| {
+            ui.begin(&FrameInput {
+                width: 640,
+                height: 480,
+                scale: 1.,
+                time,
+                ..Default::default()
+            });
+            assert!(clip.draw(&mut ui, 13, Rect::new(0., 0., 384., 216.)));
+            ui.end();
+        };
+        let one_second = clip.player.movie.at(1.) as u32;
+        assert!(one_second > 1);
+        assert_eq!(clip.playback_quality(), (0, 0));
+        show(&mut clip, 1.);
+        clip.seek(0.);
+        clip.play();
+        show(&mut clip, 2.);
+        assert_eq!(clip.playback_quality(), (1, 0));
+        show(&mut clip, 3.);
+        let missed = one_second - 1;
+        assert_eq!(clip.playback_quality(), (2, missed));
+        clip.pause();
+        clip.seek(0.);
+        show(&mut clip, 4.);
+        clip.seek(1.);
+        show(&mut clip, 5.);
+        show(&mut clip, 6.);
+        assert_eq!(clip.playback_quality(), (4, missed));
+        clip.seek(0.);
+        clip.set_loop(true);
+        clip.play();
+        show(&mut clip, 7.);
+        let after_loop = 7. + clip.duration() + 1.;
+        show(&mut clip, after_loop);
+        assert_eq!(clip.playback_quality(), (6, missed));
+        clip.freeze();
+        show(&mut clip, after_loop + 60.);
+        assert_eq!(clip.playback_quality(), (6, missed));
     }
 
     #[test]

@@ -126,8 +126,11 @@ def check_layout(image):
 
 def runtime_objects(cache, cc, units, headers):
     """Share immutable C objects between apps, including concurrent packers."""
+    # The linker script puts these objects before __orb_preempt_start. If the
+    # timer thunk itself is preemptible, the kernel rejects its registration.
+    names = [f"{index}-{unit.stem}.orbita-sdk.o" for index, unit in enumerate(units)]
     digest = hashlib.sha256()
-    for arg in cc:
+    for arg in [*cc, *names]:
         digest.update(os.fsencode(arg) + b"\0")
     compiler = Path(cc[0]).stat()
     digest.update(f"{compiler.st_mtime_ns}:{compiler.st_size}".encode())
@@ -135,7 +138,6 @@ def runtime_objects(cache, cc, units, headers):
         digest.update(os.fsencode(item) + b"\0")
         digest.update(hashlib.sha256(item.read_bytes()).digest())
     output = cache / ("runtime-" + digest.hexdigest()[:24])
-    names = [f"{index}-{unit.stem}.o" for index, unit in enumerate(units)]
     if not output.is_dir():
         with tempfile.TemporaryDirectory(dir=cache) as tmp:
             staged = Path(tmp) / "objects"
@@ -151,18 +153,23 @@ def runtime_objects(cache, cc, units, headers):
     return [output / name for name in names]
 
 
-def application_env(parent, library):
+def application_env(parent, library, *, require_kernel_rng=False):
     """Cargo gives either RUSTFLAGS variable precedence over target config."""
     env = dict(parent, __CARGO_TESTS_ONLY_SRC_ROOT=str(library))
     encoded = "CARGO_ENCODED_RUSTFLAGS"
-    if encoded in env or "RUSTFLAGS" in env:
+    if require_kernel_rng or encoded in env or "RUSTFLAGS" in env:
         # Keep each encoded argument intact, including paths containing spaces.
         if encoded in env:
             flags = env[encoded].split("\x1f") if env[encoded] else []
         else:
-            flags = env["RUSTFLAGS"].split()
-        if not any(arg.removeprefix("--cfg=").startswith("getrandom_backend=") for arg in flags):
-            flags.extend(["--cfg", 'getrandom_backend="rdrand"'])
+            flags = env.get("RUSTFLAGS", "").split()
+        backend = 'getrandom_backend="custom"'
+        selected = [arg.removeprefix("--cfg=") for arg in flags
+                    if arg.removeprefix("--cfg=").startswith("getrandom_backend=")]
+        if require_kernel_rng and any(arg != backend for arg in selected):
+            raise ValueError("this application requires the Orbita kernel getrandom backend")
+        if not selected:
+            flags.extend(["--cfg", backend])
         env[encoded] = "\x1f".join(flags)
     return env
 
@@ -172,7 +179,7 @@ def build(manifest, name, output):
     cache = ROOT / "target/orbita-std"
     cache.mkdir(parents=True, exist_ok=True)
     library = sources(cache)
-    env = application_env(os.environ, library)
+    env = application_env(os.environ, library, require_kernel_rng=name in ("browser", "elf", "std-demo"))
     cc = [compiler]
     if "clang" in Path(compiler).stem.lower():
         cc.append("--target=x86_64-unknown-none-elf")

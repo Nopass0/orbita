@@ -2,6 +2,31 @@ use super::*;
 use std::{net::TcpListener, thread};
 
 #[test]
+fn localhost_names_reach_only_loopback_and_retain_the_document_authority() {
+    for host in ["localhost", "localHost.", "page.tools.LOCALHOST."] {
+        assert!(localhost(host));
+        assert_eq!(address(host).unwrap().scheme(), "http");
+    }
+    for host in ["notlocalhost", "localhost.tools", "localhost.evil.test"] {
+        assert!(!localhost(host));
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let host = "page.tools.localhost";
+    assert!(matches!(
+        connect(host, port, Instant::now(), true, false),
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied
+    ));
+    let stream = connect(host, port, Instant::now(), false, false).unwrap();
+    assert_eq!(
+        stream.socket.peer_addr().unwrap(),
+        listener.local_addr().unwrap()
+    );
+    let url = address(&format!("{host}:{port}/")).unwrap();
+    assert_eq!(url.host_str(), Some(host));
+}
+
+#[test]
 fn url_resolution_and_http_framing_are_strict() {
     let base = address("example.org/articles/page?x=1#id").unwrap();
     assert_eq!(base.as_str(), "https://example.org/articles/page?x=1#id");

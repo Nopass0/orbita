@@ -2677,6 +2677,36 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
             status_of(fs.remove_path(path)) as i64 as u64
         }
         op::TIME_MS => abi_time_ms(),
+        op::RANDOM_FILL => {
+            let Some(len) = op::random_fill_len(req.a2, req.a3, req.a4) else {
+                return AbiStatus::InvalidArgument as u64;
+            };
+            if !user_range_ok(req.a1, len as u64) {
+                return AbiStatus::InvalidArgument as u64;
+            }
+            #[cfg(target_os = "uefi")]
+            {
+                use zeroize::Zeroize;
+                // Never borrow uninitialized user memory as bytes. Commit a
+                // complete chunk only after the kernel generator succeeds.
+                let mut scratch = [0u8; op::RANDOM_MAX];
+                let bytes = &mut scratch[..len];
+                let result = if getrandom::getrandom(bytes).is_ok() {
+                    // SAFETY: validated output is mapped for this synchronous
+                    // call and disjoint from the private kernel stack.
+                    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), req.a1 as *mut u8, len) };
+                    op::RANDOM_FILL_V1
+                } else {
+                    AbiStatus::IoError as u64
+                };
+                bytes.zeroize();
+                result
+            }
+            #[cfg(not(target_os = "uefi"))]
+            {
+                AbiStatus::Unsupported as u64
+            }
+        }
         op::TIME_UNIX => {
             if req.a1 == op::TIME_UNIX_V1 && req.a2 == 0 && req.a3 == 0 && req.a4 == 0 {
                 return op::TIME_UNIX_V1;

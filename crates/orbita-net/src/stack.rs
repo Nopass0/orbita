@@ -51,6 +51,9 @@ pub enum InterfaceKind {
     Ethernet,
 }
 
+/// Maximum IP packet accepted on the current Ethernet drivers.
+const ETHERNET_MTU: u16 = 1500;
+
 /// One configured network interface.
 #[derive(Debug, Clone)]
 pub struct NetworkInterface {
@@ -67,6 +70,10 @@ pub struct NetworkInterface {
     /// Default IPv6 router and its lifetime in seconds.
     pub ipv6_router: Option<Ipv6Addr>,
     pub ipv6_router_lifetime: u16,
+    /// IPv4 link MTU, updated from DHCP option 26.
+    pub ipv4_mtu: u16,
+    /// IPv6 link MTU, updated independently from router advertisements.
+    pub ipv6_mtu: u16,
     /// Recursive IPv4 DNS servers in the current DHCPv4 lease (option 6).
     pub ipv4_dns: Vec<Ipv4Address>,
     /// Recursive DNS servers learned from RA RDNSS or DHCPv6.
@@ -87,6 +94,8 @@ impl NetworkInterface {
             ipv6_global: None,
             ipv6_router: None,
             ipv6_router_lifetime: 0,
+            ipv4_mtu: ETHERNET_MTU,
+            ipv6_mtu: ETHERNET_MTU,
             ipv4_dns: Vec::new(),
             ipv6_dns: Vec::new(),
         }
@@ -110,6 +119,8 @@ impl NetworkInterface {
             ipv6_global: None,
             ipv6_router: None,
             ipv6_router_lifetime: 0,
+            ipv4_mtu: ETHERNET_MTU,
+            ipv6_mtu: ETHERNET_MTU,
             ipv4_dns: Vec::new(),
             ipv6_dns: Vec::new(),
         }
@@ -853,11 +864,17 @@ impl NetworkStack {
 
     fn emit_endpoint(&mut self, id: usize, plan: SendPlan, data: &[u8]) -> bool {
         let ep = &self.tcp[id];
-        if let Some((local, peer)) = ep.addresses6 {
-            return self.emit_tcp6(id, local, peer, plan, data);
+        let window = ep.window();
+        let sent = if let Some((local, peer)) = ep.addresses6 {
+            self.emit_tcp6(id, local, peer, plan, data)
+        } else {
+            self.tcp_emit(ep.local_ip, ep.local_port, ep.remote_ip, ep.remote_port,
+                          plan, data, ep.ttl, window)
+        };
+        if plan.flags.has(TcpFlags::ACK) {
+            self.tcp[id].flow.advertised = sent.then_some((plan.acknowledgment, window));
         }
-        self.tcp_emit(ep.local_ip, ep.local_port, ep.remote_ip, ep.remote_port,
-                      plan, data, ep.ttl, ep.window())
+        sent
     }
 
     /// Builds one TCP segment (+IP +Ethernet) and dispatches it: frames to
@@ -874,28 +891,34 @@ impl NetworkStack {
         ttl: u8,
         window: u16,
     ) -> bool {
-        const MTU: usize = 14 + 20 + crate::tcp::HEADER_LEN + 512;
+        const MTU: usize = 14 + 20 + crate::tcp::HEADER_LEN + crate::tcp_flow::MSS;
         let mut frame_buf = [0u8; MTU];
-        let tcp_len = match TcpSegment::build(
-            src_ip,
+        let mss = if plan.flags.has(TcpFlags::SYN) {
+            self.interfaces.iter()
+                .find(|i| i.up && i.kind == InterfaceKind::Ethernet && i.address == src_ip)
+                .map(|i| i.ipv4_mtu.clamp(68, ETHERNET_MTU) - 40)
+        } else { None };
+        let segment = &mut frame_buf[14 + 20..];
+        let tcp_len = match TcpSegment::encode(
             src_port,
-            dst_ip,
             dst_port,
             plan.sequence,
             plan.acknowledgment,
             plan.flags,
             window,
+            mss,
             payload,
-            &mut frame_buf[14 + 20..],
+            segment,
         ) {
             Some(len) => len,
             None => return false,
         };
+        TcpSegment::checksum_v4(src_ip, dst_ip, &mut segment[..tcp_len]);
         let ip_len = match Ipv4Header::build(
             src_ip,
             dst_ip,
             protocol::TCP,
-            crate::tcp::HEADER_LEN + payload.len(),
+            tcp_len,
             self.next_ip_id,
             ttl,
             &mut frame_buf[14..],
@@ -1419,9 +1442,10 @@ impl NetworkStack {
                 out.resize(endpoint.normal().len(), 0);
                 self.tcp_read(id, &mut out);
             } else {
+                let urgent = endpoint.urgent.pending(endpoint.rx.len());
                 endpoint.urgent.consume(endpoint.rx.len());
                 core::mem::swap(&mut out, &mut endpoint.rx);
-                if !out.is_empty() { self.update_receive_window(id); }
+                if !out.is_empty() { self.update_receive_window(id, urgent); }
             }
         }
         out
@@ -1438,18 +1462,29 @@ impl NetworkStack {
         if n != 0 {
             buf[..n].copy_from_slice(&endpoint.normal()[..n]);
             let consumed = n + endpoint.urgent.skip();
+            let urgent = consumed != n || endpoint.urgent.pending(endpoint.rx.len());
             endpoint.urgent.consume(consumed);
             drop(endpoint.rx.drain(..consumed));
-            self.update_receive_window(id);
+            self.update_receive_window(id, urgent);
         }
         n
     }
 
-    fn update_receive_window(&mut self, id: usize) {
+    fn update_receive_window(&mut self, id: usize, urgent: bool) {
         let ep = &self.tcp[id];
-        if matches!(ep.cb.state, TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2) {
-            self.emit_endpoint(id, ep.ack_plan(), &[]);
+        if !matches!(ep.cb.state, TcpState::Established | TcpState::FinWait1 | TcpState::FinWait2) {
+            return;
         }
+        // Incoming data already triggered an ACK. Piggyback the free space
+        // on the next ACK if that one was queued and the sender can still
+        // use at least half the window and two full-sized segments.
+        if !urgent && ep.flow.advertised.is_some_and(|(ack, space)| {
+            ack == ep.cb.rcv_nxt && space >= ep.flow.receive_limit.div_ceil(2)
+                && space >= 2 * (ETHERNET_MTU - 40)
+        }) {
+            return;
+        }
+        self.emit_endpoint(id, ep.ack_plan(), &[]);
     }
 
     /// Copies at most `buf.len()` queued bytes without consuming them.
@@ -2496,6 +2531,51 @@ mod tests {
                 assert!(stack.tcp_release(peer));
             }
             assert_eq!(stack.tcp[peer].rx.capacity(), 0);
+        }
+    }
+
+    #[test]
+    fn reads_do_not_repeat_an_ack_when_the_peer_has_ample_window() {
+        let mut stack = NetworkStack::new();
+        let listener = stack.tcp_listen(47789);
+        let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47789).unwrap();
+        stack.tcp_pump();
+        let peer = stack.tcp_accept(listener).unwrap();
+        assert!(stack.tcp_send(client, b"abcdef"));
+        stack.tcp_pump();
+        assert!(stack.loopback_rx.is_empty());
+        assert_eq!(stack.tcp_read(peer, &mut [0; 1]), 1);
+        assert_eq!(stack.tcp_take_rx(peer), b"bcdef");
+        assert!(stack.loopback_rx.is_empty());
+        // The next ordinary ACK includes space reclaimed by these reads.
+        assert!(stack.tcp_send(client, b"new"));
+        stack.tcp_pump();
+        assert_eq!(stack.tcp[client].flow.peer_window, u16::MAX - 3);
+        // A failed enqueue must never suppress a subsequent window update.
+        stack.tcp[peer].flow.advertised = None;
+        assert_eq!(stack.tcp_take_rx(peer), b"new");
+        assert_eq!(stack.loopback_rx.len(), 1);
+        stack.tcp_pump();
+        assert_eq!(stack.tcp[client].flow.peer_window, u16::MAX);
+    }
+
+    #[test]
+    fn reads_reopen_small_or_depleted_receive_windows_immediately() {
+        for (limit, chunks) in [(2048, 1), (8192, 9)] {
+            let mut stack = NetworkStack::new();
+            let listener = stack.tcp_listen(47789);
+            assert!(stack.tcp_receive_limit(listener, limit));
+            let client = stack.tcp_connect(Ipv4Address::LOCALHOST, 47789).unwrap();
+            stack.tcp_pump();
+            let peer = stack.tcp_accept(listener).unwrap();
+            for _ in 0..chunks {
+                assert!(stack.tcp_send(client, &[1; 512]));
+                stack.tcp_pump();
+            }
+            assert_eq!(stack.tcp_take_rx(peer).len(), 512 * chunks);
+            assert_eq!(stack.loopback_rx.len(), 1);
+            stack.tcp_pump();
+            assert_eq!(stack.tcp[client].flow.peer_window, limit);
         }
     }
 

@@ -4,6 +4,9 @@ use super::Vec;
 use super::damage::{Area, History};
 use super::{ATLAS_SIZE, Instance, MAX_INSTANCES, SPRITE_ATLAS, pack_attributes};
 
+mod canvas;
+pub use canvas::Canvas;
+
 pub(super) const TILE: u32 = 8;
 const FIELDS: usize = 48;
 const PHASES: usize = 64;
@@ -85,6 +88,16 @@ fn dirty_rows<'a>(
 }
 
 impl<'a> Images<'a> {
+    /// Like [Self::uploads], with the glyph subrect expanded to whole
+    /// 32-bit words for Vulkan buffer writes. The pitch is word-aligned.
+    pub fn aligned_uploads(&self, emit: impl FnMut(usize, &'a [u8])) {
+        let aligned=Self {
+            glyph_dirty:self.glyph_dirty.map(|[x,y,r,b]|[x & !3, y, r.next_multiple_of(4), b]),
+            ..*self
+        };
+        aligned.uploads(false, emit);
+    }
+
     /// Visit changed portions of the texture binding. Initial allocations
     /// are cleared before partial updates, including transparent padding.
     pub fn uploads(&self, full: bool, mut emit: impl FnMut(usize, &'a [u8])) {

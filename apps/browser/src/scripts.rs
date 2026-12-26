@@ -623,8 +623,18 @@ impl Session {
             Script::strict(include_str!("platform.js")),
             Script::strict(include_str!("messaging.js")),
             Script::strict(include_str!("navigation.js")),
+            Script::strict(concat!(
+                "(()=>{'use strict';",
+                include_str!("../../../crates/orbita-ui/src/apps/browser/script/crypto.js"),
+                "installCrypto(globalThis,DOMException,new URL(document.URL));})();"
+            )),
             Script::strict(include_str!("encoding.js")),
             Script::strict(include_str!("xhr.js")),
+            Script {
+                code: "",
+                name: "orbita:page",
+                mode: Mode::BeginPage,
+            },
         ];
         for script in &scripts {
             script.batch(&mut batch);
@@ -641,8 +651,7 @@ impl Session {
         let mut session = Self {
             pending,
             quota,
-            realm: Realm::new(mib)
-                .ok_or("error  Could not allocate the document JavaScript runtime")?,
+            realm: Realm::new(mib)?,
             page: page.clone(),
             back: false,
             forward: false,

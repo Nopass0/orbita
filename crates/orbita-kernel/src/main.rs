@@ -127,9 +127,10 @@ fn main() -> Status {
     }
 
     #[cfg(target_os = "uefi")]
-    match entropy::initialize() {
-        Some(source) => platform::log_line_fmt(format_args!("Orbita OS: TLS entropy from {source}")),
-        None => platform::log_line("Orbita OS: no secure entropy, HTTPS disabled"),
+    if !cfg!(feature = "virtio-rng-probe") {
+        if let Some(source) = entropy::initialize() {
+            platform::log_line_fmt(format_args!("Orbita OS: TLS entropy from {source}"));
+        }
     }
 
     let battery = boot::battery();
@@ -307,6 +308,18 @@ fn kernel_main(
     );
 
     let pci_inventory = PciInventory::scan();
+    #[cfg(target_os = "uefi")]
+    if !vm::active() && !entropy::ready() {
+        // SAFETY: after ExitBootServices the BSP still exclusively owns
+        // all devices. The early heap and MMIO retain their identity map.
+        match unsafe { entropy::initialize_pci(&pci_inventory) } {
+            Ok(source) => platform::log_line_fmt(format_args!("Orbita OS: TLS entropy from {source}")),
+            Err(reason) => {
+                platform::log_line_fmt(format_args!("Orbita OS: {reason}"));
+                platform::log_line("Orbita OS: no secure entropy, HTTPS disabled");
+            }
+        }
+    }
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     if let Some(observation) = &xhci_observation {
         let address = observation.address();
@@ -357,6 +370,9 @@ fn kernel_main(
     let mut device_probes = drivers::pci_probes(&pci_inventory);
     device_probes.push(orbita_drivers::DeviceProbe::legacy("ps2-keyboard"));
     if LIVE_USB {
+        #[cfg(feature = "live-usb-ram-only")]
+        println!("Orbita OS: live USB (internal storage disabled; USB profile disabled; RAM-only session)");
+        #[cfg(not(feature = "live-usb-ram-only"))]
         println!("Orbita OS: live USB (internal storage disabled; verified USB profile only)");
     }
     #[cfg(all(feature="usb-debug",not(feature="live-usb")))]

@@ -24,6 +24,8 @@ extern "efiapi" fn orbita_vm_boot_v1(cookie: u64) -> ! {
     ACTIVE.store(true, Ordering::Relaxed);
     orbita_platform::init_early_console();
     orbita_platform::log_line("Orbita OS: native VM direct entry");
+    #[cfg(target_os = "uefi")]
+    crate::entropy::initialize_vm();
     let (width, height) = dimensions(input(DISPLAY));
     let info = FramebufferInfo {
         base: FRAME as *mut u8,
@@ -73,6 +75,46 @@ pub(crate) fn input(port: u16) -> u32 {
 }
 pub(crate) fn output(port: u16, value: u32) {
     unsafe { Port::<u32>::new(port).write(value) }
+}
+
+pub(crate) fn current_size() -> (usize, usize) {
+    let profile = input(DISPLAY);
+    if profile == DESKTOP
+        && let Some(mode) = DesktopMode::decode(input(RESIZE_COMMIT))
+    {
+        return mode.size();
+    }
+    dimensions(profile)
+}
+
+/// Only the BSP may commit, between frames, with no renderer holding
+/// references into the old scanout. Both windows lie in reserved boot RAM.
+pub(crate) fn resize(
+    mode: DesktopMode,
+    info: &mut FramebufferInfo,
+    back: &mut alloc::vec::Vec<u32>,
+) -> bool {
+    if !active() || input(DISPLAY) != DESKTOP || info.base as u64 != FRAME {
+        return false;
+    }
+    let (w, h) = mode.size();
+    let len = w * h;
+    if back
+        .try_reserve_exact(len.saturating_sub(back.len()))
+        .is_err()
+    {
+        return false;
+    }
+    output(RESIZE_COMMIT, mode.encode());
+    if input(RESIZE_COMMIT) != mode.encode() {
+        return false;
+    }
+    back.resize(len, 0);
+    info.width = w;
+    info.height = h;
+    info.stride = w;
+    info.size_bytes = len * 4;
+    true
 }
 
 pub(crate) fn transfer(lba: u32, buffer: &mut [u8; 512], write: bool) -> bool {
@@ -143,8 +185,8 @@ pub(crate) fn triangle_test() -> Result<String, String> {
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
     output(TRIANGLE, 1);
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
-    let (width, height) = dimensions(input(DISPLAY));
-    let result = RESULT_FRAME as *const u32;
+    let (width, height) = current_size();
+    let result = result_frame(width, height) as *const u32;
     let center = unsafe { result.add(height / 2 * width + width / 2).read_volatile() };
     let corner = unsafe { result.read_volatile() };
     if center != 0xff085a8f || corner != unsafe { (FRAME as *const u32).read_volatile() } {

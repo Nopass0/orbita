@@ -29,7 +29,8 @@ class Qmp:
         self.sequence += 1
         self.writer.write(json.dumps(
             {"execute": name, "arguments": args, "id": self.sequence}
-        ).encode() + b"\n")
+        ).encode() + b"
+")
         self.writer.flush()
         while True:
             response = self.read()
@@ -41,7 +42,10 @@ class Qmp:
 def read_ppm(path):
     data = Path(path).read_bytes()
     # Consume only the header separator. A valid first pixel may contain whitespace bytes.
-    header = re.match(rb"P6\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+255(?:\r\n|\s)", data)
+    header = re.match(rb"P6\s+(?:#[^
+]*
+\s*)*(\d+)\s+(\d+)\s+255(?:\r
+|\s)", data)
     if not header:
         raise ValueError(f"invalid PPM header: {path}")
     width, height = map(int, header.groups())
@@ -412,6 +416,8 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
     # completion instead of appending to an unresolved command prefix.
     typed("cat")
     key("tab")
+    typed("t")
+    key("tab")
     typed("a.t")
     key("tab")
     capture("workspace-terminal-tab")
@@ -670,7 +676,8 @@ def main():
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]
-            (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "\n")
+            (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "
+")
             print(json.dumps(result))
             return
         baseline = capture("desktop")
@@ -707,7 +714,8 @@ def main():
                 result["live_signed_fs_ring3"] = True
             if args.terminal_package:
                 result["native_terminal_package"] = terminal_package_flow(args, capture, send)
-        (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+        (args.output / "result.json").write_text(json.dumps(result, indent=2) + "
+")
         print(json.dumps(result))
     finally:
         if process is not None:

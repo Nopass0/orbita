@@ -35,6 +35,8 @@ class SoftwareTests(unittest.TestCase):
             kernel, run = commands(profile)
             self.assertEqual(kernel[:3], ["cargo", "kernel", "--locked"])
             self.assertIn("--accel=software", run)
+            self.assertIn("--network", run)
+            self.assertNotIn("--host-loopback", run)
             self.assertEqual("--window" in run, profile != "terminal")
             self.assertEqual("--phone" in run, profile == "phone")
             self.assertEqual("--target-dir" in kernel, profile == "phone")

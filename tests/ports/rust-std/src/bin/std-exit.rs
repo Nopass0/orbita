@@ -44,13 +44,21 @@ fn main() {
         bytes.extend_from_within(..);
         assert!(bytes.iter().all(|&b| b == 0x5a));
     }
-    let mut large = vec![0_u8; 2 << 20];
+    // Cross the 4 MiB initial heap and touch each dynamically mapped page.
+    let mut large = vec![0_u8; 5 << 20];
     for page in large.chunks_mut(4096) {
         page[0] = 0x5a;
     }
     assert!(large.chunks(4096).all(|page| page[0] == 0x5a));
     drop(large);
-    assert!(Vec::<u8>::new().try_reserve_exact(4 << 20).is_err());
+    #[cfg(target_os = "orbita")]
+    {
+        // Exceed the 512 GiB arena without exhausting the machine. A failed
+        // growth request must leave the freed block available for reuse.
+        let mut retry = Vec::<u8>::new();
+        assert!(retry.try_reserve_exact(1 << 40).is_err());
+        retry.try_reserve_exact(5 << 20).unwrap();
+    }
     println!("upstream std: allocation, growth, release and exhaustion passed");
     std::process::exit(37);
 }

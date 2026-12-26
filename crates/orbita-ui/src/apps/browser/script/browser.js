@@ -448,7 +448,7 @@ function setClient(view) {
         languages=Object.freeze(region?[primary,lang]:[lang]);
     }
     if (first) {
-        const secure=win.location.protocol==="https:";
+        const secure=installCrypto(win,DOMException,win.location);
         const navigator={
             get userAgent(){return "Mozilla/5.0 (Orbita"+(handset?"; Mobile":"")+") Orbita/1.0";},
             get appVersion(){return this.userAgent.slice(8);},
@@ -460,10 +460,7 @@ function setClient(view) {
             javaEnabled(){return false;}
         };
         if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
-        Object.defineProperties(win,{
-            navigator:{value:navigator,enumerable:true},
-            isSecureContext:{value:secure,enumerable:true}
-        });
+        Object.defineProperty(win,"navigator",{value:navigator,enumerable:true});
     } else if(changed) win.dispatchEvent(new Event("languagechange"));
 }
 function resize(view, rects) {

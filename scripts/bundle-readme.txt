@@ -9,7 +9,8 @@ Rust для запуска готовой сборки не нужен.
 Из каталога с run.py запустите один из профилей.
 
   python3 run.py desktop --save --audio
-  python3 run.py desktop --resolution 1280x720
+  python3 run.py desktop --resolution 1600x900
+  python3 run.py desktop --offline --accel=tcg
   python3 run.py phone
   python3 run.py phone --battery=23+ --sim=none
   python3 run.py phone --ring=55501
@@ -23,6 +24,15 @@ Rust для запуска готовой сборки не нужен.
 Если прошивка или QEMU расположены в другом месте, добавьте к команде
 --qemu ПУТЬ_К_QEMU --code ПУТЬ_К_OVMF_CODE_4M.fd --vars ПУТЬ_К_OVMF_VARS_4M.fd
 или задайте QEMU_BIN, ORBITA_VM_OVMF_CODE, ORBITA_VM_OVMF_VARS.
+
+По умолчанию рабочий стол запрашивает 1280×720. Выберите --resolution=auto,
+чтобы ядро само подобрало режим прошивки. Для телефона остаётся 480×1040.
+При --accel=auto QEMU пробует KVM на Linux x86-64 или WHPX на Windows x64,
+если они доступны. Программный режим TCG остаётся запасным вариантом.
+Для явного выбора доступны --accel=kvm, --accel=whpx и --accel=tcg.
+Сеть e1000 с DHCP подключена по умолчанию. --offline исключает адаптер.
+Строка запуска показывает запрошенные режимы. Проверить разрешение можно
+в журнале гостя по строке selected GOP mode.
 
 Флаг --audio добавляет выход AC’97. Входы микрофона и линии отключены.
 QEMU может предупредить об отключении ac97.pi и ac97.mc.

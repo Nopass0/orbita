@@ -79,8 +79,10 @@ float hypotf(float x, float y);
 
 /* Decomposition and scaling. frexp returns a fraction in [0.5, 1) and
  * writes the corresponding exponent; ldexp/scalbn multiply by a power of
- * two with gradual underflow. modf splits into integral and signed
- * fractional parts. */
+ * two with gradual underflow. The float variants report ERANGE for
+ * finite nonzero inputs outside the float range or rounded to zero,
+ * even if the intermediate double is representable. modf splits into
+ * integral and signed fractional parts. */
 double frexp(double value, int *exponent);
 float frexpf(float value, int *exponent);
 double ldexp(double value, int exponent);

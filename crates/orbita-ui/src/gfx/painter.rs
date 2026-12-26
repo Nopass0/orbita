@@ -258,6 +258,12 @@ impl Painter {
         &self.frame
     }
 
+    /// The finished display list and the atlas whose dirty ranges a GPU
+    /// renderer may consume. No simultaneous mutable borrow of the frame.
+    pub fn frame_and_atlas(&mut self) -> (&Frame, &mut super::text::Atlas) {
+        (&self.frame, &mut self.fonts.atlas)
+    }
+
     /// Mark the home screen separately from an incoming notification or
     /// quick settings sheet. No content from a foreground app belongs here.
     pub(crate) fn mark_home(&mut self) {

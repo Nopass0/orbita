@@ -13,13 +13,13 @@ picture, changed = media["picture"], media["changed"]
 
 
 class MediaTests(unittest.TestCase):
-    def test_photo_popup_is_below_the_image_and_just_above_the_dock(self):
+    def test_photo_popup_is_on_the_left_side_of_the_image_above_the_dock(self):
         screen = bytearray(1920 * 1080 * 3)
         before = media["photo_menu"](screen)
-        for x, y in ((700, 510), (800, 1030)):
+        for x, y in ((700, 510), (800, 1030), (640, 790)):
             screen[(y * 1920 + x) * 3] = 255
         self.assertEqual(before, media["photo_menu"](screen))
-        screen[(790 * 1920 + 732) * 3] = 255
+        screen[(522 * 1920 + 530) * 3] = 255
         self.assertEqual(changed(before, media["photo_menu"](screen)), 1)
 
     def test_detail_probe_contains_alternating_columns_in_original_resolution(self):

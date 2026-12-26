@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use core::net::{Ipv4Addr, Ipv6Addr};
 
 use crate::Ipv4Address;
+pub use orbita_web::network::NO_ADAPTER;
 
 /// One configured recursive name server in query order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,7 @@ pub enum NameServer {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FetchDns {
     servers: [Option<NameServer>; Self::MAX_SERVERS],
+    learned: bool,
 }
 
 impl FetchDns {
@@ -35,24 +37,34 @@ impl FetchDns {
     /// Hostnames entered as browser URLs never gain a search-domain suffix.
     /// This runs on the UI path, without allocating a new ResolverConfig.
     pub fn from_resolv_conf(bytes: &[u8]) -> Self {
-        let mut profile = Self::default();
         if bytes.len() > Self::MAX_FILE_BYTES {
-            return profile;
+            return Self::default();
         }
         let Ok(text) = core::str::from_utf8(bytes) else {
-            return profile;
+            return Self::default();
         };
-        let mut used = 0;
-        for line in text.lines() {
-            let mut fields = line.split(['#', ';']).next().unwrap_or("").split_whitespace();
-            if fields.next() != Some("nameserver") {
-                continue;
+        Self::collect(text.lines().filter_map(|line| {
+            let mut fields = line.split(['#', ';']).next()?.split_whitespace();
+            if fields.next()? != "nameserver" {
+                return None;
             }
-            let Some(endpoint) = fields.next().and_then(parse_nameserver) else {
-                continue;
-            };
+            parse_nameserver(fields.next()?)
+        }), false)
+    }
+
+    /// Distinguish DHCP/RA from an explicit configuration even if the
+    /// same recursive resolver happens to serve both profiles.
+    pub(crate) fn learned(servers: impl Iterator<Item = NameServer>) -> Self {
+        Self::collect(servers, true)
+    }
+
+    fn collect(servers: impl Iterator<Item = NameServer>, learned: bool) -> Self {
+        let mut profile = Self::default();
+        let mut used = 0;
+        for endpoint in servers {
             if !profile.servers.contains(&Some(endpoint)) {
                 profile.servers[used] = Some(endpoint);
+                profile.learned = learned;
                 used += 1;
                 if used == Self::MAX_SERVERS {
                     break;

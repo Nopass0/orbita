@@ -74,6 +74,7 @@ fn main() {
         }
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--elf-smoke") && args.len()<=3 => cmd_pack_all(Some(Smoke::Elf(args.get(2).map(Path::new)))),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
+        Some("pack-all") if args.len() == 2 && args[1] == "--std-exclusive-smoke" => cmd_pack_all(Some(Smoke::RustStdExclusive)),
         Some("new-ui") if args.len() == 2 => new_ui(&args[1]),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--ui-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::Ui)),
         Some("new") => cmd_new(args.get(1).map(String::as_str)),
@@ -98,7 +99,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -445,7 +446,7 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
 
 // Compact windows are fixtures launched by their exact package paths.
 // Never install the demos into a regular desktop or its I/O benchmark.
@@ -495,10 +496,32 @@ fn profile_archive(root: &Path, name: &str, path: &Path) -> std::io::Result<Vec<
     Ok(bytes)
 }
 
+/// Both C entry points run waitpid and wait against a non-autorun child.
+/// Preserve the mixed fixture order used for the fork and exec checks.
+fn port_image(kind: Smoke<'_>) -> (&'static str, &'static [&'static str]) {
+    const C: &str = "tests/ports/c/hello.orbport";
+    const CPP: &str = "tests/ports/cpp/hello.orbport";
+    const CHILD: &str = "tests/ports/c/wait-child.orbport";
+    match kind {
+        Smoke::C => ("orbita-c-smoke-pkg.img", &[C, CHILD]),
+        Smoke::Cpp => ("orbita-cpp-smoke-pkg.img", &[CPP, CHILD]),
+        Smoke::Descriptors => ("orbita-fd-smoke-pkg.img", &[C, CPP, CHILD]),
+        Smoke::Mixed => ("orbita-mixed-smoke-pkg.img", &[
+            C, CPP,
+            "tests/ports/c/setid.orbport",
+            "tests/ports/c/cap-exec.orbport",
+            CHILD,
+            "tests/ports/c/fork-probe.orbport",
+            "tests/ports/c/exec-probe.orbport",
+        ]),
+        _ => unreachable!("not a C/C++ port profile"),
+    }
+}
+
 /// Packs the regular Rust applications and any explicitly selected smoke
-/// fixtures. `Descriptors` emits only the two standalone C/C++ packages;
-/// `Mixed` combines them with normal Rust packages to test the FAT image.
-/// `Terminal` and `Layout` emit only their own fixtures.
+/// fixtures. Descriptors bundles the C and C++ probes and their wait child.
+/// Mixed adds the normal Rust packages, fork and exec fixtures.
+/// Terminal and Layout emit only their own fixtures.
 fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     let root = workspace_root();
     let apps = root.join("apps");
@@ -551,7 +574,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
         packed += 1;
     }
-    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers)) {
+    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
         for dir in candidates {
             // Neither the workspace benchmark nor the individual demo
             // binaries should overwrite the installed stock package directory.
@@ -587,6 +610,11 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
                 packed += 1;
             }
             "orbita-std-smoke-pkg.img"
+        }
+        Some(Smoke::RustStdExclusive) => {
+            pack_std(&root.join("tests/ports/std-exclusive"), "std-exclusive", true, None, &mut packed_files);
+            packed += 1;
+            "orbita-std-exclusive-smoke-pkg.img"
         }
         Some(Smoke::ExitHandlers) => {
             let dir = root.join("tests/ports/exit-handlers");
@@ -630,33 +658,12 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             packed += 1;
             "orbita-terminal-smoke-pkg.img"
         }
-        Some(kind @ (Smoke::Descriptors | Smoke::Mixed)) => {
-            for path in ["tests/ports/c/hello.orbport", "tests/ports/cpp/hello.orbport"] {
-                pack_port_into(&root.join(path), true, &mut packed_files);
+        Some(kind @ (Smoke::C | Smoke::Cpp | Smoke::Descriptors | Smoke::Mixed)) => {
+            let (output, manifests) = port_image(kind);
+            for &manifest in manifests {
+                pack_port_into(&root.join(manifest), true, &mut packed_files);
                 packed += 1;
             }
-            if matches!(kind, Smoke::Mixed) {
-                for manifest in ["tests/ports/c/setid.orbport",
-                                 "tests/ports/c/cap-exec.orbport",
-                                 "tests/ports/c/wait-child.orbport",
-                                 "tests/ports/c/fork-probe.orbport",
-                                 "tests/ports/c/exec-probe.orbport"] {
-                    pack_port_into(&root.join(manifest), true, &mut packed_files);
-                    packed += 1;
-                }
-                "orbita-mixed-smoke-pkg.img"
-            } else {
-                "orbita-fd-smoke-pkg.img"
-            }
-        }
-        Some(kind) => {
-            let (manifest, output) = match kind {
-                Smoke::C => ("tests/ports/c/hello.orbport", "orbita-c-smoke-pkg.img"),
-                Smoke::Cpp => ("tests/ports/cpp/hello.orbport", "orbita-cpp-smoke-pkg.img"),
-                Smoke::Elf(_) | Smoke::Profile(..) | Smoke::Ui | Smoke::RustStd | Smoke::Mixed | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Load | Smoke::Workspaces | Smoke::Layout | Smoke::ExitHandlers => unreachable!("handled by the combined-image branch"),
-            };
-            pack_port_into(&root.join(manifest), true, &mut packed_files);
-            packed += 1;
             output
         }
     };
@@ -688,6 +695,29 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
 #[cfg(test)]
 mod elf_fixture_tests {
     use super::{PROBE_LIMIT, PROFILE_LIMIT, profile_names, read_elf_fixture};
+
+    #[test]
+    fn each_posix_parent_has_exactly_one_non_autorun_wait_child() {
+        use super::{Smoke::*, port_image, port_manifest};
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for (kind, want) in [
+            (C, &["c-hello", "wait-child"][..]),
+            (Cpp, &["cpp-hello", "wait-child"][..]),
+            (Descriptors, &["c-hello", "cpp-hello", "wait-child"][..]),
+            (Mixed, &["c-hello", "cpp-hello", "setid-hello", "cap-exec",
+                      "wait-child", "fork-probe", "exec-probe"][..]),
+        ] {
+            let (_, manifests) = port_image(kind);
+            let names: Vec<_> = manifests.iter().map(|path| {
+                let manifest = port_manifest::read(&root.join(path)).unwrap();
+                if manifest.name == "wait-child" {
+                    assert_eq!(manifest.auto_run, Some(false));
+                }
+                manifest.name
+            }).collect();
+            assert_eq!(names, want);
+        }
+    }
 
     #[test]
     fn workspace_benchmark_uses_stock_windows_and_a_separate_delivery_image() {

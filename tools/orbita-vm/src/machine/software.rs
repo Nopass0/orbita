@@ -9,13 +9,44 @@ struct State {
 }
 
 fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Result<(), Error> {
-    let (w, h) = dimensions(cpu.get_data().devices.display);
+    if size == 4 && port == composite::SUBMIT_PORT {
+        let mut list = [0; composite::HEADER * 4];
+        cpu.mem_read(composite::LIST as u64, &mut list)?;
+        let size = cpu.get_data().devices.display_size();
+        let header = composite::Header::decode(&list, size);
+        let mut arena = std::mem::take(&mut cpu.get_data_mut().buffer);
+        let mut packet = if let Some(h) = header
+            && value == composite::VERSION
+        {
+            let n = h.list_size();
+            cpu.mem_read(composite::LIST as u64, &mut arena[..n])?;
+            draw::Packet::decode(&arena[..n], size)
+        } else {
+            None
+        };
+        if let Some(p) = packet.as_mut() {
+            p.gather(&mut arena, |address, out| cpu.mem_read(address as u64, out))?;
+        }
+        let result = cpu.get_data_mut().devices.compose(packet, &arena);
+        cpu.get_data_mut().buffer = arena;
+        return result;
+    }
+    let (w, h) = cpu.get_data().devices.gpu.size();
     let len = w * h * 4;
     let mut low = std::mem::take(&mut cpu.get_data_mut().buffer);
     if size == 4 {
-        if port == WRITE {
+        if port == NET_TX {
+            if let Some(range) = net::tx_range(value) {
+                cpu.mem_read(NET_TX_BUFFER, &mut low[range])?;
+            }
+        } else if port == WRITE {
             cpu.mem_read(BOUNCE, &mut low[BOUNCE as usize..BOUNCE as usize + 512])?;
         } else if matches!(port, PRESENT | TRIANGLE) && value == 1 {
+            let result = result_frame(w, h);
+            let required = result as usize + len;
+            if low.len() < required {
+                low.resize(required, 0);
+            }
             cpu.mem_read(FRAME, &mut low[FRAME as usize..FRAME as usize + len])?;
             if port == TRIANGLE {
                 cpu.mem_read(
@@ -29,13 +60,16 @@ fn output(cpu: &mut Unicorn<State>, port: u16, size: usize, value: u32) -> Resul
         .devices
         .output(port, size, value, &mut low)?;
     if size == 4 {
-        if port == READ && cpu.get_data().devices.status {
+        if port == NET_RX {
+            let range = cpu.get_data().devices.net.received();
+            if !range.is_empty() {
+                cpu.mem_write(NET_RX_BUFFER, &low[range])?;
+            }
+        } else if port == READ && cpu.get_data().devices.status {
             cpu.mem_write(BOUNCE, &low[BOUNCE as usize..BOUNCE as usize + 512])?;
         } else if port == TRIANGLE && value == 1 {
-            cpu.mem_write(
-                RESULT_FRAME,
-                &low[RESULT_FRAME as usize..RESULT_FRAME as usize + len],
-            )?;
+            let result = result_frame(w, h);
+            cpu.mem_write(result, &low[result as usize..result as usize + len])?;
         }
     }
     cpu.get_data_mut().buffer = low;
@@ -60,6 +94,9 @@ pub(super) fn run(image: &Image, devices: Devices) -> Result<(), Error> {
     cpu.mem_map(0xfee0_0000, 4096, Prot::READ | Prot::WRITE)?;
     cpu.mem_map(0xfec0_0000, 4096, Prot::READ | Prot::WRITE)?;
     cpu.mem_write(ADAPTER_NAME, &label)?;
+    let seed = entropy::fresh()?;
+    cpu.mem_write(SEED_BUFFER, &*seed)?;
+    drop(seed);
     cpu.reg_write(RegisterX86::RSP, STACK_TOP - 40)?;
     cpu.reg_write(RegisterX86::RCX, COOKIE)?;
     cpu.reg_write(RegisterX86::CR4, 0x600)?;

@@ -362,12 +362,22 @@ impl Movie {
     }
 
     pub(super) fn track(&self, position: f64, speed: f64) -> Option<AudioTrack> {
+        self.playback_track(position, speed, false)
+    }
+
+    pub(super) fn playback_track(
+        &self,
+        position: f64,
+        speed: f64,
+        preserve_pitch: bool,
+    ) -> Option<AudioTrack> {
         Some(AudioTrack::from_sound(
             self.audio.clone()?,
             self.data.clone(),
             position,
             self.duration(),
             speed,
+            preserve_pitch,
         ))
     }
 

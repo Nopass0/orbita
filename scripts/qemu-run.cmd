@@ -21,8 +21,18 @@ if not exist "%ORBITA_DISK%" exit /b 1
 set "QEMU=qemu-system-x86_64"
 where %QEMU% >nul 2>nul || set "QEMU=C:\Program Files\qemu\qemu-system-x86_64.exe"
 if "%ORBITA_DISPLAY%"=="" set "ORBITA_DISPLAY=gtk,gl=on,show-menubar=off"
-if "%ORBITA_ACCEL%"=="" set "ORBITA_ACCEL=whpx,kernel-irqchip=off"
-if "%ORBITA_RES%"=="" set "ORBITA_RES=1600x900"
+rem Explicit accelerators remain strict. Auto prefers WHPX when compiled in.
+if /i "%ORBITA_ACCEL%"=="auto" set "ORBITA_ACCEL="
+set "ACCEL_ARGS=-accel tcg"
+if defined ORBITA_ACCEL (
+  set "ACCEL_ARGS=-accel %ORBITA_ACCEL%"
+) else (
+  "%QEMU%" -accel help 2>nul | findstr /i /x "whpx" >nul
+  if not errorlevel 1 set "ACCEL_ARGS=-accel whpx,kernel-irqchip=off -accel tcg"
+)
+if not defined ORBITA_RES set "ORBITA_RES=1280x720"
+python scripts\stage-esp.py --qemu-mode || exit /b 1
+echo QEMU %ACCEL_ARGS%
 if "%ORBITA_MEM%"=="" set "ORBITA_MEM=2G"
 if "%ORBITA_CPUS%"=="" set "ORBITA_CPUS=4"
 for /f "tokens=1,2 delims=x" %%a in ("%ORBITA_RES%") do (
@@ -34,7 +44,7 @@ if "%ORBITA_AUDIO%"=="" set "ORBITA_AUDIO=dsound"
 if not defined ORBITA_CPU set "ORBITA_CPU=max"
 set "GRAPHICS=-vga none -device virtio-vga-gl,xres=%RES_X%,yres=%RES_Y%"
 if /i "%ORBITA_DISPLAY%"=="none" set "GRAPHICS=-vga none -device VGA,vgamem_mb=64,xres=%RES_X%,yres=%RES_Y% -fw_cfg opt/ovmf/XResolution,string=%RES_X% -fw_cfg opt/ovmf/YResolution,string=%RES_Y%"
-"%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord -accel %ORBITA_ACCEL% -cpu %ORBITA_CPU% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
+"%QEMU%" -name "Orbita OS" -machine q35,pcspk-audiodev=chord -audiodev %ORBITA_AUDIO%,id=chord %ACCEL_ARGS% -cpu %ORBITA_CPU% -m %ORBITA_MEM% -smp %ORBITA_CPUS% ^
   -rtc base=utc ^
   %GRAPHICS% -display %ORBITA_DISPLAY% ^
   -device virtio-tablet-pci -device AC97,audiodev=chord ^

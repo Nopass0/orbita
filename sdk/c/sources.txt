@@ -20,6 +20,7 @@ wctype.c
 locale.c
 sort_search.c
 random.c
+entropy.c
 time_utc.c
 time_realtime.c
 time_monotonic.c

@@ -155,6 +155,7 @@ impl NetworkStack {
                 address,
                 router,
                 dns_servers,
+                interface_mtu,
                 subnet_mask,
                 lease_seconds,
                 renewal_seconds,
@@ -183,6 +184,8 @@ impl NetworkStack {
                 interface.address = address;
                 interface.gateway = router;
                 interface.ipv4_dns = dns_servers;
+                interface.ipv4_mtu = interface_mtu.unwrap_or(super::ETHERNET_MTU)
+                    .min(super::ETHERNET_MTU);
                 interface.prefix = prefix;
                 self.dhcp_bound = true;
                 self.dhcp4_timers =
@@ -202,6 +205,7 @@ impl NetworkStack {
             interface.address = Ipv4Address::ZERO;
             interface.gateway = None;
             interface.ipv4_dns.clear();
+            interface.ipv4_mtu = super::ETHERNET_MTU;
             interface.prefix = 32;
         }
         self.dhcp_bound = false;
@@ -231,7 +235,9 @@ impl NetworkStack {
         nic.ipv6_router = None;
         nic.ipv6_router_lifetime = 0;
         nic.ipv6_dns.clear();
-        self.v6 = Default::default();
+        nic.ipv6_mtu = super::ETHERNET_MTU;
+        self.reset_fetch_link();
+        self.v6.reset_link();
         self.pending_tx.clear();
         self.pending_arp.clear();
         self.arp = ArpCache::new();
@@ -358,6 +364,39 @@ mod tests {
     }
 
     #[test]
+    fn lease_mtu_bounds_syn_mss_and_is_reset_on_disconnect() {
+        use crate::tcp::{TcpFlags, TcpSegment};
+
+        for (option, mtu) in [(1400u16, 1400u16), (576, 576), (68, 68), (67, 1500), (9000, 1500)] {
+            let mut stack = stack_with_nic();
+            assert!(stack.dhcp_start());
+            stack.dhcp_input(&packet(&stack, DhcpOp::Offer));
+            let mut ack = packet(&stack, DhcpOp::Ack);
+            ack.pop();
+            ack.extend_from_slice(&[26, 2]);
+            ack.extend_from_slice(&option.to_be_bytes());
+            ack.push(255);
+            stack.dhcp_input(&ack);
+            assert_eq!(stack.interface_for(IP).unwrap().ipv4_mtu, mtu);
+            assert_eq!(stack.interface_for(IP).unwrap().ipv6_mtu, 1500);
+            stack.arp.insert(SERVER.0, MacAddress::new([2, 3, 4, 5, 6, 7]));
+            stack.pending_tx.clear();
+            stack.tcp_connect(SERVER, 443).unwrap();
+            let data = stack.take_tx_frame().unwrap();
+            let frame = EthernetFrame::parse(&data).unwrap();
+            let ip = Ipv4Header::parse(frame.payload).unwrap();
+            let raw = ip.payload(frame.payload);
+            let syn = TcpSegment::parse(raw, IP, SERVER).unwrap();
+            assert!(syn.flags.has(TcpFlags::SYN) && syn.payload.is_empty());
+            assert_eq!(syn.data_offset, 24);
+            assert_eq!(&raw[20..22], &[2, 4]);
+            assert_eq!(&raw[22..24], &(mtu - 40).to_be_bytes());
+            stack.ethernet_carrier(false);
+            assert!(stack.interfaces.iter().all(|i| i.ipv4_mtu == 1500));
+        }
+    }
+
+    #[test]
     fn rejects_foreign_client_server_address_and_truncated_reply() {
         let mut stack = stack_with_nic();
         stack.dhcp_start();
@@ -398,7 +437,7 @@ mod tests {
                 UdpDatagram::parse(ip.payload(frame.payload), ip.source, ip.destination, true)
                     .unwrap();
             assert_eq!(&udp.payload[12..16], &IP.0);
-            assert_eq!(&udp.payload[240..248], &[53, 1, 3, 55, 3, 1, 3, 6]);
+            assert_eq!(&udp.payload[240..249], &[53, 1, 3, 55, 4, 1, 3, 6, 26]);
         }
         stack.tcp_tick(40_000);
         assert!(!stack.dhcp_bound);

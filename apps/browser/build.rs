@@ -50,6 +50,7 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=vendor/quickjs");
     println!("cargo:rerun-if-changed=src/engine.c");
+    println!("cargo:rerun-if-changed=../../crates/orbita-js/engine/web_random.h");
     if guest {
         println!("cargo:rerun-if-changed={}", sdk.display());
     }
