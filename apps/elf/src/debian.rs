@@ -31,7 +31,18 @@ fn header(input: &mut impl Read) -> Result<Member, String> {
 }
 
 /// Read a verified Debian package into the same private tree as the ELF.
-pub(super) fn unpack(fs: &mut Store, mut input: impl Read) -> Result<(), String> {
+pub(super) fn unpack(fs: &mut Store, input: impl Read) -> Result<(), String> {
+    unpack_bounded(fs, input, 64 << 10)
+}
+
+/// The pinned Chrome archive declares a 256 MiB LZMA2 dictionary. Keep the
+/// larger bound local to that artifact and account for decoder bookkeeping.
+/// Uncompressed tar and per-file bounds remain unchanged.
+pub(super) fn unpack_chrome(fs: &mut Store, input: impl Read) -> Result<(), String> {
+    unpack_bounded(fs, input, lzma_rust2::lzma2_get_memory_usage(256 << 20))
+}
+
+fn unpack_bounded(fs: &mut Store, mut input: impl Read, budget_kib: u32) -> Result<(), String> {
     let mut magic = [0u8; 8];
     input.read_exact(&mut magic).map_err(|_| "short ar magic")?;
     if &magic != b"!<arch>\n" {
@@ -63,7 +74,7 @@ pub(super) fn unpack(fs: &mut Store, mut input: impl Read) -> Result<(), String>
     match data.kind.as_str() {
         "data.tar.xz" => {
             // Limit the LZMA dictionary independently of the uncompressed tar budget.
-            let decoder = lzma_rust2::XzReader::new_mem_limit(&mut body, false, 64 << 10);
+            let decoder = lzma_rust2::XzReader::new_mem_limit(&mut body, false, budget_kib);
             fs.tar(BufReader::with_capacity(65536, decoder))?;
         }
         "data.tar.gz" => fs.archive(&mut body)?,

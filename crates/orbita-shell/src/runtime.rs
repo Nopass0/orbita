@@ -495,7 +495,7 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
             "run" => command_run(env, fs, host, &args, false),
-            "elf" | "node" | "bun" | "tcc" | "qjs" | "chromium" | "servo" | "zed"
+            "elf" | "node" | "bun" | "tcc" | "qjs" | "chromium" | "chrome" | "servo" | "zed"
             | "gcc" | "g++" | "make" | "ninja" | "python3" | "rustc" | "cargo" => {
                 let mut launch = Vec::from([String::from("elf")]);
                 if name.word != "elf" {
@@ -667,7 +667,7 @@ fn help_text() -> CommandResult {
             "ports build node [--configure | --base] [DIR]",
             "ports native [--full] FILE.c|cc|cpp|cxx|rs -o NAME.orbexec",
             "ports build {zed snippet | bun test_schedule | servo xpath} [DIR]",
-            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs tcc servo chromium zed",
+            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs tcc servo chromium chrome zed",
             "gcc g++ make ninja python3 rustc cargo    tools installed by ports install NAME",
             "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
             "ports [--wait] source NAME [commit]   ports verify NAME",
@@ -1267,7 +1267,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "chrome", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -2289,6 +2289,9 @@ mod file_command_tests {
             ("rustc -V", "rustc|-V"),
             ("cargo --version", "cargo|--version"),
             ("chromium --version", "chromium|--version"),
+            ("chrome --version", "chrome|--version"),
+            ("ports install chrome", "install|chrome"),
+            ("ports run chrome --version", "chrome|--version"),
             ("ports install servo /home/mirror", "install|servo|/home/mirror"),
         ] {
             let (code, output) = run_with_host(&mut fs, &mut host, cmd);

@@ -14,6 +14,23 @@ fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
+// This host is used only for the pinned Linux build, never a mutable
+// "current" redirect. A catalog pin also verifies byte count and SHA-256.
+fn chrome_package(path: &str) -> bool {
+    let Some((version, revision)) = path
+        .strip_prefix("linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_")
+        .and_then(|s| s.strip_suffix("_amd64.deb"))
+        .and_then(|s| s.split_once('-'))
+    else {
+        return false;
+    };
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let mut parts = version.split('.');
+    number(revision)
+        && (0..4).all(|_| parts.next().is_some_and(number))
+        && parts.next().is_none()
+}
+
 pub fn location(url: &str) -> io::Result<(&str, &str)> {
     let (host, path) = url
         .strip_prefix("https://")
@@ -29,7 +46,9 @@ pub fn location(url: &str) -> io::Result<(&str, &str)> {
             | "codeload.github.com"
             | "static.crates.io"
             | "deb.debian.org"
-    ) || path.is_empty()
+            | "dl.google.com"
+    ) || (host == "dl.google.com" && !chrome_package(path))
+        || path.is_empty()
         || path
             .bytes()
             .any(|b| !b.is_ascii_graphic() || b == b'#' || b == b'\\')
@@ -327,6 +346,26 @@ mod tests {
         }
         assert_eq!(bytes, b"AB");
         assert!(input.is_empty());
+    }
+
+    #[test]
+    fn only_versioned_chrome_debs_are_eligible_for_the_catalog() {
+        let prefix = "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_";
+        assert!(location(&format!("{prefix}159.0.8154.112-1_amd64.deb")).is_ok());
+        for suffix in [
+            "current_amd64.deb",
+            "1.2.3.4-1_arm64.deb",
+            "1.2.3.4-1_amd64.deb?file",
+            "1/other_amd64.deb",
+            "1.2.3.4-_amd64.deb",
+            "1..3.4-1_amd64.deb",
+            "1.2.3-1_amd64.deb",
+            "1.2.3.4.5-1_amd64.deb",
+            "1.2.3.4-1-2_amd64.deb",
+        ] {
+            assert!(location(&format!("{prefix}{suffix}")).is_err());
+        }
+        assert!(location("https://dl.google.com/other.exe").is_err());
     }
 
     #[test]

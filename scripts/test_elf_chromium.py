@@ -54,6 +54,7 @@ class ChromiumDiagnostic(unittest.TestCase):
         served = set()
         handler = chrome["handler"](files, served)
         with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+            server.daemon_threads = False
             thread = threading.Thread(target=server.serve_forever, daemon=True)
             thread.start()
             try:
@@ -72,10 +73,10 @@ class ChromiumDiagnostic(unittest.TestCase):
                 self.assertFalse(served)
                 for path, (mime, data) in files.items():
                     self.assertEqual(get(path), (200, mime + "; charset=utf-8", data))
-                self.assertEqual(served, set(files))
             finally:
                 server.shutdown()
                 thread.join()
+        self.assertEqual(served, set(files))
 
     def test_verify_requires_guest_output_not_an_empty_page_or_a_servo_frame(self):
         # A deliberately blank PNG demonstrates that a valid serial transfer,

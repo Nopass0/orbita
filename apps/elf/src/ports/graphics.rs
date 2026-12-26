@@ -53,12 +53,16 @@ pub(super) fn fontconfig(tree: &mut Store) {
     tree.mkdir_all("/tmp/fontconfig");
 }
 
+pub(super) fn debian_trust(tree: &mut Store) -> Result<(), String> {
+    certificates(tree, CA_SHA256)
+}
+
 pub(super) fn prepare(tree: &mut Store) -> Result<(), String> {
     if tree
         .files
         .contains_key("/usr/share/glvnd/egl_vendor.d/50_mesa.json")
     {
-        certificates(tree, CA_SHA256)?;
+        debian_trust(tree)?;
         fontconfig(tree);
     }
     Ok(())

@@ -41,6 +41,7 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("tcc", "/usr/bin/tcc"),
     ("bun", "/package/bin/bun"),
     ("chromium", "/usr/lib/chromium/chromium"),
+    ("chrome", "/opt/google/chrome/chrome"),
     ("servo", "/servo/servoshell"),
     ("servo-media", "/servo/servoshell"),
     ("zed", "/zed.app/bin/zed"),
@@ -109,7 +110,9 @@ fn packages(profile: &str) -> impl Iterator<Item = Artifact> + '_ {
 impl Artifact {
     fn unpack(self, tree: &mut Store, source: impl Read) -> Result<(), String> {
         let reader = BufReader::with_capacity(65536, source);
-        if self.url.ends_with(".deb") {
+        if self.id == "chrome" {
+            crate::debian::unpack_chrome(tree, reader)
+        } else if self.url.ends_with(".deb") {
             crate::debian::unpack(tree, reader)
         } else if self.url.starts_with("https://codeload.github.com/") {
             let skip = match self.id {
@@ -334,6 +337,11 @@ pub fn load(fs: &mut Store, profile: &str) -> Result<(), String> {
     finish_root(fs, profile)
 }
 
+/// Debian profile roots share the GNU loader and merged /usr layout.
+fn glibc_root(profile: &str) -> bool {
+    matches!(profile, "servo" | "servo-media" | "zed" | "chrome")
+}
+
 fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
     if matches!(profile, "gcc" | "g++" | "make" | "ninja" | "rustc" | "cargo") {
         // A rustc-only installation has libgcc's runtime, not the large GCC
@@ -348,7 +356,7 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
             tree.links.insert("/usr/bin/ninja".into(), "/usr/lib/ninja-build/bin/ninja".into());
         }
     }
-    if matches!(profile, "servo" | "servo-media" | "zed") {
+    if glibc_root(profile) {
         // Debian uses a merged /usr layout. PT_INTERP has the traditional
         // /lib64 name, with its destination under /usr/lib64.
         for (old, target) in [("/lib64", "/usr/lib64"), ("/lib", "/usr/lib")] {
@@ -361,7 +369,10 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
             graphics::media(tree)?;
         }
     }
-    if profile == "chromium" {
+    if profile == "chrome" {
+        graphics::debian_trust(tree)?;
+    }
+    if matches!(profile, "chromium" | "chrome") {
         for face in ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"] {
             let key = format!("/usr/share/fonts/truetype/dejavu/{face}");
             if !tree.files.contains_key(&key) {
@@ -391,7 +402,7 @@ fn dependency_union(profiles: &[&str]) -> Result<Vec<Artifact>, String> {
         if !source(profile) && entry(profile).is_none() {
             return Err(format!("unknown profile: {profile}"));
         }
-        let glibc = matches!(profile, "servo" | "servo-media" | "zed");
+        let glibc = glibc_root(profile);
         if !source(profile) && debian.replace(glibc).is_some_and(|old| old != glibc) {
             return Err("cannot combine Debian glibc and Alpine musl in one root".into());
         }
@@ -448,6 +459,43 @@ pub(super) fn load_fixture(tree: &mut Store, profile: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chrome_uses_its_real_executable_and_only_the_gnu_loader() {
+        let packages: std::collections::BTreeSet<_> = packages("chrome").map(|p| p.id).collect();
+        assert_eq!(entry("chrome"), Some("/opt/google/chrome/chrome"));
+        for id in ["chrome", "deb-libc6", "deb-libnss3", "deb-libnspr4", "deb-libsqlite3-0",
+                   "deb-libgbm1", "deb-libasound2t64", "deb-fonts-dejavu-core", "deb-ca-certificates"] {
+            assert!(packages.contains(id), "missing {id}");
+        }
+        assert!(packages.is_disjoint(&["musl", "chromium", "servo", "zed"].into_iter().collect()));
+        assert!(dependency_union(&["chrome", "chromium"]).is_err());
+        let shared = dependency_union(&["servo", "chrome"]).unwrap();
+        assert_eq!(shared.iter().filter(|p| p.id == "deb-libc6").count(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a local --cache populated by scripts/elf-fixture.py chrome"]
+    fn unpack_original_chrome_and_resolve_its_interpreter_without_executing_it() {
+        let dir = PathBuf::from(std::env::var_os("ORBITA_CHROME_CACHE").expect("ORBITA_CHROME_CACHE"));
+        let mut root = Store::new();
+        for p in packages("chrome") {
+            let path = dir.join(p.url.rsplit('/').next().unwrap());
+            p.unpack(&mut root, p.validate(&path).unwrap()).unwrap();
+        }
+        finish_root(&mut root, "chrome").unwrap();
+        let file = root.file(entry("chrome").unwrap()).unwrap();
+        let exe = crate::image::Image::parse(&file).unwrap();
+        let loader = exe.interpreter.as_deref().unwrap();
+        assert_eq!(loader, "/lib64/ld-linux-x86-64.so.2");
+        crate::image::Image::parse(&root.file(loader).unwrap()).unwrap();
+        for key in ["/opt/google/chrome/icudtl.dat", "/opt/google/chrome/resources.pak",
+                    "/usr/lib/x86_64-linux-gnu/libnss3.so", "/etc/fonts/fonts.conf",
+                    "/etc/ssl/certs/ca-certificates.crt"] {
+            assert!(!root.file(key).unwrap().is_empty());
+        }
+        println!("Chrome ELF {} bytes, loader {loader}, {} private files", file.len(), root.files.len());
+    }
+
     #[test]
     fn tools_share_package_bytes_and_require_the_same_loader_layout() {
         let tools = dependency_union(&["gcc", "make", "g++", "python3", "ninja"]).unwrap();
@@ -517,7 +565,7 @@ mod tests {
             assert!(seen.insert(p.id));
         }
         for &(name, _) in PROGRAMS {
-            let crt = if matches!(name, "servo" | "servo-media" | "zed") {
+            let crt = if glibc_root(name) {
                 "deb-libc6"
             } else {
                 "musl"

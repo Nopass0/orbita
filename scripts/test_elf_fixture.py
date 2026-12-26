@@ -68,7 +68,7 @@ class PortableFixture(unittest.TestCase):
             self.assertLess(sum(p[1] for p in packages), 160 << 20)
 
     def test_engine_archives_use_the_unmodified_guest_installer_inputs(self):
-        for name in ("chromium", "servo", "zed"):
+        for name in ("chromium", "chrome", "servo", "zed"):
             profiles, commands = fixture["script"](name)
             self.assertEqual(commands[0], ["@profile", name])
             self.assertEqual(commands[1][-1], "--version")
@@ -76,6 +76,34 @@ class PortableFixture(unittest.TestCase):
             self.assertIn(name, {item[0] for item in refs})
             self.assertLess(sum(p[1] for p in refs), 192 << 20)
             self.assertGreater(len(refs), 10)
+
+    def test_chrome_profile_uses_signed_google_index_pin_and_distinct_gnu_libraries(self):
+        profiles, commands = fixture["script"]("chrome")
+        self.assertEqual(commands, [["@profile", "chrome"], ["@offline", "/opt/google/chrome/chrome", "--version"]])
+        refs = {row[0]: row for row in fixture["catalog"](profiles)}
+        self.assertTrue({"deb-libc6", "deb-libnss3", "deb-fonts-dejavu-core", "chrome"} <= refs.keys())
+        self.assertFalse({"chromium", "musl"} & refs.keys())
+        _, length, digest, url = refs["chrome"]
+        self.assertEqual(length, 151773312)
+        self.assertEqual(digest, "41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84")
+        self.assertTrue(url.endswith("/google-chrome-stable_159.0.8154.112-1_amd64.deb"))
+
+    def test_chrome_endpoint_rejects_unversioned_or_unrelated_inputs(self):
+        prefix = "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_"
+        valid = prefix + "1.2.3.4-1_amd64.deb"
+        for key, url in [
+            ("chrome", prefix + "current_amd64.deb"),
+            ("chrome", prefix + "1..3.4-1_amd64.deb"),
+            ("chrome", prefix + "1.2.3.4-1_arm64.deb"),
+            ("chrome", valid + "?file"),
+            ("chrome", valid + ";f"),
+            ("chrome", valid.replace("https:", "http:")),
+            ("chrome", "https://dl.google.com/other.exe"),
+            ("other", valid),
+        ]:
+            with self.subTest(url=url), patch.object(Path, "read_text", return_value=f"{key} chrome 1 sha {url}"):
+                with self.assertRaises(ValueError):
+                    list(fixture["catalog"](["chrome"]))
 
     def test_node_source_is_an_offline_build_input_without_prebuilt_node(self):
         profiles, commands = fixture["script"]("node-configure")

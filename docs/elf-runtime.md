@@ -34,6 +34,7 @@ elf --offline --input hello.c tcc-built -run hello.c
 elf --offline /bin/sh -ec 'mkdir -p tmp && cd tmp && touch ready && test -f ready'
 ports install servo /home/mirror && servo --version
 ports install chromium /home/mirror && chromium --version
+ports install chrome /home/mirror && elf --offline chrome --version
 ```
 
 `elf selftest tcc-built` использует ранее собранный компилятор и проверенный
@@ -63,7 +64,8 @@ ports install chromium /home/mirror && chromium --version
 не входят в образ. Используются пакеты [Alpine Linux x86_64](https://pkgs.alpinelinux.org/package/v3.22/main/x86_64/nodejs),
 официальный [вариант Bun для musl](https://bun.com/docs/installation),
 [релиз Servo](https://github.com/servo/servo/releases/tag/v0.9.0),
-[выпуск Zed](https://github.com/zed-industries/zed/releases/tag/v1.33.0)
+[выпуск Zed](https://github.com/zed-industries/zed/releases/tag/v1.33.0),
+[Google Chrome Stable для Linux](https://www.google.com/linuxrepositories/)
 и библиотеки из [Debian trixie](https://packages.debian.org/trixie/).
 Загрузчик Debian распаковывает только файлы из `data.tar`, `data.tar.gz`
 или `data.tar.xz` в частное дерево. Содержимое `control.tar.*`
@@ -83,6 +85,7 @@ ports install chromium /home/mirror && chromium --version
 | servo | 68 | 106,10 |
 | servo-media | 75 | 113,03 |
 | chromium | 116 | 167,83 |
+| chrome | 82 | 167,46 |
 | zed | 12 | 100,16 |
 | gcc, g++, make, ninja | 20 | 81,86 |
 | rustc, cargo | 25 | 153,15 |
@@ -334,6 +337,48 @@ sequenceDiagram
 проверки [Vulkan и оконной системы](https://zed.dev/docs/linux).
 Сборка больших веб-движков из исходников отслеживается [отдельно](web-ports.md).
 
+## Google Chrome для Linux x86‑64
+
+`ports install chrome` скачивает закреплённое издание
+`google-chrome-stable_159.0.8154.112-1_amd64.deb` и библиотеки Debian 13.
+`ports install chrome /home/mirror` импортирует те же пакеты с диска.
+`chrome --version` и `ports run chrome --version` выбирают бинарный
+файл `/opt/google/chrome/chrome`. Вариант `elf --offline chrome --version`
+дополнительно запрещает гостевой программе IP-сокеты. Для `chromium`
+сохраняются отдельный пакет Alpine и загрузчик musl. Смешивать эти
+профили в одном процессе нельзя.
+
+Перед добавлением в каталог проверены подпись `Release.gpg` от
+25 декабря 2026 года для [репозитория Google](https://dl.google.com/linux/chrome/deb/dists/stable/Release),
+ключ `EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796` и контрольные суммы
+индекса `main/binary-amd64/Packages.gz` и пакета. При установке
+проверяются размер 151 773 312 байт и SHA‑256 из
+[ports.lock](../apps/elf/ports.lock). Поддержка словаря LZMA2
+на 256 МиБ включена только для проверенного пакета `chrome`.
+Остальные архивы Debian сохраняют прежний предел памяти декодера
+в 64 МиБ. Общие ограничения на распакованные файлы сохраняются.
+
+Локальный тест распаковки читает `--cache` без выполнения программ
+на хосте. Каталог нужно сначала наполнить через `scripts/elf-fixture.py`.
+
+```sh
+python scripts/elf-fixture.py chrome target/chrome.tgz --cache target/chrome-cache
+ORBITA_CHROME_CACHE="$PWD/target/chrome-cache" cargo test --locked --manifest-path apps/elf/Cargo.toml --lib unpack_original_chrome -- --ignored --nocapture
+```
+
+Автоматическая проверка `chrome` в виртуальной машине требует
+вывода версии от установленного ELF и успешного завершения в ring 3.
+Добавьте `--memory 2816 --timeout 3600` к `scripts/qemu-elf.py`
+при медленной эмуляции TCG.
+
+В QEMU TCG с двумя виртуальными процессорами и 2816 МиБ за 273,526 с
+прошли загрузка Orbita, проверка и распаковка всех 82 архивов в госте,
+запуск через glibc и завершение процесса `/opt/google/chrome/chrome`.
+Гость напечатал `Google Chrome 159.0.8154.112` и `@offline exit=0`.
+Время включает эмуляцию и подготовку пакетов. Для графического окна
+с пользовательскими сайтами потребуется отдельная проверка песочницы
+и оконной системы.
+
 ## Воспроизводимый прогон
 
 Соберите релизное ядро и образ для одного сценария. Python на хосте
@@ -349,7 +394,7 @@ python scripts/qemu-elf.py base target/x86_64-orbita-uefi/release/orbita-kernel.
 ```
 
 Замените `base` во всех командах на `node`, `tcp`, `bun`, `compiler`,
-`process`, `online`, `node-online`, `bun-online`, `bootstrap`, `servo`, `chromium`,
+`process`, `online`, `node-online`, `bun-online`, `bootstrap`, `servo`, `chromium`, `chrome`,
 `gcc`, `rustc`, `python3` или `zed`. Сценарий `tcp` создаёт на хосте
 собеседника на loopback-порту 18164. Для Chromium доступны также
 `chromium-dom`, `chromium-frame` и `chromium-http`. Первые два

@@ -35,6 +35,8 @@ def resources():
 def handler(files, served):
     """Reject extra paths, query parameters and requests to another authority."""
     class Page(http.server.BaseHTTPRequestHandler):
+        timeout = 5
+
         def do_GET(self):
             if self.headers.get_all("host") != [HOST] or self.path not in files:
                 self.send_error(404)
@@ -64,15 +66,18 @@ def serve():
     files = resources()
     served = set()
     with http.server.ThreadingHTTPServer(("127.0.0.1", PORT), handler(files, served)) as server:
+        # The client can finish receiving the last bytes just before its
+        # handler records the request. Let server_close join those writers.
+        server.daemon_threads = False
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
             yield
-            if served != set(files):
-                raise ValueError("missing Chromium requests " + str(set(files) - served))
         finally:
             server.shutdown()
             thread.join()
+    if served != set(files):
+        raise ValueError("missing Chromium requests " + str(set(files) - served))
 
 
 def verify(log, graphics):

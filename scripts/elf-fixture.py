@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import io
+import re
 from pathlib import Path
 import tarfile
 import tempfile
@@ -23,6 +24,10 @@ SERVO_PAGES = {
     "servo-http": "http://10.0.2.2:18165/servo.html",
 }
 SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
+CHROME_DEB = re.compile(
+    r"/linux/chrome/deb/pool/main/g/google-chrome-stable/"
+    r"google-chrome-stable_[0-9]+(?:\.[0-9]+){3}-[0-9]+_amd64\.deb"
+)
 CHROMIUM_PROBES = ("chromium-dom", "chromium-frame", "chromium-http")
 
 
@@ -36,7 +41,12 @@ def catalog(profiles):
         key, groups, length, digest, url = row.split()
         if set(groups.split(",")) & requested:
             parts = urlparse(url)
-            if parts.scheme != "https" or parts.netloc not in {"dl-cdn.alpinelinux.org", "registry.npmjs.org", "distfiles.alpinelinux.org", "deb.debian.org", "github.com", "nodejs.org", "codeload.github.com", "static.crates.io"}:
+            if parts.netloc == "dl.google.com":
+                if (parts.scheme != "https" or key != "chrome"
+                        or not CHROME_DEB.fullmatch(parts.path)
+                        or parts.params or parts.query or parts.fragment):
+                    raise ValueError("unexpected Chrome package URL")
+            elif parts.scheme != "https" or parts.netloc not in {"dl-cdn.alpinelinux.org", "registry.npmjs.org", "distfiles.alpinelinux.org", "deb.debian.org", "github.com", "nodejs.org", "codeload.github.com", "static.crates.io"}:
                 raise ValueError("unexpected download endpoint")
             yield key, int(length), digest, url
 
@@ -161,6 +171,8 @@ def script(suite: str):
         return ["servo"], [["@profile", "servo"], ["@" + suite]]
     if suite in SERVO_PAGES:
         return ["servo"], [["@profile", "servo"], ["@servo-page", SERVO_PAGES[suite]]]
+    if suite == "chrome":
+        return [suite], [["@profile", suite], ["@offline", "/opt/google/chrome/chrome", "--version"]]
     if suite in ("chromium", "servo"):
         program = "/servo/servoshell" if suite == "servo" else "/usr/lib/chromium/chromium"
         return [suite], [["@profile", suite], [program, "--version"]]
@@ -258,7 +270,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
     raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS or suite in CHROMIUM_PROBES
-           or suite in ("chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
+           or suite in ("chromium", "chrome", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -500,7 +512,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "chrome", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")
