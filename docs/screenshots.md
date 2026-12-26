@@ -1,5 +1,28 @@
 # Галерея Orbita OS
 
+<a id="dec26-web-controls"></a>
+
+### Скрипты и стили на реальных страницах
+
+| Поиск на crates.io | Раздел файлов PyPI |
+| --- | --- |
+| [![Ввод serde в поле поиска](media/orbita-dec26-69-browser-online-query.webp)](media/orbita-dec26-69-browser-online-query.webp) | [![Первое нажатие на Release files](media/orbita-dec26-69-browser-online-files.webp)](media/orbita-dec26-69-browser-online-files.webp) |
+
+Гостевая ОС, QEMU TCG без аппаратного ускорения, 26 декабря. Тестовая
+сборка получила страницы с публичных HTTPS-доменов через разрешённый
+сетевой шлюз стенда. На ПК ввод и очистка поиска прошли. На телефоне
+открылся раздел файлов, обратный переход в том прогоне не удался.
+[Измерения и ограничения](browser-performance.md#dec26-script-controls).
+
+| Отдельные углы и маски на ПК | Та же вёрстка на мобильной ширине |
+| --- | --- |
+| [![Сохранённая страница на ПК](media/orbita-dec26-69-browser-layout-desktop.webp)](media/orbita-dec26-69-browser-layout-desktop.webp) | [![Сохранённая страница на телефоне](media/orbita-dec26-69-browser-layout-phone.webp)](media/orbita-dec26-69-browser-layout-phone.webp) |
+
+Нижняя пара кадров получена на хосте движком Orbita после следующей
+правки радиусов. Источник — сохранённые ресурсы сайта, размеры области
+страницы 1100 × 700 и 390 × 810. Состояние ленты новостей в этом наборе
+нельзя использовать для проверки доступа в интернет.
+
 <a id="dec26-vmkit"></a>
 
 ### Тестовая сборка в Orbita VM

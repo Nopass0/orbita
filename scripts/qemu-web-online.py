@@ -20,6 +20,7 @@ import time
 from urllib.parse import urlsplit
 
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
+from web_actions import CRATES, complete, controls_visible, probe as action_probe
 from web_timings import REPLY, summary
 from web_playback import thumb, transport
 
@@ -158,6 +159,9 @@ def visit(qmp, out, root, verifier, args, host):
     events = []
     first_style = None
     scripts_stop = None
+    wait_controls = args.actions or args.url == CRATES
+    visible = None
+    next_controls = 0
     download = None
     playback = None
     next_paint = .3
@@ -254,16 +258,29 @@ def visit(qmp, out, root, verifier, args, host):
         if args.scripts and scripts_stop is None and "web-online: scripts " in log:
             # Allow the published tree to be styled and painted.
             scripts_stop = elapsed + 7
-        if elapsed >= args.seconds or (scripts_stop and elapsed >= scripts_stop):
+        if (wait_controls and visible is None and elapsed >= next_controls
+                and (scripts_stop is not None or not args.scripts)):
+            probe = out / "online-controls-probe.ppm"
+            qmp.call("screendump", filename=str(probe))
+            if controls_visible(args.url, gui["read_ppm"](probe)):
+                visible = round(time.monotonic() - start, 3)
+                probe.replace(out / "online-controls.ppm")
+                print(f"Page controls visible by {visible}s", flush=True)
+            next_controls = time.monotonic() - start + (.65 if args.phone else 1.0)
+        if complete(elapsed, args.seconds, scripts_stop, wait_controls, visible):
             break
         time.sleep(.2)
     final = out / "online-page.ppm"
     qmp.call("screendump", filename=str(final))
+    if wait_controls:
+        ready = controls_visible(args.url, gui["read_ppm"](final))
+        if ready and visible is None:
+            visible = round(time.monotonic() - start, 3)
     replies = [(int(ticket), int(status), int(size), name, mime)
                for ticket, status, size, name, mime in REPLY.findall(log)]
     report = summary(log)
     report.update(host=host, phone=args.phone, events=events, responses=replies, download=download, playback=playback,
-                  masthead_visible_by_s=first_style,
+                  masthead_visible_by_s=first_style, controls_visible_by_s=visible,
                   observed_s=round(time.monotonic() - start, 3))
     if args.context and first_style is not None:
         report["context"] = context_probe(qmp, out, root, handset, key)
@@ -300,6 +317,24 @@ def visit(qmp, out, root, verifier, args, host):
         if entry["status"] != "published" or entry["errors"]:
             raise RuntimeError("initial script run failed or reported an error")
         print("BROWSER_ONLINE_SCRIPT_PASS", flush=True)
+    if wait_controls and not ready:
+        raise RuntimeError(f"page controls not visible on {host} within {args.seconds}s")
+    if args.actions:
+        def snap(path):
+            qmp.call("screendump", filename=str(path))
+            return gui["read_ppm"](path)
+
+        def tap(x, y):
+            if handset:
+                handset.tap(x, y)
+            else:
+                touch(qmp, x, y)
+            gui["wait_for_gui_cycles"](serial, 1)
+
+        report["interaction"] = action_probe(args.url, out, snap, tap, key)
+        (out / "network.json").write_text(json.dumps(
+            report, ensure_ascii=False, indent=2), encoding="utf-8")
+        print("BROWSER_ONLINE_ACTIONS_PASS", report["interaction"], flush=True)
     for ticket, item in report["requests"].items():
         if "effective_mbit_s" in item:
             print(f"#{ticket} {item['mime']} {item['transfer_bytes']} B "
@@ -331,6 +366,8 @@ def main():
     p.add_argument("--seconds", type=int, default=90)
     p.add_argument("--context", action="store_true",
                    help="open and dismiss the PyPI link menu with a right click or a phone hold")
+    p.add_argument("--actions", action="store_true",
+                   help="require a tab switch on PyPI or editing the search field on crates.io")
     p.add_argument("--scripts", action="store_true",
                    help="require error-free publication of the initial script batch")
     p.add_argument("--frames", action="store_true",
@@ -341,6 +378,10 @@ def main():
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if args.actions:
+        if args.context or args.webm or args.download or args.url not in (CRATES, PYPI):
+            p.error("--actions requires only the default PyPI page or --url https://crates.io/")
+        args.scripts = True
     if args.context and (args.webm or args.download or args.url != PYPI):
         p.error("--context requires the default PyPI page")
     if args.frames and not args.webm:
