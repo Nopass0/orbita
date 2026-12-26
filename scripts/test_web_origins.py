@@ -1,13 +1,33 @@
 """Navigation reports must keep proxy and site status codes distinct."""
 from unittest import TestCase, main
 
-from web_origins import HOSTS, WATCH, address_keys, observe
+from web_origins import HOSTS, WATCH, address_keys, diagnostics, observe, plan
 
 
 START = "web-online: start 8 site.test\n"
 
 
 class OriginTests(TestCase):
+    def test_cold_and_same_tab_runs_use_identical_targets(self):
+        for watch in [True, False]:
+            yt, tw = plan("both", watch)
+            self.assertEqual(plan("youtube", watch), [yt])
+            self.assertEqual(plan("twitch", watch), [tw])
+            self.assertEqual(tw[0], HOSTS[1])
+            self.assertEqual(tw[1:], ("/nasa", "channel") if watch else ("/", "home"))
+        with self.assertRaises(ValueError):
+            plan("untrusted", True)
+
+    def test_guest_sample_contains_only_bounded_diagnostic_fields(self):
+        report = diagnostics(START + "web-online: error 8 private-value\n"
+                             "web-online: page 100 5 busy 11 8 2 4 3 1 1 0\n"
+                             "gui stats updates_per_s=9\n")
+        self.assertEqual(report["cycles"], 1)
+        self.assertEqual(report["page_sample"]["nodes"], 11)
+        self.assertEqual(report["errors"], 1)
+        for item in ["private-value", "site.test"]:
+            self.assertNotIn(item, repr(report))
+
     def test_watch_page_keycodes_preserve_case_and_query(self):
         codes = list(address_keys(HOSTS[0], WATCH[0]))
         self.assertIn(("shift", "slash"), codes)

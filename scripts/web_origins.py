@@ -1,15 +1,36 @@
-"""Observe top-level navigation to two public home pages without playing video."""
+"""Observe top-level navigation to fixed public pages without playing video."""
 
 import json
 import time
 
-from web_timings import START, timings
+from web_timings import START, pages, timings
 
 
 HOSTS = ("www.youtube.com", "www.twitch.tv")
 # A short spoken clip and a public space agency's channel. The network
 # check never chooses a stream, controls playback or signs in.
 WATCH = ("/watch?v=jNQXAC9IVRw", "/nasa")
+
+
+def plan(site, watch):
+    """Keep the default transition test. A cold run opens exactly one fixed URL."""
+    sites = ("youtube", "twitch")
+    indices = range(len(sites)) if site == "both" else (sites.index(site),)
+    return [(HOSTS[i], WATCH[i] if watch else "/", ("watch", "channel")[i] if watch else "home")
+            for i in indices]
+
+
+def diagnostics(log):
+    """Report only aggregate counters and numeric states from this navigation."""
+    calls = timings(log)
+    rows = list(pages(log, None))
+    result = dict(requests=len(calls),
+                  replies=sum("status" in item for item in calls.values()),
+                  errors=sum("error" in item for item in calls.values()),
+                  cycles=log.count("gui stats updates_per_s="))
+    if rows:
+        result["page_sample"] = rows[-1]
+    return result
 
 
 def address_keys(host, path):
@@ -55,13 +76,19 @@ def probe(qmp, out, root, verifier, args, open_browser):
     key, handset = open_browser(qmp, out, root, verifier, args.phone)
     _, _, capture, _ = actions(qmp, out, root, verifier, "online")
     reports = []
-    for i, host in enumerate(HOSTS):
+    for i, (host, path, page) in enumerate(plan(args.origin_site, args.watch_pages)):
         if i:
             key("ctrl", "l")
             gui["wait_for_gui_cycles"](serial, 1)
-        for codes in address_keys(host, WATCH[i] if args.watch_pages else "/"):
+        for pos, codes in enumerate(address_keys(host, path), 1):
             key(*codes)
-        previous = set(timings(serial.read_text(errors="replace")))
+            # A busy guest may consume fewer than six characters per second.
+            # Pace the second navigation against guest cycles, not host time.
+            if i and pos % 6 == 0:
+                gui["wait_for_gui_cycles"](serial, 1)
+        gui["wait_for_gui_cycles"](serial, 1)
+        before = serial.read_text(errors="replace")
+        previous = set(timings(before))
         sent = time.monotonic()
         qmp.call("send-key", keys=[dict(type="qcode", data="ret")], **{"hold-time": 55})
         since = None
@@ -78,10 +105,9 @@ def probe(qmp, out, root, verifier, args, open_browser):
                               submit_ms=round((now - sent) * 1000, 2))
                 break
             time.sleep(.01)
-        report["page"] = ("watch", "channel")[i] if args.watch_pages else "home"
+        report.update(page=page, opened_after_navigation=bool(i))
         reports.append(report)
-        # Never expose arbitrary guest errors, paths, headers, keys or response bodies.
-        print("BROWSER_ONLINE_ORIGIN", json.dumps(report, sort_keys=True), flush=True)
+        # Keep the transfer result even if the compositor stalls on the page.
         (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
         name = host.split(".")[1]
         if handset:
@@ -89,6 +115,10 @@ def probe(qmp, out, root, verifier, args, open_browser):
             handset.frame(f"online-{name}")
         else:
             capture(name)
+        report["sample"] = diagnostics(serial.read_text(errors="replace")[len(before):])
+        # No arbitrary guest errors, paths, headers, keys or response bodies.
+        print("BROWSER_ONLINE_ORIGIN", json.dumps(report, sort_keys=True), flush=True)
+        (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
     if not all(r["result"] == "html" for r in reports):
         raise RuntimeError("not all origins returned HTML, see origins.json")
     print("BROWSER_ONLINE_ORIGINS_HTML_PASS", flush=True)

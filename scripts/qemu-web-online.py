@@ -440,6 +440,8 @@ def main():
                    help="require error-free publication of the initial script batch")
     p.add_argument("--frames", action="store_true",
                    help="with --webm or --hls, require advancing decoder timestamps in the guest")
+    p.add_argument("--origin-site", choices=("both", "youtube", "twitch"), default="both",
+                   help="open a single public site on a fresh guest, or both in one tab")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--watch-pages", action="store_true",
                         help="measure a public YouTube watch page and NASA Twitch channel, no playback")
@@ -453,6 +455,8 @@ def main():
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if args.origin_site != "both" and not (args.origins or args.watch_pages):
+        p.error("--origin-site requires --origins or --watch-pages")
     if args.origins or args.watch_pages:
         if args.actions or args.context or args.scripts or args.frames or args.domain:
             p.error("public page probes use only their two built-in hosts and no actions")

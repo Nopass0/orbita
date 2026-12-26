@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/browser-origins.yml
       - scripts/web_origins.py
+      - scripts/test_web_origins.py
       - scripts/qemu-web-online.py
 
 permissions:
@@ -44,13 +45,15 @@ jobs:
         run: |
           cd scripts
           python3 -B -m unittest test_web_origins test_web_timings
-      - name: Check both page sets with the default guest network
-        timeout-minutes: 10
+      - name: Check cold navigations and transitions on the default guest network
+        timeout-minutes: 22
         run: |
           failed=0
           for mode in origins watch-pages; do
-            timeout 260s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 \
-              --out "target/$mode" || failed=1
+            for site in youtube twitch both; do
+              timeout 205s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 \
+                --origin-site "$site" --out "target/public/$mode-$site" || failed=1
+            done
           done
           exit "$failed"
       - name: Publish public status codes and timings only
@@ -60,6 +63,4 @@ jobs:
           name: browser-public-status
           retention-days: 7
           if-no-files-found: warn
-          path: |
-            target/origins/origins.json
-            target/watch-pages/origins.json
+          path: target/public/*/origins.json
