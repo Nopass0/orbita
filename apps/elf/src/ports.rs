@@ -44,6 +44,7 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("chrome", "/opt/google/chrome/chrome"),
     ("dash", "/usr/bin/dash"),
     ("steam-installer", "/usr/games/steam"),
+    ("telegram", "/Telegram/Telegram"),
     ("servo", "/servo/servoshell"),
     ("servo-media", "/servo/servoshell"),
     ("zed", "/zed.app/bin/zed"),
@@ -324,6 +325,8 @@ pub fn install(profile: &str, from: Option<&Path>) -> Result<(), String> {
     }
     if profile == "steam-installer" {
         println!("elf: Debian installer only. Steam requires a GUI, Valve download and 32-bit runtime.");
+    } else if profile == "telegram" {
+        println!("elf: Telegram Desktop archives verified. Interactive Qt windows are not available.");
     } else {
         println!("elf: {profile} ready");
     }
@@ -345,7 +348,7 @@ pub fn load(fs: &mut Store, profile: &str) -> Result<(), String> {
 
 /// Debian profile roots share the GNU loader and merged /usr layout.
 fn glibc_root(profile: &str) -> bool {
-    matches!(profile, "servo" | "servo-media" | "zed" | "chrome" | "dash" | "steam-installer")
+    matches!(profile, "servo" | "servo-media" | "zed" | "chrome" | "dash" | "steam-installer" | "telegram")
 }
 
 fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
@@ -525,6 +528,50 @@ mod tests {
         root.insert("/bin/sh", vec![9]);
         finish_root(&mut root, "dash").unwrap();
         assert_eq!(*root.file("/bin/sh").unwrap(), [9]);
+    }
+
+    #[test]
+    fn telegram_reuses_gnu_libraries_without_installing_a_shell_or_another_browser() {
+        let pins = dependency_union(&["telegram"]).unwrap();
+        assert_eq!(entry("telegram"), Some("/Telegram/Telegram"));
+        assert_eq!(pins.len(), 34);
+        let client = pins.iter().find(|p| p.id == "telegram").unwrap();
+        assert_eq!(client.bytes, 96_282_316);
+        assert_eq!(client.url, "https://github.com/telegramdesktop/tdesktop/releases/download/v7.5.4/td-setup-linux-x64-7.5.4.tar.xz");
+        assert_eq!(client.sha, "90431460a80947853ce4b5974da3b30fadbbb8968554ae25daa5b43100d8daf9");
+        assert!(pins.iter().all(|p| p.id == "telegram" || p.url.starts_with("https://deb.debian.org/debian/")));
+        for id in ["deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0", "deb-libpangoft2-1_0-0"] {
+            assert!(pins.iter().any(|p| p.id == id));
+        }
+        assert!(!pins.iter().any(|p| matches!(p.id, "chrome" | "servo" | "musl" | "deb-dash")));
+        assert!(dependency_union(&["telegram", "chromium"]).is_err());
+        let shared = dependency_union(&["telegram", "chrome"]).unwrap();
+        assert_eq!(shared.len(), packages("chrome").count() + 3);
+    }
+
+    #[test]
+    #[ignore = "requires verified Telegram Desktop and Debian archives in ORBITA_TELEGRAM_CACHE"]
+    fn unpack_original_telegram_without_executing_it() {
+        let dir = PathBuf::from(std::env::var_os("ORBITA_TELEGRAM_CACHE").expect("ORBITA_TELEGRAM_CACHE"));
+        let mut root = Store::new();
+        for p in packages("telegram") {
+            let path = dir.join(p.url.rsplit('/').next().unwrap());
+            p.unpack(&mut root, p.validate(&path).unwrap()).unwrap();
+        }
+        finish_root(&mut root, "telegram").unwrap();
+        let file = root.file(entry("telegram").unwrap()).unwrap();
+        assert_eq!(file.len(), 279_234_536);
+        assert_eq!(format!("{:x}", Sha256::digest(file.as_slice())),
+                   "739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3b2718e2");
+        let exe = crate::image::Image::parse(&file).unwrap();
+        let loader = exe.interpreter.as_deref().unwrap();
+        assert_eq!(loader, "/lib64/ld-linux-x86-64.so.2");
+        crate::image::Image::parse(&root.file(loader).unwrap()).unwrap();
+        for key in ["libc.so.6", "libcairo.so.2", "libpangocairo-1.0.so.0", "libpangoft2-1.0.so.0",
+                    "libfontconfig.so.1", "libgio-2.0.so.0", "libfreetype.so.6", "libglib-2.0.so.0"] {
+            let path = format!("/usr/lib/x86_64-linux-gnu/{key}");
+            assert!(!root.file(&path).unwrap().is_empty(), "{path}");
+        }
     }
 
     #[test]

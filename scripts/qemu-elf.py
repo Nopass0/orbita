@@ -22,6 +22,20 @@ SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
 CHROME_PROFILES = ("chromium", "chrome")
 CHROME_FRAMES = {f"{name}-{kind}": name
                  for name in CHROME_PROFILES for kind in ("frame", "http")}
+# Pinned 7.5.4 ELF closure. The dynamic loader itself is checked by
+# command path. A missing library must not pass as an application launch.
+TELEGRAM_LIBRARIES = frozenset("""
+    libX11.so.6 libXau.so.6 libXdmcp.so.6 libXext.so.6 libXrender.so.1 libatomic.so.1
+    libblkid.so.1 libbrotlicommon.so.1 libbrotlidec.so.1 libbz2.so.1.0 libc.so.6
+    libcairo.so.2 libdatrie.so.1 libdl.so.2 libexpat.so.1 libffi.so.8 libfontconfig.so.1
+    libfreetype.so.6 libfribidi.so.0 libgio-2.0.so.0 libglib-2.0.so.0 libgmodule-2.0.so.0
+    libgobject-2.0.so.0 libgraphite2.so.3 libharfbuzz.so.0 libm.so.6 libmount.so.1
+    libpango-1.0.so.0 libpangocairo-1.0.so.0 libpangoft2-1.0.so.0 libpcre2-8.so.0
+    libpixman-1.so.0 libpng16.so.16 libpthread.so.0 librt.so.1 libselinux.so.1
+    libthai.so.0 libxcb-render.so.0 libxcb-shm.so.0 libxcb.so.1 libz.so.1
+""".split())
+TELEGRAM_PROBES = ("telegram-link", "telegram-quit")
+
 REQUIRED = {
     **{f"{name}-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
                        f"[app] elf: @{name}-dom exit=0"] for name in CHROME_PROFILES},
@@ -106,6 +120,12 @@ REQUIRED = {
                         "[app] steam: Installation cancelled",
                         "[app] launcher exit=1", "[app] links ready in /home/.steam/debian-installation",
                         "[app] elf: @offline exit=0"],
+    "telegram-link": ["[app] elf: @profile exit=0",
+                      "[app] elf: starting @offline\t/lib64/ld-linux-x86-64.so.2\t--list\t/Telegram/Telegram",
+                      "[app] elf: @offline exit=0"],
+    "telegram-quit": ["[app] elf: @profile exit=0",
+                      "[app] elf: starting @offline\t/Telegram/Telegram\t-quit",
+                      "[app] elf: @offline exit=0"],
     "chrome": ["[app] elf: @profile exit=0",
                "[app] elf: starting @offline\t/opt/google/chrome/chrome\t--version",
                "[app] Google Chrome 159.0.8154.112", "[app] elf: @offline exit=0"],
@@ -156,6 +176,26 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
+    if suite in TELEGRAM_PROBES:
+        profile, start, end = REQUIRED[suite]
+        lines = log.splitlines()
+        launches = [line for line in lines if line.startswith("[app] elf: starting @offline")]
+        if (launches != [start] or lines.count(profile) != 1 or lines.count(end) != 1
+                or not lines.index(profile) < lines.index(start) < lines.index(end)):
+            raise ValueError("inconsistent Telegram probe sequence")
+        if suite == "telegram-link":
+            names = []
+            for line in lines[lines.index(start)+1:lines.index(end)]:
+                if " => " not in line:
+                    continue
+                item = re.fullmatch(
+                    r"(?:\[app\] )?[ \t]*([^\s/]+) => "
+                    r"/(?:usr/)?lib/x86_64-linux-gnu/\1 \(0x([0-9a-fA-F]{1,16})\)", line)
+                if not item or not int(item[2], 16):
+                    raise ValueError("invalid Telegram Desktop library path or address")
+                names.append(item[1])
+            if set(names) != TELEGRAM_LIBRARIES or len(names) != len(TELEGRAM_LIBRARIES):
+                raise ValueError("incomplete Telegram Desktop library resolution")
     if suite == "zed-spec" and not re.search(
             r"(?m)^\[app\] Memory: [1-9]\d*(?:\.\d+)? [KMGT]iB\r?$", log):
         raise ValueError("the editor did not find guest RAM")
@@ -230,6 +270,12 @@ def echo_server():
             worker.join()
 
 
+def network_devices(suite):
+    if suite in TELEGRAM_PROBES:
+        return ["-nic", "none"]
+    return ["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
+
+
 def boot(args):
     for source in [args.kernel, args.packages, args.code, args.variables]:
         if not source.is_file() or "," in str(source):
@@ -251,7 +297,7 @@ def boot(args):
     cmd = [args.qemu, "-machine", "q35", "-m", str(args.memory), "-smp", str(args.cpus),
            "-cpu", "max", "-accel", args.accel, "-display", "none", "-no-reboot",
            "-serial", f"file:{serial}", "-qmp", "stdio", "-device", "virtio-tablet-pci",
-           "-netdev", "user,id=net", "-device", "e1000,netdev=net",
+           *network_devices(args.suite),
            "-drive", f"format=raw,if=none,id=d,file={out/'scratch.img'}",
            "-device", "ich9-ahci,id=storage", "-device", "ide-hd,drive=d,bus=storage.0",
            "-drive", f"format=raw,if=none,id=p,file={out/'package.img'}",

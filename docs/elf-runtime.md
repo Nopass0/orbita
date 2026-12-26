@@ -66,7 +66,8 @@ ports install dash /home/mirror && elf --offline dash -ec 'n=21; echo "$((n*2))"
 официальный [вариант Bun для musl](https://bun.com/docs/installation),
 [релиз Servo](https://github.com/servo/servo/releases/tag/v0.9.0),
 [выпуск Zed](https://github.com/zed-industries/zed/releases/tag/v1.33.0),
-[Google Chrome Stable для Linux](https://www.google.com/linuxrepositories/)
+[Google Chrome Stable для Linux](https://www.google.com/linuxrepositories/),
+[Telegram Desktop 7.5.4](https://github.com/telegramdesktop/tdesktop/releases/tag/v7.5.4)
 и библиотеки из [Debian trixie](https://packages.debian.org/trixie/).
 Загрузчик Debian распаковывает только файлы из `data.tar`, `data.tar.gz`
 или `data.tar.xz` в частное дерево. Содержимое `control.tar.*`
@@ -89,6 +90,7 @@ ports install dash /home/mirror && elf --offline dash -ec 'n=21; echo "$((n*2))"
 | chrome | 82 | 167,46 |
 | dash | 5 | 6,06 |
 | steam-installer | 6 | 6,12 |
+| telegram | 34 | 101,29 |
 | zed | 12 | 100,16 |
 | gcc, g++, make, ninja | 20 | 81,86 |
 | rustc, cargo | 25 | 153,15 |
@@ -414,6 +416,47 @@ ORBITA_CHROME_CACHE="$PWD/target/chrome-cache" cargo test --locked --manifest-pa
 с пользовательскими сайтами потребуется отдельная проверка песочницы
 и оконной системы.
 
+## Telegram Desktop для Linux
+
+`ports install telegram` скачивает официальный архив клиента 7.5.4 для
+x86‑64 и 33 пакета Debian trixie. Команда `ports install telegram /home/mirror`
+проверяет локальные архивы. У Telegram и Chrome 31 общий пакет, повторная
+установка пропускает проверенные файлы. Приложение получает собственное
+дерево файлов со своим интерпретатором glibc. Файлы пользователя и
+профиль мессенджера в тестовую среду не добавляются.
+
+Проверку библиотек и запуск клиента можно провести раздельно в чистой
+виртуальной машине без сетевого адаптера.
+
+```sh
+elf --offline --with telegram /lib64/ld-linux-x86-64.so.2 --list /Telegram/Telegram
+elf --offline telegram -quit
+```
+
+Первая команда вызывает только загрузчик GNU. Вторая входит в
+`/Telegram/Telegram` с параметром
+[`-quit`](https://github.com/telegramdesktop/tdesktop/blob/v7.5.4/Telegram/SourceFiles/core/launcher.cpp).
+Даже успешное завершение обеих команд не подтверждает вывод окна Qt,
+авторизацию или обмен сообщениями. Интерактивный клиент пока недоступен.
+
+Локальная проверка распаковки использует те же архивы без исполнения
+клиента на хосте. После проверки размера и SHA‑256 всех 34 файлов она
+сверяет размер исходного ELF (279 234 536 байт), его SHA‑256
+(`739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3b2718e2`),
+интерпретатор и основные библиотеки.
+
+```sh
+python scripts/elf-fixture.py telegram-link target/telegram-link.tgz --cache target/telegram-cache
+ORBITA_TELEGRAM_CACHE="$PWD/target/telegram-cache" cargo test --release --locked --manifest-path apps/elf/Cargo.toml --lib unpack_original_telegram_without_executing_it -- --ignored
+```
+
+Для гостевой проверки подставьте `telegram-link` или `telegram-quit`
+в команды следующего раздела. При использовании подготовленного кэша
+добавьте `--cache target/telegram-cache` при сборке тестового архива.
+В обоих сценариях QEMU запускается с `-nic none` и одноразовыми дисками.
+В `telegram-link` требуется совпадение всех 41 имён и путей библиотек.
+Строка `not found`, повторение или неполный список завершают тест ошибкой.
+
 ## Воспроизводимый прогон
 
 Соберите релизное ядро и образ для одного сценария. Python на хосте
@@ -430,7 +473,8 @@ python scripts/qemu-elf.py base target/x86_64-orbita-uefi/release/orbita-kernel.
 
 Замените `base` во всех командах на `node`, `tcp`, `bun`, `compiler`,
 `process`, `online`, `node-online`, `bun-online`, `bootstrap`, `servo`, `chromium`, `chrome`,
-`dash`, `steam-installer`, `gcc`, `rustc`, `python3` или `zed`. Сценарий `tcp` создаёт на хосте
+`dash`, `steam-installer`, `telegram-link`, `telegram-quit`, `gcc`, `rustc`,
+`python3` или `zed`. Сценарий `tcp` создаёт на хосте
 собеседника на loopback-порту 18164. Для Chromium доступны также
 `chromium-dom`, `chromium-frame` и `chromium-http`. Первые два
 запускают проверку без IP-сокетов. Последний разрешает только TCP

@@ -136,6 +136,60 @@ class PortableFixture(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(fixture["catalog"](["chrome"]))
 
+    def test_telegram_reuses_gnu_libraries_and_both_probes_have_no_network(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        for name, program in (
+            ("telegram-link", ["/lib64/ld-linux-x86-64.so.2", "--list", "/Telegram/Telegram"]),
+            ("telegram-quit", ["/Telegram/Telegram", "-quit"]),
+        ):
+            profiles, commands = fixture["script"](name)
+            self.assertEqual(profiles, ["telegram"])
+            self.assertEqual(commands, [["@profile", "telegram"], ["@offline", *program]])
+            self.assertEqual(runner["network_devices"](name), ["-nic", "none"])
+        self.assertIn("e1000,netdev=net", runner["network_devices"]("tcp"))
+        pins = {p[0]: p[1:] for p in fixture["catalog"](["telegram"])}
+        self.assertEqual(len(pins), 34)
+        self.assertEqual(sum(p[0] for p in pins.values()), 106213812)
+        self.assertTrue({"deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0",
+                         "deb-libpangoft2-1_0-0"} <= pins.keys())
+        self.assertFalse(pins.keys() & {"chrome", "chromium", "musl", "deb-dash"})
+        self.assertEqual(pins["telegram"], (
+            96282316, "90431460a80947853ce4b5974da3b30fadbbb8968554ae25daa5b43100d8daf9",
+            "https://github.com/telegramdesktop/tdesktop/releases/download/v7.5.4/td-setup-linux-x64-7.5.4.tar.xz"))
+        for suffix in ("?download=1", ";other", "#bad"):
+            with patch.object(Path, "read_text", return_value="telegram telegram 1 sha " + pins["telegram"][2] + suffix):
+                with self.assertRaises(ValueError):
+                    list(fixture["catalog"](["telegram"]))
+        for replacement in ("v7.5.3", "latest"):
+            url = pins["telegram"][2].replace("v7.5.4", replacement)
+            with patch.object(Path, "read_text", return_value="telegram telegram 1 sha " + url):
+                with self.assertRaises(ValueError):
+                    list(fixture["catalog"](["telegram"]))
+
+    def test_telegram_link_requires_distinct_resolved_sonames_and_cannot_prove_main(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        marks = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                 "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                 *runner["REQUIRED"]["telegram-link"]]
+        names = sorted(runner["TELEGRAM_LIBRARIES"])
+        self.assertEqual(len(names), 41)
+        lines = [f"[app] \t{lib} => /lib/x86_64-linux-gnu/{lib} (0x70f10)" for lib in names]
+        def log(entries):
+            return "\n".join([*marks[:-1], *entries, marks[-1]])
+
+        runner["verify"]("telegram-link", log(lines))
+        with self.assertRaises(ValueError):
+            runner["verify"]("telegram-quit", log(lines))
+        with self.assertRaises(ValueError):
+            runner["verify"]("telegram-link", "\n".join(marks + lines))
+        other = runner["REQUIRED"]["telegram-quit"][1]
+        for invalid in (lines[:-1], lines + lines[:1], lines + ["other.so => not found"],
+                        lines + [other], lines + [marks[-1]],
+                        lines[1:] + [lines[0].replace("0x70f10", "0x0")],
+                        lines[1:] + [lines[0].replace("/lib/", "/tmp/")]):
+            with self.assertRaises(ValueError):
+                runner["verify"]("telegram-link", log(invalid))
+
     def test_debian_shell_and_steam_launcher_use_only_original_offline_inputs(self):
         shell = {key for key, *_ in fixture["catalog"](["dash"])}
         self.assertEqual(shell, {"deb-libc6", "deb-coreutils", "deb-dash",
