@@ -1,7 +1,7 @@
 """Synthetic checks of the guest screen observer. No network or video codec."""
 from unittest import TestCase, main
 
-from web_playback import transport, thumb
+from web_playback import chart_transport, transport, thumb
 
 
 class PlaybackTests(TestCase):
@@ -31,10 +31,24 @@ class PlaybackTests(TestCase):
                 self.assertEqual(box, (120 - bars, 600 + bars, 415))
                 self.assertEqual(thumb(frame, box), x)
 
+    def test_hls_chart_requires_all_six_bars_and_accounts_for_pillars(self):
+        w, h = 720, 540
+        rgb = bytearray(b"\x22" * (3 * w * h))
+        chart = b"".join(bytes.fromhex(c) * 80 for c in
+                         ("ff0000", "00ff00", "ffff00", "0000ff", "ff00ff", "00ffff"))
+        row = bytes(3 * 80) + chart + bytes(3 * 80)
+        for y in range(80, 400):
+            i = (y * w + 40) * 3
+            rgb[i:i+len(row)] = row
+        self.assertEqual(chart_transport((w, h, rgb)), (40, 680, 375))
+        rgb[:] = rgb.replace(bytes.fromhex("ff0000"), bytes.fromhex("ff00ff"))
+        self.assertIsNone(chart_transport((w, h, rgb)))
+
     def test_blank_pages_and_missing_controls_are_not_frames(self):
         for colour in (0, 255):
             frame = 480, 1040, bytes([colour]) * (480 * 1040 * 3)
             self.assertIsNone(transport(frame))
+            self.assertIsNone(chart_transport(frame))
             self.assertIsNone(thumb(frame, (0, 480, 640)))
 
 

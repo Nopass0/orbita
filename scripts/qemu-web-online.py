@@ -23,10 +23,12 @@ from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 from web_actions import CRATES, complete, controls_visible, probe as action_probe
 from web_timings import REPLY, summary
 from web_archive import PROJECT, verify as archive_probe
-from web_playback import thumb, transport
+from web_playback import chart_frames, chart_transport, thumb, transport
 
 PYPI = "https://pypi.org/project/requests/"
 # Ten seconds of synthetic VP8 at 320x240, 30 fps, with no audio track.
+CHART_HLS = ("https://cdn.jsdelivr.net/gh/nopass0/orbita@baa544c6bbef/"
+             "crates/orbita-ui/src/apps/video/fixtures/hls/chart.m3u8")
 WHITE_WEBM = "https://cdn.jsdelivr.net/gh/web-platform-tests/wpt@master/media/white.webm"
 # Pin an inert download and its published digest (PyPI pip 25.3).
 # A new disk is created for each run. The wheel is never installed.
@@ -165,7 +167,9 @@ def visit(qmp, out, root, verifier, args, host):
     visible = None
     next_controls = 0
     download = None
+    chart = None
     playback = None
+    clip = 'HLS' if args.hls else 'WebM'
     next_paint = .3
     previous = 0
     shots = iter([1, 4, 10, 20, 40, 80, 120])
@@ -212,11 +216,14 @@ def visit(qmp, out, root, verifier, args, host):
             gui["wait_for_gui_cycles"](serial, 2)
             qmp.call("screendump", filename=str(out / "online-folder.ppm"))
             break
-        if args.webm and elapsed >= next_paint:
+        if (args.webm or args.hls) and elapsed >= next_paint:
             probe = out / "online-probe.ppm"
             qmp.call("screendump", filename=str(probe))
             frame = gui["read_ppm"](probe)
-            controls = transport(frame)
+            if args.hls:
+                # The six bars are present in the initial picture only.
+                chart = chart or chart_transport(frame)
+            controls = chart if args.hls else transport(frame)
             pos = thumb(frame, controls) if controls else None
             observed = round(time.monotonic() - start, 3)
             if pos is not None:
@@ -225,7 +232,7 @@ def visit(qmp, out, root, verifier, args, host):
                     playback = dict(visible_by_s=observed, positions=[[observed, pos]],
                                     bar_width=right - left, advanced=False)
                     probe.replace(out / "online-first.ppm")
-                    print(f"WebM controls and picture visible by {observed}s", flush=True)
+                    print(f"{clip} controls and picture visible by {observed}s", flush=True)
                     playback["click_at_s"] = round(time.monotonic() - start, 3)
                     if handset:
                         handset.tap(left + 28, bar)
@@ -240,8 +247,8 @@ def visit(qmp, out, root, verifier, args, host):
                             probe.replace(out / "online-playing.ppm")
                         playback["advanced"] = True
                     if len(playback["positions"]) <= 15:
-                        print(f"WebM transport at {observed}s x={pos}", flush=True)
-            next_paint = observed + (.35 if args.phone else .55)
+                        print(f"{clip} transport at {observed}s x={pos}", flush=True)
+            next_paint = observed + (.15 if args.hls else .35 if args.phone else .55)
         if page == PYPI and first_style is None and elapsed >= next_paint:
             # Classify only a large patch of PyPI's real project masthead,
             # not the browser's own loading indicator. Bound disk overhead
@@ -280,6 +287,9 @@ def visit(qmp, out, root, verifier, args, host):
             visible = round(time.monotonic() - start, 3)
     replies = [(int(ticket), int(status), int(size), name, mime)
                for ticket, status, size, name, mime in REPLY.findall(log)]
+    if args.hls and playback and playback["advanced"]:
+        playback["frames"] = chart_frames(out)
+        print("HLS chart", playback["frames"], flush=True)
     report = summary(log)
     report.update(host=host, phone=args.phone, events=events, responses=replies, download=download, playback=playback,
                   masthead_visible_by_s=first_style, controls_visible_by_s=visible,
@@ -293,20 +303,35 @@ def visit(qmp, out, root, verifier, args, host):
     if args.download:
         if download is None:
             raise RuntimeError("pinned download did not finish")
-    elif args.webm:
-        if (host, "video/webm") not in ok:
+    elif args.webm or args.hls:
+        if args.hls:
+            expected = [(223, "application/vnd.apple.mpegurl"), (1372, "video/mp4"),
+                        (11165, "video/iso.segment"), (15996, "video/iso.segment")]
+            if [(size, mime) for _, status, size, name, mime in replies
+                    if name == host and status == 200] != expected or len(replies) != len(expected):
+                raise RuntimeError("incomplete HLS chart, expected playlist, init and both segments")
+        elif (host, "video/webm") not in ok:
             raise RuntimeError("no WebM from the selected public origin")
-        print("BROWSER_ONLINE_WEBM_RECEIVED", flush=True)
+        print(f"BROWSER_ONLINE_{clip.upper()}_RECEIVED", flush=True)
         if playback is None or not playback["advanced"] or len(playback["positions"]) < 3:
             raise RuntimeError("no advancing native timeline on the video surface")
-        print("BROWSER_ONLINE_WEBM_TIMELINE_PASS", flush=True)
+        print(f"BROWSER_ONLINE_{clip.upper()}_TIMELINE_PASS", flush=True)
         if report["videos"]:
             print("Playback sample", report["videos"][-1], flush=True)
         if args.frames:
-            if not any(v.get("sample_fps", 0) > 0 and v["pts_us"] >= 2_000_000
-                       and v["submitted"] >= 10 for v in report["videos"]):
+            # Only frames 1, 2 and every tenth submission enter the log.
+            # On a 12-frame clip also compare framebuffer pixels above:
+            # CPU contention can skip intermediates, including the tenth.
+            if args.hls:
+                advanced = playback.get("frames") and any(
+                    v["samples"] >= 2 and v["submitted"] >= 2 and v["pts_us"] > 0
+                    for v in report["videos"])
+            else:
+                advanced = any(v.get("sample_fps", 0) > 0 and v["pts_us"] >= 2_000_000
+                               and v["submitted"] >= 10 for v in report["videos"])
+            if not advanced:
                 raise RuntimeError("video timestamps did not advance over several submissions")
-            print("BROWSER_ONLINE_WEBM_FRAMES_PASS", flush=True)
+            print(f"BROWSER_ONLINE_{clip.upper()}_FRAMES_PASS", flush=True)
     elif (host, "text/html") not in ok:
         raise RuntimeError(f"no successful HTML from {host}, inspect the guest screen and log")
     else:
@@ -413,11 +438,12 @@ def main():
     p.add_argument("--scripts", action="store_true",
                    help="require error-free publication of the initial script batch")
     p.add_argument("--frames", action="store_true",
-                   help="with --webm, require advancing decoder timestamps in the guest")
+                   help="with --webm or --hls, require advancing decoder timestamps in the guest")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--url", default=PYPI)
     target.add_argument("--archive", action="store_true",
                         help="click the pinned Requests source archive on PyPI and verify the saved file")
+    target.add_argument("--hls", action="store_true", help="play the pinned two-segment HLS chart")
     target.add_argument("--webm", action="store_true", help="load the silent WPT VP8 test video")
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
@@ -430,17 +456,19 @@ def main():
         args.url = PROJECT
         args.scripts = True
     if args.actions:
-        if args.context or args.webm or args.download or args.url not in (CRATES, PYPI):
+        if args.context or args.webm or args.hls or args.download or args.url not in (CRATES, PYPI):
             p.error("--actions requires only the default PyPI page or --url https://crates.io/")
         args.scripts = True
-    if args.context and (args.webm or args.download or args.url != PYPI):
+    if args.context and (args.webm or args.hls or args.download or args.url != PYPI):
         p.error("--context requires the default PyPI page")
-    if args.frames and not args.webm:
-        p.error("--frames requires --webm")
-    if args.scripts and (args.webm or args.download):
+    if args.frames and not (args.hls or args.webm):
+        p.error("--frames requires --webm or --hls")
+    if args.scripts and (args.webm or args.hls or args.download):
         p.error("--scripts requires an HTML page")
     if args.webm:
         args.url = WHITE_WEBM
+    if args.hls:
+        args.url = CHART_HLS
     if args.download:
         args.url = WHEEL
         if not args.verifier.is_file():

@@ -207,6 +207,28 @@ Requests от инициализации JS до первой публикаци
 с тяжёлой сезонной SVG-сценой продолжается тайм-аут следующего события.
 Эти замеры не устанавливают скорость загрузки сайтов по сети.
 
+## Короткий HLS через HTTPS
+
+Для проверки требуется Pillow. Гость загружает [публичную таблицу Orbita](https://cdn.jsdelivr.net/gh/nopass0/orbita@baa544c6bbef/crates/orbita-ui/src/apps/video/fixtures/hls/chart.m3u8)
+с закреплённой версии репозитория через jsDelivr. Тест проходит по сети,
+открывает проигрыватель и нажимает Play по его реальным координатам.
+
+```sh
+python3 scripts/qemu-web-online.py --build --hls --frames --seconds 30 --out target/hls-pc
+python3 scripts/qemu-web-online.py --build --hls --frames --seconds 30 --phone --out target/hls-phone
+```
+
+Проверяются типы и длины четырёх ответов HTTP 200, движение шкалы,
+первый и последний кадры в видеобуфере. В `network.json` поле
+`playback.frames` содержит среднюю абсолютную ошибку RGB относительно
+независимых образцов FFmpeg. Для сравнения берутся верхние 44 строки
+из 64 с усреднением до сетки 8×4. Оба кадра должны быть ближе
+к своему образцу, чем к соседним, с ошибкой до 8 из 255.
+Ключ `--frames` дополнительно требует роста PTS в журнале гостя.
+Этот ролик содержит 12 кадров в двух сегментах. Обновление живого
+плейлиста проверяет отдельный тест `scripts/qemu-hls.py --live`.
+Для устойчивой оценки частоты кадров нужен более длинный ролик.
+
 ## Воспроизведение WebM
 
 С флагом `--webm` сценарий открывает [white.webm из Web Platform Tests](https://cdn.jsdelivr.net/gh/web-platform-tests/wpt@master/media/white.webm).
