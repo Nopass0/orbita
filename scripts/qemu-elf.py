@@ -325,6 +325,10 @@ def guest_timings(suite, log):
 
 
 def boot(args):
+    timings = {}
+    stats = getattr(args, "elf_stats", False)
+    if stats and args.suite != "telegram-desktop":
+        raise ValueError("--elf-stats requires telegram-desktop")
     for source in [args.kernel, args.packages, args.code, args.variables]:
         if not source.is_file() or "," in str(source):
             raise ValueError("expected a regular image file with no comma in path")
@@ -374,7 +378,8 @@ def boot(args):
                 desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
                 try:
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
-                                             args.suite.removesuffix("-desktop"))
+                                             args.suite.removesuffix("-desktop"),
+                                             timings=timings, stats=stats)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -393,6 +398,9 @@ def boot(args):
     report = dict(suite=args.suite, elapsed_s=round(time.monotonic() - start, 3),
                   accelerator=args.accel, cpus=args.cpus, memory_mib=args.memory,
                   checks=REQUIRED[args.suite])
+    if timings:
+        report["host_timings_ms"] = timings
+        report["elf_stats"] = stats
     costs = guest_timings(args.suite, log)
     if costs is not None:
         report["guest_timings"] = costs
@@ -411,6 +419,8 @@ def main():
     parser.add_argument("--cpus", type=int, default=4)
     parser.add_argument("--memory", type=int, default=2048)
     parser.add_argument("--timeout", type=int, default=300)
+    parser.add_argument("--elf-stats", action="store_true",
+                        help="collect aggregate ABI and Wayland counters in telegram-desktop")
     boot(parser.parse_args())
 
 

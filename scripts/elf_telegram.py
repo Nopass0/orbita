@@ -97,9 +97,18 @@ def past_header(frame, button):
     return total > 0 and pale > total * .54 and blue < total * .025
 
 
-def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram"):
-    if profile not in ("telegram", "gdbus"):
-        raise ValueError("unknown desktop profile")
+def desktop_command(profile, stats=False):
+    # Only these fixed offline commands may receive generated keyboard input.
+    if profile == "gdbus" and not stats:
+        return "bg elf --bundle gdbus"
+    if profile == "telegram":
+        return "bg elf --stats --bundle telegram" if stats else "bg elf --bundle telegram"
+    raise ValueError("unknown desktop profile or unsupported diagnostic")
+
+
+def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
+            *, timings=None, stats=False):
+    launch_command = desktop_command(profile, stats)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
 
@@ -123,7 +132,16 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram"):
         # Flush the text before Return. The command completion markers
         # below also cover long mount times with no intervening GUI frame.
         gui["wait_for_gui_cycles"](serial, 1)
+        t = time.monotonic_ns()
         key("ret")
+        return t
+
+    def note(name, since):
+        # Includes QMP dispatch, scheduling and host-side serial log polling.
+        elapsed_ms = (time.monotonic_ns() - since) / 1_000_000
+        if timings is not None:
+            timings[name] = round(elapsed_ms, 3)
+        print(f"host monotonic {profile} {name} ms={elapsed_ms:.3f}", flush=True)
 
     def capture(name):
         path = out / (name + ".ppm")
@@ -139,18 +157,24 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram"):
     helper["wait_for"](serial, 90, lambda log: any(marker in log for marker in
         ("desktop: workspace terminal ", "desktop: builtin terminal opened ")), "terminal")
     gui["wait_for_gui_cycles"](serial, 1)
-    command("pkg install elf")
+    install = command("pkg install elf")
     wait("pkg install finished Ok(100)", 95)
+    note("install_to_ready", install)
     gui["wait_for_gui_cycles"](serial, 1)
-    command("bg elf --bundle " + profile)
+    launch = command(launch_command)
     wait("desktop: load elf pid=", 180)
+    note("launch_to_load", launch)
     wait("desktop: native window opened elf pid=", timeout)
+    note("launch_to_open", launch)
     if profile == "gdbus":
         wait("[app] elf: gdbus ready", 60)
+        note("launch_to_ready", launch)
         gui["wait_for_gui_cycles"](serial, 2)
         capture("gdbus-ready")
+        send = time.monotonic_ns()
         key("ret")
         log = wait("[app] elf: gdbus exit=0 notifications=1", 120)
+        note("send_to_exit", send)
         gui["wait_for_gui_cycles"](serial, 1)
         capture("gdbus-sent")
         if log.count("UEFI entry reached") != 1 or log.count("desktop: load elf pid=") != 1:
@@ -158,6 +182,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram"):
         return log
 
     wait("[app] elf: Wayland view presented ", timeout)
+    note("launch_to_frame", launch)
     for _ in range(8):
         gui["wait_for_gui_cycles"](serial, 2)
         before = capture("welcome")
@@ -173,10 +198,12 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram"):
         for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
     ])
     time.sleep(.35)
+    press = time.monotonic_ns()
     for down in (True, False):
         qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
         time.sleep(.3)
     log = wait("[app] elf: Wayland view updated after pointer input", 140)
+    note("press_to_repaint", press)
     complete = 0
     for _ in range(40):
         gui["wait_for_gui_cycles"](serial, 2)

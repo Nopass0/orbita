@@ -20,7 +20,7 @@ const PROGRAM: &[&str] = &[
     "GDBus",
     "0",
     "",
-    "GDBus · Linux",
+    "GDBus",
     "Сообщение из приложения Linux",
     "[]",
     "{}",

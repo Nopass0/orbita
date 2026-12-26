@@ -169,6 +169,22 @@ class PortableFixture(unittest.TestCase):
         with self.assertRaises(ValueError):
             runner["guest_timings"]("gdbus-desktop", "missing timings")
 
+    def test_desktop_commands_are_fixed_and_stats_cannot_change_other_suites(self):
+        from types import SimpleNamespace
+
+        desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
+        launch = desktop["desktop_command"]
+        self.assertEqual(launch("telegram"), "bg elf --bundle telegram")
+        self.assertEqual(launch("telegram", True), "bg elf --stats --bundle telegram")
+        self.assertEqual(launch("gdbus"), "bg elf --bundle gdbus")
+        for profile in ("telegram --trace", "telegram\n", "", "gdbus"):
+            with self.assertRaises(ValueError):
+                launch(profile, True)
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        for suite in ("telegram-window", "gdbus-desktop", "tcp"):
+            with self.assertRaisesRegex(ValueError, "requires telegram-desktop"):
+                runner["boot"](SimpleNamespace(suite=suite, elf_stats=True))
+
     def test_telegram_desktop_is_offline_and_requires_a_visible_button(self):
         runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
         desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
