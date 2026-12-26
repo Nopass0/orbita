@@ -4,6 +4,8 @@
 //! owns the handshake, keys, replay checks, transport and session timers.
 //! A profile never runs shell directives or changes the physical interface.
 
+/// Verified provider links and subscription imports.
+pub mod links;
 mod profile;
 mod routing;
 pub use routing::{MAX_RULE_BYTES, Path, Rules};
