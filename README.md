@@ -73,6 +73,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 [Живые страницы и стили](docs/screenshots.md#dec26-web-controls) ·
 [Приёмник через пять USB-хабов](docs/screenshots.md#dec26-usb-cascade) ·
 [Пробный режим 32∶9](docs/screenshots.md#dec26-panel-trial) ·
+[Мышь и клавиатура на одном канале](docs/screenshots.md#dec26-usb-combo) ·
 [Загрузка APK из браузера](docs/screenshots.md#dec24-install) ·
 [Оформление телефона](docs/screenshots.md#dec24-63-lens) · [Браузер на двух экранах](docs/screenshots.md#dec24-browser-sites) ·
 [Телефон ARM64](docs/arm-phone.md) · [Датчики, камера, вход и запуск APK](docs/screenshots.md#dec24-handset-devices)

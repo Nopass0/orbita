@@ -174,14 +174,28 @@ def exercise(q, log, out, args, receiver):
         for marker in ("vid=1209 pid=0069", "usb: HID STALL recovered", layout,
                        "pointer = USB HID mouse count=1"):
             boot = wait(marker, offset)
+        if args.high_speed:
+            assert any("usb: Mouse port=" in s and "speed=3" in s and "vid=1209 pid=0069" in s
+                       for s in boot[offset:].splitlines()), "USB High Speed receiver was not enumerated"
     for marker in ("usb: Keyboard port=", "usb: Mouse port=", "pointer = USB HID mouse count=1"):
         assert marker in boot, [s for s in boot.splitlines() if "usb:" in s or "pointer =" in s]
     if hub and depth > 1:
         route = root + ".3" * (depth - 1) + ".2"
         wait(f"path={route} tt=0x0")
     background = strip(capture("desktop"))
-    key("ctrl", "alt", "t")
-    wait("usb: Keyboard first input")
+    if args.combo_receiver:
+        # Ctrl+Alt+T must be delivered by the same interrupt IN as
+        # pointer movement. The sibling keyboard stays idle here.
+        assert "interface=1 keyboard_id=13" in boot
+        offset = len(ui["read_serial"](log))
+        receiver.keyboard(0x05, 0x17)
+        time.sleep(.12)
+        receiver.keyboard()
+        event = wait("usb: Keyboard first input", offset)
+        assert "ep=5 interface=1 bytes=9" in event[offset:]
+    else:
+        key("ctrl", "alt", "t")
+        wait("usb: Keyboard first input")
     wait("desktop: builtin terminal opened window=")
     before = settled_view("terminal", 0, background)
     # Relative pointer begins at (960,540), the title bar is at y=270..316.
@@ -202,11 +216,18 @@ def exercise(q, log, out, args, receiver):
     if args.packed_receiver:
         receiver.report(vendor=True)  # another ID must not end this drag
     steps = (160,) if receiver else (96, 64)
-    for dx in steps:
-        move(dx, 0)
+    if args.burst:
+        steps = (10,) * 16
+        for dx in steps:
+            receiver.report(dx, 0, left=True)
+    else:
+        for dx in steps:
+            move(dx, 0)
     button(False)
     origin = sum(steps)
     check_drag("dragged", before, 0, origin)
+    if args.combo_receiver:
+        key("ctrl", "minus")
     if hub and depth > 1 and receiver:
         # Fit the full dotted USB path and both axis widths in the
         # 760-pixel terminal, using its own Ctrl+- shortcut.
@@ -242,6 +263,17 @@ def exercise(q, log, out, args, receiver):
     wait("desktop job calculator exit=0")
     time.sleep(.7)
 
+    if args.combo_receiver:
+        # ID 12 holds the mouse. ID 13 holds Shift. ID 11 confirms the
+        # drag is still active after the keyboard report. Do not send any
+        # release reports before detaching this receiver.
+        restored = settled_view("combo-restored", origin, calculator)
+        button(True)
+        receiver.keyboard(0x02)
+        time.sleep(.16)
+        move(32, 0)
+        check_drag("combo-held", restored, origin, 32)
+        origin += 32
     offset = len(ui["read_serial"](log))
     q.call("device_del", id="mouse")
     receiver = None
@@ -250,6 +282,21 @@ def exercise(q, log, out, args, receiver):
     # The keyboard must inherit the pointer on the title bar. Reconnect
     # the mouse while dragging; releasing at screen centre jumps the window.
     fallback = settled_view("fallback", origin, calculator)
+    if args.combo_receiver:
+        # Moving the fallback cursor must not drag the terminal. The
+        # sibling keyboard must still type an exact lower-case command.
+        key("ctrl", "alt", "right")
+        after = strip(capture("combo-released"), origin)
+        assert ui["changed"](fallback, after) < 3000, "mouse button still held after unplug"
+        key("ctrl", "alt", "left")
+        offset = len(ui["read_serial"](log))
+        command("bg calculator")
+        wait("desktop: native window opened calculator pid=", offset)
+        calculator = settled_view("combo-calculator", origin, fallback)
+        key("ctrl", "w")
+        wait("desktop job calculator exit=0", offset)
+        fallback = settled_view("combo-fallback", origin, calculator)
+        print("USB combo keyboard and pointer released on unplug", flush=True)
     hold(True, "ctrl", "alt", "ret")
     try:
         # A host-scheduled keyup can arrive after the 450 ms guest
@@ -336,6 +383,12 @@ def main():
     parser.add_argument("--receiver", action="store_true", help="USB composite HID via a private usbredir socket")
     parser.add_argument("--packed-receiver", action="store_true",
                         help="use 12-bit Y/X axes, wide vendor data and a separate button report")
+    parser.add_argument("--combo-receiver", action="store_true",
+                        help="send keyboard and packed mouse reports over the same interrupt IN")
+    parser.add_argument("--burst", action="store_true",
+                        help="deliver 16 consecutive 10-pixel moves before releasing the mouse")
+    parser.add_argument("--high-speed", action="store_true",
+                        help="attach the selected synthetic receiver at USB High Speed (direct only)")
     parser.add_argument("--cpus", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--split", action="store_true", help="place the mouse on a second xHCI controller")
     parser.add_argument("code", type=Path)
@@ -356,8 +409,13 @@ def main():
     parser.add_argument("--dma32", action="store_true", help="require an xhci-dma32 build with 4 GiB RAM")
     args = parser.parse_args()
     args.hub = bool(args.hub_depth)
+    args.packed_receiver = args.packed_receiver or args.combo_receiver
     args.receiver = args.receiver or args.packed_receiver
     out = args.output
+    if args.burst and not args.receiver:
+        parser.error("--burst requires a synthetic receiver")
+    if args.high_speed and (not args.receiver or args.hub):
+        parser.error("--high-speed requires a direct receiver without QEMU Full Speed hubs")
     if args.unsupported and not args.hub:
         parser.error("--unsupported requires a hub")
     if args.hub and args.split:
@@ -389,7 +447,8 @@ def run(args, out, root):
         port = pointer_port(args.hub_depth)
         if args.receiver:
             from usb_hid_receiver import Receiver
-            receiver = Receiver(packed=args.packed_receiver)
+            receiver = Receiver(packed=args.packed_receiver, combo=args.combo_receiver,
+                                high_speed=args.high_speed)
             stack.callback(receiver.close)
             fds = (receiver.child.fileno(),)
             mouse = ["-chardev", f"socket,id=rx,fd={fds[0]}",

@@ -12,8 +12,9 @@ use orbita_hw::xhci::bulk::{Stage, Step};
 use orbita_hw::{
     usb_control::{ConfigurationRead, DataStage, SetupPacket},
     usb_hid::{
-        BootKeyboard, Transition,
+        Transition,
         mouse::{Motion, MouseReports},
+        receiver::{Receiver, Report},
     },
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
     xhci::{
@@ -34,10 +35,10 @@ struct Pipe {
     buffer: Dma,
     outstanding: u64,
     active: bool,
-    buttons: u8,
-    keys: BootKeyboard,
+    receiver: Receiver,
     repeat: Option<(u8, f64)>,
     reported: bool,
+    keys_reported: bool,
     mouse_reports: Option<MouseReports>,
     interface: u8,
 }
@@ -58,10 +59,10 @@ impl Pipe {
             )?,
             outstanding: 0,
             active: true,
-            buttons: 0,
-            keys: BootKeyboard::default(),
+            receiver: Receiver::default(),
             repeat: None,
             reported: false,
+            keys_reported: false,
             mouse_reports: None,
             interface,
         })
@@ -77,8 +78,7 @@ impl Pipe {
     fn release(&mut self, input: &mut Input) {
         self.active = false;
         self.repeat = None;
-        self.buttons = 0;
-        for &edge in self.keys.reset().as_slice() {
+        for &edge in self.receiver.reset().as_slice() {
             input.key(edge);
         }
     }
@@ -89,11 +89,33 @@ impl Pipe {
         let n = event.length(self.endpoint.packet as usize)?;
         let bytes = bytes.get_mut(..n).ok_or("oversize HID report")?;
         self.buffer.copy_out(bytes);
-        let action = match self.driver {
-            Driver::Keyboard => {
-                let Ok(report) = self.keys.update(bytes) else {
-                    return Ok(());
-                };
+        let report = match self.driver {
+            Driver::Keyboard => self.receiver.keyboard(bytes),
+            Driver::Mouse => {
+                if let Some(layout) = &self.mouse_reports {
+                    self.receiver.decode(layout, bytes)
+                } else {
+                    mouse(bytes).map(|(buttons, x, y, wheel)| {
+                        self.receiver.motion(Motion {
+                            buttons,
+                            dx: x.into(),
+                            dy: y.into(),
+                            wheel: wheel.into(),
+                        })
+                    })
+                }
+            }
+            Driver::Hub => {
+                if let Some(&first) = bytes.first() {
+                    *changes |= u16::from_le_bytes([first, bytes.get(1).copied().unwrap_or(0)]);
+                }
+                None
+            }
+            Driver::Hid => return Err("unclassified HID event"),
+            Driver::Storage => return Err("unexpected storage event"),
+        };
+        let (kind, action, reported) = match report {
+            Some(Report::Keyboard(report)) => {
                 for &edge in report.transitions() {
                     if let Some((_, sc)) = set1(edge) {
                         match edge {
@@ -113,41 +135,29 @@ impl Pipe {
                     }
                     input.key(edge);
                 }
-                !report.transitions().is_empty()
+                (
+                    Driver::Keyboard,
+                    !report.transitions().is_empty(),
+                    &mut self.keys_reported,
+                )
             }
-            Driver::Mouse => {
-                let motion = if let Some(layout) = &self.mouse_reports {
-                    layout.decode(bytes, self.buttons)
-                } else {
-                    mouse(bytes).map(|(buttons, x, y, wheel)| Motion {
-                        buttons,
-                        dx: x.into(),
-                        dy: y.into(),
-                        wheel: wheel.into(),
-                    })
-                };
-                let Some(motion) = motion else { return Ok(()) };
-                self.buttons = motion.buttons;
+            Some(Report::Pointer(motion)) => {
                 input.dx += i32::from(motion.dx);
                 input.dy += i32::from(motion.dy);
                 input.wheel += i32::from(motion.wheel);
-                motion != Motion::default()
+                (
+                    Driver::Mouse,
+                    motion != Motion::default(),
+                    &mut self.reported,
+                )
             }
-            Driver::Hub => {
-                let Some(&first) = bytes.first() else {
-                    return Ok(());
-                };
-                *changes |= u16::from_le_bytes([first, bytes.get(1).copied().unwrap_or(0)]);
-                false
-            }
-            Driver::Hid => return Err("unclassified HID event"),
-            Driver::Storage => return Err("unexpected storage event"),
+            None => return Ok(()),
         };
-        if action && !self.reported {
-            self.reported = true;
+        if action && !*reported {
+            *reported = true;
             println!(
                 "usb: {:?} first input slot={} ep={} interface={} bytes={}",
-                self.driver, event.slot, event.ep, self.interface, n
+                kind, event.slot, event.ep, self.interface, n
             );
         }
         Ok(())
@@ -198,6 +208,9 @@ impl Device {
                     if p.active { "" } else { " (offline)" }
                 );
                 if p.driver == Driver::Mouse {
+                    if let Some(id) = p.mouse_reports.as_ref().and_then(MouseReports::keyboard_id) {
+                        let _ = write!(out, " Keyboard#{id}");
+                    }
                     let mode = match &p.mouse_reports {
                         Some(map) if map.numbered() => "report-id",
                         Some(_) => "report",
@@ -474,19 +487,31 @@ impl Device {
                 );
                 continue;
             }
-            if matches!(driver, Driver::Mouse | Driver::Hid) {
+            // A boot-keyboard interface can also expose a numbered
+            // mouse and keyboard in Report Protocol. Never displace the
+            // boot keyboard unless the whole combo layout is understood.
+            if matches!(driver, Driver::Mouse | Driver::Hid)
+                || (driver == Driver::Keyboard && interface.input.packet >= 9)
+            {
                 if let Some(setup) = interface
                     .report_len
                     .and_then(|len| SetupPacket::read_hid_report(interface.number, len))
                     && let Some(bytes) = self.control_request(host, setup, true)?
                 {
-                    reports = MouseReports::parse(&bytes, interface.input.packet);
+                    reports = MouseReports::parse(&bytes, interface.input.packet)
+                        .filter(|r| driver != Driver::Keyboard || r.keyboard_id().is_some());
                 }
                 if let Some(layout) = &reports {
                     // USB reset defaults to Report Protocol (HID 1.11
                     // 7.2.6). A boot request would discard the descriptor's
                     // report IDs and high-resolution axes.
                     driver = Driver::Mouse;
+                    if let Some(id) = layout.keyboard_id() {
+                        println!(
+                            "usb: HID combo slot={} interface={} keyboard_id={}",
+                            self.slot, interface.number, id
+                        );
+                    }
                     println!(
                         "usb: HID slot={} interface={} mode=report ids={} layouts={} descriptor={}",
                         self.slot,
@@ -637,7 +662,7 @@ impl Device {
             }
             if pipe.driver == Driver::Mouse {
                 input.mice += 1;
-                input.buttons |= pipe.buttons;
+                input.buttons |= pipe.receiver.buttons();
             }
         }
     }

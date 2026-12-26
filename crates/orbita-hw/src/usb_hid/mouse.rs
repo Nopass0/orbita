@@ -2,11 +2,14 @@
 //! Only Generic Desktop / Mouse applications may supply pointer fields.
 //! Offsets are measured per input Report ID, including padding and other
 //! collections that share the same ID. No allocation happens on a report.
+mod keyboard;
+
 use alloc::vec::Vec;
 
 const MAX_DESCRIPTOR: usize = 4096;
 const MAX_REPORTS: usize = 16;
 const MOUSE: u32 = 0x0001_0002;
+const KEYBOARD: u32 = 0x0001_0006;
 const X: u32 = 0x0001_0030;
 const Y: u32 = 0x0001_0031;
 const WHEEL: u32 = 0x0001_0038;
@@ -17,6 +20,7 @@ pub struct MouseReports {
     layouts: Vec<Layout>,
     numbered: bool,
     packet: usize,
+    keyboard: Option<keyboard::Format>,
 }
 
 /// First complete pointer layout, for hardware diagnostics. A Report ID
@@ -78,6 +82,8 @@ struct Globals {
     count: u16,
     id: u8,
     negative: bool,
+    min: Option<u32>,
+    max: Option<u32>,
 }
 
 #[derive(Default)]
@@ -117,10 +123,12 @@ impl MouseReports {
             layouts: Vec::new(),
             numbered: false,
             packet: usize::from(packet),
+            keyboard: None,
         };
         let mut rest = descriptor;
         let mut offsets = [0u16; 256];
-        let mut collections = [false; 16];
+        let mut collections = [None; 16];
+        let mut keyboard = keyboard::Candidate::default();
         let mut depth: usize = 0;
         let mut global = Globals::default();
         let mut stack = Vec::new();
@@ -135,7 +143,11 @@ impl MouseReports {
             match prefix & 0xfc {
                 0x00 | 0xfc => return None, // reserved, transfer padding or a long item
                 0x04 => global.page = u32::from(u16::try_from(value).ok()?),
-                0x14 => global.negative = bytes.last().is_some_and(|b| b & 0x80 != 0),
+                0x14 => {
+                    global.negative = bytes.last().is_some_and(|b| b & 0x80 != 0);
+                    global.min = (n != 0).then_some(value);
+                }
+                0x24 => global.max = (n != 0).then_some(value),
                 0x74 => global.bits = value.try_into().ok()?,
                 0x84 => {
                     if !(1..=255).contains(&value) || offsets[0] != 0 {
@@ -162,9 +174,13 @@ impl MouseReports {
                 }
                 0xa8 => return None, // alternative delimiter sets are ambiguous
                 0xa0 => {
-                    let parent = depth > 0 && collections[depth - 1];
+                    let parent = depth.checked_sub(1).and_then(|i| collections[i]);
                     *collections.get_mut(depth)? = if value == 1 {
-                        local.usage(0) == Some(MOUSE)
+                        let usage = local.usage(0);
+                        if usage == Some(KEYBOARD) {
+                            keyboard.begin(depth, &local);
+                        }
+                        usage
                     } else {
                         parent
                     };
@@ -179,7 +195,11 @@ impl MouseReports {
                     let before = *offset;
                     *offset = before.checked_add(global.bits.checked_mul(global.count)?)?;
                     // Constant and array fields occupy bits but cannot move a mouse.
-                    if depth != 0 && collections[depth - 1] && value & 3 == 2 {
+                    let app = depth.checked_sub(1).and_then(|i| collections[i]);
+                    if app == Some(KEYBOARD) {
+                        keyboard.input(global, &local, before, value);
+                    }
+                    if app == Some(MOUSE) && value & 3 == 2 {
                         let payload = packet - u16::from(result.numbered);
                         if *offset > payload * 8 {
                             return None;
@@ -196,6 +216,7 @@ impl MouseReports {
         if depth != 0 || !stack.is_empty() || !rest.is_empty() {
             return None;
         }
+        result.keyboard = keyboard.complete(&offsets, result.packet);
         for layout in &mut result.layouts {
             layout.len = usize::from(offsets[usize::from(layout.id)]).div_ceil(8);
         }
@@ -258,6 +279,18 @@ impl MouseReports {
             });
         }
         Some(())
+    }
+
+    /// Optional numbered keyboard on this same receiver. Its ID is
+    /// independent of pointer layouts and permitted only for standard 6KRO.
+    pub fn keyboard_id(&self) -> Option<u8> {
+        self.keyboard.map(|k| k.id)
+    }
+
+    /// Extract a validated 8-byte keyboard payload for BootKeyboard::update.
+    /// No state changes for pointer packets, unrelated IDs or short data.
+    pub(super) fn keyboard_payload<'a>(&self, data: &'a [u8]) -> Option<&'a [u8; 8]> {
+        self.keyboard?.payload(data, self.packet)
     }
 
     /// An unrelated keyboard, media or vendor report never changes buttons.

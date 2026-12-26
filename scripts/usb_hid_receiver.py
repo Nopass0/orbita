@@ -3,7 +3,8 @@
 No USB passthrough, external socket or host device. Interface 0 is a boot
 keyboard which refuses SET_PROTOCOL. Interface 1 has no boot subclass, a
 vendor report and relative 16-bit motion or signed 12-bit packed axes with
-a separate button report. Not a clone of a particular mouse.
+a separate button report. A 6KRO keyboard can share the same pipe on ID 13.
+Not a clone of a particular mouse.
 """
 import socket
 import struct
@@ -43,6 +44,10 @@ PACKED_POINTER = bytes.fromhex("""
 """)
 
 
+# Report ID 13 precedes a standard keyboard payload on the same EP 0x82.
+COMBO_POINTER = PACKED_POINTER + KEYBOARD[:6] + bytes([0x85, 13]) + KEYBOARD[6:]
+
+
 def packed_report(dx, dy, left):
     if not -2048 <= dx <= 2047 or not -2048 <= dy <= 2047:
         raise ValueError("movement outside signed 12-bit range")
@@ -76,9 +81,11 @@ def endpoints():
 
 
 class Receiver:
-    def __init__(self, *, packed=False):
-        self.packed = packed
-        self.pointer = PACKED_POINTER if packed else POINTER
+    def __init__(self, *, packed=False, combo=False, high_speed=False):
+        self.speed = 2 if high_speed else 1  # usbredir: High Speed or Full Speed
+        self.combo = combo
+        self.packed = packed or combo
+        self.pointer = COMBO_POINTER if combo else PACKED_POINTER if packed else POINTER
         self.host, self.child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.lock = threading.Lock()
         self.ready = threading.Event()
@@ -105,7 +112,7 @@ class Receiver:
             raise RuntimeError("no QEMU usbredir handshake") from self.failure
         self.send(INTERFACES, struct.pack("<I32s32s32s32s", 2, b"\0\1", b"\3\3", b"\1\0", b"\1\0"))
         self.send(ENDPOINTS, endpoints())
-        self.send(CONNECT, struct.pack("<BBBBHHH", 1, 0, 0, 0, 0x1209, 0x0069, 0x0100))
+        self.send(CONNECT, struct.pack("<BBBBHHH", self.speed, 0, 0, 0, 0x1209, 0x0069, 0x0100))
 
     def report(self, dx=0, dy=0, left=False, vendor=False):
         if not self.interrupt.wait(5):
@@ -116,6 +123,14 @@ class Receiver:
             data = packed_report(dx, dy, left)
         else:
             data = struct.pack("<BBBhhbb", 7, left, 0x11, dx, dy, 0, 0)
+        self.send(INTERRUPT, struct.pack("<BBH", 0x82, 0, len(data)) + data)
+
+    def keyboard(self, modifiers=0, key=0):
+        if not self.combo or not 0 <= modifiers <= 255 or (key != 0 and not 4 <= key <= 0x65):
+            raise ValueError("unsupported receiver keyboard payload")
+        if not self.interrupt.wait(5):
+            raise RuntimeError("guest did not start combo interrupt endpoint") from self.failure
+        data = bytes((13, modifiers, 0, key, 0, 0, 0, 0, 0))
         self.send(INTERRUPT, struct.pack("<BBH", 0x82, 0, len(data)) + data)
 
     def send(self, kind, data, tag=0):

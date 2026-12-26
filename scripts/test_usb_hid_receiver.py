@@ -77,6 +77,40 @@ class ReceiverTest(unittest.TestCase):
         for x, y in ((2048, 0), (-2049, 0), (0, 2048), (0, -2049)):
             self.assertRaises(ValueError, self.device.report, x, y)
 
+    def test_combo_uses_one_endpoint_for_keyboard_buttons_and_motion(self):
+        self.assertRaises(ValueError, self.device.keyboard)
+        self.device = rx.Receiver(combo=True)
+        self.addCleanup(self.device.close)
+        self.device.send = lambda kind, data, tag=0: self.packets.append((kind, data, tag))
+        self.assertEqual(self.control(6, 0x81, 0x2200, 1, 4096), (0, rx.COMBO_POINTER))
+        self.device.handle(rx.START_INTERRUPT, 0, bytes([0x82]))
+        self.device.keyboard(0x05, 0x17)
+        self.device.keyboard()
+        self.device.report(left=True)
+        self.device.keyboard(2)
+        self.device.report(32, 0, left=True)
+        reports = [data for kind, data, _ in self.packets if kind == rx.INTERRUPT]
+        self.assertEqual([packet[0] for packet in reports], [0x82] * 5)
+        self.assertEqual([packet[4] for packet in reports], [13, 13, 12, 13, 11])
+        self.assertEqual(reports[0][4:], bytes([13, 5, 0, 0x17, 0, 0, 0, 0, 0]))
+        self.assertEqual(reports[1][4:], bytes([13]) + bytes(8))
+        for modifiers, key in ((256, 0), (-1, 0), (0, 3), (0, 0x66)):
+            self.assertRaises(ValueError, self.device.keyboard, modifiers, key)
+
+    def test_speed_is_announced_in_connection_and_period_in_endpoint(self):
+        for high_speed in (False, True):
+            with self.subTest(high_speed=high_speed):
+                device = rx.Receiver(combo=True, high_speed=high_speed)
+                self.addCleanup(device.close)
+                device.send = lambda kind, data, tag=0: self.packets.append((kind, data, tag))
+                device.ready.set()
+                device.attach()
+                self.assertEqual(self.packets[-1][0], rx.CONNECT)
+                self.assertEqual(self.packets[-1][1][0], 2 if high_speed else 1)
+                self.assertEqual(self.packets[-2][0], rx.ENDPOINTS)
+                self.assertEqual(self.packets[-2][1][32 + 18], 1)
+                self.assertEqual(rx.configuration(device.pointer)[-1], 1)
+
     def test_oversized_frames_are_rejected_before_read(self):
         with self.assertRaises(ValueError):
             self.device.read(65537)

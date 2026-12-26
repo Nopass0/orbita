@@ -1,4 +1,5 @@
 use super::*;
+mod combo;
 
 // Synthetic composite receiver. Vendor input ID 1, button + motion ID 7,
 // horizontal consumer traffic and padding after a signed wheel.
