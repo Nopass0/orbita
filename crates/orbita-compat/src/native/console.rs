@@ -36,9 +36,40 @@ pub enum Action {
 }
 
 /// A checked memory map that outlives the source executable. Page permissions
-/// and virtual addresses remain fixed during a console session.
+/// can only become more restrictive after the initial load.
 pub struct AddressSpace(Vec<(u64, u64, bool)>);
 impl AddressSpace {
+    /// Seal a page-aligned subrange of writable data after self-relocation.
+    /// The kernel must apply read-only PTEs before returning to user mode.
+    /// Neither the stack nor executable mappings may be changed here.
+    pub fn seal(&mut self, start: u64, len: u64) -> bool {
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        if start % super::PAGE != 0
+            || !len.is_multiple_of(super::PAGE)
+            || len == 0
+            || self.0.len() > 1024
+            || self.0.try_reserve(2).is_err()
+        {
+            return false;
+        }
+        let Some(index) = self.0.iter().position(|&(lo, hi, writable)| {
+            lo != STACK_BASE && writable && lo <= start && end <= hi
+        }) else {
+            return false;
+        };
+        let (lo, hi, _) = self.0[index];
+        self.0[index] = (start, end, false);
+        if hi != end {
+            self.0.insert(index + 1, (end, hi, true));
+        }
+        if lo != start {
+            self.0.insert(index, (lo, start, true));
+        }
+        true
+    }
+
     /// Is the entire byte range mapped with the requested access? No
     /// syscall is allowed to write through the code or import table.
     pub fn allows(&self, address: u64, len: usize, write: bool) -> bool {
@@ -397,6 +428,24 @@ mod tests {
     fn windows() -> Console {
         let p = Program::parse(include_bytes!("../../tests/examples/hello.exe")).unwrap();
         Console::new(&p, 43, 1000, 1001)
+    }
+
+    #[test]
+    fn read_only_relocation_pages_keep_neighboring_data_writable() {
+        let mut m = AddressSpace(alloc::vec![
+            (0x1000, 0x6000, true),
+            (STACK_BASE, STACK_BASE + STACK_SIZE, true)
+        ]);
+        assert!(!m.seal(0x1001, 0x1000));
+        assert!(!m.seal(0x1000, u64::MAX));
+        assert!(!m.seal(STACK_BASE, 4096));
+        assert!(m.seal(0x2000, 0x2000));
+        assert!(m.allows(0x1000, 0x5000, false));
+        assert!(!m.allows(0x1fff, 2, true));
+        assert!(m.allows(0x1fff, 1, true));
+        assert!(m.allows(0x4000, 0x2000, true));
+        assert!(!m.seal(0x3000, 0x2000));
+        assert!(m.seal(0x4000, 4096));
     }
 
     #[test]

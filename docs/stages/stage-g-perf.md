@@ -2,8 +2,8 @@
 
 ## 2026-12-26 · ✅ Локальные ответы ядра в динамических приложениях
 
-В \`orbita-abi/src/context/linux.rs\`, \`orbita-sdk/src/context.rs\`,
-\`orbita-kernel/src/abi/context/local.rs\` и \`apps/elf/src/runtime.rs\`
+В `orbita-abi/src/context/linux.rs`, `orbita-sdk/src/context.rs`,
+`orbita-kernel/src/abi/context/local.rs` и `apps/elf/src/runtime.rs`
 добавлен [выбор короткого пути](../elf-runtime.md#ответ-ядра-на-локальные-вызовы)
 для идентификаторов, TLS, времени и небольших запросов энтропии.
 

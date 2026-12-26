@@ -3,6 +3,8 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
+mod reserve;
+
 const PAGE: u64 = 4096;
 const CHUNK_PAGES: usize = 512;
 const PRESENT: u8 = 8;
@@ -36,6 +38,7 @@ pub struct Heap {
     pages: Vec<u8>,
     brk: u64,
     gap: usize,
+    sparse: reserve::Sparse,
 }
 
 fn page_count(length: u64) -> Option<usize> {
@@ -65,6 +68,9 @@ impl Heap {
         let Some(end) = start.checked_add(len as u64) else {
             return false;
         };
+        if reserve::owns(start) {
+            return self.sparse.allows(start, end, write);
+        }
         if !(BASE..LIMIT).contains(&start) || end > LIMIT {
             return false;
         }
@@ -210,6 +216,9 @@ impl Heap {
         [a, b, c, d, _, off]: [u64; 6],
         mut apply: impl FnMut(Change, u64, u64, u64) -> bool,
     ) -> u64 {
+        if reserve::owns(a) && matches!(nr, 10 | 11 | 28) {
+            return self.sparse.change(nr, a, b, c, &mut apply);
+        }
         match nr {
             9 => {
                 if c > 3 {
@@ -221,18 +230,30 @@ impl Heap {
                 if d & 3 != 2 || off % PAGE != 0 || b == 0 {
                     return INVALID;
                 }
+                let fixed = d & (0x10 | 0x100000) != 0;
+                if !fixed && c == 0 && b >= 2 << 20 {
+                    return self.sparse.reserve(a, b);
+                }
+                if fixed && reserve::owns(a) {
+                    return self.sparse.replace(a, b, c, d, &mut apply);
+                }
                 let Some(count) = page_count(b) else {
                     return NO_MEMORY;
                 };
-                let fixed = d & (0x10 | 0x100000) != 0;
                 let hint = extent(a, b).filter(|r| r.end <= MAX_ANON);
                 if fixed && hint.is_none() {
                     return INVALID;
                 }
                 let r = if let Some(hint) = hint.filter(|r| self.free(r)) {
                     hint
-                } else if fixed {
+                } else if fixed && d & 0x100000 != 0 {
                     return -17i64 as u64;
+                } else if fixed {
+                    let range = extent(a, b).expect("fixed range was checked");
+                    if !self.release(range.clone(), &mut apply) {
+                        return NO_MEMORY;
+                    }
+                    range
                 } else if let Some(first) = self.vacant(count) {
                     first
                 } else {
