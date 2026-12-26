@@ -30,6 +30,7 @@ pub mod isolated_link;
 pub mod nic;
 pub mod resolver;
 pub mod stack;
+pub mod vpn;
 pub mod tcp;
 pub mod tcp_state;
 pub mod tcp_socket;

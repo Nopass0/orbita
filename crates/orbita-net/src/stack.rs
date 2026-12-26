@@ -9,6 +9,7 @@ mod dhcp4;
 mod v6;
 mod http;
 mod fetch;
+mod tunnel;
 pub use fetch::FetchProgress;
 pub use http::{HttpStatus, MAX_HTTP_DOCUMENT};
 
@@ -49,6 +50,8 @@ pub fn link_local_from_mac(mac: MacAddress) -> Option<Ipv6Addr> {
 pub enum InterfaceKind {
     Loopback,
     Ethernet,
+    /// An authenticated, point-to-point IP link without Ethernet framing.
+    Tunnel,
 }
 
 /// Maximum IP packet accepted on the current Ethernet drivers.
@@ -185,6 +188,8 @@ pub struct UdpReceived {
 /// A bound UDP endpoint owned by the socket layer.
 #[derive(Debug)]
 pub struct UdpEndpoint {
+    /// Select the outgoing route for each peer when bound to INADDR_ANY.
+    pub wildcard: bool,
     pub local_ip: Ipv4Address,
     pub local_port: u16,
     pub rx: Vec<UdpReceived>,
@@ -255,6 +260,7 @@ pub struct NetworkStack {
     v6: v6::State,
     http: http::Service,
     fetch: fetch::Fetches,
+    vpn: Option<alloc::boxed::Box<tunnel::Client>>,
 }
 
 impl NetworkStack {
@@ -286,6 +292,7 @@ impl NetworkStack {
             v6: Default::default(),
             http: Default::default(),
             fetch: Default::default(),
+            vpn: None,
         };
         stack.interfaces.push(NetworkInterface::loopback());
         stack
@@ -322,11 +329,21 @@ impl NetworkStack {
 
     /// The interface holding `ip`, if any.
     pub fn interface_for(&self, ip: Ipv4Address) -> Option<&NetworkInterface> {
+        if let Some(c) = &self.vpn && ip == c.interface.address {
+            return Some(&c.interface);
+        }
         self.interfaces.iter().find(|i| i.address.same_network(ip, i.prefix))
     }
 
     /// Routes a destination to the best interface + next hop.
     pub fn route(&self, destination: Ipv4Address) -> Option<(&NetworkInterface, Ipv4Address)> {
+        if let Some(c) = &self.vpn && c.plan.covers(destination) {
+            return Some((&c.interface, destination));
+        }
+        self.route_physical(destination)
+    }
+
+    fn route_physical(&self, destination: Ipv4Address) -> Option<(&NetworkInterface, Ipv4Address)> {
         for interface in &self.interfaces {
             if !interface.up {
                 continue;
@@ -365,8 +382,9 @@ impl NetworkStack {
 
         match frame.ether_type {
             EtherType::Arp => self.receive_arp(frame.payload, &mut events),
-            EtherType::Ipv4 => self.receive_ipv4(frame.payload, &mut events, loopback),
+            EtherType::Ipv4 => self.receive_ipv4(frame.payload, &mut events, loopback, false),
             EtherType::Ipv6 => {
+                if !loopback && self.vpn.as_ref().is_some_and(|c| c.plan.full_ipv4()) { return events; }
                 if !self.input6(&frame, false) {
                     events.push(StackEvent::FrameDropped { reason: "ipv6-invalid-or-unsupported" });
                 }
@@ -421,7 +439,7 @@ impl NetworkStack {
         }
     }
 
-    fn receive_ipv4(&mut self, payload: &[u8], events: &mut Vec<StackEvent>, loopback: bool) {
+    fn receive_ipv4(&mut self, payload: &[u8], events: &mut Vec<StackEvent>, loopback: bool, tunnel: bool) {
         let header = match Ipv4Header::parse(payload) {
             Some(header) => header,
             None => {
@@ -433,7 +451,10 @@ impl NetworkStack {
             events.push(StackEvent::FrameDropped { reason: "loopback-on-wire" });
             return;
         }
-        let is_local = self
+        if !tunnel && !loopback && self.vpn.is_some() && self.tunnel_input(&header, payload, events) {
+            return;
+        }
+        let is_local = tunnel || self
             .interfaces
             .iter()
             .any(|i| i.address == header.destination)
@@ -466,7 +487,7 @@ impl NetworkStack {
             }
             protocol::UDP => {
                 if let Some(datagram) =
-                    UdpDatagram::parse(header.payload(payload), header.source, header.destination, false)
+                    UdpDatagram::parse(header.payload(payload), header.source, header.destination, tunnel)
                 {
                     events.push(StackEvent::UdpReceived {
                         source: header.source,
@@ -483,7 +504,7 @@ impl NetworkStack {
                         if endpoint.peer.is_some_and(|peer| peer != (header.source, datagram.source_port)) {
                             continue;
                         }
-                        let direct = endpoint.local_ip == header.destination
+                        let direct = (tunnel && endpoint.wildcard) || endpoint.local_ip == header.destination
                             || header.destination.is_broadcast();
                         let group = header.destination.is_multicast()
                             && (endpoint.multicast.contains(&header.destination)
@@ -502,7 +523,7 @@ impl NetworkStack {
                         break;
                     }
                     // DHCP client (stage D.1): server → client port 68.
-                    if datagram.source_port == crate::dhcp::SERVER_PORT
+                    if !tunnel && datagram.source_port == crate::dhcp::SERVER_PORT
                         && datagram.destination_port == crate::dhcp::CLIENT_PORT
                         && self.dhcp.is_some()
                     {
@@ -559,6 +580,12 @@ impl NetworkStack {
         let end = 14 + ip_len + icmp_len;
         frame_buf[14 + ip_len..end].copy_from_slice(&icmp_buf[..icmp_len]);
 
+        if let Some(sent) = self.via_tunnel(request_header.destination, request_header.source,
+                                             &frame_buf[14..end]) {
+            return sent.then_some(StackEvent::IcmpEchoReply {
+                source: request_header.destination, sequence: seq,
+            });
+        }
         // Copy the assembled packet out first: `build` borrows the output
         // buffer mutably, so it cannot source from it in place.
         let packet = frame_buf[14..end].to_vec();
@@ -602,7 +629,12 @@ impl NetworkStack {
 
     /// Queue an ARP request for `target` on the interface routing to it.
     pub fn send_arp_request(&mut self, target: Ipv4Address) -> bool {
-        let Some((interface, _next_hop)) = self.route(target) else {
+        if self.vpn_routes(target) { return false; }
+        self.arp_physical(target)
+    }
+
+    fn arp_physical(&mut self, target: Ipv4Address) -> bool {
+        let Some((interface, _next_hop)) = self.route_physical(target) else {
             return false;
         };
         let our_mac = interface.mac;
@@ -633,10 +665,6 @@ impl NetworkStack {
         let Some((src_ip, src_mac, hop)) = self.route(target).map(|(i, hop)| (i.address, i.mac, hop)) else {
             return false;
         };
-        let Some(dst_mac) = self.arp.lookup(hop.0) else {
-            return false;
-        };
-
         let mut icmp_buf = [0u8; 8 + 32];
         let icmp_len = match IcmpMessage::build_echo(
             IcmpKind::EchoRequest,
@@ -668,6 +696,8 @@ impl NetworkStack {
         let end = 14 + ip_len + icmp_len;
         frame_buf[14..14 + ip_len].copy_from_slice(&ip_buf[..ip_len]);
         frame_buf[14 + ip_len..end].copy_from_slice(&icmp_buf[..icmp_len]);
+        if let Some(sent) = self.via_tunnel(src_ip, target, &frame_buf[14..end]) { return sent; }
+        let Some(dst_mac) = self.arp.lookup(hop.0) else { return false; };
         let packet = frame_buf[14..end].to_vec();
         let Some(total) = EthernetFrame::build(dst_mac, src_mac, EtherType::Ipv4, &packet, &mut frame_buf) else {
             return false;
@@ -676,12 +706,18 @@ impl NetworkStack {
     }
 
     fn enqueue_tx(&mut self, frame: Vec<u8>) -> bool {
+        if self.blocked_egress(&frame) { return false; }
+        self.enqueue_control(frame)
+    }
+
+    fn enqueue_control(&mut self, frame: Vec<u8>) -> bool {
         if self.pending_tx.len() >= MAX_PENDING_TX { return false; }
         self.pending_tx.push_back(frame);
         true
     }
 
     fn enqueue_bytes(&mut self, bytes: &[u8]) -> bool {
+        if self.blocked_egress(bytes) { return false; }
         if self.pending_tx.len() >= MAX_PENDING_TX || self.pending_tx.try_reserve(1).is_err() {
             return false;
         }
@@ -895,7 +931,8 @@ impl NetworkStack {
         let mut frame_buf = [0u8; MTU];
         let mss = if plan.flags.has(TcpFlags::SYN) {
             self.interfaces.iter()
-                .find(|i| i.up && i.kind == InterfaceKind::Ethernet && i.address == src_ip)
+                .chain(self.vpn.iter().map(|c| &c.interface))
+                .find(|i| i.up && i.kind != InterfaceKind::Loopback && i.address == src_ip)
                 .map(|i| i.ipv4_mtu.clamp(68, ETHERNET_MTU) - 40)
         } else { None };
         let segment = &mut frame_buf[14 + 20..];
@@ -928,6 +965,9 @@ impl NetworkStack {
         };
         self.next_ip_id = self.next_ip_id.wrapping_add(1);
 
+        if let Some(sent) = self.via_tunnel(src_ip, dst_ip, &frame_buf[14..14 + ip_len + tcp_len]) {
+            return sent;
+        }
         let loopback = self.interfaces.iter().any(|i| i.address == dst_ip);
         let (dst_mac, src_mac) = if loopback {
             let mac = self
@@ -1026,7 +1066,7 @@ impl NetworkStack {
         ) else {
             return false;
         };
-        self.enqueue_tx(frame_buf[..total].to_vec())
+        self.enqueue_control(frame_buf[..total].to_vec())
     }
 
     /// Queues (or loops back) a unicast UDP datagram from a bound endpoint.
@@ -1039,6 +1079,7 @@ impl NetworkStack {
         payload: &[u8],
         ttl: u8,
         multicast_loop: bool,
+        lease: bool,
     ) -> bool {
         const FRAME_MAX: usize = 14 + 20 + 8 + 1472;
         if payload.len() > 1472 {
@@ -1068,6 +1109,9 @@ impl NetworkStack {
         };
         self.next_ip_id = self.next_ip_id.wrapping_add(1);
         let end = 14 + ip_len + udp_len;
+        if !lease && let Some(sent) = self.via_tunnel(source_ip, destination_ip, &frame_buf[14..end]) {
+            return sent;
+        }
         let packet = frame_buf[14..end].to_vec();
         if destination_ip.is_multicast() {
             let multicast_mac = MacAddress::new([
@@ -1116,7 +1160,7 @@ impl NetworkStack {
             .interface_for(source_ip)
             .map(|i| i.mac)
             .unwrap_or(MacAddress::ZERO);
-        let next_hop = self.route(destination_ip).map(|(_, hop)| hop).unwrap_or(destination_ip);
+        let next_hop = self.route_physical(destination_ip).map(|(_, hop)| hop).unwrap_or(destination_ip);
         match self.arp.lookup(next_hop.0) {
             Some(mac) => {
                 let Some(total) =
@@ -1124,7 +1168,14 @@ impl NetworkStack {
                 else {
                     return false;
                 };
+                if lease { return self.enqueue_control(frame_buf[..total].to_vec()); }
                 return self.enqueue_tx(frame_buf[..total].to_vec());
+            }
+            None if lease && self.vpn_routes(destination_ip) => {
+                // DHCP renews on its own timer. Do not put unicast renewal
+                // packets into the general pending queue under a VPN.
+                self.arp_physical(next_hop);
+                return false;
             }
             None => {
                 if self.pending_arp.len() >= 8 {
@@ -1183,7 +1234,8 @@ impl NetworkStack {
                 .find(|i| i.kind == InterfaceKind::Ethernet)
                 .or_else(|| self.interfaces.first())?
                 .address
-        } else if self.interfaces.iter().any(|i| i.address == address) {
+        } else if self.interfaces.iter().any(|i| i.address == address)
+            || self.vpn.as_ref().is_some_and(|c| c.interface.address == address) {
             address
         } else {
             return None;
@@ -1578,6 +1630,7 @@ impl NetworkStack {
     pub fn tcp_tick(&mut self, now: u64) {
         use crate::tcp_timers::Due;
         self.tcp_now = self.tcp_now.max(now);
+        if self.vpn.is_some() { self.vpn_tick(); }
         for id in 0..self.tcp.len() {
             let ep = &mut self.tcp[id];
             if ep.cb.state == TcpState::Closed { continue; }
@@ -1756,6 +1809,7 @@ impl NetworkStack {
     /// Binds a UDP endpoint to one of our addresses (zero = first Ethernet)
     /// and a nonzero port. Returns its id.
     pub fn udp_bind(&mut self, address: Ipv4Address, port: u16) -> Option<usize> {
+        if self.vpn.as_ref().is_some_and(|c| port == c.port) { return None; }
         if port == 0 {
             return None;
         }
@@ -1765,7 +1819,8 @@ impl NetworkStack {
                 .find(|i| i.kind == InterfaceKind::Ethernet)
                 .or_else(|| self.interfaces.first())?
                 .address
-        } else if self.interfaces.iter().any(|i| i.address == address) {
+        } else if self.interfaces.iter().any(|i| i.address == address)
+            || self.vpn.as_ref().is_some_and(|c| c.interface.address == address) {
             address
         } else {
             return None;
@@ -1774,6 +1829,7 @@ impl NetworkStack {
             return None;
         }
         self.udp.push(UdpEndpoint {
+            wildcard: address == Ipv4Address::ZERO,
             local_ip: local,
             local_port: port,
             rx: Vec::new(),
@@ -1825,8 +1881,10 @@ impl NetworkStack {
         if !endpoint.open {
             return false;
         }
-        let (source_ip, source_port) = (endpoint.local_ip, endpoint.local_port);
-        self.udp_emit(source_ip, source_port, destination, port, payload, endpoint.ttl, endpoint.multicast_loop)
+        let source_ip = if endpoint.wildcard && self.vpn_routes(destination) {
+            self.vpn.as_ref().unwrap().interface.address
+        } else { endpoint.local_ip };
+        self.udp_emit(source_ip, endpoint.local_port, destination, port, payload, endpoint.ttl, endpoint.multicast_loop, false)
     }
 
     /// Takes the oldest datagram: (copied length, source address, source

@@ -94,6 +94,9 @@ impl NetworkStack {
     /// Capture the actual resolver order in every cache and pool key.
     /// Leave a pending DHCP bootstrap to the pollable lookup.
     pub(super) fn effective_dns(&self, dns: FetchDns) -> FetchDns {
+        if let Some(ip) = self.vpn.as_ref().and_then(|c| c.plan.dns) {
+            return FetchDns::learned(core::iter::once(NameServer::V4(ip, 53)));
+        }
         if dns.servers().next().is_some() || self.awaiting_boot_dns() {
             dns
         } else {

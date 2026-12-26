@@ -129,6 +129,7 @@ impl NetworkStack {
                 &payload,
                 64,
                 false,
+                true,
             )
         } else {
             self.udp_broadcast_frame(source, CLIENT_PORT, SERVER_PORT, &payload)
@@ -237,6 +238,7 @@ impl NetworkStack {
         nic.ipv6_dns.clear();
         nic.ipv6_mtu = super::ETHERNET_MTU;
         self.reset_fetch_link();
+        if !up { self.suspend_tunnel(); }
         self.v6.reset_link();
         self.pending_tx.clear();
         self.pending_arp.clear();
