@@ -456,13 +456,7 @@ impl<'a> Machine<'a> {
                 }
                 Ok(0)
             }
-            204 => {
-                if b < 8 {
-                    return Err(22);
-                }
-                self.vm.put(c, 1)?;
-                Ok(8)
-            }
+            140 | 141 | 143 | 145 | 204 => self.scheduling(r.rax, args),
             102 | 104 | 107 | 108 => Ok(1000),
             118 | 120 => {
                 for address in [a, b, c] {

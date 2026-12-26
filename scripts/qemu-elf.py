@@ -115,7 +115,7 @@ REQUIRED = {
 
 REQUIRED["memory-pie"] = [
     *REQUIRED["memory"], "[app] private image fork isolation verified",
-    "[app] private image exec isolation verified",
+    "[app] private image exec isolation verified", "[app] ELF per-thread scheduling queries verified",
 ]
 
 

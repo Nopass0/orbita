@@ -62,6 +62,26 @@ static int sync_test(void) {
 }
 
 #ifndef __TINYC__
+#include <pthread.h>
+#include <sched.h>
+#include <sys/resource.h>
+
+static int scheduler_test(void) {
+    struct sched_param param = { .sched_priority = 1234 };
+    int policy = -1;
+    pid_t tid = (pid_t)syscall(SYS_gettid);
+    if (syscall(SYS_getpriority, PRIO_PROCESS, tid) != 20 ||
+        getpriority(PRIO_PROCESS, 0) != 0 || setpriority(PRIO_PROCESS, 0, 0) ||
+        setpriority(PRIO_PROCESS, 0, -1) != -1 || errno != EACCES) return 79;
+    if (sched_getparam(tid, &param) || param.sched_priority ||
+        sched_getscheduler(tid) != SCHED_OTHER) return 80;
+    if (pthread_getschedparam(pthread_self(), &policy, &param) ||
+        policy != SCHED_OTHER || param.sched_priority) return 81;
+    if (sched_getparam((pid_t)2147483647, &param) != -1 || errno != ESRCH) return 82;
+    puts("ELF per-thread scheduling queries verified");
+    return 0;
+}
+
 /* The standalone PIE has immutable PT_LOAD pages. tcc -run instead
  * creates data in its compilation arena. Read through volatile addresses,
  * and use Linux read(2) to copy to each page after it becomes writable. */
@@ -248,6 +268,10 @@ int main(int argc, char **argv) {
     if (data[0] != 42 || data[PAGE] != 0 || data[2 * PAGE] != 23) return 13;
     if (munmap(area, 2 * BLOCK)) return 14;
     puts("mprotect boundary and hole verified");
+#ifndef __TINYC__
+    int scheduling = scheduler_test();
+    if (scheduling) return scheduling;
+#endif
     int rc = alias_test();
     if (!rc) rc = sync_test();
     if (!rc) rc = allocate_test();

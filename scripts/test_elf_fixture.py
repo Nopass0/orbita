@@ -67,7 +67,7 @@ class PortableFixture(unittest.TestCase):
                      receipt.replace("16384", "4096"), receipt.replace("16384", "4294967296")):
             with self.assertRaises(ValueError):
                 runner["verify"](suite, base + line)
-        for mark in ("fork isolation verified", "exec isolation verified"):
+        for mark in ("fork isolation verified", "exec isolation verified", "per-thread scheduling queries verified"):
             with self.assertRaises(ValueError):
                 runner["verify"](suite, base.replace(mark, "") + receipt)
 

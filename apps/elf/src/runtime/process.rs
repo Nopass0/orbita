@@ -12,6 +12,7 @@ use std::{
     mem,
 };
 
+mod priority;
 pub(super) mod scripts;
 
 const EXEC_SLOT: u32 = orbita_sdk::context::PARKED_SPACES as u32;

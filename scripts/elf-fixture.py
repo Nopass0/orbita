@@ -290,7 +290,7 @@ def private_image():
     with tempfile.TemporaryDirectory() as folder:
         image = Path(folder) / "protect"
         subprocess.run(["x86_64-linux-gnu-gcc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
-                        "-fPIE", "-pie", "-O2", str(source), "-o", str(image)], check=True)
+                        "-fPIE", "-pie", "-pthread", "-O2", str(source), "-o", str(image)], check=True)
         data = image.read_bytes()
     if data[:7] != b"\x7fELF\x02\x01\x01" or data[16:20] != b"\x03\0\x3e\0":
         raise ValueError("expected a position-independent x86-64 executable")
