@@ -13,25 +13,75 @@ GUEST = bytes.fromhex(CARDS["MAC"].replace(":", ""))
 HOST = bytes.fromhex("52550a470002")
 
 
-def ethernet(to_guest, *, peer=GUEST, port=PORT, flags=0x4000, words=5, protocol=6):
+def ethernet(to_guest, *, peer=GUEST, port=PORT, flags=0x4000, words=5, protocol=6,
+             payload=b"", guest_port=30000, tcp_words=5):
     endpoints = peer + HOST if to_guest else HOST + peer
-    ports = (port, 30000) if to_guest else (30000, port)
-    packet = struct.pack("!BBHHHBBH8s", 0x40 | words, 0, words * 4 + 20, 1,
+    ports = (port, guest_port) if to_guest else (guest_port, port)
+    packet = struct.pack("!BBHHHBBH8s", 0x40 | words, 0, words * 4 + 20 + len(payload), 1,
                          flags, 64, protocol, 0, b"")
     return (endpoints + b"\x08\x00" + packet + bytes(max(0, words - 5) * 4)
-            + struct.pack("!HH", *ports) + bytes(16))
+            + struct.pack("!HH", *ports) + bytes(8) + bytes([tcp_words << 4])
+            + bytes(7) + payload)
 
 
-def count(packets, *, order="<", link=1, trailer=b""):
+def count(packets, *, order="<", link=1, trailer=b"", timing=None):
     content = bytearray(struct.pack(order + "IHHIIII", 0xa1b2c3d4, 2, 4, 0, 0, 2048, link))
-    for packet in packets:
-        content.extend(struct.pack(order + "IIII", 1, 0, len(packet), len(packet)))
+    for stamp, packet in enumerate(packets):
+        content.extend(struct.pack(order + "IIII", 1, 1000 * stamp, len(packet), len(packet)))
         content.extend(packet)
     content.extend(trailer)
-    return CARDS["http_frames"](io.BytesIO(content), PORT)
+    return CARDS["http_frames"](io.BytesIO(content), PORT, timing)
+
+
+class HtmlFixtures(unittest.TestCase):
+    def test_workloads_have_the_same_length_and_terminal_url_position(self):
+        for kib in (1, 768, 1024):
+            pages = [CARDS["html_fixture"](kind, kib, "/proof.css")
+                     for kind in ("comment", "markup", "space")]
+            self.assertEqual(len(set(map(len, pages))), 1)
+            self.assertEqual(len({page.index(b"/proof.css") for page in pages}), 1)
+            for page in pages:
+                self.assertEqual(page.count(b"/proof.css"), 1)
+                self.assertIn(b'/proof.css', page[-100:])
+            self.assertIn(b"<!--", pages[0])
+            self.assertEqual(pages[1].count(b'<meta name="orbita-test"'), kib)
+            self.assertIn(b" " * (1024 * kib), pages[2])
+        for args in (("markup", 0), ("space", 1025), ("invalid", 1)):
+            with self.assertRaises(ValueError):
+                CARDS["html_fixture"](*args, "/proof.css")
 
 
 class HttpFrames(unittest.TestCase):
+    def test_timing_follows_document_socket_and_exact_css_url(self):
+        for order in ("<", ">"):
+            timing = CARDS["HttpTiming"]("/proof.css")
+            count([
+                ethernet(True, payload=b"unrelated"),
+                ethernet(False, payload=b"GET / HTTP/1.1"),
+                ethernet(True, payload=b"HTTP/1.0 200 OK"),
+                ethernet(False, payload=b"GET /other.css HTTP/1.1"),
+                ethernet(True, payload=b"end of document", words=6),
+                ethernet(True, payload=b"other socket", guest_port=30001),
+                ethernet(True, payload=b"bad offset", tcp_words=4),
+                ethernet(True, payload=b"bad offset", tcp_words=15),
+                ethernet(True) + b"padding",
+                ethernet(False, payload=b"GET /proof.css?other HTTP/1.1"),
+                ethernet(False, payload=b"GET /proof.css HTTP/1.1", guest_port=30002),
+                ethernet(True, payload=b"after CSS GET"),
+            ], order=order, timing=timing)
+            self.assertEqual(timing.intervals_us(), (3000, 6000))
+
+    def test_timing_rejects_incomplete_or_inconsistent_evidence(self):
+        timing = CARDS["HttpTiming"]("/proof.css")
+        count([ethernet(False, payload=b"GET / HTTP/1.1"), ethernet(True),
+               ethernet(False, payload=b"GET /wrong.css HTTP/1.1")], timing=timing)
+        with self.assertRaisesRegex(ValueError, "missing"):
+            timing.intervals_us()
+        timing.record(5000, True, 30000, b"data")
+        timing.record(3000, False, 30001, b"GET /proof.css HTTP/1.1")
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            timing.intervals_us()
+
     def test_exact_nic_and_service_in_both_directions(self):
         for order in ("<", ">"):
             self.assertEqual(count([

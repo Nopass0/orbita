@@ -2,7 +2,7 @@
 """Exercise guest PCI Ethernet, DHCP and HTTP on disposable QEMU disks.
 
 The host web server binds loopback. A fresh nonce occurs only after the
-long HTML comment. A second request for the generated stylesheet therefore
+chosen HTML workload. A request for the generated stylesheet therefore
 confirms data made it through the guest TCP stack and browser parser.
 """
 import argparse
@@ -42,6 +42,25 @@ HOST = "10.71.0.2"
 LEASE = "10.71.0.15/24 gw=10.71.0.2 up"
 
 
+def html_fixture(shape, kib, proof):
+    """Identical sizes and terminal resource positions across parse workloads."""
+    if not 1 <= kib <= 1024:
+        raise ValueError("fixture size outside 1..1024 KiB")
+    if shape == "comment":
+        padding = b"<!--" + b"a" * (kib * 1024) + b"-->"
+    elif shape == "markup":
+        prefix, suffix = b'<meta name="orbita-test" content="', b'">'
+        node = prefix + b"a" * (1024 - len(prefix) - len(suffix)) + suffix
+        padding = node * kib + b" " * 7
+    elif shape == "space":
+        padding = b" " * (kib * 1024 + 7)
+    else:
+        raise ValueError("unknown fixture shape")
+    return (b"<!doctype html><html><head><title>Orbita</title>" + padding
+            + f'<link rel="stylesheet" href="{proof}">'.encode()
+            + b"</head><body>Orbita network test</body></html>")
+
+
 class Site(http.server.BaseHTTPRequestHandler):
     """Local, uncached and deterministic apart from the per-boot nonce."""
 
@@ -74,7 +93,36 @@ def set_link(qmp, name, up):
         raise RuntimeError(f"{command} returned {result}")
 
 
-def http_frames(stream, port):
+class HttpTiming:
+    """Timestamps on the isolated NIC, not CPU time or DOM completion."""
+    def __init__(self, proof):
+        self.css = f"GET {proof} HTTP/".encode("ascii")
+        self.guest_port = None
+        self.request = self.data = self.stylesheet = None
+
+    def record(self, stamp, to_guest, guest_port, payload):
+        # The test server sends one response per connection. Ignore pure
+        # ACKs, unrelated requests and data after the first matching CSS GET.
+        if not payload or self.stylesheet is not None:
+            return
+        if self.request is None:
+            if not to_guest and payload.startswith(b"GET / HTTP/"):
+                self.request = stamp
+                self.guest_port = guest_port
+        elif to_guest and self.guest_port == guest_port:
+            self.data = stamp
+        elif not to_guest and payload.startswith(self.css):
+            self.stylesheet = stamp
+
+    def intervals_us(self):
+        if None in (self.request, self.data, self.stylesheet):
+            raise ValueError("missing document GET, response data or matching CSS GET")
+        if not self.request <= self.data <= self.stylesheet:
+            raise ValueError("inconsistent QEMU packet timestamps")
+        return self.data - self.request, self.stylesheet - self.data
+
+
+def http_frames(stream, port, timing=None):
     """Count only the isolated test's HTTP frames to or from the selected MAC."""
     header = stream.read(24)
     if len(header) != 24 or header[:4] not in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4"):
@@ -87,7 +135,7 @@ def http_frames(stream, port):
     while record := stream.read(16):
         if len(record) != 16:
             raise ValueError("incomplete QEMU packet header")
-        length = struct.unpack_from(endian + "I", record, 8)[0]
+        seconds, micros, length, _ = struct.unpack(endian + "IIII", record)
         if not 14 <= length <= 2048:
             raise ValueError("invalid QEMU capture length")
         frame = stream.read(length)
@@ -99,10 +147,20 @@ def http_frames(stream, port):
         if offset < 34 or offset + 20 > length or struct.unpack_from("!H", frame, 20)[0] & 0x3fff:
             continue
         src, dst = struct.unpack_from("!HH", frame, offset)
-        if frame[:6] == mac and src == port:
+        to_guest = frame[:6] == mac and src == port
+        if to_guest:
             rx += 1
         elif frame[6:12] == mac and dst == port:
             tx += 1
+        else:
+            continue
+        if timing is not None:
+            start = offset + (frame[offset + 12] >> 4) * 4
+            end = 14 + struct.unpack_from("!H", frame, 16)[0]
+            # Reject invalid lengths and ignore Ethernet padding and pure ACKs.
+            if offset + 20 <= start < end <= length:
+                timing.record(seconds * 1_000_000 + micros, to_guest,
+                              dst if to_guest else src, frame[start:end])
     return rx, tx
 
 
@@ -265,10 +323,7 @@ def run(args, server, model):
     state = args.out / model
     state.mkdir()
     server.proof = f"/{secrets.token_hex(12)}.css"
-    server.payload = (b"<!doctype html><html><head><title>Orbita</title><!--"
-                      + b"a" * (args.kib * 1024)
-                      + f'--><link rel="stylesheet" href="{server.proof}">'.encode()
-                      + b"</head><body>Orbita network test</body></html>")
+    server.payload = html_fixture(args.shape, args.kib, server.proof)
     server.received = threading.Event()
     with tempfile.TemporaryDirectory(dir=state) as temp, (state / "qemu.log").open("xb") as err:
         cmd = guest_args(args, model, Path(temp), state)
@@ -284,10 +339,15 @@ def run(args, server, model):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
-    if args.min_http_frames:
+    if args.min_http_frames or args.http_timing:
+        timing = HttpTiming(server.proof) if args.http_timing else None
         with (state / "net.pcap").open("rb") as stream:
-            rx, tx = http_frames(stream, server.server_port)
+            rx, tx = http_frames(stream, server.server_port, timing)
         print(f"{model}: HTTP frames RX={rx}, TX={tx}", flush=True)
+        if timing is not None:
+            document, gap = timing.intervals_us()
+            print(f"{model}: {args.shape} NIC GET to last HTML data={document / 1000:.3f} ms, "
+                  f"last HTML data to CSS GET={gap / 1000:.3f} ms", flush=True)
         if min(rx, tx) < args.min_http_frames:
             raise RuntimeError(f"expected at least {args.min_http_frames} HTTP frames in each direction")
 
@@ -305,9 +365,13 @@ def main():
     parser.add_argument("--accel", default="whpx,kernel-irqchip=off")
     parser.add_argument("--memory", default="512M")
     parser.add_argument("--kib", type=int, default=196)
+    parser.add_argument("--shape", choices=("comment", "markup", "space"), default="comment",
+                        help="long comment, 1 KiB meta elements, or whitespace before the stylesheet")
     parser.add_argument("--timeout", type=int, default=65)
     parser.add_argument("--skip-reconnect", action="store_true")
     parser.add_argument("--link-only", action="store_true", help="stop after carrier and DHCP checks")
+    parser.add_argument("--http-timing", action="store_true",
+                        help="split NIC packet times at the final HTML response segment")
     parser.add_argument("--min-http-frames", type=int, default=0,
                         help="require a minimum number of HTTP frames in each direction")
     parser.add_argument("--capture-config", action="store_true",
@@ -319,8 +383,9 @@ def main():
         parser.error("--start-unplugged requires --models with one supported NIC per guest")
     if args.min_http_frames < 0:
         parser.error("--min-http-frames cannot be negative")
-    if (args.capture_config or args.min_http_frames) and (args.link_only or "unbound" in args.models):
-        parser.error("frame counts and screenshots require a browser test with a supported NIC")
+    if ((args.capture_config or args.min_http_frames or args.http_timing)
+            and (args.link_only or "unbound" in args.models)):
+        parser.error("timings, frame counts and screenshots require a browser test with a supported NIC")
     if not 1 <= args.kib <= 1024:
         parser.error("--kib must be in 1..1024")
     for file in (args.efi, args.pkg, args.firmware / "edk2-x86_64-code.fd", args.firmware / "edk2-vars.fd"):
