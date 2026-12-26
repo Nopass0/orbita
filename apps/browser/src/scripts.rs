@@ -588,7 +588,13 @@ impl Session {
         quoted(page.as_str(), &mut bootstrap);
         bootstrap.push_str(";globalThis.__charset=");
         quoted(charset, &mut bootstrap);
-        bootstrap.push(';');
+        bootstrap.push_str(";globalThis.__client=[");
+        quoted(net::USER_AGENT, &mut bootstrap);
+        for language in network.client.languages() {
+            bootstrap.push(',');
+            quoted(language, &mut bootstrap);
+        }
+        bootstrap.push_str("];");
         let cleaned;
         let markup = if html.contains('\0') {
             cleaned = html.replace('\0', "\u{fffd}");

@@ -197,7 +197,12 @@ impl Cache {
         let doc = page.clone();
         let url = second.clone();
         let start = Instant::now();
-        let mut client = std::mem::take(&mut network.parallel);
+        // If spawning or joining fails the replacement still has the
+        // window's language, even when the application default differs.
+        let mut client = std::mem::replace(
+            &mut network.parallel,
+            net::Client::new(network.client.language),
+        );
         let job = std::thread::Builder::new()
             .name("browser-get".into())
             .stack_size(512 * 1024)

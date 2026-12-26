@@ -1504,7 +1504,7 @@ pub fn render(response: net::Response, lang: Language) -> Document {
     render_page(
         response,
         lang,
-        &mut crate::devtools::Network::default(),
+        &mut crate::devtools::Network::for_language(lang),
         &mut Cache::default(),
     )
 }

@@ -1,5 +1,6 @@
 //! Bounded HTTP/1.1 with per-window connection reuse inside the browser process.
 //! Keep transport and URL validation here, including for redirects and forms.
+use crate::Language;
 use flate2::read::{DeflateDecoder, MultiGzDecoder, ZlibDecoder};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned, pki_types::ServerName};
 use std::{
@@ -17,6 +18,7 @@ pub(crate) use pool::Client;
 #[cfg(test)]
 mod tests;
 
+pub(crate) const USER_AGENT: &str = "OrbitaBrowser/1.0";
 const MAX_BODY: usize = 1536 * 1024;
 const MAX_MP4: usize = 8 * 1024 * 1024;
 // A dynamically added script runs alone in a 6 MiB QuickJS input batch.
@@ -391,12 +393,13 @@ fn request(
     started: &mut bool,
     initiator: Option<&str>,
     subresource: Option<usize>,
+    [primary, fallback]: [&'static str; 2],
 ) -> io::Result<(Reply, bool)> {
     let path = &url[Position::BeforePath..Position::AfterQuery];
     let host = &url[Position::BeforeHost..Position::AfterPort];
     let cors = initiator.map_or_else(String::new, |page| format!("Origin: {page}\r\n"));
     let message = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: OrbitaBrowser/1.0\r\nAccept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1\r\nAccept-Language: ru,en;q=0.8\r\nAccept-Encoding: gzip, deflate, br\r\n{cors}Connection: keep-alive\r\n\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: {USER_AGENT}\r\nAccept: text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.1\r\nAccept-Language: {primary},{fallback};q=0.8\r\nAccept-Encoding: gzip, deflate, br\r\n{cors}Connection: keep-alive\r\n\r\n"
     );
     let request_ms = start.elapsed().as_millis() as u64;
     stream.write_all(message.as_bytes())?;
@@ -603,7 +606,7 @@ fn fetch_with(
     configure: impl Fn() -> io::Result<Arc<ClientConfig>>,
 ) -> io::Result<Response> {
     fetch_using(
-        &mut Client::default(),
+        &mut Client::new(crate::system_language()),
         url,
         origin,
         None,

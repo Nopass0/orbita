@@ -45,15 +45,24 @@ impl Stream {
         started: &mut bool,
         initiator: Option<&str>,
         limit: Option<usize>,
+        languages: [&'static str; 2],
     ) -> io::Result<(Reply, bool)> {
         match self {
             Self::Plain(socket) => {
                 socket.start = start;
-                request(socket, url, start, started, initiator, limit)
+                request(socket, url, start, started, initiator, limit, languages)
             }
             Self::Tls(stream) => {
                 stream.sock.start = start;
-                request(stream.as_mut(), url, start, started, initiator, limit)
+                request(
+                    stream.as_mut(),
+                    url,
+                    start,
+                    started,
+                    initiator,
+                    limit,
+                    languages,
+                )
             }
         }
     }
@@ -70,9 +79,22 @@ struct Idle {
 #[derive(Default)]
 pub(crate) struct Client {
     idle: Vec<Idle>,
+    pub(crate) language: Language,
 }
 
 impl Client {
+    pub(crate) fn new(language: Language) -> Self {
+        Self {
+            language,
+            ..Self::default()
+        }
+    }
+
+    /// Both HTTP and QuickJS receive the same bounded system preference.
+    pub(crate) fn languages(&self) -> [&'static str; 2] {
+        [self.language.key(), self.language.text("en", "ru")]
+    }
+
     pub(crate) fn fetch(&mut self, url: Url) -> io::Result<Response> {
         fetch_using(self, url, None, None, MAX_BODY, configured)
     }
@@ -133,7 +155,14 @@ impl Client {
                 Stream::open(&url, start, config.clone(), public, retried)?
             };
             let mut started = false;
-            match stream.exchange(url.clone(), start, &mut started, initiator, limit) {
+            match stream.exchange(
+                url.clone(),
+                start,
+                &mut started,
+                initiator,
+                limit,
+                self.languages(),
+            ) {
                 Ok((mut reply, keep)) => {
                     if let Reply::Page(page) = &mut reply {
                         page.meta.reused = reused;

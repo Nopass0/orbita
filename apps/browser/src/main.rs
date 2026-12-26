@@ -237,6 +237,18 @@ fn entries(doc: &mut Document, entries: &Entries, limit: usize) {
 }
 
 impl Browser {
+    fn set_language(&mut self, lang: Language) {
+        if self.lang == lang {
+            return;
+        }
+        self.lang = lang;
+        self.network.set_language(lang);
+        // Responses and decoded assets may vary by Accept-Language. Keep
+        // the visible document intact, but don't put it back into the cache.
+        self.cache = devtools::Cache::default();
+        self.document.expires = None;
+    }
+
     fn new(root: Option<PathBuf>, lang: Language) -> Self {
         let preferred = Engine::load(root.as_deref());
         let mut servo = servo::Session::default();
@@ -250,7 +262,7 @@ impl Browser {
             preferred,
             servo,
             cache: devtools::Cache::default(),
-            network: devtools::Network::default(),
+            network: devtools::Network::for_language(lang),
             past: vec![],
             future: vec![],
         }
@@ -805,7 +817,7 @@ impl Browser {
                                 self.past.clear();
                                 self.future.clear();
                                 self.cache = devtools::Cache::default();
-                                self.network = devtools::Network::default();
+                                self.network = devtools::Network::for_language(self.lang);
                                 self.document = self.local(HISTORY);
                                 if !store(self.root.as_ref(), HIST_FILE, &self.history) {
                                     self.write_error();
@@ -944,14 +956,18 @@ fn script(args: &[String]) -> Option<String> {
     }
 }
 
-fn main() {
-    let lang = if cfg!(target_os = "orbita") {
+fn system_language() -> Language {
+    if cfg!(target_os = "orbita") {
         appearance::snapshot()
             .map(|s| s.appearance.language)
             .unwrap_or(Language::Russian)
     } else {
         Language::English
-    };
+    }
+}
+
+fn main() {
+    let lang = system_language();
     let mut args = std::env::args().skip(1);
     let first = args.next().unwrap_or_default();
     if first == "--engine" {
@@ -1063,7 +1079,7 @@ fn main() {
     }
     workspace::run(|event, value| {
         if let Some(s) = appearance::snapshot() {
-            browser.lang = s.appearance.language;
+            browser.set_language(s.appearance.language);
         }
         let reply = if event == "open"
             && let Some(url) = initial.take()
@@ -1080,5 +1096,7 @@ fn main() {
 mod html_profile;
 #[cfg(test)]
 mod interactive_tests;
+#[cfg(test)]
+mod language_tests;
 #[cfg(test)]
 mod tests;

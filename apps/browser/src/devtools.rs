@@ -148,6 +148,19 @@ fn inline(s: &str, budget: usize) -> String {
 }
 
 impl Network {
+    pub(crate) fn for_language(lang: Language) -> Self {
+        Self {
+            client: net::Client::new(lang),
+            parallel: net::Client::new(lang),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn set_language(&mut self, lang: Language) {
+        self.client.language = lang;
+        self.parallel.language = lang;
+    }
+
     fn add(&mut self, mut row: String) {
         row.truncate(row.floor_char_boundary(8192));
         row.shrink_to_fit();

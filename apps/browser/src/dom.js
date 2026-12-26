@@ -1256,6 +1256,8 @@
     hostname:match?.[2].replace(/:\d+$/,"")||"",origin:match?match[1]+"//"+match[2]:"null",
     pathname:match?.[3]||"/",search:match?.[4]||"",hash:match?.[5]||"",toString(){return href;}});
   doc.location=location;
+  const [clientAgent,clientLanguage,clientFallback]=win.__client||["OrbitaBrowser/1.0","ru","en"];
+  delete win.__client;
   const charset=String(win.__charset||"UTF-8");
   delete win.__charset;
   for(const key of ["characterSet","charset","inputEncoding"])
@@ -1274,7 +1276,8 @@
     DocumentType,DOMImplementation,XMLDocument,DocumentFragment,CharacterData,Text,Comment,
     CDATASection,ProcessingInstruction,
     Event,CustomEvent,EventTarget,MutationObserver,
-    navigator:{userAgent:"OrbitaBrowser/1.0",language:"ru",languages:["ru","en"]},
+    navigator:{userAgent:clientAgent,language:clientLanguage,
+      languages:Object.freeze([clientLanguage,clientFallback])},
     performance,
     addEventListener:EventTarget.prototype.addEventListener.bind(win),
     removeEventListener:EventTarget.prototype.removeEventListener.bind(win),
