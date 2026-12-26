@@ -1,5 +1,20 @@
 # Галерея Orbita OS
 
+<a id="dec26-shortcut"></a>
+
+### Поиск и запуск установленного загрузчика Windows
+
+| Значок из EXE и метка WIN | Открыта карточка личной копии | Результат после нажатия OK |
+| --- | --- | --- |
+| [![Поиск windows w64devkit в меню](media/orbita-dec26-69-shortcut-search.webp)](media/orbita-dec26-69-shortcut-search.webp) | [![Для запуска нужно явное разрешение](media/orbita-dec26-69-shortcut-review.webp)](media/orbita-dec26-69-shortcut-review.webp) | [![Метка Windows и код 2](media/orbita-dec26-69-shortcut-result.webp)](media/orbita-dec26-69-shortcut-result.webp) |
+
+26 декабря 2026 года. Сборка 69u с пакетом 69b. QEMU TCG, 2 vCPU,
+768 МиБ, GOP 1920 × 1080, масштаб 1, без сети. [Проверка](compat.md#проверка-значка-w64devkit-и-запуска-из-поиска)
+сверила SHA-256 оригинального `w64devkit.exe` 2.12.1 и байты личной копии.
+**Enter** открывает карточку. После отдельного запуска загрузчик
+показал диалог о недоступной оболочке и завершился с кодом 2.
+Готовность всей цепочки инструментов W64DevKit этим не подтверждена.
+
 <a id="dec26-apk-sview"></a>
 
 ### Поделиться ссылкой с sView URL opener

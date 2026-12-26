@@ -159,6 +159,33 @@ ORBITA_W64DEVKIT=target/w64devkit.data cargo test -p orbita-ui --lib \
   -- --include-ignored shell::android_menu::portable
 ```
 
+### Проверка значка W64DevKit и запуска из поиска
+
+Для реального запуска в госте понадобятся QEMU, UEFI, Tesseract с
+английским словарём и оригинальный `w64devkit.exe` в виде файла
+`target/w64devkit.data`. На хосте этот EXE не выполняется.
+
+```sh
+cargo build --release --locked -p orbita-build --example gui_workflow_disk
+python3 scripts/qemu-compat-shortcut.py --efi "$DESKTOP_EFI" \
+  --launcher target/w64devkit.data --out target/compat-shortcut
+```
+
+[Гостевая проверка](../scripts/qemu-compat-shortcut.py) выполнилась
+на сборке 69u с пакетом 69b, GOP 1920 × 1080 при масштабе 1, QEMU TCG,
+2 vCPU, 768 МиБ, без сети. После установки **Ctrl + пробел** открыл
+меню. Запрос `windows w64devkit` вывел ярлык со значком из ресурсов EXE,
+проверенным по характерным областям кадра. **Enter** открыл карточку
+личной копии. Интерпретатор получил задание только после нажатия
+**Запустить**. В [кадрах гостя](screenshots.md#dec26-shortcut) видны
+результат поиска, карточка и метка Windows после выполнения.
+
+Получен `W64DEVKIT_SHORTCUT_PASS`. Загрузчик штатно сообщил
+`Failed to launch a login shell` и вернул код 2 за 5136 шагов.
+Создание дочерней оболочки не поддерживается. Проверка подтверждает
+путь от установки до ответа настоящего загрузчика, без запуска
+компиляторов W64DevKit.
+
 ## Работа из терминала
 
 ```sh

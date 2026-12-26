@@ -83,6 +83,27 @@ def check_page(text, expected):
     require(re.search(rf"\b{expected}\b", text), "missing active RT_DIALOG identifier")
 
 
+def finish_launcher(qmp, serial, capture, review):
+    # Used by the source-file test and by an independently installed
+    # copy opened through the desktop launcher's keyboard search.
+    area = (675, 379, 1215, 724)
+    marker = "compat offloaded to AP worker"
+    touch(qmp, 1024, 755)
+    prompt = capture("launcher-dialog")
+    require(changed(review, prompt, area) > 0.02, "question was not drawn")
+    require(marker in serial.read_text(errors="replace"), "no interpreter worker")
+    question = recognize(prompt, (716, 539, 1153, 620))
+    print("Launcher dialog:", question, flush=True)
+    require("failed to launch a login shell" in question, "launcher did not report the missing shell")
+    touch(qmp, 950, button_row(prompt, (997, 532, 1101, 717)))
+    result = capture("launcher-result")
+    require(changed(prompt, result, area) > 0.02, "no continuation result")
+    status = recognize(result, (1130, 381, 1230, 443))
+    print("Launcher result:", status, flush=True)
+    require("2" in status.split(), "launcher did not return its expected failure code")
+    verify_guest(serial)
+
+
 def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
@@ -156,20 +177,7 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False):
         command("compat open w64devkit.exe")
         review = capture("launcher-review")
         require(marker not in serial.read_text(errors="replace"), "premature execution")
-        touch(qmp, 1024, 755)
-        prompt = capture("launcher-dialog")
-        require(changed(review, prompt, area) > 0.02, "question was not drawn")
-        require(marker in serial.read_text(errors="replace"), "no interpreter worker")
-        question = recognize(prompt, (716, 539, 1153, 620))
-        print("Launcher dialog:", question, flush=True)
-        require("failed to launch a login shell" in question, "launcher did not report the missing shell")
-        touch(qmp, 950, button_row(prompt, (997, 532, 1101, 717)))
-        result = capture("launcher-result")
-        require(changed(prompt, result, area) > 0.02, "no continuation result")
-        status = recognize(result, (1130, 381, 1230, 443))
-        print("Launcher result:", status, flush=True)
-        require("2" in status.split(), "launcher did not return its expected failure code")
-        verify_guest(serial)
+        finish_launcher(qmp, serial, capture, review)
         print("W64DEVKIT_LAUNCHER_DIALOG_PASS", flush=True)
         return
 
