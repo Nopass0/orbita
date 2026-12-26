@@ -1239,13 +1239,7 @@ impl Resources {
             Role::Script | Role::Import
                 if n <= orbita_js::MESSAGE_BYTES
                     && n + self.script_bytes <= SCRIPT_BYTES
-                    && matches!(
-                        mime.as_str(),
-                        "text/javascript"
-                            | "application/javascript"
-                            | "application/ecmascript"
-                            | "text/ecmascript"
-                    ) =>
+                    && scripts::javascript_response(&mime) =>
             {
                 // JavaScript modules always use UTF-8. Classic scripts
                 // may inherit their document's original character set.
