@@ -185,6 +185,12 @@ impl Local {
         self.receive(output, peek).map(|r| r.size)
     }
 
+    /// Receive rights in stream order without assigning a new guest fd.
+    pub(super) fn receive_display(&self, bytes: &mut [u8]) -> Result<(usize, Vec<Passed>)> {
+        let msg = self.receive(bytes, false)?;
+        Ok((msg.size, msg.rights))
+    }
+
     fn receive(&self, output: &mut [u8], peek: bool) -> Result<Received> {
         let mut q = self.inbox.borrow_mut();
         let mut result = Received::default();

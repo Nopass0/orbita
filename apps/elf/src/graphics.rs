@@ -11,6 +11,7 @@ const OUTPUT: &str = "/home/servo.png";
 const TEST_URL: &str = "file:///home/servo.html";
 mod chromium;
 mod media;
+pub(crate) mod telegram;
 
 pub(super) fn media_probe(root: &Store, trace: bool) -> Result<(), String> {
     media::run(root, trace)

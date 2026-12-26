@@ -34,7 +34,7 @@ TELEGRAM_LIBRARIES = frozenset("""
     libpixman-1.so.0 libpng16.so.16 libpthread.so.0 librt.so.1 libselinux.so.1
     libthai.so.0 libxcb-render.so.0 libxcb-shm.so.0 libxcb.so.1 libz.so.1
 """.split())
-TELEGRAM_PROBES = ("telegram-link", "telegram-quit")
+TELEGRAM_PROBES = ("telegram-link", "telegram-quit", "telegram-window")
 
 REQUIRED = {
     **{f"{name}-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
@@ -127,6 +127,9 @@ REQUIRED = {
     "telegram-link": ["[app] elf: @profile exit=0",
                       "[app] elf: starting @offline\t/lib64/ld-linux-x86-64.so.2\t--list\t/Telegram/Telegram",
                       "[app] elf: @offline exit=0"],
+    "telegram-window": ["[app] elf: @profile exit=0",
+                        "[app] elf: starting @telegram-frame",
+                        "[app] elf: @telegram-frame exit=0"],
     "telegram-quit": ["[app] elf: @profile exit=0",
                       "[app] elf: starting @offline\t/Telegram/Telegram\t-quit",
                       "[app] elf: @offline exit=0"],
@@ -189,10 +192,24 @@ def verify(suite, log):
     if suite in TELEGRAM_PROBES:
         profile, start, end = REQUIRED[suite]
         lines = log.splitlines()
-        launches = [line for line in lines if line.startswith("[app] elf: starting @offline")]
+        launches = [line for line in lines if line.startswith(
+            ("[app] elf: starting @offline", "[app] elf: starting @telegram-frame"))]
         if (launches != [start] or lines.count(profile) != 1 or lines.count(end) != 1
                 or not lines.index(profile) < lines.index(start) < lines.index(end)):
             raise ValueError("inconsistent Telegram probe sequence")
+        if suite == "telegram-window":
+            part = "\n".join(lines[lines.index(start)+1:lines.index(end)])
+            sizes = re.findall(r"^\[app\] elf: Wayland surface width=(\d{1,4}) height=(\d{1,4}) rgb_bytes=(\d{1,8})$", part, re.M)
+            if len(sizes) != 1:
+                raise ValueError("expected one committed Telegram surface")
+            width, height, length = map(int, sizes[0])
+            if not (240 <= width <= 1280 and 160 <= height <= 720 and length == width * height * 3):
+                raise ValueError("invalid Telegram surface dimensions")
+            frame = graphics["read_frame"](part, "telegram")
+            rgb, channels = graphics["pixels"](frame, expected=(width, height))
+            if channels != 3 or len(rgb) != length or rgb == rgb[:3] * (width * height):
+                raise ValueError("missing visible Telegram content")
+            return frame
         if suite == "telegram-link":
             names = []
             for line in lines[lines.index(start)+1:lines.index(end)]:
@@ -347,7 +364,8 @@ def boot(args):
             log = helper["wait_for"](serial, args.timeout, finished, args.suite)
             png = verify(args.suite, log)
             if png is not None:
-                filename = CHROME_FRAMES.get(args.suite, "servo") + ".png"
+                name = "telegram" if args.suite == "telegram-window" else "servo"
+                filename = CHROME_FRAMES.get(args.suite, name) + ".png"
                 (out / filename).write_bytes(png)
         finally:
             if proc.poll() is None:

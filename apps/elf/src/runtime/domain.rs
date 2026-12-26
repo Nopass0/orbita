@@ -81,6 +81,19 @@ impl Address {
 #[derive(Default)]
 pub(super) struct Namespace(BTreeMap<Key, Weak<RefCell<Queue>>>);
 impl Namespace {
+    /// Reserve a socket inside this ELF family only. No host filesystem
+    /// name or OS socket is ever opened by the display.
+    pub(super) fn display_listener(&mut self) -> Result<Named> {
+        let path = "/run/user/1000/wayland-0";
+        let mut raw = vec![1, 0];
+        raw.extend_from_slice(path.as_bytes());
+        raw.push(0);
+        let mut socket = Named::new(1)?;
+        socket.bind(self, Address { key: Key::File(path.into()), raw }, 1)?;
+        socket.listen(4, 1)?;
+        Ok(socket)
+    }
+
     pub(super) fn paths(&self) -> impl Iterator<Item = &String> {
         self.0.keys().filter_map(|k| match k {
             Key::File(name) => Some(name),

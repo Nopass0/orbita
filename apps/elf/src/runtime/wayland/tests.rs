@@ -1,0 +1,230 @@
+use super::*;
+use crate::runtime::{Store, domain::Address};
+
+fn connected<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, u64) {
+    let mut env = super::super::environment(fs);
+    let mut m = Machine::new(fs, false);
+    m.start_display(&mut env).unwrap();
+    assert!(env.iter().any(|x| x == "WAYLAND_DISPLAY=wayland-0"));
+    assert!(m.start_display(&mut env).is_err());
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let name = b"\x01\0/run/user/1000/wayland-0\0";
+    m.vm.write(p, name).unwrap();
+    let address = Address::read(&m.vm, &m.fs, "/home", p, name.len() as u64, false).unwrap();
+    let mut socket = Named::new(1).unwrap();
+    let stream = socket.connect(&m.domain, address, m.family.pid()).unwrap();
+    (m, stream, p)
+}
+
+fn output(m: &mut Machine<'_>, stream: &Local) -> Vec<u8> {
+    let mut cx = Pixels {
+        fs: &m.fs,
+        memory: &m.vm,
+        locks: &mut m.locks,
+    };
+    m.display.as_mut().unwrap().pump(&mut cx, false);
+    let mut reply = vec![0; 4096];
+    let n = match stream.recv(&mut reply, false) {
+        Err(11) => 0,
+        other => other.unwrap(),
+    };
+    reply.truncate(n);
+    reply
+}
+
+fn send(stream: &Local, fields: &[wire::Arg<'_>], object: u32, opcode: u16) {
+    let mut bytes = Vec::new();
+    event(&mut bytes, object, opcode, fields).unwrap();
+    assert_eq!(stream.enqueue(&bytes, vec![], 1), Ok(bytes.len() as u64));
+}
+
+fn begin(m: &mut Machine<'_>, stream: &Local) {
+    send(stream, &[Word(2)], 1, 1);
+    for (name, class, version, id) in [
+        (1, "wl_compositor", 4, 3),
+        (2, "wl_shm", 1, 4),
+        (5, "xdg_wm_base", 1, 5),
+        (3, "wl_output", 2, 6),
+    ] {
+        send(
+            stream,
+            &[Word(name), Text(class), Word(version), Word(id)],
+            2,
+            0,
+        );
+    }
+    send(stream, &[Word(7)], 3, 0);
+    send(stream, &[Word(8), Word(7)], 5, 2);
+    send(stream, &[Word(9)], 8, 1);
+    send(stream, &[], 7, 6);
+    let response = output(m, stream);
+    let mut serial = None;
+    let mut at = 0;
+    while let Some((mut r, used)) = Request::read(&response[at..]).unwrap() {
+        if (r.id, r.opcode) == (8, 0) {
+            serial = Some(r.word().unwrap());
+            r.done().unwrap();
+        }
+        at += used;
+    }
+    assert_eq!(serial, Some(1));
+}
+
+fn shared(m: &mut Machine<'_>, p: u64) -> (u64, u64) {
+    m.vm.write(p, b"pixels\0").unwrap();
+    let fd = m.files(319, [p, 1, 0, 0, 0, 0]).unwrap();
+    m.files(77, [fd, 8192, 0, 0, 0, 0]).unwrap();
+    let addr = m.mmap([0, 8192, 3, 1, fd, 0]).unwrap();
+    (fd, addr)
+}
+
+fn pool_for(m: &mut Machine<'_>, fd: u64) -> Pool {
+    let fd = m.capture(fd as i32).unwrap();
+    let mut cx = Pixels {
+        fs: &m.fs,
+        memory: &m.vm,
+        locks: &mut m.locks,
+    };
+    Pool::open(fd, 8192, &mut cx).unwrap()
+}
+
+#[test]
+fn surface_commit_reads_sent_inode_after_fd_reuse_and_pool_destruction() {
+    let mut fs = Store::new();
+    let (mut m, stream, p) = connected(&mut fs);
+    begin(&mut m, &stream);
+    send(&stream, &[Word(1)], 8, 4);
+    let (fd, addr) = shared(&mut m, p);
+    let mut create = Vec::new();
+    event(&mut create, 4, 0, &[Word(10), Word(8192)]).unwrap();
+    stream
+        .enqueue(&create[..6], vec![m.capture(fd as i32).unwrap()], 1)
+        .unwrap();
+    assert!(output(&mut m, &stream).is_empty());
+    assert!(m.close_fd(fd as i32));
+    let (replacement, other) = shared(&mut m, p);
+    assert_eq!(replacement, fd);
+    m.vm.write(other + 4092, &[255; 20]).unwrap();
+    m.vm.write(
+        addr + 4092,
+        &[
+            1, 2, 3, 255, 4, 5, 6, 255, 99, 99, 99, 99, 7, 8, 9, 255, 10, 11, 12, 255,
+        ],
+    )
+    .unwrap();
+    m.vm.protect(addr + 4096, 4096, 1).unwrap();
+    stream.enqueue(&create[6..], vec![], 1).unwrap();
+    send(
+        &stream,
+        &[Word(11), Word(4092), Word(2), Word(2), Word(12), Word(0)],
+        10,
+        0,
+    );
+    send(&stream, &[], 10, 1);
+    send(&stream, &[Word(11), Word(0), Word(0)], 7, 1);
+    send(&stream, &[Word(12)], 7, 3);
+    send(&stream, &[], 7, 6);
+    let mut expected = Vec::new();
+    event(&mut expected, 7, 0, &[Word(6)]).unwrap();
+    event(&mut expected, 11, 0, &[]).unwrap();
+    let reply = output(&mut m, &stream);
+    assert!(reply.windows(expected.len()).any(|w| w == expected));
+    let frame = m.display.as_mut().unwrap().frame.take().unwrap();
+    assert_eq!((frame.width, frame.height), (2, 2));
+    assert_eq!(frame.rgb, [3, 2, 1, 6, 5, 4, 9, 8, 7, 12, 11, 10]);
+    assert!(output(&mut m, &stream).is_empty());
+
+    // Trailing payload is not a valid commit. It must not become visible.
+    send(&stream, &[Word(11), Word(0), Word(0)], 7, 1);
+    send(&stream, &[Word(77)], 7, 6);
+    output(&mut m, &stream);
+    assert!(m.display.as_ref().unwrap().frame.is_none());
+    assert!(m.display.as_ref().unwrap().clients.is_empty());
+}
+
+#[test]
+fn bad_serial_drops_only_its_session_and_cannot_export_bytes() {
+    let mut fs = Store::new();
+    let (mut m, stream, _) = connected(&mut fs);
+    begin(&mut m, &stream);
+    send(&stream, &[Word(42)], 8, 4);
+    output(&mut m, &stream);
+    assert!(m.display.as_ref().unwrap().clients.is_empty());
+    assert!(m.display.as_ref().unwrap().frame.is_none());
+    assert_ne!(stream.ready() & HUP, 0);
+}
+
+#[test]
+fn display_requires_a_readable_file_and_a_matching_live_mapping() {
+    let mut fs = Store::new();
+    let (mut m, _, p) = connected(&mut fs);
+    assert!(m.capture(0).unwrap().into_display_file().is_err());
+    let eventfd = m.event_syscall(290, [0; 6]).unwrap();
+    assert!(
+        m.capture(eventfd as i32)
+            .unwrap()
+            .into_display_file()
+            .is_err()
+    );
+    m.vm.write(p, b"write-only\0").unwrap();
+    let wo = m.files(2, [p, 0x41, 0o600, 0, 0, 0]).unwrap();
+    assert!(m.capture(wo as i32).unwrap().into_display_file().is_err());
+    let (fd, addr) = shared(&mut m, p);
+    let pool = pool_for(&mut m, fd);
+    let flag = pool.buffer([0, 2, 1, 8, 1]).unwrap();
+    let sample = |m: &mut Machine<'_>| {
+        flag.sample(&mut Pixels {
+            fs: &m.fs,
+            memory: &m.vm,
+            locks: &mut m.locks,
+        })
+    };
+    m.vm.protect(addr, 4096, 0).unwrap();
+    assert!(sample(&mut m).is_err());
+    m.vm.protect(addr, 4096, 3).unwrap();
+    m.vm.write(addr, &[5, 6, 7, 0, 8, 9, 10, 0]).unwrap();
+    assert_eq!(sample(&mut m).unwrap().rgb, [7, 6, 5, 10, 9, 8]);
+    let alpha = pool.buffer([0, 2, 1, 8, 0]).unwrap();
+    m.vm.write(addr, &[0, 0, 0, 0, 1, 2, 3, 128]).unwrap();
+    let image = alpha
+        .sample(&mut Pixels {
+            fs: &m.fs,
+            memory: &m.vm,
+            locks: &mut m.locks,
+        })
+        .unwrap();
+    assert_eq!(image.rgb, [24, 26, 30, 15, 15, 16]);
+    m.files(77, [fd, 4, 0, 0, 0, 0]).unwrap();
+    assert!(sample(&mut m).is_err());
+}
+
+#[test]
+fn malformed_pool_extents_fail_before_any_frame_allocation() {
+    let mut fs = Store::new();
+    let (mut m, _, p) = connected(&mut fs);
+    let (fd, _) = shared(&mut m, p);
+    let mut pool = pool_for(&mut m, fd);
+    for size in [0, 1, 8192, 8193, u32::MAX] {
+        let mut cx = Pixels {
+            fs: &m.fs,
+            memory: &m.vm,
+            locks: &mut m.locks,
+        };
+        assert!(pool.grow(size, &mut cx).is_err());
+    }
+    for shape in [
+        [0, 1, 0, 4, 0],
+        [0, 2, 1, 4, 0],
+        [0, 1, 1, 4, 2],
+        [0, 1, 4, u32::MAX - 3, 0],
+        [8188, 2, 1, 8, 0],
+        [1, 1, 1, 4, 0],
+        [u32::MAX - 3, 1, 1, 4, 0],
+        [0, 1281, 1, 5124, 0],
+    ] {
+        assert!(pool.buffer(shape).is_err());
+    }
+    let mut raw = [0u8; 4];
+    assert!(m.vm.read_shared_range(0, 0, &mut raw).is_err());
+    assert!(m.vm.read_shared_range(3, u64::MAX, &mut raw).is_err());
+}

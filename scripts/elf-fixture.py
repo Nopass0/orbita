@@ -25,7 +25,7 @@ SERVO_PAGES = {
     "servo-http": "http://10.0.2.2:18165/servo.html",
 }
 SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
-TELEGRAM_PROBES = ("telegram-link", "telegram-quit")
+TELEGRAM_PROBES = ("telegram-link", "telegram-quit", "telegram-window")
 TELEGRAM_RELEASE = re.compile(
     r"/telegramdesktop/tdesktop/releases/download/v([0-9]+(?:\.[0-9]+){2})/"
     r"td-setup-linux-x64-\1\.tar\.xz"
@@ -186,7 +186,9 @@ def script(suite: str):
         return ["servo"], [["@profile", "servo"], ["@servo-page", SERVO_PAGES[suite]]]
     if suite in TELEGRAM_PROBES:
         # Separate the GNU loader's dependency listing from entering the
-        # original application. Neither fixture attaches a network device.
+        # original application. These probes never attach a network device.
+        if suite == "telegram-window":
+            return ["telegram"], [["@profile", "telegram"], ["@telegram-frame"]]
         program = "/Telegram/Telegram"
         command = (["/lib64/ld-linux-x86-64.so.2", "--list", program]
                    if suite == "telegram-link" else [program, "-quit"])

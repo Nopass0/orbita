@@ -1,0 +1,266 @@
+//! Display scoped to a single Linux ELF runtime. AF_UNIX never crosses
+//! the loader boundary. This server has no host display or device handles.
+use super::{
+    Machine,
+    domain::{Named, Namespace},
+    events::{HUP, IN, Passed},
+    unix::Local,
+};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+    time::Instant,
+};
+
+mod objects;
+mod session;
+mod shm;
+pub(crate) use session::{capture_telegram, window};
+mod surface;
+mod wire;
+
+use shm::{Buffer, Pixels, Pool};
+use surface::Surface;
+use wire::{Arg::*, Request, event};
+
+type Result<T> = std::result::Result<T, &'static str>;
+const MAX_CLIENTS: usize = 4;
+const MAX_OBJECTS: usize = 512;
+const MAX_RIGHTS: usize = 32;
+const MAX_STREAM: usize = 128 << 10;
+
+pub(crate) struct Frame {
+    pub(crate) rgb: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+pub(super) struct Display {
+    socket: Named,
+    clients: Vec<Client>,
+    start: Instant,
+    diagnostic: bool,
+    frame: Option<Frame>,
+}
+
+impl Display {
+    pub(super) fn new(namespace: &mut Namespace) -> Result<Self> {
+        Ok(Self {
+            socket: namespace
+                .display_listener()
+                .map_err(|_| "Wayland socket in use")?,
+            clients: Vec::new(),
+            start: Instant::now(),
+            diagnostic: false,
+            frame: None,
+        })
+    }
+
+    fn pump(&mut self, cx: &mut Pixels<'_>, trace: bool) {
+        while let Ok((_, stream)) = self.socket.accept(|_| Ok(())) {
+            if self.clients.len() < MAX_CLIENTS {
+                if trace {
+                    println!("elf: Wayland client connected");
+                }
+                self.clients.push(Client::new(stream));
+            }
+        }
+        let ms = self.start.elapsed().as_millis() as u32;
+        self.clients
+            .retain_mut(|client| match client.pump(cx, &mut self.frame, ms, trace) {
+                Ok(open) => open,
+                Err(why) => {
+                    if trace {
+                        println!("elf: Wayland client disconnected: {why}");
+                    }
+                    false
+                }
+            });
+    }
+}
+
+impl Machine<'_> {
+    pub(super) fn start_display(&mut self, env: &mut Vec<String>) -> Result<()> {
+        let key = "/run/user/1000/wayland-0";
+        if self.fs.links.contains_key(key)
+            || self.fs.files.contains_key(key)
+            || self.fs.dirs.contains(key)
+        {
+            return Err("Wayland socket in use");
+        }
+        self.display = Some(Box::new(Display::new(&mut self.domain)?));
+        if self
+            .fs
+            .files
+            .contains_key("/usr/lib/locale/C.utf8/LC_CTYPE")
+        {
+            env.retain(|var| !var.starts_with("LANG="));
+            env.push("LANG=C.UTF-8".into());
+        }
+        env.extend(
+            [
+                "WAYLAND_DISPLAY=wayland-0",
+                "XDG_SESSION_TYPE=wayland",
+                "QT_QPA_PLATFORM=wayland",
+                "QT_QUICK_BACKEND=software",
+            ]
+            .map(String::from),
+        );
+        Ok(())
+    }
+
+    pub(super) fn service_display(&mut self) {
+        if let Some(display) = &mut self.display {
+            let mut cx = Pixels {
+                fs: &self.fs,
+                locks: &mut self.locks,
+                memory: &self.vm,
+            };
+            display.pump(&mut cx, self.trace || display.diagnostic);
+        }
+    }
+}
+
+enum Object {
+    Display,
+    Registry,
+    Compositor,
+    Output,
+    Seat,
+    Shm,
+    Pool(Pool),
+    Buffer(Rc<Buffer>),
+    Region,
+    Callback,
+    Surface(Surface),
+    Shell,
+    ShellSurface(u32),
+    Toplevel(u32),
+}
+
+struct Client {
+    socket: Local,
+    objects: BTreeMap<u32, Object>,
+    bytes: Vec<u8>,
+    rights: VecDeque<Passed>,
+    output: Vec<u8>,
+    serial: u32,
+    trace_budget: u32,
+    current: u32,
+}
+
+impl Client {
+    fn new(socket: Local) -> Self {
+        Self {
+            socket,
+            objects: BTreeMap::from([(1, Object::Display)]),
+            bytes: Vec::new(),
+            rights: VecDeque::new(),
+            output: Vec::new(),
+            serial: 0,
+            trace_budget: 128,
+            current: 0,
+        }
+    }
+
+    fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1).max(1);
+        self.serial
+    }
+
+    fn create(&mut self, id: u32, obj: Object) -> Result<()> {
+        if !(2..0xff00_0000).contains(&id)
+            || self.current == id
+            || self.objects.contains_key(&id)
+            || self.objects.len() >= MAX_OBJECTS - 1
+        {
+            return Err("duplicate, reserved, or excessive object ID");
+        }
+        self.objects.insert(id, obj);
+        Ok(())
+    }
+
+    fn callback(&mut self, id: u32, value: u32) -> Result<()> {
+        if !matches!(self.objects.remove(&id), Some(Object::Callback)) {
+            return Err("missing callback");
+        }
+        event(&mut self.output, id, 0, &[Word(value)])?;
+        event(&mut self.output, 1, 1, &[Word(id)])
+    }
+
+    fn process(
+        &mut self,
+        cx: &mut Pixels<'_>,
+        view: &mut Option<Frame>,
+        ms: u32,
+        trace: bool,
+    ) -> Result<()> {
+        let input = std::mem::take(&mut self.bytes);
+        let mut at = 0;
+        while let Some((r, n)) = Request::read(&input[at..])? {
+            let id = r.id;
+            let mut object = self.objects.remove(&id).ok_or("unknown object ID")?;
+            self.current = id;
+            if trace && self.trace_budget != 0 {
+                println!(
+                    "elf: Wayland {}@{id} opcode={} bytes={n}",
+                    object.name(),
+                    r.opcode
+                );
+                self.trace_budget -= 1;
+            }
+            if self.dispatch(r, &mut object, cx, view, ms)? {
+                self.objects.insert(id, object);
+            } else {
+                event(&mut self.output, 1, 1, &[Word(id)])?;
+            }
+            self.current = 0;
+            at += n;
+        }
+        self.bytes = input;
+        self.bytes.drain(..at);
+        Ok(())
+    }
+
+    fn pump(
+        &mut self,
+        cx: &mut Pixels<'_>,
+        frame: &mut Option<Frame>,
+        ms: u32,
+        trace: bool,
+    ) -> Result<bool> {
+        // A bounded amount of work between guest turns. Leave partial packets
+        // and response backpressure in the private socket until the next call.
+        for _ in 0..8 {
+            if self.socket.ready() & IN == 0 {
+                break;
+            }
+            let mut scratch = [0; 8192];
+            let (n, rights) = match self.socket.receive_display(&mut scratch) {
+                Ok((0, _)) => return Ok(false),
+                Ok(data) => data,
+                Err(11) => break,
+                Err(_) => return Err("stream receive failed"),
+            };
+            if self.bytes.len() + n > MAX_STREAM || self.rights.len() + rights.len() > MAX_RIGHTS {
+                return Err("Wayland stream limit");
+            }
+            self.bytes.extend_from_slice(&scratch[..n]);
+            self.rights.extend(rights);
+            self.process(cx, frame, ms, trace)?;
+        }
+        if !self.output.is_empty() {
+            match self.socket.enqueue(&self.output, Vec::new(), 1) {
+                Ok(n) => {
+                    self.output.drain(..n as usize);
+                }
+                Err(11) => {}
+                Err(_) => return Err("stream send failed"),
+            }
+        }
+        Ok(self.socket.ready() & HUP == 0)
+    }
+}
+
+#[cfg(test)]
+mod tests;

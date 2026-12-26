@@ -1,5 +1,16 @@
 # Галерея Orbita OS
 
+<a id="dec26-telegram-wayland"></a>
+
+### Первый кадр официального Telegram Desktop
+
+[![Приветственное окно Telegram Desktop для Linux, 978×618](media/guest-telegram-desktop-2026-12-26.webp)](media/guest-telegram-desktop-2026-12-26.webp)
+
+Оригинальный клиент 7.5.4 запущен в ring 3 Orbita на двух виртуальных
+процессорах x86‑64. Сервер Wayland принял поверхность клиента через
+`wl_shm`. Это первый видимый кадр программы, снятый без сетевого адаптера
+и аккаунта. [Проверка и ограничения](elf-runtime.md#первый-кадр-telegram-desktop).
+
 <a id="dec26-apk-envelope"></a>
 
 ### Передача заметки в другую Activity

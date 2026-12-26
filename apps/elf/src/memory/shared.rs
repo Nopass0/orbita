@@ -17,6 +17,36 @@ pub(super) struct Shared {
 }
 
 impl Memory {
+    /// A Wayland client gives the compositor a readable open description.
+    /// Copy only the requested bytes of that inode, from already committed
+    /// and readable shared mappings in the active ELF address space. The
+    /// guest cannot use an address in a protocol message as a pointer.
+    pub(crate) fn read_shared_range(
+        &self, inode: u64, offset: u64, mut out: &mut [u8],
+    ) -> Result<()> {
+        if inode == 0 || offset.checked_add(out.len() as u64).is_none() {
+            return Err(EINVAL);
+        }
+        let mut next = offset;
+        while !out.is_empty() {
+            let (address, n) = self.areas.iter().find_map(|a| {
+                let shared = a.shared?;
+                if shared.inode != inode || !a.backed || a.prot & shared.ceiling & 1 == 0 {
+                    return None;
+                }
+                let start = a.lo.wrapping_add(shared.bias);
+                let delta = next.checked_sub(start)?;
+                if delta >= a.hi - a.lo { return None; }
+                let address = a.lo + delta;
+                Some((address, (a.hi - address).min(out.len() as u64) as usize))
+            }).ok_or(14)?;
+            self.copy_out(address, &mut out[..n])?;
+            next += n as u64;
+            out = &mut out[n..];
+        }
+        Ok(())
+    }
+
     /// A read-only view of an O_RDWR file may still be promoted by
     /// mprotect. Treat it as a writer for F_SEAL_WRITE as well.
     pub(crate) fn shared_writable(&self, inode: u64) -> bool {

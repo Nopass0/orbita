@@ -326,7 +326,7 @@ pub fn install(profile: &str, from: Option<&Path>) -> Result<(), String> {
     if profile == "steam-installer" {
         println!("elf: Debian installer only. Steam requires a GUI, Valve download and 32-bit runtime.");
     } else if profile == "telegram" {
-        println!("elf: Telegram Desktop archives verified. Interactive Qt windows are not available.");
+        println!("elf: Telegram Desktop archives verified. Offline preview: bg elf --offline telegram");
     } else {
         println!("elf: {profile} ready");
     }
@@ -534,7 +534,7 @@ mod tests {
     fn telegram_reuses_gnu_libraries_without_installing_a_shell_or_another_browser() {
         let pins = dependency_union(&["telegram"]).unwrap();
         assert_eq!(entry("telegram"), Some("/Telegram/Telegram"));
-        assert_eq!(pins.len(), 60);
+        assert_eq!(pins.len(), 67);
         let client = pins.iter().find(|p| p.id == "telegram").unwrap();
         assert_eq!(client.bytes, 96_282_316);
         assert_eq!(client.url, "https://github.com/telegramdesktop/tdesktop/releases/download/v7.5.4/td-setup-linux-x64-7.5.4.tar.xz");
@@ -549,7 +549,7 @@ mod tests {
         assert!(!pins.iter().any(|p| matches!(p.id, "chrome" | "servo" | "musl" | "deb-dash")));
         assert!(dependency_union(&["telegram", "chromium"]).is_err());
         let shared = dependency_union(&["telegram", "chrome"]).unwrap();
-        assert_eq!(shared.len(), packages("chrome").count() + 16);
+        assert_eq!(shared.len(), packages("chrome").count() + 22);
     }
 
     #[test]

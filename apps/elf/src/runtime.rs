@@ -25,6 +25,7 @@ mod sockets;
 mod system;
 mod tasks;
 mod unix;
+pub(crate) mod wayland;
 mod writeback;
 use files::Descriptor;
 
@@ -77,6 +78,7 @@ struct Machine<'a> {
     fs: Root<'a>,
     driver: Option<driver::Bridge>,
     domain: domain::Namespace,
+    display: Option<Box<wayland::Display>>,
     ip: ip::Policy,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
@@ -111,6 +113,7 @@ impl<'a> Machine<'a> {
             fs,
             driver: None,
             domain: domain::Namespace::default(),
+            display: None,
             ip: ip::Policy::Online,
             output: Vec::new(),
             vm: Memory::default(),
@@ -596,6 +599,9 @@ impl<'a> Machine<'a> {
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
             let result = self.syscall(regs, args);
+            if self.display.is_some() && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307) {
+                self.service_display();
+            }
             if result == Err(11) && self.defer_local_io(n, args) {
                 self.rotate(regs, false)?;
                 continue;
@@ -765,6 +771,11 @@ fn execute(
         vm.fds.insert(1, output);
     }
     vm.expires = expires;
+    // Even the upstream -quit path initializes its Qt platform plugin.
+    // Interactive applications are launched by wayland::window instead.
+    if args.first().is_some_and(|v| v == "/Telegram/Telegram") && args.iter().any(|v| v == "-quit") {
+        vm.start_display(&mut env)?;
+    }
     let r = vm.load(&args, &env)?;
     let result = vm.run(r);
     vm.locks.collect(&mut vm.fs, true);

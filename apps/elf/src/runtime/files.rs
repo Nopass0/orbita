@@ -53,7 +53,7 @@ impl Descriptor {
             lock.release_pid(pid);
         }
     }
-    fn current_path(&self) -> Cow<'_, str> {
+    pub(super) fn current_path(&self) -> Cow<'_, str> {
         self.lock
             .as_ref()
             .and_then(|lease| lease.redirected())

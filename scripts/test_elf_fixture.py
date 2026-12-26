@@ -3,6 +3,8 @@ import hashlib
 import io
 from unittest.mock import patch
 import runpy
+import struct
+import zlib
 import tarfile
 import tempfile
 import unittest
@@ -152,7 +154,7 @@ class PortableFixture(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(fixture["catalog"](["chrome"]))
 
-    def test_telegram_reuses_gnu_libraries_and_both_probes_have_no_network(self):
+    def test_telegram_reuses_gnu_libraries_and_probes_have_no_network(self):
         runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
         for name, program in (
             ("telegram-link", ["/lib64/ld-linux-x86-64.so.2", "--list", "/Telegram/Telegram"]),
@@ -164,11 +166,12 @@ class PortableFixture(unittest.TestCase):
             self.assertEqual(runner["network_devices"](name), ["-nic", "none"])
         self.assertIn("e1000,netdev=net", runner["network_devices"]("tcp"))
         pins = {p[0]: p[1:] for p in fixture["catalog"](["telegram"])}
-        self.assertEqual(len(pins), 60)
-        self.assertEqual(sum(p[0] for p in pins.values()), 113156512)
+        self.assertEqual(len(pins), 67)
+        self.assertEqual(sum(p[0] for p in pins.values()), 113549272)
         self.assertTrue({"deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0",
                          "deb-libpangoft2-1_0-0", "deb-libwayland-client0",
-                         "deb-libwayland-cursor0", "deb-libwayland-egl1",
+                         "deb-libwayland-cursor0", "deb-libwayland-egl1", "deb-libwayland-server0",
+                         "deb-libegl1", "deb-libglvnd0", "deb-libvulkan1", "deb-libgles2",
                          "deb-fonts-dejavu-core", "deb-libgtk-3-0t64",
                          "deb-libxkbcommon0", "deb-xkb-data", "deb-libc-bin"} <= pins.keys())
         self.assertFalse(pins.keys() & {"chrome", "chromium", "musl", "deb-dash"})
@@ -185,19 +188,53 @@ class PortableFixture(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(fixture["catalog"](["telegram"]))
 
+    def test_window_requires_a_real_bounded_frame_during_the_offline_attempt(self):
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        name = "telegram-window"
+        self.assertEqual(fixture["script"](name), (["telegram"],
+            [["@profile", "telegram"], ["@telegram-frame"]]))
+        self.assertEqual(runner["network_devices"](name), ["-nic", "none"])
+        profile, begin, end = runner["REQUIRED"][name]
+        before = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                  "elf: x86_64 syscall FS SSE OK ticks=1", profile, begin]
+        after = [end, "autorun3 elf-probe exit=0 ring3"]
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        def fixture_bytes(color):
+            # This local test validates only the wire format. It is never
+            # shipped with a guest or saved as application output.
+            header = chunk(b"IHDR", struct.pack(">IIBBBBB", 240, 160, 8, 2, 0, 0, 0))
+            content = bytes([0, color]) + bytes(719)
+            return (b"\x89PNG\r\n\x1a\n" + header + chunk(b"IDAT", zlib.compress(content * 160))
+                    + chunk(b"IEND", b""))
+        def rows(blob):
+            return ["[app] elf: Wayland surface width=240 height=160 rgb_bytes=115200",
+                    f"[app] elf: telegram PNG {len(blob)} {hashlib.sha256(blob).hexdigest()}",
+                    *(f"[app] elf: telegram row {p//96} {blob[p:p+96].hex()}"
+                      for p in range(0, len(blob), 96))]
+        png = fixture_bytes(32)
+        pixels = rows(png)
+        self.assertEqual(runner["verify"](name, "\n".join(before + pixels + after)), png)
+        for invalid in ([], pixels * 2, rows(fixture_bytes(0)), pixels[:-1],
+                        [pixels[0].replace("240", "9000"), *pixels[1:]],
+                        rows(png[:-1] + bytes([255])),
+                        [runner["REQUIRED"]["telegram-quit"][1]] + pixels):
+            with self.assertRaises(ValueError):
+                runner["verify"](name, "\n".join(before + invalid + after))
+
     def test_telegram_package_timings_match_the_real_profile_and_ignore_unrelated_suites(self):
         measure = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))["guest_timings"]
-        line = ("[app] elf: packages count=60 bytes=113156512 verify_us=533 "
+        line = ("[app] elf: packages count=67 bytes=113549272 verify_us=533 "
                 "unpack_us=820 prepare_us=0 slowest=telegram slowest_us=731\r\n")
         self.assertIsNone(measure("base", line))
         self.assertIsNone(measure("chrome", ""))
         for suite in ("telegram-link", "telegram-quit"):
             report = measure(suite, line)
-            self.assertEqual((report["bytes"], report["slowest_us"]), (113156512, 731))
+            self.assertEqual((report["bytes"], report["slowest_us"]), (113549272, 731))
             self.assertEqual((report["slowest"], report["profile"]), ("telegram", "telegram"))
             self.assertNotIn("run_us", report)
-            for bad in ("", line + line, line.replace("count=60", "count=61"),
-                        line.replace("113156512", "11315651"), line.replace("731", "821"),
+            for bad in ("", line + line, line.replace("count=67", "count=68"),
+                        line.replace("113549272", "11354927"), line.replace("731", "821"),
                         line.replace("slowest=telegram", "slowest=chrome"),
                         line + "[app] elf: browser engine=chrome run_us=19"):
                 with self.assertRaises(ValueError):

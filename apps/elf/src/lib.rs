@@ -26,6 +26,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
     let mut args = args;
     let mut trace = false;
     let mut offline = false;
+    let mut window = false;
     let mut overlay = store::Store::new();
     let mut exports = Vec::new();
     let mut import = project::Import::default();
@@ -36,7 +37,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 println!(
                     "elf list | install NAME [DIR] | build tcc [DIR] | --test | [OPTIONS] PROGRAM [ARGS]"
                 );
-                println!("Options: --offline --trace --root FILE.tgz --with PROFILE --project DIR");
+                println!("Options: --window --offline --trace --root FILE.tgz --with PROFILE --project DIR");
                 println!("Inputs: --input FILE --input-as FILE RELATIVE_PATH");
                 println!("Outputs: --export FILE --export-from RELATIVE_PATH FILE");
                 println!("elf [--offline] build node [--configure | --base] [DIR]");
@@ -94,6 +95,10 @@ fn cli(args: &[String]) -> Result<i32, String> {
             [cmd, profile, rest @ ..] if cmd == "install" && rest.len() <= 1 => {
                 ports::install(profile, rest.first().map(std::path::Path::new))?;
                 return Ok(0);
+            }
+            [flag, rest @ ..] if flag == "--window" => {
+                window = true;
+                args = rest
             }
             [flag, rest @ ..] if flag == "--trace" => {
                 trace = true;
@@ -166,7 +171,10 @@ fn cli(args: &[String]) -> Result<i32, String> {
         }
         launch[0] = key;
     }
-    let code = if offline {
+    let graphical = launch[0] == "/Telegram/Telegram" && !launch.iter().any(|v| v == "-quit");
+    let code = if window || graphical {
+        runtime::wayland::window(&mut overlay, &launch, trace, offline)?
+    } else if offline {
         runtime::run_offline(&mut overlay, &launch, trace)?
     } else {
         runtime::run(&mut overlay, &launch, trace)?
@@ -307,6 +315,9 @@ pub fn smoke() -> Result<(), String> {
             0
         } else if args[0].starts_with("@chromium-") || args[0].starts_with("@chrome-") {
             graphics::chromium_probe(&mut fs, &args, fs_trace)?;
+            0
+        } else if args[0] == "@telegram-frame" && args.len() == 1 {
+            graphics::telegram::run(&mut fs, fs_trace)?;
             0
         } else if args[0] == "@offline" && args.len() > 1 {
             runtime::run_offline(&mut fs, &args[1..], fs_trace)?

@@ -81,6 +81,18 @@ pub(super) struct Passed {
 }
 
 impl Passed {
+    /// Only a readable open file in this overlay may back a display pool.
+    /// Keep its lease, not its process-local descriptor number or pathname.
+    pub(super) fn into_display_file(self) -> Result<Descriptor> {
+        let d = self.descriptor;
+        if self.source.is_some() || d.lock.is_none()
+            || !matches!(d.status() & (0x20_0000 | 3), 0 | 2)
+        {
+            return Err(13);
+        }
+        Ok(d)
+    }
+
     pub(super) fn socket(&self) -> Option<&super::sockets::Shared> {
         match &self.source {
             Some(Source::Socket(s)) => Some(s),
