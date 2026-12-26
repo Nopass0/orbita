@@ -1,5 +1,7 @@
 //! Retained line wrapping. Reflow depends on content, width and zoom only.
 
+pub(super) const MAX_GRID_BOXES: usize = 512;
+
 mod boxes;
 mod flow;
 mod grid;

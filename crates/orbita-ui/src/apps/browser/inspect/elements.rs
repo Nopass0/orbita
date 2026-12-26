@@ -209,11 +209,12 @@ impl Inspector {
         self.styles.clear();
         let index = if n.tag == "#text" { n.parent } else { i };
         let el = &doc.tree.nodes[index];
-        if let Some(b) = doc
+        self.style_box = doc
             .boxes
             .iter()
-            .find(|b| b.node == index && b.decor.generated == 0)
-        {
+            .position(|b| b.node == index && b.decor.generated == 0);
+        self.grid.bind(doc, self.style_box);
+        if let Some(b) = self.style_box.map(|i| &doc.boxes[i]) {
             use taffy::prelude::Display;
             let display = match b.layout.display {
                 Display::Flex => "flex",
@@ -272,16 +273,12 @@ impl Inspector {
         let (header, r) = r.split_top(38.);
         let (head, size) = header.inset_xy(11., 0.).split_right(127.);
         mono(ui, head, &selector(n), t.accent_text);
-        if let Some(g) = doc
-            .boxes
-            .iter()
-            .position(|b| b.node == node && b.decor.generated == 0)
-            .and_then(|i| tab.layout.boxes.get(i))
-        {
+        if let Some(g) = self.style_box.and_then(|i| tab.layout.boxes.get(i)) {
             let ratio = 100. / tab.prefs.zoom as f32;
             let dimensions = format!("{:.1} × {:.1}", g.bounds.w * ratio, g.bounds.h * ratio);
             ui.p.text_in(size, &text::MONO_SM, &dimensions, t.ink, 1.);
         }
+        let r = self.grid.control(ui, id2(id, 0x6a71), tab, r);
         ui.push_clip(r, 0.);
         let step = if ui.touch { 34. } else { 26. };
         for (i, row) in content(ui, id, r, &mut self.scroll[STYLES], self.styles.len(), step) {

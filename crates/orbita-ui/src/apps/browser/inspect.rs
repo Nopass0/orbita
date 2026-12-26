@@ -2,6 +2,7 @@
 //! input into the page below its controls. Commands use the same sandbox as
 //! the inspected page. Its contents are discarded with the document.
 mod elements;
+pub(super) mod grid;
 mod journal;
 mod network;
 mod panels;
@@ -51,6 +52,8 @@ pub(super) struct Inspector {
     signature: Option<(u32, usize)>,
     styles: Vec<(String, String)>,
     style_key: Option<(u32, u32)>,
+    style_box: Option<usize>,
+    grid: grid::Overlay,
     logs: [journal::Journal; 2],
     export: Option<usize>,
     copy: bool,
@@ -145,6 +148,16 @@ impl Tab {
         } else if let Some(tools) = self.inspector.as_mut() {
             let key = tool(scope, self.slot);
             let owns = tools.owns_input(ui, key);
+            if tools.panel == STYLES
+                && !tools.pick
+                && ui.focus.is_none()
+                && shift
+                && ui.input.ctrl('g')
+                && tools.grid.toggle(ui)
+            {
+                ui.keys_taken = true;
+                return true;
+            }
             if (owns || ui.focus.is_none()) && tools.journal_keys(ui, key) {
                 return true;
             }
@@ -326,6 +339,14 @@ impl Inspector {
             {
                 frame = Some(f.bounds);
             }
+        }
+        if self.panel == STYLES
+            && !self.pick
+            && self.style_key.is_some_and(|(key, rev)| {
+                self.picked.is_none_or(|pick| pick == key) && rev == doc.geometry_revision
+            })
+        {
+            self.grid.draw(ui, tab, view, delta);
         }
         if let Some(mark) = frame {
             let r = mark.translate(delta).intersect(&view);

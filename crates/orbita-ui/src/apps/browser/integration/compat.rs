@@ -273,6 +273,29 @@ fn static_replay() {
         if urls[0] == GRID {
             check_grid(doc, &layout, view.width);
         }
+        for (i, _) in doc
+            .boxes
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.layout.display == taffy::prelude::Display::Grid)
+            .filter(|(_, item)| {
+                item.layout
+                    .grid_template_columns
+                    .iter()
+                    .any(|t| matches!(t, taffy::prelude::GridTemplateComponent::Repeat(_)))
+            })
+            .take(12)
+        {
+            if let Some(data) = super::super::inspect::grid::summarize(doc, &layout, i) {
+                std::println!(
+                    "  adaptive grid at block {i}: {} items, {} x {} occupied starts, {} outside",
+                    data.items,
+                    data.columns,
+                    data.rows,
+                    data.overflow
+                );
+            }
+        }
         if samples != 0 {
             profile_layout(doc, &mut layout, &mut ui, samples);
         }

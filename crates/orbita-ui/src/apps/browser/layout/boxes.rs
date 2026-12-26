@@ -53,7 +53,7 @@ pub(super) fn reflow(
         // Large sparse grids can otherwise allocate a dense cell matrix
         // many times larger than the rendered document.
         if style.display == Display::Grid {
-            if item.end - idx > 512 {
+            if item.end - idx > super::MAX_GRID_BOXES {
                 style.display = Display::Block;
             } else {
                 let plan = Plan::for_box(
