@@ -2257,6 +2257,7 @@ name = "orbita-build"
 version = "0.1.0"
 dependencies = [
  "orbita-fs",
+ "orbita-sdk",
 ]
 
 [[package]]

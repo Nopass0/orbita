@@ -16,13 +16,13 @@ fn main() {
         "invalid fixture size"
     );
     let elf = fs::read(elf_path).expect("read bounded fixture ELF");
-    assert!(elf.starts_with(b"\x7fELF\x02\x01"), "expected ELF64 LE");
+    let payload = orbita_sdk::package::linked_image(&elf).expect("invalid linked fixture");
     let manifest = b"name=std-probe\nentry=_start\nbase=0x10000000\nversion=0.1.0\nauto=1\n";
     let mut bundle = b"ORBEXEC\0\x01\x00\x00\x00\x01\x00\x00\x00".to_vec();
     bundle.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
-    bundle.extend_from_slice(&(elf.len() as u32).to_le_bytes());
+    bundle.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     bundle.extend_from_slice(manifest);
-    bundle.extend_from_slice(&elf);
+    bundle.extend_from_slice(&payload);
     let image = build_pkg_image(&[PkgFile {
         name: "std-probe.orbpkg",
         data: &bundle,

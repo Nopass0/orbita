@@ -6,8 +6,8 @@ from pathlib import Path
 import struct
 
 PACKAGE = struct.Struct("<8sHHIII")
-EXEC_HEADER = struct.Struct("<16sHHIQQQIHHHHHH")
-PROGRAM_HEADER = struct.Struct("<IIQQQQQQ")
+EXEC_HEADER = struct.Struct("<8sII")
+REGION = struct.Struct("<IIII")
 IMAGE_BASE = 0x1000_0000
 IMAGE_LIMIT = 0x1008_0000
 GUEST_MARKERS = (
@@ -138,37 +138,37 @@ def require(condition, message):
 
 def check_package(package, name=b"c-hello"):
     """Check ORBEXEC bytes, auto=0, and a static x86-64 executable in the app region."""
-    magic, version, flags, abi, manifest_len, elf_len = PACKAGE.unpack_from(package)
+    magic, version, flags, abi, manifest_len, image_len = PACKAGE.unpack_from(package)
     require((magic, version, flags, abi) == (b"ORBEXEC\0", 1, 0, 1), "unexpected ORBEXEC header")
-    elf_offset = PACKAGE.size + manifest_len
-    require(elf_offset + elf_len == len(package), "incorrect ORBEXEC length")
-    manifest = package[PACKAGE.size:elf_offset].splitlines()
+    image_offset = PACKAGE.size + manifest_len
+    require(image_offset + image_len == len(package), "incorrect ORBEXEC length")
+    manifest = package[PACKAGE.size:image_offset].splitlines()
     for line in (b"name=" + name, b"entry=orb_main", b"base=0x10000000", b"auto=0", b"requires=ring3"):
         require(manifest.count(line) == 1, f"incorrect manifest field: {line!r}")
-    elf = package[elf_offset:]
-    ident, kind, machine, _, entry, phoff, _, _, _, entsize, count, *_ = EXEC_HEADER.unpack_from(elf)
-    require(ident[:7] == b"\x7fELF\x02\x01\x01", "not little-endian ELF64")
-    require(kind == 2 and machine == 62, "not an x86-64 executable")
-    require(entsize == PROGRAM_HEADER.size and 0 < count <= 32, "invalid program headers")
-    require(phoff + count * entsize <= len(elf), "program headers outside the file")
+    image = package[image_offset:]
+    magic, entry, count = EXEC_HEADER.unpack_from(image)
+    require(magic == b"ORBIMG\x01\x01", "expected an Orbita x86-64 image")
+    require(0 < count <= 32, "invalid region count")
+    offset = EXEC_HEADER.size + count * REGION.size
+    require(offset <= len(image), "region table outside the image")
     entry_is_executable = False
     writable_pages = []
     executable_pages = []
-    for index in range(count):
-        kind, flags, offset, address, _, filesz, memsz, _ = PROGRAM_HEADER.unpack_from(
-            elf, phoff + index * entsize
-        )
-        require(kind not in (2, 3), "dynamic linking is not expected")
-        if kind == 1:
-            require(IMAGE_BASE <= address <= address + memsz <= IMAGE_LIMIT, "load outside app region")
-            require(filesz <= memsz and offset + filesz <= len(elf), "load outside ELF payload")
-            require(flags & 3 != 3, "writable executable segment is not expected")
-            pages = (address // 4096, (address + memsz + 4095) // 4096)
-            if memsz and flags & 2:
-                writable_pages.append(pages)
-            if memsz and flags & 1:
-                executable_pages.append(pages)
-            entry_is_executable |= bool(flags & 1 and address <= entry < address + filesz)
+    end = IMAGE_BASE
+    for start, filesz, memsz, flags in REGION.iter_unpack(image[EXEC_HEADER.size:offset]):
+        address = IMAGE_BASE + start
+        require(end <= address < address + memsz <= IMAGE_LIMIT, "overlap or load outside app region")
+        require(filesz <= memsz and offset + filesz <= len(image), "load outside payload")
+        require(flags in (4, 5, 6), "invalid image permissions")
+        end = address + memsz
+        offset += filesz
+        pages = (address // 4096, (end + 4095) // 4096)
+        if flags & 2:
+            writable_pages.append(pages)
+        if flags & 1:
+            executable_pages.append(pages)
+        entry_is_executable |= bool(flags & 1 and start <= entry < start + filesz)
+    require(offset == len(image), "unclaimed payload bytes")
     require(entry_is_executable, "entry is not backed by executable bytes")
     require(writable_pages, "expected writable storage for errno")
     require(all(b <= c or d <= a for a, b in writable_pages for c, d in executable_pages),

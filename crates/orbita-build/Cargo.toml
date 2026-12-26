@@ -8,3 +8,4 @@ description = "Host-side Orbita application build & packaging tool"
 
 [dependencies]
 orbita-fs = { path = "../orbita-fs" }
+orbita-sdk = { path = "../orbita-sdk" }

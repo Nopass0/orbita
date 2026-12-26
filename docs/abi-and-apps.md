@@ -19,17 +19,57 @@ sequenceDiagram
 
     Dev->>OB: dm alias pkgbuild
     OB->>OB: cargo x86_64-unknown-none (rust-lld, base 0x10000000)
-    OB->>OB: ELF → ORBEXEC (.orbpkg)
+    OB->>OB: Сегменты линкера → ORBIMG → ORBEXEC (.orbpkg)
     OB->>OB: FAT16-образ (fat_writer)
     OB->>Q: target/orbita-pkg.img
     Note over K: boot: ahci-storage порт 1 → FAT mount → /pkg staged
     K->>K: pkg install hello (/apps) или autorun (auto=1)
-    K->>K: ELF-лоадер (PT_LOAD, bss-zero) + стек 256КБ
+    K->>K: Проверка ORBIMG, копирование и обнуление BSS
     K->>App: orb_main(&ABI_TABLE) — Win64↔SysV мост
     App->>K: ABI-вызовы (stdout/fs/mem/time/os/net)
     App-->>K: report_exit(code)
     K-->>Dev: [app]-строки в serial, exit=N, ОС продолжает работу
 ```
+
+## Формат нативного приложения x86-64
+
+Внешний контейнер `ORBEXEC` хранит манифест. Для запуска ядро принимает
+только [образ Orbita версии 1](../crates/orbita-abi/src/image.rs).
+Загрузка в фоне, запуск ребёнка и замена процесса проверяют один формат.
+Встроенный `cc` записывает его прямо из машинного кода через
+`orbita_sdk::package::machine_code`. Системный упаковщик извлекает
+из промежуточного файла линкера только данные загружаемых участков.
+Секции отладки, выравнивание файла и таблицы линкера в образ не входят.
+
+| Смещение | Поле |
+|---|---|
+| 0–7 | Шесть байт `ORBIMG`, версия 1, архитектура 1 (x86-64) |
+| 8–11 | Смещение точки входа от `0x10000000` |
+| 12–15 | Число областей, от 1 до 32 |
+| 16 и далее | На область четыре числа u32 LE — смещение от базы, длина данных, длина в памяти и права (4 R, 5 RX, 6 RW) |
+| После таблицы | Ровно указанные данные областей подряд, в порядке возрастания адресов |
+
+Остаток области в памяти заполняется нулями. Куча std может быть
+только последней, с разрешённым адресом и размером. В обычном SDK
+граница образа остаётся 512 КиБ. Вход допускается только в загруженные
+исполняемые байты. Пересечение участков, усечение и хвостовые данные
+отклоняются до изменения предыдущего процесса. Флаги описывают проверенный
+макет. Защита каждой страницы от исполнения зависит от настроек MMU.
+
+Обновляйте ядро и пакеты вместе. Предпочтительна пересборка из исходников.
+Для ранее выпущенного непривилегированного пакета Orbita со стандартной
+разметкой можно создать отдельную копию. Существующий файл назначения
+не перезаписывается. Конвертация сохраняет манифест, включая автозапуск,
+поэтому используйте доверенные пакеты.
+
+```sh
+cargo run --release --locked -p orbita-build -- repack old.orbpkg new.orbpkg
+cargo run --release --locked -p orbita-build -- verify new.orbpkg
+```
+
+Эта команда предназначена для программ с ABI Orbita. Готовые программы
+других систем требуют поддержки их исходного формата и соглашений о
+[системных вызовах](native-compatibility.md).
 
 ## Слой ABI
 
@@ -60,15 +100,15 @@ cargo rustc --target x86_64-unknown-none
   (rust-lld, линкер-скрипт: база 0x1000_0000, ENTRY(orb_main), static)
   ▼
 ELF64 (ET_EXEC, va==pa)
-  ▼  оборачивание
-hello.orbpkg  = ORBEXEC-контейнер (манифест name/entry/base/auto + ELF)
+  ▼  проверка, удаление служебных данных линкера, запись ORBIMG
+hello.orbpkg  = ORBEXEC-контейнер (манифест name/entry/base/auto + ORBIMG)
   ▼  orbita-fs::fat_writer
 target/orbita-pkg.img  (FAT16, файлы в /pkg; свой писатель = свой читатель)
   ▼  QEMU: -device ide-hd,bus=orbita_ahci.1  (порт 1 AHCI)
 ядро: ahci-storage драйвер → FatVolume::mount → копия /pkg в RAM-том
   ▼  в ОС
 pkg install hello → /apps/hello.orbexec   (или авто: auto=1 в манифесте)
-run hello → ELF-лоадер (PT_LOAD, bss-zero) → orb_main(&ABI_TABLE)
+run hello → загрузка ORBIMG → orb_main(&ABI_TABLE)
   ▼
 [app] строки в терминал+serial → report_exit(code) → exit=N
 ```
@@ -198,7 +238,7 @@ Linux/Windows программы. Ниже — ограничения прямо
 
 - **ORBEXEC** (`orbita-process/src/format.rs`): magic `ORBEXEC\0`,
   version, flags(root), api-version, manifest_len, payload_len,
-  `key=value`-манифест, payload (ELF).
+  `key=value`-манифест, образ ORBIMG для машинного кода.
 - **.orbpkg** — тот же ORBEXEC-контейнер, имя файла = имя пакета.
 - **FAT-доставка** — FAT16-образ, файлы в `/pkg`; читатель в ОС —
   `orbita-fs::fat` (FAT12/16/32, LFN, read-only).

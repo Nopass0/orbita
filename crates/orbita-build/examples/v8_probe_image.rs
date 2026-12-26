@@ -18,13 +18,12 @@ fn valid(bytes: &[u8], name: &str) -> bool {
         "name={name}\nentry=orb_main\nbase=0x10000000\nversion=0.1.0\nauto=0\nrequires=ring3\n"
     );
     let start = 24 + manifest.len();
-    bytes.len() >= start + 64
+    bytes.len() >= start
         && bytes[..16] == *b"ORBEXEC\0\x01\0\0\0\x01\0\0\0"
         && bytes[16..20] == (manifest.len() as u32).to_le_bytes()
         && bytes[20..24] == ((bytes.len() - start) as u32).to_le_bytes()
         && bytes[24..start] == *manifest.as_bytes()
-        && bytes[start..].starts_with(b"\x7fELF\x02\x01\x01")
-        && bytes[start + 16..start + 20] == [2, 0, 62, 0]
+        && orbita_sdk::package::Image::parse(&bytes[start..]).is_ok()
 }
 
 fn package(path: &Path, name: &str) -> io::Result<Vec<u8>> {
@@ -83,16 +82,7 @@ fn main() -> io::Result<()> {
 
 #[test]
 fn strict_app_identity_size_and_privileges() {
-    let manifest =
-        b"name=v8-engine\nentry=orb_main\nbase=0x10000000\nversion=0.1.0\nauto=0\nrequires=ring3\n";
-    let mut package = b"ORBEXEC\0\x01\0\0\0\x01\0\0\0".to_vec();
-    package.extend_from_slice(&(manifest.len() as u32).to_le_bytes());
-    package.extend_from_slice(&64u32.to_le_bytes());
-    package.extend_from_slice(manifest);
-    let mut elf = [0; 64];
-    elf[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");
-    elf[16..20].copy_from_slice(&[2, 0, 62, 0]);
-    package.extend_from_slice(&elf);
+    let mut package = orbita_sdk::package::machine_code("v8-engine", &[0xc3]).unwrap();
     assert!(valid(&package, "v8-engine"));
     assert!(!valid(&package, "browser"));
     for end in 0..package.len() {
