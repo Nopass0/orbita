@@ -39,17 +39,31 @@ fn package(path: &Path, name: &str) -> io::Result<Vec<u8>> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
-    let [browser, terminal, engine, archive, output] = args.as_slice() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected browser.orbpkg terminal.orbpkg v8-engine.orbpkg v8.tgz new.img",
-        ));
+    let (browser, terminal, engine, archive, output) = match args.as_slice() {
+        [browser, terminal, native, output] => (
+            browser,
+            terminal,
+            v8_probe::native(native.as_ref())?,
+            None,
+            output,
+        ),
+        [browser, terminal, engine, archive, output] => (
+            browser,
+            terminal,
+            package(engine.as_ref(), "v8-engine")?,
+            Some(v8_probe::archive(archive.as_ref())?),
+            output,
+        ),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected browser.orbpkg terminal.orbpkg (v8-engine.orbimg | v8-engine.orbpkg v8.tgz) new.img",
+            ));
+        }
     };
     let browser = package(browser.as_ref(), "browser")?;
     let terminal = package(terminal.as_ref(), "terminal")?;
-    let engine = package(engine.as_ref(), "v8-engine")?;
-    let archive = v8_probe::archive(archive.as_ref())?;
-    let files = [
+    let mut files = vec![
         PkgFile {
             name: "browser.orbpkg",
             data: &browser,
@@ -59,14 +73,20 @@ fn main() -> io::Result<()> {
             data: &terminal,
         },
         PkgFile {
-            name: "v8-engine.orbpkg",
+            name: if archive.is_some() {
+                "v8-engine.orbpkg"
+            } else {
+                "v8-engine.orbimg"
+            },
             data: &engine,
         },
-        PkgFile {
-            name: "v8.tgz",
-            data: &archive,
-        },
     ];
+    if let Some(data) = &archive {
+        files.push(PkgFile {
+            name: "v8.tgz",
+            data,
+        });
+    }
     let disk = plan_pkg_image(&files);
     let mut out = OpenOptions::new()
         .create_new(true)

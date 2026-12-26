@@ -58,7 +58,7 @@ def headers(source, dest):
         raise ValueError("missing V8 header")
 
 
-def compile_worker(root, cache, download, fixtures, bootstrap):
+def compile_worker(root, cache, download, fixtures, bootstrap, *, native=False):
     """The lock pins the same temporal_capi as the matching v8 crate."""
     includes = root / "v8-headers"
     engine = root / "libv8.a"
@@ -70,12 +70,17 @@ def compile_worker(root, cache, download, fixtures, bootstrap):
         "cargo", "build", "--locked", "--release", "--target-dir", build,
         "--manifest-path", fixtures / "v8-temporal/Cargo.toml",
     ], check=True)
+    link = (["-DORBITA_NATIVE_V8", "-fPIE", "-static-pie"]
+            if native else ["-fPIE", "-pie"])
+    # The .cc extension selects C++ in both drivers. For static linking
+    # keep the bundled runtime and omit the automatic -lstdc++.
+    compiler = "x86_64-linux-gnu-gcc" if native else "x86_64-linux-gnu-g++"
     subprocess.run([
-        "x86_64-linux-gnu-g++", "-DORBITA_V8_STATIC", "-std=c++20", "-O2",
-        "-fPIE", "-fno-rtti", "-fno-exceptions", "-ffunction-sections",
+        compiler, "-DORBITA_V8_STATIC", "-std=c++20", "-O2",
+        *link, "-fno-rtti", "-fno-exceptions", "-ffunction-sections",
         "-fdata-sections", "-Wall", "-Wextra", "-Werror", "-isystem", includes,
         "-I", root, fixtures / "v8-worker.cc", engine, build / "release/liborb_temporal.a",
-        "-pie", "-Wl,--gc-sections", "-Wl,--build-id=none", "-Wl,-z,relro,-z,now",
-        "-s", "-ldl", "-pthread", "-o", root / "v8",
+        "-Wl,--gc-sections", "-Wl,--build-id=none", "-Wl,-z,relro,-z,now",
+        "-s", "-ldl", "-lm", "-pthread", "-o", root / "v8",
     ], check=True)
     return root / "v8"

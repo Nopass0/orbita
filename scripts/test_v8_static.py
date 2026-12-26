@@ -21,6 +21,22 @@ class StaticV8(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build["archive"](Path("unused"), Path("."), static=True, **args)
 
+    def test_native_image_is_exclusive_and_never_uses_debian_shared_objects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "v8.orbimg"
+            with patch.object(v8_static, "compile_worker", return_value=root / "linked") as compile, \
+                    patch("subprocess.run") as run:
+                build["native_worker"](output, root / "cache", root / "builder")
+                self.assertTrue(compile.call_args.kwargs["native"])
+                self.assertEqual([x.args[0][1] for x in run.call_args_list], ["import", "verify"])
+                self.assertEqual(run.call_args_list[0].args[0][2:], [root / "linked", output])
+                output.write_bytes(b"existing")
+                for bad in [output, root / "v8.tgz"]:
+                    with self.assertRaises(ValueError):
+                        build["native_worker"](bad, root / "cache", root / "builder")
+                self.assertEqual(output.read_bytes(), b"existing")
+
     def test_bounded_inflation_and_second_digest(self):
         data = b"example"
         with tempfile.TemporaryDirectory() as directory, patch.multiple(

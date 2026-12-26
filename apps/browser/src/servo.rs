@@ -95,14 +95,7 @@ impl Size {
     }
 }
 
-pub(super) fn address(value: &str) -> Option<Url> {
-    let raw = value.strip_prefix("servo:")?;
-    if value.len() > 4096 || raw.contains(['\\', '\n', '\r', '\t']) {
-        return None;
-    }
-    let url = Url::parse(raw).ok()?;
-    (net::valid(&url) && url.as_str().len() <= 4090).then_some(url)
-}
+pub(super) use super::preference::profile_address as address;
 
 /// One verified profile per browser. Interactive pages share one private
 /// renderer and its navigation state until the user leaves Servo.

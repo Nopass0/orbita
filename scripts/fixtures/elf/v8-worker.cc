@@ -4,6 +4,17 @@
 #include "v8-codec.h"
 #include "v8-sources.inc"
 
+#ifdef ORBITA_NATIVE_V8
+// V8 already provides its own C++ runtime. The header-only containers
+// of the bridge use this one libstdc++ fatal path with -fno-exceptions.
+// Fail closed without linking a second, incompatible exception runtime.
+extern "C" [[noreturn]] void orbita_bad_length(const char *)
+    asm("_ZSt20__throw_length_errorPKc");
+extern "C" [[noreturn]] void orbita_bad_length(const char *) {
+    std::_Exit(125);
+}
+#endif
+
 namespace orbita {
 class Buffers final : public v8::ArrayBuffer::Allocator {
     size_t available_ = 16u << 20;

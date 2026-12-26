@@ -38,6 +38,33 @@ inline Bytes header(U32 sequence, Byte kind) {
     return data;
 }
 
+#ifdef ORBITA_NATIVE_V8
+// The static worker sends one complete message per system call. These
+// operations live outside the Linux syscall table. A normal process has
+// no access to the endpoint even if it executes the same instructions.
+constexpr long kRead = 0x4f5200be;
+constexpr long kWrite = 0x4f5200bf;
+constexpr long kReady = 0x4f42563800000001;
+constexpr long kAck = 0x4f42563800000002;
+
+inline bool transmit(const Bytes &data) {
+    return data.size() >= kHeader && data.size() <= kBody
+        && ::syscall(kWrite, data.data(), data.size()) == kAck;
+}
+
+inline bool receive(Bytes &data, U32 expected, Byte kind) {
+    const auto limit = kind == kServiceReply ? kBody : kRequest;
+    data.resize(limit);
+    long n;
+    do {
+        n = ::syscall(kRead, data.data(), data.size());
+    } while (n == kReady);
+    if (n < long(kHeader) || n > long(limit)) return false;
+    data.resize(size_t(n));
+    return !std::memcmp(data.data(), "OBV1", 4)
+        && number(data.data() + 4) == expected && data[8] == kind;
+}
+#else
 inline bool read_exact(Byte *p, size_t left) {
     while (left) {
         const auto n = ::read(0, p, left);
@@ -74,6 +101,8 @@ inline bool receive(Bytes &data, U32 expected, Byte kind) {
     return read_exact(data.data(), n) && !std::memcmp(data.data(), "OBV1", 4)
         && number(data.data() + 4) == expected && data[8] == kind;
 }
+
+#endif
 
 // Synchronous from the guest's perspective. The browser handles this one
 // bounded, typed request without running a nested browser event loop.

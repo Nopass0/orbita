@@ -1,7 +1,16 @@
 //! Browser-owned engine preference. A saved value is an enum, never a
 //! command, package name or path provided by a visited document.
-use super::{HISTORY, HOME, SAVED, net, servo, workspace};
+use super::{HISTORY, HOME, SAVED, net, workspace};
 use std::{fs, io::Read, path::Path};
+
+pub(super) fn profile_address(value: &str) -> Option<url::Url> {
+    let raw = value.strip_prefix("servo:")?;
+    if value.len() > 4096 || raw.contains(['\\', '\n', '\r', '\t']) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    (net::valid(&url) && url.as_str().len() <= 4090).then_some(url)
+}
 
 const NAME: &str = ".browser-engine";
 
@@ -17,8 +26,8 @@ impl Engine {
     pub(super) fn parse(text: &str) -> Option<Self> {
         match text {
             "native" => Some(Self::Native),
-            "servo" => Some(Self::Servo),
-            "servo-media" => Some(Self::Media),
+            "servo" if cfg!(feature = "servo-abi") => Some(Self::Servo),
+            "servo-media" if cfg!(feature = "servo-abi") => Some(Self::Media),
             _ => None,
         }
     }
@@ -63,7 +72,7 @@ impl Engine {
     /// click, form body, page script, inspector request or saved credentials.
     pub(super) fn reopen(self, value: &str) -> Option<String> {
         let url =
-            servo::address(value).or_else(|| url::Url::parse(value).ok().filter(net::valid))?;
+            profile_address(value).or_else(|| url::Url::parse(value).ok().filter(net::valid))?;
         Some(if self == Self::Native {
             url.to_string()
         } else {
@@ -87,7 +96,7 @@ impl Engine {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "servo-abi"))]
 mod tests {
     use super::*;
     use crate::{Browser, Language, Role};
@@ -181,4 +190,15 @@ mod tests {
         fs::remove_file(root.join(NAME)).unwrap();
         fs::remove_dir(&root).unwrap();
     }
+}
+
+#[cfg(all(test, not(feature = "servo-abi")))]
+#[test]
+fn native_delivery_never_selects_an_absent_profile_or_loses_saved_links() {
+    assert_eq!(Engine::parse("native"), Some(Engine::Native));
+    assert_eq!(Engine::parse("servo"), None);
+    assert_eq!(Engine::parse("servo-media"), None);
+    assert_eq!(super::saved_address("servo:https://example.org/a").as_deref(), Some("https://example.org/a"));
+    assert!(super::saved_address("servo:file:///tmp/a").is_none());
+    assert!(super::saved_address("servo:https://user:pass@example.org/").is_none());
 }

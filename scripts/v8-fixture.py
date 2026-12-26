@@ -192,6 +192,21 @@ def archive(output, cache, trace=False, vue=None, worker=False, static=False):
         print(f"x86-64 V8 {kind} · {len(closure)} shared objects · {output.stat().st_size} bytes")
 
 
+def native_worker(output, cache, builder):
+    """Link all code at build time and ship only a standalone ORBIMG."""
+    from v8_static import compile_worker
+
+    if output.suffix != ".orbimg" or output.exists():
+        raise ValueError("use a new .orbimg destination")
+    cache.mkdir(parents=True, exist_ok=True)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory).resolve()
+        image = compile_worker(root, cache, DOWNLOAD, FIXTURES, dom_header(), native=True)
+        subprocess.run([builder, "import", image, output], check=True)
+    subprocess.run([builder, "verify", output], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -200,11 +215,21 @@ def main():
     parser.add_argument("--vue", type=Path, metavar="vue.global.js",
                         help="include the browser DOM and the pinned Vue 3.5.13 app")
     version = parser.add_mutually_exclusive_group()
+    version.add_argument("--native-15", action="store_true",
+                         help="build a static V8 15.8 ORBIMG with direct script calls")
+    parser.add_argument("--import-using", type=Path, metavar="ORBITA_BUILD")
     version.add_argument("--worker-15", action="store_true",
                          help="build the private V8 15.8 worker with the static engine archive")
     version.add_argument("--worker", action="store_true",
                         help="build the private browser worker without any probe entry or Vue")
     args = parser.parse_args()
+    if args.native_15:
+        if args.trace or args.vue or not args.import_using:
+            parser.error("--native-15 requires --import-using and excludes test inputs")
+        native_worker(args.output, args.cache, args.import_using)
+        return
+    if args.import_using:
+        parser.error("--import-using requires --native-15")
     archive(args.output, args.cache, args.trace, args.vue, args.worker or args.worker_15,
             static=args.worker_15)
 

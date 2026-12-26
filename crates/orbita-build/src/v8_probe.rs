@@ -47,3 +47,40 @@ pub(super) fn archive(path: &Path) -> io::Result<Vec<u8>> {
     sent?;
     Ok(bytes)
 }
+
+/// The dedicated native worker has no loader, library archive or SDK host.
+/// This is a structural check only. The caller must trust the build input.
+pub(super) fn native(path: &Path) -> io::Result<Vec<u8>> {
+    let bytes = bounded(path, 128 << 20)?;
+    validate_native(&bytes)?;
+    Ok(bytes)
+}
+
+fn validate_native(bytes: &[u8]) -> io::Result<()> {
+    use orbita_compat::{Platform, native::image};
+    if image::read(bytes).is_ok_and(|program| program.platform() == Platform::Linux) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a static x86-64 V8 worker from v8-fixture.py --native-15",
+        ))
+    }
+}
+
+#[cfg(test)]
+mod native_tests {
+    use super::*;
+    use orbita_compat::native::image;
+
+    #[test]
+    fn only_a_complete_installed_linux_image_can_be_pinned_as_a_worker() {
+        let linux = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+        let windows = include_bytes!("../../orbita-compat/tests/examples/hello.exe");
+        let bytes = image::import(linux).unwrap();
+        validate_native(&bytes).unwrap();
+        assert!(validate_native(linux).is_err());
+        assert!(validate_native(&bytes[..bytes.len() - 1]).is_err());
+        assert!(validate_native(&image::import(windows).unwrap()).is_err());
+    }
+}

@@ -34,6 +34,7 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     /// A page may update attributes or listeners without changing any pixels.
+    #[cfg(any(test, feature = "servo-abi"))]
     pub(crate) fn invalidate_dom(&mut self) {
         self.timings = timings::Timings::default();
         self.source.clear();
@@ -43,6 +44,7 @@ impl Snapshot {
 
     /// Cache a renderer's inert DOM for this frame only. Scanning tags
     /// does not fetch styles, evaluate script or create native actions.
+    #[cfg(any(test, feature = "servo-abi"))]
     pub(crate) fn capture_dom(&mut self, read: impl FnOnce() -> Result<String, String>) {
         if !self.source.is_empty() || self.partial_source {
             return;

@@ -174,7 +174,9 @@ def application_env(parent, library, *, require_kernel_rng=False):
     return env
 
 
-def build(manifest, name, output):
+def build(manifest, name, output, *, native_browser=False):
+    if native_browser and (name != "browser" or manifest != (ROOT / "apps/browser/Cargo.toml").resolve()):
+        raise ValueError("--native-browser selects only the in-tree browser")
     compiler = resolve_compiler(os.environ, sys.platform)
     cache = ROOT / "target/orbita-std"
     cache.mkdir(parents=True, exist_ok=True)
@@ -205,6 +207,8 @@ def build(manifest, name, output):
                    "-Zbuild-std-features=compiler-builtins-mem", "--",
                    "-Crelocation-model=static", "-Cstrip=symbols", "-Clink-arg=-T" + str(PORT / "app.ld"),
                    "-Clink-arg=-eorb_main", *objects]
+        if native_browser:
+            command.insert(command.index("--"), "--no-default-features")
         if name == "v8-engine" and manifest == (ROOT / "apps/elf/Cargo.toml").resolve():
             command.insert(command.index("--"), "--features=v8-worker")
         if name in ("video", "browser", "explorer", "images"):
@@ -234,8 +238,10 @@ if __name__ == "__main__":
     parser.add_argument("manifest", type=Path)
     parser.add_argument("bin")
     parser.add_argument("output", type=Path)
+    parser.add_argument("--native-browser", action="store_true",
+                        help="omit the optional Servo ABI dependency from a native browser disk")
     args = parser.parse_args()
     try:
-        build(args.manifest.resolve(), args.bin, args.output)
+        build(args.manifest.resolve(), args.bin, args.output, native_browser=args.native_browser)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         parser.exit(1, f"Orbita Rust std: {error}\n")

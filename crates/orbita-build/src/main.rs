@@ -12,8 +12,8 @@
 //! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
-//! - `orbita-build pack-all --v8-browser WORKER.tgz` — desktop apps with a private V8 worker
-//! - `orbita-build pack-all --v8-probe WORKER.tgz` — isolated browser and V8 delivery
+//! - `orbita-build pack-all --v8-browser WORKER.orbimg|WORKER.tgz` — desktop apps with a private V8 worker
+//! - `orbita-build pack-all --v8-probe WORKER.orbimg|WORKER.tgz` — isolated browser and V8 delivery
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
 //! - `orbita-build pack-all --layout-smoke` — create a test-only layout descriptor image
 //! - `orbita-build pack-all --exit-smoke` — make a ring-3-only C/C++ termination test image
@@ -136,7 +136,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <verify FILE... | import FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.tgz|--v8-browser WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <verify FILE... | import FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|WORKER.tgz|--v8-browser WORKER.orbimg|WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -462,6 +462,17 @@ fn cmd_pack(dir: Option<&str>) {
 /// Cross-build an ordinary Cargo binary with the pinned upstream sysroot.
 /// A missing output subdirectory keeps the package in its fixture image only.
 fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, collected: &mut Vec<(String, Vec<u8>)>) {
+    pack_std_profile(dir, name, auto, output_subdir, collected, false);
+}
+
+fn pack_std_profile(
+    dir: &Path,
+    name: &str,
+    auto: bool,
+    output_subdir: Option<&str>,
+    collected: &mut Vec<(String, Vec<u8>)>,
+    native_browser: bool,
+) {
     if !c_port::valid_name(name) {
         eprintln!("pack-std: invalid package/binary name");
         std::process::exit(2);
@@ -474,8 +485,11 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
         eprintln!("pack-std: {message}");
         std::process::exit(1);
     });
-    let status = python.arg(root.join("scripts/build-std-app.py"))
-        .arg(dir.join("Cargo.toml")).arg(name).arg(&elf).status().expect("start Python for pack-std");
+    python.arg(root.join("scripts/build-std-app.py"));
+    if native_browser {
+        python.arg("--native-browser");
+    }
+    let status = python.arg(dir.join("Cargo.toml")).arg(name).arg(&elf).status().expect("start Python for pack-std");
     if !status.success() { std::process::exit(1); }
     pack_linked(name, &elf, auto, true, output_subdir, collected);
     fs::remove_file(elf).expect("remove intermediate ELF");
@@ -582,6 +596,13 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         }
     }
 
+    let native_worker = matches!(smoke, Some(Smoke::Browser(p) | Smoke::V8(p))
+        if p.extension().is_some_and(|ext| ext == "orbimg"));
+    if native_worker {
+        // This edition has no dependency on the dynamic ABI application.
+        candidates.retain(|dir| dir != &apps.join("elf"));
+    }
+
     let demos = root.join("examples/sdk-demos");
     for name in sdk_demos(smoke) {
         candidates.push(demos.join(name));
@@ -616,7 +637,11 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             // Neither the workspace benchmark nor the individual demo
             // binaries should overwrite the installed stock package directory.
             let separate = matches!(smoke, Some(Smoke::Workspaces)) || dir.starts_with(&demos);
-            pack_one_into(&dir, (!separate).then_some("orbita-pkg"), &mut packed_files);
+            if native_worker && dir == apps.join("browser") {
+                pack_std_profile(&dir, "browser", false, None, &mut packed_files, true);
+            } else {
+                pack_one_into(&dir, (!separate).then_some("orbita-pkg"), &mut packed_files);
+            }
             packed += 1;
         }
     }
@@ -643,22 +668,29 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             "orbita-ui-smoke-pkg.img"
         }
         Some(Smoke::Browser(path) | Smoke::V8(path)) => {
-            // The desktop variant retains the stock applications, including
-            // the ABI handler. Both variants leave the default disk alone.
-            let bytes = v8_probe::archive(path).unwrap_or_else(|error| {
+            let bytes = if native_worker {
+                v8_probe::native(path)
+            } else {
+                v8_probe::archive(path)
+            }.unwrap_or_else(|error| {
                 eprintln!("invalid worker: {error}");
                 std::process::exit(2);
             });
             let probe = matches!(smoke, Some(Smoke::V8(_)));
             if probe {
                 for app in ["browser", "terminal"] {
-                    pack_std(&apps.join(app), app, false, None, &mut packed_files);
+                    pack_std_profile(&apps.join(app), app, false, None, &mut packed_files,
+                                     native_worker && app == "browser");
                     packed += 1;
                 }
             }
-            pack_std(&apps.join("elf"), "v8-engine", false, None, &mut packed_files);
+            if native_worker {
+                packed_files.push(("v8-engine.orbimg".into(), bytes));
+            } else {
+                pack_std(&apps.join("elf"), "v8-engine", false, None, &mut packed_files);
+                packed_files.push(("v8.tgz".into(), bytes));
+            }
             packed += 1;
-            packed_files.push(("v8.tgz".into(), bytes));
             if probe { "orbita-v8-probe-pkg.img" } else { "orbita-v8-browser-pkg.img" }
         }
         Some(Smoke::Elf(archive)) => {
