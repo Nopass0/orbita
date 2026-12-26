@@ -9,6 +9,7 @@ mod engine;
 #[path = "../../images/src/formats.rs"]
 mod formats;
 mod html;
+mod html_scan;
 mod integrity;
 mod net;
 mod pictures;
@@ -1075,6 +1076,8 @@ fn main() {
     });
 }
 
+#[cfg(test)]
+mod html_profile;
 #[cfg(test)]
 mod interactive_tests;
 #[cfg(test)]

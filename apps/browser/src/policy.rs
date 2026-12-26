@@ -158,11 +158,7 @@ pub(crate) fn has_meta_policy(input: &str) -> bool {
         Span, Tokenizer,
         emitters::callback::{CallbackEmitter, CallbackEvent},
     };
-    if !input
-        .as_bytes()
-        .windows(10)
-        .any(|v| v.eq_ignore_ascii_case(b"http-equiv"))
-    {
+    if !crate::html_scan::might_have_policy(input) {
         return false;
     }
     let mut meta = false;
@@ -189,7 +185,7 @@ pub(crate) fn has_meta_policy(input: &str) -> bool {
         None
     });
     emitter.naively_switch_states(true);
-    Tokenizer::new_with_emitter(input, emitter).next().is_some()
+    Tokenizer::new_with_emitter(crate::html_scan::reader(input), emitter).next().is_some()
 }
 
 #[cfg(test)]

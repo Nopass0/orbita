@@ -209,6 +209,7 @@ dependencies = [
  "html5ever",
  "html5gum",
  "image",
+ "memchr",
  "orbita-sdk",
  "percent-encoding",
  "rcgen",

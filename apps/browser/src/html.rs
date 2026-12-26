@@ -1479,7 +1479,7 @@ pub(crate) fn inspect_html(input: &str, snapshot: &mut Snapshot, scripting: bool
         },
     );
     emitter.naively_switch_states(true);
-    let mut tokens = Tokenizer::new_with_emitter(input, emitter);
+    let mut tokens = Tokenizer::new_with_emitter(crate::html_scan::reader(input), emitter);
     while let Some(Ok(boundary)) = tokens.next() {
         match boundary {
             // html5gum assumes scripting is enabled. Restore Data after a

@@ -141,15 +141,7 @@ fn checked_sources(
     policy: &crate::policy::Policy,
 ) -> Option<Vec<(usize, Source)>> {
     let mut script_count = 0;
-    if input.len() > MAX_DOCUMENT
-        || !input.as_bytes().windows(3).any(|w| {
-            w.eq_ignore_ascii_case(b"<sc")
-                || w.eq_ignore_ascii_case(b"<in")
-                || w.eq_ignore_ascii_case(b"<se")
-                || w.eq_ignore_ascii_case(b"<te")
-                || (w[0].is_ascii_whitespace() && w[1..].eq_ignore_ascii_case(b"on"))
-        })
-    {
+    if input.len() > MAX_DOCUMENT || !crate::html_scan::might_have_scripts(input) {
         return None;
     }
     let mut scripts = Vec::new();
@@ -317,7 +309,7 @@ fn checked_sources(
         canceled.then_some(())
     });
     emitter.naively_switch_states(true);
-    let _ = Tokenizer::new_with_emitter(input, emitter).next();
+    let _ = Tokenizer::new_with_emitter(crate::html_scan::reader(input), emitter).next();
     scripts.extend(deferred);
     (!canceled && (handlers || !scripts.is_empty())).then_some(scripts)
 }
