@@ -18,6 +18,24 @@ use crate::{
 use alloc::vec::Vec;
 use core::ops::Range;
 
+/// Reserve space in the first fragment, without introducing a character
+/// into the entry used for search, copy or page scripts.
+fn alt_width(size: f32) -> f32 {
+    size * 1.24
+}
+
+fn alt_icon(ui: &mut Ui, rect: Rect, size: f32, ink: crate::Color) -> Rect {
+    let advance = alt_width(size).min(rect.w);
+    let area = Rect::new(rect.x, rect.y, advance, rect.h);
+    let side = (size * 0.92).min(advance).min(rect.h);
+    ui.icon(
+        crate::icons::Icon::IImage,
+        area.center_box(side, side),
+        ink.fade(0.82),
+    );
+    Rect::new(rect.x + advance, rect.y, rect.w - advance, rect.h)
+}
+
 pub(super) struct Fragment {
     pub span: usize,
     pub range: Range<usize>,
@@ -546,6 +564,11 @@ impl Layout {
                 ui.show_tooltip(&doc.links[target], r);
             }
         }
+        let r = if style.alt_text && f.range.start == 0 {
+            alt_icon(ui, r, f.text.size * scale, color)
+        } else {
+            r
+        };
         if style.underline {
             ui.p.rect(
                 Rect::new(r.x, r.bottom() - 2., r.w, 1.),
@@ -589,6 +612,91 @@ mod tests {
             .position(|e| d.tree.nodes[e.node].get("id") == id)
             .unwrap();
         l.boxes[i].bounds
+    }
+
+    #[test]
+    fn inline_image_links_wrap_with_distinct_targets_during_partial_delivery() {
+        let mut doc = Document::html(
+            r#"<style>img{max-width:100%;background-color:white}
+            p {margin:0} a {color:#067}</style>
+            <p><a href="/one"><img id="one" alt="Version"></a>
+            <a href="/two"><img id="two" alt="Supported Versions"></a>
+            <a href="/three"><img id="three" alt="Downloads"></a></p>"#,
+            true,
+        )
+        .unwrap();
+        let mut layout = Layout::default();
+        let mut fonts = Fonts::new();
+        let check = |doc: &Document, layout: &Layout| {
+            let first = by_id(doc, layout, "one");
+            let second = by_id(doc, layout, "two");
+            let third = by_id(doc, layout, "three");
+            assert!(first.right() + 6. <= second.x && second.right() + 6. <= third.x);
+            assert_eq!(first.y, third.y);
+            assert_ne!(first.w, 0.);
+        };
+        layout.reflow(&doc, &mut fonts, 900., 100).unwrap();
+        check(&doc, &layout);
+        let labels = doc
+            .spans
+            .iter()
+            .filter(|s| s.style.alt_text)
+            .map(|s| (s.content.as_str(), s.style.link))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                ("Version", Some(0)),
+                ("Supported Versions", Some(1)),
+                ("Downloads", Some(2))
+            ]
+        );
+        layout.reflow(&doc, &mut fonts, 235., 100).unwrap();
+        assert!(by_id(&doc, &layout, "one").bottom() <= by_id(&doc, &layout, "three").y);
+        for (id, w) in [("two", 91), ("three", 124), ("one", 87)] {
+            let key = doc
+                .tree
+                .nodes
+                .iter()
+                .find(|n| n.get("id") == id)
+                .unwrap()
+                .key;
+            doc.resize_media(key, (w, 24));
+            assert!(doc.prepare(doc.view).unwrap());
+            layout.invalidate(&doc);
+            layout.reflow(&doc, &mut fonts, 900., 100).unwrap();
+            check(&doc, &layout);
+            assert_eq!(by_id(&doc, &layout, id).w, w as f32);
+        }
+        assert!(doc.spans.iter().all(|span| !span.style.alt_text));
+    }
+
+    #[test]
+    fn alternate_text_remains_in_prose_and_explicit_image_boxes_keep_their_size() {
+        let doc = Document::html(
+            r#"<p>Before <img alt="東京"> after</p>
+            <p><img id="sized" style="display:block;width:81px;height:32px" alt="Test image"></p>
+            <img alt="">"#,
+            true,
+        )
+        .unwrap();
+        let mut layout = Layout::default();
+        layout.reflow(&doc, &mut Fonts::new(), 560., 100).unwrap();
+        let sized = by_id(&doc, &layout, "sized");
+        assert_eq!((sized.w, sized.h), (81., 32.));
+        let alt = doc.spans.iter().position(|s| s.content == "東京").unwrap();
+        assert!(doc.spans[alt].style.alt_text);
+        assert_eq!(doc.spans.iter().filter(|s| s.style.alt_text).count(), 2);
+        let fragment = |index| {
+            layout
+                .fragments
+                .iter()
+                .find(|f| f.span == index)
+                .unwrap()
+                .bounds
+        };
+        assert_eq!(fragment(alt - 1).y, fragment(alt + 1).y);
+        assert!(fragment(alt).w > alt_width(doc.spans[alt].style.text.size));
     }
 
     #[test]

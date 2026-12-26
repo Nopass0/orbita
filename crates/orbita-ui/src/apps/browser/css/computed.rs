@@ -42,6 +42,7 @@ pub(crate) struct Ink {
     pub target: usize,
     pub marker: Marker,
     pub symbol_font: bool,
+    pub alt_text: bool,
     pub symbol: Option<super::super::layout::symbols::Symbol>,
     pub border_box: bool,
 }
@@ -65,6 +66,7 @@ impl Default for Ink {
             target: 0,
             marker: Marker::default(),
             symbol_font: false,
+            alt_text: false,
             symbol: None,
             border_box: false,
         }
@@ -226,7 +228,8 @@ impl Computed {
         };
         let inline = matches!(
             tag,
-            "a" | "strong"
+            "a" | "img"
+                | "strong"
                 | "b"
                 | "span"
                 | "em"

@@ -34,7 +34,14 @@ impl<'a> Lines<'a> {
                 // missing private glyph would use a question mark's width.
                 alloc::vec![0., span.style.text.size * 1.25]
             } else {
-                fonts.caret_positions(&span.style.text, &span.content)
+                let mut offsets = fonts.caret_positions(&span.style.text, &span.content);
+                if span.style.alt_text {
+                    let advance = super::alt_width(span.style.text.size);
+                    for x in offsets.iter_mut().skip(1) {
+                        *x += advance;
+                    }
+                }
+                offsets
             };
             let mut first = 0;
             let mut min_content = 0_f32;

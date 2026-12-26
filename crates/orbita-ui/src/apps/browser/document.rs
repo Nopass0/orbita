@@ -436,6 +436,7 @@ impl Output<'_> {
         let mut stack = Vec::<Frame>::new();
         let mut root = 16.;
         let mut i = 0;
+        let mut image_row = (usize::MAX, None);
         let mut inline = Node::default();
         inline.tag = "span".into();
         while i <= t.nodes.len() {
@@ -507,13 +508,8 @@ impl Output<'_> {
                 i = n.end;
                 continue;
             }
-            if n.tag == "img" && !sizes.contains_key(&n.key) && !n.get("alt").is_empty() {
-                self.media.fallback(n.key);
-                self.text(parent, n.get("alt"), style.ink, false)?;
-                css.pop(vars);
-                i = n.end;
-                continue;
-            }
+            let fallback =
+                n.tag == "img" && !sizes.contains_key(&n.key) && !n.get("alt").is_empty();
             if i == 0 || n.tag == "body" {
                 kind = Kind::Box;
                 style.inline = false;
@@ -523,6 +519,56 @@ impl Output<'_> {
                 .boxes
                 .get(parent)
                 .is_some_and(|b| matches!(b.layout.display, Display::Flex | Display::Grid));
+            if n.tag == "img"
+                && style.inline
+                && !grouped
+                && style.decor.flow == Flow::Block
+                && let Some(owner) = self.boxes.get_mut(parent)
+            {
+                if image_row.0 != parent {
+                    image_row = (parent, intrinsic::image_row(t, owner.node));
+                    if image_row.1 == Some(true) {
+                        // A collapsed space between inline links belongs to
+                        // the row, outside either link's hit rectangle.
+                        use taffy::prelude::length;
+                        if owner.layout.gap.width == length(0.) {
+                            owner.layout.gap.width = length(owner.ink.text.size * 0.75);
+                        }
+                        if owner.layout.gap.height == length(0.) {
+                            owner.layout.gap.height = length(owner.ink.text.size * 0.35);
+                        }
+                    }
+                }
+                if image_row.1.is_some() {
+                    style.decor.flow = Flow::InlineBox;
+                }
+            }
+            if fallback {
+                self.media.fallback(n.key);
+                style.ink.alt_text = true;
+                // Honor explicit replacement geometry and keep image-only
+                // rows atomic while individual resources arrive.
+                if style.contents
+                    || (style.inline
+                        && !grouped
+                        && style.decor.flow == Flow::Block
+                        && style.layout.size.width.is_auto()
+                        && style.layout.size.height.is_auto())
+                {
+                    if let Some(Paint::Solid(bg)) = style.decor.fill {
+                        style.ink.background = Some(bg);
+                    }
+                    self.text(parent, n.get("alt"), style.ink, false)?;
+                    css.pop(vars);
+                    i = n.end;
+                    continue;
+                }
+                style.inline = false;
+                if !style.layout.size.height.is_auto() {
+                    style.decor.clip = true;
+                }
+                kind = Kind::Box;
+            }
             // A single glyph from an icon font participates in its text
             // run. A separate block here would force the label to a new line.
             if style.ink.symbol_font && n.end == i + 1 && style.layout.display == Display::Block {
@@ -607,7 +653,11 @@ impl Output<'_> {
             if n.tag == "xmp" {
                 self.text(element, &n.text, ink, true)?;
             }
-            if matches!(kind, Kind::Image | Kind::Video | Kind::Field) {
+            if fallback {
+                self.text(element, n.get("alt"), ink, false)?;
+                self.boxes[element].end = self.boxes.len();
+            }
+            if fallback || matches!(kind, Kind::Image | Kind::Video | Kind::Field) {
                 css.pop(vars);
                 i = n.end;
                 continue;

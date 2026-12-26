@@ -35,6 +35,32 @@ fn update(s: &mut Style, (w, h): (usize, usize), width: bool, ratio: bool) -> bo
     previous != (s.size.width, s.aspect_ratio)
 }
 
+/// Detect an inline run of replaced images, including links whose only
+/// content is an image. Whitespace separates items, and disappears at a
+/// wrap. A regular sentence keeps its text flow and exact alt text.
+pub(super) fn image_row(tree: &super::Tree, parent: usize) -> Option<bool> {
+    let (mut images, mut spaced, mut space) = (0, false, false);
+    for (count, i) in tree.children(parent).enumerate() {
+        if count >= 256 {
+            return None;
+        }
+        let node = &tree.nodes[i];
+        match node.tag.as_str() {
+            "#text" if node.text.bytes().all(|b| b.is_ascii_whitespace()) => {
+                space = images > 0;
+                continue;
+            }
+            "img" => (),
+            "a" if node.end == i + 2 && tree.nodes[i + 1].tag == "img" => (),
+            _ => return None,
+        }
+        images += 1;
+        spaced |= space;
+        space = false;
+    }
+    (images > 1).then_some(spaced)
+}
+
 impl Media {
     pub fn fallback(&mut self, key: u32) {
         self.by_key.insert(key, Slot::Fallback);

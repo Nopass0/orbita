@@ -154,6 +154,11 @@ impl Tab {
                     font.tracking *= factor;
                     font.line *= factor;
                     if font.size >= 6. && text.len() <= 256 {
+                        let r = if span.style.alt_text && f.range.start == 0 {
+                            super::alt_icon(ui, r, font.size, ink)
+                        } else {
+                            r
+                        };
                         ui.p.text(Vec2::new(r.x, r.y), &font, text, ink);
                     } else {
                         let line = r.center_box(r.w, (r.h * 0.43).clamp(0.8, 4.));
