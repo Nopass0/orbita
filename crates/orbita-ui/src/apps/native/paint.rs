@@ -98,7 +98,8 @@ fn animate(ui: &mut Ui, track: &mut Tween, on: bool, duration: f32, ease: Ease) 
 
 pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) -> Option<u64> {
     // Distinguish action changes between press and release on a live edit.
-    let binding = n.action.unwrap_or(0) | (n.double_action.unwrap_or(0) << 8);
+    let binding = n.action.unwrap_or(0) | (n.double_action.unwrap_or(0) << 8)
+        | (u64::from(n.frame_input) << 16);
     let key = crate::ui::id2(cx.id(&n.id), binding);
     let ui = &mut cx.ui;
     let mut bg = n.bg.map_or(Color::TRANSPARENT, |c| c.resolve(&ui.theme));
@@ -219,6 +220,18 @@ pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) ->
             (382. / pixels.w).min(238. / pixels.h).min(1.)
         };
         let card = bounds.scale_about(bounds.center(), scale);
+        if n.frame_input && cx.focused && ui.popup.is_none() && n.enabled
+            && !card.is_empty() && ui.interact(key, card).clicked
+        {
+            // Use the final animated, backend-limited card. Letterbox bars
+            // and row padding never generate input, including during resize.
+            let (w, h) = source.1.dimensions();
+            let x = (ui.mouse.x - card.x) * w as f32 / card.w;
+            let y = (ui.mouse.y - card.y) * h as f32 / card.h;
+            if (0.0..w as f32).contains(&x) && (0.0..h as f32).contains(&y) {
+                clicked = orbita_abi::view_action::frame_click(x as u16, y as u16);
+            }
+        }
         if n.enabled && let Some(code) = n.double_action {
             let response = ui.interact(key, card);
             if response.double_clicked { clicked = Some(code); }

@@ -77,6 +77,7 @@ struct Node {
     required: bool,
     action: Option<u64>,
     double_action: Option<u64>,
+    frame_input: bool,
     menu: Option<usize>,
     popup: bool,
     shortcut: Option<Key>,
@@ -117,7 +118,7 @@ impl Node {
     fn new(id: &str, tag: &'static str, row: Option<u32>) -> Self {
         Self {
             id: id.into(), tag, label: String::new(), english: None, bound: false, required: false,
-            action: None, double_action: None, shortcut: None, image: None, contain: false,
+            action: None, double_action: None, frame_input: false, shortcut: None, image: None, contain: false,
             menu: None, popup: false,
             alternate: None, copy_key: false, paste: false,
             meter: None,
@@ -167,20 +168,37 @@ fn unit(value: &str, suffix: &str, max: u16) -> Option<f32> {
 }
 
 impl NativeView {
+    // A dedicated frame view has no menu, labels or registered actions. A
+    // live design edit cannot turn a plain media view into an input surface.
+    fn enable_frame_input(nodes: &mut [Node], root: &Root) -> Option<()> {
+        let [node] = nodes else { return None };
+        if node.tag != "video" || !node.contain || node.hidden || node.filtered
+            || node.fixed_width.is_some() || node.padding != 0. || root.padding != 0.
+            || node.radius != 0. || node.in_menu() || node.action.is_some()
+            || node.double_action.is_some() || node.shortcut.is_some()
+        {
+            return None;
+        }
+        node.frame_input = true;
+        Some(())
+    }
+
     /// Validate the entire SDK packet before replacing a live window.
     pub fn parse(packet: &[u8]) -> Option<Self> {
         if packet.len() > 512 * 1024 { return None; }
-        let (mut data, fixed_size) = if let Some(data) = packet.strip_prefix(b"OV01") {
-            (data, false)
+        let (mut data, fixed_size, frame_input) = if let Some(data) = packet.strip_prefix(b"OV01") {
+            (data, false, false)
+        } else if let Some(data) = packet.strip_prefix(b"OV02\x02") {
+            (data, false, true)
         } else {
-            (packet.strip_prefix(b"OV02\x01")?, true)
+            (packet.strip_prefix(b"OV02\x01")?, true, false)
         };
         let title = string(&mut data)?;
         let layout = string(&mut data)?;
         let css = string(&mut data)?;
         if title.len() > 96 || layout.len() > 8192 || css.len() > 8192 { return None; }
         let (&count, rest) = data.split_first()?;
-        if count > 32 { return None; }
+        if count > 32 || (frame_input && (count != 0 || !rest.is_empty())) { return None; }
         data = rest;
         let mut actions: Vec<String> = Vec::with_capacity(count as usize);
         for _ in 0..count {
@@ -195,6 +213,7 @@ impl NativeView {
             resources.add_image(name, bytes)?;
         }
         let mut view = Self::build(title, resources)?;
+        if frame_input { Self::enable_frame_input(&mut view.nodes, &view.root)?; }
         view.fixed_size = fixed_size;
         Some(view)
     }
@@ -266,6 +285,8 @@ impl NativeView {
                 focused = Some(next);
             }
         }
+        if self.nodes.first().is_some_and(|n| n.frame_input)
+            && Self::enable_frame_input(&mut nodes, &root).is_none() { return false; }
         self.nodes = nodes;
         self.context.invalidate();
         self.root = root;

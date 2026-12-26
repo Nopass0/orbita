@@ -36,6 +36,37 @@ pub mod shell_actions;
 /// The low 32 bits are a one-based index. Zero high bits preserve ordinary
 /// buttons. A progress click carries its value plus one in the high bits.
 pub mod view_action {
+    /// An OV02 frame view receives source pixels, never screen coordinates.
+    /// The tag and zero low word keep these distinct from all OV01 actions.
+    pub fn frame_click(x: u16, y: u16) -> Option<u64> {
+        if x >= 1280 || y >= 720 { return None; }
+        Some(0x4600_0000_0000_0000 | u64::from(x) << 40 | u64::from(y) << 24)
+    }
+
+    /// Decode a click from a standalone opted-in frame view.
+    pub fn decode_frame_click(raw: u64) -> Option<(u16, u16)> {
+        let x = (raw >> 40) as u16;
+        let y = (raw >> 24) as u16;
+        (frame_click(x, y)? == raw).then_some((x, y))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn frame_words_have_no_overlap_with_actions_or_errors() {
+        for (x, y) in [(0, 0), (1279, 719), (14, 255), (256, 1)] {
+            let raw = frame_click(x, y).unwrap();
+            assert_eq!(decode_frame_click(raw), Some((x, y)));
+            assert_eq!(decode(raw), None);
+            assert_eq!(decode_frame_click(raw | 1), None);
+            assert_eq!(decode_frame_click(raw ^ (1 << 63)), None);
+        }
+        for raw in [0, 1, progress(2, 500).unwrap(), u64::MAX,
+            0x4600_0000_0000_0000 | (1280 << 40), 0x4600_0000_0000_0000 | (720 << 24)] {
+            assert_eq!(decode_frame_click(raw), None);
+        }
+        assert!(frame_click(1280, 0).is_none() && frame_click(0, 720).is_none());
+    }
+
     /// Encode a normalized progress click for a registered OV01 action.
     pub fn progress(index: u64, value: u16) -> Option<u64> {
         if !(1..=32).contains(&index) || value > 1000 { return None; }

@@ -33,16 +33,71 @@ fn packet(layout: &str, css: &str, actions: &[&str]) -> Vec<u8> {
 }
 
 fn frame(view: &mut NativeView, ui: &mut crate::ui::Ui, input: crate::FrameInput) {
+    focused_frame(view, ui, input, true);
+}
+
+fn focused_frame(view: &mut NativeView, ui: &mut crate::ui::Ui, input: crate::FrameInput, focused: bool) {
     ui.begin(&crate::FrameInput {
         width: 320, height: 140, scale: 1., ..input
     });
     let body = ui.screen();
     let mut sys = crate::system::NullSystem;
     view.draw(&mut AppCx {
-        ui, sys: &mut sys, focused: true, wid: 42,
+        ui, sys: &mut sys, focused, wid: 42,
         requests: &mut Vec::new(), settings: &mut Default::default(), stats: &Default::default(),
     }, body);
     ui.end();
+}
+
+#[test]
+fn frame_input_requires_an_explicit_unpadded_standalone_view() {
+    const VIDEO: &str = "<video id=\"media\">";
+    const CSS: &str = ":root { padding: 0px; gap: 0px; }\n#media { height: 140px; object-fit: contain; }";
+    let interactive = |layout: &str, css: &str, actions: &[&str]| {
+        let mut input = Vec::from(*b"OV02\x02");
+        input.extend_from_slice(&packet(layout, css, actions)[4..]);
+        NativeView::parse(&input)
+    };
+    let mut view = interactive(VIDEO, CSS, &[]).unwrap();
+    assert!(!view.fixed_size && view.nodes[0].frame_input);
+    for edit in [CSS.replace("contain", "cover"), CSS.replace("padding: 0px", "padding: 2px")] {
+        assert!(interactive(VIDEO, &edit, &[]).is_none());
+        assert!(!view.replace_design(VIDEO, &edit));
+    }
+    let extra = "<video id=\"media\">\n<p id=\"other\">Extra</p>";
+    assert!(interactive(extra, CSS, &[]).is_none());
+    assert!(!view.replace_design(extra, CSS));
+    assert!(interactive(VIDEO, CSS, &["player.tap"]).is_none());
+    assert!(interactive("<button id=\"other\">Extra</button>", "", &[]).is_none());
+    assert!(view.replace_design(VIDEO, CSS) && view.nodes[0].frame_input);
+    let mut old = NativeView::parse(&packet(VIDEO, CSS, &[])).unwrap();
+    assert!(old.replace_design(VIDEO, CSS) && !old.nodes[0].frame_input);
+    let mut ui = crate::ui::Ui::new();
+    ui.look.animations = false;
+    let mut click = |view: &mut NativeView, x, y, focused| {
+        for buttons in [0, 1, 0] {
+            focused_frame(view, &mut ui, crate::FrameInput {
+                mouse: Some(crate::Vec2::new(x, y)), buttons: crate::MouseButtons(buttons),
+                ..Default::default()
+            }, focused);
+        }
+        let mut mailbox = crate::view_updates::Mailbox::default();
+        mailbox.poll(true, || view.take_action());
+        assert!(view.events.is_empty());
+        mailbox.take(1)
+    };
+    assert_eq!(click(&mut view, 160., 70., true), None);
+    let picture = Arc::new(BitmapWallpaper::from_rgb24(80, 40, &[0; 80 * 40 * 3]).unwrap());
+    assert!(view.present_frame(picture.clone()) && old.present_frame(picture));
+    assert_eq!(click(&mut old, 160., 70., true), None);
+    assert_eq!(click(&mut view, 160., 70., false), None);
+    // 2:1 source in 320x140 view. The two 20px pillarboxes are inert.
+    for x in [0., 19., 300., 319.] { assert_eq!(click(&mut view, x, 75., true), None); }
+    for (x, y, px, py) in [(21., 1., 0, 0), (160., 70., 40, 20), (299., 139., 79, 39)] {
+        let raw = click(&mut view, x, y, true).unwrap();
+        assert_eq!(orbita_abi::view_action::decode_frame_click(raw), Some((px, py)));
+        assert!(orbita_abi::view_action::decode(raw).is_none());
+    }
 }
 
 #[test]

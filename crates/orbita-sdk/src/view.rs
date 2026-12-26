@@ -46,6 +46,48 @@ pub enum WaitEvent<'a> {
     Closed,
 }
 
+/// A window containing exactly one interactive video surface. Its only input
+/// is a left click on the displayed frame while the window owns focus.
+pub struct FrameView { _private: () }
+
+/// Input for a [`FrameView`]. Source coordinates are in the last image's
+/// unscaled RGB pixel grid, with (0, 0) in its upper left corner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameEvent {
+    /// A completed click on the displayed picture.
+    Click { x: u16, y: u16 },
+    /// No input arrived during the wait.
+    Idle,
+    /// The window was closed or the event was invalid.
+    Closed,
+}
+
+fn decode_frame_event(raw: u64) -> FrameEvent {
+    if raw == 0 { return FrameEvent::Idle; }
+    match orbita_abi::view_action::decode_frame_click(raw) {
+        Some((x, y)) => FrameEvent::Click { x, y },
+        None => FrameEvent::Closed,
+    }
+}
+
+impl FrameView {
+    /// Request an edge-to-edge `<video>` with `object-fit: contain`, no
+    /// padding, menus or actions. Older desktops reject this packet.
+    /// Present pictures using [`media::present`].
+    pub fn show(title: &str, layout: &str, css: &str) -> Option<Self> {
+        let mut packet = Vec::from(*b"OV02\x02");
+        for s in [title, layout, css] { field(&mut packet, s.as_bytes()); }
+        packet.push(0);
+        let ok = call(nr::VIEW_SHOW, packet.as_ptr() as u64, packet.len() as u64, 0, 0);
+        (ok == 0).then_some(Self { _private: () })
+    }
+
+    /// Wait for frame input. As for [`View::wait`], zero waits indefinitely.
+    pub fn wait(&self, timeout_ms: u32) -> FrameEvent {
+        decode_frame_event(wait_raw(timeout_ms))
+    }
+}
+
 /// Decode the raw [`nr::VIEW_WAIT`] return value against the registered actions.
 fn decode_wait<'a>(raw: u64, actions: &'a [&'a str]) -> WaitEvent<'a> {
     if raw == u64::MAX { return WaitEvent::Closed; }
@@ -108,6 +150,18 @@ fn wait_raw(timeout_ms: u32) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn frame_events_reject_ordinary_actions_and_reserved_values() {
+        use super::{FrameEvent, decode_frame_event, decode_wait, WaitEvent};
+        let raw = orbita_abi::view_action::frame_click(655, 158).unwrap();
+        assert_eq!(decode_frame_event(raw), FrameEvent::Click { x: 655, y: 158 });
+        assert!(matches!(decode_wait(raw, &["ok"]), WaitEvent::Closed));
+        assert_eq!(decode_frame_event(0), FrameEvent::Idle);
+        for word in [1, 2, orbita_abi::view_action::progress(2, 650).unwrap(), u64::MAX] {
+            assert_eq!(decode_frame_event(word), FrameEvent::Closed);
+        }
+    }
+
     #[test]
     fn field_lengths_count_utf8_bytes() {
         let mut data = alloc::vec::Vec::new();
