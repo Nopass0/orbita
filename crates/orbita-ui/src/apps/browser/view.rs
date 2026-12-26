@@ -413,11 +413,8 @@ impl Tab {
             ui.p.text_in(label, &text::BODY_MD, &msg, t.ink_muted, 0.5);
             return;
         }
-        if matches!(self.problem, Some(Problem::Binary))
-            && let Some(source) = &self.source
-            && let super::Media::Android(state) = source.kind
-        {
-            self.apk_card(cx, pane, scope, state, source.bytes.len());
+        if matches!(self.problem, Some(Problem::Binary)) && self.source.is_some() {
+            self.download_card(cx, pane, scope);
             return;
         }
         if let Some(error) = &self.problem {
@@ -445,15 +442,10 @@ impl Tab {
                 }
                 Problem::Transport(reason) => details.map_or(reason.as_str(), |d| d.title),
             };
-            let download = matches!(error, Problem::Binary) && self.source.is_some();
             let bounds = pane.center_box(pane.w, pane.h.min(158.));
             let (glyph, rest) = bounds.split_top(50.);
             ui.icon(
-                if download {
-                    Icon::IDownload
-                } else {
-                    details.map_or(Icon::ICompass, |d| d.icon)
-                },
+                details.map_or(Icon::ICompass, |d| d.icon),
                 glyph.center_box(36., 36.),
                 t.ink_muted,
             );
@@ -462,11 +454,7 @@ impl Tab {
             let (caption, rest) = rest.split_top(26.);
             let hint = details.map_or_else(|| self.url(), |d| d.hint);
             ui.p.text_in(caption, &text::BODY_SM, hint, t.ink_muted, 0.5);
-            let (name, glyph) = if download {
-                (lang.text("Сохранить", "Save file"), Icon::IDownload)
-            } else {
-                (lang.text("Повторить", "Retry"), Icon::IRefresh)
-            };
+            let (name, glyph) = (lang.text("Повторить", "Retry"), Icon::IRefresh);
             if rest.h >= 32.
                 && ui
                     .button(
@@ -479,11 +467,7 @@ impl Tab {
                     )
                     .clicked
             {
-                if download {
-                    self.save_notice(cx);
-                } else {
-                    self.load(cx.sys);
-                }
+                self.load(cx.sys);
             }
             return;
         }

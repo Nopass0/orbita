@@ -107,6 +107,9 @@ enum Media {
 }
 
 struct Source {
+    // The attested destination of the last explicit save belongs to this
+    // response only. Never reconstruct a path from the displayed remote name.
+    saved: Option<String>,
     archive: bool,
     kind: Media,
     charset: charset::Charset,
@@ -473,6 +476,7 @@ impl Tab {
             Default::default()
         };
         self.source = Some(Source {
+            saved: None,
             archive: bytes.starts_with(b"PK\x03\x04")
                 && (matches!(
                     content_type.as_str(),
@@ -859,6 +863,7 @@ impl Tab {
         // generated name prevents overwriting a previous download. Saving an
         // APK only writes its bytes, never opening the installer by itself.
         let path = save_download(sys, "Orbita", ext, &source.bytes)?;
+        source.saved = Some(path.clone());
         if let Media::Android(state) = &mut source.kind
             && let Some(saved) = download::Android::saved(&path)
         {

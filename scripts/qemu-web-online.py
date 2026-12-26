@@ -5,6 +5,7 @@ The default gate checks a public PyPI page, including the CSS, JS and images
 received by the guest. It does NOT claim JavaScript ran just because it arrived.
 Build the instrumented guest with --build, or supply its path via --efi.
 """
+import hashlib
 import ipaddress
 import json
 import os
@@ -18,10 +19,19 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-from gui_fixture import actions, arguments, gui, run
+from gui_fixture import actions, arguments, gui, run, touch
 from web_timings import REPLY, summary
 
 PYPI = "https://pypi.org/project/requests/"
+# Ten seconds of synthetic VP8 at 320x240, 30 fps, with no audio track.
+WHITE_WEBM = "https://cdn.jsdelivr.net/gh/web-platform-tests/wpt@master/media/white.webm"
+# Pin an inert download and its published digest (PyPI pip 25.3).
+# A new disk is created for each run. The wheel is never installed.
+WHEEL = ("https://files.pythonhosted.org/packages/44/3c/"
+         "d717024885424591d5376220b5e836c2d5293ce2011523c9de23ff7bf068/"
+         "pip-25.3-py3-none-any.whl")
+WHEEL_SIZE = 1778622
+WHEEL_SHA256 = "9655943313a94722b7774661c21049070f6bbb0a1516bf02f7c8d5d9201514cd"
 PUBLIC = ("pypi-camo.freetls.fastly.net", "cdn.jsdelivr.net", "analytics.python.org",
           "donate.python.org", "media.ethicalads.io", "files.pythonhosted.org")
 
@@ -66,6 +76,7 @@ def build(args, target, host):
 
 def open_browser(qmp, out, root, verifier, phone):
     log = root / "serial.log"
+    handset = None
     key, command, capture, _ = actions(qmp, out, root, verifier, "online")
     if phone:
         module = runpy.run_path(str(Path(__file__).with_name("qemu-mobile.py")))
@@ -83,19 +94,20 @@ def open_browser(qmp, out, root, verifier, phone):
         capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](log, 1)
-    return key
+    return key, handset
 
 
 def visit(qmp, out, root, verifier, args, host):
     serial = root / "serial.log"
-    key = open_browser(qmp, out, root, verifier, args.phone)
+    key, handset = open_browser(qmp, out, root, verifier, args.phone)
     for c in args.url:
         key(*{".": ("dot",), "-": ("minus",), "/": ("slash",),
-              ":": ("shift", "semicolon"), "_": ("shift", "minus")}.get(c, (c,)))
+              ":": ("shift", "semicolon"), "_": ("shift", "minus"), "@": ("shift", "2")}.get(c, (c,)))
     start = time.monotonic()
     key("ret")
     events = []
     first_style = None
+    download = None
     next_paint = .3
     previous = 0
     shots = iter([1, 4, 10, 20, 40, 80, 120])
@@ -113,6 +125,35 @@ def visit(qmp, out, root, verifier, args, host):
                 print(f"{elapsed:.2f}s {line}", flush=True)
                 events.append([round(elapsed, 3), line])
             previous = len(lines)
+        if args.download and download is None and any(
+                name == host and int(status) == 200 and int(size) == WHEEL_SIZE
+                for _, status, size, name, _ in REPLY.findall(log)):
+            # Network completion is logged inside the same update that
+            # installs the response. The key is consumed on the next frame.
+            # The periodic five-second GUI statistics are not a paint fence.
+            before = time.monotonic()
+            key("ctrl", "s")
+            _, _, _, persisted = actions(qmp, out, root, verifier, "saved")
+            content = persisted("Загрузки/Orbita-1.bin")
+            checked = time.monotonic()
+            digest = hashlib.sha256(content).hexdigest()
+            if digest != WHEEL_SHA256 or len(content) != WHEEL_SIZE:
+                raise RuntimeError("persisted content differs from PyPI's published digest")
+            download = dict(bytes=len(content), sha256=digest,
+                            save_verified_by_s=round(checked - before, 3),
+                            total_verified_by_s=round(checked - start, 3))
+            print("BROWSER_ONLINE_SAVED_PASS", download, flush=True)
+            # Give the post-save notice one presentation without charging
+            # screenshot latency to the disk or network measurements.
+            time.sleep(0.35)
+            qmp.call("screendump", filename=str(out / "online-saved.ppm"))
+            if handset:
+                handset.tap(240, 575)
+            else:
+                touch(qmp, 931, 668)
+            gui["wait_for_gui_cycles"](serial, 2)
+            qmp.call("screendump", filename=str(out / "online-folder.ppm"))
+            break
         if args.url == PYPI and first_style is None and elapsed >= next_paint:
             # Classify only a large patch of PyPI's real project masthead,
             # not the browser's own loading indicator. Bound disk overhead
@@ -136,15 +177,24 @@ def visit(qmp, out, root, verifier, args, host):
     replies = [(int(ticket), int(status), int(size), name, mime)
                for ticket, status, size, name, mime in REPLY.findall(log)]
     report = summary(log)
-    report.update(host=host, phone=args.phone, events=events, responses=replies,
-                  masthead_visible_by_s=first_style, observed_s=round(elapsed, 3))
+    report.update(host=host, phone=args.phone, events=events, responses=replies, download=download,
+                  masthead_visible_by_s=first_style,
+                  observed_s=round(time.monotonic() - start, 3))
     (out / "network.json").write_text(json.dumps(
         report,
         ensure_ascii=False, indent=2), encoding="utf-8")
     ok = [(name, mime) for _, status, size, name, mime in replies if 200 <= status < 300 and size]
-    if (host, "text/html") not in ok:
+    if args.download:
+        if download is None:
+            raise RuntimeError("pinned download did not finish")
+    elif args.webm:
+        if (host, "video/webm") not in ok:
+            raise RuntimeError("no WebM from the selected public origin")
+        print("BROWSER_ONLINE_WEBM_RECEIVED", flush=True)
+    elif (host, "text/html") not in ok:
         raise RuntimeError(f"no successful HTML from {host}, inspect the guest screen and log")
-    print(f"BROWSER_ONLINE_HTML_PASS {host}", flush=True)
+    else:
+        print(f"BROWSER_ONLINE_HTML_PASS {host}", flush=True)
     for ticket, item in report["requests"].items():
         if "effective_mbit_s" in item:
             print(f"#{ticket} {item['mime']} {item['transfer_bytes']} B "
@@ -170,11 +220,21 @@ def main():
     p.add_argument("--ca", type=Path, help="additional PEM issuer only for this temporary proxy guest")
     p.add_argument("--domain", action="append", default=[], help="additional public proxy destination")
     p.add_argument("--seconds", type=int, default=90)
-    p.add_argument("--url", default=PYPI)
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--url", default=PYPI)
+    target.add_argument("--webm", action="store_true", help="load the silent WPT VP8 test video")
+    target.add_argument("--download", action="store_true",
+                        help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if args.webm:
+        args.url = WHITE_WEBM
+    if args.download:
+        args.url = WHEEL
+        if not args.verifier.is_file():
+            p.error("build gui_workflow_disk before testing --download")
     if (args.proxy and not args.build) or ((args.ca or args.domain) and not args.proxy):
         p.error("--proxy requires --build and --ca/--domain require --proxy")
-    if not re.fullmatch(r"https://[a-z0-9.-]+(?:/[a-z0-9./_-]*)?", args.url) or len(args.url) > 150:
+    if not re.fullmatch(r"https://[a-z0-9.-]+(?:/[a-z0-9./_@-]*)?", args.url) or len(args.url) > 150:
         p.error("use a short, lowercase public HTTPS URL without credentials or query")
     host = domain(urlsplit(args.url).hostname)
     if not 1 <= args.seconds <= 600:

@@ -10,7 +10,7 @@ use crate::{
     tokens::text,
     ui::{ButtonKind, ButtonSize, id2},
 };
-use alloc::format;
+use alloc::{format, string::String};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Android {
@@ -58,20 +58,35 @@ impl Android {
     }
 }
 
+// A remote label is display-only. Do not show queries, directory names,
+// bidi overrides or misleading path separators in the download card.
+fn remote_label(url: &str) -> Option<&str> {
+    let label = url.split(['?', '#']).next()?.rsplit('/').next()?;
+    (!label.is_empty()
+        && label != "."
+        && label != ".."
+        && label.len() <= 255
+        && label
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_.+() ".contains(c)))
+    .then_some(label)
+}
+
 impl Tab {
-    pub(super) fn apk_card(
-        &mut self,
-        cx: &mut AppCx,
-        pane: Rect,
-        key: u64,
-        state: Android,
-        size: usize,
-    ) {
+    pub(super) fn download_card(&mut self, cx: &mut AppCx, pane: Rect, key: u64) {
+        let Some(source) = self.source.as_ref() else {
+            return;
+        };
+        let apk = match source.kind {
+            super::Media::Android(state) => Some(state),
+            _ => None,
+        };
+        let saved = source.saved.is_some();
+        let size = source.bytes.len();
         let ui = &mut *cx.ui;
         let style = ui.views.browser;
         let l = self.language;
         let t = ui.theme;
-        let saved = matches!(state, Android::Saved(_));
         let transition = ui.anim(
             id2(key, 0x71),
             if saved { 1. } else { 0. },
@@ -94,37 +109,68 @@ impl Tab {
             let ink = t.accent.mix(t.success, transition);
             ui.p.rect(surface, d * 0.34, Paint::Solid(ink.fade(0.13)));
             ui.icon_w(
-                if saved { Icon::ICheck } else { Icon::IArchive },
+                if saved {
+                    Icon::ICheck
+                } else if apk.is_some() || source.archive {
+                    Icon::IArchive
+                } else {
+                    Icon::IDownload
+                },
                 surface.inset(d * 0.23),
                 t.accent_text.mix(t.success, transition),
                 1.15,
             );
         }
         let (title, mut info) = labels.split_top(36.);
-        let caption = l.text("Приложение Android", "Android application");
+        let caption = if apk.is_some() {
+            l.text("Приложение Android", "Android application")
+        } else if saved {
+            l.text("Файл сохранён", "File saved")
+        } else {
+            l.text("Готово к сохранению", "Ready to save")
+        };
         let title_text = ui.p.ellipsize(&text::TITLE_MD, caption, title.w.max(1.));
         ui.p.text_in(title, &text::TITLE_MD, &title_text, t.ink, 0.5);
-        let label = match state {
-            Android::Incoming => self.url().split(['?', '#']).next().unwrap_or("").into(),
-            Android::Saved(index) => format!("Orbita-{index}.apk"),
+        let label = source
+            .saved
+            .as_deref()
+            .and_then(|path| path.rsplit('/').next())
+            .or_else(|| remote_label(self.url()))
+            .unwrap_or_else(|| {
+                if apk.is_some() {
+                    l.text("Файл APK", "APK file")
+                } else {
+                    l.text("Файл", "File")
+                }
+            });
+        let info_source: String = if apk.is_some() {
+            l.text("Подпись не проверена", "Signature not verified")
+                .into()
+        } else if saved {
+            l.text("Загрузки", "Downloads").into()
+        } else if let Some(origin) = orbita_web::Address::parse(self.url()) {
+            origin.host().into()
+        } else {
+            l.text("На устройстве", "On this device").into()
         };
         let status = format!(
             "{} {} · {}",
             size.div_ceil(1024),
             l.text("КиБ", "KiB"),
-            l.text("Подпись не проверена", "Signature not verified")
+            info_source
         );
         for part in style.download.iter() {
             let (line, tail) = info.split_top(23.);
             info = tail;
-            let caption = if part == 0 { &label } else { &status };
+            let caption = if part == 0 { label } else { &status };
             let clipped = ui.p.ellipsize(&text::BODY_SM, caption, line.w.max(1.));
             ui.p.text_in(line, &text::BODY_SM, &clipped, t.ink_muted, 0.5);
         }
-        let (action, icon) = if saved {
-            (l.text("Открыть карточку", "Review package"), Icon::IShield)
-        } else {
-            (l.text("Сохранить APK", "Save APK"), Icon::IDownload)
+        let (action, icon) = match (apk.is_some(), saved) {
+            (true, true) => (l.text("Открыть карточку", "Review package"), Icon::IShield),
+            (true, false) => (l.text("Сохранить APK", "Save APK"), Icon::IDownload),
+            (false, true) => (l.text("Открыть папку", "Open folder"), Icon::IFolder),
+            (false, false) => (l.text("Сохранить файл", "Save file"), Icon::IDownload),
         };
         let clicked = button.h >= 40.
             && ui
@@ -139,8 +185,11 @@ impl Tab {
                 .clicked;
         ui.pop_clip();
         if clicked {
-            if let Some(request) = state.request() {
+            if let Some(request) = apk.and_then(Android::request) {
                 cx.requests.push(request);
+            } else if saved && apk.is_none() {
+                cx.requests
+                    .push(Request::Open(AppKind::Files, Some(DOWNLOADS.into())));
             } else {
                 self.save_notice(cx);
             }
@@ -152,6 +201,53 @@ impl Tab {
 mod tests {
     use super::*;
     use crate::apps::browser::design::Design;
+    #[test]
+    fn only_a_safe_display_name_survives_from_the_remote_url() {
+        assert_eq!(
+            remote_label("https://files.example.org/a/a-25.3.whl?token=bad#tail"),
+            Some("a-25.3.whl")
+        );
+        assert_eq!(
+            remote_label("https://example.org/a/доклад.pdf#part"),
+            Some("доклад.pdf")
+        );
+        for path in [
+            "https://example.org/",
+            "../..",
+            "a\\file",
+            "%2fsecret",
+            "file\u{202e}txt",
+            "local\nname",
+        ] {
+            assert_eq!(remote_label(path), None);
+        }
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn a_saved_download_tracks_only_the_current_response() {
+        use crate::apps::browser::Problem;
+        use crate::system::DemoSystem;
+        use alloc::vec;
+        let mut sys = DemoSystem::boxed();
+        let mut tab = Tab::new(None, sys.as_mut());
+        tab.history[0] = "https://files.example.org/not-a-program.exe".into();
+        assert_eq!(
+            tab.accept(vec![5, 0, 2], "application/octet-stream"),
+            Err(Problem::Binary)
+        );
+        assert!(tab.source.as_ref().unwrap().saved.is_none());
+        let path = tab.save(sys.as_mut()).unwrap();
+        assert_eq!(path, format!("{DOWNLOADS}/Orbita-1.bin"));
+        assert_eq!(tab.source.as_ref().unwrap().saved.as_ref(), Some(&path));
+        assert_eq!(sys.read_file(&path).unwrap(), [5, 0, 2]);
+        assert_eq!(
+            tab.accept(vec![8, 1, 2], "application/octet-stream"),
+            Err(Problem::Binary)
+        );
+        assert!(tab.source.as_ref().unwrap().saved.is_none());
+    }
+
     const SAMPLE: &[u8] = include_bytes!("../../../../orbita-apk/tests/transit/Transit.apk");
     const HTML: &str = include_str!("../../../../../assets/apps/browser/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/browser/v1/style.css");

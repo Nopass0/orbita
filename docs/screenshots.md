@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-web-download"></a>
+
+### От веб-загрузки к сохранённому файлу
+
+[Два гостя с доступом к сети](browser-performance.md#файл-из-публичного-репозитория)
+скачали с `files.pythonhosted.org` одну и ту же сборку pip 25.3.
+После проверки файла на диске тест нажал «Открыть папку».
+
+| В браузере на ПК | Проводник на ПК |
+| --- | --- |
+| [![Завершённая загрузка и уведомление](media/orbita-dec26-69-download-pc.webp)](media/orbita-dec26-69-download-pc.webp) | [![Файл в папке загрузок ПК](media/orbita-dec26-69-download-pc-folder.webp)](media/orbita-dec26-69-download-pc-folder.webp) |
+
+| В браузере на телефоне | Проводник на телефоне |
+| --- | --- |
+| [![Сохранённый файл на телефоне](media/orbita-dec26-69-download-phone.webp)](media/orbita-dec26-69-download-phone.webp) | [![Файл в загрузках телефона](media/orbita-dec26-69-download-phone-folder.webp)](media/orbita-dec26-69-download-phone-folder.webp) |
+
 <a id="dec26-apk-content"></a>
 
 ### Фотография и видео в гостевой системе
