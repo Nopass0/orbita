@@ -4,6 +4,7 @@ mod boxes;
 mod flow;
 mod position;
 mod preview;
+pub(super) mod symbols;
 use super::{
     Problem,
     document::{Document, Kind},
@@ -389,17 +390,21 @@ impl Layout {
                 if d.border_visible {
                     let [top, right, bottom, left] = geo.border.map(|v| v * transform.scale);
                     let ink = d.border.or(item.ink.color).unwrap_or(t.stroke_subtle);
-                    if top == right && top == left && top == bottom {
+                    let colors = d.border_colors(ink);
+                    if top == right && top == left && top == bottom && colors == [colors[0]; 4] {
                         if top > 0. {
-                            ui.p.stroke_rect(r, radius, top, ink);
+                            ui.p.stroke_rect(r, radius, top, colors[0]);
                         }
                     } else {
-                        for edge in [
+                        for (edge, ink) in [
                             Rect::new(r.x, r.y, r.w, top),
                             Rect::new(r.right() - right, r.y, right, r.h),
                             Rect::new(r.x, r.bottom() - bottom, r.w, bottom),
                             Rect::new(r.x, r.y, left, r.h),
-                        ] {
+                        ]
+                        .into_iter()
+                        .zip(colors)
+                        {
                             if !edge.is_empty() {
                                 ui.p.rect(edge, 0., Paint::Solid(ink));
                             }
@@ -540,7 +545,7 @@ impl Layout {
         text.tracking *= scale;
         if let Some(symbol) = style.symbol {
             let size = text.size.min(r.h);
-            ui.icon(symbol, r.center_box(size, size), color);
+            symbol.paint(ui, r.center_box(size, size), color);
         } else {
             ui.p.text(
                 Vec2::new(r.x, r.y),

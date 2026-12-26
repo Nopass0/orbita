@@ -144,7 +144,10 @@ impl<'a> Lines<'a> {
                         newline = true;
                         break;
                     }
-                    if !span.style.nowrap && x + offsets[end + 1] - offsets[start] > width {
+                    // Taffy rounds the left and right edges independently.
+                    // Keep the last glyph on its measured line across that
+                    // subpixel rounding, including adjacent icon runs.
+                    if !span.style.nowrap && x + offsets[end + 1] - offsets[start] > width + 0.99 {
                         if let Some(cut) = space {
                             (end, next) = cut;
                         } else if x > 0. {

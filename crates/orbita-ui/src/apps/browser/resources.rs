@@ -12,6 +12,7 @@ mod pictures;
 mod responses;
 mod scripts;
 use responses::{Body, Reply};
+mod shared_images;
 mod sheets;
 pub(super) mod source;
 mod sources;
@@ -31,6 +32,7 @@ use crate::{
 use alloc::{
     collections::{BTreeMap, VecDeque},
     string::String,
+    sync::Arc,
     vec::Vec,
 };
 use base64ct::{Base64, Encoding};
@@ -151,11 +153,14 @@ const MAX_VIDEO: usize = 4 * 1024 * 1024;
 // A hidden tab retains its charge until navigation or close.
 static PIXELS: AtomicUsize = AtomicUsize::new(0);
 
+struct PixelCharge(usize);
+
+#[derive(Clone)]
 pub(super) struct Picture {
     pub image: Thumbnail,
     motion: Option<Animation>,
     started: Option<f64>,
-    pixels: usize,
+    charge: Arc<PixelCharge>,
 }
 
 impl Picture {
@@ -194,7 +199,7 @@ impl Picture {
             image,
             motion,
             started: None,
-            pixels,
+            charge: Arc::new(PixelCharge(pixels)),
         })
     }
     pub fn dimensions(&self) -> (usize, usize) {
@@ -217,9 +222,9 @@ impl Picture {
     }
 }
 
-impl Drop for Picture {
+impl Drop for PixelCharge {
     fn drop(&mut self) {
-        PIXELS.fetch_sub(self.pixels, Ordering::Relaxed);
+        PIXELS.fetch_sub(self.0, Ordering::Relaxed);
     }
 }
 
@@ -988,6 +993,7 @@ impl Resources {
         }
         if req.role == Role::Image {
             self.image_event(&req, (0, 0));
+            self.fail_followers(&req);
         }
         if matches!(req.role, Role::Movie | Role::Part)
             && self.images.len() < REQUESTS
@@ -1035,16 +1041,7 @@ impl Resources {
     }
 
     fn budget(&self) -> usize {
-        let used = self
-            .surfaces
-            .values()
-            .map(|s| match s {
-                Surface::Picture(p) => p.pixels,
-                _ => 0,
-            })
-            .chain(self.posters.values().map(|p| p.pixels))
-            .chain(self.backgrounds.images.values().map(|p| p.pixels))
-            .sum();
+        let used = self.decoded_pixels();
         PAGE_PIXELS
             .saturating_sub(used)
             .min(ALL_PIXELS.saturating_sub(PIXELS.load(Ordering::Relaxed)))
@@ -1399,17 +1396,10 @@ impl Resources {
             }
         }
         while self.loading.len() + self.verifying.len() < PARALLEL {
-            if self.decode.is_some()
-                && self.queue.front().is_some_and(|q| {
-                    matches!(q.role, Role::Image | Role::Poster | Role::Background)
-                })
-            {
-                break;
-            }
-            let Some(mut request) = self.queue.pop_front() else {
+            let Some(mut request) = self.next_dispatch() else {
                 break;
             };
-            if !self.current(doc, &request) {
+            if !self.current(doc, &request) || self.reuse_picture(doc, &request) {
                 continue;
             }
             if self.used >= TOTAL {

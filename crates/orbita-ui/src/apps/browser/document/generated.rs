@@ -96,14 +96,18 @@ fn content(node: &Node, mut raw: &str) -> Option<String> {
 /// Private-use codepoints have no universal meaning. Resolve them only
 /// when the computed family is Font Awesome. Use the system icon palette
 /// so a web page cannot install a font into the shell or draw outside its run.
-fn pictogram(text: &str) -> Option<crate::icons::Icon> {
+fn pictogram(text: &str) -> Option<super::super::layout::symbols::Symbol> {
+    use super::super::layout::symbols::Symbol;
     use crate::icons::Icon::*;
     let mut chars = text.chars();
     let ch = chars.next()?;
     if chars.next().is_some() {
         return None;
     }
-    Some(match ch as u32 {
+    Some(Symbol::Native(match ch as u32 {
+        0xf0e0 => return Some(Symbol::Mail),
+        0xf0c9 => return Some(Symbol::Menu),
+        0xf071 => return Some(Symbol::Warning),
         0xf002 => ISearch,
         0xf004 => IHeart,
         0xf005 => IStar,
@@ -112,7 +116,7 @@ fn pictogram(text: &str) -> Option<crate::icons::Icon> {
         0xf00d | 0xf057 | 0xf05e => IClose,
         0xf015 => IHome,
         0xf019 | 0xf358 => IDownload,
-        0xf022 | 0xf0c9 | 0xf03a => IList,
+        0xf022 | 0xf03a => IList,
         0xf023 => ILock,
         0xf024 => IFlag,
         0xf02d => IBook,
@@ -122,7 +126,7 @@ fn pictogram(text: &str) -> Option<crate::icons::Icon> {
         0xf054 => IChevR,
         0xf055 | 0xf067 => IPlus,
         0xf056 | 0xf068 => IMinus,
-        0xf05a | 0xf06a | 0xf071 => IInfo,
+        0xf05a | 0xf06a => IInfo,
         0xf06e => IEye,
         0xf073 | 0xf133 => ICalendar,
         0xf077 => IChevU,
@@ -139,7 +143,7 @@ fn pictogram(text: &str) -> Option<crate::icons::Icon> {
         0xf1da => IHistory,
         0xf3ed | 0xf577 => IShield,
         _ => return None,
-    })
+    }))
 }
 
 impl Output<'_> {
@@ -251,10 +255,42 @@ mod tests {
             b:before {content:"\f002"}
             </style><p><i></i>Search</p><b></b>"#, true).unwrap();
         assert_eq!(d.spans.len(), 3);
-        assert_eq!(d.spans[0].style.symbol, Some(crate::icons::Icon::ISearch));
+        assert_eq!(
+            d.spans[0].style.symbol,
+            Some(crate::apps::browser::layout::symbols::Symbol::Native(
+                crate::icons::Icon::ISearch
+            ))
+        );
         assert_eq!(d.spans[1].content, "Search");
         assert!(d.spans[1].break_before.is_none());
         assert_eq!(d.spans[2].style.symbol, None);
+    }
+
+    #[test]
+    fn alternate_glyphs_and_a_single_colored_edge_use_css_values() {
+        use crate::Color;
+        use crate::apps::browser::layout::symbols::Symbol;
+        use taffy::prelude::BoxSizing;
+        let doc = Document::html(
+            r#"<style>html{box-sizing:border-box}*{box-sizing:inherit}
+            span{font-family:"Font Awesome 7 Free"} span:before{content:"\f0e0"}
+            a{display:block;border:2px solid transparent;border-bottom-color:#006dad}
+            </style><a><span></span> Mail</a>"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(doc.spans[0].style.symbol, Some(Symbol::Mail));
+        let button = doc
+            .boxes
+            .iter()
+            .find(|b| doc.tree.nodes[b.node].tag == "a")
+            .unwrap();
+        assert_eq!(button.layout.box_sizing, BoxSizing::BorderBox);
+        let default = button.decor.border.unwrap();
+        assert_eq!(
+            button.decor.border_colors(default),
+            [default, default, Color::rgb_hex(0x006dad), default]
+        );
     }
 
     #[test]

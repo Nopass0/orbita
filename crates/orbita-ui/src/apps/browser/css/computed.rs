@@ -42,7 +42,8 @@ pub(crate) struct Ink {
     pub target: usize,
     pub marker: Marker,
     pub symbol_font: bool,
-    pub symbol: Option<crate::icons::Icon>,
+    pub symbol: Option<super::super::layout::symbols::Symbol>,
+    pub border_box: bool,
 }
 
 impl Default for Ink {
@@ -65,6 +66,7 @@ impl Default for Ink {
             marker: Marker::default(),
             symbol_font: false,
             symbol: None,
+            border_box: false,
         }
     }
 }
@@ -97,6 +99,9 @@ pub(crate) struct Decoration {
     pub generated: u8,
     pub border: Option<Color>,
     pub border_visible: bool,
+    // Pack the four overrides as RGBA8 rather than four optional float colors.
+    pub(in crate::apps::browser) edge_colors: [u32; 4],
+    pub(in crate::apps::browser) edges: u8,
     pub radius: f32,
     pub round: f32,
     pub shadow: Option<Shadow>,
@@ -202,6 +207,7 @@ impl Computed {
         let tag = n.tag.as_str();
         let mut ink = parent;
         ink.target = index;
+        ink.border_box = false;
         ink.marker = match tag {
             "ol" => Marker::Decimal,
             "ul" | "menu" => Marker::Disc,
@@ -542,7 +548,27 @@ impl Computed {
                     0.
                 };
             }
-            "border-color" => set!(d.border, color(raw).map(Some)),
+            "border-color" => {
+                if let Some(c) = color(raw) {
+                    d.border = Some(c);
+                    d.edges = 0;
+                } else if let Some(colors) = edges(raw, color) {
+                    for (index, c) in [colors.top, colors.right, colors.bottom, colors.left]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        d.set_edge(index, c);
+                    }
+                }
+            }
+            "border-top-color"
+            | "border-right-color"
+            | "border-bottom-color"
+            | "border-left-color" => {
+                if let Some(c) = color(raw) {
+                    d.set_edge(Decoration::edge_index(key), c);
+                }
+            }
             "border-width" => set!(s.border, edges(raw, |v| u.length(v))),
             "border-style" => d.border_visible = !matches!(raw, "none" | "hidden"),
             "border" | "border-top" | "border-bottom" | "border-left" | "border-right" => {
@@ -555,12 +581,17 @@ impl Computed {
                             if let Some(n) = u.pixels(value) {
                                 w = n.clamp(0., 256.);
                             } else if let Some(c) = color(value) {
-                                d.border = Some(c);
+                                if key == "border" {
+                                    d.border = Some(c);
+                                } else {
+                                    d.set_edge(Decoration::edge_index(key), c);
+                                }
                             }
                         }
                     }
                 }
                 if key == "border" {
+                    d.edges = 0;
                     s.border = length(w);
                     d.border_visible = w > 0.;
                 } else {
@@ -583,7 +614,13 @@ impl Computed {
                 }
             }
             "box-sizing" => {
-                s.box_sizing = if raw == "border-box" {
+                text.border_box = match raw {
+                    "border-box" => true,
+                    "inherit" => parent.border_box,
+                    "content-box" | "initial" | "unset" => false,
+                    _ => return,
+                };
+                s.box_sizing = if text.border_box {
                     BoxSizing::BorderBox
                 } else {
                     BoxSizing::ContentBox
@@ -746,6 +783,30 @@ impl Computed {
 }
 
 impl Decoration {
+    fn edge_index(name: &str) -> usize {
+        match name.split('-').nth(1) {
+            Some("top") => 0,
+            Some("right") => 1,
+            Some("bottom") => 2,
+            _ => 3,
+        }
+    }
+
+    fn set_edge(&mut self, index: usize, color: Color) {
+        self.edges |= 1 << index;
+        self.edge_colors[index] = color.to_bgra_u32().rotate_left(8);
+    }
+
+    pub fn border_colors(&self, default: Color) -> [Color; 4] {
+        core::array::from_fn(|i| {
+            if self.edges & (1 << i) == 0 {
+                default
+            } else {
+                Color::hex(self.edge_colors[i])
+            }
+        })
+    }
+
     fn shift(&mut self, index: usize, value: &str, u: Units) {
         if let Some(amount) = ratio(value) {
             self.relative[index] += amount;
