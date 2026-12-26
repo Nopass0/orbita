@@ -370,6 +370,22 @@ impl SystemPort for KernelPort {
         thumbnails::schedule("java", || Some(task), |task| Some(task.run()))
     }
 
+    fn compat_review(&mut self, path: &str) -> Result<orbita_compat::Review, orbita_compat::Error> {
+        // SAFETY: only the GUI thread reads the volume during presentation.
+        orbita_compat::storage::review(unsafe { &*self.k.fs }, path)
+    }
+
+    fn compat_catalog(&mut self) -> Result<Vec<String>, orbita_compat::Error> {
+        // SAFETY: no volume borrow escapes the foreground list operation.
+        orbita_compat::storage::catalog(unsafe { &*self.k.fs })
+    }
+
+    fn compat_apply(&mut self, change: &orbita_compat::Portable) -> Result<(), orbita_compat::Error> {
+        // SAFETY: the GUI exclusively owns this volume. Revalidation and
+        // the single file change finish before control returns to the UI.
+        orbita_compat::storage::apply(unsafe { &mut *self.k.fs }, change)
+    }
+
     fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
         // SAFETY: this GUI-thread borrow only produces an owned local snapshot.
         orbita_compat::storage::snapshot(unsafe { &*self.k.fs }, path, &[])

@@ -265,6 +265,15 @@ impl SystemPort for Services {
     ) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
         self.local.java_task(cwd, line)
     }
+    fn compat_review(&mut self, path: &str) -> Result<orbita_compat::Review, orbita_compat::Error> {
+        self.local.compat_review(path)
+    }
+    fn compat_catalog(&mut self) -> Result<Vec<String>, orbita_compat::Error> {
+        self.local.compat_catalog()
+    }
+    fn compat_apply(&mut self, change: &orbita_compat::Portable) -> Result<(), orbita_compat::Error> {
+        self.local.compat_apply(change)
+    }
     fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
         self.local.compat_snapshot(path)
     }

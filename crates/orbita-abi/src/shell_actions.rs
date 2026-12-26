@@ -478,6 +478,10 @@ pub const COMPAT_FACTS: [&str; 4] = ["format", "size", "memory", "interfaces"];
 /// outside the current review or synthesize a user's decision.
 pub const COMPAT_REVIEW: [&str; 2] = ["back", "run"];
 
+/// Manage opens an independent confirmation. Only the foreground user
+/// can accept or cancel the immutable file operation on the next page.
+pub const COMPAT_PORTABLE: [&str; 3] = ["manage", "cancel", "confirm"];
+
 /// Optional text export and return to argument editing. Done stays reachable.
 pub const COMPAT_OUTPUT: [&str; 3] = ["copy", "done", "edit"];
 
@@ -540,6 +544,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "android-message" => &ANDROID_MESSAGE,
         "compat-facts" => &COMPAT_FACTS,
         "compat-review" => &COMPAT_REVIEW,
+        "compat-portable" => &COMPAT_PORTABLE,
         "compat-output" => &COMPAT_OUTPUT,
         "compat-dialog" => &COMPAT_DIALOG,
         "compat-wizard" => &COMPAT_WIZARD,

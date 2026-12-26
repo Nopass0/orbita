@@ -20,6 +20,8 @@ pub(crate) struct Design {
     pub(super) message: Order<2>,
     pub(super) compat_facts: Order<4>,
     pub(super) compat_review: Order<2>,
+    pub(super) compat_portable: Order<3>,
+    pub(super) portable_width: f32,
     pub(super) compat_output: Order<3>,
     pub(super) compat_dialog: Order<2>,
     pub(super) compat_wizard: Order<3>,
@@ -90,6 +92,16 @@ impl Design {
                 sdk::COMPAT_REVIEW,
                 &sdk::COMPAT_REVIEW,
             )?,
+            compat_portable: h.nav_or_default(
+                "compat-portable",
+                sdk::COMPAT_PORTABLE,
+                &sdk::COMPAT_PORTABLE,
+            )?,
+            portable_width: if c.has("--portable-action-width") {
+                c.px("--portable-action-width", 128, 200)?
+            } else {
+                158.
+            },
             compat_output: h.nav_or_default("compat-output", sdk::COMPAT_OUTPUT, &["done"])?,
             compat_wizard: h.nav_or_default(
                 "compat-wizard",
@@ -257,6 +269,32 @@ mod tests {
         let prior = Design::parse(&prior, CSS).unwrap();
         assert!(!prior.tabs.contains(2));
         assert_eq!(prior.compat_review.iter().count(), 2);
+    }
+
+    #[test]
+    fn portable_confirmation_is_required_and_cannot_execute_a_program() {
+        let (prefix, rest) = HTML.split_once("<nav id=\"compat-portable\">").unwrap();
+        let (controls, tail) = rest.split_once("</nav>").unwrap();
+        for action in ["cancel", "confirm", "manage"] {
+            assert!(sdk::allows("compat-portable", action));
+            let missing = controls.replace(
+                &alloc::format!("<button data-action=\"{action}\"></button>"),
+                "",
+            );
+            assert!(Design::parse(&HTML.replace(controls, &missing), CSS).is_err());
+        }
+        for action in ["run", "install", "delete", "auto"] {
+            assert!(!sdk::allows("compat-portable", action));
+        }
+        assert!(!sdk::allows("compat-review", "confirm"));
+        let fallback = Design::parse(
+            &(String::from(prefix) + tail),
+            &CSS.replace("--portable-action-width: 158px;", ""),
+        )
+        .unwrap();
+        assert_eq!(fallback.portable_width, 158.);
+        assert_eq!(fallback.compat_portable.iter().count(), 3);
+        assert!(Design::parse(HTML, &CSS.replace("158px", "80px")).is_err());
     }
 
     #[test]

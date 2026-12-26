@@ -69,6 +69,7 @@ pub(in crate::apps::packages) enum Reviewed {
     Binary {
         task: Task,
         info: Info,
+        portable: Option<alloc::sync::Arc<orbita_compat::Portable>>,
         arguments: Box<Arguments>,
     },
     Java {
@@ -105,6 +106,7 @@ pub(in crate::apps::packages) enum Panel {
     Read(String),
     Checking(Inspection),
     Review(Reviewed),
+    Confirm(Reviewed),
     Running(Invocation),
     Prompt(Box<Prompt>),
     Done(output::Transcript),
@@ -135,7 +137,7 @@ impl Reviewed {
         }
     }
 
-    fn title(&self) -> &'static str {
+    pub(super) fn title(&self) -> &'static str {
         match self {
             Self::Binary { info, .. } => info.platform.title(),
             Self::Java { info, .. } => match info.format {
@@ -192,6 +194,7 @@ impl Reviewed {
                 task,
                 info,
                 arguments,
+                ..
             } => {
                 let task = task.with_arguments(arguments.values()?).ok()?;
                 if info.requires_window() {
@@ -224,6 +227,11 @@ impl Panel {
             | Self::Review(Reviewed::Java { .. })
             | Self::Failed(Fault::Java(_)) => "JVM",
             Self::Running(job) if matches!(job.work, Worker::Java(_)) => "JVM",
+            Self::Review(Reviewed::Binary { info, .. })
+            | Self::Confirm(Reviewed::Binary { info, .. }) => match info.platform {
+                orbita_compat::Platform::Linux => "Linux",
+                orbita_compat::Platform::Windows => "Windows",
+            },
             Self::Prompt(_) => "Windows",
             Self::Done(_) | Self::Failed(Fault::Installer) => "Orbita",
             _ => "x86-64",
@@ -263,11 +271,11 @@ impl Panel {
                 name,
             }));
         }
-        let task = sys.compat_snapshot(path).map_err(Fault::Binary)?;
-        let info = task.inspect().map_err(Fault::Binary)?;
+        let reviewed = sys.compat_review(path).map_err(Fault::Binary)?;
         Ok(Self::Review(Reviewed::Binary {
-            task,
-            info,
+            task: reviewed.task,
+            info: reviewed.info,
+            portable: reviewed.portable,
             arguments: Default::default(),
         }))
     }

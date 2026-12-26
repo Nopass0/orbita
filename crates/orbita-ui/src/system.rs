@@ -429,6 +429,19 @@ pub trait SystemPort {
     {
         ThumbnailRequest::Ready(Some(task.run_inline()))
     }
+    /// Check an immutable image. External ports that only provide
+    /// snapshots can execute it but cannot authorize a file change.
+    fn compat_review(&mut self, path: &str) -> Result<orbita_compat::Review, orbita_compat::Error> {
+        orbita_compat::Review::inspect(self.compat_snapshot(path)?)
+    }
+    /// Return personal portable-program basenames. No program executes.
+    fn compat_catalog(&mut self) -> Result<Vec<String>, orbita_compat::Error> {
+        Ok(Vec::new())
+    }
+    /// The foreground owner must confirm the exact installation or removal.
+    fn compat_apply(&mut self, _change: &orbita_compat::Portable) -> Result<(), orbita_compat::Error> {
+        Err(orbita_compat::Error::Storage)
+    }
     /// Capture a local ELF or EXE for interactive review. No code runs.
     fn compat_snapshot(&mut self, _path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
         Err(orbita_compat::Error::Storage)
@@ -781,6 +794,15 @@ mod shell_port {
         }
         fn java_task(&mut self, cwd: &str, line: &str) -> Option<Result<orbita_jvm::Task, orbita_jvm::Error>> {
             orbita_shell::interactive_java(&self.fs, cwd, line)
+        }
+        fn compat_review(&mut self, path: &str) -> Result<orbita_compat::Review, orbita_compat::Error> {
+            orbita_compat::storage::review(&self.fs, path)
+        }
+        fn compat_catalog(&mut self) -> Result<Vec<String>, orbita_compat::Error> {
+            orbita_compat::storage::catalog(&self.fs)
+        }
+        fn compat_apply(&mut self, change: &orbita_compat::Portable) -> Result<(), orbita_compat::Error> {
+            orbita_compat::storage::apply(&mut self.fs, change)
         }
         fn compat_snapshot(&mut self, path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
             orbita_compat::storage::snapshot(&self.fs, path, &[])

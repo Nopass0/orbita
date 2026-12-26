@@ -1,5 +1,8 @@
-//! Copy a literal profile-local ELF or PE without handing the interpreter
+//! Pin a literal profile-local ELF or PE without handing the interpreter
 //! any filesystem, process, output-redirection or privilege capability.
+mod portable;
+pub use portable::{DIRECTORY, MAX_INSTALLED, MAX_TOTAL, apply, catalog, review};
+
 use super::{Error, MAX_FILE, MAX_INPUT, Result, Task};
 use alloc::{string::String, vec::Vec};
 use orbita_fs::MemoryVolume;
@@ -7,8 +10,19 @@ use orbita_fs::MemoryVolume;
 /// Build one immutable invocation. No directory component or final path
 /// may be a symlink. The source belongs to the selected user profile.
 pub fn snapshot(fs: &MemoryVolume, path: &str, args: &[String]) -> Result<Task> {
-    let data = read(fs, path, MAX_FILE)?;
-    Task::new(path.rsplit('/').next().ok_or(Error::Storage)?, data, args)
+    // The pinned version is immutable. Filesystem writes detach it so
+    // reviewing and launching do not each copy up to one MiB on the UI thread.
+    let size = literal(fs, path, MAX_FILE)?.len();
+    let data = fs.file_version(path).map_err(|_| Error::Storage)?;
+    if data.len() != size {
+        return Err(Error::Changed);
+    }
+    Task::from_snapshot(
+        path.rsplit('/').next().ok_or(Error::Storage)?,
+        data,
+        None,
+        args,
+    )
 }
 
 /// Feed a copied regular file into stdin. The name of this file is never
@@ -24,7 +38,7 @@ pub fn with_input(fs: &MemoryVolume, task: Task, path: &str) -> Result<Task> {
     task.with_input(name, read(fs, path, MAX_INPUT)?)
 }
 
-fn read(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Vec<u8>> {
+fn literal<'a>(fs: &'a MemoryVolume, path: &str, limit: usize) -> Result<&'a [u8]> {
     if !super::user_path(path) {
         return Err(Error::Storage);
     }
@@ -49,6 +63,11 @@ fn read(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Vec<u8>> {
     if bytes.len() as u64 != meta.size_bytes {
         return Err(Error::Storage);
     }
+    Ok(bytes)
+}
+
+fn read(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Vec<u8>> {
+    let bytes = literal(fs, path, limit)?;
     let mut data = Vec::new();
     data.try_reserve_exact(bytes.len())
         .map_err(|_| Error::Limit)?;

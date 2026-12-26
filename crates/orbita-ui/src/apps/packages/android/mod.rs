@@ -113,6 +113,8 @@ enum Event {
     Catalog,
     PcList,
     RunConsole,
+    ManageConsole,
+    ApplyConsole,
     AnswerConsole(orbita_compat::DialogAnswer),
     CopyConsole,
     EditConsole,
@@ -199,7 +201,11 @@ impl Android {
                 self.page,
                 Page::Running { .. }
                     | Page::TextShare(_)
-                    | Page::Console(compat::Panel::Running(_) | compat::Panel::Prompt(_))
+                    | Page::Console(
+                        compat::Panel::Running(_)
+                            | compat::Panel::Prompt(_)
+                            | compat::Panel::Confirm(_)
+                    )
                     | Page::Hidden
             )
             && self.route(path, sys)
@@ -278,6 +284,17 @@ impl Android {
     }
 
     fn downloads(&mut self, sys: &mut dyn SystemPort, mut items: Vec<Entry>, pc: bool) {
+        if pc && let Ok(names) = sys.compat_catalog() {
+            for name in names {
+                if let Some(path) = orbita_compat::Portable::installed_path(&name) {
+                    items.push(Entry {
+                        name,
+                        path,
+                        installed: true,
+                    });
+                }
+            }
+        }
         let installed = items.len();
         for dir in ["/home/user/Загрузки", "/home/user/Downloads", "/home/user"] {
             let Ok(names) = sys.list_dir(dir) else {
@@ -632,6 +649,26 @@ impl Android {
                     self.armed_at = f64::INFINITY;
                 }
             }
+            Event::ManageConsole if cx.focused && cx.ui.now >= self.armed_at => {
+                if let Page::Console(compat::Panel::Review(program)) = &self.page
+                    && program.change().is_some()
+                {
+                    self.set(Page::Console(compat::Panel::Confirm(program.clone())));
+                    self.armed_at = cx.ui.now + 0.45;
+                    cx.ui.focus = None;
+                    cx.ui.hide_keyboard = true;
+                }
+            }
+            Event::ApplyConsole if cx.focused && cx.ui.now >= self.armed_at => {
+                if let Page::Console(panel) = &self.page
+                    && let Some(result) = panel.apply(cx)
+                {
+                    match result {
+                        Ok(()) => self.downloads(cx.sys, Vec::new(), true),
+                        Err(error) => self.set(Page::Console(compat::Panel::unavailable(error))),
+                    }
+                }
+            }
             Event::RunConsole if cx.ui.now >= self.armed_at => {
                 if let Page::Console(compat::Panel::Review(program)) = &self.page
                     && let Some(next) = program.start()
@@ -687,6 +724,11 @@ impl Android {
             }
             Event::Back => match &mut self.page {
                 Page::Catalog(_) | Page::PcList(_) => self.set(Page::Hidden),
+                Page::Console(compat::Panel::Confirm(program)) => {
+                    let previous = program.clone();
+                    self.set(Page::Console(compat::Panel::Review(previous)));
+                    self.armed_at = cx.ui.now + 0.42;
+                }
                 Page::Console(_) => self.downloads(cx.sys, Vec::new(), true),
                 Page::Review { deleting, .. } if *deleting => {
                     *deleting = false;
@@ -846,6 +888,8 @@ impl Android {
                 .map(|event| match event {
                     compat::Action::Back => Event::Back,
                     compat::Action::Run => Event::RunConsole,
+                    compat::Action::Manage => Event::ManageConsole,
+                    compat::Action::Apply => Event::ApplyConsole,
                     compat::Action::Answer(choice) => Event::AnswerConsole(choice),
                     compat::Action::Copy => Event::CopyConsole,
                     compat::Action::Edit => Event::EditConsole,

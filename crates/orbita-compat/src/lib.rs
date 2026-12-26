@@ -14,10 +14,62 @@ mod memory;
 mod platform;
 #[cfg(feature = "storage")]
 pub mod storage;
+
+/// A program inspected by the trusted UI before the user chooses an action.
+/// Only `storage::review` can attach a file operation to this snapshot.
+pub struct Review {
+    /// A bounded program without any file handles or paths.
+    pub task: Task,
+    /// Facts about the bytes that produced this program.
+    pub info: Info,
+    /// Optional foreground action. This receipt never enters the interpreter.
+    pub portable: Option<Arc<Portable>>,
+}
+impl Review {
+    /// Inspect an immutable task without granting permission to save it.
+    pub fn inspect(task: Task) -> Result<Self> {
+        let info = task.inspect()?;
+        Ok(Self {
+            task,
+            info,
+            portable: None,
+        })
+    }
+}
+
+/// Host-only permission to create or remove one private program. Fields
+/// are deliberately private. The name is chosen from the selected basename
+/// and the format from the validated bytes, never from executable metadata.
+pub struct Portable {
+    target: String,
+    remove: bool,
+    #[cfg(feature = "storage")]
+    selected: Destination,
+    #[cfg(feature = "storage")]
+    bytes: Arc<Vec<u8>>,
+}
+impl Portable {
+    /// Exact path as shown on the confirmation sheet.
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+    /// Resolve one validated candidate in the current profile.
+    pub fn installed_path(name: &str) -> Option<String> {
+        (candidate(name) && input_name(name)).then(|| alloc::format!("{PORTABLE_DIR}/{name}"))
+    }
+    /// True only for a review from the installed-program directory.
+    pub fn removing(&self) -> bool {
+        self.remove
+    }
+}
+
 pub mod wizard;
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
+
+/// Personal directory for reviewed single-file applications.
+pub const PORTABLE_DIR: &str = "/home/user/Portable";
 
 /// Maximum length of one immutable executable snapshot.
 pub const MAX_FILE: usize = 1024 * 1024;
@@ -78,6 +130,10 @@ impl Platform {
 pub enum Error {
     /// The selected file or a directory component is unavailable.
     Storage,
+    /// A personal copy already occupies the requested name.
+    Installed,
+    /// The selected file or user session changed before confirmation.
+    Changed,
     /// A resource bound would be exceeded.
     Limit,
     /// Invalid size, contents, path or argument count.
@@ -136,6 +192,14 @@ impl Error {
             Self::Storage => (
                 "Выберите файл в домашней папке",
                 "Choose a local file in your home",
+            ),
+            Self::Installed => (
+                "Копия с таким именем уже есть",
+                "A copy with this name already exists",
+            ),
+            Self::Changed => (
+                "Файл или профиль изменился. Откройте заново",
+                "File or profile changed. Open it again",
             ),
             Self::Limit => (
                 "Превышен лимит размера или памяти",

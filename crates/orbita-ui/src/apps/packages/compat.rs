@@ -4,6 +4,7 @@
 mod arguments;
 mod launch;
 mod output;
+mod portable;
 mod prompt;
 mod wizard;
 use super::*;
@@ -14,6 +15,8 @@ use orbita_compat::Output;
 pub(super) enum Action {
     Back,
     Run,
+    Manage,
+    Apply,
     Answer(orbita_compat::DialogAnswer),
     Copy,
     Edit,
@@ -33,7 +36,8 @@ fn review(
     scroll: &mut f32,
     program: &mut Reviewed,
     sequence: u64,
-) -> bool {
+    armed: bool,
+) -> Option<Action> {
     let t = cx.ui.theme;
     let s = cx.ui.views.packages;
     let l = cx.settings.language;
@@ -69,28 +73,32 @@ fn review(
         s.radius,
         Paint::linear(136., s.sheet(t).mix(t.accent, 0.10), s.sheet(t)),
     );
+    let (body, action) = portable::manage(cx, card, program, sequence, armed);
+    let show_icon = body.w > 220.;
     let icon = Rect::new(card.x + 14., card.center().y - s.icon * 0.5, s.icon, s.icon);
-    cx.ui.p.rect(
-        icon,
-        s.radius.min(s.icon * 0.32),
-        Paint::linear(157., t.accent.fade(0.22), t.accent.fade(0.08)),
-    );
-    cx.ui.icon_w(
-        if dialog {
-            Icon::IDisplay
-        } else {
-            Icon::ITerminal
-        },
-        icon.inset(s.icon * 0.22),
-        t.accent_text,
-        1.12,
-    );
-    let heading = Rect::new(
-        icon.right() + 12.,
-        card.center().y - 25.,
-        card.right() - icon.right() - 24.,
-        27.,
-    );
+    if show_icon {
+        cx.ui.p.rect(
+            icon,
+            s.radius.min(s.icon * 0.32),
+            Paint::linear(157., t.accent.fade(0.22), t.accent.fade(0.08)),
+        );
+        cx.ui.icon_w(
+            if dialog {
+                Icon::IDisplay
+            } else {
+                Icon::ITerminal
+            },
+            icon.inset(s.icon * 0.22),
+            t.accent_text,
+            1.12,
+        );
+    }
+    let left = if show_icon {
+        icon.right() + 12.
+    } else {
+        body.x + 12.
+    };
+    let heading = Rect::new(left, body.center().y - 25., body.right() - left - 12., 27.);
     line(cx.ui, heading, &text::TITLE_MD, program.name(), t.ink, 0.);
     line(
         cx.ui,
@@ -154,7 +162,7 @@ fn review(
         t.ink_muted,
         0.,
     );
-    program.arguments().values().is_some()
+    action
 }
 
 impl Panel {
@@ -175,7 +183,15 @@ impl Panel {
         let busy = checking || matches!(self, Self::Running(_));
         let mut valid = true;
         match self {
-            Self::Review(program) => valid = review(cx, content, scroll, program, sequence),
+            Self::Review(program) => {
+                if let Some(action) = review(cx, content, scroll, program, sequence, armed) {
+                    return Some(action);
+                }
+                valid = program.arguments().values().is_some()
+            }
+            Self::Confirm(program) => {
+                return portable::confirm(cx, r, scroll, program, sequence, armed);
+            }
             Self::Prompt(job) => return job.draw(cx, r, scroll, sequence, armed),
             Self::Done(output) => return output.ui(cx, content, controls, scroll, sequence),
             Self::Read(_) | Self::Checking(_) | Self::Running(_) | Self::Failed(_) => {
@@ -189,7 +205,7 @@ impl Panel {
                         cx.ui,
                         caption,
                         &text::TITLE_MD,
-                        l.text("Запуск недоступен", "Cannot run"),
+                        l.text("Действие недоступно", "Action unavailable"),
                         t.ink,
                         0.5,
                     );

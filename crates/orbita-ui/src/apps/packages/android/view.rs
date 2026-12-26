@@ -124,7 +124,8 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
         } => l.text("Приложение", "Installed app"),
         Page::Console(compat::Panel::Prompt(_)) => l.text("Окно программы", "Application window"),
         Page::Console(compat::Panel::Done(_)) => l.text("Результат", "Result"),
-        Page::Console(_) => l.text("Консоль", "Console"),
+        Page::Console(compat::Panel::Confirm(_)) => l.text("Подтверждение", "Confirmation"),
+        Page::Console(_) => l.text("Программа", "Program"),
         Page::Metadata { .. } => l.text("Состав APK", "APK contents"),
         Page::Failed(_) => l.text("Проверка APK", "APK review"),
         _ => l.text("Установка", "Installation"),
@@ -332,10 +333,10 @@ pub(super) fn list(
     let mut event = None;
     for (index, entry) in entries.iter().enumerate() {
         if previous != Some(entry.installed) {
-            let label = if pc {
-                l.text("Консольные программы", "Console programs")
-            } else if entry.installed {
+            let label = if entry.installed {
                 l.text("Установлены в этом профиле", "Installed in this profile")
+            } else if pc {
+                l.text("Файлы программ", "Program files")
             } else {
                 l.text("Файлы APK", "APK files")
             };
@@ -381,10 +382,37 @@ pub(super) fn list(
                 t.accent_text
             },
         );
+        let origin = if pc && entry.installed {
+            // Catalog entries are constrained by the runtime and are
+            // checked again from the selected bytes before execution.
+            entry.name.rsplit_once('.').map(|(_, ext)| {
+                if ext.eq_ignore_ascii_case("exe") {
+                    "Windows"
+                } else {
+                    "Linux"
+                }
+            })
+        } else {
+            None
+        };
+        let badge_width = if let Some(title) = origin {
+            let width = if title == "Windows" { 84. } else { 58. };
+            let badge = Rect::new(row.right() - 38. - width, row.center().y - 13., width, 26.);
+            let tint = if title == "Windows" {
+                t.accent_text
+            } else {
+                t.success
+            };
+            cx.ui.p.rect(badge, 13., Paint::Solid(tint.fade(0.10)));
+            text_line(cx.ui, badge, &text::BODY_SM, title, tint, 0.5);
+            width + 4.
+        } else {
+            0.
+        };
         let first = Rect::new(
             at.right() + 12.,
             row.center().y - 21.,
-            row.right() - at.right() - 51.,
+            row.right() - at.right() - 51. - badge_width,
             22.,
         );
         text_line(cx.ui, first, &text::TITLE_SM, &entry.name, t.ink, 0.);

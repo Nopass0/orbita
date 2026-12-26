@@ -4,6 +4,7 @@ mod drops;
 mod keys;
 mod links;
 mod phone;
+mod portable;
 mod visibility_tests;
 use crate::{FrameInput, apps::App, shell::Desktop, system::DemoSystem};
 
