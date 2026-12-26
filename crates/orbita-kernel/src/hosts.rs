@@ -207,14 +207,17 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         let mut out = self.net_stack.summary();
         if let Some(nic) = self.live_nic.as_ref() {
             let address = nic.address();
+            let (vendor, device) = nic.pci_id();
             let stats = nic.stats();
             let _ = write!(out,
-                "\ndriver={} pci={:02x}:{:02x}.{} mac={} carrier={} speed_mbps={} dhcp={} arp_entries={}",
-                nic.label(), address.bus, address.device, address.function,
+                "\ndriver={} pci={:02x}:{:02x}.{} pci_id={vendor:04x}:{device:04x}",
+                nic.label(), address.bus, address.device, address.function);
+            let _ = write!(out,
+                "\nmac={} carrier={} speed_mbps={}\ndhcp={} arp_entries={}",
                 orbita_net::MacAddress::new(nic.mac()).text(), nic.link_up(),
                 nic.speed_mbps(), self.net_stack.dhcp_bound, self.net_stack.arp.len());
             let _ = write!(out,
-                "\nrx_frames={} rx_bytes={} rx_dropped={} tx_frames={} tx_bytes={} tx_backpressure={}",
+                "\nrx_frames={} rx_bytes={} rx_dropped={}\ntx_frames={} tx_bytes={} tx_backpressure={}",
                 stats.rx_frames, stats.rx_bytes, stats.rx_dropped, stats.tx_frames,
                 stats.tx_bytes, stats.tx_backpressure);
             for interface in &self.net_stack.interfaces {
