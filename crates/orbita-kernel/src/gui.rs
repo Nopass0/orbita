@@ -242,6 +242,11 @@ impl SystemPort for KernelPort {
         self.devices.camera_frame(owner)
     }
 
+    #[cfg(feature = "test-kit")]
+    fn inspect_usb_hci(&mut self, instance: u64) -> bool {
+        crate::usb::inspect_hci(instance)
+    }
+
     fn mobile_action(&mut self, ms: u64, action: orbita_mobile::Action) -> bool {
         self.devices.submit(ms, action)
     }

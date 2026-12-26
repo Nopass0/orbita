@@ -1,6 +1,9 @@
 //! Root devices and HID children of USB 2.0 hubs. EP0 uses control transfers, HID uses one
 //! outstanding interrupt transfer per interface. Bulk staging buffers are
 //! 64 KiB aligned so no Normal TRB crosses a 64 KiB DMA boundary.
+#[cfg(feature = "test-kit")]
+mod bluetooth;
+
 use super::{
     Input, Result,
     controller::{Dma, Event, Host, Ring},
@@ -193,6 +196,8 @@ pub(super) struct Device {
     data: Dma,
     write: Write,
     pipes: Vec<Pipe>,
+    #[cfg(feature = "test-kit")]
+    bluetooth: Option<bluetooth::Adapter>,
 }
 
 impl Device {
@@ -204,6 +209,10 @@ impl Device {
             " slot={} speed={} {:04x}:{:04x}",
             self.slot, self.speed, self.vendor, self.product
         );
+        #[cfg(feature = "test-kit")]
+        if let Some(bt) = &self.bluetooth {
+            bt.describe(out);
+        }
         for p in &self.pipes {
             if p.endpoint.dci & 1 == 1 {
                 let _ = write!(
@@ -281,6 +290,8 @@ impl Device {
             write: Write::default(),
             control: Ring::new(wide)?,
             pipes: Vec::new(),
+            #[cfg(feature = "test-kit")]
+            bluetooth: None,
         };
         device.slot = host.enable(port, &device._output)?;
         if let Err(error) = device.setup(host, probe) {
@@ -468,6 +479,16 @@ impl Device {
                 });
             }
             probe.configuration(&data, &candidates, crate::LIVE_USB, self.route);
+            #[cfg(feature = "test-kit")]
+            if self.route.direct()
+                && candidates.is_empty()
+                && let Some(endpoints) =
+                    orbita_hw::bluetooth::usb::Endpoints::parse(&desc, &data, self.speed)
+            {
+                self.setup_hci(host, endpoints, value)?;
+                probe.bound(0);
+                return Ok(());
+            }
             if !candidates.is_empty() {
                 selected = Some((value, candidates));
                 break;
@@ -648,6 +669,11 @@ impl Device {
     }
 
     pub fn poll(&mut self, event: Event, input: &mut Input) {
+        #[cfg(feature = "test-kit")]
+        if let Some(bt) = &mut self.bluetooth {
+            bt.poll(event, &mut self.blocked);
+            return;
+        }
         if let Some(pipe) = self
             .pipes
             .iter_mut()
@@ -674,6 +700,11 @@ impl Device {
     }
 
     pub fn rearm(&mut self, host: &Host, input: &mut Input, time: f64) {
+        #[cfg(feature = "test-kit")]
+        if self.bluetooth.is_some() {
+            self.service_hci(host, (time * 1000.) as u64);
+            return;
+        }
         for pipe in self
             .pipes
             .iter_mut()

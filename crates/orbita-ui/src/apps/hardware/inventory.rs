@@ -78,6 +78,8 @@ pub(super) struct Entry {
     pub detail: String,
     pub source: &'static str,
     pub search: String,
+    /// Ephemeral USB generation and query permission from the driver.
+    pub hci: Option<(u64, bool)>,
 }
 
 fn clean(s: &str) -> String {
@@ -153,6 +155,7 @@ impl Inventory {
             detail,
             source,
             search,
+            hci: None,
         });
     }
 

@@ -354,6 +354,19 @@ pub(crate) fn poll(time: f64) -> Input {
     input
 }
 
+/// Queue a read-only HCI inspection for one still-attached USB generation.
+/// Never issue USB traffic from this foreground UI call.
+#[cfg(feature = "test-kit")]
+pub(crate) fn inspect_hci(generation: u64) -> bool {
+    let Some(mut state) = USB.try_lock() else { return false; };
+    for bus in &mut state.buses {
+        if bus.devices.iter_mut().any(|device| device.inspect_hci(&bus.host, generation)) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Count issued IDs, including any subsequently detached storage.
 #[cfg(feature = "live-usb")]
 pub(crate) fn disks() -> usize {

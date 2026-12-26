@@ -101,7 +101,15 @@ impl Hardware {
         self.active = self
             .active
             .and_then(|index| self.data.entries.get(index))
-            .and_then(|entry| fresh.entries.iter().position(|next| next == entry));
+            .and_then(|entry| {
+                fresh.entries.iter().position(|next| {
+                    next == entry
+                        || entry
+                            .hci
+                            .zip(next.hci)
+                            .is_some_and(|((a, _), (b, _))| a == b)
+                })
+            });
         self.closing = None;
         self.data = fresh;
         self.filtered = self.data.visible(self.group, &self.search.text);

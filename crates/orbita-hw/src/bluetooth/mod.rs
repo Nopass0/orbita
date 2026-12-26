@@ -5,3 +5,4 @@ pub mod hci;
 
 #[cfg(any(test, feature = "bluetooth-lab"))]
 pub mod lab;
+pub mod usb;

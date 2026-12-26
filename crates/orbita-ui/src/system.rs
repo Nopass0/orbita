@@ -315,6 +315,10 @@ pub trait SystemPort {
     /// Advance the nonblocking device controller at a monotonic timestamp.
     /// Missing capabilities are absent even on the portrait desktop.
     fn devices(&mut self, _ms: u64) -> orbita_mobile::Devices { Default::default() }
+    /// The device inspector can request two local information fields.
+    /// Only an explicit click on the active USB generation may call this.
+    #[cfg(feature = "test-kit")]
+    fn inspect_usb_hci(&mut self, _instance: u64) -> bool { false }
     /// Request one image for a visible camera view. A platform without
     /// a named camera source reports it as unavailable.
     fn camera_frame(&mut self, _owner: u64) -> orbita_mobile::camera::Capture {

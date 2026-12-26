@@ -133,6 +133,13 @@ impl Probe {
         }
     }
 
+    /// A separate transport bound this interface after descriptor checks.
+    pub fn bound(&mut self, number: u8) {
+        if let Some(function) = self.functions.iter_mut().find(|f| f.number == number) {
+            function.issue = None;
+        }
+    }
+
     /// Retain the last failed step, for example an unsuccessful boot fallback.
     pub fn reject(&mut self, number: u8, reason: Rejection) {
         if let Some(function) = self.functions.iter_mut().find(|f| f.number == number) {

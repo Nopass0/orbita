@@ -187,7 +187,15 @@ impl Hardware {
                 .data
                 .entries
                 .get(i)
-                .map(|r| inventory::lines(&r.detail, max_chars).count() as f32 * 19. + 14.)
+                .map(|r| {
+                    inventory::lines(&r.detail, max_chars).count() as f32 * 19.
+                        + 14.
+                        + if matches!(r.hci, Some((_, true))) {
+                            44.
+                        } else {
+                            0.
+                        }
+                })
                 .unwrap_or(0.);
             (fraction, height * fraction)
         };
@@ -232,7 +240,12 @@ impl Hardware {
                 break;
             }
             let id = id2(cx.id("hardware-entry"), index as u64);
-            let response = cx.ui.interact(id, card);
+            let target = if matches!(entry.hci, Some((_, true))) {
+                Rect::new(card.x, card.y, card.w, d.row)
+            } else {
+                card
+            };
+            let response = cx.ui.interact(id, target);
             if response.clicked {
                 selected = if expanded { None } else { Some(index) };
             }
@@ -293,6 +306,40 @@ impl Hardware {
                     line.y += 19.;
                 }
                 cx.ui.p.pop_clip();
+                if expanded
+                    && progress >= 1.
+                    && card.w >= 128.
+                    && let Some((instance, true)) = entry.hci
+                {
+                    let area = Rect::new(card.x + 16., line.y + 4., (card.w - 32.).min(226.), 36.);
+                    let label = if area.w >= 190. {
+                        l.text("Прочитать свойства", "Read information")
+                    } else {
+                        l.text("Запросить", "Read")
+                    };
+                    if cx
+                        .ui
+                        .button(
+                            id2(cx.id("hardware-bt-read"), instance),
+                            area,
+                            label,
+                            ButtonKind::Primary,
+                            ButtonSize::Md,
+                            None,
+                        )
+                        .clicked
+                        && cx.focused
+                        && cx.ui.popup.is_none()
+                    {
+                        let note = if cx.sys.inspect_usb_hci(instance) {
+                            l.text("Запрос отправлен", "Request queued")
+                        } else {
+                            l.text("Обновите список", "Refresh the list")
+                        };
+                        self.checked = None;
+                        self.message = Some((note, cx.ui.now));
+                    }
+                }
             }
         }
         cx.ui.pop_clip();

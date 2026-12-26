@@ -241,3 +241,50 @@ fn expanded_details_wrap_at_words_and_never_break_utf8() {
         assert_eq!(lines.concat().replace(' ', ""), s.replace(' ', ""));
     }
 }
+
+#[test]
+fn only_a_complete_kernel_hci_row_can_offer_a_read_only_inspection() {
+    let head = "xHCI 00:05.0 ports=8\n";
+    let prefix = "  port=6 slot=1 speed=1 1209:0070 BluetoothHCI instance=";
+    let mut data = Inventory::default();
+    parse(
+        &mut data,
+        1,
+        format!("{head}{prefix}4 state=idle").as_bytes(),
+    );
+    let items = data.visible(Group::Usb, "Bluetooth 1209");
+    assert_eq!(items.len(), 1);
+    let first = &data.entries[items[0]];
+    assert_eq!(first.hci, Some((4, true)));
+    assert!(first.detail.contains("сопряжение не запускаются"));
+    for invalid in [
+        format!("{prefix}4 state=idle"),
+        format!("{head}{prefix}0 state=idle"),
+        format!("{head}{prefix}18446744073709551616 state=idle"),
+        format!("{head}{prefix}4 state=idle more"),
+        format!("{head}{prefix}4 state=ready"),
+        format!("{head}{prefix}4 state=idle").replace("port=6", "port=6.2"),
+        format!("{head}USB | Bluetooth | {prefix}4 state=idle"),
+    ] {
+        let mut bad = Inventory::default();
+        parse(&mut bad, 1, invalid.as_bytes());
+        assert!(bad.entries.iter().all(|r| r.hci.is_none()), "{invalid}");
+    }
+    let mut complete = Inventory::default();
+    parse(
+        &mut complete,
+        1,
+        format!(
+            "{head}{prefix}4 state=ready version=12 revision=4660 company=119 subversion=43981 le=1"
+        )
+        .as_bytes(),
+    );
+    let row = complete.visible(Group::Usb, "HCI 5.3 0xabcd");
+    assert_eq!(row.len(), 1);
+    assert_eq!(complete.entries[row[0]].hci, Some((4, false)));
+    assert!(
+        complete.entries[row[0]]
+            .detail
+            .contains("Сопряжение не выполнялось")
+    );
+}

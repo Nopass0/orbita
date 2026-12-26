@@ -120,7 +120,7 @@ impl Dma {
         // SAFETY: input contexts are reused only after command completion.
         unsafe { ptr::write_bytes(self.address as *mut u8, 0, self.layout.size()) };
     }
-    #[cfg(feature = "live-usb")]
+    #[cfg(any(feature = "live-usb", feature = "test-kit"))]
     pub fn copy_in(&self, data: &[u8]) {
         assert!(data.len() <= self.layout.size());
         // SAFETY: the staging page is owned by the driver, distinct from data.

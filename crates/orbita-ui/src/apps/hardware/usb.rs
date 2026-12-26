@@ -3,6 +3,7 @@
 use super::{Group, Inventory, Language, PATHS, String, Vec, format};
 use crate::system::SystemPort;
 
+mod hci;
 mod probe;
 
 pub(super) const SOURCE: usize = 1;
@@ -100,6 +101,22 @@ impl Inventory {
     pub(super) fn add_usb(&mut self, line: &str, language: Language, bus: Option<&str>) {
         if line == "USB inventory truncated" {
             self.truncated = true;
+            return;
+        }
+        if let Some(mut adapter) = hci::parse(line, language)
+            && let Some(pci) = bus
+        {
+            let before = self.entries.len();
+            adapter.detail.push_str(" · xHCI ");
+            adapter.detail.push_str(pci);
+            self.add(Group::Usb, &adapter.title, &adapter.detail, PATHS[SOURCE]);
+            if self.entries.len() > before
+                && let Some(last) = self.entries.last_mut()
+            {
+                last.hci = Some((adapter.instance, adapter.idle));
+                last.search
+                    .push_str(" bluetooth bt hci блютуз адаптер vid pid");
+            }
             return;
         }
         let failure = probe::unbound(line, language);
