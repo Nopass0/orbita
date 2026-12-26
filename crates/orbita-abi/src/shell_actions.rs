@@ -478,6 +478,10 @@ pub const COMPAT_FACTS: [&str; 4] = ["format", "size", "memory", "interfaces"];
 /// outside the current review or synthesize a user's decision.
 pub const COMPAT_REVIEW: [&str; 2] = ["back", "run"];
 
+/// Only an explicit foreground user can bind a personal file on stdin.
+/// Neither metadata nor layout actions can start the interpreter.
+pub const COMPAT_INPUT: [&str; 3] = ["choose", "reset", "cancel"];
+
 /// Manage opens an independent confirmation. Only the foreground user
 /// can accept or cancel the immutable file operation on the next page.
 pub const COMPAT_PORTABLE: [&str; 3] = ["manage", "cancel", "confirm"];
@@ -544,6 +548,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "android-message" => &ANDROID_MESSAGE,
         "compat-facts" => &COMPAT_FACTS,
         "compat-review" => &COMPAT_REVIEW,
+        "compat-input" => &COMPAT_INPUT,
         "compat-portable" => &COMPAT_PORTABLE,
         "compat-output" => &COMPAT_OUTPUT,
         "compat-dialog" => &COMPAT_DIALOG,

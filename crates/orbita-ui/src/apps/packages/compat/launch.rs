@@ -70,6 +70,7 @@ pub(in crate::apps::packages) enum Reviewed {
         task: Task,
         info: Info,
         portable: Option<alloc::sync::Arc<orbita_compat::Portable>>,
+        input: Option<Box<input::Binding>>,
         arguments: Box<Arguments>,
     },
     Java {
@@ -107,6 +108,7 @@ pub(in crate::apps::packages) enum Panel {
     Checking(Inspection),
     Review(Reviewed),
     Confirm(Reviewed),
+    Input(Box<input::Picker>),
     Running(Invocation),
     Prompt(Box<Prompt>),
     Done(output::Transcript),
@@ -198,15 +200,22 @@ impl Reviewed {
         }
     }
 
-    pub(in crate::apps::packages) fn start(&self) -> Option<Panel> {
+    pub(in crate::apps::packages) fn start(&self, sys: &dyn SystemPort) -> Option<Panel> {
         let work = match self {
             Self::Binary {
                 task,
                 info,
                 arguments,
+                input,
                 ..
             } => {
-                let task = task.with_arguments(arguments.values()?).ok()?;
+                let mut task = task.with_arguments(arguments.values()?).ok()?;
+                if let Some(binding) = input {
+                    task = match binding.attach(task, sys) {
+                        Ok(task) => task,
+                        Err(error) => return Some(Panel::unavailable(error)),
+                    };
+                }
                 if info.requires_window() {
                     let task = task.with_window().ok()?;
                     Worker::Binary(Execution::new(task.clone()), Some(task))
@@ -224,7 +233,7 @@ impl Reviewed {
             work,
             name: String::from(self.name()),
             format: self.title(),
-            review: Some(Box::new(self.clone())),
+            review: Some(Box::new(self.without_input())),
         }))
     }
 }
@@ -237,6 +246,7 @@ impl Panel {
             Self::Review(program) | Self::Confirm(program) => program.badge(),
             // The path can now refer to another file. Keep the badge from
             // the same immutable review that was submitted to the worker.
+            Self::Input(picker) => picker.program().badge(),
             Self::Running(job) => job.review.as_deref().map_or("Orbita", Reviewed::badge),
             Self::Prompt(_) => "Windows",
             Self::Done(result) => result.review.as_deref().map_or("Orbita", Reviewed::badge),
@@ -278,11 +288,18 @@ impl Panel {
                 name,
             }));
         }
+        let stamp = sys.share_snapshot(path);
         let reviewed = sys.compat_review(path).map_err(Fault::Binary)?;
+        let input = if !reviewed.info.requires_window() {
+            input::Binding::capture(sys, path, stamp)
+        } else {
+            None
+        };
         Ok(Self::Review(Reviewed::Binary {
             task: reviewed.task,
             info: reviewed.info,
             portable: reviewed.portable,
+            input,
             arguments: Default::default(),
         }))
     }

@@ -25,6 +25,8 @@
   --console-inset: 16px;
   --argument-height: 46px;
   --portable-action-width: 158px;
+  --input-action-width: 138px;
+  --input-row-height: 64px;
   --wizard-width: 544px;
   --wizard-preview-height: 172px;
   --wizard-legend-width: 142px;

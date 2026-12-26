@@ -113,6 +113,7 @@ enum Event {
     Catalog,
     PcList,
     RunConsole,
+    InputConsole(compat::InputAction),
     ManageConsole,
     ApplyConsole,
     AnswerConsole(orbita_compat::DialogAnswer),
@@ -175,6 +176,14 @@ impl Job {
 }
 
 impl Android {
+    fn revoke_console_input(&mut self) {
+        if let Page::Console(panel) = &self.page
+            && let Some(next) = panel.revoke_input()
+        {
+            self.set(Page::Console(next));
+        }
+    }
+
     fn set(&mut self, page: Page) {
         self.camera = camera::Bridge::default();
         self.archive = None;
@@ -203,6 +212,7 @@ impl Android {
                     | Page::TextShare(_)
                     | Page::Console(
                         compat::Panel::Running(_)
+                            | compat::Panel::Input(_)
                             | compat::Panel::Prompt(_)
                             | compat::Panel::Confirm(_)
                     )
@@ -664,11 +674,22 @@ impl Android {
                     self.armed_at = f64::INFINITY;
                 }
             }
+            Event::InputConsole(action) if cx.focused && cx.ui.now >= self.armed_at => {
+                if let Page::Console(panel) = &self.page
+                    && let Some(next) = panel.input_action(cx, action)
+                {
+                    self.set(Page::Console(next));
+                    self.armed_at = cx.ui.now + 0.42;
+                    cx.ui.active = None;
+                    cx.ui.focus = None;
+                    cx.ui.hide_keyboard = true;
+                }
+            }
             Event::ManageConsole if cx.focused && cx.ui.now >= self.armed_at => {
                 if let Page::Console(compat::Panel::Review(program)) = &self.page
                     && program.change().is_some()
                 {
-                    self.set(Page::Console(compat::Panel::Confirm(program.clone())));
+                    self.set(Page::Console(compat::Panel::Confirm(program.without_input())));
                     self.armed_at = cx.ui.now + 0.45;
                     cx.ui.focus = None;
                     cx.ui.hide_keyboard = true;
@@ -684,9 +705,9 @@ impl Android {
                     }
                 }
             }
-            Event::RunConsole if cx.ui.now >= self.armed_at => {
+            Event::RunConsole if cx.focused && cx.ui.now >= self.armed_at => {
                 if let Page::Console(compat::Panel::Review(program)) = &self.page
-                    && let Some(next) = program.start()
+                    && let Some(next) = program.start(cx.sys)
                 {
                     self.set(Page::Console(next));
                     self.armed_at = f64::INFINITY;
@@ -694,7 +715,7 @@ impl Android {
                     cx.ui.hide_keyboard = true;
                 }
             }
-            Event::EditConsole if cx.ui.now >= self.armed_at => {
+            Event::EditConsole if cx.focused && cx.ui.now >= self.armed_at => {
                 if let Page::Console(compat::Panel::Done(output)) = &mut self.page
                     && let Some(program) = output.review.take()
                 {
@@ -707,7 +728,7 @@ impl Android {
                     self.set(Page::Failed(error))
                 }
             }
-            Event::CopyConsole if cx.ui.now >= self.armed_at => {
+            Event::CopyConsole if cx.focused && cx.ui.now >= self.armed_at => {
                 if let Page::Console(compat::Panel::Done(out)) = &self.page {
                     out.copy(cx)
                 }
@@ -728,6 +749,11 @@ impl Android {
             }
             Event::Back => match &mut self.page {
                 Page::Catalog(_) | Page::PcList(_) => self.set(Page::Hidden),
+                Page::Console(compat::Panel::Input(picker)) => {
+                    let next = picker.cancel();
+                    self.set(Page::Console(next));
+                    self.armed_at = cx.ui.now + 0.42;
+                }
                 Page::Console(compat::Panel::Confirm(program)) => {
                     let previous = program.clone();
                     self.set(Page::Console(compat::Panel::Review(previous)));
@@ -892,6 +918,7 @@ impl Android {
                 .map(|event| match event {
                     compat::Action::Back => Event::Back,
                     compat::Action::Run => Event::RunConsole,
+                    compat::Action::Input(action) => Event::InputConsole(action),
                     compat::Action::Manage => Event::ManageConsole,
                     compat::Action::Apply => Event::ApplyConsole,
                     compat::Action::Answer(choice) => Event::AnswerConsole(choice),

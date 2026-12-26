@@ -20,6 +20,9 @@ pub(crate) struct Design {
     pub(super) message: Order<2>,
     pub(super) compat_facts: Order<4>,
     pub(super) compat_review: Order<2>,
+    pub(super) compat_input: Order<3>,
+    pub(super) input_width: f32,
+    pub(super) input_row: f32,
     pub(super) compat_portable: Order<3>,
     pub(super) portable_width: f32,
     pub(super) compat_output: Order<3>,
@@ -92,6 +95,21 @@ impl Design {
                 sdk::COMPAT_REVIEW,
                 &sdk::COMPAT_REVIEW,
             )?,
+            compat_input: h.nav_or_default(
+                "compat-input",
+                sdk::COMPAT_INPUT,
+                &["reset", "cancel"],
+            )?,
+            input_width: if c.has("--input-action-width") {
+                c.px("--input-action-width", 112, 180)?
+            } else {
+                138.
+            },
+            input_row: if c.has("--input-row-height") {
+                c.px("--input-row-height", 58, 86)?
+            } else {
+                64.
+            },
             compat_portable: h.nav_or_default(
                 "compat-portable",
                 sdk::COMPAT_PORTABLE,
@@ -269,6 +287,50 @@ mod tests {
         let prior = Design::parse(&prior, CSS).unwrap();
         assert!(!prior.tabs.contains(2));
         assert_eq!(prior.compat_review.iter().count(), 2);
+    }
+
+    #[test]
+    fn choosing_input_is_optional_and_never_starts_the_program() {
+        let (prefix, rest) = HTML.split_once("<nav id=\"compat-input\">").unwrap();
+        let (items, tail) = rest.split_once("</nav>").unwrap();
+        assert!(sdk::allows("compat-input", "choose"));
+        for action in ["run", "install", "copy", "approve", "path"] {
+            assert!(!sdk::allows("compat-input", action));
+        }
+        let edit = |from: &str, to: &str| HTML.replace(items, &items.replace(from, to));
+        for action in ["reset", "cancel"] {
+            let html = edit(
+                &alloc::format!("<button data-action=\"{action}\"></button>"),
+                "",
+            );
+            assert!(Design::parse(&html, CSS).is_err());
+        }
+        let hidden =
+            Design::parse(&edit("<button data-action=\"choose\"></button>", ""), CSS).unwrap();
+        assert!(!hidden.compat_input.contains(0));
+        let css = CSS
+            .replace("--input-action-width: 138px;", "")
+            .replace("--input-row-height: 64px;", "");
+        let fallback = Design::parse(&(String::from(prefix) + tail), &css).unwrap();
+        assert_eq!((fallback.input_width, fallback.input_row), (138., 64.));
+        assert!(fallback.compat_input.contains(0));
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace(
+                    "--input-action-width: 138px;",
+                    "--input-action-width: 900px;"
+                )
+            )
+            .is_err()
+        );
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--input-row-height: 64px;", "--input-row-height: 3px;")
+            )
+            .is_err()
+        );
     }
 
     #[test]

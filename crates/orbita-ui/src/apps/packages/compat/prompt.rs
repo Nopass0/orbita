@@ -206,7 +206,7 @@ mod tests {
                 panic!("missing initial review");
             };
             cx.sys.write_file(source, b"changed").unwrap();
-            let mut invocation = program.start().unwrap();
+            let mut invocation = program.start(cx.sys).unwrap();
             assert!(invocation.answer(choice).is_none());
             let Poll::Ready(mut question @ Panel::Prompt(_)) = invocation.poll(cx.sys, 1.) else {
                 panic!("missing native question");

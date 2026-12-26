@@ -2,6 +2,7 @@
 //! Format, limits and labels are derived from the input bytes. The
 //! document itself supplies no UI markup, callbacks or permission requests.
 mod arguments;
+mod input;
 mod launch;
 mod output;
 mod portable;
@@ -9,6 +10,7 @@ mod prompt;
 mod wizard;
 use super::*;
 use crate::{apps::program::Execution, icons::Icon};
+pub(in crate::apps::packages) use input::InputAction;
 pub(in crate::apps::packages) use launch::{Panel, Reviewed, candidate, installer};
 use orbita_compat::Output;
 
@@ -16,6 +18,7 @@ pub(super) enum Action {
     Back,
     Run,
     Manage,
+    Input(InputAction),
     Apply,
     Answer(orbita_compat::DialogAnswer),
     Copy,
@@ -128,6 +131,11 @@ fn review(
     }
     cx.ui.pop_clip();
     program.arguments().draw(cx, input, sequence);
+    let (note, choose, caption_input) = if let Some(binding) = program.input() {
+        binding.control(cx, note, sequence, armed)
+    } else {
+        (note, None, None)
+    };
     let (shield, label) = note.split_left(38.);
     cx.ui.icon_w(
         Icon::IShield,
@@ -148,7 +156,9 @@ fn review(
         cx.ui,
         caption.translate(Vec2::new(0., 22.)),
         &text::BODY_SM,
-        if dialog {
+        if let Some(caption) = caption_input.as_deref() {
+            caption
+        } else if dialog {
             l.text(
                 "Диалог без файлов и сети.",
                 "Dialog without files or network.",
@@ -162,7 +172,7 @@ fn review(
         t.ink_muted,
         0.,
     );
-    action
+    action.or(choose)
 }
 
 impl Panel {
@@ -188,7 +198,9 @@ impl Panel {
                     return Some(action);
                 }
                 valid = program.arguments().values().is_some()
+                    && program.input().is_none_or(|input| input.ready(cx.sys))
             }
+            Self::Input(picker) => return picker.draw(cx, r, scroll, sequence, armed),
             Self::Confirm(program) => {
                 return portable::confirm(cx, r, scroll, program, sequence, armed);
             }

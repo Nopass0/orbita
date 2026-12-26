@@ -124,6 +124,7 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
         } => l.text("Приложение", "Installed app"),
         Page::Console(compat::Panel::Prompt(_)) => l.text("Окно программы", "Application window"),
         Page::Console(compat::Panel::Done(_)) => l.text("Результат", "Result"),
+        Page::Console(compat::Panel::Input(_)) => l.text("Ввод программы", "File input"),
         Page::Console(compat::Panel::Confirm(_)) => l.text("Подтверждение", "Confirmation"),
         Page::Console(_) => l.text("Программа", "Program"),
         Page::Metadata { .. } => l.text("Состав APK", "APK contents"),
