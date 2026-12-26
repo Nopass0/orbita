@@ -34,14 +34,25 @@ impl Resources {
         }
         // Preserve the decoder's one-job budget without occupying a second
         // HTTP slot for an image that is already in flight.
-        let index = self.queue.iter().position(|request| {
+        let available = |request: &Request| {
             !(self.decode.is_some()
                 && matches!(request.role, Role::Image | Role::Poster | Role::Background))
                 && !self
                     .loading
                     .iter()
                     .any(|active| request.follows(&active.request))
-        })?;
+        };
+        // Hints alone can fill every idle slot. Under contention leave
+        // room for visible content. An import that JS is already waiting
+        // for is no longer speculative and stays at the front.
+        let limit = super::PARALLEL.saturating_sub(2);
+        if self.queue.front().is_some_and(|r| self.preloads.pending(r))
+            && self.loading.iter().filter(|a| self.preloads.pending(&a.request)).take(limit).count() == limit
+            && let Some(index) = self.queue.iter().position(|r| !self.preloads.pending(r) && available(r))
+        {
+            return self.queue.remove(index);
+        }
+        let index = self.queue.iter().position(available)?;
         self.queue.remove(index)
     }
 

@@ -10,6 +10,7 @@ mod links;
 mod live;
 mod origin;
 mod pictures;
+mod preload;
 mod responses;
 mod scripts;
 use responses::{Body, Reply};
@@ -341,6 +342,7 @@ pub(super) struct Resources {
     // At most one suspended import per realm. The outer option denotes a
     // ready reply. A missing source in a ready reply is a rejected request.
     pub imported: Option<Option<(String, String)>>,
+    preloads: preload::Preloads,
     pub replies: VecDeque<Reply>,
     bodies: BTreeMap<u32, Body>,
     pub images: VecDeque<super::script::Event>,
@@ -685,8 +687,12 @@ impl Resources {
                     None => doc.styles.contains_key(&key),
                 }
         });
+        let mut hints = Vec::new();
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
+            if initial && prefs.scripts && hints.len() < preload::HINTS && preload::candidate(node) {
+                hints.push(node);
+            }
             if prefs.css
                 && node.tag == "style"
                 && node.css_enabled()
@@ -808,34 +814,11 @@ impl Resources {
                 integrity,
             });
         }
+        for node in hints {
+            self.preload(page, node);
+        }
         self.scan_captions(doc, page, prefs);
         self.queue.make_contiguous().sort_by_key(|q| q.role);
-    }
-
-    pub fn module(&mut self, page: &str, value: &str) {
-        self.imported = None;
-        if !self.cancelled
-            && (self.reserved_imports < IMPORT_RESERVE || self.attempts < REQUESTS)
-            && let Some(Destination { url, anonymous }) =
-                Destination::resolve(page, value, Role::Import, self.external)
-        {
-            if self.reserved_imports < IMPORT_RESERVE {
-                self.reserved_imports += 1;
-            } else {
-                self.attempts += 1;
-            }
-            self.queue.push_front(Request {
-                anonymous,
-                integrity: None,
-                key: 0,
-                role: Role::Import,
-                url,
-                body: None,
-                range: None,
-            });
-        } else {
-            self.imported = Some(None);
-        }
     }
 
     pub fn busy(&self) -> bool {
@@ -871,10 +854,10 @@ impl Resources {
             Role::Sheet | Role::StyleImport => prefs.css,
             Role::Background => prefs.css && prefs.images,
         };
-        let mut import_aborted = false;
+        let mut import_aborted = self.preloads.restrict(prefs.external, prefs.scripts);
         let mut permitted = |r: &Request| {
             let keep = allowed(r.role) && (!r.anonymous || prefs.external);
-            import_aborted |= !keep && r.role == Role::Import;
+            import_aborted |= !keep && r.role == Role::Import && r.key == 0;
             keep
         };
         self.loading.retain(|r| {
@@ -955,6 +938,7 @@ impl Resources {
         }
         self.scripts.clear();
         self.imported = None;
+        self.preloads = Default::default();
         self.replies.clear();
         self.bodies.clear();
         self.cancelled = true;
@@ -1035,7 +1019,7 @@ impl Resources {
             self.surfaces.remove(&req.key);
         }
         if req.role == Role::Import {
-            self.imported = Some(None);
+            self.finish_module(&req, None);
         }
         if req.role == Role::Fetch {
             self.replies.push_back(Reply::rejected(req.key));
@@ -1101,7 +1085,7 @@ impl Resources {
         let mime = String::from(ty);
         if let Some(metadata) = req.integrity.take() {
             if (req.role == Role::Sheet && n + self.css_bytes > STYLES)
-                || (req.role == Role::Script
+                || (matches!(req.role, Role::Script | Role::Import)
                     && (n > orbita_js::MESSAGE_BYTES || n + self.script_bytes > SCRIPT_BYTES))
             {
                 self.failed(req);
@@ -1205,10 +1189,10 @@ impl Resources {
                 let limit = (SCRIPT_BYTES - self.script_bytes).min(orbita_js::MESSAGE_BYTES);
                 if let Ok(text) = charset.owned(body, limit) {
                     self.script_bytes += text.len().max(n);
-                    self.foreign_scripts |= req.anonymous;
                     if req.role == Role::Import {
-                        self.imported = Some(Some((url, text)));
+                        self.finish_module(&req, Some((url, text)));
                     } else {
+                        self.foreign_scripts |= req.anonymous;
                         self.scripts.insert(key, (url, text));
                     }
                     return;

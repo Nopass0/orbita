@@ -84,3 +84,33 @@ fn parsing_the_response_starts_critical_connections_before_the_next_draw() {
     tab.cancel(&mut sys);
     assert!(sys.routes.is_empty());
 }
+
+#[test]
+fn modulepreload_fetches_the_import_graph_once_before_execution() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tab = start(
+        r#"
+        <link rel="modulepreload" href="/scripts/main.mjs">
+        <link rel="modulepreload" href="/scripts/lib.mjs">
+        <link rel="modulepreload" href="/late.mjs">
+        <script type="module" src="/scripts/main.mjs"></script>"#,
+    );
+    let mut sys = Broker::default();
+    assert!(tab.poll(&mut sys));
+    assert_eq!(sys.routes.len(), 3);
+    assert!(tab.document.title.is_empty());
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "42:ready");
+    assert_eq!(
+        sys.requests,
+        [
+            "https://example.test/scripts/main.mjs",
+            "https://example.test/scripts/lib.mjs",
+            "https://example.test/late.mjs",
+        ]
+    );
+    assert!(sys.routes.is_empty());
+    assert_eq!(tab.resources.failures, 0);
+}
