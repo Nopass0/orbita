@@ -545,6 +545,29 @@ def check_sources(key, server, command, capture, serial, base):
     print("BROWSER_SOURCES_PASS break, step, resume and fetch in one live realm", flush=True)
 
 
+def check_canvas(tap, key, server, command, capture, serial, base):
+    """Require both guest-authored paints and their distinct pixels in scanout."""
+    command(base + "/wind")
+    wait_for(server, "/morning", serial, timeout=160)
+    before = capture("canvas-morning")
+    require_area(before, (18, 62, 84), 5200)
+    require_area(before, (86, 215, 191), 2200)
+    tap(*button_center(before, (24, 87, 107), covered=True))
+    wait_for(server, "/afternoon", serial, timeout=100)
+    after = capture("canvas-afternoon")
+    require_area(after, (65, 51, 89), 5200)
+    require_area(after, (255, 180, 108), 2200)
+    if after[2].count(bytes((18, 62, 84))) >= 1600:
+        raise RuntimeError("previous canvas is still painted")
+    key("ctrl", "shift", "e")
+    capture("canvas-network")
+    if server.seen != ["/wind", "/morning", "/afternoon"]:
+        raise RuntimeError("unexpected request while updating canvas")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("BROWSER_CANVAS_PASS readback, PNG, click, second scanout", flush=True)
+
+
 def check_storage(tap, press, capture, serial):
     """Inspect each guest-side table. Check changes in pixels without logging keys or values."""
     press("ctrl", "shift", "m")
@@ -883,6 +906,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     if getattr(server, "debugger", False):
         check_sources(key, server, command, capture, serial, base)
         return
+    if getattr(server, "canvas", False):
+        check_canvas(tap, key, server, command, capture, serial, base)
+        return
     if getattr(server, "journal", False):
         check_journal(tap, key, server, command, capture, persisted, serial, base)
         return
@@ -1087,6 +1113,7 @@ def main():
     scenario.add_argument("--theatre", action="store_true", help="test native video fullscreen and MessageChannel")
     scenario.add_argument("--stack", action="store_true", help="inspect JS call stack and local values while paused")
     scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
+    scenario.add_argument("--canvas", action="store_true", help="paint and update a native 2D canvas")
     scenario.add_argument("--storage", action="store_true", help="exercise local and session storage with DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
@@ -1128,6 +1155,13 @@ def main():
                 "/gauge": ("text/html", (TEST_SITE / "debugger.html").read_bytes()),
                 "/gauge.js": ("text/javascript", (TEST_SITE / ("stack.js" if args.stack else "gauge.js")).read_bytes()),
                 "/reading/6": ("text/plain", b"received"),
+            }
+        server.canvas = args.canvas
+        if server.canvas:
+            server.sources = {
+                "/wind": ("text/html", (TEST_SITE / "canvas.html").read_bytes()),
+                "/morning": ("text/plain", b"ok"),
+                "/afternoon": ("text/plain", b"ok"),
             }
         server.storage = args.storage
         server.journal = args.journal or args.storage

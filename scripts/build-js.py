@@ -35,6 +35,14 @@ def add_statement_probes(core: Path) -> None:
             raise SystemExit(f"unexpected QuickJS-NG layout in {name}")
         path.write_text(text.replace(marker, snippet + marker), encoding="utf-8")
 
+    # The only callers without a bits result look for a parenthesized
+    # arrow parameter list. An expression cannot be its first binding.
+    # Check lexer tokens after comments, before scanning a bundle twice.
+    insert("quickjs.c", "        if (level <= 1) {\n", """        if (!pbits && no_line_terminator && level == 2 && last_tok == '(' &&
+            (s->token.val == '(' || s->token.val == TOK_FUNCTION ||
+             s->token.val == TOK_CLASS))
+            goto done;
+""")
     insert("quickjs-opcode.h", "DEF(            nop,",
            "DEF(   orbita_point, 9, 0, 0, u32x2)\n")
     insert("quickjs.c", '#include "quickjs.h"\n', """#ifdef ORBITA_INSPECT

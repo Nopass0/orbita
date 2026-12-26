@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta name="theme-color" content="#edf4f5">
+<title>North harbour · Wind</title>
+<style>
+  body { margin:0; padding:26px 22px; background:#edf4f5; color:#122d3e; }
+  main { margin:auto; max-width:464px; }
+  small { color:#48687b; font-size:13px; font-weight:600; }
+  h1 { font-size:31px; margin:7px 0 18px; }
+  article { background:#fff; padding:19px; border-radius:22px; }
+  output { display:block; font-size:24px; margin:4px 0 14px; font-weight:600; }
+  canvas { display:block; width:100%; height:154px; border-radius:14px; }
+  button { border:0; border-radius:16px; font-size:17px; font-weight:600;
+           background:#18576b; color:#fff; width:100%; padding:14px; margin-top:14px; }
+  @media(max-width:360px) { body { padding:14px; } canvas { height:120px; } }
+</style>
+</head>
+<body>
+<main>
+  <small>COASTAL STATIONS &nbsp; / &nbsp; 07</small>
+  <h1>North harbour</h1>
+  <article>
+    <small>WIND SPEED &nbsp; · &nbsp; TODAY</small>
+    <output id="peak">Loading…</output>
+    <canvas id="plot" width="160" height="64" aria-label="Readings by hour"></canvas>
+  </article>
+  <button id="next">Show afternoon</button>
+</main>
+<script>
+const plot = document.querySelector("#plot");
+const pen = plot.getContext("2d");
+const next = document.querySelector("#next");
+let afternoon = false;
+function display() {
+  const values = afternoon ? [12, 16, 26, 38, 29, 25, 27, 34, 43, 49, 50, 42]
+                           : [14, 21, 19, 32, 47, 37, 29, 21, 24, 17, 10, 14];
+  pen.fillStyle = afternoon ? "#413359" : "#123e54";
+  pen.fillRect(0, 0, 160, 64);
+  pen.fillStyle = afternoon ? "#655376" : "#2c586a";
+  for (const y of [12, 27, 42, 57]) pen.fillRect(8, y, 144, 1);
+  for (let i = 0; i < values.length; i++) {
+    pen.fillStyle = i === values.indexOf(Math.max(...values)) ? "#fff7de"
+                   : afternoon ? "#ffb46c" : "#56d7bf";
+    pen.fillRect(10 + i * 12, 57 - values[i], 8, values[i]);
+  }
+  const mark = pen.getImageData(10, 54, 2, 2);
+  if (mark.data[0] !== (afternoon ? 255 : 86)) throw Error("readback");
+  pen.putImageData(mark, 154, 5);
+  if (!plot.toDataURL().startsWith("data:image/png;base64,iVBORw0KGgo"))
+    throw Error("PNG export");
+  document.querySelector("#peak").textContent = afternoon ? "Afternoon · 25 knots" : "Morning · 23 knots";
+  next.textContent = afternoon ? "Show morning" : "Show afternoon";
+  console.info("Wind chart", values.length, "samples");
+  fetch(afternoon ? "/afternoon" : "/morning");
+}
+next.addEventListener("click", () => { afternoon = !afternoon; display(); });
+display();
+</script>
+</body>
+</html>

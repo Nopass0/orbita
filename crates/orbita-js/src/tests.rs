@@ -89,6 +89,55 @@ fn exceptions_and_size_errors_leave_the_page_usable_but_timeout_retires_it() {
 }
 
 #[test]
+fn arrow_lookahead_preserves_bindings_comments_and_expression_wrappers() {
+    let mut ctx = Realm::new([22; SEED_BYTES]).unwrap();
+    eval(
+        &mut ctx,
+        r#"const values = [];
+        ( /* bundle */ () => {
+            values.push(( function (x) { return x + 1; })(1));
+            values.push(( class { static result() { return 3; } }).result());
+            values.push(( /* a */ (x = ((p) => p * 2)(2)) => x)());
+            values.push((({a:b = (function(){ return 5; })()},[c],...d) => b+c+d[0])({},[6],7));
+            const async = x => x;
+            values.push(async((3 + 4)));
+        })();
+        (async /* outer */ ({value}, [f = x => x], ...rest) => {
+            values.push(await f(value + rest[0]));
+        })({value:5},[],4);
+        const list = [((a,b) => a+b)(3,4), ...[8]];
+        const obj = { a: ((()=>2)()) };
+        values.push(list.join(':'),obj.a);
+        "#,
+        Mode::Script,
+    )
+    .unwrap();
+    assert_eq!(
+        eval(&mut ctx, "values.join(',')", Mode::Value).unwrap(),
+        "2,3,4,18,7,7:8,2,9"
+    );
+    for text in [
+        "((x)) => x",
+        "async ((x)) => x",
+        "((x,y)) => x",
+        "(function() {}) => 1",
+        "(class {}) => 2",
+        "(x) /*\n*/ => x",
+        "async\n(x) => x",
+        "(x,,y) => y",
+    ] {
+        assert!(
+            matches!(eval(&mut ctx,text,Mode::Script),Err(Error::Exception(msg)) if msg.contains("SyntaxError")),
+            "{text}"
+        );
+    }
+    assert_eq!(
+        eval(&mut ctx, "((a,b) => a + b)(2,12)", Mode::Value).unwrap(),
+        "14"
+    );
+}
+
+#[test]
 fn branch_heavy_scripts_finish_under_the_normal_limit() {
     let mut ctx = Realm::new([18; SEED_BYTES]).unwrap();
     eval(
