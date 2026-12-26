@@ -507,8 +507,17 @@ impl Change {
             },
             focus: if focus.is_null() {
                 None
+            } else if let Some(row) = focus.as_array() {
+                let [target, Value::Bool(true)] = row.as_slice() else {
+                    return Err(Fault::Message);
+                };
+                let id = key(target)?;
+                if id == 0 {
+                    return Err(Fault::Message);
+                }
+                Some((id, true))
             } else {
-                Some(key(focus)?)
+                Some((key(focus)?, false))
             },
             errors: key(errors)?,
         })
@@ -518,6 +527,20 @@ impl Change {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserving_the_viewport_requires_an_explicit_nonzero_target() {
+        let read = |s: &str| {
+            Change::decode(&alloc::format!("[null,[],[],null,false,null,{s},0]"))
+                .map(|change| change.focus)
+        };
+        assert_eq!(read("null").unwrap(), None);
+        assert_eq!(read("0").unwrap(), Some((0, false)));
+        assert_eq!(read("17").unwrap(), Some((17, false)));
+        assert_eq!(read("[17,true]").unwrap(), Some((17, true)));
+        for value in ["[0,true]", "[17,false]", "[17]", "[17,1]", "[-3,true]", "[1,true,0]"] {
+            assert!(read(value).is_err(), "{value}");
+        }
+    }
     #[test]
     fn source_appends_cannot_escape_shape_sequence_or_track_limits() {
         let row = |s: &str| source_command(&serde_json::from_str(s).unwrap());

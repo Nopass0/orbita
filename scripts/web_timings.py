@@ -62,6 +62,21 @@ SCRIPT = re.compile(r"web-online: scripts (\d+) (\d+) (published|failed) (\d+)")
 VIDEO = re.compile(r"web-online: video (\d+) (\d+) (\d+) (\d+) (\d+)")
 
 
+PAGE = re.compile(
+    r"web-online: page (\d+) (\d+) (network|busy|idle|entropy|capacity|timeout|message|engine)"
+    r" (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)(?=\s|$)")
+
+
+def pages(log, start):
+    keys = ("nodes", "boxes", "sheets", "requests", "reserved", "failures", "imports", "errors")
+    for match in PAGE.finditer(log):
+        stamp, document, state, *values = match.groups()
+        row = dict(zip(keys, map(int, values)), document=int(document), state=state)
+        if start is not None and int(stamp) >= start:
+            row["since_request_ms"] = (int(stamp) - start) / 1000
+        yield row
+
+
 def presentation(log, start):
     """Sampled frame submissions measured only on the guest clock.
 
@@ -99,7 +114,7 @@ def presentation(log, start):
                                        / (last[0] - moving[0]), 2)
             item["media_elapsed_ms"] = (last[2] - moving[2]) / 1000
         output.append(item)
-    return dict(scripts=scripts, videos=output)
+    return dict(pages=list(pages(log, start)), scripts=scripts, videos=output)
 
 
 def overlap(good, begin="start_us"):

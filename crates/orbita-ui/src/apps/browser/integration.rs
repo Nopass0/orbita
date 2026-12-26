@@ -357,7 +357,7 @@ impl SystemPort for Broker {
             "/scripts/classic.js"=>("application/javascript",br#"onClassic(document.currentScript);"# as &[u8]),
             "/scripts/late.mjs"=>("text/javascript",br#"import {value} from './value.mjs'; const q=await fetch('/answer');window.ready=value+(await q.text())+(document.currentScript===null);"# as &[u8]),
             "/scripts/failure.mjs"=>("text/javascript",br#"throw Error('rejected module');"# as &[u8]),
-            "/scripts/value.mjs"=>("text/javascript",br#"export const value='module:';"# as &[u8]),
+            path if path == "/scripts/value.mjs" || path.starts_with("/scripts/value.mjs?part=") =>("text/javascript",br#"export const value='module:';"# as &[u8]),
             "/air.mjs"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/air.mjs") as &[u8]),
             "/modules/lit-html.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-html-3.3.3/lit-html.js") as &[u8]),
             "/modules/lit-element.js"=>("text/javascript",include_bytes!("../../../../../scripts/fixtures/web/vendor/lit-element-4.2.2/lit-element.js") as &[u8]),

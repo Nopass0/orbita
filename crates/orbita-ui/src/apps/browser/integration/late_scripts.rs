@@ -283,3 +283,37 @@ fn dynamic_stylesheets_settle_loader_promises_without_image_loading() {
     assert_eq!(sys.requests.len(), 2);
     assert_eq!(tab.session.errors, 0);
 }
+
+#[test]
+fn split_module_graph_reuses_hints_and_has_a_hard_stop_without_starving_fetch() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut markup = String::new();
+    for i in 0..40 {
+        markup.push_str(&alloc::format!(
+            "<link rel=modulepreload href='/scripts/value.mjs?part={i}'>"
+        ));
+    }
+    markup.push_str(
+        r#"<script type=module>
+            let loaded = 0;
+            try {
+                for (let i = 0; i < 66; i++) {
+                    const mod = await import('/scripts/value.mjs?part=' + i);
+                    if (mod.value === 'module:') loaded++;
+                }
+            } catch {
+                document.title = loaded + ':' + await (await fetch('/answer')).text();
+            }
+        </script>"#,
+    );
+    let mut tab = start(&markup);
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.document.title, "64:ok");
+    assert_eq!(sys.requests.len(), 65);
+    assert!(sys.requests.last().unwrap().ends_with("/answer"));
+}

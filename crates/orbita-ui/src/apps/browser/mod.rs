@@ -127,6 +127,8 @@ struct Find {
 }
 
 struct Tab {
+    #[cfg(feature = "web-timing")]
+    trace: Option<(u64, &'static str, [u32; 8], u8)>,
     slot: u64,
     private: bool,
     owns_library: bool,
@@ -195,6 +197,8 @@ impl Tab {
             owns_library: false,
             library_parent: None,
             epoch: 0,
+            #[cfg(feature = "web-timing")]
+            trace: None,
             address: TextEdit::default(),
             query: TextEdit::default(),
             suggestions: Default::default(),
@@ -712,8 +716,8 @@ impl Tab {
                 for (key, value, checked) in change.values {
                     self.forms.write(&self.document.tree, key, &value, checked);
                 }
-                if let Some(key) = change.focus {
-                    self.forms.next_focus = Some(key);
+                if change.focus.is_some() {
+                    self.forms.next_focus = change.focus;
                 }
                 for request in change.fetch {
                     self.resources.fetch(sys, url, request);
@@ -776,11 +780,57 @@ impl Tab {
             .map(|job| (job.ticket, job.received, job.total))
     }
 
+    #[cfg(feature = "web-timing")]
+    fn trace_page(&mut self, sys: &dyn SystemPort, work: bool) {
+        if self.session.fault.is_none() && (!self.session.enabled || self.session.starting()) {
+            return;
+        }
+        let state = match self.session.fault {
+            Some(script::Fault::Entropy) => "entropy",
+            Some(script::Fault::Capacity) => "capacity",
+            Some(script::Fault::Timeout) => "timeout",
+            Some(script::Fault::Message) => "message",
+            Some(script::Fault::Engine) => "engine",
+            None if self.resources.busy() => "network",
+            None if work => "busy",
+            None => "idle",
+        };
+        let (ordinary, reserved) = self.resources.admission_counts();
+        let counts = [
+            self.document.tree.nodes.len() as u32,
+            self.layout.boxes.len() as u32,
+            self.document.styles.len() as u32,
+            ordinary as u32,
+            reserved as u32,
+            self.resources.failures as u32,
+            self.session.import_attempts() as u32,
+            self.session.errors,
+        ];
+        let mut events = 0;
+        if let Some((doc, last, before, sent)) = self.trace
+            && doc == self.epoch
+        {
+            // Avoid serial I/O on a spinning timer. Still report a later
+            // terminal fault at the first transition into a failed state.
+            if (last == state && before == counts)
+                || (sent >= 48 && (self.session.fault.is_none() || last == state))
+            {
+                return;
+            }
+            events = sent;
+        }
+        self.trace = Some((self.epoch, state, counts, events + 1));
+        sys.web_page(self.epoch, state, counts);
+    }
+
     /// Consume one bounded network slice. Returns true during a transfer and
     /// once on completion or error so the desktop can present the final state.
     pub fn poll(&mut self, sys: &mut dyn SystemPort) -> bool {
         let Some(transfer) = self.pending.as_mut() else {
-            return self.poll_page(sys);
+            let work = self.poll_page(sys);
+            #[cfg(feature = "web-timing")]
+            self.trace_page(sys, work);
+            return work;
         };
         let outcome = sys.http_poll(transfer.ticket);
         let response = match &outcome {

@@ -36,6 +36,19 @@ web-online: scripts 4050 3 failed 1""")
         self.assertEqual(data["scripts"][0]["since_request_ms"], 2.3)
         self.assertEqual(data["scripts"][1]["errors"], 1)
 
+    def test_dynamic_page_phases_are_distinct_from_initial_script_success(self):
+        data = summary("""web-online: timing 1 start 1500 0
+web-online: scripts 3800 2 published 0
+web-online: page 3900 2 network 50 0 3 20 24 0 32 0
+web-online: page 5200 2 idle 1100 790 11 46 24 2 42 0
+web-online: page 8800 2 engine 1100 790 11 48 24 3 43 1
+web-online: page 9000 2 malformed 1 2 3 4 5 6 7 8""")
+        self.assertEqual([p["state"] for p in data["pages"]], ["network", "idle", "engine"])
+        self.assertEqual(data["pages"][1]["boxes"], 790)
+        self.assertEqual(data["pages"][2]["since_request_ms"], 7.3)
+        self.assertEqual(data["pages"][2]["errors"], 1)
+        self.assertEqual(len(data["scripts"]), 1)
+
     def test_video_excludes_initial_pause_and_reports_the_last_sample_only(self):
         data = summary("""web-online: timing 7 start 300 0
 web-online: video 3300 5 1 0 0

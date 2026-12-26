@@ -225,3 +225,39 @@ fn shadow_keyboard_prevention_jumps_and_mobile_text_preserve_focused_identity() 
     assert_eq!(t.session.errors, 0);
     assert!(sys.requests.is_empty());
 }
+
+#[test]
+fn focus_without_scrolling_moves_keyboard_to_a_distant_tab_panel() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    for prevent in [true, false] {
+        let html = alloc::format!(
+            r##"<button id=start>Show files</button><div style="height:1200px"></div>
+               <section id=files tabindex="-1">Release files</section>
+               <script>
+               document.querySelector("button").addEventListener("click", () => {{
+                   history.pushState(null, "", "#files");
+                   document.getElementById("files").focus({{preventScroll: {prevent}}});
+               }});
+               </script>"##
+        );
+        let mut tab = start(&html);
+        let mut ui = Ui::new();
+        ui.touch = true;
+        let mut sys = Broker::default();
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        drain(&mut tab, &mut sys);
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        let point = button(&tab, &ui, "start").center();
+        click(&mut tab, &mut sys, &mut ui, 390, point);
+        drain(&mut tab, &mut sys);
+        for _ in 0..3 {
+            frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+            drain(&mut tab, &mut sys);
+        }
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.session.errors, 0);
+        assert!(tab.url().ends_with("#files"));
+        assert_eq!(focused(&tab), "files");
+        assert_eq!(tab.scroll == 0., prevent, "scroll={}", tab.scroll);
+    }
+}

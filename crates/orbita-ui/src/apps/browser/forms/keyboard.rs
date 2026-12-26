@@ -388,7 +388,7 @@ impl Forms {
             self.advance(ui, scope, doc, layout, reverse);
             reveal = true;
         }
-        if let Some(target) = self.next_focus.take() {
+        if let Some((target, prevent_scroll)) = self.next_focus.take() {
             if target == 0 {
                 if self.focus.is_some() {
                     ui.focus = None;
@@ -402,7 +402,7 @@ impl Forms {
             {
                 self.place(ui, scope, doc, i, false);
                 self.keyboard.marker = Some(bounds);
-                reveal = true;
+                reveal = !prevent_scroll;
             }
         }
         let mut consumed = false;

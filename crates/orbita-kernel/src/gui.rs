@@ -667,6 +667,16 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-online-trace")]
+    fn web_page(&self, document: u64, state: &'static str, counts: [u32; 8]) {
+        let us = (now_s() * 1_000_000.) as u64;
+        let [nodes, boxes, sheets, requests, reserved, failures, imports, errors] = counts;
+        orbita_std::println!(
+            "web-online: page {} {} {} {} {} {} {} {} {} {} {}",
+            us, document, state, nodes, boxes, sheets, requests, reserved, failures, imports, errors
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
     fn web_video(&self, scope: u64, frames: u32, pts_us: u64, dropped: u32) {
         // Keep serial I/O small at high rates. The first two submissions
         // distinguish the initially decoded picture from a running movie.

@@ -47,7 +47,7 @@ pub(super) struct Forms {
     /// touch screens. CSS :hover only follows a finger while pressed.
     pub(super) pointer_target: Option<usize>,
     pub active: Option<usize>,
-    pub next_focus: Option<u32>,
+    pub next_focus: Option<(u32, bool)>,
     pub status: Option<Status>,
     changed: Option<u32>,
     double: Option<u32>,
@@ -398,7 +398,7 @@ impl Tab {
                                 if matches!(n.get("type"), "checkbox" | "radio") {
                                     self.forms.toggle(t, j);
                                 } else {
-                                    self.forms.next_focus = Some(n.key);
+                                    self.forms.next_focus = Some((n.key, false));
                                 }
                             }
                             break;

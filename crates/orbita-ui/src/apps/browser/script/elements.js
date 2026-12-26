@@ -284,17 +284,19 @@ class Element extends Node {
     }
     insertAdjacentText(where,s) { this.insertAdjacentElement(where,new Text(s)); }
     insertAdjacentHTML(where,markup) { this.insertAdjacentElement(where,parseFragment(markup)); }
-    focus() {
+    focus(options) {
         if (focusedNode===this) return;
         const shadow=hasShadow?shadows.get(this):null;
         if(shadow?.delegatesFocus) {
             const first=shadow.querySelector('input:enabled,button:enabled,textarea:enabled,select:enabled,[tabindex]');
-            if(first) return first.focus();
+            if(first) return first.focus(options);
         }
         focusedNode?.blur();
         focusedNode=this;
         doc.activeElement=hasShadow?retarget(this,doc):this;
-        focus=this._key;
+        // Keep keyboard ownership separate from revealing the focused box.
+        // A tab panel often has tabindex=-1 and is taller than the viewport.
+        focus=options?.preventScroll?[this._key,true]:this._key;
         this.dispatchEvent(new FocusEvent("focus",{composed:true}));
         if(focusedNode===this) this.dispatchEvent(new FocusEvent("focusin",{composed:true,bubbles:true}));
     }

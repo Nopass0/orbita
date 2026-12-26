@@ -145,7 +145,7 @@ const REQUESTS: usize = 48;
 // Keep a small, separate allowance for same-document ES graph expansion.
 // These slots cannot be consumed by images, streams, arbitrary fetches or
 // late script tags. Existing byte, connection and module limits still apply.
-const IMPORT_RESERVE: usize = 24;
+const IMPORT_RESERVE: usize = preload::HINTS;
 // A single document can fill six lanes. The network owner budgets the
 // remaining capacity across other tabs and direct navigation.
 const PARALLEL: usize = orbita_web::HTTP_SLOTS - 2;
@@ -824,6 +824,11 @@ impl Resources {
         }
         self.scan_captions(doc, page, prefs);
         self.queue.make_contiguous().sort_by_key(|q| q.role);
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn admission_counts(&self) -> (usize, usize) {
+        (self.attempts, self.reserved_imports)
     }
 
     pub fn busy(&self) -> bool {

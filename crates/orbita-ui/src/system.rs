@@ -253,6 +253,10 @@ pub trait SystemPort {
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]
     fn web_scripts(&self, _document: u64, _finished: bool, _errors: u32) {}
+    /// Bounded, text-free page milestones after startup. Includes the DOM,
+    /// layout and admission counters without exposing the actual documents.
+    #[cfg(feature = "web-timing")]
+    fn web_page(&self, _document: u64, _state: &'static str, _counts: [u32; 8]) {}
     /// A new picture submitted to the compositor, with its timestamp in
     /// media time. This measures submission, not a hardware scan-out fence.
     #[cfg(feature = "web-timing")]

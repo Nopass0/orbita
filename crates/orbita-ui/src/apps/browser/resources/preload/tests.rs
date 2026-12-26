@@ -157,9 +157,13 @@ fn hint_budget_cannot_consume_all_ordinary_slots() {
     let (mut r, _) = page(&markup, Preferences::default());
     assert_eq!(r.queue.len(), HINTS);
     assert_eq!(r.reserved_imports, IMPORT_RESERVE);
-    assert_eq!(r.attempts, HINTS - IMPORT_RESERVE);
+    assert_eq!(r.attempts, 0);
+    // A hint that becomes an import does not consume a second entry.
+    r.module(BASE, "part12.mjs");
+    assert_eq!(r.attempts, 0);
     r.module(BASE, "/explicit.js");
     assert_eq!(r.queue.front().unwrap().key, 0);
+    assert_eq!(r.attempts, 1);
     r.cancel(&mut crate::system::NullSystem);
     assert!(!r.busy());
     assert!(r.preloads.0.is_empty());

@@ -33,7 +33,7 @@ const MAX_SCRIPTS: usize = 32;
 // A bundle may split one entry point into many small ES modules. Imported
 // modules share the byte and network budgets, but do not consume new script
 // tags or event handlers. Count refusals as well as successful requests.
-const MAX_IMPORTS: usize = 48;
+const MAX_IMPORTS: usize = 64;
 const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
@@ -79,7 +79,8 @@ pub(super) struct Change {
     pub fullscreen: Option<(u32, Option<u32>)>,
     pub scripts: Vec<(u32, bool)>,
     pub routes: Vec<super::history::Route>,
-    pub focus: Option<u32>,
+    /// Native control key and whether scrolling must be suppressed.
+    pub focus: Option<(u32, bool)>,
     pub scroll: Option<u32>,
     watch_geometry: bool,
     watch_scroll: bool,
@@ -386,6 +387,11 @@ impl Session {
         }
         true
     }
+    #[cfg(feature = "web-timing")]
+    pub(super) fn import_attempts(&self) -> usize {
+        self.import_count
+    }
+
     pub fn starting(&self) -> bool {
         self.initial && self.paused.is_none()
     }
