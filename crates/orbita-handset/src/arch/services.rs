@@ -136,6 +136,28 @@ impl SystemPort for Services {
         self.net.as_ref().is_some_and(|link| link.stack.fetch_downloading(ticket))
     }
 
+    fn wss_open(
+        &mut self, url: &str, document: &str, client: orbita_ui::system::HttpClient,
+        protocols: &[String],
+    ) -> Result<u64, String> {
+        let (link, dns) = self.online_dns()?;
+        link.stack.wss_open(url, document, client, protocols, dns).map_err(String::from)
+    }
+
+    fn wss_send(&mut self, ticket: u64, message: orbita_ui::system::WebSocketSend<'_>) -> Result<(), String> {
+        self.online()?.stack.wss_send(ticket, message).map_err(String::from)
+    }
+
+    fn wss_poll(&mut self, ticket: u64) -> Result<Option<orbita_ui::system::WebSocketEvent>, String> {
+        self.online()?.stack.wss_poll(ticket).map_err(String::from)
+    }
+
+    fn wss_cancel(&mut self, ticket: u64) {
+        if let Some(link) = &mut self.net {
+            link.stack.wss_cancel(ticket);
+        }
+    }
+
     fn http_browser(
         &mut self,
         url: &str,

@@ -321,6 +321,7 @@ struct Decode {
 
 #[derive(Default)]
 pub(super) struct Resources {
+    pub(super) sockets: super::sockets::Pool,
     pub(super) pip: Option<super::pip::Overlay>,
     pub(super) fullscreen: Option<super::fullscreen::Video>,
     pub(super) visible_video: Option<u32>,
@@ -905,6 +906,7 @@ impl Resources {
         }
         self.external = prefs.external;
         self.revoke_fetches(prefs.external, prefs.scripts);
+        self.sockets.restrict(sys, prefs.external, prefs.scripts);
         let allowed = |role: Role| match role {
             Role::Script | Role::Import | Role::Fetch => prefs.scripts,
             Role::Image | Role::Poster | Role::Movie | Role::Part | Role::Caption => prefs.images,
@@ -974,6 +976,7 @@ impl Resources {
     }
 
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
+        self.sockets.restrict(sys, false, false);
         self.freeze();
         self.captions = Default::default();
         self.drop_source(false);

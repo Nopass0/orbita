@@ -1,4 +1,4 @@
-//! Nonblocking TLS 1.3 for native binary protocols, with an optional VLESS
+//! Nonblocking TLS 1.2 and 1.3 for native binary protocols, with an optional VLESS
 //! CONNECT preface. TCP never receives a byte of the unencrypted request.
 #[cfg(not(all(target_os = "uefi", feature = "https-egress-probe")))]
 use super::Policy;
@@ -98,7 +98,12 @@ impl TlsStream {
         }
     }
 
-    #[cfg(not(all(target_os = "uefi", feature = "https-egress-probe")))]
+    // An authenticated WSS upgrade uses the same ALPN, trust, clocks and
+    // constrained diagnostic profiles as an ordinary HTTP/1.1 connection.
+    pub(in crate::stack::fetch) fn from_http(client: Client) -> Self {
+        Self::new_client(client, None)
+    }
+
     fn new_client(client: Client, preface: Option<Zeroizing<Vec<u8>>>) -> Self {
         let mut tx = Zeroizing::new(Vec::with_capacity(CHUNK));
         let response_left = if let Some(bytes) = preface {

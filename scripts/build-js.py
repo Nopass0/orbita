@@ -141,7 +141,7 @@ def build(temp: Path) -> None:
     # The system browser and standalone reader share one origin-clean Canvas 2D implementation.
     bootstrap = (ENGINE.parents[2] / "apps/browser/src/canvas.js").read_bytes() + b"\n"
     bootstrap += b"".join((root / (name + ".js")).read_bytes()
-                         for name in ("dom", "elements", "canvas", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
+                         for name in ("dom", "elements", "canvas", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "sockets", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
     bootstrap = add_html_entities(bootstrap)
     compiled = subprocess.run([compiler], input=bootstrap, stdout=subprocess.PIPE,
                               cwd=temp, check=True).stdout

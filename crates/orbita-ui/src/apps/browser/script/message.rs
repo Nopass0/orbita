@@ -373,6 +373,7 @@ impl Change {
             ));
         }
         let mut fetch = Vec::new();
+        let mut sockets = Vec::new();
         // Up to sixteen new operations and cancellations of older requests.
         let mut admitted = 0;
         for row in list(requests, 32)? {
@@ -385,6 +386,11 @@ impl Change {
                 return Err(Fault::Message);
             }
             let (id, url, body, range, cors) = match list(row, 4)? {
+                [kind, id, code, data] if kind.as_str() == Some("ws") => {
+                    sockets.push(super::super::sockets::Command::parse(key(id)?, key(code)?, data)
+                        .ok_or(Fault::Message)?);
+                    continue;
+                }
                 [id, read] if read.as_bool() == Some(false) => {
                     fetch.push(Fetch::Read(key(id)?));
                     continue;
@@ -494,6 +500,7 @@ impl Change {
             edits,
             values,
             fetch,
+            sockets,
             delay: if delay.is_null() {
                 None
             } else {

@@ -46,7 +46,7 @@ function applicationURL(target,base,fragment) {
     return [null,protocol.toLowerCase(),authority,path,encode(search),match[2]===undefined];
 }
 
-const webParts=/^(https?:)\/\/([^/?#]+)([^?#]*)(\?[^#]*)?$/;
+const webParts=/^((?:https?|wss?):)\/\/([^/?#]+)([^?#]*)(\?[^#]*)?$/;
 class URL {
     constructor(value,base) { this._parse(value,base); }
     _parse(value,base) {
@@ -56,8 +56,16 @@ class URL {
         const app=applicationURL(target,origin,index>=0);
         // Keep native URL validation on every web input. Most addresses
         // are only compared, so split fields and query pairs on demand.
-        this._address=app ? app[1]+(app[5]?"":"//"+app[2])+app[3]+app[4] :
-            parseURL(target || origin,origin);
+        // WS and WSS have the same URL grammar and default ports as HTTP
+        // and HTTPS. Keep their schemes distinct after native validation.
+        const socket=/^wss?:/i.test(target) ||
+            (!applicationScheme.test(target) && /^wss?:/i.test(origin));
+        if(app) this._address=app[1]+(app[5]?"":"//"+app[2])+app[3]+app[4];
+        else if(socket || /^wss?:/i.test(origin)) {
+            const http=s=>s.replace(/^ws(s?):/i,"http$1:");
+            const canonical=parseURL(http(target||origin),http(origin));
+            this._address=socket?canonical.replace(/^http/,"ws"):canonical;
+        }else this._address=parseURL(target || origin,origin);
         this._fragment=index<0?"":raw.slice(index).replace(/ /g,"%20");
         this._fields=app;
         if(this._params) this._params._items=new URLSearchParams(this.search)._items;
@@ -66,13 +74,13 @@ class URL {
     get _prefix() { return this.protocol+(this._parts[5]?"":"//"+this.host); }
     get href() { return this._address+this._fragment; }
     set href(value) { this._parse(value); }
-    get origin() { return /^https?:$/.test(this.protocol)?this.protocol+"//"+this.host:"null"; }
+    get origin() { return /^(?:https?|wss?):$/.test(this.protocol)?this.protocol+"//"+this.host:"null"; }
     get protocol() { return this._parts[1]; }
     set protocol(value) {
         const protocol=string(value).replace(/:$/,"").toLowerCase()+":";
         if(!/^[a-z][a-z0-9+.-]*:$/.test(protocol)) return;
-        if(/^https?:$/.test(this.protocol)!==/^https?:$/.test(protocol)) return;
-        if(nonApplicationScheme.test(protocol) && !/^https?:$/.test(protocol)) return;
+        if(/^(?:https?|wss?):$/.test(this.protocol)!==/^(?:https?|wss?):$/.test(protocol)) return;
+        if(nonApplicationScheme.test(protocol) && !/^(?:https?|wss?):$/.test(protocol)) return;
         this._parse(protocol+this.href.slice(this.protocol.length));
     }
     get host() { return this._parts[2]; }

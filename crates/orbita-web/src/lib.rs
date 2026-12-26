@@ -4,6 +4,7 @@
 extern crate alloc;
 
 pub mod network;
+pub mod socket;
 mod client;
 pub use client::{BrowserClient, BrowserRequest};
 mod cors;

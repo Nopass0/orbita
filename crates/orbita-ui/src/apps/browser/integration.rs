@@ -65,6 +65,9 @@ const HTML: &str = r#"<head><link rel=stylesheet href=/style.css><script defer s
 
 #[derive(Default)]
 struct Broker {
+    socket_calls: Vec<String>,
+    socket_events: alloc::collections::VecDeque<orbita_web::socket::Event>,
+    socket_closed: bool,
     engine: Option<&'static str>,
     installed: bool,
     routes: BTreeMap<u64, String>,
@@ -97,6 +100,35 @@ impl Broker {
     }
 }
 impl SystemPort for Broker {
+    fn wss_open(&mut self, url: &str, doc: &str, client: orbita_web::BrowserClient,
+                protocols: &[String]) -> Result<u64, String> {
+        assert_eq!(doc, BASE);
+        assert_ne!(client.document, 0);
+        self.socket_calls.push(alloc::format!("{url} {:?}", protocols));
+        Ok(800)
+    }
+    fn wss_send(&mut self, ticket: u64, message: orbita_web::socket::Send<'_>) -> Result<(), String> {
+        use orbita_web::socket::{Send, Event};
+        assert_eq!(ticket, 800);
+        match message {
+            Send::Text(value) => self.socket_calls.push(alloc::format!("text:{value}")),
+            Send::Binary(bytes) => self.socket_calls.push(alloc::format!("binary:{bytes:?}")),
+            Send::Close(code, reason) => {
+                self.socket_calls.push(alloc::format!("close:{code:?}:{reason}"));
+                self.socket_events.push_back(Event::Closed(code.unwrap_or(1005), String::from(reason)));
+            }
+        }
+        Ok(())
+    }
+    fn wss_poll(&mut self, ticket: u64) -> Result<Option<orbita_web::socket::Event>, String> {
+        assert_eq!(ticket, 800);
+        Ok(self.socket_events.pop_front())
+    }
+    fn wss_cancel(&mut self, ticket: u64) {
+        assert_eq!(ticket, 800);
+        self.socket_closed = true;
+    }
+
     #[cfg(feature = "web-timing")]
     fn web_script_clock(&self) -> Option<fn() -> u64> {
         self.replay
@@ -578,6 +610,84 @@ impl SystemPort for Broker {
     fn network(&self) -> String {
         "loopback".into()
     }
+}
+
+#[test]
+fn secure_socket_in_real_realm_exchanges_text_bytes_and_clean_close_without_polling_scripts() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    for width in [390, 960] {
+        let mut tab = start(r#"<title>wait</title><script>
+            const server = new URL("wss://example.test:443/live");
+            const ws = new WebSocket(server, ["orbit"]);
+            let seen = "";
+            if (server.origin !== "wss://example.test" || ws.url !== server.href ||
+                ws.readyState !== ws.CONNECTING || ws.binaryType!=="blob") throw Error("ctor");
+            ws.binaryType = "arraybuffer";
+            ws.addEventListener("open", () => {
+                seen += ws.protocol + ws.readyState;
+                ws.send("Привет");
+                ws.send(new Uint8Array([7,1,3,9]).subarray(1,3));
+                seen += "/" + ws.bufferedAmount;
+            });
+            ws.onmessage = e => {
+                if (e.origin !== "wss://example.test" || e.target !== ws) throw Error("origin");
+                if (typeof e.data === "string") seen += "/" + e.data;
+                else {
+                    if (!(e.data instanceof ArrayBuffer)) throw Error("binary");
+                    seen += "/" + [...new Uint8Array(e.data)].join(".");
+                    ws.close(3001, "done");
+                }
+            };
+            ws.onclose = e => {
+                document.title = [seen,ws.readyState,ws.bufferedAmount,e.code,e.reason,e.wasClean].join("/");
+            };
+        </script>"#);
+        let mut sys=Broker::default();
+        let mut ui=Ui::new();
+        ui.touch=width==390;
+        frame(&mut tab,&mut sys,&mut ui,width,None,false);
+        drain(&mut tab,&mut sys);
+        assert_eq!(tab.session.fault,None);
+        assert_eq!(tab.session.errors,0);
+        assert_eq!(sys.socket_calls,[r#"wss://example.test/live ["orbit"]"#]);
+        assert!(!tab.is_loading());
+        assert!(!tab.poll(&mut sys));
+        use orbita_web::socket::Event;
+        sys.socket_events.extend([Event::Open("orbit".into()),Event::Text("hi".into()),
+            Event::Binary(alloc::vec![0,255,11])]);
+        drain(&mut tab,&mut sys);
+        assert_eq!(tab.session.fault,None);
+        assert_eq!(tab.session.errors,0);
+        assert_eq!(sys.socket_calls[1..],["text:Привет","binary:[1, 3]","close:Some(3001):done"]);
+        assert_eq!(tab.document.title,"orbit1/14/hi/0.255.11/3/0/3001/done/true");
+        assert!(sys.requests.is_empty());
+        assert!(!sys.socket_closed);
+        assert!(!tab.is_loading());
+    }
+}
+
+#[test]
+fn secure_socket_aborts_on_navigation_and_reports_denial_without_dialing() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut tab = start(r#"<title>wait</title><script>
+        let rejected=0;
+        for(const url of ["ws://example.test", "wss://example.test/#anchor"])
+            try{ new WebSocket(url); }catch{ rejected++; }
+        try{ new WebSocket("/test",["same","same"]); }catch{ rejected++; }
+        let denied=new WebSocket("wss://localhost/x");
+        denied.onerror=()=>rejected++;
+        denied.onclose=e=>document.title=[e.code,rejected,e.wasClean].join("/");
+        const quiet=new WebSocket("/listen");
+    </script>"#);
+    let mut sys=Broker::default();
+    drain(&mut tab,&mut sys);
+    assert_eq!(tab.session.fault,None);
+    assert_eq!(tab.session.errors,0);
+    assert_eq!(tab.document.title,"1006/4/false");
+    assert_eq!(sys.socket_calls,["wss://example.test/listen []"]);
+    assert!(!tab.is_loading());
+    tab.navigate("https://example.test/next",&mut sys);
+    assert!(sys.socket_closed);
 }
 
 fn start(html: &str) -> Tab {

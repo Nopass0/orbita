@@ -301,6 +301,7 @@ function flush() {
     nextScroll=null;
     routes.length=0;
     requests.length=0;
+    socketBytes=0;
     fields.clear();
     focus=nextLocation=null;
     errors=0;
@@ -321,6 +322,7 @@ function dispatch([action,...args]) {
         case 9: loading.parts.push(args); return;
         case 10: return finishPacked(...args);
         case 11: return receiveCapture(...args);
+        case 12: return receiveSocket(...args);
         default: throw TypeError("Unknown document message");
     }
 }

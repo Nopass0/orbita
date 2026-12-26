@@ -2422,6 +2422,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-rustcrypto",
+ "sha1",
  "webpki-roots",
  "wireguard-sans-io",
  "zeroize",

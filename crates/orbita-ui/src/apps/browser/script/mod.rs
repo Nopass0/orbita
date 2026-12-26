@@ -74,6 +74,7 @@ pub(super) struct Change {
     pub source: Option<super::resources::source::Command>,
     pub values: Vec<(u32, String, bool)>,
     pub fetch: Vec<Fetch>,
+    pub sockets: Vec<super::sockets::Command>,
     pub delay: Option<u32>,
     pub prevented: bool,
     pub redirect: Option<String>,
@@ -559,6 +560,15 @@ impl Session {
             return Ok(true);
         }
         if self.events.is_empty()
+            && let Some(message) = r.sockets.next()
+        {
+            let mut batch = Batch::default();
+            batch.setup(message);
+            let realm = self.ready.take().ok_or(Fault::Engine)?;
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            return Ok(true);
+        }
+        if self.events.is_empty()
             && let Some(batch) = self.next_script(r, p)
         {
             let realm = self.ready.take().ok_or(Fault::Engine)?;
@@ -702,6 +712,7 @@ impl Session {
         match self.advance(sys, r, &mut p) {
             Ok(result) => result,
             Err(fault) => {
+                r.sockets.restrict(sys, false, false);
                 r.drop_source(false);
                 r.scripts.clear();
                 let mut console = core::mem::take(&mut self.console);

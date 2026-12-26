@@ -23,6 +23,7 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 /// A bounded request body with a validated HTTP Content-Type.
+pub use orbita_web::socket::{Event as WebSocketEvent, Send as WebSocketSend};
 pub use orbita_web::{BrowserClient as HttpClient, BrowserRequest as HttpRequest, ByteRange as HttpRange, Post as HttpPost};
 
 /// Content identifier and immutable 96×60 BGRA image shared by preview clients.
@@ -357,6 +358,22 @@ pub trait SystemPort {
     fn ethernet(&self) -> Option<EthernetInfo> { None }
     /// Low-cost link indicator. No address formatting on each status update.
     fn wired_link(&self) -> bool { self.ethernet().is_some_and(|i| i.up) }
+    /// Secure WebSocket with a native document origin and a list of subprotocols.
+    /// Never fall back to a raw TCP stream when no secure adapter exists.
+    fn wss_open(&mut self, _url: &str, _document: &str, _client: HttpClient,
+                _protocols: &[String]) -> Result<u64, String> {
+        Err(String::from("WSS unavailable"))
+    }
+    /// Send a bounded text, binary or close message to this document's socket.
+    fn wss_send(&mut self, _ticket: u64, _message: WebSocketSend<'_>) -> Result<(), String> {
+        Err(String::from("WSS unavailable"))
+    }
+    /// Poll one authenticated event without waiting for a packet.
+    fn wss_poll(&mut self, _ticket: u64) -> Result<Option<WebSocketEvent>, String> {
+        Err(String::from("WSS unavailable"))
+    }
+    /// Drop the connection on navigation, permission change or window close.
+    fn wss_cancel(&mut self, _ticket: u64) {}
     /// Start a browser request with native device and language preferences.
     /// Ports without metadata support retain the original transport checks.
     fn http_browser(&mut self, url: &str, _client: HttpClient, request: HttpRequest<'_>) -> Result<u64, String> {

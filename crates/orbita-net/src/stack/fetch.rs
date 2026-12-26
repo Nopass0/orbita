@@ -22,6 +22,8 @@ mod request_tests;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod secure;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+mod sockets;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 pub use secure::TlsStream;
 use super::{Ipv4Address, NetworkStack, TcpState};
 use alloc::{string::String, vec::Vec};
@@ -76,6 +78,10 @@ pub(super) struct Fetches {
     clock: Option<fn() -> Option<u64>>,
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     https: secure::Policy,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    sockets: Vec<sockets::Connection>,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    socket_serviced: u64,
     jobs: Vec<Job>,
     serviced: u64,
     #[cfg(feature = "web-timing")]
@@ -221,6 +227,10 @@ impl NetworkStack {
             return Err(INVALID_URL);
         }
         let free = self.fetch.tcp.iter().copied().find(|id| {
+            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+            if self.fetch.sockets.iter().any(|socket|socket.owns(*id)) {
+                return false;
+            }
             self.tcp_state(*id) == TcpState::Closed
                 && !self
                     .fetch
@@ -558,6 +568,13 @@ impl NetworkStack {
     /// results stay bounded by the same slots as active requests.
     /// Returns true when the UI has a new result to collect.
     pub fn service_downloads(&mut self) -> bool {
+        let ready = self.service_http();
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        let ready = self.service_sockets() || ready;
+        ready
+    }
+
+    fn service_http(&mut self) -> bool {
         let shell = self.fetch.shell.as_ref().map(|entry| entry.0);
         let Some(ticket) = self
             .fetch
@@ -711,6 +728,8 @@ impl NetworkStack {
     /// network hands out the same gateway and DNS addresses. Preserve files
     /// already downloaded and local services independent of the link.
     pub(super) fn reset_fetch_link(&mut self) {
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        self.reap_sockets(true);
         self.fetch.addresses = address_cache::Cache::default();
         self.invalidate_representations();
         while let Some(conn) = self.fetch.idle.pop() {
@@ -820,6 +839,8 @@ impl NetworkStack {
 
     pub(super) fn reap_fetches(&mut self) {
         self.reap_idle();
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        self.reap_sockets(false);
         if matches!(
             self.fetch.shell,
             Some((_, Ok(FetchProgress::Receiving { .. })))

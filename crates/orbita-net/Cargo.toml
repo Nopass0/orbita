@@ -29,6 +29,8 @@ miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-a
 rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
 rustls-rustcrypto = { version = "=0.0.2-alpha", default-features = false, features = ["alloc", "zeroize", "tls12"] }
 webpki-roots = "1.0.12"
+# RFC 6455 Sec-WebSocket-Accept only. Certificates are authenticated by Rustls.
+sha1 = { version = "0.10.6", default-features = false }
 getrandom = { version = "0.2.17", features = ["custom"] }
 
 # An independent reference server with a fresh local certificate for tests.

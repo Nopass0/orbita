@@ -86,6 +86,14 @@ pub(super) struct Policy {
 }
 
 impl Policy {
+    #[cfg(all(test, not(target_os = "uefi")))]
+    pub(super) fn for_socket_test(host: &str) -> (Self, rustls::ServerConnection) {
+        let (peer, roots) = tests::server_for(host);
+        let now = Self::checked(Some(tests::clock)).unwrap();
+        let config = Some(Self::build(now, roots, &[b"http/1.1".to_vec()]).unwrap());
+        (Self { config }, peer)
+    }
+
     fn roots() -> Result<RootCertStore, &'static str> {
         #[cfg(not(all(target_os = "uefi", feature = "https-probe")))]
         let roots = crate::certificates::roots().map_err(|_| CONFIG)?;

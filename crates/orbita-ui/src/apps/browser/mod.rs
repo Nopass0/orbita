@@ -28,6 +28,7 @@ mod pip;
 mod profile;
 mod resources;
 mod script;
+mod sockets;
 mod suggest;
 mod tabs;
 mod transport;
@@ -644,6 +645,11 @@ impl Tab {
         }
         let held = self.resources.waiting_for_styles();
         let work = self.resources.poll(sys, &mut self.document, url);
+        // Live sockets are independent of the page load spinner. Never wake
+        // a parked realm to deliver script events in the background.
+        if self.session.enabled && !self.session.hidden {
+            self.resources.sockets.poll(sys);
+        }
         // One present before the initial geometry snapshot. Unlike waiting
         // on nonempty layout boxes, yielding once cannot stall a headless
         // WebView, a background tab or a document with no visible boxes.
@@ -744,6 +750,10 @@ impl Tab {
                 }
                 for request in change.fetch {
                     self.resources.fetch(sys, url, request);
+                }
+                for command in change.sockets {
+                    let identity = self.resources.identity();
+                    self.resources.sockets.apply(sys, url, identity, self.prefs.external, command);
                 }
                 self.script_routes(change.routes);
                 if let Some(y) = change.scroll {
