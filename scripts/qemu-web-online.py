@@ -22,6 +22,7 @@ from urllib.parse import urlsplit
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 from web_actions import CRATES, complete, controls_visible, probe as action_probe
 from web_timings import REPLY, summary
+from web_archive import PROJECT, verify as archive_probe
 from web_playback import thumb, transport
 
 PYPI = "https://pypi.org/project/requests/"
@@ -63,7 +64,7 @@ def build(args, target, host):
         der = target / "proxy.der"
         der.write_bytes(ssl.PEM_cert_to_DER_cert(args.ca.read_text().strip()) if args.ca else b"")
         names = [host, *args.domain]
-        if args.url == PYPI:
+        if args.url == PYPI or args.archive:
             names.extend(PUBLIC)
         env.update(ORBITA_HTTPS_PROXY_ADDR=f"{address}:{proxy.port or 80}",
                    ORBITA_HTTPS_PROXY_HOSTS=",".join(map(domain, names)),
@@ -159,7 +160,8 @@ def visit(qmp, out, root, verifier, args, host):
     events = []
     first_style = None
     scripts_stop = None
-    wait_controls = args.actions or args.url == CRATES
+    page = PYPI if args.archive else args.url
+    wait_controls = args.actions or args.archive or args.url == CRATES
     visible = None
     next_controls = 0
     download = None
@@ -240,7 +242,7 @@ def visit(qmp, out, root, verifier, args, host):
                     if len(playback["positions"]) <= 15:
                         print(f"WebM transport at {observed}s x={pos}", flush=True)
             next_paint = observed + (.35 if args.phone else .55)
-        if args.url == PYPI and first_style is None and elapsed >= next_paint:
+        if page == PYPI and first_style is None and elapsed >= next_paint:
             # Classify only a large patch of PyPI's real project masthead,
             # not the browser's own loading indicator. Bound disk overhead
             # to a single overwritten screenshot while waiting for paint.
@@ -262,7 +264,7 @@ def visit(qmp, out, root, verifier, args, host):
                 and (scripts_stop is not None or not args.scripts)):
             probe = out / "online-controls-probe.ppm"
             qmp.call("screendump", filename=str(probe))
-            if controls_visible(args.url, gui["read_ppm"](probe)):
+            if controls_visible(page, gui["read_ppm"](probe)):
                 visible = round(time.monotonic() - start, 3)
                 probe.replace(out / "online-controls.ppm")
                 print(f"Page controls visible by {visible}s", flush=True)
@@ -273,7 +275,7 @@ def visit(qmp, out, root, verifier, args, host):
     final = out / "online-page.ppm"
     qmp.call("screendump", filename=str(final))
     if wait_controls:
-        ready = controls_visible(args.url, gui["read_ppm"](final))
+        ready = controls_visible(page, gui["read_ppm"](final))
         if ready and visible is None:
             visible = round(time.monotonic() - start, 3)
     replies = [(int(ticket), int(status), int(size), name, mime)
@@ -319,7 +321,7 @@ def visit(qmp, out, root, verifier, args, host):
         print("BROWSER_ONLINE_SCRIPT_PASS", flush=True)
     if wait_controls and not ready:
         raise RuntimeError(f"page controls not visible on {host} within {args.seconds}s")
-    if args.actions:
+    if args.actions or args.archive:
         def snap(path):
             qmp.call("screendump", filename=str(path))
             return gui["read_ppm"](path)
@@ -331,7 +333,47 @@ def visit(qmp, out, root, verifier, args, host):
                 touch(qmp, x, y)
             gui["wait_for_gui_cycles"](serial, 1)
 
-        report["interaction"] = action_probe(args.url, out, snap, tap, key)
+        def archive():
+            # Capture the first network frames without waiting for the slow
+            # periodic GUI statistics after pointer-up.
+            _, _, _, persisted = actions(qmp, out, root, verifier, "archive")
+
+            def click(x, y):
+                if handset:
+                    handset.move(x, y)
+                    handset.button(True)
+                else:
+                    move_pointer(qmp, x, y)
+                    qmp.call("input-send-event", events=[
+                        dict(type="btn", data=dict(button="left", down=True))])
+                    time.sleep(.18)
+                qmp.call("input-send-event", events=[
+                    dict(type="btn", data=dict(button="left", down=False))])
+
+            def scroll():
+                if handset:
+                    handset.swipe(408, 798, 408, 419)
+                else:
+                    move_pointer(qmp, 1234, 770)
+                    for _ in range(8):
+                        qmp.call("input-send-event", events=[
+                            dict(type="btn", data=dict(button="wheel-down", down=down))
+                            for down in (True, False)])
+                        time.sleep(.12)
+            def pointer_out():
+                move_pointer(qmp, 1430, 690)
+
+            return archive_probe(out, snap, click, scroll, persisted, serial,
+                                 pointer_out=None if handset else pointer_out)
+
+        report["interaction"] = action_probe(page, out, snap, tap, key,
+                                             archive=archive if args.archive else None)
+        if args.archive:
+            action_log = serial.read_text(errors="replace")
+            report.update(summary(action_log))
+            report["responses"] = [(int(ticket), int(status), int(size), name, mime)
+                                   for ticket, status, size, name, mime in REPLY.findall(action_log)]
+            report["observed_s"] = round(time.monotonic() - start, 3)
         (out / "network.json").write_text(json.dumps(
             report, ensure_ascii=False, indent=2), encoding="utf-8")
         print("BROWSER_ONLINE_ACTIONS_PASS", report["interaction"], flush=True)
@@ -343,7 +385,7 @@ def visit(qmp, out, root, verifier, args, host):
     print("Concurrent bodies", report["receiving_body"], flush=True)
     print(f"Received {report['success']} / {report['observed']}, failures {report['failed']}",
           flush=True)
-    if args.url == PYPI:
+    if args.url == PYPI or args.archive:
         _, _, data = gui["read_ppm"](final)
         missing = [kind for kind in ("text/css", "javascript", "image/")
                    if not any(kind in mime for _, mime in ok)]
@@ -374,10 +416,19 @@ def main():
                    help="with --webm, require advancing decoder timestamps in the guest")
     target = p.add_mutually_exclusive_group()
     target.add_argument("--url", default=PYPI)
+    target.add_argument("--archive", action="store_true",
+                        help="click the pinned Requests source archive on PyPI and verify the saved file")
     target.add_argument("--webm", action="store_true", help="load the silent WPT VP8 test video")
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if args.archive:
+        if args.context or args.actions:
+            p.error("--archive requires its own page interaction")
+        if not args.verifier.is_file():
+            p.error("build gui_workflow_disk before testing --archive")
+        args.url = PROJECT
+        args.scripts = True
     if args.actions:
         if args.context or args.webm or args.download or args.url not in (CRATES, PYPI):
             p.error("--actions requires only the default PyPI page or --url https://crates.io/")

@@ -104,11 +104,11 @@ def delta(before, after, box):
     return count
 
 
-def probe(url, out: Path, snap, tap, key):
+def probe(url, out: Path, snap, tap, key, *, archive=None):
     """Keep the guest's actual frames and fail on a missing state change."""
     def wait(name, ready, *, project=False):
         next_home = 0
-        until = time.monotonic() + 24
+        until = time.monotonic() + (52 if archive else 24)
         path = out / f"online-{name}.ppm"
         while time.monotonic() < until:
             time.sleep(.35)
@@ -150,6 +150,8 @@ def probe(url, out: Path, snap, tap, key):
     opened = wait("files", lambda frame: pypi_line(frame, True) is not None
                   and pypi_line(frame, False) is None and delta(before, frame, panel) > 250,
                   project=True)
+    if archive is not None:
+        return archive()
     # Warehouse pushes a history entry and focuses the selected section.
     # Its late scroll can put an archive link under the original tab, so
     # never click the old coordinates a second time. Use the native Back
