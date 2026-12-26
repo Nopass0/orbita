@@ -425,6 +425,7 @@ pub(super) struct Program {
     pub battery: Option<crate::Battery>,
     pub network_access: bool,
     pub network: Option<crate::Network>,
+    pub browser_callback: Option<String>,
     pub legacy_power: bool,
     pub listeners: alloc::collections::BTreeMap<usize, Listener>,
     pub strings: Vec<String>,

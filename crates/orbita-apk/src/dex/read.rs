@@ -208,6 +208,7 @@ impl Program {
             battery: None,
             network: None,
             network_access: false,
+            browser_callback: None,
             legacy_power: false,
             arrays: Vec::new(),
             entry: usize::MAX,

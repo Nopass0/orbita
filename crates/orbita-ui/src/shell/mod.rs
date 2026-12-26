@@ -39,6 +39,7 @@ use crate::ui::{CursorKind, Look, Ui, id, id2};
 
 pub mod accounts;
 mod android_menu;
+mod android_visit;
 pub mod chrome;
 mod calls;
 mod center_layout;
@@ -1346,6 +1347,8 @@ impl Desktop {
         let reqs = core::mem::take(&mut self.requests);
         for r in reqs {
             match r {
+                Request::AndroidVisit(window, generation) => self.android_visit(window, generation),
+                Request::AndroidReturn(window) => self.android_return(window),
                 Request::AndroidDownload(window, generation) => {
                     if !self.sign_in_active() && !self.center_open
                         && let Some(i) = self.focused_index()

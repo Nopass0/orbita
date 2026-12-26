@@ -41,6 +41,7 @@ EXAMPLES = {
     "profile": ("Profile", "ProfileActivity"),
     "viewport": ("Viewport", "ViewportActivity"),
     "charge": ("Charge", "ChargeActivity"),
+    "returning": ("Returning", "ReturningActivity"),
     "pocket": ("Pocket", "PocketActivity"),
     "route": ("Route", "RouteActivity"),
     "fetch": ("Fetch", "FetchActivity"),
@@ -217,6 +218,8 @@ if __name__ == "__main__":
                          help="compile a DocumentsContract folder shortcut")
     samples.add_argument("--route", action="store_const", dest="example", const="route",
                          help="compile an Android ConnectivityManager route status sample")
+    samples.add_argument("--returning", action="store_const", dest="example", const="returning",
+                         help="compile the single-origin Android VIEW return example")
     samples.add_argument("--pocket", action="store_const", dest="example", const="pocket",
                          help="compile a private java.io.File byte stream example")
     samples.add_argument("--versions", action="store_const", dest="example", const="versions",

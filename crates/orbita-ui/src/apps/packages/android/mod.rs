@@ -102,6 +102,7 @@ pub(super) struct Android {
     offer: Option<drops::Offer>,
     link: Option<links::Prompt>,
     approved_download: Option<ConfirmedDownload>,
+    approved_visit: Option<(orbita_web::Address, orbita_apk::BrowserRoute)>,
     web_prompt: Option<links::Prompt>,
     web: Option<web::Surface>,
 }
@@ -197,6 +198,7 @@ impl Android {
         self.offer = None;
         self.link = None;
         self.approved_download = None;
+        self.approved_visit = None;
         self.web_prompt = None;
         self.page = page;
         self.entered = None;
@@ -821,6 +823,7 @@ impl Android {
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
         // A confirmation belongs to this frame's foreground dispatch only.
         self.approved_download = None;
+        self.approved_visit = None;
         let design = cx.ui.views.packages;
         let area = body.inset(design.inset);
         let title = Rect { h: 42., ..area };

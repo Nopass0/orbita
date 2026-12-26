@@ -305,6 +305,10 @@ pub enum Request {
     PlayRecording(u64, String),
     /// Consume an approved Android download in the foreground window and activity generation.
     AndroidDownload(u64, u64),
+    /// Enter a private browser visit requested by the installed caller.
+    AndroidVisit(u64, u64),
+    /// Consume one reply held by the foreground browser. Contains no URI.
+    AndroidReturn(u64),
     /// Open a validated path from the file worker.
     OpenImage(String),
     /// Only complete the move corresponding to the original request.

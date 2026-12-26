@@ -21,10 +21,10 @@ pub mod storage;
 mod xml;
 
 pub use activity::{
-    APK_MIME, Activity, Battery, BatteryStatus, CameraRequest, CameraThumbnail, Download,
-    ExternalIntent, Foreground, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap,
-    MediaRequest, Network, Preferences, TextInput, Toast, View, Viewport, VisiblePackage,
-    WebRequest, Widget,
+    APK_MIME, Activity, Battery, BatteryStatus, BrowserReply, BrowserRoute, CameraRequest,
+    CameraThumbnail, Download, ExternalIntent, Foreground, KeyCode, KeyEvent, MAX_DROP_BYTES,
+    MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Network, Preferences, TextInput, Toast, View,
+    Viewport, VisiblePackage, WebRequest, Widget,
 };
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
@@ -263,6 +263,9 @@ pub struct Info {
     /// Explicitly exported, unprotected SEND receiver for plain text only.
     /// This is a share target, not authorization to run on boot or launch.
     pub text_receiver: Option<String>,
+    /// Exact exported VIEW callback URI for the launcher, when present.
+    /// This metadata alone never authorizes a browser handoff.
+    pub browser_callback: Option<String>,
     /// Enabled, exported alias selecting the launcher class, if any.
     /// Only the resolved, previously declared real class enters DEX.
     pub launcher_alias: Option<String>,
@@ -443,6 +446,7 @@ impl Info {
             &self.activity_changes,
             &self.id,
         )?;
+        program.browser_callback = self.browser_callback.clone();
         program.legacy_power = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;
         program.install_declared = self
             .permissions

@@ -3,11 +3,13 @@
 //! the normal browser after a separate tap on the trusted sheet.
 use super::*;
 use orbita_web::Address;
+mod returning;
 
 pub(super) struct Prompt {
     destination: Address,
     embedded: Option<(bool, bool)>,
     download: Option<orbita_apk::Download>,
+    returned: Option<(orbita_apk::BrowserReply, f64)>,
     opened: Option<f64>,
     offset: f32,
     layout: Option<Layout>,
@@ -46,6 +48,7 @@ impl Layout {
         url: &Address,
         embedded: Option<(bool, bool)>,
         download: Option<&orbita_apk::Download>,
+        returned: Option<&orbita_apk::BrowserReply>,
     ) -> Self {
         let lang = cx.settings.language;
         let mut height = 0.;
@@ -64,9 +67,14 @@ impl Layout {
         };
         let gap = cx.ui.views.packages.gap;
         add(url.authority(), text::TITLE_LG, Ink::Destination, 0.);
-        add(url.as_str(), text::MONO_MD, Ink::Body, gap);
+        let where_to = returned.map_or(url.as_str(), orbita_apk::BrowserReply::endpoint);
+        add(where_to, text::MONO_MD, Ink::Body, gap);
         add(
-            lang.text("Запрос от приложения Android", "Requested by Android app"),
+            if returned.is_some() {
+                lang.text("Получатель ответа", "Reply recipient")
+            } else {
+                lang.text("Запрос от приложения Android", "Requested by Android app")
+            },
             text::LABEL_13,
             Ink::Secondary,
             gap * 2.,
@@ -106,7 +114,12 @@ impl Layout {
                 add(label, text::BODY_SM, Ink::Secondary, 2.);
             }
         }
-        let (note, ink) = if download.is_some() {
+        let (note, ink) = if returned.is_some() {
+            (lang.text(
+                "Сайт передаст ответ этому приложению один раз. Продолжайте, если сами начали переход.",
+                "This site will send its reply to the app once. Continue only if you started this request.",
+            ), Ink::Secondary)
+        } else if download.is_some() {
             (lang.text(
                 "Сайт может перенаправить на другой сервер HTTPS. Сохранение и установку APK нужно подтвердить отдельно.",
                 "The site may redirect to another HTTPS server. Saving and installing the APK each need your confirmation.",
@@ -205,6 +218,7 @@ impl Android {
                 destination,
                 embedded: None,
                 download: download.cloned(),
+                returned: None,
                 opened: None,
                 offset: 0.,
                 layout: None,
@@ -249,7 +263,13 @@ impl Android {
             return;
         };
         let package = self.receiver.as_ref().and_then(|r| r.current_id(cx.sys));
-        if !cx.focused || cx.ui.input.pressed(Key::Escape) {
+        if !cx.focused
+            || cx.ui.input.pressed(Key::Escape)
+            || prompt
+                .returned
+                .as_ref()
+                .is_some_and(|(_, end)| cx.ui.now > *end)
+        {
             self.link_transition(cx);
             return;
         }
@@ -269,11 +289,25 @@ impl Android {
         match prompt.render(cx, body, package, self.sequence) {
             Some(allow) => {
                 self.link_transition(cx);
-                if allow && prompt.download.is_some() {
+                if !allow {
+                    return;
+                }
+                if let Some((reply, _)) = prompt.returned {
+                    if let Err(error) = self.resolve_return(cx, reply) {
+                        self.set(Page::Failed(error));
+                    }
+                } else if prompt.download.is_some() {
                     self.approved_download = Some(ConfirmedDownload(prompt.destination));
                     cx.requests
                         .push(Request::AndroidDownload(cx.wid, self.sequence));
-                } else if allow {
+                } else if let Page::Running { activity, .. } = &self.page
+                    && prompt.destination.secure()
+                    && let Some(route) = activity.browser_route(prompt.destination.as_str())
+                {
+                    self.approved_visit = Some((prompt.destination, route));
+                    cx.requests
+                        .push(Request::AndroidVisit(cx.wid, self.sequence));
+                } else {
                     cx.requests.push(Request::Open(
                         AppKind::Browser,
                         Some(prompt.destination.into_string()),
@@ -291,6 +325,7 @@ impl Prompt {
             destination: destination(&request.url)?,
             embedded: Some((request.javascript, request.dom_storage)),
             download: None,
+            returned: None,
             opened: None,
             offset: 0.,
             layout: None,
@@ -336,6 +371,7 @@ impl Prompt {
                 &self.destination,
                 self.embedded,
                 self.download.as_ref(),
+                self.returned.as_ref().map(|(reply, _)| reply),
             ));
             self.offset = 0.;
         }
@@ -375,7 +411,9 @@ impl Prompt {
                 t.accent_text,
             );
             let heading = heading.split_left(gap).1;
-            let title = if self.download.is_some() {
+            let title = if self.returned.is_some() {
+                lang.text("Вернуться в приложение?", "Return to app?")
+            } else if self.download.is_some() {
                 lang.text("Загрузить APK?", "Download APK?")
             } else if self.embedded.is_some() {
                 lang.text("Открыть в приложении?", "Open inside the app?")
@@ -431,7 +469,9 @@ impl Prompt {
         } else {
             buttons.w.max(1.)
         };
-        let confirm = if self.download.is_some() {
+        let confirm = if self.returned.is_some() {
+            lang.text("Передать", "Send reply")
+        } else if self.download.is_some() {
             lang.text("Скачать", "Download")
         } else {
             lang.text("Открыть", "Open")
@@ -543,6 +583,7 @@ mod tests {
             &url,
             None,
             Some(&message),
+            None,
         );
         assert_eq!(layout.rows[0].content, "real.example");
         assert!(matches!(layout.rows[0].kind, Ink::Destination));

@@ -273,3 +273,67 @@ fn implicit_send_is_limited_to_the_same_legacy_launcher_and_an_independent_filte
         assert_eq!(c.info.text_receiver.is_some(), ok, "{sdk:?} {option}");
     }
 }
+
+#[test]
+fn one_explicit_exported_launcher_must_contain_the_entire_exact_view_filter() {
+    for fault in 0..=11 {
+        let mut c = context(&[]);
+        let mut declaration = attrs(&[("name", ".Main"), ("exported", "true")]);
+        match fault {
+            1 => {
+                declaration.0.remove("exported");
+            }
+            2 => {
+                declaration
+                    .0
+                    .insert("permission", Value::String("dev.local.SECRET"));
+            }
+            3 => {
+                declaration.0.insert("enabled", Value::String("false"));
+            }
+            _ => {}
+        }
+        c.enter("application", "activity", declaration, 2).unwrap();
+        c.info.launcher = Some("dev.local.Main".into());
+        c.enter("activity", "intent-filter", attrs(&[]), 3).unwrap();
+        for (tag, name) in [
+            ("action", "android.intent.action.VIEW"),
+            ("category", "android.intent.category.BROWSABLE"),
+            ("category", "android.intent.category.DEFAULT"),
+        ] {
+            if fault == 4 && name.ends_with("DEFAULT") {
+                continue;
+            }
+            c.enter("intent-filter", tag, attrs(&[("name", name)]), 4)
+                .unwrap();
+        }
+        if fault == 5 {
+            c.leave("intent-filter", 3);
+            c.enter("activity", "intent-filter", attrs(&[]), 3).unwrap();
+        }
+        let data = || {
+            attrs(&[
+                ("scheme", if fault == 6 { "dev.other" } else { "dev.local" }),
+                ("host", if fault == 7 { "*.example" } else { "app" }),
+                (
+                    if fault == 8 { "pathPrefix" } else { "path" },
+                    if fault == 9 { "/../stuff" } else { "/answer" },
+                ),
+            ])
+        };
+        c.enter("intent-filter", "data", data(), 4).unwrap();
+        if fault == 10 {
+            c.enter("intent-filter", "data", data(), 4).unwrap();
+        }
+        if fault == 11 {
+            c.info.launcher_alias = Some("dev.local.Icon".into());
+        }
+        c.leave("intent-filter", 3);
+        c.leave("activity", 2);
+        let result = c.returns.endpoint(&c.info);
+        assert_eq!(
+            result.as_deref(),
+            (fault == 0).then_some("dev.local://app/answer")
+        );
+    }
+}

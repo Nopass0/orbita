@@ -274,6 +274,11 @@ impl Tab {
         let mut q = core::mem::take(&mut self.forms.events);
         for _ in 0..4 {
             for event in q.drain(..) {
+                // Only native pointer / keyboard activations can cross
+                // into a waiting app. Handle these outside JS dispatch.
+                if self.visit.is_some() && self.activate_android(&event) {
+                    return;
+                }
                 if self.session.enabled {
                     self.session.push(event);
                 } else if self.default_action(event.action, sys) {

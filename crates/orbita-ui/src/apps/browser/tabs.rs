@@ -17,6 +17,7 @@ use alloc::{vec, vec::Vec};
 
 mod gesture;
 pub(super) mod links;
+pub(super) mod returning;
 mod sdk;
 
 const MAX_TABS: usize = 24;
@@ -122,6 +123,7 @@ impl BrowserApp {
         self.hidden = true;
         self.close_pip();
         for tab in &mut self.tabs {
+            tab.visit = None;
             tab.resources.freeze();
             tab.session.camera.revoke();
         }
@@ -232,6 +234,7 @@ impl BrowserApp {
     /// Release pending work when closing this window or cancelling its notice.
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
         for tab in &mut self.tabs {
+            tab.visit = None;
             tab.files.release(sys);
             tab.cancel(sys);
             tab.release_profile(sys);
@@ -247,6 +250,7 @@ impl BrowserApp {
         old.resources.freeze();
         old.session.camera.revoke();
         old.child = None;
+        old.visit = None;
         old.suggestions = Default::default();
         self.active = index;
         let key = Some(self.tabs[index].slot);
@@ -714,6 +718,7 @@ impl BrowserApp {
     /// Paint only the selected page. All hardware shortcuts work on phone too.
     pub fn ui(&mut self, cx: &mut AppCx, body: Rect) {
         self.hidden = false;
+        self.check_android_visit(cx);
         let device = super::client::Device::read(cx.settings, cx.ui.touch);
         for tab in &mut self.tabs {
             tab.device = device;
@@ -841,6 +846,7 @@ impl BrowserApp {
             self.tabs[index].child = None;
             self.action(cx, cmd);
         } else {
+            self.return_to_android(cx);
             self.follow_child(cx);
         }
     }

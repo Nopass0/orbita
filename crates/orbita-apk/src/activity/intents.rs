@@ -6,6 +6,8 @@ use crate::dex::Navigation;
 use alloc::collections::BTreeMap;
 use preferences::Scalar;
 
+mod browser;
+pub use browser::{BrowserReply, BrowserRoute};
 mod bundle;
 mod uri;
 
@@ -21,6 +23,7 @@ pub(super) struct Intent {
     target: usize,
     pub(super) incoming_text: bool,
     pub(super) main: bool,
+    link: Option<Arc<str>>,
     extras: Option<Values>,
 }
 
@@ -30,6 +33,7 @@ impl Intent {
             target,
             incoming_text: false,
             main: false,
+            link: None,
             extras: None,
         }
     }
@@ -278,6 +282,7 @@ impl State {
             Some(Action::Files { finished: true })
                 if state.intent.target == p.entry
                     && !state.intent.incoming_text
+                    && state.intent.link.is_none()
                     && state.created
                     && state.content.is_none()
                     && state.camera.pending.is_none()
@@ -521,6 +526,9 @@ impl State {
                 let key = self.name(p, arg(1)?, b)?;
                 power::extra(snapshot, op, &key, args.get(2).copied())?
             }
+            (ReadAction, Value::CurrentIntent) if self.intent.link.is_some() => {
+                Value::Platform("android.intent.action.VIEW")
+            }
             (ReadAction, Value::CurrentIntent) if self.intent.main => {
                 Value::Platform("android.intent.action.MAIN")
             }
@@ -533,7 +541,19 @@ impl State {
                 b.charge(value.len())?;
                 self.keep_text(value, &mut b.live)?
             }
-            (ReadData, Value::CurrentIntent) if self.intent.incoming_text => Value::Int(0),
+            (ReadData, Value::CurrentIntent) => {
+                if let Some(raw) = &self.intent.link {
+                    let at = b.uris.len();
+                    if at >= MAX_INTENTS {
+                        return Err(Error::Budget);
+                    }
+                    b.charge(raw.len())?;
+                    b.uris.push(Arc::clone(raw));
+                    Value::Uri(at as u8)
+                } else {
+                    Value::Int(0)
+                }
+            }
             (ReadUri(part), Value::Uri(_)) => {
                 let raw = b.uri(receiver)?;
                 b.charge(raw.len())?;

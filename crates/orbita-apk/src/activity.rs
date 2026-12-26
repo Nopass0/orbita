@@ -32,6 +32,7 @@ pub use drops::MAX_DROP_BYTES;
 pub(crate) mod files;
 mod input;
 mod intents;
+pub use intents::{BrowserReply, BrowserRoute};
 mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
 mod layout;

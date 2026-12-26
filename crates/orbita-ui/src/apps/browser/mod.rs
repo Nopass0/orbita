@@ -35,6 +35,7 @@ mod transport;
 mod webview;
 mod worker;
 pub use tabs::BrowserApp;
+pub(crate) use tabs::returning::Answer as AndroidAnswer;
 pub use webview::WebView;
 #[cfg(test)]
 mod integration;
@@ -175,6 +176,7 @@ struct Tab {
     visited: Vec<String>,
     outgoing: Option<TabAction>,
     child: Option<tabs::links::Child>,
+    visit: Option<alloc::boxed::Box<tabs::returning::Visit>>,
 }
 
 fn bookmarks(sys: &mut dyn SystemPort) -> Vec<String> {
@@ -243,6 +245,7 @@ impl Tab {
             visited: Vec::new(),
             outgoing: None,
             child: None,
+            visit: None,
         }
     }
 

@@ -1,5 +1,6 @@
 //! Android binary XML. MAIN/LAUNCHER and plain-text SEND/DEFAULT are
 //! independent entry points. Never combine attributes from multiple filters.
+mod returns;
 #[cfg(test)]
 mod tests;
 use super::xml::{self, Attrs, Value, Visitor, visible};
@@ -9,6 +10,7 @@ use alloc::{collections::BTreeSet, format, string::String};
 #[derive(Default)]
 struct Context {
     info: Info,
+    returns: returns::Receiver,
     label: Option<u32>,
     manifest: bool,
     application: bool,
@@ -47,6 +49,7 @@ fn qualified(id: &str, name: &str) -> Result<String> {
 
 impl Visitor for Context {
     fn enter(&mut self, parent: &str, tag: &str, attrs: Attrs<'_>, depth: usize) -> Result<()> {
+        self.returns.observe(tag, depth, &attrs, &self.info.id);
         let info = &mut self.info;
         match (depth, parent, tag) {
             (0, "", "manifest") if !self.manifest => {
@@ -228,6 +231,14 @@ impl Visitor for Context {
     fn leave(&mut self, tag: &str, depth: usize) {
         if depth == 3
             && tag == "intent-filter"
+            && !self.current_alias
+            && let Some(class) = &self.activity
+            && self.exported.contains(class)
+        {
+            self.returns.finish(class);
+        }
+        if depth == 3
+            && tag == "intent-filter"
             && self.send
             && self.default_category
             && self.mime_text
@@ -293,5 +304,6 @@ pub(super) fn read(data: &[u8]) -> Result<(Info, Option<u32>)> {
         return Err(Bad);
     }
     context.finish_text();
+    context.info.browser_callback = context.returns.endpoint(&context.info);
     Ok((context.info, context.label))
 }
