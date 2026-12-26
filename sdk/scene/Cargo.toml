@@ -1,0 +1,11 @@
+[package]
+name = "orbita-scene"
+version = "0.1.0"
+license = "MIT"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+ab_glyph = { version = "=0.2.33", features = ["variable-fonts"] }
+roxmltree = "=0.21.3"

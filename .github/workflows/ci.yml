@@ -134,6 +134,7 @@ jobs:
           for demo in about monitor files settings; do
             cargo test --manifest-path "examples/sdk-demos/$demo/Cargo.toml" --locked
           done
+          cargo test --manifest-path sdk/scene/Cargo.toml --locked
           for app in images video terminal editor explorer preferences browser cc elf; do
             cargo test --manifest-path "apps/$app/Cargo.toml" --locked
           done
