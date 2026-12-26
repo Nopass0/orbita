@@ -5,7 +5,7 @@ use core::ops::Range;
 
 use super::Desktop;
 use crate::{
-    anim::Ease,
+    anim::{Ease, Spring},
     apps::AppKind,
     geom::Rect,
     gfx::Paint,
@@ -38,6 +38,9 @@ pub(super) struct Dock {
     preset: Vec<AppKind>,
     hover: Option<AppKind>,
     hover_since: f64,
+    // One continuous response per visible icon, including when a pointer
+    // reverses over a cell before the preceding animation has ended.
+    lifts: Vec<(AppKind, Spring)>,
     menu: Option<(Id, Vec<MenuAction>)>,
     custom: bool,
     loaded: bool,
@@ -49,6 +52,7 @@ impl Default for Dock {
     fn default() -> Self {
         Self {
             preset: AppKind::DOCK.to_vec(),
+            lifts: Vec::new(),
             pins: AppKind::DOCK.to_vec(), hover: None, hover_since: 0.0,
             menu: None, loaded: false, custom: false, revealed: false, drag: None,
         }
@@ -286,6 +290,39 @@ fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[AppKind], item
     if let Some((owner, wid)) = secondary { launch_menu(d, kind, Some(wid), owner); }
 }
 
+fn follow_lift(state: &mut Spring, target: f32, elapsed: f32, duration: f32) -> f32 {
+    if duration <= 0. {
+        *state = Spring::new(target);
+    } else if !state.settled(target) {
+        // Time spent idle before a new hover does not belong to its first
+        // frame. A continuing gesture follows actual elapsed time.
+        let dt = if state.velocity == 0. { elapsed.min(1. / 60.) } else { elapsed };
+        state.step(target, dt, (9. / duration).clamp(14., 80.));
+    }
+    state.value.clamp(0., 1.)
+}
+
+#[test]
+fn dock_follows_motion_across_refresh_rates_and_snaps_when_disabled() {
+    for hz in [30, 60, 120, 240] {
+        let mut lift = Spring::default();
+        let mut previous = 0.;
+        let dt = 1. / hz as f32;
+        for _ in 0..(hz/5) {
+            let value = follow_lift(&mut lift, 1., dt, 0.27);
+            assert!(value >= previous && value - previous < 0.42);
+            previous = value;
+        }
+        assert!(previous > 0.96);
+        let v = follow_lift(&mut lift, 0., dt, 0.27);
+        assert!(v > 0.65 && v < previous);
+        for _ in 0..hz { follow_lift(&mut lift, 0., dt, 0.27); }
+        assert!(lift.settled(0.));
+        assert_eq!(follow_lift(&mut lift, 1., dt, 0.), 1.);
+        assert!(lift.settled(1.));
+    }
+}
+
 // Keep the existing centre, neighbouring and resting sizes. Interpolating
 // between them avoids a step when the pointer crosses adjacent cells.
 fn magnification(distance: f32) -> f32 {
@@ -396,7 +433,10 @@ pub(super) fn draw(d: &mut Desktop) {
     d.ui.layer(LAYER, r.inset(-8.0));
     d.ui.p.push_opacity(rise);
     let mut style = d.ui.glass_style();
-    style.fill = t.surface_raised.with_alpha(skin.dock_opacity);
+    let strength = d.ui.look.glass.min(100) as f32 * 0.01 * d.ui.look.blur.clamp(0., 1.);
+    let opacity = 1. - (1. - skin.dock_opacity) * strength;
+    style.fill = t.surface_raised.with_alpha(opacity);
+    if opacity >= 1. { style.blur = 0.; }
     style.border = t.glass_border;
     let shadows = d.ui.glass_shadow();
     d.ui.sheet(r, skin.dock_radius, &style, &shadows);
@@ -419,6 +459,7 @@ pub(super) fn draw(d: &mut Desktop) {
             d.dock.drag = Some((kind,origin,moved));
         }
     }
+    d.dock.lifts.truncate(kinds.len());
     let fit = (skin.dock_fit * d.ui.app_icons.scale.unwrap_or(1.)).min(1.);
     for (i, &kind) in kinds.iter().enumerate() {
         let cell = Rect::new(r.x + 14.0 + i as f32 * (item + gap), r.y + 10.0, item, item);
@@ -427,7 +468,12 @@ pub(super) fn draw(d: &mut Desktop) {
         if resp.pressed && i > 0 && i < pinned {
             d.dock.drag = Some((kind,d.ui.mouse.x,false));
         }
-        if floating == Some(kind) { continue; }
+        if floating == Some(kind) {
+            if i == d.dock.lifts.len() {
+                d.dock.lifts.push((kind, Spring::default()));
+            }
+            continue;
+        }
         let dist = math::abs(d.ui.mouse.x - cell.center().x) / (item + gap);
         let target = if d.settings.magnify && over && floating.is_none() {
             magnification(dist)
@@ -435,10 +481,20 @@ pub(super) fn draw(d: &mut Desktop) {
         let duration = if skin.desktop_flow && !d.design.workspace {
             skin.desktop_duration * 0.77
         } else { d.design.dock_duration };
+        if i == d.dock.lifts.len() {
+            d.dock.lifts.push((kind, Spring::default()));
+        }
+        let lift = &mut d.dock.lifts[i];
+        if lift.0 != kind { *lift = (kind, Spring::default()); }
         let m = if skin.desktop_flow {
-            d.ui.anim(id2(key, 1), target, duration, Ease::Settle).clamp(0., 1.044)
+            let duration = if d.ui.look.animations { duration } else { 0. };
+            let value = follow_lift(&mut lift.1, target, d.ui.dt, duration);
+            if !lift.1.settled(target) { d.ui.anims.mark_active(); }
+            value
         } else {
-            d.ui.anim(id2(key, 1), target, duration, Ease::Out)
+            let value = d.ui.anim(id2(key, 1), target, duration, Ease::Out);
+            lift.1 = Spring::new(value);
+            value
         };
         // Keep the hit cell fixed, including with magnification turned off.
         let state = super::window_controls::motion(&mut d.ui, key, resp, false, d.design.dock_duration);

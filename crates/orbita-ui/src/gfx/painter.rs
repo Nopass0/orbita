@@ -162,8 +162,51 @@ pub struct GlassStyle {
 
 #[derive(Clone, Copy)]
 struct Clip {
+    // Hard intersection and the original mask have different origins when
+    // a scrollport (e.g. the web viewport) meets a rounded window edge.
     rect: Rect,
+    mask: Rect,
     radius: f32,
+}
+
+impl Clip {
+    fn rounded(rect: Rect, radius: f32) -> Self {
+        Self { rect, mask: rect, radius }
+    }
+
+    fn child(self, area: Rect, radius: f32) -> Self {
+        let rect = area.intersect(&self.rect);
+        if radius > 0. {
+            return Self::rounded(rect, radius);
+        }
+        if self.radius <= 0. || card_inside_rounded_clip(rect, self.mask, self.radius) {
+            return Self::rounded(rect, 0.);
+        }
+        Self { rect, ..self }
+    }
+
+    /// The GPU instance has one mask. Never round an interior seam just
+    /// because the opposite side of a viewport touches a window corner.
+    /// Keep the ancestor arc if the primitive fits inside the hard edges.
+    /// A primitive spanning both a hard cut and an exterior arc retains
+    /// conservative clipping, so scrolled data cannot leak into chrome.
+    fn apply(self, inst: &mut Instance, dev: Rect, visible: Rect) {
+        let mut mask = self.rect;
+        let mut radius = self.radius;
+        if radius > 0. && self.mask != self.rect {
+            if card_inside_rounded_clip(visible, self.mask, radius) {
+                radius = 0.;
+            } else if (self.rect.x <= self.mask.x || dev.x >= self.rect.x)
+                && (self.rect.y <= self.mask.y || dev.y >= self.rect.y)
+                && (self.rect.right() >= self.mask.right() || dev.right() <= self.rect.right())
+                && (self.rect.bottom() >= self.mask.bottom() || dev.bottom() <= self.rect.bottom())
+            {
+                mask = self.mask;
+            }
+        }
+        inst.clip = [mask.x, mask.y, mask.right(), mask.bottom()];
+        inst.extra[0] = radius;
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -236,7 +279,7 @@ impl Painter {
         self.cursor = None;
         self.screen = Rect::new(0.0, 0.0, width as f32 / self.scale, height as f32 / self.scale);
         self.clips.clear();
-        self.clips.push(Clip { rect: Rect::new(0.0, 0.0, width as f32, height as f32), radius: 0.0 });
+        self.clips.push(Clip::rounded(Rect::new(0.0, 0.0, width as f32, height as f32), 0.));
         self.opacity.clear();
         self.opacity.push(1.0);
         self.xforms.clear();
@@ -329,13 +372,7 @@ impl Painter {
     pub fn push_clip(&mut self, r: Rect, radius: f32) {
         let dev = self.map_rect(r);
         let parent = *self.clips.last().unwrap();
-        let rect = dev.intersect(&parent.rect);
-        // A rectangular child fully inside the straight part of a rounded
-        // window must not inherit a new rounded corner at each scroll edge.
-        let radius = if radius > 0. { radius * self.cur_k() }
-            else if parent.radius <= 0. || card_inside_rounded_clip(rect, parent.rect, parent.radius) { 0. }
-            else { parent.radius };
-        self.clips.push(Clip { rect, radius });
+        self.clips.push(parent.child(dev, radius * self.cur_k()));
     }
 
     /// Снимает отсечение.
@@ -406,8 +443,7 @@ impl Painter {
         let mut inst = Instance::default();
         inst.rect = [dev.x, dev.y, dev.w, dev.h];
         inst.params[0] = kind as u32 as f32;
-        inst.clip = [clip.rect.x, clip.rect.y, clip.rect.right(), clip.rect.bottom()];
-        inst.extra[0] = clip.radius;
+        clip.apply(&mut inst, dev, vis);
         inst.extra[1] = 1.0;
         Some(inst)
     }
@@ -798,7 +834,8 @@ impl Painter {
         let mut instances = core::mem::take(&mut self.frame.instances);
         let adv = self.fonts.layout(&st, text, origin.x, origin.y + baseline_l * self.scale, self.scale, |q| {
             let r = Rect::new(q.rect[0], q.rect[1], q.rect[2], q.rect[3]);
-            if r.intersect(&clip.rect).is_empty() || color.a <= 0.002 {
+            let visible = r.intersect(&clip.rect);
+            if visible.is_empty() || color.a <= 0.002 {
                 return;
             }
             let mut inst = Instance::default();
@@ -806,8 +843,7 @@ impl Painter {
             inst.uv = q.uv;
             inst.color0 = color.to_array();
             inst.params[0] = Kind::Glyph as u32 as f32;
-            inst.clip = [clip.rect.x, clip.rect.y, clip.rect.right(), clip.rect.bottom()];
-            inst.extra[0] = clip.radius;
+            clip.apply(&mut inst, r, visible);
             inst.extra[1] = 1.0;
             instances.push(inst);
         });
@@ -1079,6 +1115,30 @@ fn card_inside_rounded_clip(card: Rect, clip: Rect, radius: f32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_viewport_has_square_seams_and_preserves_window_edges() {
+        let frame = Clip::rounded(Rect::new(60., 30., 800., 480.), 18.);
+        let body = frame.child(Rect::new(60., 70., 800., 440.), 0.);
+        let web = body.child(Rect::new(60., 115., 800., 395.), 0.);
+        let mut cmd = Instance::default();
+        let top = Rect::new(60., 100., 800., 50.);
+        web.apply(&mut cmd, top, top.intersect(&web.rect));
+        assert_eq!(cmd.clip, [60., 115., 860., 510.]);
+        assert_eq!(cmd.extra[0], 0.);
+        web.apply(&mut cmd, web.rect, web.rect);
+        assert_eq!(cmd.clip, [60., 30., 860., 510.]);
+        assert_eq!(cmd.extra[0], 18.);
+        let scrolling = Rect::new(60., 42., 1100., 2000.);
+        web.apply(&mut cmd, scrolling, scrolling.intersect(&web.rect));
+        assert_eq!(cmd.clip, [60., 115., 860., 510.]);
+        assert_eq!(cmd.extra[0], 18.);
+        let inset = web.child(Rect::new(60., 200., 800., 200.), 0.);
+        assert_eq!(inset.radius, 0.);
+        let card = inset.child(Rect::new(87., 212., 210., 90.), 10.);
+        assert_eq!(card.radius, 10.);
+        assert_eq!(card.mask, card.rect);
+    }
 
     #[test]
     fn icon_lens_uses_resolution_to_soften_peaks_without_extra_captures() {

@@ -1231,11 +1231,7 @@ impl SoftRenderer {
             *r = snap_out(r.intersect(&visible)).intersect(&screen);
             !r.is_empty()
         });
-        let total: f32 = damage.iter().map(|r| r.w * r.h).sum();
-        if total > screen.w * screen.h * 0.6 {
-            damage.clear();
-            if !visible.is_empty() { damage.push(snap_out(visible).intersect(&screen)); }
-        }
+        compact_damage(&mut damage, screen);
 
         damage
     }
@@ -1982,6 +1978,38 @@ fn snap_out(r: Rect) -> Rect {
     let y0 = math::floor(r.y);
     Rect::new(x0, y0, math::ceil(r.right()) - x0, math::ceil(r.bottom()) - y0)
 }
+
+// A single moving window with its shadow can exceed 60% of the screen.
+// It is already one contiguous repaint. Expanding it to the display also
+// redraws the dock and panel and forces needless scanout traffic.
+fn compact_damage(damage: &mut Vec<Rect>, screen: Rect) {
+    if damage.len() < 2 { return; }
+    let total: f32 = damage.iter().map(|r| r.w * r.h).sum();
+    if total <= screen.w * screen.h * 0.6 { return; }
+    let bounds = damage[1..].iter().fold(damage[0], |r, next| r.union(next));
+    // Keep separate rows for a remote control, pointer or corner badge.
+    if bounds.w * bounds.h <= total * 1.08 {
+        damage.truncate(1);
+        damage[0] = bounds;
+    }
+}
+
+#[test]
+fn large_window_damage_never_grows_into_a_full_desktop_by_threshold_alone() {
+    let screen = Rect::new(0., 0., 1280., 800.);
+    let shadow = Rect::new(96., 75., 1088., 633.);
+    let mut damage = alloc::vec![shadow];
+    compact_damage(&mut damage, screen);
+    assert_eq!(damage, [shadow]);
+    damage.push(Rect::new(0., 0., 20., 20.));
+    compact_damage(&mut damage, screen);
+    assert_eq!(damage.len(), 2);
+    let next = Rect::new(96., 709., 1088., 12.);
+    damage[1] = next;
+    compact_damage(&mut damage, screen);
+    assert_eq!(damage, [shadow.union(&next)]);
+}
+
 
 /// Добавляет область перерисовки с запасом для сглаживания.
 /// `list: &mut Vec<Rect>` содержит уже отмеченные области; `r: Rect` —
