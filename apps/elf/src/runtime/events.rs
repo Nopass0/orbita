@@ -11,6 +11,9 @@ pub(super) const IN: u32 = 1;
 pub(super) const OUT: u32 = 4;
 pub(super) const HUP: u32 = 16;
 pub(super) const ERR: u32 = 8;
+pub(super) const RDNORM: u32 = 0x40;
+pub(super) const WRNORM: u32 = 0x100;
+pub(super) const NVAL: u32 = 0x20;
 const ONESHOT: u32 = 1 << 30;
 const EDGE: u32 = 1 << 31;
 const PIPE_SIZE: usize = 65536;
@@ -338,7 +341,12 @@ impl Events {
         Ok(0)
     }
 
-    pub(super) fn collect(&mut self, vm: &mut Memory, wait: Waiting) -> Result<u64> {
+    pub(super) fn collect(
+        &mut self,
+        vm: &mut Memory,
+        fds: &BTreeMap<i32, Descriptor>,
+        wait: Waiting,
+    ) -> Result<u64> {
         if wait.ep == -1 {
             let mut count = 0;
             let size = wait.count.checked_mul(8).ok_or(22)?;
@@ -349,13 +357,15 @@ impl Events {
                 let slot = vm.word(p)?;
                 let fd = slot as i32;
                 let interest = (slot >> 32) as u16 as u32;
-                let flags = match fd {
-                    ..=-1 => 0,
-                    0..=2 if self.0.contains_key(&fd) => self.0.get(&fd).unwrap().ready(),
-                    0 => HUP,
-                    1 | 2 => OUT,
-                    _ => self.0.get(&fd).map(Source::ready).unwrap_or(32),
-                } & (interest | HUP | ERR | 32);
+                // Descriptor numbers can be closed and reused, including
+                // 0..=2. Only consult this process's current open files.
+                let flags = if fd < 0 {
+                    0
+                } else if let Some(source) = self.0.get(&fd) {
+                    source.ready()
+                } else {
+                    fds.get(&fd).map_or(NVAL, Descriptor::poll_file)
+                } & (interest | HUP | ERR | NVAL);
                 vm.write(p + 6, &(flags as u16).to_le_bytes())?;
                 if flags != 0 {
                     count += 1;
@@ -543,7 +553,7 @@ impl Machine<'_> {
                     count: b as usize,
                     deadline,
                 };
-                let count = self.events.collect(&mut self.vm, request)?;
+                let count = self.events.collect(&mut self.vm, &self.fds, request)?;
                 if count == 0 && deadline.is_none_or(|v| v > now) {
                     self.wait_events(request);
                 }
@@ -574,7 +584,7 @@ impl Machine<'_> {
                     count: c as usize,
                     deadline,
                 };
-                let count = self.events.collect(&mut self.vm, req)?;
+                let count = self.events.collect(&mut self.vm, &self.fds, req)?;
                 if count == 0 && deadline.is_none_or(|d| d > now) {
                     self.wait_events(req)
                 }
@@ -608,6 +618,46 @@ mod tests {
             assert_eq!(m.vm.word(p + 48), Ok(i));
         }
     }
+    #[test]
+    fn poll_uses_open_descriptions_including_reused_standard_numbers() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let all = (IN | OUT | RDNORM | WRNORM) as u64;
+        let place = |m: &mut Machine<'_>, index: u64, fd: i32, mask: u64| {
+            let word = (fd as u32 as u64) | (mask << 32) | (0xffff << 48);
+            m.vm.put(p + index * 8, word).unwrap();
+        };
+        place(&mut m, 0, 0, all);
+        place(&mut m, 1, 1, OUT as u64);
+        place(&mut m, 2, -1, all);
+        place(&mut m, 3, 97, 0);
+        assert_eq!(m.event_syscall(7, [p, 4, 0, 0, 0, 0]), Ok(3));
+        let revents = |m: &Machine<'_>, index: u64| m.vm.word(p + index * 8).unwrap() >> 48;
+        assert_eq!(revents(&m, 0), HUP as u64);
+        assert_eq!(revents(&m, 1), OUT as u64);
+        assert_eq!(revents(&m, 2), 0);
+        assert_eq!(revents(&m, 3), NVAL as u64);
+
+        assert!(m.close_fd(0));
+        assert_eq!(m.event_syscall(7, [p, 1, 0, 0, 0, 0]), Ok(1));
+        assert_eq!(revents(&m, 0), NVAL as u64);
+        m.vm.write(p + 80, b"/dev/null\0").unwrap();
+        assert_eq!(m.files(2, [p + 80, 0, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(33, [0, 97, 0, 0, 0, 0]), Ok(97));
+        place(&mut m, 3, 97, IN as u64);
+        m.vm.write(p + 48, &[0; 16]).unwrap();
+        assert_eq!(m.event_syscall(271, [p, 4, p + 48, 0, 0, 0]), Ok(3));
+        assert_eq!(revents(&m, 0), all);
+        assert_eq!(revents(&m, 3), IN as u64);
+        // Poll reports completion, not authorization to write a read-only file.
+        assert_eq!(m.files(1, [97, p + 80, 1, 0, 0, 0]), Err(9));
+        assert!(m.close_fd(0));
+        assert_eq!(m.files(2, [p + 80, 0x20_0000, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.event_syscall(7, [p, 1, 0, 0, 0, 0]), Ok(1));
+        assert_eq!(revents(&m, 0), NVAL as u64);
+    }
+
     #[test]
     fn epoll_duplicate_shares_registration_and_edge_state_with_waiter() {
         let mut fs = Store::new();

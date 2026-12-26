@@ -61,6 +61,25 @@ impl Descriptor {
             .map(Cow::Owned)
             .unwrap_or(Cow::Borrowed(&self.path))
     }
+    pub(super) fn poll_file(&self) -> u32 {
+        use super::events::{ERR, HUP, IN, NVAL, OUT, RDNORM, WRNORM};
+        if self.status() & 0x20_0000 != 0 {
+            return NVAL; // O_PATH
+        }
+        if let Some(sink) = &self.audio {
+            return match sink.borrow().writable() {
+                Ok(true) => OUT | WRNORM,
+                Ok(false) => 0,
+                Err(_) => ERR,
+            };
+        }
+        if self.console() {
+            return if self.status() & 3 == 0 { HUP } else { OUT | WRNORM };
+        }
+        // Regular files can complete immediately even at EOF. Access is
+        // still checked independently by the actual read and write calls.
+        IN | OUT | RDNORM | WRNORM
+    }
     fn console(&self) -> bool {
         self.path == "/dev/tty"
     }

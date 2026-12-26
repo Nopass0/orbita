@@ -209,7 +209,7 @@ impl Tasks {
                     }
                 },
                 Some(Block::Events(w)) => {
-                    let result = events.collect(vm, w);
+                    let result = events.collect(vm, fds, w);
                     if result != Ok(0) || w.deadline.is_some_and(|d| d <= now) {
                         t.wait = None;
                         t.regs.rax = result.unwrap_or_else(|e| (-i64::from(e)) as u64);
@@ -534,7 +534,8 @@ impl Machine<'_> {
                     Some(Block::Signal { deadline, .. }) => deadline,
                     Some(Block::Sleep(d)) => Some(d),
                     Some(Block::Audio { retry, .. }) => Some(retry),
-                    Some(Block::Events(w)) if self.events.has_socket() => {
+                    Some(Block::Events(w)) if self.events.has_socket()
+                        || self.fds.values().any(|file| file.audio_id().is_some()) => {
                         let next = now + Duration::from_millis(1);
                         Some(w.deadline.map_or(next, |v| v.min(next)))
                     }

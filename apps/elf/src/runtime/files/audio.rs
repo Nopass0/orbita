@@ -149,6 +149,10 @@ impl Output {
         Ok(0)
     }
 
+    pub(super) fn writable(&self) -> Result<bool> {
+        Ok(self.space(pending()?)[3] >= self.frame_bytes())
+    }
+
     fn write_len(&self, want: u64, queued: usize) -> Result<usize> {
         let width = self.frame_bytes();
         if want < width as u64 {
@@ -246,6 +250,8 @@ mod tests {
         let mut m = Machine::new(&mut fs, false);
         let mut d = Descriptor::new(PATH.to_owned(), 0, 1);
         d.audio = Some(Rc::new(RefCell::new(Output::new())));
+        #[cfg(not(target_os = "orbita"))]
+        assert_eq!(d.poll_file(), crate::runtime::events::ERR);
         let fd = m.add(d, 0).unwrap();
         let alias = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
         let p = m.vm.allocate(4096, 4096, 3).unwrap() + 4092;
