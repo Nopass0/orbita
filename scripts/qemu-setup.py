@@ -7,6 +7,7 @@ All other cases exercise a trace-enabled build from build-setup.py --trace.
 Uses fresh OVMF variables for every boot. No host disks are opened by QEMU.
 """
 from argparse import ArgumentParser
+from collections import Counter
 from contextlib import ExitStack, contextmanager
 import hashlib
 import json
@@ -45,6 +46,16 @@ def scratch(path, mib, *, occupied=False):
     return path
 
 
+def confirmed_digits(readings):
+    """Use a strict majority of valid OCR results and reject a lone guess."""
+    votes = Counter(d for d in readings if re.fullmatch(r"[0-9]{4}", d))
+    if votes:
+        digits, count = votes.most_common(1)[0]
+        if count >= 2 and count * 2 > votes.total():
+            return digits
+    return None
+
+
 def challenge(path):
     """Only OCR the public, one-time disk challenge on our own QEMU screen."""
     width, height, rgb = helpers["read_ppm"](path)
@@ -53,15 +64,21 @@ def challenge(path):
     dx, dy = round(scale * 66), round(scale * 29)
     sample = b"".join(rgb[3 * (width * row + x - dx):3 * (width * row + x + dx)]
                       for row in range(y - dy, y + dy))
-    mono = bytes(0 if r < 150 else 255 for r in sample[0::3])
-    image = f"P5\n{dx * 2} {dy * 2}\n255\n".encode() + mono
-    for mode in ("7", "8", "13"):
-        result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", mode, "-c",
-                                 "tessedit_char_whitelist=0123456789"],
-                                input=image, capture_output=True, timeout=15, check=True)
-        digits = result.stdout.decode().strip()
-        if re.fullmatch(r"\d{4}", digits):
-            return digits
+    # On a light theme the thin diagonal stroke of 3 can become a 5
+    # at a single cutoff. Compare single-line and single-word readings,
+    # retaining leading zeroes. Never try alternatives on the form.
+    readings = []
+    for threshold in (50, 100, 150):
+        mono = bytes(0 if r < threshold else 255 for r in sample[0::3])
+        image = f"P5\n{dx * 2} {dy * 2}\n255\n".encode() + mono
+        for mode in ("7", "8"):
+            result = subprocess.run(["tesseract", "stdin", "stdout", "--psm", mode, "-c",
+                                     "tessedit_char_whitelist=0123456789"],
+                                    input=image, capture_output=True, timeout=15, check=True)
+            readings.append(result.stdout.decode().strip())
+    digits = confirmed_digits(readings)
+    if digits is not None:
+        return digits
     raise RuntimeError(f"could not read the test disk identifier in {path}")
 
 
