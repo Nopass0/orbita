@@ -138,6 +138,8 @@ pub struct Settings {
     /// Quiet app channels (Files, Terminal, Editor, Browser and Video).
     /// Their events remain visible in notification history.
     pub quiet_apps: u8,
+    /// Device request controls. Consents are never part of the preference record.
+    pub media_policy: crate::media_access::MediaPolicy,
     /// Confirmed logical display scaling in percent. Zero follows the host.
     pub ui_percent: u8,
     /// Desktop application channels and output mute.
@@ -193,6 +195,7 @@ impl Default for Settings {
             show_fps: false,
             vsync: false,
             dnd: false, quiet_apps: 0, ui_percent: 0,
+            media_policy: crate::media_access::MediaPolicy::default(),
             volume: 0.62,
             mixer: sound::Mixer::default(),
             bottom: false, list_launcher: false, cursor_size: 28., sounds: true, utc_offset: 0, region: None, night_hours: None,

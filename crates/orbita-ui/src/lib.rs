@@ -50,6 +50,7 @@ mod icons_gen;
 pub mod clipboard;
 pub mod input;
 pub mod math;
+pub mod media_access;
 pub mod session;
 pub mod screenshot;
 pub mod shell;
