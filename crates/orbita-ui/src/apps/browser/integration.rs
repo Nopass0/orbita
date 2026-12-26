@@ -10,6 +10,8 @@ mod disclosure;
 mod downloads;
 mod late_scripts;
 mod overlay;
+#[cfg(feature = "web-timing")]
+mod script_profile;
 mod spare;
 mod webview;
 use super::*;
@@ -70,6 +72,8 @@ struct Broker {
     assets: Vec<(u64, String)>,
     clients: Vec<orbita_web::BrowserClient>,
     site: Option<compat::StaticSite>,
+    #[cfg(feature = "web-timing")]
+    replay: Option<script_profile::Site>,
     waiting_frame: Option<(u64, u64, u32, bool)>,
     embedded: Option<&'static str>,
     released: Vec<u64>,
@@ -93,6 +97,12 @@ impl Broker {
     }
 }
 impl SystemPort for Broker {
+    #[cfg(feature = "web-timing")]
+    fn web_script_clock(&self) -> Option<fn() -> u64> {
+        self.replay
+            .as_ref()
+            .map(|_| script_profile::micros as fn() -> u64)
+    }
     fn camera_frame(&mut self, owner: u64) -> orbita_mobile::camera::Capture {
         use orbita_mobile::camera::Capture;
         self.camera_reads.push(owner);
@@ -134,6 +144,13 @@ impl SystemPort for Broker {
         request: orbita_web::BrowserRequest<'_>,
     ) -> Result<u64, String> {
         use orbita_web::BrowserRequest as Request;
+        #[cfg(feature = "web-timing")]
+        if let Some(site) = self.replay.as_ref() {
+            if site.approve(url, request) {
+                return self.queue(url);
+            }
+            return Err("replay miss".into());
+        }
         if let Some(site) = &mut self.site {
             if site.allowed(url, request) {
                 return self.queue(url);
@@ -233,7 +250,13 @@ impl SystemPort for Broker {
             });
         }
         let url = self.routes.remove(&ticket).expect("duplicate poll");
-        if url == BASE && let Some(page) = self.embedded {
+        #[cfg(feature = "web-timing")]
+        if let Some(site) = &self.replay {
+            return Ok(site.respond(url));
+        }
+        if url == BASE
+            && let Some(page) = self.embedded
+        {
             return Ok(HttpProgress::Complete {
                 url,
                 status: 200,

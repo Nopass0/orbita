@@ -1,0 +1,144 @@
+//! Explicit, offline replay of a public document and its captured assets.
+//! No outbound connections, module fallback, response or script text logging.
+use super::*;
+use orbita_web::{Address, BrowserRequest};
+use std::{env, fs, path::Path, sync::OnceLock, time::Instant};
+
+pub(super) fn micros() -> u64 {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN.get_or_init(Instant::now).elapsed().as_micros() as u64
+}
+
+#[derive(Default)]
+pub(super) struct Site {
+    files: BTreeMap<String, (&'static str, Vec<u8>)>,
+}
+
+impl Site {
+    pub(super) fn approve(&self, url: &str, req: BrowserRequest<'_>) -> bool {
+        let page = match req {
+            BrowserRequest::Asset(page, id) if id != 0 => page,
+            BrowserRequest::Resource(page) => page,
+            _ => return false,
+        };
+        self.files.contains_key(url)
+            && Address::parse(page).is_some_and(|owner| {
+                Address::parse(url).is_some_and(|dest| owner.same_origin(&dest))
+            })
+    }
+
+    pub(super) fn respond(&self, url: String) -> HttpProgress {
+        let (kind, body) = self.files.get(&url).expect("unvalidated replay resource");
+        HttpProgress::Complete {
+            url,
+            status: 200,
+            content_type: String::from(*kind),
+            wire_length: Some(body.len()),
+            body: body.clone(),
+            content_range: None,
+        }
+    }
+}
+
+fn measure(mut sys: Broker, entry: &str, body: Vec<u8>, width: u32) {
+    let mut tab = Tab::blank(1);
+    tab.history[0] = String::from(entry);
+    tab.address = TextEdit::new(entry);
+    tab.prefs.record = false;
+    tab.prefs.scripts = true;
+    let mut ui = Ui::new();
+    ui.touch = width < 620;
+    micros();
+    let begin = Instant::now();
+    tab.accept(body, "text/html").expect("invalid HTML");
+    for tick in 0..2400 {
+        tab.session.now = 10 + tick * 20;
+        if tick == 0 || (tab.document.needs_layout() && !tab.resources.waiting_for_styles()) {
+            frame(&mut tab, &mut sys, &mut ui, width, None, false);
+            ui.p.end_frame();
+        }
+        tab.poll(&mut sys);
+        assert_eq!(tab.session.fault, None);
+        if !tab.session.starting() && tab.session.initial_cost.calls[7] != 0 {
+            break;
+        }
+    }
+    let first = begin.elapsed().as_micros();
+    frame(&mut tab, &mut sys, &mut ui, width, None, false);
+    ui.p.end_frame();
+    let profile = tab.session.initial_cost;
+    assert!(profile.calls[3] + profile.calls[4] > 0, "no script ran");
+    assert!(profile.calls[7] > 0, "no initial DOM publication");
+    let [a, b, c, d, e, f, g, h] = profile.calls;
+    let [i, j, k, l, m, n, o, p] = profile.us;
+    std::println!(
+        "web-online: js-cost 1 {a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k} {l} {m} {n} {o} {p}"
+    );
+    std::println!(
+        "JS_PROFILE width={} publish_us={} workers={} nodes={} boxes={} errors={}",
+        width,
+        first,
+        sys.workers,
+        tab.document.tree.nodes.len(),
+        tab.document.boxes.len(),
+        tab.session.errors
+    );
+    assert_eq!(tab.session.errors, 0);
+}
+
+#[test]
+fn inline_startup_produces_only_counts_and_worker_durations() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut sys = Broker::default();
+    sys.replay = Some(Site::default());
+    measure(sys,"https://example.test/bench",b"<body><p>Speed</p><script>document.querySelector('p').textContent='Ready'</script></body>".to_vec(),390);
+}
+
+#[test]
+#[ignore = "requires a public, locally captured site, see docs/browser-performance.md"]
+fn local_script_costs() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let root = env::var_os("ORBITA_JS_CAPTURE").expect("missing ORBITA_JS_CAPTURE");
+    let root = Path::new(&root);
+    let read = |name: &str, limit: u64| {
+        let path = root.join(name);
+        let meta = fs::symlink_metadata(&path).expect("missing captured file");
+        assert!(meta.is_file() && meta.len() <= limit);
+        fs::read(path).expect("unreadable file")
+    };
+    let urls: Vec<String> =
+        serde_json::from_slice(&read("urls.json", 262144)).expect("invalid URL list");
+    assert!((1..=96).contains(&urls.len()));
+    let main = Address::parse(&urls[0]).expect("invalid entry");
+    assert!(main.secure());
+    let mut site = Site::default();
+    let mut total = 0;
+    for (index, url) in urls.iter().enumerate().skip(1) {
+        let url = Address::parse(url).expect("invalid address");
+        assert!(
+            main.same_origin(&url),
+            "a captured resource must belong to the document origin"
+        );
+        let path = url.target().split('?').next().unwrap_or("");
+        let mime = match path.rsplit('.').next() {
+            Some("js" | "mjs") => "application/javascript",
+            Some("css") => "text/css",
+            Some("svg") => "image/svg+xml",
+            Some("json") => "application/json",
+            _ => continue,
+        };
+        let bytes = read(&alloc::format!("{index}"), 512 * 1024);
+        total += bytes.len();
+        assert!(total <= 4 * 1024 * 1024);
+        assert!(
+            site.files
+                .insert(url.into_string(), (mime, bytes))
+                .is_none()
+        );
+    }
+    let width = env::var("ORBITA_JS_WIDTH").map_or(480, |v| v.parse().unwrap());
+    assert!((320..=1920).contains(&width));
+    let mut sys = Broker::default();
+    sys.replay = Some(site);
+    measure(sys, main.as_str(), read("0", 1024 * 1024), width);
+}
