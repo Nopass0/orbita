@@ -89,6 +89,26 @@ fn exceptions_and_size_errors_leave_the_page_usable_but_timeout_retires_it() {
 }
 
 #[test]
+fn json_index_numbers_preserve_sign_precision_exponents_and_invalid_syntax() {
+    let mut ctx = Realm::new([7; SEED_BYTES]).unwrap();
+    let result = eval(
+        &mut ctx,
+        r#"(() => {
+            const a = JSON.parse('[0,23,450,999999999,1000000000,9007199254740993,-2,-0,-0.0,0.25,6e2,4E-1,1e400]');
+            const expected = [0,23,450,999999999,1000000000,9007199254740992,-2,-0,-0,0.25,600,0.4,Infinity];
+            if (!expected.every((n, i) => Object.is(n, a[i]))) return 'value';
+            for (const bad of ['+1','00','-00','012','1.','23e','0e+','2x','5 6','0x9']) {
+                try { JSON.parse('[' + bad + ']'); return bad; }
+                catch (e) { if (!(e instanceof SyntaxError)) return 'type'; }
+            }
+            return JSON.parse('{"узлы":[1, 12345, 0]}', (k, v) => k === '1' ? v + 1 : v).узлы.join();
+        })()"#,
+        Mode::Value,
+    ).unwrap();
+    assert_eq!(result, "1,12346,0");
+}
+
+#[test]
 fn arrow_lookahead_preserves_bindings_comments_and_expression_wrappers() {
     let mut ctx = Realm::new([22; SEED_BYTES]).unwrap();
     eval(

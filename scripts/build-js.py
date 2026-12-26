@@ -43,6 +43,26 @@ def add_statement_probes(core: Path) -> None:
              s->token.val == TOK_CLASS))
             goto done;
 """)
+    # A DOM index consists mostly of short non-negative integers. QuickJS
+    # already validated the whole JSON token, including signs and exponents.
+    # Convert only decimal digits fitting exactly in a signed 32-bit int.
+    # Preserve the number tag, the reviver source span and strtod for all
+    # other numbers (in particular negative zero).
+    insert("quickjs.c",
+           "    s->token.u.num.val = js_float64(strtod((const char *)p_start, NULL));\n",
+           """    if (p - p_start <= 9) {
+        const uint8_t *q = p_start;
+        int value = 0;
+        while (q < p && is_digit(*q)) {
+            value = value * 10 + (*q++ - '0');
+        }
+        if (q == p) {
+            s->token.u.num.val = js_float64(value);
+            *pp = p;
+            return 0;
+        }
+    }
+""")
     insert("quickjs-opcode.h", "DEF(            nop,",
            "DEF(   orbita_point, 9, 0, 0, u32x2)\n")
     insert("quickjs.c", '#include "quickjs.h"\n', """#ifdef ORBITA_INSPECT
