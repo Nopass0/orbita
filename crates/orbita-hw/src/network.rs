@@ -16,6 +16,7 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::mem::ManuallyDrop;
 
+use crate::e1000::Profile;
 use crate::pci::{PciAddress, PciBarKind, read_config_u32, read_device, write_config_u32};
 use crate::{E1000, E1000Stats};
 pub use identity::pci_name;
@@ -55,7 +56,7 @@ impl Model {
     /// Strict allowlist. The caller must additionally verify Ethernet class.
     pub const fn from_pci(vendor: u16, device: u16) -> Option<Self> {
         match (vendor, device) {
-            (0x8086, 0x100e | 0x100f) => Some(Self::E1000),
+            (0x8086, 0x100c | 0x100e | 0x100f) => Some(Self::E1000),
             (0x8086, 0x10d3) => Some(Self::E1000e),
             (0x1af4, 0x1000 | 0x1041) => Some(Self::VirtioNet),
             (0x10ec, 0x8139) => Some(Self::Rtl8139),
@@ -229,28 +230,61 @@ impl NetworkDevice {
                 .map(|bar| bar.base)
                 .ok_or("ethernet: invalid MMIO BAR")
         };
-        // Enable memory decode and DMA. Restrict interrupts to the device
-        // family whose route the BSP knows how to test. Never write ones to
-        // the PCI Status half of the command/status word.
+        // Validate the aperture and identify restricted devices before
+        // issuing any PCI writes. Unknown MAC revisions keep their firmware
+        // command bits, reset state, rings and interrupt configuration.
         let old = read_config_u32(address, 4) & 0xffff;
+        if old == 0xffff {
+            return Err("ethernet: missing PCI command");
+        }
+        let gc = id == (0x8086, 0x100c);
+        match model {
+            Model::OrbitaVm => return Err("orbita-vm: direct boot required"),
+            Model::E1000 if gc => {
+                let base = mmio(0, 0x2_0000)?;
+                // SAFETY: BAR0 belongs to the checked PCI function. The
+                // status read additionally requires firmware MMIO decode.
+                unsafe {
+                    E1000::check_gc(base, dev.revision, dev.class_code.programming_interface, old)?;
+                }
+            }
+            Model::E1000 | Model::E1000e => { mmio(0, 0x5500)?; }
+            Model::Rtl8139 => { mmio(1, 0x100)?; }
+            #[cfg(feature = "experimental-rtl816x")]
+            Model::Rtl8168B | Model::Rtl8169Sb => {
+                if old & 2 == 0 {
+                    return Err("rtl816x: firmware MMIO unavailable");
+                }
+                let bar = if model == Model::Rtl8168B { 2 } else { 1 };
+                rtl816x::Rtl816x::check_revision(mmio(bar, 0x100)?, id.1)?;
+            }
+            Model::VirtioNet => {}
+        }
+        // Restrict interrupts to the device whose route the BSP can test.
+        // Never write ones to the PCI Status half of this dword.
         let command = if id == (0x8086, 0x100e) {
             old | 6
         } else {
             old | 6 | (1 << 10)
         };
-        // The experimental Realtek path must verify the exact MAC revision
-        // with DMA masked until valid ring addresses are in place.
-        let defer_dma =
-            cfg!(feature = "experimental-rtl816x") && matches!(id, (0x10ec, 0x8168 | 0x8169));
+        // Keep bus mastering off through reset and NVM reload, until
+        // RX and TX addresses have been published to the controller.
+        let defer_dma = gc || (cfg!(feature = "experimental-rtl816x")
+            && matches!(id, (0x10ec, 0x8168 | 0x8169)));
         write_config_u32(address, 4, if defer_dma { command & !4 } else { command });
         if defer_dma && read_config_u32(address, 4) & 6 != 2 {
             write_config_u32(address, 4, old);
-            return Err("rtl816x: failed to mask PCI DMA");
+            return Err("ethernet: failed to mask PCI DMA");
         }
         let controller = (|| match model {
             Model::OrbitaVm => Err("orbita-vm: direct boot required"),
             Model::E1000 | Model::E1000e => {
-                E1000::probe_model(mmio(0, 0x5500)?, model == Model::E1000e)
+                let profile = match (gc, model) {
+                    (true, _) => Profile::Gc82544,
+                    (_, Model::E1000e) => Profile::Pcie,
+                    _ => Profile::Legacy,
+                };
+                E1000::probe_model(mmio(0, 0x5500)?, profile)
                     .map(|nic| Controller::Intel(Box::new(nic)))
                     .map_err(|_| "e1000: reset or MAC read failed")
             }
@@ -268,6 +302,13 @@ impl NetworkDevice {
         if defer_dma {
             core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
             write_config_u32(address, 4, command);
+            let enabled = read_config_u32(address, 4) & 0xffff;
+            if enabled == 0xffff || enabled & 6 != 6 {
+                // Lost PCI access after publishing ring addresses. Do not
+                // reclaim any storage still reachable by the device.
+                core::mem::forget(controller);
+                return Err("ethernet: PCI DMA enable was not acknowledged");
+            }
         }
         let link = controller.link();
         Ok(Self {
@@ -477,6 +518,7 @@ mod tests {
     #[test]
     fn only_supported_ethernet_ids_match() {
         for (vid, did, label) in [
+            (0x8086, 0x100c, "e1000"),
             (0x8086, 0x100e, "e1000"),
             (0x8086, 0x100f, "e1000"),
             (0x8086, 0x10d3, "e1000e"),
@@ -488,6 +530,8 @@ mod tests {
         }
         assert_eq!(Model::from_pci(0x1af4, 0x1042), None);
         assert_eq!(Model::from_pci(0x8086, 0x8139), None);
+        assert_eq!(Model::from_pci(0x8086, 0x100d), None);
+        assert_eq!(Model::from_pci(0x8086, 0x1009), None);
         assert_eq!(
             Model::from_pci(0x10ec, 0x8168).is_some(),
             cfg!(feature = "experimental-rtl816x")

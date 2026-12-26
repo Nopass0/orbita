@@ -7,6 +7,8 @@
 //! Tested against QEMU's `-device e1000` (default 8086:100e) on the user
 //! network stack (`-netdev user`).
 
+mod gc;
+
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -72,6 +74,13 @@ pub enum E1000Error {
     MacUnavailable,
     /// DMA ring allocation lost 16-byte alignment (allocator regression).
     RingMisaligned,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Profile {
+    Gc82544,
+    Legacy,
+    Pcie,
 }
 
 /// RX/TX statistics for `netcfg`.
@@ -190,10 +199,10 @@ impl E1000 {
 
     /// Initialize the controller at its mapped register BAR.
     pub fn probe(base: u64) -> Result<Self, E1000Error> {
-        Self::probe_model(base, false)
+        Self::probe_model(base, Profile::Legacy)
     }
 
-    pub(crate) fn probe_model(base: u64, pcie: bool) -> Result<Self, E1000Error> {
+    pub(crate) fn probe_model(base: u64, profile: Profile) -> Result<Self, E1000Error> {
         if base == 0 {
             return Err(E1000Error::NoMmioBar);
         }
@@ -233,10 +242,13 @@ impl E1000 {
         device.reset()?;
         // Read identity before publishing any DMA addresses. Failed probes
         // must never leave the hardware pointing at freed heap storage.
-        device.mac = device.read_mac(pcie)?;
+        if profile == Profile::Gc82544 {
+            device.reload_gc()?;
+        }
+        device.mac = device.read_mac(profile)?;
         device.program_receive_filters();
         device.write32(REG_CTRL, device.read32(REG_CTRL) | CTRL_SLU | CTRL_ASDE);
-        device.init_rings()?;
+        device.init_rings(profile)?;
         Ok(device)
     }
 
@@ -258,7 +270,7 @@ impl E1000 {
         Err(E1000Error::ResetTimeout)
     }
 
-    fn init_rings(&mut self) -> Result<(), E1000Error> {
+    fn init_rings(&mut self, profile: Profile) -> Result<(), E1000Error> {
         // RX ring: descriptors reference identity-mapped heap buffers.
         // `dma_check` asserts the invariant that physical == virtual here.
         for (index, descriptor) in self.rx_descriptors.iter_mut().enumerate() {
@@ -286,7 +298,8 @@ impl E1000 {
         // Transmitter: enable, pad short packets.
         self.write32(REG_TCTL, TCTL_EN | TCTL_PSP | (0x10 << 4) | (0x40 << 12));
         // Standard inter-packet gap for 1000 Mb/s full duplex.
-        self.write32(REG_TIPG, 6 | (8 << 10) | (6 << 20));
+        let ipgt = if profile == Profile::Gc82544 { 8 } else { 6 };
+        self.write32(REG_TIPG, ipgt | (8 << 10) | (6 << 20));
         // Receiver on.
         self.write32(
             REG_RXCTRL,
@@ -309,7 +322,7 @@ impl E1000 {
         }
     }
 
-    fn read_mac(&self, pcie: bool) -> Result<[u8; 6], E1000Error> {
+    fn read_mac(&self, profile: Profile) -> Result<[u8; 6], E1000Error> {
         // Hardware normally auto-loads the address from NVM on reset.
         let lo = self.read32(REG_RAL0).to_le_bytes();
         let hi = self.read32(REG_RAH0).to_le_bytes();
@@ -317,6 +330,12 @@ impl E1000 {
         if hi[3] & 0x80 != 0 && crate::network::valid_mac(mac) {
             return Ok(mac);
         }
+        // 82544GC uses the reloaded receive address only. Do not try
+        // the later EERD command encoding on an uninitialised 82544.
+        if profile == Profile::Gc82544 {
+            return Err(E1000Error::MacUnavailable);
+        }
+        let pcie = profile == Profile::Pcie;
         let mut words = [0u16; 3];
         for (index, word) in words.iter_mut().enumerate() {
             *word = self.read_eeprom_word(index as u8, pcie).ok_or(E1000Error::MacUnavailable)?;

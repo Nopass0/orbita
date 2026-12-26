@@ -250,6 +250,15 @@ pub(super) struct Rtl816x {
 unsafe impl Send for Rtl816x {}
 
 impl Rtl816x {
+    /// Check the existing, firmware-mapped function before touching PCI
+    /// command bits. The full probe checks again before issuing a reset.
+    pub(super) fn check_revision(base: u64, device_id: u16) -> Result<(), &'static str> {
+        let regs = Registers(base as *mut u8);
+        Chip::identify(device_id, regs.r32(TCR))
+            .map(|_| ())
+            .ok_or("rtl816x: unsupported MAC revision")
+    }
+
     pub(super) fn probe(base: u64, device_id: u16) -> Result<Self, &'static str> {
         let regs = Registers(base as *mut u8);
         let chip =
@@ -337,6 +346,8 @@ mod tests {
         let mut mmio = [0u32; 64];
         mmio[TCR / 4] = 0x5400_0000;
         let before = mmio;
+        assert!(Rtl816x::check_revision(mmio.as_mut_ptr() as u64, 0x8168).is_err());
+        assert_eq!(mmio, before);
         assert!(Rtl816x::probe(mmio.as_mut_ptr() as u64, 0x8168).is_err());
         assert_eq!(mmio, before);
     }

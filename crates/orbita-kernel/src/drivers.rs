@@ -248,7 +248,7 @@ pub(crate) fn ethernet_inventory(
         let name = if direct {
             "Orbita VM Ethernet"
         } else {
-            orbita_hw::network::pci_name(vendor, device).unwrap_or("PCI Ethernet")
+            orbita_hw::network::pci_name(vendor, device).unwrap_or("Unknown controller")
         };
         let record = report.records.iter().find(|r| r.driver == "ethernet" && r.device == bdf);
         let state = if selected.is_some_and(|nic| nic.address() == addr && nic.pci_id() == (vendor, device)) {

@@ -36,7 +36,7 @@ impl NicDriverKind {
     /// Matches a PCI vendor:device pair.
     pub fn from_pci(vendor_id: u16, device_id: u16) -> Self {
         match (vendor_id, device_id) {
-            (0x8086, 0x100E) | (0x8086, 0x100F) | (0x8086, 0x10D3) => NicDriverKind::IntelE1000,
+            (0x8086, 0x100C | 0x100E | 0x100F | 0x10D3) => NicDriverKind::IntelE1000,
             (0x1AF4, 0x1000) | (0x1AF4, 0x1041) => NicDriverKind::VirtioNet,
             (0x10EC, 0x8139) => NicDriverKind::Realtek8139,
             (0x10EC, 0x8168 | 0x8169) => NicDriverKind::RealtekGigabit,
@@ -107,6 +107,8 @@ mod tests {
 
     #[test]
     fn pci_matching() {
+        assert_eq!(NicDriverKind::from_pci(0x8086, 0x100C), NicDriverKind::IntelE1000);
+        assert_eq!(NicDriverKind::from_pci(0x8086, 0x100D), NicDriverKind::Unknown);
         assert_eq!(NicDriverKind::from_pci(0x8086, 0x100E), NicDriverKind::IntelE1000);
         assert_eq!(NicDriverKind::from_pci(0x1AF4, 0x1000), NicDriverKind::VirtioNet);
         assert_eq!(NicDriverKind::from_pci(0x10EC, 0x8139), NicDriverKind::Realtek8139);

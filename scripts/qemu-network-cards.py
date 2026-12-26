@@ -25,7 +25,9 @@ DEVICES = {
     "rtl8139": ("rtl8139", "rtl8139"),
     "e1000e": ("e1000e", "e1000e"),
     "e1000": ("e1000", "e1000"),
+    "82544gc": ("e1000-82544gc", "e1000"),
     "fallback": ("rtl8139", "rtl8139"),
+    "unbound": ("igb", None),
 }
 MAC = "52:54:00:71:00:01"
 HOST = "10.71.0.2"
@@ -77,8 +79,21 @@ def exercise(qmp, server, serial, model, timeout, reconnect, link_only):
         set_link(qmp, "first", False)
     qmp.call("cont")
     label = DEVICES[model][1]
+    if label is None:
+        boot = wait("network inventory pci_nics=1 interfaces=1 ")
+        card = next((line for line in boot.splitlines() if "8086:10c9 rev " in line), "")
+        if not ("unbound" in card and "no matching driver" in card):
+            raise RuntimeError("missing unsupported controller diagnostics: " + card)
+        if "driver ethernet bound to" in boot or "ethernet selected=" in boot:
+            raise RuntimeError("unsupported Intel controller was selected")
+        print(f"{model}: {card}", flush=True)
+        return
     selected = f"ethernet selected={label} link=true"
     boot = wait(selected)
+    if model == "82544gc":
+        card = next((s for s in boot.splitlines() if "ethernet PCI Intel 82544GC" in s), "")
+        if "8086:100c rev 03" not in card or not card.endswith("active") or "inactive" in card:
+            raise RuntimeError("82544GC not active: " + card)
     if f"mac={MAC} link=true" not in boot:
         raise RuntimeError("unexpected hardware address or initial carrier")
     if model == "fallback" and "mac=52:54:00:71:00:02 link=false" not in boot:
@@ -139,6 +154,11 @@ def guest_args(args, model, scratch, state):
         "-drive", f"if=pflash,format=raw,file={scratch / 'vars.fd'}",
         "-drive", f"format=raw,file=fat:rw:{esp}",
     ]
+    if model == "unbound":
+        # Ethernet segment with no host backend. No QEMU userspace gateway.
+        return cmd + ["-netdev", "hubport,id=wire,hubid=0",
+                      "-device", f"igb,id=primary,netdev=wire,mac={MAC}",
+                      "-S", "-qmp", "stdio"]
     if model == "fallback":
         cmd += ["-netdev", "user,id=offline,restrict=on",
                 "-device", "e1000,id=first,netdev=offline,mac=52:54:00:71:00:02"]
@@ -183,7 +203,8 @@ def main():
     parser.add_argument("--firmware", type=Path, default=ROOT / "target/qemu-firmware")
     parser.add_argument("--efi", type=Path, default=ROOT / "target/x86_64-orbita-uefi/release/orbita-kernel.efi")
     parser.add_argument("--pkg", type=Path, default=ROOT / "target/orbita-pkg.img")
-    parser.add_argument("--models", nargs="+", choices=DEVICES, default=list(DEVICES))
+    parser.add_argument("--models", nargs="+", choices=DEVICES,
+                        default=[name for name, (_, driver) in DEVICES.items() if driver])
     parser.add_argument("--out", type=Path, required=True, help="new directory for serial logs and packet traces")
     parser.add_argument("--accel", default="whpx,kernel-irqchip=off")
     parser.add_argument("--memory", default="512M")
