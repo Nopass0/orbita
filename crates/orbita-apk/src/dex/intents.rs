@@ -10,6 +10,11 @@ pub(crate) enum Navigation {
     Init,
     ParseUri,
     InitView,
+    InitEmpty,
+    InitAction,
+    SetAction,
+    SetData,
+    SetDataType,
     Start,
     Finish,
     Current,
@@ -28,6 +33,15 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> O
     Some(match (owner, name, descriptor) {
         ("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;") => ParseUri,
         (INTENT, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V") => InitView,
+        (INTENT, "<init>", "()V") => InitEmpty,
+        (INTENT, "<init>", "(Ljava/lang/String;)V") => InitAction,
+        (INTENT, "setAction", "(Ljava/lang/String;)Landroid/content/Intent;") => SetAction,
+        (INTENT, "setData", "(Landroid/net/Uri;)Landroid/content/Intent;") => SetData,
+        (
+            INTENT,
+            "setDataAndType",
+            "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+        ) => SetDataType,
         (INTENT, "<init>", "(Landroid/content/Context;Ljava/lang/Class;)V") => Init,
         (INTENT, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") => {
             PutText

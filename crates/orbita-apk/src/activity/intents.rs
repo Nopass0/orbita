@@ -32,6 +32,26 @@ pub(super) enum Action {
     Finish,
 }
 
+// A mutable Android intent exists only inside the current callback.
+// startActivity freezes its values, not an index into this table.
+pub(super) enum Draft {
+    Local(Intent),
+    Web { view: bool, data: Option<Arc<str>> },
+}
+
+impl Draft {
+    fn freeze(&self) -> Result<Action> {
+        match self {
+            Self::Local(target) => Ok(Action::Start(target.clone())),
+            Self::Web {
+                view: true,
+                data: Some(url),
+            } => Ok(Action::View(Arc::clone(url))),
+            _ => Err(Bad),
+        }
+    }
+}
+
 impl Activity {
     /// Number of screens, including the visible one. No cross-app stack.
     pub fn depth(&self) -> usize {
@@ -125,6 +145,13 @@ impl Budget {
         self.intents.push(None);
         Ok(Value::Intent(index as u8))
     }
+
+    fn uri(&self, value: Value) -> Result<Arc<str>> {
+        let Value::Uri(at) = value else {
+            return Err(Bad);
+        };
+        self.uris.get(usize::from(at)).cloned().ok_or(Bad)
+    }
 }
 
 impl State {
@@ -185,17 +212,49 @@ impl State {
                 b.uris.push(Arc::from(raw.as_ref()));
                 Value::Uri(at as u8)
             }
-            (InitView, Value::Intent(i)) => {
-                let Value::Uri(at) = arg(2)? else {
-                    return Err(Bad);
-                };
-                let uri = b.uris.get(usize::from(at)).ok_or(Bad)?;
-                let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
-                if slot.is_some() || arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
+            (InitView | InitAction | InitEmpty, Value::Intent(i)) => {
+                let view = op != InitEmpty;
+                if view && arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
                     return Err(Bad);
                 }
-                *slot = Some(Action::View(Arc::clone(uri)));
+                let data = if op == InitView {
+                    Some(b.uri(arg(2)?)?)
+                } else {
+                    None
+                };
+                let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                if slot.is_some() {
+                    return Err(Bad);
+                }
+                *slot = Some(Draft::Web { view, data });
                 return Ok(None);
+            }
+            (SetAction | SetData | SetDataType, Value::Intent(i)) => {
+                let uri = if op == SetAction {
+                    if arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
+                        return Err(Bad);
+                    }
+                    None
+                } else {
+                    // This is a navigation hint, never authority to install.
+                    if op == SetDataType
+                        && arg(2)?.string_ref(p, self)? != "application/vnd.android.package-archive"
+                    {
+                        return Err(Bad);
+                    }
+                    Some(b.uri(arg(1)?)?)
+                };
+                let Some(Draft::Web { view, data }) =
+                    b.intents.get_mut(usize::from(i)).ok_or(Bad)?
+                else {
+                    return Err(Bad);
+                };
+                if uri.is_some() {
+                    *data = uri;
+                } else {
+                    *view = true;
+                }
+                receiver
             }
             (Current, Value::This) => Value::CurrentIntent,
             (Init, Value::Intent(i)) if arg(1)? == Value::This => {
@@ -206,7 +265,7 @@ impl State {
                 if slot.is_some() || !p.screens.contains_key(&target) {
                     return Err(Bad);
                 }
-                *slot = Some(Action::Start(Intent::new(target)));
+                *slot = Some(Draft::Local(Intent::new(target)));
                 return Ok(None);
             }
             (Start | Finish, Value::This) if self.created && self.pending.is_none() => {
@@ -219,7 +278,7 @@ impl State {
                         .get(usize::from(i))
                         .and_then(Option::as_ref)
                         .ok_or(Bad)?;
-                    intent.clone()
+                    intent.freeze()?
                 } else {
                     Action::Finish
                 });
@@ -242,7 +301,7 @@ impl State {
                     }
                     _ => return Err(Bad),
                 };
-                let Action::Start(intent) = b
+                let Draft::Local(intent) = b
                     .intents
                     .get_mut(usize::from(i))
                     .and_then(Option::as_mut)
@@ -262,7 +321,7 @@ impl State {
                     Value::CurrentIntent => &self.intent,
                     Value::Intent(i) => {
                         match b.intents.get(usize::from(i)).and_then(Option::as_ref) {
-                            Some(Action::Start(intent)) => intent,
+                            Some(Draft::Local(intent)) => intent,
                             _ => return Err(Bad),
                         }
                     }
@@ -380,6 +439,46 @@ mod tests {
         assert_eq!(app.publish(s), Err(Bad));
         assert!(app.state.pending.is_none());
         assert_eq!(app.depth(), 1);
+    }
+
+    #[test]
+    fn intent_setters_freeze_the_url_at_start_and_cannot_request_installation() {
+        use Navigation::*;
+        let app = jot();
+        let mut s = app.state.clone();
+        let mut b = Budget::new(&s).unwrap();
+        let first = b.allocate_intent().unwrap();
+        let second = b.allocate_intent().unwrap();
+        let view = Value::Platform("android.intent.action.VIEW");
+        let install = Value::Platform("android.intent.action.INSTALL_PACKAGE");
+        let apk = Value::Platform("application/vnd.android.package-archive");
+        let a = Value::Platform("https://example.org/a.apk");
+        let z = Value::Platform("https://example.org/z.apk");
+        let mut apply = |op, args: &[Value]| s.navigate(&app.program, op, args, &mut b);
+        let a = apply(ParseUri, &[a]).unwrap().unwrap();
+        let z = apply(ParseUri, &[z]).unwrap().unwrap();
+        assert_eq!(apply(SetAction, &[first, view]), Err(Bad));
+        assert_eq!(apply(InitEmpty, &[first]), Ok(None));
+        assert_eq!(apply(InitAction, &[first, view]), Err(Bad));
+        assert_eq!(apply(InitAction, &[second, install]), Err(Bad));
+        assert_eq!(apply(InitAction, &[second, view]), Ok(None));
+        assert_eq!(apply(Start, &[Value::This, second]), Err(Bad));
+        assert!(matches!(apply(SetData, &[second, a]), Ok(Some(v)) if v == second));
+        assert_eq!(apply(SetData, &[first, Value::Uri(42)]), Err(Bad));
+        assert_eq!(
+            apply(SetDataType, &[first, a, Value::Platform("text/html")]),
+            Err(Bad)
+        );
+        assert!(matches!(apply(SetDataType, &[first, a, apk]), Ok(Some(v)) if v == first));
+        assert_eq!(apply(Start, &[Value::This, first]), Err(Bad));
+        assert_eq!(apply(SetAction, &[first, install]), Err(Bad));
+        assert!(matches!(apply(SetAction, &[first, view]), Ok(Some(v)) if v == first));
+        assert_eq!(apply(Start, &[Value::This, first]), Ok(None));
+        assert!(matches!(apply(SetData, &[first, z]), Ok(Some(v)) if v == first));
+        assert_eq!(apply(Start, &[Value::This, second]), Err(Bad));
+        assert!(
+            matches!(s.pending, Some(Action::View(ref url)) if &**url == "https://example.org/a.apk")
+        );
     }
 
     #[test]

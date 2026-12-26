@@ -407,7 +407,7 @@ struct Budget {
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
     editors: Vec<preferences::Editor>,
-    intents: Vec<Option<intents::Action>>,
+    intents: Vec<Option<intents::Draft>>,
     uris: Vec<Arc<str>>,
     builders: Vec<Option<Vec<u16>>>,
     transfer: Option<drops::Grant>,
