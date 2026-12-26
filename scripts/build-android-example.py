@@ -42,6 +42,7 @@ EXAMPLES = {
     "viewport": ("Viewport", "ViewportActivity"),
     "charge": ("Charge", "ChargeActivity"),
     "returning": ("Returning", "ReturningActivity"),
+    "application": ("Application", "StartActivity"),
     "bytes": ("Bytes", "BytesActivity"),
     "pocket": ("Pocket", "PocketActivity"),
     "route": ("Route", "RouteActivity"),
@@ -75,6 +76,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
         classes = [source / f"{name}.java"]
+        if example == "application":
+            classes.extend((source / "JournalApplication.java", source / "NextActivity.java"))
         if example == "envelope":
             classes.append(source / "NoteActivity.java")
         if example == "pin":
@@ -116,7 +119,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application"}
                        else [classes_dir / f"{name}.class"])
         secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
         # Both APKs share the very same sources and Android resources as
@@ -221,6 +224,8 @@ if __name__ == "__main__":
                          help="compile an Android ConnectivityManager route status sample")
     samples.add_argument("--returning", action="store_const", dest="example", const="returning",
                          help="compile the single-origin Android VIEW return example")
+    samples.add_argument("--application", action="store_const", dest="example", const="application",
+                         help="compile an Application and two Activities sharing private data")
     samples.add_argument("--bytes", action="store_const", dest="example", const="bytes",
                          help="compile the UTF-8 and byte-array file example")
     samples.add_argument("--pocket", action="store_const", dest="example", const="pocket",

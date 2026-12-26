@@ -172,7 +172,7 @@ impl Activity {
     }
 
     fn open(program: Program, preferences: Preferences, intent: intents::Intent) -> Result<Self> {
-        let state = State::begin(&program, intent, preferences, None)?;
+        let state = State::begin(&program, intent, preferences, None, true)?;
         if state.intent.incoming_text && state.pending.is_some() {
             return Err(Error::Framework);
         }
@@ -327,6 +327,7 @@ impl Activity {
 #[cfg_attr(test, derive(Debug))]
 enum Value {
     This,
+    Application,
     WebSettings(usize),
     WebClient,
     Listener(u8),
@@ -1459,6 +1460,21 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::AppInit | Call::AppCreate => {
+                            let app = p.application.as_ref().ok_or(Bad)?;
+                            let expected = if target == Call::AppInit {
+                                app.init
+                            } else {
+                                app.create.ok_or(Bad)?
+                            };
+                            if params != [Value::Application]
+                                || frame.method != expected
+                                || frame.ip != 1
+                            {
+                                return Err(Bad);
+                            }
+                            None
+                        }
                         Call::ListenerInit(id) => {
                             budget.bind_listener(p, self, id, params)?;
                             None

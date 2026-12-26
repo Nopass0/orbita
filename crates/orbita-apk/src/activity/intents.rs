@@ -104,7 +104,7 @@ impl Activity {
 
     pub(crate) fn send_text(p: &Program, text: &str) -> Result<crate::TextReply> {
         let intent = Intent::shared(p, text)?;
-        let state = State::begin(p, intent, Preferences::default(), None)?;
+        let state = State::begin(p, intent, Preferences::default(), None, true)?;
         // Headless handlers must complete synchronously without redirecting
         // to another application, opening a UI or mutating persistent state.
         if !matches!(state.pending, Some(Action::Finish)) || state.content.is_some() {
@@ -202,6 +202,7 @@ impl Activity {
                     intent,
                     core::mem::take(&mut state.preferences),
                     state.private_clip.take(),
+                    false,
                 )?;
                 let (views, title) = next.visible(&self.program)?;
                 state.toast = None;
@@ -245,6 +246,7 @@ impl State {
         intent: Intent,
         preferences: Preferences,
         private_clip: Option<String>,
+        first: bool,
     ) -> Result<Self> {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         let mut state = Self {
@@ -270,6 +272,14 @@ impl State {
             initialized: false,
             created: false,
         };
+        // Nested intents share the running Application. Only a fresh
+        // package entry may run bootstrap code, including a cold relaunch.
+        if first && let Some(app) = &p.application {
+            state.event(p, app.init, &[Value::Application])?;
+            if let Some(create) = app.create {
+                state.event(p, create, &[Value::Application])?;
+            }
+        }
         state.event(p, screen.init, &[Value::This])?;
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
         state.select_initial(p)?;

@@ -146,7 +146,10 @@ impl State {
             }
             (Integer, [Value::Int(i)]) => Value::Integer(*i),
             (ApplicationContext, [This]) => This,
-            (GetPackageName, [This]) if !p.package_name.is_empty() => Value::PackageName,
+            (ApplicationContext, [Value::Application]) => Value::Application,
+            (GetPackageName, [This | Value::Application]) if !p.package_name.is_empty() => {
+                Value::PackageName
+            }
             (GetResources, [This]) => Value::Resources,
             (ResourceString, [Value::Resources, Value::Int(id)]) => {
                 Value::Resource(p.resources.reference(*id as u32)?)

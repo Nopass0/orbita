@@ -8,6 +8,7 @@ pub(super) const MAX_CLASSES: usize = 32;
 
 pub(super) struct Symbols {
     pub owner: usize,
+    pub application: Option<usize>,
     pub client: Option<usize>,
     pub listeners: BTreeMap<usize, usize>,
     pub fields: Vec<Field>,
@@ -174,6 +175,7 @@ pub(super) fn read(
     let mut owners = BTreeSet::new();
     let mut symbols = Symbols {
         owner: usize::MAX,
+        application: None,
         client: None,
         listeners: BTreeMap::new(),
         fields: Vec::new(),
@@ -245,9 +247,19 @@ pub(super) fn read(
             if entry {
                 symbols.owner = owner;
             }
+        } else if parent == APPLICATION {
+            if symbols.application.replace(owner).is_some()
+                || resource_only
+                || d.word(def + 4)? & 7 != 1
+                || d.word(def + 12)? != 0
+                || d.word(def + 28)? != 0
+            {
+                return Err(Error::Framework);
+            }
         } else if !client && parent != "Ljava/lang/Object;" {
             return Err(Error::Framework);
         }
+        let application = symbols.application == Some(owner);
         let interfaces = d.word(def + 12)?;
         let listener = interfaces != 0 && !screen && !client && !resource_only;
         if listener {
@@ -289,7 +301,7 @@ pub(super) fn read(
             }
         }
         let mut at = d.word(def + 24)?;
-        if at == 0 && !screen && !client && !listener && d.word(def + 28)? == 0 {
+        if at == 0 && !application && !screen && !client && !listener && d.word(def + 28)? == 0 {
             continue;
         }
         d.data(at, 1)?;
@@ -306,7 +318,12 @@ pub(super) fn read(
             || instances > fields.len()
             || direct > 128
             || virtuals > 128
-            || (!screen && !client && !listener && (instances != 0 || virtuals != 0))
+            || (!screen
+                && !client
+                && !listener
+                && !application
+                && (instances != 0 || virtuals != 0))
+            || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 1))
             || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))
         {
@@ -397,7 +414,7 @@ pub(super) fn read(
                 member.kind = Some(kind);
             }
         }
-        for count in [direct, virtuals] {
+        for (direct_method, count) in [(true, direct), (false, virtuals)] {
             let mut index = 0usize;
             for _ in 0..count {
                 index = index.checked_add(d.leb(&mut at)?).ok_or(Bad)?;
@@ -410,7 +427,12 @@ pub(super) fn read(
                     || (listener
                         && (access & 8 != 0
                             || !matches!(string(method.name)?, "onClick" | "<init>")))
+                    || (application
+                        && (access & 15 != 1
+                            || string(method.name)?
+                                != if direct_method { "<init>" } else { "onCreate" }))
                     || (!screen
+                        && !application
                         && !client
                         && !listener
                         && access & 8 == 0

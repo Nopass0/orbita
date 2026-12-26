@@ -61,6 +61,7 @@ const LINEAR_PARAMS: &str = "Landroid/widget/LinearLayout$LayoutParams;";
 const ADAPTER: &str = "Landroid/widget/ArrayAdapter;";
 const STRING_ARRAY: &str = "[Ljava/lang/String;";
 const LIST_HANDLER: &str = "(Landroid/widget/ListView;Landroid/view/View;IJ)V";
+const APPLICATION: &str = "Landroid/app/Application;";
 const ACTIVITY: &str = "Landroid/app/Activity;";
 const VIEW: &str = "Landroid/view/View;";
 const TEXT: &str = "Landroid/widget/TextView;";
@@ -205,6 +206,8 @@ pub(super) enum Call {
     Strings(StringOp),
     Construct(Node),
     ObjectInit,
+    AppInit,
+    AppCreate,
     BaseInit,
     FilledArray,
     AdapterInit,
@@ -448,6 +451,7 @@ pub(super) struct Program {
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
     pub entry: usize,
+    pub application: Option<read::Application>,
     // Keyed by the unique constructor index of the owning Activity.
     pub xml_clicks:
         alloc::collections::BTreeMap<usize, alloc::collections::BTreeMap<String, usize>>,
@@ -610,6 +614,8 @@ impl Target {
             {
                 (SetAdapter, false)
             }
+            (APPLICATION, "<init>", "()V") => (AppInit, false),
+            (APPLICATION, "onCreate", "()V") => (AppCreate, false),
             (ACTIVITY | LIST_ACTIVITY, "<init>", "()V") => (BaseInit, false),
             ("Ljava/lang/Object;", "<init>", "()V") => (ObjectInit, false),
             ("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;") => (Integer, true),
@@ -619,7 +625,7 @@ impl Target {
                 (Format, false)
             }
             (_, "getPackageName", "()Ljava/lang/String;")
-                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT) =>
+                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT | APPLICATION) =>
             {
                 (GetPackageName, false)
             }
@@ -634,7 +640,7 @@ impl Target {
                 (ResourceFormat, false)
             }
             (_, "getApplicationContext", "()Landroid/content/Context;")
-                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+                if own || matches!(owner, ACTIVITY | CONTEXT | APPLICATION) =>
             {
                 (ApplicationContext, false)
             }

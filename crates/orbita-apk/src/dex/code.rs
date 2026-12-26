@@ -368,6 +368,8 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if info.call == Call::Initializer
+                        || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))
+                        || (info.call == Call::AppCreate && !matches!(code, 0x6f | 0x75))
                         || (info.call == Call::BaseConfiguration && !matches!(code, 0x6f | 0x75))
                         || argc > 5
                         || argc != info.argc

@@ -424,7 +424,7 @@ impl Info {
             return Err(Error::Native);
         }
         let names = self.dex_names(zip)?;
-        if self.custom_application || !valid_id(&self.id) {
+        if !valid_id(&self.id) {
             return Err(Error::Framework);
         }
         let class = self
@@ -445,6 +445,10 @@ impl Info {
             &self.activities,
             &self.activity_changes,
             &self.id,
+            self.components
+                .iter()
+                .find(|(kind, _)| *kind == "Application")
+                .map(|(_, name)| name.as_str()),
         )?;
         program.browser_callback = self.browser_callback.clone();
         program.legacy_power = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;
@@ -510,7 +514,6 @@ impl Shortcut {
         if !valid_id(id)
             || id != info.id
             || (info.launcher.is_none() && info.text_receiver.is_none())
-            || info.custom_application
             || info.dex_names(&archive).is_err()
             || !info.abis.is_empty()
         {
@@ -757,8 +760,8 @@ impl Package {
         Activity::send_text(self.program.as_ref().map_err(|e| *e)?, text)
     }
 
-    /// Execute a fresh Activity constructor and onCreate after the user
-    /// explicitly chooses to launch this package.
+    /// Start the optional Application, then the launcher Activity, only
+    /// after the user explicitly chooses to run the checked package.
     pub fn launch(self) -> Result<Activity> {
         self.launch_with(Preferences::default())
     }

@@ -1,8 +1,10 @@
 #[cfg(any(unix, windows))]
 mod api;
+mod application;
 mod arrays;
 #[cfg(any(unix, windows))]
 pub use api::AndroidApi;
+pub(crate) use application::Application;
 mod classes;
 pub(super) mod io;
 mod link;
@@ -175,7 +177,7 @@ struct Tables<'a> {
 impl Program {
     #[cfg(test)]
     pub(crate) fn parse(files: &[Vec<u8>], launcher: &str, activities: &[String]) -> Result<Self> {
-        Self::parse_package(files, launcher, activities, &[], "")
+        Self::parse_package(files, launcher, activities, &[], "", None)
     }
 
     pub(crate) fn parse_package(
@@ -184,6 +186,7 @@ impl Program {
         activities: &[String],
         changes: &[u32],
         package: &str,
+        application: Option<&str>,
     ) -> Result<Self> {
         if !(1..=crate::DEX_NAMES.len()).contains(&files.len()) {
             return Err(Error::Multidex);
@@ -212,6 +215,7 @@ impl Program {
             legacy_power: false,
             arrays: Vec::new(),
             entry: usize::MAX,
+            application: None,
             screens: BTreeMap::new(),
             xml_clicks: BTreeMap::new(),
             persistent: false,
@@ -233,6 +237,9 @@ impl Program {
         for (unit, syms) in tables.iter().zip(symbols) {
             unit.compile(syms, &links, &mut out, string_base, &mut budget)?;
             string_base += unit.strings.len();
+        }
+        if application != out.application.as_ref().map(|app| app.name.as_str()) {
+            return Err(Error::Framework);
         }
         if out.entry == usize::MAX {
             return Err(Error::Launcher);
@@ -384,6 +391,7 @@ impl<'a> Tables<'a> {
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let classes::Symbols {
             owner,
+            application,
             client,
             listeners,
             mut fields,
@@ -413,6 +421,7 @@ impl<'a> Tables<'a> {
             let count = field_owners.iter().filter(|&&i| i == id).count();
             handlers.insert(id, listeners::Definition::new(screen, count));
         }
+        let mut app = application::Methods::default();
         let mut targets = Vec::new();
         let mut clinit = None;
         let mut chrome = web::Client::default();
@@ -434,6 +443,10 @@ impl<'a> Tables<'a> {
                     });
                     continue;
                 }
+                if application == Some(m.class) {
+                    targets.push(application::context(name, proto)?);
+                    continue;
+                }
                 targets.push(Target::framework(
                     class(m.class)?,
                     screens.contains_key(&m.class),
@@ -442,6 +455,10 @@ impl<'a> Tables<'a> {
                 )?);
                 continue;
             };
+            if application == Some(m.class) {
+                targets.push(app.declare(i, name, proto)?);
+                continue;
+            }
             if let Some(listener) = handlers.get_mut(&m.class) {
                 let call = listener.declare(name, proto, body.access, method_base + i)?;
                 targets.push(Target {
@@ -690,6 +707,7 @@ impl<'a> Tables<'a> {
             {
                 return Err(Error::Version);
             }
+            app.validate(i, registers, &ops)?;
             bases.relocate(&mut ops);
             if let Call::ListenerInit(id) = targets[i].call {
                 let listener = handlers.get(&methods[i].class).ok_or(Bad)?;
@@ -722,6 +740,12 @@ impl<'a> Tables<'a> {
                 params: params as u8,
                 ops,
             });
+        }
+        if let Some(id) = application {
+            if out.application.is_some() {
+                return Err(Error::Framework);
+            }
+            out.application = Some(app.finish(class(id)?, method_base)?);
         }
         if fields.contains(&Field::Strings(None)) {
             return Err(Error::Framework);
