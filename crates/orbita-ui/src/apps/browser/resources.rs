@@ -3,6 +3,7 @@
 //! HTTPS, explicit control of the destination, settings and CORS. Local HTML
 //! may use inline data. It cannot access sibling files or network hosts.
 mod backgrounds;
+pub(super) mod canvas;
 pub(super) mod captions;
 pub(super) use captions::CaptionReply;
 mod integrity;
@@ -342,6 +343,7 @@ pub(super) struct Resources {
     // them by source so an error listener cannot form a redraw/error loop.
     denied: BTreeMap<(Role, u32), String>,
     pub surfaces: BTreeMap<u32, Surface>,
+    pub(super) canvases: BTreeMap<u32, Picture>,
     pub(super) posters: BTreeMap<u32, Picture>,
     backgrounds: backgrounds::Pool,
     pub scripts: BTreeMap<u32, (String, String)>,
@@ -607,6 +609,7 @@ impl Resources {
         if self.cancelled {
             return;
         }
+        self.prune_canvases(&doc.tree);
         self.external = prefs.external;
         // The page's origin stays authoritative. base[href] is confined
         // to that origin and only affects relative resource names.

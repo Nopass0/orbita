@@ -139,6 +139,54 @@ WEB(request) int request_module(const char *name, int length);
 WEB(receive) int receive_module(char *dst, int length,
                               char *url, int url_capacity);
 
+// The browser bootstrap consumes this private function before page scripts
+// can run. Positive IDs submit RGBA snapshots. The two conversion modes
+// have separate quotas and never receive a network address or file handle.
+WEB(canvas) int write_canvas(int key, int width, int height, const void *input,
+                             int length, void *output, int capacity);
+static JSValue canvas_frame(JSContext *ctx, JSValueConst self, int argc, JSValueConst *argv) {
+    int32_t key, w, h;
+    if (argc != 4 || JS_ToInt32(ctx, &key, argv[0]) ||
+        JS_ToInt32(ctx, &w, argv[1]) || JS_ToInt32(ctx, &h, argv[2]))
+        return JS_EXCEPTION;
+    if (key == -1) {
+        size_t len;
+        const char *value = JS_ToCStringLen(ctx, &len, argv[3]);
+        if (!value) return JS_EXCEPTION;
+        uint8_t rgba[4];
+        int n = len <= 128 ? write_canvas(-1, 0, 0, value, len, rgba, 4) : 0;
+        JS_FreeCString(ctx, value);
+        if (n != 4) return JS_NULL;
+        char hex[8];
+        const char *digits = "0123456789abcdef";
+        for (int i = 0; i < 4; i++) {
+            hex[2*i] = digits[rgba[i] >> 4];
+            hex[2*i+1] = digits[rgba[i] & 15];
+        }
+        return JS_NewStringLen(ctx, hex, sizeof(hex));
+    }
+    size_t offset, bytes, step, length;
+    JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[3], &offset, &bytes, &step);
+    if (JS_IsException(buffer)) return buffer;
+    uint8_t *src = JS_GetArrayBuffer(ctx, &length, buffer);
+    if (!src || step != 1 || offset > length || bytes > length - offset) {
+        JS_FreeValue(ctx, buffer);
+        return src ? JS_NULL : JS_EXCEPTION;
+    }
+    const int capacity = key == 0 ? 180224 : 0;
+    char *out = capacity ? js_malloc(ctx, capacity) : NULL;
+    if (capacity && !out) {
+        JS_FreeValue(ctx, buffer);
+        return JS_EXCEPTION;
+    }
+    int n = write_canvas(key, w, h, src + offset, bytes, out, capacity);
+    JS_FreeValue(ctx, buffer);
+    if (!capacity) return JS_NewBool(ctx, n == 1);
+    JSValue result = n > 0 && n <= capacity ? JS_NewStringLen(ctx, out, n) : JS_NULL;
+    js_free(ctx, out);
+    return result;
+}
+
 WEB(style) int style_test(const char *text, int length, int flags,
                           int width, int height, int density);
 
@@ -374,6 +422,9 @@ static int run(uint32_t length, int mode) {
         if (installed >= 0)
             installed = JS_DefinePropertyValueStr(context, global, "__orbitaRandom",
                 JS_NewCFunction(context, web_random, "randomBytes", 1), JS_PROP_CONFIGURABLE);
+        if (installed >= 0)
+            installed = JS_DefinePropertyValueStr(context, global, "__orbitaCanvas",
+                JS_NewCFunction(context, canvas_frame, "canvasFrame", 4), JS_PROP_CONFIGURABLE);
         if (installed >= 0)
             installed = JS_DefinePropertyValueStr(context, global, "__orbitaCodec",
                 JS_NewCFunction(context, web_codec, "webCodec", 2), JS_PROP_CONFIGURABLE);

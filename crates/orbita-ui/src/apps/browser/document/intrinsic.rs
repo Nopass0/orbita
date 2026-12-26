@@ -83,6 +83,7 @@ impl Media {
             let size = natural.unwrap_or(match node.tag.as_str() {
                 "audio" => (336, 76),
                 "video" => (320, 180),
+                "canvas" => super::super::resources::canvas::size(node),
                 _ => (32, 32),
             });
             update(s, size, width, ratio);

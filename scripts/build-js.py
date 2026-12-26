@@ -110,8 +110,10 @@ def build(temp: Path) -> None:
         ENGINE / "bootstrap.c", *sources, "-lm", "-lpthread", "-o", compiler,
     ], cwd=temp, check=True)
     root = ENGINE.parent.parent / "orbita-ui/src/apps/browser/script"
-    bootstrap = b"".join((root / (name + ".js")).read_bytes()
-                         for name in ("dom", "elements", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
+    # The system browser and standalone reader share one origin-clean Canvas 2D implementation.
+    bootstrap = (ENGINE.parents[2] / "apps/browser/src/canvas.js").read_bytes() + b"\n"
+    bootstrap += b"".join((root / (name + ".js")).read_bytes()
+                         for name in ("dom", "elements", "canvas", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
     bootstrap = add_html_entities(bootstrap)
     compiled = subprocess.run([compiler], input=bootstrap, stdout=subprocess.PIPE,
                               cwd=temp, check=True).stdout

@@ -506,7 +506,19 @@ impl Layout {
                         resources.show_live(doc.tree.nodes[item.node].key, true);
                         undrawn = None;
                     }
-                    if doc.tree.nodes[item.node].tag != "video"
+                    if doc.tree.nodes[item.node].tag == "canvas" {
+                        if let Some(photo) =
+                            resources.canvases.get_mut(&doc.tree.nodes[item.node].key)
+                        {
+                            let dest = transform.apply(geo.content).translate(delta);
+                            let frame = photo.frame(cx.ui);
+                            cx.ui
+                                .p
+                                .bitmap_card(dest, radius, crate::Color::TRANSPARENT, || {
+                                    Some(frame)
+                                });
+                        }
+                    } else if doc.tree.nodes[item.node].tag != "video"
                         || !camera.draw(
                             cx,
                             doc.tree.nodes[item.node].key,

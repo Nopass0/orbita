@@ -136,6 +136,7 @@ function plainElement(tag) {
         case "script":return new HTMLScriptElement();
         case "slot":return new HTMLSlotElement();
         case "img":return new HTMLImageElement();
+        case "canvas":return canvasAPI.create();
         case "track":return new HTMLTrackElement();
         case "video":return new HTMLVideoElement();
         case "audio":return new HTMLAudioElement();

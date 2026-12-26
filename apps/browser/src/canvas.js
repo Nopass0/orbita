@@ -2,7 +2,7 @@
 // can be passed in. The only output is a checked PNG for the reader.
 (() => {
   "use strict";
-  globalThis.__installCanvas = (HTMLElement, changed, error, parse) => {
+  globalThis.__installCanvas = (HTMLElement, changed, error, parse, png) => {
     const surfaces = new WeakMap(), contexts = new WeakMap();
     const ctor = Symbol();
     const valid = (w,h) => w>=0 && h>=0 && w<=2048 && h<=2048 && w*h<=65536;
@@ -163,6 +163,7 @@
       if (!context) return null;
       const state=stateOf(context), {width,height,pixels}=state;
       if (!width || !height || !pixels) return null;
+      if (!state.url && png) return state.url=png(width,height,pixels);
       if (!state.url) {
         const chunks=[];
         for(let i=0;i<pixels.length;i+=512)
@@ -200,6 +201,9 @@
       toDataURL() { this.getContext("2d");return encode(this) || "data:,"; }
     }
     Object.assign(globalThis,{HTMLCanvasElement,CanvasRenderingContext2D,ImageData});
-    return {create:()=>new HTMLCanvasElement(),encode};
+    return {create:()=>new HTMLCanvasElement(),encode,pixels(canvas) {
+      const context=surfaces.get(canvas);
+      return context ? stateOf(context).pixels : null;
+    }};
   };
 })();

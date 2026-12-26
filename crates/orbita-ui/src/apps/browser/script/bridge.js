@@ -35,6 +35,9 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
         }else if(namespace===2 || namespace===undefined && (tag==="math" || parent.namespaceURI===mathNS)){
             Object.setPrototypeOf(el,MathMLElement.prototype);
             el.namespaceURI=mathNS;
+        }else if(tag==="canvas"){
+            Object.setPrototypeOf(el,CanvasElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
         }else if(tag==="form"){
             Object.setPrototypeOf(el,HTMLFormElement.prototype);
             el.namespaceURI="http://www.w3.org/1999/xhtml";
@@ -214,6 +217,7 @@ function flatten() {
         const terminal=tag==="#text" || raw.has(tag);
         index.set(n._key,n);
         if(tag==="script") prepareScript(n);
+        if(tag==="canvas") queueCanvas(n);
         const data=tag==="#text"?n._raw:tag==="style"?sheetSource(n):terminal?n.textContent:"";
         const row=[n._key,parent,tag,n._attrs?.size?Array.from(n._attrs):[],data];
         const shadow=hasShadow?shadows.get(n):null;
@@ -246,6 +250,7 @@ function flush() {
     ])};
     if(!dirty && edits.size) for(const n of edits.values())
         if(n.localName==="script")prepareScript(n);
+    if(canvasChanges.size) publishCanvases();
     edits.clear();
     if(handles instanceof InitialTree) handles.exposed.clear();
     incremental=staged;

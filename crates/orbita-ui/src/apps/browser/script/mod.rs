@@ -62,6 +62,7 @@ pub(super) enum Fetch {
 pub(super) struct Change {
     notes: Vec<(u8, String)>,
     writes: Vec<storage::Edit>,
+    pub canvases: Vec<(u32, super::resources::Picture)>,
     pub tree: Option<Tree>,
     splice: Option<Vec<serde_json::Value>>,
     pub edits: Edits,

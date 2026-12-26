@@ -709,6 +709,8 @@ impl Tab {
                     self.document.restyle(self.prefs.css);
                     self.layout = Layout::default();
                 }
+                self.resources
+                    .commit_canvases(&self.document.tree, change.canvases);
                 self.session.prepare_scripts(
                     &mut self.resources,
                     &self.document.tree,

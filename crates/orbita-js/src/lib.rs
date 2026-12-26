@@ -10,6 +10,8 @@
 
 extern crate alloc;
 
+mod canvas;
+pub use canvas::{CanvasCodec, CanvasFrame};
 mod debug;
 pub use debug::{CallSite, Debugger, Local, Point, Trace};
 mod imports;
@@ -103,6 +105,7 @@ struct Host {
     exchange: modules::Exchange,
     debug: debug::Probes,
     style: Option<StyleTest>,
+    canvas: canvas::Canvas,
     probes: u16,
     imports: ImportMap,
     resolutions: u16,
@@ -191,6 +194,7 @@ fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     linker.func_wrap("orbita", "resolve", modules::resolve)?;
     linker.func_wrap("orbita", "url", modules::url)?;
     linker.func_wrap("orbita", "style", style::probe)?;
+    linker.func_wrap("orbita", "canvas", canvas::frame)?;
     linker.func_wrap("orbita", "request", modules::request)?;
     linker.func_wrap("orbita", "receive", modules::receive)?;
     linker.func_wrap("orbita", "should_pause", debug::should_pause)?;
@@ -333,6 +337,7 @@ impl Realm {
                 exchange: Default::default(),
                 debug: Default::default(),
                 style: None,
+                canvas: canvas::Canvas::default(),
                 probes: 0,
                 imports: Default::default(),
                 resolutions: 0,

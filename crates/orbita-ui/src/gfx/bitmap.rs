@@ -104,7 +104,40 @@ fn be_u32(b: &[u8]) -> u32 {
 
 impl BitmapWallpaper {
     pub(super) fn native_surface(&self, width: u32, height: u32) -> Option<Arc<Vec<u32>>> {
-        (self.opaque && self.dimensions() == (width as usize, height as usize)).then(|| self.pixels.clone())
+        (self.opaque && self.dimensions() == (width as usize, height as usize))
+            .then(|| self.pixels.clone())
+    }
+
+    /// Copy one isolated canvas into the compositor's premultiplied BGRA layout.
+    pub(crate) fn from_canvas_rgba(width: usize, height: usize, data: &[u8]) -> Option<Self> {
+        let count = width.checked_mul(height)?;
+        if !(1..=2048).contains(&width)
+            || !(1..=2048).contains(&height)
+            || count > 65536
+            || data.len() != count * 4
+        {
+            return None;
+        }
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(count).ok()?;
+        let mut opaque = true;
+        for p in data.chunks_exact(4) {
+            let a = p[3];
+            opaque &= a == 255;
+            let channel = |v: u8| ((u16::from(v) * u16::from(a) + 127) / 255) as u8;
+            pixels.push(u32::from_be_bytes([
+                a,
+                channel(p[0]),
+                channel(p[1]),
+                channel(p[2]),
+            ]));
+        }
+        Some(Self {
+            width,
+            height,
+            pixels: Arc::new(pixels),
+            opaque,
+        })
     }
 
     /// Copy one bounded packed RGB24 surface into the compositor's native

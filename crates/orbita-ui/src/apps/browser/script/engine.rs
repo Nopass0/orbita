@@ -190,6 +190,7 @@ impl Engine {
                     .with_initial_document(usize::from(batch.initial_nodes))
                     .with_debugger(batch.debugger.take())
                     .with_imports(core::mem::take(&mut batch.maps).compile())
+                    .with_canvas(super::super::resources::canvas::CODEC)
                     .with_styles(super::super::css::probe),
                 batch,
             })
@@ -244,6 +245,12 @@ impl Engine {
                         Ok(v) => v,
                         Err(e) => return State::Failed(e),
                     };
+                    change.canvases = self
+                        .realm
+                        .take_canvases()
+                        .into_iter()
+                        .filter_map(super::super::resources::canvas::convert)
+                        .collect();
                     change.errors = change.errors.saturating_add(self.batch.exceptions);
                     for message in self.batch.messages.drain(..) {
                         change.notes.push((4, message));

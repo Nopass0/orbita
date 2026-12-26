@@ -97,6 +97,7 @@ impl Resources {
                 Surface::Picture(picture) => Some(picture),
                 Surface::Movie(_) => None,
             })
+            .chain(self.canvases.values())
             .chain(self.posters.values())
             .chain(self.backgrounds.images.values())
             .filter(|picture| {

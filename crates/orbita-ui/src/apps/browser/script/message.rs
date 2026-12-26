@@ -476,6 +476,7 @@ impl Change {
         };
         Ok(Self {
             notes,
+            canvases: Vec::new(),
             scripts,
             source,
             writes,

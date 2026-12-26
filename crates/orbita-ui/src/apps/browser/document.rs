@@ -532,7 +532,7 @@ impl Output<'_> {
             }
             let disabled = style.disabled || stack.last().is_some_and(|f| f.disabled);
             let mut kind = match n.tag.as_str() {
-                "img" | "svg" => Kind::Image,
+                "img" | "svg" | "canvas" => Kind::Image,
                 "video" | "audio" => Kind::Video,
                 "input" | "select" | "textarea" => Kind::Field,
                 "button" => Kind::Label,
