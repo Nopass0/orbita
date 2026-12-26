@@ -35,6 +35,18 @@ def buttons(data):
         android["contrast"](data, box, 60) > 115 for box in (TOP, LOW))
 
 
+def instruction(frame):
+    # With no private clipboard, the upstream launcher gives a multi-line
+    # explanation. A single truncated row used to pass a contrast check.
+    lines = height = 0
+    for y in range(427, 620):
+        strip = frame[3 * (480 * y + 44) + 1:3 * (480 * y + 425):3]
+        height = height + 1 if sum(value > 152 for value in strip) > 4 else 0
+        if height == 7:
+            lines += 1
+    return 2 <= lines <= 4
+
+
 def exercise(phone, key, read, site):
     def unchanged():
         require(read(web["source"]) == read(SAVED) == site.body, "changed guest APK")
@@ -45,7 +57,7 @@ def exercise(phone, key, read, site):
     tap(phone, 340, 944, 3)
     phone.frame("main", lambda f: not primary(f, share["action"])
                 and fraction(f, reviewed, android["CARD"], 34) > 0.15
-                and android["contrast"](f, (54, 449, 425, 593), 60) > 200)
+                and instruction(f))
     typed = share["pick_receiver"](phone, key, release=True)
     tap(phone, 340, 944, 3)
     sent = phone.frame("sent", lambda f: not primary(f, share["action"])
