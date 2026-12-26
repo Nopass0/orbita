@@ -104,7 +104,7 @@ impl Broker {
     }
 }
 impl SystemPort for Broker {
-    fn open_v8(&mut self, epoch: u64, url: &str) -> Option<Box<dyn crate::system::V8Port>> {
+    fn open_v8(&mut self, epoch: u64, url: &str, _max_source: usize) -> Option<Box<dyn crate::system::V8Port>> {
         if self.v8.is_some() {
             assert_ne!(epoch, 0);
             assert_eq!(url, BASE);

@@ -33,7 +33,8 @@ fn word(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(value))
 }
 
-fn frame(sequence: u32, batch: &mut Batch) -> Result<(Vec<u8>, u32), Fault> {
+fn frame(sequence: u32, batch: &mut Batch, limit: usize) -> Result<(Vec<u8>, u32), Fault> {
+    let capacity = limit.min(V8_REQUEST_LIMIT);
     let (mut size, mut count, mut scripts) = (12, 0, 0);
     for step in batch.queue.iter().take(MAX_STEPS) {
         let limit = match step.mode {
@@ -47,7 +48,10 @@ fn frame(sequence: u32, batch: &mut Batch) -> Result<(Vec<u8>, u32), Fault> {
         if step.code.len() > limit {
             return Err(Fault::Capacity);
         }
-        if size + 5 + step.code.len() > V8_REQUEST_LIMIT {
+        if size + 5 + step.code.len() > capacity {
+            if count == 0 {
+                return Err(Fault::Capacity);
+            }
             break;
         }
         size += 5 + step.code.len();
@@ -177,7 +181,7 @@ impl Remote {
     }
     fn submit(&mut self, batch: &mut Batch) -> Result<(), Fault> {
         self.sequence = self.sequence.checked_add(1).ok_or(Fault::Capacity)?;
-        let (packet, scripts) = frame(self.sequence, batch)?;
+        let (packet, scripts) = frame(self.sequence, batch, self.port.request_limit())?;
         self.scripts = scripts;
         self.calls = 0;
         self.random = 0;
@@ -305,10 +309,26 @@ mod tests {
     }
 
     #[test]
+    fn large_classic_scripts_require_a_capable_worker_before_dispatch() {
+        let mut batch = Batch::default();
+        batch.boot();
+        assert_eq!(batch.largest_classic(), 0);
+        batch.script("https://example.org/bundle.js".into(), " ".repeat(3_465_823), false, true, None);
+        assert_eq!(batch.largest_classic(), 3_465_823);
+        let (_, scripts) = frame(1, &mut batch, 2_621_440).unwrap();
+        assert_eq!(scripts, 0);
+        assert!(matches!(frame(2, &mut batch, 2_621_440), Err(Fault::Capacity)));
+        let (data, scripts) = frame(2, &mut batch, V8_REQUEST_LIMIT).unwrap();
+        assert_eq!(scripts, 1);
+        assert_eq!(data.len(), 3_465_823 + 17);
+        assert!(batch.queue.is_empty());
+    }
+
+    #[test]
     fn batch_has_one_install_and_flush_and_keeps_external_source_limits() {
         let mut batch = Batch::default();
         batch.boot();
-        let (hello, count) = frame(1, &mut batch).unwrap();
+        let (hello, count) = frame(1, &mut batch, V8_REQUEST_LIMIT).unwrap();
         assert_eq!(count, 0);
         assert_eq!(hello, b"OBV1\x01\0\0\0\x01\x01\x01\0\x03\0\0\0\0");
         for _ in 0..2 {
@@ -320,10 +340,10 @@ mod tests {
                 None,
             );
         }
-        let (first, count) = frame(2, &mut batch).unwrap();
+        let (first, count) = frame(2, &mut batch, V8_REQUEST_LIMIT).unwrap();
         assert_eq!((count, first[9]), (1, 0));
         assert!(first.len() <= V8_REQUEST_LIMIT);
-        let (last, count) = frame(3, &mut batch).unwrap();
+        let (last, count) = frame(3, &mut batch, V8_REQUEST_LIMIT).unwrap();
         assert_eq!((count, last[9]), (1, 1));
         assert!(batch.queue.is_empty());
         batch.script(
@@ -333,7 +353,7 @@ mod tests {
             false,
             None,
         );
-        assert!(matches!(frame(4, &mut batch), Err(Fault::Capacity)));
+        assert!(matches!(frame(4, &mut batch, V8_REQUEST_LIMIT), Err(Fault::Capacity)));
     }
 
     #[test]

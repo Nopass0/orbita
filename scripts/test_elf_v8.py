@@ -100,6 +100,8 @@ class V8(unittest.TestCase):
     def test_worker_never_includes_fixture_launch_or_user_script(self):
         out = io.BytesIO()
         build["pack"](out, b"worker", {}, worker=True)
+        self.assertEqual(out.getvalue()[:4], b"\x1f\x8b\x08\x08")
+        self.assertTrue(out.getvalue()[10:].startswith(b"orbita-v8-4m\0"))
         out.seek(0)
         with tarfile.open(fileobj=out, mode="r:gz") as archive:
             self.assertEqual(archive.getnames(), ["home/v8"])

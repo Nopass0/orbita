@@ -119,6 +119,15 @@ impl Batch {
             source: 0,
         });
     }
+    // Count author steps rather than the quota counter. The first
+    // external classic scripts are charged to a separate reserve.
+    pub(super) fn largest_classic(&self) -> usize {
+        self.queue.iter()
+            .filter(|step| step.page && matches!(step.mode, Mode::Script))
+            .map(|step| step.code.len())
+            .max().unwrap_or(0)
+    }
+
     pub fn boot(&mut self) {
         self.queue.push_back(Step {
             code: "".into(),

@@ -1136,12 +1136,20 @@ def main():
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
+    parser.add_argument("--v8-large", action="store_true",
+                        help="exercise the ordinary browser with a 3.5 MiB decompressed script")
+    parser.add_argument("--v8-browser", action="store_true",
+                        help="with --v8, exercise ordinary web dispatch outside the probe URL")
     parser.add_argument("--phone", action="store_true", help="use a dedicated 480x1040 phone scanout")
     parser.add_argument("--current-date", action="store_true", help="test --cache with the server clock and Age 1")
     parser.add_argument("--brotli", action="store_true", help="send the Lit app module compressed with Brotli")
     args = parser.parse_args()
     if not args.verifier.is_file():
         parser.error("build gui_workflow_disk or provide --verifier")
+    if args.v8_large and not args.v8_browser:
+        parser.error("--v8-large requires --v8-browser")
+    if args.v8_browser and not args.v8:
+        parser.error("--v8-browser requires --v8")
     if args.toolbar and not args.phone:
         parser.error("--toolbar requires --phone")
     if args.current_date and not args.cache:
@@ -1180,9 +1188,10 @@ def main():
             }
         server.v8 = args.v8 is not None
         if server.v8:
-            from web_v8 import sources
+            from web_v8 import ARTICLE, ROUTE, sources
+            server.v8_route = ARTICLE if args.v8_browser else ROUTE
             server.v8_times = {}
-            server.sources = sources(args.v8)
+            server.sources = sources(args.v8, server.v8_route, args.v8_large)
             server.posts = {}
         server.toolbar = args.toolbar
         if server.toolbar:

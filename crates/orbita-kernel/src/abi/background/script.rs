@@ -9,6 +9,7 @@ const NAME: &str = "v8-engine";
 const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
 type Channel = Arc<Mutex<Exchange>>;
 struct Runtime {
+    source_limit: usize,
     package: Arc<Vec<u8>>,
     bundle: Arc<Vec<u8>>,
 }
@@ -19,7 +20,7 @@ static RESERVED: AtomicBool = AtomicBool::new(false);
 // quantum, including the return from an intercepted guest context.
 static EXECUTING: AtomicBool = AtomicBool::new(false);
 
-/// Retain immutable versions from the test delivery disk before autorun.
+/// Retain immutable versions from the delivery disk before autorun.
 /// No later file operation or app installation may replace these references.
 pub(crate) fn pin(fs: &MemoryVolume) {
     let Ok(package) = fs.file_version("/pkg/v8-engine.orbpkg") else {
@@ -39,15 +40,23 @@ pub(crate) fn pin(fs: &MemoryVolume) {
     }
     let mut pinned = RUNTIME.lock();
     if pinned.is_none() {
-        *pinned = Some(Runtime { package, bundle });
+        // This selects the transport size only. The pinned launch and its
+        // permissions are identical for both versions of the protocol.
+        // Old archives have no FNAME and retain their original 2 MiB limit.
+        // Never interpret the label as a path or a trust decision.
+        let extended = bundle.starts_with(b"\x1f\x8b\x08\x08")
+            && bundle.get(10..).is_some_and(|s| s.starts_with(b"orbita-v8-4m\0"));
+        let source_limit = if extended { 4 << 20 } else { 2 << 20 };
+        *pinned = Some(Runtime { package, bundle, source_limit });
         orbita_platform::log_line("desktop: v8 runtime pinned");
     }
 }
 
 /// A one-document endpoint. Dropping a tab cancels even a worker executing
 /// guest code. A new tab cannot re-use its context or take outstanding data.
-struct Browser(Channel);
+struct Browser(Channel, usize);
 impl V8Port for Browser {
+    fn request_limit(&self) -> usize { self.1 }
     fn send(&mut self, packet: Vec<u8>) -> bool {
         self.0.lock().send(packet, monotonic_ms())
     }
@@ -83,15 +92,29 @@ impl Drop for Worker {
     }
 }
 
-pub(crate) fn open(url: &str) -> Option<Box<dyn V8Port>> {
-    if url != TEST_DOCUMENT {
+pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
+    let fixture = cfg!(feature = "v8-probe") && url == TEST_DOCUMENT;
+    if !fixture && !cfg!(feature = "v8-browser") {
         return None;
     }
-    let (package, bundle) = {
+    if RESERVED.load(Ordering::Acquire) {
+        return None;
+    }
+    let (package, bundle, limit) = {
         let guard = RUNTIME.lock();
         let pinned = guard.as_ref()?;
-        (pinned.package.clone(), pinned.bundle.clone())
+        if max_source == 0 || max_source > pinned.source_limit {
+            return None;
+        }
+        (pinned.package.clone(), pinned.bundle.clone(), pinned.source_limit + (512 << 10))
     };
+    if !fixture && !orbita_ui::system::script::browser_candidate(
+        url,
+        orbita_mm::available_persistent_frames(),
+        crate::ALLOCATOR.stats().free_bytes,
+    ) {
+        return None;
+    }
     let binary = orbita_process::OrbExec::parse_version(&package).ok()?;
     let mut startup = Startup::new(NAME, [], []).ok()?.with_identity(65534, 65534);
     startup.capabilities = 0;
@@ -120,7 +143,7 @@ pub(crate) fn open(url: &str) -> Option<Box<dyn V8Port>> {
     )
     .ok()?;
     orbita_platform::log_line("desktop: v8 worker started");
-    Some(Box::new(Browser(channel)))
+    Some(Box::new(Browser(channel, limit)))
 }
 
 pub(super) fn enter(active: bool) {

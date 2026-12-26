@@ -9,6 +9,7 @@
 //! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
+//! - `orbita-build pack-all --v8-browser WORKER.tgz` — desktop apps with a private V8 worker
 //! - `orbita-build pack-all --v8-probe WORKER.tgz` — isolated browser and V8 delivery
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
 //! - `orbita-build pack-all --layout-smoke` — create a test-only layout descriptor image
@@ -72,6 +73,9 @@ fn main() {
         Some("pack-std") if args.len() == 3 => {
             pack_std(Path::new(&args[1]), &args[2], false, Some("orbita-pkg"), &mut Vec::new());
         }
+        Some("pack-all") if args.len() == 3 && args[1] == "--v8-browser" => {
+            cmd_pack_all(Some(Smoke::Browser(Path::new(&args[2]))));
+        }
         Some("pack-all") if args.len() == 3 && args[1] == "--v8-probe" => {
             cmd_pack_all(Some(Smoke::V8(Path::new(&args[2]))));
         }
@@ -108,7 +112,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.tgz|--v8-browser WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -455,7 +459,7 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), V8(&'a Path), Telegram(&'a Path), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), V8(&'a Path), Browser(&'a Path), Telegram(&'a Path), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
 
 // Compact windows are fixtures launched by their exact package paths.
 // Never install the demos into a regular desktop or its I/O benchmark.
@@ -614,19 +618,24 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             packed += 1;
             "orbita-ui-smoke-pkg.img"
         }
-        Some(Smoke::V8(path)) => {
-            // Never package a script worker with the ordinary desktop. The
-            // kernel grants a private channel only to its pinned child process.
+        Some(Smoke::Browser(path) | Smoke::V8(path)) => {
+            // The desktop variant retains the stock applications, including
+            // the ABI handler. Both variants leave the default disk alone.
             let bytes = v8_probe::archive(path).unwrap_or_else(|error| {
                 eprintln!("invalid worker: {error}");
                 std::process::exit(2);
             });
-            for (app, name) in [("browser", "browser"), ("terminal", "terminal"), ("elf", "v8-engine")] {
-                pack_std(&apps.join(app), name, false, None, &mut packed_files);
-                packed += 1;
+            let probe = matches!(smoke, Some(Smoke::V8(_)));
+            if probe {
+                for app in ["browser", "terminal"] {
+                    pack_std(&apps.join(app), app, false, None, &mut packed_files);
+                    packed += 1;
+                }
             }
+            pack_std(&apps.join("elf"), "v8-engine", false, None, &mut packed_files);
+            packed += 1;
             packed_files.push(("v8.tgz".into(), bytes));
-            "orbita-v8-probe-pkg.img"
+            if probe { "orbita-v8-probe-pkg.img" } else { "orbita-v8-browser-pkg.img" }
         }
         Some(Smoke::Elf(archive)) => {
             pack_std(&root.join("apps/elf"), "elf-probe", true, None, &mut packed_files);

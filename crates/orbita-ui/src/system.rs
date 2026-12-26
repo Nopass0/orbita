@@ -264,6 +264,8 @@ pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 /// Never log frames. A handler on a worker must not wait on the UI thread.
 /// Dropping the only handle cancels pending work and invalidates the realm.
 pub trait V8Port: Send {
+    /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
+    fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.
     /// Failure is terminal. An accepted script must never be retried.
     fn send(&mut self, frame: Vec<u8>) -> bool;
@@ -276,7 +278,7 @@ pub trait SystemPort {
     /// Reserve an isolated browser worker for this navigation. A port unable
     /// to enforce process isolation, cancellation, memory and time limits
     /// returns None before any source or document state leaves the browser.
-    fn open_v8(&mut self, _epoch: u64, _url: &str) -> Option<Box<dyn V8Port>> {
+    fn open_v8(&mut self, _epoch: u64, _url: &str, _max_source: usize) -> Option<Box<dyn V8Port>> {
         None
     }
     /// AP-safe monotonic microseconds for instrumented script workers only.

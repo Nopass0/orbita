@@ -141,7 +141,10 @@ def compile_probe(directory, vue=None, worker=False):
 def pack(output, binary, closure, trace=False, worker=False):
     if worker and trace:
         raise ValueError("V8 workers must not record script messages")
-    with gzip.GzipFile(filename="", mode="wb", fileobj=output, compresslevel=1, mtime=0) as gz:
+    # Fixed gzip FNAME describes the message size of this build. No path,
+    # user data or timestamp enters the reproducible worker archive.
+    label = "orbita-v8-4m" if worker else ""
+    with gzip.GzipFile(filename=label, mode="wb", fileobj=output, compresslevel=1, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
             def write(name, contents):
                 item = tarfile.TarInfo(name)

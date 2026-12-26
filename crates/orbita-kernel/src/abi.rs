@@ -1679,7 +1679,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     // The browser job runs only on the BSP. Check before even the older
     // roundtrip ABI. Intercepted application instructions above return to
     // their own runtime and may not enter this table directly.
-    #[cfg(feature = "v8-probe")]
+    #[cfg(feature = "v8-runtime")]
     if script::restricted(nr) {
         return u64::MAX;
     }
@@ -1767,7 +1767,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         | op::WORKSPACE_SHOW | op::WORKSPACE_RECV | op::WORKSPACE_SEND => {
             background::view_request(nr, req)
         }
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         op::SCRIPT_READ | op::SCRIPT_WRITE | op::SCRIPT_BUNDLE => script::request(nr, req),
         op::CONTEXT_RUN => context::run(req),
         op::USER_PAGES if RING3_EXEC.load(Ordering::Relaxed) => {
@@ -4360,7 +4360,7 @@ pub(crate) fn _unused_duration_helper(d: Duration) -> String {
 
 
 mod background;
-#[cfg(feature = "v8-probe")]
+#[cfg(feature = "v8-runtime")]
 pub(crate) use background::script;
 pub(crate) mod context;
 pub(crate) use background::{account_switch_allowed, clear_job_result, start_background, poll_background, job_status, sync_windows, mount_workspace, warm_launch};

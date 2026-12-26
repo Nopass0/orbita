@@ -780,8 +780,8 @@ pub mod nr {
     pub const SCRIPT_WRITE: u64 = 191;
     /// Read immutable runtime bytes into (a1, a2) from offset a3.
     pub const SCRIPT_BUNDLE: u64 = 192;
-    /// Upper bound for one script request (2.5 MiB).
-    pub const SCRIPT_REQUEST_LIMIT: usize = 2_621_440;
+    /// Upper bound for one script request (4 MiB source plus 512 KiB framing).
+    pub const SCRIPT_REQUEST_LIMIT: usize = 4_718_592;
     /// Upper bound for one reply.
     pub const SCRIPT_REPLY_LIMIT: usize = 524_288;
     /// Maximum bytes copied per runtime read.

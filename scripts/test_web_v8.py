@@ -4,7 +4,7 @@ import runpy
 from types import SimpleNamespace
 import unittest
 
-from web_v8 import COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, evidence, timings
+from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, evidence, large_source, timings
 
 
 class V8Tab(unittest.TestCase):
@@ -35,6 +35,22 @@ class V8Tab(unittest.TestCase):
                 timings(arrivals, gesture)
         with self.assertRaises(RuntimeError):
             timings(dict(arrivals, **{"/vue.js": 15_000_100}), 80_000_100)
+
+    def test_large_script_requires_the_original_code_at_the_end(self):
+        script = large_source(b"f()")
+        self.assertEqual(len(script), 3584 * 1024)
+        self.assertTrue(script.startswith(b"/*") and script.endswith(b"*/\nf()"))
+        with self.assertRaises(ValueError):
+            large_source(b"")
+
+    def test_ordinary_browser_check_cannot_succeed_on_the_probe_url(self):
+        seen = [ARTICLE, "/vue.js", "/counter.js", FIRST, SECOND]
+        log = "\n".join(("UEFI entry reached", PINNED, STARTED, COMMITTED))
+        evidence(log, seen, ARTICLE)
+        with self.assertRaises(RuntimeError):
+            evidence(log, [ROUTE] + seen[1:], ARTICLE)
+        with self.assertRaises(RuntimeError):
+            evidence(log, seen)
 
     def test_reject_static_or_unexpected_loads(self):
         first = [ROUTE, "/counter.js", "/vue.js"]

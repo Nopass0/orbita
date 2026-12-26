@@ -152,7 +152,9 @@ const IMPORT_RESERVE: usize = preload::HINTS;
 // A single document can fill six lanes. The network owner budgets the
 // remaining capacity across other tabs and direct navigation.
 const PARALLEL: usize = orbita_web::HTTP_SLOTS - 2;
-const TOTAL: usize = 8 * 1024 * 1024;
+// A watch page can request 4.5 MiB of CSS and 5 MiB of scripts before
+// its first picture. These are admission ceilings, never preallocations.
+const TOTAL: usize = 12 * 1024 * 1024;
 // The same document-wide budget includes every stylesheet and import.
 // Compiled rule, declaration and candidate counts remain independent.
 const STYLES: usize = TOTAL / 2;

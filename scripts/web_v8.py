@@ -6,6 +6,7 @@ import time
 PORT = 18167
 BASE = f"http://10.0.2.2:{PORT}"
 ROUTE = "/v8"
+ARTICLE = "/article"
 FIRST = "/v8/41"
 SECOND = "/v8/42"
 PINNED = "desktop: v8 runtime pinned"
@@ -19,12 +20,22 @@ PAGE = b"""<!doctype html><html lang="ru">
 </html>"""
 
 
-def sources(path):
+def large_source(code):
+    """Exercise a large script. Its visible effects require the final source."""
+    size = 3584 * 1024
+    if not 0 < len(code) < size - 5:
+        raise ValueError("unexpected counter size")
+    return b"/*" + b"." * (size - len(code) - 5) + b"*/\n" + code
+
+
+def sources(path, route=ROUTE, large=False):
     builder = runpy.run_path(str(Path(__file__).with_name("v8-fixture.py")))
     # Only the pinned local UMD script and the reviewed component are served.
     code = builder["dom_sources"](path)
+    if large:
+        code["counter"] = large_source(code["counter"])
     return {
-        ROUTE: ("text/html; charset=utf-8", PAGE),
+        route: ("text/html; charset=utf-8", PAGE),
         "/vue.js": ("text/javascript; charset=utf-8", code["framework"]),
         "/counter.js": ("text/javascript; charset=utf-8", code["counter"]),
         FIRST: ("text/plain", b"ok"),
@@ -32,21 +43,21 @@ def sources(path):
     }
 
 
-def evidence(log, seen):
+def evidence(log, seen, route=ROUTE):
     if (log.count("UEFI entry reached") != 1 or "PANIC" in log
             or log.count(PINNED) != 1 or log.count(STARTED) != 1 or COMMITTED not in log
             or not log.index(PINNED) < log.index(STARTED) < log.index(COMMITTED)
             or FAILED in log):
         raise RuntimeError("missing a successful isolated V8 process")
-    if (len(seen) != 5 or seen[0] != ROUTE
+    if (len(seen) != 5 or seen[0] != route
             or sorted(seen[1:3]) != ["/counter.js", "/vue.js"]
             or seen[3:] != [FIRST, SECOND]):
         raise RuntimeError("expected one local navigation and two confirmed Vue updates")
 
 
-def timings(arrivals, gesture):
+def timings(arrivals, gesture, route=ROUTE):
     """Wall-clock network observations, excluding screenshot/settle waits."""
-    begin, first, second = (arrivals[p] for p in (ROUTE, FIRST, SECOND))
+    begin, first, second = (arrivals[p] for p in (route, FIRST, SECOND))
     scripts = max(arrivals["/counter.js"], arrivals["/vue.js"])
     if not (begin <= scripts <= first <= gesture <= second):
         raise RuntimeError("Vue update arrived outside the input interval")
@@ -56,7 +67,8 @@ def timings(arrivals, gesture):
 def check(tap, server, command, capture, serial, base, wait_for, center, area):
     if base != BASE:
         raise RuntimeError("the V8 probe requires the fixed guest-only route")
-    command(base + ROUTE)
+    route = server.v8_route
+    command(base + route)
     wait_for(server, FIRST, serial, timeout=180)
     before = capture("v8-before")
     blue = (36, 79, 212)
@@ -69,8 +81,8 @@ def check(tap, server, command, capture, serial, base, wait_for, center, area):
     wait_for(server, SECOND, serial, timeout=100)
     after = capture("v8-after")
     area(after, (8, 125, 100), 4500)
-    evidence(serial.read_text(errors="replace"), server.seen)
-    mounted, scripts, clicked = timings(server.v8_times, gesture)
+    evidence(serial.read_text(errors="replace"), server.seen, route)
+    mounted, scripts, clicked = timings(server.v8_times, gesture, route)
     print(f"BROWSER_V8_MS request_to_mount={mounted:.3f} "
           f"last_script_request_to_mount={scripts:.3f} "
           f"gesture_to_update={clicked:.3f}", flush=True)

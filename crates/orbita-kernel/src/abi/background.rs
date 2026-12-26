@@ -7,7 +7,7 @@ use alloc::sync::Arc;
 use orbita_ui::gfx::bitmap::BitmapWallpaper;
 use orbita_abi::window::{Command as WindowCommand, FrameInput as PointerInput};
 mod service;
-#[cfg(feature = "v8-probe")]
+#[cfg(feature = "v8-runtime")]
 pub(crate) mod script;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
 use orbita_mm::paging::{UserSpaceLayout, map_private_user_space};
@@ -72,7 +72,7 @@ struct Job {
 #[derive(Default)]
 struct Bridge {
     owner: u32,
-    #[cfg(feature = "v8-probe")]
+    #[cfg(feature = "v8-runtime")]
     script: Option<script::Worker>,
     started: u64,
     reserved: Option<u64>,
@@ -150,7 +150,7 @@ pub(crate) fn start_background(
     bundled: bool,
 ) -> Result<u32, String> {
     launch(name, net, payload, startup, reserved, bundled,
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         None,
     )
 }
@@ -162,7 +162,7 @@ fn launch(
     startup: Startup,
     reserved: Option<u64>,
     bundled: bool,
-    #[cfg(feature = "v8-probe")] worker: Option<script::Worker>,
+    #[cfg(feature = "v8-runtime")] worker: Option<script::Worker>,
 ) -> Result<u32, String> {
     let started = monotonic_ms();
     let source = crate::paging_setup::current_user_pml4().ok_or("bg: ring 3 unavailable")?;
@@ -242,9 +242,9 @@ fn launch(
         last: None,
         local: smp_ap::online_workers() == 0
             || {
-                #[cfg(feature = "v8-probe")]
+                #[cfg(feature = "v8-runtime")]
                 { worker.is_some() }
-                #[cfg(not(feature = "v8-probe"))]
+                #[cfg(not(feature = "v8-runtime"))]
                 { false }
             },
         family: None,
@@ -259,7 +259,7 @@ fn launch(
         resume: None,
         bridge: Some(Box::new(Bridge {
             owner: pid,
-            #[cfg(feature = "v8-probe")]
+            #[cfg(feature = "v8-runtime")]
             script: worker,
             started,
             reserved,
@@ -279,7 +279,7 @@ fn launch(
 impl Job {
     fn ready(&self, now: u64) -> bool {
         let b = self.bridge.as_ref().unwrap();
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         if let Some(engine) = &b.script {
             return b.parked.is_none() || engine.ready(now);
         }
@@ -301,7 +301,7 @@ impl Job {
     fn wake(&mut self, now: u64) {
         let b = self.bridge.as_mut().unwrap();
         if let Some(mut frame) = b.parked.take() {
-            #[cfg(feature = "v8-probe")]
+            #[cfg(feature = "v8-runtime")]
             if b.script.is_some() {
                 frame.rax = orbita_abi::nr::SCRIPT_READY;
                 self.resume = Some(frame);
@@ -315,7 +315,7 @@ impl Job {
     fn send(&mut self, slot: usize, now: u64, fs: &MemoryVolume) -> bool {
         // Script jobs never enter the AP file or view service. A future
         // change to scheduling policy must not silently enlarge their ABI.
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         if self.bridge.as_ref().unwrap().script.is_some() { return false; }
         self.wake(now);
         let frame = self.resume.get_or_insert_with(|| {
@@ -359,11 +359,11 @@ impl Job {
     }
 
     fn run_slice(&mut self, fs: &mut MemoryVolume, now: u64, mut remote: Option<ap_user::Completion>) -> Option<i64> {
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         let engine = self.bridge.as_ref().unwrap().script.as_ref();
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         let (restricted, cancelled) = (engine.is_some(), engine.is_some_and(|s| s.closed(now)));
-        #[cfg(not(feature = "v8-probe"))]
+        #[cfg(not(feature = "v8-runtime"))]
         let cancelled = false;
         self.wake(now);
         debug_assert!(self.worker.is_none());
@@ -387,7 +387,7 @@ impl Job {
         }
         user_timer::restore(self.timer.take());
         crate::scheduler::desktop_slice(true);
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         script::enter(restricted);
         let code = if cancelled {
             // Resume only the kernel-side scheduler state. No more user
@@ -423,7 +423,7 @@ impl Job {
             // SAFETY: a fresh ELF or a kernel-owned resume frame, with live mappings.
             unsafe { context::enter(self.entry, USER_STACK_TOP) }
         };
-        #[cfg(feature = "v8-probe")]
+        #[cfg(feature = "v8-runtime")]
         script::enter(false);
         self.timer = user_timer::snapshot();
         crate::scheduler::desktop_slice(false);
@@ -534,7 +534,7 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
         return None;
     };
     let bridge = job.bridge.as_ref().unwrap();
-    #[cfg(feature = "v8-probe")]
+    #[cfg(feature = "v8-runtime")]
     if bridge.script.is_some() {
         // Private jobs never populate the terminal's last command or emit a
         // download/exit notification on navigation.

@@ -2,7 +2,8 @@
 // a normal click delivered by the same dispatch function as a system tab.
 (() => {
     "use strict";
-    const tab = document.URL === "http://10.0.2.2:18167/v8";
+    const tab = document.URL === "http://10.0.2.2:18167/v8" ||
+                document.URL === "http://10.0.2.2:18167/article";
     if (Vue.version !== "3.5.13" || typeof process !== "undefined" ||
         typeof require !== "undefined" || (!tab && document.URL !== "about:blank")) {
         throw Error("unexpected offline environment");

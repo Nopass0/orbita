@@ -12,7 +12,11 @@ server = []
 phone = ["usb-debug"]
 usb-debug = ["xhci-firmware-probe"]
 # Private one-document V8 integration test, with a pinned local fixture.
-v8-probe = ["test-kit"]
+v8-probe = ["test-kit", "v8-runtime"]
+# Explicit browser build. Ordinary pages use the pinned worker only when
+# both delivery resources are present and the document is supported.
+v8-browser = ["v8-runtime"]
+v8-runtime = []
 web-online-trace = ["orbita-net/web-timing", "orbita-ui/web-timing"]
 web-online-proxy = ["web-online-trace", "orbita-net/https-egress-probe"]
 gpu-reset-smoke = []

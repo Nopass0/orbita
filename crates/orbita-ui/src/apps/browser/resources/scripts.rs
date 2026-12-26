@@ -42,7 +42,7 @@ impl Request {
 }
 
 impl Resources {
-    // The reserve also counts against the normal 8 MiB document budget.
+    // The reserve also counts against the shared document budget.
     // A response must fit before integrity verification and again after it.
     pub(super) fn script_room(&self, classic: bool) -> usize {
         let remaining = super::SCRIPT_BYTES

@@ -17,7 +17,7 @@ using Bytes = std::vector<Byte>;
 using U32 = std::uint32_t;
 
 constexpr size_t kBody = 512u << 10;
-constexpr size_t kBundle = 2u << 20;
+constexpr size_t kBundle = 4u << 20;
 constexpr size_t kRequest = kBundle + kBody;
 constexpr size_t kHeader = 9;
 enum : Byte { kDone = 0, kBatch = 1, kInvalid = 2, kCapacity = 3,

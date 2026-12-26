@@ -4,6 +4,17 @@ use super::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
 use alloc::vec::Vec;
 use core::task::Poll;
 
+/// Select before any page script runs. A busy or constrained system must
+/// keep its local engine instead of failing in a half-initialised document.
+/// The separate integration fixture can exercise smaller test machines.
+pub fn browser_candidate(url: &str, frames: u64, heap_bytes: usize) -> bool {
+    // Reserve room for the guest image, temporary unpacking, page tables
+    // and allocations by the foreground compositor during a cold start.
+    frames >= (512 << 20) / 4096
+        && heap_bytes >= 48 << 20
+        && orbita_web::Address::parse(url).is_some()
+}
+
 enum State {
     Idle,
     Ready(Vec<u8>),
@@ -139,6 +150,19 @@ impl Exchange {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn browser_process_requires_a_web_origin_and_memory_headroom() {
+        for url in ["https://example.org/news?q=1", "http://localhost:8080/app", "https://пример.рф/"] {
+            assert!(browser_candidate(url, 131072, 48 << 20), "{url}");
+            assert!(!browser_candidate(url, 131071, 256 << 20));
+            assert!(!browser_candidate(url, 262144, 47 << 20));
+        }
+        for url in ["about:blank", "orbita://settings", "file:///home/note", "data:text/html,hello",
+                    "https://user:password@example.org/", "https://example.org:0/"] {
+            assert!(!browser_candidate(url, u64::MAX, usize::MAX), "{url}");
+        }
+    }
 
     #[test]
     fn waiting_never_touches_a_different_document_or_replays() {

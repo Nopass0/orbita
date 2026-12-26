@@ -804,7 +804,7 @@ fn kernel_main(
                     let source = if LIVE_USB { "embedded live image" }
                         else if cfg!(feature = "installed") { "embedded system image" }
                         else { "esp" };
-                    #[cfg(feature = "v8-probe")]
+                    #[cfg(feature = "v8-runtime")]
                     if !headless && !LIVE_USB {
                         abi::script::pin(&shell_fs);
                     }

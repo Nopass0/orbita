@@ -142,9 +142,9 @@ impl KernelPort {
 }
 
 impl SystemPort for KernelPort {
-    #[cfg(feature = "v8-probe")]
-    fn open_v8(&mut self, _epoch: u64, url: &str) -> Option<Box<dyn orbita_ui::system::V8Port>> {
-        crate::abi::script::open(url)
+    #[cfg(feature = "v8-runtime")]
+    fn open_v8(&mut self, _epoch: u64, url: &str, max_source: usize) -> Option<Box<dyn orbita_ui::system::V8Port>> {
+        crate::abi::script::open(url, max_source)
     }
 
     fn account_store(&mut self, _: accounts::Authority) -> accounts::Storage {

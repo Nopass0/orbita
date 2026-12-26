@@ -37,7 +37,7 @@ const MAX_IMPORTS: usize = 64;
 pub(super) const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 // Only a successful external classic script can use this additional pool.
 // Inline text, ES module graphs, messages and dynamic work retain their caps.
-pub(super) const CLASSIC_BYTES: usize = 3 * 1024 * 1024;
+pub(super) const CLASSIC_BYTES: usize = 5 * 1024 * 1024;
 const CLASSIC_TAGS: usize = 32;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
@@ -528,7 +528,9 @@ impl Session {
         batch.setup("[2]");
         // Select once per document before exposing any page data. A failed
         // or cancelled process is never retried in another engine.
+        let largest = batch.largest_classic();
         let native = self.recording.is_none()
+            && largest > 0
             && !url.is_empty()
             && !p.doc.tree.nodes.iter().any(|n| {
                 n.tag == "script"
@@ -538,7 +540,7 @@ impl Session {
             });
         let port = if native {
             let id = r.identity().document;
-            if id == 0 { None } else { sys.open_v8(id, url) }
+            if id == 0 { None } else { sys.open_v8(id, url, largest) }
         } else {
             None
         };
