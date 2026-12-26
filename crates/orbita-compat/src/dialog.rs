@@ -12,8 +12,25 @@ pub struct Message {
     pub title: String,
     /// Body up to 256 UTF-16 units, at most four explicit lines.
     pub text: String,
+    /// Standard Win32 icon family. No external icon data is accepted.
+    pub icon: DialogIcon,
     /// Whether the caller requested an additional Cancel button.
     pub can_cancel: bool,
+}
+
+/// The standard message category requested by the application.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogIcon {
+    /// No category was specified.
+    None,
+    /// MB_ICONERROR.
+    Error,
+    /// MB_ICONQUESTION.
+    Question,
+    /// MB_ICONWARNING.
+    Warning,
+    /// MB_ICONINFORMATION.
+    Information,
 }
 
 /// A choice made in the local Packages review window.
@@ -29,13 +46,23 @@ impl Message {
     pub(super) fn read(mem: &Memory, [owner, body, title, style]: [u64; 4]) -> Result<Self> {
         // No owners, user-specified icons, default buttons, modality or
         // desktop flags. Win64 passes the flags as a 32-bit UINT.
-        if owner != 0 || style as u32 > 1 {
+        let flags = style as u32;
+        if owner != 0 || flags & !0x71 != 0 {
             return Err(Error::Service);
         }
+        let icon = match flags & 0x70 {
+            0x00 => DialogIcon::None,
+            0x10 => DialogIcon::Error,
+            0x20 => DialogIcon::Question,
+            0x30 => DialogIcon::Warning,
+            0x40 => DialogIcon::Information,
+            _ => return Err(Error::Service),
+        };
         Ok(Self {
+            icon,
             title: wide(mem, title, 64, 1, "Windows")?,
             text: wide(mem, body, 256, 4, "")?,
-            can_cancel: style as u32 == 1,
+            can_cancel: flags & 1 != 0,
         })
     }
 }
@@ -290,6 +317,19 @@ mod tests {
             Err(Error::Address)
         );
         assert_eq!(Message::read(&mem, [0, 0, 0, 0x1000]), Err(Error::Service));
+        for (raw, expected) in [
+            (0x10, DialogIcon::Error),
+            (0x20, DialogIcon::Question),
+            (0x30, DialogIcon::Warning),
+            (0x40, DialogIcon::Information),
+        ] {
+            let message = Message::read(&mem, [0, 0, 0, raw | 1]).unwrap();
+            assert!(message.can_cancel);
+            assert_eq!(message.icon, expected);
+        }
+        for flags in [0x50, 0x80, 0x100, 0x10000, 0x40000] {
+            assert_eq!(Message::read(&mem, [0, 0, 0, flags]), Err(Error::Service));
+        }
         assert_eq!(Message::read(&mem, [1, 0, 0, 1]), Err(Error::Service));
     }
 

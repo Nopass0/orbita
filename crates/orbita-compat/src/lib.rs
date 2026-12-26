@@ -8,7 +8,7 @@ extern crate alloc;
 
 mod cpu;
 mod dialog;
-pub use dialog::{DialogAnswer, Message};
+pub use dialog::{DialogAnswer, DialogIcon, Message};
 mod image;
 mod memory;
 mod platform;

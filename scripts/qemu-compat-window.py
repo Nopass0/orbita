@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Exercise a real PE32+ USER32 prompt and both return paths inside Orbita.
 
-Only the local Rust-built sample from tests/examples/window.rs is seeded.
-The host never opens, installs or runs an external Windows application.
+Use tests/examples/window.rs by default, or the verified upstream
+W64DevKit launcher in --launcher mode. No host program runs guest code.
 """
+from hashlib import sha256
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
 from gui_fixture import actions, arguments, changed, gui, run, touch
 
 
@@ -30,7 +35,34 @@ def button_row(frame, bounds):
     return rows[len(rows) // 2]
 
 
-def exercise(qmp, out, root, verifier):
+LAUNCHER = "056290d0b3959dd7e3240f8524f18b5a530afca21ee75cd9d411c01fbceac0e2"
+
+
+def prepare_launcher(source, work):
+    if source.is_symlink() or not source.is_file() or source.stat().st_size != 39056:
+        raise ValueError("expected w64devkit.exe from W64DevKit x64 2.12.1")
+    with source.open("rb") as stream:
+        data = stream.read(39057)
+    if len(data) != 39056 or sha256(data).hexdigest() != LAUNCHER:
+        raise ValueError("unrecognized w64devkit.exe")
+    (work / "w64devkit.exe").write_bytes(data)
+    print("Verified W64DevKit 2.12.1 launcher", LAUNCHER, flush=True)
+
+
+def recognize(frame, area):
+    # Feed only the chosen region of the guest's actual screenshot to
+    # Tesseract. The PPM written by QEMU remains unchanged on disk.
+    width, _, rgb = frame
+    x0, y0, x1, y1 = area
+    rows = (rgb[(y * width + x0) * 3:(y * width + x1) * 3] for y in range(y0, y1))
+    ppm = f"P6\n{x1 - x0} {y1 - y0}\n255\n".encode() + b"".join(rows)
+    text = subprocess.check_output(
+        ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6"],
+        input=ppm, timeout=15).decode(errors="replace")
+    return " ".join(text.lower().split())
+
+
+def exercise(qmp, out, root, verifier, *, launcher=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
@@ -63,6 +95,31 @@ def exercise(qmp, out, root, verifier):
 
     marker = "compat offloaded to AP worker"
     area = (675, 379, 1215, 724)
+    if launcher:
+        command("compat inspect w64devkit.exe > report")
+        report = persisted("report")
+        require(b"USER32" in report and b"MessageBoxW" in report and b"CreateProcessW" in report,
+                "unexpected PE profile")
+        command("compat open w64devkit.exe")
+        review = capture("launcher-review")
+        require(marker not in serial.read_text(errors="replace"), "premature execution")
+        touch(qmp, 1024, 755)
+        prompt = capture("launcher-dialog")
+        require(changed(review, prompt, area) > 0.02, "question was not drawn")
+        require(marker in serial.read_text(errors="replace"), "no interpreter worker")
+        question = recognize(prompt, (716, 539, 1153, 620))
+        print("Launcher dialog:", question, flush=True)
+        require("failed to launch a login shell" in question, "launcher did not report the missing shell")
+        touch(qmp, 950, button_row(prompt, (997, 532, 1101, 717)))
+        result = capture("launcher-result")
+        require(changed(prompt, result, area) > 0.02, "no continuation result")
+        status = recognize(result, (1130, 381, 1230, 443))
+        print("Launcher result:", status, flush=True)
+        require("2" in status.split(), "launcher did not return its expected failure code")
+        verify_guest(serial)
+        print("W64DEVKIT_LAUNCHER_DIALOG_PASS", flush=True)
+        return
+
     for label, accept, expected in (("accepted", True, b"6 x 7 = 42"), ("cancelled", False, b"Cancelled")):
         command("compat open window.exe")
         review = capture(label + "-review")
@@ -79,11 +136,25 @@ def exercise(qmp, out, root, verifier):
         require(changed(prompt, result, area) > 0.02, "no continuation result")
         copied_answer(label, expected)
     capture("verified")
-    log = serial.read_text(errors="replace")
-    require(log.count("UEFI entry reached") == 1, "unexpected reboot")
-    require("PANIC:" not in log and "Exception Type" not in log, "guest fault")
+    verify_guest(serial)
     print("COMPAT_USER32_MESSAGEBOX_PASS", flush=True)
 
 
+def verify_guest(serial):
+    log = serial.read_text(errors="replace")
+    require(log.count("UEFI entry reached") == 1, "unexpected reboot")
+    require("PANIC:" not in log and "Exception Type" not in log, "guest fault")
+
+
 if __name__ == "__main__":
-    run(arguments(__doc__).parse_args(), exercise, cpus=2, seed="seed-window")
+    parser = arguments(__doc__)
+    parser.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
+    args = parser.parse_args()
+    if args.launcher:
+        with TemporaryDirectory(prefix="orbita-win32-") as temp:
+            work = Path(temp)
+            prepare_launcher(args.launcher, work)
+            run(args, lambda *a: exercise(*a, launcher=True),
+                cpus=2, seed="seed-launcher=" + str(work.resolve()))
+    else:
+        run(args, exercise, cpus=2, seed="seed-window")

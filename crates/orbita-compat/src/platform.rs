@@ -2,6 +2,7 @@
 //! syscall, open a DLL, use inherited file handles or write to the host.
 mod crt;
 mod document;
+mod process;
 mod unicode;
 mod win32;
 use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};
@@ -38,6 +39,7 @@ pub(super) enum Api {
     GetCommandLineW,
     ExitProcess,
     Runtime(crt::Call),
+    Process(process::Call),
 }
 
 impl Api {
@@ -87,7 +89,7 @@ impl Api {
             b"GetCommandLineA" => Self::GetCommandLineA,
             b"GetCommandLineW" => Self::GetCommandLineW,
             b"ExitProcess" => Self::ExitProcess,
-            _ => return Err(Error::Import),
+            _ => Self::Process(process::Call::parse(name)?),
         })
     }
     pub fn name(self) -> &'static str {
@@ -119,6 +121,7 @@ impl Api {
             Self::GetCommandLineW => "GetCommandLineW",
             Self::ExitProcess => "ExitProcess",
             Self::Runtime(call) => call.name(),
+            Self::Process(call) => call.name(),
         }
     }
 }
@@ -140,6 +143,7 @@ pub(super) struct Console {
     crt: crt::State,
     arguments: win32::Arguments,
     document: document::Document,
+    environment: process::Environment,
     last_error: u32,
     converted_input: usize,
     module: Vec<u8>,
@@ -270,6 +274,7 @@ impl Console {
                 Err(Error::AwaitingUser)
             }
             Api::Runtime(call) => self.runtime(mem, call, args, sp),
+            Api::Process(call) => self.process(mem, call, args),
             Api::GetStdHandle => match a as i32 {
                 -10 => Ok(Reply::Value(INPUT_HANDLE)),
                 -11 => Ok(Reply::Value(1)),
@@ -300,7 +305,7 @@ impl Console {
             Api::GetModuleFileNameW => self.module_name(mem, a, b, c as u32),
             // There is no inherited environment. A search handle cannot be
             // created or used, even when a host file happens to have the name.
-            Api::GetEnvironmentVariableW => self.failure(if a == 0 { 87 } else { 203 }),
+            Api::GetEnvironmentVariableW => self.environment_get(mem, a, b, c as u32),
             Api::FindFirstFileW => {
                 self.last_error = 5;
                 Ok(Reply::Value(u64::MAX))

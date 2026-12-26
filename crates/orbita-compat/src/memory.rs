@@ -94,6 +94,10 @@ impl Memory {
         Ok(mem)
     }
 
+    pub fn virtual_free(&mut self, base: u64) -> bool {
+        self.sparse.release(base)
+    }
+
     pub fn virtual_alloc(&mut self, length: u64) -> Result<u64> {
         self.sparse.reserve(length)
     }

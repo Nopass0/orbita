@@ -2,7 +2,7 @@
 //! and the origin line. The guest contributes only two bounded strings.
 use super::{launch::Prompt, *};
 use alloc::vec::Vec;
-use orbita_compat::DialogAnswer;
+use orbita_compat::{DialogAnswer, DialogIcon};
 
 /// Cache wrapping across the entrance transition and repeated pointer
 /// moves. The strings remain immutable for this particular invocation.
@@ -71,11 +71,16 @@ impl Prompt {
         );
         cx.ui.p.stroke_rect(card, s.radius, 1., t.ink.fade(0.08));
         let (icon, label) = top.split_left(head);
+        let (glyph, tint) = match self.message.icon {
+            DialogIcon::None => (Icon::IDisplay, t.accent_text),
+            DialogIcon::Error => (Icon::IInfo, t.danger),
+            DialogIcon::Warning => (Icon::IInfo, t.warning),
+            DialogIcon::Question | DialogIcon::Information => (Icon::IInfo, t.accent_text),
+        };
         cx.ui
             .p
-            .rect(icon, head * 0.30, Paint::Solid(t.accent.fade(0.13)));
-        cx.ui
-            .icon_w(Icon::IDisplay, icon.inset(head * 0.22), t.accent_text, 1.12);
+            .rect(icon, head * 0.30, Paint::Solid(tint.fade(0.13)));
+        cx.ui.icon_w(glyph, icon.inset(head * 0.22), tint, 1.12);
         let label = label.split_left(gap).1;
         let label = label.center_box(label.w, text::LABEL_MD.line + text::BODY_SM.line);
         let (system, file) = label.split_top(text::LABEL_MD.line);

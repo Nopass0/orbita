@@ -190,10 +190,12 @@ Windows GUI. Импорт функций возможен только по им
 | Интерфейс | Доступные операции |
 |---|---|
 | `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryW`, `GetConsoleMode` и `GetFileType` |
-| `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для пустого окружения, отказ `FindFirstFileW`, `FindNextFileW` и `FindClose` |
+| `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения, отказ `FindFirstFileW`, `FindNextFileW` и `FindClose` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу. `CreateFileW` только для чтения выбранной копии. `SetFilePointerEx` возвращает отказ |
-| `USER32.dll` | `MessageBoxW` только в профиле Windows GUI |
+| `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameW`, `SetCurrentDirectoryW`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
+| `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
+| `USER32.dll` | `MessageBoxW` для файлов GUI и CUI после подтверждения в карточке |
 | `SHELL32.dll` | `CommandLineToArgvW` только для неизменённой командной строки, возвращённой `GetCommandLineW` |
 | `MSVCRT.dll` | `__getmainargs` без масок путей, `__iob_func`, `exit`, `fclose`, `fflush`, `ferror`, `fputs`, `fputc`, `putchar`, `strlen`, `strcmp`, `strncmp`, ограниченные `fprintf`, `vfprintf`, `perror` |
 
@@ -203,7 +205,26 @@ Windows к нему не подключается. `GetConsoleMode` для ви�
 `MEM_COMMIT | MEM_RESERVE` и `PAGE_READWRITE`. Отведено до 64 МиБ
 виртуальных адресов в пределах 64 запросов. Страницы выделяются при
 изменении данных. На них и обычные области памяти действует общий предел
-в 256 КиБ.
+в 256 КиБ. `VirtualFree` принимает только `MEM_RELEASE` с исходным
+базовым адресом и нулевым размером. Освобождённый адрес не выдаётся
+повторно. Страницы становятся недоступны, соседние данные сохраняются.
+
+[Параметры процесса](../crates/orbita-compat/src/platform/process.rs)
+принадлежат одной задаче. Новое окружение пустое. До 32 имён ASCII
+сопоставляются без учёта регистра. Лимит одного имени составляет 256
+символов, значения или входной строки — 4096 кодовых единиц UTF-16.
+На пары ключей и значений отведено до 16 КиБ в UTF-8. Разрешено
+до 65 536 единиц суммарного чтения и формирования ответов за запуск.
+Подстановка `%NAME%` однократная. Неизвестные имена остаются в строке.
+
+`GetFullPathNameW` преобразует текст внутри одной виртуальной буквы
+диска. Смена рабочего каталога разрешена только на корень `C:\`.
+`GetWindowsDirectoryW` выдаёт условное имя `C:\Windows`. Это строка
+без доступа к файлам. `GetVersion` сообщает версию интерфейса 6.2.
+`CreateProcessW` возвращает `ERROR_ACCESS_DENIED` до обращения к
+аргументам. Создание дочернего процесса недоступно. Ожидание процесса,
+получение его кода и изменение заголовка реальной консоли возвращают
+`ERROR_INVALID_HANDLE`.
 
 `GetFileType` сообщает `FILE_TYPE_PIPE` только для трёх стандартных
 потоков задачи. За запросом `CreateFileW` не следует обращение к
@@ -251,14 +272,18 @@ Windows к нему не подключается. `GetConsoleMode` для ви�
 использует обычные вызовы Win64. Файл собирается как PE32+ с подсистемой
 `WINDOWS_GUI` и импортами из `KERNEL32.dll` и `USER32.dll`. Для профиля
 обязательны `ExitProcess` и `MessageBoxW`. Другие библиотеки не разрешены.
-У профиля CUI остаются прежние ограничения, включая запрет `USER32`.
+К файлам CUI с импортом `MessageBoxW` применяются те же требования
+явного подтверждения и ограничения профиля, что и к GUI.
 
 1. Откройте EXE двойным щелчком либо командой `compat open window.exe`.
    В карточке программы проверьте сведения и нажмите «Запустить».
    Прямой `compat run` не открывает окон. Файлы и stdin для диалога
    недоступны.
 2. При вызове `MessageBoxW(NULL, text, title, type)` обрабатываются
-   `MB_OK` и `MB_OKCANCEL`. Заголовок до 64 и сообщение до 256 кодовых
+   `MB_OK` и `MB_OKCANCEL`. Разрешены стандартные признаки
+   `MB_ICONERROR`, `MB_ICONQUESTION`, `MB_ICONINFORMATION` и `MB_ICONWARNING`.
+   Признаки рабочего стола и системной модальности запрещены.
+   Заголовок до 64 и сообщение до 256 кодовых
    единиц UTF-16 читаются из памяти программы до обязательного NUL.
    Допускаются четыре явные строки текста. Неверные пары суррогатов,
    управляющие символы и переопределение направления текста отклоняются.
@@ -448,6 +473,7 @@ python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" --compressed \
 | Файл | Размер в байтах | SHA-256 |
 |---|---:|---|
 | `w64devkit-x64-2.12.1.7z.exe` | 69 548 888 | `4b83a2d99084cd47a63d7845cfcf6cb21423a2b941ef59f7b17d152d82e3333a` |
+| `w64devkit/w64devkit.exe` | 39 056 | `056290d0b3959dd7e3240f8524f18b5a530afca21ee75cd9d411c01fbceac0e2` |
 | `w64devkit/bin/pkg-config.exe` | 46 232 | `1abbdda5bf7b31762677e8131721d6bb9474b1b18a26d266a4d1ab0b304d2a01` |
 | `w64devkit/bin/xxd.exe` | 44 688 | `dc9742c877d76aae7bc20f1970de152e0f2132d68624e7931acd49e80b8fdfc2` |
 | `w64devkit/bin/make2compdb.exe` | 44 184 | `757e1f716ee4852020df07dd728e0f96e408a40d671d5c1accdc5f3875d47e9a` |
@@ -565,3 +591,30 @@ compat run --input app.pc pkg-config.exe --modversion lib.pc
 Повторные интерактивные вызовы вернули 0, 0 и 1. Получен
 `W64DEVKIT_PROJECT_PASS` в QEMU TCG, 2 vCPU, 768 МиБ, GOP 1920 × 1080.
 Флаги выводятся на экран. Программа не запускает компилятор.
+
+### Окно исходного загрузчика W64DevKit
+
+Этот сценарий отдельно проверяет [код загрузчика](https://github.com/skeeto/w64devkit/blob/v2.12.1/src/w64devkit.c)
+и обработку отказа в создании дочернего процесса. Нужны 7-Zip,
+Tesseract с моделью `eng` и тестовая сборка рабочего стола с GOP
+1920 × 1080 и стандартным оформлением. Хост читает EXE как данные.
+Проверяются точный размер и SHA-256.
+
+```sh
+7zz x -so w64devkit-x64-2.12.1.7z.exe w64devkit/w64devkit.exe > target/w64devkit.data
+python3 scripts/qemu-compat-window.py --efi "$DESKTOP_EFI" \
+  --launcher target/w64devkit.data --out target/compat-launcher
+```
+
+В отдельной проверке UEFI изолированный загрузчик получил отказ от
+`CreateProcessW` и сам запросил у `USER32` окно с заголовком
+`w64devkit launcher` и текстом `Failed to launch a login shell`.
+При передаче `IDOK` программа завершилась с кодом 2 за 5136 шагов.
+Проверяется штатное сообщение об ошибке. Оболочка `bin/sh.exe`
+и инструменты из неё не запускаются.
+
+26 декабря 2026 года в сборке рабочего стола 69md, QEMU TCG с 2 vCPU,
+768 МиБ и GOP 1920 × 1080, загрузчик запросил то же окно в разделе
+«Приложения». После нажатия OK на экране появились код 2 и 5136 шагов.
+Получен `W64DEVKIT_LAUNCHER_DIALOG_PASS`. Проверка подтверждает передачу
+текста и ответа в обе стороны при отказе `CreateProcessW`.

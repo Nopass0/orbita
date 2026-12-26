@@ -31,6 +31,22 @@ impl Sparse {
         Ok(start)
     }
 
+    // Never recycle guest pointers. Keep a zero-length tombstone at
+    // the prior end so the cumulative count and address bounds stand.
+    pub fn release(&mut self, base: u64) -> bool {
+        let Some(span) = self
+            .ranges
+            .iter_mut()
+            .find(|span| span.start == base && !span.is_empty())
+        else {
+            return false;
+        };
+        let pages = span.start / PAGE..span.end / PAGE;
+        self.pages.retain(|key, _| !pages.contains(key));
+        span.start = span.end;
+        true
+    }
+
     pub fn committed(&self) -> u64 {
         self.pages.len() as u64 * PAGE
     }

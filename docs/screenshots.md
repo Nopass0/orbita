@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+<a id="dec26-pe-launcher"></a>
+
+### Загрузчик W64DevKit обрабатывает отказ запуска оболочки
+
+| Диалог оригинального загрузчика | Результат после нажатия OK |
+| --- | --- |
+| [![Сообщение W64DevKit об ошибке запуска оболочки](media/orbita-dec26-69-launcher.webp)](media/orbita-dec26-69-launcher.webp) | [![Выход с кодом 2 за 5136 шагов](media/orbita-dec26-69-launcher-exit.webp)](media/orbita-dec26-69-launcher-exit.webp) |
+
+26 декабря 2026 года, сборка 69md. QEMU TCG, 2 vCPU, 768 МиБ, GOP
+1920 × 1080, масштаб 1. Сам [загрузчик 2.12.1](compat.md#окно-исходного-загрузчика-w64devkit)
+запрашивает диалог `USER32` после отказа `CreateProcessW`. Проверена
+обработка ошибки, запуск `bin/sh.exe` ещё недоступен. [Сценарий](../scripts/qemu-compat-window.py)
+работает без сети с проверкой SHA-256 входного файла.
+
 <a id="dec26-apk-catalog"></a>
 
 ### Результат в гостевой системе

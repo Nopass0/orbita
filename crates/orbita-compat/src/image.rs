@@ -285,12 +285,10 @@ impl<'a> Plan<'a> {
             }
             let dll = table.name(desc.name.get(LE)).map_err(|_| Bad)?;
             if !dll.eq_ignore_ascii_case(b"kernel32.dll")
-                && !(if gui {
-                    dll.eq_ignore_ascii_case(b"user32.dll")
-                } else {
-                    dll.eq_ignore_ascii_case(b"shell32.dll")
-                        || dll.eq_ignore_ascii_case(b"msvcrt.dll")
-                })
+                && !dll.eq_ignore_ascii_case(b"user32.dll")
+                && (gui
+                    || !(dll.eq_ignore_ascii_case(b"shell32.dll")
+                        || dll.eq_ignore_ascii_case(b"msvcrt.dll")))
             {
                 return Err(Error::Import);
             }
@@ -323,12 +321,18 @@ impl<'a> Plan<'a> {
                 slot += 8;
             }
         }
-        if gui
-            && (!plan.dialog()
-                || !plan
+        if gui && !plan.dialog() {
+            return Err(Error::Subsystem);
+        }
+        if plan.dialog()
+            && (!plan
+                .imports
+                .iter()
+                .any(|(_, api)| matches!(api, Api::ExitProcess))
+                || plan
                     .imports
                     .iter()
-                    .any(|(_, api)| matches!(api, Api::ExitProcess)))
+                    .any(|(_, api)| matches!(api, Api::ArgvW | Api::Runtime(_))))
         {
             return Err(Error::Subsystem);
         }
