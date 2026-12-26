@@ -894,6 +894,10 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     capture("home")
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
+    if getattr(server, "v8", False):
+        from web_v8 import check
+        check(tap, server, command, capture, serial, base, wait_for, button_center, require_area)
+        return
     if server.bundle:
         check_bundle(tap, server, command, capture, serial, base)
         return
@@ -1119,6 +1123,8 @@ def main():
     scenario.add_argument("--stack", action="store_true", help="inspect JS call stack and local values while paused")
     scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
     scenario.add_argument("--toolbar", action="store_true", help="phone toolbar above a scrolling site")
+    scenario.add_argument("--v8", type=Path, metavar="vue.global.js",
+                          help="exercise the isolated worker on the fixed local Vue document")
     scenario.add_argument("--canvas", action="store_true", help="paint and update a native 2D canvas")
     scenario.add_argument("--storage", action="store_true", help="exercise local and session storage with DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
@@ -1141,7 +1147,11 @@ def main():
     if args.sites:
         args.bootstrap = args.lit = True
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
-    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
+    port = 0
+    if args.v8:
+        from web_v8 import PORT
+        port = PORT
+    with ThreadingHTTPServer(("127.0.0.1", port), handler) as server:
         prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect, args.bundle)
         server.pypi = args.pypi
         if args.pypi:
@@ -1164,6 +1174,11 @@ def main():
                 "/gauge.js": ("text/javascript", (TEST_SITE / ("stack.js" if args.stack else "gauge.js")).read_bytes()),
                 "/reading/6": ("text/plain", b"received"),
             }
+        server.v8 = args.v8 is not None
+        if server.v8:
+            from web_v8 import sources
+            server.sources = sources(args.v8)
+            server.posts = {}
         server.toolbar = args.toolbar
         if server.toolbar:
             from web_toolbar import sources

@@ -2,11 +2,18 @@
 // a normal click delivered by the same dispatch function as a system tab.
 (() => {
     "use strict";
+    const tab = document.URL === "http://10.0.2.2:18167/v8";
     if (Vue.version !== "3.5.13" || typeof process !== "undefined" ||
-        typeof require !== "undefined" || document.URL !== "about:blank") {
+        typeof require !== "undefined" || (!tab && document.URL !== "about:blank")) {
         throw Error("unexpected offline environment");
     }
-    const { h, ref, createApp } = Vue;
+    const { h, ref, createApp, nextTick } = Vue;
+    function confirm() {
+        const value = document.getElementById("value").textContent;
+        if (value !== "41" && value !== "42") throw Error("unexpected counter");
+        if (value === "42") document.getElementById("add").style.backgroundColor = "#087d64";
+        fetch("/v8/" + value);
+    }
     const style = document.createElement("style");
     style.textContent = `
         body { margin:0; background:#eff3fa; color:#16223d; font:16px sans-serif; }
@@ -31,6 +38,7 @@
             function add(event) {
                 event.preventDefault();
                 total.value++;
+                if (tab) nextTick(confirm);
             }
             return () => h("main", [
                 h("header", ["Orbita  /  V8", h("span", "Vue " + Vue.version)]),
@@ -44,5 +52,6 @@
             ]);
         }
     }).mount("#app");
-    __orbita.dispatch([2]);
+    if (tab) nextTick(confirm);
+    else __orbita.dispatch([2]);
 })();

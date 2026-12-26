@@ -1,0 +1,62 @@
+"""Local-only visual check of the system browser, the V8 process and Vue."""
+from pathlib import Path
+import runpy
+
+PORT = 18167
+BASE = f"http://10.0.2.2:{PORT}"
+ROUTE = "/v8"
+FIRST = "/v8/41"
+SECOND = "/v8/42"
+PINNED = "desktop: v8 runtime pinned"
+STARTED = "desktop: v8 worker started"
+COMMITTED = "desktop: v8 reply committed"
+FAILED = "desktop: v8 worker stopped"
+PAGE = b"""<!doctype html><html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orbita / V8</title></head>
+<body><div id="app"></div><script src="/vue.js"></script><script src="/counter.js"></script></body>
+</html>"""
+
+
+def sources(path):
+    builder = runpy.run_path(str(Path(__file__).with_name("v8-fixture.py")))
+    # Only the pinned local UMD script and the reviewed component are served.
+    code = builder["dom_sources"](path)
+    return {
+        ROUTE: ("text/html; charset=utf-8", PAGE),
+        "/vue.js": ("text/javascript; charset=utf-8", code["framework"]),
+        "/counter.js": ("text/javascript; charset=utf-8", code["counter"]),
+        FIRST: ("text/plain", b"ok"),
+        SECOND: ("text/plain", b"ok"),
+    }
+
+
+def evidence(log, seen):
+    if (log.count("UEFI entry reached") != 1 or "PANIC" in log
+            or log.count(PINNED) != 1 or log.count(STARTED) != 1 or COMMITTED not in log
+            or not log.index(PINNED) < log.index(STARTED) < log.index(COMMITTED)
+            or FAILED in log):
+        raise RuntimeError("missing a successful isolated V8 process")
+    if (len(seen) != 5 or seen[0] != ROUTE
+            or sorted(seen[1:3]) != ["/counter.js", "/vue.js"]
+            or seen[3:] != [FIRST, SECOND]):
+        raise RuntimeError("expected one local navigation and two confirmed Vue updates")
+
+
+def check(tap, server, command, capture, serial, base, wait_for, center, area):
+    if base != BASE:
+        raise RuntimeError("the V8 probe requires the fixed guest-only route")
+    command(base + ROUTE)
+    wait_for(server, FIRST, serial, timeout=180)
+    before = capture("v8-before")
+    blue = (36, 79, 212)
+    area(before, blue, 4500)
+    if SECOND in server.seen:
+        raise RuntimeError("Vue updated before input")
+    tap(*center(before, blue, covered=True))
+    wait_for(server, SECOND, serial, timeout=100)
+    after = capture("v8-after")
+    area(after, (8, 125, 100), 4500)
+    evidence(serial.read_text(errors="replace"), server.seen)
+    print("BROWSER_V8_PASS isolated V8, Vue 3.5.13, two broker requests, click 41 to 42",
+          flush=True)
