@@ -1,9 +1,12 @@
 """Host tests for the graphical smoke-test helpers (no QEMU required)."""
 
 import importlib.util
+import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 
 spec = importlib.util.spec_from_file_location(
@@ -14,11 +17,30 @@ spec.loader.exec_module(gui_smoke)
 
 
 class GuiSmokeTests(unittest.TestCase):
+    def test_qmp_writes_one_json_command_per_line_and_skips_events(self):
+        reader = io.BytesIO(b'{"QMP":{}}\r\n{"id":1,"return":{}}\r\n'
+                            b'{"event":"RESUME"}\n{"id":2,"return":{"running":true}}\n')
+        writer = io.BytesIO()
+        session = gui_smoke.Qmp(reader, writer)
+        self.assertEqual(session.call("query-status"), {"running": True})
+        self.assertTrue(writer.getvalue().endswith(b"\n"))
+        self.assertEqual([json.loads(line) for line in writer.getvalue().splitlines()], [
+            {"execute": "qmp_capabilities", "arguments": {}, "id": 1},
+            {"execute": "query-status", "arguments": {}, "id": 2},
+        ])
+
     def test_ppm_preserves_a_whitespace_first_pixel(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "frame.ppm"
             rgb = b"\n \t"
             path.write_bytes(b"P6\n# QEMU\n1 1\n255\n" + rgb)
+            self.assertEqual(gui_smoke.read_ppm(path), (1, 1, rgb))
+
+    def test_crlf_after_ppm_header_does_not_consume_the_first_rgb_triplet(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "frame.ppm"
+            rgb = b"\r\n "
+            path.write_bytes(b"P6\r\n# QEMU\r\n1 1\r\n255\r\n" + rgb)
             self.assertEqual(gui_smoke.read_ppm(path), (1, 1, rgb))
 
     def test_ppm_rejects_a_truncated_frame(self):
@@ -37,6 +59,23 @@ class GuiSmokeTests(unittest.TestCase):
         bright = (100, 100, b"\xff" * 30_000)
         self.assertEqual(gui_smoke.sample_diff(dark, dark), 0.0)
         self.assertEqual(gui_smoke.sample_diff(dark, bright), 1.0)
+
+    def test_baseline_skips_repeated_splash_and_fade_on_both_desktops(self):
+        dark = bytes(3)
+        lit = b"\xff" * 3
+        # Only the centre is lit during the splash, as on the GOP scanout.
+        logo = (100, 100, dark * 4900 + lit * 200 + dark * 4900)
+        fade = (100, 100, (dark * 50 + b"\x20" * 150) * 100)
+        ready = (100, 100, (dark * 50 + lit * 50) * 100)
+        for label in ("desktop", "workspace-desktop"):
+            with self.subTest(label=label), mock.patch.object(gui_smoke.time, "sleep"):
+                capture = mock.Mock(side_effect=[logo, logo, fade, ready, ready])
+                self.assertEqual(gui_smoke.desktop_baseline(capture, label), ready)
+                self.assertEqual(capture.call_args_list, [mock.call(label)] * 5)
+
+    def test_baseline_fails_when_the_display_remains_flat(self):
+        with self.assertRaisesRegex(TimeoutError, "did not appear"):
+            gui_smoke.desktop_baseline(lambda _: (100, 100, bytes(30000)), "desktop", timeout=0)
 
 
 if __name__ == "__main__":

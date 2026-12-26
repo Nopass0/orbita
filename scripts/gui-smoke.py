@@ -29,8 +29,7 @@ class Qmp:
         self.sequence += 1
         self.writer.write(json.dumps(
             {"execute": name, "arguments": args, "id": self.sequence}
-        ).encode() + b"
-")
+        ).encode() + b"\n")
         self.writer.flush()
         while True:
             response = self.read()
@@ -42,10 +41,7 @@ class Qmp:
 def read_ppm(path):
     data = Path(path).read_bytes()
     # Consume only the header separator. A valid first pixel may contain whitespace bytes.
-    header = re.match(rb"P6\s+(?:#[^
-]*
-\s*)*(\d+)\s+(\d+)\s+255(?:\r
-|\s)", data)
+    header = re.match(rb"P6\s+(?:#[^\n]*\n\s*)*(\d+)\s+(\d+)\s+255(?:\r\n|\s)", data)
     if not header:
         raise ValueError(f"invalid PPM header: {path}")
     width, height = map(int, header.groups())
@@ -119,11 +115,36 @@ def wait_for_gui_cycles(path, count=2, timeout=65):
     raise TimeoutError("the guest did not finish processing input")
 
 
+def desktop_baseline(capture, label, timeout=20):
+    """Reject repeated frames of the centred boot logo and a fading desktop."""
+    deadline = time.monotonic() + timeout
+    previous = None
+    while True:
+        frame = capture(label)
+        width, height, rgb = frame
+        # The splash is flat outside its central logo. Sample the upper third,
+        # where the desktop has a panel or icons even with a solid wallpaper.
+        samples = {
+            rgb[i:i + 3]
+            for y in range(0, height // 3, max(1, height // 64))
+            for i in range(y * width * 3, (y + 1) * width * 3, max(1, width // 64) * 3)
+        }
+        if len(samples) > 1:
+            if previous is not None and sample_diff(previous, frame) <= .005:
+                return frame
+            previous = frame
+        else:
+            previous = None
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"{label}: the desktop did not appear and settle")
+        time.sleep(.24)
+
+
 def workspace_flow(args, capture, send, observe, click):
     """Navigate actual windows via QMP; verify edited text and script on disk."""
     image = args.workspace_disk
     verifier = args.workspace_verifier
-    start = capture("workspace-desktop")
+    start = desktop_baseline(capture, "workspace-desktop")
     send("ctrl", "shift", "n")
     observe(start, lambda d: d >= 0.04, "workspace-files", timeout=30)
     wait_for_gui_cycles(args.serial)
@@ -411,12 +432,9 @@ def terminal_clipboard_and_tab_flow(args, capture, send):
     before = disk_sync_count(args.serial)
     key("kp_enter")
     wait_for_disk_sync(args.serial, before)
-    # `ca` is intentionally ambiguous now (`cat`, `cargo`, `call`). Start
-    # from the complete built-in name so the next Tab exercises filename
-    # completion instead of appending to an unresolved command prefix.
+    # "ca" is ambiguous (cat, call). Complete the separator after the
+    # full command, then exercise filename completion in the real shell.
     typed("cat")
-    key("tab")
-    typed("t")
     key("tab")
     typed("a.t")
     key("tab")
@@ -665,7 +683,9 @@ def main():
                 time.sleep(0.24)
             raise TimeoutError(f"{label}: observed no expected visual transition")
 
-        time.sleep(1.6)
+        # The first frame can be the boot logo. Wait for the guest to finish
+        # a reporting interval before sending shortcuts, including under TCG.
+        wait_for_gui_cycles(args.serial, count=1)
         if args.workspace_disk is not None:
             result = workspace_flow(args, capture, send, observe, click)
             if args.workspace_terminal_history:
@@ -676,11 +696,10 @@ def main():
             if args.workspace_calculator:
                 result["calculator_window_clipboard"] = calculator_window_flow(args, capture, send)
                 result["calculator_history_recall"] = result["calculator_window_clipboard"]
-            (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "
-")
+            (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result))
             return
-        baseline = capture("desktop")
+        baseline = desktop_baseline(capture, "desktop")
         send("meta_l")
         opened, open_s = observe(baseline, lambda d: d >= 0.12, "launcher")
         time.sleep(0.5)
@@ -714,8 +733,7 @@ def main():
                 result["live_signed_fs_ring3"] = True
             if args.terminal_package:
                 result["native_terminal_package"] = terminal_package_flow(args, capture, send)
-        (args.output / "result.json").write_text(json.dumps(result, indent=2) + "
-")
+        (args.output / "result.json").write_text(json.dumps(result, indent=2) + "\n")
         print(json.dumps(result))
     finally:
         if process is not None:
