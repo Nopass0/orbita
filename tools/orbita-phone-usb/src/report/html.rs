@@ -44,6 +44,18 @@ impl Report<'_> {
         for issue in &self.issues {
             notice(out, issue);
         }
+        if !self.usb_hints.is_empty() {
+            out.push_str("<section><h2>USB-интерфейсы</h2><aside>Список сгруппирован по VID:PID. Он не подтверждает поддержку загрузки.</aside>");
+            for h in &self.usb_hints {
+                out.push_str("<dl>");
+                pair(out, "VID:PID", &h.vid_pid);
+                pair(out, "Производитель USB", h.vendor);
+                pair(out, "Интерфейсы", &h.interfaces.join(", "));
+                out.push_str("</dl>");
+                notice(out, h.notice);
+            }
+            out.push_str("</section>");
+        }
         for d in &self.devices {
             out.push_str("<section><h2>");
             text(out, d.title());

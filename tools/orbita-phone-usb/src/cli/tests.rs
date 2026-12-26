@@ -53,3 +53,19 @@ fn signed_kit_arguments_are_complete_and_distinct() {
     assert!(args(&format!("boot {flags} --html report.html")).is_err());
     assert!(args(&format!("verify {flags} --platform-tools tools")).is_err());
 }
+
+#[test]
+fn usb_only_mode_cannot_receive_an_sdk_or_a_boot_package() {
+    assert_eq!(
+        args("usb --mock multiple --html local.html").unwrap().mode,
+        Mode::Usb
+    );
+    for command in [
+        "usb --mock loader",
+        "usb --platform-tools foo",
+        "usb --image boot.img",
+        "usb --key issuer",
+    ] {
+        assert!(args(command).is_err());
+    }
+}

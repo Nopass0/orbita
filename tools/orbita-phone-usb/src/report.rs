@@ -1,4 +1,5 @@
 //! Structured facts and blockers. Never serialize the transport identity.
+use crate::{Error, Result, ports::Hint};
 use crate::{
     discover::{
         Device, State,
@@ -43,6 +44,7 @@ pub(crate) struct Report<'a> {
     simulation: bool,
     profile: Option<Review<'a>>,
     devices: Vec<Entry>,
+    usb_hints: Vec<Hint>,
     issues: Vec<String>,
 }
 
@@ -131,18 +133,50 @@ pub(crate) fn collect<'a>(
         devices.push(d);
     }
     if devices.is_empty() {
-        inventory.issues.push("USB-телефоны не найдены. Подключите кабель с данными и проверьте разрешение ADB или драйвер Fastboot.".into());
+        inventory.issues.push("Телефоны через Platform-Tools не найдены. Подключите кабель с данными и проверьте разрешение ADB или драйвер Fastboot.".into());
     }
     Report {
         schema: 1,
         simulation,
         profile: package.map(Package::review),
         devices,
+        usb_hints: Vec::new(),
         issues: inventory.issues,
     }
 }
 
+pub(crate) fn passive(
+    usb_hints: Vec<Hint>,
+    simulation: bool,
+    reason: Option<Error>,
+) -> Report<'static> {
+    let mut issues = Vec::new();
+    if let Some(err) = reason {
+        issues.push(err.0.to_owned());
+    }
+    if usb_hints.is_empty() {
+        issues.push("Подходящих USB-интерфейсов не видно. Проверьте кабель с передачей данных и USB-режим телефона.".to_owned());
+    }
+    Report {
+        schema: 1,
+        simulation,
+        profile: None,
+        devices: Vec::new(),
+        usb_hints,
+        issues,
+    }
+}
+
 impl Report<'_> {
+    pub(crate) fn add_hints_if_empty(&mut self, read: impl FnOnce() -> Result<Vec<Hint>>) {
+        if self.devices.is_empty() && !self.simulation && self.profile.is_none() {
+            match read() {
+                Ok(hints) => self.usb_hints = hints,
+                Err(e) => self.issues.push(e.0.to_owned()),
+            }
+        }
+    }
+
     pub(crate) fn compatible(&self) -> bool {
         !self.simulation && self.devices.iter().any(|d| d.blockers.is_empty())
     }
@@ -167,6 +201,18 @@ impl Report<'_> {
         }
         for issue in &self.issues {
             println!("  • {issue}");
+        }
+        if !self.usb_hints.is_empty() {
+            println!("\nПодсказки по VID:PID · Поддержку загрузки не подтверждают");
+            for h in &self.usb_hints {
+                println!(
+                    "  {} · {} · {}\n    {}",
+                    h.vid_pid,
+                    h.vendor,
+                    h.interfaces.join(", "),
+                    h.notice
+                );
+            }
         }
         for (i, d) in self.devices.iter().enumerate() {
             println!(

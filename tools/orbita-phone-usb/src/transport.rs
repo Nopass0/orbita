@@ -134,24 +134,48 @@ impl Sdk {
     }
 }
 
+#[cfg(windows)]
+pub(crate) fn windows_inventory() -> Result<String> {
+    let failed =
+        Error("Не удалось получить USB-интерфейсы через PnPUtil. Проверьте версию Windows.");
+    let root = env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or(failed)?;
+    let bin = root.join("System32");
+    let mut cmd = Command::new(bin.join("pnputil.exe"));
+    cmd.current_dir(bin)
+        .args(["/enum-devices", "/connected", "/bus", "USB", "/deviceids"]);
+    let data = execute(&mut cmd, Duration::from_secs(10), true).map_err(|_| failed)?;
+    if !data.ok {
+        return Err(failed);
+    }
+    Ok(data.stdout)
+}
+
 const MAX_OUTPUT: u64 = 64 * 1024;
-fn capture(input: impl Read + Send + 'static) -> mpsc::Receiver<io::Result<Vec<u8>>> {
+fn capture(input: impl Read + Send + 'static, limit: u64) -> mpsc::Receiver<io::Result<Vec<u8>>> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let mut data = Vec::new();
-        let result = input.take(MAX_OUTPUT + 1).read_to_end(&mut data);
+        let result = input.take(limit + 1).read_to_end(&mut data);
         let _ = tx.send(result.map(|_| data));
     });
     rx
 }
 
-fn read(rx: mpsc::Receiver<io::Result<Vec<u8>>>) -> Result<String> {
+fn read(rx: mpsc::Receiver<io::Result<Vec<u8>>>, limit: u64, pnp: bool) -> Result<String> {
     let bytes = rx
         .recv_timeout(Duration::from_secs(2))
         .ok()
         .and_then(|v| v.ok())
-        .filter(|v| v.len() <= MAX_OUTPUT as usize)
+        .filter(|v| v.len() <= limit as usize)
         .ok_or(Error("Неполный или слишком длинный ответ Platform-Tools."))?;
+    if pnp {
+        // Only ASCII USB IDs and compatible class codes are used. PnP output
+        // may have OEM code-page labels or zero-padded UTF-16LE ASCII bytes.
+        return Ok(String::from_utf8_lossy(&bytes).replace('\0', ""));
+    }
     String::from_utf8(bytes)
         .map_err(|_| Error("Кодировка ответа Platform-Tools не поддерживается."))
 }
@@ -175,38 +199,40 @@ impl Transport for Sdk {
         ] {
             command.env_remove(key);
         }
-        let mut child = command
-            .args(request.args())
-            .current_dir(&self.root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|_| Error("Не удалось запустить инструмент Android SDK."))?;
-        let stdout = capture(child.stdout.take().expect("piped stdout"));
-        let stderr = capture(child.stderr.take().expect("piped stderr"));
-        let start = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if start.elapsed() < request.timeout() => {
-                    thread::sleep(Duration::from_millis(15))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(Error(
-                        "Устройство не ответило вовремя. Проверьте подключение и режим.",
-                    ));
-                }
-            }
-        };
-        Ok(Response {
-            ok: status.success(),
-            stdout: read(stdout)?,
-            stderr: read(stderr)?,
-        })
+        command.args(request.args()).current_dir(&self.root);
+        execute(&mut command, request.timeout(), false)
     }
+}
+
+fn execute(command: &mut Command, timeout: Duration, pnp: bool) -> Result<Response> {
+    let limit = if pnp { 1024 * 1024 } else { MAX_OUTPUT };
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| Error("Не удалось запустить инструмент Android SDK."))?;
+    let stdout = capture(child.stdout.take().expect("piped stdout"), limit);
+    let stderr = capture(child.stderr.take().expect("piped stderr"), limit);
+    let start = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if start.elapsed() < timeout => thread::sleep(Duration::from_millis(15)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Error(
+                    "Устройство не ответило вовремя. Проверьте подключение и режим.",
+                ));
+            }
+        }
+    };
+    Ok(Response {
+        ok: status.success(),
+        stdout: read(stdout, limit, pnp)?,
+        stderr: read(stderr, limit, pnp)?,
+    })
 }
 
 #[cfg(test)]

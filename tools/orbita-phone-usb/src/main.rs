@@ -4,6 +4,7 @@
 mod boot;
 mod cli;
 mod discover;
+mod ports;
 mod profile;
 mod report;
 mod transport;
@@ -32,8 +33,7 @@ fn save(path: &Path, body: &[u8]) -> Result<()> {
         .map_err(|_| Error("Не удалось записать отчёт полностью."))
 }
 
-fn diagnose(args: &Args, sdk: &impl transport::Transport, package: Option<&Package>) -> Result<()> {
-    let report = report::collect(sdk, args.simulation.is_some(), package);
+fn present(args: &Args, report: report::Report<'_>) -> Result<()> {
     report.print();
     if let Some(ref path) = args.json {
         let mut data =
@@ -55,8 +55,17 @@ fn run() -> Result<()> {
         println!("{}", cli::HELP);
         return Ok(());
     };
+    if args.mode == Mode::Usb {
+        let simulation = args.simulation.is_some();
+        let ports = if simulation {
+            ports::sample()
+        } else {
+            ports::local()?
+        };
+        return present(&args, report::passive(ports, simulation, None));
+    }
     if let Some(mock) = args.simulation {
-        return diagnose(&args, &mock, None);
+        return present(&args, report::collect(&mock, true, None));
     }
     let package = args.input.as_ref().map(Package::load).transpose()?;
     match (args.mode, package.as_ref()) {
@@ -72,7 +81,20 @@ fn run() -> Result<()> {
             Ok(())
         }
         (Mode::Boot, Some(p)) => boot::interactive(&Sdk::locate(args.tools)?, p),
-        (Mode::Scan | Mode::Check, p) => diagnose(&args, &Sdk::locate(args.tools.clone())?, p),
+        (Mode::Scan | Mode::Check, p) => {
+            let sdk = match Sdk::locate(args.tools.clone()) {
+                Ok(sdk) => sdk,
+                Err(e) if args.mode == Mode::Scan && args.tools.is_none() => {
+                    return present(&args, report::passive(ports::local()?, false, Some(e)));
+                }
+                Err(e) => return Err(e),
+            };
+            let mut result = report::collect(&sdk, false, p);
+            if args.mode == Mode::Scan {
+                result.add_hints_if_empty(ports::local);
+            }
+            present(&args, result)
+        }
         _ => Err(Error("Отсутствует подписанный комплект.")),
     }
 }

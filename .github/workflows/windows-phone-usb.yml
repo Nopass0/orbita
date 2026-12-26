@@ -49,6 +49,10 @@ jobs:
           $report = Get-Content -Raw -LiteralPath target/mock.json | ConvertFrom-Json
           if (!$report.simulation -or $report.devices.Count -ne 3) { throw 'Unexpected synthetic report' }
           if (!(Select-String -Quiet -LiteralPath target/mock.html -Pattern 'Android ARM64')) { throw 'Missing ABI in HTML output' }
+          & .\target\phone-usb-win\orbita-phone-usb.exe usb --mock multiple --json target\ports.json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $ports = Get-Content -Raw -LiteralPath target/ports.json | ConvertFrom-Json
+          if (!$ports.simulation -or $ports.usb_hints.Count -ne 2) { throw 'Unexpected USB descriptor report' }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: Orbita-Phone-USB-Windows-x64

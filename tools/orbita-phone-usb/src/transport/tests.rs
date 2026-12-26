@@ -28,7 +28,11 @@ fn sdk_operations_are_closed_and_values_are_separate_arguments() {
 
 #[test]
 fn truncated_and_non_utf8_responses_are_not_partial_successes() {
-    assert_eq!(read(capture(&b"ok"[..])).unwrap(), "ok");
-    assert!(read(capture(&b"bad\xff"[..])).is_err());
-    assert!(read(capture(std::io::repeat(b'x'))).is_err());
+    assert_eq!(test_read(&b"ok"[..]).unwrap(), "ok");
+    assert!(test_read(&b"bad\xff"[..]).is_err());
+    assert!(test_read(std::io::repeat(b'x')).is_err());
+}
+
+fn test_read(value: impl Read + Send + 'static) -> Result<String> {
+    read(capture(value, MAX_OUTPUT), MAX_OUTPUT, false)
 }

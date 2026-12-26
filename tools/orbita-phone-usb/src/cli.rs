@@ -6,12 +6,14 @@ use std::{
 };
 
 pub(crate) const HELP: &str = r#"Orbita Phone USB
+  orbita-phone-usb usb [--json REPORT.json] [--html REPORT.html] [--mock multiple]
   orbita-phone-usb scan [--platform-tools DIR] [--json REPORT.json] [--html REPORT.html]
   orbita-phone-usb scan --mock android|loader|locked|fastbootd|multiple|absent [--html REPORT.html]
   orbita-phone-usb verify --profile BOARD.json --signature BOARD.sig --key PUBLISHER.der --pin SHA256 --image boot.img
   orbita-phone-usb check  <как verify> [--platform-tools DIR] [--json REPORT.json] [--html REPORT.html]
   orbita-phone-usb boot   <как verify> [--platform-tools DIR]
 
+usb    Пассивная проверка USB без Android SDK и без авторизации на телефоне.
 scan   Только диагностика по USB через официальные Android SDK Platform-Tools.
 verify Локальная проверка подписанного профиля и образа ARM64 без USB.
 check  Дополнительно сверяет плату, версию загрузчика и режим Fastboot.
@@ -24,6 +26,7 @@ boot   Только для проверенной платы. Нужно отд�
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Mode {
+    Usb,
     Scan,
     Verify,
     Check,
@@ -63,6 +66,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<A
     let mut it = args.into_iter();
     let mode = match it.next().as_deref().map(OsStr::to_str) {
         None | Some(Some("-h" | "--help")) if it.next().is_none() => return Ok(None),
+        Some(Some("usb")) => Mode::Usb,
         Some(Some("scan")) => Mode::Scan,
         Some(Some("check")) => Mode::Check,
         Some(Some("verify")) => Mode::Verify,
@@ -78,37 +82,39 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<A
         input: None,
     };
     let (mut profile, mut signature, mut image, mut key, mut pin) = (None, None, None, None, None);
+    let signed = matches!(mode, Mode::Verify | Mode::Check | Mode::Boot);
     while let Some(arg) = it.next() {
         let value = it
             .next()
             .filter(|s| !s.is_empty() && !s.to_string_lossy().starts_with("--"))
             .ok_or(INVALID)?;
         let keyname = arg.to_str().ok_or(INVALID)?;
-        let reports = matches!(mode, Mode::Scan | Mode::Check);
+        let reports = matches!(mode, Mode::Usb | Mode::Scan | Mode::Check);
         match keyname {
             "--mock" if mode == Mode::Scan => set(
                 &mut args.simulation,
                 Mock::parse(value.to_str().ok_or(INVALID)?)?,
             )?,
-            "--platform-tools" if mode != Mode::Verify => {
+            "--mock" if mode == Mode::Usb && value == "multiple" => {
+                set(&mut args.simulation, Mock::Multiple)?
+            }
+            "--platform-tools" if !matches!(mode, Mode::Verify | Mode::Usb) => {
                 set(&mut args.tools, PathBuf::from(value))?
             }
             "--json" if reports => set(&mut args.json, output(&value, "json")?)?,
             "--html" if reports => set(&mut args.html, output(&value, "html")?)?,
-            "--profile" if mode != Mode::Scan => set(&mut profile, PathBuf::from(value))?,
-            "--signature" if mode != Mode::Scan => set(&mut signature, PathBuf::from(value))?,
-            "--key" if mode != Mode::Scan => set(&mut key, PathBuf::from(value))?,
-            "--pin" if mode != Mode::Scan => {
-                set(&mut pin, value.into_string().map_err(|_| INVALID)?)?
-            }
-            "--image" if mode != Mode::Scan => set(&mut image, PathBuf::from(value))?,
+            "--profile" if signed => set(&mut profile, PathBuf::from(value))?,
+            "--signature" if signed => set(&mut signature, PathBuf::from(value))?,
+            "--key" if signed => set(&mut key, PathBuf::from(value))?,
+            "--pin" if signed => set(&mut pin, value.into_string().map_err(|_| INVALID)?)?,
+            "--image" if signed => set(&mut image, PathBuf::from(value))?,
             _ => return Err(INVALID),
         }
     }
     if args.simulation.is_some() && args.tools.is_some() {
         return Err(INVALID);
     }
-    if mode != Mode::Scan {
+    if signed {
         args.input = Some(Inputs {
             profile: profile.ok_or(INVALID)?,
             signature: signature.ok_or(INVALID)?,
