@@ -19,6 +19,7 @@ const EINVAL: i32 = 22;
 const EFAULT: i32 = 14;
 const ENOMEM: i32 = 12;
 
+mod program;
 mod shared;
 
 #[cfg(not(target_os = "orbita"))]
@@ -32,6 +33,7 @@ struct Area {
     backed: bool,
     anonymous: bool,
     noexec: bool,
+    immutable: bool,
     shared: Option<shared::Shared>,
 }
 
@@ -42,6 +44,7 @@ impl Area {
             && self.backed == next.backed
             && self.anonymous == next.anonymous
             && self.noexec == next.noexec
+            && self.immutable == next.immutable
             && self.shared == next.shared
     }
 }
@@ -51,6 +54,7 @@ pub struct Memory {
     // Zero denotes the active sparse window. Inactive spaces own a slot:
     // their drop path must never issue unmap against the current addresses.
     parked: u32,
+    program: Option<program::Program>,
     areas: Vec<Area>,
     // Every byte from MAP_BASE + PAGE up to this hint is occupied.
     // Keep the first hole even when a large or aligned request skips it.
@@ -90,6 +94,7 @@ impl Memory {
         }
         let mut child = Self::empty_slot(slot)?;
         child.areas = self.areas.clone();
+        child.program = self.program.clone();
         child.prefix_end = self.prefix_end;
         #[cfg(target_os = "orbita")]
         for area in self.areas.iter().filter(|a| a.backed) {
@@ -101,7 +106,9 @@ impl Memory {
                 }
                 // SAFETY: this runtime holds the stopped active space and
                 // the fresh child slot, with no Rust borrows in either.
-                if area.shared.is_some() && !unsafe { context::alias_range(slot, at, at, len) } {
+                if (area.shared.is_some() || area.immutable)
+                    && !unsafe { context::alias_range(slot, at, at, len) }
+                {
                     return Err(ENOMEM);
                 }
                 at += len;
@@ -110,7 +117,8 @@ impl Memory {
         #[cfg(not(target_os = "orbita"))]
         {
             for (&at, bytes) in &self.pages {
-                let page = if self.areas[self.first(at)].shared.is_some() {
+                let area = self.areas[self.first(at)];
+                let page = if area.shared.is_some() || area.immutable {
                     bytes.clone()
                 } else {
                     std::rc::Rc::new(std::cell::RefCell::new(bytes.borrow().clone()))
@@ -261,6 +269,7 @@ impl Memory {
                 backed: prot != 0,
                 anonymous: false,
                 noexec: false,
+                immutable: false,
                 shared: None,
             },
         );
@@ -415,6 +424,17 @@ impl Memory {
         }
         let first = self.split(at);
         let last = self.split(end);
+        // Detach the entire range before allowing a single write. Also
+        // detach before PROT_NONE: the kernel only copies readable pages.
+        if prot == 0 || prot & 2 != 0 {
+            for i in first..last {
+                let a = self.areas[i];
+                if a.immutable && let Err(e) = self.private_program(a.lo, a.hi) {
+                    self.merge(first, last);
+                    return Err(e);
+                }
+            }
+        }
         for i in first..last {
             let a = self.areas[i];
             if a.prot == prot {
@@ -439,6 +459,7 @@ impl Memory {
         for a in &mut self.areas[first..last] {
             a.prot = prot;
             a.backed |= prot != 0;
+            a.immutable &= prot != 0 && prot & 2 == 0;
         }
         self.merge(first, last);
         Ok(())

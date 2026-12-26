@@ -489,7 +489,7 @@ impl Machine<'_> {
         let saved = (self.brk_min, self.brk_max, self.brk);
         let local = self.local.child();
         let previous = mem::replace(&mut self.local, local);
-        match self.load_path(&path, &args, &env) {
+        match self.load_path(&path, &args, &env, Some(&old)) {
             Ok(next) => {
                 *regs = next;
             }
@@ -696,6 +696,35 @@ mod tests {
         m.rotate(&mut regs, false).unwrap();
         assert_eq!(m.wait4([id, 1, 0, 0, 0, 0]), Err(14));
         assert_eq!(m.wait4([id, 0, 0, 0, 0, 0]), Ok(id));
+    }
+
+    #[test]
+    fn reexecuting_proc_self_exe_after_private_edits_restores_original_file_pages() {
+        let mut s = Store::new();
+        let mut data = sample();
+        data.resize(8192, 0x45);
+        for at in [96, 104] {
+            data[at..at + 8].copy_from_slice(&8192u64.to_le_bytes());
+        }
+        s.insert("/bin/tool", data);
+        let mut m = Machine::new(&mut s, false);
+        let mut regs = m.load(&["/bin/tool".into()], &[]).unwrap();
+        let first = regs.rip;
+        for edit in [false, true] {
+            if edit {
+                m.vm.protect(first - 128, 4096, 3).unwrap();
+                m.vm.write(first, &[0x45]).unwrap();
+                m.vm.protect(first - 128, 4096, 5).unwrap();
+            }
+            let arg = m.vm.allocate(4096, 4096, 3).unwrap();
+            m.vm.write(arg, b"/proc/self/exe\0").unwrap();
+            m.vm.put(arg + 32, arg).unwrap();
+            m.execve(&mut regs, arg, arg + 32, 0).unwrap();
+            assert_eq!(regs.rip, first);
+            assert_eq!(m.vm.read(first, 1), Ok(vec![0xcc]));
+            assert!(m.vm.write(first, &[0x45]).is_err());
+            assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), "/bin/tool");
+        }
     }
 
     #[test]

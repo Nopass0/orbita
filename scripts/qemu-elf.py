@@ -113,6 +113,12 @@ REQUIRED = {
 }
 
 
+REQUIRED["memory-pie"] = [
+    *REQUIRED["memory"], "[app] private image fork isolation verified",
+    "[app] private image exec isolation verified",
+]
+
+
 def has_panic(log):
     """Trace lines can include libpanic_unwind while rustc is still compiling."""
     if "panic" not in log.lower():
@@ -149,7 +155,11 @@ def verify(suite, log):
         raise ValueError("the editor did not find guest RAM")
     if suite == "cargo" and "failed to save last-use data" in log:
         raise ValueError("Cargo could not lock the cache database")
-    if suite == "memory" and not re.search(
+    if suite == "memory-pie":
+        reuse = re.findall(r"(?m)^\[app\] elf: private image reused_bytes=([0-9]{1,10})\r?$", log)
+        if len(reuse) != 1 or not 8192 <= int(reuse[0]) <= 2 << 30 or int(reuse[0]) % 4096:
+            raise ValueError("expected reused private executable pages")
+    if suite in ("memory", "memory-pie") and not re.search(
             r"(?m)^\[app\] mprotect transitions 2500 elapsed_us [1-9][0-9]{0,15}\r?$", log):
         raise ValueError("invalid guest memory timing")
     if suite in ("chromium-frame", "chromium-http"):

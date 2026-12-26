@@ -1,6 +1,7 @@
 //! Checked ELF64 program headers. Load segments only. The interpreter
 //! handles dynamic linking, relocations, TLS and constructors itself.
 use crate::memory::{Memory, PAGE, down, up};
+use crate::store::Bytes;
 
 #[derive(Clone, Copy, Debug)]
 struct Segment {
@@ -9,6 +10,24 @@ struct Segment {
     file: usize,
     memory: u64,
     flags: u32,
+}
+
+impl Segment {
+    fn protection(self) -> u32 {
+        (self.flags & 2) | ((self.flags & 1) << 2) | ((self.flags & 4) >> 2)
+    }
+
+    // Header validation rejects overlapping PT_LOAD bytes. A complete
+    // aligned file page therefore cannot include part of another segment.
+    fn immutable_len(self) -> Option<u64> {
+        let len = down(self.file as u64);
+        (matches!(self.flags, 4 | 5)
+            && self.address % PAGE == 0
+            && self.offset % PAGE as usize == 0
+            && self.memory == self.file as u64
+            && len != 0)
+            .then_some(len)
+    }
 }
 
 #[derive(Debug)]
@@ -167,16 +186,95 @@ impl Image {
             vm.allocate(self.end, self.alignment, 3)
                 .map_err(|_| "no memory for executable")?
         };
+        self.populate(file, vm, base, &[])
+    }
+
+    /// Load the primary program, optionally reusing immutable pages of
+    /// the same file in stopped siblings. Return the actual reused bytes.
+    pub(crate) fn load_program<'p>(
+        &self,
+        file: &Bytes,
+        vm: &mut Memory,
+        parked: impl Iterator<Item = &'p Memory> + Clone,
+    ) -> Result<(Loaded, u64), &'static str> {
+        if self.fixed.is_some() {
+            return self.load(file, vm).map(|image| (image, 0));
+        }
+        let mut imports = Vec::new();
+        for (i, p) in self.segments.iter().enumerate() {
+            let Some(len) = p.immutable_len() else {
+                continue;
+            };
+            let source = parked.clone().find_map(|peer| {
+                peer.program_source(file, p.address, len, p.protection())
+                    .map(|from| (peer, from))
+            });
+            if let Some((peer, from)) = source {
+                imports.push((i, peer, from, len));
+            }
+        }
+        let (image, reused) = if imports.is_empty() {
+            (self.load(file, vm)?, 0)
+        } else {
+            // The full virtual span is reserved, but only writable regions,
+            // partial file pages, gaps and BSS need permanent new backing.
+            imports.sort_unstable_by_key(|&(i, _, _, _)| self.segments[i].address);
+            let base = vm
+                .allocate(self.end, self.alignment, 0)
+                .map_err(|_| "no address range for executable")?;
+            let mut skip = vec![0; self.segments.len()];
+            let import = (|| -> crate::memory::Result<()> {
+                let mut cursor = 0;
+                for (i, peer, from, len) in imports {
+                    let p = self.segments[i];
+                    if cursor < p.address {
+                        vm.protect(base + cursor, p.address - cursor, 3)?;
+                    }
+                    vm.import_program(peer, from, base + p.address, len, p.protection())?;
+                    skip[i] = len;
+                    cursor = p.address + len;
+                }
+                if cursor < self.end {
+                    vm.protect(base + cursor, self.end - cursor, 3)?;
+                }
+                Ok(())
+            })();
+            if import.is_ok() {
+                (self.populate(file, vm, base, &skip)?, skip.iter().sum())
+            } else {
+                // Never execute a partially imported image. A private retry
+                // also works if the kernel cannot allocate alias metadata.
+                vm.release(base, self.end)
+                    .map_err(|_| "image rollback failed")?;
+                (self.load(file, vm)?, 0)
+            }
+        };
         for p in &self.segments {
+            if let Some(len) = p.immutable_len() {
+                vm.freeze_program(file, image.base, p.address, len, p.protection());
+            }
+        }
+        Ok((image, reused))
+    }
+
+    fn populate(
+        &self,
+        file: &[u8],
+        vm: &mut Memory,
+        base: u64,
+        imported: &[u64],
+    ) -> Result<Loaded, &'static str> {
+        for (i, p) in self.segments.iter().enumerate() {
+            let skip = imported.get(i).copied().unwrap_or(0);
             let offset = p.address - down(p.address);
             let bytes = file
-                .get(p.offset - offset as usize..p.offset + p.file)
+                .get(p.offset - offset as usize + skip as usize..p.offset + p.file)
                 .ok_or("segment changed")?;
-            vm.write(base + down(p.address), bytes)
+            vm.write(base + down(p.address) + skip, bytes)
                 .map_err(|_| "segment copy failed")?;
         }
         for p in &self.segments {
-            let prot = (p.flags & 2) | ((p.flags & 1) << 2) | ((p.flags & 4) >> 2);
+            let prot = p.protection();
             let start = down(p.address);
             vm.protect(
                 base + start,

@@ -533,7 +533,23 @@ mod tests {
                     "/etc/ssl/certs/ca-certificates.crt"] {
             assert!(!root.file(key).unwrap().is_empty());
         }
-        println!("Chrome ELF {} bytes, loader {loader}, {} private files", file.len(), root.files.len());
+        // Exercise the same parked-root path as execve without ever
+        // transferring control to the downloaded process on this host.
+        let mut active = crate::memory::Memory::default();
+        let (original, n) = exe.load_program(&file, &mut active, std::iter::empty()).unwrap();
+        assert_eq!(n, 0);
+        let mut old = crate::memory::Memory::empty_slot(1).unwrap();
+        active.exchange(&mut old).unwrap();
+        let (loaded, reused) = exe.load_program(&file, &mut active, [&old].into_iter()).unwrap();
+        // Two complete aligned, read-only PT_LOAD spans of the pinned build.
+        assert_eq!(reused, 297_984_000);
+        let before = old.read(original.entry, 1).unwrap()[0];
+        assert_eq!(active.read(loaded.entry, 1).unwrap(), [before]);
+        active.protect(crate::memory::down(loaded.entry), 4096, 3).unwrap();
+        active.write(loaded.entry, &[before ^ 1]).unwrap();
+        assert_eq!(old.read(original.entry, 1).unwrap(), [before]);
+        println!("Chrome ELF {} bytes, loader {loader}, {} private files, reused {reused} bytes",
+                 file.len(), root.files.len());
     }
 
     #[test]

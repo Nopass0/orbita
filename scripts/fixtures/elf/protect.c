@@ -61,6 +61,34 @@ static int sync_test(void) {
     return 0;
 }
 
+#ifndef __TINYC__
+/* The standalone PIE has immutable PT_LOAD pages. tcc -run instead
+ * creates data in its compilation arena. Read through volatile addresses,
+ * and use Linux read(2) to copy to each page after it becomes writable. */
+static const unsigned char image[2 * PAGE] __attribute__((aligned(PAGE))) = {
+    [0] = 19, [PAGE - 1] = 71, [PAGE] = 42, [2 * PAGE - 1] = 33
+};
+
+static int original_image(void) {
+    const volatile unsigned char *data = image;
+    return data[0] == 19 && data[PAGE - 1] == 71 && data[PAGE] == 42 &&
+           data[2 * PAGE - 1] == 33;
+}
+
+static int private_image(void) {
+    const volatile unsigned char *data = image;
+    if (!original_image()) return 70;
+    if (mprotect((void *)(data + PAGE), PAGE, PROT_NONE)) return 71;
+    if (mprotect((void *)data, 2 * PAGE, PROT_READ | PROT_WRITE)) return 72;
+    if (!original_image()) return 73;
+    int fd = open("/dev/zero", O_RDONLY);
+    if (fd < 0 || read(fd, (void *)data, 1) != 1 ||
+        read(fd, (void *)(data + 2 * PAGE - 1), 1) != 1 || close(fd)) return 74;
+    if (mprotect((void *)data, 2 * PAGE, PROT_READ)) return 75;
+    return !data[0] && !data[2 * PAGE - 1] ? 0 : 76;
+}
+#endif
+
 static int alias_test(void) {
     const char *path = "/tmp/shared-test";
     int writer = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
@@ -83,6 +111,10 @@ static int alias_test(void) {
     pid_t pid = fork();
     if (pid < 0) return 27;
     if (pid == 0) {
+#ifndef __TINYC__
+        int rc = private_image();
+        if (rc) _exit(rc);
+#endif
         rw[PAGE] = 73;
         anon[0] = 41;
         copy[0] = 39;
@@ -91,6 +123,10 @@ static int alias_test(void) {
     }
     int status;
     if (waitpid(pid, &status, 0) != pid || status != 0) return 30;
+#ifndef __TINYC__
+    if (!original_image()) return 77;
+    puts("private image fork isolation verified");
+#endif
     if (rx[0] != 73 || rw[PAGE] != 73 || anon[0] != 41 || copy[0] != 0) return 31;
     if (munmap((void *)rw, 2 * PAGE) || rx[0] != 73) return 32;
     if (munmap((void *)rx, PAGE) || munmap((void *)copy, PAGE) ||
@@ -105,6 +141,10 @@ static int alias_test(void) {
 enum { DATA = 33, READER = 34 };
 
 static int import_test(void) {
+#ifndef __TINYC__
+    int rc = private_image();
+    if (rc) return rc;
+#endif
     int rw = PROT_READ | PROT_WRITE;
     if (mmap(NULL, PAGE, rw, MAP_SHARED, READER, PAGE) != MAP_FAILED ||
         errno != EACCES) return 51;
@@ -141,6 +181,10 @@ static int reopen_test(void) {
         !WIFEXITED(status)) return 60;
     if (WEXITSTATUS(status)) return WEXITSTATUS(status);
     if (page[0] != 73 || page[PAGE - 1] != 86 || munmap((void *)page, PAGE)) return 61;
+#ifndef __TINYC__
+    if (!original_image()) return 78;
+    puts("private image exec isolation verified");
+#endif
     puts("shared mmap remap after exec verified");
     return 0;
 }

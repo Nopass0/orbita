@@ -52,6 +52,25 @@ class PortableFixture(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner["verify"](suite, bad)
 
+    def test_private_image_requires_guest_reuse_and_isolation(self):
+        suite = "memory-pie"
+        self.assertEqual(fixture["script"](suite), (["dash"], [
+            ["@profile", "dash"], ["@offline", "/home/protect"]]))
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        marks = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                 "elf: x86_64 syscall FS SSE OK ticks=1", "autorun3 elf-probe exit=0 ring3",
+                 *runner["REQUIRED"][suite]]
+        base = "\n".join(marks).replace("elapsed_us \n", "elapsed_us 1\n")
+        receipt = "\n[app] elf: private image reused_bytes=16384"
+        runner["verify"](suite, base + receipt)
+        for line in ("", receipt * 2, receipt.replace("16384", "0"), receipt + "1",
+                     receipt.replace("16384", "4096"), receipt.replace("16384", "4294967296")):
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, base + line)
+        for mark in ("fork isolation verified", "exec isolation verified"):
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, base.replace(mark, "") + receipt)
+
     def test_memory_requires_a_live_page_after_the_child_execs(self):
         runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
         marks = ["UEFI entry reached", "ring3: fault-kill ok=true",

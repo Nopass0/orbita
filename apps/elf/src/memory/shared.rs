@@ -83,7 +83,7 @@ impl Memory {
         let mut ceiling = 7;
         for a in &self.areas[first..last] {
             requested |= a.prot;
-            if a.shared.is_some() || a.anonymous || !a.backed {
+            if a.shared.is_some() || a.anonymous || a.immutable || !a.backed {
                 return Err(EINVAL);
             }
             if !writable && a.prot & 2 != 0 {
@@ -167,7 +167,13 @@ impl Memory {
         Ok(())
     }
 
-    fn alias(&mut self, peer: Option<&Self>, source: u64, target: u64, length: u64) -> Result<()> {
+    pub(super) fn alias(
+        &mut self,
+        peer: Option<&Self>,
+        source: u64,
+        target: u64,
+        length: u64,
+    ) -> Result<()> {
         let mut copied = 0;
         while copied < length {
             let len = (length - copied).min(MAP_CHUNK);

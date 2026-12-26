@@ -158,10 +158,10 @@ impl<'a> Machine<'a> {
                     self.exit = Some(code);
                     Ok(Registers::default())
                 }
-                files::native::Launch::Image(path, args, vars) => self.load_path(&path, &args, &vars),
+                files::native::Launch::Image(path, args, vars) => self.load_path(&path, &args, &vars, None),
             };
         }
-        self.load_path(&path, &args, env)
+        self.load_path(&path, &args, env, None)
     }
 
     fn load_path(
@@ -169,6 +169,7 @@ impl<'a> Machine<'a> {
         path: &str,
         args: &[String],
         env: &[String],
+        previous: Option<&Memory>,
     ) -> std::result::Result<Registers, String> {
         self.local
             .set_name(path.rsplit('/').next().unwrap_or(path).as_bytes());
@@ -177,7 +178,13 @@ impl<'a> Machine<'a> {
             .file(path)
             .map_err(|e| format!("cannot open {path} errno={e}"))?;
         let image = Image::parse(&file).map_err(|e| format!("{path}: {e}"))?;
-        let exe = image.load(&file, &mut self.vm)?;
+        // During exec, the previous image is still parked for rollback.
+        // Its unmodified pages are eligible even without a living parent.
+        let sources = previous.into_iter().chain(self.family.parked_memory());
+        let (exe, reused) = image.load_program(&file, &mut self.vm, sources)?;
+        if self.trace && reused != 0 {
+            println!("elf: private image reused_bytes={reused}");
+        }
         self.brk_min = exe.end;
         self.brk = exe.end;
         self.brk_max = (exe.end + BREAK_SIZE).min(if exe.base == 0 {
