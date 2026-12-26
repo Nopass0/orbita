@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-ec"></a>
+
+### Проверка ECDSA на телефоне
+
+| Сертификат P-256 | Выбор остановки |
+| --- | --- |
+| [![Проверка сертификата](media/orbita-dec26-69-apk-ec-review.webp)](media/orbita-dec26-69-apk-ec-review.webp) | [![Сохранённая остановка](media/orbita-dec26-69-apk-ec-choice.webp)](media/orbita-dec26-69-apk-ec-choice.webp) |
+
+Сборка 69h от 26 декабря 2026 года, QEMU x86-64, 2 vCPU, 480×1040.
+В прогоне `python3 scripts/qemu-apk-web.py --ecdsa` гостевой браузер
+скачал `Transit-EC.apk` с локального HTTP-сервера. Обе копии по 12 557
+байт совпали с подписанным оригиналом. После проверки подписи в самой
+ОС и явной установки запущенная Activity сохранила выбор «Marina»
+в своих настройках на диске OrbitaFS. Пройдены `X86_64_APK_WEB_PASS`
+и `X86_64_APK_ECDSA_PASS`.
+
 <a id="dec26-browser-css"></a>
 
 ## 26 декабря 2026 года · Резервная страница PyPI
