@@ -1,6 +1,7 @@
 //! Private virtual ranges stored as Rust vectors. Virtual addresses never
 //! refer to host memory. Writes cannot target code or read-only data.
 mod sparse;
+mod stack;
 use super::{Error, Result, image::Plan};
 use Error::Address as Invalid;
 use alloc::{borrow::Cow, string::String, vec::Vec};
@@ -59,25 +60,20 @@ pub(super) struct Memory {
     regions: Vec<Region>,
     heap_next: u64,
     sparse: sparse::Sparse,
+    stack: stack::Stack,
 }
 impl Memory {
     pub fn new(plan: &Plan<'_>) -> Result<Self> {
-        let mut regions = Vec::with_capacity(plan.regions.len() + 1);
+        let mut regions = Vec::with_capacity(plan.regions.len());
         for r in &plan.regions {
             regions.push(Region::new(r.base, r.size, r.data, r.write, r.execute)?)
         }
-        regions.push(Region::new(
-            STACK_BASE,
-            (STACK_TOP - STACK_BASE) as usize,
-            &[],
-            true,
-            false,
-        )?);
         regions.sort_unstable_by_key(|r| r.base);
         let mut mem = Self {
             regions,
             heap_next: HEAP_BASE,
             sparse: sparse::Sparse::default(),
+            stack: stack::Stack::default(),
         };
         // Like an IAT, a slot can be loaded into a register before a call.
         // Only the guest's copied non-code data are initialized here.
@@ -152,14 +148,21 @@ impl Memory {
         let i = (address - region.base) as usize;
         Ok(&region.data[i..region.data.len().min(i + 15)])
     }
+    // Direct slices require resident bytes. Guest-directed reads use load
+    // or console_bytes, which also honor implicit zeroes.
     pub fn read(&self, address: u64, n: usize) -> Result<&[u8]> {
+        if address >= STACK_BASE {
+            return self.stack.resident(address, n);
+        }
         let r = &self.regions[self.index(address)?];
         Ok(&r.data[r.offset(address, n)?])
     }
     // Integer and vector instructions never allocate on a read, even if a
     // value spans two sparse pages.
     pub fn load(&self, address: u64, dst: &mut [u8]) -> Result<()> {
-        if (sparse::BASE..HEAP_BASE).contains(&address) {
+        if address >= STACK_BASE {
+            self.stack.load(address, dst)
+        } else if (sparse::BASE..HEAP_BASE).contains(&address) {
             self.sparse.load(address, dst)
         } else {
             dst.copy_from_slice(self.read(address, dst.len())?);
@@ -170,22 +173,27 @@ impl Memory {
         if n > 2 * super::MAX_OUTPUT {
             return Err(Error::Limit);
         }
-        if !(sparse::BASE..HEAP_BASE).contains(&address) {
+        if !(sparse::BASE..HEAP_BASE).contains(&address)
+            && (address < STACK_BASE || self.stack.contains(address))
+        {
             return self.read(address, n).map(Cow::Borrowed);
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(n).map_err(|_| Error::Limit)?;
         bytes.resize(n, 0);
-        self.sparse.load(address, &mut bytes)?;
+        self.load(address, &mut bytes)?;
         Ok(Cow::Owned(bytes))
     }
 
     // Read a C byte string without crossing a region. Bounded strncmp
     // may stop before a terminator, all other reads must find one.
     pub fn text(&self, address: u64, max: usize, bounded: bool) -> Result<&[u8]> {
-        let r = &self.regions[self.index(address)?];
-        let start = (address - r.base) as usize;
-        let bytes = &r.data[start..];
+        let bytes = if address >= STACK_BASE {
+            self.stack.text_tail(address)?
+        } else {
+            let r = &self.regions[self.index(address)?];
+            &r.data[(address - r.base) as usize..]
+        };
         let slice = &bytes[..max.min(bytes.len())];
         if let Some(end) = slice.iter().position(|&v| v == 0) {
             Ok(&slice[..end])
@@ -199,6 +207,9 @@ impl Memory {
     }
 
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        if address >= STACK_BASE {
+            return self.stack.write(address, bytes);
+        }
         if (sparse::BASE..HEAP_BASE).contains(&address) {
             return self
                 .sparse

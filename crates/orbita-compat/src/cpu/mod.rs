@@ -1,6 +1,7 @@
 //! Closed interpreter for integer console code. Decoding uses iced-x86
 //! without any assembler or encoder. Unsupported operations stop the task.
 mod arithmetic;
+mod cache;
 mod fill;
 mod registers;
 mod vector;
@@ -27,6 +28,7 @@ struct Cpu {
     imports: Vec<(u64, Api)>,
     mem: Memory,
     console: Console,
+    cache: cache::Cache,
     fill: Option<fill::Fill>,
     fill_probe: Option<u64>,
 }
@@ -68,6 +70,7 @@ impl Cpu {
             flags: Flags::default(),
             mem,
             console,
+            cache: cache::Cache::default(),
             fill: None,
             fill_probe: None,
         })
@@ -263,12 +266,7 @@ impl Cpu {
                 return Ok(None);
             }
         }
-        let i = {
-            let data = self.mem.fetch(self.ip)?;
-            let mut decoder = Decoder::try_with_ip(64, data, self.ip, DecoderOptions::NONE)
-                .map_err(|_| Unsupported)?;
-            decoder.decode()
-        };
+        let i = self.decode()?;
         let code = i.code() as u16;
         self.instruction(i).map_err(|err| match err {
             Unsupported => Error::InstructionCode(code),

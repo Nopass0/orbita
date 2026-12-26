@@ -202,12 +202,9 @@ impl Console {
                 if c > MAX_OUTPUT as u64 {
                     return Err(Error::Limit);
                 }
-                let data = if c == 0 {
-                    &[]
-                } else {
-                    mem.read(b, c as usize)?
-                };
-                self.write(a, data)?;
+                if c != 0 {
+                    self.write(a, &mem.console_bytes(b, c as usize)?)?;
+                }
                 Ok(Reply::Value(c))
             }
             3 if a <= 2 && !self.closed[a as usize] => {
