@@ -43,8 +43,10 @@ pub(in crate::apps) enum Control {
     RefreshNetwork,
     OpenHome,
     Redact,
+    CameraRequests,
+    MicrophoneRequests,
 }
-const _: () = assert!((Control::Redact as u32) < u32::BITS);
+const _: () = assert!((Control::MicrophoneRequests as u32) < u64::BITS);
 
 
 pub(super) struct State {
@@ -164,6 +166,17 @@ impl State {
                     _ => format!("{:.0}%", cx.settings.look.blur * 100.),
                 };
                 cx.ui.p.text_in(label, &text::MONO_SM, &reading, t.ink_muted, 0.);
+            }
+            CameraRequests | MicrophoneRequests => {
+                let rect = pair(cx, &field, 44.);
+                let camera = matches!(control, CameraRequests);
+                let mut allow = if camera { cx.settings.camera_allowed() } else { cx.settings.microphone_allowed() };
+                cx.ui.toggle(id, rect.center_box(44., 26.), &mut allow);
+                if camera {
+                    cx.settings.allow_camera_requests(allow);
+                } else {
+                    cx.settings.allow_microphone_requests(allow);
+                }
             }
             Redact | Noise | Animations | Fps | Vsync | Dnd | Sounds => {
                 let rect = pair(cx, &field, 44.);

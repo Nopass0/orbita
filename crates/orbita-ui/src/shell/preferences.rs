@@ -46,14 +46,21 @@ impl Settings {
         }
         b[76] = self.icon_style as u8;
         b[77] = u8::from(self.redact);
+        // Preserve the old layout for unrestricted profiles. A device
+        // opt-out requires UI02 so older clients cannot misread its flags.
+        if self.media_policy.flags() != 0 {
+            b[..4].copy_from_slice(b"UI02");
+            b[78] = self.media_policy.flags();
+        }
         b
     }
-    /// Restore every preference from a checked UI01 record.
+    /// Restore preferences from a checked UI01 or UI02 record. Grants stay ephemeral.
     pub fn from_portable(b: &[u8]) -> Option<Self> {
         if b.len() != 80
-            || &b[..4] != b"UI01"
+            || !(b.starts_with(b"UI01") && b[78] == 0
+                || b.starts_with(b"UI02") && (1..=3).contains(&b[78]))
             || b[66..76].iter().any(|v| *v > 1)
-            || b[77] > 1 || b[78..] != [0; 2]
+            || b[77] > 1 || b[79] != 0
         {
             return None;
         }
@@ -90,6 +97,7 @@ impl Settings {
         s.sounds = b[74] != 0;
         s.wifi = b[75] != 0;
         s.redact = b[77] != 0;
+        s.media_policy.restore(b[78]);
         s.icon_style = super::IconStyle::from_index(b[76] as u32)?;
         Some(s)
     }
@@ -115,6 +123,19 @@ mod tests {
         for w in wallpaper::Wallpaper::ALL {
             s.wallpaper = w;
             assert_eq!(Settings::from_portable(&s.portable_bytes()), Some(s));
+        }
+    }
+    #[test]
+    fn device_request_blocks_round_trip_only_in_the_extended_profile() {
+        let mut s = Settings::default();
+        s.allow_camera_requests(false);
+        s.allow_microphone_requests(false);
+        let mut b = s.portable_bytes();
+        assert!(b.starts_with(b"UI02"));
+        assert_eq!(Settings::from_portable(&b), Some(s));
+        for flags in [0, 4, 255] {
+            b[78] = flags;
+            assert!(Settings::from_portable(&b).is_none());
         }
     }
     #[test]

@@ -115,6 +115,17 @@ impl Settings {
             }
             "panel" => choice(&mut self.bottom, value, "bottom", "top"),
             "launcher" => choice(&mut self.list_launcher, value, "list", "grid"),
+            "camera-requests" | "microphone-requests" => {
+                let camera = name == "camera-requests";
+                let mut allow = if camera { self.camera_allowed() } else { self.microphone_allowed() };
+                let result = switch(&mut allow)?;
+                if camera {
+                    self.allow_camera_requests(allow);
+                } else {
+                    self.allow_microphone_requests(allow);
+                }
+                Ok(result)
+            }
             "previews" => choice(&mut self.redact, value, "hide", "show"),
             "cursor-color" => choice(&mut self.look.accent_cursor, value, "accent", "white"),
             "sound" => switch(&mut self.sounds),
@@ -139,6 +150,8 @@ mod tests {
             ("icons", "mono"),
             ("lang", "en"),
             ("volume", "18"),
+            ("camera-requests", "off"),
+            ("microphone-requests", "off"),
             ("cursor", "32"),
             ("timezone", "-210"),
             ("wallpaper", "lagoon"),
@@ -172,6 +185,8 @@ mod tests {
             ("theme", "light; shutdown"),
             ("icons", "missing"),
             ("volume", "256"),
+            ("camera-requests", "grant"),
+            ("microphone-requests", "2"),
             ("timezone", "721"),
             ("cursor", "15"),
             ("cursor", "NaN"),

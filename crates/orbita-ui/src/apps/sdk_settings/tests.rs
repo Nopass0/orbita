@@ -189,6 +189,13 @@ fn preferences_use_real_profile_and_refresh_without_a_simulated_wifi_connection(
     let mut d = Harness::new("security");
     d.click(832., 99.);
     assert!(d.settings.redact);
+    assert!(d.settings.camera_allowed() && d.settings.microphone_allowed());
+    d.click(832., 178.);
+    assert!(!d.settings.camera_allowed() && d.settings.microphone_allowed());
+    d.click(832., 250.);
+    assert!(!d.settings.camera_allowed() && !d.settings.microphone_allowed());
+    d.click(832., 178.);
+    assert!(d.settings.camera_allowed() && !d.settings.microphone_allowed());
     assert!(!d.settings.dnd);
 }
 

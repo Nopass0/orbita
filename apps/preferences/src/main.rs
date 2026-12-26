@@ -15,7 +15,7 @@ const FIELDS: [&str; PAGES.len()] = [
     "wallpapers theme icons swatches wallpaper blur noise anim cursor pointer-size panel launcher sounds volume",
     "wired wifi refresh-net",
     "dnd notify",
-    "redact protection",
+    "redact camera-requests microphone-requests protection",
     "profile open-home",
     "facts",
     "locale timezone shortcut",
@@ -43,7 +43,7 @@ fn terms(page: usize, lang: &str) -> &'static str {
              else { "wallpaper theme color pointer cursor icons sound volume animations panel menu dock" },
         2 => if ru { "интернет подключение адаптер ethernet wi-fi" } else { "internet connection adapter ethernet wi-fi" },
         3 => if ru { "беспокоить уведомления" } else { "disturb notifications" },
-        4 => if ru { "конфиденциальность скрывать защита" } else { "privacy hide protection" },
+        4 => if ru { "конфиденциальность скрывать защита камера микрофон доступ разрешения" } else { "privacy hide protection camera microphone permissions" },
         5 => if ru { "профиль пользователь папка" } else { "profile home folder" },
         6 => if ru { "процессор память система" } else { "processor memory system" },
         7 => if ru { "клавиатура раскладка время пояс часы utc" } else { "keyboard layout time zone clock utc" },
@@ -73,7 +73,7 @@ impl Preferences {
             ("appearance", "mode" | "noise" | "animations" | "accent_cursor" | "bottom" |
                 "list_launcher" | "sounds") | ("display", "show_fps" | "vsync") |
             ("language", "language") | ("notifications", "dnd") |
-            ("security", "redact") => value <= 1,
+            ("security", "redact" | "camera_requests" | "microphone_requests") => value <= 1,
             ("account", "open_home") | ("notifications", "notify") => value == 1,
             ("appearance", "volume") => (0.0..=1.0).contains(&f32::from_bits(value)),
             ("appearance", "cursor_size") => (16..=64).contains(&value),
@@ -174,6 +174,11 @@ mod tests {
         state.handle("page", "security");
         assert!(state.allowed("redact 1"));
         assert!(!state.allowed("redact 2"));
+        assert!(state.allowed("camera_requests 0"));
+        assert!(state.allowed("microphone_requests 1"));
+        assert!(!state.allowed("camera_requests 2"));
+        assert_eq!(matches("ru\nкамера"), 1 << 4);
+        assert_eq!(matches("en\nmicrophone"), 1 << 4);
         assert_eq!(network(std::iter::empty()), "—");
     }
 

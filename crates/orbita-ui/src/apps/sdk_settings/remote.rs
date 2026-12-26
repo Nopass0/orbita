@@ -37,6 +37,12 @@ pub(super) fn send_changes(
         changed!(show_fps, after.show_fps as u32);
         changed!(vsync, after.vsync as u32);
         changed!(redact, after.redact as u32);
+        if before.camera_allowed() != after.camera_allowed() {
+            change("camera_requests", after.camera_allowed() as u32);
+        }
+        if before.microphone_allowed() != after.microphone_allowed() {
+            change("microphone_requests", after.microphone_allowed() as u32);
+        }
         changed!(volume, after.volume.to_bits());
         changed!(cursor_size, after.cursor_size as u32);
         changed!(utc_offset, (i32::from(after.utc_offset) + 720) as u32);
@@ -63,7 +69,7 @@ impl SettingsApp {
                 let (names, network) = split(fields);
                 if network.len() > 512 || network.chars().any(char::is_control)
                     || (!network.is_empty() && section != Section::Network) { return; }
-                let mut mask = 0u32;
+                let mut mask = 0u64;
                 for name in names.split_ascii_whitespace() {
                     let Some((_, super::Action::Field(page, control))) =
                         super::BINDINGS.iter().find(|(binding, _)| *binding == name) else { return };
@@ -102,6 +108,8 @@ impl SettingsApp {
                     "show_fps" => s.show_fps = yes,
                     "vsync" => s.vsync = yes,
                     "redact" if value <= 1 => s.redact = yes,
+                    "camera_requests" if value <= 1 => s.allow_camera_requests(yes),
+                    "microphone_requests" if value <= 1 => s.allow_microphone_requests(yes),
                     "volume" if (0.0..=1.0).contains(&f32::from_bits(value)) => s.volume = f32::from_bits(value),
                     "cursor_size" if (16..=64).contains(&value) => s.cursor_size = value as f32,
                     "utc_offset" if value <= 1560 && value.is_multiple_of(15) => s.utc_offset = value as i16 - 720,
