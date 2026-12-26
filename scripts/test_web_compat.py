@@ -44,6 +44,7 @@ class Collector(unittest.TestCase):
         self.assertEqual(compat["PAIRS"]["both"], ("youtube", "twitch"))
         for name, expected in (("github", "https://github.com/rust-lang/rust"),
                                ("pypi", "https://pypi.org/project/requests/"),
+                               ("sponsors", "https://pypi.org/sponsors/"),
                                ("crates", "https://crates.io/")):
             calls = []
 

@@ -11,6 +11,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Symbol {
     Native(Icon),
+    Donation,
     Mail,
     Menu,
     Warning,
@@ -25,6 +26,23 @@ impl Symbol {
         };
         match self {
             Self::Native(icon) => ui.icon(icon, r, ink),
+            Self::Donation => {
+                // A coin over a slot, kept inside the text run even at
+                // small sizes. No dependency on a downloaded web font.
+                let coin = Rect::new(r.x + 0.21 * r.w, r.y + 0.06 * r.h, 0.58 * r.w, 0.58 * r.h);
+                ui.p.stroke_rect(coin, 0.29 * r.w, stroke, ink);
+                line(ui, &[point(0.50, 0.23), point(0.50, 0.46)]);
+                line(ui, &[point(0.39, 0.34), point(0.61, 0.34)]);
+                line(
+                    ui,
+                    &[
+                        point(0.12, 0.72),
+                        point(0.12, 0.89),
+                        point(0.88, 0.89),
+                        point(0.88, 0.72),
+                    ],
+                );
+            }
             Self::Mail => {
                 ui.p.stroke_rect(r.inset_xy(0.06 * r.w, 0.17 * r.h), 0.09 * r.w, stroke, ink);
                 line(

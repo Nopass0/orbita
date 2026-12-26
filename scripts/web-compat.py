@@ -23,9 +23,10 @@ TARGETS = {
     "twitch": ("www.twitch.tv", "m.twitch.tv", "static.twitchcdn.net"),
     "github": ("github.com", "github.com", "github.githubassets.com"),
     "pypi": ("pypi.org", "pypi.org"),
+    "sponsors": ("pypi.org", "pypi.org"),
     "crates": ("crates.io", "crates.io"),
 }
-ENTRY = {"github": "/rust-lang/rust", "pypi": "/project/requests/"}
+ENTRY = {"github": "/rust-lang/rust", "pypi": "/project/requests/", "sponsors": "/sponsors/"}
 # Retain the original media pair. An unavailable host never gets a fallback.
 PAIRS = {"both": ("youtube", "twitch"), "developer": ("github", "pypi", "crates")}
 TEST = "apps::browser::integration::compat::static_replay"

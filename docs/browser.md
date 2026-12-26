@@ -1438,6 +1438,8 @@ cargo test --locked -p orbita-ui --lib -- browser gfx::bitmap::svg
 YouTube или Twitch. Для страниц разработчиков доступны профили
 `github` (проект rust-lang/rust), `pypi` (библиотека requests) и `crates`.
 `developer` проверяет все три страницы с заголовками ПК и телефона.
+Отдельный профиль `sponsors` проверяет сетку спонсоров PyPI с
+`repeat(auto-fill, minmax(300px, 1fr))` и процентной шириной на телефоне.
 Проверка передаёт только служебные заголовки,
 разрешает до четырёх подключённых CSS с подходящим MIME и проверяет
 CORS для другого источника. Она не выполняет сценарии, не следует
@@ -1453,6 +1455,7 @@ python3 -B scripts/web-compat.py
 python3 -B scripts/web-compat.py --fixture grid --samples 13 --paint target/browser-grid
 python3 -B scripts/web-compat.py --public both
 python3 -B scripts/web-compat.py --public developer
+python3 -B scripts/web-compat.py --public sponsors --samples 5
 python3 -B scripts/web-compat.py --public pypi --paint target/browser-views
 python3 -B scripts/web-compat.py --public pypi --language en --paint target/browser-views
 ```

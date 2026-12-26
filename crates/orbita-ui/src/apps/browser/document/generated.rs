@@ -108,6 +108,7 @@ fn pictogram(text: &str) -> Option<super::super::layout::symbols::Symbol> {
         0xf0e0 => return Some(Symbol::Mail),
         0xf0c9 => return Some(Symbol::Menu),
         0xf071 => return Some(Symbol::Warning),
+        0xf4b9 => return Some(Symbol::Donation),
         0xf002 => ISearch,
         0xf004 => IHeart,
         0xf005 => IStar,
@@ -271,6 +272,21 @@ mod tests {
         assert_eq!(d.spans[1].content, "Search");
         assert!(d.spans[1].break_before.is_none());
         assert_eq!(d.spans[2].style.symbol, None);
+    }
+
+    #[test]
+    fn donation_symbol_is_scoped_to_the_icon_font() {
+        use crate::apps::browser::layout::symbols::Symbol;
+        let doc = Document::html(
+            r#"<style>i{font-family:'Font Awesome 7 Free'}
+          i,b{--coin:'\f4b9'} i:before,b:before{content:var(--coin)}
+          </style><p><i></i>Donate</p><b></b>"#,
+            true,
+        )
+        .unwrap();
+        assert_eq!(doc.spans[0].style.symbol, Some(Symbol::Donation));
+        assert_eq!(doc.spans[1].content, "Donate");
+        assert_eq!(doc.spans[2].style.symbol, None);
     }
 
     #[test]
