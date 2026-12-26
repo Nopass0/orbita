@@ -1,7 +1,7 @@
 """Navigation reports must keep proxy and site status codes distinct."""
 from unittest import TestCase, main
 
-from web_origins import HOSTS, WATCH, address_keys, diagnostics, observe, plan
+from web_origins import HOSTS, WATCH, address_keys, diagnostics, observe, plan, settlement, wait_for_sample
 
 
 START = "web-online: start 8 site.test\n"
@@ -17,6 +17,54 @@ class OriginTests(TestCase):
             self.assertEqual(tw[1:], ("/nasa", "channel") if watch else ("/", "home"))
         with self.assertRaises(ValueError):
             plan("untrusted", True)
+
+    def test_document_then_script_are_timed_independently(self):
+        report = {"ticket": 8, "result": "html"}
+        before = ("web-online: scripts 5000 1 published 0\n"
+                  "web-online: page 5100 1 idle 1 1 1 1 0 0 0 0\n"
+                  "web-online: timing 8 start 10000 0\n"
+                  "web-online: timing 8 transfer 12000 500\n"
+                  "web-online: done 8 200 500 site.test text/html\n")
+        self.assertIsNone(settlement(report, diagnostics(before, 8)))
+        document = before + "web-online: page 15900 2 document 433 12 5 14 0 0 0 0\n"
+        early = diagnostics(document, 8)
+        self.assertEqual(early["document_sample"]["since_request_ms"], 5.9)
+        self.assertEqual(early["document_sample"]["sheets"], 5)
+        self.assertNotIn("script_sample", early)
+        self.assertIsNone(settlement(report, early))
+        final = (document + "web-online: scripts 23500 2 published 0\n"
+                 "web-online: page 24000 2 busy 534 127 5 15 0 0 0 0\n")
+        sample = diagnostics(final, 8)
+        self.assertEqual(settlement(report, sample), "published")
+        self.assertEqual(sample["script_sample"]["since_request_ms"], 13.5)
+        self.assertEqual(sample["page_sample"]["since_request_ms"], 14)
+        self.assertIsNone(settlement(report, diagnostics(final.replace("23500 2", "23500 1"), 8)))
+        self.assertEqual(settlement(report, diagnostics(final.replace("published 0", "published 3"), 8)),
+                         "published_with_errors")
+        self.assertEqual(settlement(report, diagnostics(final.replace("2 busy", "2 timeout"), 8)),
+                         "document_failed")
+        self.assertEqual(settlement(report, diagnostics(final.replace("published", "failed"), 8)),
+                         "script_failed")
+
+    def test_settle_reports_absence_of_a_result_and_preserves_http_refusals(self):
+        from unittest.mock import Mock, patch
+        serial = Mock()
+        serial.read_text.return_value = (
+            "UEFI entry reached\nweb-online: timing 8 start 10000 0\n"
+            "web-online: done 8 429 51 site.test text/html\n")
+        denied = dict(result="http_response", status=429, ticket=8)
+        with patch("web_origins.time.sleep", side_effect=AssertionError):
+            wait_for_sample(serial, 0, denied, 45)
+        self.assertEqual(denied["status"], 429)
+        self.assertEqual(denied["settle"]["status"], "not_html")
+        self.assertEqual(serial.read_text.call_count, 1)
+        serial.read_text.return_value = serial.read_text.return_value.replace("429", "200")
+        empty = dict(result="html", ticket=8)
+        with patch("web_origins.time.monotonic", side_effect=[0, 7]):
+            wait_for_sample(serial, 0, empty, 6)
+        self.assertEqual(empty["settle"]["status"], "timeout")
+        self.assertEqual(empty["sample"]["replies"], 1)
+        self.assertNotIn("site.test", repr(empty))
 
     def test_guest_sample_contains_only_bounded_diagnostic_fields(self):
         report = diagnostics(START + "web-online: error 8 private-value\n"

@@ -818,8 +818,19 @@ impl Tab {
 
     #[cfg(feature = "web-timing")]
     fn trace_page(&mut self, sys: &dyn SystemPort, work: bool) {
-        if self.session.fault.is_none() && (!self.session.enabled || self.session.starting()) {
-            return;
+        if self.session.fault.is_none() {
+            if !self.session.enabled {
+                return;
+            }
+            // Publish the styled document once, even when parsing a large
+            // script takes longer than the observation window. This is not
+            // a successful JS completion or proof of a rendered frame.
+            if self.session.starting()
+                && (self.resources.waiting_for_styles()
+                    || self.trace.is_some_and(|(doc, ..)| doc == self.epoch))
+            {
+                return;
+            }
         }
         let state = match self.session.fault {
             Some(script::Fault::Entropy) => "entropy",
@@ -827,6 +838,7 @@ impl Tab {
             Some(script::Fault::Timeout) => "timeout",
             Some(script::Fault::Message) => "message",
             Some(script::Fault::Engine) => "engine",
+            None if self.session.starting() => "document",
             None if self.resources.busy() => "network",
             None if work => "busy",
             None => "idle",

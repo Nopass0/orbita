@@ -4,7 +4,7 @@ import json
 import re
 import time
 
-from web_timings import SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
+from web_timings import REPLY, SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
 
 
 HOSTS = ("www.youtube.com", "www.twitch.tv")
@@ -75,6 +75,10 @@ def diagnostics(log, navigation=None):
     """Report only aggregate counters and numeric states from this navigation."""
     calls = timings(log)
     start = calls.get(navigation, {}).get("start_us")
+    if navigation is not None:
+        marker = next((m for m in REPLY.finditer(log) if int(m[1]) == navigation), None)
+        if marker:
+            log = log[marker.end():]
     # The snapshot is taken after page transfer. It can contain a poster or
     # preview. Even moving samples cannot prove that a given title played.
     view = presentation(log, start)
@@ -94,12 +98,62 @@ def diagnostics(log, navigation=None):
     if profiles := script_profiles(log):
         result["script_cost"] = profiles[-1]
     if rows:
+        for row in reversed(rows):
+            if row["state"] == "document" and row["document"] == rows[-1]["document"]:
+                result["document_sample"] = row
+                break
         result["page_sample"] = rows[-1]
         for doc, data in reversed(ASSETS.findall(log)):
             if int(doc) == rows[-1]["document"]:
                 result["assets"] = dict(zip(ASSET_FIELDS, map(int, data.split())))
                 break
     return result
+
+
+def settlement(report, sample):
+    """Completion of the first JS batch, independently of transfer status.
+
+    A numeric document snapshot may precede script publication. Never treat
+    receipt of a 2xx, stylesheet or empty initial DOM as a successful script.
+    """
+    if report["result"] != "html":
+        return "not_html"
+    page = sample.get("page_sample")
+    script = sample.get("script_sample")
+    doc = sample.get("document_sample")
+    if not page or (doc and page["document"] != doc["document"]):
+        return None
+    if page["state"] in {"timeout", "capacity", "message", "engine", "entropy"}:
+        return "document_failed"
+    if not script or page["document"] != script["document"] or page["state"] == "document":
+        return None
+    if script["status"] == "failed":
+        return "script_failed"
+    if script["errors"] or page["errors"]:
+        return "published_with_errors"
+    return "published"
+
+
+def wait_for_sample(serial, offset, report, seconds):
+    # The previous navigation's JS may have still been active during address
+    # entry. Only use rows logged after this top-level HTML response.
+    started = time.monotonic()
+    while True:
+        whole = serial.read_text(errors="replace")
+        if "PANIC:" in whole or "Exception Type" in whole or whole.count("UEFI entry reached") != 1:
+            raise RuntimeError("guest stopped during document observation")
+        sample = diagnostics(whole[offset:], report.get("ticket"))
+        status = settlement(report, sample)
+        elapsed = time.monotonic() - started
+        if status or elapsed >= seconds:
+            report["sample"] = sample
+            report["settle"] = {
+                "status": status or ("timeout" if seconds else "not_requested"),
+                "limit_s": seconds,
+                "observed_ms": round(elapsed * 1000, 2),
+            }
+            return
+        time.sleep(min(.12, seconds - elapsed))
 
 
 def address_keys(host, path):
@@ -178,14 +232,17 @@ def probe(qmp, out, root, verifier, args, open_browser):
         reports.append(report)
         # Keep the transfer result even if the compositor stalls on the page.
         (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
+        if args.settle_seconds:
+            wait_for_sample(serial, len(before), report, args.settle_seconds)
+            (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
         name = host.split(".")[1]
         if handset:
             handset.settle(2)
             handset.frame(f"online-{name}")
         else:
             capture(name)
-        report["sample"] = diagnostics(serial.read_text(errors="replace")[len(before):],
-                                       report.get("ticket"))
+        if not args.settle_seconds:
+            wait_for_sample(serial, len(before), report, 0)
         # No arbitrary guest errors, paths, headers, keys or response bodies.
         print("BROWSER_ONLINE_ORIGIN", json.dumps(report, sort_keys=True), flush=True)
         (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")

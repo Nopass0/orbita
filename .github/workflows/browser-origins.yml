@@ -46,7 +46,7 @@ jobs:
           cd scripts
           python3 -B -m unittest test_web_origins test_web_timings
       - name: Check cold navigations and transitions on the default guest network
-        timeout-minutes: 22
+        timeout-minutes: 26
         run: |
           failed=0
           for mode in origins watch-pages; do
@@ -56,7 +56,7 @@ jobs:
                 echo "Skipping repeated navigation after rate limit"
                 continue
               fi
-              timeout 205s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 \
+              timeout 245s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 --settle-seconds 35 \
                 --origin-site "$site" --out "target/public/$mode-$site" || failed=1
             done
           done

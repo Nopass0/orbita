@@ -63,7 +63,7 @@ VIDEO = re.compile(r"web-online: video (\d+) (\d+) (\d+) (\d+) (\d+)")
 
 
 PAGE = re.compile(
-    r"web-online: page (\d+) (\d+) (network|busy|idle|entropy|capacity|timeout|message|engine)"
+    r"web-online: page (\d+) (\d+) (document|network|busy|idle|entropy|capacity|timeout|message|engine)"
     r" (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) (\d+)(?=\s|$)")
 
 

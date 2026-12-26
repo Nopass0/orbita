@@ -432,6 +432,8 @@ def main():
     p.add_argument("--ca", type=Path, help="additional PEM issuer only for this temporary proxy guest")
     p.add_argument("--domain", action="append", default=[], help="additional public proxy destination")
     p.add_argument("--seconds", type=int, default=90)
+    p.add_argument("--settle-seconds", type=int, default=0,
+                   help="additional seconds to observe an origin's initial JS result (0-90)")
     p.add_argument("--context", action="store_true",
                    help="open and dismiss the PyPI link menu with a right click or a phone hold")
     p.add_argument("--actions", action="store_true",
@@ -455,6 +457,10 @@ def main():
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
+    if not 0 <= args.settle_seconds <= 90:
+        p.error("--settle-seconds must be between 0 and 90")
+    if args.settle_seconds and not (args.origins or args.watch_pages):
+        p.error("--settle-seconds requires --origins or --watch-pages")
     if args.origin_site != "both" and not (args.origins or args.watch_pages):
         p.error("--origin-site requires --origins or --watch-pages")
     if args.origins or args.watch_pages:
