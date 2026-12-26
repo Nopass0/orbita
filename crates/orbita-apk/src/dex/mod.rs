@@ -214,6 +214,7 @@ pub(super) enum Call {
     SetDragListener,
     Drop(DropOp),
     BaseCreate,
+    BaseConfiguration,
     SetContent,
     Inflate,
     FindView,
@@ -431,6 +432,8 @@ pub(super) struct Screen {
     pub key_handlers: [Option<usize>; 2],
     pub permission_result: Option<usize>,
     pub activity_result: Option<usize>,
+    pub configuration: Option<usize>,
+    pub changes: u32,
 }
 
 struct Ref {
@@ -622,6 +625,9 @@ impl Target {
                 "(Landroid/view/View$OnDragListener;)V",
             ) => (SetDragListener, false),
             (ACTIVITY | LIST_ACTIVITY, "onCreate", BUNDLE) => (BaseCreate, false),
+            (ACTIVITY | LIST_ACTIVITY, "onConfigurationChanged", display::CALLBACK) => {
+                (BaseConfiguration, false)
+            }
             (
                 TEXT | BUTTON | EDIT | CHECKBOX | SWITCH | SEEK | LAYOUT,
                 "<init>",

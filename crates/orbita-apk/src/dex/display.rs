@@ -1,6 +1,7 @@
 //! Exact read-only descriptors for window-local resource configuration.
 use super::*;
 
+pub(super) const CALLBACK: &str = "(Landroid/content/res/Configuration;)V";
 const METRICS: &str = "Landroid/util/DisplayMetrics;";
 const CONFIG: &str = "Landroid/content/res/Configuration;";
 const LOCALE: &str = "Ljava/util/Locale;";

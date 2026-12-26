@@ -30,6 +30,28 @@ impl Viewport {
         })
     }
 
+    // Android ActivityInfo.CONFIG_* values. The profile only tracks
+    // configuration data which is actually exposed through Resources.
+    fn changes(self, previous: Self) -> u32 {
+        let mut changed = 0;
+        if self.dp != previous.dp {
+            changed |= 0x0400;
+        }
+        if self.dp[0].min(self.dp[1]) != previous.dp[0].min(previous.dp[1]) {
+            changed |= 0x0800;
+        }
+        if (self.dp[0] > self.dp[1]) != (previous.dp[0] > previous.dp[1]) {
+            changed |= 0x0080;
+        }
+        if self.density != previous.density {
+            changed |= 0x1000;
+        }
+        if self.dark != previous.dark {
+            changed |= 0x0200;
+        }
+        changed
+    }
+
     pub(super) fn read(self, actor: Value, member: Attribute) -> Result<Value> {
         use Attribute::*;
         use Value::{Configuration, Metrics};
@@ -77,6 +99,60 @@ impl Activity {
     /// Publish live metrics for subsequent callbacks without running any code.
     pub fn set_viewport(&mut self, viewport: Option<Viewport>) {
         self.program.viewport = viewport;
+        if let Some(current) = viewport {
+            let before = self.state.configured.unwrap_or(current);
+            let changes = current.changes(before);
+            if changes == 0 || changes & !self.state.screen.changes != 0 {
+                // Automatic recreation is outside this profile. If a change
+                // was not declared, keep queries current but skip the callback.
+                self.state.configured = Some(current);
+            }
+        }
+    }
+
+    /// Last measured content size that still needs an explicitly declared
+    /// Activity callback. No DEX runs during measurement or layout.
+    pub fn configuration_target(&self) -> Option<Viewport> {
+        let current = self.program.viewport?;
+        let changes = current.changes(self.state.configured?);
+        (!self.closed
+            && self.state.screen.configuration.is_some()
+            && changes != 0
+            && changes & !self.state.screen.changes == 0
+            && self.state.pending.is_none()
+            && self.camera_request().is_none()
+            && self.web_request().is_none()
+            && self.media_request().is_none())
+        .then_some(current)
+    }
+
+    /// Deliver one foreground-only callback after the shell checks that the
+    /// package is still installed. A resize is never a camera or file grant.
+    pub fn configuration_changed(&mut self) -> Result<bool> {
+        let Some(target) = self.configuration_target() else {
+            return Ok(false);
+        };
+        let mut state = self.state.clone();
+        let callback = state.screen.configuration.ok_or(Bad)?;
+        let frame = Frame::new(
+            &self.program,
+            callback,
+            &[Value::This, Value::Configuration],
+        )?;
+        let mut budget = Budget::new(&state)?;
+        budget.configuration = Some(false);
+        let reply = state.run(&self.program, frame, &mut budget)?;
+        if reply.is_some()
+            || budget.configuration != Some(true)
+            || state.pending.is_some()
+            || state.camera.pending.is_some()
+            || state.media.is_some()
+        {
+            return Err(Bad);
+        }
+        state.configured = Some(target);
+        self.publish(state)?;
+        Ok(true)
     }
 }
 
@@ -203,6 +279,44 @@ mod tests {
             let app = package.launch().unwrap();
             assert_eq!(app.views()[0].text.lines().last(), Some(expected));
         }
+    }
+
+    #[test]
+    fn display_changes_are_declarative_coalesced_and_bound_to_this_activity() {
+        let apk = include_bytes!("../../tests/viewport/Viewport.apk");
+        let mut package = crate::Package::inspect(apk.to_vec())
+            .unwrap()
+            .with_language("ru");
+        assert_eq!(package.info().activity_changes, &[0x0e80]);
+        let portrait = Viewport::from_window(420., 910., 1., true);
+        let landscape = Viewport::from_window(910., 420., 1., true);
+        let light = Viewport::from_window(420., 910., 1., false);
+        package.set_viewport(portrait);
+        let mut app = package.launch().unwrap();
+        let text = app.views()[0].text.clone();
+        assert!(!app.configuration_changed().unwrap());
+        app.set_viewport(landscape);
+        assert_eq!(app.configuration_target(), landscape);
+        app.set_viewport(portrait);
+        assert!(!app.configuration_changed().unwrap());
+        app.set_viewport(landscape);
+        assert_eq!(app.views()[0].text, text);
+        assert!(app.configuration_changed().unwrap());
+        assert!(app.views()[0].text.contains("Landscape · Dark"));
+        assert!(!app.configuration_changed().unwrap());
+
+        // A declaration limited to uiMode cannot receive a simultaneous
+        // rotation. The subsequent isolated appearance change is eligible.
+        app.state.screen.changes = 0x0200;
+        app.set_viewport(portrait);
+        assert_eq!(app.configuration_target(), None);
+        assert!(!app.configuration_changed().unwrap());
+        app.set_viewport(light);
+        assert!(app.configuration_changed().unwrap());
+        assert!(app.views()[0].text.contains("Portrait · Light"));
+        app.state.screen.changes = 0;
+        app.set_viewport(portrait);
+        assert!(!app.configuration_changed().unwrap());
     }
 
     #[test]

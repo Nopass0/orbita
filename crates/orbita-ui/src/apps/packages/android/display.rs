@@ -26,4 +26,57 @@ impl Android {
             _ => {}
         }
     }
+
+    /// Observe the final stable geometry instead of invoking an application
+    /// while the compositor is still interpolating or a pointer is held.
+    pub(super) fn notify_configuration(&mut self, cx: &mut AppCx) -> Result<(), Error> {
+        let Page::Running {
+            activity, editors, ..
+        } = &mut self.page
+        else {
+            return Ok(());
+        };
+        let Some(target) = activity.configuration_target() else {
+            editors.display_pending = None;
+            return Ok(());
+        };
+        let now = cx.ui.now;
+        if !cx.focused
+            || !now.is_finite()
+            || self.web.is_some()
+            || self.link.is_some()
+            || self.offer.is_some()
+            || self.web_prompt.is_some()
+            || cx.ui.active.is_some()
+            || cx.ui.input.buttons.0 != 0
+            || cx.ui.left_released()
+        {
+            editors.display_pending = None;
+            return Ok(());
+        }
+        let since = match editors.display_pending {
+            Some((value, since)) if value == target && since <= now => since,
+            _ => {
+                editors.display_pending = Some((target, now));
+                now
+            }
+        };
+        if now - since < 0.08 || now < self.armed_at {
+            cx.ui.anims.mark_active();
+            return Ok(());
+        }
+        editors.display_pending = None;
+        if self
+            .receiver
+            .as_ref()
+            .and_then(|r| r.current_id(cx.sys))
+            .is_none()
+        {
+            return Err(Error::Changed);
+        }
+        if activity.configuration_changed()? && activity.needs_save() {
+            cx.sys.android_save(activity)?;
+        }
+        Ok(())
+    }
 }

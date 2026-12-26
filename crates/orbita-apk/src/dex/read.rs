@@ -166,13 +166,14 @@ struct Tables<'a> {
 impl Program {
     #[cfg(test)]
     pub(crate) fn parse(files: &[Vec<u8>], launcher: &str, activities: &[String]) -> Result<Self> {
-        Self::parse_package(files, launcher, activities, "")
+        Self::parse_package(files, launcher, activities, &[], "")
     }
 
     pub(crate) fn parse_package(
         files: &[Vec<u8>],
         launcher: &str,
         activities: &[String],
+        changes: &[u32],
         package: &str,
     ) -> Result<Self> {
         if !(1..=crate::DEX_NAMES.len()).contains(&files.len()) {
@@ -220,6 +221,20 @@ impl Program {
         }
         if out.entry == usize::MAX {
             return Err(Error::Launcher);
+        }
+        // Bind to each resolved class. An alias or another class with a
+        // handler cannot lend its configChanges declaration to this screen.
+        for (&descriptor, &id) in &links.screens {
+            let screen = out.screens.get_mut(&id).ok_or(Bad)?;
+            if screen.configuration.is_some() {
+                let name = descriptor
+                    .strip_prefix('L')
+                    .and_then(|s| s.strip_suffix(';'))
+                    .ok_or(Bad)?
+                    .replace('/', ".");
+                let slot = activities.iter().position(|a| a == &name).ok_or(Bad)?;
+                screen.changes = changes.get(slot).copied().unwrap_or(0);
+            }
         }
         drop(links);
         out.strings.reserve_exact(string_base);
@@ -472,7 +487,10 @@ impl<'a> Tables<'a> {
             let key_callback = handler.is_some()
                 && matches!(name, "onKeyDown" | "onKeyUp")
                 && proto.descriptor == keys::CALLBACK;
-            if key_callback && body.access & 7 != 1 {
+            let config_callback = handler.is_some()
+                && name == "onConfigurationChanged"
+                && proto.descriptor == display::CALLBACK;
+            if (key_callback || config_callback) && body.access & 7 != 1 {
                 return Err(Error::Framework);
             }
             let camera_callback = handler.is_some()
@@ -487,6 +505,7 @@ impl<'a> Tables<'a> {
             let special = handler.and_then(|h| match (name, proto.descriptor.as_str()) {
                 ("<init>", "()V") => Some(&mut h.init),
                 ("onCreate", BUNDLE) => Some(&mut h.create),
+                ("onConfigurationChanged", display::CALLBACK) => Some(&mut h.configuration),
                 ("onKeyDown", keys::CALLBACK) => Some(&mut h.key_handlers[0]),
                 ("onKeyUp", keys::CALLBACK) => Some(&mut h.key_handlers[1]),
                 ("onRequestPermissionsResult", camera::PERMISSIONS) => {
@@ -528,6 +547,7 @@ impl<'a> Tables<'a> {
                 // A DEX invoke cannot manufacture a result or file grant.
                 call: if static_literals
                     || key_callback
+                    || config_callback
                     || camera_callback
                     || [chrome.alert, chrome.chooser, activity_result].contains(&Some(i))
                 {

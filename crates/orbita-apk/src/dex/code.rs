@@ -322,6 +322,7 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     if info.call == Call::Initializer
+                        || (info.call == Call::BaseConfiguration && !matches!(code, 0x6f | 0x75))
                         || argc > 5
                         || argc != info.argc
                         || (!array && argc > self.outs)

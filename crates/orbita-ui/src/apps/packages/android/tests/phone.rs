@@ -691,3 +691,67 @@ fn android_display_uses_the_activity_surface_scale_and_theme_on_both_shells() {
         "416 × 177 px\n416 × 177 dp\n160 dpi\n48 dp = 48 px\nLandscape · Light\nru"
     );
 }
+
+#[test]
+fn android_display_callback_coalesces_resize_and_rechecks_focus_and_installation() {
+    let src = "/home/user/viewport.apk";
+    let apk = include_bytes!("../../../../../../orbita-apk/tests/viewport/Viewport.apk");
+    let mut desktop = setup();
+    desktop.sys.write_file(src, apk).unwrap();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut desktop, &mut requests);
+    let mut app = Android::default();
+    assert!(app.route(src, cx.sys));
+    app.poll(&mut cx);
+    cx.ui.p.scale = 1.;
+    cx.ui.theme.mode = crate::tokens::ThemeMode::Dark;
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        app.sync_display(&cx, Rect::new(0., 0., 330., 480.));
+        app.event(&mut cx, Event::Confirm);
+    }
+    let label = |app: &Android| {
+        let Page::Running { activity, .. } = &app.page else {
+            panic!()
+        };
+        activity.views()[0].text.clone()
+    };
+    let before = label(&app);
+    cx.ui.now += 1.;
+    for h in [440., 424., 317., 290., 244.] {
+        cx.ui.now += 0.035;
+        app.sync_display(&cx, Rect::new(0., 0., 415., h));
+        app.notify_configuration(&mut cx).unwrap();
+        assert_eq!(label(&app), before);
+    }
+    cx.focused = false;
+    cx.ui.now += 0.3;
+    app.notify_configuration(&mut cx).unwrap();
+    assert_eq!(label(&app), before);
+    cx.focused = true;
+    app.notify_configuration(&mut cx).unwrap();
+    assert_eq!(label(&app), before);
+    cx.ui.now += 0.1;
+    app.notify_configuration(&mut cx).unwrap();
+    let after = label(&app);
+    assert_eq!(
+        after,
+        "401 × 202 px\n401 × 202 dp\n160 dpi\n48 dp = 48 px\nLandscape · Dark\nru"
+    );
+    cx.ui.theme.mode = crate::tokens::ThemeMode::Light;
+    app.sync_display(&cx, Rect::new(0., 0., 415., 244.));
+    app.notify_configuration(&mut cx).unwrap();
+    cx.ui.now += 0.1;
+    app.notify_configuration(&mut cx).unwrap();
+    let light = label(&app);
+    assert_eq!(light, after.replace("Dark", "Light"));
+
+    app.sync_display(&cx, Rect::new(0., 0., 330., 480.));
+    app.notify_configuration(&mut cx).unwrap();
+    cx.sys
+        .write_file("/home/user/Android/dev.orbita.viewport.apk", b"changed")
+        .unwrap();
+    cx.ui.now += 0.2;
+    assert_eq!(app.notify_configuration(&mut cx), Err(Error::Changed));
+    assert_eq!(label(&app), light);
+}

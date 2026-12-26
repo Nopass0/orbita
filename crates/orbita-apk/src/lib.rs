@@ -266,6 +266,9 @@ pub struct Info {
     /// Enabled Activity classes in the same manifest. Non-exported classes
     /// can be reached only by explicit intents within the originating APK.
     pub activities: Vec<String>,
+    /// Android configChanges masks in the same order as enabled activities.
+    /// A missing or unresolved declaration does not grant callback delivery.
+    pub activity_changes: Vec<u32>,
     /// Declarative manifest requirements outside the Activity runtime.
     /// Each component kind comes from a fixed allowlist of framework names.
     pub components: Vec<(&'static str, String)>,
@@ -412,7 +415,13 @@ impl Info {
             remaining -= bytes.len();
             files.push(bytes);
         }
-        let mut program = dex::Program::parse_package(&files, class, &self.activities, &self.id)?;
+        let mut program = dex::Program::parse_package(
+            &files,
+            class,
+            &self.activities,
+            &self.activity_changes,
+            &self.id,
+        )?;
         program.install_declared = self
             .permissions
             .iter()

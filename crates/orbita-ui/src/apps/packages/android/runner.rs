@@ -24,6 +24,7 @@ fn em_width(ems: u8, size: f32, padding: [u16; 4], cell_limit: f32) -> f32 {
 pub(super) struct Editors {
     feedback: feedback::Feedback,
     captions: paragraphs::Cache,
+    pub(super) display_pending: Option<(orbita_apk::Viewport, f64)>,
     fields: Vec<(usize, TextEdit)>,
     rejected_until: f64,
     previous: Option<(u64, f32)>,

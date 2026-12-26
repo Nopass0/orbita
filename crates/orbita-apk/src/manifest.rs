@@ -168,6 +168,8 @@ impl Visitor for Context {
                         return Err(Error::Limit);
                     }
                     info.activities.push(class.clone());
+                    info.activity_changes
+                        .push(attrs.number("configChanges").unwrap_or(0));
                     if !can_launch {
                         return Ok(());
                     }

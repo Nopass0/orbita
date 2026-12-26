@@ -490,6 +490,7 @@ struct State {
     media: Option<MediaRequest>,
     media_view: Option<usize>,
     screen: crate::dex::Screen,
+    configured: Option<Viewport>,
     intent: intents::Intent,
     pending: Option<intents::Action>,
     preferences: Preferences,
@@ -514,6 +515,7 @@ struct Budget {
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
     gesture: bool,
+    configuration: Option<bool>,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Draft>>,
     uris: Vec<Arc<str>>,
@@ -537,6 +539,7 @@ impl Budget {
             adapters: Vec::new(),
             watching: false,
             gesture: false,
+            configuration: None,
             editors: Vec::new(),
             intents: Vec::new(),
             uris: Vec::new(),
@@ -1373,6 +1376,15 @@ impl State {
                         }
                         Call::Catalog(op) => {
                             frame.result = Some(self.catalog_call(p, op, params, budget)?);
+                            None
+                        }
+                        Call::BaseConfiguration => {
+                            if !matches!(params, [Value::This, Value::Configuration])
+                                || budget.configuration != Some(false)
+                            {
+                                return Err(Bad);
+                            }
+                            budget.configuration = Some(true);
                             None
                         }
                         Call::Display(op) => {

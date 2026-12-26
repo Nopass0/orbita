@@ -238,6 +238,7 @@ impl State {
             media: None,
             media_view: None,
             keys: Default::default(),
+            configured: p.viewport,
             screen,
             intent,
             pending: None,

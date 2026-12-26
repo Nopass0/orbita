@@ -837,6 +837,9 @@ impl Android {
         if self.web_consent(cx, body) {
             return Frame::Rendered;
         }
+        if let Err(error) = self.notify_configuration(cx) {
+            self.set(Page::Failed(error));
+        }
         let was_visible = !matches!(self.page, Page::Hidden);
         let tab = match self.page {
             Page::Catalog(_) => 1,
