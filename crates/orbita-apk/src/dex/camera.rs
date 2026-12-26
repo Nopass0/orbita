@@ -11,7 +11,6 @@ pub(crate) enum CameraOp {
     Check,
     Names,
     Request,
-    Start,
     Extras,
     Get,
     Extra,
@@ -30,11 +29,6 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
             Check
         }
         (_, "requestPermissions", "([Ljava/lang/String;I)V") if own || owner == ACTIVITY => Request,
-        (_, "startActivityForResult", "(Landroid/content/Intent;I)V")
-            if own || owner == ACTIVITY =>
-        {
-            Start
-        }
         (intents::INTENT, "getExtras", "()Landroid/os/Bundle;") => Extras,
         ("Landroid/os/Bundle;", "get", "(Ljava/lang/String;)Ljava/lang/Object;")
         | ("Landroid/os/Bundle;", "getParcelable", "(Ljava/lang/String;)Landroid/os/Parcelable;") => {

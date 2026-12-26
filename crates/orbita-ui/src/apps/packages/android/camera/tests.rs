@@ -117,6 +117,27 @@ fn camera_requires_explicit_separate_consent_and_displays_the_confirmed_pixels()
 }
 
 #[test]
+fn identical_sensor_frames_reuse_the_live_preview_only_until_shutter() {
+    exercise(Some(jpeg()), |app, cx| {
+        tap(app, cx, true);
+        let dialog = app.camera.dialog.as_ref().unwrap();
+        let initial = Arc::clone(&dialog.preview.as_ref().unwrap().1);
+        let expiry = dialog.deadline;
+        for _ in 0..8 {
+            draw(app, cx, 0.9, 350., false);
+        }
+        let latest = app.camera.dialog.as_ref().unwrap();
+        assert!(latest.deadline > expiry);
+        assert!(Arc::ptr_eq(&initial, &latest.preview.as_ref().unwrap().1));
+        assert!(latest.job.is_none() && latest.last_jpeg.is_some());
+        tap(app, cx, true);
+        let frozen = app.camera.dialog.as_ref().unwrap();
+        assert!(frozen.last_jpeg.is_none());
+        assert!(!Arc::ptr_eq(&initial, &frozen.preview.as_ref().unwrap().1));
+    });
+}
+
+#[test]
 fn camera_denial_policy_change_and_sensor_errors_never_return_an_image() {
     for input in [None, Some(alloc::vec![0, 1, 2])] {
         exercise(input, |app, cx| {

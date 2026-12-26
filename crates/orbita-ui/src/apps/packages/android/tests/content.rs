@@ -1,0 +1,123 @@
+use super::*;
+use crate::input::MouseButtons;
+
+const APK: &[u8] = include_bytes!("../../../../../../orbita-apk/tests/attach/Attachment.apk");
+const PNG: &[u8] = include_bytes!("../../../../../../orbita-apk/tests/counter/alias.png");
+const AVI: &[u8] = include_bytes!("../../../video/spiral.avi");
+const SOURCE_APK: &str = "/home/user/Загрузки/Attachment.apk";
+const IMAGE: &str = "/home/user/Изображения/00-test.png";
+const MOVIE: &str = "/home/user/Загрузки/00-test.avi";
+
+fn open(cx: &mut AppCx) -> Packages {
+    for (path, bytes) in [(SOURCE_APK, APK), (IMAGE, PNG), (MOVIE, AVI)] {
+        cx.sys.write_file(path, bytes).unwrap();
+    }
+    let mut p = Packages::new(Some(SOURCE_APK), cx.sys);
+    p.android.poll(cx);
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        p.android.event(cx, Event::Confirm);
+    }
+    assert!(matches!(p.android.page, Page::Running { .. }));
+    p
+}
+
+fn frame(app: &mut Android, cx: &mut AppCx, down: bool) {
+    cx.ui.begin(&FrameInput {
+        width: 480,
+        height: 880,
+        time: cx.ui.now + 0.25,
+        scale: 1.,
+        mouse: Some(Vec2::new(190., 183.)),
+        buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+        ..Default::default()
+    });
+    app.ui(cx, Rect::new(0., 0., 480., 880.), false);
+    cx.ui.end();
+}
+
+fn running(app: &Android) -> &Activity {
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    activity
+}
+
+fn offer(app: &mut Android, cx: &mut AppCx, video: bool) {
+    cx.ui.now += 1.;
+    app.event(cx, Event::Click(if video { 3 } else { 2 }));
+    assert_eq!(
+        running(app).media_request().unwrap().mime(),
+        if video { "video/*" } else { "image/*" }
+    );
+    for _ in 0..7 {
+        frame(app, cx, false);
+    }
+    assert!(app.picker.is_some());
+    frame(app, cx, true);
+    frame(app, cx, false);
+    assert!(app.picker.is_none() && app.offer.is_some());
+    frame(app, cx, false);
+    // This is also where a trailing click during the transition would land.
+    app.resolve_drop(cx, true);
+    assert!(app.offer.is_some());
+    cx.ui.now += 1.;
+}
+
+#[test]
+fn native_picker_filters_by_mime_and_only_sends_after_second_confirmation() {
+    let mut d = setup();
+    let mut req = Vec::new();
+    let mut cx = context(&mut d, &mut req);
+    let mut p = open(&mut cx);
+    let app = &mut p.android;
+    offer(app, &mut cx, false);
+    assert!(running(app).views()[1].text.is_empty());
+    app.resolve_drop(&mut cx, true);
+    assert!(app.offer.is_none());
+    assert!(running(app).views()[0].text.starts_with("image/png"));
+    assert!(running(app).views()[1].text.ends_with("137 · 80 · 78 · 71"));
+    offer(app, &mut cx, true);
+    for _ in 0..2 {
+        app.resolve_drop(&mut cx, true);
+        assert!(app.offer.is_some());
+        assert!(running(app).views()[1].text.ends_with("137 · 80 · 78 · 71"));
+    }
+    app.resolve_drop(&mut cx, true);
+    assert!(app.offer.is_none());
+    assert!(running(app).views()[0].text.starts_with("video/x-msvideo"));
+    assert!(running(app).views()[1].text.ends_with("82 · 73 · 70 · 70"));
+    offer(app, &mut cx, false);
+    app.resolve_drop(&mut cx, false);
+    assert!(running(app).media_request().is_none());
+    assert!(running(app).views()[1].text.is_empty());
+}
+
+#[test]
+fn native_picker_discards_partial_reads_on_file_change_focus_loss_or_lock() {
+    let mut d = setup();
+    let mut req = Vec::new();
+    let mut cx = context(&mut d, &mut req);
+    let mut p = open(&mut cx);
+    for event in 0..3 {
+        offer(&mut p.android, &mut cx, true);
+        p.android.resolve_drop(&mut cx, true);
+        assert!(p.android.offer.is_some());
+        match event {
+            0 => {
+                cx.sys.write_file(MOVIE, b"changed").unwrap();
+                p.android.resolve_drop(&mut cx, true);
+                cx.sys.write_file(MOVIE, AVI).unwrap();
+            }
+            1 => {
+                cx.focused = false;
+                frame(&mut p.android, &mut cx, false);
+                cx.focused = true;
+            }
+            _ => p.revoke_drop(),
+        }
+        assert!(p.android.offer.is_none());
+        assert!(running(&p.android).media_request().is_none());
+        assert!(running(&p.android).views()[1].text.is_empty());
+    }
+}

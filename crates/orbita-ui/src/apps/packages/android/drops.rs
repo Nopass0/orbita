@@ -38,6 +38,7 @@ impl Recipient {
 const COPY_STEP: usize = 64 * 1024;
 
 pub(super) struct Offer {
+    attachment: bool,
     path: String,
     mime: &'static str,
     stamp: FileSnapshot,
@@ -45,7 +46,20 @@ pub(super) struct Offer {
     copying: Option<Vec<u8>>,
 }
 
-fn mime_type(path: &str) -> Option<&'static str> {
+impl Offer {
+    pub(super) fn attachment(path: String, mime: &'static str, stamp: FileSnapshot) -> Self {
+        Self {
+            path,
+            mime,
+            stamp,
+            attachment: true,
+            opened: None,
+            copying: None,
+        }
+    }
+}
+
+pub(super) fn extension(path: &str) -> Option<&str> {
     let rel = path.strip_prefix("/home/user/")?;
     if path.len() > 512
         || rel.split('/').count() > 17
@@ -64,7 +78,11 @@ fn mime_type(path: &str) -> Option<&'static str> {
         return None;
     }
     let filename = rel.rsplit('/').next()?;
-    let (_, ext) = filename.rsplit_once('.')?;
+    Some(filename.rsplit_once('.')?.1)
+}
+
+fn mime_type(path: &str) -> Option<&'static str> {
+    let ext = extension(path)?;
     Some(match ext.to_ascii_lowercase().as_str() {
         "txt" => "text/plain",
         "md" => "text/markdown",
@@ -80,8 +98,10 @@ impl Packages {
     /// Revoke an outstanding consent dialog before hiding the user session.
     pub(crate) fn revoke_drop(&mut self) {
         self.android.revoke_camera();
+        self.android.picker = None;
         if let Page::Running { activity, .. } = &mut self.android.page {
             activity.reset_keys();
+            activity.revoke_media();
         }
         let offer = self.android.offer.take();
         let link = self.android.link.take();
@@ -153,6 +173,7 @@ impl Packages {
         }
         self.android.sequence = self.android.sequence.wrapping_add(1);
         self.android.offer = Some(Offer {
+            attachment: false,
             path: path.clone(),
             mime,
             stamp,
@@ -172,7 +193,14 @@ impl Android {
         let Page::Running { activity, .. } = &mut self.page else {
             return Err(Error::State);
         };
-        if !activity.accepts_drop()
+        let accepts = if offer.attachment {
+            activity
+                .media_request()
+                .is_some_and(|req| req.accepts(offer.mime))
+        } else {
+            activity.accepts_drop()
+        };
+        if !accepts
             || !self.receiver.as_ref().is_some_and(|r| r.current(sys))
             || sys.share_snapshot(&offer.path) != Some(offer.stamp)
         {
@@ -193,9 +221,17 @@ impl Android {
         }
         // Move the only allocation into the event. DEX cannot observe a
         // partial prefix and the URI expires at the end of the callback.
-        activity
-            .drop_file(offer.mime, core::mem::take(data))
-            .map(Some)
+        if offer.attachment {
+            activity.media_result(Some((offer.mime, core::mem::take(data))))?;
+            if activity.needs_save() {
+                sys.android_save(activity)?;
+            }
+            Ok(Some(true))
+        } else {
+            activity
+                .drop_file(offer.mime, core::mem::take(data))
+                .map(Some)
+        }
     }
 
     pub(super) fn resolve_drop(&mut self, cx: &mut AppCx, allow: bool) {
@@ -220,6 +256,9 @@ impl Android {
         self.armed_at = cx.ui.now + 0.32;
         cx.ui.anims.mark_active();
         if !allow {
+            if offer.attachment {
+                self.cancel_selection(cx);
+            }
             return;
         }
         let l = cx.settings.language;
@@ -242,6 +281,9 @@ impl Android {
                 "The receiver could not read the copy",
             ),
         };
+        if offer.attachment {
+            self.cancel_selection(cx);
+        }
         cx.notify(
             Notice::new(
                 l.text("Файл не передан", "File not sent"),

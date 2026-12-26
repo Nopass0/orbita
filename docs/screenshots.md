@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-content"></a>
+
+### Фотография и видео в гостевой системе
+
+| Выбор фото | Подтверждение | Чтение PNG | Чтение AVI |
+| --- | --- | --- | --- |
+| [![Фотографии](media/orbita-dec26-69-apk-content-picker.webp)](media/orbita-dec26-69-apk-content-picker.webp) | [![Имя файла и получатель](media/orbita-dec26-69-apk-content-confirm.webp)](media/orbita-dec26-69-apk-content-confirm.webp) | [![Первые байты PNG](media/orbita-dec26-69-apk-content-photo.webp)](media/orbita-dec26-69-apk-content-photo.webp) | [![Первые байты AVI](media/orbita-dec26-69-apk-content-movie.webp)](media/orbita-dec26-69-apk-content-movie.webp) |
+
+26 декабря 2026 года на телефоне 69l в QEMU x86-64 проверена
+установка `Attachment.apk` из браузера. Первая попытка вернула
+[«Выбор отменён»](media/orbita-dec26-69-apk-content-cancelled.webp).
+Затем пользовательские подтверждения позволили DEX прочитать
+`Glacier.png` размером 170 438 байт и `Spiral.avi` размером
+134 046 байт. Размеры и первые четыре байта в Activity совпали
+с источниками. Проверка исходных файлов на диске после обоих
+действий дала побайтовое совпадение. Получен `X86_64_APK_GET_CONTENT_PASS`.
+
 <a id="dec26-apk-keys"></a>
 
 ### Проверка в гостевой системе

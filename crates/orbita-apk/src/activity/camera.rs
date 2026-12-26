@@ -67,7 +67,7 @@ impl CameraThumbnail {
 #[derive(Default, Clone)]
 pub(super) struct CameraState {
     pub(super) pending: Option<CameraRequest>,
-    granted: bool,
+    pub(super) granted: bool,
     photo: Option<CameraThumbnail>,
     display: Option<usize>,
 }
@@ -103,7 +103,7 @@ impl Activity {
         let mut budget = Budget::new(&state)?;
         // The usual permission callback may immediately launch the system
         // camera. Denying a prompt cannot lead to another prompt.
-        budget.camera_click = granted;
+        budget.gesture = granted;
         state.run(
             &self.program,
             Frame::new(&self.program, callback, &args)?,
@@ -121,7 +121,7 @@ impl Activity {
         let granted = self.state.camera.granted;
         self.revoke_camera();
         let mut state = self.state.clone();
-        let callback = state.screen.capture_result.ok_or(Bad)?;
+        let callback = state.screen.activity_result.ok_or(Bad)?;
         let (result, data) = if let Some(photo) = photo {
             if self.program.camera_declared && !granted {
                 return Err(Bad);
@@ -181,20 +181,6 @@ impl State {
                 )?;
                 return Ok(None);
             }
-            (Start, [Value::This, Value::Intent(i), Value::Int(code)])
-                if (!p.camera_declared || granted)
-                    && self.screen.capture_result.is_some()
-                    && matches!(
-                        b.intents.get(usize::from(*i)),
-                        Some(Some(intents::Draft::Capture))
-                    ) =>
-            {
-                self.camera_prompt(
-                    b,
-                    CameraRequest::Capture(u16::try_from(*code).map_err(|_| Bad)?),
-                )?;
-                return Ok(None);
-            }
             (Extras, [Value::CameraIntent]) => Value::CameraExtras,
             (Get, [Value::CameraExtras, key]) | (Extra, [Value::CameraIntent, key]) => {
                 if key.string_ref(p, self)? == "data" {
@@ -225,16 +211,21 @@ impl State {
         Ok(Some(answer))
     }
 
-    fn camera_prompt(&mut self, budget: &mut Budget, request: CameraRequest) -> Result<()> {
-        if !budget.camera_click
+    pub(super) fn camera_prompt(
+        &mut self,
+        budget: &mut Budget,
+        request: CameraRequest,
+    ) -> Result<()> {
+        if !budget.gesture
             || self.pending.is_some()
             || self.camera.pending.is_some()
+            || self.media.is_some()
             || !self.created
             || !self.web.request.url.is_empty()
         {
             return Err(Bad);
         }
-        budget.camera_click = false;
+        budget.gesture = false;
         self.camera.photo = None;
         self.camera.display = None;
         self.camera.pending = Some(request);

@@ -39,6 +39,8 @@ struct Dialog {
     step: Step,
     entered: f64,
     preview: Option<Thumbnail>,
+    // Scoped to a live dialog. Never reuse a frame across owners or grants.
+    last_jpeg: Option<Arc<Vec<u8>>>,
     photo: Option<CameraThumbnail>,
     job: Option<Decode>,
     due: f64,
@@ -52,6 +54,7 @@ impl Dialog {
             step,
             entered: now,
             preview: None,
+            last_jpeg: None,
             photo: None,
             job: None,
             due: now,
@@ -84,8 +87,18 @@ impl Dialog {
             match cx.sys.camera_frame(self.owner) {
                 Capture::Pending => return Ok(()),
                 Capture::Jpeg(data) => {
+                    // A virtual camera or a slow device may return the exact
+                    // same exposure more than once. Keep polling the sensor
+                    // and checking access, but avoid repeating a decode.
+                    if self.preview.is_some() && self.last_jpeg.as_deref() == Some(&data) {
+                        self.deadline = now + 6.;
+                        self.due = now + 1. / 12.;
+                        return Ok(());
+                    }
+                    let data = Arc::new(data);
+                    self.last_jpeg = Some(Arc::clone(&data));
                     self.job = Some(Decode::new(Task::Exposure {
-                        data: Arc::new(data),
+                        data,
                         zoom: 1,
                         mirror: false,
                         framing: Framing::Sensor,
@@ -118,6 +131,7 @@ impl Dialog {
         let image = BitmapWallpaper::from_android_photo(&photo);
         self.preview = Some((id.rotate_left(3) ^ 0xaca5, Arc::new(image)));
         self.photo = Some(photo);
+        self.last_jpeg = None;
         self.job = None;
         self.step = Step::Review;
         self.entered = now;

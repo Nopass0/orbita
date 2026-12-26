@@ -47,7 +47,6 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
             "createChooser",
             "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
         )
-        | (intents::INTENT, "setType", "(Ljava/lang/String;)Landroid/content/Intent;")
         | (CALLBACK, "onReceiveValue", "(Ljava/lang/Object;)V") => Denied,
         _ => return None,
     };

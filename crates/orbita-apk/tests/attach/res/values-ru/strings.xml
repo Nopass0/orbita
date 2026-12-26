@@ -1,0 +1,9 @@
+<resources>
+    <string name="title">Вложение</string>
+    <string name="intro">Выберите вложение</string>
+    <string name="photo">Выбрать фото</string>
+    <string name="video">Выбрать видео</string>
+    <string name="cancel">Выбор отменён</string>
+    <string name="size">%1$s · %2$d байт</string>
+    <string name="prefix">Начало %1$d · %2$d · %3$d · %4$d</string>
+</resources>

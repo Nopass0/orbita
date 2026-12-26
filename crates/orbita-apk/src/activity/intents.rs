@@ -39,6 +39,7 @@ pub(super) enum Action {
 pub(super) enum Draft {
     Local(Intent),
     Capture,
+    Media(Option<&'static str>),
     Web { view: bool, data: Option<Arc<str>> },
 }
 
@@ -122,7 +123,7 @@ impl Activity {
 
     pub(super) fn publish(&mut self, mut state: State) -> Result<()> {
         if state.pending.is_some() {
-            if state.camera.pending.is_some() {
+            if state.camera.pending.is_some() || state.media.is_some() {
                 return Err(Bad);
             }
             state.camera = Default::default();
@@ -202,6 +203,7 @@ impl State {
         let mut state = Self {
             web: Default::default(),
             camera: Default::default(),
+            media: None,
             keys: Default::default(),
             screen,
             intent,
@@ -254,7 +256,37 @@ impl State {
                 b.uris.push(Arc::from(raw.as_ref()));
                 Value::Uri(at as u8)
             }
+            (ReadData, Value::Selection) if b.transfer.is_some() => {
+                Value::Transfer(drops::Ref::Uri)
+            }
+            (ReadType, Value::Selection) => Value::Platform(b.transfer.as_ref().ok_or(Bad)?.mime),
+            (SetType | AddCategory, Value::Intent(i)) => {
+                let Some(intents::Draft::Media(mime)) =
+                    b.intents.get_mut(usize::from(i)).ok_or(Bad)?
+                else {
+                    return Err(Bad);
+                };
+                let value = arg(1)?.string_ref(p, self)?;
+                if op == SetType {
+                    *mime = Some(content::requested(&value)?);
+                } else if value != content::OPENABLE {
+                    return Err(Bad);
+                }
+                receiver
+            }
+            (StartForResult, Value::This) => {
+                self.start_for_result(p, b, arg(1)?, arg(2)?)?;
+                return Ok(None);
+            }
             (InitView | InitAction | InitEmpty, Value::Intent(i)) => {
+                if op == InitAction && arg(1)?.string_ref(p, self)? == content::ACTION {
+                    let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                    if slot.is_some() {
+                        return Err(Bad);
+                    }
+                    *slot = Some(Draft::Media(None));
+                    return Ok(None);
+                }
                 if op == InitAction
                     && arg(1)?.string_ref(p, self)? == "android.media.action.IMAGE_CAPTURE"
                 {
@@ -335,7 +367,12 @@ impl State {
                 *slot = Some(Draft::Local(Intent::new(target)));
                 return Ok(None);
             }
-            (Start | Finish, Value::This) if self.created && self.pending.is_none() => {
+            (Start | Finish, Value::This)
+                if self.created
+                    && self.pending.is_none()
+                    && self.camera.pending.is_none()
+                    && self.media.is_none() =>
+            {
                 self.pending = Some(if op == Start {
                     let Value::Intent(i) = arg(1)? else {
                         return Err(Bad);

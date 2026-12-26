@@ -71,6 +71,7 @@ impl Activity {
     pub fn accepts_keys(&self) -> bool {
         !self.closed
             && self.camera_request().is_none()
+            && self.media_request().is_none()
             && self.web_request().is_none()
             && self.state.screen.key_handlers.iter().any(Option::is_some)
     }
@@ -103,7 +104,7 @@ impl Activity {
             let code = event.code as i32;
             let args = [Value::This, Value::Int(code), Value::Key(event, repeat)];
             let frame = Frame::new(&self.program, handler, &args)?;
-            budget.camera_click =
+            budget.gesture =
                 event.down && repeat == 0 && matches!(event.code, KeyCode::Space | KeyCode::Enter);
             let handled = state
                 .run(&self.program, frame, &mut budget)?
@@ -113,7 +114,7 @@ impl Activity {
                 return Err(Bad);
             }
             consumed |= handled == 1;
-            if state.pending.is_some() || state.camera.pending.is_some() {
+            if state.pending.is_some() || state.camera.pending.is_some() || state.media.is_some() {
                 // Never retarget the tail of a batch to a new screen.
                 state.keys = Keys::default();
                 break;

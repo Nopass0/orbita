@@ -377,7 +377,7 @@ pub(super) struct Screen {
     pub list_activity: bool,
     pub key_handlers: [Option<usize>; 2],
     pub permission_result: Option<usize>,
-    pub capture_result: Option<usize>,
+    pub activity_result: Option<usize>,
 }
 
 struct Ref {

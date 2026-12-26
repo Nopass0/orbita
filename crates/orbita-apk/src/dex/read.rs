@@ -455,7 +455,7 @@ impl<'a> Tables<'a> {
                     Some(&mut h.permission_result)
                 }
                 ("onActivityResult", web::RESULT) if client.is_none() => {
-                    Some(&mut h.capture_result)
+                    Some(&mut h.activity_result)
                 }
                 _ if list_handler => Some(&mut h.list_click),
                 ("onItemClick", ITEM_HANDLER) if h.has_item => Some(&mut h.item_click),
@@ -540,10 +540,9 @@ impl<'a> Tables<'a> {
             }
             let code = d.at(p + 16, count * 2)?;
             let guard = if tries == 1 {
-                if !screens
-                    .values()
-                    .any(|screen| screen.drag == Some(method_base + i))
-                {
+                if !screens.values().any(|screen| {
+                    [screen.drag, screen.activity_result].contains(&Some(method_base + i))
+                }) {
                     return Err(Error::Version);
                 }
                 Some(io::parse(d, p + 16, count, &types)?)

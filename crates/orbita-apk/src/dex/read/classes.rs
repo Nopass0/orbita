@@ -43,7 +43,7 @@ pub(super) struct Handlers {
     pub list_click: Option<usize>,
     pub key_handlers: [Option<usize>; 2],
     pub permission_result: Option<usize>,
-    pub capture_result: Option<usize>,
+    pub activity_result: Option<usize>,
 }
 
 impl Handlers {
@@ -72,7 +72,7 @@ impl Handlers {
             list_activity: self.list,
             key_handlers: self.key_handlers,
             permission_result: self.permission_result,
-            capture_result: self.capture_result,
+            activity_result: self.activity_result,
             radio: self.radio,
             seek: if let [Some(start), Some(progress), Some(stop)] = self.seek {
                 Some([start, progress, stop])

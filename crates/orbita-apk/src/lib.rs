@@ -20,7 +20,7 @@ mod xml;
 
 pub use activity::{
     Activity, CameraRequest, CameraThumbnail, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS,
-    Preferences, TextInput, Toast, View, WebRequest, Widget,
+    MediaRequest, Preferences, TextInput, Toast, View, WebRequest, Widget,
 };
 pub use headers::Diagnostic;
 pub use signature::Signature;

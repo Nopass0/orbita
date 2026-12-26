@@ -14,6 +14,7 @@ use orbita_abi::appearance::Language;
 use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 
 mod camera;
+mod content;
 mod drops;
 mod keys;
 mod links;
@@ -89,6 +90,7 @@ pub(super) struct Android {
     selected: Option<usize>,
     offsets: Vec<f32>,
     camera: camera::Bridge,
+    picker: Option<content::Picker>,
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
     link: Option<links::Prompt>,
@@ -167,6 +169,7 @@ impl Job {
 impl Android {
     fn set(&mut self, page: Page) {
         self.camera = camera::Bridge::default();
+        self.picker = None;
         self.receiver = None;
         self.offer = None;
         self.link = None;
@@ -546,7 +549,7 @@ impl Android {
 
     fn event(&mut self, cx: &mut AppCx, event: Event) {
         if self.link.is_some()
-            || matches!(&self.page, Page::Running { activity, .. } if activity.camera_request().is_some())
+            || matches!(&self.page, Page::Running { activity, .. } if activity.camera_request().is_some() || activity.media_request().is_some())
         {
             return;
         }
@@ -680,7 +683,7 @@ impl Android {
         {
             activity.reset_keys();
         }
-        if self.camera_ui(cx, body) {
+        if self.camera_ui(cx, body) || self.media_ui(cx, body) {
             return Frame::Rendered;
         }
         if self.link.is_some() {

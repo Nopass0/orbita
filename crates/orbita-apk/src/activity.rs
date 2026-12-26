@@ -14,6 +14,8 @@ use alloc::{
 
 mod camera;
 pub use camera::{CameraRequest, CameraThumbnail};
+mod content;
+pub use content::MediaRequest;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod input;
@@ -207,7 +209,7 @@ impl Activity {
     }
 
     fn tap(&mut self, index: usize, output: Option<&mut Option<Arc<str>>>) -> Result<()> {
-        if self.closed || self.state.camera.pending.is_some() {
+        if self.closed || self.state.camera.pending.is_some() || self.state.media.is_some() {
             return Err(Bad);
         }
         let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
@@ -215,7 +217,7 @@ impl Activity {
         let mut budget = Budget::new(&state)?;
         let p = &self.program;
         let target = view.object;
-        budget.camera_click = true;
+        budget.gesture = true;
         if view.kind == Widget::SeekBar {
             return Err(Bad);
         }
@@ -267,6 +269,7 @@ enum Value {
     PermissionNames,
     GrantResults(bool),
     CameraIntent,
+    Selection,
     CameraExtras,
     CameraBitmap,
     Key(KeyEvent, u16),
@@ -415,6 +418,7 @@ struct State {
     web: web::WebState,
     camera: camera::CameraState,
     keys: keys::Keys,
+    media: Option<MediaRequest>,
     screen: crate::dex::Screen,
     intent: intents::Intent,
     pending: Option<intents::Action>,
@@ -437,7 +441,7 @@ struct Budget {
     arrays: Vec<Vec<Value>>,
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
-    camera_click: bool,
+    gesture: bool,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Draft>>,
     uris: Vec<Arc<str>>,
@@ -455,7 +459,7 @@ impl Budget {
             arrays: Vec::new(),
             adapters: Vec::new(),
             watching: false,
-            camera_click: false,
+            gesture: false,
             editors: Vec::new(),
             intents: Vec::new(),
             uris: Vec::new(),
@@ -1205,6 +1209,16 @@ impl State {
                     // An external drop never triggers navigation, storage,
                     // clipboard writes or implicit delegation to another listener.
                     if budget.transfer.is_some()
+                        && !matches!(
+                            (target, &*params),
+                            (
+                                Call::Navigate(
+                                    crate::dex::Navigation::ReadData
+                                        | crate::dex::Navigation::ReadType
+                                ),
+                                [Value::Selection]
+                            )
+                        )
                         && matches!(
                             target,
                             Call::Preferences(_)

@@ -83,6 +83,13 @@ impl Pending {
         let width = match (ops.get(id + 1), ops.get(id + 2)) {
             // D8 often keeps false in an existing register. It is checked
             // for the exact integer value before returning at runtime.
+            // A void Activity result callback may discard the exception
+            // and return immediately, with no additional side effects.
+            (Some(Op::Return(None)), _)
+                if !ops.iter().any(|op| matches!(op, Op::Return(Some(_)))) =>
+            {
+                2
+            }
             (Some(Op::Return(Some(reg))), _) if reg != dst => 2,
             (Some(Op::Const(reg, 0)), Some(Op::Return(Some(value)))) if reg == value => 3,
             _ => return Err(Error::Version),
@@ -194,6 +201,10 @@ mod tests {
             Op::DiscardException(1),
             Op::Return(Some(0)),
         ];
+        let mut void_callback = valid;
+        void_callback[1] = Op::Return(None);
+        void_callback[3] = Op::Return(None);
+        assert!(pending.resolve(&starts, &void_callback).is_ok());
         let guard = pending.resolve(&starts, &valid).unwrap();
         assert!(guard.catches(0, IoKind::Io));
         assert!(guard.catches(0, IoKind::Missing));

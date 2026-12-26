@@ -24,13 +24,19 @@ pub(super) enum Ref {
 
 pub(super) struct Grant {
     action: i32,
-    mime: &'static str,
+    pub(super) mime: &'static str,
     bytes: Vec<u8>,
     positions: [Option<usize>; STREAMS],
     opened: usize,
 }
 
 impl Grant {
+    pub(super) fn selection(mime: &'static str, bytes: Vec<u8>) -> Result<Self> {
+        let mut grant = Self::new(mime, bytes)?;
+        grant.action = DROP;
+        Ok(grant)
+    }
+
     fn new(mime: &'static str, bytes: Vec<u8>) -> Result<Self> {
         if bytes.len() > MAX_DROP_BYTES {
             return Err(Error::Budget);
@@ -42,6 +48,9 @@ impl Grant {
                 | "text/csv"
                 | "image/png"
                 | "image/jpeg"
+                | "image/webp"
+                | "video/mp4"
+                | "video/x-msvideo"
                 | "application/pdf"
         ) {
             return Err(Bad);
@@ -106,7 +115,11 @@ impl Activity {
     // There is no positional ambiguity for a window-level drop. If two
     // widgets want the same drop, decline until an exact target is known.
     fn receiver(&self) -> Option<usize> {
-        if self.closed || self.state.screen.drag.is_none() {
+        if self.closed
+            || self.state.screen.drag.is_none()
+            || self.camera_request().is_some()
+            || self.media_request().is_some()
+        {
             return None;
         }
         let mut targets = self.views.iter().filter_map(|view| {

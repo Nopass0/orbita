@@ -234,7 +234,7 @@ fn main() {
             assert_eq!(fs.read_file(&mut image, source).as_deref(), Some(apk));
             image.0.sync_all().unwrap();
         }
-        "seed-media" | "seed-audio" | "seed-large-media" | "seed-modern-video" => {
+        "seed-apk-media" | "seed-media" | "seed-audio" | "seed-large-media" | "seed-modern-video" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -245,6 +245,11 @@ fn main() {
             let files: &[(&str, &[u8])] = if action == "seed-large-media" {
                 extended = large_media::avi();
                 &[("large.avi", &extended)]
+            } else if action == "seed-apk-media" {
+                &[
+                    ("Изображения/Glacier.png", include_bytes!("../../../assets/wallpapers/glacier-arc.png")),
+                    ("Видео/Spiral.avi", include_bytes!("../../orbita-ui/src/apps/video/spiral.avi")),
+                ]
             } else if action == "seed-modern-video" {
                 &[
                     ("ava.mp4", include_bytes!("../../orbita-ui/src/apps/video/fixtures/chart-av1.mp4")),
