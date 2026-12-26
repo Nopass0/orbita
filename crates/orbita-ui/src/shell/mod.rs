@@ -1219,7 +1219,8 @@ impl Desktop {
         let video=self.focused_index().filter(|&i|{
             let w=&self.windows[i];
             !self.launcher.open && self.phone.is_none() && self.ui.fullscreen==Some(win_key(w.id,0))
-                && matches!(w.app, App::Video(_) | App::Photos(_))
+                && (matches!(w.app, App::Video(_) | App::Photos(_))
+                    || matches!(&w.app, App::Browser(app) if app.fullscreen_video()))
         });
         if self.phone.is_some() {
             self.ui.fullscreen=None;
@@ -1637,7 +1638,9 @@ impl Desktop {
                 Key::F(11) => {
                     if let Some(i)=self.focused_index(){
                         let w=&self.windows[i];
-                        if self.phone.is_none() && matches!(w.app, App::Video(_) | App::Photos(_)){
+                        if self.phone.is_none() && (matches!(w.app, App::Video(_) | App::Photos(_))
+                            || matches!(&w.app, App::Browser(app) if app.fullscreen_video()
+                                && self.ui.fullscreen == Some(win_key(w.id,0)))) {
                             let owner=win_key(w.id,0);
                             self.ui.fullscreen=(self.ui.fullscreen!=Some(owner)).then_some(owner);
                             self.ui.anims.mark_active();

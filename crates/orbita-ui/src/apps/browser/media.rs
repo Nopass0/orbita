@@ -16,6 +16,8 @@ use orbita_abi::appearance::Language;
 impl Resources {
     pub fn freeze(&mut self) {
         self.pip = None;
+        self.fullscreen = None;
+        self.visible_video = None;
         self.hide_live();
         for surface in self.surfaces.values_mut() {
             if let Surface::Movie(movie) = surface {
@@ -134,11 +136,14 @@ impl Resources {
             ui.pop_clip();
             return;
         }
-        let offer = allow_pip
-            && controls
+        let offer = if self.fullscreen.is_none() && controls
             && area.w >= 156.
             && area.h >= 104.
-            && matches!(self.surfaces.get(&key),Some(Surface::Movie(m)) if !m.audio_only());
+            && matches!(self.surfaces.get(&key),Some(Surface::Movie(m)) if !m.audio_only()) {
+            if allow_pip { 2 } else { 1 }
+        } else {
+            0
+        };
         let quality = self.quality(key, id);
         if let Some(poster) = self.posters.get_mut(&key)
             && self
@@ -166,8 +171,8 @@ impl Resources {
                     ) {
                         self.quality_menu(ui, key, q, slot, lang);
                     }
-                    if offer {
-                        self.pip_entry(ui, key, id, area, lang);
+                    if offer != 0 {
+                        self.video_buttons(ui, key, id, area, lang, allow_pip);
                     }
                 }
             }
@@ -220,8 +225,8 @@ impl Resources {
                         ) {
                             self.quality_menu(cx.ui, key, q, slot, lang);
                         }
-                        if offer {
-                            self.pip_entry(cx.ui, key, id, area, lang);
+                        if offer != 0 {
+                            self.video_buttons(cx.ui, key, id, area, lang, allow_pip);
                         }
                     } else if clip.playing() {
                         cx.ui.anims.mark_active();
@@ -259,7 +264,7 @@ fn transport(
     lang: Language,
     captions: &Captions,
     media: u32,
-    offer: bool,
+    offer: u8,
 ) -> Option<(Quality, Rect)> {
     let mut choose = None;
     let duration = movie.duration();
@@ -511,7 +516,8 @@ fn transport(
     } else {
         area
     };
-    let click = if offer && Rect::new(area.right() - 49., area.y + 3., 46., 46.).contains(ui.mouse)
+    let buttons = 46. * f32::from(offer);
+    let click = if offer != 0 && Rect::new(area.right() - buttons - 3., area.y + 3., buttons, 46.).contains(ui.mouse)
     {
         Default::default()
     } else {

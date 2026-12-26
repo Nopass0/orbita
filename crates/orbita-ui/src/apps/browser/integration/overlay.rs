@@ -44,7 +44,7 @@ impl Driver {
         use crate::input::{Key, KeyEvent, Modifiers};
         let shortcut = command == Some(Key::Char('p'));
         let mods = Modifiers {
-            ctrl: shortcut,
+            ctrl: shortcut || command == Some(Key::Tab),
             shift: shortcut,
             ..Default::default()
         };
@@ -67,18 +67,21 @@ impl Driver {
             ..Default::default()
         };
         self.ui.begin(&input);
-        self.app.page_with_pip(
-            &mut AppCx {
-                ui: &mut self.ui,
-                sys: &mut self.sys,
-                settings: &mut Settings::default(),
-                stats: &Stats::default(),
-                requests: &mut Vec::new(),
-                focused: true,
-                wid: 12,
-            },
-            Rect::new(0., 0., self.width as f32, self.height as f32),
-        );
+        let mut cx = AppCx {
+            ui: &mut self.ui,
+            sys: &mut self.sys,
+            settings: &mut Settings::default(),
+            stats: &Stats::default(),
+            requests: &mut Vec::new(),
+            focused: true,
+            wid: 12,
+        };
+        let body = Rect::new(0., 0., self.width as f32, self.height as f32);
+        if self.app.fullscreen_video() || cx.ui.fullscreen.is_some() {
+            self.app.ui(&mut cx, body);
+        } else {
+            self.app.page_with_pip(&mut cx, body);
+        }
         self.ui.end();
     }
 
@@ -299,6 +302,45 @@ mod window {
             };
             app
         }
+        fn browser_mut(&mut self) -> &mut BrowserApp {
+            let App::Browser(app) = &mut self
+                .d
+                .windows
+                .iter_mut()
+                .find(|w| w.id == self.w)
+                .unwrap()
+                .app
+            else {
+                panic!()
+            };
+            app
+        }
+        fn shortcut(&mut self, key: Key, alt: bool) {
+            let mods = Modifiers {
+                alt,
+                ..Default::default()
+            };
+            self.input.mods = mods;
+            self.input.keys.push(KeyEvent {
+                key,
+                down: true,
+                mods,
+            });
+            self.frame();
+            self.input.mods = Modifiers::default();
+            self.input.keys.clear();
+            self.frame();
+        }
+        fn expand(&mut self) {
+            self.browser_mut().close_pip();
+            self.frame();
+            let tab = &mut self.browser_mut().tabs[0];
+            let key = tab.resources.visible_video.expect("visible movie");
+            assert!(tab.request_fullscreen(Some(key)));
+            self.frame();
+            self.frame();
+            assert_eq!(self.d.ui.fullscreen, Some(win_key(self.w, 0)));
+        }
         fn clip(&self) -> &crate::apps::video::Embedded {
             self.browser().tabs[0].resources.loaded_movie().unwrap().2
         }
@@ -326,6 +368,33 @@ mod window {
         }
     }
 
+    #[test]
+    fn browser_fullscreen_yields_to_desktop_escape_window_switch_and_media_freeze() {
+        let mut guest = Guest::new(false);
+        let other = guest.d.open(AppKind::Calculator, None);
+        guest.d.set_minimized(guest.w, false);
+        guest.frame();
+        assert_eq!(guest.d.focused, Some(guest.w));
+        guest.expand();
+        guest.shortcut(Key::Escape, false);
+        assert!(guest.d.ui.fullscreen.is_none());
+        assert!(!guest.browser().fullscreen_video());
+        guest.expand();
+        guest.shortcut(Key::Tab, true);
+        assert_eq!(guest.d.focused, Some(other));
+        assert!(guest.d.ui.fullscreen.is_none());
+        assert!(!guest.browser().fullscreen_video());
+        guest.d.set_minimized(guest.w, false);
+        guest.frame();
+        guest.expand();
+        // Same revocation used by Desktop::enter_protected_screen.
+        guest.d.ui.fullscreen = None;
+        guest.browser_mut().freeze_media();
+        assert!(!guest.browser().fullscreen_video());
+        guest.frame();
+        assert!(guest.d.ui.fullscreen.is_none());
+        assert!(!guest.browser().fullscreen_video());
+    }
     #[test]
     fn pip_native_pin_survives_minimize_and_owns_its_sound_without_focusing_the_page() {
         for phone in [false, true] {
@@ -400,4 +469,134 @@ fn pip_private_tab_cannot_acquire_shell_presentation_and_epoch_change_revokes_it
     assert!(!d.app.picture_pinned(12));
     d.app.revoke_picture();
     assert!(d.app.tabs[0].pip_node().is_none());
+}
+
+impl Driver {
+    fn expand(&mut self) {
+        let area = button(&self.app.tabs[0], &self.ui, "screen");
+        let trigger = Vec2::new(area.right() - 72., area.y + 26.);
+        self.step(Some(trigger), false);
+        self.click(trigger);
+        self.step(None, false);
+        assert!(self.app.fullscreen_video());
+        assert_eq!(self.ui.fullscreen, (!self.ui.touch).then_some(12));
+    }
+}
+
+#[test]
+fn fullscreen_controls_keep_the_decoder_viewport_and_position_and_release_the_owner() {
+    use crate::input::Key;
+    let _lock = JS_SLOT.lock().unwrap();
+    for phone in [false, true] {
+        let mut d = Driver::new(PAGE, phone);
+        let requests = d.sys.requests.clone();
+        let decoder = d.player() as *const _;
+        let original = button(&d.app.tabs[0], &d.ui, "screen");
+        d.expand();
+        assert!(!d.player().playing());
+        assert!(d.app.tabs[0].pip_node().is_none());
+        d.input(None, false, Some(Key::Space));
+        d.step(None, false);
+        assert!(d.player().playing());
+        d.input(None, false, Some(Key::Space));
+        let position = d.player().position();
+        assert!(position > 0.);
+        if phone {
+            d.step(Some(Vec2::new(185., 240.)), true);
+            d.step(Some(Vec2::new(180., 400.)), true);
+            d.step(Some(Vec2::new(180., 410.)), false);
+        } else {
+            // Global Escape clears the compositor owner before app dispatch.
+            d.ui.fullscreen = None;
+            d.step(None, false);
+        }
+        d.step(None, false);
+        assert!(!d.app.fullscreen_video());
+        assert_eq!(d.ui.fullscreen, None);
+        assert_eq!(d.app.active, 0);
+        assert_eq!(button(&d.app.tabs[0], &d.ui, "screen"), original);
+        assert_eq!(decoder, d.player() as *const _);
+        assert_eq!(position, d.player().position());
+        assert!(!d.player().playing());
+        d.expand();
+        d.click(Vec2::new(26., 27.));
+        assert!(!d.app.fullscreen_video());
+        d.step(None, false);
+        d.expand();
+        d.input(None, false, Some(Key::Escape));
+        assert!(!d.app.fullscreen_video());
+        assert_eq!(requests, d.sys.requests);
+    }
+}
+
+#[test]
+fn fullscreen_switching_tabs_does_not_grant_the_next_document_the_screen() {
+    let _lock = JS_SLOT.lock().unwrap();
+    let mut d = Driver::new(PAGE, false);
+    d.app.tabs.push(Tab::blank(1));
+    d.expand();
+    d.input(None, false, Some(crate::input::Key::Tab));
+    assert_eq!(d.app.active, 1);
+    assert!(
+        d.app
+            .tabs
+            .iter()
+            .all(|tab| tab.resources.fullscreen.is_none())
+    );
+    assert!(d.ui.fullscreen.is_none());
+}
+
+#[test]
+fn fullscreen_needs_a_visible_movie_and_native_click_and_resolves_after_presentation() {
+    let _lock = JS_SLOT.lock().unwrap();
+    let html = r##"
+        <div id=box><video id=screen src=/test.mov style="width:290px;height:180px;display:block"></video></div>
+        <button id=raise style="display:block;width:130px;height:46px">Expand</button>
+        <script>
+            const film = document.querySelector("#screen");
+            const box = document.querySelector("#box");
+            let trace = "";
+            film.addEventListener("loadedmetadata", () =>
+                film.requestFullscreen().catch(e=>document.title=e.name));
+            document.addEventListener("fullscreenchange", () => {
+                trace += document.fullscreenElement===box ? "in" : "out";
+                document.title=trace;
+            });
+            document.querySelector("#raise").addEventListener("click", async () => {
+                try {
+                    await box.requestFullscreen();
+                    document.title=trace+String(document.fullscreenEnabled && document.fullscreenElement===box);
+                } catch(e) { document.title="unexpected "+e.name }
+            });
+        </script>"##;
+    let mut d = Driver::new(html, false);
+    drain(&mut d.app.tabs[0], &mut d.sys);
+    assert_eq!(d.app.tabs[0].document.title, "TypeError");
+    assert!(!d.app.fullscreen_video());
+    d.step(None, false);
+    let key = d.key();
+    d.app.tabs[0].session.hidden = true;
+    assert!(!d.app.tabs[0].request_fullscreen(Some(key)));
+    d.app.tabs[0].session.hidden = false;
+    d.app.tabs[0].resources.visible_video = None;
+    assert!(!d.app.tabs[0].request_fullscreen(Some(key)));
+    d.step(None, false);
+    let point = button(&d.app.tabs[0], &d.ui, "raise").center();
+    d.click(point);
+    drain(&mut d.app.tabs[0], &mut d.sys);
+    assert!(d.app.fullscreen_video());
+    assert_eq!(d.app.tabs[0].document.title, "TypeError");
+    d.step(None, false);
+    drain(&mut d.app.tabs[0], &mut d.sys);
+    assert_eq!(
+        d.app.tabs[0].document.title, "intrue",
+        "{:?}",
+        d.app.tabs[0].session.fault
+    );
+    assert!(!d.player().playing());
+    d.input(None, false, Some(crate::input::Key::Escape));
+    drain(&mut d.app.tabs[0], &mut d.sys);
+    assert_eq!(d.app.tabs[0].document.title, "inout");
+    assert!(d.ui.fullscreen.is_none());
+    assert_eq!(d.sys.requests, ["https://example.test/test.mov"]);
 }

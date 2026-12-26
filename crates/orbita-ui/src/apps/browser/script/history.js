@@ -7,7 +7,7 @@ let childURL=null;
 Object.assign(win,{
     opener:null,
     open(raw="",target="_blank") {
-        if(!mediaGesture || childURL || pictureWrite || !raw) return null;
+        if(!mediaGesture || childURL || pictureWrite || fullWrite || !raw) return null;
         const url=URL.parse(string(raw),doc.baseURI);
         if(!url || !/^https?:$/.test(url.protocol) || url.href.length>2048) return null;
         if(["_self","_parent","_top"].includes(string(target).toLowerCase())){

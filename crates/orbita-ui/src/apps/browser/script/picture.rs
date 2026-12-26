@@ -23,6 +23,36 @@ impl Picture {
     }
 }
 
+/// Resolve requests only after the focused window has presented the video.
+/// Cancellation before its first frame still rejects the pending promise.
+#[derive(Default)]
+pub(in crate::apps::browser) struct Fullscreen {
+    shown: u32,
+    sent: u32,
+    waiting: bool,
+    ack: Option<(u32, bool)>,
+}
+
+impl Fullscreen {
+    pub(in crate::apps::browser) fn state(&mut self, current: Option<(u32, bool)>) {
+        self.waiting = matches!(current, Some((_, false)));
+        self.shown = current.map_or(0, |(key, _)| key);
+    }
+
+    pub(in crate::apps::browser) fn result(&mut self, token: u32, accepted: bool) {
+        self.ack = Some((token, accepted));
+    }
+
+    pub(super) fn next(&mut self) -> Option<String> {
+        if self.waiting || self.shown == self.sent && self.ack.is_none() {
+            return None;
+        }
+        self.sent = self.shown;
+        let (token, ok) = self.ack.take().unwrap_or_default();
+        Some(format!("[8,{},{token},{ok}]", self.sent))
+    }
+}
+
 impl super::Session {
     pub(in crate::apps::browser) fn pip_state(&mut self, state: Surface) {
         self.picture.actual = state;
@@ -44,7 +74,18 @@ mod tests {
         };
         assert_eq!(decode("null,[1,55]").unwrap().pip, Some((1, Some(55))));
         assert_eq!(decode("null,[6,0]").unwrap().pip, Some((6, None)));
+        assert_eq!(
+            decode("null,null,[1,23]").unwrap().fullscreen,
+            Some((1, Some(23)))
+        );
+        assert_eq!(
+            decode("null,null,[1,0]").unwrap().fullscreen,
+            Some((1, None))
+        );
         for bad in [
+            "null,null,[0,4]",
+            "null,null,[3,4,5]",
+            "null,null,[3,-1]",
             r#""https://example.test/",[1,2]"#,
             "null,[0,2]",
             "null,[2,-1]",

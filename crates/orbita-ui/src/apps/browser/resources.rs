@@ -301,6 +301,8 @@ struct Decode {
 #[derive(Default)]
 pub(super) struct Resources {
     pub(super) pip: Option<super::pip::Overlay>,
+    pub(super) fullscreen: Option<super::fullscreen::Video>,
+    pub(super) visible_video: Option<u32>,
     pub network: super::inspect::Network,
     group: u64,
     pub(super) client: orbita_web::BrowserClient,
@@ -641,6 +643,10 @@ impl Resources {
             {
                 // A new URL reusing the same DOM node needs its own activation.
                 self.pip = None;
+            }
+            if self.fullscreen.as_ref().is_some_and(|video| !self.seen.contains_key(&(Role::Movie, video.key))) {
+                self.fullscreen = None;
+                self.visible_video = None;
             }
             doc.styles
                 .retain(|&key, _| self.seen.contains_key(&(Role::Sheet, key)));

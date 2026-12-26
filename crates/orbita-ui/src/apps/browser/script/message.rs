@@ -18,6 +18,16 @@ fn key(v: &Value) -> Result<u32, Fault> {
         .and_then(|n| u32::try_from(n).ok())
         .ok_or(Fault::Message)
 }
+fn presentation(request: &Value) -> Result<(u32, Option<u32>), Fault> {
+    let [token, id] = list(request, 2)? else {
+        return Err(Fault::Message);
+    };
+    let (token, id) = (key(token)?, key(id)?);
+    if token == 0 || token > i32::MAX as u32 {
+        return Err(Fault::Message);
+    }
+    Ok((token, (id != 0).then_some(id)))
+}
 fn text(v: &Value, max: usize) -> Result<String, Fault> {
     v.as_str()
         .filter(|s| s.len() <= max)
@@ -385,8 +395,9 @@ impl Change {
         let mut routes = Vec::new();
         let mut popup = None;
         let mut pip = None;
+        let mut fullscreen = None;
         let go = if go.is_array() {
-            let [ops, redirect, child @ ..] = list(go, 4)? else {
+            let [ops, redirect, child @ ..] = list(go, 5)? else {
                 return Err(Fault::Message);
             };
             match child {
@@ -395,14 +406,10 @@ impl Change {
                     popup = Some(text(url, LIMIT)?);
                 }
                 [blank, request] if blank.is_null() => {
-                    let [token, id] = list(request, 2)? else {
-                        return Err(Fault::Message);
-                    };
-                    let (token, id) = (key(token)?, key(id)?);
-                    if token == 0 || token > i32::MAX as u32 {
-                        return Err(Fault::Message);
-                    }
-                    pip = Some((token, (id != 0).then_some(id)));
+                    pip = Some(presentation(request)?);
+                }
+                [child, overlay, request] if child.is_null() && overlay.is_null() => {
+                    fullscreen = Some(presentation(request)?);
                 }
                 _ => return Err(Fault::Message),
             }
@@ -452,10 +459,11 @@ impl Change {
             delay: if delay.is_null() {
                 None
             } else {
-                Some(key(delay)?.max(4))
+                Some(key(delay)?)
             },
             popup,
             pip,
+            fullscreen,
             prevented: prevented.as_bool().ok_or(Fault::Message)?,
             redirect: if go.is_null() {
                 None

@@ -53,6 +53,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 [DevTools на ПК и телефоне](docs/screenshots.md#dec26-network) ·
 [Переход из APK и установка второго приложения](docs/screenshots.md#dec26-apk-links) ·
 [Отладчик JavaScript](docs/screenshots.md#dec26-sources) ·
+[Полноэкранное видео](docs/screenshots.md#dec26-theatre) ·
 [Загрузка APK из браузера](docs/screenshots.md#dec24-install) ·
 [Оформление телефона](docs/screenshots.md#dec24-63-lens) · [Браузер на двух экранах](docs/screenshots.md#dec24-browser-sites) ·
 [Телефон ARM64](docs/arm-phone.md) · [Датчики, камера, вход и запуск APK](docs/screenshots.md#dec24-handset-devices)

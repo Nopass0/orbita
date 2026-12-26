@@ -2,6 +2,8 @@ use alloc::string::String;
 use core::task::Poll;
 use orbita_js::{Mode, Realm};
 
+mod messages;
+
 #[test]
 fn dom_in_quickjs_has_no_host_bindings_and_receives_only_a_snapshot() {
     let mut realm = Realm::new([0x65; 64]).unwrap();
@@ -133,6 +135,7 @@ fn vue_creates_a_button_and_updates_reactive_state_after_real_event_dispatch() {
             }
         }).mount('#mount');
     "#,
+        false,
     );
 }
 
@@ -149,10 +152,29 @@ fn react_dom_client_delegates_click_and_updates_use_state() {
         const root=client.createRoot(document.getElementById("mount"));
         ReactDOM.flushSync(()=>root.render(React.createElement(Counter)));
         "#,
+        false,
     );
 }
 
-fn framework(source: &str, main: &str) {
+#[test]
+fn react_posts_concurrent_mount_and_transition_without_forced_flush_or_timer() {
+    framework(
+        include_str!("../../../../../../scripts/fixtures/web/vendor/react-19.3.1/react.client.mjs"),
+        r#"
+        import {React,client} from './ui.mjs';
+        function Counter() {
+            const [count,setCount]=React.useState(41);
+            const onClick=()=>React.startTransition(()=>setCount(n=>n+1));
+            return React.createElement("button",{onClick},"Count "+count);
+        }
+        const root=client.createRoot(document.getElementById("mount"));
+        root.render(React.createElement(Counter));
+        "#,
+        true,
+    );
+}
+
+fn framework(source: &str, main: &str, posted: bool) {
     let mut realm = Realm::new([43; 64]).unwrap();
     let mut slices = 0;
     let mut evaluate = |mode: Mode, input: &str| -> String {
@@ -179,6 +201,12 @@ fn framework(source: &str, main: &str) {
     );
     evaluate(Mode::Module, main);
     evaluate(Mode::Message, "[2]");
+    if posted {
+        let pending: serde_json::Value =
+            serde_json::from_str(&evaluate(Mode::Value, "__orbita.flush()")).unwrap();
+        assert_eq!(pending[3], 0, "mount should yield to a posted task");
+        evaluate(Mode::Message, "[3,17000,null,null,null,null]");
+    }
     let first = evaluate(Mode::Value, "__orbita.flush()");
     assert!(first.contains("Count 41"), "{first}");
     let snapshot: serde_json::Value = serde_json::from_str(&first).unwrap();
@@ -188,8 +216,14 @@ fn framework(source: &str, main: &str) {
         .unwrap();
     evaluate(
         Mode::Message,
-        &alloc::format!(r#"[3,20,null,null,["click",{key},null,null,2,3],null]"#),
+        &alloc::format!(r#"[3,17020,null,null,["click",{key},null,null,2,3],null]"#),
     );
+    if posted {
+        let pending: serde_json::Value =
+            serde_json::from_str(&evaluate(Mode::Value, "__orbita.flush()")).unwrap();
+        assert_eq!(pending[3], 0, "transition should yield to a posted task");
+        evaluate(Mode::Message, "[3,17020,null,null,null,null]");
+    }
     let second = evaluate(Mode::Value, "__orbita.flush()");
     assert!(second.contains("Count 42"), "{second}");
     assert!(slices < 1024, "{slices} slices");

@@ -67,7 +67,7 @@ impl Resources {
 
 impl Tab {
     fn pip_source(&self, key: u32) -> Option<f32> {
-        if self.panel != Panel::Page || self.session.hidden || self.pending.is_some() {
+        if self.panel != Panel::Page || self.session.hidden || self.pending.is_some() || self.resources.fullscreen.is_some() {
             return None;
         }
         let tree = &self.document.tree;
@@ -249,7 +249,7 @@ fn control(ui: &mut Ui, owner: u64, rect: Rect, icon: Option<Icon>, tip: &str, b
 }
 
 impl Resources {
-    pub(super) fn pip_entry(&mut self, ui: &mut Ui, key: u32, id: u64, area: Rect, lang: Language) {
+    pub(super) fn video_buttons(&mut self, ui: &mut Ui, key: u32, id: u64, area: Rect, lang: Language, pip: bool) {
         if area.w < 156. || area.h < 104. {
             return;
         }
@@ -258,15 +258,17 @@ impl Resources {
         };
         let slot = Rect::new(area.right() - 49., area.y + 3., 46., 46.);
         let owner = id2(id, 0x706970);
+        let expand = id2(id, 0x66756c6c);
         let visible = ui.touch
             || ui.hovering(area)
             || ui.active == Some(owner)
+            || ui.active == Some(expand)
             || matches!(self.surfaces.get(&key), Some(Surface::Movie(m)) if !m.playing());
         let alpha = ui.hover_t(id2(owner, 1), visible);
         if alpha > 0.01 {
             ui.p.push_opacity(alpha);
             ui.p.fresh_lenses();
-            let enter = control(
+            let enter = pip && control(
                 ui,
                 owner,
                 slot,
@@ -274,8 +276,19 @@ impl Resources {
                 lang.text("Картинка в картинке", "Picture in picture"),
                 false,
             );
+            let fullscreen = control(
+                ui,
+                expand,
+                if pip { Rect::new(slot.x - slot.w, slot.y, slot.w, slot.h) } else { slot },
+                Some(Icon::IFullscreen),
+                lang.text("На весь экран", "Full screen"),
+                false,
+            );
             ui.p.pop_opacity();
-            if enter {
+            if fullscreen {
+                self.fullscreen = Some(super::fullscreen::Video::new(key));
+                ui.anims.mark_active();
+            } else if enter {
                 self.pip = Some(Overlay::new(key, aspect));
                 ui.anims.mark_active();
             }

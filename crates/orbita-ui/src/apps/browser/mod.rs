@@ -11,6 +11,7 @@ mod dom;
 mod download;
 mod extensions;
 mod forms;
+mod fullscreen;
 mod grid;
 mod history;
 mod home;
@@ -608,6 +609,9 @@ impl Tab {
         if self.session.enabled {
             let pip = self.pip_node();
             self.session.pip_state(pip);
+            self.session.fullscreen.state(
+                self.resources.fullscreen.as_ref().map(|video| (video.key, video.shown))
+            );
         }
         let page = script::Page {
             stores: &mut self.stores,
@@ -674,6 +678,11 @@ impl Tab {
                         && (target.is_none() || matches!(action, script::DefaultAction::Click(_)));
                     let accepted = allowed && self.request_pip(target);
                     self.session.pip_result(token, accepted);
+                }
+                if let Some((token, target)) = change.fullscreen {
+                    let allowed = target.is_none() || matches!(action, script::DefaultAction::Click(_));
+                    let accepted = allowed && self.request_fullscreen(target);
+                    self.session.fullscreen.result(token, accepted);
                 }
                 if let Some(popup) = change.popup
                     && self.popup(action, &popup)

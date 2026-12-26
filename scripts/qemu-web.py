@@ -444,6 +444,36 @@ def check_bundle(tap, server, command, capture, serial, base):
     print("verified Webpack 5 auto public path, click-triggered lazy import, route and module reuse")
 
 
+def check_theatre(tap, key, server, command, capture, serial, base, swipe):
+    """The page cannot enter fullscreen from a media event or fetch a second movie."""
+    command(base + "/theatre")
+    wait_for(server, "/ready", serial, timeout=180)
+    gui["wait_for_gui_cycles"](serial, 3)
+    button = (27, 105, 133)
+    tap(*button_center(capture("theatre-inline"), button))
+    wait_for(server, "/opened", serial, timeout=140)
+    gui["wait_for_gui_cycles"](serial, 2)
+    expanded = capture("theatre-fullscreen")
+    try:
+        button_center(expanded, button)
+    except RuntimeError:
+        pass
+    else:
+        raise RuntimeError("page controls are still visible above the native movie")
+    if swipe:
+        swipe(194, 356, 191, 610)
+    else:
+        key("esc")
+    wait_for(server, "/closed", serial, timeout=140)
+    gui["wait_for_gui_cycles"](serial, 3)
+    button_center(capture("theatre-return"), button)
+    if server.seen != ["/theatre", "/spiral.mov", "/ready", "/opened", "/closed"]:
+        raise RuntimeError(f"unexpected theatre traffic {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("BROWSER_THEATRE_PASS MessageChannel, fullscreen and return with one movie", flush=True)
+
+
 def check_sources(key, server, command, capture, serial, base):
     """A fresh page runs once, stops before a second fetch and resumes exactly once."""
     def press(*keys):
@@ -751,6 +781,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     if server.bundle:
         check_bundle(tap, server, command, capture, serial, base)
         return
+    if getattr(server, "theatre", False):
+        check_theatre(tap, key, server, command, capture, serial, base, handset.swipe if portrait else None)
+        return
     if getattr(server, "debugger", False):
         check_sources(key, server, command, capture, serial, base)
         return
@@ -954,6 +987,7 @@ def main():
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
     scenario.add_argument("--bundle", action="store_true", help="test Webpack dynamic chunk loading")
+    scenario.add_argument("--theatre", action="store_true", help="test native video fullscreen and MessageChannel")
     scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
@@ -975,6 +1009,15 @@ def main():
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect, args.bundle)
+        server.theatre = args.theatre
+        if server.theatre:
+            server.sources = {
+                "/theatre": ("text/html", (TEST_SITE / "theatre.html").read_bytes()),
+                "/spiral.mov": SOURCES["/spiral.mov"],
+                "/ready": ("text/plain", b"ready"),
+                "/opened": ("text/plain", b"entered"),
+                "/closed": ("text/plain", b"left"),
+            }
         server.debugger = args.sources
         if server.debugger:
             server.sources = {

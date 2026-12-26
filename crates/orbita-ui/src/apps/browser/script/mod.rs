@@ -69,6 +69,7 @@ pub(super) struct Change {
     pub redirect: Option<String>,
     pub popup: Option<String>,
     pub pip: Option<(u32, Option<u32>)>,
+    pub fullscreen: Option<(u32, Option<u32>)>,
     pub scripts: Vec<(u32, bool)>,
     pub routes: Vec<super::history::Route>,
     pub focus: Option<u32>,
@@ -298,6 +299,7 @@ pub(super) struct Session {
     script_bytes: usize,
     offset: u64,
     deadline: Option<u64>,
+    next_immediate_message: u64,
     view: Option<View>,
     watch_geometry: bool,
     watch_scroll: bool,
@@ -305,6 +307,7 @@ pub(super) struct Session {
     work: Option<Work<State>>,
     media: media::Monitor,
     picture: picture::Picture,
+    pub(super) fullscreen: picture::Fullscreen,
     dynamic: dynamic::Dynamic,
     captions: captions::Transfer,
     events: VecDeque<Event>,
@@ -351,6 +354,23 @@ impl Session {
     pub fn starting(&self) -> bool {
         self.initial && self.paused.is_none()
     }
+    // The first posted task may run in the next poll. Bound repeated
+    // self-posting as strictly as timers, even for forged zero delays.
+    fn schedule_wakeup(&mut self, delay: Option<u32>) {
+        self.deadline = delay.map(|ms| {
+            if ms != 0 {
+                return self.now.saturating_add(u64::from(ms.max(4)));
+            }
+            let at = if self.now >= self.next_immediate_message {
+                self.now
+            } else {
+                self.now.saturating_add(4)
+            };
+            self.next_immediate_message = at.saturating_add(4);
+            at
+        });
+    }
+
     pub fn timed(&self) -> bool {
         self.paused.is_none()
             && !self.hidden
@@ -467,7 +487,7 @@ impl Session {
         if self.hidden {
             return Ok(false);
         }
-        if let Some(message) = self.picture.next() {
+        if let Some(message) = self.picture.next().or_else(|| self.fullscreen.next()) {
             let mut batch = Batch::default();
             batch.setup(message);
             let realm = self.ready.take().ok_or(Fault::Engine)?;
@@ -757,7 +777,7 @@ impl Session {
                 self.watch_scroll = change.watch_scroll;
                 self.media
                     .subscribe(r, core::mem::take(&mut change.video_watch));
-                self.deadline = change.delay.map(|ms| self.now.saturating_add(ms.into()));
+                self.schedule_wakeup(change.delay);
                 if change.tree.is_some() || !change.edits.is_empty() {
                     self.view = None;
                 }

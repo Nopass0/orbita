@@ -371,7 +371,7 @@ class PictureInPictureEvent extends Event {
 }
 function pictureRequest(el) {
     const denied=message=>Promise.reject(new DOMException(message,"InvalidStateError"));
-    if(picturePending || doc.hidden) return denied("Picture-in-picture unavailable");
+    if(picturePending || fullPending || fullOwner || doc.hidden) return denied("Picture-in-picture unavailable");
     if(el) {
         if(!(el instanceof HTMLVideoElement) || el.disablePictureInPicture ||
             !el.videoWidth || handles.get(el._key)!==el)

@@ -137,6 +137,7 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFra
         const video=handles.get(quality[0]);
         if (video instanceof HTMLVideoElement) video._quality=quality;
     }
+    if (readyPorts.size && !doc.hidden && !hidden) deliverPortMessage();
     if (storage) hydrateStorage(storage,true);
     if (typeof hidden==="boolean" && hidden!==doc.hidden) {
         doc.hidden=hidden;
@@ -193,11 +194,15 @@ function flush() {
     edits.clear();
     incremental=staged;
     const deadlines=Array.from(timers.values(),t=>t.at);
-    const delay=deadlines.length ? Math.max(0,Math.ceil(Math.min(...deadlines)-now)) : null;
-    const destination=pictureWrite?[routes,nextLocation,null,pictureWrite]:
+    // Zero means a task is ready. Timers use a positive delay and keep
+    // their host-side minimum even if an earlier script took too long.
+    const delay=readyPorts.size ? 0 : deadlines.length ?
+        Math.max(1,Math.ceil(Math.min(...deadlines)-now)) : null;
+    const destination=fullWrite?[routes,nextLocation,null,null,fullWrite]:
+        pictureWrite?[routes,nextLocation,null,pictureWrite]:
         childURL?[routes,nextLocation,childURL]:
         routes.length?[routes,nextLocation]:nextLocation;
-    pictureWrite=childURL=null;
+    fullWrite=pictureWrite=childURL=null;
     const packet=[rows,Array.from(fields.values()),requests,delay,prevented,destination,focus,errors];
     const scroll=wantsScroll(), watch=scroll || layoutJobs.size>0;
     const media=mediaPacket();
@@ -247,6 +252,7 @@ function dispatch([action,...args]) {
         case 5: return inspectExpression(...args);
         case 6: return receivePicture(...args);
         case 7: return fireScript(handles.get(args[0]),false);
+        case 8: return receiveFullscreen(...args);
         default: throw TypeError("Unknown document message");
     }
 }

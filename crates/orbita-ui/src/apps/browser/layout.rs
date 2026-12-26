@@ -319,6 +319,7 @@ impl Layout {
                 );
             }
         }
+        resources.visible_video = None;
         let mut undrawn = resources
             .loaded_movie()
             .map(|(key, _, _)| key)
@@ -435,6 +436,9 @@ impl Layout {
                                 .is_empty()
                         })
                     {
+                        if opacity > 0. && !item.disabled && doc.tree.nodes[item.node].tag == "video" {
+                            resources.visible_video = undrawn;
+                        }
                         resources.show_live(doc.tree.nodes[item.node].key, true);
                         undrawn = None;
                     }

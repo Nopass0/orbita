@@ -1,0 +1,47 @@
+<!doctype html>
+<meta name="theme-color" content="#ecf3f8">
+<title>Orbita · Studio</title>
+<style>
+  body { margin:0; padding:22px; background:#ecf3f8; color:#122c43; }
+  main { max-width:390px; margin:auto; }
+  header { color:#38607a; font-size:13px; font-weight:600; }
+  h1 { font-size:28px; margin:6px 0 16px; }
+  video { display:block; width:336px; height:189px; border-radius:15px; }
+  button { display:block; background:#1b6985; color:#fff; font-size:16px;
+           border:none; border-radius:15px; width:205px; height:46px; margin-top:18px; }
+</style>
+<main>
+  <header>ORBITA STUDIO &nbsp; / &nbsp; 01</header>
+  <h1>Spiral study</h1>
+  <div id="screen"><video muted controls src="/spiral.mov"></video></div>
+  <button id="raise">Preparing preview</button>
+</main>
+<script>
+const screenBox = document.querySelector("#screen");
+const raise = document.querySelector("#raise");
+const clip = document.querySelector("video");
+const channel = new MessageChannel();
+channel.port1.onmessage = event => {
+    if (event.data.width !== 192 || event.data.height !== 108) throw TypeError("Unexpected video");
+    raise.textContent = "Enter full screen";
+    fetch("/ready");
+    channel.port1.close();
+};
+clip.addEventListener("loadedmetadata", () => {
+    clip.requestFullscreen().catch(() => {
+        const size = {width: clip.videoWidth, height: clip.videoHeight};
+        channel.port2.postMessage(size);
+        size.width = 0;
+    });
+});
+document.addEventListener("fullscreenchange", () => {
+    if (!document.fullscreenElement) {
+        raise.textContent = "View again";
+        fetch("/closed");
+    }
+});
+raise.addEventListener("click", async () => {
+    await screenBox.requestFullscreen();
+    if (document.fullscreenElement === screenBox) fetch("/opened");
+});
+</script>

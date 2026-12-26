@@ -1,5 +1,20 @@
 # Галерея Orbita OS
 
+<a id="dec26-theatre"></a>
+
+## 26 декабря 2026 года · Полноэкранное видео в браузере
+
+| До нажатия | После нажатия |
+|---|---|
+| ![Страница с роликом в окне](media/orbita-dec26-desktop-theatre-inline.webp) | ![Источник и выход с ПК](media/orbita-dec26-desktop-theatre-fullscreen.webp) |
+| ![Страница с роликом на телефоне](media/orbita-dec26-phone-theatre-inline.webp) | ![Выход движением вниз на телефоне](media/orbita-dec26-phone-theatre-fullscreen.webp) |
+
+Снимки QMP с двух гостевых сборок x86_64 в QEMU TCG, четыре vCPU,
+768 МиБ. На ПК используется GOP 1920 × 1080, на телефоне virtio-vga
+480 × 1040. В кадре исходный ролик 192 × 108. Поля вокруг видео
+сохраняют пропорции в портретном режиме. Для повтора используется
+`scripts/qemu-web.py --theatre` с добавлением `--phone` для телефона.
+
 <a id="dec26-sources"></a>
 
 ## 26 декабря 2026 года · Остановка программы страницы

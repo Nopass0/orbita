@@ -81,6 +81,9 @@ impl BrowserApp {
         if !self.overview
             && let Some(tab) = self.tabs.get(self.active)
         {
+            if tab.resources.fullscreen.is_some() {
+                return (crate::Color::BLACK, crate::Color::BLACK);
+            }
             return tab.phone_colors(ui);
         }
         (d.surface.color(t).mix(t.amb_blue, 0.13), d.bar.color(t))
@@ -304,6 +307,7 @@ impl BrowserApp {
     pub(super) fn action(&mut self, cx: &mut AppCx, action: TabAction) {
         let l = cx.settings.language;
         self.drag = Default::default();
+        self.tabs[self.active].resources.fullscreen = None;
         cx.ui.focus = None;
         cx.ui.hide_keyboard = !matches!(action, TabAction::New | TabAction::Mode(_));
         cx.ui.keys_taken = true;
@@ -659,6 +663,9 @@ impl BrowserApp {
             if let Some(cmd) = which {
                 self.action(cx, cmd);
             }
+        }
+        if self.fullscreen_ui(cx, body) {
+            return;
         }
         let mut area = body;
         if !header && !cx.ui.touch && body.w >= 200. && body.h > 164. {
