@@ -15,6 +15,8 @@ mod script_profile;
 mod spare;
 mod webview;
 mod v8;
+#[cfg(target_os = "linux")]
+mod v8_worker;
 use super::*;
 
 // Keep these JS-heavy scenarios serial so concurrent workspace tests
@@ -66,6 +68,7 @@ const HTML: &str = r#"<head><link rel=stylesheet href=/style.css><script defer s
 
 #[derive(Default)]
 struct Broker {
+    v8: Option<Box<dyn crate::system::V8Port>>,
     socket_calls: Vec<String>,
     socket_events: alloc::collections::VecDeque<orbita_web::socket::Event>,
     socket_closed: bool,
@@ -101,6 +104,13 @@ impl Broker {
     }
 }
 impl SystemPort for Broker {
+    fn open_v8(&mut self, epoch: u64, url: &str) -> Option<Box<dyn crate::system::V8Port>> {
+        if self.v8.is_some() {
+            assert_ne!(epoch, 0);
+            assert_eq!(url, BASE);
+        }
+        self.v8.take()
+    }
     fn wss_open(&mut self, url: &str, doc: &str, client: orbita_web::BrowserClient,
                 protocols: &[String]) -> Result<u64, String> {
         assert_eq!(doc, BASE);

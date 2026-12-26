@@ -340,6 +340,9 @@ pub(super) struct Session {
     watch_geometry: bool,
     watch_scroll: bool,
     ready: Option<Box<Engine>>,
+    native: bool,
+    waiting: Option<Box<Engine>>,
+    waiting_since: Option<u64>,
     work: Option<Work<State>>,
     media: media::Monitor,
     picture: picture::Picture,
@@ -523,11 +526,29 @@ impl Session {
         (self.errors, self.script_count, self.script_bytes) =
             p.scripts(r, &mut batch, &base, self.recording.as_deref_mut());
         batch.setup("[2]");
+        // Select once per document before exposing any page data. A failed
+        // or cancelled process is never retried in another engine.
+        let native = self.recording.is_none()
+            && !url.is_empty()
+            && !p.doc.tree.nodes.iter().any(|n| {
+                n.tag == "script"
+                    && ["module", "importmap"]
+                        .iter()
+                        .any(|t| n.get("type").trim().eq_ignore_ascii_case(t))
+            });
+        let port = if native {
+            let id = r.identity().document;
+            if id == 0 { None } else { sys.open_v8(id, url) }
+        } else {
+            None
+        };
+        self.native = port.is_some();
         self.work = Some(Engine::launch(
             lease,
             seed,
             batch,
             self.offset.saturating_add(self.now),
+            port,
         ));
         Ok(())
     }
@@ -737,7 +758,8 @@ impl Session {
                 r.scripts.clear();
                 let mut console = core::mem::take(&mut self.console);
                 console.cancel();
-                console.push(self.now, 4, &format!("QuickJS · {fault:?}"));
+                let engine = if self.native { "V8" } else { "QuickJS" };
+                console.push(self.now, 4, &format!("{engine} · {fault:?}"));
                 *self = Self {
                     console,
                     fault: Some(fault),
@@ -774,6 +796,20 @@ impl Session {
         if !compact {
             self.park_tried = false;
         }
+        // Waiting on IPC must not consume AP quanta or poll a worker queue.
+        // The kernel enforces its own deadline independently of UI frames.
+        if let Some(waiting) = self.waiting.as_mut() {
+            if self
+                .waiting_since
+                .is_some_and(|start| self.now.saturating_sub(start) > 120_000)
+            {
+                return Err(Fault::Timeout);
+            }
+            let Some(reply) = waiting.receive(sys)? else {
+                return Ok(Poll::Pending);
+            };
+            self.work = Some(self.waiting.take().ok_or(Fault::Engine)?.answer(reply));
+        }
         if self.work.is_none() {
             if let Some(image) = self.parked.take() {
                 if self.hidden || self.retry_at.is_some_and(|at| at > self.now) {
@@ -803,6 +839,7 @@ impl Session {
                 self.start(sys, r, p)?;
             } else if !self.next(r, p)? {
                 if compact
+                    && !self.native
                     && !self.park_tried
                     && let Some(ready) = self.ready.take()
                 {
@@ -867,6 +904,11 @@ impl Session {
                 self.stop_at(realm, point);
                 Ok(Poll::Pending)
             }
+            State::Waiting(realm) => {
+                self.waiting_since.get_or_insert(self.now);
+                self.waiting = Some(realm);
+                Ok(Poll::Pending)
+            }
             State::Active(realm) => {
                 #[cfg(feature = "web-timing")]
                 if self.initial {
@@ -878,6 +920,7 @@ impl Session {
                 Ok(Poll::Pending)
             }
             State::Complete(realm, mut change) => {
+                self.waiting_since = None;
                 self.console.finish(self.now);
                 #[cfg(feature = "web-timing")]
                 if self.initial {

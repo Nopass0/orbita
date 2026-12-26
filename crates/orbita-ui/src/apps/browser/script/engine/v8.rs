@@ -1,0 +1,435 @@
+//! One V8 process per document. Only the browser initiates script execution.
+//! The script never receives a socket or path. Requests for resources still
+//! arrive in the regular, fully validated DOM reply and use the web broker.
+use super::{Batch, Change, Engine, Fault, Mode, Runtime, State};
+use crate::apps::browser::{css, resources::canvas, worker::Work};
+use crate::system::{SystemPort, V8Port, V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
+use alloc::{boxed::Box, format, vec, vec::Vec};
+use core::{str, task::Poll};
+use orbita_js::{BUNDLE_BYTES, CanvasFrame, MESSAGE_BYTES, StyleQuery};
+use orbita_web::{Address, URL_LIMIT};
+
+const DONE: u8 = 0;
+const BATCH: u8 = 1;
+const INVALID: u8 = 2;
+const CAPACITY: u8 = 3;
+const URL: u8 = 16;
+const CSS: u8 = 17;
+const ENTROPY: u8 = 18;
+const CANVAS: u8 = 19;
+const ANSWER: u8 = 128;
+const HEADER: usize = 9;
+const MAX_STEPS: usize = 1024;
+const MAX_CALLS: usize = 256;
+
+fn header(dest: &mut Vec<u8>, sequence: u32, kind: u8) {
+    dest.extend_from_slice(b"OBV1");
+    dest.extend_from_slice(&sequence.to_le_bytes());
+    dest.push(kind);
+}
+
+fn word(data: &[u8], offset: usize) -> Option<u32> {
+    let value = data.get(offset..offset + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(value))
+}
+
+fn frame(sequence: u32, batch: &mut Batch) -> Result<(Vec<u8>, u32), Fault> {
+    let (mut size, mut count, mut scripts) = (12, 0, 0);
+    for step in batch.queue.iter().take(MAX_STEPS) {
+        let limit = match step.mode {
+            Mode::Browser => 0,
+            Mode::Message => MESSAGE_BYTES,
+            Mode::Base => URL_LIMIT,
+            Mode::Script if step.bundle => BUNDLE_BYTES,
+            Mode::Script => MESSAGE_BYTES,
+            Mode::Module | Mode::Value => return Err(Fault::Message),
+        };
+        if step.code.len() > limit {
+            return Err(Fault::Capacity);
+        }
+        if size + 5 + step.code.len() > V8_REQUEST_LIMIT {
+            break;
+        }
+        size += 5 + step.code.len();
+        count += 1;
+        scripts += u32::from(step.page);
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(size).map_err(|_| Fault::Capacity)?;
+    header(&mut data, sequence, BATCH);
+    data.push(u8::from(batch.queue.len() == count));
+    data.extend_from_slice(&(count as u16).to_le_bytes());
+    for step in batch.queue.drain(..count) {
+        data.push(step.mode as u8);
+        data.extend_from_slice(&(step.code.len() as u32).to_le_bytes());
+        data.extend_from_slice(step.code.as_bytes());
+    }
+    Ok((data, scripts))
+}
+
+fn url(payload: &[u8]) -> Option<Vec<u8>> {
+    let n = word(payload, 0)? as usize;
+    let (input, base) = payload.get(4..)?.split_at_checked(n)?;
+    if input.len() > URL_LIMIT || base.len() > URL_LIMIT {
+        return None;
+    }
+    let name = str::from_utf8(input).ok()?;
+    let address = if base.is_empty() {
+        Address::parse(name)?
+    } else {
+        Address::parse(str::from_utf8(base).ok()?)?.resolve(name)?
+    };
+    Some(address.into_string().into_bytes())
+}
+
+fn style(payload: &[u8]) -> Option<Vec<u8>> {
+    let query = str::from_utf8(payload.get(16..)?).ok()?;
+    if query.is_empty() || query.len() > 1024 {
+        return None;
+    }
+    let flags = word(payload, 0)?;
+    let test = match flags {
+        8 => StyleQuery::Supports,
+        0..=7 => StyleQuery::Media {
+            width: word(payload, 4)?.try_into().ok()?,
+            height: word(payload, 8)?.try_into().ok()?,
+            density: word(payload, 12)?.try_into().ok()?,
+            dark: flags & 1 != 0,
+            coarse: flags & 2 != 0,
+            reduced_motion: flags & 4 != 0,
+        },
+        _ => return None,
+    };
+    Some(vec![u8::from(css::probe(query, test))])
+}
+
+#[derive(Default)]
+struct Surfaces {
+    frames: Vec<CanvasFrame>,
+    pixels: usize,
+    exports: usize,
+}
+impl Surfaces {
+    fn update(&mut self, payload: &[u8]) -> Option<Vec<u8>> {
+        let (key, w, h) = (word(payload, 0)?, word(payload, 4)?, word(payload, 8)?);
+        let bytes = payload.get(12..)?;
+        if key == u32::MAX && w == 0 && h == 0 && (1..=128).contains(&bytes.len()) {
+            let [r, g, b, a] = (canvas::CODEC.color)(str::from_utf8(bytes).ok()?)?;
+            return Some(format!("{r:02x}{g:02x}{b:02x}{a:02x}").into_bytes());
+        }
+        if key > i32::MAX as u32 || !(1..=2048).contains(&w) || !(1..=2048).contains(&h) {
+            return None;
+        }
+        let pixels = (w * h) as usize;
+        if pixels > 65536 || bytes.len() != pixels * 4 {
+            return None;
+        }
+        if key == 0 {
+            let cost = pixels.max(4096);
+            if self.exports + cost > 131072 {
+                return None;
+            }
+            self.exports += cost;
+            return (canvas::CODEC.png)(w, h, bytes).map(|s| s.into_bytes());
+        }
+        if self.frames.len() >= 8 || self.pixels + pixels > 131072 {
+            return None;
+        }
+        self.pixels += pixels;
+        self.frames.push(CanvasFrame {
+            key,
+            width: w,
+            height: h,
+            rgba: bytes.to_vec(),
+        });
+        Some(Vec::new())
+    }
+}
+
+pub(super) struct Remote {
+    port: Box<dyn V8Port>,
+    sequence: u32,
+    scripts: u32,
+    calls: usize,
+    random: usize,
+    surfaces: Surfaces,
+}
+
+impl Remote {
+    pub(super) fn new(port: Box<dyn V8Port>) -> Self {
+        Self {
+            port,
+            sequence: 0,
+            scripts: 0,
+            calls: 0,
+            random: 0,
+            surfaces: Surfaces::default(),
+        }
+    }
+    fn send(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
+        if bytes.len() > V8_REQUEST_LIMIT {
+            return Err(Fault::Capacity);
+        }
+        if !self.port.send(bytes) {
+            return Err(Fault::Engine);
+        }
+        Ok(())
+    }
+    fn submit(&mut self, batch: &mut Batch) -> Result<(), Fault> {
+        self.sequence = self.sequence.checked_add(1).ok_or(Fault::Capacity)?;
+        let (packet, scripts) = frame(self.sequence, batch)?;
+        self.scripts = scripts;
+        self.calls = 0;
+        self.random = 0;
+        self.send(packet)
+    }
+    fn poll(&mut self, sys: &mut dyn SystemPort) -> Result<Option<Incoming>, Fault> {
+        let Poll::Ready(result) = self.port.receive() else {
+            return Ok(None);
+        };
+        let bytes = result.map_err(|_| Fault::Engine)?;
+        if !(HEADER..=V8_REPLY_LIMIT).contains(&bytes.len())
+            || &bytes[..4] != b"OBV1"
+            || word(&bytes, 4) != Some(self.sequence)
+        {
+            return Err(Fault::Message);
+        }
+        let kind = bytes[8];
+        if kind >= URL {
+            self.calls += 1;
+            if self.calls > MAX_CALLS {
+                return Err(Fault::Capacity);
+            }
+        }
+        let random = if kind == ENTROPY {
+            let n = word(&bytes, HEADER).ok_or(Fault::Message)? as usize;
+            if bytes.len() != HEADER + 4 || !(1..=65536).contains(&n) {
+                return Err(Fault::Message);
+            }
+            self.random += n;
+            if self.random > 1024 * 1024 {
+                None
+            } else {
+                let mut data = vec![0; n];
+                sys.random_bytes(&mut data).then_some(data)
+            }
+        } else {
+            None
+        };
+        Ok(Some(Incoming { bytes, random }))
+    }
+
+    fn handle(&mut self, input: Incoming, batch: &mut Batch) -> Result<Action, Fault> {
+        let kind = input.bytes[8];
+        let data = &input.bytes[HEADER..];
+        let response = match kind {
+            DONE => {
+                let errors = word(data, 0).ok_or(Fault::Message)?;
+                if errors > self.scripts {
+                    return Err(Fault::Message);
+                }
+                batch.exceptions = batch.exceptions.saturating_add(errors);
+                if !batch.queue.is_empty() {
+                    if data.len() != 4 {
+                        return Err(Fault::Message);
+                    }
+                    self.submit(batch)?;
+                    return Ok(Action::Waiting);
+                }
+                let mut change =
+                    Change::decode(str::from_utf8(&data[4..]).map_err(|_| Fault::Message)?)?;
+                change.errors = change.errors.saturating_add(batch.exceptions);
+                change.canvases = core::mem::take(&mut self.surfaces)
+                    .frames
+                    .into_iter()
+                    .filter_map(canvas::convert)
+                    .collect();
+                #[cfg(feature = "web-timing")]
+                {
+                    change.cost = batch.cost;
+                }
+                *batch = Batch::default();
+                return Ok(Action::Complete(Box::new(change)));
+            }
+            INVALID => return Err(Fault::Engine),
+            CAPACITY => return Err(Fault::Capacity),
+            URL => url(data),
+            CSS => style(data),
+            ENTROPY => input.random,
+            CANVAS => self.surfaces.update(data),
+            _ => return Err(Fault::Message),
+        };
+        let mut answer = Vec::new();
+        header(&mut answer, self.sequence, kind | ANSWER);
+        answer.push(u8::from(response.is_some()));
+        if let Some(body) = response {
+            answer.extend_from_slice(&body)
+        }
+        self.send(answer)?;
+        Ok(Action::Waiting)
+    }
+}
+
+enum Action {
+    Waiting,
+    Complete(Box<Change>),
+}
+pub(in crate::apps::browser::script) struct Incoming {
+    bytes: Vec<u8>,
+    random: Option<Vec<u8>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::NullSystem;
+    use alloc::{collections::VecDeque, string::String};
+
+    #[derive(Default)]
+    struct Replies(VecDeque<Vec<u8>>);
+    impl V8Port for Replies {
+        fn send(&mut self, _: Vec<u8>) -> bool {
+            true
+        }
+        fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
+            self.0
+                .pop_front()
+                .map_or(Poll::Pending, |v| Poll::Ready(Ok(v)))
+        }
+    }
+    fn packet(sequence: u32, kind: u8, body: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        header(&mut data, sequence, kind);
+        data.extend_from_slice(body);
+        data
+    }
+
+    #[test]
+    fn batch_has_one_install_and_flush_and_keeps_external_source_limits() {
+        let mut batch = Batch::default();
+        batch.boot();
+        let (hello, count) = frame(1, &mut batch).unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(hello, b"OBV1\x01\0\0\0\x01\x01\x01\0\x03\0\0\0\0");
+        for _ in 0..2 {
+            batch.script(
+                "https://example.test/app.js".into(),
+                "a".repeat(BUNDLE_BYTES),
+                false,
+                true,
+                None,
+            );
+        }
+        let (first, count) = frame(2, &mut batch).unwrap();
+        assert_eq!((count, first[9]), (1, 0));
+        assert!(first.len() <= V8_REQUEST_LIMIT);
+        let (last, count) = frame(3, &mut batch).unwrap();
+        assert_eq!((count, last[9]), (1, 1));
+        assert!(batch.queue.is_empty());
+        batch.script(
+            String::new(),
+            "x".repeat(MESSAGE_BYTES + 1),
+            false,
+            false,
+            None,
+        );
+        assert!(matches!(frame(4, &mut batch), Err(Fault::Capacity)));
+    }
+
+    #[test]
+    fn stale_oversize_and_incomplete_messages_are_terminal() {
+        let mut sys = NullSystem;
+        for reply in [
+            packet(0, DONE, &[0; 4]),
+            vec![0; V8_REPLY_LIMIT + 1],
+            vec![0; 8],
+            packet(1, ENTROPY, &u32::MAX.to_le_bytes()),
+        ] {
+            let mut remote = Remote::new(Box::new(Replies([reply].into())));
+            let mut batch = Batch::default();
+            remote.submit(&mut batch).unwrap();
+            assert!(matches!(remote.poll(&mut sys), Err(Fault::Message)));
+        }
+        for (kind, body) in [(DONE, &[0u8; 3][..]), (DONE, &[1, 0, 0, 0]), (99, &[])] {
+            let mut remote = Remote::new(Box::new(Replies([packet(1, kind, body)].into())));
+            let mut batch = Batch::default();
+            remote.submit(&mut batch).unwrap();
+            let response = remote.poll(&mut sys).unwrap().unwrap();
+            assert!(matches!(
+                remote.handle(response, &mut batch),
+                Err(Fault::Message)
+            ));
+        }
+    }
+
+    #[test]
+    fn host_resolution_is_pure_and_respects_web_address_rules() {
+        let input = |name: &str, base: &str| {
+            let mut body = (name.len() as u32).to_le_bytes().to_vec();
+            body.extend_from_slice(name.as_bytes());
+            body.extend_from_slice(base.as_bytes());
+            url(&body)
+        };
+        assert_eq!(
+            input("../title", "https://example.test/path/leaf").unwrap(),
+            b"https://example.test/title"
+        );
+        assert!(input("file:///home/private", "").is_none());
+        assert!(input("app:settings", "").is_none());
+        assert!(url(&u32::MAX.to_le_bytes()).is_none());
+        assert!(style(&[0xff; 1024]).is_none());
+    }
+
+    #[test]
+    fn only_bounded_canvas_pixels_leave_the_worker() {
+        let mut state = Surfaces::default();
+        let mut input = Vec::new();
+        for n in [22_u32, 2, 1] {
+            input.extend_from_slice(&n.to_le_bytes());
+        }
+        assert!(state.update(&input).is_none());
+        input.extend_from_slice(&[25; 8]);
+        for _ in 0..8 {
+            assert!(state.update(&input).is_some());
+        }
+        assert!(state.update(&input).is_none());
+        assert_eq!(state.frames[0].key, 22);
+        assert_eq!(state.frames[0].rgba, &[25; 8]);
+    }
+}
+
+impl Engine {
+    pub(super) fn request(mut self: Box<Self>) -> State {
+        let Runtime::V8(remote) = &mut self.realm else {
+            return State::Failed(Fault::Engine);
+        };
+        match remote.submit(&mut self.batch) {
+            Ok(()) => State::Waiting(self),
+            Err(fault) => State::Failed(fault),
+        }
+    }
+    pub(in crate::apps::browser::script) fn receive(
+        &mut self,
+        sys: &mut dyn SystemPort,
+    ) -> Result<Option<Incoming>, Fault> {
+        let Runtime::V8(remote) = &mut self.realm else {
+            return Err(Fault::Engine);
+        };
+        remote.poll(sys)
+    }
+    pub(in crate::apps::browser::script) fn answer(
+        mut self: Box<Self>,
+        input: Incoming,
+    ) -> Work<State> {
+        Work::script(move |_| {
+            let Runtime::V8(remote) = &mut self.realm else {
+                return State::Failed(Fault::Engine);
+            };
+            match remote.handle(input, &mut self.batch) {
+                Ok(Action::Waiting) => State::Waiting(self),
+                Ok(Action::Complete(change)) => State::Complete(self, *change),
+                Err(err) => State::Failed(err),
+            }
+        })
+    }
+}

@@ -1,0 +1,177 @@
+//! Trusted, fixed-document test of the complete transport. This is the
+//! optional Linux host harness; the kernel supplies an independent port.
+use super::*;
+use crate::system::{V8Port, V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
+use core::task::Poll;
+use std::{
+    env,
+    io::{Read, Write},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel},
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Port {
+    child: Child,
+    submit: SyncSender<Vec<u8>>,
+    replies: Receiver<Vec<u8>>,
+}
+
+impl V8Port for Port {
+    fn send(&mut self, bytes: Vec<u8>) -> bool {
+        !bytes.is_empty() && bytes.len() <= V8_REQUEST_LIMIT && self.submit.try_send(bytes).is_ok()
+    }
+    fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
+        match self.replies.try_recv() {
+            Ok(data) => Poll::Ready(Ok(data)),
+            Err(TryRecvError::Disconnected) => Poll::Ready(Err(())),
+            Err(TryRecvError::Empty) => Poll::Pending,
+        }
+    }
+}
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn start() -> Port {
+    let root = std::path::PathBuf::from(
+        env::var_os("ORBITA_V8_TEST_ROOT").expect("missing trusted V8 tree"),
+    );
+    assert!(root.is_absolute() && root.join("home/v8").is_file());
+    let mut child = Command::new("bwrap")
+        .args([
+            "--unshare-all",
+            "--new-session",
+            "--die-with-parent",
+            "--clearenv",
+            "--ro-bind",
+        ])
+        .arg(root)
+        .args([
+            "/",
+            "--proc",
+            "/proc",
+            "--dev",
+            "/dev",
+            "/lib64/ld-linux-x86-64.so.2",
+            "--library-path",
+            "/lib/x86_64-linux-gnu",
+            "/home/v8",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("requires bubblewrap");
+    let mut input = child.stdin.take().unwrap();
+    let mut output = child.stdout.take().unwrap();
+    let (submit, requests) = sync_channel::<Vec<u8>>(1);
+    let (answer, replies) = sync_channel(1);
+    thread::spawn(move || {
+        while let Ok(data) = requests.recv() {
+            let mut len = [0; 4];
+            if input.write_all(&(data.len() as u32).to_le_bytes()).is_err()
+                || input.write_all(&data).is_err()
+                || output.read_exact(&mut len).is_err()
+            {
+                break;
+            }
+            let n = u32::from_le_bytes(len) as usize;
+            if !(1..=V8_REPLY_LIMIT).contains(&n) {
+                break;
+            }
+            let mut body = vec![0; n];
+            if output.read_exact(&mut body).is_err() || answer.send(body).is_err() {
+                break;
+            }
+        }
+    });
+    Port {
+        child,
+        submit,
+        replies,
+    }
+}
+
+fn until(tab: &mut Tab, sys: &mut Broker, title: &str) {
+    let start = Instant::now();
+    while tab.document.title != title {
+        tab.session.now = start.elapsed().as_millis() as u64 + 100;
+        tab.poll(sys);
+        assert!(tab.session.fault.is_none(), "{:?}", tab.session.fault);
+        assert_eq!(tab.session.errors, 0);
+        assert!(
+            start.elapsed() < Duration::from_secs(12),
+            "missing expected DOM update"
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+#[ignore = "requires a trusted locally built V8 worker and bubblewrap"]
+fn isolated_v8_tab() {
+    let _gate = JS_SLOT.lock().unwrap();
+    let mut sys = Broker {
+        v8: Some(Box::new(start())),
+        ..Default::default()
+    };
+    let mut tab = Tab::blank(1);
+    tab.history[0] = BASE.into();
+    tab.prefs.scripts = true;
+    tab.accept(
+        r#"<title>Start</title><button id=inc>plus</button>
+    <canvas width=2 height=1 id=paint></canvas>
+    <script>
+    if (typeof require!=="undefined" || typeof process!=="undefined" ||
+       typeof __orbitaURL!=="undefined" || typeof __orbitaRandom!=="undefined" ||
+       typeof read!=="undefined") throw Error();
+    if (location.href!=="https://example.test/lesson" ||
+        new URL("/news",location.href).href!=="https://example.test/news" ||
+        !CSS.supports("color","red")) throw Error();
+    const view=new Uint8Array(24);
+    crypto.getRandomValues(view.subarray(4,20));
+    if (view[0] || view[23] || !view.some(v=>v)) throw Error();
+    const s="привет 雪";
+    if (new TextDecoder().decode(new TextEncoder().encode(s))!==s ||
+        atob(btoa("abc"))!=="abc") throw Error();
+    localStorage.setItem("greeting",s);
+    const ctx=document.getElementById("paint").getContext("2d");
+    ctx.fillStyle="red";
+    ctx.fillRect(0,0,2,1);
+    if (!ctx.canvas.toDataURL().startsWith("data:image/png")) throw Error();
+    document.getElementById("inc").addEventListener("click",async ev=>{
+        ev.preventDefault();
+        await Promise.resolve();
+        document.title=localStorage.getItem("greeting");
+    });
+    document.title="Ready";
+    </script>"#
+            .as_bytes()
+            .to_vec(),
+        "text/html",
+    )
+    .unwrap();
+    until(&mut tab, &mut sys, "Ready");
+    assert!(sys.v8.is_none());
+    let target = tab
+        .document
+        .tree
+        .nodes
+        .iter()
+        .find(|node| node.get("id") == "inc")
+        .unwrap()
+        .key;
+    tab.session.push(script::Event {
+        kind: "click",
+        target,
+        ..Default::default()
+    });
+    until(&mut tab, &mut sys, "привет 雪");
+    assert!(sys.requests.is_empty() && sys.posts.is_empty() && sys.routes.is_empty());
+}

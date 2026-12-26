@@ -97,9 +97,14 @@ def dom_sources(vue):
                 counter=(FIXTURES / "v8-counter.js").read_bytes())
 
 
-def dom_header(vue):
+def dom_header(vue=None):
     header = bytearray()
-    for name, data in dom_sources(vue).items():
+    if vue is None:
+        browser = runpy.run_path(str(Path(__file__).with_name("build-js.py")))
+        sources = dict(bootstrap=browser["browser_source"]())
+    else:
+        sources = dom_sources(vue)
+    for name, data in sources.items():
         if len(data) > 1 << 20 or b"\x00" in data or b')orbitaV8"' in data:
             raise ValueError("invalid V8 DOM fixture source")
         header.extend(b'constexpr char ' + name.encode('ascii') + b'[] = R"orbitaV8(')
@@ -108,17 +113,20 @@ def dom_header(vue):
     return header
 
 
-def compile_probe(directory, vue=None):
+def compile_probe(directory, vue=None, worker=False):
     include = directory / "usr/include/node"
     libs = directory / "usr/lib/x86_64-linux-gnu"
     binary = directory / "v8"
     flags = []
-    if vue is not None:
+    if vue is not None or worker:
         (directory / "v8-sources.inc").write_bytes(dom_header(vue))
-        flags = ["-DORBITA_V8_DOM", "-I" + str(directory)]
+        flags = ["-I" + str(directory)]
+        if not worker:
+            flags.append("-DORBITA_V8_DOM")
+    source = "v8-worker.cc" if worker else "v8.cc"
     subprocess.run([
         "x86_64-linux-gnu-g++", "-std=c++17", "-O2", "-fPIE", "-pie", "-fno-rtti",
-        "-Wall", "-Wextra", "-Werror", "-isystem", include, *flags, FIXTURES / "v8.cc",
+        "-Wall", "-Wextra", "-Werror", "-isystem", include, *flags, FIXTURES / source,
         "-L" + str(libs), "-Wl,-rpath-link," + str(libs),
         "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-lnode", "-o", binary,
     ], check=True)
@@ -128,7 +136,9 @@ def compile_probe(directory, vue=None):
     return data, libraries(binary, libs)
 
 
-def pack(output, binary, closure, trace=False):
+def pack(output, binary, closure, trace=False, worker=False):
+    if worker and trace:
+        raise ValueError("V8 workers must not record script messages")
     with gzip.GzipFile(filename="", mode="wb", fileobj=output, compresslevel=1, mtime=0) as gz:
         with tarfile.open(fileobj=gz, mode="w|", format=tarfile.USTAR_FORMAT) as tar:
             def write(name, contents):
@@ -136,7 +146,8 @@ def pack(output, binary, closure, trace=False):
                 item.size = len(contents)
                 tar.addfile(item, io.BytesIO(contents))
 
-            write("test.args", b"@offline\t/home/v8\n")
+            if not worker:
+                write("test.args", b"@offline\t/home/v8\n")
             if trace:
                 write("debug.trace", b"")
             write("home/v8", binary)
@@ -148,7 +159,9 @@ def pack(output, binary, closure, trace=False):
                     tar.addfile(item, data)
 
 
-def archive(output, cache, trace=False, vue=None):
+def archive(output, cache, trace=False, vue=None, worker=False):
+    if worker and (trace or vue is not None):
+        raise ValueError("a V8 worker cannot contain test inputs")
     cache.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
@@ -156,10 +169,11 @@ def archive(output, cache, trace=False, vue=None):
         for entry in catalog().values():
             source = DOWNLOAD(cache, *entry)
             subprocess.run(["dpkg-deb", "--extract", source, root], check=True)
-        binary, closure = compile_probe(root, vue)
+        binary, closure = compile_probe(root, vue, worker)
         with output.open("wb") as dest:
-            pack(dest, binary, closure, trace)
-        print(f"x86-64 V8 probe · {len(closure)} shared objects · {output.stat().st_size} bytes")
+            pack(dest, binary, closure, trace, worker)
+        kind = "worker" if worker else "probe"
+        print(f"x86-64 V8 {kind} · {len(closure)} shared objects · {output.stat().st_size} bytes")
 
 
 def main():
@@ -169,8 +183,10 @@ def main():
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--vue", type=Path, metavar="vue.global.js",
                         help="include the browser DOM and the pinned Vue 3.5.13 app")
+    parser.add_argument("--worker", action="store_true",
+                        help="build the private browser worker without any probe entry or Vue")
     args = parser.parse_args()
-    archive(args.output, args.cache, args.trace, args.vue)
+    archive(args.output, args.cache, args.trace, args.vue, args.worker)
 
 
 if __name__ == "__main__":

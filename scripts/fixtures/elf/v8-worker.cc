@@ -1,0 +1,194 @@
+// Trusted user-mode entry point for the isolated browser worker. No node
+// runtime, filesystem loader, network binding, console output or JIT.
+#include <libplatform/libplatform.h>
+#include "v8-codec.h"
+#include "v8-sources.inc"
+
+namespace orbita {
+class Buffers final : public v8::ArrayBuffer::Allocator {
+    size_t available_ = 16u << 20;
+    void *reserve(size_t length, bool clear) {
+        if (length > available_) return nullptr;
+        const size_t n = length ? length : 1;
+        void *p = clear ? std::calloc(1, n) : std::malloc(n);
+        if (p) available_ -= length;
+        return p;
+    }
+public:
+    void *Allocate(size_t n) override { return reserve(n, true); }
+    void *AllocateUninitialized(size_t n) override { return reserve(n, false); }
+    void Free(void *p, size_t n) override {
+        std::free(p);
+        available_ += n;
+    }
+};
+
+// The browser builds the command list. Never evaluate DOM messages as code.
+struct Command {
+    Byte mode;
+    const Byte *data;
+    U32 length;
+};
+
+bool commands(const Bytes &input, std::vector<Command> &steps) {
+    if (input.size() < 12 || input[9] > 1) return false;
+    const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
+    if (count > 1024 || (!count && !input[9])) return false;
+    size_t offset = 12;
+    for (unsigned i = 0; i < count; ++i) {
+        if (input.size() - offset < 5) return false;
+        const Byte mode = input[offset];
+        const auto length = number(input.data() + offset + 1);
+        offset += 5;
+        if (length > input.size() - offset) return false;
+        switch (mode) {
+            case 0: if (length > kBundle) return false; break;
+            case 3: if (length || i) return false; break;
+            case 4: if (length > kBody || !length) return false; break;
+            case 5: if (length > 2048) return false; break;
+            default: return false;
+        }
+        steps.push_back({mode, input.data() + offset, length});
+        offset += length;
+    }
+    return offset == input.size();
+}
+
+class Page {
+    v8::Isolate *vm;
+    Context ctx;
+    Channel &link;
+    v8::Global<v8::Object> bridge;
+    v8::Global<v8::Function> dispatch, flush, finish;
+    v8::Global<v8::String> filename;
+
+    bool bind(const char *name, v8::FunctionCallback callback) {
+        Text key;
+        v8::Local<v8::Function> fn;
+        return v8::String::NewFromUtf8(vm, name).ToLocal(&key)
+            && v8::Function::New(ctx, callback).ToLocal(&fn)
+            && ctx->Global()->DefineOwnProperty(ctx, key, fn,
+                v8::PropertyAttribute(v8::ReadOnly | v8::DontEnum)).FromMaybe(false);
+    }
+    bool method(v8::Global<v8::Function> &slot, const char *name) {
+        Text key;
+        Value fn;
+        if (!v8::String::NewFromUtf8(vm, name).ToLocal(&key)
+            || !bridge.Get(vm)->Get(ctx, key).ToLocal(&fn) || !fn->IsFunction()) return false;
+        slot.Reset(vm, fn.As<v8::Function>());
+        return true;
+    }
+    bool install() {
+        if (!bridge.IsEmpty() || !bind("__orbitaURL", resolve_url)
+            || !bind("__orbitaBytes", string_bytes) || !bind("__orbitaStyle", query_style)
+            || !bind("__orbitaRandom", entropy) || !bind("__orbitaCanvas", canvas)
+            || !bind("__orbitaCodec", codec)) return false;
+        Text code;
+        v8::Local<v8::Script> script;
+        Value root;
+        if (!v8::String::NewFromUtf8(vm, bootstrap, v8::NewStringType::kNormal,
+                                     int(sizeof(bootstrap) - 1)).ToLocal(&code)
+            || !v8::Script::Compile(ctx, code).ToLocal(&script) || script->Run(ctx).IsEmpty()
+            || !ctx->Global()->Get(ctx, v8::String::NewFromUtf8Literal(vm, "__orbita"))
+                .ToLocal(&root) || !root->IsObject()) return false;
+        bridge.Reset(vm, root.As<v8::Object>());
+        return method(dispatch, "dispatch") && method(flush, "flush") && method(finish, "finishScript");
+    }
+    bool run(Command step, U32 &errors) {
+        v8::HandleScope scope(vm);
+        v8::TryCatch caught(vm);
+        if (step.mode == 3) return install();
+        Text value;
+        if (bridge.IsEmpty() || !text(vm, step.data, step.length, value)) return false;
+        if (step.mode == 5) {
+            filename.Reset(vm, value);
+            return true;
+        }
+        if (step.mode == 4) {
+            Value json;
+            if (!v8::JSON::Parse(ctx, value).ToLocal(&json) || !json->IsArray()
+                || dispatch.Get(vm)->Call(ctx, bridge.Get(vm), 1, &json).IsEmpty()) return false;
+        } else {
+            if (filename.IsEmpty()) return false;
+            v8::ScriptOrigin origin(vm, filename.Get(vm));
+            v8::Local<v8::Script> script;
+            const bool failed = !v8::Script::Compile(ctx, value, &origin).ToLocal(&script)
+                || script->Run(ctx).IsEmpty();
+            if (failed) {
+                if (!caught.CanContinue() || caught.HasTerminated()) return false;
+                ++errors;
+                caught.Reset();
+            }
+            // For classic scripts only the completion flag is significant.
+            Value args[] = {v8::Boolean::New(vm, failed), v8::Undefined(vm)};
+            if (finish.Get(vm)->Call(ctx, bridge.Get(vm), 2, args).IsEmpty()) return false;
+        }
+        vm->PerformMicrotaskCheckpoint();
+        return !caught.HasCaught() && !link.failed;
+    }
+public:
+    Page(v8::Isolate *vm, Context ctx, Channel &link) : vm(vm), ctx(ctx), link(link) {}
+    bool cycle() {
+        v8::HandleScope scope(vm);
+        v8::TryCatch caught(vm);
+        if (++link.seq == 0) return false;
+        link.calls = 0;
+        Bytes input;
+        if (!receive(input, link.seq, kBatch)) return false;
+        std::vector<Command> steps;
+        if (!commands(input, steps)) return false;
+        U32 errors = 0;
+        for (const auto step : steps) {
+            if (!run(step, errors)) {
+                if (!link.failed) transmit(header(link.seq, kInvalid));
+                return false;
+            }
+        }
+        Bytes response = header(link.seq, kDone);
+        append(response, errors);
+        if (input[9]) {
+            Value result;
+            if (bridge.IsEmpty() || !flush.Get(vm)->Call(ctx, bridge.Get(vm), 0, nullptr)
+                .ToLocal(&result) || !utf8(vm, result, kBody - response.size(), response)) {
+                if (!link.failed) transmit(header(link.seq, kCapacity));
+                return false;
+            }
+        }
+        return !link.failed && !caught.HasCaught() && transmit(response);
+    }
+};
+
+void serve(v8::Isolate *vm) {
+    v8::Isolate::Scope entered(vm);
+    v8::HandleScope handles(vm);
+    Channel channel;
+    vm->SetData(0, &channel);
+    vm->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
+    auto ctx = v8::Context::New(vm);
+    if (!ctx.IsEmpty()) {
+        v8::Context::Scope current(ctx);
+        Page page(vm, ctx, channel);
+        while (page.cycle()) {}
+    }
+    vm->SetData(0, nullptr);
+}
+} // namespace orbita
+
+int main() {
+    v8::V8::SetFlagsFromString("--jitless --single-threaded --single-threaded-gc");
+    auto platform = v8::platform::NewSingleThreadedDefaultPlatform();
+    v8::V8::InitializePlatform(platform.get());
+    if (!v8::V8::Initialize()) return 1;
+    orbita::Buffers buffers;
+    v8::Isolate::CreateParams params;
+    params.array_buffer_allocator = &buffers;
+    params.constraints.set_max_old_generation_size_in_bytes(32u << 20);
+    params.constraints.set_max_young_generation_size_in_bytes(2u << 20);
+    auto *vm = v8::Isolate::New(params);
+    if (!vm) return 2;
+    orbita::serve(vm);
+    vm->Dispose();
+    if (!v8::V8::Dispose()) return 3;
+    v8::V8::DisposePlatform();
+    return 0;
+}

@@ -9,6 +9,8 @@ use core::{
 };
 use orbita_js::{Error, Mode, Packing, Parked, Parking, Realm, SEED_BYTES};
 
+mod v8;
+
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 // Each Wasmi store separately reserves its buffer against a shared 48 MiB budget.
 const MAX_LIVE: usize = 8;
@@ -152,14 +154,20 @@ impl Batch {
     }
 }
 
+enum Runtime {
+    Wasm(Box<Realm>),
+    V8(Box<v8::Remote>),
+}
+
 pub(super) struct Engine {
     _lease: Lease,
-    realm: Realm,
+    realm: Runtime,
     batch: Batch,
 }
 
 pub(super) enum State {
     Active(Box<Engine>),
+    Waiting(Box<Engine>),
     Statement(Box<Engine>, orbita_js::Point),
     Packing(Lease, Box<Packing>),
     Stored(Box<Parked>),
@@ -172,13 +180,16 @@ pub(super) enum State {
 
 impl Engine {
     pub(super) fn trace(&self) -> Option<&orbita_js::Trace> {
-        self.realm.trace()
+        match &self.realm {
+            Runtime::Wasm(realm) => realm.trace(),
+            Runtime::V8(_) => None,
+        }
     }
 
     fn idle(lease: Lease, realm: Realm) -> State {
         State::Resident(Box::new(Self {
             _lease: lease,
-            realm,
+            realm: Runtime::Wasm(Box::new(realm)),
             batch: Batch::default(),
         }))
     }
@@ -191,8 +202,17 @@ impl Engine {
     }
     pub fn park(self: Box<Self>) -> Work<State> {
         debug_assert!(self.batch.queue.is_empty());
-        let Self { _lease, realm, .. } = *self;
-        Work::new(move |worker| Self::packed(_lease, realm.park(if worker { 8 } else { 1 })))
+        Work::new(move |worker| {
+            let Self {
+                _lease,
+                realm: Runtime::Wasm(realm),
+                ..
+            } = *self
+            else {
+                return State::Resident(self);
+            };
+            Self::packed(_lease, realm.park(if worker { 8 } else { 1 }))
+        })
     }
     pub fn advance(lease: Lease, part: Box<Packing>) -> Work<State> {
         Work::new(move |worker| Self::packed(lease, part.advance(if worker { 8 } else { 1 })))
@@ -211,7 +231,7 @@ impl Engine {
     pub fn interrupted(lease: Lease, part: Box<Packing>) -> Box<Self> {
         Box::new(Self {
             _lease: lease,
-            realm: *part.cancel(),
+            realm: Runtime::Wasm(part.cancel()),
             batch: Batch::default(),
         })
     }
@@ -224,16 +244,29 @@ impl Engine {
         seed: [u8; SEED_BYTES],
         mut batch: Batch,
         epoch: u64,
+        port: Option<Box<dyn crate::system::V8Port>>,
     ) -> Work<State> {
+        if let Some(port) = port {
+            return Work::script(move |_| {
+                Box::new(Self {
+                    _lease: lease,
+                    realm: Runtime::V8(Box::new(v8::Remote::new(port))),
+                    batch,
+                })
+                .request()
+            });
+        }
         Work::script(move |worker| match batch.instantiate(seed) {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
-                realm: realm
-                    .with_initial_document(usize::from(batch.initial_nodes))
-                    .with_debugger(batch.debugger.take())
-                    .with_imports(core::mem::take(&mut batch.maps).compile())
-                    .with_canvas(super::super::resources::canvas::CODEC)
-                    .with_styles(super::super::css::probe),
+                realm: Runtime::Wasm(Box::new(
+                    realm
+                        .with_initial_document(usize::from(batch.initial_nodes))
+                        .with_debugger(batch.debugger.take())
+                        .with_imports(core::mem::take(&mut batch.maps).compile())
+                        .with_canvas(super::super::resources::canvas::CODEC)
+                        .with_styles(super::super::css::probe),
+                )),
                 batch,
             })
             .run(worker, epoch),
@@ -241,12 +274,13 @@ impl Engine {
         })
     }
     pub fn deliver(&mut self, url: String, text: String) -> Result<(), Fault> {
-        self.realm
-            .supply_module(url, text)
-            .map_err(|_| Fault::Message)?;
+        let Runtime::Wasm(realm) = &mut self.realm else {
+            return Err(Fault::Message);
+        };
+        realm.supply_module(url, text).map_err(|_| Fault::Message)?;
         // At most one bounded extension per batch. Never add an entire
         // graph again when resuming one of its dependencies.
-        self.batch.import_slices = self.batch.import_slices.max(self.realm.import_slices());
+        self.batch.import_slices = self.batch.import_slices.max(realm.import_slices());
         Ok(())
     }
     pub fn submit(mut self: Box<Self>, batch: Batch, epoch: u64) -> Work<State> {
@@ -257,8 +291,11 @@ impl Engine {
         Work::script(move |worker| self.run(worker, epoch))
     }
     fn run(mut self: Box<Self>, worker: Execution, epoch: u64) -> State {
+        let Runtime::Wasm(realm) = &mut self.realm else {
+            return self.request();
+        };
         for _ in 0..self.batch.quantum(worker) {
-            if self.realm.compiling_bundle() {
+            if realm.compiling_bundle() {
                 // Only a genuine in-flight compiler reaches this phase.
                 // No script, promise or nested import receives these slices.
                 const MAX_PARSE: u32 = ((super::SCRIPT_BYTES + super::CLASSIC_BYTES) as u64
@@ -289,25 +326,25 @@ impl Engine {
             };
             #[cfg(feature = "web-timing")]
             let started = self.batch.cost.begin();
-            let p = if self.realm.suspended() {
-                self.realm.resume(epoch)
+            let p = if realm.suspended() {
+                realm.resume(epoch)
             } else if let Some(s) = self.batch.queue.front_mut() {
                 if s.bundle {
                     let text = core::mem::take(&mut s.code).into_owned();
-                    self.realm.start_bundle(text, epoch, s.source)
+                    realm.start_bundle(text, epoch, s.source)
                 } else {
-                    self.realm.start_source(&s.code, s.mode, epoch, s.source)
+                    realm.start_source(&s.code, s.mode, epoch, s.source)
                 }
             } else {
-                self.realm.start("__orbita.flush()", Mode::Value, epoch)
+                realm.start("__orbita.flush()", Mode::Value, epoch)
             };
             #[cfg(feature = "web-timing")]
             self.batch.cost.end(phase, started);
             let Poll::Ready(result) = p else {
-                if let Some(point) = self.realm.paused_at() {
+                if let Some(point) = realm.paused_at() {
                     return State::Statement(self, point);
                 }
-                if let Some(url) = self.realm.requested_module() {
+                if let Some(url) = realm.requested_module() {
                     let name = String::from(url);
                     return State::Module(self, name);
                 }
@@ -322,8 +359,7 @@ impl Engine {
                         Ok(v) => v,
                         Err(e) => return State::Failed(e),
                     };
-                    change.canvases = self
-                        .realm
+                    change.canvases = realm
                         .take_canvases()
                         .into_iter()
                         .filter_map(super::super::resources::canvas::convert)

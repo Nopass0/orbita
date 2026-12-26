@@ -97,6 +97,21 @@ class V8(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guest["verify"]("v8-dom", broken)
 
+    def test_worker_never_includes_fixture_launch_or_user_script(self):
+        out = io.BytesIO()
+        build["pack"](out, b"worker", {}, worker=True)
+        out.seek(0)
+        with tarfile.open(fileobj=out, mode="r:gz") as archive:
+            self.assertEqual(archive.getnames(), ["home/v8"])
+        with self.assertRaises(ValueError):
+            build["pack"](io.BytesIO(), b"worker", {}, trace=True, worker=True)
+        with self.assertRaises(ValueError):
+            build["archive"](Path("unused"), Path("unused"), vue=Path("unused"), worker=True)
+        header = build["dom_header"]()
+        self.assertIn(b"char bootstrap[]", header)
+        self.assertNotIn(b"char framework[]", header)
+        self.assertNotIn(b"char counter[]", header)
+
     def test_pin_set_and_fixed_launch(self):
         entries = build["catalog"]()
         self.assertEqual(len(entries), 13)
