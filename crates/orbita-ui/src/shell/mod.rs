@@ -52,6 +52,7 @@ mod nearby;
 mod app_share;
 pub mod timezone;
 mod dock;
+mod notice_keyboard;
 pub(crate) mod skin;
 pub(crate) mod skin_views;
 pub use skin_views::APP_RESOURCES;
@@ -496,6 +497,7 @@ pub struct Desktop {
     pending_screenshot_save: Option<u64>,
     screenshot_notice_open: bool,
     pending_screenshot_open: Option<u64>,
+    notice_keyboard: notice_keyboard::State,
     /// Иконки рабочего стола.
     pub icons: Vec<DesktopIcon>,
     icon_positions: alloc::collections::BTreeMap<String, usize>,
@@ -646,6 +648,7 @@ impl Desktop {
             pending_screenshot_save: None,
             screenshot_notice_open: false,
             pending_screenshot_open: None,
+            notice_keyboard: notice_keyboard::State::default(),
             icons,
             icon_positions: Default::default(),
             pending_placement: None,
@@ -1186,6 +1189,7 @@ impl Desktop {
         let share_input = ((self.sharing.visible() || self.app_share.is_some()) && !self.call_in_foreground())
             .then(|| self.ui.hold_input());
         self.ui.route_popup_keyboard();
+        notice_keyboard::route(self);
         self.poll_browsers();
         self.poll_background();
         self.poll_photo_exports();
@@ -1287,6 +1291,7 @@ impl Desktop {
             if self.app_share.is_some() { self.draw_app_share(); }
             else { self.draw_sharing(); }
         }
+        notice_keyboard::finish(self);
         self.follow_wallpaper_mode();
         if self.phone.is_none() { self.finish_file_drag(); }
 

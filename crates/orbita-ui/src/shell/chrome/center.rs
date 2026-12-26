@@ -527,6 +527,9 @@ pub(super) fn show(d: &mut Desktop) {
     d.ui.push_clip(viewport, 0.);
     for (i, n) in d.notices.iter().enumerate() {
         let (can_open, can_save) = screenshot_notice_actions(d, n.id);
+        let keyboard_capture = can_open && n.capture.is_some() && n.file.is_none()
+            && n.progress.is_none();
+        let keyboard_save = can_save;
         let file = n.file.as_deref();
         let can_cancel = n.progress.is_some();
         let can_open = can_open || file.is_some();
@@ -624,7 +627,20 @@ pub(super) fn show(d: &mut Desktop) {
             t.ink,
             0.0,
         );
+        let fully_visible = |rect: Rect| rect.w > 0. && rect.h > 0.
+            && rect.x >= viewport.x && rect.y >= viewport.y
+            && rect.right() <= viewport.right() && rect.bottom() <= viewport.bottom();
+        let keyboard_visible = keyboard_capture && k >= 0.995 && offset.abs() <= 0.5
+            && open.is_some_and(|(_, _, rect)| fully_visible(rect));
+        let save_visible = keyboard_visible && keyboard_save
+            && save.is_some_and(|(_, _, rect)| fully_visible(rect));
+        if keyboard_visible {
+            d.notice_keyboard.observe(n.id, save_visible);
+        }
         if let Some((label, size, rect)) = open {
+            if keyboard_visible && d.notice_keyboard.focused == Some((n.id, super::super::notice_keyboard::Action::Open)) {
+                d.ui.p.stroke_rect(rect, radius::SM, 2., t.accent);
+            }
             if d.ui
                 .button(
                     id2(id("screenshot-notice-open"), n.id),
@@ -644,6 +660,9 @@ pub(super) fn show(d: &mut Desktop) {
             }
         }
         if let Some((label, size, rect)) = save {
+            if save_visible && d.notice_keyboard.focused == Some((n.id, super::super::notice_keyboard::Action::Save)) {
+                d.ui.p.stroke_rect(rect, radius::SM, 2., t.accent);
+            }
             if d.ui
                 .button(
                     id2(id("screenshot-notice-save"), n.id),
