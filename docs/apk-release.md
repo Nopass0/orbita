@@ -191,3 +191,29 @@ python3 -B scripts/qemu-apk-web.py --release --apk "$APK" --apksig "$SDK/apksig.
 холодного запуска без сети.
 
 ![Hello World Self-Aware после холодного запуска без сети](media/orbita-dec24-63-apk-web-release.webp)
+
+## Сверка полей Build в двух приложениях
+
+| Выпущенный APK | Удержание надписи | Восемь полей в Profile.apk |
+| --- | --- | --- |
+| [![Приветствие Hello World Self-Aware](media/orbita-dec26-69-apk-profile-release.webp)](media/orbita-dec26-69-apk-profile-release.webp) | [![Локальное сообщение приложения](media/orbita-dec26-69-apk-profile-long-press.webp)](media/orbita-dec26-69-apk-profile-long-press.webp) | [![Модель и версия телефона](media/orbita-dec26-69-apk-profile-identity.webp)](media/orbita-dec26-69-apk-profile-identity.webp) |
+
+Сборка 69u, QEMU x86-64, два виртуальных процессора и экран 480×1040.
+Для каждой проверки использован отдельный временный диск.
+Официальный APK размером 120 512 байт прошёл проверку Android apksig и
+запустился без сетевой карты. Значение `Build.VERSION.RELEASE` видно
+на третьей строке как `a version Orbita 0.1.0 android`.
+Короткое нажатие сохранило исходный экран, удержание вызвало локальное
+сообщение. Оно исчезло без перезапуска Activity.
+
+Во втором прогоне браузер скачал наш `Profile.apk` с локального
+HTTP-сервера. До подтверждения карточки в каталоге Android этого файла
+не было. Все 8396 байт загруженного и установленного APK совпали.
+Восемь строк на экране совпали со столбцом телефона в таблице выше.
+Серийный номер остался скрытым. Получены `X86_64_APK_RELEASE_PASS`
+и `X86_64_APK_BUILD_PROFILE_PASS`.
+
+```sh
+python3 -B scripts/qemu-apk-release.py --download --efi "$PHONE_EFI" --out target/phone-release
+python3 -B scripts/qemu-apk-pin.py --profile --efi "$PHONE_EFI" --out target/phone-profile
+```

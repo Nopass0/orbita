@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise anonymous and D8-generated click listeners in an Orbita phone.
+"""Exercise Android click listeners or Build identity in an Orbita phone.
 
-One disposable disk. One loopback HTTP endpoint serving the Pin.apk built
+One disposable disk. One loopback HTTP endpoint serving a test APK built
 from this repository. No external Android framework or user files.
 """
 from http.server import ThreadingHTTPServer
@@ -16,8 +16,7 @@ content = runpy.run_path(str(HERE / "qemu-apk-content.py"))
 web, bands = content["web"], content["bands"]
 android, tap, require = web["android"], web["tap"], web["require"]
 fraction, primary = web["fraction"], web["default_action"]
-fixture = HERE.parent / "crates/orbita-apk/tests/pin/Pin.apk"
-installed = "/home/user/Android/dev.orbita.pin.apk"
+FIXTURES = HERE.parent / "crates/orbita-apk/tests"
 
 
 def buttons(frame):
@@ -25,7 +24,16 @@ def buttons(frame):
                  lambda r, g, b: b > g + 14 and b > r + 25 and 42 <= b < 110)
 
 
+def profile(frame):
+    # The test program emits one Build value per row. The Rust tests check
+    # their exact text, and the guest must show the full eight-row card.
+    return not primary(frame, content["action"]) and all(
+        android["contrast"](frame, (35, y - 9, 420, y + 9), 65) > 15
+        for y in range(438, 607, 24))
+
+
 def exercise(phone, site, read, expect, key, line):
+    installed = site.installed
     saved = web["download"](phone, site, read, expect, key, line, False)
     review = phone.frame("review", lambda f: primary(f, content["action"])
                          and fraction(f, saved, android["SHEET"]) > 0.07)
@@ -34,6 +42,18 @@ def exercise(phone, site, read, expect, key, line):
     expect(installed, site.body)
     phone.frame("installed", lambda f: fraction(f, review, android["SHEET"], 35) > 0.022)
     tap(phone, 340, 944, 2)
+    if site.identity:
+        phone.frame("profile", profile)
+    else:
+        listeners(phone)
+    require(read(installed) == read(web["source"]) == site.body, "package changed")
+    require(site.requests == [site.endpoint], "unexpected network activity")
+    android["check_log"](phone)
+    name = "BUILD_PROFILE" if site.identity else "CLICK_LISTENERS"
+    print(f"X86_64_APK_{name}_PASS", flush=True)
+
+
+def listeners(phone):
     initial = phone.frame("initial", lambda f: len(buttons(f)) >= 4
                           and not primary(f, content["action"]))
     first, recall, clear, details = buttons(initial)[-4:]
@@ -54,21 +74,21 @@ def exercise(phone, site, read, expect, key, line):
     tap(phone, 240, recall, 2)
     phone.frame("detached", lambda f: fraction(f, initial, title, 25) < 0.002
                 and fraction(f, shown, title, 25) > 0.009)
-    require(read(installed) == read(web["source"]) == site.body, "package changed")
-    require(site.requests == [site.endpoint], "unexpected network activity")
-    android["check_log"](phone)
-    print("X86_64_APK_CLICK_LISTENERS_PASS", flush=True)
 
 
 def run(args):
+    name = "profile" if args.profile else "pin"
+    fixture = FIXTURES / name / f"{name.title()}.apk"
+    installed = f"/home/user/Android/dev.orbita.{name}.apk"
     with ThreadingHTTPServer(("127.0.0.1", 0), web["Download"]) as site:
-        site.body, site.endpoint, site.installed = fixture.read_bytes(), "/pin.apk", installed
+        site.body, site.endpoint, site.installed = fixture.read_bytes(), f"/{name}.apk", installed
+        site.identity = args.profile
         site.delivered, site.requests = threading.Event(), []
 
         def guest(qmp, out, root, verifier):
             phone = android["Phone"](qmp, out, root)
             disk = android["Disk"](root, verifier, source=web["source"], example=fixture, saved=installed)
-            key, line, _, check = gui_fixture.actions(qmp, out, root, verifier, "pin")
+            key, line, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
             exercise(phone, site, disk.read,
                      lambda name, data: check(name.removeprefix("/home/user/"), data),
                      key, line)
@@ -83,4 +103,6 @@ def run(args):
 
 
 if __name__ == "__main__":
-    run(gui_fixture.arguments(__doc__).parse_args())
+    parser = gui_fixture.arguments(__doc__)
+    parser.add_argument("--profile", action="store_true", help="check Android Build fields")
+    run(parser.parse_args())
