@@ -1,5 +1,15 @@
 # Галерея Orbita OS
 
+<a id="dec26-wireguard-rules"></a>
+
+### Маршруты в настройках WireGuard
+
+Гостевой ПК, QEMU, 1280 × 800, программный рендер, вывод UEFI GOP,
+масштаб 100 %. Два прямых исключения и одно правило VPN сохранены.
+[Как настроить маршруты](vpn.md#правила-трафика)
+
+[![Список из трёх правил](media/orbita-dec26-69-vpn-saved.webp)](media/orbita-dec26-69-vpn-saved.webp)
+
 <a id="dec26-apk-tint"></a>
 
 ### Android Toast с двумя цветами

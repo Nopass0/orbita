@@ -11,6 +11,7 @@ struct Local {
     previews: Cell<u32>,
     generation: u64,
     link: Option<Connection>,
+    rules: Vec<String>,
 }
 
 impl Service for Local {
@@ -39,8 +40,10 @@ impl Service for Local {
         Ok(Profile {
             name: name.into(),
             owner: Some(1000),
+            rule_file: None,
             file: FileSnapshot::new(14, self.generation, 196),
             policy: Summary {
+                rules: self.rules.clone(),
                 address: "10.83.0.1/32".into(),
                 endpoint: "192.0.2.1:51820".into(),
                 routes: vec!["10.83.0.2/32".into(), "192.0.2.0/24".into()],
@@ -49,6 +52,23 @@ impl Service for Local {
                 full: false,
             },
         })
+    }
+    fn save_rules(&mut self, selection: &Profile, rules: &[String]) -> Result<Profile, Problem> {
+        if !self.admin() {
+            return Err(Problem::Access);
+        }
+        if self.link.is_some() {
+            return Err(Problem::Busy);
+        }
+        if &self.preview(&selection.name)? != selection {
+            return Err(Problem::Changed);
+        }
+        if rules.iter().any(|s| s.contains("bad/")) {
+            return Err(Problem::Routes);
+        }
+        self.rules = rules.to_vec();
+        self.generation += 1;
+        self.preview(&selection.name)
     }
     fn connect(&mut self, p: &Profile) -> Result<(), Problem> {
         if self.preview(&p.name)? != *p {
@@ -137,4 +157,56 @@ fn losing_privileges_immediately_clears_every_detail_even_between_samples() {
     panel.sample(&svc, 2.004);
     assert!(panel.admin && panel.checked && panel.policy().is_none());
     assert_eq!(svc.scans.get(), 2);
+}
+#[test]
+fn exceptions_are_explicit_atomic_and_bound_to_the_selected_generation() {
+    use editor::Edit;
+    let mut svc = Local::default();
+    let mut panel = Panel::default();
+    panel.sample(&svc, 0.);
+    panel.preview(&svc, 0);
+    panel.editor.open = true;
+    let before = panel.height();
+    panel.edit_rules(&mut svc, Edit::Preset);
+    assert_eq!(svc.rules, ["direct .ru", "direct .su"]);
+    assert_eq!(panel.height(), before + 88.);
+    let generation = svc.generation;
+    panel.edit_rules(&mut svc, Edit::Preset);
+    assert_eq!(svc.generation, generation);
+    panel.editor.via = 1;
+    panel.editor.input = TextEdit::new("company.ru");
+    panel.edit_rules(&mut svc, Edit::Add);
+    assert_eq!(svc.rules[2], "vpn company.ru");
+    assert!(panel.editor.input.text.is_empty());
+    panel.edit_rules(&mut svc, Edit::Remove(0));
+    assert_eq!(svc.rules, ["direct .su", "vpn company.ru"]);
+    svc.generation += 1;
+    panel.edit_rules(&mut svc, Edit::Remove(0));
+    assert_eq!(panel.error, Some(Problem::Changed));
+    assert!(panel.profile.is_none());
+    assert!(svc.link.is_none());
+    assert_eq!(svc.rules.len(), 2);
+}
+
+#[test]
+fn failed_changes_keep_old_routes_and_do_not_reconfigure_an_active_link() {
+    use editor::Edit;
+    let mut svc = Local::default();
+    let mut panel = Panel::default();
+    panel.sample(&svc, 0.);
+    panel.preview(&svc, 0);
+    for raw in ["bad/", "fake.org # test", "", "a.ru\nvpn example.org"] {
+        panel.editor.input = TextEdit::new(raw);
+        panel.edit_rules(&mut svc, Edit::Add);
+        assert!(panel.error.is_some());
+        assert!(svc.rules.is_empty());
+        assert_eq!(panel.editor.input.text, raw);
+    }
+    panel.editor.input = TextEdit::new("10.10.1.0/24");
+    panel.edit_rules(&mut svc, Edit::Add);
+    panel.activate(&mut svc);
+    panel.edit_rules(&mut svc, Edit::Preset);
+    assert_eq!(panel.error, Some(Problem::Busy));
+    assert_eq!(svc.rules, ["direct 10.10.1.0/24"]);
+    assert_eq!(svc.link.as_ref().unwrap().policy.rules, svc.rules);
 }

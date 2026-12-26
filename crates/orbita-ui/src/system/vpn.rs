@@ -33,6 +33,8 @@ pub struct Summary {
     pub endpoint: String,
     /// Canonical IPv4 prefixes for this peer.
     pub routes: Vec<String>,
+    /// Canonical local rules, one target per entry. Never contains keys.
+    pub rules: Vec<String>,
     /// Optional resolver reachable through this tunnel.
     pub dns: Option<String>,
     /// Maximum inner IPv4 datagram size.
@@ -49,6 +51,9 @@ pub struct Profile {
     pub name: String,
     /// File generation verified at selection time.
     pub file: FileSnapshot,
+    /// Generation of the optional companion policy. A missing file and an
+    /// empty one are different selections.
+    pub rule_file: Option<FileSnapshot>,
     /// Login identity at selection, or None for automatic login.
     pub owner: Option<u32>,
     /// Visible routing decisions for this profile.
@@ -108,6 +113,8 @@ pub enum Problem {
     Endpoint,
     /// Invalid route list.
     Routes,
+    /// The local rule is malformed or conflicts with another target.
+    Rules,
     /// Unsupported tunnel or physical MTU.
     Mtu,
     /// The wall clock is unavailable or invalid.
@@ -138,6 +145,9 @@ pub trait Service {
     fn profiles(&self) -> Result<Vec<String>, Problem>;
     /// Parse one explicit selection without changing any network routes.
     fn preview(&self, name: &str) -> Result<Profile, Problem>;
+    /// Replace the local route exceptions for this exact selection.
+    /// The host validates the complete policy before persisting anything.
+    fn save_rules(&mut self, selection: &Profile, rules: &[String]) -> Result<Profile, Problem>;
     /// Activate exactly the profile and file generation shown above.
     fn connect(&mut self, selection: &Profile) -> Result<(), Problem>;
     /// Remove the profile and its routes after an explicit user gesture.

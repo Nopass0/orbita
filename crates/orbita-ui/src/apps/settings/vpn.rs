@@ -1,5 +1,6 @@
 //! Security → VPN. Profiles are inspected by the host only on selection.
 //! Keys never enter the UI, command history, controls or notification text.
+mod editor;
 #[cfg(test)]
 mod tests;
 
@@ -21,6 +22,7 @@ pub(super) struct Panel {
     admin: bool,
     refresh: f64,
     expanded: bool,
+    editor: editor::Editor,
 }
 
 fn localized(l: Language, problem: Problem) -> &'static str {
@@ -46,6 +48,10 @@ fn localized(l: Language, problem: Problem) -> &'static str {
             "Choose a DNS server in the tunnel",
         ),
         Problem::Endpoint => l.text("Укажите IPv4 и порт узла", "Use an IPv4 address and port"),
+        Problem::Rules => l.text(
+            "Проверьте адрес и повторы",
+            "Check the address and duplicates",
+        ),
         Problem::Routes => l.text("Проверьте сети AllowedIPs", "Check the AllowedIPs networks"),
         Problem::Mtu => l.text("Проверьте MTU (576–1420)", "Check the MTU (576–1420)"),
         Problem::Clock => l.text("Проверьте дату и время", "Check the clock and date"),
@@ -76,6 +82,7 @@ impl Panel {
         self.profile = None;
         self.error = None;
         self.expanded = false;
+        self.editor = editor::Editor::default();
         match svc.profiles() {
             Ok(files) => self.options = files,
             Err(e) => self.error = Some(e),
@@ -122,7 +129,9 @@ impl Panel {
             } else {
                 0.
             };
-            206. + extra + if self.active.is_some() { 32. } else { 0. }
+            206. + extra
+                + self.editor.height(policy, self.active.is_some())
+                + if self.active.is_some() { 32. } else { 0. }
         } else {
             0.
         };
@@ -136,6 +145,7 @@ impl Panel {
         self.error = None;
         self.profile = None;
         self.expanded = false;
+        self.editor = editor::Editor::default();
         match service.preview(name) {
             Ok(profile) => self.profile = Some(profile),
             Err(e) => self.error = Some(e),
@@ -451,6 +461,14 @@ impl Panel {
             && let Some(svc) = cx.sys.vpn(Access(()))
         {
             self.activate(svc);
+            if cx.ui.focus == Some(id2(cx.id("vpn-policy"), 2)) {
+                cx.ui.focus = None;
+            }
+            cx.ui.hide_keyboard = true;
+            return;
+        }
+        if g.bottom() >= y + 105. {
+            self.rule_controls(cx, Rect::new(x, y + 60., width, g.bottom() - y - 60.));
         }
     }
 }

@@ -4,7 +4,9 @@ pub(crate) mod terminal;
 use super::{KernelPort, unix_time};
 use alloc::{format, string::String, vec::Vec};
 use orbita_fs::{FsError, MemoryVolume};
-use orbita_net::vpn::{Config, Error, MAX_CONFIG, Plan, Route, State as Link};
+use orbita_net::vpn::{
+    Config, Error, MAX_CONFIG, MAX_RULE_BYTES, Plan, Route, Rules, State as Link,
+};
 use orbita_ui::system::{
     FileSnapshot,
     vpn::{self, Connection, Problem, Profile, Service, State, Summary},
@@ -39,6 +41,7 @@ fn summary(plan: &Plan) -> Summary {
         dns: plan.dns.map(|ip| ip.text()),
         routes: plan.routes.iter().map(cidr).collect(),
         full: plan.full_ipv4(),
+        rules: plan.rules.lines(),
         mtu: plan.mtu,
     }
 }
@@ -52,6 +55,74 @@ fn folder(fs: &MemoryVolume) -> Result<bool, Problem> {
         }
     }
     Ok(true)
+}
+
+fn rule_path(name: &str) -> String {
+    format!("{}/{name}.rules", vpn::DIRECTORY)
+}
+
+/// Never follow a link or silently ignore a rejected policy. A failure
+/// to read a policy must not select the provider's default route.
+fn apply_local_rules(
+    fs: &MemoryVolume,
+    name: &str,
+    config: &mut Config,
+) -> Result<Option<FileSnapshot>, Problem> {
+    let meta = match fs.metadata_literal_file(&rule_path(name)) {
+        Err(FsError::NotFound) => return Ok(None),
+        Err(_) => return Err(Problem::File),
+        Ok(m) => m,
+    };
+    if meta.size_bytes > MAX_RULE_BYTES as u64 {
+        return Err(Problem::Large);
+    }
+    let bytes = fs
+        .regular_file_range(meta.inode, 0, MAX_RULE_BYTES)
+        .map_err(|_| Problem::File)?;
+    if bytes.len() as u64 != meta.size_bytes {
+        return Err(Problem::File);
+    }
+    let rules = core::str::from_utf8(bytes).map_err(|_| Problem::Routes)?;
+    let parsed = Rules::parse(rules).map_err(|_| Problem::Rules)?;
+    config.set_rules(parsed).map_err(problem)?;
+    Ok(Some(FileSnapshot::new(
+        meta.inode.0,
+        meta.generation,
+        meta.size_bytes,
+    )))
+}
+
+fn replace_rules(
+    fs: &mut MemoryVolume,
+    owner: Option<u32>,
+    selection: &Profile,
+    rules: &[String],
+) -> Result<Profile, Problem> {
+    let (current, mut config) = load_profile(fs, owner, &selection.name)?;
+    if &current != selection {
+        return Err(Problem::Changed);
+    }
+    let mut text = String::new();
+    for line in rules {
+        if line.is_empty() || line.contains(['\r', '\n', '#']) {
+            return Err(Problem::Routes);
+        }
+        if line.len() >= MAX_RULE_BYTES - text.len() {
+            return Err(Problem::Large);
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    let parsed = Rules::parse(&text).map_err(|_| Problem::Rules)?;
+    if parsed.len() != rules.len() {
+        return Err(Problem::Routes);
+    }
+    config.set_rules(parsed).map_err(problem)?;
+    // IDNA can make a canonical form longer. Preserve the bounded original
+    // if rewriting it in the display form could exceed the disk limit.
+    fs.replace_file_path(&rule_path(&current.name), text.as_bytes())
+        .map_err(|_| Problem::File)?;
+    load_profile(fs, owner, &current.name).map(|(profile, _)| profile)
 }
 
 fn load_profile(
@@ -73,11 +144,13 @@ fn load_profile(
     if bytes.len() as u64 != meta.size_bytes {
         return Err(Problem::File);
     }
-    let config = Config::parse(bytes).map_err(problem)?;
+    let mut config = Config::parse(bytes).map_err(problem)?;
+    let rule_file = apply_local_rules(fs, name, &mut config)?;
     let profile = Profile {
         name: name.into(),
         owner,
         file: FileSnapshot::new(meta.inode.0, meta.generation, meta.size_bytes),
+        rule_file,
         policy: summary(config.plan()),
     };
     Ok((profile, config))
@@ -183,6 +256,19 @@ impl Service for KernelPort {
 
     fn preview(&self, name: &str) -> Result<Profile, Problem> {
         self.load_vpn(name).map(|(profile, _)| profile)
+    }
+
+    fn save_rules(&mut self, selection: &Profile, rules: &[String]) -> Result<Profile, Problem> {
+        if !self.admin() {
+            return Err(Problem::Access);
+        }
+        if self.state().is_some() {
+            return Err(Problem::Busy);
+        }
+        // SAFETY: this session owns the volume for the duration of the
+        // synchronous Settings action. No references cross the UI boundary.
+        let (fs, owner) = unsafe { (&mut *self.k.fs, (*self.k.env).login_uid()) };
+        replace_rules(fs, owner, selection, rules)
     }
 
     fn connect(&mut self, selection: &Profile) -> Result<(), Problem> {

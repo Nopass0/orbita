@@ -15,10 +15,17 @@ fn print_policy(policy: &Summary, out: &mut String) {
         policy.endpoint,
         policy.mtu,
         policy.dns.as_deref().unwrap_or("system"),
-        if policy.full { "full" } else { "split" }
+        if policy.full && !policy.rules.iter().any(|s| s.starts_with("direct ")) {
+            "full"
+        } else {
+            "split"
+        }
     );
     for net in &policy.routes {
         let _ = write!(out, "\nroute={net}");
+    }
+    for rule in &policy.rules {
+        let _ = write!(out, "\nrule={rule}");
     }
 }
 

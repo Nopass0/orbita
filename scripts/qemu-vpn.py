@@ -22,7 +22,11 @@ def main(exercise):
     parser.add_argument("--phone", action="store_true")
     parser.add_argument("--shell", action="store_true",
                         help="exercise the VPN commands instead of the settings panel")
+    parser.add_argument("--rules", action="store_true",
+                        help="edit domain and IPv4 rules and verify a real tunneled ping")
     args = parser.parse_args()
+    if args.rules and args.shell:
+        parser.error("--rules needs the settings panel")
     if args.shell:
         exercise = exercise_shell
     log = args.out.resolve() / "peer.log"
@@ -35,7 +39,12 @@ def main(exercise):
         wait_for(log, 10, lambda s: "VPN_FIXTURE_READY" in s, "new test profile")
 
     try:
-        run(args, lambda *params: exercise(*params, args.phone), seed=launch, network=True,
+        def scene(*params):
+            if args.rules:
+                return exercise(*params, args.phone, rules=True)
+            return exercise(*params, args.phone)
+
+        run(args, scene, seed=launch, network=True,
             portrait=args.phone, desktop_mode=None if args.phone else MODE)
     finally:
         if peer is not None:
@@ -135,7 +144,7 @@ def exercise_shell(qmp, out, root, verifier, phone):
     print("X86_64_VPN_SHELL_PASS", "phone" if phone else "desktop", flush=True)
 
 
-def exercise(qmp, out, root, verifier, phone):
+def exercise(qmp, out, root, verifier, phone, rules=False):
     kit, device = open_security(qmp, out, root, verifier, phone)
     _, _, _, persisted = actions(qmp, out, root, verifier, "vpn")
     click = device.tap if phone else kit.click
@@ -164,6 +173,43 @@ def exercise(qmp, out, root, verifier, phone):
     capture("preview")
     if "VPN_HANDSHAKE_REPLY" in log.read_text():
         raise AssertionError("preview connected without an explicit action")
+    if rules:
+        def scroll(ticks):
+            if phone:
+                return
+            kit.move(780, 395)
+            for _ in range(abs(ticks)):
+                qmp.call("input-send-event", events=[
+                    dict(type="btn", data=dict(button="wheel-down" if ticks > 0 else "wheel-up",
+                                                down=down)) for down in (True, False)
+                ])
+                kit.cycles()
+            kit.cycles()
+
+        tap((712, 574), (237, 523))
+        kit.cycles()
+        scroll(6)
+        tap((711, 428), (239, 664))  # direct .ru and .su
+        kit.cycles()
+        tap((853, 341), (343, 572))  # Require the tunnel.
+        tap((600, 382), (174, 617))
+        kit.text("10.83.0.2")
+        kit.cycles()
+        tap((987, 388), (421, 619))
+        move(*((385, 95) if phone else (362, 188)))
+        kit.cycles(3)
+        expected = b"direct .ru\ndirect .su\nvpn 10.83.0.2\n"
+        file = "VPN/Local lab.conf.rules"
+        if persisted(file) != expected:
+            raise AssertionError("per-profile routing file differs")
+        if device:
+            device.frame("vpn-rules")
+        else:
+            kit.capture("vpn-rules")
+        if "VPN_HANDSHAKE_REPLY" in log.read_text():
+            raise AssertionError("editing rules connected the profile")
+        scroll(-7)
+
     tap((730, 524), (214, 472))
     reply("VPN_HANDSHAKE_REPLY")
     capture("connected")
@@ -182,6 +228,10 @@ def exercise(qmp, out, root, verifier, phone):
     tap((724, 584), (240, 532))
     move(*((384, 98) if phone else (833, 164)))
     capture("off")
+    if rules:
+        if persisted(file) != expected:
+            raise AssertionError("disconnect changed the routing file")
+        print("X86_64_VPN_RULES_PASS", "phone" if phone else "desktop", flush=True)
     guest = kit.serial.read_text(errors="replace")
     mobile["verify_boot"](guest)
     if "PrivateKey" in guest or "PresharedKey" in guest:
