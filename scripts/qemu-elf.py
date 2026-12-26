@@ -14,6 +14,7 @@ import tempfile
 import time
 
 helper = runpy.run_path(str(Path(__file__).with_name("qemu-native-app.py")))
+create_orbitafs = runpy.run_path(str(Path(__file__).with_name("orbita_disk.py")))["create"]
 graphics = runpy.run_path(str(Path(__file__).with_name("elf_graphics.py")))
 chromium = runpy.run_path(str(Path(__file__).with_name("elf_chromium.py")))
 SERVO_PAGES = ("servo-page", "servo-http")
@@ -217,8 +218,9 @@ def boot(args):
     shutil.copyfile(args.kernel, boot_dir / "BOOTX64.EFI")
     shutil.copyfile(args.variables, out / "vars.fd")
     shutil.copyfile(args.packages, out / "package.img")
-    with (out / "scratch.img").open("xb") as f:
-        f.truncate(64 << 20)
+    # Kernel ring-3 autorun requires a mounted OrbitaFS volume. Empty
+    # media are deliberately never formatted by the guest at boot.
+    create_orbitafs(out / "scratch.img", 64)
     serial = out / "serial.log"
     cmd = [args.qemu, "-machine", "q35", "-m", str(args.memory), "-smp", str(args.cpus),
            "-cpu", "max", "-accel", args.accel, "-display", "none", "-no-reboot",
