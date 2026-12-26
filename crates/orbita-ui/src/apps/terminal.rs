@@ -10,6 +10,7 @@
 extern crate alloc;
 
 mod canvas;
+mod download;
 mod columns;
 mod completion;
 pub(crate) mod design;
@@ -157,6 +158,7 @@ pub struct Session {
     owner: Option<u64>,
     pub(crate) installing: Option<u8>,
     program: Option<program::Job>,
+    download: Option<download::Transfer>,
     history: History,
     search: Option<HistorySearch>,
     search_enter_held: bool,
@@ -266,6 +268,7 @@ impl Session {
             owner: None,
             installing: None,
             program: None,
+            download: None,
             history: History::default(),
             search: None,
             search_enter_held: false,
@@ -302,7 +305,7 @@ impl Session {
 
     fn record_prompt(&mut self, command: &str) {
         let command = match command.split_whitespace().next() {
-            Some(word @ ("account" | "su" | "passwd")) => word,
+            Some(word @ ("account" | "su" | "passwd" | "download")) => word,
             _ => command,
         };
         // Keep named prompts inline so copying, wrapping, selection and
@@ -342,7 +345,9 @@ impl Session {
         let trimmed = line.trim();
         // Credentials are only accepted by the desktop's protected prompt.
         // Do not echo or retain accidental extra arguments in scrollback.
-        let secure = matches!(trimmed.split_whitespace().next(), Some("account" | "su" | "passwd"));
+        // A download address can contain a signed query. Keep it out of
+        // history, worker messages, notifications and the recorded prompt.
+        let secure = matches!(trimmed.split_whitespace().next(), Some("account" | "su" | "passwd" | "download"));
         self.sdk_find = None;
         #[cfg(feature = "system")]
         { self.guide = None; }
@@ -416,6 +421,10 @@ impl Session {
         icons: Option<&super::icon_pack::Icons>,
     ) {
         if trimmed.is_empty() || self.program.is_some() {
+            return;
+        }
+        if trimmed.split_ascii_whitespace().next() == Some("download") {
+            self.start_download(cx_sys, trimmed["download".len()..].trim_start(), settings.language);
             return;
         }
         #[cfg(feature = "system")]

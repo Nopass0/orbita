@@ -80,6 +80,7 @@ impl Desktop {
             }
             if let App::Terminal(terminal) = &mut w.app {
                 terminal.cancel_programs();
+                terminal.cancel_downloads(self.sys.as_mut());
             }
             if let App::Video(video) = &mut w.app {
                 video.cancel_open();

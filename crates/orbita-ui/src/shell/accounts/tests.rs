@@ -24,6 +24,8 @@ struct Medium {
     jobs: u32,
     photo_offsets: Vec<usize>,
     terminal_events: Vec<(u64, bool)>,
+    downloads: u64,
+    cancelled: Vec<u64>,
 }
 
 type Disk = Rc<RefCell<Medium>>;
@@ -48,6 +50,24 @@ impl ThumbnailTicket<Answer> for Ticket {
 impl SystemPort for Backend {
     fn terminal_window(&mut self, id: u64, attached: bool) {
         self.disk.borrow_mut().terminal_events.push((id, attached));
+    }
+
+    fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        self.port.read_optional(path, limit)
+    }
+    fn http_start(&mut self, _: &str) -> Result<u64, String> {
+        let mut disk = self.disk.borrow_mut();
+        disk.downloads += 1;
+        Ok(disk.downloads)
+    }
+    fn http_poll(&mut self, _: u64) -> Result<crate::system::HttpProgress, String> {
+        Ok(crate::system::HttpProgress::Receiving {
+            received: 12,
+            total: Some(24),
+        })
+    }
+    fn http_cancel(&mut self, ticket: u64) {
+        self.disk.borrow_mut().cancelled.push(ticket);
     }
 
     fn account_store(&mut self, _: Authority) -> Storage {
@@ -301,6 +321,32 @@ impl Rig {
         self.enter(secret);
         self.done();
     }
+}
+
+#[test]
+fn lock_cancels_terminal_transfers_without_late_writes() {
+    let mut r = Rig::new(false);
+    r.create("Мира", "Только дома!");
+    r.desktop.settings.look.animations = false;
+    r.desktop.open(AppKind::Terminal, None);
+    r.wait(0.5);
+    r.tick();
+    r.input.text = "download https://example.org/data test.bin".into();
+    r.key(Key::Enter);
+    r.tick();
+    assert_eq!(r.disk.borrow().downloads, 1);
+    assert!(r.disk.borrow().cancelled.is_empty());
+    assert!(r.desktop.lock_session());
+    r.tick();
+    assert!(r.desktop.sign_in_active());
+    r.tick();
+    assert_eq!(r.disk.borrow().cancelled, [1]);
+    r.enter("Только дома!");
+    r.done();
+    assert_eq!(r.disk.borrow().downloads, 1);
+    assert_eq!(r.disk.borrow().cancelled, [1]);
+    assert!(r.desktop.sys.read_file("/home/user/Загрузки/test.bin").is_err());
+    assert!(r.desktop.notices.iter().all(|n| n.transfer.is_none()));
 }
 
 #[test]

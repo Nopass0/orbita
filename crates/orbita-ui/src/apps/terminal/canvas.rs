@@ -33,6 +33,7 @@ impl TerminalApp {
                 self.program_progress(cx, progress);
                 area = rest;
             }
+            area = self.download_bar(cx, area);
             let current = &mut self.sessions[self.active];
             current.owner = Some(cx.wid);
             current.sync_principal(cx.ui);
@@ -73,6 +74,7 @@ impl TerminalApp {
             self.program_progress(cx, progress);
             sheet = rest;
         }
+        sheet = self.download_bar(cx, sheet);
         let style = v.font(touch, self.zoom);
         #[cfg(feature = "system")]
         { sheet = self.guide_controls(cx, sheet, style); }

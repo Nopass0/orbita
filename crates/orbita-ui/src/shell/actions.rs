@@ -151,17 +151,13 @@ impl Desktop {
     }
 
     pub(super) fn cancel_transfer(&mut self, target: (u64, u64)) {
-        if let Some(Window {
-            app: App::Browser(browser),
-            ..
-        }) = self
-            .windows
-            .iter_mut()
-            .find(|w| w.id == target.0 && !w.closing)
-        {
-            if browser.cancel_ticket(target.1,self.sys.as_mut()) {
-                self.ui.anims.mark_active();
-            }
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == target.0 && !w.closing) {
+            let cancelled = match &mut w.app {
+                App::Browser(browser) => browser.cancel_ticket(target.1, self.sys.as_mut()),
+                App::Terminal(terminal) => terminal.cancel_ticket(target.1, self.sys.as_mut()),
+                _ => false,
+            };
+            if cancelled { self.ui.anims.mark_active(); }
         }
     }
 
@@ -187,6 +183,24 @@ impl Desktop {
     pub(super) fn poll_browsers(&mut self) {
         for i in 0..self.windows.len() {
             let w = &mut self.windows[i];
+            if let App::Terminal(terminal) = &mut w.app {
+                let mut notices = Vec::new();
+                let owner = w.id;
+                if !w.closing && terminal.poll_downloads(self.sys.as_mut(), win_key(owner, 0),
+                    self.ui.now, self.settings.language, &mut notices)
+                {
+                    self.ui.anims.mark_active();
+                    let mut progress = [None; orbita_web::HTTP_SLOTS];
+                    for (slot, state) in progress.iter_mut().zip(terminal.transfers()) {
+                        *slot = Some(state);
+                    }
+                    for (ticket, received, total) in progress.into_iter().flatten() {
+                        self.update_transfer((owner, ticket), received, total);
+                    }
+                    for notice in notices { self.notify(notice); }
+                }
+                continue;
+            }
             if let App::Packages(packages) = &mut w.app {
                 if !w.closing && packages.poll_web(self.sys.as_mut()) {
                     self.ui.anims.mark_active();
@@ -219,11 +233,13 @@ impl Desktop {
             let Some((owner, ticket)) = self.notices[i].transfer else {
                 continue;
             };
-            let active = self.sys.http_downloading(ticket) && self.windows.iter().any(|w| {
-                w.id == owner
-                    && !w.closing
-                    && matches!(&w.app, App::Browser(b)
-                    if b.transfers().any(|state| state.0 == ticket))
+            let active = self.windows.iter().any(|w| {
+                w.id == owner && !w.closing && match &w.app {
+                    App::Browser(b) => self.sys.http_downloading(ticket)
+                        && b.transfers().any(|state| state.0 == ticket),
+                    App::Terminal(t) => t.transfers().any(|state| state.0 == ticket),
+                    _ => false,
+                }
             });
             if !active {
                 let notice = self.notices.remove(i);
@@ -244,8 +260,11 @@ impl Desktop {
         let n = if let Some(current) = current {
             current
         } else {
+            let source = if self.windows.iter().any(|w| w.id == target.0 && matches!(w.app, App::Terminal(_))) {
+                AppKind::Terminal
+            } else { AppKind::Browser };
             new = Notice::new(lang.text("Скачивание файла", "Downloading file"), "", Status::Info)
-                .from_app(AppKind::Browser);
+                .from_app(source);
             new.transfer = Some(target);
             &mut new
         };

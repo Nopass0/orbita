@@ -52,6 +52,59 @@ fn command(d: &mut Desktop, text: &str) {
 }
 
 #[test]
+fn guide_shortcuts_preserve_the_current_draft_and_page_per_tab() {
+    let mut d = desktop();
+    let page = |d: &Desktop| {
+        let session = terminal(d);
+        assert!(session.guide.is_some());
+        session
+            .lines
+            .iter()
+            .rev()
+            .find(|l| l.tone == Tone::Heading)
+            .unwrap()
+            .text
+            .clone()
+    };
+    let next = |d: &mut Desktop, key: Key| {
+        let mods = Modifiers {
+            alt: true,
+            ..Default::default()
+        };
+        d.frame(&FrameInput {
+            width: 980,
+            height: 704,
+            scale: 1.,
+            time: d.ui.now + 0.2,
+            keys: alloc::vec![KeyEvent { key, mods, down: true }],
+            mods,
+            ..Default::default()
+        });
+    };
+    press(&mut d, None, "echo черновик", false, false);
+    press(&mut d, Some(Key::F(1)), "", false, false);
+    let start = page(&d);
+    assert!(start.contains("1/"));
+    next(&mut d, Key::Right);
+    let second = page(&d);
+    assert!(second.contains("2/"));
+    assert_eq!(terminal(&d).input.text, "echo черновик");
+    shortcut(&mut d, Key::Char('t'));
+    assert!(terminal(&d).guide.is_none());
+    command(&mut d, "help fetch");
+    assert!(page(&d).contains("1/1"));
+    assert!(terminal(&d).lines.iter().any(|l| l.text.starts_with("fetch save")));
+    shortcut(&mut d, Key::Tab);
+    assert_eq!(page(&d), second);
+    next(&mut d, Key::Left);
+    assert_eq!(page(&d), start);
+    press(&mut d, Some(Key::Escape), "", false, false);
+    assert!(terminal(&d).guide.is_none());
+    assert_eq!(terminal(&d).input.text, "echo черновик");
+    assert_eq!(terminal(&d).history.listing("").matches("help").count(), 1);
+}
+
+#[test]
 fn closing_a_workspace_terminal_preserves_the_launching_shell() {
     let mut d = desktop();
     let parent = d.focused;

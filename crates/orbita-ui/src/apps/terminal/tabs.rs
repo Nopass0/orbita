@@ -53,6 +53,7 @@ impl TerminalApp {
     }
 
     pub(super) fn close_session(&mut self, cx: &mut AppCx, i: usize) {
+        self.sessions[i].cancel_download(cx.sys);
         if self.sessions.len() == 1 {
             self.cancel_programs();
             cx.requests.push(Request::CloseSelf);
@@ -367,7 +368,7 @@ impl TerminalApp {
             let (symbol, name) = title.split_left(if title.w < 78. { 9. } else { 31. });
             if symbol.w > 10. {
                 cx.ui.icon(
-                    if s.installing.is_some() {
+                    if s.installing.is_some() || s.download.is_some() {
                         Icon::IDownload
                     } else {
                         if s.cwd == "/home/user" {
@@ -409,10 +410,12 @@ impl TerminalApp {
             ) {
                 close = Some(index);
             }
-            if let Some(n) = s.installing {
+            let progress = s.installing.map(|n| f32::from(n) * 0.01)
+                .or_else(|| s.download.as_ref()?.fraction());
+            if let Some(progress) = progress {
                 let p = cx
                     .ui
-                    .anim(id2(id, 3), f32::from(n) * 0.01, motion::BASE, Ease::Out);
+                    .anim(id2(id, 3), progress, motion::BASE, Ease::Out);
                 cx.ui.p.rect(
                     Rect::new(r.x + 8., r.bottom() - 3., (r.w - 16.) * p, 2.),
                     1.,

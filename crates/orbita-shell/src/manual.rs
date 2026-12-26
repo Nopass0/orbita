@@ -167,6 +167,7 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("cat < IN >> OUT", "Дописать из файла", "Append from input"),
     ]),
     (("Окно терминала", "Terminal window"), &[
+        ("download URL NAME", "Скачать в Загрузки", "Save to Downloads"),
         ("open APP", "Открыть окно", "Open app"),
         ("edit FILE", "Открыть редактор", "Edit file"),
         ("layout help", "Раскладки", "Keyboard layouts"),

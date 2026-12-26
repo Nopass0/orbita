@@ -921,7 +921,10 @@ impl Desktop {
                 if let Some(photos) = w.app.photos_mut() {
                     photos.cancel_read(true);
                 }
-                if let App::Terminal(terminal) = &mut w.app { terminal.cancel_programs(); }
+                if let App::Terminal(terminal) = &mut w.app {
+                    terminal.cancel_programs();
+                    terminal.cancel_downloads(self.sys.as_mut());
+                }
                 self.audio.video(win_key(id, 0), None);
                 w.closing = true;
                 let cur = self.ui.anims.get(win_key(id, 1), now).unwrap_or(1.0);
