@@ -93,6 +93,10 @@ pub(super) struct Style {
     pub search_duration: f32,
     pub launch_duration: f32,
     pub return_duration: f32,
+    pub recent_scale: f32,
+    pub recent_radius: f32,
+    pub recent_gap: f32,
+    pub recent_duration: f32,
     pub wall_duration: f32,
     pub phone_dock_icon: f32,
     pub status_icon: f32,
@@ -174,6 +178,7 @@ pub(super) struct Skin {
     pub shortcuts: Vec<usize>,
     pub customize: Vec<usize>,
     pub center_editor: Vec<usize>,
+    pub recents: Vec<usize>,
     pub extra_controls: Vec<usize>,
     pub extra_buttons: Vec<usize>,
     pub extra_quick: Vec<usize>,
@@ -226,6 +231,10 @@ impl Style {
             search_duration: 0.32,
             launch_duration: 0.42,
             return_duration: 0.32,
+            recent_scale: 0.71,
+            recent_radius: 28.,
+            recent_gap: 18.,
+            recent_duration: 0.32,
             wall_duration: 0.32,
             phone_dock_icon: 112.,
             phone_apk_rows: 1,
@@ -364,6 +373,13 @@ impl Style {
                 "--phone-dock-opacity" => { out.phone_dock_opacity = Some(pc(8, 100)?); optional += 1; }
                 "--phone-customize-radius" => { out.customize_radius = px(0, 62)?; optional += 1; }
                 "--phone-customize-opacity" => { out.customize_opacity = pc(40, 100)?; optional += 1; }
+                "--phone-recents-scale" => { out.recent_scale = pc(55, 82)?; optional += 1; }
+                "--phone-recents-radius" => { out.recent_radius = px(0, 48)?; optional += 1; }
+                "--phone-recents-gap" => { out.recent_gap = px(6, 44)?; optional += 1; }
+                "--phone-recents-duration" => {
+                    out.recent_duration = f32::from(number(raw, "ms", 0, 700).ok_or_else(error)?) / 1000.;
+                    optional += 1;
+                }
                 "--phone-search-duration" => {
                     out.search_duration = f32::from(number(raw, "ms", 0, 650).ok_or_else(error)?) / 1000.;
                     optional += 1;
@@ -523,7 +539,13 @@ impl Skin {
         if html.len() > LIMIT || css.len() > LIMIT {
             return Err("8 KiB per file".into());
         }
-        let compact_launcher = html == HTML;
+        // Editing only the switcher must not reintroduce duplicate Settings
+        // shortcuts in a stock launcher, including a saved pre-switcher file.
+        fn before_recents(layout: &str) -> Option<&str> {
+            layout.split_once("<nav id=\"phone-recents\">").map(|(base, _)| base.trim_end())
+                .or_else(|| layout.trim_end().strip_suffix("</main>").map(str::trim_end))
+        }
+        let compact_launcher = before_recents(html) == before_recents(HTML);
         let style = Style::parse(css)?;
         take(&mut html, "<main data-version=\"1\">")?;
         let [dock, launcher, panel, window, phone, phone_dock, quick] =
@@ -584,6 +606,15 @@ impl Skin {
         let extra_quick = options("quick-more", &actions::QUICK)?;
         let notice_options = options("notice-options", &actions::NOTICE_OPTIONS)?;
         let center_editor = options("center-editor", &actions::CENTER_EDITOR)?;
+        let recents = if html.trim_start().starts_with("<nav id=\"phone-recents\">") {
+            let keys = section(&mut html, "phone-recents")?;
+            if !keys.contains(&"title") {
+                return Err("layout.html — phone-recents needs a title".into());
+            }
+            indices(&keys, &actions::PHONE_RECENTS)?
+        } else {
+            (0..actions::PHONE_RECENTS.len()).collect()
+        };
         take(&mut html, "</main>")?;
         if !html.trim().is_empty()
             || dock.first() != Some(&"launcher")
@@ -647,6 +678,7 @@ impl Skin {
             shortcuts: apps(&shortcuts)?,
             customize,
             center_editor,
+            recents,
             extra_controls,
             extra_buttons,
             extra_quick,
@@ -930,6 +962,49 @@ mod tests {
     }
 
     #[test]
+    fn phone_recents_allow_reordering_and_hiding_parts_with_legacy_default() {
+        let (legacy, _) = HTML.split_once("<nav id=\"phone-recents\">").unwrap();
+        let legacy = format!("{legacy}</main>");
+        let previous = Skin::parse(&legacy, CSS).unwrap();
+        assert_eq!(previous.recents, Skin::stock().recents);
+        assert!(previous.compact_launcher);
+        let with = |names: &[&str]| {
+            let mut buttons = String::new();
+            for name in names {
+                buttons.push_str(&format!("<button data-action=\"{name}\"></button>"));
+            }
+            let html = legacy.replace("</main>", &format!("<nav id=\"phone-recents\">{buttons}</nav></main>"));
+            Skin::parse(&html, CSS)
+        };
+        assert_eq!(with(&["close", "title", "hint"]).unwrap().recents, [2, 1, 4]);
+        let minimal = with(&["title"]).unwrap();
+        assert_eq!(minimal.recents, [1]);
+        assert!(minimal.compact_launcher);
+        assert!(with(&["close"]).is_err());
+        assert!(with(&["title", "title"]).is_err());
+        assert!(with(&["title", "camera"]).is_err());
+    }
+
+    #[test]
+    fn phone_recents_custom_sizes_are_bounded_and_compatible() {
+        let stock = Style::parse(CSS).unwrap();
+        assert_eq!((stock.recent_scale, stock.recent_radius, stock.recent_gap), (0.71, 28., 18.));
+        assert_eq!(stock.recent_duration, 0.32);
+        let legacy = CSS.lines().filter(|l| !l.contains("--phone-recents-"))
+            .collect::<alloc::vec::Vec<_>>().join("\n");
+        assert_eq!(Style::parse(&legacy).unwrap(), stock);
+        for (key, bad) in [
+            ("scale: 71%", "scale: 105%"), ("radius: 28px", "radius: 65px"),
+            ("gap: 18px", "gap: 4px"), ("duration: 320ms", "duration: 2s")
+        ] {
+            let change = CSS.replace(&format!("phone-recents-{key}"), &format!("phone-recents-{bad}"));
+            assert!(Style::parse(&change).is_err());
+        }
+        let off = CSS.replace("phone-recents-duration: 320ms", "phone-recents-duration: 0ms");
+        assert_eq!(Style::parse(&off).unwrap().recent_duration, 0.);
+    }
+
+    #[test]
     fn phone_zoom_timings_can_be_disabled_independently_or_omitted() {
         let stock = Style::parse(CSS).unwrap();
         assert_eq!((stock.launch_duration, stock.return_duration), (0.41, 0.36));
@@ -1106,7 +1181,7 @@ mod tests {
             Skin::parse(
                 &HTML
                     .replace("minimize", "_")
-                    .replace("close", "minimize")
+                    .replacen("close", "minimize", 1)
                     .replace("\"_\"", "\"close\""),
                 CSS
             )

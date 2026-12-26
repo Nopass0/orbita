@@ -90,6 +90,17 @@ impl BrowserApp {
         (d.surface.color(t).mix(t.amb_blue, 0.13), d.bar.color(t))
     }
 
+    // The overview, moving headers or tab strip can reveal adjacent tabs.
+    pub(crate) fn allow_task_preview(&self) -> bool {
+        self.sdk.is_none()
+            && self.tabs.iter().all(|tab| !tab.private)
+            && self.tabs.get(self.active).is_some_and(|tab| {
+                !tab.document.tree.nodes.iter().any(|n| {
+                    n.tag == "input" && n.get("type").eq_ignore_ascii_case("password")
+                })
+            })
+    }
+
     pub(crate) fn multiple_tabs(&self) -> bool {
         self.tabs.len() > 1
     }
@@ -842,6 +853,23 @@ mod tests {
             polls: 0,
             cancelled: Vec::new(),
         }
+    }
+
+    #[test]
+    fn task_preview_blocks_inactive_private_headers_and_password_forms() {
+        let mut sys = system();
+        let mut app = BrowserApp::new(None, &mut sys);
+        assert!(app.allow_task_preview());
+        assert!(app.add_kind(true));
+        assert!(!app.allow_task_preview());
+        app.select(0);
+        assert!(!app.allow_task_preview());
+        app.close(1, &mut sys);
+        assert!(app.allow_task_preview());
+        app.tabs[0].document = super::super::document::Document::html(
+            "<form><input type=PASSWORD></form>", true,
+        ).unwrap();
+        assert!(!app.allow_task_preview());
     }
 
     #[test]

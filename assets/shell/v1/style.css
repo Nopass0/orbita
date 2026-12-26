@@ -48,6 +48,10 @@
   --phone-customize-opacity: 48%;
   --phone-customize-duration: 320ms;
   --phone-launch-duration: 410ms;
+  --phone-recents-scale: 71%;
+  --phone-recents-radius: 28px;
+  --phone-recents-gap: 18px;
+  --phone-recents-duration: 320ms;
   --phone-search-duration: 340ms;
   --phone-return-duration: 360ms;
   --phone-indicator-height: 3px;

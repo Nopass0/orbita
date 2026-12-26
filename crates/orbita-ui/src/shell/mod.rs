@@ -1189,6 +1189,9 @@ impl Desktop {
         if let Some(r) = self.raise.take() {
             self.focus(r);
         }
+        if self.phone.is_some() {
+            self.remember_phone_surface(input);
+        }
         self.begin_scaled(input);
         self.ui.controls = self.skin.style.controls;
         self.ui.p.reflection = self.skin.style.reflection;
@@ -1205,6 +1208,7 @@ impl Desktop {
         let live = self.screen_call(live);
         self.sense(live);
         if self.account_gate() {
+            self.clear_phone_surfaces();
             self.follow_rotation(true);
             self.poll_developer(true);
             self.stats.devices = live;

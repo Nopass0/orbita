@@ -1,5 +1,28 @@
 # Галерея Orbita OS
 
+<a id="dec26-phone-recents"></a>
+
+### 26 декабря · Недавние приложения на телефоне
+
+QEMU, Orbita Phone test-kit, virtio-2d 480 × 1040, масштаб 100 %.
+[Повторить сценарий](phone-recents.md#воспроизведение).
+Проверка сравнивает уменьшенные кадры с тремя открытыми окнами.
+После смахивания калькулятора два свайпа между оставшимися карточками
+возвращают к браузеру. Касание восстанавливает его в полный экран.
+Кадры записаны до коррекции оттенка стеклянных кнопок на миниатюрах.
+
+| Последнее окно | Горизонтальный свайп |
+| --- | --- |
+| [![Последнее окно](media/orbita-dec26-69-recents-about.webp)](media/orbita-dec26-69-recents-about.webp) | [![Горизонтальный свайп](media/orbita-dec26-69-recents-pan.webp)](media/orbita-dec26-69-recents-pan.webp) |
+
+| Калькулятор в центре | Смахивание вверх |
+| --- | --- |
+| [![Калькулятор в центре](media/orbita-dec26-69-recents-calculator.webp)](media/orbita-dec26-69-recents-calculator.webp) | [![Смахивание вверх](media/orbita-dec26-69-recents-toss.webp)](media/orbita-dec26-69-recents-toss.webp) |
+
+| Остались два окна | Возврат в браузер |
+| --- | --- |
+| [![Остались два окна](media/orbita-dec26-69-recents-browser.webp)](media/orbita-dec26-69-recents-browser.webp) | [![Возврат в браузер](media/orbita-dec26-69-recents-resumed.webp)](media/orbita-dec26-69-recents-resumed.webp) |
+
 <a id="dec26-gdbus"></a>
 
 ### Уведомление Linux-приложения в Orbita

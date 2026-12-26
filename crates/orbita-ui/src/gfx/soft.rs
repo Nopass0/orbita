@@ -29,6 +29,7 @@ mod home;
 mod layers;
 mod lens;
 mod media;
+pub(crate) mod task;
 mod cursor;
 mod layer;
 mod scene;

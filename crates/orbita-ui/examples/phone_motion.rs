@@ -3,6 +3,7 @@
 //! --timings reports measured host work per changed frame, without encoding.
 //! --thread-time on Linux measures only the rendering thread's CPU time.
 //! Compare it with --timings (elapsed time). Neither includes video encoding.
+//! --tasks selects the app switcher, including dismissal and resuming a live window.
 //! --check exercises input and state only when no pixels/timings are needed.
 //! Gesture positions use virtual time. No refresh-rate claim is made.
 use orbita_mobile::{Access, Battery, Devices, Direction, Radio, Registration, Sim, Source};
@@ -257,8 +258,59 @@ impl<T: Write> Recording<T> {
     }
 }
 
+fn tasks(r: &mut Recording<impl Write>) -> io::Result<()> {
+    use orbita_ui::apps::AppKind;
+    r.advance(33)?;
+    let mut prior = Vec::new();
+    for (kind, x, y) in [
+        (AppKind::Browser, 77., 357.),
+        (AppKind::Calculator, 76., 474.),
+        (AppKind::About, 398., 921.),
+    ] {
+        r.stage("tasks-launch");
+        r.press(x, y, 5)?;
+        r.lift(43)?;
+        let top = r.desktop.windows.last().expect("foreground app");
+        assert_eq!(top.kind(), kind);
+        assert_eq!(r.desktop.focused, Some(top.id));
+        prior.push(top.id);
+        if kind != AppKind::About {
+            r.stage("tasks-home");
+            r.press(240., 1026., 3)?;
+            r.slide(240., 735., 13)?;
+            r.lift(28)?;
+            assert!(r.desktop.focused.is_none());
+        }
+    }
+    r.stage("tasks-lift");
+    r.press(240., 1026., 4)?;
+    r.slide(240., 698., 19)?;
+    r.advance(20)?;
+    r.lift(38)?;
+    assert!(r.desktop.focused.is_none());
+    r.stage("tasks-pan");
+    r.press(85., 503., 4)?;
+    r.slide(343., 508., 19)?;
+    r.lift(35)?;
+    r.stage("tasks-close");
+    r.press(236., 608., 5)?;
+    r.slide(239., 337., 17)?;
+    r.lift(47)?;
+    assert_eq!(r.desktop.windows.iter().map(|w| w.id).collect::<Vec<_>>(), [prior[0], prior[2]]);
+    r.stage("tasks-resume");
+    r.press(231., 486., 6)?;
+    r.lift(47)?;
+    assert_eq!(r.desktop.focused, Some(prior[0]));
+    r.stage("end");
+    eprintln!("{} steps at {} Hz, 480x1040, scale 1, three windows, middle closed, first resumed", r.frame, FPS);
+    Ok(())
+}
+
 fn main() -> io::Result<()> {
     let mut r = Recording::new(io::stdout().lock(), std::env::args().any(|s| s == "--bgra"));
+    if std::env::args().any(|s| s == "--tasks") {
+        return tasks(&mut r);
+    }
     r.advance(50)?;
     r.stage("find-open");
     r.press(240., 845., 6)?;

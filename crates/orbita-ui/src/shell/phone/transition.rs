@@ -1,6 +1,6 @@
 //! Pose of the live program during an icon launch and an interactive return.
 //! Reversals start at the last painted pose. No screenshot of the app or
-//! copy of its document is retained in the home screen.
+//! document copy is used to drive a launch or a return to the home screen.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -91,14 +91,34 @@ pub(super) struct Motion {
     origin: Option<(u64, Anchor)>,
     last: Option<(u64, Pose)>,
     exit: Option<Return>,
+    resume: Option<(u64, Pose)>,
 }
 
 impl Motion {
+    pub(super) fn recent_origin(&self, id: u64) -> Option<(u64, Pose)> {
+        self.last.filter(|t| t.0 == id)
+    }
+    pub(super) fn resuming(&self) -> bool {
+        self.resume.is_some()
+    }
+    pub(super) fn resume(&mut self, id: u64, area: Rect, card: Rect, radius: f32) {
+        let scale = (card.w / area.w.max(1.)).clamp(0.05, 1.);
+        self.exit = None;
+        self.resume = Some((id, Pose {
+            scale,
+            offset: card.center().sub(area.center()),
+            opacity: 1.,
+            corner: radius / scale,
+            crop: 0.,
+        }));
+    }
     pub fn launched(&mut self, id: u64, origin: Vec2) {
+        self.resume = None;
         self.origin = Some((id, Anchor::point(origin)));
         self.exit = None;
     }
     pub fn tile(&mut self, id: u64, tile: Rect, radius: f32) {
+        self.resume = None;
         self.origin = Some((
             id,
             Anchor {
@@ -137,11 +157,17 @@ impl Motion {
             if drag > 0. { 0. } else { motion::FAST },
             Ease::Out,
         );
-        let pose = Pose::at(area, self.source(id, area), target, lift);
+        let pose = if let Some((_, card)) = self.resume.filter(|t| t.0 == id && target < 1.) {
+            card.toward(Pose::at(area, self.source(id, area), 1., lift), target)
+        } else {
+            self.resume = None;
+            Pose::at(area, self.source(id, area), target, lift)
+        };
         self.last = Some((id, pose));
         pose
     }
     pub fn returning(&mut self, id: u64, now: f64, duration: f32) {
+        self.resume = None;
         self.exit = None;
         if duration <= 0. {
             return;
@@ -171,6 +197,7 @@ impl Motion {
         Some((state.id, pose))
     }
     pub fn cancel(&mut self) {
+        self.resume = None;
         self.exit = None;
     }
 }

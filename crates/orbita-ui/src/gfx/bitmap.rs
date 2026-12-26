@@ -103,6 +103,12 @@ fn be_u32(b: &[u8]) -> u32 {
 }
 
 impl BitmapWallpaper {
+    // Already composited onto an opaque window, retained at thumbnail size only.
+    pub(super) fn task_surface(width: usize, height: usize, pixels: Vec<u32>) -> Option<Self> {
+        if width.checked_mul(height)? != pixels.len() || pixels.is_empty() { return None; }
+        Some(Self { width, height, pixels: Arc::new(pixels), opaque: true })
+    }
+
     pub(super) fn native_surface(&self, width: u32, height: u32) -> Option<Arc<Vec<u32>>> {
         (self.opaque && self.dimensions() == (width as usize, height as usize))
             .then(|| self.pixels.clone())

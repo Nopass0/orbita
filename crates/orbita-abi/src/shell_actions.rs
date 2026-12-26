@@ -24,6 +24,10 @@ pub const PANEL: [&str; 7] = ["keyboard", "network", "volume", "desktop", "notif
 /// glyph is used when there is no battery or mobile radio.
 pub const PHONE_STATUS: [&str; 4] = ["cellular", "wired", "battery", "controls"];
 
+/// Phone task switcher. The header requires a title. The two footer
+/// slots are optional and follow their order in the shell layout.
+pub const PHONE_RECENTS: [&str; 5] = ["icon", "title", "close", "pages", "hint"];
+
 /// Named destinations are resolved by the shell, including built-in shortcuts.
 pub const DESTINATIONS: [&str; 21] = [
     "about",
@@ -547,6 +551,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "notice-options" => &NOTICE_OPTIONS,
         "phone-widgets" => &PHONE_WIDGETS,
         "phone-status" => &PHONE_STATUS,
+        "phone-recents" => &PHONE_RECENTS,
         "phone-controls" | "phone-controls-more" => &PHONE_CONTROLS,
         "phone-levels" => &PHONE_LEVELS,
         "phone-customize" => &PHONE_CUSTOMIZE,
@@ -692,6 +697,10 @@ mod tests {
         assert!(allows("browser-log","save"));
         assert!(!allows("browser-log","execute"));
         assert!(!allows("browser-inspect","paste"));
+        assert!(allows("phone-recents", "close"));
+        assert!(allows("phone-recents", "pages"));
+        assert!(!allows("phone-recents", "launch"));
+        assert!(!allows("phone-recents", "camera"));
         assert!(allows("dock", "launcher"));
         assert!(allows("quick", "quiet"));
         assert!(!allows("quick", "close"));
