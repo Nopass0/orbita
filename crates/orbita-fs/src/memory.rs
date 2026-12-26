@@ -430,13 +430,28 @@ impl MemoryVolume {
     pub(crate) fn write_regular_file(
         &mut self, inode: InodeId, offset: u64, bytes: &[u8],
     ) -> Result<(), FsError> {
+        self.write_range(inode, offset, bytes, false)
+    }
+
+    /// Write to a checked inode at an arbitrary byte offset. A gap to a
+    /// non-empty write reads back as zero. Check growth and reserve space
+    /// before detaching an immutable version or changing the file.
+    pub fn write_file_at(
+        &mut self, inode: InodeId, offset: u64, bytes: &[u8],
+    ) -> Result<(), FsError> {
+        self.write_range(inode, offset, bytes, true)
+    }
+
+    fn write_range(
+        &mut self, inode: InodeId, offset: u64, bytes: &[u8], allow_gap: bool,
+    ) -> Result<(), FsError> {
         let offset = usize::try_from(offset).map_err(|_| FsError::InvalidPath)?;
         let end = offset.checked_add(bytes.len()).ok_or(FsError::InvalidPath)?;
         let node = self.node(inode)?;
         let MemoryNodeData::File(data) = &node.data else {
             return Err(FsError::IsDirectory);
         };
-        if offset > data.len() {
+        if !allow_gap && offset > data.len() {
             return Err(FsError::InvalidPath);
         }
         if bytes.is_empty() {
@@ -716,6 +731,29 @@ impl MemoryVolume {
     pub fn truncate_inode(&mut self, inode: InodeId, size: u64) -> Result<(), FsError> {
         let handle = FileHandle(self.handle_for_inode(inode));
         self.truncate_file(handle, size)
+    }
+
+    /// Resize a file without allocating a descriptor. Reject growth beyond
+    /// the remaining volume quota. On error no bytes or metadata change.
+    pub fn resize_file_at(&mut self, inode: InodeId, size: u64) -> Result<(), FsError> {
+        let block_size = self.geometry.block_size;
+        let meta = self.stat_inode(inode)?;
+        if !meta.is_file() {
+            return Err(FsError::IsDirectory);
+        }
+        let blocks = size.div_ceil(u64::from(block_size.0));
+        if blocks.saturating_sub(meta.blocks) > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+        let size = usize::try_from(size).map_err(|_| FsError::NoSpace)?;
+        let node = self.node_mut(inode)?;
+        let MemoryNodeData::File(data) = &mut node.data else {
+            return Err(FsError::IsDirectory);
+        };
+        let grow = size.saturating_sub(data.len());
+        Self::editable(data, grow)?.resize(size, 0);
+        Self::update_file_blocks(node, block_size);
+        Ok(())
     }
 
     /// Flush a regular file selected by inode.
@@ -2102,6 +2140,29 @@ mod replacement_tests {
         assert_eq!(fs.read_file_path("/work/file").unwrap(), b"abc\0\0");
         fs.flush_path("/work/link").unwrap();
         assert_eq!(fs.truncate_path("/work", 0), Err(FsError::IsDirectory));
+    }
+
+    #[test]
+    fn positional_writes_zero_gaps_charge_quota_and_preserve_pinned_versions() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 20,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/work").unwrap();
+        fs.replace_file_path("/work/data", b"old").unwrap();
+        let old = fs.file_version("/work/data").unwrap();
+        let inode = fs.resolve_regular_file("/work/data").unwrap();
+        assert_eq!(fs.write_regular_file(inode, 7, b"!"), Err(FsError::InvalidPath));
+        fs.write_file_at(inode, 7, b"!").unwrap();
+        fs.write_file_at(inode, 80, b"").unwrap();
+        assert_eq!(old.as_slice(), b"old");
+        assert_eq!(fs.regular_file_range(inode, 0, 100).unwrap(), b"old\0\0\0\0!");
+        let before = fs.stat_inode(inode).unwrap();
+        assert_eq!(fs.write_file_at(inode, 8192, b"?"), Err(FsError::NoSpace));
+        assert_eq!(fs.write_file_at(inode, u64::MAX, b"?"), Err(FsError::InvalidPath));
+        assert_eq!(fs.resize_file_at(inode, u64::MAX), Err(FsError::NoSpace));
+        assert_eq!(fs.stat_inode(inode).unwrap(), before);
+        fs.resize_file_at(inode, 2).unwrap();
+        fs.resize_file_at(inode, 4).unwrap();
+        assert_eq!(fs.regular_file_range(inode, 0, 100).unwrap(), b"ol\0\0");
     }
 
     #[test]
