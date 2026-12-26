@@ -96,7 +96,7 @@ impl Machine<'_> {
         Ok(fd)
     }
 
-    fn close_fd(&mut self, fd: i32) -> bool {
+    pub(super) fn close_fd(&mut self, fd: i32) -> bool {
         self.events.close(fd);
         let Some(desc) = self.fds.remove(&fd) else {
             return false;
@@ -1060,7 +1060,10 @@ mod tests {
             (fd, 0, 512 << 20, 1, 27),
             (fd, 1, 1, i64::MAX as u64, 27),
         ] {
-            assert_eq!(m.files(285, [handle, mode, offset, len, 0, 0]), Err(expected));
+            assert_eq!(
+                m.files(285, [handle, mode, offset, len, 0, 0]),
+                Err(expected)
+            );
         }
         assert_eq!(&**m.fs.file("/home/data").unwrap(), b"data");
     }

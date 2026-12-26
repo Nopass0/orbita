@@ -408,12 +408,17 @@ impl<'a> Machine<'a> {
             // This runtime has no Linux namespace support. Report an invalid
             // clone flag combination, never a child in a fictitious namespace.
             56 if a & 0x7e02_0000 != 0 => Err(22),
+            // Linux clone(2) shares parent_tid with the process descriptor.
+            // Thread pidfds and passing both outputs aren't supported here.
+            56 if a & 0x1000 != 0 && a & (0x10000 | 0x100000) != 0 => Err(22),
             56 if a & 0x10000 == 0 => self.fork_process(r, args),
             56 => self.thread(r, args),
             57 => self.fork_process(r, [17, 0, 0, 0, 0, 0]),
             58 => self.fork_process(r, [0x4111, 0, 0, 0, 0, 0]),
             59 => self.execve(r, a, b, c),
             61 => self.wait4(args),
+            247 => self.waitid(args),
+            434 => self.pidfd_open(a, b),
             60 => {
                 self.exit_thread((a & 255) as i32);
                 Ok(0)

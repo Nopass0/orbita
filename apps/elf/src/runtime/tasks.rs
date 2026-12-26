@@ -520,6 +520,9 @@ impl Machine<'_> {
                 .chain(self.slice_deadline)
                 .min()
                 .ok_or_else(|| {
+                    if self.trace {
+                        self.tasks.trace_waiters();
+                    }
                     format!(
                         "{} threads waiting without a runnable producer",
                         self.tasks.pending.len()

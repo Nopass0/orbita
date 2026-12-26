@@ -93,10 +93,18 @@ impl Local {
     }
 
     fn info(&self, sig: u64, pid: u64) -> [u8; 128] {
+        Self::encode_info(sig, pid, self.child_status)
+    }
+
+    pub(super) fn exit_info(pid: u64, status: i32) -> [u8; 128] {
+        Self::encode_info(17, pid, Some((pid, status)))
+    }
+
+    fn encode_info(sig: u64, pid: u64, child_status: Option<(u64, i32)>) -> [u8; 128] {
         let mut data = [0; 128];
         data[..4].copy_from_slice(&(sig as u32).to_le_bytes());
         let sender = if sig == 17
-            && let Some((child, status)) = self.child_status
+            && let Some((child, status)) = child_status
         {
             data[8..12].copy_from_slice(&1u32.to_le_bytes()); // CLD_EXITED
             data[24..28].copy_from_slice(&((status >> 8) & 255).to_le_bytes());

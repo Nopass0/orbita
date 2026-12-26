@@ -30,6 +30,7 @@ struct Counter {
 }
 #[derive(Clone)]
 enum Source {
+    Process(Rc<super::process::pidfd::Handle>),
     Socket(super::sockets::Shared),
     Counter {
         count: Rc<RefCell<Counter>>,
@@ -128,6 +129,7 @@ impl Source {
                 }
             }
             Self::Queue(_) => 0,
+            Self::Process(handle) => handle.ready(),
             Self::Socket(s) => s.borrow_mut().ready(),
         }
     }
@@ -148,6 +150,13 @@ impl Events {
             if let Source::Queue(map) = fd {
                 map.borrow_mut().remove(&n);
             }
+        }
+    }
+    pub(super) fn process(&self, fd: i32) -> Option<u64> {
+        if let Source::Process(handle) = self.0.get(&fd)? {
+            Some(handle.pid)
+        } else {
+            None
         }
     }
     pub(super) fn socket(&self, fd: i32) -> Option<super::sockets::Shared> {
@@ -415,8 +424,17 @@ impl Machine<'_> {
     pub(super) fn socket_event(&mut self, s: super::sockets::Shared, flags: u64) -> Result<u64> {
         self.event(Source::Socket(s), flags)
     }
+    pub(super) fn process_event(
+        &mut self,
+        handle: Rc<super::process::pidfd::Handle>,
+        flags: u64,
+    ) -> Result<u64> {
+        self.event(Source::Process(handle), 0x80000 | 2 | flags)
+    }
+
     fn event(&mut self, obj: Source, flags: u64) -> Result<u64> {
         let name = match &obj {
+            Source::Process(_) => "pidfd",
             Source::Socket(_) => "socket",
             Source::Counter { .. } => "eventfd",
             Source::Pipe { .. } => "pipe",

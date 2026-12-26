@@ -10,8 +10,10 @@ use crate::store::{self, Bytes, Store};
 use std::{
     collections::{BTreeMap, VecDeque},
     mem,
+    rc::Rc,
 };
 
+pub(super) mod pidfd;
 mod priority;
 pub(super) mod scripts;
 
@@ -21,17 +23,31 @@ const WNOHANG: u64 = 1;
 const MAX_ARGUMENTS: usize = 4096;
 const MAX_ARG_BYTES: usize = 2 << 20;
 const VM: u64 = 0x100;
+const PIDFD: u64 = 0x1000;
 const VFORK: u64 = 0x4000;
 const PARENT_TID: u64 = 0x100000;
 const CLEAR_TID: u64 = 0x200000;
 const CHILD_TID: u64 = 0x1000000;
 
 #[derive(Clone, Copy, Debug)]
+enum Target {
+    Any,
+    Pid(u64),
+    Group(u64),
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Report {
+    ResumeOnExec,
+    Status(u64),
+    Info { address: u64, keep: bool },
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Wait {
-    pid: i32,
-    status: u64,
+    target: Target,
+    report: Report,
     usage: u64,
-    resume_on_exec: bool,
 }
 
 #[derive(Default, Clone)]
@@ -95,6 +111,7 @@ pub(super) struct Family {
     active: Identity,
     queue: VecDeque<Branch>,
     zombies: BTreeMap<u64, (u64, u64, i32)>,
+    pidfds: BTreeMap<u64, Rc<pidfd::Handle>>,
     next: u32,
     pub(super) rotate: bool,
 }
@@ -114,6 +131,7 @@ impl Default for Family {
             },
             queue: VecDeque::new(),
             zombies: BTreeMap::new(),
+            pidfds: BTreeMap::new(),
             next: 1,
             rotate: false,
         }
@@ -236,39 +254,50 @@ impl Family {
 
     pub(super) fn collect(&mut self, vm: &mut Memory, req: Wait) -> Result<Option<u64>> {
         let parent = self.pid();
-        let group = self.active.group;
+        // Even a duplicated or inherited pidfd cannot reap another
+        // process's child. Select only from this parent's own children.
         let matches = |n: u64, p: u64, g: u64| {
             p == parent
-                && match req.pid {
-                    -1 => true,
-                    0 => g == group,
-                    id if id < -1 => u64::from(id.unsigned_abs()) == g,
-                    id => id as u64 == n,
+                && match req.target {
+                    Target::Any => true,
+                    Target::Pid(id) => id == n,
+                    Target::Group(group) => group == g,
                 }
         };
         let alive = self
             .queue
             .iter()
             .find(|b| matches(b.identity.pid, b.identity.parent, b.identity.group));
-        if req.resume_on_exec {
-            return Ok(alive
-                .is_none_or(|b| b.identity.execed)
-                .then_some(req.pid as u64));
+        if let (Report::ResumeOnExec, Target::Pid(id)) = (req.report, req.target) {
+            return Ok(alive.is_none_or(|b| b.identity.execed).then_some(id));
         }
         if let Some((&id, &(_, _, status))) = self
             .zombies
             .iter()
             .find(|&(&id, &(p, g, _))| matches(id, p, g))
         {
-            // Do not reap a child if the status buffer is inaccessible.
-            if req.status != 0 {
-                vm.write(req.status, &status.to_le_bytes())?;
+            // Complete every guest write before consuming the child's status.
+            match req.report {
+                Report::Status(p) if p != 0 => vm.write(p, &status.to_le_bytes())?,
+                Report::Info { address, .. } if address != 0 => {
+                    vm.write(address, &super::signals::Local::exit_info(id, status))?;
+                }
+                _ => {}
             }
             if req.usage != 0 {
                 vm.write(req.usage, &[0; 144])?;
             }
-            self.zombies.remove(&id);
-            return Ok(Some(id));
+            if !matches!(req.report, Report::Info { keep: true, .. }) {
+                self.zombies.remove(&id);
+                if let Some(handle) = self.pidfds.remove(&id) {
+                    handle.reaped();
+                }
+            }
+            return Ok(Some(if matches!(req.report, Report::Info { .. }) {
+                0
+            } else {
+                id
+            }));
         }
         if alive.is_some() { Ok(None) } else { Err(10) }
     }
@@ -280,8 +309,11 @@ impl Machine<'_> {
         regs: &Registers,
         [flags, stack, ptid, ctid, _, _]: [u64; 6],
     ) -> Result<u64> {
+        if flags & PIDFD != 0 && flags & PARENT_TID != 0 {
+            return Err(22);
+        }
         if flags & 255 != SIGCHLD
-            || flags & !(255 | VM | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID) != 0
+            || flags & !(255 | VM | PIDFD | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID) != 0
             || flags & VM != 0 && flags & VFORK == 0
         {
             return Err(38);
@@ -292,7 +324,7 @@ impl Machine<'_> {
         if stack != 0 {
             self.vm.writable(stack.checked_sub(8).ok_or(14)?, 8)?;
         }
-        if flags & PARENT_TID != 0 {
+        if flags & (PARENT_TID | PIDFD) != 0 {
             self.vm.writable(ptid, 4)?;
         }
         if flags & (CHILD_TID | CLEAR_TID) != 0 {
@@ -315,8 +347,13 @@ impl Machine<'_> {
             pid,
             if flags & CLEAR_TID != 0 { ctid } else { 0 },
         );
+        // The child's descriptor table predates the parent's new pidfd.
+        let fds = self.fds.clone();
+        let events = self.events.clone();
         if flags & PARENT_TID != 0 {
             self.vm.write(ptid, &id.to_le_bytes())?;
+        } else if flags & PIDFD != 0 {
+            self.clone_pidfd(pid, ptid)?;
         }
         self.family.queue.push_front(Branch {
             identity: Identity {
@@ -331,8 +368,8 @@ impl Machine<'_> {
             },
             vm,
             tasks,
-            fds: self.fds.clone(),
-            events: self.events.clone(),
+            fds,
+            events,
             actions: self.dispositions,
             cwd: self.cwd.clone(),
             brk_min: self.brk_min,
@@ -342,10 +379,9 @@ impl Machine<'_> {
         });
         if flags & VFORK != 0 {
             self.wait_child(Wait {
-                pid: id as i32,
-                status: 0,
+                target: Target::Pid(pid),
+                report: Report::ResumeOnExec,
                 usage: 0,
-                resume_on_exec: true,
             });
         }
         self.family.rotate = true;
@@ -360,10 +396,14 @@ impl Machine<'_> {
             return Err(3);
         }
         let req = Wait {
-            pid: pid as i32,
-            status,
+            target: match pid as i32 {
+                -1 => Target::Any,
+                0 => Target::Group(self.family.active.group),
+                id if id < -1 => Target::Group(u64::from(id.unsigned_abs())),
+                id => Target::Pid(id as u64),
+            },
+            report: Report::Status(status),
             usage,
-            resume_on_exec: false,
         };
         if let Some(id) = self.family.collect(&mut self.vm, req)? {
             return Ok(id);
@@ -402,6 +442,9 @@ impl Machine<'_> {
             self.family
                 .zombies
                 .insert(id, (parent, b.identity.group, status));
+            if let Some(handle) = self.family.pidfds.get(&id) {
+                handle.exited();
+            }
             for (p, _, _) in self.family.zombies.values_mut() {
                 if *p == id {
                     *p = 1;
@@ -460,6 +503,18 @@ impl Machine<'_> {
         envp: u64,
     ) -> Result<u64> {
         let requested = self.vm.string(path)?;
+        if self.trace {
+            // Keep the trace useful for optional helper discovery. Avoid
+            // printing the parent directory, argv or the environment.
+            let name = requested.rsplit('/').next().unwrap_or_default();
+            if name.len() <= 96
+                && name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+            {
+                println!("elf: exec program={name} pid={}", self.family.pid());
+            }
+        }
         let mut remaining = MAX_ARG_BYTES;
         let mut args = self.arguments(argv, &mut remaining)?;
         let env = self.arguments(envp, &mut remaining)?;
@@ -567,7 +622,10 @@ mod tests {
         assert_eq!(m.arguments(p, &mut total), Err(7));
         m.vm.write(line + cap as u64 - 1, &[0]).unwrap();
         let mut remaining = cap;
-        assert_eq!(m.arguments(p, &mut remaining).unwrap(), ["x".repeat(cap - 1)]);
+        assert_eq!(
+            m.arguments(p, &mut remaining).unwrap(),
+            ["x".repeat(cap - 1)]
+        );
         assert_eq!(remaining, 0);
         assert_eq!(m.arguments(p, &mut remaining), Err(7));
         let mut short = cap - 1;
