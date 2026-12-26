@@ -279,19 +279,48 @@ static int async_signal_probe(void)
     action.sa_flags = 0;
     if (sigaction(SIGALRM, &action, NULL) != 0) return 256;
     async_signals = 0;
+    int exit_gate[2];
+    if (pipe(exit_gate) != 0) return 256;
     const pid_t slow = fork();
-    if (slow < 0) return 256;
+    if (slow < 0) {
+        close(exit_gate[0]);
+        close(exit_gate[1]);
+        return 256;
+    }
     if (!slow) {
-        sleep(2);
+        close(exit_gate[1]);
+        /* The child may exit normally only after the parent sees EINTR.
+         * A separate finite guard reports a failed synchronization instead
+         * of silently extending the parent's one-second alarm. */
+        struct pollfd gate = { .fd = exit_gate[0], .events = POLLIN };
+        char release = 0;
+        if (poll(&gate, 1, 4000) != 1 ||
+            read(exit_gate[0], &release, 1) != 1 || release != 'G')
+            _exit(46);
+        close(exit_gate[0]);
         _exit(43);
     }
-    if (alarm(1) != 0) return 257;
+    close(exit_gate[0]);
+    if (alarm(1) != 0) { close(exit_gate[1]); return 257; }
     errno = 0;
-    if (waitpid(slow, &status, 0) != -1 || errno != EINTR || async_signals != 1)
-        return 258;
-    if (waitpid(slow, &status, 0) != slow || !WIFEXITED(status) ||
-        WEXITSTATUS(status) != 43) return 258;
+    const pid_t interrupted = waitpid(slow, &status, 0);
+    const int wait_error = errno;
+    const sig_atomic_t delivered = async_signals;
     (void)alarm(0);
+    if (interrupted != -1 || wait_error != EINTR || delivered != 1) {
+        printf("fork-probe: waitpid interrupt result=%d errno=%d signals=%d status=%d\n",
+               (int)interrupted, wait_error, (int)delivered, status);
+        close(exit_gate[1]);
+        return 258;
+    }
+    if (write(exit_gate[1], "G", 1) != 1) {
+        close(exit_gate[1]);
+        return 258;
+    }
+    close(exit_gate[1]);
+    if (waitpid(slow, &status, 0) != slow || !WIFEXITED(status) ||
+        WEXITSTATUS(status) != 43 || async_signals != 1) return 258;
+    printf("fork-probe: waitpid gate released after EINTR, exit=43\n");
 
     /* Another process's kill interrupts a blocked read with EINTR. */
     action.sa_handler = on_async_signal;
