@@ -32,6 +32,49 @@ const MTU: usize = 1500;
 const DEPTH: usize = 128;
 type Packet = Vec<u8>;
 
+/// Per-run counts only. Never retain domains, addresses, payloads or URLs
+/// here. One gateway worker owns all updates until it is joined at shutdown.
+#[derive(Default, Debug, PartialEq, Eq)]
+struct Totals {
+    dns_replies: u64,
+    dns_with_address: u64,
+    dns_errors: u64,
+    tcp_connected: u64,
+    tcp_failed: u64,
+    tcp_blocked: u64,
+}
+
+impl Totals {
+    fn dns(&mut self, reply: &[u8]) {
+        // Only locally constructed DNS answers reach this function. Their
+        // answer section is made up exclusively of A/AAAA records.
+        let Some(header) = reply.get(..12) else {
+            return;
+        };
+        self.dns_replies = self.dns_replies.saturating_add(1);
+        if header[3] & 0x0f != 0 {
+            self.dns_errors = self.dns_errors.saturating_add(1);
+        } else if u16::from_be_bytes([header[6], header[7]]) != 0 {
+            self.dns_with_address = self.dns_with_address.saturating_add(1);
+        }
+    }
+}
+
+impl core::fmt::Display for Totals {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "dns_replies={} dns_with_address={} dns_errors={} tcp_connected={} tcp_failed={} tcp_blocked={}",
+            self.dns_replies,
+            self.dns_with_address,
+            self.dns_errors,
+            self.tcp_connected,
+            self.tcp_failed,
+            self.tcp_blocked
+        )
+    }
+}
+
 /// Both directions have a hard frame count limit. Status is observed by a
 /// single guest CPU. The worker's read index only ever releases credits.
 pub(super) struct Port {
@@ -40,7 +83,7 @@ pub(super) struct Port {
     next: Option<Packet>,
     used: Arc<AtomicUsize>,
     stopping: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    thread: Option<JoinHandle<Totals>>,
 }
 
 impl Port {
@@ -69,6 +112,7 @@ impl Port {
                         gateway.handle(packet);
                     }
                 }
+                gateway.totals
             })?;
         Ok(Self {
             outbound: tx,
@@ -106,14 +150,21 @@ impl Port {
     pub(super) fn receive(&mut self) -> Option<Packet> {
         self.next.take().or_else(|| self.inbound.try_recv().ok())
     }
-}
-impl Drop for Port {
-    fn drop(&mut self) {
+
+    fn shutdown(&mut self) -> Option<Totals> {
+        let thread = self.thread.take()?;
         self.stopping.store(true, Ordering::Release);
         self.used.fetch_add(1, Ordering::Release);
         let _ = self.outbound.try_send(Vec::new()); // wake idle recv_timeout
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        thread.join().ok()
+    }
+}
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        if let Some(totals) = self.shutdown() {
+            use std::io::Write;
+            let _ = writeln!(io::stderr().lock(), "Orbita VM: network {totals}");
         }
     }
 }

@@ -73,6 +73,7 @@ fn pool<T: Send + 'static>(
 
 pub(super) struct Gateway {
     host_loopback: bool,
+    pub(super) totals: super::Totals,
     tcp: Router,
     pending: HashMap<Flow, Request>,
     serial: u64,
@@ -110,6 +111,7 @@ impl Gateway {
         )?;
         Ok(Self {
             host_loopback,
+            totals: super::Totals::default(),
             tcp: Router::new(),
             pending: HashMap::new(),
             serial: 0,
@@ -148,6 +150,7 @@ impl Gateway {
 
     fn connect(&mut self, key: Flow, raw: &[u8]) -> bool {
         let Some(addr) = key.remote(self.host_loopback) else {
+            self.totals.tcp_blocked = self.totals.tcp_blocked.saturating_add(1);
             return false;
         };
         if self.tcp.len() + self.pending.len() >= MAX_TCP || self.jobs - self.lookups >= MAX_TCP {
@@ -243,6 +246,7 @@ impl Gateway {
             match answer {
                 Answer::Resolved(key, data) => {
                     self.lookups -= 1;
+                    self.totals.dns(&data);
                     self.out.push_back(wire::udp(key, &data));
                 }
                 Answer::Connected(key, id, result) => {
@@ -251,14 +255,23 @@ impl Gateway {
                             .pending
                             .remove(&key)
                             .expect("checked pending connection");
+                        if result.is_ok() {
+                            self.totals.tcp_connected = self.totals.tcp_connected.saturating_add(1);
+                        } else {
+                            self.totals.tcp_failed = self.totals.tcp_failed.saturating_add(1);
+                        }
                         self.tcp.connected(key, &req.syn, result, &mut self.out);
                     }
                 }
             }
         }
+        let before = self.pending.len();
         self.pending.retain(|_, request| {
             request.created.elapsed() < CONNECT_TIMEOUT + Duration::from_secs(1)
         });
+        // A late completion has no matching request and cannot be counted twice.
+        let expired = before - self.pending.len();
+        self.totals.tcp_failed = self.totals.tcp_failed.saturating_add(expired as u64);
     }
 
     fn flush(&mut self, sink: &SyncSender<Packet>) {

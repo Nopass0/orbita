@@ -155,6 +155,31 @@ fn discover_request_and_host_name_on_virtual_lan() {
     let dns = udp(&reply, DNS, GUEST, 53, 4022);
     assert_eq!(dns[..2], q[..2]);
     assert_eq!(dns[dns.len() - 4..], ROUTER.octets());
+    let totals = port.shutdown().unwrap();
+    assert_eq!(totals.dns_replies, 1);
+    assert_eq!(totals.dns_with_address, 1);
+    assert_eq!(totals.dns_errors, 0);
+    assert!(port.shutdown().is_none());
+}
+
+#[test]
+fn network_totals_count_replies_without_recording_names() {
+    let mut totals = Totals::default();
+    let mut reply = vec![0; 12];
+    totals.dns(&reply[..10]);
+    totals.dns(&reply); // NOERROR without address records
+    reply[7] = 3;
+    reply.extend_from_slice(b"host.orbita.test");
+    totals.dns(&reply); // count one reply, not three records
+    reply[3] = 0x83;
+    reply[7] = 0;
+    totals.dns(&reply);
+    reply[3] = 0x82;
+    totals.dns(&reply);
+    assert_eq!(
+        totals.to_string(),
+        "dns_replies=4 dns_with_address=1 dns_errors=2 tcp_connected=0 tcp_failed=0 tcp_blocked=0"
+    );
 }
 
 #[test]
@@ -252,6 +277,13 @@ fn router_refuses_local_tcp_by_default() {
     let rst = reply(&packet);
     assert_eq!(rst.control, TcpControl::Rst);
     assert_eq!(rst.ack_number, Some(TcpSeqNumber(401)));
+    assert_eq!(
+        port.shutdown().unwrap(),
+        Totals {
+            tcp_blocked: 1,
+            ..Totals::default()
+        }
+    );
 }
 
 #[test]
@@ -296,6 +328,13 @@ fn tcp_guest_half_close_keeps_large_host_response_intact() {
         }
     }
     assert_eq!(got, writer.join().unwrap());
+    assert_eq!(
+        port.shutdown().unwrap(),
+        Totals {
+            tcp_connected: 1,
+            ..Totals::default()
+        }
+    );
 }
 
 #[test]
