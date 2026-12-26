@@ -36,6 +36,7 @@ EXAMPLES = {
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
     "catalog": ("Catalog", "CatalogActivity"),
+    "versions": ("Versions", "VersionsActivity"),
     "pin": ("Pin", "PinActivity"),
     "profile": ("Profile", "ProfileActivity"),
     "viewport": ("Viewport", "ViewportActivity"),
@@ -212,6 +213,8 @@ if __name__ == "__main__":
                          help="select one APK and request a separate native installer review")
     samples.add_argument("--folders", action="store_const", dest="example", const="folders",
                          help="compile a DocumentsContract folder shortcut")
+    samples.add_argument("--versions", action="store_const", dest="example", const="versions",
+                         help="compile a named package lookup and NameNotFoundException example")
     samples.add_argument("--catalog", action="store_const", dest="example", const="catalog",
                          help="compile a PackageManager visibility example")
     samples.add_argument("--preview", action="store_const", dest="example", const="preview",

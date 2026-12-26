@@ -590,7 +590,7 @@ struct Frame {
     ip: usize,
     regs: [Option<Value>; MAX_REGISTERS],
     result: Option<Value>,
-    stream_failure: bool,
+    caught_exception: bool,
 }
 impl Frame {
     fn new(p: &Program, method: usize, args: &[Value]) -> Result<Self> {
@@ -609,7 +609,7 @@ impl Frame {
             ip: 0,
             regs,
             result: None,
-            stream_failure: false,
+            caught_exception: false,
         })
     }
     fn get(&self, r: u8) -> Result<Value> {
@@ -1111,7 +1111,7 @@ impl State {
             match op {
                 Op::Nop => {}
                 Op::DiscardException(reg) => {
-                    if !core::mem::take(&mut frame.stream_failure) {
+                    if !core::mem::take(&mut frame.caught_exception) {
                         return Err(Bad);
                     }
                     // No exception object can be retained or inspected.
@@ -1425,6 +1425,21 @@ impl State {
                             frame.result = Some(keys::call(op, params)?);
                             None
                         }
+                        Call::Catalog(op) if op.lookup() => {
+                            let Some(info) = self.catalog_lookup(p, op, params, budget)? else {
+                                let guard = method
+                                    .guard
+                                    .filter(|g| {
+                                        g.catches(frame.ip - 1, crate::dex::Fault::NoPackage)
+                                    })
+                                    .ok_or(Error::Framework)?;
+                                frame.caught_exception = true;
+                                frame.ip = usize::from(guard.handler);
+                                continue;
+                            };
+                            frame.result = Some(info);
+                            None
+                        }
                         Call::Catalog(op) => {
                             frame.result = Some(self.catalog_call(p, op, params, budget)?);
                             None
@@ -1492,7 +1507,7 @@ impl State {
                                     .guard
                                     .filter(|g| g.catches(frame.ip - 1, kind))
                                     .ok_or(Bad)?;
-                                frame.stream_failure = true;
+                                frame.caught_exception = true;
                                 frame.ip = usize::from(guard.handler);
                                 continue;
                             }

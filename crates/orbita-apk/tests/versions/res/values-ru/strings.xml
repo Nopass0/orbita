@@ -1,0 +1,8 @@
+<resources>
+    <string name="title">Версии</string>
+    <string name="position">Версия приложения</string>
+    <string name="next">Сменить приложение</string>
+    <string name="detail">Версия %1$s · Сборка %2$d</string>
+    <string name="unavailable">Недоступно</string>
+    <string name="hidden">Пакет не виден</string>
+</resources>

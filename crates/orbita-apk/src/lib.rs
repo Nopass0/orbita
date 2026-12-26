@@ -559,6 +559,9 @@ impl Package {
         }
         let program = info.load(&zip).and_then(|mut p| {
             p.resources = resources?;
+            if p.reads_catalog || p.reads_owner {
+                p.catalog.push(VisiblePackage::from_info(&info)?);
+            }
             Ok(p)
         });
         #[cfg(feature = "storage")]
@@ -587,6 +590,12 @@ impl Package {
             program.resources.select_language(language);
             if let Some(id) = self.label {
                 self.info.resolve_label(id, &program.resources);
+                if let Some(owner) = program.catalog.first_mut() {
+                    match VisiblePackage::from_info(&self.info) {
+                        Ok(info) => *owner = info,
+                        Err(error) => self.program = Err(error),
+                    }
+                }
             }
         }
         self
@@ -749,13 +758,7 @@ impl Package {
         {
             return Err(Error::Changed);
         }
-        let mut program = self.program?;
-        if program.reads_catalog {
-            program
-                .catalog
-                .insert(0, VisiblePackage::from_info(&self.info)?);
-        }
-        Activity::new(program, prefs)
+        Activity::new(self.program?, prefs)
     }
 }
 

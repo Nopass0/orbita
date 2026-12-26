@@ -78,3 +78,51 @@ fn package_manager_rejects_duplicate_packages_unrequested_grants_and_overflow() 
         .is_err()
     );
 }
+
+fn versions() -> Package {
+    Package::inspect(include_bytes!("../../tests/versions/Versions.apk").to_vec())
+        .unwrap()
+        .with_language("en")
+}
+
+fn sample() -> VisiblePackage {
+    VisiblePackage::from_info(&Info {
+        id: "com.appliberated.helloworldselfaware".into(),
+        label: "Example".into(),
+        version: "1.1.0".into(),
+        version_code: 3,
+        ..Default::default()
+    })
+    .unwrap()
+}
+
+#[test]
+fn named_package_queries_have_the_same_visibility_as_enumeration() {
+    let package = versions();
+    package.installable().unwrap();
+    assert!(package.requests_installed_packages());
+    for others in [vec![], vec![other()]] {
+        let mut a = versions()
+            .launch_with_catalog(Preferences::default(), others)
+            .unwrap();
+        assert_eq!(a.views()[1].text, "Versions");
+        assert_eq!(a.views()[2].text, "dev.orbita.versions");
+        assert_eq!(a.views()[3].text, "Version 1.2 · Build 7");
+        a.click(4).unwrap();
+        assert_eq!(a.views()[1].text, "Unavailable");
+        assert_eq!(a.views()[3].text, "Package not visible");
+        a.click(4).unwrap();
+        assert_eq!(a.views()[1].text, "Versions");
+    }
+    let mut a = package
+        .launch_with_catalog(Preferences::default(), vec![sample()])
+        .unwrap();
+    a.click(4).unwrap();
+    assert_eq!(a.views()[1].text, "Example");
+    assert_eq!(a.views()[2].text, "com.appliberated.helloworldselfaware");
+    assert_eq!(a.views()[3].text, "Version 1.1.0 · Build 3");
+    let mut local = versions().with_language("ru").launch().unwrap();
+    assert_eq!(local.views()[1].text, "Версии");
+    local.click(4).unwrap();
+    assert_eq!(local.views()[3].text, "Пакет не виден");
+}

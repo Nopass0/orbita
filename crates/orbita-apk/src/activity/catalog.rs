@@ -53,7 +53,7 @@ impl VisiblePackage {
 
 impl Package {
     /// Ask only for an app that both declares QUERY_ALL_PACKAGES and
-    /// actually references getInstalledPackages in its validated program.
+    /// actually enumerates or looks up packages in its validated program.
     pub fn requests_installed_packages(&self) -> bool {
         !self.share_only()
             && self
@@ -84,7 +84,11 @@ impl Package {
             return Err(Error::Changed);
         }
         if !others.is_empty() {
-            self.program.as_mut().map_err(|e| *e)?.catalog = others;
+            self.program
+                .as_mut()
+                .map_err(|e| *e)?
+                .catalog
+                .extend(others);
         }
         self.launch_with(prefs)
     }
@@ -111,6 +115,34 @@ impl State {
         self.keep_text(value, &mut b.live)
     }
 
+    // The only namespace is this launch’s immutable, user-approved snapshot.
+    // A hidden package and a package absent from the phone give the same fault.
+    pub(super) fn catalog_lookup(
+        &self,
+        p: &Program,
+        op: CatalogOp,
+        params: &[Value],
+        b: &mut Budget,
+    ) -> Result<Option<Value>> {
+        let [Value::PackageManager, name, Value::Int(0)] = params else {
+            return Err(Error::Framework);
+        };
+        let key = name.string_ref(p, self)?;
+        b.charge(key.len())?;
+        let Some(index) = p.catalog.iter().position(|v| v.id == *key) else {
+            return Ok(None);
+        };
+        let index = u8::try_from(index)
+            .ok()
+            .filter(|&i| i != SELECTED)
+            .ok_or(Bad)?;
+        Ok(Some(match op {
+            CatalogOp::FindPackage => Value::PackageInfo(index),
+            CatalogOp::FindApplication => Value::ApplicationInfo(index),
+            _ => return Err(Bad),
+        }))
+    }
+
     pub(super) fn catalog_call(
         &mut self,
         p: &Program,
@@ -124,6 +156,7 @@ impl State {
         };
         Ok(match (op, params) {
             (Manager, [This]) => Pm,
+            (Owner, [This]) if p.catalog.first().is_some_and(|v| v.id == p.package_name) => App(0),
             (Archive, [Pm, Value::ArchivePath, Int(0)]) if b.archive.is_some() => {
                 Value::PackageInfo(SELECTED)
             }

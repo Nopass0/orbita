@@ -218,6 +218,7 @@ impl Program {
             package_name: package.into(),
             catalog: Vec::new(),
             reads_catalog: false,
+            reads_owner: false,
             install_declared: false,
             listeners: BTreeMap::new(),
             strings: Vec::new(),
@@ -621,7 +622,19 @@ impl<'a> Tables<'a> {
             let code = d.at(p + 16, count * 2)?;
             let guard = if tries == 1 {
                 let guard = io::parse(d, p + 16, count, &types)?;
-                if guard.dispatch() {
+                if guard.lookup() {
+                    let m = &methods[i];
+                    let result = protos[m.signature]
+                        .descriptor
+                        .rsplit_once(')')
+                        .ok_or(Bad)?
+                        .1;
+                    if !screens.contains_key(&m.class)
+                        || !matches!(result, catalog::INFO | catalog::APP)
+                    {
+                        return Err(Error::Version);
+                    }
+                } else if guard.dispatch() {
                     let m = &methods[i];
                     if !screens.contains_key(&m.class)
                         || !protos[m.signature].descriptor.ends_with(")Z")
@@ -715,21 +728,17 @@ impl<'a> Tables<'a> {
         out.arrays.extend(arrays);
         out.screens.extend(screens);
         out.fields.extend(fields);
-        if targets
-            .iter()
-            .any(|t| t.call == Call::Catalog(CatalogOp::Installed))
-        {
-            out.reads_catalog |= compiled.iter().flatten().any(|method| {
-                method.ops.iter().any(|op| {
-                    matches!(
-                        op,
-                        Op::Invoke {
-                            target: Call::Catalog(CatalogOp::Installed),
-                            ..
-                        }
-                    )
-                })
-            });
+        if targets.iter().any(|t| matches!(t.call, Call::Catalog(_))) {
+            for op in compiled.iter().flatten().flat_map(|method| &method.ops) {
+                if let Op::Invoke {
+                    target: Call::Catalog(kind),
+                    ..
+                } = op
+                {
+                    out.reads_catalog |= *kind == CatalogOp::Installed || kind.lookup();
+                    out.reads_owner |= *kind == CatalogOp::Owner;
+                }
+            }
         }
         out.methods.extend(compiled);
         Ok(())

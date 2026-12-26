@@ -369,6 +369,7 @@ pub(super) enum Fault {
     Io,
     Missing,
     NoActivity,
+    NoPackage,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
@@ -419,6 +420,7 @@ pub(super) struct Program {
     pub package_name: String,
     pub catalog: Vec<crate::VisiblePackage>,
     pub reads_catalog: bool,
+    pub reads_owner: bool,
     pub install_declared: bool,
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,

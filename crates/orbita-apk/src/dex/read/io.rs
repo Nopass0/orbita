@@ -46,6 +46,7 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
         "Ljava/io/IOException;" if !paired => Fault::Io,
         "Ljava/io/FileNotFoundException;" if !paired => Fault::Missing,
         "Landroid/content/ActivityNotFoundException;" => Fault::NoActivity,
+        "Landroid/content/pm/PackageManager$NameNotFoundException;" if !paired => Fault::NoPackage,
         _ => return Err(Error::Version),
     };
     let handler = leb(&mut at)?;
@@ -70,6 +71,10 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
 }
 
 impl Pending {
+    pub(super) fn lookup(self) -> bool {
+        self.kind == Fault::NoPackage
+    }
+
     pub(super) fn dispatch(self) -> bool {
         self.kind == Fault::NoActivity
     }
@@ -141,7 +146,26 @@ impl Pending {
             }
         }
         let protected = ops.get(usize::from(first)..usize::from(limit)).ok_or(Bad)?;
-        if !protected.iter().any(|op| {
+        if self.lookup() {
+            // Only a single lookup + move-result-object, with a terminal
+            // catch block that discards the exception and returns null.
+            let [
+                Op::Invoke {
+                    target: Call::Catalog(kind),
+                    ..
+                },
+                Op::Result(value),
+            ] = protected
+            else {
+                return Err(Error::Version);
+            };
+            if !kind.lookup()
+                || width != 3
+                || !matches!(ops.get(usize::from(limit)), Some(Op::Return(Some(r))) if r == value)
+            {
+                return Err(Error::Version);
+            }
+        } else if !protected.iter().any(|op| {
             matches!(
                 op,
                 Op::Invoke {
@@ -269,6 +293,50 @@ mod tests {
             bad[word] = u16::MAX;
             assert!(pending.resolve(&bad, &valid).is_err());
         }
+    }
+
+    #[test]
+    fn lookup_catches_only_one_package_query_with_a_null_fallback() {
+        let ty = "Landroid/content/pm/PackageManager$NameNotFoundException;";
+        let mut bytes = table();
+        bytes[12] = 2;
+        bytes[19] = 3;
+        let pending = parse(&File(&bytes), 0, 4, &[ty]).unwrap();
+        let starts = [0, 1, 2, 3, 4, 5];
+        let code = [
+            Op::Invoke {
+                target: Call::Catalog(CatalogOp::FindPackage),
+                argc: 3,
+                args: [0; 5],
+            },
+            Op::Result(1),
+            Op::Return(Some(1)),
+            Op::DiscardException(2),
+            Op::Const(2, 0),
+            Op::Return(Some(2)),
+        ];
+        let guard = pending.resolve(&starts, &code).unwrap();
+        assert!(guard.catches(0, Fault::NoPackage));
+        assert!(!guard.catches(2, Fault::NoPackage));
+        assert!(!guard.catches(0, Fault::Io));
+        assert!(!guard.catches(0, Fault::NoActivity));
+        for (i, change) in [
+            (0, invoke()),
+            (1, Op::Result(0)),
+            (2, Op::Return(None)),
+            (3, Op::Nop),
+            (4, Op::Const(2, 1)),
+            (4, Op::Return(Some(1))),
+            (5, Op::Goto(4)),
+        ] {
+            let mut bad = code;
+            bad[i] = change;
+            assert!(pending.resolve(&starts, &bad).is_err());
+        }
+        bytes[17] = 2;
+        let mut paired = bytes.to_vec();
+        paired.extend_from_slice(&[1, 3]);
+        assert!(parse(&File(&paired), 0, 4, &[ty, "Ljava/lang/SecurityException;"]).is_err());
     }
 
     #[test]

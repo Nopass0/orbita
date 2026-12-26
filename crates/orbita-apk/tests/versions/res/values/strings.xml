@@ -1,0 +1,8 @@
+<resources>
+    <string name="title">Versions</string>
+    <string name="position">Application version</string>
+    <string name="next">Switch app</string>
+    <string name="detail">Version %1$s · Build %2$d</string>
+    <string name="unavailable">Unavailable</string>
+    <string name="hidden">Package not visible</string>
+</resources>

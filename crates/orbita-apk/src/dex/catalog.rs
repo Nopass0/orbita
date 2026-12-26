@@ -3,7 +3,7 @@
 use super::*;
 
 pub(super) const INFO: &str = "Landroid/content/pm/PackageInfo;";
-const APP: &str = "Landroid/content/pm/ApplicationInfo;";
+pub(super) const APP: &str = "Landroid/content/pm/ApplicationInfo;";
 const MANAGER: &str = "Landroid/content/pm/PackageManager;";
 const LIST: &str = "Ljava/util/List;";
 
@@ -19,6 +19,9 @@ pub(crate) enum Member {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CatalogOp {
     Manager,
+    Owner,
+    FindPackage,
+    FindApplication,
     Installed,
     Archive,
     Size,
@@ -26,6 +29,12 @@ pub(crate) enum CatalogOp {
     LoadLabel,
     Label,
     CanInstall,
+}
+
+impl CatalogOp {
+    pub(crate) fn lookup(self) -> bool {
+        matches!(self, Self::FindPackage | Self::FindApplication)
+    }
 }
 
 pub(super) fn field(owner: &str, name: &str, ty: &str) -> Option<Field> {
@@ -48,6 +57,19 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         {
             Manager
         }
+        (_, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;")
+            if own || matches!(owner, ACTIVITY | CONTEXT) =>
+        {
+            Owner
+        }
+        (MANAGER, "getPackageInfo", "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;") => {
+            FindPackage
+        }
+        (
+            MANAGER,
+            "getApplicationInfo",
+            "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;",
+        ) => FindApplication,
         (MANAGER, "getInstalledPackages", "(I)Ljava/util/List;") => Installed,
         (
             MANAGER,
