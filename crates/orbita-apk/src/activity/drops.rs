@@ -66,7 +66,7 @@ impl Grant {
 
     /// A real, previously opened stream may have been closed by Java.
     /// Invalid or revoked grants and exhausted budgets remain hard errors.
-    pub(super) fn fault(&self, op: DropOp, args: &[Value]) -> Option<crate::dex::IoKind> {
+    pub(super) fn fault(&self, op: DropOp, args: &[Value]) -> Option<crate::dex::Fault> {
         let [Value::Transfer(Ref::Stream(slot))] = args else {
             return None;
         };
@@ -75,7 +75,7 @@ impl Grant {
             && matches!(op, DropOp::Read | DropOp::Available)
             && pos < self.opened
             && self.positions.get(pos) == Some(&None))
-        .then_some(crate::dex::IoKind::Io)
+        .then_some(crate::dex::Fault::Io)
     }
 
     // The worker predecodes one complete, immutable source. A stream
@@ -325,7 +325,7 @@ mod tests {
         assert_eq!(app.drop_file("image/png", vec![137, 80, 78, 71]), Ok(false));
         assert_eq!(app.views()[1].text, "Waiting for one file");
         let handler = app.program.methods[id].as_mut().unwrap();
-        handler.guard.as_mut().unwrap().kind = crate::dex::IoKind::Missing;
+        handler.guard.as_mut().unwrap().kind = crate::dex::Fault::Missing;
         assert_eq!(app.drop_file("image/png", vec![137, 80, 78, 71]), Err(Bad));
         assert_eq!(app.views()[1].text, "Waiting for one file");
     }

@@ -159,7 +159,7 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
             if translated && (kind != "string" || variants.is_empty()) || !variants.insert(locale) {
                 return Err(Bad);
             }
-            if variants.len() > MAX_VARIANTS + 1 {
+            if variants.len() > locale::MAX_LANGUAGES + 1 {
                 return Err(Error::Limit);
             }
             let body = &raw[start..];

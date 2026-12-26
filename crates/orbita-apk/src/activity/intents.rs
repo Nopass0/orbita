@@ -31,6 +31,7 @@ impl Intent {
 pub(super) enum Action {
     Start(Intent),
     View(Arc<str>),
+    Files { finished: bool },
     Finish,
 }
 
@@ -38,6 +39,7 @@ pub(super) enum Action {
 // startActivity freezes its values, not an index into this table.
 pub(super) enum Draft {
     Local(Intent),
+    Files(documents::Files),
     Capture,
     Media(Option<&'static str>),
     Web { view: bool, data: Option<Arc<str>> },
@@ -46,6 +48,7 @@ pub(super) enum Draft {
 impl Draft {
     fn freeze(&self) -> Result<Action> {
         match self {
+            Self::Files(request) if request.resolved() => Ok(Action::Files { finished: false }),
             Self::Local(target) => Ok(Action::Start(target.clone())),
             Self::Web {
                 view: true,
@@ -133,7 +136,7 @@ impl Activity {
         match state.pending.take() {
             // Only click_for_link can consume a URL. Never queue a redirect
             // from another event for a later, unrelated user gesture.
-            Some(Action::View(_)) => return Err(Bad),
+            Some(Action::View(_) | Action::Files { .. }) => return Err(Bad),
             Some(Action::Finish) if !self.history.is_empty() => {
                 return self.resume(state.preferences, state.private_clip);
             }
@@ -226,10 +229,21 @@ impl State {
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
         state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.
-        if state.pending.is_some()
-            && !(state.intent.incoming_text && matches!(state.pending, Some(Action::Finish)))
-        {
-            return Err(Bad);
+        match state.pending {
+            None => {}
+            Some(Action::Finish) if state.intent.incoming_text => {}
+            // A headless launcher may finish with a request to ask the
+            // user to open Files. No other action or data can follow it.
+            Some(Action::Files { finished: true })
+                if state.intent.target == p.entry
+                    && !state.intent.incoming_text
+                    && state.created
+                    && state.content.is_none()
+                    && state.camera.pending.is_none()
+                    && state.media.is_none()
+                    && state.private_clip.is_none()
+                    && state.toast.is_none() => {}
+            _ => return Err(Bad),
         }
         Ok(state)
     }
@@ -245,6 +259,19 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let receiver = arg(0)?;
         let result = match (op, receiver) {
+            (
+                BuildRoot | BuildDocument | Copy | Resolve | LaunchIntent | SetPackage | AddFlags,
+                _,
+            )
+            | (UriText, Value::Document(_)) => return self.document_call(p, op, args, b),
+            (SetDataType, _) if matches!(args.get(1), Some(Value::Document(_))) => {
+                return self.document_call(p, op, args, b);
+            }
+            (PutFlag, Value::Intent(i))
+                if matches!(b.intents.get(usize::from(i)), Some(Some(Draft::Files(_)))) =>
+            {
+                return self.document_call(p, op, args, b);
+            }
             (ParseUri, value) if value.matches(Field::String) && value != Value::Int(0) => {
                 if b.uris.len() >= MAX_INTENTS {
                     return Err(Error::Budget);
@@ -281,6 +308,14 @@ impl State {
                 return Ok(None);
             }
             (InitView | InitAction | InitEmpty, Value::Intent(i)) => {
+                if op == InitAction && arg(1)?.string_ref(p, self)? == documents::BROWSE {
+                    let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                    if slot.is_some() {
+                        return Err(Bad);
+                    }
+                    *slot = Some(Draft::Files(documents::Files::browse()));
+                    return Ok(None);
+                }
                 if op == InitAction && arg(1)?.string_ref(p, self)? == content::ACTION {
                     let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
                     if slot.is_some() {
@@ -367,6 +402,12 @@ impl State {
                     return Err(Bad);
                 }
                 *slot = Some(Draft::Local(Intent::new(target)));
+                return Ok(None);
+            }
+            (Finish, Value::This)
+                if matches!(self.pending, Some(Action::Files { finished: false })) =>
+            {
+                self.pending = Some(Action::Files { finished: true });
                 return Ok(None);
             }
             (Start | Finish, Value::This)

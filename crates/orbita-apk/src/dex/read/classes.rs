@@ -141,10 +141,27 @@ fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
     }
 }
 
+fn resource_class(name: &str, root: &str) -> bool {
+    if name.starts_with("Landroid/") || name.starts_with("Ljava/") {
+        return false;
+    }
+    let Some(rest) = name
+        .strip_prefix(root)
+        .and_then(|tail| tail.strip_suffix(';'))
+    else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.strip_prefix('$').is_some_and(|ty| {
+            !ty.is_empty() && ty.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        })
+}
+
 pub(super) fn read(
     d: &File<'_>,
     launcher: &str,
     activities: &[String],
+    application_id: &str,
     strings: &[String],
     types: &[&str],
     methods: &[Ref],
@@ -153,6 +170,7 @@ pub(super) fn read(
     let class = |i: usize| types.get(i).copied().ok_or(Bad);
     let activity = format!("L{};", launcher.replace('.', "/"));
     let package = activity.rsplit_once('/').map_or("", |(p, _)| p);
+    let resources = format!("L{}/R", application_id.replace('.', "/"));
     let mut owners = BTreeSet::new();
     let mut symbols = Symbols {
         owner: usize::MAX,
@@ -190,8 +208,17 @@ pub(super) fn read(
         if client && (!web::client_name(name) || symbols.client.replace(owner).is_some()) {
             return Err(Error::Framework);
         }
+        // AAPT may generate R in the manifest namespace even when the
+        // entry Activity lives in a different Java package. Only admit
+        // field holders there. They cannot define helpers or Activities.
+        let resource_only = !screen
+            && !client
+            && name.rsplit_once('/').map(|(p, _)| p) != Some(package)
+            && !application_id.is_empty()
+            && resource_class(name, &resources);
         if !entry
             && !client
+            && !resource_only
             && (package.is_empty()
                 || name.rsplit_once('/').map(|(p, _)| p) != Some(package)
                 || !name.ends_with(';')
@@ -254,6 +281,9 @@ pub(super) fn read(
             d.leb(&mut at)?,
             d.leb(&mut at)?,
         );
+        if resource_only && (direct > 1 || instances != 0 || virtuals != 0) {
+            return Err(Error::Framework);
+        }
         if statics > fields.len()
             || instances > fields.len()
             || direct > 128
@@ -283,6 +313,9 @@ pub(super) fn read(
                 {
                     return Err(Bad);
                 }
+                if resource_only && (!is_static || member.ty != "I" || i >= supplied) {
+                    return Err(Error::Framework);
+                }
                 let kind = match (is_static, member.ty) {
                     (false, ty) if client && ty == activity => Field::ClientOwner,
                     _ if client => return Err(Error::Framework),
@@ -296,7 +329,16 @@ pub(super) fn read(
                     (true, STRING) if i < supplied && access & 0x10 != 0 => {
                         Field::Literal(literal(d, &mut values, strings.len())?)
                     }
-                    (true, STRING_ARRAY) if screen && i >= supplied && access & 0x10 != 0 => {
+                    (true, STRING_ARRAY) if screen && access & 0x10 != 0 => {
+                        // VALUE_NULL fills gaps when a subsequent field has
+                        // an encoded constant. The checked <clinit> still
+                        // must supply every item of the array.
+                        if i < supplied {
+                            if d.at(values, 1)? != [0x1e] {
+                                return Err(Error::Version);
+                            }
+                            values += 1;
+                        }
                         Field::Strings(None)
                     }
                     (false, "I" | "Z") => Field::Int,
@@ -328,6 +370,29 @@ pub(super) fn read(
                     return Err(Error::Framework);
                 }
                 d.data(code, 4)?;
+                if resource_only {
+                    // D8 may retain the generated, empty constructor.
+                    // Require exactly Object.<init>(this), return-void.
+                    if string(method.name)? != "<init>"
+                        || access & 8 != 0
+                        || d.u16(code)? != 1
+                        || d.u16(code + 2)? != 1
+                        || d.u16(code + 6)? != 0
+                        || d.word(code + 12)? != 4
+                        || d.u16(code + 16)? != 0x1070
+                        || d.u16(code + 20)? != 0
+                        || d.u16(code + 22)? != 0x000e
+                    {
+                        return Err(Error::Framework);
+                    }
+                    let target = methods.get(d.u16(code + 18)?).ok_or(Bad)?;
+                    if class(target.class)? != "Ljava/lang/Object;"
+                        || string(target.name)? != "<init>"
+                        || target.signature != method.signature
+                    {
+                        return Err(Error::Framework);
+                    }
+                }
                 if symbols
                     .bodies
                     .insert(index, Body { code, access })
@@ -349,6 +414,23 @@ pub(super) fn read(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_declared_resource_namespace_can_supply_generated_ids() {
+        let root = "Ldev/orbita/app/R";
+        assert!(resource_class("Ldev/orbita/app/R;", root));
+        assert!(resource_class("Ldev/orbita/app/R$string;", root));
+        for class in [
+            "Ldev/orbita/app/R$;",
+            "Ldev/orbita/app/R$layout/id;",
+            "Ldev/orbita/app/Receiver;",
+            "Ldev/orbita/other/R;",
+        ] {
+            assert!(!resource_class(class, root));
+        }
+        assert!(!resource_class("Landroid/widget/R;", "Landroid/widget/R"));
+        assert!(!resource_class("Ljava/lang/R;", "Ljava/lang/R"));
+    }
 
     #[test]
     fn encoded_integral_fields_use_checked_lengths_and_signed_widths() {

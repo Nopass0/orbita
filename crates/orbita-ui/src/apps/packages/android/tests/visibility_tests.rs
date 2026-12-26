@@ -99,3 +99,53 @@ fn package_list_consent_dies_on_replacement_lock_or_focus_loss() {
         assert!(!matches!(p.android.page, Page::Running { .. }));
     }
 }
+
+#[test]
+fn documents_require_a_fresh_explicit_tap_on_the_bound_profile() {
+    const FOLDERS: &[u8] = include_bytes!("../../../../../../orbita-apk/tests/folders/Folders.apk");
+    const PATH: &str = "/home/user/Android/dev.orbita.folders.apk";
+    for case in 0..5 {
+        let mut d = setup();
+        let mut requests = Vec::new();
+        let mut cx = context(&mut d, &mut requests);
+        cx.sys.write_file(CATALOG, FOLDERS).unwrap();
+        let mut p = Packages::new(Some(CATALOG), cx.sys);
+        p.android.poll(&mut cx);
+        for _ in 0..2 {
+            cx.ui.now += 1.;
+            p.android.event(&mut cx, Event::Confirm);
+        }
+        assert!(p.android.visibility.is_some());
+        assert!(matches!(p.android.page, Page::Catalog(_)));
+        assert!(p.android.receiver.is_none());
+        frame(&mut p.android, &mut cx, 0.05, true, true);
+        frame(&mut p.android, &mut cx, 0.8, true, false);
+        assert!(p.android.visibility.is_some());
+        match case {
+            0 => approve(&mut p.android, &mut cx, true),
+            1 => approve(&mut p.android, &mut cx, false),
+            2 => {
+                cx.focused = false;
+                frame(&mut p.android, &mut cx, 0.9, true, false);
+            }
+            3 => p.revoke_drop(),
+            _ => {
+                cx.sys.write_file(PATH, b"changed").unwrap();
+                frame(&mut p.android, &mut cx, 0.9, true, false);
+                assert!(matches!(p.android.page, Page::Failed(Error::Changed)));
+            }
+        }
+        assert!(p.android.visibility.is_none());
+        let mut opened = requests.iter().filter_map(|request| match request {
+            Request::Open(kind, path) => Some((*kind, path.as_deref())),
+            _ => None,
+        });
+        if case == 0 {
+            assert!(matches!(
+                opened.next(),
+                Some((AppKind::Files, Some("/home/user")))
+            ));
+        }
+        assert!(opened.next().is_none());
+    }
+}

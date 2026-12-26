@@ -8,6 +8,13 @@ pub(super) const INTENT: &str = "Landroid/content/Intent;";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Navigation {
     Init,
+    BuildRoot,
+    BuildDocument,
+    Copy,
+    AddFlags,
+    SetPackage,
+    Resolve,
+    LaunchIntent,
     ParseUri,
     UriText,
     ReadAction,
@@ -37,7 +44,24 @@ pub(crate) enum Navigation {
 pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> Option<Navigation> {
     use Navigation::*;
     let activity = own || matches!(owner, ACTIVITY | LIST_ACTIVITY);
+    const DOCUMENTS: &str = "Landroid/provider/DocumentsContract;";
+    const URI: &str = "(Ljava/lang/String;Ljava/lang/String;)Landroid/net/Uri;";
     Some(match (owner, name, descriptor) {
+        (DOCUMENTS, "buildRootUri", URI) => BuildRoot,
+        (DOCUMENTS, "buildDocumentUri", URI) => BuildDocument,
+        (INTENT, "<init>", "(Landroid/content/Intent;)V") => Copy,
+        (INTENT, "addFlags", "(I)Landroid/content/Intent;") => AddFlags,
+        (INTENT, "setPackage", "(Ljava/lang/String;)Landroid/content/Intent;") => SetPackage,
+        (
+            INTENT,
+            "resolveActivity",
+            "(Landroid/content/pm/PackageManager;)Landroid/content/ComponentName;",
+        ) => Resolve,
+        (
+            "Landroid/content/pm/PackageManager;",
+            "getLaunchIntentForPackage",
+            "(Ljava/lang/String;)Landroid/content/Intent;",
+        ) => LaunchIntent,
         ("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;") => ParseUri,
         ("Landroid/net/Uri;", "toString", "()Ljava/lang/String;") => UriText,
         (INTENT, "getAction", "()Ljava/lang/String;") => ReadAction,

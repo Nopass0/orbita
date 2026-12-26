@@ -312,31 +312,32 @@ pub(super) enum Op {
     },
 }
 
-/// Only a single typed, terminal stream failure handler is supported.
+/// A terminal typed handler can decline a stream operation or a dispatch.
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
-pub(super) enum IoKind {
+pub(super) enum Fault {
     Io,
     Missing,
+    NoActivity,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Debug)]
-pub(super) struct IoGuard {
+pub(super) struct Guard {
     pub first: u16,
     pub limit: u16,
     pub handler: u16,
-    pub kind: IoKind,
+    pub kind: Fault,
 }
 
-impl IoGuard {
-    pub fn catches(self, ip: usize, error: IoKind) -> bool {
+impl Guard {
+    pub fn catches(self, ip: usize, error: Fault) -> bool {
         self.first as usize <= ip
             && ip < self.limit as usize
-            && (self.kind == IoKind::Io || self.kind == error)
+            && (self.kind == error || (self.kind == Fault::Io && error == Fault::Missing))
     }
 }
 
 pub(super) struct Method {
-    pub guard: Option<IoGuard>,
+    pub guard: Option<Guard>,
     pub registers: u8,
     pub params: u8,
     pub ops: Vec<Op>,
@@ -355,6 +356,7 @@ pub(super) struct Program {
     pub strings: Vec<String>,
     pub package_name: String,
     pub catalog: Vec<crate::VisiblePackage>,
+    pub reads_catalog: bool,
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
@@ -442,7 +444,10 @@ impl Target {
             });
         }
         if let Some(op) = intents::resolve(owner, own, name, &p.descriptor) {
-            let is_static = op == Navigation::ParseUri;
+            let is_static = matches!(
+                op,
+                Navigation::ParseUri | Navigation::BuildRoot | Navigation::BuildDocument
+            );
             return Ok(Self {
                 call: Navigate(op),
                 argc: p.count + u8::from(!is_static),

@@ -1,5 +1,5 @@
-//! Deliberately narrow exception support for the platform's read-only
-//! content stream. No general throw, rethrow, nested try or catch-all.
+//! Typed terminal exceptions for content streams and Android intents.
+//! No general throw, rethrow, nested try or catch-all.
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -7,7 +7,7 @@ pub(in crate::dex) struct Pending {
     first: usize,
     limit: usize,
     pub(in crate::dex) handler: usize,
-    kind: IoKind,
+    kind: Fault,
 }
 
 pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> Result<Pending> {
@@ -20,17 +20,19 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
         }
         at += 2;
     }
-    // One try_item, followed by canonical uleb128(1), sleb128(1) and one
-    // type/address pair. A negative signed count includes a catch-all.
+    // One try_item and one handler. Only positive, canonical counts are
+    // accepted. A negative signed count would include a catch-all.
     d.at(at, 10)?;
     let first = d.word(at)?;
     let limit = first.checked_add(d.u16(at + 4)?).ok_or(Bad)?;
     if first >= limit || limit >= words || d.u16(at + 6)? != 1 {
         return Err(Bad);
     }
-    if d.at(at + 8, 2)? != [1, 1] {
-        return Err(Error::Version);
-    }
+    let paired = match d.at(at + 8, 2)? {
+        [1, 1] => false,
+        [1, 2] => true,
+        _ => return Err(Error::Version),
+    };
     at += 10;
     let leb = |p: &mut usize| -> Result<usize> {
         let start = *p;
@@ -41,11 +43,21 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
         Ok(value)
     };
     let kind = match *types.get(leb(&mut at)?).ok_or(Bad)? {
-        "Ljava/io/IOException;" => IoKind::Io,
-        "Ljava/io/FileNotFoundException;" => IoKind::Missing,
+        "Ljava/io/IOException;" if !paired => Fault::Io,
+        "Ljava/io/FileNotFoundException;" if !paired => Fault::Missing,
+        "Landroid/content/ActivityNotFoundException;" => Fault::NoActivity,
         _ => return Err(Error::Version),
     };
     let handler = leb(&mut at)?;
+    // D8 may combine ActivityNotFoundException and SecurityException
+    // in one terminal catch. A denial from Orbita's trusted UI is never
+    // reflected back as a Java exception.
+    if paired
+        && (types.get(leb(&mut at)?).copied() != Some("Ljava/lang/SecurityException;")
+            || leb(&mut at)? != handler)
+    {
+        return Err(Error::Version);
+    }
     if handler < limit || handler >= words {
         return Err(Bad);
     }
@@ -58,7 +70,10 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
 }
 
 impl Pending {
-    pub(in crate::dex) fn resolve(self, starts: &[u16], ops: &[Op]) -> Result<IoGuard> {
+    pub(super) fn dispatch(self) -> bool {
+        self.kind == Fault::NoActivity
+    }
+    pub(in crate::dex) fn resolve(self, starts: &[u16], ops: &[Op]) -> Result<Guard> {
         let start = |index: usize| {
             starts
                 .get(index)
@@ -76,6 +91,30 @@ impl Pending {
             || !matches!(ops.get(id - 1), Some(Op::Return(_) | Op::Goto(_)))
         {
             return Err(Bad);
+        }
+        if self.dispatch() {
+            // This path uses a pre-existing false register, like a D8
+            // multi-catch with no move-exception instruction. Check its
+            // value again at the fault site before entering the handler.
+            if !matches!(
+                ops.get(usize::from(first)..usize::from(limit)),
+                Some([Op::Invoke {
+                    target: Call::Navigate(Navigation::Start),
+                    ..
+                }])
+            ) || !matches!(ops.get(id), Some(Op::Return(Some(_))))
+                || ops.iter().any(
+                    |op| matches!(op, Op::Goto(to) | Op::If { target: to, .. } if *to == handler),
+                )
+            {
+                return Err(Error::Version);
+            }
+            return Ok(Guard {
+                first,
+                limit,
+                handler,
+                kind: self.kind,
+            });
         }
         let Some(Op::DiscardException(dst)) = ops.get(id) else {
             return Err(Bad);
@@ -115,7 +154,7 @@ impl Pending {
         }) {
             return Err(Error::Version);
         }
-        Ok(IoGuard {
+        Ok(Guard {
             first,
             limit,
             handler,
@@ -139,8 +178,8 @@ mod tests {
     fn only_a_single_canonical_typed_forward_handler_is_accepted() {
         let raw = table();
         let io = parse(&File(&raw), 0, 4, &[IO]).unwrap();
-        assert!(io.kind == IoKind::Io);
-        assert!(parse(&File(&raw), 0, 4, &[MISSING]).unwrap().kind == IoKind::Missing);
+        assert!(io.kind == Fault::Io);
+        assert!(parse(&File(&raw), 0, 4, &[MISSING]).unwrap().kind == Fault::Missing);
         for ty in [
             "Ljava/lang/Exception;",
             "Ljava/lang/Throwable;",
@@ -206,10 +245,10 @@ mod tests {
         void_callback[3] = Op::Return(None);
         assert!(pending.resolve(&starts, &void_callback).is_ok());
         let guard = pending.resolve(&starts, &valid).unwrap();
-        assert!(guard.catches(0, IoKind::Io));
-        assert!(guard.catches(0, IoKind::Missing));
-        assert!(!guard.catches(1, IoKind::Io));
-        assert!(!guard.catches(2, IoKind::Missing));
+        assert!(guard.catches(0, Fault::Io));
+        assert!(guard.catches(0, Fault::Missing));
+        assert!(!guard.catches(1, Fault::Io));
+        assert!(!guard.catches(2, Fault::Missing));
         for (index, op) in [
             (0, Op::Nop),
             (1, Op::Nop),
@@ -229,6 +268,57 @@ mod tests {
             let mut bad = starts;
             bad[word] = u16::MAX;
             assert!(pending.resolve(&bad, &valid).is_err());
+        }
+    }
+
+    #[test]
+    fn documents_guard_accepts_only_a_single_start_with_typed_terminal_fallback() {
+        let names = [
+            "Landroid/content/ActivityNotFoundException;",
+            "Ljava/lang/SecurityException;",
+        ];
+        let mut bytes = table().to_vec();
+        bytes[17] = 2;
+        bytes.extend_from_slice(&[1, 2]);
+        let pending = parse(&File(&bytes), 0, 4, &names).unwrap();
+        let code = [
+            Op::Invoke {
+                target: Call::Navigate(Navigation::Start),
+                argc: 2,
+                args: [0; 5],
+            },
+            Op::Return(Some(1)),
+            Op::Return(Some(0)),
+        ];
+        let starts = [0, 1, 2];
+        let guard = pending.resolve(&starts, &code).unwrap();
+        assert!(guard.catches(0, Fault::NoActivity));
+        assert!(!guard.catches(0, Fault::Io));
+        assert!(!guard.catches(1, Fault::NoActivity));
+        assert!(
+            !Guard {
+                kind: Fault::Io,
+                ..guard
+            }
+            .catches(0, Fault::NoActivity)
+        );
+        for (i, replace) in [
+            (0, invoke()),
+            (1, Op::Goto(2)),
+            (2, Op::Nop),
+            (2, Op::Return(None)),
+        ] {
+            let mut bad = code;
+            bad[i] = replace;
+            assert!(pending.resolve(&starts, &bad).is_err());
+        }
+        for (i, value) in [(17, 3), (18, 1), (20, 0), (21, 3)] {
+            let mut bad = bytes.clone();
+            bad[i] = value;
+            assert!(parse(&File(&bad), 0, 4, &names).is_err());
+        }
+        for n in 0..bytes.len() {
+            assert!(parse(&File(&bytes[..n]), 0, 4, &names).is_err());
         }
     }
 }

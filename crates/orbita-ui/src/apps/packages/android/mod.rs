@@ -483,10 +483,21 @@ impl Android {
                 }
                 let receiver = drops::Recipient::capture(cx.sys, &path, &package.info().id, logo);
                 let signer = package.signature();
+                let requester = package.info().id.clone();
                 let mut activity =
                     package.launch_with_catalog(values, visible.unwrap_or_default())?;
                 if activity.needs_save() {
                     cx.sys.android_save(&mut activity)?;
+                }
+                if activity.requests_file_browser() {
+                    // The headless Activity has finished. Discard it and
+                    // any drag receiver before showing a trusted prompt.
+                    self.catalog(cx.sys);
+                    if !matches!(self.page, Page::Catalog(_)) {
+                        return Err(Error::Storage);
+                    }
+                    self.visibility = Some(visibility::Consent::files(path, requester, cx)?);
+                    return Ok(());
                 }
                 self.set(Page::Running {
                     label: name,

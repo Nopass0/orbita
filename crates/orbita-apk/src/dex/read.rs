@@ -164,7 +164,17 @@ struct Tables<'a> {
 }
 
 impl Program {
+    #[cfg(test)]
     pub(crate) fn parse(files: &[Vec<u8>], launcher: &str, activities: &[String]) -> Result<Self> {
+        Self::parse_package(files, launcher, activities, "")
+    }
+
+    pub(crate) fn parse_package(
+        files: &[Vec<u8>],
+        launcher: &str,
+        activities: &[String],
+        package: &str,
+    ) -> Result<Self> {
         if !(1..=crate::DEX_NAMES.len()).contains(&files.len()) {
             return Err(Error::Multidex);
         }
@@ -174,7 +184,7 @@ impl Program {
         let mut remaining = crate::DEX_LIMIT;
         for bytes in files {
             remaining = remaining.checked_sub(bytes.len()).ok_or(Error::Limit)?;
-            let (unit, syms) = Tables::read(bytes, launcher, activities, &mut budget)?;
+            let (unit, syms) = Tables::read(bytes, launcher, activities, package, &mut budget)?;
             tables.push(unit);
             symbols.push(syms);
         }
@@ -191,8 +201,9 @@ impl Program {
             web_load: false,
             camera_declared: false,
             web_alert: None,
-            package_name: String::new(),
+            package_name: package.into(),
             catalog: Vec::new(),
+            reads_catalog: false,
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
@@ -220,6 +231,7 @@ impl<'a> Tables<'a> {
         bytes: &'a [u8],
         launcher: &str,
         activities: &[String],
+        package: &str,
         budget: &mut link::Budget,
     ) -> Result<(Self, classes::Symbols)> {
         let d = File(bytes);
@@ -303,7 +315,9 @@ impl<'a> Tables<'a> {
             methods.push(m);
         }
 
-        let symbols = classes::read(&d, launcher, activities, &strings, &types, &methods)?;
+        let symbols = classes::read(
+            &d, launcher, activities, package, &strings, &types, &methods,
+        )?;
         Ok((
             Self {
                 d,
@@ -541,12 +555,20 @@ impl<'a> Tables<'a> {
             }
             let code = d.at(p + 16, count * 2)?;
             let guard = if tries == 1 {
-                if !screens.values().any(|screen| {
+                let guard = io::parse(d, p + 16, count, &types)?;
+                if guard.dispatch() {
+                    let m = &methods[i];
+                    if !screens.contains_key(&m.class)
+                        || !protos[m.signature].descriptor.ends_with(")Z")
+                    {
+                        return Err(Error::Version);
+                    }
+                } else if !screens.values().any(|screen| {
                     [screen.drag, screen.activity_result].contains(&Some(method_base + i))
                 }) {
                     return Err(Error::Version);
                 }
-                Some(io::parse(d, p + 16, count, &types)?)
+                Some(guard)
             } else {
                 None
             };
@@ -601,6 +623,22 @@ impl<'a> Tables<'a> {
         out.arrays.extend(arrays);
         out.screens.extend(screens);
         out.fields.extend(fields);
+        if targets
+            .iter()
+            .any(|t| t.call == Call::Catalog(CatalogOp::Installed))
+        {
+            out.reads_catalog |= compiled.iter().flatten().any(|method| {
+                method.ops.iter().any(|op| {
+                    matches!(
+                        op,
+                        Op::Invoke {
+                            target: Call::Catalog(CatalogOp::Installed),
+                            ..
+                        }
+                    )
+                })
+            });
+        }
         out.methods.extend(compiled);
         Ok(())
     }

@@ -201,7 +201,7 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Whether our Android resource profile understands this language tag,
-/// such as 'en' or 'de-DE'. This checks syntax, not translation coverage.
+/// such as 'en', 'fil', 'de-DE' or 'sr-Latn-RS'. This checks syntax, not translation coverage.
 pub fn supported_language(tag: &str) -> bool {
     resources::supported_tag(tag)
 }
@@ -399,8 +399,7 @@ impl Info {
             remaining -= bytes.len();
             files.push(bytes);
         }
-        let mut program = dex::Program::parse(&files, class, &self.activities)?;
-        program.package_name.clone_from(&self.id);
+        let mut program = dex::Program::parse_package(&files, class, &self.activities, &self.id)?;
         program.camera_declared = self
             .permissions
             .iter()
@@ -419,6 +418,12 @@ impl Info {
 
 /// Menu metadata. This value has no program, paths, or execution capability.
 pub struct Shortcut {
+    /// Exact package name, checked against the installation.
+    pub id: String,
+    /// Public version from the same manifest as the label.
+    pub version: String,
+    /// Public version code from that manifest.
+    pub version_code: u32,
     /// True only for a launcherless ACTION_SEND receiver. The shell must
     /// never turn this entry into a home-screen launch action.
     pub text_receiver: bool,
@@ -463,6 +468,9 @@ impl Shortcut {
             png = image;
         }
         Ok(Self {
+            id: info.id,
+            version: info.version,
+            version_code: info.version_code,
             label: info.label,
             text_receiver: info.launcher.is_none(),
             png,
@@ -679,9 +687,12 @@ impl Package {
         {
             return Err(Error::Changed);
         }
-        let owner = VisiblePackage::from_info(self.info())?;
         let mut program = self.program?;
-        program.catalog.insert(0, owner);
+        if program.reads_catalog {
+            program
+                .catalog
+                .insert(0, VisiblePackage::from_info(&self.info)?);
+        }
         Activity::new(program, prefs)
     }
 }

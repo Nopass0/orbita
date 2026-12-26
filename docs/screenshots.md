@@ -1,5 +1,24 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-documents"></a>
+
+### DocumentsUI Shortcut 1.0.8 открывает Проводник
+
+| Установленный APK | Подтверждение пользователя | Домашняя папка |
+| --- | --- | --- |
+| [![Проверенная подпись](media/orbita-dec26-69-apk-documents-review.webp)](media/orbita-dec26-69-apk-documents-review.webp) | [![Выбор пользователя](media/orbita-dec26-69-apk-documents-permission.webp)](media/orbita-dec26-69-apk-documents-permission.webp) | [![Проводник](media/orbita-dec26-69-apk-documents-files.webp)](media/orbita-dec26-69-apk-documents-files.webp) |
+
+26 декабря 2026 года на телефоне 69o в QEMU x86-64 браузер получил
+152 813 байт оригинального выпуска. Проверены подписи Android v2/v3
+на хосте и v2 в самом госте. После установки виртуальный телефон
+запустили повторно с тем же диском без сетевого адаптера. Код DEX
+вызвал DocumentsContract. После отдельного нажатия **Открыть**
+появился системный Проводник Orbita. Сравнение двух кадров 480 × 1040
+с прямым запуском из дока выявило различия только в строке состояния
+с часами и индикатором сети. Копии APK в загрузках и каталоге приложений
+побайтно совпали с исходным файлом. Получены `DOCUMENTS_SIGNATURE_V2_V3_PASS`
+и `X86_64_APK_DOCUMENTS_CONTRACT_PASS`.
+
 <a id="dec26-pe-launcher"></a>
 
 ### Загрузчик W64DevKit обрабатывает отказ запуска оболочки

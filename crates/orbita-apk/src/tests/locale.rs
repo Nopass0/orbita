@@ -58,7 +58,7 @@ fn android_language_is_resolved_per_string_for_labels_layout_and_dex() {
         assert_eq!(activity.views()[9].text, hidden);
     }
     for unsupported in [
-        "", "en-us", "DE", "EN-us", "de-BY-x", "lat", "de/DE", "en-", "ru\u{0}",
+        "", "en-us", "DE", "EN-us", "de-BY-x", "lati", "de/DE", "en-", "ru\u{0}",
     ] {
         assert!(!supported_language(unsupported));
     }

@@ -3,7 +3,7 @@ import java.io.File;
 import java.security.MessageDigest;
 import java.util.HexFormat;
 
-/** Test-only pins for the exact upstream releases in qemu-apk-stores.py. */
+/** Test-only pins for the exact upstream releases in qemu-apk-stores.py and qemu-apk-documents.py. */
 public final class VerifyStoreApk {
     public static void main(String[] args) throws Exception {
         if (args.length != 2) throw new IllegalArgumentException("expected product and APK");
@@ -12,10 +12,12 @@ public final class VerifyStoreApk {
             case "neostore" -> "c5860146138b7799bb9d0617c398c1e5241550f558252a3f97b2a51f15263ef7";
             case "updater" -> "908b37882581e821f01ae344f92847b122e12b4d17eef967cbd8e2ab18cbd75a";
             case "gallery" -> "dd318cf1665d1bf8bbfb008309857eef02c02b4e115b4d254e2514ffab9c71d9";
+            case "documents" -> "df26e3cf4c9cf7bc996d28fd46cd724a484860ce052d4d475539ac65afb56597";
             default -> throw new IllegalArgumentException("unknown test product");
         };
         ApkVerifier.Result result = new ApkVerifier.Builder(new File(args[1])).build().verify();
         if (!result.isVerified() || !result.isVerifiedUsingV2Scheme()
+                || (args[0].equals("documents") && !result.isVerifiedUsingV3Scheme())
                 || result.getSignerCertificates().size() != 1) {
             throw new IllegalArgumentException("unexpected Android signature");
         }
@@ -24,6 +26,7 @@ public final class VerifyStoreApk {
         if (!HexFormat.of().formatHex(hash).equals(signer)) {
             throw new IllegalArgumentException("unexpected test release signer");
         }
-        System.out.println("STORE_SIGNATURE_V2_PASS " + args[0]);
+        System.out.println(args[0].equals("documents")
+            ? "DOCUMENTS_SIGNATURE_V2_V3_PASS" : "STORE_SIGNATURE_V2_PASS " + args[0]);
     }
 }

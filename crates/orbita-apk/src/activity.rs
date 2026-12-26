@@ -20,6 +20,7 @@ mod camera;
 pub use camera::{CameraRequest, CameraThumbnail};
 mod content;
 pub use content::MediaRequest;
+mod documents;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod input;
@@ -152,12 +153,20 @@ impl Activity {
             preferences,
             None,
         )?;
-        let (views, title) = state.visible(&program)?;
+        let closed = matches!(
+            state.pending,
+            Some(intents::Action::Files { finished: true })
+        );
+        let (views, title) = if closed {
+            (Vec::new(), String::new())
+        } else {
+            state.visible(&program)?
+        };
         Ok(Self {
             program,
             state,
             history: Vec::new(),
-            closed: false,
+            closed,
             views,
             title,
         })
@@ -287,6 +296,8 @@ enum Value {
     Class(usize),
     Intent(u8),
     Uri(u8),
+    Document(documents::Folder),
+    FileHandler,
     Builder(u8),
     Transfer(drops::Ref),
     CurrentIntent,
@@ -1324,6 +1335,27 @@ impl State {
                             None
                         }
                         Call::Navigate(op) => {
+                            if op == crate::dex::Navigation::Start
+                                && budget.unresolved_folder(params)
+                            {
+                                let handler = method
+                                    .guard
+                                    .filter(|g| {
+                                        g.catches(frame.ip - 1, crate::dex::Fault::NoActivity)
+                                    })
+                                    .ok_or(Bad)?
+                                    .handler;
+                                let Some(Op::Return(Some(r))) =
+                                    method.ops.get(usize::from(handler))
+                                else {
+                                    return Err(Bad);
+                                };
+                                if frame.get(*r)?.int()? != 0 {
+                                    return Err(Bad);
+                                }
+                                frame.ip = usize::from(handler);
+                                continue;
+                            }
                             frame.result = self.navigate(p, op, params, budget)?;
                             None
                         }

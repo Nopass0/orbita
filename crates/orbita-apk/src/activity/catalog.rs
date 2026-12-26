@@ -16,25 +16,37 @@ pub struct VisiblePackage {
 impl VisiblePackage {
     /// Extract only these fields, dropping all other manifest and DEX information.
     pub fn from_info(info: &Info) -> Result<Self> {
-        if !valid_id(&info.id) {
+        Self::validated(
+            info.id.clone(),
+            info.label.clone(),
+            info.version.clone(),
+            info.version_code,
+        )
+    }
+
+    /// Keep the localized public fields, immediately dropping any PNG data.
+    pub fn from_shortcut(row: crate::Shortcut) -> Result<Self> {
+        Self::validated(row.id, row.label, row.version, row.version_code)
+    }
+
+    fn validated(id: String, mut label: String, version: String, code: u32) -> Result<Self> {
+        if !valid_id(&id) {
             return Err(Error::Changed);
         }
-        let copy = |s: &str| {
-            if s.len() > 1024 || s.chars().any(char::is_control) {
-                Err(Error::Limit)
-            } else {
-                Ok(String::from(s))
-            }
-        };
+        if label.is_empty() {
+            label.clone_from(&id);
+        }
+        if [&label, &version]
+            .into_iter()
+            .any(|s| s.len() > 1024 || s.chars().any(char::is_control))
+        {
+            return Err(Error::Limit);
+        }
         Ok(Self {
-            id: info.id.clone(),
-            label: copy(if info.label.is_empty() {
-                &info.id
-            } else {
-                &info.label
-            })?,
-            version: copy(&info.version)?,
-            code: info.version_code,
+            id,
+            label,
+            version,
+            code,
         })
     }
 }
@@ -49,19 +61,7 @@ impl Package {
                 .permissions
                 .iter()
                 .any(|s| s == "android.permission.QUERY_ALL_PACKAGES")
-            && self.program.as_ref().is_ok_and(|p| {
-                p.methods.iter().flatten().any(|m| {
-                    m.ops.iter().any(|op| {
-                        matches!(
-                            op,
-                            Op::Invoke {
-                                target: Call::Catalog(CatalogOp::Installed),
-                                ..
-                            }
-                        )
-                    })
-                })
-            })
+            && self.program.as_ref().is_ok_and(|p| p.reads_catalog)
     }
 
     /// The trusted shell may add one bounded snapshot after consent.

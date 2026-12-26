@@ -30,7 +30,7 @@ impl Compiler<'_> {
         Ok(n as u8)
     }
 
-    pub fn compile(self, guard: Option<read::io::Pending>) -> Result<(Vec<Op>, Option<IoGuard>)> {
+    pub fn compile(self, guard: Option<read::io::Pending>) -> Result<(Vec<Op>, Option<Guard>)> {
         let count = self.words.len() / 2;
         let mut starts = vec![u16::MAX; count];
         let mut ops = Vec::new();
