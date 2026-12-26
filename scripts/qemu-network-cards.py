@@ -27,9 +27,15 @@ DEVICES = {
     "e1000e": ("e1000e", "e1000e"),
     "e1000": ("e1000", "e1000"),
     "82544gc": ("e1000-82544gc", "e1000"),
+    "82545em": ("e1000-82545em", "e1000"),
     "fallback": ("rtl8139", "rtl8139"),
     "igb": ("igb", "igb"),
     "unbound": ("pcnet", None),
+}
+EXPECTED_INTEL = {
+    "82544gc": ("Intel 82544GC", "8086:100c rev 03"),
+    "82545em": ("Intel 82545EM", "8086:100f rev 03"),
+    "igb": ("Intel 82576", "8086:10c9 rev 01"),
 }
 MAC = "52:54:00:71:00:01"
 HOST = "10.71.0.2"
@@ -100,7 +106,7 @@ def http_frames(stream, port):
     return rx, tx
 
 
-def exercise(qmp, server, serial, model, timeout, reconnect, link_only, capture_config):
+def exercise(qmp, server, serial, model, timeout, reconnect, link_only, capture_config, start_unplugged=False):
     def wait(marker, count=1):
         return UI["wait_for"](serial, timeout, lambda s: s.count(marker) >= count, marker)
 
@@ -111,6 +117,8 @@ def exercise(qmp, server, serial, model, timeout, reconnect, link_only, capture_
 
     if model == "fallback":
         set_link(qmp, "first", False)
+    if start_unplugged:
+        set_link(qmp, "primary", False)
     qmp.call("cont")
     label = DEVICES[model][1]
     if label is None:
@@ -128,19 +136,27 @@ def exercise(qmp, server, serial, model, timeout, reconnect, link_only, capture_
         report = [line for line in boot.splitlines() if "ethernet" in line or "igb:" in line]
         raise RuntimeError(f"{label} was not selected: " + " / ".join(report[-4:]))
     initially_up = selected + "true" in boot
-    if model == "igb" and not initially_up:
+    if start_unplugged:
+        if initially_up:
+            raise RuntimeError("controller reported carrier with the cable removed")
+        offline = wait("gui timings backend=gop")
+        if (f"eth-{label} 0.0.0.0/32 down" not in offline
+                or f"ethernet carrier={label} link=true" in offline
+                or f"eth-{label} {LEASE}" in offline or "dhcp bound ok" in offline):
+            raise RuntimeError("no valid offline state before cable insertion")
+        set_link(qmp, "primary", True)
+        boot = wait(f"ethernet carrier={label} link=true")
+        print(f"{model}: booted without carrier or lease, cable inserted in desktop", flush=True)
+    elif model == "igb" and not initially_up:
         # PF reset can restart the PHY asynchronously during boot.
         boot = wait(f"ethernet carrier={label} link=true")
     elif not initially_up:
         raise RuntimeError("expected initial carrier")
-    if model == "igb":
-        card = next((s for s in boot.splitlines() if "ethernet PCI Intel 82576" in s), "")
-        if "8086:10c9 rev 01" not in card or not card.endswith("active") or "inactive" in card:
-            raise RuntimeError("82576 not active: " + card)
-    if model == "82544gc":
-        card = next((s for s in boot.splitlines() if "ethernet PCI Intel 82544GC" in s), "")
-        if "8086:100c rev 03" not in card or not card.endswith("active") or "inactive" in card:
-            raise RuntimeError("82544GC not active: " + card)
+    if model in EXPECTED_INTEL:
+        name, identity = EXPECTED_INTEL[model]
+        card = next((s for s in boot.splitlines() if f"ethernet PCI {name}" in s), "")
+        if identity not in card or not card.endswith(" · active"):
+            raise RuntimeError(f"{name} not active: " + card)
     if f"mac={MAC} link={str(initially_up).lower()}" not in boot:
         raise RuntimeError("unexpected hardware address or initial carrier")
     if model == "fallback" and "mac=52:54:00:71:00:02 link=false" not in boot:
@@ -260,7 +276,7 @@ def run(args, server, model):
             try:
                 qmp = UI["Qmp"](proc.stdout, proc.stdin)
                 exercise(qmp, server, state / "serial.log", model, args.timeout,
-                         not args.skip_reconnect, args.link_only, args.capture_config)
+                         not args.skip_reconnect, args.link_only, args.capture_config, args.start_unplugged)
             finally:
                 proc.terminate()
                 try:
@@ -284,7 +300,7 @@ def main():
     parser.add_argument("--efi", type=Path, default=ROOT / "target/x86_64-orbita-uefi/release/orbita-kernel.efi")
     parser.add_argument("--pkg", type=Path, default=ROOT / "target/orbita-pkg.img")
     parser.add_argument("--models", nargs="+", choices=DEVICES,
-                        default=[name for name, (_, driver) in DEVICES.items() if driver and name != "igb"])
+                        default=[name for name, (_, driver) in DEVICES.items() if driver and name not in ("igb", "82545em")])
     parser.add_argument("--out", type=Path, required=True, help="new directory for serial logs and packet traces")
     parser.add_argument("--accel", default="whpx,kernel-irqchip=off")
     parser.add_argument("--memory", default="512M")
@@ -296,7 +312,11 @@ def main():
                         help="require a minimum number of HTTP frames in each direction")
     parser.add_argument("--capture-config", action="store_true",
                         help="capture the guest terminal running ifconfig after the browser exits")
+    parser.add_argument("--start-unplugged", action="store_true",
+                        help="keep the cable disconnected until the desktop is ready")
     args = parser.parse_args()
+    if args.start_unplugged and any(name in args.models for name in ("fallback", "unbound")):
+        parser.error("--start-unplugged requires --models with one supported NIC per guest")
     if args.min_http_frames < 0:
         parser.error("--min-http-frames cannot be negative")
     if (args.capture_config or args.min_http_frames) and (args.link_only or "unbound" in args.models):

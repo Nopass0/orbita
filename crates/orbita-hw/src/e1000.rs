@@ -8,6 +8,8 @@
 //! network stack (`-netdev user`).
 
 mod gc;
+#[cfg(test)]
+mod tx_latency;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -492,8 +494,13 @@ impl E1000 {
         if frame.is_empty() || frame.len() > MAX_FRAME {
             return false;
         }
-        self.reclaim_tx();
         let tail = self.tx_tail;
+        // Until the ring is full we already own this slot. Avoid repeatedly
+        // reading a DMA cache line for the same unfinished packet, including
+        // descriptors in a burst that has not been published through TDT.
+        if tx_advance(tail, self.tx_next_cleanup).is_none() {
+            self.reclaim_tx();
+        }
         let Some(next) = tx_advance(tail, self.tx_next_cleanup) else {
             self.stats.tx_backpressure = self.stats.tx_backpressure.saturating_add(1);
             return false;
@@ -577,21 +584,8 @@ mod rx_tests {
 
     #[test]
     fn transmit_publishes_every_prefix_on_flush_and_never_reuses_a_busy_descriptor() {
-        let mut mmio = vec![0u32; REG_TDT / 4 + 1];
+        let (mut mmio, mut nic) = super::tx_latency::fixture();
         let tail = mmio.as_mut_ptr().wrapping_add(REG_TDT / 4);
-        let mut nic = E1000 {
-            base: mmio.as_mut_ptr(), mac: [0; 6],
-            rx_descriptors: Vec::new(), rx_buffers: Vec::new(),
-            rx_addrs: [0; RX_RING_LEN], rx_tail: 0, discarding: false,
-            tx_descriptors: vec![TxDescriptor::default(); TX_RING_LEN],
-            tx_buffers: Vec::new(), tx_addrs: [0; TX_RING_LEN],
-            tx_tail: 0, tx_next_cleanup: 0, stats: E1000Stats::default(),
-        };
-        for addr in &mut nic.tx_addrs {
-            let (buffer, address) = aligned_buffer(MAX_FRAME);
-            nic.tx_buffers.push(buffer);
-            *addr = address;
-        }
         // SAFETY: the fake MMIO vector remains live and unresized for this test.
         let published = || unsafe { tail.read_volatile() } as usize;
         nic.send_burst(|send| {

@@ -54,6 +54,40 @@ class HttpFrames(unittest.TestCase):
 
 
 class Carrier(unittest.TestCase):
+    def test_desktop_cable_insertion_waits_for_offline_interface_and_new_lease(self):
+        log = [
+            "mac=" + CARDS["MAC"] + " link=false",
+            "ethernet selected=e1000e link=false speed_mbps=0",
+            "eth-e1000e 0.0.0.0/32 down",
+            "network inventory pci_nics=1 interfaces=2",
+            "gui timings backend=gop",
+        ]
+        commands = []
+
+        class Qmp:
+            def call(self, command, **args):
+                request = args.get("command-line", command)
+                commands.append(request)
+                if request == "set_link primary on":
+                    log.extend(["ethernet carrier=e1000e link=true", "eth-e1000e " + CARDS["LEASE"]])
+                return ""
+
+        def wait(serial, timeout, condition, marker):
+            data = "\n".join(log)
+            if not condition(data):
+                raise TimeoutError(marker)
+            return data
+
+        with patch.dict(CARDS["UI"], {"wait_for": wait}), patch("builtins.print"):
+            CARDS["exercise"](Qmp(), None, None, "e1000e", 1, False, True, False, True)
+            self.assertEqual(commands, ["set_link primary off", "cont", "set_link primary on"])
+            del log[-2:]
+            log.append("dhcp bound ok")
+            commands.clear()
+            with self.assertRaisesRegex(RuntimeError, "offline state"):
+                CARDS["exercise"](Qmp(), None, None, "e1000e", 1, False, True, False, True)
+            self.assertNotIn("set_link primary on", commands)
+
     def test_unclaimed_driver_fails_without_waiting_for_an_impossible_lease(self):
         class Qmp:
             def call(self, command, **kwargs):
