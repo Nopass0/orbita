@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-webcam"></a>
+
+### Камера на сайте HTTPS
+
+[Как работает разрешение](browser-camera.md). Виртуальная камера
+посылает оригинальную тестовую последовательность. Страница проверяет
+JPEG, не отправляя его на сервер.
+
+| Разрешение | Предпросмотр | Камера остановлена |
+| --- | --- | --- |
+| [![Разрешить камеру](media/orbita-dec26-69-webcam-ask.webp)](media/orbita-dec26-69-webcam-ask.webp) | [![Просмотр на телефоне](media/orbita-dec26-69-webcam-live.webp)](media/orbita-dec26-69-webcam-live.webp) | [![Остановка на телефоне](media/orbita-dec26-69-webcam-stopped.webp)](media/orbita-dec26-69-webcam-stopped.webp) |
+
+| На ПК | После отзыва |
+| --- | --- |
+| [![Просмотр на ПК](media/orbita-dec26-69-webcam-desktop.webp)](media/orbita-dec26-69-webcam-desktop.webp) | [![Остановка на ПК](media/orbita-dec26-69-webcam-desktop-stop.webp)](media/orbita-dec26-69-webcam-desktop-stop.webp) |
+
 <a id="dec26-apk-pin"></a>
 
 ### Обработчики на телефоне 69s

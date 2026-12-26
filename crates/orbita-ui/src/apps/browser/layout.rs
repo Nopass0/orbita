@@ -295,6 +295,7 @@ impl Layout {
         scope: u64,
         doc: &Document,
         resources: &mut super::resources::Resources,
+        camera: &super::capture::Bridge,
         forms: &mut super::forms::Forms,
         motion: &mut super::motion::Motion,
         interactive: bool,
@@ -492,18 +493,28 @@ impl Layout {
                         resources.show_live(doc.tree.nodes[item.node].key, true);
                         undrawn = None;
                     }
-                    resources.draw_media(
-                        cx,
-                        scope,
-                        doc.tree.nodes[item.node].key,
-                        transform.apply(geo.content).translate(delta),
-                        radius,
-                        d.cover,
-                        !interactive || doc.tree.nodes[item.node].has("controls"),
-                        doc.tree.nodes[item.node].has("loop"),
-                        doc.tree.nodes[item.node].tag == "video"
-                            && !doc.tree.nodes[item.node].has("disablepictureinpicture"),
-                    );
+                    if doc.tree.nodes[item.node].tag != "video"
+                        || !camera.draw(
+                            cx,
+                            doc.tree.nodes[item.node].key,
+                            transform.apply(geo.content).translate(delta),
+                            radius,
+                            d.cover,
+                        )
+                    {
+                        resources.draw_media(
+                            cx,
+                            scope,
+                            doc.tree.nodes[item.node].key,
+                            transform.apply(geo.content).translate(delta),
+                            radius,
+                            d.cover,
+                            !interactive || doc.tree.nodes[item.node].has("controls"),
+                            doc.tree.nodes[item.node].has("loop"),
+                            doc.tree.nodes[item.node].tag == "video"
+                                && !doc.tree.nodes[item.node].has("disablepictureinpicture"),
+                        );
+                    }
                 }
                 if let Some(held) = held {
                     cx.ui.resume_input(held);

@@ -156,6 +156,7 @@ class HTMLMediaElement extends Element {
         return "maybe";
     }
     play() {
+        if(cameraPlay(this,true)) return Promise.resolve();
         if(!this.paused && !this._waiting) return Promise.resolve();
         if(this._pending) return this._pending.promise;
         if(this.error || !this.currentSrc) return Promise.reject(new DOMException("Unavailable media","NotSupportedError"));
@@ -168,6 +169,7 @@ class HTMLMediaElement extends Element {
         return promise;
     }
     pause() {
+        if(cameraPlay(this,false)) return;
         this._cancelPlay("Playback was paused");
         if(this.readyState || this._liveReady) mediaWrite(this)[1]=2;
     }
@@ -286,7 +288,7 @@ Object.assign(win,{TimeRanges,MediaError,HTMLMediaElement,HTMLVideoElement,
     VideoPlaybackQuality,HTMLAudioElement,Audio:HTMLAudioElement});
 function receiveMedia([key,source,width,height,time,duration,buffered,flags,volume,rate=100]) {
     const el=handles.get(key);
-    if(!(el instanceof HTMLMediaElement)) return;
+    if(!(el instanceof HTMLMediaElement) || captureState?.video===el) return;
     if(flags&32) {
         el._resetMedia();
         el._source=source||el.currentSrc;

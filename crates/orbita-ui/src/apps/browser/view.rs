@@ -595,6 +595,7 @@ impl Tab {
             scope,
             &self.document,
             &mut self.resources,
+            &self.session.camera,
             &mut self.forms,
             &mut self.motion,
             self.session.enabled,

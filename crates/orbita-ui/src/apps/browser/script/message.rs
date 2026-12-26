@@ -18,6 +18,28 @@ fn key(v: &Value) -> Result<u32, Fault> {
         .and_then(|n| u32::try_from(n).ok())
         .ok_or(Fault::Message)
 }
+fn camera_command(v: &Value) -> Result<super::super::capture::Command, Fault> {
+    use super::super::capture::Command;
+    let [request, op, video, photo] = list(v, 4)? else {
+        return Err(Fault::Message);
+    };
+    let (request, op, video, photo) = (key(request)?, key(op)?, key(video)?, key(photo)?);
+    if request == 0 || request > i32::MAX as u32 || photo > i32::MAX as u32 {
+        return Err(Fault::Message);
+    }
+    match op {
+        1 if video == 0 && photo == 0 => Ok(Command::Start(request)),
+        2 | 3 => Ok(Command::State {
+            request,
+            enabled: op == 2,
+            video,
+            photo,
+        }),
+        4 if video == 0 && photo == 0 => Ok(Command::Stop(request)),
+        _ => Err(Fault::Message),
+    }
+}
+
 fn presentation(request: &Value) -> Result<(u32, Option<u32>), Fault> {
     let [token, id] = list(request, 2)? else {
         return Err(Fault::Message);
@@ -269,10 +291,11 @@ impl Change {
         };
         let mut media = Vec::new();
         let mut video_watch = Vec::new();
+        let mut capture = None;
         let mut source = None;
         let mut writes = Vec::new();
         let (watch_geometry, watch_scroll, scroll) = if let [state] = extra {
-            let [watch, y, commands @ ..] = list(state, 7)? else {
+            let [watch, y, commands @ ..] = list(state, 8)? else {
                 return Err(Fault::Message);
             };
             let watch = watch.as_bool().ok_or(Fault::Message)?;
@@ -287,7 +310,10 @@ impl Change {
                         {
                             source = Some(source_command(op)?);
                         }
-                        if let [_, targets] = append {
+                        if let [_, _, request] = append {
+                            capture = Some(camera_command(request)?);
+                        }
+                        if let [_, targets, ..] = append {
                             for id in list(targets, 8)? {
                                 let id = key(id)?;
                                 if id == 0 || video_watch.contains(&id) {
@@ -456,6 +482,7 @@ impl Change {
             watch_geometry,
             watch_scroll,
             video_watch,
+            capture,
             media,
             scroll,
             routes,
@@ -526,6 +553,43 @@ mod tests {
         let invalid = alloc::format!(r#"[1,5,2,1,0,false,null,"{}"]"#, "A".repeat(349528));
         assert!(row(&invalid).is_err());
     }
+    #[test]
+    fn camera_requests_have_a_limited_wire_format() {
+        use crate::apps::browser::capture::Command;
+        let decode = |event: &str| {
+            Change::decode(&alloc::format!(
+                "[null,[],[],null,false,null,null,0,[false,null,[],false,[],null,[],{event}]]"
+            ))
+            .map(|change| change.capture)
+        };
+        assert_eq!(decode("[1,1,0,0]").unwrap(), Some(Command::Start(1)));
+        assert_eq!(
+            decode("[1,2,33,7]").unwrap(),
+            Some(Command::State {
+                request: 1,
+                enabled: true,
+                video: 33,
+                photo: 7,
+            })
+        );
+        assert_eq!(decode("[1,4,0,0]").unwrap(), Some(Command::Stop(1)));
+        for bad in [
+            "null",
+            "[0,1,0,0]",
+            "[2147483648,1,0,0]",
+            "[1,1,1,0]",
+            "[2,4,0,1]",
+            "[2,2,0,2147483648]",
+            "[1,2,-1,0]",
+            "[2,0,0,0]",
+            "[1,1,0,0,1]",
+            "[1,2,0]",
+            "[1,2,true,0]",
+        ] {
+            assert!(decode(bad).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn validate_the_whole_batch_including_shape_and_depth() {
         assert!(Change::decode(r#"[null,[[7,"]\"[",false]],[],1,false,null,0,1]"#).is_ok());

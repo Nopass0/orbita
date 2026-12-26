@@ -460,6 +460,8 @@ function setClient(view) {
             javaEnabled(){return false;}
         };
         if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
+        if(secure && win.location.protocol==="https:")
+            Object.defineProperty(navigator,"mediaDevices",{value:cameraDevices,enumerable:true});
         Object.defineProperty(win,"navigator",{value:navigator,enumerable:true});
     } else if(changed) win.dispatchEvent(new Event("languagechange"));
 }

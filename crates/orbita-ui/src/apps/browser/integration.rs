@@ -1,6 +1,7 @@
 //! Run the real browser and QuickJS against an in-memory HTTP(S) transport.
 //! Network policy and UI tests use the production broker and AP queue paths.
 extern crate std;
+mod capture;
 mod children;
 mod compat;
 mod disclosure;
@@ -73,6 +74,8 @@ struct Broker {
     posts: Vec<orbita_web::Post>,
     ranges: BTreeMap<u64, (orbita_web::ByteRange, bool)>,
     deny_random: bool,
+    camera_jpeg: Option<Vec<u8>>,
+    camera_reads: Vec<u64>,
     busy: usize,
     spare: spare::Lane,
     workers: usize,
@@ -86,6 +89,14 @@ impl Broker {
     }
 }
 impl SystemPort for Broker {
+    fn camera_frame(&mut self, owner: u64) -> orbita_mobile::camera::Capture {
+        use orbita_mobile::camera::Capture;
+        self.camera_reads.push(owner);
+        self.camera_jpeg
+            .clone()
+            .map(Capture::Jpeg)
+            .unwrap_or(Capture::Offline)
+    }
     fn random_bytes(&self, bytes: &mut [u8]) -> bool {
         if self.deny_random {
             return false;

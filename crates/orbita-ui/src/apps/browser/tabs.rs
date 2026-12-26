@@ -100,6 +100,7 @@ impl BrowserApp {
         self.close_pip();
         for tab in &mut self.tabs {
             tab.resources.freeze();
+            tab.session.camera.revoke();
         }
     }
 
@@ -127,6 +128,9 @@ impl BrowserApp {
             let index = (self.active + step) % self.tabs.len();
             let tab = &mut self.tabs[index];
             tab.session.hidden = self.hidden || self.overview || index != self.active;
+            if tab.session.hidden {
+                tab.session.camera.revoke();
+            }
             tab.session.cold = self.hidden || !self.recent.contains(&Some(tab.slot));
             let had = tab.pending.is_some();
             // Parked static documents have no wakeup of their own. Once
@@ -204,6 +208,7 @@ impl BrowserApp {
         self.close_pip();
         let old = &mut self.tabs[self.active];
         old.resources.freeze();
+        old.session.camera.revoke();
         old.child = None;
         old.suggestions = Default::default();
         self.active = index;
@@ -683,6 +688,20 @@ impl BrowserApp {
                 self.action(cx, cmd);
             }
         }
+        let tab = &mut self.tabs[self.active];
+        if tab.session.camera.active()
+            && (self.overview
+                || !cx.focused
+                || tab.resources.fullscreen.is_some()
+                || tab.resources.pip.is_some()
+                || tab.panel != super::Panel::Page
+                || tab.session.fault.is_some()
+                || tab.problem.is_some()
+                || !tab.session.enabled
+                || tab.session.hidden)
+        {
+            tab.session.camera.revoke();
+        }
         if self.fullscreen_ui(cx, body) {
             return;
         }
@@ -699,9 +718,18 @@ impl BrowserApp {
             return;
         }
         let index = self.active;
+        let tab = &mut self.tabs[index];
+        if tab.session.camera.active() {
+            let url = &tab.history[tab.current];
+            let Some(page) = tab.session.camera.ui(cx, area, url, tab.epoch) else {
+                return;
+            };
+            area = page;
+            tab.session.capture_reply(cx, url, tab.epoch);
+        }
         let prev = self.tabs[index].prefs;
         let old_styles = self.tabs[index].extensions.clone();
-        self.page_with_pip(cx,area);
+        self.page_with_pip(cx, area);
         if !old_styles.same(&self.tabs[index].extensions) && !self.tabs[index].private {
             let styles = self.tabs[index].extensions.clone();
             if old_styles != styles {

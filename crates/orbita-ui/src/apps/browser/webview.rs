@@ -66,6 +66,8 @@ impl WebView {
         });
         // No new window, APK install card or file picker in an activity.
         page.child = None;
+        // Embedded applications cannot inherit browser permission prompts.
+        page.session.camera.revoke();
         if matches!(page.problem, Some(super::Problem::Binary)) {
             page.source = None;
             page.problem = Some(super::Problem::Invalid);

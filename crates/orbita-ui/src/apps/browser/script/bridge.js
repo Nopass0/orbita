@@ -256,7 +256,11 @@ function flush() {
     const media=mediaPacket();
     const source=sourcePacket(packet,media);
     const targets=videoTargets();
-    if (targets) packet.push([watch,nextScroll,media,scroll,storeChanges,source,targets]);
+    if (captureState) captureUpdate();
+    if (captureWrite) {
+        packet.push([watch,nextScroll,media,scroll,storeChanges,source,targets||[],captureWrite]);
+        captureWrite=null;
+    } else if (targets) packet.push([watch,nextScroll,media,scroll,storeChanges,source,targets]);
     else if (source) packet.push([watch,nextScroll,media,scroll,storeChanges,source]);
     else if (storeChanges.length) packet.push([watch,nextScroll,media,scroll,storeChanges]);
     else if (media.length || watch && !scroll) packet.push([watch,nextScroll,media,scroll]);
@@ -303,6 +307,7 @@ function dispatch([action,...args]) {
         case 8: return receiveFullscreen(...args);
         case 9: loading.parts.push(args); return;
         case 10: return finishPacked(...args);
+        case 11: return receiveCapture(...args);
         default: throw TypeError("Unknown document message");
     }
 }

@@ -25,6 +25,10 @@
   --reading-width: 840px;
   --settings-height: 59px;
   --download-width: 392px;
+  --camera-width: 432px;
+  --camera-row: 46px;
+  --camera-radius: 24px;
+  --camera-motion: 210;
   --media-height: 38px;
   --media-radius: 19px;
   --media-fill: glass;

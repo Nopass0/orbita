@@ -1,6 +1,7 @@
 //! Native tabs, personal library and bounded HTTP(S) document reader.
 //! Downloads retain their own ticket when another tab is raised.
 
+mod capture;
 mod charset;
 mod chrome;
 mod client;
@@ -722,6 +723,16 @@ impl Tab {
                     // Only the document's own vertical viewport is affected.
                     // The native scroll widget applies the current content bound.
                     self.scroll = y as f32 * f32::from(self.prefs.zoom) / 100.;
+                }
+                if let Some(cmd) = change.capture {
+                    let eligible = !self.session.hidden
+                        && self.panel == Panel::Page
+                        && self.epoch != 0
+                        && self.resources.fullscreen.is_none()
+                        && self.resources.pip.is_none()
+                        && orbita_web::Address::parse(self.url()).is_some_and(|a| a.secure());
+                    let click = matches!(action, script::DefaultAction::Click(_));
+                    self.session.camera.apply(cmd, eligible, click);
                 }
                 if let Some((token, target)) = change.pip {
                     let allowed = !self.session.hidden

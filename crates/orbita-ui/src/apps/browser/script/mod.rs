@@ -62,6 +62,7 @@ pub(super) struct Change {
     splice: Option<Vec<serde_json::Value>>,
     pub edits: Edits,
     pub media: Vec<media::Control>,
+    pub capture: Option<super::capture::Command>,
     video_watch: Vec<u32>,
     pub source: Option<super::resources::source::Command>,
     pub values: Vec<(u32, String, bool)>,
@@ -310,6 +311,7 @@ pub(super) struct Session {
     work: Option<Work<State>>,
     media: media::Monitor,
     picture: picture::Picture,
+    pub(super) camera: super::capture::Bridge,
     pub(super) fullscreen: picture::Fullscreen,
     dynamic: dynamic::Dynamic,
     captions: captions::Transfer,
@@ -318,6 +320,31 @@ pub(super) struct Session {
 }
 
 impl Session {
+    /// Only a foreground render pass has the current window identity,
+    /// permissions and focus. Do not stage a photo in a background queue.
+    pub(super) fn capture_reply(&mut self, cx: &mut crate::apps::AppCx, url: &str, epoch: u64) {
+        if !self.camera.ready()
+            || self.hidden
+            || self.was_hidden
+            || !self.enabled
+            || self.work.is_some()
+            || self.ready.is_none()
+            || self.importing
+            || self.paused.is_some()
+            || self.fault.is_some()
+        {
+            return;
+        }
+        if let Some(message) = self.camera.reply(cx, url, epoch)
+            && let Some(realm) = self.ready.take()
+        {
+            let mut batch = Batch::default();
+            batch.setup(message);
+            self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
+            cx.ui.anims.mark_active();
+        }
+    }
+
     /// No call is made into this page until its original store is restored.
     pub fn asleep(&self) -> bool {
         self.parked.is_some()
@@ -485,7 +512,17 @@ impl Session {
         if self.hidden {
             return Ok(false);
         }
-        if let Some(message) = self.picture.next().or_else(|| self.fullscreen.next()) {
+        if self.camera.ready() {
+            // Yield this realm to the visible page, even when the site has a
+            // continuous animation frame loop.
+            return Ok(false);
+        }
+        if let Some(message) = self
+            .camera
+            .failure()
+            .or_else(|| self.picture.next())
+            .or_else(|| self.fullscreen.next())
+        {
             let mut batch = Batch::default();
             batch.setup(message);
             let realm = self.ready.take().ok_or(Fault::Engine)?;

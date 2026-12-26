@@ -26,6 +26,10 @@ pub(crate) struct Design {
     media: Order<7>,
     pub(super) download: Order<2>,
     pub(super) download_width: f32,
+    pub(super) camera_width: f32,
+    pub(super) camera_row: f32,
+    pub(super) camera_radius: f32,
+    pub(super) camera_motion: f32,
     pub(super) settings_height: f32,
     pub(in crate::apps) media_height: f32,
     pub(super) media_radius: f32,
@@ -180,6 +184,26 @@ impl Design {
                 s.pair("--inspect-dark", "--inspect-light")?
             } else {
                 surface
+            },
+            camera_width: if s.has("--camera-width") {
+                s.px("--camera-width", 320, 600)?
+            } else {
+                432.
+            },
+            camera_row: if s.has("--camera-row") {
+                s.px("--camera-row", 42, 60)?
+            } else {
+                46.
+            },
+            camera_radius: if s.has("--camera-radius") {
+                s.px("--camera-radius", 0, 36)?
+            } else {
+                24.
+            },
+            camera_motion: if s.has("--camera-motion") {
+                s.count("--camera-motion", 0, 480)? as f32 / 1000.
+            } else {
+                0.21
             },
             download_width: if s.has("--download-width") {
                 s.px("--download-width", 300, 548)?
@@ -359,6 +383,10 @@ mod tests {
         assert!(current.home_engine);
         assert!(current.home_palette);
         for (valid, bad) in [
+            ("camera-row: 46px", "camera-row: 1px"),
+            ("camera-width: 432px", "camera-width: 5px"),
+            ("camera-motion: 210", "camera-motion: 700"),
+            ("camera-radius: 24px", "camera-radius: 70px"),
             ("inspect-motion: 170", "inspect-motion: 600"),
             ("inspect-code-line: 26px", "inspect-code-line: 4px"),
             ("inspect-code-gutter: 54px", "inspect-code-gutter: 99px"),
