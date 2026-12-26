@@ -1,5 +1,15 @@
 # Галерея Orbita OS
 
+<a id="dec26-telegram-android"></a>
+
+### Сведения о Telegram X на телефоне
+
+[69icon](telegram-android.md) на виртуальном телефоне x86-64. Вывод VirtIO 2D 480×1040 с масштабом 100%, метка таймера `backend=gop`. В «Приложениях» выбран точный APK Telegram X 0.29.1.1817. Подлинный PNG извлечён из выбранного манифестом ресурса. Подпись проверена на хосте. Экран гостя показывает ограничения установки. Ни запуска мессенджера, ни входа в аккаунт не было.
+
+| Файл в Загрузках | Просмотр APK и его значка |
+| --- | --- |
+| [![Файл в Загрузках](media/orbita-dec26-69-telegram-x-file.webp)](media/orbita-dec26-69-telegram-x-file.webp) | [![Просмотр APK и его значка](media/orbita-dec26-69-telegram-x-preview.webp)](media/orbita-dec26-69-telegram-x-preview.webp) |
+
 <a id="dec26-telegram-settings"></a>
 
 ### Telegram Desktop и параметры клиента

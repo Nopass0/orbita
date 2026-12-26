@@ -109,10 +109,14 @@ fn main() {
             assert_eq!(fs.read_file(&mut image, name).unwrap(), bytes);
             image.0.sync_all().unwrap();
         }
-        _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=") => {
-            // Verified by qemu-apk-release.py or qemu-apk-commons.py. Copy
-            // only onto a new disposable volume. No APK code runs on the host.
-            let (file, sizes) = if action.starts_with("seed-commons-apk=") {
+        _ if action.starts_with("seed-external-apk=") || action.starts_with("seed-commons-apk=")
+            || action.starts_with("seed-telegram-x=") => {
+            // Verified by the pinned release fixtures. Copy only onto a new
+            // disposable volume. No APK code runs on the host.
+            let telegram = action.starts_with("seed-telegram-x=");
+            let (file, sizes) = if telegram {
+                ("/home/user/Загрузки/Telegram-X.apk", 47_891_189..=47_891_189)
+            } else if action.starts_with("seed-commons-apk=") {
                 ("/home/user/Загрузки/List.apk", 20_480..=40_960)
             } else {
                 ("/home/user/Загрузки/Hello.apk", 120_512..=120_512)
@@ -123,9 +127,9 @@ fn main() {
             File::open(input).unwrap().take(*sizes.end() as u64 + 1).read_to_end(&mut bytes).unwrap();
             assert!(sizes.contains(&bytes.len()) && bytes.starts_with(b"PK\x03\x04"));
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
-            const BLOCKS: u32 = 32 * 2048;
-            image.0.set_len(u64::from(BLOCKS) * SECTOR as u64).unwrap();
-            OrbitaDiskFs::format(&mut image, BLOCKS).unwrap();
+            let blocks: u32 = if telegram { 96 * 2048 } else { 32 * 2048 };
+            image.0.set_len(u64::from(blocks) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, blocks).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
             assert!(fs.write_file(&mut image, file, &bytes));
             assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(bytes.as_slice()));
