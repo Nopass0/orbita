@@ -40,6 +40,7 @@ v8 = runpy.run_path(str(Path(__file__).with_name("elf_v8.py")))
 
 REQUIRED = {
     "v8": v8["REQUIRED"],
+    "v8-dom": v8["REQUIRED"],
     **{f"{name}-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
                        f"[app] elf: @{name}-dom exit=0"] for name in CHROME_PROFILES},
     **{suite: [f"[app] elf: {name} PNG ", f"[app] elf: @{suite} exit=0"]
@@ -191,8 +192,8 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
-    if suite == "v8":
-        v8["timings"](log)
+    if suite in ("v8", "v8-dom"):
+        v8["timings"](log, dom=suite == "v8-dom")
     if suite == "process-pidfd":
         lines = log.splitlines()
         markers = REQUIRED[suite]
@@ -308,7 +309,7 @@ def echo_server():
 
 
 def network_devices(suite):
-    if suite == "v8":
+    if suite in ("v8", "v8-dom"):
         return ["-nic", "none", "-device", "virtio-rng-pci"]
     if suite in TELEGRAM_PROBES or suite in ("process-pidfd", "telegram-desktop", "gdbus-desktop"):
         return ["-nic", "none"]
@@ -316,8 +317,8 @@ def network_devices(suite):
 
 
 def guest_timings(suite, log):
-    if suite == "v8":
-        return v8["timings"](log)
+    if suite in ("v8", "v8-dom"):
+        return v8["timings"](log, dom=suite == "v8-dom")
     browser = suite in CHROME_FRAMES or suite in ("chrome-dom", "chromium-dom", *CHROME_PROFILES)
     if not browser and suite not in (*TELEGRAM_PROBES, "telegram-desktop", "gdbus-desktop"):
         return None
@@ -406,6 +407,10 @@ def boot(args):
             else:
                 log = helper["wait_for"](serial, args.timeout, finished, args.suite)
                 png = verify(args.suite, log)
+            if args.suite == "v8-dom":
+                _, packets = v8["dom_results"](log)
+                for state, data in packets.items():
+                    (out / f"v8-{state}.json").write_bytes(data)
             if png is not None:
                 name = "telegram" if args.suite == "telegram-window" else "servo"
                 filename = CHROME_FRAMES.get(args.suite, name) + ".png"

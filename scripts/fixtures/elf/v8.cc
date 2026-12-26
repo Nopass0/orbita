@@ -54,6 +54,11 @@ static int check(v8::Isolate *isolate, std::uint64_t begin) {
     return 0;
 }
 
+#ifdef ORBITA_V8_DOM
+#include "v8-dom.inc"
+#endif
+
+
 int main() {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::printf("v8: engine=%s\n", v8::V8::GetVersion());
@@ -76,6 +81,9 @@ int main() {
         std::puts("v8: isolate ready");
         isolate->SetMicrotasksPolicy(v8::MicrotasksPolicy::kExplicit);
         status = check(isolate, begin);
+#ifdef ORBITA_V8_DOM
+        if (status == 0) status = test_dom(isolate);
+#endif
         isolate->Dispose();
     }
     if (!v8::V8::Dispose()) return 3;

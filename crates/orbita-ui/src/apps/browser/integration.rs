@@ -14,6 +14,7 @@ mod overlay;
 mod script_profile;
 mod spare;
 mod webview;
+mod v8;
 use super::*;
 
 // Keep these JS-heavy scenarios serial so concurrent workspace tests

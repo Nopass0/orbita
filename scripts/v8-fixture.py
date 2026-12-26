@@ -7,6 +7,7 @@ Do not use this test-only image for normal system installation.
 
 import argparse
 import gzip
+from hashlib import sha256
 import io
 import os
 from pathlib import Path
@@ -79,13 +80,45 @@ def libraries(binary, folder):
     return found
 
 
-def compile_probe(directory):
+VUE_SHA256 = "370d04e6832c40b8a5557cd40b1d34bf1413195fb1d42f37106f2b50f6b07bc0"
+
+
+def dom_sources(vue):
+    # The offline fixture only runs reviewed sources. A user-provided path
+    # cannot select a different framework build or inject arbitrary code.
+    if vue.is_symlink() or not vue.is_file() or vue.stat().st_size != 562_700:
+        raise ValueError("expected vue@3.5.13/dist/vue.global.js")
+    with vue.open("rb") as source:
+        payload = source.read(562_701)
+    if sha256(payload).hexdigest() != VUE_SHA256:
+        raise ValueError("incorrect SHA-256 for vue.global.js")
+    browser = runpy.run_path(str(Path(__file__).with_name("build-js.py")))
+    return dict(bootstrap=browser["browser_source"](), framework=payload,
+                counter=(FIXTURES / "v8-counter.js").read_bytes())
+
+
+def dom_header(vue):
+    header = bytearray()
+    for name, data in dom_sources(vue).items():
+        if len(data) > 1 << 20 or b"\x00" in data or b')orbitaV8"' in data:
+            raise ValueError("invalid V8 DOM fixture source")
+        header.extend(b'constexpr char ' + name.encode('ascii') + b'[] = R"orbitaV8(')
+        header.extend(data)
+        header.extend(b')orbitaV8";\n')
+    return header
+
+
+def compile_probe(directory, vue=None):
     include = directory / "usr/include/node"
     libs = directory / "usr/lib/x86_64-linux-gnu"
     binary = directory / "v8"
+    flags = []
+    if vue is not None:
+        (directory / "v8-sources.inc").write_bytes(dom_header(vue))
+        flags = ["-DORBITA_V8_DOM", "-I" + str(directory)]
     subprocess.run([
         "x86_64-linux-gnu-g++", "-std=c++17", "-O2", "-fPIE", "-pie", "-fno-rtti",
-        "-Wall", "-Wextra", "-Werror", "-isystem", include, FIXTURES / "v8.cc",
+        "-Wall", "-Wextra", "-Werror", "-isystem", include, *flags, FIXTURES / "v8.cc",
         "-L" + str(libs), "-Wl,-rpath-link," + str(libs),
         "-Wl,--build-id=none", "-Wl,-z,relro,-z,now", "-lnode", "-o", binary,
     ], check=True)
@@ -115,7 +148,7 @@ def pack(output, binary, closure, trace=False):
                     tar.addfile(item, data)
 
 
-def archive(output, cache, trace=False):
+def archive(output, cache, trace=False, vue=None):
     cache.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
@@ -123,7 +156,7 @@ def archive(output, cache, trace=False):
         for entry in catalog().values():
             source = DOWNLOAD(cache, *entry)
             subprocess.run(["dpkg-deb", "--extract", source, root], check=True)
-        binary, closure = compile_probe(root)
+        binary, closure = compile_probe(root, vue)
         with output.open("wb") as dest:
             pack(dest, binary, closure, trace)
         print(f"x86-64 V8 probe · {len(closure)} shared objects · {output.stat().st_size} bytes")
@@ -134,8 +167,10 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=Path("target/elf-cache"))
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--vue", type=Path, metavar="vue.global.js",
+                        help="include the browser DOM and the pinned Vue 3.5.13 app")
     args = parser.parse_args()
-    archive(args.output, args.cache, args.trace)
+    archive(args.output, args.cache, args.trace, args.vue)
 
 
 if __name__ == "__main__":

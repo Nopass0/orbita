@@ -251,8 +251,32 @@ pub enum DebugUsb {
     Failed,
 }
 
+/// Largest V8 request including its protocol header. A large classic source
+/// is sent separately from the document snapshot.
+pub const V8_REQUEST_LIMIT: usize = (2 << 20) + (512 << 10);
+/// Browser messages must fit the same response budget as the Wasm engine.
+pub const V8_REPLY_LIMIT: usize = 512 << 10;
+
+/// Private, ordered, non-blocking channel for one live document. The guest
+/// receives no general file, network, display or other application handles.
+/// Never log frames. A handler on a worker must not wait on the UI thread.
+/// Dropping the only handle cancels pending work and invalidates the realm.
+pub trait V8Port: Send {
+    /// Transfer one non-empty frame. There is at most one outstanding request.
+    /// Failure is terminal. An accepted script must never be retried.
+    fn send(&mut self, frame: Vec<u8>) -> bool;
+    /// Return a single bounded response or a permanent transport failure.
+    fn receive(&mut self) -> core::task::Poll<Result<Vec<u8>, ()>>;
+}
+
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// Reserve an isolated browser worker for this navigation. A port unable
+    /// to enforce process isolation, cancellation, memory and time limits
+    /// returns None before any source or document state leaves the browser.
+    fn open_v8(&mut self, _epoch: u64, _url: &str) -> Option<Box<dyn V8Port>> {
+        None
+    }
     /// AP-safe monotonic microseconds for instrumented script workers only.
     #[cfg(feature = "web-timing")]
     fn web_script_clock(&self) -> Option<fn() -> u64> { None }

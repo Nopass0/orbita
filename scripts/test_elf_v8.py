@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """No network, package installation or host execution is required."""
 import io
+import json
 from pathlib import Path
 import runpy
 import tarfile
@@ -43,6 +44,58 @@ class V8(unittest.TestCase):
         ]:
             with self.assertRaises(ValueError):
                 guest["verify"]("v8", modified)
+
+    def test_vue_only_accepts_pinned_non_symlink_and_source_literal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "vue.global.js"
+            path.write_bytes(bytes(562_700))
+            with self.assertRaises(ValueError):
+                build["dom_header"](path)
+            other = path.with_name("other.js")
+            other.symlink_to(path)
+            with self.assertRaises(ValueError):
+                build["dom_header"](other)
+            body = build["dom_header"]
+            for source in (b')orbitaV8"', b"\x00", bytes((1 << 20) + 1)):
+                with patch.dict(body.__globals__, dom_sources=lambda _: {"counter": source}):
+                    with self.assertRaises(ValueError):
+                        body(path)
+
+    def test_browser_probe_requires_two_distinct_bounded_updates(self):
+        self.assertEqual(guest["network_devices"]("v8-dom"), guest["network_devices"]("v8"))
+        prefix = "[app] v8.dom: "
+        chunks = []
+        for state in (41, 42):
+            rows = [
+                [1, 0, "output", [["id", "value"]], ""],
+                [2, 1, "#text", [], str(state)],
+                [3, 0, "div", [["class", "bar"], ["style", f"width: {2*state}%;"]], ""],
+                [4, 0, "button", [["id", "add"]], ""],
+                [5, 0, "#text", [], "Vue 3.5.13"],
+            ] + [[key, 0, "p", [], ""] for key in range(6, 21)]
+            message = [rows, [], [], None, state == 42, None, None, 0]
+            raw = json.dumps(message).encode()
+            for i in range(0, len(raw), 80):
+                chunks.append(prefix + f"{state} {i} " + raw[i:i + 80].hex())
+        chunks.append(prefix + "dom_us=60 vue_us=40 mount_us=70 click_us=20")
+        lines = self.lines[:-3] + chunks + self.lines[-3:]
+        log = "\n".join(lines)
+        guest["verify"]("v8-dom", log)
+        self.assertEqual(guest["guest_timings"]("v8-dom", log)["click_us"], 20)
+        with self.assertRaises(ValueError):
+            guest["verify"]("v8", log)
+        for broken in [
+            log.replace(prefix + "42 0 ", prefix + "42 1 "),
+            log.replace(prefix + "42 ", prefix + "41 "),
+            log.replace("click_us=20", "click_us=-2"),
+            log.replace("dom_us=60", "dom_us=1234567890123"),
+            log.replace(chunks[-2], ""),
+            log.replace(chunks[0], chunks[0] + "\n" + chunks[0]),
+            log.replace("3432", "3431"),
+            "\n".join(self.lines),
+        ]:
+            with self.assertRaises(ValueError):
+                guest["verify"]("v8-dom", broken)
 
     def test_pin_set_and_fixed_launch(self):
         entries = build["catalog"]()

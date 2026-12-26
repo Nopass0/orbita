@@ -117,6 +117,16 @@ def add_html_entities(bootstrap: bytes) -> bytes:
     return bootstrap.replace(marker, table)
 
 
+def browser_source() -> bytes:
+    """One source of the DOM environment for the two guest JS probes."""
+    root = ENGINE.parent.parent / "orbita-ui/src/apps/browser/script"
+    # The system browser and standalone reader share one origin-clean Canvas 2D implementation.
+    bootstrap = (ENGINE.parents[2] / "apps/browser/src/canvas.js").read_bytes() + b"\n"
+    bootstrap += b"".join((root / (name + ".js")).read_bytes()
+                         for name in ("dom", "elements", "canvas", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "sockets", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
+    return add_html_entities(bootstrap)
+
+
 def build(temp: Path) -> None:
     archive = Path(sys.argv[1]) if len(sys.argv) > 1 else temp / (SOURCE + ".crate")
     if len(sys.argv) < 2:
@@ -137,12 +147,7 @@ def build(temp: Path) -> None:
         environ.get("CC", "cc"), "-I" + str(core), "-DNDEBUG", "-D_GNU_SOURCE",
         ENGINE / "bootstrap.c", *sources, "-lm", "-lpthread", "-o", compiler,
     ], cwd=temp, check=True)
-    root = ENGINE.parent.parent / "orbita-ui/src/apps/browser/script"
-    # The system browser and standalone reader share one origin-clean Canvas 2D implementation.
-    bootstrap = (ENGINE.parents[2] / "apps/browser/src/canvas.js").read_bytes() + b"\n"
-    bootstrap += b"".join((root / (name + ".js")).read_bytes()
-                         for name in ("dom", "elements", "canvas", "components", "web", "selection", "locale", "crypto", "encoding", "responsive", "streams", "messages", "browser", "sockets", "history", "observers", "viewport", "media", "capture", "fullscreen", "source", "captions", "storage", "shadow", "cssom", "scripts", "initial", "bridge"))
-    bootstrap = add_html_entities(bootstrap)
+    bootstrap = browser_source()
     compiled = subprocess.run([compiler], input=bootstrap, stdout=subprocess.PIPE,
                               cwd=temp, check=True).stdout
     (temp / "browser.inc").write_text(",".join(map(str, compiled)), encoding="ascii")
