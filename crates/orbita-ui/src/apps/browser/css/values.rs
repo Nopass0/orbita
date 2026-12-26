@@ -171,6 +171,28 @@ impl Units {
     }
 }
 
+/// Parse both axes before changing either one. The second component
+/// defaults only when absent, never when invalid.
+pub(super) fn pair<T: Copy>(raw: &str, parse: impl Fn(&str) -> Option<T>) -> Option<(T, T)> {
+    let mut parts = words(raw);
+    let first = parse(parts.next()?)?;
+    let last = match parts.next() {
+        Some(value) => parse(value)?,
+        None => first,
+    };
+    parts.next().is_none().then_some((first, last))
+}
+
+pub(super) fn axis<T>(edges: &mut Rect<T>, key: &str, parsed: Option<(T, T)>) {
+    if let Some((first, last)) = parsed {
+        if key.ends_with("-inline") {
+            (edges.left, edges.right) = (first, last);
+        } else {
+            (edges.top, edges.bottom) = (first, last);
+        }
+    }
+}
+
 pub(super) fn edges<T: Copy>(raw: &str, parse: impl Fn(&str) -> Option<T>) -> Option<Rect<T>> {
     let mut list = words(raw).map(parse);
     let top = list.next()??;

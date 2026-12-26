@@ -1,7 +1,7 @@
 //! Conditions share one evaluator for sheets and responsive resources.
 //! A query has fixed limits on input size, terms and recursion depth.
 use super::{
-    Selector, Units, Viewport, pixels, resolution,
+    Selector, Units, Viewport, computed, pixels, resolution,
     syntax::{arg, split, words},
     values,
 };
@@ -218,28 +218,60 @@ fn declaration(property: &str, value: &str) -> bool {
         }
         "opacity" => values::alpha(value).is_some(),
         "width" | "height" | "block-size" | "inline-size" => units.dimension(value).is_some(),
-        "min-width" | "min-height" | "max-width" | "max-height" | "top" | "bottom" | "left"
-        | "right" => units.inset(value).is_some(),
-        "gap" | "grid-gap" | "column-gap" | "row-gap" | "border-radius" | "padding" | "inset" => {
-            words(value).count() <= 4 && words(value).all(|v| units.length(v).is_some())
+        "min-width"
+        | "min-height"
+        | "max-width"
+        | "max-height"
+        | "min-inline-size"
+        | "min-block-size"
+        | "max-inline-size"
+        | "max-block-size"
+        | "top"
+        | "bottom"
+        | "left"
+        | "right"
+        | "inset-inline-start"
+        | "inset-inline-end"
+        | "inset-block-start"
+        | "inset-block-end"
+        | "margin-inline-start"
+        | "margin-inline-end"
+        | "margin-block-start"
+        | "margin-block-end"
+        | "margin-left"
+        | "margin-right"
+        | "margin-top"
+        | "margin-bottom" => units.inset(value).is_some(),
+        "padding-inline-start"
+        | "padding-inline-end"
+        | "padding-block-start"
+        | "padding-block-end"
+        | "padding-left"
+        | "padding-right"
+        | "padding-top"
+        | "padding-bottom"
+        | "column-gap"
+        | "row-gap"
+        | "grid-column-gap"
+        | "grid-row-gap" => units.length(value).is_some(),
+        "margin-inline" | "margin-block" | "inset-inline" | "inset-block" => {
+            values::pair(value, |v| units.inset(v)).is_some()
         }
+        "padding-inline" | "padding-block" | "gap" | "grid-gap" => {
+            values::pair(value, |v| units.length(v)).is_some()
+        }
+        "border-radius" | "padding" => values::edges(value, |v| units.length(v)).is_some(),
+        "margin" | "inset" => values::edges(value, |v| units.inset(v)).is_some(),
         p if p == "grid" || p.starts_with("grid-") => {
             super::grid::apply(&mut Default::default(), p, value, units).is_some()
         }
-        "margin" => words(value).count() <= 4 && words(value).all(|v| units.inset(v).is_some()),
         "aspect-ratio" => aspect(value).is_some(),
-        "justify-content" | "align-content" | "align-items" | "place-items" => matches!(
-            value,
-            "start"
-                | "end"
-                | "center"
-                | "stretch"
-                | "flex-start"
-                | "flex-end"
-                | "space-around"
-                | "space-between"
-                | "space-evenly"
-        ),
+        "align-items" | "justify-items" => computed::items(value).is_some(),
+        "align-self" | "justify-self" => computed::self_alignment(value).is_some(),
+        "justify-content" | "align-content" => computed::align(value).is_some(),
+        "place-self" => values::pair(value, computed::self_alignment).is_some(),
+        "place-items" => values::pair(value, computed::items).is_some(),
+        "place-content" => values::pair(value, computed::align).is_some(),
         "flex-direction" => matches!(value, "row" | "column" | "row-reverse" | "column-reverse"),
         "flex-grow" | "flex-shrink" | "z-index" => values::number(value).is_some(),
         "transform" => {
@@ -304,6 +336,10 @@ mod tests {
     fn unsupported_properties_values_and_invalid_selectors_do_not_activate_rules() {
         for q in [
             "(display: grid)",
+            "(margin-inline:auto 1rem) and (padding-block: 1em 12px)",
+            "(place-items: start end) and (place-self:auto center)",
+            "(place-content:center space-evenly) and (gap:1em 4px)",
+            "(padding-block-start: 20px) and (inset-inline: 10px auto)",
             "(margin: 0 auto) and (width: min(90vw, 40rem))",
             "(position: sticky) and selector(.card:hover)",
             "selector(&)",
@@ -316,6 +352,13 @@ mod tests {
         }
         for q in [
             "(display: masonry)",
+            "(margin-block:1em 2em 3em)",
+            "(padding-inline: auto)",
+            "(place-items: center auto)",
+            "(place-self:end what)",
+            "(place-content:center space-between stretch)",
+            "(gap:1em 4px 6px)",
+            "(column-gap:1px 1px)",
             "(nonsense: 0)",
             "(color: #xyz)",
             "(width: 100fake)",

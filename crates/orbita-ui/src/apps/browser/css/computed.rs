@@ -4,7 +4,7 @@ use super::{
     curve::Curve,
     grid,
     syntax::{arg, split, words},
-    values::{Units, alpha, color, edges, number, ratio, side},
+    values::{Units, alpha, axis, color, edges, number, pair, ratio, side},
 };
 use crate::{
     Color,
@@ -134,7 +134,7 @@ pub(crate) struct Computed {
     pub disabled: bool,
 }
 
-fn items(raw: &str) -> Option<AlignItems> {
+pub(super) fn items(raw: &str) -> Option<AlignItems> {
     Some(match raw {
         "start" | "left" => AlignItems::START,
         "end" | "right" => AlignItems::END,
@@ -147,7 +147,15 @@ fn items(raw: &str) -> Option<AlignItems> {
     })
 }
 
-fn align(raw: &str) -> Option<AlignContent> {
+pub(super) fn self_alignment(raw: &str) -> Option<Option<AlignItems>> {
+    if raw == "auto" {
+        Some(None)
+    } else {
+        items(raw).map(Some)
+    }
+}
+
+pub(super) fn align(raw: &str) -> Option<AlignContent> {
     Some(match raw {
         "start" | "left" => AlignContent::START,
         "end" | "right" => AlignContent::END,
@@ -669,30 +677,10 @@ impl Computed {
             "inset-block-end" => set!(s.inset.bottom, u.inset(raw)),
             "inset-inline-start" => set!(s.inset.left, u.inset(raw)),
             "inset-inline-end" => set!(s.inset.right, u.inset(raw)),
-            "inset-inline" | "inset-block" => {
-                let mut values = words(raw);
-                let Some(first) = values.next().and_then(|v| u.inset(v)) else {
-                    return;
-                };
-                let last = match values.next() {
-                    Some(v) => {
-                        if let Some(n) = u.inset(v) {
-                            n
-                        } else {
-                            return;
-                        }
-                    }
-                    None => first,
-                };
-                if values.next().is_none() {
-                    if key == "inset-inline" {
-                        s.inset.left = first;
-                        s.inset.right = last;
-                    } else {
-                        s.inset.top = first;
-                        s.inset.bottom = last;
-                    }
-                }
+            "inset-inline" | "inset-block" => axis(&mut s.inset, key, pair(raw, |v| u.inset(v))),
+            "margin-inline" | "margin-block" => axis(&mut s.margin, key, pair(raw, |v| u.inset(v))),
+            "padding-inline" | "padding-block" => {
+                axis(&mut s.padding, key, pair(raw, |v| u.length(v)))
             }
             "inset" => set!(s.inset, edges(raw, |v| u.inset(v))),
             "top" | "right" | "bottom" | "left" => side(&mut s.inset, key, u.inset(raw)),
@@ -748,31 +736,14 @@ impl Computed {
             }
             "justify-items" => set!(s.justify_items, items(raw)),
             "align-items" => set!(s.align_items, items(raw)),
-            "align-self" => s.align_self = items(raw),
-            "justify-self" => s.justify_self = items(raw),
-            "place-items" => {
-                let mut parts = words(raw);
-                if let Some(v) = parts.next().and_then(items) {
-                    s.align_items = v;
-                    s.justify_items = parts.next().and_then(items).unwrap_or(v);
-                }
-            }
+            "align-self" => set!(s.align_self, self_alignment(raw)),
+            "justify-self" => set!(s.justify_self, self_alignment(raw)),
+            "place-self" => set!((s.align_self, s.justify_self), pair(raw, self_alignment)),
+            "place-items" => set!((s.align_items, s.justify_items), pair(raw, items)),
             "align-content" => set!(s.align_content, align(raw)),
             "justify-content" => set!(s.justify_content, align(raw)),
-            "place-content" => {
-                let mut parts = words(raw);
-                if let Some(v) = parts.next().and_then(align) {
-                    s.align_content = v;
-                    s.justify_content = parts.next().and_then(align).unwrap_or(v);
-                }
-            }
-            "gap" | "grid-gap" => {
-                let mut parts = words(raw);
-                if let Some(v) = parts.next().and_then(|v| u.length(v)) {
-                    s.gap.height = v;
-                    s.gap.width = parts.next().and_then(|w| u.length(w)).unwrap_or(v);
-                }
-            }
+            "place-content" => set!((s.align_content, s.justify_content), pair(raw, align)),
+            "gap" | "grid-gap" => set!((s.gap.height, s.gap.width), pair(raw, |v| u.length(v))),
             "column-gap" | "grid-column-gap" => set!(s.gap.width, u.length(raw)),
             "row-gap" | "grid-row-gap" => set!(s.gap.height, u.length(raw)),
             _ if key == "grid" || key.starts_with("grid-") => {
@@ -869,6 +840,78 @@ impl Decoration {
 mod tests {
     use super::*;
     use crate::apps::browser::{css::Sheet, dom::Tree};
+    #[test]
+    fn logical_edges_and_alignment_apply_in_pairs_and_ignore_invalid_overrides() {
+        let tree = Tree::parse(
+            r#"<style>
+            main{display:grid;font-size:20px;margin:9px;padding:6px;
+                margin-inline:auto 13px;margin-block:-1px 4%;
+                padding-inline:calc(1em + 2px) 12px;padding-block:8px;
+                inset-inline:1px auto;inset-block:7px 13px;
+                place-items:end start;place-self:auto center;place-content:space-between center;
+                gap:11px 14px;
+                padding-inline:3px bad;margin-block:1px 2px 3px;inset-block:1px bad;
+                place-items:center wrong;place-content:start end center;place-self:end none;
+                justify-self:bogus;gap:1px bad;gap:2px 3px 4px}
+            @supports(padding-inline:1px 2px) and (place-self:auto center) {
+                @media(max-width:600px){main{padding-inline-end:4px;place-self:stretch}}
+            }
+        </style><main></main>"#,
+        )
+        .unwrap();
+        let sheet = Sheet::load(&tree, &Default::default(), true);
+        let i = tree.body + 1;
+        for width in [900., 390., 900.] {
+            let view = Viewport {
+                width,
+                ..Default::default()
+            };
+            let parent = Ink::default();
+            let mut computed = Computed::initial(
+                &tree.nodes[i],
+                i,
+                parent,
+                Units {
+                    em: 16.,
+                    root: 16.,
+                    view,
+                },
+            );
+            sheet
+                .resolve(view)
+                .apply(&tree, i, |k, v| computed.apply(k, v, parent, 16., view));
+            let s = computed.layout;
+            let phone = width < 600.;
+            assert_eq!((s.margin.left, s.margin.right), (auto(), length(13.)));
+            assert_eq!(
+                (s.margin.top, s.margin.bottom),
+                (length(-1.), percent(0.04))
+            );
+            assert_eq!(
+                (s.padding.left, s.padding.right),
+                (length(22.), length(if phone { 4. } else { 12. }))
+            );
+            assert_eq!((s.padding.top, s.padding.bottom), (length(8.), length(8.)));
+            assert_eq!((s.inset.top, s.inset.bottom), (length(7.), length(13.)));
+            assert_eq!((s.inset.left, s.inset.right), (length(1.), auto()));
+            assert_eq!(
+                (s.align_items, s.justify_items),
+                (AlignItems::END, AlignItems::START)
+            );
+            let expected = if phone {
+                (Some(AlignItems::STRETCH), Some(AlignItems::STRETCH))
+            } else {
+                (None, Some(AlignItems::CENTER))
+            };
+            assert_eq!((s.align_self, s.justify_self), expected);
+            assert_eq!(
+                (s.align_content, s.justify_content),
+                (AlignContent::SPACE_BETWEEN, AlignContent::CENTER)
+            );
+            assert_eq!((s.gap.height, s.gap.width), (length(11.), length(14.)));
+        }
+    }
+
     #[test]
     fn box_lengths_follow_final_font_size_and_media_query() {
         let t=Tree::parse("<style>main{padding:1em 3px;display:flex;gap:12px;justify-content:center;font-size:18px}@media(max-width:480px){main{flex-direction:column}}</style><main/>").unwrap();
