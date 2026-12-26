@@ -203,7 +203,18 @@ impl Compound {
                                 _ => Order::LastType,
                             };
                             s = s.strip_prefix('(')?;
-                            Test::Nth(Ordinal::parse(order, balanced(&mut s, b')')?)?)
+                            let (ordinal, weight, changes) = Ordinal::parse(
+                                order,
+                                balanced(&mut s, b')')?,
+                                depth + 1,
+                                allow_has,
+                            )?;
+                            specificity += weight;
+                            dynamic |= changes;
+                            // A change to one sibling can renumber every
+                            // other item accepted by an "of" filter.
+                            relative |= changes;
+                            Test::Nth(ordinal)
                         }
                         "has" if allow_has => {
                             s = s.strip_prefix('(')?;
@@ -324,7 +335,7 @@ impl Compound {
                 }
                 target == Some(i) && (!matches!(test, Test::FocusVisible) || view.focus_visible)
             }
-            Test::Nth(ordinal) => ordinal.matches(t, i, work),
+            Test::Nth(ordinal) => ordinal.matches(t, i, view, work),
             Test::Group(options, negative) => {
                 options.iter().any(|q| q.test(t, i, view, work)) != *negative
             }
@@ -569,10 +580,9 @@ impl Selector {
         } else if t.nodes[i].scope != scope {
             return false;
         }
-        if steps.ancestors == 0 || steps.exhausted() {
+        if !steps.ancestor() {
             return false;
         }
-        steps.ancestors -= 1;
         let (compound, relation) = &self.parts[part];
         if !compound.test(t, i, view, steps) {
             return false;

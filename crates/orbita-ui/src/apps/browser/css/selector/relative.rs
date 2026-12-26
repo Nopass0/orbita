@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 const VISITS: usize = 256;
 pub(super) struct Work {
-    pub ancestors: usize,
+    ancestors: usize,
     remaining: usize,
 }
 
@@ -20,6 +20,16 @@ impl Work {
 
     pub fn exhausted(&self) -> bool {
         self.remaining == 0
+    }
+
+    pub(super) fn ancestor(&mut self) -> bool {
+        if self.ancestors == 0 {
+            // A failed partial branch must not become true under :not().
+            self.remaining = 0;
+            return false;
+        }
+        self.ancestors -= 1;
+        !self.exhausted()
     }
 
     pub(super) fn visit(&mut self) -> bool {
