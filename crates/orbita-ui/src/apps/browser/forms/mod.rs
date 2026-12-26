@@ -353,6 +353,18 @@ impl Tab {
                             break;
                         }
                         _ if matches!(action, DefaultAction::Link(_, _)) => {}
+                        "summary" | "details" => {
+                            if let Some((target, open)) = self.document.tree.toggle_details(i) {
+                                self.document.invalidate_media();
+                                self.forms.events.push(Event {
+                                    kind: "toggle",
+                                    target,
+                                    checked: Some(open),
+                                    ..Default::default()
+                                });
+                            }
+                            break;
+                        }
                         "button" | "input" => {
                             let kind = n.get("type").to_ascii_lowercase();
                             if kind == "submit" || (n.tag == "button" && kind.is_empty()) {

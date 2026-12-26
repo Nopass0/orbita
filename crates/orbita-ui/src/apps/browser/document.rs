@@ -226,6 +226,7 @@ impl Document {
 
 struct Frame {
     host: usize,
+    disclosure: Option<usize>,
     end: usize,
     ink: Ink,
     vars: usize,
@@ -434,6 +435,14 @@ impl Output<'_> {
                 break;
             }
             let n = &t.nodes[i];
+            if stack
+                .last()
+                .and_then(|f| f.disclosure)
+                .is_some_and(|only| only != i)
+            {
+                i = n.end;
+                continue;
+            }
             let parent = stack.last().map_or(0, |f| f.parent);
             let inherited = stack.last().map_or_else(Ink::default, |f| f.ink);
             if n.tag == "#text" {
@@ -455,6 +464,9 @@ impl Output<'_> {
             }
             if i == 0 {
                 root = style.ink.text.size;
+            }
+            if n.tag == "summary" && t.nodes[n.parent].tag == "details" {
+                style.ink.pointer = true;
             }
             if n.tag == "a"
                 && let Some(href) = n.attr("href").filter(|v| v.len() <= super::location::LIMIT)
@@ -576,8 +588,32 @@ impl Output<'_> {
                 i = n.end;
                 continue;
             }
+            let mut disclosure = None;
+            if n.tag == "details" {
+                let first = t.summary(i);
+                if first.is_none() {
+                    let label = if t.nodes[0].get("lang").starts_with("ru") {
+                        "Подробнее"
+                    } else {
+                        "Details"
+                    };
+                    self.text(
+                        element,
+                        label,
+                        Ink {
+                            pointer: true,
+                            ..ink
+                        },
+                        false,
+                    )?;
+                }
+                if !n.has("open") {
+                    disclosure = Some(first.unwrap_or(n.end));
+                }
+            }
             stack.push(Frame {
                 host: i,
+                disclosure,
                 end: n.end,
                 vars,
                 parent: element,
@@ -616,6 +652,33 @@ fn intrinsic(n: &Node, s: &mut Style, natural: Option<(usize, usize)>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closed_details_keep_only_their_first_summary_in_layout() {
+        let mut d = Document::html(
+            r#"<details><p>Before</p><summary>Label</summary><summary>Second</summary>
+            <details><summary>Nested</summary><p>Inner</p></details></details><p>After</p>"#,
+            true,
+        )
+        .unwrap();
+        let visible = |d: &Document, name: &str| d.spans.iter().any(|s| s.content == name);
+        assert!(visible(&d, "Label") && visible(&d, "After"));
+        assert!(!visible(&d, "Before") && !visible(&d, "Second") && !visible(&d, "Nested"));
+        assert!(d.tree.nodes.iter().any(|n| n.text == "Inner"));
+        let owner = d
+            .tree
+            .nodes
+            .iter()
+            .position(|n| n.tag == "details")
+            .unwrap();
+        let summary = d.tree.summary(owner).unwrap();
+        assert!(d.tree.toggle_details(d.tree.nodes[summary].end).is_none());
+        assert!(d.tree.toggle_details(summary).unwrap().1);
+        d.invalidate_media();
+        d.prepare(Viewport::default()).unwrap();
+        assert!(visible(&d, "Before") && visible(&d, "Second") && visible(&d, "Nested"));
+        assert!(!visible(&d, "Inner"));
+    }
+
     #[test]
     fn noscript_fallback_sheet_and_body_depend_on_script_policy() {
         let html = r#"<head><noscript><link href="/off.css" rel=stylesheet></noscript></head><body>

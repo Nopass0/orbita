@@ -659,6 +659,27 @@ fn click(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, point: Vec2) {
 }
 
 #[test]
+fn clicking_a_nested_span_toggles_a_disclosure_without_fetch_or_navigation() {
+    let mut tab = start(
+        r#"<details><summary id="title"><span>View data</span></summary><p>Private caption</p></details>"#,
+    );
+    let mut sys = Broker::default();
+    let mut ui = Ui::new();
+    ui.touch = true;
+    let visible = |tab: &Tab| tab.document.spans.iter().any(|s| s.content == "Private caption");
+    frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+    assert!(!visible(&tab));
+    for open in [true, false] {
+        let title = button(&tab, &ui, "title");
+        click(&mut tab, &mut sys, &mut ui, 390, Vec2::new(title.x+12., title.center().y));
+        frame(&mut tab, &mut sys, &mut ui, 390, None, false);
+        assert_eq!(visible(&tab),open);
+        assert_eq!(tab.url(), BASE);
+        assert!(sys.requests.is_empty());
+    }
+}
+
+#[test]
 fn first_visible_layout_uses_linked_styles_before_scripts_measure_it() {
     let _slot = JS_SLOT.lock().unwrap();
     let mut sys = Broker::default();

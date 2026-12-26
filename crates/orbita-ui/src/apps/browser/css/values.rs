@@ -208,8 +208,49 @@ pub(super) fn side<T: Copy>(edges: &mut Rect<T>, name: &str, v: Option<T>) {
 }
 
 pub(super) fn color(raw: &str) -> Option<Color> {
-    if raw.len() > 256 || raw.is_empty() {
+    parse_color(raw.trim(), 0)
+}
+
+fn parse_color(raw: &str, depth: u8) -> Option<Color> {
+    if raw.len() > 256 || raw.is_empty() || depth >= 6 {
         return None;
+    }
+    if let Some(args) = arg(raw, "color-mix") {
+        // CSS Color 5. Omitted weights are complementary. Totals below
+        // 100% leave a transparent remainder after premultiplied mixing.
+        if args.ends_with(',') {
+            return None;
+        }
+        let mut args = split(args, b',');
+        let mut space = words(args.next()?);
+        if !space.next()?.eq_ignore_ascii_case("in")
+            || !space.next()?.eq_ignore_ascii_case("srgb")
+            || space.next().is_some()
+        {
+            return None;
+        }
+        let stop = |raw: &str| {
+            let mut parts = words(raw);
+            let name = parts.next()?;
+            let (name, weight) = match parts.next() {
+                Some(value) if name.ends_with('%') => (value, Some(ratio(name)?)),
+                Some(weight) => (name, Some(ratio(weight)?)),
+                None => (name, None),
+            };
+            if parts.next().is_some() || weight.is_some_and(|v| !(0. ..=1.).contains(&v)) {
+                return None;
+            }
+            Some((parse_color(name, depth + 1)?, weight))
+        };
+        let (left, a) = stop(args.next()?)?;
+        let (right, b) = stop(args.next()?)?;
+        let a = a.unwrap_or(1. - b.unwrap_or(0.5));
+        let b = b.unwrap_or(1. - a);
+        let total = a + b;
+        if args.next().is_some() || total <= 0. {
+            return None;
+        }
+        return Some(left.mix(right, b / total).fade(total.min(1.)));
     }
     let [r, g, b, a] = csscolorparser::parse(raw).ok()?.to_array();
     if ![r, g, b, a].into_iter().all(|v| v.is_finite()) {
@@ -310,6 +351,36 @@ pub(super) fn paint(raw: &str) -> Option<Paint> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mixed_colors_use_premultiplied_alpha_and_reject_invalid_weights() {
+        assert_eq!(
+            color("color-mix(in srgb,#bbb 50%,#fff)"),
+            Some(Color::rgb_hex(0xdddddd))
+        );
+        let blend = color("color-mix(in srgb, rgb(30, 40, 50) 25%, 25% transparent)").unwrap();
+        assert!((blend.a - 0.25).abs() < 0.0001);
+        assert!((blend.b - 50. / 255.).abs() < 0.0001);
+        assert_eq!(
+            color("color-mix(in srgb, red, color-mix(in srgb, blue, white))"),
+            Some(Color::rgba(0.75, 0.25, 0.5, 1.))
+        );
+        assert_eq!(
+            color("color-mix(in srgb, #fff 75%, #000 75%)"),
+            Some(Color::rgba(0.5, 0.5, 0.5, 1.))
+        );
+        for bad in [
+            "color-mix(in srgb, red 0%, blue 0%)",
+            "color-mix(in srgb, red -1%, blue)",
+            "color-mix(in srgb, red 101%, blue)",
+            "color-mix(in srgb, red, blue,)",
+            "color-mix(in srgb, red, blue, white)",
+            "color-mix(in lab, red, blue)",
+            "color-mix(in srgb, red nan%, blue)",
+        ] {
+            assert!(color(bad).is_none(), "{bad}");
+        }
+    }
+
     #[test]
     fn modern_units_gradients_and_nonfinite_values() {
         let u = Units {

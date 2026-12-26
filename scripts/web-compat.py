@@ -70,12 +70,12 @@ def style_url(base, href, hosts):
     return url
 
 
-def get(url, mobile, mime, origin=None):
+def get(url, mobile, mime, origin=None, *, language="ru"):
     suffix = "; Mobile" if mobile else ""
     headers = {
         "User-Agent": f"Mozilla/5.0 (Orbita{suffix}) Orbita/1.0",
         "Accept": mime,
-        "Accept-Language": "ru",
+        "Accept-Language": language,
         "Accept-Encoding": "identity",
         "Sec-CH-UA": '"Orbita";v="1"',
         "Sec-CH-UA-Mobile": "?1" if mobile else "?0",
@@ -98,7 +98,7 @@ def get(url, mobile, mime, origin=None):
         return data
 
 
-def page(name, mobile):
+def page(name, mobile, language="ru"):
     if name == "fixture":
         site = "https://source.example/"
         yield site, (LOCAL / "index.html").read_bytes()
@@ -107,7 +107,7 @@ def page(name, mobile):
     hosts = TARGETS[name]
     origin = "https://" + hosts[int(mobile)]
     base = origin + ENTRY.get(name, "/")
-    html = get(base, mobile, "text/html")
+    html = get(base, mobile, "text/html", language=language)
     yield base, html
     links = Links()
     links.feed(html.decode("utf-8", errors="replace"))
@@ -118,7 +118,7 @@ def page(name, mobile):
             attempted.add(url)
             try:
                 cors = None if url.startswith(origin + "/") else origin
-                yield url, get(url, mobile, "text/css", cors)
+                yield url, get(url, mobile, "text/css", cors, language=language)
             except (ValueError, OSError) as exc:
                 print(f"  stylesheet unavailable: {exception_text(exc)}")
 
@@ -175,13 +175,13 @@ def save_views(source, output, name, mobile):
             print(f"Saved {output / path.name}")
 
 
-def replay(name, mobile, binary, paint=None):
+def replay(name, mobile, binary, paint=None, language="ru"):
     args = ([str(binary.resolve())] if binary else
             ["cargo", "test", "--locked", "-p", "orbita-ui", "--lib", "--"])
     with tempfile.TemporaryDirectory(prefix="orbita-web-") as root:
         target = Path(root)
         urls = []
-        for i, (url, body) in enumerate(page(name, mobile)):
+        for i, (url, body) in enumerate(page(name, mobile, language)):
             (target / str(i)).write_bytes(body)
             urls.append(url)
         (target / "urls.json").write_text(json.dumps(urls))
@@ -198,7 +198,7 @@ def replay(name, mobile, binary, paint=None):
             print("No static replay test in this build", file=sys.stderr)
             return False
         if result.returncode == 0 and paint is not None:
-            save_views(target, paint, name, mobile)
+            save_views(target, paint, name if language == "ru" else f"{name}-{language}", mobile)
         return result.returncode == 0
 
 
@@ -209,15 +209,17 @@ def main():
     parser.add_argument("--binary", type=Path, help="existing orbita-ui test executable")
     parser.add_argument("--paint", type=Path, metavar="DIR",
                         help="save native PPM renders at three viewport sizes for each profile")
+    parser.add_argument("--language", choices=("ru", "en"), default="ru",
+                        help="send this Accept-Language on the page and its stylesheets")
     args = parser.parse_args()
     targets = PAIRS.get(args.public, (args.public or "fixture",))
     passed = True
     for name in targets:
         for mobile in ((False, True) if args.public else (False,)):
             profile = "mobile" if mobile else "desktop"
-            print(f"Static layout only, {name} ({profile})", flush=True)
+            print(f"Static layout only, {name} ({profile}, {args.language})", flush=True)
             try:
-                passed &= replay(name, mobile, args.binary, args.paint)
+                passed &= replay(name, mobile, args.binary, args.paint, args.language)
             except (ValueError, OSError) as exc:
                 print(f"  unavailable: {exception_text(exc)}", flush=True)
                 passed = False

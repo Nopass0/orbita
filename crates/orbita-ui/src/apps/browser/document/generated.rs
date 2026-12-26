@@ -191,8 +191,15 @@ impl Output<'_> {
             .boxes
             .get(parent)
             .is_some_and(|b| matches!(b.layout.display, Display::Grid | Display::Flex));
+        // A small generated glyph with automatic dimensions belongs on
+        // the same line as its label even when it has inline-block style.
+        let auto_glyph = style.inline_box
+            && style.layout.size.width.is_auto()
+            && style.layout.size.height.is_auto()
+            && text.chars().count() == 1
+            && style.decor.fill.is_none();
         let block = !style.contents
-            && (!style.inline
+            && (!style.inline && !auto_glyph
                 || grouped
                 || !style.background.src.is_empty()
                 || matches!(

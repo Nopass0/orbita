@@ -46,7 +46,8 @@ class Collector(unittest.TestCase):
                                ("crates", "https://crates.io/")):
             calls = []
 
-            def receive(url, mobile, mime, origin=None):
+            def receive(url, mobile, mime, origin=None, *, language):
+                self.assertEqual(language, "ru")
                 calls.append((url, mobile, mime, origin))
                 return (b'<link rel="stylesheet" href="/one.css">'
                         b'<link rel="stylesheet" href="https://www.youtube.com/other.css">'
@@ -57,9 +58,20 @@ class Collector(unittest.TestCase):
             self.assertEqual(calls[0], (expected, True, "text/html", None))
             self.assertEqual(calls[1], (urljoin(expected, "/one.css"), True, "text/css", None))
 
+    def test_language_is_shared_by_page_and_its_styles(self):
+        calls = []
+
+        def response(url, mobile, mime, origin=None, *, language):
+            calls.append((mime, language))
+            return b'<link rel="stylesheet" href="/main.css">'
+
+        with mock.patch.dict(compat["page"].__globals__, {"get": response}):
+            list(compat["page"]("pypi", False, "en"))
+        self.assertEqual(calls, [("text/html", "en"), ("text/css", "en")])
+
     def test_replay_requires_original_relative_assets_and_four_stylesheets(self):
         def collect(html, css):
-            def response(url, mobile, mime, origin=None):
+            def response(url, mobile, mime, origin=None, *, language):
                 return html if mime == "text/html" else css
 
             with mock.patch.dict(compat["page"].__globals__, {"get": response}):

@@ -66,7 +66,8 @@ fn order(n: &Node) -> Option<u16> {
             }
         });
     }
-    (control(n) || n.tag == "button" || n.tag == "a" && n.has("href")).then_some(u16::MAX)
+    (control(n) || matches!(n.tag.as_str(), "button" | "summary") || n.tag == "a" && n.has("href"))
+        .then_some(u16::MAX)
 }
 fn editable(n: &Node) -> bool {
     n.tag == "textarea"
@@ -84,7 +85,7 @@ fn action(n: &Node, k: Key, reverse: bool) -> Option<Action> {
         Key::Enter if editable(n) && n.tag != "textarea" => Some(Action::Submit),
         Key::Enter if n.tag == "a" && n.has("href") => Some(Action::Activate),
         Key::Enter | Key::Space
-            if n.tag == "button"
+            if matches!(n.tag.as_str(), "button" | "summary")
                 || (n.tag == "input"
                     && (matches!(kind, "button" | "submit" | "reset")
                         || k == Key::Space && matches!(kind, "radio" | "checkbox"))) =>

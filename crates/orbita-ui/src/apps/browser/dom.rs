@@ -6,6 +6,7 @@ use super::{MAX_DOCUMENT, Problem};
 use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 
 mod delta;
+mod disclosure;
 pub(super) use delta::Edits;
 
 // Newlines between indented tags often account for half the original
