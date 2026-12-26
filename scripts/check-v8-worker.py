@@ -18,9 +18,11 @@ def require(ok):
         raise ValueError("unexpected V8 worker archive")
 
 
-def read_worker(source, expected):
+def read_worker(source, expected, compact=None):
     """Read a single bounded gzip stream, including its gzip CRC and EOF."""
     require(expected and expected[0] == "home/v8" and len(expected) == 20)
+    if compact is not None:
+        require(len(compact) == 6 and compact[:2] == expected[:2] and compact[2] != expected[2])
     unpacker = zlib.decompressobj(zlib.MAX_WBITS + 16)
     compressed = 0
 
@@ -42,9 +44,16 @@ def read_worker(source, expected):
         return int(digits, 8)
 
     total = 0
-    for name in expected:
+    index = 0
+    while index < len(expected):
         header = chunk(BLOCK)
         require(len(header) == BLOCK)
+        # The lists share exactly the executable and loader. Select once
+        # at the first different library and require that entire suffix.
+        if index == 2 and compact and header[:100] == compact[2].encode("ascii").ljust(100, b"\0"):
+            expected = compact
+        name = expected[index]
+        index += 1
         require(header[:100] == name.encode("ascii").ljust(100, b"\0"))
         require(header[156] == ord("0") and not any(header[157:257]))
         require(header[257:263] == b"ustar\0" and not any(header[345:500]))
@@ -72,6 +81,7 @@ def read_worker(source, expected):
 
 if __name__ == "__main__":
     try:
-        read_worker(sys.stdin.buffer, sys.argv[1:])
+        require(len(sys.argv) in (21, 27))
+        read_worker(sys.stdin.buffer, sys.argv[1:21], sys.argv[21:] or None)
     except (ValueError, zlib.error, OSError):
-        sys.exit("invalid worker, expected the exact v8-fixture.py --worker contents")
+        sys.exit("invalid worker, expected the exact v8-fixture.py --worker or --worker-15 contents")

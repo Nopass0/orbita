@@ -83,7 +83,7 @@ inline void codec(Args args) {
         v8::String::Value units(vm, args[1]);
         if (!*units && units.length()) return;
         input.reserve(units.length());
-        for (int i = 0; i < units.length(); ++i) {
+        for (decltype(units.length()) i = 0; i < units.length(); ++i) {
             if ((*units)[i] > 255) return;
             input.push_back(Byte((*units)[i]));
         }

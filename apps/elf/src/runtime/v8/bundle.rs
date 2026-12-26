@@ -5,6 +5,7 @@ use flate2::bufread::GzDecoder;
 use std::io::{self, BufRead, BufReader, Read};
 
 const NAMES: &str = include_str!("server.paths");
+const STATIC: &str = include_str!("server-15.paths");
 const BLOCK: usize = 512;
 const COMPRESSED: u64 = 64 << 20;
 const EXPANDED: usize = 192 << 20;
@@ -77,8 +78,21 @@ pub(super) fn load(next: impl FnMut(u64, &mut [u8]) -> io::Result<usize>) -> io:
     let mut fs = Store::new();
     let mut total = 0;
     let mut header = [0; BLOCK];
-    for name in NAMES.lines() {
+    let mut names = NAMES.lines();
+    let mut index = 0;
+    while let Some(mut name) = names.next() {
         input.read_exact(&mut header)?;
+        // Only the program and loader are common. Never accept a mix of
+        // libraries from the two complete, independently pinned sets.
+        if index == 2 {
+            let mut compact = STATIC.lines().skip(2);
+            let third = compact.next().ok_or_else(invalid)?;
+            if header.starts_with(third.as_bytes()) {
+                names = STATIC.lines();
+                name = names.nth(2).ok_or_else(invalid)?;
+            }
+        }
+        index += 1;
         let len = length(&header, name)?;
         if !(64..=ITEM).contains(&len) || len > EXPANDED - total {
             return Err(invalid());
@@ -117,6 +131,14 @@ pub(super) fn load(next: impl FnMut(u64, &mut [u8]) -> io::Result<usize>) -> io:
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn select_only_at_the_first_distinct_path() {
+        assert_eq!(NAMES.lines().count(), 20);
+        assert_eq!(STATIC.lines().count(), 6);
+        assert!(NAMES.lines().take(2).eq(STATIC.lines().take(2)));
+        assert_ne!(NAMES.lines().nth(2), STATIC.lines().nth(2));
+    }
+
     #[test]
     fn workers_never_load_invalid_or_trailing_paths() {
         let mut record = [0; 512];
@@ -159,14 +181,18 @@ mod tests {
             Ok(n)
         })
         .unwrap();
-        assert_eq!(NAMES.lines().count(), 20);
+        let names = if root.file("/lib/x86_64-linux-gnu/libnode.so.115").is_ok() {
+            NAMES
+        } else {
+            STATIC
+        };
         let entry = root.file("/home/v8").unwrap();
         let image = crate::image::Image::parse(&entry).unwrap();
         assert_eq!(
             image.interpreter.as_deref(),
             Some("/lib64/ld-linux-x86-64.so.2")
         );
-        for path in NAMES.lines() {
+        for path in names.lines() {
             assert!(root.file(&format!("/{path}")).unwrap().len() > 64);
         }
         for path in ["/debug.trace", "/test.args"] {

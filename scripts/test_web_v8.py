@@ -1,10 +1,20 @@
 """The V8 proof needs a real worker and a real page transition."""
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
 import unittest
 
 from web_v8 import COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, evidence, timings
 
 
 class V8Tab(unittest.TestCase):
+    def test_stop_ends_polling_before_the_page_timeout(self):
+        wait_for = runpy.run_path(str(Path(__file__).with_name("qemu-web.py")))["wait_for"]
+        server = SimpleNamespace(seen=[ROUTE], v8=True)
+        serial = SimpleNamespace(read_text=lambda **_: FAILED + " exit=125")
+        with self.assertRaisesRegex(RuntimeError, "V8 worker stopped"):
+            wait_for(server, FIRST, serial, timeout=1)
+
     def test_reject_fallback_or_interrupted_process(self):
         seen = [ROUTE, "/vue.js", "/counter.js", FIRST, SECOND]
         log = "\n".join(("UEFI entry reached", PINNED, STARTED, COMMITTED))

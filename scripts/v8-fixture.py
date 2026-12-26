@@ -62,9 +62,9 @@ def dependencies(path):
     return names
 
 
-def libraries(binary, folder):
+def libraries(binary, folder, expected=None):
     pending = set(dependencies(binary))
-    if ENGINE not in pending:
+    if expected is None and ENGINE not in pending:
         raise ValueError("expected a direct V8 library dependency")
     pending.add(LOADER)
     found = {}
@@ -77,6 +77,8 @@ def libraries(binary, folder):
             raise ValueError("invalid or excessive set of guest libraries")
         found[name] = source
         pending.update(dependencies(source))
+    if expected is not None and expected != found.keys():
+        raise ValueError("unapproved worker dependency set")
     return found
 
 
@@ -159,17 +161,28 @@ def pack(output, binary, closure, trace=False, worker=False):
                     tar.addfile(item, data)
 
 
-def archive(output, cache, trace=False, vue=None, worker=False):
+def archive(output, cache, trace=False, vue=None, worker=False, static=False):
+    if static and not worker:
+        raise ValueError("V8 15.8 is only available for a private worker")
     if worker and (trace or vue is not None):
         raise ValueError("a V8 worker cannot contain test inputs")
     cache.mkdir(parents=True, exist_ok=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory).resolve()
-        for entry in catalog().values():
+        packages = catalog()
+        if static:
+            from v8_static import DEBIAN, SO, compile_worker
+            packages = {k: packages[k] for k in DEBIAN}
+        for entry in packages.values():
             source = DOWNLOAD(cache, *entry)
             subprocess.run(["dpkg-deb", "--extract", source, root], check=True)
-        binary, closure = compile_probe(root, vue, worker)
+        if static:
+            image = compile_worker(root, cache, DOWNLOAD, FIXTURES, dom_header())
+            binary = image.read_bytes()
+            closure = libraries(image, root / "usr/lib/x86_64-linux-gnu", SO)
+        else:
+            binary, closure = compile_probe(root, vue, worker)
         with output.open("wb") as dest:
             pack(dest, binary, closure, trace, worker)
         kind = "worker" if worker else "probe"
@@ -183,10 +196,14 @@ def main():
     parser.add_argument("--trace", action="store_true")
     parser.add_argument("--vue", type=Path, metavar="vue.global.js",
                         help="include the browser DOM and the pinned Vue 3.5.13 app")
-    parser.add_argument("--worker", action="store_true",
+    version = parser.add_mutually_exclusive_group()
+    version.add_argument("--worker-15", action="store_true",
+                         help="build the private V8 15.8 worker with the static engine archive")
+    version.add_argument("--worker", action="store_true",
                         help="build the private browser worker without any probe entry or Vue")
     args = parser.parse_args()
-    archive(args.output, args.cache, args.trace, args.vue, args.worker)
+    archive(args.output, args.cache, args.trace, args.vue, args.worker or args.worker_15,
+            static=args.worker_15)
 
 
 if __name__ == "__main__":

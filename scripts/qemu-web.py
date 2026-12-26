@@ -341,6 +341,8 @@ def wait_for(server, path, serial, timeout=100, *, count=1):
         log = serial.read_text(errors="replace")
         if "PANIC" in log or log.count("UEFI entry reached") > 1:
             raise RuntimeError(f"guest failed while waiting for {path}")
+        if getattr(server, "v8", False) and "desktop: v8 worker stopped" in log:
+            raise RuntimeError("V8 worker stopped before the expected page update")
         time.sleep(0.20)
     raise TimeoutError(f"missing {path}, actual requests {server.seen!r}")
 

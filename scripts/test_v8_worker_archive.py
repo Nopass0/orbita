@@ -9,6 +9,7 @@ import zlib
 
 BASE = Path(__file__).resolve().parents[1]
 MEMBERS = (BASE / "apps/elf/src/runtime/v8/server.paths").read_text().splitlines()
+STATIC = (BASE / "apps/elf/src/runtime/v8/server-15.paths").read_text().splitlines()
 read_worker = runpy.run_path(str(BASE / "scripts/check-v8-worker.py"))["read_worker"]
 
 
@@ -32,7 +33,7 @@ def fixture(names=MEMBERS, *, link=False, image_type=3):
 class WorkerArchive(unittest.TestCase):
     def reject(self, data):
         with self.assertRaises((ValueError, zlib.error)):
-            read_worker(io.BytesIO(data), MEMBERS)
+            read_worker(io.BytesIO(data), MEMBERS, STATIC)
 
     def test_closed_program_and_library_set(self):
         read_worker(io.BytesIO(fixture()), MEMBERS)
@@ -43,6 +44,16 @@ class WorkerArchive(unittest.TestCase):
             self.reject(fixture(MEMBERS + [name]))
         self.reject(fixture(link=True))
         self.reject(fixture(image_type=2))
+
+    def test_static_worker_is_one_exact_layout(self):
+        self.assertEqual(STATIC[:2], MEMBERS[:2])
+        self.assertNotEqual(STATIC[2], MEMBERS[2])
+        for layout in (MEMBERS, STATIC):
+            read_worker(io.BytesIO(fixture(layout)), MEMBERS, STATIC)
+        for names in (STATIC[:-1], STATIC + [STATIC[-1]], STATIC + MEMBERS[6:],
+                      MEMBERS[:3] + STATIC[3:], STATIC[:3] + MEMBERS[3:],
+                      STATIC[:4] + [MEMBERS[8]] + STATIC[5:]):
+            self.reject(fixture(names))
 
     def test_corruption_padding_and_second_stream(self):
         packed = fixture()

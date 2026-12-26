@@ -1,0 +1,16 @@
+[package]
+name = "orb-temporal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+[lib]
+crate-type = ["staticlib"]
+[dependencies.temporal_capi]
+version = "=0.2.3"
+features = ["zoneinfo64"]
+[profile.release]
+panic = "abort"
+opt-level = "s"
+codegen-units = 4
+
+[workspace]

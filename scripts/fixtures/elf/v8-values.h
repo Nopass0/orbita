@@ -25,13 +25,18 @@ inline bool utf8(v8::Isolate *vm, Value value, size_t max, Bytes &out) {
     auto text = value.As<v8::String>();
     if (size_t(text->Length()) > max) return false;
     auto len = text->Utf8Length(vm);
-    if (len < 0 || size_t(len) > max) return false;
+    if (size_t(len) > max) return false;
     const size_t first = out.size();
     out.resize(first + len);
     if (!len) return true;
+#ifdef ORBITA_V8_STATIC
+    return text->WriteUtf8(vm, reinterpret_cast<char *>(out.data() + first), len,
+                           v8::String::WriteFlags::kReplaceInvalidUtf8) == len;
+#else
     return text->WriteUtf8(vm, reinterpret_cast<char *>(out.data() + first), len,
                            nullptr, v8::String::NO_NULL_TERMINATION |
                                     v8::String::REPLACE_INVALID_UTF8) == len;
+#endif
 }
 
 inline bool text(v8::Isolate *vm, const Byte *data, size_t len, Text &out) {
@@ -60,13 +65,13 @@ inline void string_bytes(Args args) {
     if (value->Length() > int(kBody)) return invalid(args);
     v8::String::Value units(vm, value);
     if (!*units && units.length()) return invalid(args);
-    for (int i = 0; i < units.length(); ++i) {
+    for (decltype(units.length()) i = 0; i < units.length(); ++i) {
         const auto unit = (*units)[i];
         if (unit < 0xd800 || unit > 0xdfff) continue;
         if (unit >= 0xdc00 || ++i >= units.length() || ((*units)[i] & 0xfc00) != 0xdc00)
             return invalid(args);
     }
-    args.GetReturnValue().Set(value->Utf8Length(vm));
+    args.GetReturnValue().Set(U32(value->Utf8Length(vm)));
 }
 
 inline void resolve_url(Args args) {

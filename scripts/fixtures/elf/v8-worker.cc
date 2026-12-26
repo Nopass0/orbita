@@ -60,6 +60,9 @@ class Page {
     Channel &link;
     v8::Global<v8::Object> bridge;
     v8::Global<v8::Function> dispatch, flush, finish;
+#ifdef ORBITA_V8_STATIC
+    v8::Global<v8::Function> parse;
+#endif
     v8::Global<v8::String> filename;
 
     bool bind(const char *name, v8::FunctionCallback callback) {
@@ -79,6 +82,14 @@ class Page {
         return true;
     }
     bool install() {
+#ifdef ORBITA_V8_STATIC
+        // Capture the intrinsic before any script can change the global.
+        Value object, fn;
+        if (!ctx->Global()->Get(ctx, v8::String::NewFromUtf8Literal(vm, "JSON")).ToLocal(&object)
+            || !object->IsObject() || !object.As<v8::Object>()->Get(ctx,
+                v8::String::NewFromUtf8Literal(vm, "parse")).ToLocal(&fn) || !fn->IsFunction()) return false;
+        parse.Reset(vm, fn.As<v8::Function>());
+#endif
         if (!bridge.IsEmpty() || !bind("__orbitaURL", resolve_url)
             || !bind("__orbitaBytes", string_bytes) || !bind("__orbitaStyle", query_style)
             || !bind("__orbitaRandom", entropy) || !bind("__orbitaCanvas", canvas)
@@ -106,11 +117,20 @@ class Page {
         }
         if (step.mode == 4) {
             Value json;
+#ifdef ORBITA_V8_STATIC
+            Value data = value;
+            if (!parse.Get(vm)->Call(ctx, v8::Undefined(vm), 1, &data).ToLocal(&json) || !json->IsArray()
+#else
             if (!v8::JSON::Parse(ctx, value).ToLocal(&json) || !json->IsArray()
+#endif
                 || dispatch.Get(vm)->Call(ctx, bridge.Get(vm), 1, &json).IsEmpty()) return false;
         } else {
             if (filename.IsEmpty()) return false;
+#ifdef ORBITA_V8_STATIC
+            v8::ScriptOrigin origin(filename.Get(vm));
+#else
             v8::ScriptOrigin origin(vm, filename.Get(vm));
+#endif
             v8::Local<v8::Script> script;
             const bool failed = !v8::Script::Compile(ctx, value, &origin).ToLocal(&script)
                 || script->Run(ctx).IsEmpty();
@@ -174,9 +194,19 @@ void serve(v8::Isolate *vm) {
 }
 } // namespace orbita
 
+#ifdef ORBITA_V8_STATIC
+extern "C" v8::Platform *v8__Platform__NewSingleThreadedDefaultPlatform(bool);
+extern "C" size_t v8__Isolate__CreateParams__SIZEOF();
+#endif
+
 int main() {
     v8::V8::SetFlagsFromString("--jitless --single-threaded --single-threaded-gc");
+#ifdef ORBITA_V8_STATIC
+    if (v8__Isolate__CreateParams__SIZEOF() != sizeof(v8::Isolate::CreateParams)) return 4;
+    std::unique_ptr<v8::Platform> platform(v8__Platform__NewSingleThreadedDefaultPlatform(false));
+#else
     auto platform = v8::platform::NewSingleThreadedDefaultPlatform();
+#endif
     v8::V8::InitializePlatform(platform.get());
     if (!v8::V8::Initialize()) return 1;
     orbita::Buffers buffers;

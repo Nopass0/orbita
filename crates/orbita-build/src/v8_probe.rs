@@ -9,6 +9,7 @@ use std::{
 
 const CHECK: &str = include_str!("../../../scripts/check-v8-worker.py");
 const MEMBERS: &str = include_str!("../../../apps/elf/src/runtime/v8/server.paths");
+const STATIC: &str = include_str!("../../../apps/elf/src/runtime/v8/server-15.paths");
 
 /// Reject files which change size while reading. Pass the same bytes to the
 /// archive validator and the FAT planner, so there is no reopen in between.
@@ -33,13 +34,14 @@ pub(super) fn archive(path: &Path) -> io::Result<Vec<u8>> {
         .map_err(io::Error::other)?
         .args(["-I", "-c", CHECK])
         .args(MEMBERS.lines())
+        .args(STATIC.lines())
         .stdin(Stdio::piped())
         .spawn()?;
     let sent = child.stdin.take().expect("piped stdin").write_all(&bytes);
     if !child.wait()?.success() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            "expected a trusted v8-fixture.py --worker archive",
+            "expected a trusted v8-fixture.py --worker or --worker-15 archive",
         ));
     }
     sent?;
