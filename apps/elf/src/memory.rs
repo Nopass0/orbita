@@ -31,6 +31,7 @@ struct Area {
     prot: u32,
     backed: bool,
     anonymous: bool,
+    noexec: bool,
     shared: Option<shared::Shared>,
 }
 
@@ -40,6 +41,7 @@ impl Area {
             && self.prot == next.prot
             && self.backed == next.backed
             && self.anonymous == next.anonymous
+            && self.noexec == next.noexec
             && self.shared == next.shared
     }
 }
@@ -258,11 +260,26 @@ impl Memory {
                 prot,
                 backed: prot != 0,
                 anonymous: false,
+                noexec: false,
                 shared: None,
             },
         );
         self.merge(index, index + 1);
         Ok(at)
+    }
+
+    /// Lock this freshly allocated non-executable mapping against later
+    /// mprotect upgrades. Splitting and forking preserve the restriction.
+    pub(crate) fn noexec(&mut self, at: u64, len: u64) -> Result<()> {
+        let end = extent(at, len)?;
+        self.checked(at, end - at, 0).map_err(|_| ENOMEM)?;
+        let first = self.split(at);
+        let last = self.split(end);
+        for area in &mut self.areas[first..last] {
+            area.noexec = true;
+        }
+        self.merge(first, last);
+        Ok(())
     }
 
     pub fn allocate(&mut self, len: u64, align: u64, prot: u32) -> Result<u64> {
@@ -388,8 +405,10 @@ impl Memory {
             .iter()
             .take_while(|area| area.lo < end)
             .any(|area| {
-                area.shared
-                    .is_some_and(|s| prot & !s.ceiling != 0 || (prot & 2 != 0 && !s.writable))
+                (area.noexec && prot & 4 != 0)
+                    || area.shared.is_some_and(|s| {
+                        prot & !s.ceiling != 0 || (prot & 2 != 0 && !s.writable)
+                    })
             })
         {
             return Err(13);

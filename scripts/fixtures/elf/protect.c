@@ -145,6 +145,28 @@ static int reopen_test(void) {
     return 0;
 }
 
+/* Linux ABI values are stable across musl versions. */
+static int memfd_test(void) {
+    enum { ADD = 1033, GET = 1034, FINAL = 1, SHRINK = 2, GROW = 4, WRITE = 8, EXEC = 32 };
+    int fd = syscall(SYS_memfd_create, "orbit-ipc", 11);
+    if (fd < 0 || !(fcntl(fd, F_GETFD) & FD_CLOEXEC) || fcntl(fd, GET) != EXEC) return 62;
+    int peer = dup(fd);
+    if (peer < 0 || ftruncate(fd, PAGE) || fcntl(fd, ADD, SHRINK | GROW)) return 63;
+    if (fcntl(peer, GET) != (EXEC | SHRINK | GROW)) return 64;
+    if (ftruncate(peer, PAGE + 1) != -1 || errno != EPERM ||
+        ftruncate(peer, PAGE - 1) != -1 || errno != EPERM) return 65;
+    volatile unsigned char *data = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                        MAP_SHARED, peer, 0);
+    if (data == MAP_FAILED || fcntl(fd, ADD, WRITE) != -1 || errno != EBUSY) return 66;
+    data[0] = 79;
+    if (munmap((void *)data, PAGE) || fcntl(fd, ADD, WRITE | FINAL)) return 67;
+    if (write(peer, "x", 1) != -1 || errno != EPERM) return 68;
+    unsigned char readback;
+    if (close(fd) || pread(peer, &readback, 1, 0) != 1 || readback != 79 || close(peer)) return 69;
+    puts("memfd shared bytes and seals verified");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "child")) return import_test();
     int flags = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -185,5 +207,6 @@ int main(int argc, char **argv) {
     int rc = alias_test();
     if (!rc) rc = sync_test();
     if (!rc) rc = allocate_test();
-    return rc ? rc : reopen_test();
+    if (!rc) rc = reopen_test();
+    return rc ? rc : memfd_test();
 }

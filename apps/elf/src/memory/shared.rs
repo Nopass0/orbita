@@ -17,6 +17,14 @@ pub(super) struct Shared {
 }
 
 impl Memory {
+    /// A read-only view of an O_RDWR file may still be promoted by
+    /// mprotect. Treat it as a writer for F_SEAL_WRITE as well.
+    pub(crate) fn shared_writable(&self, inode: u64) -> bool {
+        self.areas.iter().any(|area| {
+            area.shared.is_some_and(|s| s.inode == inode && s.writable && s.ceiling & 2 != 0)
+        })
+    }
+
     /// Validate a page range before visiting its writable shared file spans.
     /// Holes are valid for munmap and MAP_FIXED replacement only.
     pub(crate) fn writebacks(

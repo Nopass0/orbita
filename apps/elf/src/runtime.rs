@@ -254,6 +254,10 @@ impl<'a> Machine<'a> {
         } else {
             None
         };
+        let noexec = file.is_some() && self.is_memfd(fd as i32);
+        if noexec && rights & 4 != 0 {
+            return Err(1);
+        }
         let shared = if flags & 3 == 2 {
             None
         } else if file.is_some() {
@@ -292,6 +296,10 @@ impl<'a> Machine<'a> {
         }
         if initial != prot {
             self.vm.protect(at, len, prot)?;
+        }
+        if noexec && let Err(error) = self.vm.noexec(at, len) {
+            self.vm.release(at, len)?;
+            return Err(error);
         }
         if let Some((inode, writable)) = shared
             && let Err(error) = self.vm.share_with(

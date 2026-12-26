@@ -53,7 +53,7 @@ REQUIRED = {
     "memory": ["[app] mprotect transitions 2500 elapsed_us ",
                "[app] mprotect boundary and hole verified", "[app] shared mmap aliases and fork verified",
                "[app] shared mmap writeback verified", "[app] fallocate reserve and zero extension verified",
-               "[app] shared mmap remap after exec verified",
+               "[app] shared mmap remap after exec verified", "[app] memfd shared bytes and seals verified",
                "[app] elf: @offline exit=0"],
     "process-local": ["[app] truncate and zero regrowth ok", "[app] Unix listener accepted child 42",
                       "[app] SIGCHLD and waitpid status 7", "[app] PI futex ownership transferred",

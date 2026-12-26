@@ -12,6 +12,7 @@ use std::{
 
 mod audio;
 mod directory;
+mod memfd;
 mod namespace;
 pub(super) mod native;
 mod timestamps;
@@ -23,6 +24,7 @@ pub(super) struct Descriptor {
     directory: Option<directory::Cursor>,
     audio: Option<Rc<RefCell<audio::Output>>>,
     flags: Rc<Cell<u64>>,
+    memfd: Option<Rc<Cell<u64>>>,
     pub(super) cloexec: bool,
     pub(super) lock: Option<Rc<super::locks::Lease>>,
 }
@@ -35,6 +37,7 @@ impl Descriptor {
             flags: Rc::new(Cell::new(flags & !CLOEXEC)),
             cloexec: flags & CLOEXEC != 0,
             lock: None,
+            memfd: None,
             directory: None,
             audio: None,
         }
@@ -167,13 +170,21 @@ impl Machine<'_> {
     pub(super) fn shared_inode(&mut self, fd: i32, rights: u64) -> Result<(u64, bool)> {
         let desc = self.fd(fd)?;
         let flags = desc.status();
-        let writable = flags & 3 == 2;
+        let sealed = desc.sealed_for_writes();
+        if sealed && rights & 2 != 0 {
+            return Err(1);
+        }
+        let writable = flags & 3 == 2 && !sealed;
         if flags & 0x20_0000 != 0 || flags & 3 == 1 || rights & 2 != 0 && !writable {
             return Err(13);
         }
         let name = desc.current_path().into_owned();
         Ok((self.locks.inode(&name), writable))
     }
+    pub(super) fn is_memfd(&self, fd: i32) -> bool {
+        self.fds.get(&fd).is_some_and(|desc| desc.memfd.is_some())
+    }
+
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
         if self.fd(fd)?.audio.is_some() {
             return Err(9);
@@ -336,8 +347,10 @@ impl Machine<'_> {
                 return Err(9);
             }
             if f.path != "/dev/null" && !data.is_empty() {
-                let bytes =
-                    Rc::make_mut(self.fs.files.get_mut(f.current_path().as_ref()).ok_or(9)?);
+                if f.sealed_for_writes() {
+                    return Err(1);
+                }
+                let bytes = self.fs.files.get_mut(f.current_path().as_ref()).ok_or(9)?;
                 let start = pos.unwrap_or(if f.status() & 1024 != 0 {
                     bytes.len()
                 } else {
@@ -347,6 +360,10 @@ impl Machine<'_> {
                     .checked_add(data.len())
                     .filter(|n| *n <= 512 << 20)
                     .ok_or(27)?;
+                if end > bytes.len() && !f.resize_allowed(bytes.len(), end) {
+                    return Err(1);
+                }
+                let bytes = Rc::make_mut(bytes);
                 if bytes.len() < end {
                     bytes.try_reserve(end - bytes.len()).map_err(|_| 12)?;
                     bytes.resize(end, 0);
@@ -470,6 +487,7 @@ impl Machine<'_> {
     pub(super) fn files(&mut self, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<u64> {
         let fd = a as i32;
         match n {
+            319 => self.memfd_create(a, b),
             0 => self.read(fd, b, c, None),
             1 => self.write(fd, b, c, None),
             2 => self.open(CWD, a, b, c),
@@ -540,6 +558,7 @@ impl Machine<'_> {
             292 if b as i32 == fd || c & !CLOEXEC != 0 => Err(22),
             292 => self.duplicate_fd(fd, Some(b as i32), 0, c != 0),
             72 => match b {
+                1033 | 1034 => self.memfd_seals(fd, b, c),
                 0 | 1030 => self.duplicate_fd(fd, None, c as i32, b == 1030),
                 1 => Ok(self.fd(fd)?.cloexec as u64),
                 2 => {
@@ -600,6 +619,10 @@ impl Machine<'_> {
                 }
                 let key = desc.current_path().into_owned();
                 let end = c.checked_add(d).filter(|&end| end <= 512 << 20).ok_or(27)? as usize;
+                let old = self.fs.files.get(&key).ok_or(19)?.len();
+                if desc.sealed_for_writes() || (end > old && !desc.resize_allowed(old, end)) {
+                    return Err(1);
+                }
                 let file = self.fs.files.get_mut(&key).ok_or(19)?;
                 if end <= file.len() {
                     return Ok(0);
@@ -633,8 +656,14 @@ impl Machine<'_> {
                 if self.fs.dirs.contains(&key) {
                     return Err(21);
                 }
-                let bytes = Rc::make_mut(self.fs.files.get_mut(&key).ok_or(2)?);
                 let size = b as usize;
+                if n == 77 {
+                    let old = self.fs.files.get(&key).ok_or(2)?.len();
+                    if !self.fd(fd)?.resize_allowed(old, size) {
+                        return Err(1);
+                    }
+                }
+                let bytes = Rc::make_mut(self.fs.files.get_mut(&key).ok_or(2)?);
                 if size > bytes.len() {
                     bytes.try_reserve(size - bytes.len()).map_err(|_| 12)?;
                 }
@@ -771,6 +800,7 @@ impl Machine<'_> {
             90 | 91 | 268 => {
                 let (path, mode) = match n {
                     90 => (self.key(CWD, &self.vm.string(a)?)?, b),
+                    91 if self.is_memfd(fd) && b & 0o111 != 0 => return Err(1),
                     91 => (self.fd(fd)?.current_path().into_owned(), b),
                     _ => (self.key(fd, &self.vm.string(b)?)?, c),
                 };

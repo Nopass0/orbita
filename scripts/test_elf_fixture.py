@@ -60,7 +60,7 @@ class PortableFixture(unittest.TestCase):
         good = "\n".join(marks).replace("elapsed_us \n", "elapsed_us 1\n")
         runner["verify"]("memory", good)
         for result in ("shared mmap remap after exec verified", "shared mmap aliases and fork verified",
-                       "fallocate reserve and zero extension verified"):
+                       "fallocate reserve and zero extension verified", "memfd shared bytes and seals verified"):
             with self.assertRaises(ValueError):
                 runner["verify"]("memory", good.replace(result, ""))
 

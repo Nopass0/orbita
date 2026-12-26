@@ -61,6 +61,17 @@ impl Registry {
         })
     }
 
+    /// Allocate a fresh, unnameable key with no directory entry.
+    pub(super) fn anonymous(&mut self) -> (String, Rc<Lease>) {
+        self.next += 1;
+        let key = format!("\0{}", self.next);
+        self.inodes.insert(key.clone(), self.next);
+        self.retired.push(key.clone());
+        let lease = self.open(&key);
+        lease.state.borrow_mut().moved = Some(key.clone());
+        (key, lease)
+    }
+
     pub(super) fn inode(&mut self, path: &str) -> u64 {
         if let Some(&inode) = self.inodes.get(path) {
             return inode;
