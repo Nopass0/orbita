@@ -252,6 +252,12 @@ pub enum DebugUsb {
 
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// AP-safe monotonic microseconds for instrumented script workers only.
+    #[cfg(feature = "web-timing")]
+    fn web_script_clock(&self) -> Option<fn() -> u64> { None }
+    /// Worker calls and elapsed guest time by fixed phases. No URLs or JS.
+    #[cfg(feature = "web-timing")]
+    fn web_script_cost(&self, _document: u64, _calls: [u32; 8], _us: [u64; 8]) {}
     /// End of the first script batch in an explicitly instrumented guest.
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]

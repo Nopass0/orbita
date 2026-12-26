@@ -1,6 +1,15 @@
 //! End to end tests through the real script realm, worker and page renderer.
 use super::*;
 
+fn scanout(ui: &mut Ui, width: u32) -> Vec<u32> {
+    ui.p.end_frame();
+    let (frame, atlas) = ui.p.frame_and_atlas();
+    let mut sw = crate::gfx::soft::SoftRenderer::new(width, 750);
+    let mut pixels = vec![0u32; (width * 750) as usize];
+    sw.render(frame, atlas, &mut pixels, width as usize);
+    pixels
+}
+
 fn present(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32) {
     frame(t, sys, ui, width, None, false);
     drain(t, sys);
@@ -50,11 +59,25 @@ fn static_rgba_roundtrip_and_event_repaint_reach_the_same_dom_surface() {
         (canvas.w - 240.).abs() < 1. && (canvas.h - 120.).abs() < 1.,
         "{canvas:?}"
     );
+    let center = canvas.center();
+    let sample = (center.y as usize) * 390 + center.x as usize;
+    let painted = scanout(&mut ui, 390);
+    // The compositor's nested opacity and interpolation round to whole
+    // channels. The script itself checks the exact unmixed RGBA bytes.
+    let [_, r, g, b] = painted[sample].to_be_bytes();
+    assert!(
+        r.abs_diff(36) <= 3 && g.abs_diff(104) <= 3 && b.abs_diff(188) <= 3,
+        "a live frame must reach the compositor"
+    );
     let edit = button(&t, &ui, "edit");
     click(&mut t, &mut sys, &mut ui, 390, edit.center());
     present(&mut t, &mut sys, &mut ui, 390);
     assert_eq!(t.document.title, "Red");
     assert!(!t.resources.canvases[&key].image.1.is_opaque());
+    let cleared = scanout(&mut ui, 390);
+    assert_ne!(cleared[sample], painted[sample]);
+    // The unfilled area must expose the page beneath the transparent image.
+    assert_eq!(cleared[sample], cleared[sample + 150]);
 }
 
 #[test]

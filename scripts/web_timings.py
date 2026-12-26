@@ -147,12 +147,31 @@ def overlap(good, begin="start_us"):
                 parallel_ms=parallel/1000, css_js_ms=mixed/1000)
 
 
+SCRIPT_PHASES = ("instantiate", "bootstrap", "document", "classic",
+                 "module", "ready", "flush", "decode")
+SCRIPT_COST = re.compile(r"web-online: js-cost (\d+)((?: \d+){16})(?=\r?$)", re.M)
+
+
+def script_profiles(log):
+    """Report time on the worker separately from scheduling and network waits."""
+    results = []
+    for document, samples in SCRIPT_COST.findall(log):
+        values = [int(x) for x in samples.split()]
+        split = len(SCRIPT_PHASES)
+        calls, costs = values[:split], values[split:]
+        folded = {label: dict(calls=count, worker_ms=us/1000)
+                  for label, count, us in zip(SCRIPT_PHASES, calls, costs)}
+        results.append(dict(document=int(document), worker_ms=sum(costs)/1000, phases=folded))
+    return results
+
+
 def summary(log):
     rows = timings(log)
     good = [r for r in rows.values() if 200 <= r.get("status", 0) < 300 and "error" not in r]
     failed = sum("error" in r or r.get("status", 0) >= 400 for r in rows.values())
     return {
         "observed": len(rows),
+        "script_costs": script_profiles(log),
         "success": len(good),
         "failed": failed,
         "unclassified": len(rows) - len(good) - failed,

@@ -673,6 +673,22 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-online-trace")]
+    fn web_script_clock(&self) -> Option<fn() -> u64> {
+        Some(|| (now_s() * 1_000_000.) as u64)
+    }
+
+    #[cfg(feature = "web-online-trace")]
+    fn web_script_cost(&self, document: u64, calls: [u32; 8], us: [u64; 8]) {
+        // Serial output belongs to the GUI thread, after script completion.
+        let [a, b, c, d, e, f, g, h] = calls;
+        let [i, j, k, l, m, n, o, p] = us;
+        orbita_std::println!(
+            "web-online: js-cost {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
     fn web_scripts(&self, document: u64, finished: bool, errors: u32) {
         let us = (now_s() * 1_000_000.) as u64;
         let status = if finished { "published" } else { "failed" };

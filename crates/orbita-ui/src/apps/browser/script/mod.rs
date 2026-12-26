@@ -60,6 +60,8 @@ pub(super) enum Fetch {
 }
 
 pub(super) struct Change {
+    #[cfg(feature = "web-timing")]
+    cost: engine::ScriptCost,
     notes: Vec<(u8, String)>,
     writes: Vec<storage::Edit>,
     pub canvases: Vec<(u32, super::resources::Picture)>,
@@ -288,6 +290,8 @@ impl Page<'_> {
 
 #[derive(Default)]
 pub(super) struct Session {
+    #[cfg(feature = "web-timing")]
+    pub(super) initial_cost: engine::ScriptCost,
     pub console: console::Console,
     pub alert: Option<String>,
     pub recording: Option<Box<Recording>>,
@@ -484,6 +488,11 @@ impl Session {
             .saturating_mul(1000)
             .saturating_sub(self.now);
         let mut batch = Batch::default();
+        #[cfg(feature = "web-timing")]
+        {
+            self.initial_cost = Default::default();
+            batch.cost.clock = sys.web_script_clock();
+        }
         let base = p.doc.tree.base(url);
         batch.maps.collect(&p.doc.tree, &base);
         batch.boot();
@@ -828,12 +837,20 @@ impl Session {
                 Ok(Poll::Pending)
             }
             State::Active(realm) => {
+                #[cfg(feature = "web-timing")]
+                if self.initial {
+                    self.initial_cost = realm.cost();
+                }
                 let mut work = realm.resume(self.offset.saturating_add(self.now));
                 work.prefetch(sys);
                 self.work = Some(work);
                 Ok(Poll::Pending)
             }
             State::Complete(realm, mut change) => {
+                #[cfg(feature = "web-timing")]
+                if self.initial {
+                    self.initial_cost = change.cost;
+                }
                 if let Some(rows) = change.splice.take() {
                     change.tree = Some(p.doc.tree.splice(&rows).map_err(|_| Fault::Message)?);
                 }

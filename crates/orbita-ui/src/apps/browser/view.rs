@@ -1,6 +1,7 @@
 //! Native browser chrome and reader. All filesystem and network operations
 //! require an explicit navigation, settings change or save action.
 
+mod failure;
 mod network;
 
 pub(super) fn download_error(reason: &str, l: orbita_abi::appearance::Language) -> &'static str {
@@ -420,6 +421,18 @@ impl Tab {
             return;
         }
         if let Some(error) = &self.problem {
+            if let Some(failure) = failure::Failure::from(error, self.url(), lang) {
+                if failure.draw(
+                    ui,
+                    pane,
+                    scope,
+                    &mut self.failure_details,
+                    self.resources.network.document_elapsed(),
+                ) {
+                    self.load(cx.sys);
+                }
+                return;
+            }
             let details = match error {
                 Problem::Transport(reason) => network::explain(reason, lang),
                 _ => None,

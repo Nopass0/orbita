@@ -91,28 +91,15 @@ fn media_type(header: &str) -> String {
     }
 }
 
-// A transport message can include an arbitrary path or server text. Only
-// stable categories may enter a local log, including on synchronous failure.
-fn category(reason: &str) -> &'static str {
-    use orbita_web::network::*;
-    match reason {
-        NO_ADAPTER => "NO_ADAPTER",
-        NO_ROUTE | LINK_DOWN => "OFFLINE",
-        NO_V6 => "IPv6",
-        NO_DNS => "NO_DNS",
-        NO_REPLY | DNS_TIMEOUT | STREAM_TIMEOUT => "DNS_TIMEOUT",
-        NAME_MISSING => "DNS_NXDOMAIN",
-        NO_ADDRESS | BAD_ANSWER | DNS_BUSY | BAD_STREAM | NO_REQUEST | ALIAS_LIMIT => "DNS",
-        "Для HTTPS нужен источник случайных данных" => "TLS_RANDOM",
-        "Для HTTPS нужны часы с датой UTC" => "TLS_CLOCK",
-        s if s.contains("сертификат") => "TLS_CERTIFICATE",
-        s if s.contains("TLS") => "TLS",
-        s if s.contains("CORS") => "CORS",
-        _ => "NETWORK",
-    }
-}
-
 impl Network {
+    pub(in crate::apps::browser) fn document_elapsed(&self) -> Option<u32> {
+        self.rows
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == "Doc")?
+            .elapsed
+    }
+
     pub fn clear(&mut self) {
         self.rows.clear();
         self.revision = self.revision.wrapping_add(1);
@@ -163,7 +150,9 @@ impl Network {
                 entry.length = *wire_length;
                 entry.range = *content_range;
             }
-            Reply::Failed(reason) => entry.failure = Some(category(reason)),
+            Reply::Failed(reason) => {
+                entry.failure = Some(super::super::transport::category(reason))
+            }
             Reply::Blocked => entry.failure = Some("BLOCKED"),
         }
         if self.rows.len() >= ROWS {
@@ -178,6 +167,45 @@ impl Network {
 mod tests {
     use super::*;
     use alloc::vec;
+    #[test]
+    fn failed_connect_is_a_transport_failure_even_when_its_proxy_reports_403() {
+        let mut network = Network::default();
+        let uri = "https://example.test/?private=token";
+        network.record(
+            uri,
+            "Doc",
+            "GET",
+            Reply::Failed("Прокси запретил соединение с сайтом"),
+            (1000, 1125),
+        );
+        assert_eq!(network.document_elapsed(), Some(125));
+        let req = &network.rows[0];
+        assert_eq!(req.status, 0);
+        assert_eq!(req.failure, Some("PROXY_CONNECT_403"));
+        assert!(req.line().contains("ERROR PROXY_CONNECT_403"));
+        assert!(!req.line().contains("HTTP 403"));
+        assert!(!req.line().contains("private"));
+        network.record(
+            uri,
+            "Doc",
+            "GET",
+            Reply::Response(&HttpProgress::Complete {
+                status: 403,
+                url: uri.into(),
+                content_type: "text/html".into(),
+                body: vec![],
+                wire_length: None,
+                content_range: None,
+            }),
+            (1145, 1241),
+        );
+        let response = &network.rows[1];
+        assert!(response.line().contains("HTTP 403"));
+        assert_eq!(response.failure, None);
+        assert_eq!(network.document_elapsed(), Some(96));
+        assert!(!response.line().contains("PROXY"));
+    }
+
     #[test]
     fn recent_transfers_discard_fragments_form_values_and_paths() {
         let mut network = Network::default();

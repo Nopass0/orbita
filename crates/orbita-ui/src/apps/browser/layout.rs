@@ -514,7 +514,7 @@ impl Layout {
                             let frame = photo.frame(cx.ui);
                             cx.ui
                                 .p
-                                .bitmap_card(dest, radius, crate::Color::TRANSPARENT, || {
+                                .bitmap_card(dest, radius, t.surface_raised, || {
                                     Some(frame)
                                 });
                         }

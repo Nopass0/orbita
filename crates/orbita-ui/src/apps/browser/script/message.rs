@@ -476,6 +476,8 @@ impl Change {
         };
         Ok(Self {
             notes,
+            #[cfg(feature = "web-timing")]
+            cost: Default::default(),
             canvases: Vec::new(),
             scripts,
             source,

@@ -184,6 +184,12 @@ fn details(
         return;
     }
     let mut fields = Vec::with_capacity(9);
+    if let Some(phase) = req
+        .failure
+        .and_then(|code| super::super::transport::phase(code, l))
+    {
+        fields.push((l.text("Этап", "Stage"), String::from(phase)));
+    }
     fields.push(("URL", req.url.clone()));
     if let Some(to) = &req.target {
         fields.push((l.text("Итоговый адрес", "Final URL"), to.clone()));

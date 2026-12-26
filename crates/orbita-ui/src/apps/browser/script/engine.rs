@@ -43,8 +43,31 @@ struct Step {
     page: bool,
     source: u16,
 }
+/// Only the initial batch gets a clock. Measure each worker call on the
+/// CPU that ran it. Waiting between polls and imports is deliberately out.
+#[cfg(feature = "web-timing")]
+#[derive(Default, Clone, Copy)]
+pub(in crate::apps::browser) struct ScriptCost {
+    pub clock: Option<fn() -> u64>,
+    pub calls: [u32; 8],
+    pub us: [u64; 8],
+}
+#[cfg(feature = "web-timing")]
+impl ScriptCost {
+    fn begin(&self) -> u64 {
+        self.clock.map_or(0, |clock| clock())
+    }
+    fn end(&mut self, phase: usize, start: u64) {
+        if let Some(clock) = self.clock {
+            self.us[phase] = self.us[phase].saturating_add(clock().saturating_sub(start));
+            self.calls[phase] = self.calls[phase].saturating_add(1);
+        }
+    }
+}
 #[derive(Default)]
 pub(super) struct Batch {
+    #[cfg(feature = "web-timing")]
+    pub(super) cost: ScriptCost,
     pub debugger: Option<alloc::sync::Arc<orbita_js::Debugger>>,
     pub maps: super::imports::Maps,
     queue: VecDeque<Step>,
@@ -55,6 +78,15 @@ pub(super) struct Batch {
     messages: alloc::vec::Vec<String>,
 }
 impl Batch {
+    fn instantiate(&mut self, seed: [u8; SEED_BYTES]) -> Result<Realm, Error> {
+        #[cfg(feature = "web-timing")]
+        let started = self.cost.begin();
+        let built = Realm::new(seed);
+        #[cfg(feature = "web-timing")]
+        self.cost.end(0, started);
+        built
+    }
+
     // Retain short dispatches for tiny pages and fresh user input. A
     // busy UI or a file/image decoder must never inherit the larger burst.
     // A long script on an idle dedicated CPU can run up to six ordinary
@@ -177,13 +209,17 @@ impl Engine {
             batch: Batch::default(),
         })
     }
+    #[cfg(feature = "web-timing")]
+    pub(super) fn cost(&self) -> ScriptCost {
+        self.batch.cost
+    }
     pub fn launch(
         lease: Lease,
         seed: [u8; SEED_BYTES],
         mut batch: Batch,
         epoch: u64,
     ) -> Work<State> {
-        Work::script(move |worker| match Realm::new(seed) {
+        Work::script(move |worker| match batch.instantiate(seed) {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
                 realm: realm
@@ -221,6 +257,20 @@ impl Engine {
             if self.batch.slices > MAX_BATCH + initial + self.batch.import_slices {
                 return State::Failed(Fault::Timeout);
             }
+            #[cfg(feature = "web-timing")]
+            let phase = match self.batch.queue.front() {
+                None => 6,
+                Some(step) => match step.mode {
+                    Mode::Browser => 1,
+                    Mode::Message if step.code == "[2]" => 5,
+                    Mode::Message | Mode::Base => 2,
+                    Mode::Script => 3,
+                    Mode::Module => 4,
+                    Mode::Value => 6,
+                },
+            };
+            #[cfg(feature = "web-timing")]
+            let started = self.batch.cost.begin();
             let p = if self.realm.suspended() {
                 self.realm.resume(epoch)
             } else if let Some(s) = self.batch.queue.front() {
@@ -228,6 +278,8 @@ impl Engine {
             } else {
                 self.realm.start("__orbita.flush()", Mode::Value, epoch)
             };
+            #[cfg(feature = "web-timing")]
+            self.batch.cost.end(phase, started);
             let Poll::Ready(result) = p else {
                 if let Some(point) = self.realm.paused_at() {
                     return State::Statement(self, point);
@@ -241,6 +293,8 @@ impl Engine {
             let step = self.batch.queue.pop_front();
             match result {
                 Ok(value) if step.is_none() => {
+                    #[cfg(feature = "web-timing")]
+                    let started = self.batch.cost.begin();
                     let mut change = match Change::decode(&value) {
                         Ok(v) => v,
                         Err(e) => return State::Failed(e),
@@ -254,6 +308,11 @@ impl Engine {
                     change.errors = change.errors.saturating_add(self.batch.exceptions);
                     for message in self.batch.messages.drain(..) {
                         change.notes.push((4, message));
+                    }
+                    #[cfg(feature = "web-timing")]
+                    {
+                        self.batch.cost.end(7, started);
+                        change.cost = self.batch.cost;
                     }
                     self.batch = Batch::default();
                     return State::Complete(self, change);

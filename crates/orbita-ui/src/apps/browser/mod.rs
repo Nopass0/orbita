@@ -30,6 +30,7 @@ mod resources;
 mod script;
 mod suggest;
 mod tabs;
+mod transport;
 mod webview;
 mod worker;
 pub use tabs::BrowserApp;
@@ -162,6 +163,7 @@ struct Tab {
     redirects: u8,
     retune: Option<profile::Preferences>,
     problem: Option<Problem>,
+    failure_details: bool,
     find: Option<Find>,
     language: Language,
     device: client::Device,
@@ -229,6 +231,7 @@ impl Tab {
             redirects: 0,
             retune: None,
             problem: None,
+            failure_details: false,
             find: None,
             language: Language::Russian,
             device: client::Device::default(),
@@ -322,6 +325,7 @@ impl Tab {
         self.panel = Panel::Page;
         self.find = None;
         self.problem = None;
+        self.failure_details = false;
         self.source = None;
         self.document = Document::default();
         self.layout = Layout::default();
@@ -686,7 +690,15 @@ impl Tab {
         let polled = self.session.poll(sys, &mut self.resources, page);
         #[cfg(feature = "web-timing")]
         if starting && !self.session.starting() && self.session.paused_at().is_none() {
-            sys.web_scripts(self.epoch, self.session.fault.is_none(), self.session.errors);
+            sys.web_scripts(
+                self.epoch,
+                self.session.fault.is_none(),
+                self.session.errors,
+            );
+            let cost = self.session.initial_cost;
+            if cost.clock.is_some() {
+                sys.web_script_cost(self.epoch, cost.calls, cost.us);
+            }
         }
         match polled {
             core::task::Poll::Pending => true,

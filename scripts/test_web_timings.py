@@ -5,6 +5,15 @@ from web_timings import summary
 
 
 class SpeedTests(TestCase):
+    def test_worker_cost_separates_user_script_load_and_dom_publication(self):
+        profiles = summary("web-online: js-cost 7 1 2 3 4 5 6 7 8 1000 2000 3000 4000 "
+                           "5000 6000 7000 8000\r\nweb-online: js-cost 8 1 2\n")["script_costs"]
+        self.assertEqual(len(profiles), 1)
+        self.assertEqual(profiles[0]["worker_ms"], 36)
+        self.assertEqual(profiles[0]["document"], 7)
+        self.assertEqual(profiles[0]["phases"]["ready"], dict(worker_ms=6, calls=6))
+        self.assertEqual(profiles[0]["phases"]["flush"], dict(worker_ms=7, calls=7))
+
     def test_parallel_requests_do_not_imply_concurrent_body_delivery(self):
         report = summary("""web-online: timing 1 start 1000 0
 web-online: timing 1 first_body 2000 0

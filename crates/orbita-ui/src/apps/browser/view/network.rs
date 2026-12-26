@@ -59,7 +59,68 @@ pub(super) fn explain(reason: &str, lang: Language) -> Option<Details> {
             ),
             Icon::IGlobe,
         ),
-        _ => return None,
+        _ => match super::super::transport::category(reason) {
+            "PROXY_CONNECT_403" => (
+                lang.text("Прокси запретил доступ", "Access denied by proxy"),
+                lang.text(
+                    "Запрос не дошёл до сайта",
+                    "The request did not reach the site",
+                ),
+                Icon::IShield,
+            ),
+            "PROXY_CONNECT_407" => (
+                lang.text("Войдите на прокси", "Proxy sign-in required"),
+                lang.text("Прокси требует авторизацию", "The proxy requires sign-in"),
+                Icon::ILock,
+            ),
+            "PROXY_CONNECT" => (
+                lang.text("Ошибка прокси", "Proxy connection failed"),
+                lang.text("Проверьте настройки прокси", "Check the proxy settings"),
+                Icon::IWifi,
+            ),
+            "TEST_PROFILE" => (
+                lang.text("Сайт вне профиля", "Outside the test profile"),
+                lang.text(
+                    "Домен не включён в эту сборку",
+                    "This build excludes the domain",
+                ),
+                Icon::IShield,
+            ),
+            "HTTP_TIMEOUT" => (
+                lang.text("Нет ответа вовремя", "Request timed out"),
+                lang.text("Проверьте сеть и повторите", "Check the network and retry"),
+                Icon::IClock,
+            ),
+            "TCP_CLOSED" => (
+                lang.text("Соединение закрыто", "Connection closed"),
+                lang.text(
+                    "Сервер закрыл соединение TCP",
+                    "The server closed the connection",
+                ),
+                Icon::IWifi,
+            ),
+            "TLS_RANDOM" => (
+                lang.text("TLS пока недоступен", "TLS is not ready"),
+                lang.text("Нужны случайные данные", "Random data is unavailable"),
+                Icon::ILock,
+            ),
+            "TLS_CLOCK" => (
+                lang.text("Для TLS нужны часы", "TLS requires a clock"),
+                lang.text("Проверьте дату и время", "Check the date and time"),
+                Icon::IClock,
+            ),
+            "TLS_CERTIFICATE" => (
+                lang.text("Ошибка сертификата", "Certificate error"),
+                lang.text("Проверьте адрес и дату", "Check the address and date"),
+                Icon::IShield,
+            ),
+            "TLS" => (
+                lang.text("Ошибка защиты TLS", "TLS connection failed"),
+                lang.text("Нет защищённого соединения", "Secure connection failed"),
+                Icon::ILock,
+            ),
+            _ => return None,
+        },
     };
     Some(Details { title, hint, icon })
 }
@@ -77,7 +138,11 @@ mod tests {
             assert_ne!(title(NO_ADAPTER), title(NO_DNS));
             assert_ne!(title(NO_REPLY), title(NAME_MISSING));
             assert_ne!(title(NO_V6), title(NO_ADDRESS));
-            assert!(explain("TLS", lang).is_none());
+            assert!(explain("untrusted response", lang).is_none());
+            assert_ne!(
+                title("Прокси запретил соединение с сайтом"),
+                title(DNS_TIMEOUT)
+            );
             for issue in [
                 NO_ADAPTER,
                 LINK_DOWN,
@@ -94,6 +159,16 @@ mod tests {
                 BAD_STREAM,
                 NO_REQUEST,
                 ALIAS_LIMIT,
+                "Прокси запретил соединение с сайтом",
+                "Прокси требует входа",
+                "Некорректный ответ HTTPS-прокси",
+                "Сайт не входит в профиль сетевого теста",
+                "Истекло время ожидания HTTP",
+                "Сервер закрыл соединение TCP",
+                "Для HTTPS нужен источник случайных данных",
+                "Для HTTPS нужны часы с датой UTC",
+                "Не удалось проверить сертификат сервера",
+                "Некорректное сообщение TLS",
             ] {
                 let info = explain(issue, lang).unwrap();
                 assert!(
