@@ -500,6 +500,26 @@ flowchart LR
 `--wizard-legend-width` от 108 до 200 px. Настройки переходов и режим
 уменьшенного движения применяются и здесь.
 
+### Проверка браузера для Windows
+
+Отдельный [сценарий CI](../.github/workflows/windows-browser.yml) проверяет
+пакет Windows по [манифесту WinGet](https://github.com/microsoft/winget-pkgs/blob/master/manifests/y/Yandex/Browser/26.12.1.2556/Yandex.Browser.installer.yaml).
+Запустить ту же проверку с локальной копией можно так
+
+```sh
+cargo build --locked -p orbita-compat --example windows_package
+python3 -B scripts/windows-browser.py --checker target/debug/examples/windows_package --file Yandex.exe
+```
+
+Без `--file` скрипт скачает эту версию у издателя во временный каталог.
+Проверка SHA-256 предшествует разбору. Данные EXE передаются обработчику
+Orbita. В журнал попадают тип файла, требования к памяти, число и имена
+импортов, стадия остановки либо код выхода. Внешние DLL не загружаются.
+`known` показывает число распознанных имён в обычной таблице импортов.
+Отложенные импорты и TLS (локальное хранилище потока) отмечаются отдельно.
+Испытание установщика и запуск установленного браузера — разные этапы.
+Прохождение теста диагностики не означает, что браузер начал работу.
+
 ### Проверка на программе NSIS
 
 [Оригинальная утилита предпросмотра](https://github.com/NSIS-Dev/NSIS/blob/a96303eae3115221471bb127fa916a13d8bf9ecd/Contrib/UIs/ui.c)

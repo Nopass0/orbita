@@ -65,6 +65,7 @@ impl Portable {
 }
 
 pub mod wizard;
+pub mod windows;
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};

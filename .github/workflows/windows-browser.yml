@@ -1,0 +1,38 @@
+name: Windows browser compatibility
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-browser.yml
+      - crates/orbita-compat/examples/windows_package.rs
+      - scripts/windows-browser.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-browser-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Test the same PE reader on the bundled Win32 applications
+        run: |
+          cargo test --locked -p orbita-compat --features storage --lib
+          cargo build --locked -p orbita-compat --example windows_package
+          target/debug/examples/windows_package crates/orbita-compat/tests/examples/hello.exe
+          target/debug/examples/windows_package crates/orbita-compat/tests/examples/window.exe
+          python3 -B scripts/test_windows_browser.py
+      - name: Check the pinned public Windows package using the Orbita launcher
+        timeout-minutes: 6
+        run: python3 -Bu scripts/windows-browser.py --checker target/debug/examples/windows_package
