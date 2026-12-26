@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="dec26-pe-wizard"></a>
+
+### Диалог Windows меняет страницы по командам пользователя
+
+| Список компонентов, макет 104 | Каталог, макет 103 | Выход после Cancel |
+| --- | --- | --- |
+| [![Шаблон со списком в NSIS](media/orbita-dec26-69-wizard-list.webp)](media/orbita-dec26-69-wizard-list.webp) | [![Шаблон поля и кнопки в NSIS](media/orbita-dec26-69-wizard-directory.webp)](media/orbita-dec26-69-wizard-directory.webp) | [![Код 0 за 662 шага](media/orbita-dec26-69-wizard-exit.webp)](media/orbita-dec26-69-wizard-exit.webp) |
+
+26 декабря 2026 года, сборка 69qa. QEMU TCG, 2 vCPU, 768 МиБ,
+GOP 1920 × 1080, масштаб 1, сеть выключена. [Программа просмотра
+интерфейсов NSIS](compat.md#проверка-на-программе-nsis) собрана из
+исходных файлов проекта с точкой входа на Rust. Её оконная процедура
+получает нажатия Next, Back и Cancel и выбирает страницу. Содержимое
+шаблонов доступно для просмотра. Установка через NSIS пока не
+поддерживается. [Проверка](../scripts/qemu-compat-window.py) сравнивает
+номер страницы, изменение области предпросмотра и результат выполнения.
+
 <a id="dec26-pypi-context"></a>
 
 ### Контекстное меню на живой странице PyPI
