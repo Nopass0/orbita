@@ -1,6 +1,6 @@
 //! The page runs on a worker CPU if available. A worker returns its realm
 //! between quanta. On single CPU systems this is one fuel slice per redraw.
-use super::super::worker::Work;
+use super::super::worker::{Execution, Work};
 use super::{Change, Fault};
 use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, string::String};
 use core::{
@@ -12,7 +12,11 @@ use orbita_js::{Error, Mode, Packing, Parked, Parking, Realm, SEED_BYTES};
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 // Each Wasmi store separately reserves its buffer against a shared 48 MiB budget.
 const MAX_LIVE: usize = 8;
+// A large initial DOM can span thousands of Wasmi slices. Amortize
+// handoffs only while an independent AP is idle. The deadline below
+// counts individual slices, never quanta.
 const WORKER_SLICES: u16 = 8;
+const STARTUP_SLICES: u16 = 48;
 const MAX_BATCH: u16 = 1_024;
 
 pub(super) struct Lease;
@@ -162,7 +166,7 @@ impl Engine {
         mut batch: Batch,
         epoch: u64,
     ) -> Work<State> {
-        Work::new(move |worker| match Realm::new(seed) {
+        Work::script(move |worker| match Realm::new(seed) {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
                 realm: realm
@@ -186,10 +190,15 @@ impl Engine {
         self.resume(epoch)
     }
     pub fn resume(self: Box<Self>, epoch: u64) -> Work<State> {
-        Work::new(move |worker| self.run(worker, epoch))
+        Work::script(move |worker| self.run(worker, epoch))
     }
-    fn run(mut self: Box<Self>, worker: bool, epoch: u64) -> State {
-        for _ in 0..if worker { WORKER_SLICES } else { 1 } {
+    fn run(mut self: Box<Self>, worker: Execution, epoch: u64) -> State {
+        let quantum = match worker {
+            Execution::Ui => 1,
+            Execution::Spare if self.batch.initial_nodes > 768 => STARTUP_SLICES,
+            Execution::Shared | Execution::Spare => WORKER_SLICES,
+        };
+        for _ in 0..quantum {
             self.batch.slices += 1;
             let initial = self.batch.initial_nodes.saturating_sub(768).min(11_520);
             if self.batch.slices > MAX_BATCH + initial {

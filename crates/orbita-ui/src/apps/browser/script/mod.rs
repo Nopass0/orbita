@@ -756,7 +756,9 @@ impl Session {
                 Ok(Poll::Pending)
             }
             State::Active(realm) => {
-                self.work = Some(realm.resume(self.offset.saturating_add(self.now)));
+                let mut work = realm.resume(self.offset.saturating_add(self.now));
+                work.prefetch(sys);
+                self.work = Some(work);
                 Ok(Poll::Pending)
             }
             State::Complete(realm, mut change) => {

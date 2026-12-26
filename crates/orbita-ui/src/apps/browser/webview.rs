@@ -185,6 +185,12 @@ impl SystemPort for Port<'_> {
     fn random_bytes(&self, bytes: &mut [u8]) -> bool {
         self.sys.random_bytes(bytes)
     }
+    fn script_worker(
+        &mut self,
+        run: Box<dyn FnOnce() + Send>,
+    ) -> Option<Box<dyn crate::system::ThumbnailTicket<()>>> {
+        self.sys.script_worker(run)
+    }
     fn web_job(&mut self, run: Box<dyn FnOnce(bool) + Send>) -> ThumbnailRequest<()> {
         self.sys.web_job(run)
     }

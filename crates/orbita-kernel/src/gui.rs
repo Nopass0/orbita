@@ -720,6 +720,12 @@ impl SystemPort for KernelPort {
         net.fetch_post(url, document, dns, body).map_err(String::from)
     }
 
+    fn script_worker(
+        &mut self,
+        run: Box<dyn FnOnce() + Send>,
+    ) -> Option<Box<dyn orbita_ui::system::ThumbnailTicket<()>>> {
+        thumbnails::script(run)
+    }
     fn web_job(&mut self, run: Box<dyn FnOnce(bool) + Send>) -> orbita_ui::system::ThumbnailRequest<()> {
         let worker = orbita_arch_x86_64::smp_ap::online_workers() != 0;
         thumbnails::schedule("web", || Some(run), move |run| {

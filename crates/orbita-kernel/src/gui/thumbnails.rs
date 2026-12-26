@@ -20,6 +20,51 @@ enum State {
 }
 static WORK: Mutex<State> = Mutex::new(State::Idle);
 
+// AP 0 drives presentation. The last AP also handles file snapshots,
+// images and video. Offer a long script quantum only to a spare *idle*
+// CPU between them. Never build a backlog in front of a rendering job.
+static SCRIPT: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+
+fn interpret() {
+    let job = SCRIPT.lock().take();
+    if let Some(run) = job {
+        run();
+    }
+}
+
+pub(super) fn script(run: Box<dyn FnOnce() + Send>) -> Option<Box<dyn ThumbnailTicket<()>>> {
+    let workers = smp_ap::online_workers() as usize;
+    if workers < 3 || SCRIPT.lock().is_some() {
+        return None;
+    }
+    // The GUI is the sole producer. A dropped ticket skips an unstarted
+    // script. Neither execution nor deallocation holds the queue lock.
+    let reply = Arc::new(Mutex::new(Poll::Pending));
+    let weak = Arc::downgrade(&reply);
+    *SCRIPT.lock() = Some(Box::new(move || {
+        if weak.strong_count() != 0 {
+            run();
+            if let Some(slot) = weak.upgrade() {
+                *slot.lock() = Poll::Ready(Some(()));
+            }
+        }
+    }));
+    if !smp_ap::submit_if_idle(workers - 2, interpret) {
+        let unused = SCRIPT.lock().take();
+        drop(unused);
+        return None;
+    }
+    #[cfg(feature = "web-online-trace")]
+    {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static REPORTED: AtomicBool = AtomicBool::new(false);
+        if !REPORTED.swap(true, Ordering::Relaxed) {
+            orbita_std::println!("Orbita OS: script offloaded to AP worker {}", workers - 2);
+        }
+    }
+    Some(Box::new(Ticket(reply)))
+}
+
 fn decode() {
     let State::Queued(job) = core::mem::replace(&mut *WORK.lock(), State::Busy) else {
         return;

@@ -380,6 +380,12 @@ pub trait SystemPort {
     fn http_post(&mut self, _url: &str, _document: &str, _body: HttpPost) -> Result<u64, String> {
         Err(String::from("HTTP POST unavailable"))
     }
+    /// Try to run one bounded script quantum on a spare CPU. This must
+    /// never run inline or queue behind the compositor. None means that
+    /// the caller still owns its state and can use the normal web queue.
+    fn script_worker(&mut self, _run: Box<dyn FnOnce() + Send>) -> Option<Box<dyn ThumbnailTicket<()>>> {
+        None
+    }
     /// Run a private, bounded browser computation. The callback receives
     /// true on an application processor, false when sharing the UI thread.
     /// A busy worker leaves the data in the browser for a later attempt.

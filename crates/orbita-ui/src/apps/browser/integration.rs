@@ -6,6 +6,7 @@ mod compat;
 mod disclosure;
 mod late_scripts;
 mod overlay;
+mod spare;
 mod webview;
 use super::*;
 
@@ -73,6 +74,7 @@ struct Broker {
     ranges: BTreeMap<u64, (orbita_web::ByteRange, bool)>,
     deny_random: bool,
     busy: usize,
+    spare: spare::Lane,
     workers: usize,
 }
 impl Broker {
@@ -90,6 +92,12 @@ impl SystemPort for Broker {
         }
         bytes.fill(0x95);
         true
+    }
+    fn script_worker(
+        &mut self,
+        task: Box<dyn FnOnce() + Send>,
+    ) -> Option<Box<dyn crate::system::ThumbnailTicket<()>>> {
+        self.spare.submit(task)
     }
     fn web_job(&mut self, task: Box<dyn FnOnce(bool) + Send>) -> ThumbnailRequest<()> {
         if self.busy > 0 {
