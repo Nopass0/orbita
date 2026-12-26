@@ -204,7 +204,10 @@ impl Desktop {
             // The network stack enforces four simultaneous transfers
             // machine-wide. Avoid allocations during the animated spinner.
             let mut progress=[None;4];
-            for (slot, value) in progress.iter_mut().zip(browser.transfers()) {
+            // A navigation has a ticket too. Only a final response indicating
+            // a file should appear in the notification centre.
+            let files = browser.transfers().filter(|t| self.sys.http_downloading(t.0));
+            for (slot, value) in progress.iter_mut().zip(files) {
                 *slot=Some(value);
             }
             for (ticket,received,total) in progress.into_iter().flatten() {
@@ -217,7 +220,7 @@ impl Desktop {
             let Some((owner, ticket)) = self.notices[i].transfer else {
                 continue;
             };
-            let active = self.windows.iter().any(|w| {
+            let active = self.sys.http_downloading(ticket) && self.windows.iter().any(|w| {
                 w.id == owner
                     && !w.closing
                     && matches!(&w.app, App::Browser(b)
@@ -242,7 +245,7 @@ impl Desktop {
         let n = if let Some(current) = current {
             current
         } else {
-            new = Notice::new(lang.text("Загрузка", "Downloading"), "", Status::Info)
+            new = Notice::new(lang.text("Скачивание файла", "Downloading file"), "", Status::Info)
                 .from_app(AppKind::Browser);
             new.transfer = Some(target);
             &mut new

@@ -750,6 +750,11 @@ impl SystemPort for KernelPort {
         })
     }
 
+    fn http_downloading(&self, ticket: u64) -> bool {
+        // SAFETY: the GUI owns the stack. This read ends before the next poll.
+        unsafe { (&*self.k.net).fetch_downloading(ticket) }
+    }
+
     fn http_poll(&mut self, ticket: u64) -> Result<orbita_ui::system::HttpProgress, String> {
         use orbita_net::stack::FetchProgress;
         use orbita_ui::system::HttpProgress;

@@ -50,6 +50,7 @@ pub(super) struct Decoder {
     pub(super) content_range: Option<ContentRange>,
     partial_length: Option<usize>,
     apk: Apk,
+    attachment: bool,
     interim: u8,
     framing: Framing,
     line: Vec<u8>,
@@ -76,6 +77,35 @@ impl Decoder {
         } else {
             Apk::Navigation
         };
+    }
+
+    /// Classify a top-level response from the final headers. The address or
+    /// an interim hint cannot turn navigation into a desktop download.
+    pub(super) fn downloading(&self) -> bool {
+        if self.status != 200 || self.framing == Framing::Headers {
+            return false;
+        }
+        if self.attachment {
+            return true;
+        }
+        let mime = self.content_type.split(';').next().unwrap_or("").trim();
+        [
+            "application/octet-stream",
+            "application/zip",
+            "application/x-zip-compressed",
+            "application/gzip",
+            "application/x-tar",
+            "application/x-7z-compressed",
+            "application/x-rar-compressed",
+            "application/vnd.rar",
+            "application/vnd.android.package-archive",
+            "application/x-msdownload",
+            "application/vnd.microsoft.portable-executable",
+            "application/x-executable",
+            "application/x-debian-package",
+        ]
+        .iter()
+        .any(|kind| mime.eq_ignore_ascii_case(kind))
     }
 
     fn permits_apk(&self) -> bool {
@@ -163,6 +193,10 @@ impl Decoder {
             }
             if self.status == 200 {
                 self.policy.observe(key, value);
+                if key.eq_ignore_ascii_case("Content-Disposition") {
+                    self.attachment |= value.split(';').next().unwrap_or("")
+                        .trim().eq_ignore_ascii_case("attachment");
+                }
                 if key.eq_ignore_ascii_case("Accept-CH") {
                     self.hints.observe(value);
                 }
@@ -435,6 +469,34 @@ mod tests {
         let mut decoder = Decoder::default();
         decoder.browser_navigation(path);
         decoder
+    }
+
+    #[test]
+    fn only_final_file_responses_are_downloads() {
+        for (status, headers, download) in [
+            ("200 OK", "Content-Type: text/html; charset=utf-8", false),
+            ("200 OK", "Content-Type: text/css", false),
+            ("200 OK", "Content-Type: text/javascript", false),
+            ("200 OK", "Content-Type: video/webm", false),
+            ("200 OK", "Content-Disposition: inline; filename=attachment", false),
+            ("200 OK", "Content-Disposition: attachmentXYZ", false),
+            ("200 OK", "Content-Disposition: Attachment ; filename=\"report.csv\"", true),
+            ("200 OK", "Content-Type: Application/Octet-Stream; v=1", true),
+            ("200 OK", TYPE, true),
+            ("404 Error", "Content-Disposition: attachment", false),
+            ("302 Found", "Location: /report\r\nContent-Type: application/zip", false),
+        ] {
+            let mut d = navigation("/report.zip");
+            assert!(!d.downloading());
+            let h = alloc::format!("HTTP/1.1 {status}\r\n{headers}\r\nContent-Length: 8\r\n");
+            d.feed(h.as_bytes(), false).unwrap();
+            assert!(!d.downloading(), "incomplete {headers}");
+            d.feed(b"\r\n12", false).unwrap();
+            assert_eq!(d.downloading(), download, "{headers}");
+        }
+        let mut d = navigation("/page");
+        d.feed(b"HTTP/1.1 103 Early Hints\r\nContent-Disposition: attachment\r\nContent-Type: application/zip\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", false).unwrap();
+        assert!(!d.downloading());
     }
 
     #[test]

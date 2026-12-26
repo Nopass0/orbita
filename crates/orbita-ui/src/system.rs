@@ -393,6 +393,11 @@ pub trait SystemPort {
         run(false);
         ThumbnailRequest::Ready(Some(()))
     }
+    /// True once a top-level transfer has final headers indicating a file.
+    /// Unknown responses and ordinary navigation remain in the address bar.
+    fn http_downloading(&self, _ticket: u64) -> bool {
+        false
+    }
     /// Advance a request. Completion and failure both consume the ticket.
     fn http_poll(&mut self, _ticket: u64) -> Result<HttpProgress, String> {
         Err(String::from("HTTP unavailable"))

@@ -551,6 +551,13 @@ impl NetworkStack {
         true
     }
 
+    /// Only meaningful for pending top-level requests. No path, suggested
+    /// name, or header value is passed to the shell.
+    pub fn fetch_downloading(&self, ticket: u64) -> bool {
+        self.fetch.jobs.iter()
+            .any(|job| job.ticket == ticket && job.decoder.downloading())
+    }
+
     /// Collect a result or advance one ticket. Success and failure both consume the ticket.
     pub fn fetch_poll(&mut self, ticket: u64) -> Result<FetchProgress, &'static str> {
         if let Some(pos) = self

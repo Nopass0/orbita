@@ -126,6 +126,10 @@ impl SystemPort for Services {
             .and_then(Link::iface)
             .is_some_and(|i| i.up)
     }
+    fn http_downloading(&self, ticket: u64) -> bool {
+        self.net.as_ref().is_some_and(|link| link.stack.fetch_downloading(ticket))
+    }
+
     fn http_browser(
         &mut self,
         url: &str,
