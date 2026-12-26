@@ -371,8 +371,21 @@ impl Forms {
         let enter = if kind == "password" || n.tag == "textarea" {
             special(ui, id, outer, &mut c.edit, placeholder, kind == "password")
         } else {
-            ui.inline_field(id, outer.inset_xy(6., 0.), &mut c.edit, placeholder)
-                .clicked
+            // Respect the horizontal content box. Search controls often
+            // reserve one side for a submit icon using CSS padding.
+            let field = edit_bounds(outer, inner);
+            let fitted = if c.edit.text.is_empty() && !placeholder.is_empty() {
+                Some(ui.p.ellipsize(&text::BODY_MD, placeholder, (field.w - 10.).max(1.)))
+            } else {
+                None
+            };
+            ui.inline_field(
+                id,
+                field,
+                &mut c.edit,
+                fitted.as_deref().unwrap_or(placeholder),
+            )
+            .clicked
         };
         ui.theme = t;
         if let Some(old) = old
@@ -404,6 +417,28 @@ impl Forms {
             self.submit(tree, i, false);
         }
     }
+}
+
+fn edit_bounds(outer: Rect, content: Rect) -> Rect {
+    // Inline fields already leave 2px before text and 8px after the caret.
+    // Keep the full vertical hit area for touch and clamp hostile padding.
+    let x = (content.x - 2.).max(outer.x);
+    let end = (content.right() + 8.).min(outer.right());
+    if end - x < 12. {
+        return outer;
+    }
+    Rect::new(x, outer.y, end - x, outer.h)
+}
+
+#[test]
+fn text_area_keeps_room_for_search_button_and_vertical_hit_slop() {
+    let outer = Rect::new(12., 11., 250., 40.);
+    let inner = Rect::new(23., 23., 210., 16.);
+    let field = edit_bounds(outer, inner);
+    assert_eq!((field.x + 2., field.right() - 8.), (inner.x, inner.right()));
+    assert_eq!((field.y, field.h), (outer.y, outer.h));
+    let tiny = Rect::new(3., 10., 4., 2.);
+    assert_eq!(edit_bounds(tiny, inner).w, 4.);
 }
 
 fn finite(s: &str) -> Option<f32> {

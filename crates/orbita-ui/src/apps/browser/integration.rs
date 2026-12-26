@@ -3,6 +3,7 @@
 extern crate std;
 mod children;
 mod compat;
+mod disclosure;
 mod late_scripts;
 mod overlay;
 mod webview;
