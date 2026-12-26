@@ -202,9 +202,7 @@ impl Document {
                     || old.dark != next.dark
                     || old.coarse != next.coarse
                     || old.reduced_motion != next.reduced_motion))
-            && !(self.sheet.dynamic
-                && (old.hover, old.focus, old.focus_visible, old.active)
-                    != (next.hover, next.focus, next.focus_visible, next.active))
+            && !self.sheet.interaction_changed(&self.tree, old, next)
         {
             return Ok(false);
         }
@@ -735,6 +733,56 @@ mod tests {
             assert_ne!(doc.spans.iter().any(|s| s.content == "Fallback"), scripting);
             assert!(doc.spans.iter().any(|s| s.content == "Actual"));
         }
+    }
+
+    #[test]
+    fn hover_reuses_geometry_until_a_parent_sibling_or_media_rule_changes() {
+        let mut d = Document::html(
+            r#"<style>
+            .row:hover + .note {display:none}
+            .row:is(:active, :focus-within) b {display:none}
+            input:focus-visible ~ i {display:none}
+            @media (max-width:480px) {em {display:none}}
+            </style>
+            <main><em>Quiet</em><section class="row"><span>One</span><strong>Two</strong>
+            <input><b>Hint</b><i>Key</i></section><div class="note">Note</div></main>"#,
+            true,
+        )
+        .unwrap();
+        let find = |tag: &str| d.tree.nodes.iter().position(|n| n.tag == tag).unwrap();
+        let (text, one, two, input) = (find("em"), find("span"), find("strong"), find("input"));
+        let visible = |d: &Document, value: &str| d.spans.iter().any(|s| s.content == value);
+        let mut view = d.view;
+        let rev = d.geometry_revision;
+        view.hover = Some(text);
+        assert!(!d.prepare(view).unwrap());
+        assert_eq!(d.view.hover, Some(text));
+        assert_eq!(d.geometry_revision, rev);
+        assert!(visible(&d, "Quiet") && visible(&d, "Note"));
+        view.hover = Some(one);
+        assert!(d.prepare(view).unwrap());
+        assert!(!visible(&d, "Note"));
+        view.hover = Some(two);
+        assert!(!d.prepare(view).unwrap());
+        assert_eq!(d.geometry_revision, rev + 1);
+        view.active = Some(two);
+        assert!(d.prepare(view).unwrap());
+        assert!(!visible(&d, "Hint"));
+        view.active = None;
+        view.focus = Some(input);
+        assert!(!d.prepare(view).unwrap()); // :is still matches
+        assert!(visible(&d, "Key"));
+        view.focus_visible = true;
+        assert!(d.prepare(view).unwrap());
+        assert!(!visible(&d, "Key"));
+        view.width = 390.;
+        view.hover = Some(one);
+        assert!(d.prepare(view).unwrap());
+        assert!(!visible(&d, "Quiet"));
+        view.hover = None;
+        view.focus = None;
+        assert!(d.prepare(view).unwrap());
+        assert!(visible(&d, "Note") && visible(&d, "Key") && visible(&d, "Hint"));
     }
 
     #[test]

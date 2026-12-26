@@ -597,9 +597,148 @@ impl Selector {
     }
 }
 
+impl super::Sheet {
+    /// Only a target or one of its ancestors can gain or lose a pointer
+    /// or focus pseudo-class. If every dynamic compound keeps its truth
+    /// value there, the entire selector does too, even across + and ~.
+    /// Shadow retargeting and excessive work take the ordinary reflow path.
+    pub(in crate::apps::browser) fn interaction_changed(
+        &self,
+        tree: &Tree,
+        old: Viewport,
+        next: Viewport,
+    ) -> bool {
+        let state = |v: Viewport| (v.hover, v.active, v.focus, v.focus_visible);
+        if !self.dynamic || state(old) == state(next) {
+            return false;
+        }
+
+        // Each branch includes its root. Once we reach an already visited
+        // node, its ancestors are already in the list as well.
+        let mut path = [0u16; 64];
+        let mut count = 0;
+        for mut i in [
+            old.hover,
+            next.hover,
+            old.active,
+            next.active,
+            old.focus,
+            next.focus,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            loop {
+                let Some(n) = tree.nodes.get(i) else {
+                    return true;
+                };
+                if n.scope != 0 || n.host || n.assigned {
+                    return true;
+                }
+                if path[..count].contains(&(i as u16)) {
+                    break;
+                }
+                if count == path.len() {
+                    return true;
+                }
+                path[count] = i as u16;
+                count += 1;
+                if i == 0 {
+                    break;
+                }
+                i = n.parent;
+            }
+        }
+
+        let mut remaining = 8_192;
+        for rule in &self.rules {
+            let selector = &rule.selector;
+            if !selector.dynamic {
+                continue;
+            }
+            let compounds = selector
+                .parts
+                .iter()
+                .map(|(part, _)| part)
+                .chain(selector.slotted.as_deref());
+            for part in compounds.filter(|c| c.dynamic) {
+                if count > remaining {
+                    return true;
+                }
+                remaining -= count;
+                if path[..count].iter().any(|&i| {
+                    let i = usize::from(i);
+                    part.matches(tree, i, old) != part.matches(tree, i, next)
+                }) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unchanged_interaction_never_skips_a_different_match() {
+        let t = Tree::parse(
+            r#"<style>
+        section:hover b {opacity:0.2} button:active + span {width:4rem}
+        b:focus-visible ~ i {display:none} :where(.row:focus-within) i {font-size:12px}
+        span:not(:hover)::after{content:"!"}
+        </style><section class="row"><button><b></b><i></i></button>
+        <span></span></section><aside></aside>"#,
+        )
+        .unwrap();
+        let sheet = super::super::Sheet::load(&t, &Default::default(), true);
+        let mut views = alloc::vec![Viewport::default()];
+        for (i, n) in t.nodes.iter().enumerate() {
+            if matches!(n.tag.as_str(), "style" | "#text") {
+                continue;
+            }
+            let v = Viewport::default();
+            views.extend([
+                Viewport {
+                    hover: Some(i),
+                    ..v
+                },
+                Viewport {
+                    active: Some(i),
+                    ..v
+                },
+                Viewport {
+                    focus: Some(i),
+                    ..v
+                },
+                Viewport {
+                    focus: Some(i),
+                    focus_visible: true,
+                    ..v
+                },
+            ]);
+        }
+        let mut reused = 0;
+        for &old in &views {
+            for &next in &views {
+                if old == next || sheet.interaction_changed(&t, old, next) {
+                    continue;
+                }
+                reused += 1;
+                for rule in sheet.rules.iter().filter(|r| r.selector.dynamic) {
+                    for i in 0..t.nodes.len() {
+                        assert_eq!(
+                            rule.selector.matches(&t, i, old),
+                            rule.selector.matches(&t, i, next)
+                        );
+                    }
+                }
+            }
+        }
+        assert!(reused > views.len());
+    }
+
     #[test]
     fn selectors_cover_ancestry_siblings_attributes_and_user_state() {
         let t =
