@@ -74,11 +74,11 @@ impl Resources {
         }) {
             return Some(key);
         }
-        if self.attempts >= REQUESTS {
+        let inline_svg = self.vector_slot(Role::Background, &dest.url);
+        if !inline_svg && self.attempts >= REQUESTS {
             return None;
         }
-        self.attempts += 1;
-        let key = self.attempts as u32;
+        let key = self.admit(inline_svg);
         if let Some(color) = mask {
             self.backgrounds.masks.insert(key, color);
         }
@@ -204,6 +204,38 @@ mod tests {
         );
         assert_eq!(r.decoded_pixels(), 0);
         assert!(r.backgrounds.masks.is_empty());
+    }
+
+    #[test]
+    fn masks_and_remote_pictures_have_distinct_lifetime_tickets() {
+        let mut r = Resources::default();
+        let address = |s: &str| Destination {
+            url: s.into(),
+            anonymous: false,
+        };
+        let svg = "data:image/svg+xml;utf8,%3Csvg/%3E";
+        let key = r.background_ticket(address(svg), Some(1)).unwrap();
+        assert_eq!(r.background_ticket(address(svg), Some(1)), Some(key));
+        assert_eq!((r.vector_jobs, r.attempts), (1, 0));
+        let remote = r
+            .background_ticket(address("https://site.test/mark.svg"), None)
+            .unwrap();
+        assert_ne!(key, remote);
+        assert_eq!(r.attempts, 1);
+        r.attempts = REQUESTS;
+        assert!(
+            r.background_ticket(address("https://site.test/logo.svg"), None)
+                .is_none()
+        );
+        assert!(
+            r.background_ticket(address("data:image/svg+xmlx,abc"), None)
+                .is_none()
+        );
+        for color in 2..=super::super::vector::INLINE_SVGS as u32 {
+            assert!(r.background_ticket(address(svg), Some(color)).is_some());
+        }
+        assert!(r.background_ticket(address(svg), Some(100)).is_none());
+        assert_eq!(r.attempts, REQUESTS);
     }
 
     #[test]

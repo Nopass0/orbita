@@ -8,6 +8,10 @@ use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use base64ct::{Base64, Encoding};
 use core::fmt::Write;
 
+// Bound a single vector scan and the lifetime reserve for local vectors.
+// Reconciliation and resizes cannot renew this allowance.
+pub(super) const INLINE_SVGS: usize = 32;
+
 pub(super) fn looks_like_svg(bytes: &[u8]) -> bool {
     if bytes.len() > svg::MAX_BYTES {
         return false;
@@ -191,7 +195,7 @@ pub(super) fn inline(doc: &Document, view: Option<Viewport>) -> BTreeMap<u32, St
             continue;
         }
         end = node.end;
-        if sources.len() >= 32 || budget == 0 {
+        if sources.len() >= INLINE_SVGS || budget == 0 {
             break;
         }
         if let Some(xml) = serialize(doc, i, view, budget.min(svg::MAX_BYTES)) {
@@ -202,4 +206,64 @@ pub(super) fn inline(doc: &Document, view: Option<Viewport>) -> BTreeMap<u32, St
         }
     }
     sources
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apps::browser::resources::{Preferences, REQUESTS, Resources, Role};
+    use alloc::format;
+
+    const URL: &str = "https://site.test/";
+
+    fn resources() -> Resources {
+        Resources {
+            viewport: Some(Viewport::default()),
+            ..Resources::default()
+        }
+    }
+
+    #[test]
+    fn native_icons_leave_the_network_slots_for_navigation() {
+        let html = format!(
+            "{}<img src='data:image/png;base64,AAAA'><img src='/poster.jpg'>",
+            "<svg><path d='M1 1L2 2'/></svg>".repeat(INLINE_SVGS + 1)
+        );
+        let mut r = resources();
+        let mut doc = Document::html(&html, true).unwrap();
+        r.scan(&mut doc, URL, Preferences::default());
+        assert_eq!(r.vector_jobs, INLINE_SVGS);
+        assert_eq!(r.attempts, 2);
+        assert_eq!(r.queue.len(), INLINE_SVGS + 2);
+        assert_eq!(
+            r.queue.iter().filter(|q| q.role == Role::Image
+                && q.url.starts_with("data:image/svg+xml;base64,")).count(),
+            INLINE_SVGS
+        );
+        r.module(URL, "next.js");
+        assert_eq!(r.reserved_imports, 1);
+        assert_eq!(r.attempts, 2);
+        assert!(r.queue.iter().any(|q| q.url == "https://site.test/next.js"));
+    }
+
+    #[test]
+    fn repeated_replacements_cannot_recharge_either_pool() {
+        let mut r = resources();
+        r.attempts = REQUESTS;
+        for k in 0..=INLINE_SVGS {
+            let markup = format!(
+                "<svg><path d='M1 1L2 {k}'/></svg><img src='/art{k}.svg'><img src='data:image/png;base64,AAAA'>"
+            );
+            let mut doc = Document::html(&markup, true).unwrap();
+            r.scan(&mut doc, URL, Preferences::default());
+            if k < INLINE_SVGS {
+                let q = r.queue.pop_front().unwrap();
+                assert!(q.url.starts_with("data:image/svg+xml;base64,"));
+                assert!(!q.anonymous);
+            }
+            assert!(r.queue.is_empty());
+            assert_eq!(r.vector_jobs, (k + 1).min(INLINE_SVGS));
+            assert_eq!(r.attempts, REQUESTS);
+        }
+    }
 }

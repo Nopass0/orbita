@@ -362,6 +362,7 @@ pub(super) struct Resources {
     script_bytes: usize,
     attempts: usize,
     reserved_imports: usize,
+    vector_jobs: usize,
     scanned: bool,
     viewport: Option<Viewport>,
     responsive: bool,
@@ -562,6 +563,30 @@ impl Resources {
         }
     }
 
+    // A synthesized SVG or local CSS mask costs a decode, never a network
+    // operation. A small document-lifetime allowance keeps those jobs from
+    // starving a later navigation. Beyond it the original limit still applies.
+    fn vector_slot(&self, role: Role, value: &str) -> bool {
+        self.vector_jobs < vector::INLINE_SVGS
+            && matches!(role, Role::Image | Role::Background)
+            && value.len() <= INLINE_BYTES
+            && value
+                .strip_prefix("data:image/svg+xml")
+                .is_some_and(|suffix| suffix.starts_with([',', ';']))
+    }
+
+    // Keep background keys disjoint from ordinary tickets. The key is
+    // never reused even when a DOM update revokes an earlier surface.
+    fn admit(&mut self, local_svg: bool) -> u32 {
+        if local_svg {
+            self.vector_jobs += 1;
+            (REQUESTS + self.vector_jobs) as u32
+        } else {
+            self.attempts += 1;
+            self.attempts as u32
+        }
+    }
+
     pub fn scan(&mut self, doc: &mut Document, page: &str, prefs: Preferences) {
         self.scan_with_source(doc, page, prefs, None);
     }
@@ -727,7 +752,8 @@ impl Resources {
                 continue;
             }
             let notify = role == Role::Sheet && prefs.scripts && !initial;
-            if self.attempts >= REQUESTS {
+            let inline_svg = self.vector_slot(role, value);
+            if !inline_svg && self.attempts >= REQUESTS {
                 if notify {
                     self.refuse_link(key, value);
                 }
@@ -808,7 +834,7 @@ impl Resources {
                 }
             }
             self.seen.insert((role, key), url.clone());
-            self.attempts += 1;
+            self.admit(inline_svg);
             self.queue.push_back(Request {
                 key,
                 role,
