@@ -1,5 +1,33 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-https-release"></a>
+
+### Загрузка, уведомление и запуск APK без сети
+
+| Переход на GitHub | Получены байты APK | Уведомление в шторке |
+| --- | --- | --- |
+| [![Начало навигации](media/orbita-dec26-69-apk-net9-navigation.webp)](media/orbita-dec26-69-apk-net9-navigation.webp) | [![Карточка скачанного приложения](media/orbita-dec26-69-apk-net9-release-offer.webp)](media/orbita-dec26-69-apk-net9-release-offer.webp) | [![Открыть файл или его папку](media/orbita-dec26-69-apk-net9-download-notifications.webp)](media/orbita-dec26-69-apk-net9-download-notifications.webp) |
+
+| Холодный запуск без сети | Долгое нажатие |
+| --- | --- |
+| [![Запущенный APK](media/orbita-dec26-69-apk-net9-release.webp)](media/orbita-dec26-69-apk-net9-release.webp) | [![Копирование в буфер приложения](media/orbita-dec26-69-apk-net9-long-press.webp)](media/orbita-dec26-69-apk-net9-long-press.webp) |
+
+Телефон 69net9 в QEMU x86-64 сам открыл HTTPS-ссылку на GitHub и получил
+пакет Hello World Self-Aware 1.1.0. На стенде использованы два разрешённых
+узла и сертификат тестового прокси, как в 69rb. Контрольная загрузка
+на хосте подтвердила переход 302, ответ 200 и SHA-256.
+
+После явного сохранения шторка показала путь и действия **Открыть** и
+**В папке**. Открытие и закрытие шторки оставили APK неустановленным.
+После перехода в карточку и подтверждения установки все 120 512 байт
+установленного файла совпали с релизом. Только после остановки гостя
+и повторного запуска с тем же диском без сетевой карты тест открыл APK.
+Проверены короткое и долгое нажатия, восстановление окна и повторное
+сравнение файла. На экране видны версия Orbita 0.1.0 и уровень API 0.
+Последний означает отсутствие заявленной полной совместимости с конкретной
+версией Android. Итоговые маркеры `X86_64_APK_GITHUB_HTTPS_PASS` и
+`X86_64_APK_GITHUB_OFFLINE_REOPEN_PASS`.
+
 <a id="dec26-sview-wrap"></a>
 
 ### Перенос текста sView URL opener

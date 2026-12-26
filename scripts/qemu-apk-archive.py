@@ -3,7 +3,8 @@
 
 The local test supplies both files, then reboots without networking to run
 the verified application. The --public-release variant checks GitHub HTTPS
-and manual installation alone, on a separate allow-listed browser build.
+and manual installation on a separate allow-listed browser build. Both
+paths verify the stored release, cold-boot offline and open the shortcut.
 """
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -24,14 +25,30 @@ action = content["action"]
 source, second, target = web["source"], web["next_source"], release["SAVED"]
 
 
-def public_address(key):
+def public_address(phone, key):
     for c in release["APK"][0]:
         if c.isupper():
             key("shift", c.lower())
         else:
             key(*{".": ("dot",), "-": ("minus",), "/": ("slash",),
                   ":": ("shift", "semicolon")}.get(c, (c,)))
+    phone.settle()
+    address = phone.frame("address")
     key("ret")
+    phone.frame("navigation", lambda f: fraction(f, address, (20, 430, 450, 1002), 24) > 0.02)
+
+
+def notifications(phone, saved):
+    phone.swipe(44, 14, 45, 694)
+    phone.settle()
+    phone.frame("download-notifications",
+                lambda f: fraction(f, saved, (11, 680, 468, 982), 25) > 0.5)
+    phone.swipe(238, 1024, 240, 536)
+    # The saved button loses hover when the pointer swipes the shade. The
+    # file name and metadata above it must still match, and the button is live.
+    phone.frame("download-return",
+                lambda f: fraction(f, saved, (54, 369, 426, 538), 24) < 0.008
+                and primary(f, (123, 550, 357, 605)))
 
 
 def download(phone, site, read, expect, key, line, public):
@@ -41,7 +58,7 @@ def download(phone, site, read, expect, key, line, public):
     key("ctrl", "l")
     phone.settle()
     if public:
-        public_address(key)
+        public_address(phone, key)
     else:
         line(f"http://10.0.2.2:{site.server_port}/hello.apk")
         require(site.delivered.wait(40), "missing local release request")
@@ -49,7 +66,12 @@ def download(phone, site, read, expect, key, line, public):
     button = (123, 550, 357, 605)
     offer = phone.frame("release-offer", lambda f: primary(f, button))
     require(read(source) is None and read(target) is None, "automatic save or installation")
-    tap(phone, 239, 593, 2)
+    if public:
+        phone.tap(239, 593)
+        phone.frame("download-action")
+        phone.settle(2)
+    else:
+        tap(phone, 239, 593, 2)
     expect(source, site.body)
     expect(web["index"], source.encode())
     saved = phone.frame("release-saved", lambda f: fraction(f, offer, web["center"], 35) > 0.008)
@@ -57,6 +79,8 @@ def download(phone, site, read, expect, key, line, public):
         # Keep the HTTPS-only profile restricted to the two upstream hosts.
         # No local requests and no DEX execution on this networked image.
         require(read(target) is None and not site.requests, "unapproved write or local request")
+        notifications(phone, saved)
+        require(read(target) is None, "opening the shade installed an APK")
         tap(phone, 239, 593, 2)
         review = phone.frame("native-review", lambda f: primary(f, action))
         require(read(target) is None, "native review triggered installation")
@@ -154,10 +178,12 @@ def run(args):
             host.start()
             try:
                 gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
-                                reboot=None if args.public_release else offline, offline_reboot=True)
+                                reboot=offline, offline_reboot=True)
             finally:
                 site.shutdown()
                 host.join(timeout=3)
+    if args.public_release:
+        print("X86_64_APK_GITHUB_OFFLINE_REOPEN_PASS", flush=True)
     mode = "GITHUB_HTTPS" if args.public_release else "ARCHIVE_LOCAL_HTTP_OFFLINE_OPEN"
     print(f"X86_64_APK_{mode}_PASS", flush=True)
 
@@ -169,5 +195,5 @@ if __name__ == "__main__":
     parser.add_argument("--download", action="store_true", help="fetch missing pinned test inputs")
     parser.add_argument("--verify-only", action="store_true", help="verify pinned inputs only")
     parser.add_argument("--public-release", action="store_true",
-                        help="fetch pinned GitHub release in the guest, install only")
+                        help="download through GitHub HTTPS, install, cold boot offline and open")
     run(parser.parse_args())
