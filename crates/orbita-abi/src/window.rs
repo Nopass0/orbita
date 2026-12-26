@@ -1,6 +1,9 @@
 //! Optional protocol for client-decorated SDK windows. The owner is always
 //! implicit. No word can name a foreign window, screen coordinate or pointer.
 
+mod keyboard;
+pub use keyboard::{CanvasInput, CanvasKey};
+
 /// Which side draws the title bar and window controls.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Decorations {
@@ -42,6 +45,8 @@ pub enum Command {
     Limits(u16, u16, u16, u16),
     /// Replace completed-click input with a richer input stream.
     EnableInput,
+    /// Request text and editing keys after enabling pointer input.
+    EnableKeyboard,
     /// Submit a command against the caller's window.
     Action(WindowAction),
 }
@@ -58,6 +63,7 @@ impl Command {
             Self::Titlebar(h, l, r) => [2, h.into(), l.into(), r.into()],
             Self::Limits(w, h, x, y) => [3, w.into(), h.into(), u64::from(x) | u64::from(y) << 16],
             Self::EnableInput => [4, 0, 0, 0],
+            Self::EnableKeyboard => [12, 0, 0, 0],
             Self::Action(Resize(edge)) => [6, edge.into(), 0, 0],
             Self::Action(a) => [
                 match a {
@@ -95,6 +101,7 @@ impl Command {
                 Some(Self::Limits(w as u16, h as u16, x as u16, y as u16))
             }
             [4, 0, 0, 0] => Some(Self::EnableInput),
+            [12, 0, 0, 0] => Some(Self::EnableKeyboard),
             [6, edge @ (1 | 2 | 4 | 5 | 6 | 8 | 9 | 10), 0, 0] => {
                 Some(Self::Action(Resize(edge as u8)))
             }
@@ -191,6 +198,7 @@ mod tests {
             Command::Limits(380, 480, 0, 1080),
             Command::Titlebar(40, 36, 120),
             Command::EnableInput,
+            Command::EnableKeyboard,
             Command::Decorations(Decorations::Client),
             Command::Action(WindowAction::Resize(10)),
             Command::Action(WindowAction::Minimize),

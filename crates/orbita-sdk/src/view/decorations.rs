@@ -1,6 +1,7 @@
 //! Application-owned title bars for both ordinary and RGB windows.
 use super::{
-    Decorations, FrameInput, FrameView, Ui, View, WindowAction, call, media, nr, wait_raw,
+    CanvasInput, Decorations, FrameInput, FrameView, Ui, View, WindowAction, call, media, nr,
+    wait_raw,
 };
 use orbita_abi::window::{ACCEPTED, Command};
 
@@ -73,6 +74,19 @@ impl FrameView {
     /// Wait for pointer phases or a client-size change after [Self::enable_input].
     pub fn wait_input(&self, timeout_ms: u32) -> FrameInput {
         FrameInput::decode(wait_raw(timeout_ms)).unwrap_or(FrameInput::Closed)
+    }
+
+    /// After [Self::enable_input], opt in to text and editing commands only
+    /// while this window is focused. Switch to [Self::wait_canvas] on success.
+    /// Older desktops reject the request and keep pointer input unchanged.
+    pub fn enable_keyboard(&self) -> Result<(), i64> {
+        send(Command::EnableKeyboard)
+    }
+
+    /// Wait for one pointer, size, text or editing event. A timeout of zero
+    /// waits indefinitely. Input outside this window never enters the queue.
+    pub fn wait_canvas(&self, timeout_ms: u32) -> CanvasInput {
+        CanvasInput::decode(wait_raw(timeout_ms)).unwrap_or(CanvasInput::Frame(FrameInput::Closed))
     }
 
     /// Publish a tightly packed RGB24 frame. A window with extended input

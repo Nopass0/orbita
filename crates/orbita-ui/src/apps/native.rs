@@ -9,6 +9,7 @@ use alloc::{collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use style::{Root, Tint};
 
 mod design;
+mod keys;
 mod custom;
 mod context;
 mod layout;

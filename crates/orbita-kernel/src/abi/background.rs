@@ -710,6 +710,9 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
                 b.extended_input = true;
                 b.clicked = false;
             }
+            if command == WindowCommand::EnableKeyboard && !b.extended_input {
+                return u64::MAX;
+            }
             b.window_commands.push_back(command);
             orbita_abi::window::ACCEPTED
         }

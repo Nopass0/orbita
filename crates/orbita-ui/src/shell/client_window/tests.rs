@@ -137,3 +137,49 @@ fn captured_path_survives_backpressure_without_losing_its_endpoints() {
     assert_eq!(event(&mut d), Some(release));
     assert_eq!(event(&mut d), None);
 }
+
+#[test]
+fn canvas_keys_require_owner_opt_in_and_unclaimed_focus() {
+    use crate::{Key, KeyEvent, Modifiers};
+    use orbita_abi::window::{CanvasInput, CanvasKey};
+
+    let (mut d, id) = window();
+    let area = Rect::new(0., 0., 320., 200.);
+    d.ui = Ui::new();
+    let mut keys = crate::FrameInput { text: "Ё?🛸".into(), ..Default::default() };
+    let ctrl = Modifiers { ctrl: true, ..Default::default() };
+    for (key, mods, down) in [
+        (Key::Char('a'), Modifiers::default(), true),
+        (Key::Char('c'), ctrl, false),
+        (Key::Left, Modifiers { logo: true, ..ctrl }, true),
+        (Key::Tab, Modifiers { alt: true, ..ctrl }, true),
+        (Key::Backspace, Modifiers::default(), true),
+        (Key::Char('s'), ctrl, true),
+    ] { keys.keys.push(KeyEvent { key, down, mods }); }
+    d.ui.begin(&keys);
+    assert!(!d.window_command(id, 142, Command::EnableKeyboard));
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    assert!(!d.window_command(id, 143, Command::EnableKeyboard));
+    d.windows[0].configure_client(&mut d.ui, area, true, false);
+    assert!(d.window_command(id, 142, Command::EnableKeyboard));
+    d.windows[0].configure_client(&mut d.ui, area, false, false);
+    d.ui.keys_taken = true;
+    d.windows[0].configure_client(&mut d.ui, area, true, false);
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    assert!(v.take_action().is_none());
+    d.ui.keys_taken = false;
+    d.windows[0].configure_client(&mut d.ui, area, true, false);
+    assert!(d.ui.keys_taken);
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    for expected in [
+        CanvasInput::Text('Ё'),
+        CanvasInput::Text('?'),
+        CanvasInput::Text('🛸'),
+        CanvasInput::Key { key: CanvasKey::Backspace, ctrl: false, shift: false },
+        CanvasInput::Key { key: CanvasKey::Letter('s'), ctrl: true, shift: false },
+    ] {
+        assert_eq!(v.take_action().and_then(CanvasInput::decode), Some(expected));
+    }
+    assert!(v.take_action().is_none());
+    d.ui.end();
+}

@@ -10,6 +10,7 @@ pub(super) struct Client {
     titlebar: [u16; 3],
     limits: [u16; 4],
     extended: bool,
+    keyboard: bool,
     sent: Option<(u16, u16, bool)>,
     last: Option<(u16, u16)>,
     held: bool,
@@ -122,6 +123,10 @@ impl Window {
         }
         let key = win_key(self.id, 0x7700);
         let active = focused && ui.popup.is_none();
+        if client.keyboard && active && !ui.keys_taken {
+            v.canvas_keyboard(&ui.input);
+            ui.keys_taken = true;
+        }
         let pos = (
             ((ui.mouse.x - card.x) * w as f32 / card.w).clamp(0., (w - 1) as f32) as u16,
             ((ui.mouse.y - card.y) * h as f32 / card.h).clamp(0., (h - 1) as f32) as u16,
@@ -203,6 +208,12 @@ impl Desktop {
                 }
                 w.client.extended = true;
                 w.client.sent = None;
+            }
+            Command::EnableKeyboard => {
+                if !w.client.extended || !matches!(&w.app, App::Native(v) if v.interactive_frame()) {
+                    return false;
+                }
+                w.client.keyboard = true;
             }
             Command::Action(WindowAction::Minimize) => self.set_minimized(wid, true),
             Command::Action(WindowAction::Close) => self.close(wid),
