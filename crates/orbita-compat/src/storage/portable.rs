@@ -4,9 +4,8 @@ use crate::{Destination, Error, MAX_FILE, Platform, Portable, Result, Review};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_fs::{FsError, MemoryVolume};
 
+pub use crate::MAX_PORTABLE as MAX_INSTALLED;
 pub use crate::PORTABLE_DIR as DIRECTORY;
-/// Maximum personal launch entries per profile.
-pub const MAX_INSTALLED: usize = 24;
 /// Maximum total size of installed files, counting copies at full size.
 pub const MAX_TOTAL: usize = 8 * 1024 * 1024;
 

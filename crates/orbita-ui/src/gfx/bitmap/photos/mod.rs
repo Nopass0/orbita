@@ -181,6 +181,8 @@ pub enum Task {
     /// Decode the exact bytes of an approved Android image selection.
     /// No filename is resolved by the worker. Preserve original dimensions.
     AndroidImage(Arc<Vec<u8>>),
+    /// Inspect only in-image PE icon data. Never run the program.
+    PortableIcon(orbita_compat::Task),
     /// Decode one bounded virtual sensor JPEG on the photo worker.
     Exposure {
         /// Shared with the foreground view for lossless capture.
@@ -325,6 +327,10 @@ impl Work {
                 }
                 let (thumb, duration) = crate::apps::video::poster(self.file?)?;
                 return Some(Output::Poster(thumb, duration));
+            }
+            Task::PortableIcon(program) => {
+                let png = program.shortcut_png()?;
+                return crate::apps::icon_pack::decode(png).map(Output::Card);
             }
             Task::AndroidImage(bytes) => {
                 let (image, _, _) = decode::web(&bytes, orbita_apk::MediaBitmap::MAX_PIXELS)?;

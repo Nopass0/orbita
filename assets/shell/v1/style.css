@@ -15,6 +15,7 @@
   --desktop-panel-duration: 360ms;
   --launcher-width: 836px;
   --launcher-apks: 1;
+  --launcher-portable: 1;
   --launcher-columns: 6;
   --launcher-icon: 54px;
   --launcher-radius: 38px;

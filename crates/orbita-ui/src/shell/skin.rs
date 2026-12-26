@@ -121,6 +121,7 @@ pub(super) struct Style {
     pub phone_columns: usize,
     pub phone_apk_rows: usize,
     pub launcher_apks: bool,
+    pub launcher_portable: bool,
     pub phone_icon: f32,
     pub phone_dock_radius: f32,
     pub center_edit_height: f32,
@@ -225,6 +226,7 @@ impl Style {
             phone_dock_icon: 112.,
             phone_apk_rows: 1,
             launcher_apks: true,
+            launcher_portable: true,
             status_icon: 16.,
             panel_split: 0.50,
             panel_duration: 0.32,
@@ -437,6 +439,7 @@ impl Style {
                 "--phone-row-height" => { out.phone_row_height = pc(12, 24)?; optional += 1; }
                 "--phone-apk-rows" => { out.phone_apk_rows = count(0, 3)?; optional += 1; }
                 "--launcher-apks" => { out.launcher_apks = count(0, 1)? != 0; optional += 1; }
+                "--launcher-portable" => { out.launcher_portable = count(0, 1)? != 0; optional += 1; }
                 "--phone-columns" => out.phone_columns = count(3, 6)?,
                 "--phone-icon" => out.phone_icon = px(44, 112)?,
                 "--phone-dock-radius" => out.phone_dock_radius = px(0, 72)?,
@@ -795,6 +798,15 @@ impl Desktop {
 mod tests {
     use super::*;
     use crate::system::ShellPort;
+
+    #[test]
+    fn portable_launcher_is_independent_of_android_visibility() {
+        let old = Style::parse(&CSS.replace("  --launcher-portable: 1;", "")).unwrap();
+        assert!(old.launcher_portable);
+        let off = Style::parse(&CSS.replace("launcher-portable: 1", "launcher-portable: 0")).unwrap();
+        assert!(!off.launcher_portable && off.launcher_apks);
+        assert!(Style::parse(&CSS.replace("launcher-portable: 1", "launcher-portable: 2")).is_err());
+    }
 
     #[test]
     fn android_launcher_controls_are_optional_and_keep_bounds() {

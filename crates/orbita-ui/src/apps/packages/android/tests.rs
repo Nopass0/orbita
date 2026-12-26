@@ -224,6 +224,13 @@ fn android_reuses_one_review_for_repeated_requests_without_replacing_live_activi
     assert!(matches!(app.page, Page::Running { .. }));
 }
 
+fn check_platform(app: &Android, expected: &str) {
+    let Page::Console(panel) = &app.page else {
+        panic!("expected a program panel");
+    };
+    assert_eq!(panel.badge(), expected);
+}
+
 #[test]
 fn compat_review_runs_only_an_explicitly_confirmed_immutable_snapshot() {
     let mut d = setup();
@@ -244,12 +251,14 @@ fn compat_review_runs_only_an_explicitly_confirmed_immutable_snapshot() {
     cx.ui.now += 1.;
     app.event(&mut cx, Event::RunConsole);
     assert!(matches!(app.page, Page::Console(compat::Panel::Running(_))));
+    check_platform(&app, "Windows");
     assert!(!app.replace_review(source, cx.sys));
     app.poll(&mut cx);
     assert!(
         matches!(&app.page,Page::Console(compat::Panel::Done(out)) if out.output.code==27 && out.output.stdout=="Hello from Windows\r\n")
     );
     assert!(cx.ui.clipboard.text().is_empty());
+    check_platform(&app, "Windows");
     cx.ui.now += 1.;
     app.event(&mut cx, Event::CopyConsole);
     assert_eq!(cx.ui.clipboard.text(), "Hello from Windows\r\n");
@@ -258,6 +267,7 @@ fn compat_review_runs_only_an_explicitly_confirmed_immutable_snapshot() {
     assert!(
         matches!(&app.page,Page::Console(compat::Panel::Review(compat::Reviewed::Binary{info,..})) if info.platform==orbita_compat::Platform::Linux)
     );
+    check_platform(&app, "Linux");
     app.event(&mut cx, Event::Back);
     assert!(matches!(app.page, Page::PcList(_)));
 }
@@ -331,12 +341,14 @@ fn java_documents_are_reviewed_before_launching_the_original_snapshot() {
         cx.ui.now += 1.;
         app.event(&mut cx, Event::RunConsole);
         assert!(matches!(app.page, Page::Console(compat::Panel::Running(_))));
+        check_platform(&app, "JVM");
         assert!(!app.replace_review(source, cx.sys));
         app.poll(&mut cx);
         assert!(
             matches!(&app.page,Page::Console(compat::Panel::Done(out)) if out.output.stdout==expected && out.output.code==0)
         );
         assert!(cx.ui.clipboard.text().is_empty());
+        check_platform(&app, "JVM");
         assert!(app.replace_review(source, cx.sys));
         app.poll(&mut cx);
         app.poll(&mut cx);

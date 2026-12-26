@@ -130,6 +130,16 @@ fn size(n: usize, l: Language) -> String {
 }
 
 impl Reviewed {
+    fn badge(&self) -> &'static str {
+        match self {
+            Self::Binary { info, .. } => match info.platform {
+                orbita_compat::Platform::Linux => "Linux",
+                orbita_compat::Platform::Windows => "Windows",
+            },
+            Self::Java { .. } => "JVM",
+        }
+    }
+
     pub(super) fn name(&self) -> &str {
         match self {
             Self::Binary { task, .. } => task.name(),
@@ -223,17 +233,14 @@ impl Panel {
     pub(in crate::apps::packages) fn badge(&self) -> &'static str {
         match self {
             Self::Read(path) if java::Format::document(path).is_some() => "JVM",
-            Self::Checking(_)
-            | Self::Review(Reviewed::Java { .. })
-            | Self::Failed(Fault::Java(_)) => "JVM",
-            Self::Running(job) if matches!(job.work, Worker::Java(_)) => "JVM",
-            Self::Review(Reviewed::Binary { info, .. })
-            | Self::Confirm(Reviewed::Binary { info, .. }) => match info.platform {
-                orbita_compat::Platform::Linux => "Linux",
-                orbita_compat::Platform::Windows => "Windows",
-            },
+            Self::Checking(_) | Self::Failed(Fault::Java(_)) => "JVM",
+            Self::Review(program) | Self::Confirm(program) => program.badge(),
+            // The path can now refer to another file. Keep the badge from
+            // the same immutable review that was submitted to the worker.
+            Self::Running(job) => job.review.as_deref().map_or("Orbita", Reviewed::badge),
             Self::Prompt(_) => "Windows",
-            Self::Done(_) | Self::Failed(Fault::Installer) => "Orbita",
+            Self::Done(result) => result.review.as_deref().map_or("Orbita", Reviewed::badge),
+            Self::Failed(Fault::Installer) => "Orbita",
             _ => "x86-64",
         }
     }

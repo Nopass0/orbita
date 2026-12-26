@@ -1,20 +1,24 @@
-//! Per-profile Android shortcuts. Only the package reviewer can run code.
+//! Per-profile Android and portable shortcuts. Only the reviewer can run code.
 //! No manifest can assign a native action, a command, or a file path.
+mod portable;
 use super::*;
 use crate::apps::icon_pack;
 use orbita_apk::{MAX_INSTALLED, installed_path};
 
-pub(super) const CAPACITY: usize = chrome::LAUNCH.len() + MAX_INSTALLED;
+pub(super) const CAPACITY: usize =
+    chrome::LAUNCH.len() + MAX_INSTALLED + orbita_compat::MAX_PORTABLE;
 type Stamp = (u64, u64);
 
 struct AppTile {
     title: String,
     search: String,
     icon: Option<icon_pack::Tile>,
+    platform: Option<orbita_compat::Platform>,
+    loading: Option<alloc::boxed::Box<portable::IconJob>>,
 }
 
 struct Slot {
-    package: String,
+    package: Option<String>,
     stamp: Stamp,
     path: String,
     resolved: bool,
@@ -28,7 +32,11 @@ impl Slot {
 
     fn read(&mut self, sys: &mut dyn SystemPort, language: &str) {
         self.resolved = true;
-        let Ok(shortcut) = sys.android_shortcut(&self.package, language) else {
+        let Some(package) = &self.package else {
+            self.tile = portable::read(sys, &self.path, self.stamp);
+            return;
+        };
+        let Ok(shortcut) = sys.android_shortcut(package, language) else {
             return;
         };
         if shortcut.text_receiver || sys.file_stamp(&self.path) != Some(self.stamp) {
@@ -38,7 +46,7 @@ impl Slot {
         let search = format!(
             "{} {} android apk",
             title.to_lowercase(),
-            self.package.to_lowercase()
+            package.to_lowercase()
         );
         let icon = shortcut
             .png
@@ -48,6 +56,8 @@ impl Slot {
             title,
             search,
             icon,
+            platform: None,
+            loading: None,
         });
     }
 }
@@ -55,6 +65,7 @@ impl Slot {
 #[derive(Default)]
 pub(super) struct Catalog {
     revision: Option<u64>,
+    visible: [bool; 2],
     language: String,
     slots: Vec<Slot>,
 }
@@ -62,30 +73,23 @@ pub(super) struct Catalog {
 impl Catalog {
     /// A revision change rescans names, not every archive. Compare file
     /// versions so an unrelated edit does not decode all the icons again.
-    fn refresh(&mut self, sys: &mut dyn SystemPort, language: &str) -> bool {
+    fn refresh(&mut self, sys: &mut dyn SystemPort, language: &str, visible: [bool; 2]) -> bool {
         let Some(rev) = sys.fs_revision() else {
             self.slots.clear();
             self.revision = None;
             return false;
         };
-        if self.revision != Some(rev) || self.language != language {
+        if self.revision != Some(rev) || self.language != language || self.visible != visible {
+            self.visible = visible;
             self.revision = Some(rev);
             let mut old = core::mem::take(&mut self.slots);
             if self.language != language {
                 old.clear();
                 self.language = String::from(language);
             }
-            let Ok(mut names) = sys.android_catalog() else {
-                return false;
-            };
-            names.sort_unstable();
-            names.dedup();
-            for package in names.into_iter().take(MAX_INSTALLED) {
-                let Some(path) = installed_path(&package) else {
-                    continue;
-                };
+            let mut add = |sys: &mut dyn SystemPort, package, path: String| {
                 let Some(stamp) = sys.file_stamp(&path) else {
-                    continue;
+                    return;
                 };
                 let slot =
                     if let Some(i) = old.iter().position(|s| s.path == path && s.stamp == stamp) {
@@ -100,13 +104,48 @@ impl Catalog {
                         }
                     };
                 self.slots.push(slot);
+            };
+            // Keep the existing APK order and spare phone cells stable.
+            // Failure of either catalog cannot hide the other platform.
+            let [apks, programs] = visible;
+            let mut apps = if apks {
+                sys.android_catalog().unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            apps.sort_unstable();
+            apps.dedup();
+            for package in apps.into_iter().take(MAX_INSTALLED) {
+                if let Some(path) = installed_path(&package) {
+                    add(sys, Some(package), path);
+                }
+            }
+            if programs && let Ok(mut files) = sys.compat_catalog() {
+                files.sort_unstable();
+                files.dedup();
+                for name in files.into_iter().take(orbita_compat::MAX_PORTABLE) {
+                    if let Some(path) = orbita_compat::Portable::installed_path(&name) {
+                        add(sys, None, path);
+                    }
+                }
             }
         }
-        // Bound foreground work to one icon per frame. No DEX is loaded.
+        // Decode at most one new shortcut per frame. No program runs.
         if let Some(slot) = self.slots.iter_mut().find(|s| !s.resolved) {
             slot.read(sys, language);
         }
-        self.slots.iter().any(|s| !s.resolved)
+        // Newly installed programs keep a system glyph while a worker
+        // resolves the PE icon. Other shortcuts need not wait for it.
+        if let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|s| s.tile.as_ref().is_some_and(|t| t.loading.is_some()))
+        {
+            portable::poll_icon(sys, slot);
+        }
+        self.slots
+            .iter()
+            .any(|s| !s.resolved || s.tile.as_ref().is_some_and(|t| t.loading.is_some()))
     }
 
     pub(super) fn len(&self) -> usize {
@@ -128,7 +167,14 @@ impl Catalog {
             let Some(tile) = &slot.tile else {
                 continue;
             };
-            if tile.search.contains(query) && *count < entries.len() {
+            let matches = if tile.platform.is_some() {
+                query
+                    .split_whitespace()
+                    .all(|term| tile.search.contains(term))
+            } else {
+                tile.search.contains(query)
+            };
+            if matches && *count < entries.len() {
                 entries[*count] = chrome::LAUNCH.len() + i;
                 *count += 1;
             }
@@ -185,13 +231,22 @@ pub(super) fn artwork(
     }
     // The fixed badge identifies an APK even if a manifest mimics a
     // built-in name or includes the same artwork as a system application.
+    badge(ui, r, "APK");
+}
+
+fn badge(ui: &mut Ui, r: Rect, source: &str) {
+    let t = ui.theme;
     let w = (r.w * 0.53).clamp(22., 36.);
     let h = w * 0.51;
     let tab = Rect::new(r.right() - w + 1., r.bottom() - h + 1., w, h);
     ui.p.rect_ex(
         tab,
         (h * 0.42).into(),
-        Paint::Solid(t.surface_raised),
+        Paint::Solid(if source == "APK" {
+            t.surface_raised
+        } else {
+            t.surface_raised.with_alpha(0.94)
+        }),
         1.,
         t.stroke_strong,
     );
@@ -201,12 +256,16 @@ pub(super) fn artwork(
         tracking: 0.,
         ..text::LABEL_SM
     };
-    ui.p.text_in(tab, &label, "APK", t.accent_text, 0.5);
+    ui.p.text_in(tab, &label, source, t.accent_text, 0.5);
 }
 
 impl Desktop {
     pub(super) fn prepare_android_menu(&mut self) {
-        if !self.skin.style.launcher_apks
+        let visible = [
+            self.skin.style.launcher_apks,
+            self.skin.style.launcher_portable,
+        ];
+        if !visible.iter().any(|&on| on)
             || !self.skin.launcher.iter().any(|&i| {
                 chrome::LAUNCH
                     .get(i)
@@ -221,7 +280,10 @@ impl Desktop {
             .locale
             .active_tag()
             .unwrap_or(self.settings.language.key());
-        if self.android_menu.refresh(self.sys.as_mut(), language) {
+        if self
+            .android_menu
+            .refresh(self.sys.as_mut(), language, visible)
+        {
             self.ui.anims.mark_active();
         }
     }
@@ -230,6 +292,10 @@ impl Desktop {
         if let Some(native) = chrome::LAUNCH.get(item) {
             chrome::launch_icon(self, native, r, rest);
         } else if let Some(entry) = self.android_menu.slot(item).and_then(|s| s.tile.as_ref()) {
+            if let Some(platform) = entry.platform {
+                portable::artwork(&mut self.ui, r, platform, entry.icon.as_ref());
+                return;
+            }
             artwork(
                 &mut self.ui,
                 &entry.title,
@@ -307,7 +373,7 @@ mod tests {
     #[test]
     fn android_menu_badged_shortcuts_update_on_language_change_and_open_the_reviewer() {
         let mut d = installed();
-        assert!(!d.android_menu.refresh(d.sys.as_mut(), "de"));
+        assert!(!d.android_menu.refresh(d.sys.as_mut(), "de", [true, true]));
         let mut results = [0; CAPACITY];
         for term in ["wort", "android", ID, "apk"] {
             let mut count = 0;
@@ -317,7 +383,7 @@ mod tests {
         let path = installed_path(ID).unwrap();
         let key = d.android_menu.key(id("launch"), FIRST);
         d.sys.write_file("/home/user/file.txt", b"edit").unwrap();
-        assert!(!d.android_menu.refresh(d.sys.as_mut(), "en"));
+        assert!(!d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
         assert_eq!(key, d.android_menu.key(id("launch"), FIRST));
         assert_eq!(
             d.android_menu

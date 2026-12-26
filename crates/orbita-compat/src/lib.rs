@@ -12,6 +12,7 @@ pub use dialog::{DialogAnswer, DialogIcon, Message};
 mod image;
 mod memory;
 mod platform;
+mod shortcut;
 #[cfg(feature = "storage")]
 pub mod storage;
 
@@ -70,6 +71,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Personal directory for reviewed single-file applications.
 pub const PORTABLE_DIR: &str = "/home/user/Portable";
+/// Maximum personal launch entries per profile, including all platforms.
+pub const MAX_PORTABLE: usize = 24;
 
 /// Maximum length of one immutable executable snapshot.
 pub const MAX_FILE: usize = 1024 * 1024;
