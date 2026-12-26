@@ -661,16 +661,32 @@ impl super::Sheet {
                 .iter()
                 .map(|(part, _)| part)
                 .chain(selector.slotted.as_deref());
-            for part in compounds.filter(|c| c.dynamic) {
+            for (index, part) in compounds.enumerate().filter(|(_, c)| c.dynamic) {
                 if count > remaining {
                     return true;
                 }
                 remaining -= count;
-                if path[..count].iter().any(|&i| {
-                    let i = usize::from(i);
-                    part.matches(tree, i, old) != part.matches(tree, i, next)
-                }) {
-                    return true;
+                for &node in &path[..count] {
+                    let i = usize::from(node);
+                    if part.matches(tree, i, old) == part.matches(tree, i, next) {
+                        continue;
+                    }
+                    // A final universal predicate like ".grid > :hover"
+                    // changes on every pointer move, even outside the grid.
+                    // For this exact subject we can verify the entire rule.
+                    // Earlier compounds may affect arbitrary descendants.
+                    if index == 0
+                        || index + 1 != selector.parts.len()
+                        || selector.slotted.is_some()
+                        || selector.host
+                        || remaining < 2 * MATCH_STEPS
+                    {
+                        return true;
+                    }
+                    remaining -= 2 * MATCH_STEPS;
+                    if selector.scoped(tree, i, old, 0) != selector.scoped(tree, i, next, 0) {
+                        return true;
+                    }
                 }
             }
         }
@@ -681,6 +697,34 @@ impl super::Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn universal_hover_is_local_to_its_container_and_includes_the_ancestor_chain() {
+        let t = Tree::parse(
+            r#"<style>.rows .cell > :hover {color:orange}
+            .toggle + :focus-within {display:none}</style>
+            <h1></h1><p></p><main class="rows"><div class="cell">
+            <a><b></b><span></span></a><img></div></main>
+            <section class="toggle"></section><aside><input></aside>"#,
+        )
+        .unwrap();
+        let sheet = super::super::Sheet::load(&t, &Default::default(), true);
+        let find = |tag: &str| t.nodes.iter().position(|node| node.tag == tag);
+        let hover = |tag: &str| Viewport {
+            hover: find(tag),
+            ..Default::default()
+        };
+        let focus = |tag: &str| Viewport {
+            focus: find(tag),
+            ..Default::default()
+        };
+        assert!(!sheet.interaction_changed(&t, hover("h1"), hover("p")));
+        assert!(sheet.interaction_changed(&t, hover("p"), hover("b")));
+        assert!(!sheet.interaction_changed(&t, hover("b"), hover("span")));
+        assert!(sheet.interaction_changed(&t, hover("span"), hover("img")));
+        assert!(!sheet.interaction_changed(&t, focus("h1"), focus("p")));
+        assert!(sheet.interaction_changed(&t, focus("p"), focus("input")));
+    }
+
     #[test]
     fn unchanged_interaction_never_skips_a_different_match() {
         let t = Tree::parse(
