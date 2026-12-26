@@ -455,7 +455,8 @@ impl ShellRuntime {
         }
 
         let result = match name.word.as_str() {
-            "help" => help_text(),
+            "help" => help_text(&args),
+            "table" => command_table(env, fs, &args, &stdin),
             "android" => android::command(env, fs, &args),
             "compat" => compat::command(env, fs, &args),
             "java" => java::command(env, fs, &args),
@@ -669,44 +670,59 @@ impl CommandResult {
     }
 }
 
-fn help_text() -> CommandResult {
-    CommandResult::ok(
-        [
-            "help  pwd  cd [path]  ls [path]  cat [path]  touch <path>",
-            "mkdir <path>  write <path> <text>  append <path> <text>  rm <path>",
-            "mv <old> <new>  cp <src> <dst>  df  echo <text>  clear",
-            "history  uname  meminfo  gpuinfo  vmgpu  apps  services  svcrun  events  desktop",
-            "launch <app-id>  netcfg  ifconfig  ping <ip>  which <cmd>  motd  env  export",
-            "vpn [status|ready|list|show NAME.conf|up NAME.conf|down]",
-            "fetch start <url> | poll | save <new-file> | cancel",
-            "server start [port] [lan] | publish <file> | status | stop",
-            "module new|edit|build|reload|load|run|watch|unwatch|stop <name> [i32] / list / sample / cancel",
-            "module eval <name> [i32]   execute a compiled .wasm in a pipe or script",
-            "ui <setting> [value...]  icons  glass  center  developer",
-            "id  whoami  account [list|setup|switch|add|root|drop]  passwd  lock",
-            "android [list|inspect FILE.apk [LANG]|install FILE.apk|open ID|remove ID]",
-            "compat inspect FILE | compat open FILE | compat run FILE [args]",
-            "java FILE.class [args] | java -jar FILE.jar [args] | java -version",
-            "pkg list | install <name> | remove <name> | info <name>",
-            "run <app> [args]   bg <app> [args]   jobs   ps",
-            "usb status | usb sync | usb eject | usb devices  (Live USB)",
-            "ports runtimes | install NAME [DIR] | run NAME [ARGS] | build tcc [DIR]",
-            "ports build node [--configure | --base] [DIR]",
-            "ports native [--full] FILE.c|cc|cpp|cxx|rs -o NAME.orbexec",
-            "ports build {zed snippet | bun test_schedule | servo xpath} [DIR]",
-            "elf [OPTIONS] PROGRAM [ARGS]   node bun qjs tcc servo chromium chrome zed",
-            "gcc g++ make ninja python3 rustc cargo    tools installed by ports install NAME",
-            "js [--node-libs] <script.js> | -e <expression>   ports [--wait] list | check | get",
-            "ports [--wait] source NAME [commit]   ports verify NAME",
-            "ports [--wait] build node-libs [main|commit|--offline]   ports test node-libs",
-            "cc file.c [-o output.orbexec] | cc --demo | cc --memory",
-            "ui path|edit|reset <shell|app>   prefs NAME [VALUE]",
-            "grep <text>  wc  head [n]  tail [n]  source <path>  sh <path>",
-            "Supports: ; sequences, | pipes, > >> < redirections, VAR=value, $VAR expansion",
-        ]
-        .join("\n"),
-        Some(String::from("ok")),
-    )
+fn help_text(args: &[String]) -> CommandResult {
+    // Preserve the full catalogue for serial consoles, pipes and redirection.
+    let query = args.join(" ");
+    let all = matches!(query.trim(), "" | "all");
+    let filter = if all { "" } else { query.trim() };
+    let mut next = None;
+    let mut out = String::new();
+    loop {
+        let page = match crate::manual::page(filter, next, true, false) {
+            Ok(page) => page,
+            Err(error) => return CommandResult::err(error, None),
+        };
+        let _ = writeln!(&mut out, "[{}/{}]  {}", page.number, page.total, page.title);
+        let width = page.rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0);
+        for (usage, detail) in page.rows {
+            let _ = writeln!(&mut out, "{usage:<width$}  {detail}");
+        }
+        if page.number >= page.total || !all && filter.bytes().all(|c| c.is_ascii_digit()) {
+            break;
+        }
+        next = Some(page.number + 1);
+    }
+    out.pop();
+    CommandResult::ok(out, Some(String::from("ok")))
+}
+
+fn command_table(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String], stdin: &str) -> CommandResult {
+    let usage = || CommandResult::err("table [-s delimiter] [file]", None);
+    let (separator, files) = match args {
+        [s, value, rest @ ..] if s == "-s" && value.chars().count() == 1 => (value.chars().next(), rest),
+        [s, ..] if s == "-s" => return usage(),
+        other => (None, other),
+    };
+    if files.len() > 1 { return usage(); }
+    let input;
+    let text = match files.first().map(String::as_str) {
+        None | Some("-") => stdin,
+        Some(path) => {
+            let path = resolve_path(env.cwd(), path);
+            let Ok(bytes) = fs.file_version(&path) else {
+                return CommandResult::err("table: file unavailable", None);
+            };
+            input = bytes;
+            let Ok(text) = core::str::from_utf8(&input) else {
+                return CommandResult::err("table: expected UTF-8", None);
+            };
+            text
+        }
+    };
+    match crate::table::align(text.lines(), separator) {
+        Ok(lines) => CommandResult::ok(lines.join("\n"), None),
+        Err(message) => CommandResult::err(message, None),
+    }
 }
 
 fn command_cd(env: &mut ShellEnvironment, fs: &mut MemoryVolume, target: &str) -> CommandResult {
@@ -1294,7 +1310,7 @@ pub fn builtin_command_names() -> &'static [&'static str] {
     &[
         "id", "whoami", "lock", "su", "passwd", "account", "android", "java", "compat",
         "ui", "icon", "icons", "glass", "center", "developer", "sensors", "module",
-        "help", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
+        "help", "table", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "chrome", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
@@ -2114,6 +2130,23 @@ mod file_command_tests {
         let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
         fs.create_dir_all("/work").unwrap();
         fs
+    }
+
+    #[test]
+    fn manual_and_table_survive_the_actual_shell_and_file_pipeline() {
+        let mut fs = volume();
+        assert!(run(&mut fs, "help 2").1.contains("Files and folders"));
+        assert!(run(&mut fs, "help fetch").1.contains("fetch save FILE"));
+        assert!(run(&mut fs, "help | grep android").1.contains("android list"));
+        assert!(run(&mut fs, "help ? сервер").1.contains("server start"));
+        assert_eq!(run(&mut fs, "help 99999").0, 1);
+        fs.create_file_path("/work/n", "Год\tШт\n2026\t4\n1999\t23\n".as_bytes()).unwrap();
+        let direct = run(&mut fs, "table n");
+        assert_eq!(direct, run(&mut fs, "cat n | table"));
+        assert!(direct.1.contains("2026   4"));
+        assert!(run(&mut fs, "echo a,b | table -s ,").1.contains("a  b"));
+        assert_eq!(run(&mut fs, "table -s").0, 1);
+        assert_eq!(run(&mut fs, "table ../missing").0, 1);
     }
 
     #[test]

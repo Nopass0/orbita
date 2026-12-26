@@ -441,7 +441,8 @@ impl Session {
             } else {
                 let seg = char_range(&l.text, *s, *e);
                 let c = match l.tone {
-                    Tone::Normal | Tone::Prompt | Tone::AccountPrompt(_) => workspace.ink,
+                    Tone::Normal | Tone::Prompt | Tone::AccountPrompt(_) | Tone::Fields(..) => workspace.ink,
+                    Tone::Heading => t.term_blue,
                     Tone::Dim => t.term_dim,
                     Tone::Error => t.term_red,
                     Tone::Ok => t.term_green,

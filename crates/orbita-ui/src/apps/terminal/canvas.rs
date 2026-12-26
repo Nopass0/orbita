@@ -73,10 +73,12 @@ impl TerminalApp {
             self.program_progress(cx, progress);
             sheet = rest;
         }
+        let style = v.font(touch, self.zoom);
+        #[cfg(feature = "system")]
+        { sheet = self.guide_controls(cx, sheet, style); }
         let pad = if touch { v.phone_inset } else { v.inset };
         let area = sheet.inset_xy(pad, if touch { 9. } else { 13. });
         if area.h > 0. && area.w > 0. {
-            let style = v.font(touch, self.zoom);
             self.owner = Some(cx.wid);
             let start = cx.requests.len();
             self.sync_principal(cx.ui);
@@ -225,6 +227,8 @@ impl Session {
         let pitch = cx.ui.p.measure(&style, "M");
         let width = (area.w / pitch).max(1.) as usize;
         self.columns.reflow(&self.lines, width);
+        #[cfg(feature = "system")]
+        self.reveal_page(line_h);
         let base = self.columns.rows.len();
         let prompt_text = if self.search.is_some() {
             cx.settings.language.text("Поиск: ", "Search: ").into()
@@ -374,6 +378,10 @@ impl Session {
             let row = self.columns.rows[i];
             let y = origin + i as f32 * line_h;
             let line = &self.lines[row.line];
+            if matches!(line.tone, Tone::Fields(_, true) | Tone::Heading) {
+                let tint = if line.tone == Tone::Heading {t.accent.fade(0.12)} else {t.ink.fade(0.035)};
+                cx.ui.p.rect(Rect::new(area.x - 5., y, area.w + 10., line_h), 4., Paint::Solid(tint));
+            }
             self.find
                 .highlight(row.line, row.start, row.end, |a, b, selected| {
                     let marker = if selected {
@@ -406,7 +414,20 @@ impl Session {
             if n > 0 {
                 layout.prefix(cx, y, prefix, n, row.start);
             }
+            if let Tone::Fields(lead, _) = line.tone {
+                let len = lead.saturating_sub(row.start).min(row.end - row.start);
+                let split = text.char_indices().nth(len).map_or(text.len(), |(i,_)| i);
+                let (left, right) = text.split_at(split);
+                if !left.is_empty() {
+                    cx.ui.p.text(layout.pos(y, 0), &style, left, t.term_blue);
+                }
+                if !right.is_empty() {
+                    cx.ui.p.text(layout.pos(y, len), &style, right, t.term_fg);
+                }
+                continue;
+            }
             let color = match line.tone {
+                Tone::Heading => t.accent_text,
                 Tone::Dim => t.term_dim,
                 Tone::Error => t.term_red,
                 Tone::Ok => t.term_green,

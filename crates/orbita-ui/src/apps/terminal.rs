@@ -15,6 +15,8 @@ mod completion;
 pub(crate) mod design;
 mod find;
 mod history;
+#[cfg(feature = "system")]
+mod guide;
 mod hosted;
 mod worker_find;
 mod program;
@@ -48,6 +50,10 @@ use crate::ui::{CursorKind, FloatExt, TextEdit};
 pub enum Tone {
     /// Обычный текст `term-fg`.
     Normal,
+    /// A help topic or the header row of a table.
+    Heading,
+    /// Count of accent columns and alternate row shading.
+    Fields(usize, bool),
     /// Приглушённый `term-dim`.
     Dim,
     /// Ошибка `term-red` (строка содержит `error`).
@@ -138,6 +144,10 @@ pub struct Session {
     killed: String,
     id: u64,
     columns: columns::Columns,
+    #[cfg(feature = "system")]
+    guide: Option<guide::Guide>,
+    #[cfg(feature = "system")]
+    viewport: usize,
     find: find::Find,
     last_input: f64,
     /// Буфер вывода.
@@ -245,6 +255,10 @@ impl Session {
             killed: String::new(),
             id,
             columns: Default::default(),
+            #[cfg(feature = "system")]
+            guide: None,
+            #[cfg(feature = "system")]
+            viewport: 48,
             find: Default::default(),
             last_input: -1.,
             lines: Scrollback(lines, 1),
@@ -330,6 +344,8 @@ impl Session {
         // Do not echo or retain accidental extra arguments in scrollback.
         let secure = matches!(trimmed.split_whitespace().next(), Some("account" | "su" | "passwd"));
         self.sdk_find = None;
+        #[cfg(feature = "system")]
+        { self.guide = None; }
         // Keep sensitive shell builtins on the protected local path.
         // The worker may only request execution of the submitted line.
         if !secure && let Some(endpoint) = &mut self.remote {
@@ -400,6 +416,10 @@ impl Session {
         icons: Option<&super::icon_pack::Icons>,
     ) {
         if trimmed.is_empty() || self.program.is_some() {
+            return;
+        }
+        #[cfg(feature = "system")]
+        if self.guide_command(trimmed, settings.language) {
             return;
         }
         if self.begin_program(cx_sys, settings.language, trimmed) {
@@ -687,6 +707,10 @@ impl Session {
         let out = cx_sys.exec_session(&mut self.cwd, trimmed, settings);
         if out.clear {
             self.lines.clear();
+        }
+        #[cfg(feature = "system")]
+        if out.status == 0 && self.table_output(trimmed, &out.lines) {
+            return;
         }
         for l in out.lines {
             let tone = classify(&l);

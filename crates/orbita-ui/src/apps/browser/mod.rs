@@ -52,7 +52,7 @@ use orbita_abi::appearance::Language;
 
 const BOOKMARKS: &str = "/home/user/.orbita-bookmarks";
 const PREFS: &str = "/home/user/.orbita-browser";
-const DOWNLOADS: &str = "/home/user/Загрузки";
+pub(super) const DOWNLOADS: &str = "/home/user/Загрузки";
 const MAX_DOCUMENT: usize = 4 * 1024 * 1024;
 const MAX_ITEMS: usize = 64;
 

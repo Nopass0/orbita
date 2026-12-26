@@ -31,6 +31,10 @@ pub mod arith;
 pub mod design;
 #[cfg(feature = "runtime")]
 pub mod interp;
+#[cfg(feature = "runtime")]
+pub mod manual;
+#[cfg(feature = "runtime")]
+pub mod table;
 pub mod serial;
 pub use parser::{ParseError, ShellParser};
 #[cfg(feature = "runtime")]

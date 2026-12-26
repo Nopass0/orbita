@@ -608,6 +608,11 @@ pub trait SystemPort {
     }
     /// Записать файл целиком (создаёт при необходимости).
     fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String>;
+    /// Publish complete bytes under a new literal path in one operation.
+    /// A port without exclusive create support must never fall back to replacing.
+    fn write_new(&mut self, _path: &str, _data: Vec<u8>) -> Result<(), String> {
+        Err(String::from("Exclusive save unavailable"))
+    }
     /// Удалить файл или пустой каталог.
     fn remove(&mut self, path: &str) -> Result<(), String>;
     /// Move an existing entry, rejecting an existing destination.
@@ -963,6 +968,10 @@ mod shell_port {
 
         fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), String> {
             self.fs.replace_file_path(path, data).map_err(|e| alloc::format!("{e:?}"))
+        }
+
+        fn write_new(&mut self, path: &str, data: Vec<u8>) -> Result<(), String> {
+            self.fs.create_file_owned_exclusive(path, data).map_err(|e| alloc::format!("{e:?}"))
         }
 
         fn remove(&mut self, path: &str) -> Result<(), String> {

@@ -651,6 +651,12 @@ impl SystemPort for KernelPort {
         fs.replace_file_path(path, data).map_err(|e| format!("{e:?}"))
     }
 
+    fn write_new(&mut self, path: &str, data: Vec<u8>) -> Result<(), String> {
+        // SAFETY: same foreground RAM volume ownership as write_file above.
+        let fs = unsafe { &mut *self.k.fs };
+        fs.create_file_owned_exclusive(path, data).map_err(|e| format!("{e:?}"))
+    }
+
     fn remove(&mut self, path: &str) -> Result<(), String> {
         unsafe { (*self.k.fs).remove_path(path).map_err(|e| format!("{e:?}")) }
     }

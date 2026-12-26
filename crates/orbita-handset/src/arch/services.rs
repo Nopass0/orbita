@@ -252,6 +252,9 @@ impl SystemPort for Services {
     fn write_file(&mut self, path: &str, bytes: &[u8]) -> Result<(), String> {
         self.local.write_file(path, bytes)
     }
+    fn write_new(&mut self, path: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.local.write_new(path, bytes)
+    }
     fn remove(&mut self, path: &str) -> Result<(), String> {
         self.local.remove(path)
     }

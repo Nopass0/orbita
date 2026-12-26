@@ -322,6 +322,29 @@ impl MemoryVolume {
         })
     }
 
+    /// Publish a new regular file using the caller's complete buffer.
+    /// One mutable borrow spans literal path validation, quota checks and
+    /// insertion. Existing names and aliases are never replaced. A rejected
+    /// save leaves no empty placeholder behind. This covers RAM only.
+    pub fn create_file_owned_exclusive(&mut self, path: &str, bytes: Vec<u8>) -> Result<(), FsError> {
+        match self.metadata_literal_file(path) {
+            Ok(_) => return Err(FsError::AlreadyExists),
+            Err(FsError::NotFound) => {}
+            Err(error) => return Err(error),
+        }
+        let block_size = self.geometry.block_size;
+        let required = (bytes.len() as u64).div_ceil(u64::from(block_size.0));
+        if required > self.build_space_stats().free_blocks {
+            return Err(FsError::NoSpace);
+        }
+        let contents = Arc::new(bytes);
+        let inode = self.create_regular_exclusive(path)?;
+        let node = self.node_mut(inode)?;
+        node.data = MemoryNodeData::File(contents);
+        Self::update_file_blocks(node, block_size);
+        Ok(())
+    }
+
     /// Share a complete immutable version between regular files. Paths have
     /// independent metadata and quotas. A later write detaches only its file.
     pub fn install_version(&mut self, path: &str, data: Arc<Vec<u8>>) -> Result<(), FsError> {
@@ -2131,6 +2154,33 @@ mod replacement_tests {
         fs.set_permissions_path("/work/nested/notes", InodePermissions(0o400)).unwrap();
         assert_eq!(fs.stat_path("/work/nested/notes").unwrap().permissions, InodePermissions(0o400));
         assert_eq!(fs.set_permissions_path("/missing", InodePermissions(0o400)), Err(FsError::NotFound));
+    }
+
+    #[test]
+    fn exclusive_transfer_reuses_bytes_and_rejects_aliases_or_capacity_loss() {
+        let mut fs = MemoryVolume::new(VolumeId(1), BlockSize(512), 96,
+            FsCapabilities { block_size: BlockSize(512), features: &[] });
+        fs.create_dir_all("/downloads").unwrap();
+        let bytes = b"content".to_vec();
+        let ptr = bytes.as_ptr();
+        fs.create_file_owned_exclusive("/downloads/one", bytes).unwrap();
+        assert_eq!(fs.file_version("/downloads/one").unwrap().as_ptr(), ptr);
+        assert_eq!(fs.create_file_owned_exclusive("/downloads/one", Vec::new()), Err(FsError::AlreadyExists));
+        assert_eq!(fs.read_file_path("/downloads/one").unwrap(), b"content");
+        fs.create_symlink_path("/downloads/alias", "one").unwrap();
+        fs.create_symlink_path("/downloads/broken", "missing").unwrap();
+        fs.create_symlink_path("/link", "/downloads").unwrap();
+        for name in ["/downloads/alias", "/downloads/broken", "/link/other", "/downloads/../other"] {
+            assert!(fs.create_file_owned_exclusive(name, b"x".to_vec()).is_err(), "{name}");
+        }
+        assert_eq!(fs.read_file_path("/downloads/one").unwrap(), b"content");
+        assert_eq!(fs.stat_path("/downloads/other"), Err(FsError::NotFound));
+        assert_eq!(fs.stat_path("/downloads/missing"), Err(FsError::NotFound));
+        let too_large = alloc::vec![0; 96 * 512];
+        assert_eq!(fs.create_file_owned_exclusive("/downloads/two", too_large), Err(FsError::NoSpace));
+        assert_eq!(fs.stat_path("/downloads/two"), Err(FsError::NotFound));
+        fs.create_file_owned_exclusive("/downloads/empty", Vec::new()).unwrap();
+        assert!(fs.read_file_path("/downloads/empty").unwrap().is_empty());
     }
 
     #[test]
