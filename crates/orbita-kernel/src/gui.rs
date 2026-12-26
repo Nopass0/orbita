@@ -1975,6 +1975,15 @@ pub(crate) fn run(
             }
             usb
         };
+        for &action in usb.volume.iter().flatten() {
+            use orbita_hw::usb_hid::mouse::VolumeKey;
+            keyboard_input = true;
+            match action {
+                VolumeKey::Mute => desktop.hardware_mute(),
+                VolumeKey::Louder => desktop.hardware_volume(true),
+                VolumeKey::Quieter => desktop.hardware_volume(false),
+            }
+        }
         keyboard_input |= !usb.keys.is_empty();
         for &sc in &usb.keys {
             keys.feed(sc, &mut input.keys, &mut input.text, &mut desktop.settings.keyboard_layout, &mut desktop.session_keyboard_layout, layout_shortcut);

@@ -33,6 +33,8 @@ fn delay(seconds: f64) {
 #[derive(Default)]
 pub(crate) struct Input {
     pub keys: Vec<u8>,
+    // At most eight independent control presses per desktop poll.
+    pub volume: [Option<orbita_hw::usb_hid::mouse::VolumeKey>; 8],
     /// Active HID mouse interfaces in this poll, including idle mice.
     pub mice: usize,
     pub buttons: u8,

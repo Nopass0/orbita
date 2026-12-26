@@ -300,15 +300,36 @@ impl Desktop {
             Some(Button::Lock) => {
                 self.lock_session();
             }
-            Some(key) => {
-                let delta = if key == Button::Louder { 0.05 } else { -0.05 };
-                self.settings.volume = (self.settings.volume + delta).clamp(0., 1.);
-                self.settings.mixer.muted = false;
-                self.ui.sensors.changed_volume = Some(self.ui.now);
-                self.ui.anims.mark_active();
-            }
+            Some(key) => self.hardware_volume(key == Button::Louder),
             None => {}
         }
+    }
+
+    /// Adjust the same master channel from a side button or a USB HID
+    /// Consumer Control key. The legacy PC speaker is an on/off device.
+    pub fn hardware_volume(&mut self, louder: bool) {
+        if self.sign_in_active() {
+            return;
+        }
+        if self.phone.is_some() || self.settings.mixer.volume_supported() {
+            let delta = if louder { 0.05 } else { -0.05 };
+            self.settings.volume = (self.settings.volume + delta).clamp(0., 1.);
+            self.settings.mixer.muted = false;
+        } else {
+            self.settings.set_output_enabled(louder);
+        }
+        self.ui.sensors.changed_volume = Some(self.ui.now);
+        self.ui.anims.mark_active();
+    }
+
+    /// Toggle master mute without clearing application levels.
+    pub fn hardware_mute(&mut self) {
+        if self.sign_in_active() {
+            return;
+        }
+        self.settings.set_output_enabled(!self.settings.output_enabled());
+        self.ui.sensors.changed_volume = Some(self.ui.now);
+        self.ui.anims.mark_active();
     }
 
     pub(super) fn follow_rotation(&mut self, protected: bool) {
@@ -599,6 +620,39 @@ mod tests {
         d.ui.look.animations = false;
         d.light_glass(s);
         assert!(d.ui.p.sky.is_none());
+    }
+
+    #[test]
+    fn usb_controls_use_real_master_settings_and_the_same_fading_overlay() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.hardware_volume(false);
+        assert!(!d.settings.output_enabled());
+        d.hardware_volume(true);
+        assert!(d.settings.output_enabled());
+        d.settings.mixer.pcm = true;
+        d.settings.volume = 0.5;
+        d.ui.now = 2.75;
+        d.hardware_mute();
+        assert!(d.settings.mixer.muted);
+        assert_eq!(d.settings.volume, 0.5);
+        assert_eq!(d.ui.sensors.changed_volume, Some(2.75));
+        d.hardware_mute();
+        assert_eq!(d.settings.volume, 0.5);
+        d.hardware_volume(true);
+        assert_eq!(d.settings.volume, 0.55);
+        for _ in 0..30 {
+            d.hardware_volume(false);
+        }
+        assert_eq!(d.settings.volume, 0.);
+        assert!(!d.settings.output_enabled());
+        for _ in 0..30 {
+            d.hardware_volume(true);
+        }
+        assert_eq!(d.settings.volume, 1.);
+        assert!(d.settings.output_enabled());
+        d.ui.now = 4.5;
+        assert!(!d.sensor_overlay(Rect::default()));
+        assert!(d.ui.sensors.changed_volume.is_none());
     }
 
     #[test]

@@ -46,6 +46,13 @@ fn keyboard_id(line: &str) -> Option<u8> {
     })
 }
 
+fn volume(line: &str) -> bool {
+    line.split_ascii_whitespace().any(|s| {
+        s.strip_prefix("volume_id=")
+            .is_some_and(|id| id.parse::<u8>().is_ok())
+    })
+}
+
 fn label(line: &str, language: Language) -> (String, &'static str) {
     if line.starts_with("xHCI ") {
         return (
@@ -80,6 +87,10 @@ fn label(line: &str, language: Language) -> (String, &'static str) {
         (_, _, true) => (
             language.text("Накопитель", "Drive"),
             "диск накопитель storage disk",
+        ),
+        _ if volume(line) => (
+            language.text("Кнопки громкости", "Volume keys"),
+            "громкость volume hid",
         ),
         _ if hub => (language.text("USB-хаб", "USB hub"), "хаб hub"),
         _ => ("USB", ""),
@@ -157,6 +168,9 @@ impl Inventory {
             last.search.push_str(aliases);
             if has_id {
                 last.search.push_str(" vid pid");
+                if volume(line) {
+                    last.search.push_str(" громкость volume consumer mute");
+                }
             }
             if line.starts_with("unbound ") {
                 last.search.push(' ');

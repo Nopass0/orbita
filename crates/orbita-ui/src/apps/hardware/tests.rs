@@ -288,3 +288,14 @@ fn only_a_complete_kernel_hci_row_can_offer_a_read_only_inspection() {
             .contains("Сопряжение не выполнялось")
     );
 }
+
+#[test]
+fn volume_controls_can_be_separate_or_share_a_keyboard_endpoint() {
+    let mut data = Inventory::default();
+    parse(&mut data, 1,
+        b"xHCI 00:05.0 ports=8\n  port=1 slot=1 speed=1 1209:0069 Hid volume_id=0\n  port=2 slot=2 speed=1 1209:0069 Keyboard volume_id=3 if=0 report=6kro id=1\n  port=3 slot=3 speed=1 1209:0069 Hid volume_id=999\n");
+    assert!(data.entries[1].title.contains("Кнопки громкости"));
+    assert!(data.entries[2].title.contains("Клавиатура"));
+    assert_eq!(data.visible(Group::Usb, "громкость consumer"), [1, 2]);
+    assert_eq!(data.visible(Group::Usb, "клавиатура mute"), [2]);
+}

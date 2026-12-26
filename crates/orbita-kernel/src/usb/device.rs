@@ -16,7 +16,7 @@ use orbita_hw::{
     usb_control::{ConfigurationRead, DataStage, SetupPacket},
     usb_hid::{
         Transition,
-        mouse::{Bitmap, Motion, MouseReports},
+        mouse::{Bitmap, Motion, MouseReports, VolumeKeys},
         receiver::{Receiver, Report},
     },
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
@@ -46,6 +46,7 @@ struct Pipe {
     keys_reported: bool,
     input_reports: Option<MouseReports>,
     bitmap: Option<Bitmap>,
+    volume: Option<VolumeKeys>,
     interface: u8,
 }
 
@@ -72,6 +73,7 @@ impl Pipe {
             keys_reported: false,
             input_reports: None,
             bitmap: None,
+            volume: None,
             interface,
         })
     }
@@ -137,6 +139,12 @@ impl Pipe {
             }
             return Ok(());
         }
+        if let Some(action) = self.volume.as_mut().and_then(|keys| keys.update(bytes)) {
+            if let Some(slot) = input.volume.iter_mut().find(|v| v.is_none()) {
+                *slot = Some(action);
+            }
+            return Ok(());
+        }
         let report = match self.driver {
             Driver::Keyboard => {
                 if let Some(layout) = &self.input_reports {
@@ -165,6 +173,8 @@ impl Pipe {
                 }
                 None
             }
+            // A volume-only pipe may carry unrelated media reports.
+            Driver::Hid if self.volume.is_some() => None,
             Driver::Hid => return Err("unclassified HID event"),
             Driver::Storage => return Err("unexpected storage event"),
         };
@@ -253,6 +263,9 @@ impl Device {
                 );
                 if let Some(code) = p.failed {
                     let _ = write!(out, " completion={code}");
+                }
+                if let Some(keys) = &p.volume {
+                    let _ = write!(out, " volume_id={}", keys.id());
                 }
                 if p.driver == Driver::Keyboard {
                     if let Some(id) = p.input_reports.as_ref().and_then(MouseReports::keyboard_id) {
@@ -595,8 +608,10 @@ impl Device {
                     // report IDs and high-resolution axes.
                     driver = if layout.pointer_format().is_some() {
                         Driver::Mouse
-                    } else {
+                    } else if layout.keyboard_id().is_some() {
                         Driver::Keyboard
+                    } else {
+                        Driver::Hid
                     };
                     if driver == Driver::Mouse
                         && let Some(id) = layout.keyboard_id()
@@ -661,6 +676,7 @@ impl Device {
             {
                 let mut pipe = Pipe::new(ep, driver, interface.number, host.wide)?;
                 pipe.input_reports = reports.take();
+                pipe.volume = pipe.input_reports.as_ref().and_then(MouseReports::volume_keys);
                 if let Some(layout) = &pipe.input_reports
                     && let Some(id) = layout.keyboard_id()
                 {

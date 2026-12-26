@@ -2,7 +2,9 @@
 //! Only Generic Desktop / Mouse applications may supply pointer fields.
 //! Offsets are measured per input Report ID, including padding and other
 //! collections that share the same ID. No allocation happens on a report.
+mod consumer;
 mod keyboard;
+pub use consumer::{VolumeKey, VolumeKeys};
 pub use keyboard::Bitmap;
 
 use alloc::vec::Vec;
@@ -22,6 +24,7 @@ pub struct MouseReports {
     numbered: bool,
     packet: usize,
     keyboard: Option<keyboard::Format>,
+    volume: Option<consumer::Format>,
 }
 
 /// First complete pointer layout, for hardware diagnostics. A Report ID
@@ -120,7 +123,12 @@ impl MouseReports {
         Self::parse_input(descriptor, packet).filter(|r| r.pointer_format().is_some())
     }
 
-    /// USB desktop input may also bind a verified keyboard-only endpoint.
+    /// Configure a volume latch for a verified Consumer Control report.
+    pub fn volume_keys(&self) -> Option<VolumeKeys> {
+        self.volume.map(|format| format.bind(self.packet))
+    }
+
+    /// USB desktop input may also bind a verified keyboard or volume endpoint.
     /// Pointer-only consumers must continue to use `parse`.
     pub fn parse_input(descriptor: &[u8], packet: u16) -> Option<Self> {
         if !(1..=1024).contains(&packet) || !(1..=MAX_DESCRIPTOR).contains(&descriptor.len()) {
@@ -131,11 +139,13 @@ impl MouseReports {
             numbered: false,
             packet: usize::from(packet),
             keyboard: None,
+            volume: None,
         };
         let mut rest = descriptor;
         let mut offsets = [0u16; 256];
         let mut collections = [None; 16];
         let mut keyboard = keyboard::Candidate::default();
+        let mut volume = consumer::Candidate::default();
         let mut depth: usize = 0;
         let mut global = Globals::default();
         let mut stack = Vec::new();
@@ -186,6 +196,8 @@ impl MouseReports {
                         let usage = local.usage(0);
                         if usage == Some(KEYBOARD) {
                             keyboard.begin(depth, &local);
+                        } else if usage == Some(consumer::APPLICATION) {
+                            volume.begin(depth, &local);
                         }
                         usage
                     } else {
@@ -205,6 +217,8 @@ impl MouseReports {
                     let app = depth.checked_sub(1).and_then(|i| collections[i]);
                     if app == Some(KEYBOARD) {
                         keyboard.input(global, &local, before, value);
+                    } else if app == Some(consumer::APPLICATION) {
+                        volume.input(global, &local, before, value);
                     }
                     if app == Some(MOUSE) && value & 3 == 2 {
                         let payload = packet - u16::from(result.numbered);
@@ -224,6 +238,7 @@ impl MouseReports {
             return None;
         }
         result.keyboard = keyboard.complete(&offsets, result.packet);
+        result.volume = volume.complete(&offsets, result.packet);
         for layout in &mut result.layouts {
             layout.len = usize::from(offsets[usize::from(layout.id)]).div_ceil(8);
         }
@@ -231,8 +246,10 @@ impl MouseReports {
             .layouts
             .retain(|layout| layout.len + usize::from(result.numbered) <= result.packet);
         if result.pointer_format().is_none() {
-            result.keyboard.as_ref()?;
-            // A keyboard-only pipe cannot change any pointer state,
+            if result.keyboard.is_none() && result.volume.is_none() {
+                return None;
+            }
+            // A keyboard or volume-only pipe cannot change any pointer state,
             // including stray unpaired button/axis reports.
             result.layouts.clear();
         }
