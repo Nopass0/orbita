@@ -10,9 +10,9 @@ let baseVersion=0, classVersion=0, hasShadow=false;
 // serializing the entire document. Structural edits retain the full path.
 let incremental=false, staged=false;
 const edits=new Map();
-function mark(node) {
+function mark(node,attribute) {
     if(handles instanceof InitialTree) {
-        handles.modified(node);
+        handles.modified(node,attribute);
         if(!node.isConnected) return;
     }
     if(node.localName==="base") baseVersion++;
@@ -286,7 +286,10 @@ function compound(token) {
                 if(op==="^=") return value.startsWith(pattern);
                 if(op==="$=") return value.endsWith(pattern);
                 if(op==="*=") return value.includes(pattern);
-                return words(value).includes(pattern);
+                // The common single-token value doesn't need a temporary array.
+                if(value===pattern) return !/\s/.test(pattern);
+                return value.length>pattern.length && value.includes(pattern) &&
+                    words(value).includes(pattern);
             });
         } else if(part[0]!==":") {
             const tag=part.toLowerCase();
@@ -337,7 +340,8 @@ function selectorPlan(source) {
     // Recognise the common single-compound path without splitting a selector
     // at spaces or punctuation inside quoted attribute values.
     let result, terminal=source, alternatives;
-    if(!/[\s,>+~]/.test(source)) result=compound(source);
+    if(!/[\s,>+~]/.test(source) || /^\[[^\]]+\]$/.test(source))
+        result=compound(source);
     else {
         const tokens=source.match(/(?:\[[^\]]+\]|\([^()]*\)|[^\s[\](),>+~])+|[>,+~]|\s+/g);
         if(!tokens || tokens.join("")!==source || tokens.length>96) return noMatch;

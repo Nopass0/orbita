@@ -227,6 +227,59 @@ fn key_listeners_query_compound_selectors_without_expanding_unrelated_subtrees()
 }
 
 #[test]
+fn sparse_edits_preserve_other_indexes_and_live_token_checks() {
+    for rows in [0, 24, 256, 2_600] {
+        let html = format!(
+            "<body><section>{}</section><p id='probe' data-kind='зима лето'>я</p></body>",
+            "<div><i class='entry' data-row='item'>Мир</i></div>\n".repeat(rows)
+        );
+        let tree = Tree::parse(&html).unwrap();
+        if rows == 2_600 {
+            assert!(tree.nodes.len() > 10_000);
+        }
+        run(
+            &tree,
+            &format!(
+                r##"
+                const probe=document.getElementById("probe"), row=probe.previousElementSibling;
+                const stable=document.querySelectorAll("[data-row]");
+                probe.setAttribute("aria-checked","true");
+                if(stable.length!=={rows} || probe.textContent!=="я" ||
+                   !probe.matches('[data-kind~="зима"]') ||
+                   probe.matches('[data-kind~="зима лето"]') ||
+                   probe.matches('[data-kind~="има"]'))
+                    throw Error("token bounds");
+                const selector='[data-row~="item"]';
+                probe.setAttribute("data-row","item");
+                probe.className="entry";
+                probe.id="renamed";
+                if(!probe.matches(selector) || probe.closest(selector)!==probe ||
+                   document.querySelectorAll("[data-row]").length!=={rows}+1 ||
+                   document.querySelectorAll(".entry").length!=={rows}+1 ||
+                   document.querySelector("#renamed")!==probe || stable.length!=={rows})
+                    throw Error("membership edit");
+                probe.removeAttribute("data-row");
+                probe.className="different";
+                if(probe.closest(selector) || document.querySelectorAll("[data-row]").length!=={rows} ||
+                   document.querySelectorAll(".entry").length!=={rows}) throw Error("removed member");
+                if({rows}) {{
+                    const last=stable[{rows}-1];
+                    if(last.textContent!=="Мир" || last.closest("section")!==row ||
+                       last.closest("body>section")!==row) throw Error("nested record");
+                    last.removeAttribute("data-row");
+                    if(row.querySelectorAll("[data-row]").length!=={rows}-1 || stable.length!=={rows})
+                        throw Error("nested edit");
+                }}
+                for(let i=0;i<70;i++) probe.setAttribute("data-key-"+i,"x");
+                if(document.querySelector('[data-key-69="x"]')!==probe)
+                    throw Error("eviction");
+                "##
+            ),
+        );
+    }
+}
+
+#[test]
 fn broad_indexed_queries_and_comma_chains_fit_one_short_script() {
     let html = format!(
         "<body><main>{}</main><span id='last'>done</span></body>",

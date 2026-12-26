@@ -228,7 +228,7 @@ class Element extends Node {
                 documentIds.delete(v);
             }
             if(k==="class") classVersion++;
-            mark(this);
+            mark(this,k);
             if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
         }
         mutation("attributes",this,k,old);
@@ -243,7 +243,7 @@ class Element extends Node {
         if (this._attrs.delete(k)) {
             if(k==="id") documentIds.delete(old);
             if(k==="class") classVersion++;
-            mark(this);
+            mark(this,k);
             if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
             mutation("attributes",this,k,old);
             if(definitions.size) attributeReaction(this,k,old,null);
@@ -257,7 +257,8 @@ class Element extends Node {
     }
     matches(s) { return matches(this,s); }
     closest(s) {
-        for (let n=this;n;n=n.parentElement) if (n.matches(s)) return n;
+        const accepts=selectorPlan(s);
+        for(let n=this;n;n=n.parentElement) if(accepts(n)) return n;
         return null;
     }
     get innerText() { return this.textContent; }

@@ -15,6 +15,81 @@ static const uint8_t bootstrap[] = {
 };
 #define CAPACITY (512u * 1024u)
 static char message[CAPACITY + 1];
+
+// Native DOM staging sends [9, start, shapes, strings, records]. Only
+// records is an integer vector with four entries for each of <=1024 nodes.
+// Keep the transport, ordinary JS Array semantics and QuickJS's full JSON
+// handling for keys, text, other event types and non-canonical numbers.
+static JSValue parse_event(JSContext *ctx, char *input, size_t length) {
+    if (length < 128 || memcmp(input, "[9,", 3) ||
+        input[length-1] != ']' || input[length-2] != ']')
+        goto ordinary;
+    size_t at = length - 2;
+    unsigned count = 1;
+    while (at > 4 && input[at-1] != '[') {
+        char ch = input[--at];
+        if (ch == ',') {
+            if (++count > 4096) goto ordinary;
+        } else if (ch < '0' || ch > '9') {
+            goto ordinary;
+        }
+    }
+    if (at <= 4 || input[at-2] != ',' || (count & 3))
+        goto ordinary;
+
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    JSValue *items = js_malloc_rt(rt, count * sizeof(*items));
+    if (!items) goto ordinary;
+    size_t cursor = at;
+    for (unsigned i = 0; i < count; i++) {
+        unsigned value = 0;
+        if (cursor >= length - 2 || input[cursor] == ',') goto fallback;
+        do {
+            value = value * 10 + (input[cursor++] - '0');
+            if (value > 65535) goto fallback;
+            if (input[cursor] == ',' || input[cursor] == ']') break;
+            if (!value) goto fallback; // JSON forbids leading zeroes
+        } while (1);
+        items[i] = JS_NewInt32(ctx, (int32_t)value);
+        cursor++;
+    }
+
+    // Parse the unchanged header with the normal JSON parser. Restore the
+    // input even on errors. The temporary vector contains only immediates.
+    input[at-2] = ']';
+    input[at-1] = 0;
+    JSValue packet = JS_ParseJSON(ctx, input, at-1, "event.json");
+    input[at-2] = ',';
+    input[at-1] = '[';
+    if (JS_IsException(packet)) {
+        js_free_rt(rt, items);
+        return packet;
+    }
+    int64_t size;
+    if (JS_GetLength(ctx, packet, &size) < 0) {
+        JS_FreeValue(ctx, packet);
+        js_free_rt(rt, items);
+        return JS_EXCEPTION;
+    }
+    if (size != 4) {
+        JS_FreeValue(ctx, packet);
+        goto fallback;
+    }
+    JSValue records = JS_NewArrayFrom(ctx, (int)count, items);
+    js_free_rt(rt, items);
+    if (JS_IsException(records) ||
+        JS_DefinePropertyValueUint32(ctx, packet, 4, records, JS_PROP_C_W_E) < 0) {
+        JS_FreeValue(ctx, packet);
+        return JS_EXCEPTION;
+    }
+    return packet;
+
+fallback:
+    js_free_rt(rt, items);
+ordinary:
+    return JS_ParseJSON(ctx, input, length, "event.json");
+}
+
 static JSRuntime *runtime;
 static JSContext *context;
 // This callback belongs to the browser bootstrap in this Wasm heap.
@@ -320,7 +395,7 @@ static int run(uint32_t length, int mode) {
             have_browser = 1;
         }
     } else if (mode == 4) {
-        JSValue payload = JS_ParseJSON(context, message, length, "event.json");
+        JSValue payload = parse_event(context, message, length);
         if (JS_IsException(payload)) return copy_value(JS_GetException(context), 1);
         JSValue global = JS_GetGlobalObject(context);
         JSValue bridge = JS_GetPropertyStr(context, global, "__orbita");

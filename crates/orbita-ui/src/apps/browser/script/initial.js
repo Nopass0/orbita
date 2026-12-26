@@ -82,6 +82,7 @@ class InitialTree extends Map {
         this.count=count;
         this.index=index;
         this.changed=new Set();
+        this.attributes=new Set();
         this.lazyChildren=new WeakSet();
         this.reordered=new WeakSet();
         this.removed=new Set();
@@ -167,9 +168,19 @@ class InitialTree extends Map {
         // transaction. Untouched subtrees retain their stable native keys.
         for(let p=node;p && p!==doc && !this.paths.has(p);p=p.parentNode) this.paths.add(p);
     }
-    modified(node) {
+    modified(node,attribute) {
         if(super.get(node._key)!==node) return;
-        if(this.index && node.nodeType===1 && node._key<=this.count) this.changed.add(node._key);
+        if(this.index && node.nodeType===1 && node._key<=this.count) {
+            this.changed.add(node._key);
+            // Record which membership indexes may be stale. A style or aria
+            // change should not revisit all nodes for a data-* query. Fall
+            // back to conservative validation after 64 distinct attributes.
+            if(this.attributes) {
+                if(!attribute || attribute.length>128 || this.attributes.size>=64)
+                    this.attributes=null;
+                else this.attributes.add(attribute);
+            }
+        }
         this.exposed.add(node);
     }
     structure(target,added,removed) {
@@ -241,7 +252,9 @@ class InitialTree extends Map {
             bucket==="*"?this.elements:this.index[bucket] || [];
         // Tag membership cannot change on an attribute mutation. An
         // unchanged subtree remains a contiguous immutable key interval.
-        const modified=this.changed.size && (group || bucket[0]!==":" && bucket!=="*");
+        const modified=this.changed.size && (group || bucket[0]!==":" && bucket!=="*" &&
+            (!this.attributes || this.attributes.has(bucket[0]==="#"?"id":
+                bucket[0]==="."?"class":bucket.slice(1))));
         const test=id!==undefined?el=>el._attrs.get("id")===id:plan||selectorPlan(selector);
         if(exact && out && modified && this.changed.size<=32) {
             // Sparse attribute edits only affect membership at those keys.

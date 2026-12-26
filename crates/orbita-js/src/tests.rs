@@ -152,6 +152,43 @@ fn spinning_scripts_and_infinite_jobs_permanently_retire_their_realm() {
 }
 
 #[test]
+fn packed_dom_events_preserve_plain_arrays_and_json_errors() {
+    use alloc::format;
+    let mut ctx = Realm::new([14; SEED_BYTES]).unwrap();
+    eval(
+        &mut ctx,
+        "globalThis.__orbita={dispatch(message){globalThis.delivered=message}}",
+        Mode::Script,
+    )
+    .unwrap();
+    let header = format!(r#"[9,1,[["раздел",[],0]],["{}"],"#, "Тема".repeat(32));
+    for tail in [
+        "[0,1,253,65535]".into(),
+        format!("[{}1,2,3,4]", "0,1,2,3,".repeat(1023)),
+        format!("[{}1,2,3,4]", "0,1,2,3,".repeat(1024)),
+        "[0,1,2,65536]".into(),
+        "[0,1,2]".into(),
+        "[0,0.5,2,1e3]".into(),
+        "[0,1,2, 3]".into(),
+        "4,[0,1,2,3]".into(),
+    ] {
+        let input = format!("{header}{tail}]");
+        eval(&mut ctx, &input, Mode::Message).unwrap();
+        let check = format!(
+            "Array.isArray(delivered[delivered.length-1]) && JSON.stringify(delivered)===JSON.stringify({input})"
+        );
+        assert_eq!(eval(&mut ctx, &check, Mode::Value).unwrap(), "true");
+    }
+    for invalid in ["01,1,2,3", ",1,2,3", "0,1,2,", "0,1,,3"] {
+        let input = format!("{header}[{invalid}]]");
+        assert!(matches!(
+            eval(&mut ctx, &input, Mode::Message),
+            Err(Error::Exception(_))
+        ));
+    }
+}
+
+#[test]
 fn trusted_bootstrap_and_value_messages_handle_a_document_under_the_step_limit() {
     use alloc::format;
     let mut ctx = Realm::new([23; SEED_BYTES]).unwrap();
