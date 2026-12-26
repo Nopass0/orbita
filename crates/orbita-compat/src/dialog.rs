@@ -1,0 +1,314 @@
+//! One explicit USER32 interaction per reviewed binary. The guest's
+//! return address stays on its own stack. No worker waits on a user.
+use super::{Error, Result, Task, cpu::Frame, memory::Memory, plain};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use orbita_sync::Mutex;
+
+/// A plain-text question from an isolated Windows program. The trusted
+/// window frame and all button labels come from Orbita, never this text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Message {
+    /// Caption up to 64 UTF-16 units without newlines.
+    pub title: String,
+    /// Body up to 256 UTF-16 units, at most four explicit lines.
+    pub text: String,
+    /// Whether the caller requested an additional Cancel button.
+    pub can_cancel: bool,
+}
+
+/// A choice made in the local Packages review window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DialogAnswer {
+    /// IDOK.
+    Ok,
+    /// IDCANCEL, only for MB_OKCANCEL.
+    Cancel,
+}
+
+impl Message {
+    pub(super) fn read(mem: &Memory, [owner, body, title, style]: [u64; 4]) -> Result<Self> {
+        // No owners, user-specified icons, default buttons, modality or
+        // desktop flags. Win64 passes the flags as a 32-bit UINT.
+        if owner != 0 || style as u32 > 1 {
+            return Err(Error::Service);
+        }
+        Ok(Self {
+            title: wide(mem, title, 64, 1, "Windows")?,
+            text: wide(mem, body, 256, 4, "")?,
+            can_cancel: style as u32 == 1,
+        })
+    }
+}
+
+fn wide(mem: &Memory, base: u64, limit: usize, lines_max: usize, fallback: &str) -> Result<String> {
+    if base == 0 {
+        return Ok(String::from(fallback));
+    }
+    let mut units = Vec::with_capacity(limit);
+    for i in 0..=limit {
+        let at = base.checked_add((i as u64) * 2).ok_or(Error::Address)?;
+        let unit = mem.number(at, 2)? as u16;
+        if unit == 0 {
+            let text = String::from_utf16(&units).map_err(|_| Error::Output)?;
+            let text = text.replace("\r\n", "\n");
+            let lines = text.split('\n');
+            if lines.clone().count() > lines_max
+                || !lines.into_iter().all(plain)
+                || text.chars().any(|c| {
+                    matches!(
+                        c,
+                        '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{feff}'
+                    )
+                })
+            {
+                return Err(Error::Output);
+            }
+            return Ok(text);
+        }
+        if i == limit {
+            return Err(Error::Limit);
+        }
+        units.push(unit);
+    }
+    Err(Error::Limit)
+}
+
+enum Phase {
+    Fresh,
+    Running,
+    Waiting(Message, Box<Frame>),
+    Ready(DialogAnswer, Box<Frame>),
+    Resumed,
+}
+
+pub(super) struct Bridge(Mutex<Phase>);
+
+impl Bridge {
+    pub(super) fn start(&self) -> Result<Option<(DialogAnswer, Box<Frame>)>> {
+        let mut phase = self.0.lock();
+        match *phase {
+            Phase::Fresh => {
+                *phase = Phase::Running;
+                Ok(None)
+            }
+            Phase::Ready(..) => {
+                let Phase::Ready(value, frame) = core::mem::replace(&mut *phase, Phase::Resumed)
+                else {
+                    return Err(Error::Service);
+                };
+                Ok(Some((value, frame)))
+            }
+            _ => Err(Error::Service),
+        }
+    }
+
+    pub(super) fn suspend(&self, message: Message, frame: Frame) -> Result<()> {
+        let frame = Box::new(frame);
+        let mut phase = self.0.lock();
+        if !matches!(*phase, Phase::Running) {
+            return Err(Error::Service);
+        }
+        *phase = Phase::Waiting(message, frame);
+        Ok(())
+    }
+}
+
+impl Task {
+    /// Bind a new reviewed Windows application to a single native dialog.
+    /// Only the window owner may initiate this invocation. CLI tasks
+    /// without a binding never request desktop interaction.
+    pub fn with_window(mut self) -> Result<Self> {
+        self.signal.check()?;
+        if self.window.is_some()
+            || self.stdin.is_some()
+            || self.selected.is_some()
+            || !self.inspect()?.imports.contains(&"MessageBoxW")
+        {
+            return Err(Error::Service);
+        }
+        self.window = Some(Arc::new(Bridge(Mutex::new(Phase::Fresh))));
+        Ok(self)
+    }
+
+    /// Read the question after a worker reports [Error::AwaitingUser].
+    pub fn message(&self) -> Result<Message> {
+        self.signal.check()?;
+        let bridge = self.window.as_ref().ok_or(Error::Service)?;
+        let phase = bridge.0.lock();
+        let Phase::Waiting(message, _) = &*phase else {
+            return Err(Error::Service);
+        };
+        Ok(message.clone())
+    }
+
+    /// Bind one explicit local button choice. A second worker can then
+    /// resume the same private memory, registers and instruction budget.
+    pub fn answer(&self, choice: DialogAnswer) -> Result<()> {
+        self.signal.check()?;
+        let bridge = self.window.as_ref().ok_or(Error::Service)?;
+        let mut phase = bridge.0.lock();
+        let Phase::Waiting(message, _) = &*phase else {
+            return Err(Error::Service);
+        };
+        if !message.can_cancel && choice == DialogAnswer::Cancel {
+            return Err(Error::Arguments);
+        }
+        let Phase::Waiting(_, frame) = core::mem::replace(&mut *phase, Phase::Resumed) else {
+            return Err(Error::Service);
+        };
+        *phase = Phase::Ready(choice, frame);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cpu, image::Plan, memory::STACK_TOP, platform::Api};
+
+    const EXE: &[u8] = include_bytes!("../tests/examples/window.exe");
+
+    fn reviewed() -> Task {
+        Task::new("window.exe", EXE.to_vec(), &[]).unwrap()
+    }
+
+    #[test]
+    fn application_waits_then_uses_explicit_button_and_its_own_return_address() {
+        let info = reviewed().inspect().unwrap();
+        assert_eq!(info.interface, "KERNEL32 · USER32");
+        assert!(info.imports.contains(&"MessageBoxW"));
+        for (choice, status, output) in [
+            (DialogAnswer::Ok, 0, "6 x 7 = 42\r\n"),
+            (DialogAnswer::Cancel, 2, "Cancelled\r\n"),
+        ] {
+            let task = reviewed().with_window().unwrap();
+            assert_eq!(task.answer(choice), Err(Error::Service));
+            assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
+            assert_eq!(task.clone().run(), Err(Error::Service));
+            let message = task.message().unwrap();
+            assert_eq!(message.title, "Орбита · Математика");
+            assert_eq!(message.text, "Показать результат 6 × 7?");
+            assert!(message.can_cancel);
+            task.answer(choice).unwrap();
+            assert_eq!(task.answer(choice), Err(Error::Service));
+            assert_eq!(task.message(), Err(Error::Service));
+            let result = task.clone().run().unwrap();
+            assert_eq!(result.stdout, output);
+            assert_eq!(result.stderr, "");
+            assert_eq!(result.code, status);
+            assert_eq!(task.run(), Err(Error::Service));
+        }
+    }
+
+    #[test]
+    fn resume_counts_prior_work_and_observes_cancellation() {
+        let task = reviewed().with_window().unwrap();
+        assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
+        task.answer(DialogAnswer::Ok).unwrap();
+        let all_steps = task.run().unwrap().instructions;
+        let task = reviewed().with_window().unwrap();
+        assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
+        task.answer(DialogAnswer::Ok).unwrap();
+        assert_eq!(cpu::run(task, all_steps - 1), Err(Error::Budget));
+        let task = reviewed().with_window().unwrap();
+        assert_eq!(
+            cpu::run(task.clone(), all_steps - 1),
+            Err(Error::AwaitingUser)
+        );
+        task.answer(DialogAnswer::Ok).unwrap();
+        assert_eq!(task.run(), Err(Error::Budget));
+        let task = reviewed().with_window().unwrap();
+        assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
+        task.cancellation().cancel();
+        assert_eq!(task.message(), Err(Error::Cancelled));
+        assert_eq!(task.answer(DialogAnswer::Ok), Err(Error::Cancelled));
+        assert_eq!(task.run(), Err(Error::Cancelled));
+    }
+
+    #[test]
+    fn scripts_and_unbound_tasks_cannot_initiate_desktop_interaction() {
+        assert_eq!(reviewed().run(), Err(Error::WindowRequired));
+        assert_eq!(reviewed().run_inline(), Err(Error::WindowRequired));
+        let bound = reviewed().with_window().unwrap();
+        assert_eq!(bound.clone().run_inline(), Err(Error::AwaitingUser));
+        assert_eq!(
+            bound.with_arguments(&[]).unwrap().run(),
+            Err(Error::WindowRequired)
+        );
+        assert!(bound.clone().with_stdin(Vec::new()).is_err());
+        assert!(bound.clone().with_input("data.pc", Vec::new()).is_err());
+        assert!(bound.with_window().is_err());
+        assert!(
+            reviewed()
+                .with_stdin(Vec::new())
+                .unwrap()
+                .with_window()
+                .is_err()
+        );
+        let ordinary = include_bytes!("../tests/examples/hello.exe");
+        assert!(
+            Task::new("app.exe", ordinary.to_vec(), &[])
+                .unwrap()
+                .with_window()
+                .is_err()
+        );
+        assert_eq!(
+            Api::parse(b"kernel32.dll", b"MessageBoxW"),
+            Err(Error::Import)
+        );
+        assert_eq!(
+            Api::parse(b"user32.dll", b"MessageBoxA"),
+            Err(Error::Import)
+        );
+    }
+
+    #[test]
+    fn dialog_text_is_bounded_plain_utf16_from_guest_memory() {
+        let mut mem = Memory::new(&Plan::read(EXE).unwrap()).unwrap();
+        let at = STACK_TOP - 1024;
+        let mut load = |text: &str, title: bool| {
+            let bytes: Vec<_> = text
+                .encode_utf16()
+                .chain([0])
+                .flat_map(u16::to_le_bytes)
+                .collect();
+            mem.write(at, &bytes).unwrap();
+            Message::read(&mem, if title { [0, 0, at, 0] } else { [0, at, 0, 1] })
+        };
+        assert_eq!(load("Привет\r\nмир", false).unwrap().text, "Привет\nмир");
+        assert_eq!(load("Окно\nитог", true), Err(Error::Output));
+        assert_eq!(load("1\n2\n3\n4\n5", false), Err(Error::Output));
+        assert_eq!(load("a\u{202e}b", false), Err(Error::Output));
+        assert_eq!(load("a\u{0007}b", false), Err(Error::Output));
+        assert_eq!(load(&"a".repeat(257), false), Err(Error::Limit));
+        assert_eq!(load(&"a".repeat(65), true), Err(Error::Limit));
+        assert!(!load(&"a".repeat(64), true).unwrap().can_cancel);
+        mem.write(at, &[0, 0xd8, 0, 0]).unwrap();
+        assert_eq!(Message::read(&mem, [0, at, 0, 0]), Err(Error::Output));
+        assert_eq!(
+            Message::read(&mem, [0, u64::MAX, 0, 0]),
+            Err(Error::Address)
+        );
+        assert_eq!(Message::read(&mem, [0, 0, 0, 0x1000]), Err(Error::Service));
+        assert_eq!(Message::read(&mem, [1, 0, 0, 1]), Err(Error::Service));
+    }
+
+    #[test]
+    fn single_button_refuses_cancel_and_resumes_only_with_ok() {
+        let mut bytes = EXE.to_vec();
+        let offset = bytes
+            .windows(6)
+            .position(|b| b == [0x41, 0xb9, 1, 0, 0, 0])
+            .unwrap();
+        bytes[offset + 2] = 0;
+        let task = Task::new("notice.exe", bytes, &[])
+            .unwrap()
+            .with_window()
+            .unwrap();
+        assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
+        assert!(!task.message().unwrap().can_cancel);
+        assert_eq!(task.answer(DialogAnswer::Cancel), Err(Error::Arguments));
+        task.answer(DialogAnswer::Ok).unwrap();
+        assert_eq!(task.run().unwrap().code, 0);
+    }
+}

@@ -24,6 +24,8 @@
   --content-inset: 18px;
   --console-inset: 16px;
   --argument-height: 46px;
+  --dialog-width: 456px;
+  --dialog-inset: 22px;
   --row-gap: 10px;
   --transition-ms: 240;
   --transition-distance: 14px;

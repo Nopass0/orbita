@@ -1,11 +1,14 @@
-//! Small, isolated console compatibility profile. Target machine code is
+//! Isolated console and Win32 dialog compatibility profiles. Target machine code is
 //! data for an interpreter, never a native call target or host mapping.
-//! A run can only return a bounded text transcript and an exit status.
+//! Programs may emit a text transcript and, with explicit GUI consent,
+//! suspend once for a bounded question inside the review window.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
 mod cpu;
+mod dialog;
+pub use dialog::{DialogAnswer, Message};
 mod image;
 mod memory;
 mod platform;
@@ -42,12 +45,12 @@ pub struct Invocation {
     pub destination: Option<Destination>,
 }
 
-/// Supported console executable formats and application interfaces.
+/// Supported executable formats and application interfaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
     /// Static ELF64 executable, Linux x86-64 command-line conventions.
     Linux,
-    /// PE32+ executable, Windows x64 console subsystem.
+    /// PE32+ executable, Windows x64 console or restricted GUI subsystem.
     Windows,
 }
 impl Platform {
@@ -75,9 +78,9 @@ pub enum Error {
     Architecture,
     /// Linux dynamic linking, PIE or TLS not supported.
     Dynamic,
-    /// Windows DLL, GUI, .NET or alternate subsystem.
+    /// Windows DLL, .NET or an unavailable subsystem.
     Subsystem,
-    /// Windows imports outside the console allowlist.
+    /// Windows imports outside the reviewed allowlist.
     Import,
     /// Mapping permission, range or section overlap rejected.
     Layout,
@@ -97,6 +100,10 @@ pub enum Error {
     Output,
     /// Instruction count or execution time exhausted.
     Budget,
+    /// An interactive GUI program cannot run in a script.
+    WindowRequired,
+    /// The worker has parked its private state for a local button choice.
+    AwaitingUser,
     /// User cancelled the job.
     Cancelled,
 }
@@ -138,8 +145,8 @@ impl Error {
                 "Requires static ELF without a loader or TLS",
             ),
             Self::Subsystem => (
-                "Поддерживается консольный EXE без .NET",
-                "Requires a console EXE without .NET",
+                "Эта подсистема Windows не поддерживается",
+                "This Windows subsystem is not supported",
             ),
             Self::Import => (
                 "Программе нужны другие функции Windows",
@@ -166,6 +173,11 @@ impl Error {
                 "Допускается только текстовый вывод",
                 "Only plain text output is supported",
             ),
+            Self::WindowRequired => (
+                "Откройте EXE в разделе «Приложения → ПК»",
+                "Open the EXE in Packages",
+            ),
+            Self::AwaitingUser => ("Выберите ответ в окне", "Choose an answer in the window"),
             Self::Budget => ("Достигнут лимит выполнения", "Execution budget exhausted"),
             Self::Cancelled => ("Выполнение отменено", "Execution cancelled"),
         };
@@ -178,7 +190,7 @@ type Result<T> = core::result::Result<T, Error>;
 /// compatibility can only be determined for the branches actually run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Info {
-    /// Input container and console API profile.
+    /// Input container and API profile.
     pub platform: Platform,
     /// Bytes in this executable on disk.
     pub size: usize,
@@ -188,7 +200,7 @@ pub struct Info {
     pub regions: usize,
     /// Statically recognized system interface or runtime.
     pub interface: &'static str,
-    /// Recognized Windows console imports, empty on Linux.
+    /// Recognized Windows imports, empty on Linux.
     pub imports: Vec<&'static str>,
 }
 
@@ -253,6 +265,7 @@ pub struct Task {
     stdin: Option<Arc<Vec<u8>>>,
     selected: Option<Arc<Selected>>,
     signal: Cancellation,
+    window: Option<Arc<dialog::Bridge>>,
 }
 
 impl Task {
@@ -298,6 +311,7 @@ impl Task {
             argv: Arc::new(argv),
             stdin,
             selected: None,
+            window: None,
             signal: Cancellation(Arc::new(AtomicBool::new(false))),
         })
     }
@@ -307,7 +321,7 @@ impl Task {
         if bytes.len() > MAX_INPUT {
             return Err(Error::Limit);
         }
-        if self.selected.is_some() {
+        if self.selected.is_some() || self.window.is_some() {
             return Err(Error::Arguments);
         }
         self.stdin = Some(Arc::new(bytes));
@@ -322,7 +336,11 @@ impl Task {
         if data.len() > MAX_INPUT {
             return Err(Error::Limit);
         }
-        if self.selected.is_some() || self.stdin.is_some() || !input_name(name) {
+        if self.selected.is_some()
+            || self.stdin.is_some()
+            || self.window.is_some()
+            || !input_name(name)
+        {
             return Err(Error::Arguments);
         }
         if self.inspect()?.platform != Platform::Windows {
@@ -352,22 +370,13 @@ impl Task {
     pub fn run(self) -> Result<Output> {
         self.execute(65536)
     }
-    /// Consume an explicit request with a short budget for inline scripts.
+    /// Short execution for inline scripts and single-core UI fallback.
+    /// A caller without an explicit window binding cannot enter USER32.
     pub fn run_inline(self) -> Result<Output> {
         self.execute(4096)
     }
     fn execute(self, budget: u32) -> Result<Output> {
-        self.signal.check()?;
-        let plan = image::Plan::read(&self.source)?;
-        self.signal.check()?;
-        cpu::run(
-            plan,
-            &self.argv,
-            self.stdin,
-            self.selected,
-            &self.signal,
-            budget,
-        )
+        cpu::run(self, budget)
     }
 }
 

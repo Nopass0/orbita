@@ -6,7 +6,7 @@ use super::*;
 use crate::{apps::program::Program, system::ThumbnailRequest};
 use alloc::boxed::Box;
 use core::task::Poll;
-use orbita_compat::{Info, Task};
+use orbita_compat::{DialogAnswer, Info, Task};
 use orbita_jvm as java;
 
 pub(in crate::apps::packages) fn candidate(path: &str) -> bool {
@@ -80,7 +80,7 @@ pub(in crate::apps::packages) enum Reviewed {
 }
 
 enum Worker {
-    Binary(Execution<Task>),
+    Binary(Execution<Task>, Option<Task>),
     Java(Execution<java::Task>),
 }
 
@@ -91,11 +91,22 @@ pub(in crate::apps::packages) struct Invocation {
     review: Option<Box<Reviewed>>,
 }
 
+/// The first worker returned. The interpreter owns no worker ticket or
+/// external handles while the user reads the application's question.
+pub(in crate::apps::packages) struct Prompt {
+    pub(super) message: orbita_compat::Message,
+    pub(super) flow: prompt::Flow,
+    pub(super) task: Task,
+    review: Option<Box<Reviewed>>,
+    format: &'static str,
+}
+
 pub(in crate::apps::packages) enum Panel {
     Read(String),
     Checking(Inspection),
     Review(Reviewed),
     Running(Invocation),
+    Prompt(Box<Prompt>),
     Done(output::Transcript),
     Failed(Fault),
 }
@@ -178,10 +189,18 @@ impl Reviewed {
     pub(in crate::apps::packages) fn start(&self) -> Option<Panel> {
         let work = match self {
             Self::Binary {
-                task, arguments, ..
-            } => Worker::Binary(Execution::new(
-                task.with_arguments(arguments.values()?).ok()?,
-            )),
+                task,
+                info,
+                arguments,
+            } => {
+                let task = task.with_arguments(arguments.values()?).ok()?;
+                if info.imports.contains(&"MessageBoxW") {
+                    let task = task.with_window().ok()?;
+                    Worker::Binary(Execution::new(task.clone()), Some(task))
+                } else {
+                    Worker::Binary(Execution::new(task), None)
+                }
+            }
             Self::Java {
                 task, arguments, ..
             } => Worker::Java(Execution::new(
@@ -205,9 +224,27 @@ impl Panel {
             | Self::Review(Reviewed::Java { .. })
             | Self::Failed(Fault::Java(_)) => "JVM",
             Self::Running(job) if matches!(job.work, Worker::Java(_)) => "JVM",
+            Self::Prompt(_) => "Windows",
             Self::Done(_) | Self::Failed(Fault::Installer) => "Orbita",
             _ => "x86-64",
         }
+    }
+
+    /// A foreground button choice continues the original task exactly
+    /// once. No file is reopened, and no program text becomes an action.
+    pub(in crate::apps::packages) fn answer(&mut self, choice: DialogAnswer) -> Option<Self> {
+        let Self::Prompt(prompt) = self else {
+            return None;
+        };
+        if let Err(e) = prompt.task.answer(choice) {
+            return Some(Self::Failed(Fault::Binary(e)));
+        }
+        Some(Self::Running(Invocation {
+            work: Worker::Binary(Execution::new(prompt.task.clone()), None),
+            name: String::from(prompt.task.name()),
+            format: prompt.format,
+            review: prompt.review.take(),
+        }))
     }
 
     fn read(path: &str, sys: &mut dyn SystemPort) -> Result<Self, Fault> {
@@ -250,7 +287,27 @@ impl Panel {
             }),
             Self::Running(job) => {
                 let reply = match &mut job.work {
-                    Worker::Binary(work) => work.poll(sys, now).map_err(Fault::Binary),
+                    Worker::Binary(work, bound) => match work.poll(sys, now) {
+                        Poll::Ready(Err(orbita_compat::Error::AwaitingUser)) => {
+                            let Some(task) = bound.take() else {
+                                return Poll::Ready(Self::Failed(Fault::Binary(
+                                    orbita_compat::Error::Service,
+                                )));
+                            };
+                            let question = match task.message() {
+                                Ok(message) => Self::Prompt(Box::new(Prompt {
+                                    message,
+                                    flow: Default::default(),
+                                    task,
+                                    review: job.review.take(),
+                                    format: job.format,
+                                })),
+                                Err(e) => Self::Failed(Fault::Binary(e)),
+                            };
+                            return Poll::Ready(question);
+                        }
+                        result => result.map_err(Fault::Binary),
+                    },
                     Worker::Java(work) => work
                         .poll(sys, now)
                         .map_ok(|out| Output {

@@ -63,6 +63,12 @@ impl<'a> Plan<'a> {
             total: 0,
         }
     }
+    pub fn dialog(&self) -> bool {
+        self.imports
+            .iter()
+            .any(|(_, api)| matches!(api, Api::MessageBoxW))
+    }
+
     pub fn info(&self, size: usize) -> Info {
         let crt = self
             .imports
@@ -75,6 +81,7 @@ impl<'a> Plan<'a> {
             .any(|(_, a)| !matches!(a, Api::Runtime(_) | Api::ArgvW));
         Info {
             interface: match (crt, kernel, shell) {
+                _ if self.dialog() => "KERNEL32 · USER32",
                 (false, false, false) => "Linux",
                 (true, false, false) => "MSVCRT",
                 (false, true, false) => "KERNEL32",
@@ -195,9 +202,10 @@ impl<'a> Plan<'a> {
         if header.machine.get(LE) != pe::IMAGE_FILE_MACHINE_AMD64 {
             return Err(Error::Architecture);
         }
+        let gui = opt.subsystem() == pe::IMAGE_SUBSYSTEM_WINDOWS_GUI;
         if flags.contains(pe::IMAGE_FILE_DLL)
             || !flags.contains(pe::IMAGE_FILE_EXECUTABLE_IMAGE)
-            || opt.subsystem() != pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+            || (!gui && opt.subsystem() != pe::IMAGE_SUBSYSTEM_WINDOWS_CUI)
             || [
                 pe::IMAGE_DIRECTORY_ENTRY_TLS,
                 pe::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT,
@@ -277,8 +285,12 @@ impl<'a> Plan<'a> {
             }
             let dll = table.name(desc.name.get(LE)).map_err(|_| Bad)?;
             if !dll.eq_ignore_ascii_case(b"kernel32.dll")
-                && !dll.eq_ignore_ascii_case(b"shell32.dll")
-                && !dll.eq_ignore_ascii_case(b"msvcrt.dll")
+                && !(if gui {
+                    dll.eq_ignore_ascii_case(b"user32.dll")
+                } else {
+                    dll.eq_ignore_ascii_case(b"shell32.dll")
+                        || dll.eq_ignore_ascii_case(b"msvcrt.dll")
+                })
             {
                 return Err(Error::Import);
             }
@@ -310,6 +322,15 @@ impl<'a> Plan<'a> {
                 plan.imports.push((slot, api));
                 slot += 8;
             }
+        }
+        if gui
+            && (!plan.dialog()
+                || !plan
+                    .imports
+                    .iter()
+                    .any(|(_, api)| matches!(api, Api::ExitProcess)))
+        {
+            return Err(Error::Subsystem);
         }
         if plan.imports.is_empty() {
             return Err(Error::Import);

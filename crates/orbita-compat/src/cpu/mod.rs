@@ -6,7 +6,7 @@ mod registers;
 mod vector;
 
 use super::{
-    Cancellation, Error, Output, Platform, Result,
+    DialogAnswer, Error, Output, Platform, Result, Task,
     image::Plan,
     memory::Memory,
     platform::{Api, Console, Reply},
@@ -452,24 +452,66 @@ impl Cpu {
     }
 }
 
-pub(super) fn run(
-    plan: Plan<'_>,
-    argv: &[String],
-    stdin: Option<alloc::sync::Arc<Vec<u8>>>,
-    selected: Option<alloc::sync::Arc<super::Selected>>,
-    signal: &Cancellation,
-    budget: u32,
-) -> Result<Output> {
-    let mut cpu = Cpu::new(plan, argv)?;
-    cpu.console.stdin = stdin;
-    cpu.console.attach(selected);
-    for step in 0..budget {
+/// Private state parked between two worker invocations. The first part
+/// has already executed the call and pushed its guest return address.
+pub(super) struct Frame {
+    cpu: Cpu,
+    used: u32,
+    limit: u32,
+}
+
+pub(super) fn run(task: Task, budget: u32) -> Result<Output> {
+    let signal = &task.signal;
+    signal.check()?;
+    let bridge = task.window.as_deref();
+    let parked = bridge.map(|b| b.start()).transpose()?.flatten();
+    let (mut cpu, start, budget) = if let Some((button, frame)) = parked {
+        let Frame {
+            mut cpu,
+            used,
+            limit,
+        } = *frame;
+        cpu.regs[AX] = match button {
+            DialogAnswer::Ok => 1,
+            DialogAnswer::Cancel => 2,
+        };
+        cpu.ip = cpu.pop()?;
+        (cpu, used, budget.min(limit))
+    } else {
+        let plan = Plan::read(&task.source)?;
+        signal.check()?;
+        if plan.dialog() && bridge.is_none() {
+            return Err(Error::WindowRequired);
+        }
+        let mut cpu = Cpu::new(plan, &task.argv)?;
+        cpu.console.stdin = task.stdin;
+        cpu.console.attach(task.selected);
+        (cpu, 0, budget)
+    };
+    for step in start..budget {
         if step & 63 == 0 {
             signal.check()?
         }
-        if let Some(code) = cpu.step()? {
-            signal.check()?;
-            return cpu.console.finish(code, step + 1);
+        match cpu.step() {
+            Ok(Some(code)) => {
+                signal.check()?;
+                return cpu.console.finish(code, step + 1);
+            }
+            Ok(None) => {}
+            Err(Error::AwaitingUser) => {
+                signal.check()?;
+                let message = cpu.console.message.take().ok_or(Error::Service)?;
+                bridge.ok_or(Error::WindowRequired)?.suspend(
+                    message,
+                    Frame {
+                        cpu,
+                        used: step + 1,
+                        limit: budget,
+                    },
+                )?;
+                return Err(Error::AwaitingUser);
+            }
+            Err(error) => return Err(error),
         }
     }
     Err(Error::Budget)

@@ -1,4 +1,4 @@
-//! Console-only API projections. These operations do not perform a host
+//! Bounded API projections. These operations do not perform a host
 //! syscall, open a DLL, use inherited file handles or write to the host.
 mod crt;
 mod document;
@@ -11,6 +11,7 @@ const INPUT_HANDLE: u64 = 0x100;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Api {
+    MessageBoxW,
     GetFileType,
     CreateFileW,
     SetFilePointerEx,
@@ -41,6 +42,13 @@ pub(super) enum Api {
 
 impl Api {
     pub fn parse(module: &[u8], name: &[u8]) -> Result<Self> {
+        if module.eq_ignore_ascii_case(b"user32.dll") {
+            return if name == b"MessageBoxW" {
+                Ok(Self::MessageBoxW)
+            } else {
+                Err(Error::Import)
+            };
+        }
         if module.eq_ignore_ascii_case(b"shell32.dll") {
             return if name == b"CommandLineToArgvW" {
                 Ok(Self::ArgvW)
@@ -84,6 +92,7 @@ impl Api {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::MessageBoxW => "MessageBoxW",
             Self::GetFileType => "GetFileType",
             Self::CreateFileW => "CreateFileW",
             Self::SetFilePointerEx => "SetFilePointerEx",
@@ -122,6 +131,7 @@ pub(super) enum Reply {
 
 #[derive(Default)]
 pub(super) struct Console {
+    pub message: Option<super::Message>,
     pub stdin: Option<Arc<Vec<u8>>>,
     position: usize,
     stdout: Vec<u8>,
@@ -255,6 +265,10 @@ impl Console {
     ) -> Result<Reply> {
         let [a, b, c, d] = args;
         match api {
+            Api::MessageBoxW => {
+                self.message = Some(super::Message::read(mem, args)?);
+                Err(Error::AwaitingUser)
+            }
             Api::Runtime(call) => self.runtime(mem, call, args, sp),
             Api::GetStdHandle => match a as i32 {
                 -10 => Ok(Reply::Value(INPUT_HANDLE)),

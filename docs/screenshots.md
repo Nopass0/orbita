@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-pe-dialog"></a>
+
+### Кнопки Orbita передают ответ программе Windows
+
+| Окно программы | После нажатия OK |
+| --- | --- |
+| [![Запрос тестового PE32+](media/orbita-dec26-69-dialog.webp)](media/orbita-dec26-69-dialog.webp) | [![Возврат в приложение после OK](media/orbita-dec26-69-dialog-ok.webp)](media/orbita-dec26-69-dialog-ok.webp) |
+
+Сборка 69m от 26 декабря 2026 года. QEMU TCG, 2 vCPU, 768 МиБ,
+программный GOP 1920 × 1080, масштаб 1. Диалог создаёт вызов
+[`MessageBoxW` в тестовой программе](../crates/orbita-compat/tests/examples/window.rs).
+При нажатии OK программа завершилась с кодом 0 и вывела `6 x 7 = 42`.
+Проверена и ветвь «Отмена» с кодом 2. Оба результата скопированы
+в терминал и побайтно сверены с данными на временном диске.
+[Сценарий](../scripts/qemu-compat-window.py) не подключает сеть.
+
 <a id="dec26-apk-preview"></a>
 
 ### Изображение в гостевой системе

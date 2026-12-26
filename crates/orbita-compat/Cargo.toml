@@ -1,6 +1,6 @@
 [package]
 name = "orbita-compat"
-description = "No-std isolated interpreter for bounded Linux ELF64 and Windows PE32+ console programs"
+description = "No-std isolated interpreter for bounded Linux ELF64 and Windows PE32+ console programs and dialogs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,6 +10,7 @@ authors.workspace = true
 storage = ["dep:orbita-fs"]
 
 [dependencies]
+orbita-sync = { path = "../orbita-sync" }
 # Decoder only. No assembler, instruction renderer or code emitter.
 iced-x86 = { version = "=1.22.0", default-features = false, features = ["decoder", "no_std", "no_vex", "no_evex", "no_xop", "no_d3now"] }
 object = { version = "=0.41.1", default-features = false, features = ["read_core", "elf", "pe", "unaligned"] }

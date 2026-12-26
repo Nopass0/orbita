@@ -122,6 +122,7 @@ pub(super) fn title(cx: &mut AppCx, r: Rect, page: &Page) -> bool {
         Page::Review {
             installed: true, ..
         } => l.text("Приложение", "Installed app"),
+        Page::Console(compat::Panel::Prompt(_)) => l.text("Окно программы", "Application window"),
         Page::Console(compat::Panel::Done(_)) => l.text("Результат", "Result"),
         Page::Console(_) => l.text("Консоль", "Console"),
         Page::Metadata { .. } => l.text("Состав APK", "APK contents"),

@@ -21,6 +21,9 @@ pub(crate) struct Design {
     pub(super) compat_facts: Order<4>,
     pub(super) compat_review: Order<2>,
     pub(super) compat_output: Order<3>,
+    pub(super) compat_dialog: Order<2>,
+    pub(super) dialog_width: f32,
+    pub(super) dialog_inset: f32,
     pub(super) argument_height: f32,
     pub(super) console_inset: f32,
     surface: Surface,
@@ -84,6 +87,21 @@ impl Design {
                 &sdk::COMPAT_REVIEW,
             )?,
             compat_output: h.nav_or_default("compat-output", sdk::COMPAT_OUTPUT, &["done"])?,
+            compat_dialog: h.nav_or_default(
+                "compat-dialog",
+                sdk::COMPAT_DIALOG,
+                &sdk::COMPAT_DIALOG,
+            )?,
+            dialog_width: if c.has("--dialog-width") {
+                c.px("--dialog-width", 320, 640)?
+            } else {
+                456.
+            },
+            dialog_inset: if c.has("--dialog-inset") {
+                c.px("--dialog-inset", 12, 32)?
+            } else {
+                22.
+            },
             argument_height: if c.has("--argument-height") {
                 c.px("--argument-height", 44, 60)?
             } else {
@@ -215,6 +233,36 @@ mod tests {
         let prior = Design::parse(&prior, CSS).unwrap();
         assert!(!prior.tabs.contains(2));
         assert_eq!(prior.compat_review.iter().count(), 2);
+    }
+
+    #[test]
+    fn win32_dialog_keeps_actions_explicit_with_reordered_or_legacy_resources() {
+        assert!(sdk::allows("compat-dialog", "accept"));
+        assert!(sdk::allows("compat-dialog", "cancel"));
+        assert!(!sdk::allows("compat-dialog", "run"));
+        let (before, dialog) = HTML.split_once("<nav id=\"compat-dialog\">").unwrap();
+        let old_html = String::from(before) + "</main>";
+        let width = "--dialog-width: 456px;";
+        let inset = "--dialog-inset: 22px;";
+        let old_css = CSS.replace(width, "").replace(inset, "");
+        let old = Design::parse(&old_html, &old_css).unwrap();
+        assert_eq!(old.compat_dialog.iter().count(), 2);
+        assert_eq!((old.dialog_width, old.dialog_inset), (456., 22.));
+        let cancel = "<button data-action=\"cancel\"></button>";
+        let accept = "<button data-action=\"accept\"></button>";
+        for missing in [accept, cancel] {
+            let missing = HTML.replace(dialog, &dialog.replace(missing, ""));
+            assert!(Design::parse(&missing, CSS).is_err());
+        }
+        let swapped = dialog
+            .replace(cancel, "")
+            .replace(accept, &alloc::format!("{accept}{cancel}"));
+        let style = CSS.replace(width, "--dialog-width: 592px;");
+        let moved = Design::parse(&HTML.replace(dialog, &swapped), &style).unwrap();
+        assert_eq!(moved.compat_dialog.iter().next(), Some(1));
+        assert_eq!(moved.dialog_width, 592.);
+        assert!(Design::parse(HTML, &CSS.replace(width, "--dialog-width: 641px;")).is_err());
+        assert!(Design::parse(HTML, &CSS.replace(inset, "--dialog-inset: 0px;")).is_err());
     }
 
     #[test]

@@ -2201,6 +2201,7 @@ dependencies = [
  "iced-x86",
  "object 0.41.1",
  "orbita-fs",
+ "orbita-sync",
 ]
 
 [[package]]

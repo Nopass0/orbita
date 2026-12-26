@@ -1,4 +1,4 @@
-//! Explicit console compatibility commands. File association only opens a
+//! Explicit program compatibility commands. File association only opens a
 //! review. A literal `compat run` opts in to a text-only interpreter.
 use super::*;
 use orbita_compat::{Error, Task, storage};
@@ -96,7 +96,11 @@ pub(super) fn command(
                     info.size, info.mapped, info.regions
                 ),
                 format!("interface {}", info.interface),
-                String::from("console only, signature unverified, no files or network"),
+                String::from(if info.imports.contains(&"MessageBoxW") {
+                    "requires compat open, signature unverified, no files or network"
+                } else {
+                    "console, signature unverified, no implicit files or network"
+                }),
             ];
             if !info.imports.is_empty() {
                 lines.push(format!("imports {}", info.imports.join(", ")))
@@ -153,6 +157,23 @@ mod tests {
         let mut out = CapturedOutput::default();
         ShellRuntime::new().execute_line(env, fs, &mut out, &mut NoopShellHost, line);
         (env.last_status(), out.text)
+    }
+
+    #[test]
+    fn win32_dialog_is_reviewable_but_cannot_be_started_by_script() {
+        let (mut env, mut fs) = setup();
+        fs.replace_file_path(
+            "/home/user/window.exe",
+            include_bytes!("../../../orbita-compat/tests/examples/window.exe"),
+        )
+        .unwrap();
+        let (code, info) = run(&mut env, &mut fs, "compat inspect window.exe");
+        assert_eq!(code, 0);
+        assert!(info.contains("requires compat open") && info.contains("MessageBoxW"));
+        assert!(!info.contains("6 x 7"));
+        let (code, text) = run(&mut env, &mut fs, "compat run window.exe");
+        assert_eq!(code, 1);
+        assert!(text.contains(Error::WindowRequired.describe(false)));
     }
 
     #[test]

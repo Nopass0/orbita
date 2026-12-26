@@ -4,6 +4,7 @@
 mod arguments;
 mod launch;
 mod output;
+mod prompt;
 use super::*;
 use crate::{apps::program::Execution, icons::Icon};
 pub(in crate::apps::packages) use launch::{Panel, Reviewed, candidate, installer};
@@ -12,6 +13,7 @@ use orbita_compat::Output;
 pub(super) enum Action {
     Back,
     Run,
+    Answer(orbita_compat::DialogAnswer),
     Copy,
     Edit,
 }
@@ -41,6 +43,7 @@ fn review(
         w: (input.w - 4.).max(1.),
         ..input
     };
+    let dialog = program.imports().contains(&"MessageBoxW");
     let imports = if s.compat_facts.contains(3) {
         program.imports()
     } else {
@@ -72,7 +75,11 @@ fn review(
         Paint::linear(157., t.accent.fade(0.22), t.accent.fade(0.08)),
     );
     cx.ui.icon_w(
-        Icon::ITerminal,
+        if dialog {
+            Icon::IDisplay
+        } else {
+            Icon::ITerminal
+        },
         icon.inset(s.icon * 0.22),
         t.accent_text,
         1.12,
@@ -132,10 +139,17 @@ fn review(
         cx.ui,
         caption.translate(Vec2::new(0., 22.)),
         &text::BODY_SM,
-        l.text(
-            "Только текст. Без файлов и сети.",
-            "Text only. No files or network.",
-        ),
+        if dialog {
+            l.text(
+                "Одно окно. Без файлов и сети.",
+                "One dialog. No files or network.",
+            )
+        } else {
+            l.text(
+                "Только текст. Без файлов и сети.",
+                "Text only. No files or network.",
+            )
+        },
         t.ink_muted,
         0.,
     );
@@ -161,6 +175,7 @@ impl Panel {
         let mut valid = true;
         match self {
             Self::Review(program) => valid = review(cx, content, scroll, program, sequence),
+            Self::Prompt(job) => return job.draw(cx, r, scroll, sequence, armed),
             Self::Done(output) => return output.ui(cx, content, controls, scroll, sequence),
             Self::Read(_) | Self::Checking(_) | Self::Running(_) | Self::Failed(_) => {
                 let card = content.center_box(content.w.min(456.), content.h.min(216.));

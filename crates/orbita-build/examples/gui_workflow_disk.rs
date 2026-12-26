@@ -185,12 +185,16 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
-        "seed-java" | "seed-compat" => {
+        "seed-java" | "seed-compat" | "seed-window" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
             let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
-            let programs: &[(&str,&[u8])] = if action == "seed-compat" {
+            let programs: &[(&str,&[u8])] = if action == "seed-window" {
+                &[
+                    ("/home/user/window.exe", &include_bytes!("../../orbita-compat/tests/examples/window.exe")[..]),
+                ]
+            } else if action == "seed-compat" {
                 &[
                     ("/home/user/hello.elf", &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..]),
                     ("/home/user/hello.exe", &include_bytes!("../../orbita-compat/tests/examples/hello.exe")[..]),

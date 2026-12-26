@@ -481,6 +481,10 @@ pub const COMPAT_REVIEW: [&str; 2] = ["back", "run"];
 /// Optional text export and return to argument editing. Done stays reachable.
 pub const COMPAT_OUTPUT: [&str; 3] = ["copy", "done", "edit"];
 
+/// Local choices in an isolated Win32 message box. An MB_OK dialog
+/// omits the conditional Cancel action at render time.
+pub const COMPAT_DIALOG: [&str; 2] = ["cancel", "accept"];
+
 /// Editable portions of the protected sign-in cover. The security
 /// decision and credential prompt always remain owned by the desktop.
 pub const ACCOUNT_COVER: [&str; 3] = ["lock", "date", "clock"];
@@ -533,6 +537,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "compat-facts" => &COMPAT_FACTS,
         "compat-review" => &COMPAT_REVIEW,
         "compat-output" => &COMPAT_OUTPUT,
+        "compat-dialog" => &COMPAT_DIALOG,
         "account-cover" => &ACCOUNT_COVER,
         "account-methods" => &ACCOUNT_METHODS,
         "account-keys" => &ACCOUNT_KEYS,

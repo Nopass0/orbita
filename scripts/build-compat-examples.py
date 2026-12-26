@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild the two local console fixtures without running any target binaries.
+"""Rebuild the local console and Win32 window fixtures without running any target binaries.
 
 Use the project's pinned Rust toolchain, its COFF backend and bundled LLVM
 linker, plus GNU binutils on a Linux x86-64 development machine. No downloaded
@@ -35,7 +35,15 @@ def build(output, verify):
         run(linker, "-flavor", "link", "/subsystem:console", "/machine:x64",
             "/nodefaultlib", "/entry:mainCRTStartup", "/Brepro", "/out:hello.exe",
             "windows.obj", "kernel32.lib")
-        files = ("hello.elf", "hello.exe")
+        run(Path(sysroot) / "bin/rustc", "--edition=2024", "--crate-type=lib", "--emit=obj",
+            "-C", "panic=abort", "-C", "opt-level=s", "-C", "codegen-units=1",
+            "--target", "x86_64-unknown-uefi", SAMPLES / "window.rs", "-o", "window.obj")
+        run(linker, "-flavor", "link", "/lib", "/machine:x64",
+            f"/def:{SAMPLES / 'user32.def'}", "/out:user32.lib")
+        run(linker, "-flavor", "link", "/subsystem:windows", "/machine:x64",
+            "/nodefaultlib", "/entry:WinMainCRTStartup", "/Brepro", "/out:window.exe",
+            "window.obj", "kernel32.lib", "user32.lib")
+        files = ("hello.elf", "hello.exe", "window.exe")
         if not verify:
             output.mkdir(parents=True, exist_ok=True)
             if any((output / name).exists() for name in files):

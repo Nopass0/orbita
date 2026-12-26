@@ -109,6 +109,7 @@ enum Event {
     Catalog,
     PcList,
     RunConsole,
+    AnswerConsole(orbita_compat::DialogAnswer),
     CopyConsole,
     EditConsole,
     ShareText,
@@ -191,7 +192,7 @@ impl Android {
             self.page,
             Page::Running { .. }
                 | Page::TextShare(_)
-                | Page::Console(compat::Panel::Running(_))
+                | Page::Console(compat::Panel::Running(_) | compat::Panel::Prompt(_))
                 | Page::Hidden
         ) && self.route(path, sys)
     }
@@ -573,6 +574,14 @@ impl Android {
             Event::Select(path) if matches!(self.page, Page::PcList(_)) => {
                 self.review_program(path)
             }
+            Event::AnswerConsole(choice) if cx.focused && cx.ui.now >= self.armed_at => {
+                if let Page::Console(panel) = &mut self.page
+                    && let Some(next) = panel.answer(choice)
+                {
+                    self.set(Page::Console(next));
+                    self.armed_at = f64::INFINITY;
+                }
+            }
             Event::RunConsole if cx.ui.now >= self.armed_at => {
                 if let Page::Console(compat::Panel::Review(program)) = &self.page
                     && let Some(next) = program.start()
@@ -786,6 +795,7 @@ impl Android {
                 .map(|event| match event {
                     compat::Action::Back => Event::Back,
                     compat::Action::Run => Event::RunConsole,
+                    compat::Action::Answer(choice) => Event::AnswerConsole(choice),
                     compat::Action::Copy => Event::CopyConsole,
                     compat::Action::Edit => Event::EditConsole,
                 }),
