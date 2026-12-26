@@ -55,6 +55,10 @@ impl SettingsApp {
         for section in cx.ui.settings_design.network.iter() {
             let g=Rect::new(a.x,y,a.w,78.);
             match section {
+                "vpn" if cx.sys.vpn(crate::system::vpn::Access(())).is_some()=>{
+                    if vpn::Panel::shortcut(cx,g) { self.change(cx,Some(Section::Security)); }
+                    y+=g.h+spacing;
+                }
                 "ethernet"=>{y=Self::ethernet(cx,g);continue;}
                 "nearby"=>{
                     if let Some(status)=cx.sys.nearby().map(|link|link.status()).filter(|s|s.online) {
@@ -97,6 +101,7 @@ impl SettingsApp {
         let mut total=46.;
         for section in cx.ui.settings_design.network.iter() {
             total+=match section{
+                "vpn" if cx.sys.vpn(crate::system::vpn::Access(())).is_some()=>78.+spacing,
                 "ethernet"=>84.+spacing+if cx.sys.ethernet().is_some(){308.+spacing}else{0.},
                 "nearby" if cx.sys.nearby().is_some_and(|link|link.status().online)=>78.+spacing,
                 "wireless"=>144.+spacing,
@@ -338,7 +343,13 @@ impl SettingsApp {
         let t = cx.ui.theme;
         let l = cx.settings.language;
         heading(cx, a, Section::Security);
-        let first = Rect::new(a.x, a.y + 46., a.w, 88.);
+        let mut top = a.y + 46.;
+        if cx.sys.vpn(crate::system::vpn::Access(())).is_some() {
+            let r = Rect::new(a.x, top, a.w, self.vpn.height());
+            self.vpn.draw(cx,r);
+            top = r.bottom() + cx.ui.settings_design.spacing;
+        }
+        let first = Rect::new(a.x, top, a.w, 88.);
         group(cx.ui, first);
         let tile = Rect::new(first.x + 16., first.y + 22., 44., 44.);
         device_icon(cx.ui, tile, Icon::ILock, t.accent);

@@ -3,6 +3,7 @@
 
 extern crate alloc;
 mod sound;
+mod vpn;
 mod developer;
 mod design;
 mod navigation;
@@ -134,6 +135,7 @@ pub struct SettingsApp {
     language_choices: alloc::vec::Vec<alloc::string::String>,
     region: region::Picker,
     monitors: monitors::Panel,
+    vpn: vpn::Panel,
     scroll: f32,
     wallpaper_previews: wallpaper::PreviewCache,
 }
@@ -141,7 +143,7 @@ pub struct SettingsApp {
 impl SettingsApp {
     /// Открывает настройки на разделе `arg` (`appearance`, `display`, …).
     pub fn new(arg: Option<&str>) -> SettingsApp {
-        let section = arg
+        let section = arg.map(|arg| if arg == "vpn" { "security" } else { arg })
             .and_then(|a| Section::ALL.iter().copied().find(|s| s.key() == a))
             .unwrap_or(Section::Appearance);
         SettingsApp {
@@ -157,6 +159,7 @@ impl SettingsApp {
             language_choices: alloc::vec::Vec::new(),
             region: region::Picker::default(),
             monitors: monitors::Panel::default(),
+            vpn: vpn::Panel::default(),
             scroll: 0.0,
             wallpaper_previews: wallpaper::PreviewCache::default(),
         }
@@ -181,6 +184,10 @@ impl SettingsApp {
                 monitors::Shape::new(cx.ui,&self.monitors),&cx.stats.devices),
             Section::Notifications => 586.,
             Section::Network => Self::network_height(cx),
+            Section::Security if cx.sys.vpn(crate::system::vpn::Access(())).is_some() => {
+                self.vpn.update(cx);
+                418. + 2. * cx.ui.settings_design.spacing + self.vpn.height()
+            },
             Section::Account => account::height(cx.ui, content.w - 10.),
             Section::Sound => sound::height(content.w - 10., cx.settings.mixer.pcm),
             Section::Developer => developer::height(cx.ui.settings_design),

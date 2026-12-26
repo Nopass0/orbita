@@ -12,6 +12,7 @@
 extern crate alloc;
 
 mod file_snapshot;
+pub mod vpn;
 pub mod nearby;
 pub use file_snapshot::FileSnapshot;
 pub(crate) use file_snapshot::ReadFault;
@@ -603,6 +604,8 @@ pub trait SystemPort {
     fn clock(&self) -> Option<WallClock>;
     /// Строка состояния сети («e1000 · 10.0.2.15», «нет сети»).
     fn network(&self) -> String;
+    /// The native VPN service is absent on hosts without network control.
+    fn vpn(&mut self, _: vpn::Access) -> Option<&mut dyn vpn::Service> { None }
     /// Administrative state of the active Ethernet interface, if available.
     /// Reading the snapshot does not send a packet or wait for link training.
     fn ethernet_up(&self) -> Option<bool> { None }

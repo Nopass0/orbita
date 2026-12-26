@@ -64,6 +64,9 @@ impl KernelPort {
                 } else if fs.desktop_elevation(false).is_err() {
                     return false;
                 }
+                // A profile belongs to the selected local owner. Never
+                // give another login the previous user's network session.
+                if changed || !admin { self.forget_vpn(); }
                 env.enter_account(login, uid, admin, listing);
                 true
             }
@@ -81,6 +84,7 @@ impl KernelPort {
                 if !crate::abi::account_switch_allowed() {
                     return false;
                 }
+                self.forget_vpn();
                 fs.leave_desktop_home();
                 env.leave_account();
                 true

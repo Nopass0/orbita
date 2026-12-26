@@ -314,7 +314,7 @@ impl KernelShellHost<'_> {
         };
 
         // Resolve the gateway for a remote destination, not its public IP.
-        if self.net_stack.arp.lookup(hop.0).is_none() {
+        if !self.net_stack.vpn_routes(destination) && self.net_stack.arp.lookup(hop.0).is_none() {
             self.net_stack.send_arp_request(hop);
             flush_tx(self.net_stack, nic);
             let deadline = crate::gui::now_s() + 1.0;

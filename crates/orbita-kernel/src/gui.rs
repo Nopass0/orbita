@@ -53,6 +53,7 @@ mod monitors;
 mod raster;
 mod thumbnails;
 mod accounts;
+mod vpn;
 mod playback;
 mod devices;
 pub(crate) use raster::log_desktop;
@@ -89,6 +90,7 @@ pub(crate) struct KernelRefs {
 
 /// [`SystemPort`] ядра: shell, файлы, сеть, часы RTC.
 struct KernelPort {
+    vpn_name: Option<String>,
     devices: devices::PlatformDevices,
     debug_usb: Option<orbita_hw::xhci_debug::SerialPort>,
     next_report: u64,
@@ -824,6 +826,11 @@ impl SystemPort for KernelPort {
         net.interfaces.iter().any(|i| i.kind == orbita_net::InterfaceKind::Ethernet && i.up)
     }
 
+    fn vpn(&mut self, _: orbita_ui::system::vpn::Access)
+        -> Option<&mut dyn orbita_ui::system::vpn::Service> {
+        Some(self)
+    }
+
     fn ethernet(&self) -> Option<orbita_ui::system::EthernetInfo> {
         // SAFETY: the stack is owned by the GUI loop. This returns only a copy.
         let net = unsafe { &*self.k.net };
@@ -1526,7 +1533,7 @@ pub(crate) fn run(
         renderer: String::from(if direct {"CPU · Vulkan scanout"} else {"программный (CPU)"}),
         hostname: String::from("orbita"),
     };
-    let port = KernelPort { k, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
+    let port = KernelPort { k, vpn_name: None, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
     unsafe {
         seed_home(&mut *k.fs);
         #[cfg(feature="test-kit")]

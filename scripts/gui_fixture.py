@@ -161,7 +161,9 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         shutil.copyfile(args.pkg, root / "packages.img")
         shutil.copyfile(args.code, root / "code.fd")
         shutil.copyfile(args.vars, root / "vars.fd")
-        if seed:
+        if callable(seed):
+            seed(root / "disk.img")
+        elif seed:
             subprocess.run([args.verifier.resolve(), seed, root / "disk.img"], check=True, timeout=15)
         else:
             create(root / "disk.img", 32)

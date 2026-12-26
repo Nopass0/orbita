@@ -141,7 +141,7 @@ pub const DISPLAY_OPTIONS: [&str; 9] = [
 ];
 
 /// Sections available on the network settings page.
-pub const NETWORK_OPTIONS: [&str; 5] = ["cellular", "airplane", "nearby", "ethernet", "wireless"];
+pub const NETWORK_OPTIONS: [&str; 6] = ["cellular", "airplane", "nearby", "vpn", "ethernet", "wireless"];
 
 /// Editable groups inside the monitor panel. Each slider or menu applies
 /// to the selected connector and never supplies a path or command string.

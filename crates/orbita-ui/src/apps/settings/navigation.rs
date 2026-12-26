@@ -25,7 +25,7 @@ impl Section {
             }
             Self::Notifications => "не беспокоить баннеры оповещения alerts banners focus quiet",
             Self::Developer => "usb терминал консоль инструменты отладка разработчик developer terminal console debug tools",
-            Self::Security => "установка приложения права privacy permissions",
+            Self::Security => "установка приложения права privacy permissions vpn впн wireguard туннель маршруты tunnel",
             Self::About => "сведения о системе версия system version orbita",
         };
         words.contains(query)
@@ -42,7 +42,7 @@ impl Section {
 }
 
 impl SettingsApp {
-    fn change(&mut self, cx: &mut AppCx, next: Option<Section>) {
+    pub(super) fn change(&mut self, cx: &mut AppCx, next: Option<Section>) {
         self.index = next.is_none();
         if let Some(s) = next {
             self.section = s;

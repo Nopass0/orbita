@@ -1,5 +1,16 @@
 # Галерея Orbita OS
 
+<a id="dec26-vpn"></a>
+
+### WireGuard на ПК и телефоне
+
+| Отправлен запрос и получен ответ | После отключения |
+| --- | --- |
+| [![Счётчики трафика VPN на ПК](media/orbita-dec26-69-vpn-desktop-usage.webp)](media/orbita-dec26-69-vpn-desktop-usage.webp) | [![Отключённый профиль на ПК](media/orbita-dec26-69-vpn-desktop-off.webp)](media/orbita-dec26-69-vpn-desktop-off.webp) |
+| [![Маршрут и трафик на телефоне](media/orbita-dec26-69-vpn-phone-usage.webp)](media/orbita-dec26-69-vpn-phone-usage.webp) | [![После отключения на телефоне](media/orbita-dec26-69-vpn-phone-off.webp)](media/orbita-dec26-69-vpn-phone-off.webp) |
+
+Гостевые системы 69vpn x86-64 test-kit в QEMU TCG. Программный рендер, масштаб 100%. На ПК GOP 1280×800, на телефоне VirtIO 2D 480×1040. В обоих случаях реальный клиент выбрал профиль `Local lab.conf` и выполнил обмен с локальным BoringTun через виртуальный Ethernet. На диске гостя проверен ответ команды `ping 10.83.0.2`. До отключения счётчики показывают по 56 байт внутри туннеля. После отключения остаётся доступен предварительный просмотр профиля. Четыре WebP совпадают с исходными PPM по каждому пикселю. [Сценарий и ограничения](vpn.md).
+
 <a id="dec26-ble-hid"></a>
 
 ### Перенос окна виртуальной мышью Bluetooth LE
