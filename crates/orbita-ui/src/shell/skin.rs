@@ -1132,14 +1132,19 @@ mod tests {
             CSS.replace("30px", "NaN"),
             CSS.replace("14px", "-1px"),
             CSS.replace("26%", "51%"),
-            CSS.replace("44%", "14px"),
+            {
+                let field = CSS.lines().map(str::trim)
+                    .find(|line| line.starts_with("--dock-opacity:")).unwrap();
+                CSS.replace(field, "--dock-opacity: 14px;")
+            },
             CSS.replace("dots", "symbols")
                 .replace("--window-side", "--foo"),
             CSS.replace("right;", "left; --window-side: right;"),
             CSS.replace("4;", "99;"),
             CSS.replace("right", "url(file)"),
         ] {
-            assert!(Skin::parse(HTML, &css).is_err());
+            assert_ne!(css, CSS, "invalid fixture must actually change the stylesheet");
+            assert!(Skin::parse(HTML, &css).is_err(), "accepted invalid stylesheet {css}");
         }
     }
 
