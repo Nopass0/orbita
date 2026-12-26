@@ -22,6 +22,9 @@ pub enum Service {
     Camera,
     /// A local VM-to-VM transfer link with explicit receiver consent.
     Nearby,
+    /// Isolated controller fixture. No physical wireless access.
+    #[cfg(feature = "bluetooth-lab")]
+    BluetoothLab,
 }
 
 fn identify(bytes: &[u8]) -> Option<Service> {
@@ -31,6 +34,8 @@ fn identify(bytes: &[u8]) -> Option<Service> {
         b"org.orbita.sensors.v1" => Some(Service::Sensors),
         b"org.orbita.camera.v1" => Some(Service::Camera),
         b"org.orbita.nearby.v1" => Some(Service::Nearby),
+        #[cfg(feature = "bluetooth-lab")]
+        b"org.orbita.lab.hci.h4.mouse.v1" => Some(Service::BluetoothLab),
         _ => None,
     }
 }
@@ -247,6 +252,23 @@ mod tests {
         assert_ne!(state.generation(), generation);
         state.receive(event(PORT_OPEN, 1), &[]);
         assert!(state.active().is_none());
+    }
+
+    #[test]
+    fn hci_has_a_dedicated_name_only_in_the_test_profile() {
+        for name in [
+            b"org.orbita.hci.h4.mouse.v1" as &[u8],
+            b"org.orbita.lab.hci.h4.mouse.v1.extra",
+            b"org.orbita.lab.hci.h4.mouse.v1\0alias",
+            b"org.orbita.lab.hci.h4.mouse.v2",
+        ] {
+            assert_eq!(identify(name), None);
+        }
+        let s = identify(b"org.orbita.lab.hci.h4.mouse.v1");
+        #[cfg(feature = "bluetooth-lab")]
+        assert_eq!(s, Some(Service::BluetoothLab));
+        #[cfg(not(feature = "bluetooth-lab"))]
+        assert_eq!(s, None);
     }
 
     #[test]

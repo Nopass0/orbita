@@ -1,12 +1,16 @@
 //! Device I/O is owned by one event loop and never performed by a widget.
 //! No AT traffic is sent to a UART, a console, or a port with an unknown name.
 mod camera;
+#[cfg(feature = "test-kit")]
+pub(super) mod bluetooth;
 use orbita_hw::virtio_serial::{Port, Serial, Service};
 use orbita_mobile::{Action, Battery, Devices, Modem};
 
 pub(super) struct PlatformDevices {
     serial: Option<Serial>,
     camera: camera::State,
+    #[cfg(feature = "test-kit")]
+    bluetooth: bluetooth::Lab,
     sharing: Option<Port>,
     link: orbita_mobile::nearby::Link,
     boot: Option<Battery>,
@@ -20,6 +24,8 @@ impl PlatformDevices {
         Self {
             serial,
             camera: camera::State::default(),
+            #[cfg(feature = "test-kit")]
+            bluetooth: bluetooth::Lab::default(),
             sharing: None,
             link: Default::default(),
             boot,
@@ -27,6 +33,11 @@ impl PlatformDevices {
             attached: None,
             previous: Devices::default(),
         }
+    }
+
+    #[cfg(feature = "test-kit")]
+    pub(super) fn lab_mouse(&self) -> bluetooth::Pointer {
+        self.bluetooth.pointer.clone()
     }
 
     pub(super) fn nearby(&mut self) -> Option<&mut orbita_mobile::nearby::Link> {
@@ -39,6 +50,8 @@ impl PlatformDevices {
     pub(super) fn service_link(&mut self, ms: u64) {
         let Some(bus) = &mut self.serial else { return; };
         bus.poll();
+        #[cfg(feature = "test-kit")]
+        self.bluetooth.poll(bus, ms);
         let sharing = bus.port(Service::Nearby);
         if self.sharing != sharing {
             self.sharing = sharing;

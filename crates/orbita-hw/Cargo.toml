@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+bluetooth-lab = ["orbita-mobile/bluetooth-lab"]
 virgl-readback-smoke = []
 experimental-rtl816x = []
 

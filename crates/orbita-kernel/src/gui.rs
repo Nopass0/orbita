@@ -1451,13 +1451,15 @@ fn service_network(
 }
 
 /// Report source selection without consuming an extra USB report at startup.
-fn report_pointer(direct: bool, tablets: usize, panels: u8, mice: usize) {
+fn report_pointer(direct: bool, tablets: usize, panels: u8, mice: usize, ble: bool) {
     let (source, count) = if direct {
         ("Orbita VM", 1)
     } else if tablets > 0 {
         ("virtio-tablet", tablets)
     } else if mice > 0 {
         ("USB HID mouse", mice)
+    } else if ble {
+        ("Bluetooth LE mouse (virtual)", 1)
     } else {
         ("keyboard fallback (Ctrl+Alt)", 0)
     };
@@ -1540,6 +1542,8 @@ pub(crate) fn run(
             env.set_cwd("/home/user");
         }
     }
+    #[cfg(feature = "test-kit")]
+    let lab_mouse = port.devices.lab_mouse();
     let mut desktop = Desktop::new(Box::new(port));
     let mut shell_design = orbita_shell::design::Design::new("shell").unwrap();
     desktop.session_keyboard_layout = session_layout;
@@ -1935,16 +1939,21 @@ pub(crate) fn run(
         });
         let usb = {
             let usb = crate::usb::poll(input.time);
-            if reported_mice != Some(usb.mice) {
+            let usb_mice = usb.mice;
+            #[cfg(feature = "test-kit")]
+            let (usb, ble) = lab_mouse.combine(usb);
+            #[cfg(not(feature = "test-kit"))]
+            let ble = false;
+            if reported_mice != Some((usb.mice, ble)) {
                 // Keep the final drag position across both directions of a
                 // handoff. A second mouse shares the existing USB cursor.
                 if !direct && tablets.is_empty()
-                    && reported_mice.is_some_and(|n| (n == 0) != (usb.mice == 0))
+                    && reported_mice.is_some_and(|(n, _)| (n == 0) != (usb.mice == 0))
                 {
                     keyboard_pointer.exchange_position(&mut usb_cursor);
                 }
-                report_pointer(direct, tablets.len(), panels, usb.mice);
-                reported_mice = Some(usb.mice);
+                report_pointer(direct, tablets.len(), panels, usb_mice, ble);
+                reported_mice = Some((usb.mice, ble));
             }
             usb
         };

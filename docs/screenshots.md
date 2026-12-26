@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec26-ble-hid"></a>
+
+### Перенос окна виртуальной мышью Bluetooth LE
+
+[![Исходное положение терминала](media/orbita-dec26-69-ble-before.webp)](media/orbita-dec26-69-ble-before.webp)
+
+[![Терминал после 16 уведомлений BLE-мыши](media/orbita-dec26-69-ble-drag.webp)](media/orbita-dec26-69-ble-drag.webp)
+
+Сборка 69ble test-kit, QEMU TCG, GOP 1920×1080, масштаб 100%.
+Слева граница окна сместилась с x=520 на x=680.
+На втором кадре синтетическая мышь ещё удерживает заголовок.
+Кадры WebP без потерь из гостя. [Условия и границы стенда](bluetooth-hid.md).
+
 <a id="dec26-pypi-history"></a>
 
 ### Реальная страница PyPI на телефоне и возврат к описанию
