@@ -554,7 +554,9 @@ impl<T: Copy> Linux<T> {
             231 => return Some(Next::Exit((a & 255) as i32)),
             2 | 4 | 6 | 21 | 257 | 262 | 267 | 269 | 332 => NO_ENTRY,
             16 => -25i64 as u64,
-            273 => NOSYS,
+            // A libc probe for robust futexes or restartable sequences
+            // must use its fallback. Neither facility is registered.
+            273 | 334 => NOSYS,
             _ => match self.files.call(mem, nr, args)? {
                 descriptors::Result::Return(n) => n,
                 descriptors::Result::Changed(n) => {

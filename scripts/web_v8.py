@@ -88,3 +88,50 @@ def check(tap, server, command, capture, serial, base, wait_for, center, area):
           f"gesture_to_update={clicked:.3f}", flush=True)
     print("BROWSER_V8_PASS isolated V8, Vue 3.5.13, two broker requests, click 41 to 42",
           flush=True)
+
+
+def direct_evidence(log, documents):
+    """Require one real kernel image and one first reply per live document."""
+    direct = "desktop: v8 direct image entered"
+    if (documents < 1 or log.count("UEFI entry reached") != 1 or "PANIC" in log
+            or log.count(PINNED + " (direct ORBIMG)") != 1
+            or log.count(STARTED) != documents or log.count(direct) != documents
+            or log.count(COMMITTED + " (direct ORBIMG)") != documents or FAILED in log
+            or "native: unsupported syscall" in log):
+        raise RuntimeError("expected independent native V8 documents")
+    marker = 0
+    for _ in range(documents):
+        for text in (STARTED, direct, COMMITTED + " (direct ORBIMG)"):
+            marker = log.find(text, marker)
+            if marker == -1:
+                raise RuntimeError("worker started or committed out of order")
+            marker += len(text)
+
+
+def second_tab(key, settle, tap, server, command, capture, serial, base, wait_for, center, area):
+    """Check two live counters, tab switching and a distinct second click."""
+    direct_evidence(serial.read_text(errors="replace"), 1)
+    key("ctrl", "t")
+    settle(2)
+    key("ctrl", "l")
+    settle(1)
+    command(base + ROUTE)
+    wait_for(server, FIRST, serial, timeout=180, count=2)
+    blue, green = (36, 79, 212), (8, 125, 100)
+    before = capture("v8-second")
+    area(before, blue, 4500)
+    direct_evidence(serial.read_text(errors="replace"), 2)
+    key("ctrl", "1")
+    settle(2)
+    area(capture("v8-first-retained"), green, 4500)
+    key("ctrl", "2")
+    settle(2)
+    again = capture("v8-second-retained")
+    area(again, blue, 4500)
+    tap(*center(again, blue, covered=True))
+    wait_for(server, SECOND, serial, timeout=100, count=2)
+    area(capture("v8-second-clicked"), green, 4500)
+    if [p for p in server.seen if p in (FIRST, SECOND)] != [FIRST, SECOND, FIRST, SECOND]:
+        raise RuntimeError("unexpected counter update while switching tabs")
+    direct_evidence(serial.read_text(errors="replace"), 2)
+    print("BROWSER_V8_TABS_PASS two concurrent ORBIMG processes, two independent clicks", flush=True)

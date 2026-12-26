@@ -899,8 +899,14 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     key("ctrl", "l")
     gui["wait_for_gui_cycles"](serial, 1)
     if getattr(server, "v8", False):
-        from web_v8 import check
+        from web_v8 import check, direct_evidence, second_tab
         check(tap, server, command, capture, serial, base, wait_for, button_center, require_area)
+        if server.v8_direct:
+            direct_evidence(serial.read_text(errors="replace"), 1)
+            print("BROWSER_V8_DIRECT_PASS standalone ORBIMG", flush=True)
+        if server.v8_tabs:
+            second_tab(key, lambda n: gui["wait_for_gui_cycles"](serial, n), tap, server, command,
+                       capture, serial, base, wait_for, button_center, require_area)
         return
     if server.bundle:
         check_bundle(tap, server, command, capture, serial, base)
@@ -1136,6 +1142,10 @@ def main():
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
+    parser.add_argument("--v8-direct", action="store_true",
+                        help="require the native ORBIMG worker with no unrecognized syscalls")
+    parser.add_argument("--v8-tabs", action="store_true",
+                        help="verify two independent native desktop V8 documents")
     parser.add_argument("--v8-large", action="store_true",
                         help="exercise the ordinary browser with a 3.5 MiB decompressed script")
     parser.add_argument("--v8-browser", action="store_true",
@@ -1146,6 +1156,12 @@ def main():
     args = parser.parse_args()
     if not args.verifier.is_file():
         parser.error("build gui_workflow_disk or provide --verifier")
+    if args.v8_tabs:
+        args.v8_direct = True
+        if args.phone:
+            parser.error("--v8-tabs uses desktop keyboard shortcuts")
+    if args.v8_direct and not args.v8_browser:
+        parser.error("--v8-direct requires --v8-browser")
     if args.v8_large and not args.v8_browser:
         parser.error("--v8-large requires --v8-browser")
     if args.v8_browser and not args.v8:
@@ -1192,6 +1208,9 @@ def main():
             server.v8_route = ARTICLE if args.v8_browser else ROUTE
             server.v8_times = {}
             server.sources = sources(args.v8, server.v8_route, args.v8_large)
+            server.v8_direct, server.v8_tabs = args.v8_direct, args.v8_tabs
+            if args.v8_tabs:
+                server.sources[ROUTE] = server.sources[server.v8_route]
             server.posts = {}
         server.toolbar = args.toolbar
         if server.toolbar:

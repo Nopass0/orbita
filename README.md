@@ -187,10 +187,13 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 | --- | --- |
 | ![Плеер в браузере](docs/media/orbita-dec24-prism-pc-player-ready.webp) | ![Переход к кадру](docs/media/orbita-dec24-prism-phone-player-seek-logical.webp) |
 
-Для проверки [браузера с V8 15.8](docs/browser-v8.md) нужны ядро с
-`v8-browser` и диск `orbita-v8-browser-pkg.img`. На полном диске с 14
-приложениями [счётчик Vue](docs/screenshots.md#dec26-69-v8-article)
-обновился с 41 до 42. В обычной сборке сохраняется QuickJS.
+[Системный браузер с V8 15.8](docs/browser-v8.md) запускает отдельный
+процесс из `v8-engine.orbimg` для каждой подходящей страницы. В тесте
+[двух вкладок Vue 3.5.13](docs/screenshots.md#dec26-v8-native-tabs)
+кнопка в одной вкладке меняет только её счётчик. Для теста нужны
+ядро с `v8-browser` и диск `orbita-v8-browser-pkg.img` со статическим V8.
+
+![Вторая вкладка после собственного клика](docs/media/orbita-dec26-v8-second-clicked.webp)
 
 [Прямой запуск консольных программ Linux и Windows x86-64](docs/compat.md#прямой-запуск-из-терминала)
 проверен в одной сессии с диском только из пакетов `hello` и `sysinfo`.

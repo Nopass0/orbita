@@ -117,6 +117,7 @@ pub struct Console {
     output: Vec<u8>,
     errors: Vec<u8>,
     last_error: u32,
+    wall: Option<(u64, u64)>,
 }
 
 impl Console {
@@ -131,6 +132,7 @@ impl Console {
             output: Vec::new(),
             errors: Vec::new(),
             last_error: 0,
+            wall: None,
         }
     }
 
@@ -206,9 +208,28 @@ impl Console {
         written
     }
 
+    // The RTC provides whole seconds. Anchor it to the process clock
+    // once to retain subsecond precision and avoid I/O on hot timer paths.
+    fn realtime(&mut self, host: &impl Host) -> Option<(u64, u64)> {
+        let now = host.nanos();
+        let (seconds, start) = match self.wall {
+            Some(pair) => pair,
+            None => {
+                let pair = (host.unix()?, now);
+                self.wall = Some(pair);
+                pair
+            }
+        };
+        let elapsed = now.saturating_sub(start);
+        Some((
+            seconds.checked_add(elapsed / 1_000_000_000)?,
+            elapsed % 1_000_000_000,
+        ))
+    }
+
     /// Dispatch Linux x86-64 register arguments. Unrecognized calls return
     /// ENOSYS and can never fall through to an Orbita SDK operation.
-    pub fn linux(&mut self, host: &mut impl Host, nr: u64, [a, b, c, _, _, _]: [u64; 6]) -> Action {
+    pub fn linux(&mut self, host: &mut impl Host, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Action {
         if self.platform != Platform::Linux {
             return Action::Exit(126);
         }
@@ -233,10 +254,28 @@ impl Console {
                 }
                 if host.write(a, &out) { 0 } else { FAULT }
             }
+            96 => {
+                if a != 0 {
+                    let Some((sec, nanos)) = self.realtime(host) else {
+                        return Action::Resume(-5i64 as u64);
+                    };
+                    let mut pair = [0; 16];
+                    pair[..8].copy_from_slice(&sec.to_le_bytes());
+                    pair[8..].copy_from_slice(&(nanos / 1000).to_le_bytes());
+                    if !host.write(a, &pair) {
+                        return Action::Resume(FAULT);
+                    }
+                }
+                if b == 0 || host.write(b, &[0; 8]) {
+                    0
+                } else {
+                    FAULT
+                }
+            }
             102 | 107 => self.uid as u64,
             104 | 108 => self.gid as u64,
             201 => {
-                let Some(seconds) = host.unix() else {
+                let Some((seconds, _)) = self.realtime(host) else {
                     return Action::Resume(-5i64 as u64);
                 };
                 if a == 0 || host.write(a, &seconds.to_le_bytes()) {
@@ -250,10 +289,10 @@ impl Console {
                     (229, 0 | 5) => (1, 0),
                     (229, 1 | 4 | 6 | 7) => (0, 1),
                     (228, 0 | 5) => {
-                        let Some(seconds) = host.unix() else {
+                        let Some(time) = self.realtime(host) else {
                             return Action::Resume(-5i64 as u64);
                         };
-                        (seconds, 0)
+                        time
                     }
                     (228, 1 | 4 | 6 | 7) => {
                         let ns = host.nanos();
@@ -270,6 +309,21 @@ impl Console {
                     FAULT
                 }
             }
+            // Static libc queries the existing stack quota via prlimit64.
+            // Neither changes nor cross-process requests are permitted.
+            302 if a != 0 && a != u64::from(self.pid) => -3i64 as u64,
+            302 if c != 0 => -1i64 as u64,
+            302 if b == 3 => {
+                let mut limits = [0; 16];
+                limits[..8].copy_from_slice(&STACK_SIZE.to_le_bytes());
+                limits[8..].copy_from_slice(&STACK_SIZE.to_le_bytes());
+                if d == 0 || host.write(d, &limits) {
+                    0
+                } else {
+                    FAULT
+                }
+            }
+            302 => INVALID,
             318 if c & !7 == 0 && c & 6 != 6 => {
                 let mut bytes = [0; 256];
                 let len = b.min(bytes.len() as u64) as usize;
@@ -486,6 +540,38 @@ mod tests {
         );
         assert_eq!(c.linux(&mut h, 231, [0x117; 6]), Action::Exit(23));
         assert_eq!(c.into_streams(), (b"abc".to_vec(), b"c".to_vec()));
+    }
+
+    #[test]
+    fn static_libc_timeval_and_stack_queries_use_real_limits_and_checked_output() {
+        let mut c = linux();
+        let mut h = Memory([0xff; 1024]);
+        c.wall = Some((500, 987_654_321));
+        assert_eq!(c.linux(&mut h, 96, [16, 40, 0, 0, 0, 0]), Action::Resume(0));
+        assert_eq!(h.read(16, 8).unwrap(), 501u64.to_le_bytes());
+        assert_eq!(h.read(24, 8).unwrap(), 12345u64.to_le_bytes());
+        assert_eq!(h.read(40, 8).unwrap(), [0; 8]);
+        assert_eq!(
+            c.linux(&mut h, 96, [1016, 0, 0, 0, 0, 0]),
+            Action::Resume(FAULT)
+        );
+        assert_eq!(c.linux(&mut h, 302, [0, 3, 0, 48, 0, 0]), Action::Resume(0));
+        for start in [48, 56] {
+            assert_eq!(h.read(start, 8).unwrap(), STACK_SIZE.to_le_bytes());
+        }
+        assert_eq!(c.linux(&mut h, 302, [42, 3, 0, 0, 0, 0]), Action::Resume(0));
+        assert_eq!(
+            c.linux(&mut h, 302, [1, 3, 0, 48, 0, 0]),
+            Action::Resume(-3i64 as u64)
+        );
+        assert_eq!(
+            c.linux(&mut h, 302, [0, 3, 48, 0, 0, 0]),
+            Action::Resume(-1i64 as u64)
+        );
+        assert_eq!(
+            c.linux(&mut h, 302, [0, 3, 0, 1020, 0, 0]),
+            Action::Resume(FAULT)
+        );
     }
 
     #[test]

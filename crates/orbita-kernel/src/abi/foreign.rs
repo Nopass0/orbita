@@ -1,6 +1,11 @@
-//! Direct x86-64 console processes. The input file is consulted only while
+//! Direct x86-64 processes. The input file is consulted only while
 //! installing the image. No loader, runtime process or SDK dispatcher shares
 //! the launched program's user address space.
+#[cfg(feature = "v8-runtime")]
+mod resident;
+#[cfg(feature = "v8-runtime")]
+pub(super) use resident::Resident;
+
 use super::{CloneFrames, NATIVE_EXECUTIONS, RING3_EXEC, StartupGuard};
 use crate::{paging_setup, scheduler};
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -55,7 +60,7 @@ impl Memory {
     fn pages(&mut self, nr: u64, args: [u64; 6]) -> Action {
         let root = self.root;
         let mut valid = true;
-        let value = self.heap.syscall(nr, args, |change, addr, len, prot| {
+        let mut apply = |change, addr, len, prot| {
             let op = match change {
                 Change::Commit => context::COMMIT,
                 Change::Protect => context::PROTECT,
@@ -94,7 +99,24 @@ impl Memory {
                 unsafe { paging_setup::switch_cr3(root) };
             }
             true
-        });
+        };
+        // Relocations are performed by the static C library at process
+        // startup. Only permit a one-way transition from writable to RO.
+        let [addr, len, rights, ..] = args;
+        let size = len.checked_next_multiple_of(native::PAGE).unwrap_or(0);
+        let value = if nr == 10 && rights == 1 && self.fixed.seal(addr, size) {
+            let mut cursor = addr;
+            while cursor < addr + size {
+                let count = (addr + size - cursor).min(context::MAP_CHUNK);
+                if !apply(Change::Protect, cursor, count, 1) {
+                    return Action::Exit(139);
+                }
+                cursor += count;
+            }
+            0
+        } else {
+            self.heap.syscall(nr, args, apply)
+        };
         if valid {
             Action::Resume(value)
         } else {
@@ -172,6 +194,8 @@ struct Process {
     calls: u64,
     deadline: u64,
     exit: Option<i32>,
+    #[cfg(feature = "v8-runtime")]
+    worker: bool,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -233,6 +257,14 @@ pub(crate) fn tick() -> bool {
     }
     let mut slot = PROCESS.lock();
     let process = slot.as_mut().expect("active console");
+    #[cfg(feature = "v8-runtime")]
+    if process.worker {
+        // The BSP desktop scheduler collects the complete register frame.
+        // No root or userspace pointer is shared across documents.
+        syscall::request_switch(&syscall::captured_frame());
+        syscall::finish_ring3(0);
+        return true;
+    }
     if super::monotonic_ms() >= process.deadline {
         stop(process, 124);
     } else if let Some(linux) = &mut process.linux
@@ -261,6 +293,10 @@ pub(super) fn dispatch() -> bool {
         return true;
     }
     process.calls += 1;
+    #[cfg(feature = "v8-runtime")]
+    if process.worker && resident::intercept(process, frame) {
+        return true;
+    }
     let action = match process.platform {
         Platform::Linux => {
             let args = [
@@ -380,6 +416,48 @@ fn map(
     Ok(())
 }
 
+fn install(
+    root: u64,
+    program: &Program<'_>,
+    stack: &native::Stack,
+) -> Result<ResumeFrame, &'static str> {
+    PageTableMapper::new(root)
+        .hide_user_pages(
+            &mut CloneFrames::new(),
+            Virt(orbita_abi::APP_BASE),
+            orbita_abi::APP_END - orbita_abi::APP_BASE,
+        )
+        .ok_or("run: cannot isolate application memory")?;
+    for r in program.regions() {
+        map(
+            root,
+            r.address(),
+            r.length(),
+            0,
+            r.data(),
+            r.rights().into(),
+        )?;
+    }
+    if !program.imports().is_empty() {
+        map(root, native::GATES, native::PAGE, 0, &program.gates(), 5)?;
+    }
+    map(
+        root,
+        STACK_BASE,
+        STACK_SIZE,
+        stack.pointer() - STACK_BASE,
+        stack.data(),
+        3,
+    )?;
+    let mut frame = ResumeFrame::zeroed();
+    frame.cr3 = root;
+    frame.rip = program.entry();
+    frame.rsp = stack.pointer();
+    frame.rflags = 0x202;
+    frame.fpu = context::Registers::default().fpu;
+    Ok(frame)
+}
+
 pub(crate) fn launch(
     program: &Program<'_>,
     startup: Startup,
@@ -443,40 +521,7 @@ pub(crate) fn launch(
     if !scheduler::owns_context(root) {
         return Err(String::from("run: cannot reserve private process"));
     }
-    PageTableMapper::new(root)
-        .hide_user_pages(
-            &mut CloneFrames::new(),
-            Virt(orbita_abi::APP_BASE),
-            orbita_abi::APP_END - orbita_abi::APP_BASE,
-        )
-        .ok_or("run: cannot isolate application memory")?;
-    for r in program.regions() {
-        map(
-            root,
-            r.address(),
-            r.length(),
-            0,
-            r.data(),
-            r.rights().into(),
-        )?;
-    }
-    if !program.imports().is_empty() {
-        map(root, native::GATES, native::PAGE, 0, &program.gates(), 5)?;
-    }
-    map(
-        root,
-        STACK_BASE,
-        STACK_SIZE,
-        stack.pointer() - STACK_BASE,
-        stack.data(),
-        3,
-    )?;
-    let mut frame = ResumeFrame::zeroed();
-    frame.cr3 = root;
-    frame.rip = program.entry();
-    frame.rsp = stack.pointer();
-    frame.rflags = 0x202;
-    frame.fpu = context::Registers::default().fpu;
+    let frame = install(root, program, &stack)?;
     let start = super::monotonic_ms();
     *PROCESS.lock() = Some(Process {
         root,
@@ -493,6 +538,8 @@ pub(crate) fn launch(
         calls: 0,
         deadline: start.saturating_add(FOREGROUND_MS),
         exit: None,
+        #[cfg(feature = "v8-runtime")]
+        worker: false,
     });
     ACTIVE.store(true, Ordering::Relaxed);
     // A full switch also flushes the TLB after the final NX changes and

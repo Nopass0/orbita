@@ -4,10 +4,22 @@ import runpy
 from types import SimpleNamespace
 import unittest
 
-from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, evidence, large_source, timings
+from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, direct_evidence, evidence, large_source, timings
 
 
 class V8Tab(unittest.TestCase):
+    def test_each_native_tab_must_start_its_own_direct_process_in_order(self):
+        boot = "UEFI entry reached\n" + PINNED + " (direct ORBIMG)\n"
+        doc = STARTED + "\ndesktop: v8 direct image entered\n" + COMMITTED + " (direct ORBIMG)\n"
+        direct_evidence(boot + doc, 1)
+        direct_evidence(boot + doc + doc, 2)
+        for log in (boot + doc, boot + doc + doc + FAILED, boot + doc + doc + "PANIC",
+                    boot + 2 * doc + "native: unsupported syscall nr=96",
+                    boot + doc + doc.replace("(direct ORBIMG)", ""),
+                    boot + doc + doc.replace(STARTED, "") + STARTED):
+            with self.assertRaises(RuntimeError):
+                direct_evidence(log, 2)
+
     def test_stop_ends_polling_before_the_page_timeout(self):
         wait_for = runpy.run_path(str(Path(__file__).with_name("qemu-web.py")))["wait_for"]
         server = SimpleNamespace(seen=[ROUTE], v8=True)

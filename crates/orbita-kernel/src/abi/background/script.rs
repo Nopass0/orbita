@@ -10,12 +10,12 @@ const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
 type Channel = Arc<Mutex<Exchange>>;
 struct Runtime {
     source_limit: usize,
-    package: Arc<Vec<u8>>,
+    package: Option<Arc<Vec<u8>>>,
     bundle: Arc<Vec<u8>>,
 }
 
 static RUNTIME: Mutex<Option<Runtime>> = Mutex::new(None);
-static RESERVED: AtomicBool = AtomicBool::new(false);
+static LEGACY_RESERVED: AtomicBool = AtomicBool::new(false);
 // Only the BSP enters a worker. This flag is set for the duration of its
 // quantum, including the return from an intercepted guest context.
 static EXECUTING: AtomicBool = AtomicBool::new(false);
@@ -23,6 +23,24 @@ static EXECUTING: AtomicBool = AtomicBool::new(false);
 /// Retain immutable versions from the delivery disk before autorun.
 /// No later file operation or app installation may replace these references.
 pub(crate) fn pin(fs: &MemoryVolume) {
+    if let Ok(image) = fs.file_version("/pkg/v8-engine.orbimg") {
+        if image.len() > 128 << 20
+            || !orbita_compat::native::image::read(&image)
+                .is_ok_and(|program| program.platform() == orbita_compat::Platform::Linux)
+        {
+            return;
+        }
+        let mut pinned = RUNTIME.lock();
+        if pinned.is_none() {
+            *pinned = Some(Runtime {
+                package: None,
+                bundle: image,
+                source_limit: 4 << 20,
+            });
+            orbita_platform::log_line("desktop: v8 runtime pinned (direct ORBIMG)");
+        }
+        return;
+    }
     let Ok(package) = fs.file_version("/pkg/v8-engine.orbpkg") else {
         return;
     };
@@ -45,9 +63,15 @@ pub(crate) fn pin(fs: &MemoryVolume) {
         // Old archives have no FNAME and retain their original 2 MiB limit.
         // Never interpret the label as a path or a trust decision.
         let extended = bundle.starts_with(b"\x1f\x8b\x08\x08")
-            && bundle.get(10..).is_some_and(|s| s.starts_with(b"orbita-v8-4m\0"));
+            && bundle
+                .get(10..)
+                .is_some_and(|s| s.starts_with(b"orbita-v8-4m\0"));
         let source_limit = if extended { 4 << 20 } else { 2 << 20 };
-        *pinned = Some(Runtime { package, bundle, source_limit });
+        *pinned = Some(Runtime {
+            package: Some(package),
+            bundle,
+            source_limit,
+        });
         orbita_platform::log_line("desktop: v8 runtime pinned");
     }
 }
@@ -56,7 +80,9 @@ pub(crate) fn pin(fs: &MemoryVolume) {
 /// guest code. A new tab cannot re-use its context or take outstanding data.
 struct Browser(Channel, usize);
 impl V8Port for Browser {
-    fn request_limit(&self) -> usize { self.1 }
+    fn request_limit(&self) -> usize {
+        self.1
+    }
     fn send(&mut self, packet: Vec<u8>) -> bool {
         self.0.lock().send(packet, monotonic_ms())
     }
@@ -75,9 +101,14 @@ pub(super) struct Worker {
     channel: Channel,
     bundle: Arc<Vec<u8>>,
     reported: bool,
+    pub(super) direct: bool,
 }
 
 impl Worker {
+    pub(super) fn resident(&self, startup: &Startup) -> Option<foreign::Resident> {
+        foreign::Resident::new(self.bundle.clone(), startup)
+    }
+
     pub(super) fn ready(&self, now: u64) -> bool {
         self.channel.lock().ready(now)
     }
@@ -88,7 +119,9 @@ impl Worker {
 impl Drop for Worker {
     fn drop(&mut self) {
         self.channel.lock().close();
-        RESERVED.store(false, Ordering::Release);
+        if !self.direct {
+            LEGACY_RESERVED.store(false, Ordering::Release);
+        }
     }
 }
 
@@ -97,25 +130,32 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     if !fixture && !cfg!(feature = "v8-browser") {
         return None;
     }
-    if RESERVED.load(Ordering::Acquire) {
-        return None;
-    }
     let (package, bundle, limit) = {
         let guard = RUNTIME.lock();
         let pinned = guard.as_ref()?;
         if max_source == 0 || max_source > pinned.source_limit {
             return None;
         }
-        (pinned.package.clone(), pinned.bundle.clone(), pinned.source_limit + (512 << 10))
+        (
+            pinned.package.clone(),
+            pinned.bundle.clone(),
+            pinned.source_limit + (512 << 10),
+        )
     };
-    if !fixture && !orbita_ui::system::script::browser_candidate(
-        url,
-        orbita_mm::available_persistent_frames(),
-        crate::ALLOCATOR.stats().free_bytes,
-    ) {
+    if !fixture
+        && !orbita_ui::system::script::browser_candidate(
+            url,
+            orbita_mm::available_persistent_frames(),
+            crate::ALLOCATOR.stats().free_bytes,
+        )
+    {
         return None;
     }
-    let binary = orbita_process::OrbExec::parse_version(&package).ok()?;
+    let binary = match &package {
+        Some(pkg) => Some(orbita_process::OrbExec::parse_version(pkg).ok()?),
+        None => None,
+    };
+    let direct = binary.is_none();
     let mut startup = Startup::new(NAME, [], []).ok()?.with_identity(65534, 65534);
     startup.capabilities = 0;
     startup.effective_capabilities = 0;
@@ -123,19 +163,26 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     startup.bounding_capabilities = 0;
     startup.ambient_capabilities = 0;
     let channel = Arc::new(Mutex::new(Exchange::new(monotonic_ms())));
-    RESERVED
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
-        .ok()?;
+    // A native worker owns a complete private root. Desktop job and
+    // memory accounting therefore apply independently to every tab.
+    if !direct {
+        LEGACY_RESERVED
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Relaxed)
+            .ok()?;
+    }
     let worker = Worker {
         channel: channel.clone(),
-        bundle,
+        bundle: bundle.clone(),
+        direct,
         reported: false,
     };
     // On failure the worker drops here and releases the reservation.
     launch(
         NAME,
         String::new(),
-        binary.payload(),
+        binary
+            .as_ref()
+            .map_or_else(|| bundle.as_slice(), |b| b.payload()),
         startup,
         None,
         false,
@@ -235,5 +282,66 @@ pub(crate) fn request(op: u64, r: SyscallReq) -> u64 {
             nr::SCRIPT_ACK
         }
         _ => u64::MAX,
+    }
+}
+
+/// Message transport for the static worker. Address checks use the actual
+/// process mappings, never the SDK application buffer or a saved pointer.
+pub(in crate::abi) fn direct(
+    op: u64,
+    address: u64,
+    len: u64,
+    memory: &mut impl orbita_compat::native::Host,
+) -> Option<u64> {
+    let rejected = Some(u64::MAX);
+    if !EXECUTING.load(Ordering::Relaxed)
+        || !RING3_EXEC.load(Ordering::Relaxed)
+        || len == 0
+        || len > nr::SCRIPT_REQUEST_LIMIT as u64
+    {
+        return rejected;
+    }
+    let mut guard = BRIDGE.lock();
+    let Some(b) = guard.as_mut().filter(|b| b.owner == live_pid()) else {
+        return rejected;
+    };
+    let Some(engine) = b.script.as_mut().filter(|w| w.direct) else {
+        return rejected;
+    };
+    let now = monotonic_ms();
+    let mut q = engine.channel.lock();
+    if q.closed(now) {
+        return rejected;
+    }
+    match op {
+        nr::SCRIPT_READ => match q.request(len as usize, now) {
+            Poll::Ready(Some(packet)) => {
+                if !memory.write(address, &packet) {
+                    q.close();
+                    return rejected;
+                }
+                Some(packet.len() as u64)
+            }
+            Poll::Pending => {
+                b.parked = Some(syscall::captured_frame());
+                syscall::finish_ring3(0);
+                None
+            }
+            _ => rejected,
+        },
+        nr::SCRIPT_WRITE if len <= nr::SCRIPT_REPLY_LIMIT as u64 => {
+            let Some(bytes) = memory.read(address, len as usize) else {
+                return rejected;
+            };
+            if !q.reply(bytes, now) {
+                return rejected;
+            }
+            if !engine.reported {
+                orbita_platform::log_line("desktop: v8 reply committed (direct ORBIMG)");
+                engine.reported = true;
+            }
+            Some(nr::SCRIPT_ACK)
+        }
+        _ => rejected,
     }
 }

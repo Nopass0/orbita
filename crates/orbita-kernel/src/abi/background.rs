@@ -48,6 +48,8 @@ static BRIDGE: Mutex<Option<Box<Bridge>>> = Mutex::new(None);
 struct Job {
     name: String,
     root: u64,
+    #[cfg(feature = "v8-runtime")]
+    resident: Option<foreign::Resident>,
     tables: CloneFrames,
     entry: u64,
     slices: u64,
@@ -180,6 +182,15 @@ fn launch(
         size: crate::paging_setup::APP_REGION_SIZE as u64,
     };
     let pages = layout.size / orbita_mm::PAGE_SIZE as u64;
+    #[cfg(feature = "v8-runtime")]
+    let resident = match worker.as_ref().filter(|w| w.direct) {
+        Some(w) => Some(w.resident(&startup).ok_or("bg: invalid native worker")?),
+        None => None,
+    };
+    #[cfg(feature = "v8-runtime")]
+    let direct_entry = resident.as_ref().map(|r| r.entry());
+    #[cfg(not(feature = "v8-runtime"))]
+    let direct_entry: Option<u64> = None;
     let mut cache = LAUNCH_CACHE.lock();
     let warmed = cache.len().min(pages as usize);
     if crate::scheduler::available_frames() + (warmed as u64) < pages + 3 + pages.div_ceil(512) {
@@ -210,7 +221,9 @@ fn launch(
     // SAFETY: the private mapping changes only the reserved APP range. The
     // application payload, kernel stack and all kernel allocations remain mapped.
     unsafe { crate::paging_setup::switch_cr3(root) };
-    let result = install_image(payload, false, true);
+    // The static worker installs its own mappings after begin_root. No
+    // SDK instructions run and the entire SDK reservation is hidden.
+    let result = direct_entry.map_or_else(|| install_image(payload, false, true), Ok);
     crate::paging_setup::restore_kernel_address_space();
     let entry = match result {
         Ok(entry) => entry,
@@ -233,6 +246,8 @@ fn launch(
     let job = Box::new(Job {
         name: name.into(),
         root,
+        #[cfg(feature = "v8-runtime")]
+        resident,
         tables,
         entry,
         slices: 0,
@@ -417,11 +432,17 @@ impl Job {
                 0
             }
         } else {
-            if let Some(frame) = self.resume.take() {
-                syscall::request_switch(&frame);
-            }
-            // SAFETY: a fresh image or a kernel-owned resume frame, with live mappings.
-            unsafe { context::enter(self.entry, USER_STACK_TOP) }
+            #[cfg(feature = "v8-runtime")]
+            let direct = self.resident.as_mut().map(|r| r.run(self.root, self.resume.take()));
+            #[cfg(not(feature = "v8-runtime"))]
+            let direct: Option<u64> = None;
+            direct.unwrap_or_else(|| {
+                if let Some(frame) = self.resume.take() {
+                    syscall::request_switch(&frame);
+                }
+                // SAFETY: a fresh image or a kernel-owned resume frame, with live mappings.
+                unsafe { context::enter(self.entry, USER_STACK_TOP) }
+            })
         };
         #[cfg(feature = "v8-runtime")]
         script::enter(false);
