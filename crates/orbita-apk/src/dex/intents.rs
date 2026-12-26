@@ -6,6 +6,20 @@ use super::{ACTIVITY, CONTEXT, LIST_ACTIVITY};
 pub(super) const INTENT: &str = "Landroid/content/Intent;";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UriPart {
+    Scheme,
+    Authority,
+    Host,
+    Path,
+    EncodedPath,
+    LastSegment,
+    Query,
+    Parameter,
+    Fragment,
+    Specific,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Navigation {
     Init,
     BuildRoot,
@@ -18,6 +32,9 @@ pub(crate) enum Navigation {
     LaunchIntent,
     ParseUri,
     UriText,
+    EncodeUri,
+    DecodeUri,
+    ReadUri(UriPart),
     ReadAction,
     ReadData,
     ReadType,
@@ -65,6 +82,23 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> O
         ) => LaunchIntent,
         ("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;") => ParseUri,
         ("Landroid/net/Uri;", "toString", "()Ljava/lang/String;") => UriText,
+        ("Landroid/net/Uri;", "encode", "(Ljava/lang/String;)Ljava/lang/String;") => EncodeUri,
+        ("Landroid/net/Uri;", "decode", "(Ljava/lang/String;)Ljava/lang/String;") => DecodeUri,
+        ("Landroid/net/Uri;", "getQueryParameter", "(Ljava/lang/String;)Ljava/lang/String;") => {
+            ReadUri(UriPart::Parameter)
+        }
+        ("Landroid/net/Uri;", method, "()Ljava/lang/String;") => ReadUri(match method {
+            "getScheme" => UriPart::Scheme,
+            "getAuthority" => UriPart::Authority,
+            "getHost" => UriPart::Host,
+            "getPath" => UriPart::Path,
+            "getEncodedPath" => UriPart::EncodedPath,
+            "getLastPathSegment" => UriPart::LastSegment,
+            "getQuery" => UriPart::Query,
+            "getFragment" => UriPart::Fragment,
+            "getSchemeSpecificPart" => UriPart::Specific,
+            _ => return None,
+        }),
         (
             INTENT,
             "setClassName",

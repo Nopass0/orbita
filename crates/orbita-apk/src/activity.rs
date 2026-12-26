@@ -26,6 +26,7 @@ mod display;
 pub use display::Viewport;
 mod documents;
 mod download;
+pub use download::Download;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod input;
@@ -294,8 +295,8 @@ impl Activity {
         if let Some(output) = output {
             let action = match state.pending.as_ref() {
                 Some(intents::Action::View(uri)) => Some(ExternalIntent::Browser(Arc::clone(uri))),
-                Some(intents::Action::Download(uri)) if allow_handoff => {
-                    Some(ExternalIntent::Download(Arc::clone(uri)))
+                Some(intents::Action::Download(request)) if allow_handoff => {
+                    Some(ExternalIntent::Download(request.clone()))
                 }
                 Some(intents::Action::ReviewArchive) if allow_handoff => {
                     Some(ExternalIntent::ReviewArchive)

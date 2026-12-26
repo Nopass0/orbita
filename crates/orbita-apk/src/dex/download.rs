@@ -9,6 +9,8 @@ pub(super) const REQUEST: &str = "Landroid/app/DownloadManager$Request;";
 pub(crate) enum DownloadOp {
     Init,
     Mime,
+    Title,
+    Description,
     Enqueue,
 }
 
@@ -19,6 +21,16 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &Proto) -> Option<Target> 
         (REQUEST, "setMimeType", "(Ljava/lang/String;)Landroid/app/DownloadManager$Request;") => {
             Mime
         }
+        (
+            REQUEST,
+            "setTitle",
+            "(Ljava/lang/CharSequence;)Landroid/app/DownloadManager$Request;",
+        ) => Title,
+        (
+            REQUEST,
+            "setDescription",
+            "(Ljava/lang/CharSequence;)Landroid/app/DownloadManager$Request;",
+        ) => Description,
         (MANAGER, "enqueue", "(Landroid/app/DownloadManager$Request;)J") => Enqueue,
         _ => return None,
     };
@@ -28,6 +40,6 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &Proto) -> Option<Target> 
         is_static: false,
         // Only ignored wide results work. A move-result-wide request for
         // an Android database ID is unsupported, never a fabricated ID.
-        returns: op == Mime,
+        returns: matches!(op, Mime | Title | Description),
     })
 }

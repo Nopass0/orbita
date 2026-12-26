@@ -615,9 +615,9 @@ impl Android {
                     self.request_link(cx, &raw);
                     Ok(())
                 }
-                orbita_apk::ExternalIntent::Download(raw) => {
+                orbita_apk::ExternalIntent::Download(request) => {
                     self.archive = None;
-                    self.request_destination(cx, &raw, true);
+                    self.request_destination(cx, &request.url, Some(&request));
                     Ok(())
                 }
                 orbita_apk::ExternalIntent::ReviewArchive => self.handoff_archive(cx),

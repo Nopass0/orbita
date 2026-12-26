@@ -12,7 +12,7 @@ pub enum ExternalIntent {
     /// Untrusted address for the browser confirmation surface.
     Browser(Arc<str>),
     /// Untrusted HTTPS address for a confirmed file transfer only.
-    Download(Arc<str>),
+    Download(Download),
     /// Show the native review of the same user-selected archive, once.
     ReviewArchive,
 }

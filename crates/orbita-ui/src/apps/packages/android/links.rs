@@ -7,7 +7,7 @@ use orbita_web::Address;
 pub(super) struct Prompt {
     destination: Address,
     embedded: Option<(bool, bool)>,
-    download: bool,
+    download: Option<orbita_apk::Download>,
     opened: Option<f64>,
     offset: f32,
     layout: Option<Layout>,
@@ -45,7 +45,7 @@ impl Layout {
         package: &str,
         url: &Address,
         embedded: Option<(bool, bool)>,
-        download: bool,
+        download: Option<&orbita_apk::Download>,
     ) -> Self {
         let lang = cx.settings.language;
         let mut height = 0.;
@@ -90,7 +90,23 @@ impl Layout {
                 gap,
             );
         }
-        let (note, ink) = if download {
+        if let Some(request) = download
+            && (request.title.is_some() || request.description.is_some())
+        {
+            add(
+                lang.text("Описание от приложения", "App description"),
+                text::LABEL_13,
+                Ink::Secondary,
+                gap * 2.,
+            );
+            for label in [request.title.as_deref(), request.description.as_deref()]
+                .into_iter()
+                .flatten()
+            {
+                add(label, text::BODY_SM, Ink::Secondary, 2.);
+            }
+        }
+        let (note, ink) = if download.is_some() {
             (lang.text(
                 "Сайт может перенаправить на другой сервер HTTPS. Сохранение и установку APK нужно подтвердить отдельно.",
                 "The site may redirect to another HTTPS server. Saving and installing the APK each need your confirmation.",
@@ -158,15 +174,22 @@ impl Packages {
 
 impl Android {
     pub(super) fn request_link(&mut self, cx: &mut AppCx, raw: &str) {
-        self.request_destination(cx, raw, false);
+        self.request_destination(cx, raw, None);
     }
 
-    pub(super) fn request_destination(&mut self, cx: &mut AppCx, raw: &str, download: bool) {
+    pub(super) fn request_destination(
+        &mut self,
+        cx: &mut AppCx,
+        raw: &str,
+        download: Option<&orbita_apk::Download>,
+    ) {
         if !cx.focused || self.link.is_some() || self.offer.is_some() {
             return;
         }
         let lang = cx.settings.language;
-        let address = destination(raw).filter(|url| !download || url.secure());
+        let address = destination(raw).filter(|url| {
+            download.is_none_or(|request| url.secure() && request.url.as_ref() == raw)
+        });
         let reason = if self
             .receiver
             .as_ref()
@@ -181,14 +204,14 @@ impl Android {
             self.link = Some(Prompt {
                 destination,
                 embedded: None,
-                download,
+                download: download.cloned(),
                 opened: None,
                 offset: 0.,
                 layout: None,
             });
             self.link_transition(cx);
             return;
-        } else if download {
+        } else if download.is_some() {
             lang.text(
                 "Нужна ссылка на APK по HTTPS.",
                 "Enter a direct HTTPS link to an APK.",
@@ -246,7 +269,7 @@ impl Android {
         match prompt.render(cx, body, package, self.sequence) {
             Some(allow) => {
                 self.link_transition(cx);
-                if allow && prompt.download {
+                if allow && prompt.download.is_some() {
                     self.approved_download = Some(ConfirmedDownload(prompt.destination));
                     cx.requests
                         .push(Request::AndroidDownload(cx.wid, self.sequence));
@@ -267,7 +290,7 @@ impl Prompt {
         Some(Self {
             destination: destination(&request.url)?,
             embedded: Some((request.javascript, request.dom_storage)),
-            download: false,
+            download: None,
             opened: None,
             offset: 0.,
             layout: None,
@@ -312,7 +335,7 @@ impl Prompt {
                 package,
                 &self.destination,
                 self.embedded,
-                self.download,
+                self.download.as_ref(),
             ));
             self.offset = 0.;
         }
@@ -343,7 +366,7 @@ impl Prompt {
                 Paint::Solid(t.accent.fade(0.14)),
             );
             cx.ui.icon(
-                if self.download {
+                if self.download.is_some() {
                     Icon::IDownload
                 } else {
                     Icon::IGlobe
@@ -352,7 +375,7 @@ impl Prompt {
                 t.accent_text,
             );
             let heading = heading.split_left(gap).1;
-            let title = if self.download {
+            let title = if self.download.is_some() {
                 lang.text("Загрузить APK?", "Download APK?")
             } else if self.embedded.is_some() {
                 lang.text("Открыть в приложении?", "Open inside the app?")
@@ -408,7 +431,7 @@ impl Prompt {
         } else {
             buttons.w.max(1.)
         };
-        let confirm = if self.download {
+        let confirm = if self.download.is_some() {
             lang.text("Скачать", "Download")
         } else {
             lang.text("Открыть", "Open")
@@ -490,6 +513,47 @@ mod tests {
                 .unwrap()
                 .secure()
         );
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn apk_download_labels_follow_the_actual_origin_and_owner() {
+        use crate::{shell::Desktop, system::DemoSystem};
+        let mut desktop = Desktop::new(DemoSystem::boxed());
+        let mut requests = Vec::new();
+        let mut cx = AppCx {
+            ui: &mut desktop.ui,
+            sys: desktop.sys.as_mut(),
+            settings: &mut desktop.settings,
+            stats: &desktop.stats,
+            requests: &mut requests,
+            focused: true,
+            wid: 88,
+        };
+        let url = destination("https://real.example/pkg.apk").unwrap();
+        let message = orbita_apk::Download {
+            url: Arc::from(url.as_str()),
+            title: Some(Arc::from("system.example")),
+            description: Some(Arc::from("other.apk")),
+        };
+        let layout = Layout::build(
+            &mut cx,
+            440.,
+            "dev.orbita.details",
+            &url,
+            None,
+            Some(&message),
+        );
+        assert_eq!(layout.rows[0].content, "real.example");
+        assert!(matches!(layout.rows[0].kind, Ink::Destination));
+        assert_eq!(layout.rows[1].content, url.as_str());
+        let position = |name: &str| layout.rows.iter().position(|r| r.content == name).unwrap();
+        for label in ["system.example", "other.apk"] {
+            let index = position(label);
+            assert!(position("dev.orbita.details") < index);
+            assert!(matches!(layout.rows[index].kind, Ink::Secondary));
+        }
+        assert!(cx.requests.is_empty());
     }
 
     #[test]

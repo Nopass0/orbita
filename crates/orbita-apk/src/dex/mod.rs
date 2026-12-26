@@ -12,7 +12,7 @@ pub(crate) use download::DownloadOp;
 mod drops;
 pub(crate) use drops::DropOp;
 mod intents;
-pub(crate) use intents::Navigation;
+pub(crate) use intents::{Navigation, UriPart};
 mod keys;
 mod listeners;
 pub(crate) use keys::KeyOp;
@@ -512,7 +512,11 @@ impl Target {
         if let Some(op) = intents::resolve(owner, own, name, &p.descriptor) {
             let is_static = matches!(
                 op,
-                Navigation::ParseUri | Navigation::BuildRoot | Navigation::BuildDocument
+                Navigation::ParseUri
+                    | Navigation::EncodeUri
+                    | Navigation::DecodeUri
+                    | Navigation::BuildRoot
+                    | Navigation::BuildDocument
             );
             return Ok(Self {
                 call: Navigate(op),

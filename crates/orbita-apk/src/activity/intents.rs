@@ -6,6 +6,8 @@ use crate::dex::Navigation;
 use alloc::collections::BTreeMap;
 use preferences::Scalar;
 
+mod uri;
+
 const MAX_DEPTH: usize = 4;
 const MAX_INTENTS: usize = 4;
 const MAX_EXTRAS: usize = 8;
@@ -33,7 +35,7 @@ impl Intent {
 pub(super) enum Action {
     Start(Intent),
     View(Arc<str>),
-    Download(Arc<str>),
+    Download(Download),
     ReviewArchive,
     Files { finished: bool },
     Finish,
@@ -527,6 +529,35 @@ impl State {
                 self.keep_text(value, &mut b.live)?
             }
             (ReadData, Value::CurrentIntent) if self.intent.incoming_text => Value::Int(0),
+            (ReadUri(part), Value::Uri(_)) => {
+                let raw = b.uri(receiver)?;
+                b.charge(raw.len())?;
+                let key = if part == crate::dex::UriPart::Parameter {
+                    let key = arg(1)?.string_ref(p, self)?;
+                    b.charge(key.len())?;
+                    Some(uri::encode(key.as_ref())?)
+                } else {
+                    None
+                };
+                if let Some(value) = uri::read(&raw, part, key.as_deref())? {
+                    b.charge(value.len())?;
+                    self.keep_text(&value, &mut b.live)?
+                } else {
+                    Value::Int(0)
+                }
+            }
+            (EncodeUri | DecodeUri, Value::Int(0)) => Value::Int(0),
+            (EncodeUri | DecodeUri, value) if value.matches(Field::String) => {
+                let raw = value.string_ref(p, self)?;
+                b.charge(raw.len())?;
+                let result = if op == EncodeUri {
+                    uri::encode(raw.as_ref())?
+                } else {
+                    uri::decode(raw.as_ref(), false)?
+                };
+                b.charge(result.len())?;
+                self.keep_text(&result, &mut b.live)?
+            }
             (UriText, Value::Uri(_)) => {
                 let value = b.uri(receiver)?;
                 b.charge(value.len())?;

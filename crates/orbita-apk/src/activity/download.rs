@@ -3,12 +3,34 @@
 use super::*;
 use crate::dex::DownloadOp;
 
+/// Text supplied by the APK. Only the guest browser chooses the saved name.
+/// Neither label may replace the URL or the identity of the requesting app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Download {
+    /// Exact HTTPS destination supplied by Android code.
+    pub url: Arc<str>,
+    /// Optional short app-provided title.
+    pub title: Option<Arc<str>>,
+    /// Optional app-provided explanation.
+    pub description: Option<Arc<str>>,
+}
+
+impl Download {
+    fn new(url: Arc<str>) -> Self {
+        Self {
+            url,
+            title: None,
+            description: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) enum Draft {
     #[default]
     Empty,
     Allocated,
-    Ready(Arc<str>),
+    Ready(Download),
     Submitted,
 }
 
@@ -73,7 +95,7 @@ impl State {
                 if !valid_apk(&url) {
                     return Err(Error::Framework);
                 }
-                b.download = Draft::Ready(url);
+                b.download = Draft::Ready(Download::new(url));
                 Ok(None)
             }
             (Mime, [DownloadRequest, ty]) if matches!(b.download, Draft::Ready(_)) => {
@@ -84,12 +106,39 @@ impl State {
                 }
                 Ok(Some(DownloadRequest))
             }
+            (Title | Description, [DownloadRequest, value]) => {
+                let label = if *value == Value::Int(0) {
+                    None
+                } else {
+                    let text = value.string_ref(p, self)?;
+                    b.charge(text.len())?;
+                    let max = if op == Title { 96 } else { 192 };
+                    if text.is_empty() {
+                        None
+                    } else if crate::xml::visible(text.as_ref(), max)
+                        && !text.contains(['\u{2028}', '\u{2029}', '\u{200e}', '\u{200f}'])
+                    {
+                        Some(Arc::from(text.as_ref()))
+                    } else {
+                        return Err(Error::Framework);
+                    }
+                };
+                let Draft::Ready(download) = &mut b.download else {
+                    return Err(Bad);
+                };
+                if op == Title {
+                    download.title = label;
+                } else {
+                    download.description = label;
+                }
+                Ok(Some(DownloadRequest))
+            }
             (Enqueue, [DownloadManager, DownloadRequest]) => {
-                let Draft::Ready(url) = core::mem::replace(&mut b.download, Draft::Submitted)
+                let Draft::Ready(request) = core::mem::replace(&mut b.download, Draft::Submitted)
                 else {
                     return Err(Bad);
                 };
-                self.pending = Some(intents::Action::Download(url));
+                self.pending = Some(intents::Action::Download(request));
                 Ok(None)
             }
             _ => Err(Bad),
@@ -130,21 +179,54 @@ mod tests {
         let saved = app.click_for_handoff(3).unwrap();
         assert_eq!(
             saved,
-            Some(ExternalIntent::Download(Arc::from(destination)))
+            Some(ExternalIntent::Download(Download::new(Arc::from(
+                destination
+            ))))
         );
         assert!(app.state.pending.is_none());
         app.replace_text(2, "https://example.net/other.apk")
             .unwrap();
         assert_eq!(
             saved,
-            Some(ExternalIntent::Download(Arc::from(destination)))
+            Some(ExternalIntent::Download(Download::new(Arc::from(
+                destination
+            ))))
         );
         assert_eq!(
             app.click_for_handoff(3).unwrap(),
-            Some(ExternalIntent::Download(Arc::from(
+            Some(ExternalIntent::Download(Download::new(Arc::from(
                 "https://example.net/other.apk"
-            )))
+            ))))
         );
+    }
+
+    #[test]
+    fn dex_uri_details_cannot_replace_the_url_or_request_a_path() {
+        let package =
+            Package::inspect(include_bytes!("../../tests/details/Details.apk").to_vec()).unwrap();
+        package.installable().unwrap();
+        let mut app = package.launch().unwrap();
+        let address = "https://sample.example:8443/a/%D0%A4%20b.apk?token=opaque";
+        app.replace_text(2, address).unwrap();
+        assert_eq!(
+            app.click_for_handoff(3).unwrap(),
+            Some(ExternalIntent::Download(Download {
+                url: Arc::from(address),
+                title: Some(Arc::from("sample.example")),
+                description: Some(Arc::from("Ф b.apk")),
+            }))
+        );
+        for path in [
+            "%E2%80%AEa.apk",
+            "%00sample.apk",
+            "%0A.apk",
+            "%E2%80%A8x.apk",
+        ] {
+            app.replace_text(2, &alloc::format!("https://sample.example/{path}"))
+                .unwrap();
+            assert!(app.click_for_handoff(3).is_err());
+            assert!(app.state.pending.is_none());
+        }
     }
 
     #[test]
