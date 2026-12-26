@@ -1,5 +1,23 @@
 # Галерея Orbita OS
 
+<a id="dec26-portable"></a>
+
+### Программы Linux и Windows в одном профиле
+
+| Перед установкой | Список программ | После перезагрузки | После удаления xxd |
+| --- | --- | --- | --- |
+| [![Подтверждение установки gunzip](media/orbita-dec26-69-portable-confirm.webp)](media/orbita-dec26-69-portable-confirm.webp) | [![Linux gunzip и Windows xxd](media/orbita-dec26-69-portable-both.webp)](media/orbita-dec26-69-portable-both.webp) | [![Обе программы завершились с кодом 0](media/orbita-dec26-69-portable-output.webp)](media/orbita-dec26-69-portable-output.webp) | [![Удалена только личная копия xxd](media/orbita-dec26-69-portable-removed.webp)](media/orbita-dec26-69-portable-removed.webp) |
+
+26 декабря 2026 года. Сборка 69s с пакетом 69b, QEMU TCG,
+2 vCPU, 768 МиБ, GOP 1920 × 1080, масштаб 1, без сети.
+[Установка](compat.md#проверка-установки-и-удаления) сохраняет копию
+для текущего пользователя. Запуск требует отдельной команды.
+После перезагрузки `gunzip` из Debian распаковал gzip,
+а `xxd.exe` из W64DevKit восстановил байты по шестнадцатеричному тексту.
+[Проверка](../scripts/qemu-compat-portable.py) сравнила оба результата
+с эталонами и подтвердила, что удаление копии `xxd.exe` сохранило
+оба исходника и установленный `gunzip.elf`.
+
 <a id="dec26-setup"></a>
 
 ### Демо и установка с загрузочной флешки
