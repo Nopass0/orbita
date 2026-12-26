@@ -233,12 +233,14 @@ impl Tab {
                 Color::BLACK.with_alpha(0.14 + hover * 0.07),
             ),
         );
-        if d.toolbar_glass {
-            ui.p.fresh_lenses();
-            ui.lens(field, radius, d.address.color(t).fade(0.74 + 0.09 * hover));
+        let strength = if d.toolbar_glass {
+            ui.look.glass as f32 * 0.01 * ui.look.blur.min(1.)
         } else {
-            ui.p.rect(field, radius, Paint::Solid(d.address.color(t)));
-        }
+            0.
+        };
+        let alpha = 1. - strength * (0.21 - 0.13 * hover);
+        ui.p.rect(field, radius, Paint::Solid(d.address.color(t).fade(alpha)));
+        ui.p.inset_highlight(field, radius, t.glass_highlight.fade(strength * 0.42));
         ui.p.stroke_rect(
             field,
             radius,

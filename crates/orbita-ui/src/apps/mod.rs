@@ -549,8 +549,8 @@ impl App {
         }
     }
 
-    /// A solid title bar and content surface. The optional second value
-    /// limits backdrop sampling to the navigation rail.
+    /// Opaque document colour with optional rail width and rail tint.
+    /// The desktop handles the native title separately from the paper.
     pub(crate) fn material(&self, ui: &Ui, width: f32) -> Option<(Color, f32, f32)> {
         match self {
             App::Files(_) => {

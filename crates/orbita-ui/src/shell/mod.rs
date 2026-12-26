@@ -84,6 +84,7 @@ pub use icon_style::IconStyle;
 mod panel;
 pub(crate) mod transfer;
 mod window_controls;
+mod window_material;
 mod view_open;
 pub use view_open::ViewOpen;
 pub mod logo;
@@ -795,15 +796,18 @@ impl Desktop {
         } else { kind.default_size() };
         let screen = if self.ui.screen().w > 0.0 { self.ui.primary_screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
         let w = math::min(w, screen.w - 40.0);
-        let h = math::min(h, screen.h - self.panel_height() - 110.0);
         let top = if self.settings.bottom { 0. } else { self.panel_height() };
+        // Reserve the dock only at launch. A user drag, a restored window
+        // and a maximized window keep their requested geometry.
+        let end = screen.h - dock::placement_inset(self);
+        let h = h.min(screen.h - self.panel_height() - 110.).min(end - top - 16.).max(1.);
         let initial_x = math::max(20.0, (screen.w - w) * 0.5 - 60.0);
         let initial_y = math::max(top + 16.0, (screen.h - h) * 0.5 - 40.0);
         let available = ((screen.w - initial_x - w - 16.) / 32.)
             .min((screen.h - initial_y - h - 16.) / 28.).max(0.) as usize;
         let n = (self.windows.len() % (available + 1)) as f32;
         let x = screen.x + initial_x + n * 32.;
-        let y = screen.y + initial_y + n * 28.;
+        let y = screen.y + (initial_y + n * 28.).min(end - h).max(top);
         self.windows.push(Window {
             id,
             fit_media: matches!(&app, App::Native(_)),
@@ -1828,49 +1832,6 @@ impl Desktop {
         let dock_box = self.ui.p.map_rect(r);
         let dock_start = self.ui.p.instance_count();
 
-        // Корпус окна: мягкая тень, стекло, контур, кромка.
-        let fa = self.ui.anim(win_key(wid, 4), if focused { 1.0 } else { 0.0 }, motion::BASE, Ease::Soft);
-        let mut style = self.ui.layer_style();
-        style.border = t.stroke_subtle.mix(t.stroke_default, fa);
-        let background = self.windows[idx].app.tinted_bg(&self.ui)
-            .unwrap_or_else(|| t.surface_raised.mix(t.surface_base, 0.69 + fa * 0.31));
-        style.fill = background.with_alpha(skin.window_opacity);
-        style.saturate = 1.04 + 0.12 * fa;
-        if self.design.workspace && self.ui.look.noise { style.noise=self.design.window_grain; }
-        let shadow = window_shadow(t.mode, fa);
-        if let Some((paper, sidebar, tint)) = self.windows[idx].app.material(&self.ui, r.w) {
-            if max_t < 0.999 {
-                self.ui.p.shadow(r, rad, shadow);
-            }
-            if sidebar > 0. {
-                // Avoid capturing the file grid and title bar in the blurred
-                // pass. Keep subpixel edges clipped by the window itself.
-                self.ui.push_clip(r, rad);
-                let (header, body) = r.split_top(bar_height);
-                let (nav, content) = body.split_left(sidebar);
-                let mut rail = style;
-                rail.fill = t.surface_base.with_alpha(tint);
-                rail.border = Color::TRANSPARENT;
-                rail.highlight = Color::TRANSPARENT;
-                self.ui.p.glass(nav, 0., &rail, &[]);
-                self.ui.p.rect(header, 0., Paint::Solid(paper));
-                self.ui.p.rect(content, 0., Paint::Solid(paper));
-                self.ui.pop_clip();
-            } else {
-                self.ui.p.rect(r, rad, Paint::Solid(paper));
-            }
-            if max_t < 0.999 {
-                self.ui.p.stroke_rect(r, rad, 1., style.border);
-            }
-        } else if max_t < 0.999 {
-            self.ui.p.glass(r, rad, &style, &[shadow]);
-        } else {
-            style.border = Color::TRANSPARENT;
-            style.fill = background.with_alpha(1.);
-            style.noise = 0.;
-            self.ui.p.glass(r, 0.0, &style, &[]);
-        }
-
         // Строка заголовка.
         let (bar, body) = r.split_top(bar_height);
         let kind = self.windows[idx].app.kind();
@@ -1880,6 +1841,16 @@ impl Desktop {
         let start = if skin.left { bar.x + ctrl_w } else { bar.x };
         let cx = if skin.left { bar.right() - 8. } else { bar.right() - ctrl_w };
         let mut tx = start + 16.;
+        let focus = self.ui.anim(win_key(wid, 4), if focused { 1. } else { 0. }, motion::BASE, Ease::Soft);
+        window_material::Frame {
+            bounds: r,
+            title: bar_height,
+            tab_room: cx - tx,
+            radius: rad,
+            focus,
+            maximized: max_t >= 0.999,
+            grain: (self.design.workspace && self.ui.look.noise).then_some(self.design.window_grain),
+        }.paint(&mut self.ui, &self.windows[idx].app, skin);
         if !attached && cx - tx > 90. && !(matches!(kind,AppKind::Terminal|AppKind::Browser) && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
             let slot = Rect::new(tx, bar.center().y - 10., 20., 20.);
             if !crate::apps::icon_pack::paint(&mut self.ui,kind,slot,kind.glyph()) {
@@ -1890,7 +1861,7 @@ impl Desktop {
         let tabs = self.windows[idx].app.header_tabs(&self.ui,cx-tx);
         let tw = if attached || tabs.is_some() { 0. } else {
             let title = self.ui.locale.window(&self.windows[idx].app, self.settings.language);
-            let title_color = t.ink_muted.mix(t.ink, fa);
+            let title_color = t.ink_muted.mix(t.ink, focus);
             let limit = (cx - tx - 10.).max(0.).min(bar.w * 0.4);
             let title = self.ui.p.ellipsize(&text::TITLE_SM, &title, limit);
             let tw = self.ui.p.measure(&text::TITLE_SM, &title);
@@ -2014,6 +1985,7 @@ impl Desktop {
                 windows[idx].app.title_bar(&mut cx, e);
             }
             windows[idx].app.ui(&mut cx, body);
+            ui.window_glass = false;
             if !active {
                 ui.keys_taken = keys_taken;
             }

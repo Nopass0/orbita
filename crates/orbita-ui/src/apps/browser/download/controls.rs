@@ -1,5 +1,6 @@
 //! Trusted file controls. The document is assigned only the remaining
 //! viewport, so one mouse release cannot also activate a link underneath.
+mod button;
 use super::queue::{Job, State};
 use crate::{
     anim::Ease,
@@ -165,58 +166,39 @@ impl Job {
             )
             .into()
         } else {
-            match &self.state {
-                State::Failed(problem) => error(problem, l),
-                State::Ready { bytes, ext } => {
-                    let name = if *ext == "apk" {
-                        l.text("Подпись не проверена", "Signature not verified")
-                    } else {
-                        l.text("Готово", "Ready")
-                    };
-                    format!("{} · {name}", size(bytes.len(), l))
-                }
-                State::Receiving {
-                    received, total, ..
-                } => {
-                    let n = size(*received, l);
-                    let track = info.split_bottom(3.).1;
-                    let total = total.filter(|&v| v > 0);
-                    let (offset, fraction) = if let Some(len) = total {
-                        (
-                            0.,
-                            ui.anim(
-                                id2(id, 6),
-                                (*received as f32 / len as f32).min(0.99),
-                                d.motion,
-                                Ease::Soft,
-                            ),
-                        )
-                    } else if ui.look.animations {
-                        ui.anims.mark_active();
-                        let p = (ui.now * 0.65 % 2.) as f32;
-                        ((1. - (p - 1.).abs()) * 0.72, 0.28)
-                    } else {
-                        (0., 0.28)
-                    };
-                    ui.p.rect(track, 1.5, Paint::Solid(t.stroke_default));
-                    let line = Rect::new(
-                        track.x + offset * track.w,
-                        track.y,
-                        track.w * fraction,
-                        track.h,
-                    );
-                    ui.p.rect(line, 1.5, Paint::Solid(t.accent));
-                    if let Some(len) = total {
-                        format!(
-                            "{n} / {} · {}%",
-                            size(len, l),
-                            (received.saturating_mul(100) / len).min(99)
-                        )
-                    } else {
-                        format!("{} · {n}", l.text("Скачивание", "Downloading"))
-                    }
-                }
+            if let State::Receiving {
+                received, total, ..
+            } = &self.state
+            {
+                let track = info.split_bottom(3.).1;
+                let total = total.filter(|&v| v > 0);
+                let (offset, fraction) = if let Some(len) = total {
+                    (
+                        0.,
+                        ui.anim(
+                            id2(id, 6),
+                            (*received as f32 / len as f32).min(0.99),
+                            d.motion,
+                            Ease::Soft,
+                        ),
+                    )
+                } else if ui.look.animations {
+                    ui.anims.mark_active();
+                    let p = (ui.now * 0.65 % 2.) as f32;
+                    ((1. - (p - 1.).abs()) * 0.72, 0.28)
+                } else {
+                    (0., 0.28)
+                };
+                ui.p.rect(track, 1.5, Paint::Solid(t.stroke_default));
+                let line = Rect::new(
+                    track.x + offset * track.w,
+                    track.y,
+                    track.w * fraction,
+                    track.h,
+                );
+                ui.p.rect(line, 1.5, Paint::Solid(t.accent));
             }
+            self.status_line(l)
         };
         let status = ui.p.ellipsize(&text::BODY_SM, &desc, info.w.max(1.));
         ui.p.text_in(
@@ -270,7 +252,19 @@ impl Tab {
         cx.ui.anims.mark_active();
     }
     pub(in crate::apps::browser) fn file_shelf(&mut self, cx: &mut AppCx, pane: Rect) -> Rect {
-        if self.panel != Panel::Page
+        // The compact/phone toolbar and a custom desktop layout without
+        // a download button retain the existing explicit save controls.
+        let toolbar = !cx.ui.touch
+            && pane.w >= 430.
+            && cx
+                .ui
+                .views
+                .browser
+                .tools
+                .iter()
+                .any(|i| orbita_abi::shell_actions::BROWSER_TOOLS[i] == "downloads");
+        if toolbar
+            || self.panel != Panel::Page
             || !self.files.expanded
             || self.files.jobs.is_empty()
             || pane.h < 170.

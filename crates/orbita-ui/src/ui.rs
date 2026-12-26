@@ -340,6 +340,8 @@ pub struct MenuItem {
     pub danger: bool,
     /// Недоступно (45% непрозрачности).
     pub disabled: bool,
+    /// Read-only title or status text. Draw at full contrast, with no actions.
+    pub informational: bool,
     /// Отмечено галочкой.
     pub checked: bool,
     /// Разделитель вместо пункта.
@@ -358,9 +360,16 @@ impl MenuItem {
             kbd: None,
             danger: false,
             disabled: false,
+            informational: false,
             checked: false,
             separator: false,
         }
+    }
+
+    /// Read-only label in a menu. It is skipped by keyboard navigation
+    /// like a disabled button but conveys information at normal contrast.
+    pub(crate) fn caption(label: &str, icon: Option<Icon>) -> Self {
+        Self { informational: true, disabled: true, ..Self::new(label, icon) }
     }
 
     /// Prefer a named icon, retaining the vector fallback if unavailable.
@@ -488,6 +497,8 @@ pub struct Ui {
     pub theme: Theme,
     /// Настройки вида.
     pub look: Look,
+    /// A desktop window has already sampled the scene below its native toolbar.
+    pub(crate) window_glass: bool,
     /// Хранилище анимаций.
     pub anims: Anims,
     /// Время кадра (сек).
@@ -590,6 +601,7 @@ impl Ui {
             file_recipients: false,
             theme: tokens::DARK,
             look: Look::default(),
+            window_glass: false,
             anims: Anims::new(),
             now: 0.0,
             dt: 1.0 / 60.0,
@@ -984,6 +996,15 @@ impl Ui {
     pub(crate) fn keep_app_popup(&mut self) {
         self.app_popup_live = Some(true);
         self.tooltip = None;
+    }
+
+    /// Set the first focused command of an open keyboard menu. Useful when
+    /// the first enabled item is destructive and Return should be harmless.
+    pub(crate) fn focus_popup_item(&mut self, row: usize) {
+        if self.popup.as_ref().and_then(|p| p.items.get(row)).is_some_and(|it| !it.disabled && !it.separator) {
+            self.popup_keyboard_row = Some(row);
+            self.popup_reveal = true;
+        }
     }
 
     /// Opens a menu with arrow/Enter/Escape navigation. The checked enabled
@@ -1651,7 +1672,7 @@ impl Ui {
         let h = if item.disabled { 0.0 } else { self.hover_t(id, focus.unwrap_or(resp.hovered)) };
         let bg = if item.danger { t.danger.with_alpha(0.16 * h) } else { t.accent_soft.fade(h) };
         self.p.rect(r, radius::SM, Paint::Solid(bg));
-        if item.disabled {
+        if item.disabled && !item.informational {
             self.p.push_opacity(0.45);
         }
         let fg = if item.danger { t.danger } else { item.color.unwrap_or(t.ink) };
@@ -1673,7 +1694,7 @@ impl Ui {
             let st = tokens::TextStyle { face: crate::gfx::text::Face::Mono400, size: 12.0, line: 16.0, tracking: 0.0 };
             self.p.text_in(Rect::new(r.right() - kbd_w - 12.0, r.y, kbd_w, r.h), &st, k, t.ink_muted, 1.0);
         }
-        if item.disabled {
+        if item.disabled && !item.informational {
             self.p.pop_opacity();
         }
         resp.clicked && !item.disabled

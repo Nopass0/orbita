@@ -161,6 +161,10 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 | --- | --- | --- | --- |
 | ![Кадр](docs/media/orbita-dec24-motion-camera-live.webp) | ![Идёт запись](docs/media/orbita-dec24-motion-camera-record.webp) | ![Медиатека](docs/media/orbita-dec24-motion-camera-library.webp) | ![Vue 3](docs/media/orbita-dec24-motion-vue-web-result.webp) |
 
+| [Загрузки рядом с адресом](docs/screenshots.md#dec26-glass-browser) | [Светлая тема](docs/ui-customization.md#стекло-окна-панели-браузера-и-проводника) |
+| --- | --- |
+| ![Сохранение архива PyPI](docs/media/orbita-dec26-69-glass-menu.webp) | ![Браузер в светлой теме](docs/media/orbita-dec26-69-glass-light.webp) |
+
 В [браузере](docs/browser.md) на ПК и телефоне проверяются локальные
 страницы с Preact, React и Vue, переходы внутри документа, отправка
 форм и JSON. [Видеоплеер](docs/video.md) и браузер декодируют H.264

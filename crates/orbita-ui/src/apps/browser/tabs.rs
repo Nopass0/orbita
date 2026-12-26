@@ -21,6 +21,7 @@ mod sdk;
 
 const MAX_TABS: usize = 24;
 const WARM: usize = 3;
+const STRIP_HEIGHT: f32 = 38.;
 
 /// One browser window. Each tab retains a bounded source, history, viewport
 /// and find state. Background transfers are advanced by the desktop.
@@ -337,6 +338,38 @@ impl BrowserApp {
             .then(|| (d.width * self.tabs.len() as f32 + 76.).min(room - 48.))
     }
 
+    /// Extra height of trusted controls. A compact phone toolbar draws its
+    /// own material at the navigation edge. Web content never supplies the
+    /// title, address or origin indicator background.
+    pub(crate) fn toolbar_underlay(
+        &self,
+        ui: &Ui,
+        body: Rect,
+        room: f32,
+        has_title: bool,
+    ) -> Option<f32> {
+        let d = ui.views.browser;
+        if !d.toolbar_glass {
+            return None;
+        }
+        let active = &self.tabs[self.active];
+        if self.sdk.is_some()
+            || ui.touch
+            || body.w < 430.
+            || active.resources.fullscreen.is_some()
+            || active.session.camera.active()
+        {
+            return Some(0.);
+        }
+        let separate = !has_title || self.header_width(ui, room).is_none();
+        let strip = if separate && body.h > 164. {
+            STRIP_HEIGHT
+        } else {
+            0.
+        };
+        Some(strip + if self.overview { 0. } else { d.height })
+    }
+
     pub(in crate::apps) fn title_bar(&mut self, cx: &mut AppCx, area: Rect) {
         self.in_header = true;
         if let Some(app) = self.sdk.as_deref_mut() {
@@ -555,7 +588,16 @@ impl BrowserApp {
                 .color(t)
                 .mix(t.ink, 0.055 * hover)
                 .mix(d.bar.color(t), active);
-            ui.p.rect(r, Radii::top(d.tab_radius), Paint::Solid(bg));
+            if ui.window_glass {
+                let card = r.inset_xy(2., 2.);
+                let selected = bg.mix(t.surface_raised, 0.64);
+                let alpha = 0.55 * active + (1. - active) * 0.28 * hover;
+                ui.p.rect(card, d.tab_radius, Paint::Solid(selected.fade(alpha)));
+                ui.p.stroke_rect(card, d.tab_radius, 1., t.stroke_default.fade(active * 0.78));
+                ui.p.inset_highlight(card, d.tab_radius, t.glass_highlight.fade(active * 0.61));
+            } else {
+                ui.p.rect(r, Radii::top(d.tab_radius), Paint::Solid(bg));
+            }
             if index > self.first && !selected && index != self.active + 1 {
                 ui.p.rect(
                     Rect::new(r.x - 1., r.y + 8., 1., r.h - 16.),
@@ -725,7 +767,7 @@ impl BrowserApp {
         }
         let mut area = body;
         if !header && !cx.ui.touch && body.w >= 200. && body.h > 164. {
-            let (strip, rest) = body.split_top(38.);
+            let (strip, rest) = body.split_top(STRIP_HEIGHT);
             self.strip(cx, strip.inset_xy(9., 0.));
             area = rest;
         }

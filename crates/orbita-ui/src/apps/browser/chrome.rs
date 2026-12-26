@@ -77,19 +77,29 @@ pub(super) fn panel_for(action: &str) -> Option<Panel> {
     })
 }
 
-/// Give adjacent controls one captured backdrop. Only trusted native
-/// controls can occupy this band, even when the current page is transparent.
-fn shell_button(ui: &mut Ui, r: Rect, radius: f32, fill: crate::Color, glass: bool) {
-    if glass {
-        ui.p.shadow(
-            r,
-            radius,
-            Shadow::new(0., 2., 9., -2., crate::Color::BLACK.fade(0.16)),
-        );
-        ui.lens(r, radius, fill.fade(0.71));
-    } else {
+/// Controls sit on a single trusted colour exported by the document, never
+/// on top of a page's own labels or icons. Blend once in the native pass.
+/// A pale page under light text (or the inverse) needs a stronger tint.
+fn tint(opacity: f32, strength: f32, edge: f32, ink: f32) -> f32 {
+    let opposition = if ink > 0.5 { edge } else { 1. - edge };
+    let floor = ((opposition - 0.24) / opposition.max(0.01)).clamp(0., 1.);
+    1. - (1. - opacity.max(floor)) * strength.clamp(0., 1.)
+}
+
+fn shell_button(ui: &mut Ui, r: Rect, radius: f32, fill: crate::Color, glass: Option<f32>) {
+    let Some(alpha) = glass else {
         ui.p.rect(r, radius, Paint::Solid(fill));
-    }
+        return;
+    };
+    let t = ui.theme;
+    let shade = fill.mix(t.ink, (1. - alpha) * 0.28);
+    ui.p.shadow(
+        r,
+        radius,
+        Shadow::new(0., 2., 7., -2., crate::Color::BLACK.fade(0.11)),
+    );
+    ui.p.rect(r, radius, Paint::Solid(shade.with_alpha(alpha)));
+    ui.p.inset_highlight(r, radius, t.glass_highlight.fade(0.52));
 }
 
 impl Tab {
@@ -324,6 +334,7 @@ impl Tab {
         let scope = cx.id("browser");
         let address = id2(scope, 1);
         let owner = id2(scope, 84);
+        let file_choice = self.file_menu_choice(cx, scope);
         let ui = &mut *cx.ui;
         let d = ui.views.browser;
         let phone = ui.touch || body.w < 430.;
@@ -337,30 +348,37 @@ impl Tab {
             body.split_top(h)
         };
         let floating = phone && d.toolbar_glass;
-        if floating {
-            // Keep the OS navigation edge seamless. Leave a visible gap
-            // between the three lenses, with no enclosing rectangular bezel.
+        let glass = if floating {
+            // Cover the protected band once. A flat translucent fill avoids
+            // both a second backdrop sample and a gradient behind the domain.
             let (top, bottom_edge) = self.phone_colors(ui);
             let edge = if bottom { bottom_edge } else { top };
             ui.p.rect(bar, 0., Paint::Solid(edge));
-            ui.p.fresh_lenses();
+            let strength = ui.look.glass as f32 * 0.01 * ui.look.blur.min(1.);
+            Some(tint(d.phone_tint, strength, edge.luma(), t.ink.luma()))
         } else {
-            if d.toolbar_glass {
-                ui.lens(bar, 0., d.bar.color(t).fade(0.92));
+            // The desktop captured this band together with the tab strip.
+            // An additional lens here would blur the controls and hide the
+            // wallpaper. Standalone and solid skins retain their own fill.
+            let alpha = if d.toolbar_glass && ui.window_glass && !phone {
+                0.09
             } else {
-                ui.p.rect(bar, 0., Paint::Solid(d.bar.color(t)));
-            }
+                1.
+            };
+            ui.p.rect(bar, 0., Paint::Solid(d.bar.color(t).fade(alpha)));
             let edge = if bottom { bar.y } else { bar.bottom() - 1. };
             ui.p.rect(
                 Rect::new(bar.x, edge, bar.w, 1.),
                 0.,
                 Paint::Solid(t.stroke_subtle),
             );
-        }
+            None
+        };
         let mut selected = ui
             .take_popup_result(owner)
             .and_then(|i| d.menu.iter().nth(i))
-            .map(|i| sdk::BROWSER_MENU[i]);
+            .map(|i| sdk::BROWSER_MENU[i])
+            .or(file_choice);
         let editing = ui.focus == Some(address);
         let mut retain_edit = false;
         let mut commands = [""; 14];
@@ -412,8 +430,14 @@ impl Tab {
         if phone {
             let r = row.surface.inset_xy(2., 0.);
             let radius = d.address_radius.min(size * 0.5);
-            let fill = d.address.color(t).mix(t.accent, focus * 0.06);
-            shell_button(ui, r, radius, fill, floating);
+            let fill = d.address.color(t);
+            shell_button(
+                ui,
+                r,
+                radius,
+                fill,
+                glass.map(|a| a + (1. - a) * 0.48 * focus),
+            );
             ui.p.stroke_rect(
                 r,
                 radius,
@@ -484,7 +508,7 @@ impl Tab {
                     bounds,
                     radius,
                     fill.mix(t.ink, 0.075 * k + 0.1 * pressed),
-                    floating && circle,
+                    glass.filter(|_| circle),
                 );
                 if circle {
                     ui.p.stroke_rect(bounds, radius, 1., t.stroke_default);
@@ -503,7 +527,10 @@ impl Tab {
             } else {
                 t.ink
             };
-            ui.icon(glyph, button.center_box(sz, sz), color);
+            let files = name == "downloads" && !phone && self.download_button(ui, scope, button);
+            if !files {
+                ui.icon(glyph, button.center_box(sz, sz), color);
+            }
             ui.p.pop_opacity();
             if !enabled || slot.alpha < 0.55 {
                 continue;
@@ -519,7 +546,7 @@ impl Tab {
             if hit.clicked {
                 if name == "menu" {
                     self.menu(ui, owner, r);
-                } else {
+                } else if !files || !self.file_menu(ui, scope, button) {
                     selected = Some(name);
                 }
             }
@@ -557,5 +584,21 @@ impl Tab {
             );
         }
         (area, selected)
+    }
+}
+
+#[cfg(test)]
+mod glass_tests {
+    use super::*;
+
+    #[test]
+    fn phone_bar_adapts_to_page_edges_and_solid_preferences() {
+        for ink in [0., 1.] {
+            let a = tint(0.35, 1., 1. - ink, ink);
+            assert!((0.34..0.36).contains(&a));
+            assert!(tint(0.35, 1., ink, ink) >= 0.75);
+            assert_eq!(tint(0.35, 0., 0.5, ink), 1.);
+            assert_eq!(tint(1., 1., 0.5, ink), 1.);
+        }
     }
 }

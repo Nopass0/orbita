@@ -364,7 +364,7 @@ def visit(qmp, out, root, verifier, args, host):
                 move_pointer(qmp, 1430, 690)
 
             return archive_probe(out, snap, click, scroll, persisted, serial,
-                                 pointer_out=None if handset else pointer_out)
+                                 pointer_out=None if handset else pointer_out, key=key)
 
         report["interaction"] = action_probe(page, out, snap, tap, key,
                                              archive=archive if args.archive else None)

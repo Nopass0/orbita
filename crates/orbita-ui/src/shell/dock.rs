@@ -343,18 +343,39 @@ fn running_marks_stay_centered_and_separate_on_narrow_docks() {
 }
 
 /// Draws dock buttons, live indicators and hover cards from the desktop inventory.
+/// The same tile size and bottom inset are used by first placement and
+/// rendering. More running apps can only make the row shorter.
+fn metrics(d: &Desktop) -> (f32, f32) {
+    let size = if d.design.workspace && d.settings.dock_size == super::Settings::default().dock_size {
+        d.design.dock_size
+    } else {
+        f32::from(d.settings.dock_size)
+    };
+    (size, if d.design.workspace { d.design.dock_margin } else { 14. })
+}
+
+pub(super) fn placement_inset(d: &Desktop) -> f32 {
+    if d.phone.is_some() { return 0.; }
+    if d.design.dock && (!d.settings.bottom || !d.design.panel) {
+        let (size, margin) = metrics(d);
+        // 20 for the frame and 8 for its interactive padding.
+        size + margin + 28.
+    } else if d.settings.bottom {
+        d.panel_height() + 8.
+    } else {
+        8.
+    }
+}
+
 pub(super) fn draw(d: &mut Desktop) {
     let screen = d.ui.primary_screen();
     let t = d.ui.theme;
     let mut skin = d.skin.style;
-    let mut size=f32::from(d.settings.dock_size);
-    let mut margin=14.;
+    let (size, margin) = metrics(d);
     if d.design.workspace {
         skin.dock_gap=d.design.dock_gap;
         skin.dock_radius=d.design.dock_radius;
         skin.dock_lift=d.design.dock_lift;
-        if d.settings.dock_size==super::Settings::default().dock_size {size=d.design.dock_size;}
-        margin=d.design.dock_margin;
     }
     let kinds = d.dock.kinds(&d.windows);
     let pinned = d.dock.pins().len();
@@ -611,6 +632,26 @@ mod tests {
         frame(&mut d,2.2,terminal,0);
         frame(&mut d,2.3,terminal,0);
         assert!(d.dock.revealed);
+    }
+
+    #[test]
+    fn a_cascade_reserves_the_visible_dock_and_bottom_panel() {
+        for (width, height) in [(1024, 700), (1280, 800), (1920, 1080)] {
+            for bottom in [true, false] {
+                let mut d = Desktop::new(crate::system::DemoSystem::boxed());
+                d.settings.bottom = bottom;
+                d.settings.dock_size = 64;
+                d.frame(&crate::FrameInput { width, height, scale: 1., ..Default::default() });
+                let area = d.ui.primary_screen();
+                let end = area.bottom() - placement_inset(&d);
+                for kind in [AppKind::Terminal, AppKind::Browser, AppKind::Files, AppKind::Editor, AppKind::Settings] {
+                    d.open(kind, None);
+                    let rect = d.windows.last().unwrap().rect;
+                    assert!(rect.y >= d.work_area().y);
+                    assert!(rect.bottom() <= end, "{width}x{height}: {rect:?} > {end}");
+                }
+            }
+        }
     }
 
     #[test]

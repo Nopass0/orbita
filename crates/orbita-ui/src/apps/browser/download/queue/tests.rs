@@ -1,3 +1,5 @@
+mod button;
+
 use super::*;
 use crate::{apps::browser::tests::Transport, system::DemoSystem};
 

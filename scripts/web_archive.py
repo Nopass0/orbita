@@ -1,7 +1,7 @@
 """Pin the release and its published sdist hash. No execution or installation.
 
 This scenario uses only guest network traffic. Compare the selected source
-link, download shelf, save notification, exact disk bytes and original page.
+link, toolbar or compact download shelf, save notification, exact disk bytes and original page.
 """
 import hashlib
 import time
@@ -67,7 +67,31 @@ def shelf(frame):
     return None, max(spans) if 1 <= sum(n >= 9 for n in spans) <= 5 else 0
 
 
-def verify(out, snap, click, scroll, persisted, serial, pointer_out=None):
+def desktop_button(frame):
+    """Read only trusted chrome. A green image inside a page is not Save."""
+    x, y, w, _ = viewport(frame)
+    if w != 900:
+        raise ValueError("desktop toolbar required")
+    ready, active = [], 0
+    # Ignore the neighbouring neutral bookmark icon. The check and ring
+    # use the theme success ink, the progress arc uses accent_line.
+    for row in range(y - 42, y - 3):
+        start = x + w - 86
+        i = 3 * (row * frame[0] + start)
+        band = frame[2][i:i + 3*39]
+        for col, (r, g, b) in enumerate(zip(band[::3], band[1::3], band[2::3])):
+            if g > 130 and 2 * g > 3 * r and g - b > 25:
+                ready.append((start + col, row))
+            if b > 190 and b - g > 67 and b - r > 100:
+                active += 1
+    if len(ready) >= 44:
+        xs, ys = zip(*ready)
+        if 22 <= max(xs)-min(xs) <= 33 and 22 <= max(ys)-min(ys) <= 33:
+            return ((min(xs)+max(xs))//2, (min(ys)+max(ys))//2), 0
+    return None, active if active >= 5 else 0
+
+
+def verify(out, snap, click, scroll, persisted, serial, pointer_out=None, key=None):
     def wait(name, check, seconds=18):
         path = out / f"online-{name}.ppm"
         deadline = time.monotonic() + seconds
@@ -92,7 +116,11 @@ def verify(out, snap, click, scroll, persisted, serial, pointer_out=None):
     time.sleep(1.6)
     before = wait("archive-before", stationary)
     x, y, w, h = viewport(before)
-    box = (x + 6, y + 8, x + w - 8, y + h - 76)
+    desktop = w == 900
+    if desktop and (pointer_out is None or key is None):
+        raise ValueError("desktop download requires a pointer and keyboard")
+    read_state = desktop_button if desktop else shelf
+    box = (x + 6, y + 8, x + w - 8, y + h - (8 if desktop else 76))
     banner = (94, 3, 374, 45) if w == 480 else (1600, 48, 1890, 117)
     print("PyPI source link", link, flush=True)
     stamp = time.monotonic()
@@ -103,7 +131,7 @@ def verify(out, snap, click, scroll, persisted, serial, pointer_out=None):
     path = out / "online-archive-probe.ppm"
     while time.monotonic() < stop:
         frame = snap(path)
-        point, progress = shelf(frame)
+        point, progress = read_state(frame)
         if point is not None:
             path.replace(out / "online-archive-ready.ppm")
             break
@@ -111,7 +139,8 @@ def verify(out, snap, click, scroll, persisted, serial, pointer_out=None):
             track = progress
             path.replace(out / "online-archive-progress.ppm")
             print("PyPI progress track", track, flush=True)
-        time.sleep(.035)
+        if not desktop:
+            time.sleep(.035)
     if point is None:
         raise RuntimeError("no enabled save button for the selected sdist")
     ready = round(time.monotonic() - stamp, 3)
@@ -131,30 +160,50 @@ def verify(out, snap, click, scroll, persisted, serial, pointer_out=None):
         # selected link. Move the pointer outside the window before the
         # pixel comparison. The save button must remain in place.
         pointer_out()
-        frame = wait("archive-ready", lambda f: shelf(f)[0] == point
+        frame = wait("archive-ready", lambda f: read_state(f)[0] == point
                      and on_link(f) and delta(before, f, box) <= 3500)
     if not on_link(frame) or delta(before, frame, box) > 3500:
         raise RuntimeError("the source page moved while awaiting confirmation")
 
-    print("PyPI Save", point, flush=True)
+    print("PyPI downloads" if desktop else "PyPI Save", point, flush=True)
     click(*point)
+    if desktop:
+        # Confirm the native menu has opened before submitting the first
+        # enabled item. Enter cannot trigger a link on the document.
+        region = (point[0]-250, y+10, point[0]-12, y+180)
+        wait("archive-menu", lambda f: read_state(f)[0] is not None
+             and delta(frame, f, region) > 8000 and on_link(f))
+        time.sleep(.3)
+        snap(out / "online-archive-menu.ppm")
+        key("ret")
+        pointer_out()
     # Keep the actual banner after its entrance animation.
     time.sleep(.35)
-    notice = wait("archive-notice",
-                  lambda f: shelf(f) == (None, 0) and delta(before, f, banner) > 1200)
+    def visible_notice(frame):
+        if read_state(frame) != (None, 0) or delta(before, frame, banner) <= 1200:
+            return False
+        if w != 480:
+            return True
+        # On the phone the banner enters from above the status bar.
+        # The first few translucent frames are too pale to verify text.
+        return sum(frame[2][3*(row*frame[0] + col)+1] < 116
+                   for row in range(8, 32, 2)
+                   for col in range(120, 368, 2)) > 780
+
+    notice = wait("archive-notice", visible_notice)
     data = persisted("Загрузки/requests-2.34.2.tar.gz")
     digest = hashlib.sha256(data).hexdigest()
     if len(data) != SIZE or digest != SHA256:
         raise RuntimeError("disk bytes differ from the published PyPI sdist")
     restored = wait("archive-restored", lambda f: on_link(f)
-                    and delta(before, f, banner) < 300 and shelf(f) == (None, 0), seconds=35)
+                    and delta(before, f, banner) < 300 and read_state(f) == (None, 0), seconds=35)
     remaining = delta(before, restored, box)
     if remaining > 3500:
         raise RuntimeError("original scrolled page not preserved after Save")
     if track == 0:
-        raise RuntimeError("no progress bar sampled before transfer completion")
+        raise RuntimeError("no progress sampled before transfer completion")
     report = dict(action="archive", bytes=len(data), sha256=digest, link=link, save=point,
-                  ready_by_s=ready, progress_pixels=track, transfer=transaction,
+                  ready_by_s=ready, surface="toolbar" if desktop else "shelf", progress_pixels=track, transfer=transaction,
                   notice_pixels=delta(before, notice, banner), page_changed_pixels=remaining)
     print("BROWSER_ONLINE_ARCHIVE_PASS", report, flush=True)
     return report

@@ -37,6 +37,7 @@ pub(crate) struct Design {
     pub(super) progress_height: f32,
     pub(super) motion: f32,
     pub(super) toolbar_glass: bool,
+    pub(super) phone_tint: f32,
     pub(super) toolbar_motion: f32,
     pub(super) overview_preview: usize,
     pub(super) overview_columns: usize,
@@ -239,6 +240,11 @@ impl Design {
             },
             toolbar_glass: !s.has("--toolbar-fill")
                 || s.choice("--toolbar-fill", &["glass", "solid"])? == 0,
+            phone_tint: if s.has("--phone-toolbar-opacity") {
+                s.percent("--phone-toolbar-opacity", 18, 100)?
+            } else {
+                0.35
+            },
             toolbar_motion: if s.has("--toolbar-motion") {
                 s.count("--toolbar-motion", 0, 480)? as f32 / 1000.
             } else {

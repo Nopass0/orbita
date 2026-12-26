@@ -61,6 +61,7 @@ pub(super) struct Style {
     pub panel_opacity: f32,
     pub window_radius: f32,
     pub window_opacity: f32,
+    pub header_opacity: f32,
     pub dots: bool,
     pub left: bool,
     pub desktop_icon: f32,
@@ -198,6 +199,7 @@ impl Style {
             .ok_or("style.css — :root { … }")?;
         // v1 snapshots written before desktop file preferences stay usable.
         let mut out = Self {
+            header_opacity: 0.54,
             center_edit_height: 62.,
             center_edit_radius: 24.,
             center_edit_opacity: 0.86,
@@ -301,6 +303,7 @@ impl Style {
                 "--panel-opacity" => out.panel_opacity = pc(20, 100)?,
                 "--window-radius" => out.window_radius = px(0, 32)?,
                 "--window-opacity" => out.window_opacity = pc(65, 100)?,
+                "--window-header-opacity" => { out.header_opacity = pc(32, 100)?; optional += 1; }
                 "--window-controls" => {
                     out.dots = match raw {
                         "dots" => true,
@@ -949,6 +952,15 @@ mod tests {
         assert_eq!(Style::parse(&CSS.replace(line,"")).unwrap().search_duration, 0.32);
         assert_eq!(Style::parse(&CSS.replace("search-duration: 340ms", "search-duration: 0ms")).unwrap().search_duration, 0.);
         assert!(Style::parse(&CSS.replace("search-duration: 340ms", "search-duration: 651ms")).is_err());
+    }
+
+    #[test]
+    fn document_headers_are_optional_and_honor_an_opaque_skin() {
+        let field = "--window-header-opacity: 54%;";
+        assert!(CSS.contains(field));
+        assert_eq!(Style::parse(&CSS.replace(field, "")).unwrap(), Style::parse(CSS).unwrap());
+        assert_eq!(Style::parse(&CSS.replace(field, "--window-header-opacity: 100%;")).unwrap().header_opacity, 1.);
+        assert!(Style::parse(&CSS.replace(field, "--window-header-opacity: 31%;")).is_err());
     }
 
     #[test]
