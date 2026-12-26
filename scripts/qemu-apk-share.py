@@ -2,7 +2,8 @@
 """Verify a pinned APK, download it to a fresh phone, then exercise SEND.
 
 Only Orbita runs DEX. The host invokes Android's ApkVerifier on the APK as
-data. Clipboard operations happen exclusively inside the disposable guest.
+data. The download boot only installs. DEX and clipboard operations happen
+exclusively in the second, disconnected boot of the same disposable guest.
 """
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -24,12 +25,13 @@ action = (204, 915, 465, 972)
 field = (43, 260, 215, 318)
 
 
-def pick_receiver(phone, key, *, release=False):
+def pick_receiver(phone, key, *, release=False, at_home=False):
     # No launch from the install page. Use the editor on the home screen.
     mobile = android["mobile"]
     reference = "shortcut.ppm" if release else "home.ppm"
     home = gui_fixture.gui["read_ppm"](phone.out / reference)[2]
-    phone.swipe(236, 1035, 237, 650)
+    if not at_home:
+        phone.swipe(236, 1035, 237, 650)
     phone.frame("return", lambda f: fraction(f, home, mobile["GRID"]) < 0.025
                 and fraction(f, home, mobile["DOCK"]) < 0.025)
     tap(phone, 404, 355, 2)
@@ -39,6 +41,7 @@ def pick_receiver(phone, key, *, release=False):
         key(*{" ": ("spc",), ":": ("shift", "semicolon"), "/": ("slash",),
               ".": ("dot",)}.get(char, (char,)))
     phone.settle(2)
+    phone.frame("written", lambda f: fraction(f, editor, (10, 104, 300, 277), 28) > 0.002)
     key("ctrl", "a")
     phone.settle(2)
     selected = phone.frame("selection", lambda f: fraction(f, editor, (10, 104, 300, 277), 28) > 0.002)
@@ -52,17 +55,24 @@ def pick_receiver(phone, key, *, release=False):
                        and android["contrast"](f, field, 50) > 65)
 
 
-def exercise(phone, site, read, expect, key, line, editor):
+def install(phone, site, read, expect, key, line):
     downloaded = web["download"](phone, site, read, expect, key, line, False)
     reviewed = phone.frame("review", lambda f: fraction(f, downloaded, android["SHEET"]) > 0.07
                            and primary(f, action))
     require(read(saved) is None, "review should not install a receiver")
     tap(phone, 340, 944, 2)
     expect(saved, site.body)
-    installed = phone.frame("installed", lambda f: fraction(f, reviewed, android["SHEET"], 35) > 0.022)
+    phone.frame("installed", lambda f: fraction(f, reviewed, android["SHEET"], 35) > 0.022)
+    require(read(saved) == read(web["source"]) == site.body, "installation changed the APK")
+    android["check_log"](phone)
+
+
+def exercise(phone, site, read, key, line, editor):
+    require(read(saved) == read(web["source"]) == site.body, "package missing at cold boot")
     if editor:
-        typed = pick_receiver(phone, key)
+        typed = pick_receiver(phone, key, at_home=True)
     else:
+        installed = android["review"](phone, True)
         tap(phone, 340, 944, 2)
         blank = phone.frame("compose", lambda f: not primary(f, action)
                             and fraction(f, installed, android["CARD"], 35) > 0.12)
@@ -87,12 +97,39 @@ def exercise(phone, site, read, expect, key, line, editor):
     phone.frame("paste", lambda f: primary(f, action)
                 and fraction(f, exported, field, 35) > 0.02
                 and fraction(f, typed, field, 35) < 0.012)
+    if editor:
+        paste_in_editor(phone, key)
     require(read(saved) == read(web["source"]) == site.body, "installed package changed")
     require(site.requests == [site.endpoint], "unexpected network requests")
     android["check_log"](phone)
     print("X86_64_APK_COPYTEXT_SEND_PASS", flush=True)
     if editor:
         print("X86_64_APK_EDITOR_SEND_PASS", flush=True)
+    print("X86_64_APK_COPYTEXT_COLD_PASS", flush=True)
+
+
+def paste_in_editor(phone, key):
+    # Switch back to the original application. Delete the source, then
+    # paste the private DEX reply from the guest's clipboard into a blank
+    # document. Compare only the glyph run, away from the blinking caret.
+    reference = lambda name: gui_fixture.gui["read_ppm"](phone.out / (name + ".ppm"))[2]
+    home, empty, written = (reference(name) for name in ("return", "editor", "written"))
+    area = (13, 110, 94, 142)
+    phone.swipe(236, 1035, 237, 650)
+    phone.frame("home-again", lambda f: fraction(f, home, android["mobile"]["GRID"]) < 0.025)
+    tap(phone, 404, 355, 3)
+    phone.frame("document", lambda f: fraction(f, home, android["mobile"]["GRID"]) > 0.5
+                and fraction(f, empty, area, 28) > 0.02)
+    key("ctrl", "a")
+    phone.settle(2)
+    key("backspace")
+    phone.settle(2)
+    phone.frame("empty", lambda f: fraction(f, empty, area, 30) < 0.025
+                and fraction(f, written, area, 30) > 0.04)
+    key("ctrl", "v")
+    phone.settle(2)
+    phone.frame("pasted", lambda f: fraction(f, written, area, 30) < 0.012
+                and fraction(f, empty, area, 30) > 0.04)
 
 
 def run(args, source):
@@ -104,13 +141,21 @@ def run(args, source):
             phone = android["Phone"](qmp, out, root)
             read = android["Disk"](root, verifier).read
             key, line, _, persisted = gui_fixture.actions(qmp, out, root, verifier, "share")
-            exercise(phone, site, read, lambda name, data: persisted(name.removeprefix("/home/user/"), data),
-                     key, line, args.editor)
+            install(phone, site, read,
+                    lambda name, data: persisted(name.removeprefix("/home/user/"), data),
+                    key, line)
+
+        def offline(qmp, out, root, verifier):
+            phone = android["Phone"](qmp, out, root)
+            read = android["Disk"](root, verifier).read
+            key, line, _, _ = gui_fixture.actions(qmp, out, root, verifier, "share")
+            exercise(phone, site, read, key, line, args.editor)
 
         thread = threading.Thread(target=site.serve_forever, daemon=True)
         thread.start()
         try:
-            gui_fixture.run(args, guest, network=True, portrait=True, cpus=2)
+            gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
+                            reboot=offline, offline_reboot=True)
         finally:
             site.shutdown()
             thread.join(timeout=5)
