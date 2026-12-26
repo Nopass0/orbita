@@ -1,5 +1,36 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-fetch"></a>
+
+### Установка второго APK через DownloadManager и GitHub
+
+Проверка на [Orbita Phone в QEMU](apk-download-manager.md), сборка 69net18,
+x86-64, экран 480 × 1040, virtio-2d, масштаб 1. Для двух доменов GitHub в
+образ включена тестовая настройка прокси. Сначала запрос отменили, затем
+разрешили заново.
+
+| Запрос из Fetch | Подтверждение адреса github.com |
+| --- | --- |
+| [![Запрос из Fetch](media/orbita-dec26-69-fetch-main.webp)](media/orbita-dec26-69-fetch-main.webp) | [![Подтверждение адреса github.com](media/orbita-dec26-69-fetch-confirm.webp)](media/orbita-dec26-69-fetch-confirm.webp) |
+
+| Скачано 120 512 байт, подпись ещё не проверена | После явного сохранения |
+| --- | --- |
+| [![Скачано 120 512 байт, подпись ещё не проверена](media/orbita-dec26-69-fetch-queue-ready.webp)](media/orbita-dec26-69-fetch-queue-ready.webp) | [![После явного сохранения](media/orbita-dec26-69-fetch-saved.webp)](media/orbita-dec26-69-fetch-saved.webp) |
+
+| Установщик подтвердил подпись v2 | После перезапуска видны две установки |
+| --- | --- |
+| [![Установщик подтвердил подпись v2](media/orbita-dec26-69-fetch-review.webp)](media/orbita-dec26-69-fetch-review.webp) | [![После перезапуска видны две установки](media/orbita-dec26-69-fetch-catalog.webp)](media/orbita-dec26-69-fetch-catalog.webp) |
+
+| Ярлыки обоих приложений без сети | Удержание вызвало сообщение приложения |
+| --- | --- |
+| [![Ярлыки обоих приложений без сети](media/orbita-dec26-69-fetch-home.webp)](media/orbita-dec26-69-fetch-home.webp) | [![Удержание вызвало сообщение приложения](media/orbita-dec26-69-fetch-long.webp)](media/orbita-dec26-69-fetch-long.webp) |
+
+Файлы на отдельном диске гостя совпали с проверенными по размеру,
+SHA-256 и подписи образцами. [Hello World Self-Aware](apk-release.md)
+читает `Build.SERIAL` как `unknown`. Долгое нажатие меняет только буфер
+этого приложения. Обычный системный буфер на этом шаге недоступен.
+Сторонние APK и сертификат тестовой сети в эти материалы не включены.
+
 <a id="dec26-glass-browser"></a>
 
 ### Стекло браузера и скачивание с PyPI

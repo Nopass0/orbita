@@ -5,11 +5,35 @@
 сохраняет файл, проверяет карточку пакета и решает, устанавливать ли его.
 Запуск также требует отдельного нажатия.
 
+```mermaid
+sequenceDiagram
+    participant A as Fetch
+    participant S as Orbita
+    participant U as Пользователь
+    participant B as Браузер
+    A->>S: DownloadManager.enqueue
+    S->>S: Проверить INTERNET и активное окно
+    S->>U: Показать пакет и адрес
+    alt Отмена
+        U->>S: Отклонить
+    else Запрос разрешён
+        U->>S: Скачать
+        S->>S: Повторно проверить окно и установленную копию
+        S->>B: Новая очередь HTTPS
+        B->>U: Показать файл после проверки формата
+        U->>B: Сохранить и открыть карточку
+        B->>S: Передать путь
+        S->>U: Показать сертификат и разрешения
+        U->>S: Установить
+    end
+```
+
 ## Поддержанный профиль
 
 `Context.getSystemService(DOWNLOAD_SERVICE)` и типизированная форма
 возвращают `DownloadManager`. Поддерживаются конструктор
-`DownloadManager.Request(Uri)`, MIME `application/vnd.android.package-archive`
+`DownloadManager.Request(Uri)`, MIME `application/vnd.android.package-archive`,
+подписи `setTitle` и `setDescription`
 и вызов `enqueue(Request)` без чтения возвращаемого `long`. Пример
 с настоящим DEX находится в
 [FetchActivity.java](../crates/orbita-apk/tests/fetch/FetchActivity.java).
@@ -47,3 +71,62 @@ manager.enqueue(request);
 `remove`, произвольных заголовков, записи по указанному приложением URI
 и фонового сервиса Android нет. Запросы, требующие этих возможностей,
 остаются неподдержанными. Это не реализация `PackageInstaller.Session`.
+
+## Проверка
+
+Первый APK собран из исходника репозитория. Программа получает собственный
+манифест и сертификат разработчика примеров. Дистрибутив второго приложения
+и инструмент apksig проверяются по закреплённым размерам и SHA-256 из
+[сценария Hello World Self-Aware](apk-release.md). Хост изучает подпись,
+сам код APK исполняет только телефон.
+
+```sh
+cargo test --offline --locked -p orbita-apk --features storage
+cargo test --offline --locked -p orbita-ui --features test-kit --lib apk_download -- --test-threads=1
+cargo build --offline --locked --release -p orbita-build --example gui_workflow_disk
+python3 scripts/qemu-apk-manager.py --apk HelloWorldSelfAware-1.1.0-android.apk --apksig apksig.jar --verify-only --out target/phone-fetch-check
+```
+
+Для проверки загрузки нужна сборка Orbita Phone с доступом к GitHub и
+`release-assets.githubusercontent.com`. Параметр `--github-https` явно
+разрешает сетевой сценарий. Используйте новый каталог результатов и
+образ пакетов той же сборки. Уточните пути OVMF через `--code` и
+`--vars`, если они отличаются.
+
+```sh
+python3 scripts/qemu-apk-manager.py --apk HelloWorldSelfAware-1.1.0-android.apk --apksig apksig.jar --github-https --efi BOOTX64.EFI --pkg target/orbita-pkg.img --out target/phone-fetch
+```
+
+Гость стартует с новым временным томом и копией `Fetch.apk` в «Загрузках».
+Проверяются отмена диалога, повторный запрос и неизменность файлов вплоть
+до явного сохранения. После ручной установки тест сравнивает байты
+второго APK с проверенным эталоном. Холодный запуск выполняется без
+сетевого устройства. Нажатие и удержание на экране установленного
+приложения проверяют исполнение обработчиков DEX.
+
+
+## Прогон 69net18
+
+В QEMU x86-64 с экраном 480 × 1040 и virtio-2d проверена цепочка
+`Fetch.apk` → GitHub Releases → [Hello World Self-Aware 1.1.0](apk-release.md).
+Сетевой образ предназначен для испытаний и доверяет тестовому прокси
+только для заданных адресов. В обычной сборке эти параметры отсутствуют.
+
+Первая попытка отменена. Во второй получен один HTTPS-ответ после
+перенаправления с GitHub на `release-assets.githubusercontent.com`.
+Журнал гостя показывает код 200, 120 512 байт и
+`application/vnd.android.package-archive`. До сохранения на диске
+не было ни файла, ни записи в журнале загрузок. До нажатия «Установить»
+в каталоге профиля не было второго пакета. Карточка подтвердила подпись
+APK Signature Scheme v2.
+
+После холодной загрузки без сетевой карты видны оба ярлыка. Второй
+пакет открылся и отработал короткое и долгое нажатия по-разному.
+Долгое нажатие вызвало сообщение о копировании во внутренний буфер.
+На обоих этапах проверено побайтовое совпадение двух установленных
+копий с эталонами. Результат сценария
+`X86_64_APK_MANAGER_GITHUB_HTTPS_OFFLINE_PASS`.
+
+[Кадры прогона](screenshots.md#dec26-apk-fetch). Сценарий проверяет
+ограниченный путь установки второго APK. Вход в сторонний магазин,
+работа RuStore и автоматическая установка не проверялись.
