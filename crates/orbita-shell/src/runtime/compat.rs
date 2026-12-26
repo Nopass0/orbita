@@ -90,7 +90,7 @@ pub(super) fn command(
                 Err(e) => return CommandResult::err(&e.diagnostic(false), None),
             };
             let mut lines = vec![
-                format!("{} · x86-64", info.platform.title()),
+                format!("{} · {}", info.title(), info.architecture()),
                 format!(
                     "file {} B, mapped {} B in {} regions",
                     info.size, info.mapped, info.regions

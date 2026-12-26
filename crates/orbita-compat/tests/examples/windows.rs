@@ -1,8 +1,8 @@
-//! Plain Win64 console program without a CRT. Only standard output and a
+//! Plain Win32/Win64 console program without a CRT. Only standard output and a
 //! process exit code are used. No Orbita-specific imports are present.
 #![no_std]
 
-unsafe extern "win64" {
+unsafe extern "system" {
     fn GetStdHandle(which: u32) -> usize;
     fn WriteFile(
         handle: usize,
@@ -15,7 +15,7 @@ unsafe extern "win64" {
 }
 
 #[unsafe(no_mangle)]
-pub extern "win64" fn mainCRTStartup() -> ! {
+pub extern "system" fn mainCRTStartup() -> ! {
     let message = b"Hello from Windows\r\n";
     let mut count = 0;
     // SAFETY: the constant buffer and the output count are valid throughout

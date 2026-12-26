@@ -28,8 +28,13 @@ impl Cpu {
         }
 
         let data = self.mem.fetch(self.ip)?;
-        let mut decoder = Decoder::try_with_ip(64, data, self.ip, DecoderOptions::NONE)
-            .map_err(|_| Unsupported)?;
+        let mut decoder = Decoder::try_with_ip(
+            (self.mem.word * 8) as u32,
+            data,
+            self.ip,
+            DecoderOptions::NONE,
+        )
+        .map_err(|_| Unsupported)?;
         let i = decoder.decode();
         if i.is_invalid() {
             return Ok(i);

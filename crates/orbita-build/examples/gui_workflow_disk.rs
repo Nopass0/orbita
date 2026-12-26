@@ -206,11 +206,13 @@ fn main() {
             let programs: &[(&str,&[u8])] = if action == "seed-window" {
                 &[
                     ("/home/user/window.exe", &include_bytes!("../../orbita-compat/tests/examples/window.exe")[..]),
+                    ("/home/user/window32.exe", &include_bytes!("../../orbita-compat/tests/examples/window32.exe")[..]),
                 ]
             } else if action == "seed-compat" {
                 &[
                     ("/home/user/hello.elf", &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..]),
                     ("/home/user/hello.exe", &include_bytes!("../../orbita-compat/tests/examples/hello.exe")[..]),
+                    ("/home/user/hello32.exe", &include_bytes!("../../orbita-compat/tests/examples/hello32.exe")[..]),
                 ]
             } else {
                 &[

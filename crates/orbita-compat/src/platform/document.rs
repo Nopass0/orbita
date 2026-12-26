@@ -5,7 +5,7 @@ use crate::{MAX_INPUT, Selected};
 use alloc::sync::Arc;
 
 const READ: u32 = 0x8000_0000;
-const OPEN_EXISTING: u64 = 3;
+const OPEN_EXISTING: u32 = 3;
 const NORMAL: u32 = 0x80;
 const SEQUENTIAL: u32 = 0x0800_0000;
 const RANDOM: u32 = 0x1000_0000;
@@ -79,12 +79,11 @@ impl Console {
         if name == 0 || access as u32 != READ || share as u32 & !7 != 0 || attributes != 0 {
             return self.open_error(ACCESS_DENIED);
         }
-        let at = |n| sp.checked_add(n).ok_or(Error::Address);
-        let flags = mem.number(at(48)?, 4)? as u32;
-        if mem.number(at(40)?, 4)? != OPEN_EXISTING
+        let flags = mem.stack_arg(sp, 5)? as u32;
+        if mem.stack_arg(sp, 4)? as u32 != OPEN_EXISTING
             || flags & !(NORMAL | SEQUENTIAL | RANDOM) != 0
             || flags & (SEQUENTIAL | RANDOM) == (SEQUENTIAL | RANDOM)
-            || mem.number(at(56)?, 8)? != 0
+            || mem.stack_arg(sp, 6)? != 0
         {
             return self.open_error(ACCESS_DENIED);
         }
@@ -125,7 +124,7 @@ impl Console {
         if !self.document.live(handle) {
             return self.failure(BAD_HANDLE);
         }
-        if read == 0 || mem.number(sp.checked_add(40).ok_or(Error::Address)?, 8)? != 0 {
+        if read == 0 || mem.stack_arg(sp, 4)? != 0 {
             return self.failure(87);
         }
         let selected = self.document.source.as_ref().ok_or(Error::Service)?;

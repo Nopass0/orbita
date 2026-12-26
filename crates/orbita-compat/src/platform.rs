@@ -44,6 +44,90 @@ pub(super) enum Api {
 }
 
 impl Api {
+    /// Number of 32-bit words consumed by stdcall (including both halves
+    /// of LARGE_INTEGER). MSVCRT uses cdecl so its caller owns the stack.
+    pub fn x86_cleanup(self) -> u64 {
+        use crate::wizard::Call as W;
+        use process::Call as P;
+        let words = match self {
+            Self::GetLastError
+            | Self::GetCommandLineA
+            | Self::GetCommandLineW
+            | Self::Runtime(_) => 0,
+            Self::GetFileType
+            | Self::SetLastError
+            | Self::CloseHandle
+            | Self::FindClose
+            | Self::GetStdHandle
+            | Self::ExitProcess => 1,
+            Self::FindFirstFileW
+            | Self::FindNextFileW
+            | Self::ArgvW
+            | Self::DirectoryW
+            | Self::ConsoleMode => 2,
+            Self::GetModuleFileNameW | Self::GetEnvironmentVariableW => 3,
+            Self::MessageBoxW | Self::VirtualAlloc => 4,
+            Self::ReadFile
+            | Self::WriteFile
+            | Self::WriteConsoleA
+            | Self::WriteConsoleW
+            | Self::SetFilePointerEx => 5,
+            Self::MultiByteToWideChar => 6,
+            Self::CreateFileW => 7,
+            Self::WideCharToMultiByte => 8,
+            Self::Window(w) => match w {
+                W::InitCommonControls => 0,
+                W::DestroyWindow
+                | W::LoadLibraryW
+                | W::CreateBrushIndirect
+                | W::PostQuitMessage => 1,
+                W::EndDialog
+                | W::GetDlgItem
+                | W::GetWindowRect
+                | W::ScreenToClient
+                | W::SetWindowTextW
+                | W::ShowWindow => 2,
+                W::SendMessageW => 4,
+                W::CreateDialogParamW | W::DialogBoxParamW => 5,
+                W::SetWindowPos => 7,
+            },
+            Self::Process(p) => match p {
+                P::Version => 0,
+                P::SetCurrent | P::ConsoleTitle => 1,
+                P::SetVariable | P::WindowsDir | P::ExitCode | P::Wait => 2,
+                P::Expand | P::Release => 3,
+                P::FullPath => 4,
+                P::Create => 10,
+            },
+        };
+        words * 4
+    }
+
+    pub fn x86_args(self, mem: &Memory, sp: u64) -> Result<[u64; 4]> {
+        let mut words = [0; 4];
+        use crt::Call as C;
+        let n = match self {
+            Self::Runtime(call) => match call {
+                C::Streams => 0,
+                C::Exit
+                | C::Close
+                | C::Error
+                | C::Flush
+                | C::ErrorText
+                | C::PutChar
+                | C::Length => 1,
+                C::Print | C::PutCharTo | C::PutsTo | C::Compare => 2,
+                C::CompareN | C::PrintList => 3,
+                C::Arguments => 4,
+            },
+            _ => self.x86_cleanup() / 4,
+        };
+        for (i, v) in words.iter_mut().enumerate().take(n as usize) {
+            *v = mem.stack_arg(sp, i as u64)?;
+        }
+        Ok(words)
+    }
+
     pub fn parse(module: &[u8], name: &[u8]) -> Result<Self> {
         if let Ok(call) = crate::wizard::Call::parse(module, name) {
             return Ok(Self::Window(call));
@@ -345,10 +429,7 @@ impl Console {
                 self.failure(6)
             }
             Api::ReadFile => {
-                if a != INPUT_HANDLE
-                    || d == 0
-                    || mem.number(sp.checked_add(40).ok_or(Error::Address)?, 8)? != 0
-                {
+                if a != INPUT_HANDLE || d == 0 || mem.stack_arg(sp, 4)? != 0 {
                     return Err(Error::Service);
                 }
                 let count = self.read(mem, b, u64::from(c as u32))?;
@@ -358,7 +439,7 @@ impl Console {
             Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW => {
                 // Fifth argument is the OVERLAPPED or reserved parameter.
                 // This console supports synchronous output only.
-                if mem.number(sp.checked_add(40).ok_or(Error::Address)?, 8)? != 0 {
+                if mem.stack_arg(sp, 4)? != 0 {
                     return Err(Error::Service);
                 }
                 let count = c as u32 as usize;
@@ -369,8 +450,10 @@ impl Console {
                     if api == Api::WriteConsoleW {
                         let data = mem.console_bytes(b, count * 2)?;
                         let decoded = char::decode_utf16(
-                            data.chunks_exact(2)
-                                .map(|x| u16::from_le_bytes([x[0], x[1]])),
+                            data.as_chunks::<2>()
+                                .0
+                                .iter()
+                                .map(|&pair| u16::from_le_bytes(pair)),
                         )
                         .collect::<core::result::Result<String, _>>()
                         .map_err(|_| Error::Output)?;

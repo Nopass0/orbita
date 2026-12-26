@@ -151,7 +151,7 @@ impl Reviewed {
 
     pub(super) fn title(&self) -> &'static str {
         match self {
-            Self::Binary { info, .. } => info.platform.title(),
+            Self::Binary { info, .. } => info.title(),
             Self::Java { info, .. } => match info.format {
                 java::Format::Class => "Java · Class",
                 java::Format::Jar => "Java · JAR",
@@ -251,7 +251,7 @@ impl Panel {
             Self::Prompt(_) => "Windows",
             Self::Done(result) => result.review.as_deref().map_or("Orbita", Reviewed::badge),
             Self::Failed(Fault::Installer) => "Orbita",
-            _ => "x86-64",
+            _ => "x86 / x64",
         }
     }
 

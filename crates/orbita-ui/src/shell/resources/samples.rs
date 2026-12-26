@@ -2,7 +2,8 @@
 //! the ordinary user volume. Nothing is executed or installed automatically.
 use orbita_fs::{FsError, MemoryVolume};
 
-const MARKER: &str = "/home/user/.orbita-lab-v1";
+const PREVIOUS: &str = "/home/user/.orbita-lab-v1";
+const MARKER: &str = "/home/user/.orbita-lab-v2";
 const GUIDE: &str = "/home/user/Рабочий стол/Старт.md";
 const APPS: &str = "/home/user/Lab/Apps";
 const SCRIPTS: &str = "/home/user/Lab/Scripts";
@@ -23,6 +24,14 @@ const FILES: &[(&str, &[u8])] = &[
     (
         "/home/user/Lab/Apps/window.exe",
         include_bytes!("../../../../orbita-compat/tests/examples/window.exe"),
+    ),
+    (
+        "/home/user/Lab/Apps/hello32.exe",
+        include_bytes!("../../../../orbita-compat/tests/examples/hello32.exe"),
+    ),
+    (
+        "/home/user/Lab/Apps/window32.exe",
+        include_bytes!("../../../../orbita-compat/tests/examples/window32.exe"),
     ),
     (
         "/home/user/Lab/Apps/Counter.apk",
@@ -75,11 +84,20 @@ pub fn install(fs: &mut MemoryVolume) -> Result<usize, FsError> {
         Err(FsError::NotFound) => {}
         Err(e) => return Err(e),
     }
+    // If the old Kit already ran, add only the two new programs. Do not
+    // restore a guide, script or application that the user deleted.
+    let upgrade = match fs.metadata_literal_file(PREVIOUS) {
+        Ok(_) => true,
+        Err(FsError::NotFound) => false,
+        Err(e) => return Err(e),
+    };
     for path in ["/home/user/Рабочий стол", APPS, SCRIPTS] {
+        if upgrade && path != APPS { continue; }
         fs.create_dir_all(path)?;
     }
     let mut created = 0;
     for &(path, bytes) in FILES {
+        if upgrade && !path.ends_with("32.exe") { continue; }
         match fs.stat_path_nofollow(path) {
             Ok(_) => continue,
             Err(FsError::NotFound) => {
@@ -118,7 +136,7 @@ mod tests {
     fn guide_is_on_desktop_binaries_are_real_and_examples_are_not_reseeded() {
         let mut p = ready();
         assert!(p.read_file(GUIDE).unwrap().starts_with(b"# "));
-        assert_eq!(p.list_dir(APPS).unwrap().len(), 7);
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 9);
         assert_eq!(p.list_dir(SCRIPTS).unwrap().len(), 6);
         let rev = p.fs.revision();
         assert_eq!(install(&mut p.fs), Ok(0));
@@ -145,12 +163,27 @@ mod tests {
         assert_eq!(p.fs.read_file_path(GUIDE).unwrap(), b"mine");
     }
     #[test]
+    fn older_kits_receive_only_new_examples_and_keep_user_edits() {
+        let mut p = ShellPort::demo("x86_64", "GOP");
+        p.fs.create_dir_all(APPS).unwrap();
+        p.fs.create_file_path(PREVIOUS, b"1").unwrap();
+        let custom = "/home/user/Lab/Apps/hello32.exe";
+        p.fs.create_file_path(custom, b"custom").unwrap();
+        assert_eq!(install(&mut p.fs), Ok(1));
+        assert_eq!(p.fs.read_file_path(custom).unwrap(), b"custom");
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 2);
+        assert!(p.fs.stat_path_nofollow(GUIDE).is_err());
+        assert_eq!(install(&mut p.fs), Ok(0));
+    }
+    #[test]
     fn programs_open_from_documented_paths_in_the_real_shell() {
         let mut p = ready();
         assert_eq!(p.exec("cd '/home/user/Рабочий стол'").status, 0);
         for (command, code, text) in [
             ("compat run /home/user/Lab/Apps/hello.elf", 23, "Hello from Linux"),
             ("compat run /home/user/Lab/Apps/hello.exe", 27, "Hello from Windows"),
+            ("compat run /home/user/Lab/Apps/hello32.exe", 27, "Hello from Windows"),
+            ("compat inspect /home/user/Lab/Apps/hello32.exe", 0, "PE32 · x86"),
             ("android inspect /home/user/Lab/Apps/Counter.apk", 0, "Counter"),
         ] {
             let out = p.exec(command);

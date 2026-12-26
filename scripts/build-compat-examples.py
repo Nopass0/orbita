@@ -13,7 +13,7 @@ import tempfile
 SAMPLES = Path(__file__).resolve().parents[1] / "crates/orbita-compat/tests/examples"
 
 
-def build(output, verify):
+def build(output, verify, win32=False):
     def run(*args):
         subprocess.run(args, cwd=tmp, check=True, timeout=40)
 
@@ -44,6 +44,27 @@ def build(output, verify):
             "/nodefaultlib", "/entry:WinMainCRTStartup", "/Brepro", "/out:window.exe",
             "window.obj", "kernel32.lib", "user32.lib")
         files = ("hello.elf", "hello.exe", "window.exe")
+        if win32:
+            # Keep the standard undecorated PE import names, mapping LLVM's
+            # stdcall symbol names to the import-library thunks at link time.
+            for lib in ("kernel32", "user32"):
+                run(linker, "-flavor", "link", "/lib", "/machine:x86",
+                    f"/def:{SAMPLES / (lib + '.def')}", f"/out:{lib}-x86.lib")
+            library = ["kernel32-x86.lib", "user32-x86.lib"]
+            imports = {"GetStdHandle": 4, "WriteFile": 20, "ExitProcess": 4, "MessageBoxW": 16}
+            aliases = [f"/alternatename:_{name}@{size}=_{name}" for name, size in imports.items()]
+            for source, target, subsystem, entry in (
+                ("windows", "hello32", "console", "mainCRTStartup"),
+                ("window", "window32", "windows", "WinMainCRTStartup"),
+            ):
+                run(Path(sysroot) / "bin/rustc", "--edition=2024", "--crate-type=lib",
+                    "--emit=obj", "-C", "panic=abort", "-C", "opt-level=s",
+                    "-C", "codegen-units=1", "--target", "i686-pc-windows-msvc",
+                    SAMPLES / (source + ".rs"), "-o", target + ".obj")
+                run(linker, "-flavor", "link", f"/subsystem:{subsystem}", "/machine:x86",
+                    "/nodefaultlib", f"/entry:{entry}", "/Brepro", f"/out:{target}.exe",
+                    target + ".obj", *library, *aliases)
+                files += (target + ".exe",)
         if not verify:
             output.mkdir(parents=True, exist_ok=True)
             if any((output / name).exists() for name in files):
@@ -63,5 +84,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, default=Path("target/compat-examples"))
     parser.add_argument("--verify", action="store_true", help="check a prior build")
+    parser.add_argument("--win32", action="store_true",
+                        help="also build x86 variants (requires rustup target add i686-pc-windows-msvc)")
     args = parser.parse_args()
-    build(args.out, args.verify)
+    build(args.out, args.verify, args.win32)

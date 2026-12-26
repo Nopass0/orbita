@@ -2,6 +2,7 @@ use super::*;
 
 const LINUX: &[u8] = include_bytes!("../tests/examples/hello.elf");
 const WINDOWS: &[u8] = include_bytes!("../tests/examples/hello.exe");
+const WIN32: &[u8] = include_bytes!("../tests/examples/hello32.exe");
 
 #[test]
 fn gnu_static_elf_entry_stack_arguments_and_exit() {
@@ -16,6 +17,59 @@ fn gnu_static_elf_entry_stack_arguments_and_exit() {
     assert_eq!(out.stderr, "");
     assert_eq!(out.code, 23);
     assert!(out.instructions > 20);
+}
+
+#[test]
+fn both_pe_machines_decode_the_iat_and_use_the_executables_own_return_code() {
+    for (bytes, bits) in [(WIN32, 32), (WINDOWS, 64)] {
+        let task = Task::new("same.exe", bytes.to_vec(), &[]).unwrap();
+        let info = task.inspect().unwrap();
+        assert_eq!(info.bits, bits);
+        assert_eq!(
+            info.title(),
+            if bits == 32 {
+                "Windows · PE32"
+            } else {
+                "Windows · PE32+"
+            }
+        );
+        let out = task.run().unwrap();
+        assert_eq!(
+            (out.stdout.as_str(), out.stderr.as_str(), out.code),
+            ("Hello from Windows\r\n", "", 27)
+        );
+    }
+}
+
+#[test]
+fn machine_and_optional_header_must_agree() {
+    for (bytes, wrong) in [(WIN32, 0x8664_u16), (WINDOWS, 0x14c)] {
+        let mut file = bytes.to_vec();
+        let at = u32::from_le_bytes(bytes[60..64].try_into().unwrap()) as usize + 4;
+        file[at..at + 2].copy_from_slice(&wrong.to_le_bytes());
+        assert!(matches!(image::Plan::read(&file), Err(Error::Architecture)));
+    }
+}
+
+#[test]
+fn x86_addresses_are_bounded_and_guest_words_cross_pages_without_aliasing() {
+    let plan = image::Plan::read(WIN32).unwrap();
+    let mut mem = memory::Memory::new(&plan).unwrap();
+    let (mut sp, narrow, unicode) = mem.windows(&["sample.exe".into(), "тест".into()]).unwrap();
+    let heap = mem.allocate(4096).unwrap();
+    let sparse = mem.virtual_alloc(8192).unwrap() + 4094;
+    for p in [sp, narrow, unicode, heap, sparse] {
+        assert!(p < 1 << 31);
+        assert_eq!(mem.number(p | 1 << 32, 4), Err(Error::Address));
+    }
+    mem.push(&mut sp, 12345).unwrap();
+    assert_eq!(mem.pop(&mut sp).unwrap(), 12345);
+    for addr in [sp, heap, sparse] {
+        mem.store(addr, 4, 0x1234_abcd).unwrap();
+        assert_eq!(mem.number(addr, 4).unwrap(), 0x1234_abcd);
+    }
+    assert!(mem.virtual_free(sparse - 4094));
+    assert_eq!(mem.number(sparse, 4), Err(Error::Address));
 }
 
 #[test]
@@ -36,7 +90,7 @@ fn rust_win64_console_imports_and_exit() {
 
 #[test]
 fn cancellation_and_budget_do_not_return_partial_output() {
-    for bytes in [LINUX, WINDOWS] {
+    for bytes in [LINUX, WINDOWS, WIN32] {
         let task = Task::new("test", bytes.to_vec(), &[]).unwrap();
         assert_eq!(task.clone().execute(1), Err(Error::Budget));
         task.cancellation().cancel();
@@ -46,7 +100,7 @@ fn cancellation_and_budget_do_not_return_partial_output() {
 
 #[test]
 fn mapped_code_is_read_only_stack_is_not_executable() {
-    for bytes in [LINUX, WINDOWS] {
+    for bytes in [LINUX, WINDOWS, WIN32] {
         let plan = image::Plan::read(bytes).unwrap();
         let mut mem = memory::Memory::new(&plan).unwrap();
         assert!(mem.fetch(plan.entry).is_ok());
@@ -59,7 +113,7 @@ fn mapped_code_is_read_only_stack_is_not_executable() {
 
 #[test]
 fn reject_truncated_input_and_nonliteral_arguments() {
-    for bytes in [LINUX, WINDOWS] {
+    for bytes in [LINUX, WINDOWS, WIN32] {
         for n in [0, 1, 2, 4, 16, 32, 63] {
             assert!(image::Plan::read(&bytes[..n]).is_err())
         }

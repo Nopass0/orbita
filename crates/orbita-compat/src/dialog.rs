@@ -225,29 +225,32 @@ mod tests {
 
     #[test]
     fn application_waits_then_uses_explicit_button_and_its_own_return_address() {
-        let info = reviewed().inspect().unwrap();
-        assert_eq!(info.interface, "KERNEL32 · USER32");
-        assert!(info.imports.contains(&"MessageBoxW"));
-        for (choice, status, output) in [
-            (DialogAnswer::Ok, 0, "6 x 7 = 42\r\n"),
-            (DialogAnswer::Cancel, 2, "Cancelled\r\n"),
-        ] {
-            let task = reviewed().with_window().unwrap();
-            assert_eq!(task.answer(choice), Err(Error::Service));
-            assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
-            assert_eq!(task.clone().run(), Err(Error::Service));
-            let message = task.message().unwrap();
-            assert_eq!(message.title, "Орбита · Математика");
-            assert_eq!(message.text, "Показать результат 6 × 7?");
-            assert!(message.can_cancel);
-            task.answer(choice).unwrap();
-            assert_eq!(task.answer(choice), Err(Error::Service));
-            assert_eq!(task.message(), Err(Error::Service));
-            let result = task.clone().run().unwrap();
-            assert_eq!(result.stdout, output);
-            assert_eq!(result.stderr, "");
-            assert_eq!(result.code, status);
-            assert_eq!(task.run(), Err(Error::Service));
+        for payload in [EXE, &include_bytes!("../tests/examples/window32.exe")[..]] {
+            let reviewed = || Task::new("window.exe", payload.to_vec(), &[]).unwrap();
+            let info = reviewed().inspect().unwrap();
+            assert_eq!(info.interface, "KERNEL32 · USER32");
+            assert!(info.imports.contains(&"MessageBoxW"));
+            for (choice, status, output) in [
+                (DialogAnswer::Ok, 0, "6 x 7 = 42\r\n"),
+                (DialogAnswer::Cancel, 2, "Cancelled\r\n"),
+            ] {
+                let task = reviewed().with_window().unwrap();
+                assert_eq!(task.answer(choice), Err(Error::Service));
+                assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
+                assert_eq!(task.clone().run(), Err(Error::Service));
+                let message = task.message().unwrap();
+                assert_eq!(message.title, "Орбита · Математика");
+                assert_eq!(message.text, "Показать результат 6 × 7?");
+                assert!(message.can_cancel);
+                task.answer(choice).unwrap();
+                assert_eq!(task.answer(choice), Err(Error::Service));
+                assert_eq!(task.message(), Err(Error::Service));
+                let result = task.clone().run().unwrap();
+                assert_eq!(result.stdout, output);
+                assert_eq!(result.stderr, "");
+                assert_eq!(result.code, status);
+                assert_eq!(task.run(), Err(Error::Service));
+            }
         }
     }
 

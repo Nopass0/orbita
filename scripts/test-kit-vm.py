@@ -188,7 +188,7 @@ def main():
                         finally:
                             if process.poll() is None:
                                 process.kill()
-                for path in ("hello.elf", "hello.exe", "window.exe"):
+                for path in ("hello.elf", "hello.exe", "window.exe", "hello32.exe", "window32.exe"):
                     if read(args.verifier, disk, "Lab/Apps/" + path) != (SAMPLES / path).read_bytes():
                         raise RuntimeError(f"missing or different application: {path}")
                 if not read(args.verifier, disk, "Рабочий стол/Старт.md"):

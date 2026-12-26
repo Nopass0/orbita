@@ -73,12 +73,12 @@ impl Console {
             return Err(Error::Service);
         }
         let args = &self.arguments.args;
-        let header = 8 * (args.len() + 1);
+        let header = mem.word * (args.len() + 1);
         let size = header + args.iter().map(Vec::len).sum::<usize>();
         let base = mem.allocate(size as u64)?;
         let mut cursor = base + header as u64;
         for (i, arg) in args.iter().enumerate() {
-            mem.store(base + 8 * i as u64, 8, cursor)?;
+            mem.store(base + (mem.word * i) as u64, mem.word, cursor)?;
             mem.write(cursor, arg)?;
             cursor += arg.len() as u64;
         }

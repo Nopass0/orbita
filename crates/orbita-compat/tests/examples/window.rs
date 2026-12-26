@@ -1,8 +1,8 @@
-//! Tiny standalone Win64 GUI program. The dialog result is used only for
+//! Tiny standalone Win32/Win64 GUI program. The dialog result is used only for
 //! local arithmetic output. The program imports KERNEL32 and USER32.
 #![no_std]
 
-unsafe extern "win64" {
+unsafe extern "system" {
     fn MessageBoxW(owner: usize, body: *const u16, title: *const u16, flags: u32) -> i32;
     fn GetStdHandle(which: u32) -> usize;
     fn WriteFile(
@@ -67,7 +67,7 @@ const BODY: &[u16] = &[
 ];
 
 #[unsafe(no_mangle)]
-pub extern "win64" fn WinMainCRTStartup() -> ! {
+pub extern "system" fn WinMainCRTStartup() -> ! {
     // SAFETY: both UTF-16 constants are terminated. The output buffer is
     // static and the count remains writable during the synchronous write.
     unsafe {

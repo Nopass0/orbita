@@ -7,7 +7,7 @@ use object::{
     LittleEndian as LE, elf, pe,
     read::{
         elf::FileHeader,
-        pe::{ImageNtHeaders, ImageOptionalHeader, Import, PeFile64},
+        pe::{ImageNtHeaders, ImageOptionalHeader, Import, PeFile, PeFile32, PeFile64},
     },
 };
 
@@ -27,6 +27,7 @@ impl Segment<'_> {
 
 pub(super) struct Plan<'a> {
     pub platform: Platform,
+    pub word: usize,
     pub entry: u64,
     pub regions: Vec<Segment<'a>>,
     pub imports: Vec<(u64, Api)>,
@@ -58,6 +59,7 @@ impl<'a> Plan<'a> {
     fn new(platform: Platform, entry: u64) -> Self {
         Self {
             platform,
+            word: 8,
             entry,
             regions: Vec::new(),
             imports: Vec::new(),
@@ -96,6 +98,7 @@ impl<'a> Plan<'a> {
                 (true, true, true) => "KERNEL32 · MSVCRT · SHELL32",
             },
             platform: self.platform,
+            bits: (self.word * 8) as u8,
             size,
             mapped: self.total,
             regions: self.regions.len(),
@@ -199,11 +202,29 @@ impl<'a> Plan<'a> {
     }
 
     fn windows(bytes: &'a [u8]) -> Result<Self> {
-        let pe = PeFile64::parse(bytes).map_err(|_| Bad)?;
+        if let Ok(file) = PeFile64::parse(bytes) {
+            return Self::pe(bytes, file);
+        }
+        Self::pe(bytes, PeFile32::parse(bytes).map_err(|_| Bad)?)
+    }
+
+    fn pe<H: ImageNtHeaders>(bytes: &'a [u8], pe: PeFile<'a, H>) -> Result<Self> {
+        let wide = pe.nt_headers().is_type_64();
+        let word: u32 = if wide { 8 } else { 4 };
+        let machine = if wide {
+            pe::IMAGE_FILE_MACHINE_AMD64
+        } else {
+            pe::IMAGE_FILE_MACHINE_I386
+        };
+        let end = if wide {
+            IMAGE_END
+        } else {
+            super::memory::IMAGE_END32
+        };
         let header = pe.nt_headers().file_header();
         let flags = header.characteristics.get(LE);
         let opt = pe.nt_headers().optional_header();
-        if header.machine.get(LE) != pe::IMAGE_FILE_MACHINE_AMD64 {
+        if header.machine.get(LE) != machine {
             return Err(Error::Architecture);
         }
         let gui = opt.subsystem() == pe::IMAGE_SUBSYSTEM_WINDOWS_GUI;
@@ -226,8 +247,7 @@ impl<'a> Plan<'a> {
         if !(1..=47).contains(&header.number_of_sections.get(LE)) || size > MAX_IMAGE as u64 {
             return Err(Error::Limit);
         }
-        if base < 65536 || base % 65536 != 0 || base.checked_add(size).is_none_or(|v| v > IMAGE_END)
-        {
+        if base < 65536 || base % 65536 != 0 || base.checked_add(size).is_none_or(|v| v > end) {
             return Err(Invalid);
         }
         let headers = opt.size_of_headers() as usize;
@@ -239,6 +259,7 @@ impl<'a> Plan<'a> {
             Platform::Windows,
             base + u64::from(opt.address_of_entry_point()),
         );
+        plan.word = word as usize;
         plan.add(
             base,
             headers as u64,
@@ -300,31 +321,31 @@ impl<'a> Plan<'a> {
             }
             let first = desc.first_thunk.get(LE);
             let lookup = desc.original_first_thunk.get(LE);
-            if first == 0 || first % 8 != 0 {
+            if first == 0 || first % word != 0 {
                 return Err(Invalid);
             }
             let mut refs = table
                 .thunks(if lookup == 0 { first } else { lookup })
                 .map_err(|_| Bad)?;
             let mut slot = base + u64::from(first);
-            while let Some(raw) = refs.next::<pe::ImageNtHeaders64>().map_err(|_| Bad)? {
+            while let Some(raw) = refs.next::<H>().map_err(|_| Bad)? {
                 if plan.imports.len() >= 32 {
                     return Err(Error::Limit);
                 }
-                let Import::Name(_, name) =
-                    table.import::<pe::ImageNtHeaders64>(raw).map_err(|_| Bad)?
-                else {
+                let Import::Name(_, name) = table.import::<H>(raw).map_err(|_| Bad)? else {
                     return Err(Error::Import);
                 };
                 let api = Api::parse(dll, name)?;
                 if !plan.regions.iter().skip(1).any(|r| {
-                    !r.execute && slot >= r.base && slot + 8 <= r.base + r.data.len() as u64
+                    !r.execute
+                        && slot >= r.base
+                        && slot + u64::from(word) <= r.base + r.data.len() as u64
                 }) || plan.imports.iter().any(|&(v, _)| v == slot)
                 {
                     return Err(Invalid);
                 }
                 plan.imports.push((slot, api));
-                slot += 8;
+                slot += u64::from(word);
             }
         }
         if plan

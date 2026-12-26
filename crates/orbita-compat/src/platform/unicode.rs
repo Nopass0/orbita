@@ -46,9 +46,8 @@ impl Console {
         [page, flags, source, count]: [u64; 4],
         sp: u64,
     ) -> Result<Reply> {
-        let arg = |offset| mem.number(sp.checked_add(offset).ok_or(Error::Address)?, 8);
-        let dst = arg(40)?;
-        let capacity = arg(48)? as i32;
+        let dst = mem.stack_arg(sp, 4)?;
+        let capacity = mem.stack_arg(sp, 5)? as i32;
         let count = count as i32;
         let wide = api == Api::WideCharToMultiByte;
         let strict = if wide { 0x80 } else { 8 };
@@ -58,7 +57,7 @@ impl Console {
             || count == 0
             || capacity < 0
             || (capacity != 0 && (dst == 0 || source == dst))
-            || (wide && (arg(56)? != 0 || arg(64)? != 0))
+            || (wide && (mem.stack_arg(sp, 6)? != 0 || mem.stack_arg(sp, 7)? != 0))
         {
             return self.failure(INVALID_PARAMETER);
         }
@@ -70,8 +69,10 @@ impl Console {
         let input = mem.console_bytes(source, size)?;
         let output = if wide {
             let codes = input
-                .chunks_exact(2)
-                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| u16::from_le_bytes(pair));
             let mut output = String::new();
             output
                 .try_reserve_exact(size / 2 * 3)

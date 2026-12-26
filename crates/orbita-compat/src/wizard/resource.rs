@@ -3,10 +3,10 @@ use super::{Control, Error, Kind, Page, Result, String, Vec};
 use Error::Format as Bad;
 use object::{
     LittleEndian as LE, pe,
-    read::pe::{PeFile64, ResourceDirectory},
+    read::pe::{ImageNtHeaders, PeFile, ResourceDirectory},
 };
 
-pub(crate) fn read(pe: &PeFile64<'_>) -> Result<Vec<Page>> {
+pub(crate) fn read<H: ImageNtHeaders>(pe: &PeFile<'_, H>) -> Result<Vec<Page>> {
     let entry = pe
         .data_directory(pe::IMAGE_DIRECTORY_ENTRY_RESOURCE)
         .ok_or(Bad)?;

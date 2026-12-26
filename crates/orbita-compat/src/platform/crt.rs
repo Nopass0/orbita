@@ -68,22 +68,24 @@ pub(super) struct State {
     argv: u64,
     empty_env: u64,
     streams: u64,
+    file_bytes: u64,
     scanned: usize,
 }
 
 impl State {
     pub fn prepare(&mut self, mem: &mut Memory, argv: &[String]) -> Result<()> {
-        // MSVCRT x64 uses an array of three 48-byte FILE structures.
+        // MSVCRT uses three FILE structures (32 bytes on x86, 48 on x64).
         // Guest programs may pass their addresses back, but may not use
         // the contents to construct, redirect or acquire a new stream.
         let base = mem.allocate(8192)?;
         self.streams = base;
+        self.file_bytes = if mem.word == 4 { 32 } else { FILE_BYTES };
         self.argc = argv.len() as u32;
-        self.argv = base + 3 * FILE_BYTES;
-        self.empty_env = self.argv + (u64::from(self.argc) + 1) * 8;
-        let mut text = self.empty_env + 8;
+        self.argv = base + 3 * self.file_bytes;
+        self.empty_env = self.argv + (u64::from(self.argc) + 1) * mem.word as u64;
+        let mut text = self.empty_env + mem.word as u64;
         for (i, s) in argv.iter().enumerate() {
-            mem.store(self.argv + i as u64 * 8, 8, text)?;
+            mem.store(self.argv + (i * mem.word) as u64, mem.word, text)?;
             if !s.is_empty() {
                 mem.write(text, s.as_bytes())?
             }
@@ -93,9 +95,9 @@ impl State {
     }
 
     fn stream(&self, ptr: u64) -> Result<u64> {
-        if ptr == self.streams + FILE_BYTES {
+        if ptr == self.streams + self.file_bytes {
             Ok(1)
-        } else if ptr == self.streams + 2 * FILE_BYTES {
+        } else if ptr == self.streams + 2 * self.file_bytes {
             Ok(2)
         } else {
             Err(Error::Service)
@@ -157,11 +159,11 @@ impl Console {
             }
             let address = |p: u64, offset: u64| p.checked_add(offset).ok_or(Error::Address);
             let value = if call == Call::PrintList {
-                mem.number(address(args[2], count * 8)?, 8)?
-            } else if count < 2 {
+                mem.number(address(args[2], count * mem.word as u64)?, mem.word)?
+            } else if mem.word == 8 && count < 2 {
                 args[2 + count as usize]
             } else {
-                mem.number(address(sp, 40 + (count - 2) * 8)?, 8)?
+                mem.stack_arg(sp, count + 2)?
             };
             count += 1;
             match conv {
@@ -191,13 +193,13 @@ impl Console {
         }
         let value = match call {
             Call::Arguments => {
-                let mode = mem.number(sp.checked_add(40).ok_or(Error::Address)?, 8)?;
+                let mode = mem.stack_arg(sp, 4)?;
                 if d as u32 != 0 || mode != 0 && mem.number(mode, 4)? != 0 {
                     return Err(Error::Service);
                 }
                 mem.store(a, 4, u64::from(self.crt.argc))?;
-                mem.store(b, 8, self.crt.argv)?;
-                mem.store(c, 8, self.crt.empty_env)?;
+                mem.store(b, mem.word, self.crt.argv)?;
+                mem.store(c, mem.word, self.crt.empty_env)?;
                 0
             }
             Call::Streams => self.crt.streams,

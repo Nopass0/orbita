@@ -64,8 +64,8 @@ impl Portable {
     }
 }
 
-pub mod wizard;
 pub mod windows;
+pub mod wizard;
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -103,6 +103,19 @@ pub struct Invocation {
 }
 
 impl Info {
+    /// Architecture decoded from the immutable executable, not the filename.
+    pub fn architecture(&self) -> &'static str {
+        if self.bits == 32 { "x86" } else { "x86-64" }
+    }
+
+    /// File format shown while reviewing this specific executable.
+    pub fn title(&self) -> &'static str {
+        match (self.platform, self.bits) {
+            (Platform::Windows, 32) => "Windows · PE32",
+            _ => self.platform.title(),
+        }
+    }
+
     /// Only the Packages review window may launch a task requiring USER32.
     pub fn requires_window(&self) -> bool {
         self.imports
@@ -116,7 +129,7 @@ impl Info {
 pub enum Platform {
     /// Static ELF64 executable, Linux x86-64 command-line conventions.
     Linux,
-    /// PE32+ executable, Windows x64 console or restricted GUI subsystem.
+    /// PE32 or PE32+ Windows executable, console or restricted GUI subsystem.
     Windows,
 }
 impl Platform {
@@ -217,7 +230,10 @@ impl Error {
                 "Нужен исполняемый ELF64 или PE32+",
                 "Expected an ELF64 or PE32+ executable",
             ),
-            Self::Architecture => ("Поддерживается только x86-64", "Only x86-64 is supported"),
+            Self::Architecture => (
+                "Нужен Windows x86/x64 или Linux x86-64",
+                "Requires Windows x86/x64 or Linux x86-64",
+            ),
             Self::Dynamic => (
                 "Нужен статический ELF без загрузчика и TLS",
                 "Requires static ELF without a loader or TLS",
@@ -270,6 +286,8 @@ type Result<T> = core::result::Result<T, Error>;
 pub struct Info {
     /// Input container and API profile.
     pub platform: Platform,
+    /// Pointer width in bits. PE32 has 32-bit addresses and a distinct ABI.
+    pub bits: u8,
     /// Bytes in this executable on disk.
     pub size: usize,
     /// Total private bytes mapped for the program image.

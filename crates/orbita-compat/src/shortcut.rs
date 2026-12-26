@@ -3,7 +3,7 @@
 use crate::Task;
 use object::{
     LittleEndian as LE, pe,
-    read::pe::{PeFile64, ResourceDirectory},
+    read::pe::{ImageNtHeaders, PeFile, PeFile32, PeFile64, ResourceDirectory},
 };
 
 const MAX_BYTES: usize = 256 * 1024;
@@ -17,11 +17,18 @@ impl Task {
     /// decoder must still verify the PNG stream and its checksums. A missing
     /// or unsupported resource uses the launcher's system glyph.
     pub fn shortcut_png(&self) -> Option<&[u8]> {
-        let file = PeFile64::parse(self.source.as_slice()).ok()?;
-        let section = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_RESOURCE)?;
-        let raw = section.data(file.data(), &file.section_table()).ok()?;
-        extract(raw, section.virtual_address.get(LE))
+        let data = self.source.as_slice();
+        if let Ok(file) = PeFile64::parse(data) {
+            return artwork(file);
+        }
+        artwork(PeFile32::parse(data).ok()?)
     }
+}
+
+fn artwork<'a, H: ImageNtHeaders>(file: PeFile<'a, H>) -> Option<&'a [u8]> {
+    let section = file.data_directory(pe::IMAGE_DIRECTORY_ENTRY_RESOURCE)?;
+    let raw = section.data(file.data(), &file.section_table()).ok()?;
+    extract(raw, section.virtual_address.get(LE))
 }
 
 struct Resources<'a> {
@@ -83,7 +90,7 @@ fn extract(raw: &[u8], base: u32) -> Option<&[u8]> {
     let mut best = None;
     let mut best_side = 0;
     let mut seen = [0u16; MAX_IMAGES];
-    for (i, entry) in prefix[2..].chunks_exact(14).enumerate() {
+    for (i, entry) in prefix[2..].as_chunks::<14>().0.iter().enumerate() {
         let id = u16::from_le_bytes([entry[12], entry[13]]);
         if id == 0 || seen[..i].contains(&id) {
             return None;

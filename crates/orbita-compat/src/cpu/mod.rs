@@ -24,6 +24,9 @@ struct Cpu {
     regs: [u64; 16],
     xmm: [[u8; 16]; 16],
     ip: u64,
+    // Retained across a modal prompt. Ordinary cdecl callers clean up
+    // their own arguments. Win32 stdcall returns pop the declared bytes.
+    cleanup: u64,
     flags: Flags,
     platform: Platform,
     imports: Vec<(u64, Api)>,
@@ -67,6 +70,7 @@ impl Cpu {
             regs,
             xmm: [[0; 16]; 16],
             ip: plan.entry,
+            cleanup: 0,
             platform: plan.platform,
             imports: plan.imports,
             flags: Flags::default(),
@@ -91,16 +95,17 @@ impl Cpu {
                 return Ok(0);
             }
             let part = Part::get(reg)?;
-            if part.width != 8 {
+            if part.width != self.mem.word {
                 return Err(Unsupported);
             }
             Ok(part.read(&self.regs))
         };
         let base = value(i.memory_base())?;
         let index = value(i.memory_index())?.wrapping_mul(u64::from(i.memory_index_scale()));
-        Ok(base
-            .wrapping_add(index)
-            .wrapping_add(i.memory_displacement64()))
+        Ok(self.mem.word_value(
+            base.wrapping_add(index)
+                .wrapping_add(i.memory_displacement64()),
+        ))
     }
 
     fn width(i: &Instruction, n: u32) -> Result<usize> {
@@ -112,10 +117,11 @@ impl Cpu {
             OpKind::Memory => match i.memory_size() {
                 MemorySize::UInt8 | MemorySize::Int8 => Ok(1),
                 MemorySize::UInt16 | MemorySize::Int16 => Ok(2),
-                MemorySize::UInt32 | MemorySize::Int32 => Ok(4),
+                MemorySize::UInt32 | MemorySize::Int32 | MemorySize::DwordOffset => Ok(4),
                 MemorySize::UInt64 | MemorySize::Int64 | MemorySize::QwordOffset => Ok(8),
                 _ => Err(Unsupported),
             },
+            OpKind::Immediate8to32 | OpKind::Immediate32 | OpKind::NearBranch32 => Ok(4),
             OpKind::Immediate8to64
             | OpKind::Immediate32to64
             | OpKind::Immediate64
@@ -131,7 +137,7 @@ impl Cpu {
         match i.op_kind(n) {
             OpKind::Register => Ok(Part::get(i.op_register(n))?.read(&self.regs)),
             OpKind::Memory => self.mem.number(self.addr(i)?, Self::width(i, n)?),
-            OpKind::NearBranch64 => Ok(i.near_branch_target()),
+            OpKind::NearBranch64 | OpKind::NearBranch32 => Ok(i.near_branch_target()),
             _ => i.try_immediate(n).map_err(|_| Unsupported),
         }
     }
@@ -152,37 +158,57 @@ impl Cpu {
         self.mem.pop(&mut self.regs[SP])
     }
 
+    fn pop_return(&mut self, drop_bytes: u64) -> Result<()> {
+        self.ip = self.pop()?;
+        self.regs[SP] = self.regs[SP]
+            .checked_add(drop_bytes)
+            .filter(|end| *end <= self.mem.stack_top())
+            .ok_or(Error::Address)?;
+        Ok(())
+    }
+
+    fn finish_api(&mut self, value: u64) -> Result<()> {
+        self.regs[AX] = self.mem.word_value(value);
+        let cleanup = core::mem::take(&mut self.cleanup);
+        self.pop_return(cleanup)
+    }
+
     fn transfer(&mut self, i: &Instruction, is_call: bool) -> Result<Option<u32>> {
-        if Self::width(i, 0)? != 8 {
+        if Self::width(i, 0)? != self.mem.word {
             return Err(Unsupported);
         }
         let to = self.read(i, 0)?;
         // A register or IAT slot contains an opaque per-image index.
         // An unknown token is never dispatched to a native function.
-        if self.platform == Platform::Windows {
-            if let Some(&(_, api)) =
-                super::memory::import_index(to).and_then(|index| self.imports.get(index))
-            {
-                if is_call {
-                    self.push(self.ip)?
-                }
-                let args = [self.regs[CX], self.regs[DX], self.regs[8], self.regs[9]];
-                if let Api::Window(call) = api {
-                    self.window_call(call, args)?;
-                    return Ok(None);
-                }
-                return match self
-                    .console
-                    .windows(&mut self.mem, api, args, self.regs[SP])?
-                {
-                    Reply::Exit(code) => Ok(Some(code)),
-                    Reply::Value(v) => {
-                        self.regs[AX] = v;
-                        self.ip = self.pop()?;
-                        Ok(None)
-                    }
-                };
+        if self.platform == Platform::Windows
+            && let Some(&(_, api)) = self
+                .mem
+                .import_index(to)
+                .and_then(|index| self.imports.get(index))
+        {
+            if is_call {
+                self.push(self.ip)?
             }
+            let args = if self.mem.word == 4 {
+                self.cleanup = api.x86_cleanup();
+                api.x86_args(&self.mem, self.regs[SP])?
+            } else {
+                [self.regs[CX], self.regs[DX], self.regs[8], self.regs[9]]
+            };
+            if let Api::Window(call) = api {
+                self.window_call(call, args)?;
+                return Ok(None);
+            }
+            return match self
+                .console
+                .windows(&mut self.mem, api, args, self.regs[SP])?
+            {
+                Reply::Exit(code) => Ok(Some(code)),
+                Reply::Value(v) => {
+                    self.finish_api(v)?;
+                    Ok(None)
+                }
+            };
         }
         if is_call {
             self.push(self.ip)?
@@ -194,7 +220,13 @@ impl Cpu {
     // REP work consumes another execution step every 32 bytes. String
     // operations only advance forward, and never use native addresses.
     fn bytes(&mut self, i: &Instruction) -> Result<()> {
-        if i.op0_kind() != OpKind::MemoryESRDI {
+        if i.op0_kind()
+            != if self.mem.word == 4 {
+                OpKind::MemoryESEDI
+            } else {
+                OpKind::MemoryESRDI
+            }
+        {
             return Err(Unsupported);
         }
         let (copy, width) = match i.code() {
@@ -220,13 +252,17 @@ impl Cpu {
         for _ in 0..count {
             let next = if copy {
                 let v = self.mem.number(self.regs[SI], width)?;
-                self.regs[SI] = self.regs[SI].wrapping_add(width as u64);
+                self.regs[SI] = self
+                    .mem
+                    .word_value(self.regs[SI].wrapping_add(width as u64));
                 v
             } else {
                 self.regs[AX]
             };
             self.mem.store(self.regs[DI], width, next)?;
-            self.regs[DI] = self.regs[DI].wrapping_add(width as u64);
+            self.regs[DI] = self
+                .mem
+                .word_value(self.regs[DI].wrapping_add(width as u64));
         }
         if repeat {
             self.regs[CX] -= count;
@@ -240,7 +276,13 @@ impl Cpu {
     // SCAS compares AL/AX/EAX/RAX with the next element. Repeating scans
     // yield at the same byte boundary as copies, even without a match.
     fn scan(&mut self, i: &Instruction) -> Result<()> {
-        if i.op1_kind() != OpKind::MemoryESRDI {
+        if i.op1_kind()
+            != if self.mem.word == 4 {
+                OpKind::MemoryESEDI
+            } else {
+                OpKind::MemoryESRDI
+            }
+        {
             return Err(Unsupported);
         }
         let width = Self::width(i, 0)?;
@@ -256,7 +298,9 @@ impl Cpu {
                 .flags
                 .calculate(Mnemonic::Cmp, self.regs[AX], word, width)?
                 == 0;
-            self.regs[DI] = self.regs[DI].wrapping_add(width as u64);
+            self.regs[DI] = self
+                .mem
+                .word_value(self.regs[DI].wrapping_add(width as u64));
             if repeat {
                 self.regs[CX] -= 1;
                 if equal != i.has_rep_prefix() {
@@ -271,10 +315,10 @@ impl Cpu {
     }
 
     fn step(&mut self) -> Result<Option<u32>> {
-        if let Some(fill) = self.fill {
-            if fill.apply(self)? {
-                return Ok(None);
-            }
+        if let Some(fill) = self.fill
+            && fill.apply(self)?
+        {
+            return Ok(None);
         }
         let i = self.decode()?;
         let code = i.code() as u16;
@@ -291,7 +335,7 @@ impl Cpu {
         use Mnemonic::*;
         self.ip = i.next_ip();
         let op = i.mnemonic();
-        if matches!(op, Nop | Endbr64) {
+        if matches!(op, Nop | Endbr64 | Endbr32) {
             return Ok(None);
         }
         if i.is_invalid() || i.has_segment_prefix() || i.has_lock_prefix() {
@@ -384,16 +428,18 @@ impl Cpu {
                 self.write(&i, out)?;
             }
             Not => self.write(&i, !self.read(&i, 0)?)?,
-            Push if Self::width(&i, 0)? == 8 => self.push(self.read(&i, 0)?)?,
-            Pop if Self::width(&i, 0)? == 8 => {
+            Push if Self::width(&i, 0)? == self.mem.word => self.push(self.read(&i, 0)?)?,
+            Pop if Self::width(&i, 0)? == self.mem.word => {
                 let v = self.pop()?;
                 self.write(&i, v)?
             }
-            Leave if i.code() == Code::Leaveq => {
+            Leave if matches!(i.code(), Code::Leaveq | Code::Leaved) => {
                 self.regs[SP] = self.regs[BP];
                 self.regs[BP] = self.pop()?;
             }
-            Ret if i.code() == Code::Retnq => self.return_from_call()?,
+            Ret if matches!(i.code(), Code::Retnq | Code::Retnd) => self.return_from_call()?,
+            Ret if i.code() == Code::Retnd_imm16 => self.return_adjusted(i.immediate16() as u64)?,
+
             Call | Jmp => {
                 if op == Jmp
                     && i.op0_kind() == OpKind::NearBranch64
@@ -407,7 +453,7 @@ impl Cpu {
                 }
                 return self.transfer(&i, op == Call);
             }
-            Jrcxz => {
+            Jrcxz | Jecxz => {
                 if self.regs[CX] == 0 {
                     self.ip = i.near_branch_target()
                 }
@@ -485,8 +531,7 @@ pub(super) fn run(task: Task, budget: u32) -> Result<Output> {
                 if cpu.window.is_some() {
                     return Err(Error::Service);
                 }
-                cpu.regs[AX] = if choice == DialogAnswer::Ok { 1 } else { 2 };
-                cpu.ip = cpu.pop()?;
+                cpu.finish_api(if choice == DialogAnswer::Ok { 1 } else { 2 })?;
             }
         }
         (cpu, used, budget.min(limit))

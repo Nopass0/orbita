@@ -104,7 +104,7 @@ def finish_launcher(qmp, serial, capture, review):
     verify_guest(serial)
 
 
-def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False):
+def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
@@ -182,7 +182,7 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False):
         return
 
     for label, accept, expected in (("accepted", True, b"6 x 7 = 42"), ("cancelled", False, b"Cancelled")):
-        command("compat open window.exe")
+        command("compat open window32.exe" if x86 else "compat open window.exe")
         review = capture(label + "-review")
         if accept:
             require(marker not in serial.read_text(errors="replace"),
@@ -210,6 +210,7 @@ def verify_guest(serial):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--x86", action="store_true", help="use the same Rust dialog for 32-bit Windows")
     profile.add_argument("--wizard", type=Path, help="NSIS preview PE from build-compat-nsis.py")
     profile.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
     args = parser.parse_args()
@@ -226,4 +227,4 @@ if __name__ == "__main__":
             run(args, lambda *a: exercise(*a, launcher=True),
                 cpus=2, seed="seed-launcher=" + str(work.resolve()))
     else:
-        run(args, exercise, cpus=2, seed="seed-window")
+        run(args, lambda *a: exercise(*a, x86=args.x86), cpus=2, seed="seed-window")

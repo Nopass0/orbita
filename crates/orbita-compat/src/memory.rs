@@ -13,12 +13,11 @@ const PAGE: u64 = 4096;
 pub(super) const IMAGE_END: u64 = sparse::BASE;
 const IMPORT_BASE: u64 = STACK_TOP + 65536;
 
-// Tokens index the reviewed import list inside this one interpreter.
-// They are outside every readable, writable and executable range.
-pub(super) fn import_index(token: u64) -> Option<usize> {
-    let offset = token.checked_sub(IMPORT_BASE)?;
-    (offset % 8 == 0).then_some((offset / 8) as usize)
-}
+// Private storage uses one internal layout for both machines. The low
+// address visible to a Win32 app is below 2 GiB. Never truncate a caller's
+// high bits to force a pointer into the low range.
+const WIN32_BIAS: u64 = STACK_BASE - 0x7f00_0000;
+pub(super) const IMAGE_END32: u64 = IMAGE_END - WIN32_BIAS;
 
 struct Region {
     base: u64,
@@ -57,6 +56,7 @@ impl Region {
 }
 
 pub(super) struct Memory {
+    pub word: usize,
     regions: Vec<Region>,
     heap_next: u64,
     sparse: sparse::Sparse,
@@ -70,6 +70,7 @@ impl Memory {
         }
         regions.sort_unstable_by_key(|r| r.base);
         let mut mem = Self {
+            word: plan.word,
             regions,
             heap_next: HEAP_BASE,
             sparse: sparse::Sparse::default(),
@@ -77,25 +78,82 @@ impl Memory {
         };
         // Like an IAT, a slot can be loaded into a register before a call.
         // Only the guest's copied non-code data are initialized here.
+        let word = plan.word;
+        let first = mem.external(IMPORT_BASE);
         for (id, (slot, _)) in plan.imports.iter().enumerate() {
             let index = mem.index(*slot)?;
             let region = &mut mem.regions[index];
             if region.executable {
                 return Err(Error::Layout);
             }
-            let range = region.offset(*slot, 8)?;
-            let token = IMPORT_BASE + id as u64 * 8;
-            region.data[range].copy_from_slice(&token.to_le_bytes());
+            let range = region.offset(*slot, word)?;
+            let token = first + (id * word) as u64;
+            region.data[range].copy_from_slice(&token.to_le_bytes()[..word]);
         }
         Ok(mem)
     }
 
+    fn external(&self, private: u64) -> u64 {
+        if self.word == 4 {
+            private - WIN32_BIAS
+        } else {
+            private
+        }
+    }
+
+    fn internal(&self, address: u64) -> Result<u64> {
+        if self.word == 4 {
+            if address > u32::MAX as u64 {
+                return Err(Invalid);
+            }
+            if address >= IMAGE_END32 {
+                return Ok(address + WIN32_BIAS);
+            }
+        }
+        Ok(address)
+    }
+
+    pub fn stack_base(&self) -> u64 {
+        self.external(STACK_BASE)
+    }
+    pub fn stack_top(&self) -> u64 {
+        self.external(STACK_TOP)
+    }
+
+    pub fn word_value(&self, n: u64) -> u64 {
+        if self.word == 4 {
+            u64::from(n as u32)
+        } else {
+            n
+        }
+    }
+
+    // Indexes map to the same argument even when the first four words
+    // are in registers on Win64. Index zero starts after the return address.
+    pub fn stack_arg(&self, sp: u64, index: u64) -> Result<u64> {
+        let offset = index
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(self.word as u64))
+            .ok_or(Invalid)?;
+        self.number(sp.checked_add(offset).ok_or(Invalid)?, self.word)
+    }
+
+    pub fn import_index(&self, token: u64) -> Option<usize> {
+        let offset = token.checked_sub(self.external(IMPORT_BASE))?;
+        let word = self.word as u64;
+        (offset % word == 0).then_some((offset / word) as usize)
+    }
+
     pub fn virtual_free(&mut self, base: u64) -> bool {
-        self.sparse.release(base)
+        let Ok(internal) = self.internal(base) else {
+            return false;
+        };
+        self.sparse.release(internal)
     }
 
     pub fn virtual_alloc(&mut self, length: u64) -> Result<u64> {
-        self.sparse.reserve(length)
+        let base = self.sparse.reserve(length)?;
+        Ok(self.external(base))
     }
 
     // Only zero-filled, private, non-executable storage. The cumulative
@@ -111,10 +169,11 @@ impl Memory {
         let insertion = self.regions.partition_point(|p| p.base < base);
         self.regions.insert(insertion, r);
         self.heap_next += size;
-        Ok(base)
+        Ok(self.external(base))
     }
     // Never release a program segment, the stack or part of an allocation.
     pub fn release(&mut self, base: u64, length: u64) -> Result<()> {
+        let base = self.internal(base)?;
         if !(HEAP_BASE..STACK_BASE).contains(&base) {
             return Err(Invalid);
         }
@@ -151,6 +210,7 @@ impl Memory {
     // Direct slices require resident bytes. Guest-directed reads use load
     // or console_bytes, which also honor implicit zeroes.
     pub fn read(&self, address: u64, n: usize) -> Result<&[u8]> {
+        let address = self.internal(address)?;
         if address >= STACK_BASE {
             return self.stack.resident(address, n);
         }
@@ -160,10 +220,11 @@ impl Memory {
     // Integer and vector instructions never allocate on a read, even if a
     // value spans two sparse pages.
     pub fn load(&self, address: u64, dst: &mut [u8]) -> Result<()> {
-        if address >= STACK_BASE {
-            self.stack.load(address, dst)
-        } else if (sparse::BASE..HEAP_BASE).contains(&address) {
-            self.sparse.load(address, dst)
+        let internal = self.internal(address)?;
+        if internal >= STACK_BASE {
+            self.stack.load(internal, dst)
+        } else if (sparse::BASE..HEAP_BASE).contains(&internal) {
+            self.sparse.load(internal, dst)
         } else {
             dst.copy_from_slice(self.read(address, dst.len())?);
             Ok(())
@@ -173,8 +234,9 @@ impl Memory {
         if n > 2 * super::MAX_OUTPUT {
             return Err(Error::Limit);
         }
-        if !(sparse::BASE..HEAP_BASE).contains(&address)
-            && (address < STACK_BASE || self.stack.contains(address))
+        let internal = self.internal(address)?;
+        if !(sparse::BASE..HEAP_BASE).contains(&internal)
+            && (internal < STACK_BASE || self.stack.contains(internal))
         {
             return self.read(address, n).map(Cow::Borrowed);
         }
@@ -188,6 +250,7 @@ impl Memory {
     // Read a C byte string without crossing a region. Bounded strncmp
     // may stop before a terminator, all other reads must find one.
     pub fn text(&self, address: u64, max: usize, bounded: bool) -> Result<&[u8]> {
+        let address = self.internal(address)?;
         let bytes = if address >= STACK_BASE {
             self.stack.text_tail(address)?
         } else {
@@ -207,6 +270,7 @@ impl Memory {
     }
 
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        let address = self.internal(address)?;
         if address >= STACK_BASE {
             return self.stack.write(address, bytes);
         }
@@ -234,25 +298,25 @@ impl Memory {
     }
     pub fn push(&mut self, top: &mut u64, n: u64) -> Result<()> {
         let at = top
-            .checked_sub(8)
-            .filter(|v| *v >= STACK_BASE)
+            .checked_sub(self.word as u64)
+            .filter(|v| *v >= self.stack_base())
             .ok_or(Invalid)?;
-        self.store(at, 8, n)?;
+        self.store(at, self.word, n)?;
         *top = at;
         Ok(())
     }
     pub fn pop(&self, top: &mut u64) -> Result<u64> {
-        if *top < STACK_BASE {
+        if *top < self.stack_base() {
             return Err(Invalid);
         }
-        let v = self.number(*top, 8)?;
-        *top += 8;
+        let v = self.number(*top, self.word)?;
+        *top += self.word as u64;
         Ok(v)
     }
     fn append(&mut self, top: &mut u64, bytes: &[u8]) -> Result<u64> {
         let at = top
             .checked_sub(bytes.len() as u64)
-            .filter(|v| *v >= STACK_BASE)
+            .filter(|v| *v >= self.stack_base())
             .ok_or(Invalid)?;
         self.write(at, bytes)?;
         *top = at;
@@ -287,11 +351,11 @@ impl Memory {
         Ok(top)
     }
 
-    /// Emulate the public Win64 process-start stack shape, with shadow
-    /// space and a null return address. No host command line is inherited.
+    /// Return address, plus 32-byte shadow space only on Win64. The
+    /// private argument strings never include the host command line.
     pub fn windows(&mut self, argv: &[String]) -> Result<(u64, u64, u64)> {
         let command = windows_line(argv);
-        let mut top = STACK_TOP;
+        let mut top = self.stack_top();
         self.append(&mut top, &[0])?;
         let narrow = self.append(&mut top, command.as_bytes())?;
         top &= !1;
@@ -301,7 +365,8 @@ impl Memory {
             .flat_map(u16::to_le_bytes)
             .collect::<Vec<_>>();
         let unicode = self.append(&mut top, &wide)?;
-        Ok(((top & !15) - 40, narrow, unicode))
+        let reserved = if self.word == 4 { 4 } else { 40 };
+        Ok(((top & !15) - reserved, narrow, unicode))
     }
 }
 

@@ -99,7 +99,7 @@ impl State {
             if parent != self.root()?.handle || self.child.is_some() {
                 return Err(Invalid);
             }
-            if self.generation >= MAX_TURNS + 1 {
+            if self.generation > MAX_TURNS {
                 return Err(Error::Limit);
             }
             self.generation += 1;
@@ -206,7 +206,6 @@ impl State {
         if self.waiting || (self.result.is_some() && call != PostQuitMessage) {
             return Err(Invalid);
         }
-        let stack = |offset| mem.number(sp.checked_add(offset).ok_or(Error::Address)?, 8);
         let result = match call {
             InitCommonControls => 0,
             // One built-in text class. There is no DLL lookup, filesystem
@@ -222,7 +221,7 @@ impl State {
                 0x5001 // single local BS_SOLID brush
             }
             DialogBoxParamW | CreateDialogParamW => {
-                return self.open(call == CreateDialogParamW, args, stack(40)?);
+                return self.open(call == CreateDialogParamW, args, mem.stack_arg(sp, 4)?);
             }
             GetDlgItem if a == self.root()?.handle && b as i32 > 0 => {
                 self.root()?.handle_for(b as u32).unwrap_or(0)
@@ -276,10 +275,12 @@ impl State {
                 let root = self.root()?;
                 let r = &root.page.controls[root.item(a)?];
                 let mut rect = [0; 16];
-                for (out, n) in
-                    rect.chunks_exact_mut(4)
-                        .zip([r.x, r.y, r.x + r.width, r.y + r.height])
-                {
+                for (out, n) in rect.as_chunks_mut::<4>().0.iter_mut().zip([
+                    r.x,
+                    r.y,
+                    r.x + r.width,
+                    r.y + r.height,
+                ]) {
                     out.copy_from_slice(&u32::from(n).to_le_bytes());
                 }
                 mem.write(b, &rect)?;
@@ -291,7 +292,7 @@ impl State {
                 mem.store(b, 8, p)?;
                 1
             }
-            SetWindowPos if b == 0 && stack(56)? as u32 == 0x15 => {
+            SetWindowPos if b == 0 && mem.stack_arg(sp, 6)? as u32 == 0x15 => {
                 let child = self
                     .child
                     .as_ref()

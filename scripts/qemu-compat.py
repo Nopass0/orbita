@@ -62,7 +62,14 @@ def exercise(qmp, out, root, verifier, *, portrait):
     persisted("linux", b"Hello from Linux\n")
     command("compat run hello.exe > windows; pwd")
     persisted("windows", b"Hello from Windows\r\n")
-    command("cat linux windows")
+    command("compat inspect hello32.exe > report32")
+    report32 = persisted("report32")
+    require(b"PE32 " in report32 and b"x86" in report32 and b"x86-64" not in report32
+            and b"PE32+" not in report32 and b"WriteFile" in report32,
+            "the Win32 review was not decoded independently")
+    command("compat run hello32.exe > windows32; pwd")
+    persisted("windows32", b"Hello from Windows\r\n")
+    command("cat linux windows windows32")
     terminal = capture("transcripts")
     command("compat open hello.exe")
     review = capture("review")
@@ -79,6 +86,7 @@ def exercise(qmp, out, root, verifier, *, portrait):
         gui["wait_for_gui_cycles"](serial, 2)
         command("compat run hello.elf")
         command("compat run hello.exe")
+        command("compat run hello32.exe")
         done = capture("interactive")
         require(difference(start, done, (474, 186, 1280, 851)) > 0.005,
                 "interactive terminal output did not change")

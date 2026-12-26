@@ -286,7 +286,7 @@ impl Console {
                         c.checked_add(path[..offset].encode_utf16().count() as u64 * 2)
                             .ok_or(Error::Address)?
                     };
-                    mem.store(d, 8, last)?;
+                    mem.store(d, mem.word, last)?;
                 }
                 Ok(reply)
             }
