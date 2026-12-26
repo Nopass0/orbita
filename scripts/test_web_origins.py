@@ -41,7 +41,7 @@ class OriginTests(TestCase):
         report = diagnostics(log)
         self.assertNotIn("private", repr(report))
         parts = report["responses"]
-        self.assertEqual(parts["js"], dict(count=2, bytes=1124288, over_512k=1,
+        self.assertEqual(parts["js"], dict(count=2, bytes=1124288, over_512k=1, over_2m=0, over_4m=0,
                                            largest=600000, statuses={"200": 2}))
         self.assertEqual(parts["legacy_js"]["statuses"], {"403": 1})
         self.assertEqual(parts["image"]["statuses"], {"invalid": 1})
@@ -51,6 +51,13 @@ class OriginTests(TestCase):
         self.assertEqual(report["script_cost"]["phases"]["classic"]["worker_ms"], 18.75)
         self.assertEqual(report["script_cost"]["phases"]["ready"]["calls"], 3)
         self.assertEqual(report["errors"], 1)
+
+    def test_large_bodies_distinguish_current_and_legacy_script_limits(self):
+        sizes = [524288, 2097152, 2097153, 4194304, 4194305]
+        log = "".join(f"web-online: done {i} 200 {size} private.test text/javascript\n"
+                      for i, size in enumerate(sizes, 1))
+        js = diagnostics(log)["responses"]["js"]
+        self.assertEqual((js["over_512k"], js["over_2m"], js["over_4m"]), (4, 3, 1))
 
     def test_resource_attribution_is_aggregated_for_the_last_document_only(self):
         page = "web-online: page 100 2 timeout 232 21 1 48 0 46 0 0\n"

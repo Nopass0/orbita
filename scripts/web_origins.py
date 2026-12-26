@@ -51,7 +51,7 @@ def response_counts(calls):
             continue
         group = response_kind(item.get("mime", ""))
         counts = groups.setdefault(group, dict(count=0, bytes=0, largest=0, over_512k=0,
-                                               statuses={}))
+                                               over_2m=0, over_4m=0, statuses={}))
         status = item["status"]
         code = str(status) if 100 <= status <= 599 or status == 0 else "invalid"
         size = item["bytes"]
@@ -59,6 +59,8 @@ def response_counts(calls):
         counts["bytes"] += size
         counts["largest"] = max(size, counts["largest"])
         counts["over_512k"] += int(size > 512 * 1024)
+        counts["over_2m"] += int(size > 2 * 1024 * 1024)
+        counts["over_4m"] += int(size > 4 * 1024 * 1024)
         counts["statuses"][code] = counts["statuses"].get(code, 0) + 1
     return groups
 
