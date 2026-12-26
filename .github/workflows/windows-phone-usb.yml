@@ -6,6 +6,9 @@ on:
     paths:
       - '.github/workflows/windows-phone-usb.yml'
       - 'tools/orbita-phone-usb/**'
+      - 'crates/orbita-handset/src/board.rs'
+      - 'crates/orbita-handset/src/board/**'
+      - 'crates/orbita-handset/src/panel.rs'
       - 'scripts/package-phone-usb.py'
       - 'scripts/test_package_phone_usb.py'
       - 'scripts/phone-usb.cmd'
@@ -31,7 +34,7 @@ jobs:
           toolchain: nightly-2026-12-03
       - name: Test USB discovery, board profiles and package allowlist
         run: |
-          cargo test --locked -p orbita-phone-usb
+          cargo test --locked -p orbita-phone-usb -p orbita-handset
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           py -3 -B scripts/test_package_phone_usb.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

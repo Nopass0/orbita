@@ -7,6 +7,7 @@ authors.workspace = true
 description = "Assess Android handsets over USB and verify device-specific RAM boot profiles"
 
 [dependencies]
+orbita-handset = { path = "../../crates/orbita-handset" }
 p256 = { version = "0.13.2", default-features = false, features = ["ecdsa", "pkcs8"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

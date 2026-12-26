@@ -1,6 +1,9 @@
 use super::{board::*, calendar::utc, panel::*};
 use std::{vec, vec::Vec};
 
+#[path = "board/sdm845/tests.rs"]
+mod sdm845_tests;
+
 struct Tree {
     data: Vec<u8>,
     strings: Vec<u8>,

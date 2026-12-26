@@ -4,6 +4,7 @@
 mod boot;
 mod cli;
 mod discover;
+mod dtb;
 mod ports;
 mod profile;
 mod report;
@@ -55,6 +56,10 @@ fn run() -> Result<()> {
         println!("{}", cli::HELP);
         return Ok(());
     };
+    if args.mode == Mode::InspectDtb {
+        let path = args.dtb.as_deref().ok_or(Error("Укажите --dtb BOARD.dtb."))?;
+        return dtb::inspect(path, args.json.as_deref());
+    }
     if args.mode == Mode::Usb {
         let simulation = args.simulation.is_some();
         let ports = if simulation {

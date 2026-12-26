@@ -2431,6 +2431,7 @@ dependencies = [
 name = "orbita-phone-usb"
 version = "0.1.0"
 dependencies = [
+ "orbita-handset",
  "p256",
  "serde",
  "serde_json",

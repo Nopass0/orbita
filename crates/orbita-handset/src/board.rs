@@ -4,6 +4,11 @@
 
 use core::ops::Range;
 
+// Separate, read-only physical board assessment. The virtual board
+// contract below intentionally remains exclusive to QEMU virt.
+#[path = "board/sdm845.rs"]
+pub mod sdm845;
+
 /// Base of RAM on the reference machine.
 pub const RAM: usize = 0x4000_0000;
 /// The early identity map covers at most the first GiB of RAM.

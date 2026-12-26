@@ -9,12 +9,14 @@ pub(crate) const HELP: &str = r#"Orbita Phone USB
   orbita-phone-usb usb [--json REPORT.json] [--html REPORT.html] [--mock multiple]
   orbita-phone-usb scan [--platform-tools DIR] [--json REPORT.json] [--html REPORT.html]
   orbita-phone-usb scan --mock android|loader|locked|fastbootd|multiple|absent [--html REPORT.html]
+  orbita-phone-usb inspect-dtb --dtb BOARD.dtb [--json REPORT.json]
   orbita-phone-usb verify --profile BOARD.json --signature BOARD.sig --key PUBLISHER.der --pin SHA256 --image boot.img
   orbita-phone-usb check  <как verify> [--platform-tools DIR] [--json REPORT.json] [--html REPORT.html]
   orbita-phone-usb boot   <как verify> [--platform-tools DIR]
 
 usb    Пассивная проверка USB без Android SDK и без авторизации на телефоне.
 scan   Только диагностика по USB через официальные Android SDK Platform-Tools.
+inspect-dtb  Проверка описания платы OnePlus 6 без телефона. Не даёт права загрузки.
 verify Локальная проверка подписанного профиля и образа ARM64 без USB.
 check  Дополнительно сверяет плату, версию загрузчика и режим Fastboot.
 boot   Только для проверенной платы. Нужно отдельное согласие в терминале.
@@ -28,6 +30,7 @@ boot   Только для проверенной платы. Нужно отд�
 pub(crate) enum Mode {
     Usb,
     Scan,
+    InspectDtb,
     Verify,
     Check,
     Boot,
@@ -40,6 +43,7 @@ pub(crate) struct Args {
     pub(crate) html: Option<PathBuf>,
     pub(crate) simulation: Option<Mock>,
     pub(crate) input: Option<Inputs>,
+    pub(crate) dtb: Option<PathBuf>,
 }
 
 const INVALID: Error = Error("Проверьте аргументы. Справка доступна по --help.");
@@ -69,6 +73,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<A
         Some(Some("usb")) => Mode::Usb,
         Some(Some("scan")) => Mode::Scan,
         Some(Some("check")) => Mode::Check,
+        Some(Some("inspect-dtb")) => Mode::InspectDtb,
         Some(Some("verify")) => Mode::Verify,
         Some(Some("boot")) => Mode::Boot,
         _ => return Err(INVALID),
@@ -80,6 +85,7 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<A
         html: None,
         simulation: None,
         input: None,
+        dtb: None,
     };
     let (mut profile, mut signature, mut image, mut key, mut pin) = (None, None, None, None, None);
     let signed = matches!(mode, Mode::Verify | Mode::Check | Mode::Boot);
@@ -98,10 +104,11 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<A
             "--mock" if mode == Mode::Usb && value == "multiple" => {
                 set(&mut args.simulation, Mock::Multiple)?
             }
-            "--platform-tools" if !matches!(mode, Mode::Verify | Mode::Usb) => {
+            "--dtb" if mode == Mode::InspectDtb => set(&mut args.dtb, PathBuf::from(value))?,
+            "--platform-tools" if matches!(mode, Mode::Scan | Mode::Check | Mode::Boot) => {
                 set(&mut args.tools, PathBuf::from(value))?
             }
-            "--json" if reports => set(&mut args.json, output(&value, "json")?)?,
+            "--json" if reports || mode == Mode::InspectDtb => set(&mut args.json, output(&value, "json")?)?,
             "--html" if reports => set(&mut args.html, output(&value, "html")?)?,
             "--profile" if signed => set(&mut profile, PathBuf::from(value))?,
             "--signature" if signed => set(&mut signature, PathBuf::from(value))?,
@@ -112,6 +119,9 @@ pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Option<A
         }
     }
     if args.simulation.is_some() && args.tools.is_some() {
+        return Err(INVALID);
+    }
+    if mode == Mode::InspectDtb && args.dtb.is_none() {
         return Err(INVALID);
     }
     if signed {

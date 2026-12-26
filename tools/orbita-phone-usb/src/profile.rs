@@ -150,7 +150,7 @@ fn digest(s: &str) -> bool {
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
-fn file(path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn file(path: &Path, limit: usize) -> Result<Vec<u8>> {
     let err = Error("Нужен обычный файл подходящего размера, без символических ссылок.");
     let meta = fs::symlink_metadata(path).map_err(|_| err)?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > limit as u64 {

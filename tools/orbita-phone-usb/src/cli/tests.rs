@@ -30,17 +30,14 @@ fn diagnostic_mode_never_becomes_an_action() {
     assert!(parse(Vec::<OsString>::new()).unwrap().is_none());
     assert!(parse(["--help".into()]).unwrap().is_none());
     assert_eq!(
-        args("scan --json report.json --html phone.html")
-            .unwrap()
-            .mode,
+        args("scan --json report.json --html phone.html").unwrap().mode,
         Mode::Scan
     );
 }
 
 #[test]
 fn signed_kit_arguments_are_complete_and_distinct() {
-    let flags =
-        "--profile board.json --signature board.sig --key owner.der --pin abc --image boot.img";
+    let flags = "--profile board.json --signature board.sig --key owner.der --pin abc --image boot.img";
     for mode in ["verify", "check", "boot"] {
         let command = format!("{mode} {flags}");
         let parsed = args(&command).unwrap();
@@ -67,5 +64,25 @@ fn usb_only_mode_cannot_receive_an_sdk_or_a_boot_package() {
         "usb --key issuer",
     ] {
         assert!(args(command).is_err());
+    }
+}
+
+#[test]
+fn inspecting_the_tree_is_an_independent_offline_operation() {
+    let parsed = args("inspect-dtb --dtb abc.dtb --json board.json").unwrap();
+    assert_eq!(parsed.mode, Mode::InspectDtb);
+    assert!(parsed.tools.is_none() && parsed.input.is_none() && parsed.simulation.is_none());
+    for bad in [
+        "inspect-dtb",
+        "inspect-dtb --dtb a --dtb b",
+        "inspect-dtb --dtb x --mock loader",
+        "inspect-dtb --dtb x --profile board.json",
+        "inspect-dtb --dtb x --platform-tools tools",
+        "inspect-dtb --dtb x --image android.img",
+        "inspect-dtb --dtb x --json current.html",
+        "scan --dtb x",
+        "boot --dtb x",
+    ] {
+        assert!(args(bad).is_err(), "{bad}");
     }
 }
