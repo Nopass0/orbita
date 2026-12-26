@@ -80,6 +80,7 @@ impl Layout {
     fn index_bands(&mut self) {
         const GROUP: usize = 24;
         self.bands.clear();
+        self.bands.reserve(self.boxes.len().div_ceil(GROUP));
         for first in (0..self.boxes.len()).step_by(GROUP) {
             let mut top = f32::INFINITY;
             let mut bottom = f32::NEG_INFINITY;
@@ -137,6 +138,26 @@ impl Layout {
     pub fn changed(&self, width: f32, zoom: u16) -> bool {
         self.width != width || self.zoom != zoom
     }
+    /// A new layout of the same visible document can reuse the output
+    /// buffers. Navigation and cold tabs still release them. Also release
+    /// a large buffer when a dynamic stylesheet hides most of the page.
+    pub fn invalidate(&mut self, doc: &Document) {
+        if self.boxes.capacity() > (doc.boxes.len() * 4).max(128)
+            || self.fragments.capacity() > (doc.spans.len() * 8).max(256)
+        {
+            *self = Self::default();
+            return;
+        }
+        self.width = 0.;
+        self.zoom = 0;
+        self.height = 0.;
+        self.effects = false;
+        self.boxes.clear();
+        self.fragments.clear();
+        self.order.clear();
+        self.bands.clear();
+    }
+
     pub fn reflow(
         &mut self,
         doc: &Document,
@@ -568,6 +589,28 @@ mod tests {
             .position(|e| d.tree.nodes[e.node].get("id") == id)
             .unwrap();
         l.boxes[i].bounds
+    }
+
+    #[test]
+    fn repeated_reflow_reuses_buffers_without_stale_geometry_and_resets_on_shrink() {
+        let html = alloc::format!("<main>{}</main>", "<p>Ferry</p>".repeat(300));
+        let d = Document::html(&html, true).unwrap();
+        let mut layout = Layout::default();
+        let mut fonts = Fonts::new();
+        layout.reflow(&d, &mut fonts, 390., 100).unwrap();
+        let saved = (layout.boxes.as_ptr(), layout.fragments.as_ptr());
+        let counts = (layout.boxes.len(), layout.fragments.len());
+        assert!(!layout.changed(390., 100));
+        layout.invalidate(&d);
+        assert!(layout.changed(390., 100));
+        assert!(layout.boxes.is_empty() && layout.fragments.is_empty());
+        assert!(layout.order.is_empty() && layout.bands.is_empty());
+        layout.reflow(&d, &mut fonts, 390., 100).unwrap();
+        assert_eq!(counts, (layout.boxes.len(), layout.fragments.len()));
+        assert_eq!(saved, (layout.boxes.as_ptr(), layout.fragments.as_ptr()));
+        layout.invalidate(&Document::html("<p>Dock</p>", true).unwrap());
+        assert_eq!(layout.boxes.capacity(), 0);
+        assert_eq!(layout.fragments.capacity(), 0);
     }
 
     #[test]

@@ -45,7 +45,10 @@ pub(super) fn reflow(
     if doc.boxes.is_empty() {
         return Ok(0.);
     }
-    let mut engine = TaffyTree::<(usize, usize)>::new();
+    // Every retained box maps to one temporary node. Out-of-flow
+    // viewport children may need one extra synthetic root. Avoid growing
+    // and copying the layout engine's style and cache slabs repeatedly.
+    let mut engine = TaffyTree::<(usize, usize)>::with_capacity(doc.boxes.len() + 1);
     engine.disable_rounding();
     let mut nodes = Vec::with_capacity(doc.boxes.len());
     let mut lines = Lines::new(&doc.spans, fonts)?;
@@ -139,6 +142,7 @@ pub(super) fn reflow(
         return Err(Problem::Limit);
     }
     output.reserve(nodes.len());
+    fragments.reserve(doc.spans.len());
     let mut max_height = 0_f32;
     for (i, id) in nodes.into_iter().enumerate() {
         let l = engine.layout(id).map_err(|_| Problem::Limit)?;

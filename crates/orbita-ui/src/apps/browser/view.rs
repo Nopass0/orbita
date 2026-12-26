@@ -500,7 +500,7 @@ impl Tab {
             view,
         );
         match self.document.prepare(view) {
-            Ok(true) => self.layout = super::Layout::default(),
+            Ok(true) => self.layout.invalidate(&self.document),
             Ok(false) => {}
             Err(problem) => {
                 self.problem = Some(problem);
