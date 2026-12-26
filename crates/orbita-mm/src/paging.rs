@@ -252,6 +252,56 @@ impl PageTableMapper {
         Ok(())
     }
 
+    /// Remove user access from a reservation while keeping the supervisor
+    /// translation available. Only present user 4 KiB leaves are eligible.
+    /// The caller owns a stopped root and must invalidate stale translations.
+    pub fn hide_user_pages(&self, mem: &mut dyn FrameMemory, start: Virt, len: u64) -> Option<()> {
+        self.restrict_leaves(mem, start, len, |flags| flags & !USER)
+    }
+
+    /// Enforce non-executable user data after applying the final write
+    /// protection. The owner must enable EFER.NXE before using these pages
+    /// and invalidate stale translations before resuming the process.
+    pub fn deny_execute(&self, mem: &mut dyn FrameMemory, start: Virt, len: u64) -> Option<()> {
+        self.restrict_leaves(mem, start, len, |flags| flags | NO_EXEC)
+    }
+
+    fn restrict_leaves(
+        &self, mem: &mut dyn FrameMemory, start: Virt, len: u64, change: fn(u64) -> u64,
+    ) -> Option<()> {
+        let end = start.0.checked_add(len)?;
+        if len == 0 || (start.0 | len) & (PAGE_SIZE as u64 - 1) != 0 || end > 1 << 47 {
+            return None;
+        }
+        let pages = (start.0..end).step_by(PAGE_SIZE);
+        let table = |memory: &dyn FrameMemory, va| {
+            let mut frame = self.pml4_frame;
+            for level in 0..3 {
+                let entry = memory.frame(frame)?[index_at(va, level)];
+                if entry & (PRESENT | USER | HUGE) != PRESENT | USER {
+                    return None;
+                }
+                frame = entry & ADDR_MASK;
+            }
+            Some(frame)
+        };
+        // Validate the entire range before changing even its first page.
+        for at in pages.clone() {
+            let va = Virt(at);
+            let leaf = mem.frame(table(mem, va)?)?[index_at(va, 3)];
+            if leaf & (PRESENT | USER) != PRESENT | USER {
+                return None;
+            }
+        }
+        for at in pages {
+            let va = Virt(at);
+            let pt = table(mem, va)?;
+            let slot = &mut mem.frame_mut(pt)?[index_at(va, 3)];
+            *slot = change(*slot);
+        }
+        Some(())
+    }
+
     /// Translate `virt` to its physical frame base + entry flags.
     pub fn translate(&self, mem: &dyn FrameMemory, virt: Virt) -> Option<(Phys, u64)> {
         let mut frame = self.pml4_frame;
@@ -425,6 +475,48 @@ mod tests {
             mapper.map_page(&mut mem, Virt(va), Phys(va), WRITABLE | USER | NO_EXEC).unwrap();
         }
         (mem, cow::CowRegion::new(layout).unwrap(), root)
+    }
+
+    #[test]
+    fn foreign_root_hides_the_sdk_window_until_root_release() {
+        let (mut mem, mut cow, root) = cow_fixture(12);
+        let mapper = PageTableMapper::new(root);
+        let start = 0x1000_0000;
+        let page = PAGE_SIZE as u64;
+        let flags = |m: &RamFrames, at| mapper.translate(m, Virt(at)).unwrap().1;
+        assert!(mapper.hide_user_pages(&mut mem, Virt(start), PAGE_SIZE_2M + page).is_none());
+        assert_ne!(flags(&mem, start) & USER, 0);
+        mapper.hide_user_pages(&mut mem, Virt(start), PAGE_SIZE_2M).unwrap();
+        for at in [start, start + PAGE_SIZE_2M - page] {
+            assert_eq!(flags(&mem, at) & (PRESENT | USER | WRITABLE), PRESENT | WRITABLE);
+            assert_eq!(mapper.translate(&mem, Virt(at)).unwrap().0, Phys(at));
+        }
+        assert!(mapper.deny_execute(&mut mem, Virt(start), page).is_none());
+        cow.release(&mut mem, root, |_| panic!());
+        assert_ne!(flags(&mem, start) & USER, 0);
+    }
+
+    #[test]
+    fn nx_preserves_data_and_neighbors_and_rejects_large_or_missing_pages() {
+        let mut mem = RamFrames::new(12);
+        let root = mem.alloc_frame().unwrap();
+        let mut mapper = PageTableMapper::new(root);
+        let p = PAGE_SIZE as u64;
+        for i in 1..=3 {
+            mapper.map_page(&mut mem, Virt(i * p), Phys(i * p), USER | WRITABLE).unwrap();
+        }
+        mapper.map_2mib(&mut mem, Virt(PAGE_SIZE_2M), Phys(PAGE_SIZE_2M), USER).unwrap();
+        for (addr, len) in [(0,p), (p,0), (p+1,p), (p,p+1), (p,4*p), (PAGE_SIZE_2M,p),
+            ((1 << 47) + p,p), (u64::MAX - p + 1,p)] {
+            assert!(mapper.deny_execute(&mut mem, Virt(addr), len).is_none());
+        }
+        mapper.deny_execute(&mut mem, Virt(p), 2*p).unwrap();
+        for i in 1..=3 {
+            let (phys, flags) = mapper.translate(&mem, Virt(i * p)).unwrap();
+            assert_eq!(phys, Phys(i * p));
+            assert_eq!(flags & (USER | WRITABLE), USER | WRITABLE);
+            assert_eq!(flags & NO_EXEC != 0, i < 3);
+        }
     }
 
     #[test]
