@@ -96,7 +96,7 @@ pub(super) fn command(
                     info.size, info.mapped, info.regions
                 ),
                 format!("interface {}", info.interface),
-                String::from(if info.imports.contains(&"MessageBoxW") {
+                String::from(if info.requires_window() {
                     "requires compat open, signature unverified, no files or network"
                 } else {
                     "console, signature unverified, no implicit files or network"

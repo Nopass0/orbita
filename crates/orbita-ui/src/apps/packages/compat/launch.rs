@@ -194,7 +194,7 @@ impl Reviewed {
                 arguments,
             } => {
                 let task = task.with_arguments(arguments.values()?).ok()?;
-                if info.imports.contains(&"MessageBoxW") {
+                if info.requires_window() {
                     let task = task.with_window().ok()?;
                     Worker::Binary(Execution::new(task.clone()), Some(task))
                 } else {
@@ -240,7 +240,10 @@ impl Panel {
             return Some(Self::Failed(Fault::Binary(e)));
         }
         Some(Self::Running(Invocation {
-            work: Worker::Binary(Execution::new(prompt.task.clone()), None),
+            work: Worker::Binary(
+                Execution::new(prompt.task.clone()),
+                prompt.message.form.is_some().then(|| prompt.task.clone()),
+            ),
             name: String::from(prompt.task.name()),
             format: prompt.format,
             review: prompt.review.take(),

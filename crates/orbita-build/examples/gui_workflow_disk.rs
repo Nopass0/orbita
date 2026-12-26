@@ -145,6 +145,7 @@ fn main() {
             || action.starts_with("seed-gunzip=")
             || action.starts_with("seed-w64=")
             || action.starts_with("seed-launcher=")
+            || action.starts_with("seed-wizard=")
             || action.starts_with("seed-project=")
             || action.starts_with("seed-config=")
             || action.starts_with("seed-xxd=") => {
@@ -155,6 +156,8 @@ fn main() {
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
             let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
                 &[("echo.elf", b"\x7fELF"), ("echo.exe", b"MZ")]
+            } else if kind == "seed-wizard" {
+                &[("nsis.exe", b"MZ")]
             } else if kind == "seed-launcher" {
                 &[("w64devkit.exe", b"MZ")]
             } else if kind == "seed-project" {

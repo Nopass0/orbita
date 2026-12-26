@@ -2,10 +2,12 @@
 """Exercise a real PE32+ USER32 prompt and both return paths inside Orbita.
 
 Use tests/examples/window.rs by default, or the verified upstream
-W64DevKit launcher in --launcher mode. No host program runs guest code.
+W64DevKit launcher in --launcher mode, or the verified NSIS GUI preview in
+--wizard mode. No host program runs guest code.
 """
 from hashlib import sha256
 from pathlib import Path
+import re
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -38,6 +40,20 @@ def button_row(frame, bounds):
 LAUNCHER = "056290d0b3959dd7e3240f8524f18b5a530afca21ee75cd9d411c01fbceac0e2"
 
 
+WIZARD = "d21ac1c99bd12192a3866c35d1599f075732b36a6fb0b53115fab82e6131f53b"
+
+
+def prepare_wizard(source, work):
+    if source.is_symlink() or not source.is_file() or source.stat().st_size != 7168:
+        raise ValueError("expected the verified NSIS UI preview build")
+    with source.open("rb") as stream:
+        data = stream.read(7169)
+    if len(data) != 7168 or sha256(data).hexdigest() != WIZARD:
+        raise ValueError("unexpected NSIS preview build, check compiler and source revisions")
+    (work / "nsis.exe").write_bytes(data)
+    print("Verified NSIS preview", WIZARD, flush=True)
+
+
 def prepare_launcher(source, work):
     if source.is_symlink() or not source.is_file() or source.stat().st_size != 39056:
         raise ValueError("expected w64devkit.exe from W64DevKit x64 2.12.1")
@@ -62,7 +78,12 @@ def recognize(frame, area):
     return " ".join(text.lower().split())
 
 
-def exercise(qmp, out, root, verifier, *, launcher=False):
+def check_page(text, expected):
+    require("nsis" in text and "testing" in text, "missing application title")
+    require(re.search(rf"\b{expected}\b", text), "missing active RT_DIALOG identifier")
+
+
+def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "window")
     gui["wait_ready"](serial, "software", 120)
@@ -95,6 +116,38 @@ def exercise(qmp, out, root, verifier, *, launcher=False):
 
     marker = "compat offloaded to AP worker"
     area = (675, 379, 1215, 724)
+    if wizard:
+        command("compat inspect nsis.exe > report")
+        report = persisted("report")
+        require(all(item in report for item in (
+            b"USER32", b"DialogBoxParamW", b"CreateDialogParamW", b"SetWindowTextW",
+            b"requires compat open")), "unexpected dialog imports")
+        command("compat open nsis.exe")
+        review = capture("wizard-review")
+        require(marker not in serial.read_text(errors="replace"), "premature execution")
+        touch(qmp, 1024, 755)
+        previous = review
+        positions = {"next": 1096, "back": 932, "cancel": 766}
+        route = ((102, "next"), (104, "next"), (103, "back"), (104, "next"),
+                 (103, "next"), (106, "next"), (107, "cancel"))
+        for i, (page, action) in enumerate(route):
+            frame = capture(f"wizard-{i + 1}-{page}")
+            require(marker in serial.read_text(errors="replace"), "no interpreter worker")
+            text = recognize(frame, (680, 404, 1185, 515))
+            print("Dialog", page, text, "->", action, flush=True)
+            check_page(text, page)
+            require(changed(previous, frame, (677, 492, 1178, 661)) > 0.013, "unchanged body")
+            y = button_row(frame, (1060, 629, 1145, 766))
+            touch(qmp, positions[action], y)
+            previous = frame
+        result = capture("wizard-result")
+        status = recognize(result, (1130, 381, 1230, 443))
+        print("NSIS preview result:", status, flush=True)
+        require(re.search(r"\b0\b", status) and re.search(r"\b662\b", status),
+                "unexpected preview result or execution count")
+        verify_guest(serial)
+        print("NSIS_WIN32_DIALOG_PASS", flush=True)
+        return
     if launcher:
         command("compat inspect w64devkit.exe > report")
         report = persisted("report")
@@ -148,9 +201,17 @@ def verify_guest(serial):
 
 if __name__ == "__main__":
     parser = arguments(__doc__)
-    parser.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
+    profile = parser.add_mutually_exclusive_group()
+    profile.add_argument("--wizard", type=Path, help="NSIS preview PE from build-compat-nsis.py")
+    profile.add_argument("--launcher", type=Path, help="verified upstream w64devkit.exe, requires tesseract-ocr-eng")
     args = parser.parse_args()
-    if args.launcher:
+    if args.wizard:
+        with TemporaryDirectory(prefix="orbita-nsis-") as temp:
+            work = Path(temp)
+            prepare_wizard(args.wizard, work)
+            run(args, lambda *a: exercise(*a, wizard=True),
+                cpus=2, seed="seed-wizard=" + str(work.resolve()))
+    elif args.launcher:
         with TemporaryDirectory(prefix="orbita-win32-") as temp:
             work = Path(temp)
             prepare_launcher(args.launcher, work)

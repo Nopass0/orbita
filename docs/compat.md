@@ -113,7 +113,7 @@ flowchart TD
   Job -->|Скрипт или одно ядро| Inline[Сокращённый лимит]
   Worker --> CPU[Интерпретатор x86-64]
   Inline --> CPU
-  CPU -->|Один MessageBoxW после подтверждения| Dialog[Окно в приложении Орбиты]
+  CPU -->|Диалог после подтверждения| Dialog[Окно в приложении Орбиты]
   Dialog -->|OK или Отмена| CPU
   Dialog -->|Закрытие окна| End
   CPU -->|Завершение| Output[Вывод и код возврата]
@@ -196,6 +196,7 @@ Windows GUI. Импорт функций возможен только по им
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameW`, `SetCurrentDirectoryW`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
 | `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
 | `USER32.dll` | `MessageBoxW` для файлов GUI и CUI после подтверждения в карточке |
+| `USER32.dll`, `GDI32.dll`, `COMCTL32.dll`, `KERNEL32.dll` | [Профиль `DialogBoxParamW` с дочерним шаблоном](#диалог-windows-из-ресурса-программы) для GUI |
 | `SHELL32.dll` | `CommandLineToArgvW` только для неизменённой командной строки, возвращённой `GetCommandLineW` |
 | `MSVCRT.dll` | `__getmainargs` без масок путей, `__iob_func`, `exit`, `fclose`, `fflush`, `ferror`, `fputs`, `fputc`, `putchar`, `strlen`, `strcmp`, `strncmp`, ограниченные `fprintf`, `vfprintf`, `perror` |
 
@@ -305,6 +306,99 @@ Windows к нему не подключается. `GetConsoleMode` для ви�
 Этот профиль ограничен одним сообщением. Произвольные окна, цикл
 событий Win32, GDI, ввод паролей и системные запросы разрешений
 недоступны.
+
+### Диалог Windows из ресурса программы
+
+Отдельный профиль PE32+ GUI поддерживает `DialogBoxParamW` с числовым
+идентификатором `RT_DIALOG` в неизменяемой секции приложения и
+`ExitProcess`. Он не совмещается с `MessageBoxW`, CRT, доступом к файлам
+или стандартным вводом. Содержимое окна готовит сама программа внутри
+[интерпретатора](../crates/orbita-compat/src/cpu/window.rs).
+После явного запуска обработчики `WM_INITDIALOG` и `WM_COMMAND` выполняются
+теми же проверяемыми командами x86-64. Их адреса должны принадлежать
+исполняемой секции этой задачи. Они не становятся указателями хоста.
+
+```mermaid
+flowchart LR
+  Review[Подтверждение] --> App[PE32+]
+  App --> Modal[DialogBoxParamW]
+  Modal --> Proc[Обработчик в PE]
+  Proc -->|Создание и подписи| Form[Снимок диалога]
+  Form --> Wait[Ожидание без рабочего ядра]
+  Wait -->|Проверенный номер шага и кнопки| Cmd[WM_COMMAND]
+  Cmd --> Proc
+  Proc -->|EndDialog| App
+  Wait -->|Закрытие| Drop[Освобождение задачи]
+```
+
+Профиль ограничен одним корневым окном, одной дочерней страницей,
+тремя вложенными вызовами и 24 показами за запуск. Каждое нажатие
+продолжает прежнее состояние с остатком общего бюджета. Кнопки с ID
+1, 2 и 3 доступны по текущим подписям гостя, если они видимы и разрешены.
+Устаревший ответ отклоняется. Для смены страницы используются оригинальные
+обработчики и `CreateDialogParamW`, `DestroyWindow`. Внутреннее сообщение
+`SendMessageW` ограничено командой текущему окну. Доступны `GetDlgItem`,
+`SetWindowTextW`, `ShowWindow`, `GetWindowRect`, `ScreenToClient`,
+`SetWindowPos` в логических координатах диалога, `EndDialog` и
+`PostQuitMessage(0)` после завершения. На другое окно воздействовать нельзя.
+
+[Чтение ресурсов](../crates/orbita-compat/src/wizard/resource.rs)
+принимает до 16 шаблонов `DIALOG` или `DIALOGEX`, по одному языку на
+шаблон, до 32 элементов на страницу и 96 на всё приложение. На экране
+показаны видимые элементы дочернего шаблона в исходных пропорциях,
+с локальным оформлением и перечнем классов при достаточной ширине.
+Поля, деревья и полосы прогресса в этой области служат для предпросмотра
+и не принимают ввод. Управление доступно через корневые кнопки.
+`InitCommonControls` и `CreateBrushIndirect` ограничены регистрацией
+внутренних классов и частной сплошной кистью. `LoadLibraryW` распознаёт
+только встроенное имя `RichEd32.dll`. Библиотека с диска не загружается,
+выполнение кода DLL и разрешение произвольных символов отсутствуют.
+
+В [разметке](../assets/apps/packages/v1/layout.html) панель
+`compat-wizard` позволяет переставлять обязательные позиции `cancel`,
+`back` и `next`. При отсутствии этой панели в прежнем оформлении
+используется штатный порядок. [Стиль](../assets/apps/packages/v1/style.css)
+задаёт ширину `--wizard-width` от 320 до 720 px, высоту области
+`--wizard-preview-height` от 100 до 320 px и ширину списка классов
+`--wizard-legend-width` от 108 до 200 px. Настройки переходов и режим
+уменьшенного движения применяются и здесь.
+
+### Проверка на программе NSIS
+
+[Оригинальная утилита предпросмотра](https://github.com/NSIS-Dev/NSIS/blob/a96303eae3115221471bb127fa916a13d8bf9ecd/Contrib/UIs/ui.c)
+открывает пять дочерних окон, обрабатывает переходы и завершает работу
+по кнопке Cancel. Она не устанавливает программы. В [сборочном
+скрипте](../scripts/build-compat-nsis.py) зафиксированы SHA-256 исходных
+файлов `ui.c`, `default.rc`, `resource.h` и `Platform.h`. Они компилируются
+без правок. Вместо среды выполнения MSVCRT подключена отдельная
+[точка входа Rust](../scripts/fixtures/nsis_start.rs), вызывающая
+`WinMain` и `ExitProcess`. Бинарные файлы NSIS в репозиторий не входят.
+
+```sh
+git clone --no-checkout https://github.com/NSIS-Dev/NSIS.git target/nsis-src
+git -C target/nsis-src checkout --detach a96303eae3115221471bb127fa916a13d8bf9ecd
+rustup target add x86_64-pc-windows-msvc
+python3 scripts/build-compat-nsis.py --source target/nsis-src \
+  --out target/nsis-preview.data
+cargo build --release --locked -p orbita-build --example gui_workflow_disk
+python3 scripts/qemu-compat-window.py --efi "$DESKTOP_EFI" \
+  --wizard target/nsis-preview.data --out target/compat-nsis
+```
+
+На Linux использованы GCC MinGW-w64 для x86-64 с POSIX-потоками
+14.2.0, заголовки MinGW-w64 12.0.0 и windres 2.44 из Debian trixie.
+Пути к компилятору и windres можно указать через `--cc` и `--windres`.
+Проверка окон использует Tesseract с моделью `eng`. Для воспроизводимости
+сверяются 7168 байт и SHA-256
+`d21ac1c99bd12192a3866c35d1599f075732b36a6fb0b53115fab82e6131f53b`.
+Другая сборка может дать другие байты и будет отклонена этим сценарием.
+
+26 декабря 2026 года в отдельной UEFI-проверке под QEMU TCG вход
+без интерактивной карточки закончился `WindowRequired`. После
+подтверждения программа создала страницы 102, 104, 103, 104, 103, 106
+и 107. В середине выполнен переход назад. На Cancel получены код 0
+и 662 шага. Готовый `default.exe` из W64DevKit 2.12.1 с дополнительными
+требованиями к загрузке по-прежнему отклоняется с `Subsystem`.
 
 ## Воспроизводимая проверка
 

@@ -26,6 +26,31 @@ class WindowFixture(unittest.TestCase):
                 window["prepare_launcher"](link, root)
             self.assertFalse((root / "w64devkit.exe").exists())
 
+    def test_wizard_requires_verified_sources_and_guest_bytes(self):
+        fixture = runpy.run_path(str(HERE / "build-compat-nsis.py"))
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / "sample"
+            out = root / "checked"
+            for n in (7167, 7168, 7169):
+                source.write_bytes(b"MZ" + bytes(n - 2))
+                with self.assertRaises(ValueError):
+                    window["prepare_wizard"](source, root)
+            self.assertFalse((root / "nsis.exe").exists())
+            ui = root / "Contrib/UIs/ui.c"
+            ui.parent.mkdir(parents=True)
+            for data in (b"unverified", bytes(32769)):
+                ui.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    fixture["source_files"](root, out)
+            self.assertFalse(out.exists())
+
+    def test_wizard_page_marker_requires_exact_page_and_real_caption(self):
+        window["check_page"]("nsis user interface - testing page 102", 102)
+        for text in ("nsis 102", "testing 102", "nsis testing 1020", "nsis testing 104"):
+            with self.assertRaises(RuntimeError):
+                window["check_page"](text, 102)
+
     def test_button_row_requires_a_single_bounded_highlight(self):
         def locate(y_ranges):
             frame = bytearray(192 * 160 * 3)

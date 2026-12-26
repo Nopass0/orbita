@@ -16,6 +16,8 @@ pub struct Message {
     pub icon: DialogIcon,
     /// Whether the caller requested an additional Cancel button.
     pub can_cancel: bool,
+    /// An active resource-backed dialog, distinct from MessageBoxW.
+    pub form: Option<crate::wizard::Form>,
 }
 
 /// The standard message category requested by the application.
@@ -40,6 +42,13 @@ pub enum DialogAnswer {
     Ok,
     /// IDCANCEL, only for MB_OKCANCEL.
     Cancel,
+    /// WM_COMMAND for an offered root dialog button in this exact turn.
+    Command {
+        /// Current snapshot sequence.
+        turn: u16,
+        /// Visible, enabled button identifier.
+        id: u16,
+    },
 }
 
 impl Message {
@@ -63,11 +72,28 @@ impl Message {
             title: wide(mem, title, 64, 1, "Windows")?,
             text: wide(mem, body, 256, 4, "")?,
             can_cancel: flags & 1 != 0,
+            form: None,
         })
     }
 }
 
-fn wide(mem: &Memory, base: u64, limit: usize, lines_max: usize, fallback: &str) -> Result<String> {
+pub(super) fn plain_line(text: &str) -> bool {
+    plain(text)
+        && !text.chars().any(|c| {
+            matches!(
+                c,
+                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{feff}'
+            )
+        })
+}
+
+pub(super) fn wide(
+    mem: &Memory,
+    base: u64,
+    limit: usize,
+    lines_max: usize,
+    fallback: &str,
+) -> Result<String> {
     if base == 0 {
         return Ok(String::from(fallback));
     }
@@ -79,15 +105,7 @@ fn wide(mem: &Memory, base: u64, limit: usize, lines_max: usize, fallback: &str)
             let text = String::from_utf16(&units).map_err(|_| Error::Output)?;
             let text = text.replace("\r\n", "\n");
             let lines = text.split('\n');
-            if lines.clone().count() > lines_max
-                || !lines.into_iter().all(plain)
-                || text.chars().any(|c| {
-                    matches!(
-                        c,
-                        '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}' | '\u{2029}' | '\u{feff}'
-                    )
-                })
-            {
+            if lines.clone().count() > lines_max || !lines.into_iter().all(plain_line) {
                 return Err(Error::Output);
             }
             return Ok(text);
@@ -132,7 +150,9 @@ impl Bridge {
     pub(super) fn suspend(&self, message: Message, frame: Frame) -> Result<()> {
         let frame = Box::new(frame);
         let mut phase = self.0.lock();
-        if !matches!(*phase, Phase::Running) {
+        if !matches!(*phase, Phase::Running)
+            && !(message.form.is_some() && matches!(*phase, Phase::Resumed))
+        {
             return Err(Error::Service);
         }
         *phase = Phase::Waiting(message, frame);
@@ -141,7 +161,7 @@ impl Bridge {
 }
 
 impl Task {
-    /// Bind a new reviewed Windows application to a single native dialog.
+    /// Bind a reviewed Windows invocation to its local native dialog.
     /// Only the window owner may initiate this invocation. CLI tasks
     /// without a binding never request desktop interaction.
     pub fn with_window(mut self) -> Result<Self> {
@@ -149,7 +169,7 @@ impl Task {
         if self.window.is_some()
             || self.stdin.is_some()
             || self.selected.is_some()
-            || !self.inspect()?.imports.contains(&"MessageBoxW")
+            || !self.inspect()?.requires_window()
         {
             return Err(Error::Service);
         }
@@ -177,8 +197,12 @@ impl Task {
         let Phase::Waiting(message, _) = &*phase else {
             return Err(Error::Service);
         };
-        if !message.can_cancel && choice == DialogAnswer::Cancel {
-            return Err(Error::Arguments);
+        match (&message.form, choice) {
+            (None, DialogAnswer::Ok) => {}
+            (None, DialogAnswer::Cancel) if message.can_cancel => {}
+            (Some(form), DialogAnswer::Command { turn, id })
+                if turn == form.turn && form.label(id).is_some() => {}
+            _ => return Err(Error::Arguments),
         }
         let Phase::Waiting(_, frame) = core::mem::replace(&mut *phase, Phase::Resumed) else {
             return Err(Error::Service);
@@ -347,6 +371,10 @@ mod tests {
             .unwrap();
         assert_eq!(task.clone().run(), Err(Error::AwaitingUser));
         assert!(!task.message().unwrap().can_cancel);
+        assert_eq!(
+            task.answer(DialogAnswer::Command { turn: 1, id: 1 }),
+            Err(Error::Arguments)
+        );
         assert_eq!(task.answer(DialogAnswer::Cancel), Err(Error::Arguments));
         task.answer(DialogAnswer::Ok).unwrap();
         assert_eq!(task.run().unwrap().code, 0);

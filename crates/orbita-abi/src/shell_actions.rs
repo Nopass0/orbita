@@ -485,6 +485,10 @@ pub const COMPAT_OUTPUT: [&str; 3] = ["copy", "done", "edit"];
 /// omits the conditional Cancel action at render time.
 pub const COMPAT_DIALOG: [&str; 2] = ["cancel", "accept"];
 
+/// Root commands available only in a reviewed resource-backed Win32
+/// dialog. A command must still be offered by the current invocation.
+pub const COMPAT_WIZARD: [&str; 3] = ["cancel", "back", "next"];
+
 /// Editable portions of the protected sign-in cover. The security
 /// decision and credential prompt always remain owned by the desktop.
 pub const ACCOUNT_COVER: [&str; 3] = ["lock", "date", "clock"];
@@ -538,6 +542,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "compat-review" => &COMPAT_REVIEW,
         "compat-output" => &COMPAT_OUTPUT,
         "compat-dialog" => &COMPAT_DIALOG,
+        "compat-wizard" => &COMPAT_WIZARD,
         "account-cover" => &ACCOUNT_COVER,
         "account-methods" => &ACCOUNT_METHODS,
         "account-keys" => &ACCOUNT_KEYS,

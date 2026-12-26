@@ -22,6 +22,10 @@ pub(crate) struct Design {
     pub(super) compat_review: Order<2>,
     pub(super) compat_output: Order<3>,
     pub(super) compat_dialog: Order<2>,
+    pub(super) compat_wizard: Order<3>,
+    pub(super) wizard_width: f32,
+    pub(super) wizard_height: f32,
+    pub(super) wizard_legend: f32,
     pub(super) dialog_width: f32,
     pub(super) dialog_inset: f32,
     pub(super) argument_height: f32,
@@ -87,11 +91,31 @@ impl Design {
                 &sdk::COMPAT_REVIEW,
             )?,
             compat_output: h.nav_or_default("compat-output", sdk::COMPAT_OUTPUT, &["done"])?,
+            compat_wizard: h.nav_or_default(
+                "compat-wizard",
+                sdk::COMPAT_WIZARD,
+                &sdk::COMPAT_WIZARD,
+            )?,
             compat_dialog: h.nav_or_default(
                 "compat-dialog",
                 sdk::COMPAT_DIALOG,
                 &sdk::COMPAT_DIALOG,
             )?,
+            wizard_width: if c.has("--wizard-width") {
+                c.px("--wizard-width", 320, 720)?
+            } else {
+                544.
+            },
+            wizard_height: if c.has("--wizard-preview-height") {
+                c.px("--wizard-preview-height", 100, 320)?
+            } else {
+                172.
+            },
+            wizard_legend: if c.has("--wizard-legend-width") {
+                c.px("--wizard-legend-width", 108, 200)?
+            } else {
+                142.
+            },
             dialog_width: if c.has("--dialog-width") {
                 c.px("--dialog-width", 320, 640)?
             } else {
@@ -233,6 +257,40 @@ mod tests {
         let prior = Design::parse(&prior, CSS).unwrap();
         assert!(!prior.tabs.contains(2));
         assert_eq!(prior.compat_review.iter().count(), 2);
+    }
+
+    #[test]
+    fn resource_dialog_actions_and_dimensions_are_scoped_and_backwards_compatible() {
+        for action in ["next", "cancel", "back"] {
+            assert!(sdk::allows("compat-wizard", action));
+        }
+        for action in ["run", "accept", "copy", "install", "submit"] {
+            assert!(!sdk::allows("compat-wizard", action));
+        }
+        assert!(!sdk::allows("compat-dialog", "next"));
+        assert!(!sdk::allows("compat-review", "next"));
+        let (prefix, rest) = HTML.split_once("<nav id=\"compat-wizard\">").unwrap();
+        let (nav, tail) = rest.split_once("</nav>").unwrap();
+        let old_css = CSS
+            .replace("--wizard-width: 544px;", "")
+            .replace("--wizard-preview-height: 172px;", "")
+            .replace("--wizard-legend-width: 142px;", "");
+        let fallback = Design::parse(&(String::from(prefix) + tail), &old_css).unwrap();
+        assert_eq!(fallback.wizard_width, 544.);
+        assert_eq!(fallback.compat_wizard.iter().count(), 3);
+        let button = "<button data-action=\"next\"></button>";
+        let missing = nav.replace(button, "");
+        assert!(Design::parse(&HTML.replace(nav, &missing), CSS).is_err());
+        let moved = HTML.replace(nav, &(String::from(button) + &missing));
+        let active = Design::parse(&moved, CSS).unwrap();
+        assert_eq!(active.compat_wizard.iter().next(), Some(2));
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--wizard-width: 544px;", "--wizard-width: 12px;")
+            )
+            .is_err()
+        );
     }
 
     #[test]

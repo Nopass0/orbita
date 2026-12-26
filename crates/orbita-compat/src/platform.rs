@@ -13,6 +13,7 @@ const INPUT_HANDLE: u64 = 0x100;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Api {
     MessageBoxW,
+    Window(crate::wizard::Call),
     GetFileType,
     CreateFileW,
     SetFilePointerEx,
@@ -44,6 +45,9 @@ pub(super) enum Api {
 
 impl Api {
     pub fn parse(module: &[u8], name: &[u8]) -> Result<Self> {
+        if let Ok(call) = crate::wizard::Call::parse(module, name) {
+            return Ok(Self::Window(call));
+        }
         if module.eq_ignore_ascii_case(b"user32.dll") {
             return if name == b"MessageBoxW" {
                 Ok(Self::MessageBoxW)
@@ -95,6 +99,7 @@ impl Api {
     pub fn name(self) -> &'static str {
         match self {
             Self::MessageBoxW => "MessageBoxW",
+            Self::Window(call) => call.name(),
             Self::GetFileType => "GetFileType",
             Self::CreateFileW => "CreateFileW",
             Self::SetFilePointerEx => "SetFilePointerEx",
@@ -266,6 +271,7 @@ impl Console {
     ) -> Result<Reply> {
         let [a, b, c, d] = args;
         match api {
+            Api::Window(_) => Err(Error::Service),
             Api::MessageBoxW => {
                 self.message = Some(super::Message::read(mem, args)?);
                 Err(Error::AwaitingUser)

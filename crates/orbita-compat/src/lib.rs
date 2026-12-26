@@ -1,7 +1,7 @@
 //! Isolated console and Win32 dialog compatibility profiles. Target machine code is
 //! data for an interpreter, never a native call target or host mapping.
 //! Programs may emit a text transcript and, with explicit GUI consent,
-//! suspend once for a bounded question inside the review window.
+//! suspend for bounded interaction inside the review window.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -14,6 +14,7 @@ mod memory;
 mod platform;
 #[cfg(feature = "storage")]
 pub mod storage;
+pub mod wizard;
 
 use alloc::{string::String, sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -43,6 +44,15 @@ pub struct Invocation {
     pub task: Task,
     /// An explicit literal > redirection in the user's own home.
     pub destination: Option<Destination>,
+}
+
+impl Info {
+    /// Only the Packages review window may launch a task requiring USER32.
+    pub fn requires_window(&self) -> bool {
+        self.imports
+            .iter()
+            .any(|name| matches!(*name, "MessageBoxW" | "DialogBoxParamW"))
+    }
 }
 
 /// Supported executable formats and application interfaces.

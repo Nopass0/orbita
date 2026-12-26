@@ -5,6 +5,7 @@ mod arguments;
 mod launch;
 mod output;
 mod prompt;
+mod wizard;
 use super::*;
 use crate::{apps::program::Execution, icons::Icon};
 pub(in crate::apps::packages) use launch::{Panel, Reviewed, candidate, installer};
@@ -43,7 +44,7 @@ fn review(
         w: (input.w - 4.).max(1.),
         ..input
     };
-    let dialog = program.imports().contains(&"MessageBoxW");
+    let dialog = matches!(program, Reviewed::Binary { info, .. } if info.requires_window());
     let imports = if s.compat_facts.contains(3) {
         program.imports()
     } else {
@@ -141,8 +142,8 @@ fn review(
         &text::BODY_SM,
         if dialog {
             l.text(
-                "Одно окно. Без файлов и сети.",
-                "One dialog. No files or network.",
+                "Диалог без файлов и сети.",
+                "Dialog without files or network.",
             )
         } else {
             l.text(

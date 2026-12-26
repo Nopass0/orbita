@@ -1,5 +1,5 @@
 //! Native frame for one USER32 question. The host supplies all actions
-//! and the origin line. The guest contributes only two bounded strings.
+//! and the origin line. Resource-backed dialogs use a separate renderer.
 use super::{launch::Prompt, *};
 use alloc::vec::Vec;
 use orbita_compat::{DialogAnswer, DialogIcon};
@@ -11,6 +11,7 @@ pub(super) struct Flow {
     width: f32,
     title: Vec<(usize, usize)>,
     body: Vec<(usize, usize)>,
+    shown: Option<f64>,
 }
 
 impl Prompt {
@@ -22,6 +23,10 @@ impl Prompt {
         sequence: u64,
         armed: bool,
     ) -> Option<Action> {
+        if let Some(form) = &self.message.form {
+            let age = cx.ui.now - *self.flow.shown.get_or_insert(cx.ui.now);
+            return super::wizard::draw(cx, r, self, form, sequence, armed, age as f32);
+        }
         let s = cx.ui.views.packages;
         let t = cx.ui.theme;
         let l = cx.settings.language;

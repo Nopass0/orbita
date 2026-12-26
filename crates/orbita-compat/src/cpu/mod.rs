@@ -5,6 +5,7 @@ mod cache;
 mod fill;
 mod registers;
 mod vector;
+mod window;
 
 use super::{
     DialogAnswer, Error, Output, Platform, Result, Task,
@@ -29,6 +30,7 @@ struct Cpu {
     mem: Memory,
     console: Console,
     cache: cache::Cache,
+    window: Option<alloc::boxed::Box<window::Window>>,
     fill: Option<fill::Fill>,
     fill_probe: Option<u64>,
 }
@@ -71,6 +73,10 @@ impl Cpu {
             mem,
             console,
             cache: cache::Cache::default(),
+            window: window::Window::new(
+                plan.regions.first().ok_or(Error::Layout)?.base,
+                plan.pages,
+            ),
             fill: None,
             fill_probe: None,
         })
@@ -161,6 +167,10 @@ impl Cpu {
                     self.push(self.ip)?
                 }
                 let args = [self.regs[CX], self.regs[DX], self.regs[8], self.regs[9]];
+                if let Api::Window(call) = api {
+                    self.window_call(call, args)?;
+                    return Ok(None);
+                }
                 return match self
                     .console
                     .windows(&mut self.mem, api, args, self.regs[SP])?
@@ -383,7 +393,7 @@ impl Cpu {
                 self.regs[SP] = self.regs[BP];
                 self.regs[BP] = self.pop()?;
             }
-            Ret if i.code() == Code::Retnq => self.ip = self.pop()?,
+            Ret if i.code() == Code::Retnq => self.return_from_call()?,
             Call | Jmp => {
                 if op == Jmp
                     && i.op0_kind() == OpKind::NearBranch64
@@ -469,11 +479,16 @@ pub(super) fn run(task: Task, budget: u32) -> Result<Output> {
             used,
             limit,
         } = *frame;
-        cpu.regs[AX] = match button {
-            DialogAnswer::Ok => 1,
-            DialogAnswer::Cancel => 2,
-        };
-        cpu.ip = cpu.pop()?;
+        match button {
+            DialogAnswer::Command { turn, id } => cpu.command(turn, id)?,
+            choice => {
+                if cpu.window.is_some() {
+                    return Err(Error::Service);
+                }
+                cpu.regs[AX] = if choice == DialogAnswer::Ok { 1 } else { 2 };
+                cpu.ip = cpu.pop()?;
+            }
+        }
         (cpu, used, budget.min(limit))
     } else {
         let plan = Plan::read(&task.source)?;

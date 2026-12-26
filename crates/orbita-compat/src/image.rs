@@ -31,6 +31,7 @@ pub(super) struct Plan<'a> {
     pub regions: Vec<Segment<'a>>,
     pub imports: Vec<(u64, Api)>,
     total: usize,
+    pub pages: Vec<crate::wizard::Page>,
 }
 
 impl<'a> Plan<'a> {
@@ -61,12 +62,15 @@ impl<'a> Plan<'a> {
             regions: Vec::new(),
             imports: Vec::new(),
             total: 0,
+            pages: Vec::new(),
         }
     }
     pub fn dialog(&self) -> bool {
-        self.imports
-            .iter()
-            .any(|(_, api)| matches!(api, Api::MessageBoxW))
+        !self.pages.is_empty()
+            || self
+                .imports
+                .iter()
+                .any(|(_, api)| matches!(api, Api::MessageBoxW))
     }
 
     pub fn info(&self, size: usize) -> Info {
@@ -286,6 +290,8 @@ impl<'a> Plan<'a> {
             let dll = table.name(desc.name.get(LE)).map_err(|_| Bad)?;
             if !dll.eq_ignore_ascii_case(b"kernel32.dll")
                 && !dll.eq_ignore_ascii_case(b"user32.dll")
+                && !dll.eq_ignore_ascii_case(b"gdi32.dll")
+                && !dll.eq_ignore_ascii_case(b"comctl32.dll")
                 && (gui
                     || !(dll.eq_ignore_ascii_case(b"shell32.dll")
                         || dll.eq_ignore_ascii_case(b"msvcrt.dll")))
@@ -320,6 +326,35 @@ impl<'a> Plan<'a> {
                 plan.imports.push((slot, api));
                 slot += 8;
             }
+        }
+        if plan
+            .imports
+            .iter()
+            .any(|(_, api)| matches!(api, Api::Window(_)))
+        {
+            if !gui
+                || plan.dialog()
+                || !plan.imports.iter().any(|(_, api)| {
+                    matches!(api, Api::Window(crate::wizard::Call::DialogBoxParamW))
+                })
+            {
+                return Err(Error::Subsystem);
+            }
+            let (rva, bytes) = pe
+                .data_directory(pe::IMAGE_DIRECTORY_ENTRY_RESOURCE)
+                .ok_or(Bad)?
+                .address_range();
+            let start = base.checked_add(u64::from(rva)).ok_or(Invalid)?;
+            let end = start.checked_add(u64::from(bytes)).ok_or(Invalid)?;
+            if !plan.regions.iter().skip(1).any(|region| {
+                !region.execute
+                    && !region.write
+                    && start >= region.base
+                    && end <= region.base + region.data.len() as u64
+            }) {
+                return Err(Invalid);
+            }
+            plan.pages = crate::wizard::templates(&pe)?;
         }
         if gui && !plan.dialog() {
             return Err(Error::Subsystem);
