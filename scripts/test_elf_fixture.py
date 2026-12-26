@@ -105,6 +105,25 @@ class PortableFixture(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(fixture["catalog"](["chrome"]))
 
+    def test_debian_shell_and_steam_launcher_use_only_original_offline_inputs(self):
+        shell = {key for key, *_ in fixture["catalog"](["dash"])}
+        self.assertEqual(shell, {"deb-libc6", "deb-coreutils", "deb-dash",
+                                 "deb-libpcre2-8-0", "deb-libselinux1"})
+        refs = {p[0]: p for p in fixture["catalog"](["steam-installer"])}
+        self.assertEqual(set(refs), shell | {"steam-installer"})
+        _, length, digest, url = refs["steam-installer"]
+        self.assertEqual(length, 61644)
+        self.assertEqual(digest, "f71e9406349f43fd86563e99b893d89f46a9d8d83a439aade6bc3efb60c685e4")
+        self.assertTrue(url.startswith("https://deb.debian.org/debian/pool/contrib/"))
+        for name in ("dash", "steam-installer"):
+            profiles, commands = fixture["script"](name)
+            self.assertEqual(profiles, [name])
+            self.assertEqual(commands[0], ["@profile", name])
+            self.assertEqual(commands[1][:3], ["@offline", "/bin/sh", "-ec"])
+            self.assertEqual("/usr/games/steam" in commands[1][-1], name == "steam-installer")
+            self.assertNotIn("https:", commands[1][-1])
+            self.assertNotIn("Installation cancelled", commands[1][-1])
+
     def test_node_source_is_an_offline_build_input_without_prebuilt_node(self):
         profiles, commands = fixture["script"]("node-configure")
         refs = {p[0] for p in fixture["catalog"](profiles)}

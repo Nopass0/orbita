@@ -171,6 +171,24 @@ def script(suite: str):
         return ["servo"], [["@profile", "servo"], ["@" + suite]]
     if suite in SERVO_PAGES:
         return ["servo"], [["@profile", "servo"], ["@servo-page", SERVO_PAGES[suite]]]
+    if suite == "steam-installer":
+        # Run the actual launcher with no IP sockets and no dialog helper.
+        # It must refuse to download Steam after preparing its private home.
+        check = (
+            'status=0; /usr/games/steam || status=$?; echo "launcher exit=$status"; '
+            'test "$status" = 1; dir="$HOME/.steam/debian-installation"; test -d "$dir"; '
+            'for link in root steam; do test -L "$HOME/.steam/$link"; '
+            'test "$(readlink "$HOME/.steam/$link")" = "$dir"; done; '
+            'test ! -e "$dir/deb-installer"; echo "links ready in $dir"'
+        )
+        return [suite], [["@profile", suite], ["@offline", "/bin/sh", "-ec", check]]
+    if suite == "dash":
+        check = (
+            'sum=0; for n in 1 2 3 4 5 6; do sum=$((sum+n)); done; '
+            'mkdir -p /home/a/b; ln -s a/b /home/link; '
+            'test "$(readlink /home/link)" = a/b; echo "dash sum $((sum*2))"'
+        )
+        return [suite], [["@profile", suite], ["@offline", "/bin/sh", "-ec", check]]
     if suite == "chrome":
         return [suite], [["@profile", suite], ["@offline", "/opt/google/chrome/chrome", "--version"]]
     if suite in ("chromium", "servo"):
@@ -270,7 +288,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
     raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS or suite in CHROMIUM_PROBES
-           or suite in ("chromium", "chrome", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
+           or suite in ("chromium", "chrome", "dash", "steam-installer", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -512,7 +530,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "chrome", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "chrome", "dash", "steam-installer", "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

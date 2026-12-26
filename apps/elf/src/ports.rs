@@ -42,6 +42,8 @@ pub const PROGRAMS: &[(&str, &str)] = &[
     ("bun", "/package/bin/bun"),
     ("chromium", "/usr/lib/chromium/chromium"),
     ("chrome", "/opt/google/chrome/chrome"),
+    ("dash", "/usr/bin/dash"),
+    ("steam-installer", "/usr/games/steam"),
     ("servo", "/servo/servoshell"),
     ("servo-media", "/servo/servoshell"),
     ("zed", "/zed.app/bin/zed"),
@@ -320,7 +322,11 @@ pub fn install(profile: &str, from: Option<&Path>) -> Result<(), String> {
         };
         result.map_err(|e| format!("{name}: {e}"))?;
     }
-    println!("elf: {profile} ready");
+    if profile == "steam-installer" {
+        println!("elf: Debian installer only. Steam requires a GUI, Valve download and 32-bit runtime.");
+    } else {
+        println!("elf: {profile} ready");
+    }
     Ok(())
 }
 
@@ -339,7 +345,7 @@ pub fn load(fs: &mut Store, profile: &str) -> Result<(), String> {
 
 /// Debian profile roots share the GNU loader and merged /usr layout.
 fn glibc_root(profile: &str) -> bool {
-    matches!(profile, "servo" | "servo-media" | "zed" | "chrome")
+    matches!(profile, "servo" | "servo-media" | "zed" | "chrome" | "dash" | "steam-installer")
 }
 
 fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
@@ -367,6 +373,19 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
         graphics::prepare(tree)?;
         if profile == "servo-media" {
             graphics::media(tree)?;
+        }
+    }
+    if matches!(profile, "dash" | "steam-installer") {
+        // Only these roots request a full POSIX shell. Resolve Debian's
+        // /usr/bin/sh symlink for standard shebangs. Do not replace other
+        // files under /bin or change the default native recipe interpreter.
+        if tree.resolve("/usr/bin/sh").as_deref() != Ok("/usr/bin/dash")
+            || tree.file("/usr/bin/dash").is_err()
+        {
+            return Err("expected Debian /usr/bin/sh -> dash".into());
+        }
+        if !tree.files.contains_key("/bin/sh") && !tree.dirs.contains("/bin/sh") {
+            tree.links.entry("/bin/sh".into()).or_insert_with(|| "/usr/bin/sh".into());
         }
     }
     if profile == "chrome" {
@@ -459,6 +478,27 @@ pub(super) fn load_fixture(tree: &mut Store, profile: &str) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn debian_scripts_use_dash_only_with_the_explicit_shell_profile() {
+        let mut root = Store::new();
+        let both = dependency_union(&["dash", "steam-installer"]).unwrap();
+        assert_eq!(both.len(), 6);
+        assert_eq!(both.iter().filter(|p| p.id == "deb-libc6").count(), 1);
+        assert_eq!(entry("steam-installer"), Some("/usr/games/steam"));
+        assert!(dependency_union(&["node", "dash"]).is_err());
+        assert_eq!(root.command("/bin/sh"), Some("sh"));
+        assert!(finish_root(&mut root, "dash").is_err());
+        root.insert("/usr/bin/dash", vec![1]);
+        root.links.insert("/usr/bin/sh".into(), "dash".into());
+        finish_root(&mut root, "dash").unwrap();
+        assert_eq!(root.command("/bin/sh"), None);
+        assert_eq!(root.resolve("/bin/sh").unwrap(), "/usr/bin/dash");
+        assert_eq!(root.command("/bin/mkdir"), Some("mkdir"));
+        root.insert("/bin/sh", vec![9]);
+        finish_root(&mut root, "dash").unwrap();
+        assert_eq!(*root.file("/bin/sh").unwrap(), [9]);
+    }
+
     #[test]
     fn chrome_uses_its_real_executable_and_only_the_gnu_loader() {
         let packages: std::collections::BTreeSet<_> = packages("chrome").map(|p| p.id).collect();

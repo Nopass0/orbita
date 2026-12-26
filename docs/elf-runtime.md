@@ -35,6 +35,7 @@ elf --offline /bin/sh -ec 'mkdir -p tmp && cd tmp && touch ready && test -f read
 ports install servo /home/mirror && servo --version
 ports install chromium /home/mirror && chromium --version
 ports install chrome /home/mirror && elf --offline chrome --version
+ports install dash /home/mirror && elf --offline dash -ec 'n=21; echo "$((n*2))"'
 ```
 
 `elf selftest tcc-built` использует ранее собранный компилятор и проверенный
@@ -86,6 +87,8 @@ ports install chrome /home/mirror && elf --offline chrome --version
 | servo-media | 75 | 113,03 |
 | chromium | 116 | 167,83 |
 | chrome | 82 | 167,46 |
+| dash | 5 | 6,06 |
+| steam-installer | 6 | 6,12 |
 | zed | 12 | 100,16 |
 | gcc, g++, make, ninja | 20 | 81,86 |
 | rustc, cargo | 25 | 153,15 |
@@ -337,6 +340,38 @@ sequenceDiagram
 проверки [Vulkan и оконной системы](https://zed.dev/docs/linux).
 Сборка больших веб-движков из исходников отслеживается [отдельно](web-ports.md).
 
+## Сценарии Debian и установщик Steam
+
+`ports install dash` добавляет Debian dash, GNU Coreutils и библиотеки
+из Debian 13. `elf --offline dash -ec 'команды'` выполняет сценарий
+POSIX в отдельном дереве. Для файлов со строкой `#!/bin/sh` выберите
+профиль через `--with dash`. Он подключает `/bin/sh` к поставляемой
+Debian ссылке `/usr/bin/sh → dash`. В обычном дереве команду `/bin/sh`
+по-прежнему обрабатывает встроенный интерпретатор Orbita.
+
+```sh
+ports install dash
+elf --offline --with dash --input example.sh /home/example.sh
+```
+
+`ports install steam-installer` получает этот же набор и официальный
+[пакет Debian contrib](https://packages.debian.org/trixie/steam-installer)
+`1:1.0.0.83~ds-3`. Он содержит сценарий `/usr/games/steam`
+и описание приложения. Сам клиент Valve в пакет не входит.
+Вариант `elf --offline steam-installer` позволяет запустить сценарий
+без доступа к сети. Каталог `/home/.steam` существует только в дереве
+процесса. При отсутствии графического диалога установщик должен
+отменить установку до загрузки лицензионного клиента.
+
+В проверочном госте QEMU TCG с двумя vCPU и 1024 МиБ сценарий `dash`
+за 27,583 с прошёл цикл, арифметику, запуск `mkdir`, `ln` и `readlink`.
+Сценарий `steam-installer` за 51,568 с дошёл до `yad: not found`.
+Сам установщик напечатал `steam: Installation cancelled` и завершился
+с кодом 1. Проверяющий сценарий получил этот код, проверил созданные
+ссылки `.steam/root` и `.steam/steam` и отсутствие каталога загрузки
+`deb-installer`. Установленный Steam, запуск игры и совместимость
+с 32-битными библиотеками этим прогоном не подтверждаются.
+
 ## Google Chrome для Linux x86‑64
 
 `ports install chrome` скачивает закреплённое издание
@@ -395,7 +430,7 @@ python scripts/qemu-elf.py base target/x86_64-orbita-uefi/release/orbita-kernel.
 
 Замените `base` во всех командах на `node`, `tcp`, `bun`, `compiler`,
 `process`, `online`, `node-online`, `bun-online`, `bootstrap`, `servo`, `chromium`, `chrome`,
-`gcc`, `rustc`, `python3` или `zed`. Сценарий `tcp` создаёт на хосте
+`dash`, `steam-installer`, `gcc`, `rustc`, `python3` или `zed`. Сценарий `tcp` создаёт на хосте
 собеседника на loopback-порту 18164. Для Chromium доступны также
 `chromium-dom`, `chromium-frame` и `chromium-http`. Первые два
 запускают проверку без IP-сокетов. Последний разрешает только TCP

@@ -143,7 +143,7 @@ deb-libatomic1 servo,zed,chrome 9308 212b399aae2f7299203d261a57e49372e09565a9a5e
 deb-libblkid1 servo,zed,chrome 171612 81535f3c2c0efc732965907c8749103a0a26377c761622c9ce39b4c92dcde52f https://deb.debian.org/debian/pool/main/u/util-linux/libblkid1_2.41.5-0+deb13u1_amd64.deb
 deb-libbrotli1 servo,chrome 303640 db46824c60fee46aff3cc0be3e5f736bc606cae669b1fb17516a41e8073251a9 https://deb.debian.org/debian/pool/main/b/brotli/libbrotli1_1.1.0-2+deb13u1_amd64.deb
 deb-libbz2-1_0 servo,chrome 37912 cba4cda04244b5e481bb15524bc3c983a7d1b6f330013b9b381706a2fcb65310 https://deb.debian.org/debian/pool/main/b/bzip2/libbz2-1.0_1.0.8-6_amd64.deb
-deb-libc6 servo,zed,chrome 2850108 b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb
+deb-libc6 servo,zed,chrome,dash,steam-installer 2850108 b59b0625cd1a791375d40dab23a4d5d3d0641e3d0a773501becdc3725b7f99cf https://deb.debian.org/debian/pool/main/g/glibc/libc6_2.41-12+deb13u5_amd64.deb
 deb-libcap2 servo,chrome 28988 89fc4d34fc7a28ad6f0fcd0c561ab253b9dedf6f77f5a000b47c276c8295bf67 https://deb.debian.org/debian/pool/main/libc/libcap2/libcap2_2.75-10+deb13u1+b3_amd64.deb
 deb-libdrm2 servo,chrome 39032 fe2276901c7cd7b8079de63072d37fe1cbeb4eb001a3bc1f1d662ad89aa0890e https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm2_2.4.124-2_amd64.deb
 deb-libegl1 servo 34588 62e7bc8ccd47a60e55aad17f83d8d474310d782eb8589bbce2ab714c31712406 https://deb.debian.org/debian/pool/main/libg/libglvnd/libegl1_1.7.0-1+b2_amd64.deb
@@ -164,9 +164,9 @@ deb-libgstreamer1_0-0 servo 1421116 08b463307fbde5496a346b1bb300b465cd22bd326f6f
 deb-libgudev-1_0-0 servo 14504 890a55ea26f52062f377389e6326abeadb72a14741c95ab6a1c5a19c77c3c3d0 https://deb.debian.org/debian/pool/main/libg/libgudev/libgudev-1.0-0_238-6_amd64.deb
 deb-libmount1 servo,zed,chrome 210408 6d00f45f2e80e078e906e3eedecd3ba6913e39fef49bff361ee583f17f00ec05 https://deb.debian.org/debian/pool/main/u/util-linux/libmount1_2.41.5-0+deb13u1_amd64.deb
 deb-liborc-0_4-0t64 servo 189604 5b9afe78be0dd71399c0d4d7e5f26beb6ddf207279997942d8280be1b20bd58c https://deb.debian.org/debian/pool/main/o/orc/liborc-0.4-0t64_0.4.41-1_amd64.deb
-deb-libpcre2-8-0 servo,zed,chrome 299148 e226f661d918f04daf38cdbc4806b7ed7d6ef95c7eb0ade692fc350e31970040 https://deb.debian.org/debian/pool/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_amd64.deb
+deb-libpcre2-8-0 servo,zed,chrome,dash,steam-installer 299148 e226f661d918f04daf38cdbc4806b7ed7d6ef95c7eb0ade692fc350e31970040 https://deb.debian.org/debian/pool/main/p/pcre2/libpcre2-8-0_10.46-1~deb13u3_amd64.deb
 deb-libpng16-16t64 servo,chrome 283368 0f8034d1c2547760430c81e8d87e5d6acd533a3493c80cf76dbecd0343b6773c https://deb.debian.org/debian/pool/main/libp/libpng1.6/libpng16-16t64_1.6.48-1+deb13u6_amd64.deb
-deb-libselinux1 servo,zed,chrome 84680 68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5 https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb
+deb-libselinux1 servo,zed,chrome,dash,steam-installer 84680 68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5 https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb
 deb-libstdc++6 servo 713628 ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0 https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_amd64.deb
 deb-libudev1 servo,chrome 152300 5d41c284f5a93b05bc7d648b61a02dd2bb9ff05b2261ad1a8b7d96044a0cfa88 https://deb.debian.org/debian/pool/main/s/systemd/libudev1_257.13-1~deb13u1_amd64.deb
 deb-libwayland-client0 servo 26816 d1607e1db1a7c5378a2e5c6ae7b20f64dc6acf134f953d84a7f5204b74339f33 https://deb.debian.org/debian/pool/main/w/wayland/libwayland-client0_1.23.1-3_amd64.deb
@@ -295,3 +295,6 @@ deb-libxkbcommon0 chrome 112700 f75ee544f55acc6a271debfab3ea4ae0458afc89d81cfe1a
 deb-libxrandr2 chrome 36312 11e3490de93a8bbee3daba719cb8e1325a26fb3c125525c34bdcb7deb05eb9b2 https://deb.debian.org/debian/pool/main/libx/libxrandr/libxrandr2_1.5.4-1+b3_amd64.deb
 deb-libxrender1 chrome 27896 9d042dfd5e613be1e02e6ddd0c5c4adef19c5eb08f6db838c2eba672c496dca4 https://deb.debian.org/debian/pool/main/libx/libxrender/libxrender1_0.9.12-1_amd64.deb
 chrome chrome 151773312 41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84 https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.112-1_amd64.deb
+deb-coreutils dash,steam-installer 3023556 1299ab6f9389a288eb2f5f3dd222c26cc777b9a2d5ecb6ee4cbd340cebcdada2 https://deb.debian.org/debian/pool/main/c/coreutils/coreutils_9.7-3_amd64.deb
+deb-dash dash,steam-installer 98504 a8902cb6d8650134764a25fb80aec8589d858ef71ece1680a62e84816c37bb04 https://deb.debian.org/debian/pool/main/d/dash/dash_0.5.12-12_amd64.deb
+steam-installer steam-installer 61644 f71e9406349f43fd86563e99b893d89f46a9d8d83a439aade6bc3efb60c685e4 https://deb.debian.org/debian/pool/contrib/s/steam-installer/steam-installer_1.0.0.83~ds-3_amd64.deb
