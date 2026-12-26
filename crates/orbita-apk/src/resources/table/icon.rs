@@ -1,11 +1,11 @@
-//! Optional raster icon. Skip theme aliases, arbitrary XML, nine-patches,
+//! Optional raster and adaptive icons. Skip theme aliases, arbitrary XML, nine-patches,
 //! paths outside the resource type, and unrecognized Android qualifiers.
 use super::*;
 
-fn path(name: &str, kind: &str) -> bool {
+fn path(name: &str, kind: &str, extension: &str) -> bool {
     let Some(stem) = name
         .strip_prefix("res/")
-        .and_then(|p| p.strip_suffix(".png"))
+        .and_then(|p| p.strip_suffix(extension))
     else {
         return false;
     };
@@ -29,7 +29,7 @@ fn path(name: &str, kind: &str) -> bool {
 
 /// Only simple TYPE_STRING values in the exact selected type index.
 /// 320 dpi targets ~96px artwork. Prefer the nearest available density.
-pub(super) fn png<'a>(
+fn entry<'a>(
     raw: &[u8],
     h: usize,
     start: usize,
@@ -46,11 +46,10 @@ pub(super) fn png<'a>(
         return None;
     }
     let density = short(configuration, 10).ok()? as u16;
-    let distance = match density {
-        0 | 65535 => 160,
-        65534 => return None,
-        n => n.abs_diff(320),
-    };
+    let sdk = short(configuration, 20).ok()?;
+    if sdk > 36 {
+        return None;
+    }
     let offset = word(raw.get(..start)?, h + usize::from(index) * 4).ok()? as usize;
     if !offset.is_multiple_of(4) {
         return None;
@@ -65,7 +64,147 @@ pub(super) fn png<'a>(
         return None;
     }
     let name = values.get(word(item, 12).ok()? as usize)?;
-    path(name, kind).then_some((distance, name.as_str()))
+    if path(name, kind, ".xml") && matches!(density, 0 | 65534) {
+        return Some((u16::MAX, name.as_str()));
+    }
+    let distance = match density {
+        0 | 65535 => 160,
+        65534 => return None,
+        n => n.abs_diff(320),
+    };
+    path(name, kind, ".png").then_some((distance, name.as_str()))
+}
+
+#[derive(Default)]
+pub(in crate::resources) struct Candidates {
+    adaptive: Option<String>,
+    rasters: BTreeMap<u32, (u16, String)>,
+}
+
+pub(super) struct Variant<'a> {
+    pub raw: &'a [u8],
+    pub header: usize,
+    pub start: usize,
+    pub kind: &'a str,
+    pub base: u32,
+    pub count: usize,
+}
+
+impl Candidates {
+    // At most MAX_ENTRIES optional paths, bounded by the type table. No
+    // image data is read until the final selection. Adaptive XML may
+    // reference another type and that entry can precede the icon itself.
+    pub(super) fn consider(&mut self, wanted: u32, variant: Variant<'_>, values: &[String]) {
+        let Variant {
+            raw,
+            header,
+            start,
+            kind,
+            base,
+            count,
+        } = variant;
+        let configuration = &raw[24..header];
+        for i in 0..count {
+            let id = base | i as u32;
+            let Some((distance, name)) =
+                entry(raw, header, start, i as u16, configuration, values, kind)
+            else {
+                continue;
+            };
+            if distance == u16::MAX {
+                if id == wanted && self.adaptive.is_none() {
+                    self.adaptive = Some(name.into());
+                }
+            } else if self
+                .rasters
+                .get(&id)
+                .is_none_or(|(best, _)| distance < *best)
+            {
+                self.rasters.insert(id, (distance, name.into()));
+            }
+        }
+    }
+
+    pub(in crate::resources) fn select(
+        &self,
+        zip: &Archive<'_>,
+        id: Option<u32>,
+        res: &Resources,
+    ) -> Option<IconFile> {
+        let id = id?;
+        let read = |key: &u32| {
+            let (_, path) = self.rasters.get(key)?;
+            let data = zip.extract(path, 160 * 1024).ok()??;
+            data.starts_with(b"\x89PNG\r\n\x1a\n").then_some(data)
+        };
+        let adaptive = || {
+            let bytes = zip.extract(self.adaptive.as_deref()?, 16 * 1024).ok()??;
+            let mut icon = Adaptive::default();
+            xml::walk(&bytes, &mut icon).ok()?;
+            let color = match icon.background? {
+                Background::Direct(color) => color,
+                Background::Reference(key) => *res.colors.get(&key)?,
+            };
+            if color >> 24 != 0xff {
+                return None;
+            }
+            Some(IconFile {
+                png: read(&icon.foreground?)?,
+                background: Some(color),
+            })
+        };
+        adaptive().or_else(|| {
+            Some(IconFile {
+                png: read(&id)?,
+                background: None,
+            })
+        })
+    }
+}
+
+enum Background {
+    Direct(u32),
+    Reference(u32),
+}
+
+#[derive(Default)]
+struct Adaptive {
+    background: Option<Background>,
+    foreground: Option<u32>,
+    monochrome: bool,
+}
+
+impl xml::Visitor for Adaptive {
+    fn enter(
+        &mut self,
+        parent: &str,
+        tag: &str,
+        attrs: xml::Attrs<'_>,
+        depth: usize,
+    ) -> Result<()> {
+        if (depth, parent, tag) == (0, "", "adaptive-icon") && attrs.0.is_empty() {
+            return Ok(());
+        }
+        if depth != 1 || parent != "adaptive-icon" || attrs.0.len() != 1 {
+            return Err(Bad);
+        }
+        let attribute = *attrs.0.get("drawable").ok_or(Bad)?;
+        match (tag, attribute) {
+            ("background", xml::Value::Color(value)) if self.background.is_none() => {
+                self.background = Some(Background::Direct(value))
+            }
+            ("background", xml::Value::Reference(key)) if self.background.is_none() => {
+                self.background = Some(Background::Reference(key))
+            }
+            ("foreground", xml::Value::Reference(key)) if self.foreground.is_none() => {
+                self.foreground = Some(key)
+            }
+            // The optional mask is not followed. It may be a nested vector.
+            ("monochrome", xml::Value::Reference(_)) if !self.monochrome => self.monochrome = true,
+            _ => return Err(Bad),
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -82,7 +221,7 @@ mod tests {
         config[10..12].copy_from_slice(&320u16.to_le_bytes());
         let names = [String::from("res/mipmap-xhdpi-v4/ic_launcher.png")];
         let read =
-            |bytes: &[u8], slot, config: &[u8]| png(bytes, 0, 8, slot, config, &names, "mipmap");
+            |bytes: &[u8], slot, config: &[u8]| entry(bytes, 0, 8, slot, config, &names, "mipmap");
         assert_eq!(read(&data, 1, &config), Some((0, names[0].as_str())));
         assert!(read(&data, 2, &config).is_none());
         assert!(read(&data[..23], 0, &config).is_none());
@@ -100,7 +239,7 @@ mod tests {
             "res/mipmap/../icon.png",
             "res/mipmap/a.png.exe",
         ] {
-            assert!(!path(name, "mipmap"));
+            assert!(!path(name, "mipmap", ".png"));
         }
     }
 }

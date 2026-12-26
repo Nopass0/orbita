@@ -366,6 +366,10 @@ pub(crate) fn accent(ui: &mut Ui, r: Rect, icon: Icon) {
 }
 
 pub(crate) fn decode(raw: &[u8]) -> Option<Tile> {
+    android(raw, None)
+}
+
+pub(crate) fn android(raw: &[u8], background: Option<u32>) -> Option<Tile> {
     if raw.len() > MAX_BYTES || !raw.starts_with(b"\x89PNG\r\n\x1a\n") {
         return None;
     }
@@ -374,7 +378,14 @@ pub(crate) fn decode(raw: &[u8]) -> Option<Tile> {
             return None;
         }
     }
-    Some((crc32(raw) as usize, Arc::new(BitmapWallpaper::icon(raw)?)))
+    let image = BitmapWallpaper::icon(raw)?;
+    let key = crc32(raw);
+    if let Some(color) = background {
+        let tile = image.adaptive_icon(color)?;
+        Some(((key ^ color.rotate_left(13)) as usize, Arc::new(tile)))
+    } else {
+        Some((key as usize, Arc::new(image)))
+    }
 }
 
 impl Icons {

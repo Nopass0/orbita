@@ -47,6 +47,33 @@ AAPT2 оптимизирует таким способом собственны�
 Для исходной и оптимизированной версии в хостовом тесте сопоставлены
 все пиксели.
 
+## Адаптивные значки Android
+
+Вариант `adaptive-icon` поддерживает непрозрачный цвет фона и
+квадратный растровый слой PNG из того же APK. Вариант может
+указывать необязательную монохромную маску. Она не загружается.
+[Чтение ресурсов](../crates/orbita-apk/src/resources/table/icon.rs)
+проверяет полный путь и индекс. Лимит на XML составляет 16 КиБ.
+Вложенные XML, векторные слои и сетевые адреса не разрешаются.
+
+При [композиции слоёв](../crates/orbita-ui/src/gfx/bitmap/android.rs)
+центральные 72 dp из 108 dp сохраняются в исходном буфере.
+Прозрачность накладывается на фон один раз при декодировании.
+Меню и карточка используют одинаковую маску Orbita, которая меняется
+вместе с темой. Подпись приложения и метка APK остаются элементами
+системного интерфейса.
+
+В [Counter-adaptive.apk](../crates/orbita-apk/tests/counter/Counter-adaptive.apk)
+есть обычная и [адаптивная](../crates/orbita-apk/tests/counter/adaptive.xml)
+версии. Первая проверяет резервный значок, вторая проверяет выбор
+слоя и цвета из разных таблиц.
+
+```sh
+python3 -B scripts/build-android-example.py --tools /path/to/sdk --alias --adaptive --out target/Counter-adaptive.apk
+cargo test --locked -p orbita-apk --features storage adaptive_icon
+cargo test --locked -p orbita-ui --lib gfx::bitmap::android
+```
+
 ## Передача данных после нажатия
 
 В XML `android:onClick` сопоставляется с таблицей методов именно

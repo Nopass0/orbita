@@ -10,7 +10,7 @@ pub(super) struct Table {
     pub res: Resources,
     pub ids: BTreeSet<u32>,
     pub paths: BTreeMap<u32, String>,
-    pub icon: Option<(u16, String)>,
+    pub icons: icon::Candidates,
 }
 
 struct Chunk<'a> {
@@ -138,16 +138,21 @@ pub(super) fn read(mut bytes: &[u8], package: &str, icon_id: Option<u32>) -> Res
                 if ignored.len() > MAX_VARIANTS {
                     return Err(Error::Limit);
                 }
-                // An optional density-specific app icon never becomes a
-                // layout or resolves anything outside this ZIP directory.
                 if let Some(wanted) = icon_id
                     && matches!(kind.as_str(), "mipmap" | "drawable")
-                    && wanted >> 16 == 0x7f00 | u32::from(id)
-                    && let Some((distance, path)) =
-                        icon::png(raw, h, start, wanted as u16, configuration, &values, kind)
-                    && table.icon.as_ref().is_none_or(|(best, _)| distance < *best)
                 {
-                    table.icon = Some((distance, String::from(path)));
+                    table.icons.consider(
+                        wanted,
+                        icon::Variant {
+                            raw,
+                            header: h,
+                            start,
+                            kind,
+                            base: 0x7f00_0000 | (u32::from(id) << 16),
+                            count,
+                        },
+                        &values,
+                    );
                 }
                 if !rest.starts_with(&0x201u16.to_le_bytes()) {
                     break;

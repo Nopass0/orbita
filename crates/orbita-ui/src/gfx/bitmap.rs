@@ -6,6 +6,7 @@
 use alloc::{sync::Arc, vec::Vec};
 use miniz_oxide::inflate::{core::{DecompressorOxide, decompress, inflate_flags}, TINFLStatus};
 
+mod android;
 mod icons;
 pub(crate) use icons::IconFilter;
 mod palette;

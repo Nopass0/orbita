@@ -431,6 +431,8 @@ pub struct Shortcut {
     pub label: String,
     /// Optional complete PNG file. Always decode with dimensional limits.
     pub png: Option<Vec<u8>>,
+    /// For adaptive icons only, the opaque ARGB color behind the PNG layer.
+    pub icon_background: Option<u32>,
 }
 
 impl Shortcut {
@@ -473,7 +475,8 @@ impl Shortcut {
             version_code: info.version_code,
             label: info.label,
             text_receiver: info.launcher.is_none(),
-            png,
+            icon_background: png.as_ref().and_then(|file| file.background),
+            png: png.map(|file| file.png),
         })
     }
 }
@@ -486,7 +489,7 @@ pub struct Package {
     previous: Option<Previous>,
     info: Info,
     label: Option<u32>,
-    png: Option<Vec<u8>>,
+    png: Option<resources::IconFile>,
     program: Result<dex::Program>,
     #[cfg(feature = "storage")]
     fingerprint: Option<[u8; 32]>,
@@ -565,7 +568,13 @@ impl Package {
     /// The UI must check decoded dimensions separately and retain its own
     /// native warning, action buttons, and application identity.
     pub fn icon(&self) -> Option<&[u8]> {
-        self.png.as_deref()
+        self.png.as_ref().map(|file| file.png.as_slice())
+    }
+
+    /// Opaque ARGB underlay for an Android adaptive foreground. Absence
+    /// means the PNG is a complete traditional raster icon.
+    pub fn icon_background(&self) -> Option<u32> {
+        self.png.as_ref().and_then(|file| file.background)
     }
 
     /// Android v2 signing identity verified on the exact reviewed bytes.

@@ -46,7 +46,7 @@ EXAMPLES = {
 
 
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
-          update=None, legacy_cert=False, ecdsa=False):
+          update=None, legacy_cert=False, ecdsa=False, adaptive=False):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
     if verify_only:
         run(*signer)
@@ -73,6 +73,16 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             image = root / "res/drawable-xhdpi/launcher.png"
             image.parent.mkdir(parents=True)
             shutil.copyfile(icon, image)
+            if adaptive:
+                # Keep the ordinary PNG fallback in the same APK.
+                overlay = root / "res/drawable-anydpi-v26/launcher.xml"
+                overlay.parent.mkdir()
+                shutil.copyfile(SRC / "adaptive.xml", overlay)
+                shutil.copyfile(icon, image.with_name("foreground.png"))
+                colors = root / "res/values/colors.xml"
+                colors.parent.mkdir()
+                colors.write_text('<resources><color name="paper">#ffe4efff</color></resources>',
+                                  encoding="utf-8")
             bundle = root / "compiled.zip"
             run(tools / "aapt2", "compile", "--dir", root / "res", "-o", bundle)
             link.append(bundle)
@@ -195,6 +205,8 @@ if __name__ == "__main__":
                          help="compile the DragEvent plain-text receiver")
     samples.add_argument("--alias", action="store_true",
                          help="use an exported activity alias and PNG icon for Counter")
+    parser.add_argument("--adaptive", action="store_true",
+                        help="with --alias add an adaptive launcher foreground and solid color")
     parser.set_defaults(example="counter")
     parser.add_argument("--multidex", action="store_true",
                         help="put the second Activity or static helper in classes2.dex")
@@ -210,6 +222,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
     if (args.legacy_cert or args.ecdsa) and args.verify_only:
         parser.error("--legacy-cert and --ecdsa require a fresh build")
+    if args.adaptive and not args.alias:
+        parser.error("--adaptive requires --alias")
     if args.alias and args.example != "counter":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in {"jot", "basket"}:
@@ -217,7 +231,7 @@ if __name__ == "__main__":
     if args.out is None:
         suffix = "-split.apk" if args.multidex else ".apk"
         if args.alias:
-            suffix = "-alias.apk"
+            suffix = "-adaptive.apk" if args.adaptive else "-alias.apk"
         args.out = Path("target") / (EXAMPLES[args.example][0] + suffix)
     if not args.verify_only:
         args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -230,4 +244,4 @@ if __name__ == "__main__":
             parser.error("choose a separate fresh --update file")
         args.update.parent.mkdir(parents=True, exist_ok=True)
     build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex,
-          args.alias, args.update.resolve() if args.update else None, args.legacy_cert, args.ecdsa)
+          args.alias, args.update.resolve() if args.update else None, args.legacy_cert, args.ecdsa, args.adaptive)

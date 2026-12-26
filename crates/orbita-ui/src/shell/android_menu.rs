@@ -40,7 +40,10 @@ impl Slot {
             title.to_lowercase(),
             self.package.to_lowercase()
         );
-        let icon = shortcut.png.as_deref().and_then(icon_pack::decode);
+        let icon = shortcut
+            .png
+            .as_deref()
+            .and_then(|png| icon_pack::android(png, shortcut.icon_background));
         self.tile = Some(AppTile {
             title,
             search,

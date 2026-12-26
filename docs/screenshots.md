@@ -1,5 +1,20 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-adaptive"></a>
+
+### Адаптивный значок DocumentsUI Shortcut
+
+| Рабочий стол | Карточка приложения |
+| --- | --- |
+| [![Ярлык с папкой](media/orbita-dec26-69-apk-adaptive-launcher.webp)](media/orbita-dec26-69-apk-adaptive-launcher.webp) | [![Карточка с папкой](media/orbita-dec26-69-apk-adaptive-review.webp)](media/orbita-dec26-69-apk-adaptive-review.webp) |
+
+В повторном прогоне на 69p в обоих местах видна синяя иконка из ресурсов
+самого APK. Метка APK в правом нижнем углу отличает ярлык Android от
+встроенного Проводника в доке. После запуска вторая проверка завершилась
+`X86_64_APK_DOCUMENTS_CONTRACT_PASS`. При попиксельном сравнении кадров
+Проводника все отличия остались внутри строки состояния, на высоте
+от 16 до 33 пикселей включительно.
+
 <a id="dec26-apk-documents"></a>
 
 ### DocumentsUI Shortcut 1.0.8 открывает Проводник

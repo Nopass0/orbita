@@ -79,3 +79,64 @@ fn isolated_manifest_never_claims_to_have_seen_archive_members() {
         Err(Error::Limit)
     );
 }
+
+const ADAPTIVE: &[u8] = include_bytes!("../../tests/counter/Counter-adaptive.apk");
+
+#[test]
+fn adaptive_icon_uses_a_resource_color_and_a_bounded_foreground_in_both_views() {
+    let app = Package::inspect(ADAPTIVE.to_vec()).unwrap();
+    app.installable().unwrap();
+    let shortcut = Shortcut::inspect(ADAPTIVE, "dev.orbita.counter", "en").unwrap();
+    assert_eq!(shortcut.icon_background, Some(0xffe4efff));
+    assert_eq!(shortcut.icon_background, app.icon_background());
+    assert_eq!(app.icon(), shortcut.png.as_deref());
+    assert!(app.icon().unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(app.launch().unwrap().views()[1].text, "20");
+    assert!(
+        Package::inspect(ALIAS.to_vec())
+            .unwrap()
+            .icon_background()
+            .is_none()
+    );
+}
+
+#[test]
+fn adaptive_icon_cannot_read_another_resource_type_or_replace_legacy_art() {
+    let archive = Archive::open(ADAPTIVE).unwrap();
+    let read = |name| archive.extract(name, 65536).unwrap().unwrap();
+    let manifest = read("AndroidManifest.xml");
+    let table = read("resources.arsc");
+    let dex = read("classes.dex");
+    let launcher = "res/drawable-xhdpi-v4/launcher.png";
+    let fallback = read(launcher);
+    let fg = "res/drawable-xhdpi-v4/foreground.png";
+    let xml = "res/drawable-anydpi-v26/launcher.xml";
+    let bytes = read(xml);
+    let mut outside = bytes.clone();
+    let location = outside
+        .windows(4)
+        .position(|w| w == 0x7f02_0000u32.to_le_bytes())
+        .unwrap();
+    outside[location..location + 4].copy_from_slice(&0x7f01_0000u32.to_le_bytes());
+    let mut bad_layer = bytes.clone();
+    bad_layer.truncate(bytes.len() - 1);
+    for (data, image) in [
+        (outside.as_slice(), fallback.as_slice()),
+        (&bad_layer[..], &fallback[..]),
+        (&bytes[..], b"invalid".as_slice()),
+    ] {
+        let apk = Package::inspect(zip(&[
+            ("AndroidManifest.xml", &manifest),
+            ("resources.arsc", &table),
+            ("classes.dex", &dex),
+            (xml, data),
+            (fg, image),
+            (launcher, &fallback),
+        ]))
+        .unwrap();
+        assert_eq!(apk.info().id, "dev.orbita.counter");
+        assert_eq!(apk.icon_background(), None);
+        assert_eq!(apk.icon(), Some(fallback.as_slice()));
+        assert!(apk.installable().is_err());
+    }
+}

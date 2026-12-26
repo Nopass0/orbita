@@ -77,6 +77,11 @@ pub(crate) struct Item {
     pub padding: [u16; 4],
 }
 
+pub(super) struct IconFile {
+    pub png: Vec<u8>,
+    pub background: Option<u32>,
+}
+
 #[derive(Default)]
 pub(crate) struct Resources {
     text: Vec<String>,
@@ -107,7 +112,7 @@ impl Resources {
         zip: &Archive<'_>,
         package: &str,
         icon: Option<u32>,
-    ) -> Result<(Self, Option<Vec<u8>>)> {
+    ) -> Result<(Self, Option<IconFile>)> {
         let Some(raw) = zip.extract("resources.arsc", 256 * 1024)? else {
             return Ok((Self::default(), None));
         };
@@ -122,25 +127,21 @@ impl Resources {
             let items = layout::read(&bytes, &mut table.res, &table.ids).map_err(xml_error)?;
             table.res.layouts.insert(id, items);
         }
-        Ok((table.res, Self::png(zip, table.icon)))
+        let icon = table.icons.select(zip, icon, &table.res);
+        Ok((table.res, icon))
     }
 
     pub(super) fn shortcut(
         zip: &Archive<'_>,
         package: &str,
         icon: Option<u32>,
-    ) -> Result<(Self, Option<Vec<u8>>)> {
+    ) -> Result<(Self, Option<IconFile>)> {
         let Some(raw) = zip.extract("resources.arsc", 256 * 1024)? else {
             return Ok((Self::default(), None));
         };
         let table = table::read(&raw, package, icon).map_err(xml_error)?;
-        Ok((table.res, Self::png(zip, table.icon)))
-    }
-
-    fn png(zip: &Archive<'_>, entry: Option<(u16, String)>) -> Option<Vec<u8>> {
-        entry
-            .and_then(|(_, path)| zip.extract(&path, 160 * 1024).ok().flatten())
-            .filter(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"))
+        let icon = table.icons.select(zip, icon, &table.res);
+        Ok((table.res, icon))
     }
 
     fn literal(&mut self, text: &str) -> Result<u16> {

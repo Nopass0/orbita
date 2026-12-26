@@ -384,7 +384,9 @@ impl Android {
                 } else {
                     // Decode at most once per reviewed snapshot, never on
                     // every scroll frame or on a transition to deletion.
-                    let logo = package.icon().and_then(icon_pack::decode);
+                    let logo = package
+                        .icon()
+                        .and_then(|png| icon_pack::android(png, package.icon_background()));
                     Page::Review {
                         package,
                         source: job.path.clone(),
