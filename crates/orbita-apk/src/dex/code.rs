@@ -132,6 +132,12 @@ impl Compiler<'_> {
                         Op::NewListener(a()?, handler.init.ok_or(Bad)?)
                     } else if self.client == Some(index) && self.owner == self.launcher {
                         Op::NewClient(a()?)
+                    } else if ty == files::FILE {
+                        Op::NewPrivate(a()?, Flavor::File)
+                    } else if ty == files::INPUT {
+                        Op::NewPrivate(a()?, Flavor::Input)
+                    } else if ty == files::OUTPUT {
+                        Op::NewPrivate(a()?, Flavor::Output)
                     } else if ty == power::FILTER {
                         Op::NewFilter(a()?)
                     } else if ty == download::REQUEST {

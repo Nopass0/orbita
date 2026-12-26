@@ -16,6 +16,8 @@ pub(crate) use intents::{Navigation, UriPart, bundle::BundleOp};
 mod keys;
 mod listeners;
 pub(crate) use keys::KeyOp;
+mod files;
+pub(crate) use files::{FileOp, Flavor};
 mod network;
 pub(crate) use network::NetworkOp;
 mod power;
@@ -190,6 +192,7 @@ pub(super) enum Call {
     Display(DisplayOp),
     Power(PowerOp),
     Network(NetworkOp),
+    File(FileOp),
     Download(DownloadOp),
     Key(KeyOp),
     Initializer,
@@ -312,6 +315,7 @@ pub(super) enum Op {
     DownloadClass(u8),
     DownloadCast(u8),
     NewDownload(u8),
+    NewPrivate(u8, Flavor),
     ConnectivityClass(u8),
     ConnectivityCast(u8),
     BatteryClass(u8),
@@ -493,6 +497,9 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = files::resolve(owner, own, name, p) {
             return Ok(target);
         }
         if let Some(target) = network::resolve(owner, name, p) {

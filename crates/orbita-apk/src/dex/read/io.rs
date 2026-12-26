@@ -70,6 +70,29 @@ pub(super) fn parse(d: &File<'_>, code: usize, words: usize, types: &[&str]) -> 
     })
 }
 
+pub(super) fn private_streams(ops: &[Op]) -> bool {
+    let mut has_stream = false;
+    for op in ops {
+        match op {
+            Op::Invoke {
+                target: Call::File(kind),
+                ..
+            } => has_stream |= kind.stream(),
+            Op::Move(..)
+            | Op::Const(..)
+            | Op::Label(..)
+            | Op::Result(..)
+            | Op::NewPrivate(..)
+            | Op::Math { .. }
+            | Op::Literal { .. }
+            | Op::Nop => (),
+            Op::Field { .. } => (),
+            _ => return false,
+        }
+    }
+    has_stream
+}
+
 impl Pending {
     pub(super) fn lookup(self) -> bool {
         self.kind == Fault::NoPackage
@@ -165,17 +188,19 @@ impl Pending {
             {
                 return Err(Error::Version);
             }
-        } else if !protected.iter().any(|op| {
-            matches!(
-                op,
-                Op::Invoke {
-                    target: Call::Drop(
-                        DropOp::Open | DropOp::Read | DropOp::Available | DropOp::Close
-                    ),
-                    ..
-                }
-            )
-        }) {
+        } else if !private_streams(protected)
+            && !protected.iter().any(|op| {
+                matches!(
+                    op,
+                    Op::Invoke {
+                        target: Call::Drop(
+                            DropOp::Open | DropOp::Read | DropOp::Available | DropOp::Close
+                        ),
+                        ..
+                    }
+                )
+            })
+        {
             return Err(Error::Version);
         }
         Ok(Guard {

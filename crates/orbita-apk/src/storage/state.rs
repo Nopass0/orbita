@@ -1,11 +1,13 @@
-//! Trusted adapter for one profile's bounded, plain-text APK preferences.
+//! Trusted adapter for one profile’s bounded APK preferences and private files.
 //! Names from SharedPreferences never participate in constructing a path.
 use super::*;
+use crate::activity::files::tree::{self, Node};
 use crate::activity::preferences::{BYTES, ENTRIES, Scalar, key, plain};
 
 const ROOT: &str = "/home/user/Android/.storage";
 const MAGIC: &[u8] = b"ORBPREF\x01";
-const LIMIT: usize = BYTES + 96;
+const FILE_MAGIC: &[u8] = b"ORBPREF\x02";
+const LIMIT: usize = BYTES + 96 + tree::MAX_TREE;
 type Stamp = (u64, u64);
 
 #[derive(Clone)]
@@ -155,7 +157,8 @@ pub fn save_preferences(fs: &mut MemoryVolume, activity: &mut Activity) -> Resul
 
 fn encode(prefs: &Preferences, b: &Binding) -> Result<Vec<u8>> {
     prefs.size()?;
-    let mut out = MAGIC.to_vec();
+    let has_files = !prefs.files.is_empty();
+    let mut out = if has_files { FILE_MAGIC } else { MAGIC }.to_vec();
     out.push(b.id.len() as u8);
     out.extend_from_slice(b.id.as_bytes());
     out.extend_from_slice(&b.fingerprint);
@@ -175,6 +178,22 @@ fn encode(prefs: &Preferences, b: &Binding) -> Result<Vec<u8>> {
                 out.push(2);
                 out.extend_from_slice(&(t.len() as u16).to_le_bytes());
                 out.extend_from_slice(t.as_bytes());
+            }
+        }
+    }
+    if has_files {
+        out.reserve(tree::size(&prefs.files)?);
+        out.push(prefs.files.len() as u8);
+        for (path, node) in &prefs.files {
+            out.push(path.len() as u8);
+            out.extend_from_slice(path.as_bytes());
+            match node {
+                Node::Directory => out.push(0),
+                Node::File(bytes) => {
+                    out.push(1);
+                    out.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+                    out.extend_from_slice(bytes);
+                }
             }
         }
     }
@@ -209,7 +228,11 @@ impl<'a> Reader<'a> {
 
 fn decode(raw: &[u8], id: &str, expected: Option<[u8; 32]>) -> Result<Preferences> {
     let mut r = Reader(raw);
-    if r.take(MAGIC.len())? != MAGIC || r.name()? != id {
+    if raw.len() > LIMIT {
+        return Err(Error::Limit);
+    }
+    let magic = r.take(MAGIC.len())?;
+    if (magic != MAGIC && magic != FILE_MAGIC) || r.name()? != id {
         return Err(Error::Storage);
     }
     let bytes = r.take(32)?;
@@ -245,6 +268,36 @@ fn decode(raw: &[u8], id: &str, expected: Option<[u8; 32]>) -> Result<Preference
         if result.data.insert(name, value).is_some() {
             return Err(Error::Storage);
         }
+    }
+    if magic == FILE_MAGIC {
+        let count = usize::from(r.short()?);
+        if !(1..=tree::MAX_NODES).contains(&count) {
+            return Err(Error::Storage);
+        }
+        for _ in 0..count {
+            let n = usize::from(r.short()?);
+            let name = r.utf(n)?;
+            if !tree::valid(name) {
+                return Err(Error::Storage);
+            }
+            let node = match r.short()? {
+                0 => Node::Directory,
+                1 => {
+                    let len = usize::from(u16::from_le_bytes(
+                        r.take(2)?.try_into().map_err(|_| Error::Storage)?,
+                    ));
+                    if len > tree::MAX_FILE {
+                        return Err(Error::Limit);
+                    }
+                    Node::File(Arc::new(r.take(len)?.to_vec()))
+                }
+                _ => return Err(Error::Storage),
+            };
+            if result.files.insert(String::from(name), node).is_some() {
+                return Err(Error::Storage);
+            }
+        }
+        tree::size(&result.files)?;
     }
     if !r.0.is_empty() {
         return Err(Error::Storage);

@@ -29,6 +29,7 @@ mod download;
 pub use download::Download;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
+pub(crate) mod files;
 mod input;
 mod intents;
 mod keys;
@@ -374,6 +375,7 @@ enum Value {
     DownloadClass,
     DownloadManager,
     DownloadRequest,
+    Private(u8),
     ConnectivityClass,
     ConnectivityManager,
     Network(Network),
@@ -543,6 +545,7 @@ struct Budget {
     gesture: bool,
     configuration: Option<bool>,
     filters: power::Filters,
+    files: files::Handles,
     download: download::Draft,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Draft>>,
@@ -571,6 +574,7 @@ impl Budget {
             gesture: false,
             configuration: None,
             filters: Default::default(),
+            files: Default::default(),
             download: Default::default(),
             editors: Vec::new(),
             intents: Vec::new(),
@@ -1180,6 +1184,7 @@ impl State {
                     }
                 }
                 Op::NewDownload(dst) => frame.put(dst, budget.download.allocate()?),
+                Op::NewPrivate(dst, kind) => frame.put(dst, budget.files.allocate(kind)?),
                 Op::ConnectivityClass(dst) => frame.put(dst, Value::ConnectivityClass),
                 Op::ConnectivityCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::ConnectivityManager) {
@@ -1364,6 +1369,7 @@ impl State {
                         && matches!(
                             target,
                             Call::Preferences(_)
+                                | Call::File(_)
                                 | Call::Web(_)
                                 | Call::Download(_)
                                 | Call::Camera(_)
@@ -1403,6 +1409,7 @@ impl State {
                         && matches!(
                             target,
                             Call::Preferences(_)
+                                | Call::File(_)
                                 | Call::Web(_)
                                 | Call::Download(_)
                                 | Call::Camera(_)
@@ -1472,6 +1479,22 @@ impl State {
                         }
                         Call::Download(op) => {
                             frame.result = self.download_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::File(op) => {
+                            match self.file_call(p, op, params, budget) {
+                                Ok(value) => frame.result = value,
+                                Err(files::Failure::Runtime(e)) => return Err(e),
+                                Err(files::Failure::Checked(fault)) => {
+                                    let guard = method
+                                        .guard
+                                        .filter(|g| g.catches(frame.ip - 1, fault))
+                                        .ok_or(Bad)?;
+                                    frame.caught_exception = true;
+                                    frame.ip = usize::from(guard.handler);
+                                    continue;
+                                }
+                            }
                             None
                         }
                         Call::Network(op) => {
@@ -1615,6 +1638,7 @@ impl State {
                     if let Some(caller) = stack.last_mut() {
                         caller.result = value
                     } else {
+                        budget.files.finish(&mut self.preferences)?;
                         return Ok(value);
                     }
                 }

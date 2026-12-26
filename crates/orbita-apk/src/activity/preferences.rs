@@ -39,6 +39,9 @@ pub(crate) fn plain(text: &str) -> bool {
 #[derive(Default, Clone)]
 pub struct Preferences {
     pub(crate) data: BTreeMap<(String, String), Scalar>,
+    pub(crate) files: files::tree::Tree,
+    // Cache contents never enter the persistent record.
+    pub(crate) cache: files::tree::Tree,
     pub(crate) dirty: bool,
     #[cfg(feature = "storage")]
     pub(crate) binding: Option<crate::storage::Binding>,
@@ -69,7 +72,7 @@ impl Preferences {
 }
 
 impl Activity {
-    /// True after a successful SharedPreferences.Editor.apply event until
+    /// True after a successful preference or private-file change until
     /// the owning profile acknowledges it. Failed callbacks do not save.
     pub fn needs_save(&self) -> bool {
         self.state.preferences.dirty

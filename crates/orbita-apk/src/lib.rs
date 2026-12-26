@@ -759,7 +759,7 @@ impl Package {
         self.launch_with(Preferences::default())
     }
 
-    /// Whether the verified DEX references SharedPreferences. No data is
+    /// Whether verified DEX references preferences or private files. No data is
     /// loaded automatically by reviewing, copying or installing an APK.
     pub fn uses_preferences(&self) -> bool {
         self.program

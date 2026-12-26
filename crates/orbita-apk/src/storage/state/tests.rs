@@ -97,7 +97,10 @@ fn android_pending_preferences_fail_on_switch_replacement_or_another_writer() {
     assert_eq!(save_preferences(&mut fs, &mut old), Err(Error::Changed));
     let other = Package::inspect(changed).unwrap();
     assert_eq!(preferences(&fs, &other).err(), Some(Error::SignerInvalid));
-    assert_eq!(other.launch_with(snapshot).err(), Some(Error::SignerInvalid));
+    assert_eq!(
+        other.launch_with(snapshot).err(),
+        Some(Error::SignerInvalid)
+    );
     fs.remove_path(DEST).unwrap();
     install(&mut fs, &package()).unwrap();
     assert_eq!(open(&fs).views()[0].text, "Choose a stop");
@@ -161,4 +164,56 @@ fn android_private_records_require_valid_length_unique_keys_and_plain_text() {
     assert!(!key("../bad") && !key("..") && !plain("line\nbreak"));
     fs.replace_file_path(NAME, &[0; LIMIT + 1]).unwrap();
     assert_eq!(preferences(&fs, &package()).err(), Some(Error::Limit));
+}
+
+#[test]
+fn private_file_records_survive_relaunch_are_bound_to_profile_and_ignore_cache() {
+    let apk = include_bytes!("../../../tests/pocket/Pocket.apk");
+    let package = || Package::inspect(apk.to_vec()).unwrap();
+    let load = |fs: &MemoryVolume| {
+        let pkg = package();
+        assert!(pkg.uses_preferences());
+        let prefs = preferences(fs, &pkg).unwrap();
+        pkg.launch_with(prefs).unwrap()
+    };
+    let mut fs = volume();
+    let id = "dev.orbita.pocket";
+    let name = path(id).unwrap();
+    install(&mut fs, &package()).unwrap();
+    let mut a = load(&fs);
+    let mut second = load(&fs);
+    a.click(2).unwrap();
+    a.private_values()
+        .cache
+        .insert("temporary".into(), Node::File(Arc::new(alloc::vec![42])));
+    save_preferences(&mut fs, &mut a).unwrap();
+    assert!(!a.needs_save());
+    let mut reopened = load(&fs);
+    assert_eq!(reopened.views()[1].text, "counter.bin  1");
+    assert!(reopened.private_values().cache.is_empty());
+    second.click(2).unwrap();
+    assert_eq!(save_preferences(&mut fs, &mut second), Err(Error::Changed));
+    let valid = fs.read_file_path(&name).unwrap().to_vec();
+    assert!(valid.starts_with(FILE_MAGIC));
+    for n in 0..valid.len() {
+        assert!(decode(&valid[..n], id, None).is_err());
+    }
+    assert!(decode(&valid, "dev.orbita.other", None).is_err());
+    let mut foreign = valid.clone();
+    let at = foreign.windows(8).position(|x| x == b"settings").unwrap();
+    foreign[at] = b'/';
+    assert!(decode(&foreign, id, None).is_err());
+    reopened.click(2).unwrap();
+    fs.select_desktop_home(1001, [1; 16], true).unwrap();
+    install(&mut fs, &package()).unwrap();
+    assert_eq!(load(&fs).views()[1].text, "No saved file");
+    assert_eq!(
+        save_preferences(&mut fs, &mut reopened),
+        Err(Error::Changed)
+    );
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert_eq!(load(&fs).views()[1].text, "counter.bin  1");
+    remove(&mut fs, &package()).unwrap();
+    assert!(fs.read_file_path(&name).is_err());
+    assert!(fs.read_file_path(NAME).is_err());
 }

@@ -636,17 +636,20 @@ impl<'a> Tables<'a> {
                     {
                         return Err(Error::Version);
                     }
-                } else if guard.dispatch() {
+                } else if guard.dispatch()
+                    || !screens.values().any(|screen| {
+                        [screen.drag, screen.activity_result].contains(&Some(method_base + i))
+                    })
+                {
                     let m = &methods[i];
                     if !screens.contains_key(&m.class)
                         || !protos[m.signature].descriptor.ends_with(")Z")
                     {
                         return Err(Error::Version);
                     }
-                } else if !screens.values().any(|screen| {
-                    [screen.drag, screen.activity_result].contains(&Some(method_base + i))
-                }) {
-                    return Err(Error::Version);
+                    // An ordinary helper may handle IOException only for
+                    // app-private stream calls. Restrict it after decoding.
+                    // The drag/content stream path retains its old rules.
                 }
                 Some(guard)
             } else {
@@ -677,6 +680,15 @@ impl<'a> Tables<'a> {
                 returns: targets[i].returns,
             }
             .compile(guard)?;
+            if let Some(g) = guard
+                && matches!(g.kind, Fault::Io | Fault::Missing)
+                && !screens.values().any(|screen| {
+                    [screen.drag, screen.activity_result].contains(&Some(method_base + i))
+                })
+                && !io::private_streams(&ops[usize::from(g.first)..usize::from(g.limit)])
+            {
+                return Err(Error::Version);
+            }
             bases.relocate(&mut ops);
             if let Call::ListenerInit(id) = targets[i].call {
                 let listener = handlers.get(&methods[i].class).ok_or(Bad)?;
@@ -726,7 +738,7 @@ impl<'a> Tables<'a> {
         }
         out.persistent |= targets
             .iter()
-            .any(|t| matches!(t.call, Call::Preferences(_)));
+            .any(|t| matches!(t.call, Call::Preferences(_) | Call::File(_)));
         out.arrays.extend(arrays);
         out.screens.extend(screens);
         out.fields.extend(fields);
