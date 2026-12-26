@@ -200,6 +200,14 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 
 [![Терминал с результатами запуска Linux и Windows](docs/media/orbita-dec26-console-kernel.webp)](docs/screenshots.md#dec26-direct-x64)
 
+[Codex CLI 0.180.0](docs/compat.md#codex-cli-из-выпуска-linux) из выпуска
+Linux x86_64-musl запустился без пакета `elf`. Обе команды `--version`
+и `--help` вернули 0. Ядро обслужило три потока на одном vCPU.
+Создание псевдонимов в PATH требует доработки. Вход и работа с сервисом
+в автономную проверку не входят.
+
+[![Codex CLI в терминале](docs/media/orbita-dec26-codex-help.webp)](docs/screenshots.md#dec26-codex-kernel)
+
 [Telegram Desktop 7.5.4](docs/screenshots.md#dec26-69-tg-direct)
 запускается командой `bg telegram` с [подготовленного диска](docs/elf-runtime.md#быстрый-запуск-telegram-с-подготовленного-носителя).
 В госте x86-64 проверены миниатюра в доке, форма входа, настройки и закрытие

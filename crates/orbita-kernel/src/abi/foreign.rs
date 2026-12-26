@@ -20,7 +20,10 @@ use orbita_compat::{
     native::{self, Action, AddressSpace, Console, Host, Program, STACK_BASE, STACK_SIZE},
 };
 use orbita_mm::paging::{PageTableMapper, Virt};
-use orbita_process::startup::Startup;
+use orbita_process::{
+    linux::{self, Change, Heap, Linux, Next},
+    startup::Startup,
+};
 use spin::Mutex;
 
 const _: () = assert!(
@@ -38,18 +41,93 @@ const NXE: u64 = 1 << 11;
 // CPU-only program permanently block the user interface.
 const FOREGROUND_MS: u64 = 15_000;
 
-struct Memory(AddressSpace);
+struct Memory {
+    fixed: AddressSpace,
+    heap: Heap,
+    root: u64,
+}
+
+impl Memory {
+    fn allows(&self, address: u64, len: usize, write: bool) -> bool {
+        self.fixed.allows(address, len, write) || self.heap.allows(address, len, write)
+    }
+
+    fn pages(&mut self, nr: u64, args: [u64; 6]) -> Action {
+        let root = self.root;
+        let mut valid = true;
+        let value = self.heap.syscall(nr, args, |change, addr, len, prot| {
+            let op = match change {
+                Change::Commit => context::COMMIT,
+                Change::Protect => context::PROTECT,
+                Change::Release => context::RELEASE,
+                Change::Clear => {
+                    // SAFETY: Heap has validated all writable anonymous pages.
+                    // No thread of this stopped root executes on another CPU.
+                    unsafe { ptr::write_bytes(addr as *mut u8, 0, len as usize) };
+                    return true;
+                }
+            };
+            if scheduler::user_pages(SyscallReq {
+                nr: nr::USER_PAGES,
+                a1: op,
+                a2: addr,
+                a3: len,
+                a4: prot,
+                ret: 0,
+            })
+            .is_none()
+            {
+                return false;
+            }
+            if prot != 0 {
+                if PageTableMapper::new(root)
+                    .deny_execute(&mut CloneFrames::new(), Virt(addr), len)
+                    .is_none()
+                {
+                    // A partially applied protection change must never return
+                    // to the process. end_root reclaims even unreported pages.
+                    valid = false;
+                    return false;
+                }
+                // SAFETY: same CR3 under the process gate. Invalidate the NX
+                // leaves before any thread in this root becomes runnable.
+                unsafe { paging_setup::switch_cr3(root) };
+            }
+            true
+        });
+        if valid {
+            Action::Resume(value)
+        } else {
+            Action::Exit(139)
+        }
+    }
+}
+
+impl linux::Memory for Memory {
+    fn read(&self, addr: u64, len: usize) -> Option<&[u8]> {
+        Host::read(self, addr, len)
+    }
+    fn writable(&self, addr: u64, len: usize) -> bool {
+        self.allows(addr, len, true)
+    }
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        Host::write(self, addr, data)
+    }
+    fn now(&self) -> u64 {
+        self.nanos()
+    }
+}
 impl Host for Memory {
     fn read(&self, address: u64, length: usize) -> Option<&[u8]> {
-        self.0.allows(address, length, false).then(|| {
-            // SAFETY: BSP trap with IF masked, no user threads, immutable
+        self.allows(address, length, false).then(|| {
+            // SAFETY: BSP trap with IF masked, no sibling running, pinned
             // mapping plan for this CR3. Memory and all pages outlive the loan.
             unsafe { core::slice::from_raw_parts(address as *const u8, length) }
         })
     }
 
     fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
-        if !self.0.allows(address, bytes.len(), true) {
+        if !self.allows(address, bytes.len(), true) {
             return false;
         }
         // SAFETY: a private mapped writable range, stopped root. The source
@@ -87,6 +165,9 @@ struct Process {
     root: u64,
     platform: Platform,
     console: Console,
+    linux: Option<Linux<ResumeFrame>>,
+    peak_threads: usize,
+    unknown: u32,
     memory: Memory,
     calls: u64,
     deadline: u64,
@@ -101,6 +182,50 @@ fn stop(process: &mut Process, status: i32) {
     syscall::finish_ring3(status as u64);
 }
 
+fn snapshot(frame: ResumeFrame) -> linux::Frame<ResumeFrame> {
+    linux::Frame {
+        registers: frame,
+        sp: frame.rsp,
+        value: frame.rax,
+        // SAFETY: this is the current BSP's stopped user thread.
+        fs: unsafe { msr::read(FS_BASE) },
+        retry: false,
+    }
+}
+
+fn resume(process: &mut Process, decision: Next<ResumeFrame>) {
+    match decision {
+        Next::Exit(code) => stop(process, code),
+        Next::Resume(thread) => {
+            let mut frame = thread.registers;
+            frame.rax = thread.value;
+            frame.rsp = thread.sp;
+            if thread.retry {
+                // All waiters were captured at a two-byte SYSCALL instruction.
+                let Some(ip) = frame.rip.checked_sub(2) else {
+                    stop(process, 139);
+                    return;
+                };
+                frame.rip = ip;
+            }
+            if frame.cr3 != process.root
+                || frame.rip >= 1 << 47
+                || frame.rsp >= 1 << 47
+                || thread.fs >= 1 << 47
+            {
+                stop(process, 139);
+                return;
+            }
+            // SAFETY: no AP can run this root. New TLS pointers are validated
+            // by the process and every page-table change has been flushed.
+            unsafe {
+                msr::write(FS_BASE, thread.fs);
+                syscall::request_context_switch(&frame);
+            }
+        }
+    }
+}
+
 /// Service a timer interrupt only while a direct process owns the BSP.
 pub(crate) fn tick() -> bool {
     if !ACTIVE.load(Ordering::Relaxed) {
@@ -110,6 +235,12 @@ pub(crate) fn tick() -> bool {
     let process = slot.as_mut().expect("active console");
     if super::monotonic_ms() >= process.deadline {
         stop(process, 124);
+    } else if let Some(linux) = &mut process.linux
+        && linux.thread_count() > 1
+    {
+        let frame = snapshot(syscall::captured_frame());
+        let next = linux.tick(frame, process.memory.nanos());
+        resume(process, next);
     }
     true
 }
@@ -131,13 +262,33 @@ pub(super) fn dispatch() -> bool {
     }
     process.calls += 1;
     let action = match process.platform {
-        Platform::Linux => process.console.linux(
-            &mut process.memory,
-            frame.rax,
-            [
+        Platform::Linux => {
+            let args = [
                 frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
-            ],
-        ),
+            ];
+            let linux = process.linux.as_mut().expect("Linux ABI");
+            if matches!(frame.rax, 9..=12 | 28) {
+                process.memory.pages(frame.rax, args)
+            } else if let Some(next) =
+                linux.syscall(&mut process.memory, snapshot(frame), frame.rax, args)
+            {
+                process.peak_threads = process.peak_threads.max(linux.thread_count());
+                resume(process, next);
+                return true;
+            } else {
+                let action = process.console.linux(&mut process.memory, frame.rax, args);
+                if action == Action::Resume(-38i64 as u64) {
+                    if cfg!(feature = "test-kit") && process.unknown < 8 {
+                        orbita_platform::log_line_fmt(format_args!(
+                            "native: unsupported syscall nr={}",
+                            frame.rax
+                        ));
+                    }
+                    process.unknown = process.unknown.saturating_add(1);
+                }
+                action
+            }
+        }
         Platform::Windows => process.console.windows(
             &mut process.memory,
             frame.rax,
@@ -252,6 +403,14 @@ pub(crate) fn launch(program: &Program<'_>, startup: Startup) -> Result<(i32, St
         .map_err(|_| "run: invalid process arguments")?;
     let pid = startup.pid;
     let console = Console::new(program, pid, startup.uid, startup.gid);
+    let linux = (program.platform() == Platform::Linux).then(|| {
+        let name = startup
+            .arguments
+            .split(|b| *b == 0)
+            .next()
+            .unwrap_or_default();
+        Linux::new(pid, name, &startup.cwd)
+    });
     let _startup = StartupGuard;
     // SAFETY: the foreground execution gate serializes entry on the BSP.
     // NXE is enabled before setting any NX leaf. The guard handles early
@@ -314,7 +473,14 @@ pub(crate) fn launch(program: &Program<'_>, startup: Startup) -> Result<(i32, St
         root,
         platform: program.platform(),
         console,
-        memory: Memory(program.address_space()),
+        linux,
+        peak_threads: 1,
+        unknown: 0,
+        memory: Memory {
+            fixed: program.address_space(),
+            heap: Heap::default(),
+            root,
+        },
         calls: 0,
         deadline: start.saturating_add(FOREGROUND_MS),
         exit: None,
@@ -337,11 +503,13 @@ pub(crate) fn launch(program: &Program<'_>, startup: Startup) -> Result<(i32, St
         process.exit.ok_or("run: process did not exit")?
     };
     orbita_platform::log_line_fmt(format_args!(
-        "native: {:?} ring3 pid={pid} calls={} exit={status} load_ms={} run_ms={}",
+        "native: {:?} ring3 pid={pid} calls={} exit={status} load_ms={} run_ms={} peak_threads={} unknown={}",
         process.platform,
         process.calls,
         start.saturating_sub(time),
         end.saturating_sub(start),
+        process.peak_threads,
+        process.unknown,
     ));
     let (stdout, stderr) = process.console.into_streams();
     if !stderr.is_empty() {
