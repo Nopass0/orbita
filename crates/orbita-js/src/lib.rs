@@ -37,13 +37,12 @@ pub const MESSAGE_BYTES: usize = 512 * 1024;
 pub const SEED_BYTES: usize = 64;
 /// Default step budget, in Wasmi units. An indivisible Wasm instruction
 /// may request a larger slice, still charged to the same evaluation limit.
-pub const STEP: u64 = 4_000_000;
-/// Upper bound on all slices used by a single evaluation and its microtasks.
-// Fuel is charged for an entire Wasm basic block, including untaken
-// branches of the QuickJS bytecode dispatch loop. Limit user scripts more
-// tightly than DOM processing, which is proportional to the node count.
-const SCRIPT_FUEL: u64 = 512_000_000;
-const DOM_FUEL: u64 = 2_048_000_000;
+pub const STEP: u64 = 1_000_000;
+// The bundled reactor splits long Wasm basic blocks at dispatch arms.
+// Limit script evaluation separately from DOM work and meter the entire
+// evaluation, including its microtasks and any suspension.
+const SCRIPT_FUEL: u64 = 64_000_000;
+const DOM_FUEL: u64 = 1_536_000_000;
 // Parsing a minified module also consumes Wasm fuel before the first JS
 // opcode runs. Allow a size-dependent extension, shared by all imports
 // inside the bounded page batch. In particular a large module graph
@@ -52,8 +51,8 @@ const DOM_FUEL: u64 = 2_048_000_000;
 // Small imported modules still cost parsing work. Charging this threshold
 // once per file penalised split libraries relative to the same bundle.
 const BASE_SOURCE_BYTES: usize = 4096;
-const PARSE_FUEL_PER_BYTE: u64 = 18_000;
-const COMPILED_FUEL: u64 = 4_096_000_000;
+const PARSE_FUEL_PER_BYTE: u64 = 10_000;
+const COMPILED_FUEL: u64 = 2_048_000_000;
 
 /// A pending call cannot be replaced. Fatal errors permanently retire the
 /// affected realm, avoiding a second call into a partially unwound C stack.
@@ -258,9 +257,9 @@ impl Mount {
         // their edits during DOMContentLoaded. Keep small pages unchanged.
         let n = nodes.min(12_288).saturating_sub(768) as u64;
         Self {
-            script: n * 360_000,
-            ready: n * 3_050_000,
-            publish: n * 540_000,
+            script: n * 64_000,
+            ready: n * 180_000,
+            publish: n * 50_000,
         }
     }
 
@@ -268,7 +267,7 @@ impl Mount {
         match mode {
             Mode::Message if text == "[2]" => core::mem::take(&mut self.ready),
             Mode::Script | Mode::Module if text.len() > 32 * 1024 => {
-                let extra = self.script.min(text.len() as u64 * 32_000);
+                let extra = self.script.min(text.len() as u64 * 6_000);
                 self.script -= extra;
                 extra
             }
@@ -553,6 +552,11 @@ impl Realm {
             }
             TypedResumableCall::HostTrap(_) => return Poll::Ready(Err(Error::Stopped)),
         };
+        if status == -2 {
+            // An interrupt or a microtask queue limit in the reactor. As
+            // with exhausted Wasm fuel, retire this realm permanently.
+            return Poll::Ready(Err(Error::Timeout));
+        }
         if !matches!(status, 0 | 1) {
             return Poll::Ready(Err(Error::Stopped));
         }

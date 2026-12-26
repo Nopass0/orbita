@@ -235,8 +235,25 @@ static int copy_value(JSValue value, int status) {
     return status;
 }
 
-EXPORT(evaluate)
-int evaluate(uint32_t length, int mode) {
+// The pinned engine polls periodically on backward branches and calls.
+// Fuel also covers native built-ins and parsing. These counters protect
+// against cheap spin loops and continually requeued Promise jobs. Reset
+// them only on the host's next evaluate call, never on Wasm resume.
+static unsigned polls_left;
+static int exhausted;
+
+static int interrupt(JSContext *ctx, void *opaque) {
+    (void)ctx;
+    (void)opaque;
+    if (polls_left) {
+        --polls_left;
+        return 0;
+    }
+    exhausted = 1;
+    return 1;
+}
+
+static int run(uint32_t length, int mode) {
     random_budget = WEB_RANDOM_BUDGET;
     if (length > CAPACITY)
         return -1;
@@ -244,6 +261,7 @@ int evaluate(uint32_t length, int mode) {
         runtime = JS_NewRuntime();
         if (!runtime) return -1;
         JS_SetMemoryLimit(runtime, 8 * 1024 * 1024);
+        JS_SetInterruptHandler(runtime, interrupt, NULL);
         JS_SetMaxStackSize(runtime, 384 * 1024);
         JS_SetModuleLoaderFunc(runtime, normalize, load_module, NULL);
         context = JS_NewContext(runtime);
@@ -340,7 +358,11 @@ int evaluate(uint32_t length, int mode) {
     }
     JSContext *job_context = NULL;
     int more;
-    while ((more = JS_ExecutePendingJob(runtime, &job_context)) > 0) {}
+    unsigned jobs = 0;
+    while ((more = JS_ExecutePendingJob(runtime, &job_context)) > 0) {
+        if (exhausted || (++jobs == 1024 && JS_IsJobPending(runtime)))
+            return -2;
+    }
     if (more < 0) {
         JS_FreeValue(context, value);
         return copy_value(JS_GetException(context), 1);
@@ -357,4 +379,14 @@ int evaluate(uint32_t length, int mode) {
     }
     if (return_value) return copy_value(value, 0);
     return 0;
+}
+
+EXPORT(evaluate)
+int evaluate(uint32_t length, int mode) {
+    exhausted = 0;
+    polls_left = 96;
+    if ((mode & 255) == 0 && length < 88 * 1024)
+        polls_left = 8 + length / 1024;
+    int status = run(length, mode);
+    return exhausted ? -2 : status;
 }

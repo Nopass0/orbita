@@ -31,10 +31,10 @@ impl ImportWork {
             return 0;
         }
         // 64 KiB of imports fit in the existing allowance. An additional
-        // 24k units/byte, capped at one more compile budget, accounts for
+        // 4k units/byte, capped at one more compile budget, accounts for
         // the measured module linking work of split application shells.
         (self.bytes.saturating_sub(64 * 1024) as u64)
-            .saturating_mul(24_000)
+            .saturating_mul(4_000)
             .min(super::COMPILED_FUEL)
     }
 }
@@ -228,10 +228,10 @@ mod tests {
         assert_eq!(work.grant("https://site.test/a", 64 * 1024), 0);
         assert_eq!(work.grant("https://site.test/a", MESSAGE_BYTES), 0);
         assert_eq!(work.grant("https://site.test/empty", 0), 0);
-        assert_eq!(work.grant("https://site.test/b", 1), 24_000);
+        assert_eq!(work.grant("https://site.test/b", 1), 4_000);
         assert_eq!(
             work.grant("https://site.test/c", MESSAGE_BYTES),
-            COMPILED_FUEL - 24_000
+            COMPILED_FUEL - 4_000
         );
         for i in 0..64 {
             assert_eq!(

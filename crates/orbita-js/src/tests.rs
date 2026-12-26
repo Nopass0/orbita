@@ -89,6 +89,69 @@ fn exceptions_and_size_errors_leave_the_page_usable_but_timeout_retires_it() {
 }
 
 #[test]
+fn branch_heavy_scripts_finish_under_the_normal_limit() {
+    let mut ctx = Realm::new([18; SEED_BYTES]).unwrap();
+    eval(
+        &mut ctx,
+        r#"let n = 0;
+        for (let i = 0; i < 1200; i++) {
+            switch ((i + 1) & 7) {
+                case 1: n -= 3; break;
+                case 2: n++; break;
+                case 3: n += 5; break;
+                case 4: n = 0; break;
+                case 5: n -= 5; break;
+                default: n += 4; break;
+            }
+        }"#,
+        Mode::Script,
+    )
+    .unwrap();
+    assert_eq!(eval(&mut ctx, "n", Mode::Value).unwrap(), "7");
+}
+
+#[test]
+fn each_checkpoint_allows_exactly_1024_promise_jobs() {
+    let mut ctx = Realm::new([33; SEED_BYTES]).unwrap();
+    eval(
+        &mut ctx,
+        r#"let jobs = 0, limit = 1024;
+        function step() {
+            if (++jobs < limit) Promise.resolve().then(step);
+        }
+        Promise.resolve().then(step)"#,
+        Mode::Script,
+    )
+    .unwrap();
+    assert_eq!(eval(&mut ctx, "jobs", Mode::Value).unwrap(), "1024");
+    assert_eq!(
+        eval(
+            &mut ctx,
+            "jobs = 0; limit = 1025; Promise.resolve().then(step)",
+            Mode::Script
+        ),
+        Err(Error::Timeout)
+    );
+    assert_eq!(eval(&mut ctx, "jobs", Mode::Value), Err(Error::Stopped));
+}
+
+#[test]
+fn spinning_scripts_and_infinite_jobs_permanently_retire_their_realm() {
+    for script in [
+        "for(;;) {}",
+        "const next=()=>Promise.resolve().then(next); next()",
+        "try { while (true) {} } catch (error) { globalThis.done = true }",
+    ] {
+        let mut realm = Realm::new([42; SEED_BYTES]).unwrap();
+        assert_eq!(eval(&mut realm, script, Mode::Script), Err(Error::Timeout));
+        assert_eq!(
+            realm.start("1", Mode::Value, TIME),
+            Poll::Ready(Err(Error::Stopped))
+        );
+    }
+}
+
+#[test]
 fn trusted_bootstrap_and_value_messages_handle_a_document_under_the_step_limit() {
     use alloc::format;
     let mut ctx = Realm::new([23; SEED_BYTES]).unwrap();
@@ -703,6 +766,7 @@ fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
     .unwrap();
     // The same selector on a scoped element must use a full scan. Count
     // start and resume calls to compare work independently of host load.
+    // Use enough lookups to span distinct slices even after block splitting.
     let mut steps = |code: &str| {
         let mut count = 1;
         let mut step = realm.start(code, Mode::Value, TIME);
@@ -714,10 +778,10 @@ fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
         count
     };
     let indexed = steps(
-        r##"for(let i=0;i<16;i++)document.querySelector("#two"); document.querySelector("#two").id"##,
+        r##"for(let i=0;i<128;i++)document.querySelector("#two"); document.querySelector("#two").id"##,
     );
     let scoped = steps(
-        r##"for(let i=0;i<16;i++)document.body.querySelector("#two"); document.body.querySelector("#two").id"##,
+        r##"for(let i=0;i<128;i++)document.body.querySelector("#two"); document.body.querySelector("#two").id"##,
     );
     assert!(indexed < scoped, "{indexed} vs {scoped}");
     let result = eval(

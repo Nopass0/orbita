@@ -17,7 +17,9 @@ const MAX_LIVE: usize = 8;
 // counts individual slices, never quanta.
 const WORKER_SLICES: u16 = 8;
 const STARTUP_SLICES: u16 = 48;
-const MAX_BATCH: u16 = 1_024;
+// A quarter-sized Wasmi slice keeps foreground quanta short. Preserve
+// the aggregate batch limit. The startup extension remains per node.
+const MAX_BATCH: u16 = 4_096;
 
 pub(super) struct Lease;
 impl Lease {

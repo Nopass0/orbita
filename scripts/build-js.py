@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rebuild the checked-in no_std QuickJS-NG reactor.
 
-Requires Python 3.12+, clang-19, lld-19, wasi-libc and
+Requires the workspace Rust toolchain, Python 3.12+, clang-19, lld-19, wasi-libc and
 libclang-rt-19-dev-wasm32. Pass the published .crate archive as an optional
 argument to build offline. WASI_SYSROOT defaults to /usr.
 """
@@ -136,7 +136,14 @@ def build(temp: Path) -> None:
         ],
         cwd=temp, check=True,
     )
-    raw = wasm.read_bytes()
+    # Only the newly compiled, pinned QuickJS engine is transformed.
+    # This host-only step does not ship a Wasm rewriter in the guest.
+    metered = temp / "metered.wasm"
+    subprocess.run([
+        "cargo", "run", "--locked", "-p", "orbita-modules", "--example",
+        "prepare-js", "--", wasm, metered,
+    ], cwd=ENGINE.parents[2], check=True)
+    raw = metered.read_bytes()
     artifact = compress(raw, level=9)
     (ENGINE / "engine.wasm.zlib").write_bytes(artifact)
     print("wasm", sha256(raw).hexdigest(), len(raw))
