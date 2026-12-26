@@ -46,7 +46,21 @@ impl Embedded {
     }
 
     fn from_movie(movie: Movie) -> Self {
-        let mut player = Player::new(movie);
+        Self::from_player(Player::new(movie))
+    }
+
+    /// Attaching a prefetched image does not submit a frame. The first
+    /// visible draw owns that event and its presentation timestamp.
+    pub(in crate::apps) fn from_preview(reply: super::DecodeReply) -> Option<Self> {
+        Some(Self::from_player(reply.into_preview()?))
+    }
+
+    #[cfg(test)]
+    pub(in crate::apps) fn has_picture(&self) -> bool {
+        self.player.picture.is_some()
+    }
+
+    fn from_player(mut player: Player) -> Self {
         player.playing = false;
         Self {
             player,
@@ -355,6 +369,48 @@ impl Embedded {
 mod tests {
     use super::*;
     use crate::input::FrameInput;
+
+    #[test]
+    fn first_vp8_submission_keeps_the_primed_cursor_and_clock() {
+        use super::super::{DecodeReply, hls::Prefix};
+        let bytes = include_bytes!("fixtures/chart-vp8.webm");
+        let prefix = Prefix::complete(bytes.to_vec()).unwrap();
+        let reply = DecodeReply::prime_preview(&prefix).unwrap();
+        let mut clip = Embedded::from_preview(*reply).unwrap();
+        let mut reference = Embedded::parse(bytes.to_vec()).unwrap();
+        let mut ui = Ui::new();
+        assert!(clip.has_picture() && !reference.has_picture());
+        assert_eq!(clip.presented_frame(), None);
+        let mut draw = |clip: &mut Embedded, time| {
+            ui.begin(&FrameInput {
+                width: 200,
+                height: 140,
+                scale: 1.,
+                time,
+                ..Default::default()
+            });
+            assert!(clip.draw(&mut ui, 11, Rect::new(0., 0., 180., 120.)));
+            ui.end();
+        };
+        for t in [1., 1.5, 2.] {
+            draw(&mut clip, t);
+        }
+        assert_eq!(clip.presented_frame(), Some((1, 1000, 0)));
+        assert_eq!(clip.position(), 0.);
+        for i in 0..3 {
+            let pos = reference.player.movie.time(i);
+            clip.seek(pos);
+            reference.seek(pos);
+            draw(&mut clip, 3. + pos);
+            draw(&mut reference, 3. + pos);
+            let a = clip.player.picture.as_ref().unwrap();
+            let b = reference.player.picture.as_ref().unwrap();
+            assert_eq!((a.index, b.index), (i, i));
+            assert_eq!(a.image.encode_png().unwrap(), b.image.encode_png().unwrap());
+        }
+        let vp9 = Prefix::complete(include_bytes!("fixtures/chart-vp9.webm").to_vec()).unwrap();
+        assert!(DecodeReply::prime_preview(&vp9).is_none());
+    }
 
     #[test]
     fn paused_then_plays_skips_hidden_time_and_restarts_at_end() {

@@ -1629,6 +1629,28 @@ fn direct_webm_preserves_the_body_without_granting_a_second_request() {
 }
 
 #[test]
+fn standalone_vp8_primes_only_foreground_views_on_workers() {
+    let body = include_bytes!("../video/fixtures/chart-vp8.webm");
+    for hidden in [false, true] {
+        let mut sys = Broker::default();
+        let mut tab = Tab::blank(9);
+        tab.session.hidden = hidden;
+        tab.history[0] = "https://example.test/movie.webm".into();
+        tab.accept(body.to_vec(), "video/webm").unwrap();
+        drain(&mut tab, &mut sys);
+        let Some((_, _, clip)) = tab.resources.loaded_movie() else {
+            panic!("expected a direct VP8 view");
+        };
+        assert_eq!(clip.has_picture(), !hidden);
+        assert!(clip.presented_frame().is_none());
+        assert!(clip.muted() && !clip.playing());
+        assert_eq!(clip.position(), 0.);
+        assert_eq!(sys.workers, 1);
+        assert!(sys.requests.is_empty());
+    }
+}
+
+#[test]
 fn direct_video_index_waits_for_a_worker_and_is_revoked_on_cancel() {
     for cancel in [true, false] {
         let mut sys = Broker {

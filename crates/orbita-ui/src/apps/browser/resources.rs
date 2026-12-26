@@ -332,6 +332,7 @@ pub(super) struct Resources {
     pub foreign_scripts: bool,
     decode: Option<Decode>,
     playlist: Option<Playlist>,
+    prime_preview: bool,
     pub(super) captions: captions::Captions,
     source: Option<source::Binding>,
     pub(super) source_reply: Option<source::Reply>,
@@ -458,6 +459,7 @@ impl Resources {
         media: Preview,
         url: &str,
         bytes: &[u8],
+        visible: bool,
     ) -> Result<Document, super::Problem> {
         const CSS: &str = include_str!("../../../../../assets/apps/browser/v1/viewer.css");
         if media.video && bytes.len() > MAX_VIDEO {
@@ -496,6 +498,9 @@ impl Resources {
             Role::Image
         };
         self.seen.insert((role, key), url.into());
+        // Only a direct foreground viewer can request a poster here.
+        // Never speculatively decode arbitrary <video> elements.
+        self.prime_preview = visible && media.extension == "webm";
         self.receive(
             &mut doc,
             Request::local(key, role, url.into()),
@@ -508,6 +513,7 @@ impl Resources {
             },
             bytes.to_vec(),
         );
+        self.prime_preview = false;
         if !self.busy() && self.surfaces.is_empty() && self.live_key().is_none() {
             return Err(super::Problem::Binary);
         }
@@ -1275,7 +1281,7 @@ impl Resources {
                         return;
                     }
                 } else {
-                    self.playlist = Some(Playlist::single(req, body));
+                    self.playlist = Some(Playlist::single(req, body, self.prime_preview));
                     return;
                 }
             }

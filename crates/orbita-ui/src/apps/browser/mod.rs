@@ -534,7 +534,12 @@ impl Tab {
             }
             self.document =
                 self.resources
-                    .preview(media, &self.history[self.current], &source.bytes)?;
+                    .preview(
+                        media,
+                        &self.history[self.current],
+                        &source.bytes,
+                        !self.session.hidden,
+                    )?;
             return Ok(());
         }
         if matches!(source.kind, Media::Binary | Media::Android(_)) {

@@ -45,6 +45,15 @@ pub(super) struct Config {
 }
 
 impl Config {
+    // Only one independently visible, small VP8 packet can share the
+    // indexing worker's first slice. Other codecs retain the normal
+    // revocable decode queue and the same memory reservations.
+    pub(super) fn can_prime(&self) -> bool {
+        matches!(self.codec, Codec::Vp8)
+            && self.visible.first() == Some(&0)
+            && self.packets.first().is_some_and(|p| p.len() <= 128 * 1024)
+    }
+
     /// Reuse the packet decoder for an unfragmented ISO-BMFF track.
     /// Presentation and decode order must agree, with one visible frame
     /// per sample. Sync flags cannot substitute for an in-band coded key.

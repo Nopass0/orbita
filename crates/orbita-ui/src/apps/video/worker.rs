@@ -68,6 +68,36 @@ pub struct DecodeReply {
 }
 
 impl DecodeReply {
+    /// Keep the first image, reference planes and immutable movie together.
+    /// No audio or mixer state is started by a preview. A codec that needs
+    /// another slice or a reservation retry keeps its usual first-draw path.
+    pub(in crate::apps) fn prime_preview(index: &super::hls::Prefix) -> Option<Box<Self>> {
+        let movie = &index.0;
+        if movie.width.saturating_mul(movie.height) > 640 * 360
+            || !movie.webm.as_ref().is_some_and(|cfg| cfg.can_prime())
+        {
+            return None;
+        }
+        let mut stream = Stream::default();
+        let Ok(Some(first)) = stream.step(movie, 0) else {
+            return None;
+        };
+        Some(Box::new(Self {
+            indexed: Some(Box::new(movie.clone())),
+            tags: None,
+            stream,
+            result: Ok(Some(first)),
+            revision: 0,
+        }))
+    }
+
+    pub(super) fn into_preview(mut self) -> Option<Player> {
+        let mut player = Player::new(*self.indexed.take()?);
+        player.accept(Some(self)).ok()?;
+        player.picture.as_ref()?;
+        Some(player)
+    }
+
     pub(super) fn indexed(reply: Option<Self>) -> Result<Movie, Error> {
         let completed = reply.ok_or(Error::Open)?;
         completed.result?;

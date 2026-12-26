@@ -5,12 +5,18 @@ mod adapt;
 mod options;
 use super::{Document, Embedded, MAX_VIDEO, Request, Resources, Role, Surface, SystemPort, Work};
 use crate::apps::video::{
+    DecodeReply,
     dash::Plan,
     hls::{Manifest, Prefix, Variants},
 };
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use core::task::Poll;
 pub(in crate::apps::browser) use options::Quality;
+
+enum Indexed {
+    Stream(Prefix),
+    Preview(Box<DecodeReply>),
+}
 
 #[derive(Default)]
 pub(super) struct Playlist {
@@ -24,17 +30,29 @@ pub(super) struct Playlist {
     seconds: f64,
     chunks: Vec<Arc<Vec<u8>>>,
     bytes: usize,
-    pending: Option<(Request, Work<Option<Prefix>>)>,
+    pending: Option<(Request, Work<Option<Indexed>>)>,
 }
 
 impl Playlist {
     /// A single complete response uses the same revocable worker slot
     /// as the last part of a segmented stream. It cannot enqueue a URL.
-    pub(super) fn single(request: Request, bytes: Vec<u8>) -> Self {
+    pub(super) fn single(request: Request, bytes: Vec<u8>, direct: bool) -> Self {
         Self {
             key: request.key,
             bytes: bytes.len(),
-            pending: Some((request, Work::new(move |_| Prefix::complete(bytes)))),
+            pending: Some((
+                request,
+                Work::new(move |worker| {
+                    let prefix = Prefix::complete(bytes)?;
+                    if direct
+                        && worker
+                        && let Some(reply) = DecodeReply::prime_preview(&prefix)
+                    {
+                        return Some(Indexed::Preview(reply));
+                    }
+                    Some(Indexed::Stream(prefix))
+                }),
+            )),
             ..Self::default()
         }
     }
@@ -74,7 +92,10 @@ impl Playlist {
             };
             let parts = self.chunks.clone();
             let token = Request::local(request.key, Role::Part, request.url.clone());
-            self.pending = Some((token, Work::new(move |_| window.index(&parts))));
+            self.pending = Some((
+                token,
+                Work::new(move |_| window.index(&parts).map(Indexed::Stream)),
+            ));
             return true;
         }
         let mapped = self.mapped;
@@ -83,7 +104,10 @@ impl Playlist {
         }
         let parts = self.chunks.clone();
         let token = Request::local(request.key, Role::Part, request.url.clone());
-        self.pending = Some((token, Work::new(move |_| Prefix::read(&parts, mapped))));
+        self.pending = Some((
+            token,
+            Work::new(move |_| Prefix::read(&parts, mapped).map(Indexed::Stream)),
+        ));
         true
     }
 }
@@ -220,7 +244,19 @@ impl Resources {
         }
         let indexed = matches!(index, Ok(Some(_)));
         let valid = match index {
-            Ok(Some(prefix)) => match self.surfaces.get_mut(&key) {
+            Ok(Some(Indexed::Preview(reply))) => {
+                if last
+                    && !self.surfaces.contains_key(&key)
+                    && let Some(clip) = Embedded::from_preview(*reply)
+                {
+                    doc.resize_media(key, clip.size());
+                    self.surfaces.insert(key, Surface::Movie(Box::new(clip)));
+                    true
+                } else {
+                    false
+                }
+            }
+            Ok(Some(Indexed::Stream(prefix))) => match self.surfaces.get_mut(&key) {
                 Some(Surface::Movie(clip)) if replacing => last && clip.replace_rendition(prefix),
                 Some(Surface::Movie(clip)) => match trial {
                     Some((at, len)) => clip.switch_rendition(prefix, at, len, last),
