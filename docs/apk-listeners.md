@@ -57,3 +57,23 @@ cargo test --locked -p orbita-apk --features storage -- listeners
 Тесты проверяют сохранение текста после 150 правок, замену и удаление
 обработчика, отказ при обращении с другого экрана, освобождение дочернего
 экрана и отклонение неподдерживаемых действий в конструкторе.
+
+### Обработчики на телефоне 69s
+
+| Вспомнить | Второй экран | После снятия привязки |
+| --- | --- | --- |
+| [![Закреплённое значение «Север»](media/orbita-dec26-69-apk-pin-recalled.webp)](media/orbita-dec26-69-apk-pin-recalled.webp) | [![Вторая Activity «Юг»](media/orbita-dec26-69-apk-pin-detail.webp)](media/orbita-dec26-69-apk-pin-detail.webp) | [![Отключённая кнопка](media/orbita-dec26-69-apk-pin-detached.webp)](media/orbita-dec26-69-apk-pin-detached.webp) |
+
+26 декабря 2026 года [проверка в QEMU x86-64](../scripts/qemu-apk-pin.py)
+загрузила через браузер с локального HTTP-сервера и установила 12 624 байта
+`Pin.apk`. После «Закрепить текст» и «Вспомнить» над полем появилось
+слово «Север». «Подробнее» открыло второй экран, «Назад» восстановило
+первый. После отмены закрепления повторное нажатие «Вспомнить»
+не изменило текст. Обе копии APK на диске совпали с исходным файлом.
+Получен `X86_64_APK_CLICK_LISTENERS_PASS`.
+
+```sh
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+python3 -B scripts/qemu-apk-pin.py --out target/apk-pin \
+  --efi /path/to/phone/EFI/BOOT/BOOTX64.EFI
+```
