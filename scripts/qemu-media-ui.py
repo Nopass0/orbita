@@ -128,6 +128,30 @@ def decoder_report(serial_text):
                 max_us=int(longest), fps=float(fps))
 
 
+def wait_picture(name, capture, *, still=False, timeout=15, clock=time.monotonic, wait=time.sleep):
+    """Wait for presentation, including completion of a still window's entrance.
+
+    The surface log is emitted before presentation. A high-contrast previous
+    window or a single transition frame is not a reference for the later
+    exact pixel comparisons. Video has to be free to advance continuously.
+    """
+    deadline = clock() + timeout
+    last = None
+    matches = 0
+    while clock() < deadline:
+        frame = capture()
+        if max(frame) - min(frame) > 80:
+            matches = matches + 1 if frame == last else 1
+            if not still or matches >= 3:
+                return frame
+            last = frame
+        else:
+            matches = 0
+            last = None
+        wait(.35)
+    raise AssertionError(f"{name}: no stable picture" if still else f"{name}: empty picture")
+
+
 def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
              controls=False, detail=False):
     def wait(marker, offset=0):
@@ -179,15 +203,7 @@ def exercise(qmp, serial, out, audio=False, measure=False, decoder=False,
         return picture(rgb, *(PHOTO if photo else VIDEO))
 
     def first_picture(name, photo=False):
-        # The command to display a surface is logged before the compositor
-        # presents it. On TCG the window may stay empty for several frames.
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            frame = capture(name, photo)
-            if max(frame) - min(frame) > 80:
-                return frame
-            time.sleep(.35)
-        raise AssertionError(f"{name}: empty picture")
+        return wait_picture(name, lambda: capture(name, photo), still=photo)
 
     def close_launcher(name):
         # Ctrl+Alt+T opens a shell-owned terminal, with no separate job PID.

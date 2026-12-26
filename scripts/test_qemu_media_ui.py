@@ -13,6 +13,23 @@ picture, changed = media["picture"], media["changed"]
 
 
 class MediaTests(unittest.TestCase):
+    def test_still_waits_for_three_consecutive_identical_presented_frames(self):
+        blank, previous, photo = b"\0\0", b"\0\xff", b"\xff\0"
+        samples = iter([blank, previous, photo, photo, blank, previous, photo, photo, photo])
+        frame = media["wait_picture"]("photo", lambda: next(samples),
+                                      still=True, wait=lambda _: None)
+        self.assertEqual(frame, photo)
+        self.assertIsNone(next(samples, None))
+        self.assertEqual(media["wait_picture"]("video", lambda: previous), previous)
+
+    def test_still_rejects_an_animation_that_never_stops(self):
+        timer = iter(range(20))
+        frames = iter([b"\0\xff", b"\xff\0"] * 10)
+        with self.assertRaisesRegex(AssertionError, "no stable picture"):
+            media["wait_picture"]("photo", lambda: next(frames), still=True,
+                                  clock=lambda: next(timer), wait=lambda _: None)
+
+
     def test_photo_popup_is_on_the_left_side_of_the_image_above_the_dock(self):
         screen = bytearray(1920 * 1080 * 3)
         before = media["photo_menu"](screen)
