@@ -296,7 +296,7 @@ impl KernelShellHost<'_> {
             }
         }
         if self.background == Some(true) {
-            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None)
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, !manual)
                 .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;

@@ -40,6 +40,7 @@ fn apply(d: &mut Desktop, id: u64, action: Action) {
                 d.cancel_background();
             }
         }
+        Action::Sender if n.origin.is_some() => crate::shell::native_notices::focus(d, n.origin.unwrap()),
         Action::Sender if n.sender.is_some() => chrome::center::focus_sender(d, n.sender.unwrap()),
         Action::Dismiss(shift) if n.progress.is_none() => {
             if d.ui.look.animations {
@@ -232,7 +233,9 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
         let size = 42.-shrink*0.35;
         let glyph = Rect::new(body.x + 15., body.y + (80.-shrink-size)/2., size, size);
         let tx = if options.badges {
-            if let Some(app) = n.sender {
+            if let Some(ticket) = n.origin {
+                ticket.channel.draw(ui, glyph);
+            } else if let Some(app) = n.sender {
                 crate::apps::draw_app_icon(ui, app, glyph, false);
             } else {
                 status_badge(ui, glyph, n.status, n.icon);

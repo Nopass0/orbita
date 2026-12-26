@@ -10,7 +10,7 @@ use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
 use orbita_mm::paging::{UserSpaceLayout, map_private_user_space};
 use orbita_ui::{
     apps::{App, native::NativeView},
-    shell::Desktop,
+    shell::{Desktop, native_notices::{Outbox, Channel}},
     view_updates::{Labels, Mailbox, PATCH_LIMIT},
 };
 
@@ -86,6 +86,7 @@ struct Bridge {
     preference: Option<String>,
     open: Option<orbita_ui::shell::ViewOpen>,
     copy: Option<String>,
+    notifications: Outbox,
 }
 
 /// Account changes run between scheduler slices. Keep the old file
@@ -136,6 +137,7 @@ pub(crate) fn start_background(
     payload: &[u8],
     startup: Startup,
     reserved: Option<u64>,
+    bundled: bool,
 ) -> Result<u32, String> {
     let started = monotonic_ms();
     let source = crate::paging_setup::current_user_pml4().ok_or("bg: ring 3 unavailable")?;
@@ -197,6 +199,7 @@ pub(crate) fn start_background(
     // the temporary rollback list, never the pages it describes.
     drop(data);
     let pid = startup.pid;
+    let channel = Channel::launch(bundled, name, &startup.arguments);
     let workspace_name = ["terminal", "editor", "explorer", "preferences", "browser"].into_iter().find(|s| *s == name);
     let argument = startup.arguments.split(|b| *b == 0).nth(1)
         .filter(|s| !s.is_empty()).and_then(|s| core::str::from_utf8(s).ok()).map(String::from);
@@ -229,6 +232,7 @@ pub(crate) fn start_background(
             reserved,
             workspace_name,
             argument,
+            notifications: Outbox::new(channel),
             ..Default::default()
         })),
     });
@@ -575,6 +579,24 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             let Some(pixels) = copy_frame(b.workspace, r.a3, r.a4, bytes) else { return u64::MAX };
             if b.stage_frame(Arc::new(pixels)) { 0 } else { u64::MAX }
         }
+        nr::NOTICE_POST if !b.inbox.closed() => {
+            use orbita_abi::notification::{unpack, ACK};
+            let Some((replace, title_len, body_len)) = unpack(r.a2, r.a4) else { return (-5i64) as u64 };
+            // SAFETY: each non-empty address range is checked while the calling
+            // process is stopped. Only owned copies survive this invocation.
+            let Some(title) = (unsafe { user_text(r.a1, title_len as u64) }) else { return (-5i64) as u64 };
+            let body = if body_len == 0 { "" } else {
+                // SAFETY: same validation and address space as the summary.
+                let Some(text) = (unsafe { user_text(r.a3, body_len as u64) }) else { return (-5i64) as u64 };
+                text
+            };
+            b.notifications.post(monotonic_ms(), replace, title, body)
+                .map_or_else(|err| err as u64, |id| ACK | u64::from(id))
+        }
+        nr::NOTICE_CLOSE if !b.inbox.closed() && r.a2 | r.a3 | r.a4 == 0 => {
+            let Ok(id) = u32::try_from(r.a1) else { return (-5i64) as u64 };
+            b.notifications.close(id).map_or_else(|err| err as u64, |()| orbita_abi::notification::ACK)
+        }
         nr::VIEW_COPY if b.clicked && b.copy.is_none() && !b.inbox.closed()
             && r.a2 <= nr::VIEW_COPY_LIMIT as u64 && r.a3 == 0 && r.a4 == 0 => {
             // SAFETY: user_text validates the caller's range. Copy it while
@@ -733,7 +755,8 @@ pub(crate) fn sync_windows(
             b.window = Some(if let Some(id) = b.reserved.take() {
                 id
             } else {
-                let id = desktop.open_native(&job.name);
+                let interactive = b.view.as_ref().is_some_and(NativeView::interactive_frame);
+                let id = desktop.open_native_view(&job.name, interactive);
                 desktop.windows.last_mut().unwrap().owner = Some(b.owner);
                 id
             });
@@ -743,6 +766,7 @@ pub(crate) fn sync_windows(
             ));
         }
         let Some(id) = b.window else { continue };
+        dirty |= b.notifications.sync(desktop, b.owner, id, &job.name);
         let Some(window) = desktop
             .windows
             .iter_mut()

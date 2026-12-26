@@ -9,6 +9,7 @@ use crate::{
     tokens::{AccentChoice, Theme, ThemeMode, motion},
 };
 
+/// Version 9 stores opt-outs for three application notice channels in bits 3..5 of byte 67.
 /// Version 8 uses bits 1 and 2 of byte 67 to block camera or microphone
 /// requests. Permission grants are scoped to a session and are never saved.
 /// The v7 extension uses bit 0 of byte 67 for hidden home labels. Continue
@@ -29,6 +30,10 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
     if s.media_policy.flags() != 0 {
         bytes[4] = 8;
         bytes[67] |= s.media_policy.flags() << 1;
+    }
+    if s.blocked_notices & 7 != 0 {
+        bytes[4] = 9;
+        bytes[67] |= (s.blocked_notices & 7) << 3;
     }
     if let AccentChoice::Spectrum { hue, saturation } = s.accent {
         bytes[5] = AccentChoice::ALL.len() as u8;
@@ -96,7 +101,7 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
                 || (b.len() == 64 && b.starts_with(b"OBDP\x03"))
                 || (((b.len() == 68 && matches!(b[4],4 | 5))
                     || (b.len() == SIZE && b.starts_with(b"OBDP")
-                        && matches!((b[4], b[67]), (6, 0) | (7, 0..=1) | (8, 2..=7))))
+                        && matches!((b[4], b[67]), (6, 0) | (7, 0..=1) | (8, 2..=7) | (9, 8..=63))))
                     && b[60] <= 100
                     && ((b.starts_with(b"OBDP\x04") && b[61..64] == [0; 3])
                         || ((b.starts_with(b"OBDP\x05") || b[4] >= 6) && b[61] <= 100 && b[62] <= 2
@@ -164,7 +169,8 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     s.look.glass = if b[4] >= 5 { b[61] } else { 100 };
     s.look.icon_tone = if b[4] >= 5 { b[62] } else { 0 };
     s.look.hide_phone_labels = b[4] >= 7 && b[67] & 1 != 0;
-    s.media_policy.restore(if b[4] == 8 { b[67] >> 1 } else { 0 });
+    s.media_policy.restore(if b[4] >= 8 { (b[67] >> 1) & 3 } else { 0 });
+    s.blocked_notices = if b[4] == 9 { b[67] >> 3 } else { 0 };
     s.look.icon_size = if b[4] >= 5 { b[63] } else { 100 };
     s.region = region;
     s.night_hours = hours;

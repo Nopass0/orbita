@@ -338,6 +338,12 @@ impl NativeView {
     // layout opted out of fitting. Subsequent edits must not resize it.
     pub(crate) fn has_presented_media(&self) -> bool { self.media_presented }
 
+    /// An OV02 interaction surface is an application window. The client
+    /// needs enough initial space for readable content and small hit targets.
+    pub fn interactive_frame(&self) -> bool {
+        self.nodes.first().is_some_and(|n| n.frame_input)
+    }
+
     // Context menu rows do not take up space in the document.
     fn standalone_media(&self) -> Option<(usize, &Node)> {
         let mut content = self.nodes.iter().enumerate().filter(|(_, node)| !node.in_menu());

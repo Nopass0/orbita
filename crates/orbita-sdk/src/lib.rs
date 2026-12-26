@@ -41,6 +41,7 @@ pub mod gpu;
 pub mod view;
 pub mod keyboard_layout;
 pub mod localization;
+pub mod notification;
 /// Names that can be bound to buttons in a v1 shell design.
 pub use orbita_abi::shell_actions;
 pub mod package;

@@ -76,6 +76,7 @@ mod zoom;
 pub mod profile;
 mod background;
 pub mod sound;
+pub mod native_notices;
 #[cfg(feature = "system")]
 pub mod resources;
 mod design;
@@ -141,6 +142,8 @@ pub struct Settings {
     /// Quiet app channels (Files, Terminal, Editor, Browser and Video).
     /// Their events remain visible in notification history.
     pub quiet_apps: u8,
+    /// Blocked notification origins. Unlike quiet mode this also skips history.
+    pub blocked_notices: u8,
     /// Device request controls. Consents are never part of the preference record.
     pub media_policy: crate::media_access::MediaPolicy,
     /// Confirmed logical display scaling in percent. Zero follows the host.
@@ -197,7 +200,7 @@ impl Default for Settings {
             look: Look::default(),
             show_fps: false,
             vsync: false,
-            dnd: false, quiet_apps: 0, ui_percent: 0,
+            dnd: false, quiet_apps: 0, blocked_notices: 0, ui_percent: 0,
             media_policy: crate::media_access::MediaPolicy::default(),
             volume: 0.62,
             mixer: sound::Mixer::default(),
@@ -260,6 +263,7 @@ pub struct Notice {
     transfer: Option<(u64, u64)>,
     indeterminate: bool,
     sender: Option<AppKind>,
+    origin: Option<native_notices::Ticket>,
     refresh: bool,
 }
 
@@ -278,7 +282,7 @@ impl Notice {
             Status::Warning => Icon::IBell,
             Status::Danger => Icon::IClose,
         };
-        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None, refresh: false }
+        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None, origin: None, refresh: false }
     }
 
     /// Refresh the same visible confirmation if the action is repeated.
@@ -670,12 +674,20 @@ impl Desktop {
 
     /// Create the shell window once its background process has published a view.
     pub fn open_native(&mut self, package: &str) -> u64 {
+        self.open_native_view(package, false)
+    }
+
+    /// Pick the slot when the process first supplies its validated view.
+    /// The first image can then shrink it to fit its aspect ratio once.
+    pub fn open_native_view(&mut self, package: &str, interactive_frame: bool) -> u64 {
         let kind = match package {
             "images" => AppKind::Images,
             "video" => AppKind::Video,
             _ => AppKind::Native,
         };
-        let id = self.attach(kind, App::Native(Default::default()), None);
+        let app = App::Native(Default::default());
+        let size = if interactive_frame { (740., 600.) } else { kind.default_size() };
+        let id = self.attach_sized(kind, app, None, size);
         self.windows.last_mut().unwrap().package = Some(package.into());
         id
     }
@@ -789,11 +801,15 @@ impl Desktop {
     }
 
     fn attach(&mut self, kind: AppKind, app: App, owner: Option<u32>) -> u64 {
-        let id = self.next_id;
-        self.next_id += 1;
-        let (w, h) = if matches!(&app, App::Browser(browser) if browser.is_workspace()) {
+        let size = if matches!(&app, App::Browser(browser) if browser.is_workspace()) {
             (1160., 760.)
         } else { kind.default_size() };
+        self.attach_sized(kind, app, owner, size)
+    }
+
+    fn attach_sized(&mut self, kind: AppKind, app: App, owner: Option<u32>, (w, h): (f32, f32)) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
         let screen = if self.ui.screen().w > 0.0 { self.ui.primary_screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
         let w = math::min(w, screen.w - 40.0);
         let top = if self.settings.bottom { 0. } else { self.panel_height() };

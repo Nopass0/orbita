@@ -182,7 +182,7 @@ impl SettingsApp {
             Section::Desktop | Section::Display => preferences::height(
                 cx.ui.settings_design,content.w-10.,cx.ui.touch,self.section,cx.settings.night_hours.is_some(),
                 monitors::Shape::new(cx.ui,&self.monitors),&cx.stats.devices),
-            Section::Notifications => 586.,
+            Section::Notifications => 842.,
             Section::Network => Self::network_height(cx),
             Section::Security if cx.sys.vpn(crate::system::vpn::Access(())).is_some() => {
                 self.vpn.update(cx);

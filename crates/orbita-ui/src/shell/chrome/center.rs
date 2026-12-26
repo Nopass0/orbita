@@ -518,6 +518,7 @@ pub(super) fn show(d: &mut Desktop) {
     let now = d.ui.now;
     let mut dismiss = None;
     let mut focus = None;
+    let mut native = None;
     let mut file_action = None;
     let mut cancel_transfer = None;
     let mut cancel_background = false;
@@ -604,7 +605,9 @@ pub(super) fn show(d: &mut Desktop) {
         );
         let tx = if options.badges {
             let glyph=Rect::new(nr.x + 12.0, nr.y + 16.0 - reduction * 0.5, 32.0, 32.0);
-            if let Some(kind)=n.sender {
+            if let Some(ticket) = n.origin {
+                ticket.channel.draw(&mut d.ui, glyph);
+            } else if let Some(kind)=n.sender {
                 crate::apps::draw_app_icon(&mut d.ui, kind, glyph, false);
             } else {
                 status_badge(&mut d.ui, glyph, n.status, n.icon);
@@ -693,6 +696,8 @@ pub(super) fn show(d: &mut Desktop) {
         } else if resp.clicked && delta.length() < 12. && !d.ui.panning() {
             if let Some(path) = file {
                 file_action = Some((String::from(path), false));
+            } else if let Some(ticket) = n.origin {
+                native = Some(ticket);
             } else if let Some(sender) = n.sender {
                 focus = Some(sender);
             } else {
@@ -715,7 +720,9 @@ pub(super) fn show(d: &mut Desktop) {
         d.notices.remove(i);
     }
 
-    if let Some(sender) = focus {
+    if let Some(ticket) = native {
+        crate::shell::native_notices::focus(d, ticket);
+    } else if let Some(sender) = focus {
         focus_sender(d, sender);
     }
     if d.ui.left_released() {

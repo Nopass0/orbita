@@ -348,6 +348,29 @@ impl SettingsApp {
                 cx.settings.quiet_apps |= mask;
             }
         }
+
+        use crate::shell::native_notices::Channel;
+        let notices = Rect::new(a.x, list.bottom() + 55., a.w, 200.);
+        cx.ui.p.text_in(Rect::new(a.x + 8., list.bottom() + 17., a.w - 16., 26.),
+            &text::LABEL_MD, lang.text("Разрешить уведомления", "Allow notifications"), t.ink_muted, 0.);
+        group(cx.ui, notices);
+        for (i, (source, label)) in [
+            (Channel::Telegram, "Telegram · Linux"),
+            (Channel::Linux, lang.text("Другие приложения Linux", "Other Linux apps")),
+            (Channel::Orbita, lang.text("Пакеты Orbita", "Orbita packages")),
+        ].into_iter().enumerate() {
+            let y = notices.y + 4. + i as f32 * 64.;
+            if i > 0 { divider(cx.ui, notices, y); }
+            source.draw(cx.ui, Rect::new(notices.x + 16., y + 16., 32., 32.));
+            let w = (notices.w - 138.).max(1.);
+            let label = cx.ui.p.ellipsize(&text::LABEL_MD, label, w);
+            cx.ui.p.text_in(Rect::new(notices.x + 62., y, w, 64.), &text::LABEL_MD, &label, t.ink, 0.);
+            let mut on = cx.settings.blocked_notices & source.bit() == 0;
+            cx.ui.toggle(id2(cx.id("native-alert"), i as u64),
+                Rect::new(notices.right() - 60., y + 19., 44., 26.), &mut on);
+            if on { cx.settings.blocked_notices &= !source.bit(); }
+            else { cx.settings.blocked_notices |= source.bit(); }
+        }
     }
 
     pub(super) fn security(&mut self, cx: &mut AppCx, a: Rect) {

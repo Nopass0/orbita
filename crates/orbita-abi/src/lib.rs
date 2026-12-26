@@ -30,6 +30,7 @@ pub mod appearance;
 pub mod context;
 pub mod keyboard_layout;
 pub mod localization;
+pub mod notification;
 pub mod shell_actions;
 
 /// Action words returned by [`nr::VIEW_EVENT`] and [`nr::VIEW_WAIT`].
@@ -761,6 +762,11 @@ pub mod nr {
     /// [`RANDOM_FILL_V1`] reply indicates complete initialization. Neither
     /// zero nor a status code from a kernel predating this call qualifies.
     pub const RANDOM_FILL: u64 = 185;
+    /// Post or replace a local notice. Title address, packed replace ID
+    /// and title length, body address, body length. See [crate::notification].
+    pub const NOTICE_POST: u64 = 186;
+    /// Withdraw the caller's notice by local ID. The other words are zero.
+    pub const NOTICE_CLOSE: u64 = 187;
     /// Version tag shared by caller and kernel for [`RANDOM_FILL`].
     pub const RANDOM_FILL_V1: u64 = 0x4f52_4252_4e47_0001;
     /// Maximum bytes per [`RANDOM_FILL`] call. Larger buffers are chunked in user mode.

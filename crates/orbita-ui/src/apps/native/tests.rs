@@ -59,7 +59,7 @@ fn frame_input_requires_an_explicit_unpadded_standalone_view() {
         NativeView::parse(&input)
     };
     let mut view = interactive(VIDEO, CSS, &[]).unwrap();
-    assert!(!view.fixed_size && view.nodes[0].frame_input);
+    assert!(!view.fixed_size && view.interactive_frame());
     for edit in [CSS.replace("contain", "cover"), CSS.replace("padding: 0px", "padding: 2px")] {
         assert!(interactive(VIDEO, &edit, &[]).is_none());
         assert!(!view.replace_design(VIDEO, &edit));
@@ -71,7 +71,7 @@ fn frame_input_requires_an_explicit_unpadded_standalone_view() {
     assert!(interactive("<button id=\"other\">Extra</button>", "", &[]).is_none());
     assert!(view.replace_design(VIDEO, CSS) && view.nodes[0].frame_input);
     let mut old = NativeView::parse(&packet(VIDEO, CSS, &[])).unwrap();
-    assert!(old.replace_design(VIDEO, CSS) && !old.nodes[0].frame_input);
+    assert!(old.replace_design(VIDEO, CSS) && !old.interactive_frame());
     let mut ui = crate::ui::Ui::new();
     ui.look.animations = false;
     let mut click = |view: &mut NativeView, x, y, focused| {
@@ -476,6 +476,28 @@ fn image_menu_accepts_prior_eight_actions_and_rotation_but_rejects_ten() {
     let larger = layout.replace("</menu>",
         "<button id=\"extra\" data-action=\"images.extra\">Extra</button>\n</menu>");
     assert!(NativeView::parse(&packet(&larger, css, &actions)).is_none());
+}
+
+#[test]
+fn interactive_window_gets_room_for_controls_within_the_display() {
+    let mut view = Vec::from(*b"OV02");
+    view.extend_from_slice(&packet(r#"<video id="media">"#,
+        ":root { padding: 0px; gap: 0px; } #media { height: 140px; object-fit: contain; }", &[])[4..]);
+    for (width, height) in [(1920, 1080), (800, 600), (480, 1040)] {
+        let mut d = crate::Desktop::new(alloc::boxed::Box::new(crate::system::NullSystem));
+        d.settings.look.animations = false;
+        let input = crate::FrameInput { width, height, scale: 1., time: 1., ..Default::default() };
+        d.frame(&input);
+        let mut client = NativeView::parse(&view).unwrap();
+        d.open_native_view("elf", client.interactive_frame());
+        let image = BitmapWallpaper::from_rgb24(80, 50, &[0; 80*50*3]).unwrap();
+        assert!(client.present_frame(Arc::new(image)));
+        d.windows[0].app = crate::apps::App::Native(client);
+        d.frame(&crate::FrameInput {time: 1.3,..input});
+        let r = d.windows[0].rect;
+        assert!(r.x >= 0. && r.right() <= width as f32 && r.y >= 0. && r.bottom() <= height as f32, "{r:?}");
+        if width >= 1280 { assert!(r.w >= 700. && r.w <= 740., "{r:?}"); }
+    }
 }
 
 #[test]
