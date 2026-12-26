@@ -1,5 +1,24 @@
 //! Build the pinned JavaScript core for the actual application ABI. No
-//! network access, host libraries or command-line utilities from QuickJS.
+//! network access, system QuickJS library or external bytecode compiler.
+#[path = "build/bootstrap.rs"]
+mod bootstrap;
+
+const CORE: [&str; 5] = ["quickjs", "libregexp", "libunicode", "dtoa", "cutils"];
+const CORE_FLAGS: [&str; 6] = [
+    "-std=gnu11",
+    "-fno-strict-aliasing",
+    "-DNDEBUG",
+    "-DORBITA_JS",
+    "-DCONFIG_VERSION=\"2025-09-13\"",
+    "-Ivendor/quickjs",
+];
+const MSVC_FLAGS: [&str; 4] = [
+    "-D_CRT_SECURE_NO_WARNINGS",
+    "-Wno-microsoft-enum-forward-reference",
+    "-Dalloca=__builtin_alloca",
+    "-fms-runtime-lib=dll",
+];
+
 use std::{
     env,
     path::{Path, PathBuf},
@@ -66,32 +85,20 @@ fn main() {
     };
     let mut pack = Command::new(ar);
     pack.arg("crs").arg(&archive);
-    for name in [
-        "quickjs",
-        "libregexp",
-        "libunicode",
-        "dtoa",
-        "cutils",
-        "engine",
-    ] {
+    let mut objects = Vec::new();
+    for name in CORE.into_iter().chain(["engine"]) {
         let dir = if name == "engine" {
+            bootstrap::prepare(&out, &cc, &objects);
             "src"
         } else {
             "vendor/quickjs"
         };
         let object = out.join(format!("{name}.o"));
         let mut cmd = Command::new(&cc);
-        cmd.args([
-            "-std=gnu11",
-            "-Os",
-            "-fno-strict-aliasing",
-            "-ffunction-sections",
-            "-fdata-sections",
-            "-DNDEBUG",
-            "-DORBITA_JS",
-            "-DCONFIG_VERSION=\"2025-09-13\"",
-            "-Ivendor/quickjs",
-        ]);
+        cmd.args(CORE_FLAGS)
+            .args(["-Os", "-ffunction-sections", "-fdata-sections"])
+            .arg("-I")
+            .arg(&out);
         if guest {
             if clang {
                 cmd.arg("--target=x86_64-unknown-none-elf");
@@ -111,12 +118,7 @@ fn main() {
             .arg(sdk);
         }
         if msvc {
-            cmd.args([
-                "-D_CRT_SECURE_NO_WARNINGS",
-                "-Wno-microsoft-enum-forward-reference",
-                "-Dalloca=__builtin_alloca",
-                "-fms-runtime-lib=dll",
-            ]);
+            cmd.args(MSVC_FLAGS);
         }
         if clang {
             cmd.arg("-Oz");
@@ -126,9 +128,9 @@ fn main() {
             .arg(format!("{dir}/{name}.c"))
             .arg("-o")
             .arg(&object));
-        pack.arg(object);
+        objects.push(object);
     }
-    run(&mut pack);
+    run(pack.args(objects));
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=orbita_js");
 }

@@ -1758,6 +1758,61 @@ fn responsive_style_reflows_without_quickjs_or_script_permissions() {
 }
 
 #[test]
+#[ignore = "run in isolation with both ORBITA_BROWSER_BOOTSTRAP modes"]
+fn measure_browser_first_script_on_fresh_documents() {
+    // No network or sleeps. Include HTML parsing, a fresh isolated runtime,
+    // a script, DOM projection and first layout. Exclude teardown and checks.
+    let mut durations = Vec::with_capacity(100);
+    for i in 0..105 {
+        let input = format!(
+            r#"<p id="value">Page {i}</p><script>
+                const node = document.getElementById('value');
+                node.textContent += " " + new URL("/next", location.href).pathname;
+            </script>"#
+        );
+        let start = std::time::Instant::now();
+        let browser = fixture(&input);
+        let elapsed = start.elapsed().as_nanos();
+        assert_eq!(text(&browser.document.page), format!("Page {i} /next"));
+        if i >= 5 {
+            durations.push(elapsed);
+        }
+    }
+    durations.sort_unstable();
+    eprintln!(
+        "BROWSER_FIRST_SCRIPT count={} p50_ns={} p95_ns={}",
+        durations.len(),
+        durations[49],
+        durations[94]
+    );
+}
+
+#[test]
+fn trusted_runtime_preserves_author_debug_info_and_fresh_document_state() {
+    // Bytecode is shared, while the DOM, author text and prototypes are
+    // private to each document. The source-only build has the same rules.
+    for name in ["first", "second"] {
+        let b = fixture(&format!(
+            r#"<p id="out">{name}</p><script>
+            function pageFunction() {{ return "author_marker"; }}
+            const p=document.querySelector('#out');
+            p.textContent += "|" + [
+                typeof Node.prototype.previousPage,
+                typeof globalThis.__orbitaRandom,
+                pageFunction.toString().includes("author_marker"),
+                new TextEncoder().encode("ok").length
+            ].join("|");
+            Node.prototype.previousPage = true;
+            </script>"#
+        ));
+        assert_eq!(
+            text(&b.document.page),
+            format!("{name}|undefined|undefined|true|2")
+        );
+    }
+}
+
+#[test]
 fn crypto_typed_arrays_limits_and_uuid_are_available_to_page_scripts() {
     let b = fixture(concat!(
         "<p id='out'>before</p><script>document.querySelector('#out').textContent=",

@@ -615,21 +615,6 @@ impl Session {
                 name: "orbita:document",
                 mode: Mode::Document,
             },
-            Script::strict(include_str!("trusted.js")),
-            Script::strict(include_str!("canvas.js")),
-            Script::strict(include_str!("dom.js")),
-            Script::strict(include_str!("web.js")),
-            Script::strict(include_str!("traversal.js")),
-            Script::strict(include_str!("platform.js")),
-            Script::strict(include_str!("messaging.js")),
-            Script::strict(include_str!("navigation.js")),
-            Script::strict(concat!(
-                "(()=>{'use strict';",
-                include_str!("../../../crates/orbita-ui/src/apps/browser/script/crypto.js"),
-                "installCrypto(globalThis,DOMException,new URL(document.URL));})();"
-            )),
-            Script::strict(include_str!("encoding.js")),
-            Script::strict(include_str!("xhr.js")),
             Script {
                 code: "",
                 name: "orbita:page",

@@ -1,6 +1,7 @@
 /* Browser-owned QuickJS. Source modules can only come through the bounded
  * browser resolver during a web turn. No JS std/os library or native loader. */
 #include "quickjs.h"
+#include "browser-init.h"
 #include <stdlib.h>
 #include <string.h>
 #include "../../../crates/orbita-js/engine/web_random.h"
@@ -126,7 +127,7 @@ typedef struct Realm {
     JSRuntime *rt;
     JSContext *ctx;
     Block *mem;
-    int web;
+    int web, initialized;
 } Realm;
 
 void orbita_js_close(Realm *realm) {
@@ -167,7 +168,7 @@ Realm *orbita_js_open(size_t heap, uint64_t seed) {
 typedef struct Script {
     const char *code;
     const char *name;
-    uint8_t kind; /* 0 = host, 1 = classic script, 2 = module, 3 = HTML data */
+    uint8_t kind; /* Mode in engine.rs. Only the host can select an action. */
 } Script;
 typedef const char *(*Resolve)(void *, const char *, const char *);
 typedef struct Modules {
@@ -304,6 +305,27 @@ static int checkpoint(JSRuntime *rt, Budget *budget, unsigned *jobs, size_t *res
     return 0;
 }
 
+/* The sole bytecode entry point has no variable input. Page scripts and
+ * modules always enter QuickJS through its ordinary source parser. */
+static int install_browser(JSContext *ctx) {
+#ifdef ORBITA_PRECOMPILED
+    JSValue program = JS_ReadObject(ctx, browser_init, sizeof browser_init - 1,
+                                    JS_READ_OBJ_BYTECODE);
+    if (JS_IsException(program)) return -1;
+    JSValue value = JS_EvalFunction(ctx, program);
+#else
+    JSRuntime *rt = JS_GetRuntime(ctx);
+    int strip = JS_GetStripInfo(rt);
+    JS_SetStripInfo(rt, JS_STRIP_DEBUG);
+    JSValue value = JS_Eval(ctx, (const char *)browser_init, sizeof browser_init - 1,
+                            "orbita:runtime", JS_EVAL_TYPE_GLOBAL);
+    JS_SetStripInfo(rt, strip);
+#endif
+    if (JS_IsException(value)) return -1;
+    JS_FreeValue(ctx, value);
+    return 0;
+}
+
 /* Scripts are NUL-terminated UTF-8. The final expression follows pending
  * promise jobs. No object or pointer to the Rust host escapes this call. */
 size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
@@ -348,7 +370,11 @@ size_t orbita_js_eval(Realm *realm, const Script *scripts, size_t count,
         if (script->kind == 5) {
             /* Only the host that constructs the batch can begin page time.
              * Instruction and microtask counters span both phases. */
-            if (!resolve || i == count - 1 || expired(host, 1)) {
+            if (!resolve || !parse || i == count - 1 || realm->initialized) goto done;
+            realm->initialized = 1;
+            if (install_browser(ctx) < 0 || checkpoint(rt, &budget, &jobs, &result) < 0)
+                goto done;
+            if (expired(host, 1)) {
                 budget.stopped = 1;
                 goto done;
             }

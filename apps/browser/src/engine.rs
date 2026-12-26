@@ -26,7 +26,7 @@ pub(crate) enum Mode {
     Document,
     /// Run document tasks with a native microtask checkpoint between tasks.
     Tasks,
-    /// Host-only marker between installing the DOM and the first page script.
+    /// Install our DOM runtime, then begin the page's own time budget.
     BeginPage,
 }
 
@@ -264,7 +264,12 @@ impl Realm {
         if scripts.len() > maximum || result.is_empty() {
             return None;
         }
-        let mut budget = if web { 6 * 1024 * 1024 } else { BYTES };
+        let mut budget: usize = if web { 6 * 1024 * 1024 } else { BYTES };
+        if bootstrap {
+            // The same limit applies to the source and bytecode builds.
+            budget = budget
+                .checked_sub(include_bytes!(concat!(env!("OUT_DIR"), "/browser-init.js")).len())?;
+        }
         let mut storage = Vec::with_capacity(scripts.len() + 1);
         let mut sources = Vec::with_capacity(scripts.len() + 1);
         for script in scripts.iter().copied().chain([Script::strict(result)]) {
