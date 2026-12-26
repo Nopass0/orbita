@@ -72,6 +72,23 @@ mod tests {
     }
 
     #[test]
+    fn pinned_executable_cannot_follow_a_replaced_file_or_include_trailing_bytes() {
+        use alloc::sync::Arc;
+        let mut full = OrbExecBuilder::new("elf", "start").payload(b"test data").build();
+        let start = full.len() - 9;
+        full.extend_from_slice(b"other");
+        let mut shared = Arc::new(full);
+        let parsed = OrbExec::parse_version(&shared).unwrap();
+        assert_eq!(parsed.payload(), b"test data");
+        assert_eq!(parsed.payload().as_ptr(), shared[start..].as_ptr());
+        assert_eq!(OrbExec::parse(&shared).unwrap().payload(), parsed.payload());
+        Arc::make_mut(&mut shared)[start] = b'X';
+        assert_eq!(parsed.payload(), b"test data");
+        Arc::make_mut(&mut shared)[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(OrbExec::parse_version(&shared).is_err());
+    }
+
+    #[test]
     fn api_version_mismatch_rejected() {
         let binary = OrbExecBuilder::new("x", "e").build();
         let mut stale = binary.clone();

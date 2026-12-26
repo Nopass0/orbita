@@ -154,6 +154,7 @@ pub struct OrbitaDiskFs {
     free_count: u32,
     alloc_cursor: usize,
     pending_install: Option<manual_packages::Install>,
+    manual_cache: Option<manual_packages::Cached>,
     mirror: Option<alloc::boxed::Box<mirror::Mirror>>,
 }
 
@@ -343,6 +344,7 @@ impl OrbitaDiskFs {
             free_count,
             alloc_cursor: sb.data_start_block as usize,
             pending_install: None,
+            manual_cache: None,
             mirror: None,
             bitmap_disk,
             bitmap,
@@ -847,6 +849,12 @@ impl OrbitaDiskFs {
         true
     }
 
+    fn evict_manual(&mut self, slot: usize) {
+        if self.manual_cache.as_ref().is_some_and(|cached| cached.slot == slot) {
+            self.manual_cache = None;
+        }
+    }
+
     fn flush_inode<D: SectorDevice>(&mut self, device: &mut D, slot: usize) -> bool {
         let sector_index = slot / INODES_PER_SECTOR;
         let offset_in_sector = slot % INODES_PER_SECTOR;
@@ -861,6 +869,7 @@ impl OrbitaDiskFs {
         if !device.write_sector(self.inode_table_sector + sector_index as u32, &chunk) {
             return false;
         }
+        self.evict_manual(slot);
         self.versions[slot] = self.versions[slot].wrapping_add(1);
         true
     }

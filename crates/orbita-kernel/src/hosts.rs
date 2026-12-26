@@ -1,11 +1,26 @@
 //! Kernel-side host adapters bridging shell/process contracts to kernel services.
 
+use alloc::sync::Arc;
 use crate::disk::SystemDisk;
 use orbita_fs::diskfs::{OrbitaDiskFs, manual_packages::{ManualPackageStore, PackageName, Removal, MAX_IMAGE_BYTES}};
 use orbita_net::{Ipv4Address, NetworkStack, StackEvent};
 use orbita_process::{ProcessEngine, ProcessHost};
 use orbita_shell::{ManualRemoval, ShellRuntime};
 use orbita_std::{format, println, String, Vec};
+
+// Preserve the original delivery version even if /pkg is later edited.
+// This labels notifications only. It never grants loader privileges.
+static DELIVERY_LOADER: spin::Mutex<Option<Arc<Vec<u8>>>> = spin::Mutex::new(None);
+
+pub(crate) fn pin_delivery_loader(image: Arc<Vec<u8>>) {
+    DELIVERY_LOADER.lock().get_or_insert(image);
+}
+
+fn stock_loader(name: &str, bytes: &Arc<Vec<u8>>) -> bool {
+    if name != "elf" { return false; }
+    let reference = DELIVERY_LOADER.lock().clone();
+    reference.is_some_and(|original| Arc::ptr_eq(&original, bytes) || original == *bytes)
+}
 
 /// Snapshot manual IPv4 and IPv6 servers once per download. A nonempty
 /// profile stays exclusive across redirects and connection reuse.
@@ -90,11 +105,11 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         args: &[String],
     ) -> Result<(i32, String), String> {
         let bytes = fs
-            .read_file_path(path)
+            .file_version(path)
             .map_err(|_| format!("run: cannot read {path}"))?;
-        let binary = orbita_process::OrbExec::parse(&bytes)
+        let binary = orbita_process::OrbExec::parse_version(&bytes)
             .map_err(|_| format!("run: {path} is not a valid ORBEXEC binary"))?;
-        self.launch(fs, &binary, false, env, args)
+        self.launch(fs, &binary, &bytes, false, env, args)
     }
 
     fn manual_packages(&mut self) -> Option<Vec<String>> {
@@ -102,9 +117,16 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     }
 
     fn install_manual(&mut self, name: PackageName<'_>, bytes: &[u8]) -> Result<(), String> {
-        Self::parse_manual(name, bytes)?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(String::from("manual package has invalid length"));
+        }
+        self.install_manual_version(name, Arc::new(bytes.to_vec()))
+    }
+
+    fn install_manual_version(&mut self, name: PackageName<'_>, bytes: Arc<Vec<u8>>) -> Result<(), String> {
+        Self::parse_manual(name, &bytes)?;
         self.package_store().ok_or_else(|| String::from("system volume unavailable"))?
-            .save(name, bytes).map_err(|err| format!("system volume: {err:?}"))
+            .save_version(name, bytes).map_err(|err| format!("system volume: {err:?}"))
     }
 
     fn remove_manual(&mut self, name: PackageName<'_>) -> Result<ManualRemoval, String> {
@@ -122,10 +144,10 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         env: &orbita_shell::ShellEnvironment, args: &[String],
     ) -> Result<Option<(i32, String)>, String> {
         let Some(mut store) = self.package_store() else { return Ok(None) };
-        let Some(bytes) = store.load(name).map_err(|err| format!("run: manual package {err:?}"))?
+        let Some(bytes) = store.load_for_launch(name).map_err(|err| format!("run: manual package {err:?}"))?
             else { return Ok(None) };
         let binary = Self::parse_manual(name, &bytes).map_err(|err| format!("run: {err}"))?;
-        self.launch(fs, &binary, true, env, args).map(Some)
+        self.launch(fs, &binary, &bytes, true, env, args).map(Some)
     }
 
     fn process_rows(&mut self) -> Vec<(u32, String, String)> {
@@ -248,11 +270,11 @@ impl KernelShellHost<'_> {
     }
 
     /// Check size, ORBEXEC format and identity without granting root privileges.
-    pub(crate) fn parse_manual(name: PackageName<'_>, bytes: &[u8]) -> Result<orbita_process::OrbExec, String> {
+    pub(crate) fn parse_manual(name: PackageName<'_>, bytes: &Arc<Vec<u8>>) -> Result<orbita_process::OrbExec, String> {
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err(String::from("manual package has invalid length"));
         }
-        let binary = orbita_process::OrbExec::parse(bytes)
+        let binary = orbita_process::OrbExec::parse_version(bytes)
             .map_err(|_| String::from("invalid ORBEXEC image"))?;
         if binary.name() != name.as_str() || binary.requires_root() || binary.payload().is_empty() {
             return Err(String::from("manual package name, privileges or payload invalid"));
@@ -262,7 +284,8 @@ impl KernelShellHost<'_> {
 
     /// Launch through the existing native loader, requiring ring 3 for disk packages.
     fn launch(
-        &mut self, fs: &mut orbita_fs::MemoryVolume, binary: &orbita_process::OrbExec, manual: bool,
+        &mut self, fs: &mut orbita_fs::MemoryVolume, binary: &orbita_process::OrbExec,
+        image: &Arc<Vec<u8>>, manual: bool,
         env: &orbita_shell::ShellEnvironment, args: &[String],
     ) -> Result<(i32, String), String> {
         if crate::vm::active() && !crate::paging_setup::app_region_is_user() {
@@ -296,7 +319,7 @@ impl KernelShellHost<'_> {
             }
         }
         if self.background == Some(true) {
-            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, !manual)
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, stock_loader(binary.name(), image))
                 .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;

@@ -790,8 +790,14 @@ fn kernel_main(
                         };
                         // Keep a single immutable allocation from FAT to the
                         // installed app. Independent inodes detach on write.
-                        match shell_fs.install_version(&target, alloc::sync::Arc::new(bytes)) {
-                            Ok(()) => staged += 1,
+                        let bytes = alloc::sync::Arc::new(bytes);
+                        match shell_fs.install_version(&target, bytes.clone()) {
+                            Ok(()) => {
+                                if target == "/pkg/elf.orbpkg" {
+                                    hosts::pin_delivery_loader(bytes);
+                                }
+                                staged += 1;
+                            }
                             Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
                         }
                     }
@@ -817,7 +823,7 @@ fn kernel_main(
                                 continue;
                             };
                             println!("Orbita OS: autorun candidate {path} ({} bytes)", bytes.len());
-                            let Ok(binary) = orbita_process::OrbExec::parse(&bytes) else {
+                            let Ok(binary) = orbita_process::OrbExec::parse_version(&bytes) else {
                                 println!(
                                     "Orbita OS: autorun skip {path}: parse failed magic={:?} hdr={:02x?}",
                                     &bytes.get(..8),

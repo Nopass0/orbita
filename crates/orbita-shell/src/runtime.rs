@@ -261,6 +261,11 @@ pub trait ShellHost {
     fn remove_manual(&mut self, _name: PackageName<'_>) -> Result<ManualRemoval, String> {
         Ok(ManualRemoval::Absent)
     }
+    /// Commit a pinned delivery version. Hosts that do not retain file versions
+    /// receive the same checked bytes through the original slice interface.
+    fn install_manual_version(&mut self, name: PackageName<'_>, bytes: alloc::sync::Arc<Vec<u8>>) -> Result<(), String> {
+        self.install_manual(name, &bytes)
+    }
     /// Execute a checked image from the authoritative store. Return None only
     /// when no such image exists or this host uses volatile installation.
     fn exec_manual(
@@ -1505,17 +1510,17 @@ fn pkg_install_one(fs: &mut MemoryVolume, host: &mut dyn ShellHost, persistent: 
     let stem = package_stem(name);
     let key = PackageName::parse(&stem).ok_or_else(|| format!("pkg install: invalid package name `{stem}`"))?;
     let bundle = format!("{PKG_DELIVERY_DIR}/{stem}.orbpkg");
-    let bytes = fs.read_file_path(&bundle)
+    let bytes = fs.file_version(&bundle)
         .map_err(|err| format!("pkg install: `{stem}` not in /pkg ({err:?})"))?;
 
     if persistent {
-        host.install_manual(key, &bytes).map_err(|err| format!("pkg install: `{stem}`: {err}"))?;
+        host.install_manual_version(key, bytes).map_err(|err| format!("pkg install: `{stem}`: {err}"))?;
         return Ok(format!("pkg: installed `{stem}` (persistent)"));
     }
     fs.create_dir_all(PKG_APPS_DIR)
         .map_err(|err| format!("pkg install: prepare {PKG_APPS_DIR} failed ({err:?})"))?;
     let target = format!("{PKG_APPS_DIR}/{stem}.orbexec");
-    fs.create_file_path(&target, &bytes)
+    fs.install_version(&target, bytes)
         .map_err(|err| format!("pkg install: write {target} failed ({err:?})"))?;
     Ok(format!("pkg: installed `{stem}` -> {target} (volatile)"))
 }

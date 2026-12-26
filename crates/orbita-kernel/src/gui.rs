@@ -273,8 +273,8 @@ impl SystemPort for KernelPort {
             let path = format!("/apps/{name}.{ext}");
             // SAFETY: window launches occur in desktop.frame on the BSP, outside
             // of the ABI and with no other live RAM volume borrow.
-            let raw = unsafe { (&mut *self.k.fs).read_file_path(&path) }.map_err(|_| format!("Missing {path}"))?;
-            let binary = orbita_process::OrbExec::parse(&raw).map_err(|_| format!("Invalid {path}"))?;
+            let raw = unsafe { (&*self.k.fs).file_version(&path) }.map_err(|_| format!("Missing {path}"))?;
+            let binary = orbita_process::OrbExec::parse_version(&raw).map_err(|_| format!("Invalid {path}"))?;
             if binary.name() != name { return Err(format!("Wrong package in {path}")); }
             let env = unsafe { &*self.k.env };
             let launch = orbita_process::startup::Startup::new(name, arg.into_iter(),
@@ -346,9 +346,9 @@ impl SystemPort for KernelPort {
             if meta.is_directory() || !(1..=orbita_fs::diskfs::manual_packages::MAX_IMAGE_BYTES as u64).contains(&meta.size_bytes) {
                 return Err(format!("pkg install: invalid length for {key}"));
             }
-            let bytes = ram.read_file_path(&path).map_err(|_| format!("pkg install: cannot read {key}"))?;
+            let bytes = ram.file_version(&path).map_err(|_| format!("pkg install: cannot read {key}"))?;
             KernelShellHost::parse_manual(name, &bytes)?;
-            ManualPackageStore::new(fs, disk).begin_install(name, bytes)
+            ManualPackageStore::new(fs, disk).begin_install_version(name, bytes)
                 .map_err(|e| format!("pkg install: {e:?}"))?;
             println!("Orbita OS: pkg install started {key}");
             Ok(String::from(key))

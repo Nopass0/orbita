@@ -1,12 +1,13 @@
 //! Cooperative installation with a single reserved replacement per volume.
 use super::*;
 use crate::diskfs::edit::{ChainEdit, Failure};
+use alloc::sync::Arc;
 
 pub(crate) struct Install {
     parent: usize,
     file: String,
     previous: Option<Inode>,
-    bytes: Vec<u8>,
+    bytes: Arc<Vec<u8>>,
     pub(super) edit: ChainEdit,
 }
 
@@ -37,6 +38,15 @@ impl<D: SectorDevice> ManualPackageStore<'_, D> {
     /// Begin a validated ORBEXEC replacement. The caller checks identity and
     /// privileges before transferring ownership of the bytes.
     pub fn begin_install(&mut self, name: PackageName<'_>, bytes: Vec<u8>) -> Result<(), Error> {
+        self.begin_install_version(name, Arc::new(bytes))
+    }
+
+    /// Install an immutable file snapshot without copying its payload.
+    pub fn begin_install_version(
+        &mut self,
+        name: PackageName<'_>,
+        bytes: Arc<Vec<u8>>,
+    ) -> Result<(), Error> {
         if self.fs.pending_install.is_some() {
             return Err(Error::Busy);
         }
@@ -114,6 +124,7 @@ impl<D: SectorDevice> ManualPackageStore<'_, D> {
         ) {
             return Err(Error::Storage);
         }
+        self.remember(slot, job.bytes);
         Ok(Progress::Installed)
     }
 }

@@ -58,6 +58,8 @@ pub enum Error {
 }
 
 mod install;
+mod read;
+pub(super) use read::Cached;
 pub(super) use install::Install;
 pub use install::Progress;
 
@@ -148,33 +150,23 @@ impl<'a, D: SectorDevice> ManualPackageStore<'a, D> {
         }
     }
 
-    /// Read the exact stored bytes, validating file kind, length and chain.
-    /// Returns `Ok(None)` for an absent key, not for a damaged record.
-    pub fn load(&mut self, name: PackageName<'_>) -> Result<Option<Vec<u8>>, Error> {
-        let Some(inode) = self.fs.find_inode(&name.path()) else { return Ok(None) };
-        if inode.kind != INODE_KIND_FILE {
-            return Err(Error::InvalidRecord);
+    /// Commit an immutable volume snapshot and retain a bounded launch copy.
+    /// Failures never expose the unpublished version.
+    pub fn save_version(&mut self, name: PackageName<'_>, bytes: alloc::sync::Arc<Vec<u8>>) -> Result<(), Error> {
+        self.save(name, &bytes)?;
+        if let Some(slot) = self.fs.resolve_index(&name.path()) {
+            self.remember(slot, bytes);
         }
-        let length = inode.size as usize;
-        if length == 0 || length > MAX_IMAGE_BYTES {
-            return Err(Error::InvalidLength);
-        }
-        let chain = self.fs.read_exact_chain(self.device, *inode).ok_or(Error::InvalidRecord)?;
-        let mut out = Vec::with_capacity(length);
-        let mut sector = [0; SECTOR];
-        for block in chain {
-            if !self.device.read_sector(block, &mut sector) {
-                return Err(Error::Storage);
-            }
-            let take = (length - out.len()).min(BLOCK_PAYLOAD);
-            out.extend_from_slice(&sector[8..8 + take]);
-        }
-        (out.len() == length).then_some(Some(out)).ok_or(Error::InvalidRecord)
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    mod read_tests {
+        use super::*;
+        include!("manual_packages/read_tests.rs");
+    }
     use super::*;
     use alloc::vec;
 
