@@ -25,7 +25,7 @@ th, center, button { text-align: center; }
 input, button, select, textarea { box-sizing: border-box; border-width: 1px; border-style: solid; border-radius: 6px; padding: 7px 10px; max-width: 100%; }
 input, select, textarea { width: 224px; }
 button, input, select { min-height: 34px; }
-button { width: fit-content; min-width: 58px; font-size: 14px; font-weight: 600; cursor: pointer; }
+button { width: fit-content; font-size: 14px; font-weight: 600; cursor: pointer; }
 textarea { min-height: 84px; }
 input[type=checkbox], input[type=radio] { width: 22px; height: 22px; padding: 0; min-height: 22px; }
 input[type=radio] { border-radius: 50%; }

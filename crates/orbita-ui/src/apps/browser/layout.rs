@@ -778,6 +778,50 @@ mod tests {
     }
 
     #[test]
+    fn absolute_submit_control_keeps_authored_width_across_breakpoints_and_zoom() {
+        let mut doc = Document::html(
+            r#"<style>body {margin:0}
+         form {position:relative;width:250px}
+         input[type=text] {width:100%; padding-right:28px; min-height:40px}
+         button {position:absolute;top:0;right:0;width:40px;min-height:40px;border:0}
+         @media (max-width:800px) {form {width:100%}}
+        </style><form id="form"><input id="entry" type="text" placeholder="Search projects">
+        <button id="submit" type="submit">Q</button></form>"#,
+            true,
+        )
+        .unwrap();
+        for (width, zoom) in [
+            (900., 100),
+            (480., 100),
+            (480., 125),
+            (390., 150),
+            (320., 200),
+        ] {
+            let scale = zoom as f32 / 100.;
+            doc.prepare(super::super::css::Viewport {
+                width: width / scale,
+                coarse: width < 600.,
+                ..Default::default()
+            })
+            .unwrap();
+            let mut layout = Layout::default();
+            layout.reflow(&doc, &mut Fonts::new(), width, zoom).unwrap();
+            let field = doc
+                .boxes
+                .iter()
+                .position(|b| b.kind == Kind::Field)
+                .unwrap();
+            let submit = by_id(&doc, &layout, "submit");
+            let input = layout.boxes[field].bounds;
+            assert!((submit.w - 40. * scale).abs() < 0.1);
+            assert!((input.right() - submit.right()).abs() < 0.1);
+            assert!(submit.h >= 40. * scale);
+            assert!(input.w >= width.min(250. * scale) - 0.1);
+            assert!(submit.center().x - layout.boxes[field].content.right() >= 8. * scale - 0.1);
+        }
+    }
+
+    #[test]
     fn fixed_button_centers_its_anonymous_text_inside_asymmetric_padding() {
         let d=Document::html(r#"<button id=jump style="position:fixed;bottom:18px;padding: 10px 14px 6px; width:192px;height:48px">View later stops</button>"#,true).unwrap();
         let mut l = Layout::default();
