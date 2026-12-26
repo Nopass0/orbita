@@ -23,6 +23,13 @@ use crate::{ParseError, ShellParser};
 
 pub trait ShellOutput {
     fn write_line(&mut self, line: &str);
+    /// A command that already supplies its own line endings. A terminal
+    /// displays lines, but a script can forward the original stream.
+    fn write_stream(&mut self, text: &str) {
+        for line in text.lines() {
+            self.write_line(line);
+        }
+    }
     fn set_status(&mut self, status: &str);
     fn clear(&mut self);
 }
@@ -384,7 +391,13 @@ impl ShellRuntime {
                     if result.clear_screen {
                         output.clear();
                     }
-                    emit_text(output, &result.stdout);
+                    match command.name.as_ref().map(|name| name.word.as_str()) {
+                        Some("cat" | "compat" | "sh" | "source" | "bash" | ".") => {
+                            output.write_stream(&result.stdout);
+                        }
+                        Some("echo") if result.stdout.is_empty() => output.write_line(""),
+                        _ => emit_text(output, &result.stdout),
+                    }
                     output.set_status(result.status_text.as_deref().unwrap_or("ok"));
                 }
 
@@ -1108,7 +1121,10 @@ fn command_source(
     match fs.read_file_path(&resolved) {
         Ok(bytes) => {
             let script = String::from_utf8_lossy(&bytes).to_string();
-            let mut buffer = CapturedOutput::default();
+            let mut buffer = CapturedOutput {
+                script: true,
+                ..Default::default()
+            };
             let status = crate::interp::run_script(runtime, env, fs, &mut buffer, host, &script, 0);
             CommandResult {
                 stdout: buffer.text,
@@ -1685,6 +1701,9 @@ fn command_netcfg(fs: &mut MemoryVolume, host: &dyn ShellHost) -> CommandResult 
 
 #[derive(Default)]
 struct CapturedOutput {
+    // Command substitutions and test consoles join display rows. A script
+    // feeds a byte stream into a pipe or file, including the final newline.
+    script: bool,
     text: String,
     clear: bool,
     failed: bool,
@@ -1692,10 +1711,21 @@ struct CapturedOutput {
 
 impl ShellOutput for CapturedOutput {
     fn write_line(&mut self, line: &str) {
-        if !self.text.is_empty() {
+        if !self.script && !self.text.is_empty() {
             self.text.push('\n');
         }
         self.text.push_str(line);
+        if self.script {
+            self.text.push('\n');
+        }
+    }
+
+    fn write_stream(&mut self, text: &str) {
+        if self.script {
+            self.text.push_str(text);
+        } else {
+            emit_text(self, text);
+        }
     }
 
     fn set_status(&mut self, status: &str) {
@@ -2070,6 +2100,23 @@ mod file_command_tests {
         let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
         fs.create_dir_all("/work").unwrap();
         fs
+    }
+
+    #[test]
+    fn script_redirection_keeps_line_breaks_and_passes_through_file_bytes() {
+        let mut fs = volume();
+        fs.replace_file_path("/work/plain", b"bytes").unwrap();
+        fs.replace_file_path("/work/dos", b"one\r\ntwo\r\n").unwrap();
+        fs.replace_file_path("/work/lines.sh", b"echo first\necho\necho last\n").unwrap();
+        fs.replace_file_path("/work/wrap.sh", b"sh lines.sh\ncat dos\ncat plain\n").unwrap();
+        assert_eq!(run(&mut fs, "sh wrap.sh > out").0, 0);
+        assert_eq!(fs.read_file_path("/work/out").unwrap(), b"first\n\nlast\none\r\ntwo\r\nbytes");
+        assert_eq!(run(&mut fs, "sh lines.sh | cat > out").0, 0);
+        assert_eq!(run(&mut fs, "sh lines.sh >> out").0, 0);
+        assert_eq!(fs.read_file_path("/work/out").unwrap(), b"first\n\nlast\nfirst\n\nlast\n");
+        fs.replace_file_path("/work/empty.sh", b"true\n").unwrap();
+        assert_eq!(run(&mut fs, "sh empty.sh > out").0, 0);
+        assert!(fs.read_file_path("/work/out").unwrap().is_empty());
     }
 
     #[test]
