@@ -197,8 +197,10 @@ jobs:
           python3 scripts/check-c-port-smoke.py target/orbita-pkg/c-hello.orbpkg
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/cpp/hello.orbport
           python3 scripts/check-c-port-smoke.py target/orbita-pkg/cpp-hello.orbpkg --cpp
-      - name: Pack all applications (ELF → ORBEXEC → FAT image)
-        run: cargo run --release -p orbita-build -- pack-all
+      - name: Pack and verify native Orbita application images
+        run: |
+          cargo run --release --locked -p orbita-build -- pack-all
+          target/release/orbita-build verify target/orbita-pkg/*.orbpkg
       - uses: actions/upload-artifact@v4
         with:
           name: orbita-pkg-image
@@ -459,7 +461,7 @@ jobs:
           check "gdt installed"
           check "ring3: user address space ready"
           check "ring3: roundtrip ok=true"
-          check "elf: out-of-region segment rejected"
+          check "image: out-of-region segment rejected"
           check "tcp loopback connect ok"
           check "script: if ok"
           check "script: and-ok"

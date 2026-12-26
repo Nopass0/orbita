@@ -1,16 +1,8 @@
-//! Kernel-side implementation of the Orbita application ABI
-//! ([`orbita_abi::OrbAbi`]) and the native ELF loader/exec path.
+//! Kernel-side implementation of the Orbita ABI and native image loader.
 //!
-//! An installed application is an ORBEXEC container whose payload is a
-//! statically linked ELF64 x86-64 executable built against `orbita-sdk`.
-//! `exec_native`:
-//!
-//! 1. installs the ABI globals (filesystem pointer, stdout buffer, info
-//!    strings) for the duration of the run,
-//! 2. parses and loads the ELF program headers (identity-mapped ring-0
-//!    execution — hardware paging/user mode is a roadmap milestone),
-//! 3. calls `orb_main(&ABI_TABLE)` and returns the exit code plus the
-//!    captured stdout lines.
+//! The ORBEXEC manifest selects the application. The payload is a compact
+//! Orbita image. All launch paths, including exec and background tasks,
+//! validate its complete layout before publishing an entry point.
 
 use core::alloc::Layout;
 use core::ptr;
@@ -380,144 +372,46 @@ pub(crate) static ABI_TABLE: OrbAbi = OrbAbi {
     report_exit: abi_report_exit,
 };
 
-// --- ELF64 loader ----------------------------------------------------------
-
-const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
-const ET_EXEC: u16 = 2;
-const EM_X86_64: u16 = 0x3E;
-const PT_LOAD: u32 = 1;
-
-/// Errors from [`load_elf`].
+/// Errors from loading an Orbita application image.
 #[derive(Debug)]
 pub(crate) enum LoadError {
     NoReservation,
     UnsupportedExec,
-    NotElf,
-    UnsupportedElf,
-    NoEntry,
-    /// Entry point outside the app load region.
-    EntryOutOfRange,
-    /// A PT_LOAD segment outside the app region / past the SDK heap base
-    /// (the loader must never write outside the reserved region).
-    SegmentOutOfRange,
+    Image(orbita_abi::image::Error),
 }
 
-fn u16_at(data: &[u8], offset: usize) -> u16 {
-    u16::from_le_bytes([data[offset], data[offset + 1]])
+/// Load a native payload at its link-time addresses in the active root.
+pub(crate) fn load_image(bytes: &[u8]) -> Result<u64, LoadError> {
+    install_image(bytes, false, false)
 }
 
-fn u32_at(data: &[u8], offset: usize) -> u32 {
-    u32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]])
-}
-
-fn u64_at(data: &[u8], offset: usize) -> u64 {
-    let mut bytes = [0u8; 8];
-    bytes.copy_from_slice(&data[offset..offset + 8]);
-    u64::from_le_bytes(bytes)
-}
-
-/// Loads a statically linked ELF64 executable at its link-time addresses
-/// (identity mapping) and returns the entry point.
-///
-/// v1 constraint: applications are linked at `0x1000_0000` (orbita-build
-/// default) which stays clear of the kernel image and its heap.
-pub(crate) fn load_elf(image: &[u8]) -> Result<u64, LoadError> {
-    load_elf_image(image, false, false)
-}
-
-fn load_elf_image(image: &[u8], replace: bool, fresh: bool) -> Result<u64, LoadError> {
+fn install_image(bytes: &[u8], replace: bool, fresh: bool) -> Result<u64, LoadError> {
     if !APP_RESERVED.load(Ordering::Acquire) {
         return Err(LoadError::NoReservation);
     }
-    if image.len() < 64 || image[..4] != ELF_MAGIC {
-        return Err(LoadError::NotElf);
-    }
-    if image[4] != 2 || image[5] != 1 {
-        return Err(LoadError::UnsupportedElf); // 64-bit little-endian only
-    }
-    let e_type = u16_at(image, 16);
-    let e_machine = u16_at(image, 18);
-    if e_type != ET_EXEC || e_machine != EM_X86_64 {
-        return Err(LoadError::UnsupportedElf);
-    }
-    let entry = u64_at(image, 24);
-    let phoff = u64_at(image, 32) as usize;
-    let phentsize = u16_at(image, 54) as usize;
-    let phnum = u16_at(image, 56) as usize;
-    if entry == 0 {
-        return Err(LoadError::NoEntry);
-    }
-    if phentsize < 56 || phnum == 0 {
-        return Err(LoadError::UnsupportedElf);
-    }
-    let table = image.get(phoff..).and_then(|tail| tail.get(..phnum * phentsize))
-        .ok_or(LoadError::UnsupportedElf)?;
-    let segments = table.chunks_exact(phentsize).filter(|ph| u32_at(ph, 0) == PT_LOAD);
-    let is_heap = |ph: &[u8]| orbita_abi::is_std_heap(
-        u64_at(ph, 24), u64_at(ph, 32), u64_at(ph, 40), u32_at(ph, 4),
-    );
-    // A second zero-fill heap marker must never widen a smaller image.
-    let mut heaps = segments.clone().filter(|ph| is_heap(ph));
-    let limit = heaps.next().map_or(orbita_abi::APP_IMAGE_LIMIT, |ph| u64_at(ph, 24));
-    if heaps.next().is_some() {
-        return Err(LoadError::UnsupportedElf);
-    }
-    if !(APP_LOAD_BASE..limit).contains(&entry) {
-        return Err(LoadError::EntryOutOfRange);
-    }
-
-    // Check the whole layout before touching the previous application image.
-    let mut executable_entry = false;
-    for ph in segments.clone() {
-        let offset = u64_at(ph, 8);
-        let address = u64_at(ph, 24);
-        let file_size = u64_at(ph, 32);
-        let memory_size = u64_at(ph, 40);
-        if file_size > memory_size
-            || offset.checked_add(file_size).is_none_or(|end| end > image.len() as u64)
-        {
-            return Err(LoadError::UnsupportedElf);
-        }
-        if address != u64_at(ph, 16)
-            || (!is_heap(ph) && !orbita_abi::buffer_fits(APP_LOAD_BASE..limit, address, memory_size))
-        {
-            return Err(LoadError::SegmentOutOfRange);
-        }
-        executable_entry |= u32_at(ph, 4) & 1 != 0 && (address..address + file_size).contains(&entry);
-    }
-    if !executable_entry {
-        return Err(LoadError::EntryOutOfRange);
-    }
+    // Never reset a running process or write a partial image on bad input.
+    let image = orbita_abi::image::Image::parse(bytes).map_err(LoadError::Image)?;
     if replace {
         crate::scheduler::reset_image().map_err(|error| match error {
             AbiStatus::Unsupported => LoadError::UnsupportedExec,
             _ => LoadError::NoReservation,
         })?;
     }
-    for ph in segments {
-        let p_offset = u64_at(ph, 8) as usize;
-        let p_paddr = u64_at(ph, 24);
-        let p_filesz = u64_at(ph, 32);
-        let p_memsz = u64_at(ph, 40);
-        // SAFETY: APP is mapped in the active CR3. Destination addresses are
-        // validated against the reserved region above.
+    for region in image.regions() {
+        // Private roots are zeroed on allocation. Reused roots must have
+        // their BSS and heap cleared even if this application's code is small.
+        if fresh && region.heap {
+            continue;
+        }
+        let dest = region.address as *mut u8;
+        // SAFETY: Image checked all sizes, disjoint ranges and entry bytes.
+        // APP is mapped in this CR3, separate from the kernel package buffer.
         unsafe {
-            ptr::copy_nonoverlapping(
-                image.as_ptr().add(p_offset),
-                p_paddr as *mut u8,
-                p_filesz as usize,
-            );
-            // Private roots were just cleared. The dedicated heap has no
-            // file bytes and is disjoint from every other LOAD segment.
-            if fresh && is_heap(ph) { continue; }
-            ptr::write_bytes(
-                (p_paddr + p_filesz) as *mut u8,
-                0,
-                (p_memsz - p_filesz) as usize,
-            );
+            ptr::copy_nonoverlapping(region.data.as_ptr(), dest, region.data.len());
+            ptr::write_bytes(dest.add(region.data.len()), 0, region.size - region.data.len());
         }
     }
-    Ok(entry)
+    Ok(image.entry())
 }
 
 /// Protects the single shared load region and ABI state from overlapping runs.
@@ -529,14 +423,14 @@ pub(crate) struct NativeRun {
     pub stdout: Vec<String>,
 }
 
-/// Runs one ORBEXEC payload (ELF64) with the ABI installed.
+/// Runs one ORBEXEC payload with the ABI installed.
 ///
-/// `ring3 = true` executes the application as a user process: the ELF
+/// `ring3 = true` executes the application as a user process: the image
 /// entry is reached via `iretq` (CS RPL 3) with a user stack inside the
 /// app region, and the EXIT syscall unwinds back with the exit code.
 /// Requires the app region to be USER-mapped (kernel tables + stage-A
 /// portion 6 remap). A kernel lifetime guard protects the shared load region
-/// from before ELF parsing through normal or fault exit and global cleanup.
+/// from before image parsing through normal or fault exit and global cleanup.
 /// Runs a child package to completion inside the parent's syscall.
 ///
 /// The parent's user image, ABI globals, descriptor table and ring-3 resume
@@ -574,8 +468,8 @@ fn run_nested_child(
     } else {
         let child_top = unsafe { child_stack.add(CHILD_STACK) } as u64;
         let result = (|| -> Result<i32, String> {
-            let entry = load_elf(payload)
-                .map_err(|err| format!("spawn: elf loader rejected image ({err:?})"))?;
+            let entry = load_image(payload)
+                .map_err(|err| format!("spawn: native loader rejected image ({err:?})"))?;
             *STARTUP.lock() = Some(startup);
             REPORTED_EXIT.store(NO_EXIT, Ordering::Relaxed);
             // The parent's timer handler points into the image the child
@@ -583,7 +477,7 @@ fn run_nested_child(
             let timer = orbita_arch_x86_64::user_timer::suspend();
             crate::scheduler::suspend(saved_startup.as_ref().map_or(0, |start| start.pid));
             let previous_top = orbita_arch_x86_64::syscall::set_kernel_stack_top(child_top);
-            // SAFETY: the ELF is loaded into the USER-mapped region, the stack
+            // SAFETY: the image is loaded into the USER-mapped region, the stack
             // top stays inside it, and the child's syscalls use its own stack.
             let _code = unsafe {
                 context::enter(entry, USER_STACK_TOP)
@@ -630,7 +524,7 @@ pub(crate) fn exec_native(
         .map_err(|err| format!("run: native execution slot unavailable ({err:?})"))?;
     CONSOLE_INPUT.lock().clear();
     *CHILD_OUTPUT.lock() = None;
-    let entry = load_elf(payload).map_err(|err| format!("run: elf loader rejected image ({err:?})"))?;
+    let entry = load_image(payload).map_err(|err| format!("run: native loader rejected image ({err:?})"))?;
 
     let process_id = startup.pid;
     let scheduler_startup = startup.clone();
@@ -658,7 +552,7 @@ pub(crate) fn exec_native(
         if let Some(pml4) = crate::paging_setup::current_user_pml4() {
             crate::scheduler::begin_root(pml4, entry, USER_STACK_TOP, scheduler_startup);
         }
-        // SAFETY: the ELF was loaded into the USER-mapped region; the
+        // SAFETY: the image was loaded into the USER-mapped region; the
         // stack top stays inside it; the EXIT syscall (or a user-mode CPU
         // fault — process kill, roadmap A.7) resumes this frame.
         let code = unsafe {
@@ -703,7 +597,7 @@ pub(crate) fn exec_native(
     }
     let stack_top = unsafe { stack.add(APP_STACK_SIZE) };
 
-    // SAFETY: the entry point is the ELF's `orb_main` with the C ABI
+    // SAFETY: the entry point is the image's `orb_main` with the C ABI
     // signature `fn(*const OrbAbi) -> i32`; segments were loaded above.
     // The call switches RSP to the fresh stack and restores it after.
     // Syscalls from this CPL0 execution must return via IRETQ (SYSRET
@@ -4312,7 +4206,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 privileged,
             );
             // Validate before dropping old mappings, then load into zero-backed APP.
-            let entry = match load_elf_image(executable.payload(), true, false) {
+            let entry = match install_image(executable.payload(), true, false) {
                 Ok(entry) => entry,
                 Err(LoadError::UnsupportedExec) => return count_error(AbiStatus::Unsupported),
                 Err(_) => return count_error(AbiStatus::IoError),

@@ -796,7 +796,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
 /// Replaces the current process's user context with a fresh image entry
 /// (POSIX `execve`): keeps pid, slot and CR3, resets GPRs/rip/rsp, installs
 /// the new `Startup` and queues a self-switch so the asm epilogue `iretq`s
-/// into the new ELF entry. The captured FXSAVE image is kept (valid MXCSR).
+/// into the new application entry. The captured FXSAVE image is kept (valid MXCSR).
 pub(crate) fn exec_current(
     entry: u64,
     user_rsp: u64,

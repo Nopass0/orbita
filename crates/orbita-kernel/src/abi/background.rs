@@ -208,16 +208,16 @@ fn launch(
         return Err(String::from("bg: address space allocation failed"));
     };
     // SAFETY: the private mapping changes only the reserved APP range. The
-    // ELF payload, kernel stack and all kernel allocations remain mapped.
+    // application payload, kernel stack and all kernel allocations remain mapped.
     unsafe { crate::paging_setup::switch_cr3(root) };
-    let result = load_elf_image(payload, false, true);
+    let result = install_image(payload, false, true);
     crate::paging_setup::restore_kernel_address_space();
     let entry = match result {
         Ok(entry) => entry,
         Err(e) => {
             data.release();
             tables.release();
-            return Err(format!("bg: invalid ELF ({e:?})"));
+            return Err(format!("bg: invalid native image ({e:?})"));
         }
     };
     // From here the root's COW teardown owns all leaf frames. Release only
@@ -271,7 +271,7 @@ fn launch(
     });
     JOBS.lock().push_back(job);
     orbita_platform::log_line_fmt(format_args!(
-        "desktop: load {name} pid={pid} mapping+elf={}ms warm={warmed}", monotonic_ms().saturating_sub(started)
+        "desktop: load {name} pid={pid} mapping+image={}ms warm={warmed}", monotonic_ms().saturating_sub(started)
     ));
     Ok(pid)
 }
@@ -420,7 +420,7 @@ impl Job {
             if let Some(frame) = self.resume.take() {
                 syscall::request_switch(&frame);
             }
-            // SAFETY: a fresh ELF or a kernel-owned resume frame, with live mappings.
+            // SAFETY: a fresh image or a kernel-owned resume frame, with live mappings.
             unsafe { context::enter(self.entry, USER_STACK_TOP) }
         };
         #[cfg(feature = "v8-runtime")]

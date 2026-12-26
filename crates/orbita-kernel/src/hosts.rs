@@ -296,6 +296,8 @@ impl KernelShellHost<'_> {
         if binary.name() != name.as_str() || binary.requires_root() || binary.payload().is_empty() {
             return Err(String::from("manual package name, privileges or payload invalid"));
         }
+        orbita_abi::image::Image::parse(binary.payload())
+            .map_err(|err| format!("invalid native image ({err:?}), rebuild the package"))?;
         Ok(binary)
     }
 
