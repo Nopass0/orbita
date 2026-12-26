@@ -214,6 +214,45 @@ fn independent_namespace_no_file_overwrite_and_no_host_bus() {
 }
 
 #[test]
+fn busy_private_bus_refuses_before_connect_then_reclaims_departed_clients() {
+    use crate::runtime::{Machine, domain::Address};
+
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let mut service = Bus::start(&mut m.domain, &m.fs, &mut Vec::new()).unwrap();
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let name = format!("\x01\0{PATH}\0");
+    m.vm.write(p, name.as_bytes()).unwrap();
+    let connect = |socket: &mut Named| {
+        let address = Address::read(&m.vm, &m.fs, "/home", p, name.len() as u64, false).unwrap();
+        socket.connect(&m.domain, address, 1)
+    };
+    let mut peers = Vec::new();
+    for _ in 0..CLIENTS - 1 {
+        let stream = connect(&mut Named::new(1).unwrap()).unwrap();
+        stream.enqueue(AUTH, vec![], 1).unwrap();
+        peers.push(stream);
+        service.pump();
+    }
+    // The final slot is already reserved for a pending handshake.
+    peers.push(connect(&mut Named::new(1).unwrap()).unwrap());
+    let mut overflow = Named::new(1).unwrap();
+    assert_eq!(connect(&mut overflow).err(), Some(111));
+    service.pump();
+    assert_eq!(service.clients.len(), CLIENTS);
+    assert_eq!(connect(&mut overflow).err(), Some(111));
+    drop(peers.remove(0));
+    service.pump();
+    let new = connect(&mut overflow).unwrap();
+    new.enqueue(AUTH, vec![], 1).unwrap();
+    service.pump();
+    assert_eq!(service.clients.len(), CLIENTS);
+    assert_ne!(new.ready() & IN, 0);
+    assert_eq!(new.ready() & HUP, 0);
+    assert_eq!(service.accepted(), 0);
+}
+
+#[test]
 fn stream_carries_hello_and_notifications_without_shared_descriptors() {
     let (guest, stream) = Local::connection(1, 1, 2).unwrap();
     let mut client = Client {

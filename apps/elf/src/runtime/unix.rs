@@ -106,16 +106,22 @@ impl Local {
         }
         if let Some(peer) = self.remote.upgrade() {
             let p = peer.borrow();
-            if self.write_closed || p.read_closed {
-                mask |= ERR;
+            let shut = self.write_closed || p.read_closed;
+            if shut {
+                // AF_UNIX stream writes now complete immediately with EPIPE.
+                // Writers polling solely for OUT must be able to observe it.
+                mask |= if self.kind == DGRAM { ERR } else { OUT };
             } else if p.bytes < MAX_QUEUED && p.packets.len() < MAX_PACKETS {
                 mask |= OUT;
             }
-            if self.write_closed && q.writer_closed {
+            if shut && (q.writer_closed || q.read_closed) {
                 mask |= HUP;
             }
         } else {
             mask |= IN | HUP | 0x2000;
+            if self.kind != DGRAM {
+                mask |= OUT;
+            }
         }
         mask
     }
@@ -708,6 +714,24 @@ mod tests {
         drop(a);
         assert_ne!(b.ready() & HUP, 0);
         assert_eq!(b.send(b""), Err(32));
+    }
+
+    #[test]
+    fn stream_poll_reports_immediate_epipe_and_preserves_half_close() {
+        for kind in [STREAM, SEQPACKET] {
+            let (a, mut b) = Local::pair(kind).unwrap();
+            b.shutdown(0).unwrap();
+            assert_eq!(a.ready(), OUT);
+            assert_eq!(a.send(b"x"), Err(32));
+            b.send(b"ok").unwrap();
+            assert_eq!(a.recv(&mut [0; 2], false), Ok(2));
+            b.shutdown(1).unwrap();
+            assert_eq!(a.ready(), IN | OUT | HUP | 0x2000);
+            assert_eq!(a.recv(&mut [0; 1], false), Ok(0));
+            drop(b);
+            assert_eq!(a.ready(), IN | OUT | HUP | 0x2000);
+            assert_eq!(a.send(b"x"), Err(32));
+        }
     }
 
     #[test]

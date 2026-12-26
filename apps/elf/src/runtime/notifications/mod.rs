@@ -39,7 +39,9 @@ impl Error {
 }
 
 const PATH: &str = "/run/user/1000/orbita-notifications";
-const CLIENTS: usize = 4;
+// Qt, GLib and their desktop integrations open independent connections.
+// Keep the per-window bound explicit and leave host IPC inaccessible.
+const CLIENTS: usize = 8;
 
 pub(super) struct Bus {
     listener: Named,
@@ -63,7 +65,7 @@ impl Bus {
         let mut id = [0; 16];
         getrandom::fill(&mut id).ok()?;
         let guid = format!("{:032x}", u128::from_le_bytes(id));
-        let listener = ns.service_listener(PATH).ok()?;
+        let listener = ns.service_listener(PATH, CLIENTS).ok()?;
         env.push(format!("DBUS_SESSION_BUS_ADDRESS=unix:path={PATH}"));
         Some(Self {
             listener,
@@ -96,6 +98,8 @@ impl Bus {
             }
             client.pump(&self.guid, &mut self.center).is_ok()
         });
+        self.listener
+            .set_service_slots(CLIENTS - self.clients.len());
     }
 }
 

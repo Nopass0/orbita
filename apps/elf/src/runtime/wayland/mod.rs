@@ -50,7 +50,7 @@ impl Display {
     pub(super) fn new(namespace: &mut Namespace) -> Result<Self> {
         Ok(Self {
             socket: namespace
-                .service_listener("/run/user/1000/wayland-0")
+                .service_listener("/run/user/1000/wayland-0", MAX_CLIENTS)
                 .map_err(|_| "Wayland socket in use")?,
             clients: Vec::new(),
             start: Instant::now(),
@@ -89,6 +89,7 @@ impl Display {
                     false
                 }
             });
+        self.socket.set_service_slots(MAX_CLIENTS - self.clients.len());
     }
 }
 

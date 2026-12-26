@@ -83,13 +83,18 @@ pub(super) struct Namespace(BTreeMap<Key, Weak<RefCell<Queue>>>);
 impl Namespace {
     /// Reserve a socket inside this ELF family only. No host filesystem
     /// name or OS socket is ever opened by the internal service.
-    pub(super) fn service_listener(&mut self, path: &'static str) -> Result<Named> {
+    pub(super) fn service_listener(
+        &mut self,
+        path: &'static str,
+        slots: usize,
+    ) -> Result<Named> {
         let mut raw = vec![1, 0];
         raw.extend_from_slice(path.as_bytes());
         raw.push(0);
         let mut socket = Named::new(1)?;
         socket.bind(self, Address { key: Key::File(path.into()), raw }, 1)?;
         socket.listen(4, 1)?;
+        socket.set_service_slots(slots);
         Ok(socket)
     }
 
@@ -111,6 +116,7 @@ struct Queue {
     name: Vec<u8>,
     owner: u32,
     limit: usize,
+    available: Option<usize>,
     pending: VecDeque<(Local, Vec<u8>)>,
 }
 
@@ -161,6 +167,7 @@ impl Named {
             name: address.raw.clone(),
             owner: pid as u32,
             limit: 0,
+            available: None,
             pending: VecDeque::new(),
         }));
         registry.0.insert(address.key, Rc::downgrade(&queue));
@@ -177,6 +184,15 @@ impl Named {
         queue.owner = pid as u32;
         Ok(0)
     }
+    /// Reserved listeners have a fixed number of sessions. Count queued
+    /// handshakes against spare slots before telling a client it connected.
+    /// User-created listeners keep their normal independent backlog.
+    pub(super) fn set_service_slots(&self, slots: usize) {
+        if let Some(queue) = &self.bound {
+            queue.borrow_mut().available = Some(slots);
+        }
+    }
+
     pub(super) fn listening(&self) -> bool {
         self.bound.as_ref().is_some_and(|q| q.borrow().limit != 0)
     }
@@ -218,7 +234,7 @@ impl Named {
         if q.kind != self.kind {
             return Err(91);
         }
-        if q.limit == 0 {
+        if q.limit == 0 || q.available.is_some_and(|free| q.pending.len() >= free) {
             return Err(111);
         }
         if q.pending.len() >= q.limit {
