@@ -46,7 +46,7 @@ const SCRIPT_FUEL: u64 = 512_000_000;
 const DOM_FUEL: u64 = 2_048_000_000;
 // Parsing a minified module also consumes Wasm fuel before the first JS
 // opcode runs. Allow a size-dependent extension, shared by all imports
-// inside the 1,024-slice page batch. In particular a large module graph
+// inside the bounded page batch. In particular a large module graph
 // does not receive a fresh allowance on any suspension or nested import.
 // The first 4 KiB of the entire source graph fit the base script allowance.
 // Small imported modules still cost parsing work. Charging this threshold
@@ -237,11 +237,63 @@ pub struct Realm {
     // Subresources, timers and subsequent events cannot inherit it.
     startup_credit: Option<u64>,
     initial_graph: bool,
+    // One-shot allowances for hydration. Only native, bounded tree sizes
+    // enter this calculation. All three expire at the first DOM flush.
+    mount: Mount,
     script: bool,
     stopped: bool,
 }
 
+#[derive(Default)]
+struct Mount {
+    script: u64,
+    ready: u64,
+    publish: u64,
+}
+
+impl Mount {
+    fn for_nodes(nodes: usize) -> Self {
+        // A page with thousands of nodes can attach controllers and publish
+        // their edits during DOMContentLoaded. Keep small pages unchanged.
+        let n = nodes.min(12_288).saturating_sub(768) as u64;
+        Self {
+            script: n * 360_000,
+            ready: n * 3_050_000,
+            publish: n * 540_000,
+        }
+    }
+
+    fn take(&mut self, mode: Mode, text: &str) -> u64 {
+        match mode {
+            Mode::Message if text == "[2]" => core::mem::take(&mut self.ready),
+            Mode::Script | Mode::Module if text.len() > 32 * 1024 => {
+                let extra = self.script.min(text.len() as u64 * 32_000);
+                self.script -= extra;
+                extra
+            }
+            Mode::Value => {
+                let extra = if text == "__orbita.flush()" {
+                    self.publish
+                } else {
+                    0
+                };
+                *self = Self::default();
+                extra
+            }
+            _ => 0,
+        }
+    }
+}
+
 impl Realm {
+    /// Allow the first document mount to process an already-validated
+    /// native tree. The caller also enforces a cumulative batch deadline.
+    /// Normal events, timers and modules never replenish this allowance.
+    pub fn with_initial_document(mut self, nodes: usize) -> Self {
+        self.mount = Mount::for_nodes(nodes);
+        self
+    }
+
     /// Instantiate an isolated realm. Supply fresh OS entropy per page.
     /// Initial validation and compilation are shared across all documents.
     pub fn new(seed: [u8; SEED_BYTES]) -> Result<Self, Error> {
@@ -329,6 +381,7 @@ impl Realm {
             base_bytes: BASE_SOURCE_BYTES,
             startup_credit: None,
             initial_graph: false,
+            mount: Mount::default(),
             script: false,
             stopped: false,
         })
@@ -420,6 +473,7 @@ impl Realm {
         }
         self.base_bytes = BASE_SOURCE_BYTES;
         self.allow_source(text.len());
+        self.remaining += self.mount.take(mode, text);
         let id = if self.script && source != 0 && self.store.data().debug.active() {
             i32::from(source) << 8
         } else {

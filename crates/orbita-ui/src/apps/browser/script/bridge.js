@@ -1,3 +1,4 @@
+let loading;
 function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8") {
     hydrateStorage(storage);
     incremental=false;
@@ -8,53 +9,70 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
     doc=win.document=new Document();
     doc.characterSet=doc.charset=doc.inputEncoding=charset;
     handles.set(0,doc);
-    // Rust already validated the preorder snapshot. Avoid replaying the
-    // DOM's dynamic insertions and parent-chain checks for every text node.
-    for (let i=0;i<rows.length;++i) {
-        const row=rows[i], key=row[0], parent=handles.get(row[1]), tag=row[2];
-        const text=tag==="#text";
-        const name=text?"#text":tag.toUpperCase();
-        const el={
-            __proto__: text?Text.prototype:Element.prototype,
-            _key:key, nodeName:name, nodeType:text?3:1,
-            parentNode:parent, childNodes:list([]), _raw:row[4]
-        };
-        if (!text) {
-            el.localName=tag;
-            el.tagName=name;
-            if(tag==="svg" || parent.namespaceURI===svgNS && parent.localName!=="foreignobject") {
-                Object.setPrototypeOf(el,SVGElement.prototype);
-                el.namespaceURI=svgNS;
-            }else if(tag==="math" || parent.namespaceURI===mathNS){
-                Object.setPrototypeOf(el,MathMLElement.prototype);
-                el.namespaceURI=mathNS;
-            }else if(tag==="video" || tag==="audio"){
-                Object.setPrototypeOf(el,tag==="audio"?HTMLAudioElement.prototype:HTMLVideoElement.prototype);
-                el.namespaceURI="http://www.w3.org/1999/xhtml";
-            }else if(tag==="track"){
-                Object.setPrototypeOf(el,HTMLTrackElement.prototype);
-                el.namespaceURI="http://www.w3.org/1999/xhtml";
-            }else if(tag==="script"){
-                Object.setPrototypeOf(el,HTMLScriptElement.prototype);
-            }else if(tag==="style" || tag==="link"){
-                Object.setPrototypeOf(el,tag==="style"?HTMLStyleElement.prototype:HTMLLinkElement.prototype);
-                el.namespaceURI="http://www.w3.org/1999/xhtml";
-            }else if(tag==="slot"){
-                Object.setPrototypeOf(el,HTMLSlotElement.prototype);
-                el.namespaceURI="http://www.w3.org/1999/xhtml";
-            }else if(tag==="img"){
-                Object.setPrototypeOf(el,HTMLImageElement.prototype);
-                el.namespaceURI="http://www.w3.org/1999/xhtml";
-            }else if(tag==="template"){
-                Object.setPrototypeOf(el,HTMLTemplateElement.prototype);
-                el.namespaceURI="http://www.w3.org/1999/xhtml";
-                el._source=el._raw;
-                el._raw="";
-            }else if(tag==="iframe"){
-                Object.setPrototypeOf(el,HTMLIFrameElement.prototype);
-                el.namespaceURI="http://www.w3.org/1999/xhtml";
-            }else el.namespaceURI="http://www.w3.org/1999/xhtml";
-            el._attrs=new Map(row[3]);
+    if(rows===null) {
+        // Only startup messages are queued until the final part has arrived.
+        // No page script or timer can observe a partial tree.
+        loading={args:[url,view,rects],parts:[]};
+        return;
+    }
+    appendInitial(rows);
+    finishInitial(url,view,rects);
+}
+function initialNode(key,parent,tag,attrs,value,namespace) {
+    const text=tag==="#text";
+    const name=text?"#text":tag.toUpperCase();
+    const el={
+        __proto__: text?Text.prototype:Element.prototype,
+        _key:key, nodeName:name, nodeType:text?3:1,
+        parentNode:parent, childNodes:list([]), _raw:value
+    };
+    if (!text) {
+        el.localName=tag;
+        el.tagName=name;
+        if(namespace===1 || namespace===undefined && (tag==="svg" || parent.namespaceURI===svgNS && parent.localName!=="foreignobject")) {
+            Object.setPrototypeOf(el,SVGElement.prototype);
+            el.namespaceURI=svgNS;
+        }else if(namespace===2 || namespace===undefined && (tag==="math" || parent.namespaceURI===mathNS)){
+            Object.setPrototypeOf(el,MathMLElement.prototype);
+            el.namespaceURI=mathNS;
+        }else if(tag==="a" || tag==="area"){
+            Object.setPrototypeOf(el,tag==="a"?HTMLAnchorElement.prototype:HTMLAreaElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else if(tag==="video" || tag==="audio"){
+            Object.setPrototypeOf(el,tag==="audio"?HTMLAudioElement.prototype:HTMLVideoElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else if(tag==="track"){
+            Object.setPrototypeOf(el,HTMLTrackElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else if(tag==="script"){
+            Object.setPrototypeOf(el,HTMLScriptElement.prototype);
+        }else if(tag==="style" || tag==="link"){
+            Object.setPrototypeOf(el,tag==="style"?HTMLStyleElement.prototype:HTMLLinkElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else if(tag==="slot"){
+            Object.setPrototypeOf(el,HTMLSlotElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else if(tag==="img"){
+            Object.setPrototypeOf(el,HTMLImageElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else if(tag==="template"){
+            Object.setPrototypeOf(el,HTMLTemplateElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+            el._source=el._raw;
+            el._raw="";
+        }else if(tag==="iframe"){
+            Object.setPrototypeOf(el,HTMLIFrameElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
+        }else el.namespaceURI="http://www.w3.org/1999/xhtml";
+        el._attrs=new Map(attrs);
+    }
+    return el;
+}
+function appendInitial(rows) {
+    for(const [key,up,tag,attrs,value] of rows) {
+        const parent=handles.get(up);
+        const el=initialNode(key,parent,tag,attrs,value);
+        if(tag!=="#text"){
             const id=el._attrs.get("id");
             // The validated snapshot is in document order, so a duplicate
             // id never replaces the first matching element in the index.
@@ -69,6 +87,8 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
         else if (tag==="head") doc.head=el;
         else if (tag==="body") doc.body=el;
     }
+}
+function finishInitial(url,view,rects) {
     dirty=false;
     address(url);
     resize(view,rects);
@@ -113,6 +133,11 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
         }
         return;
     }
+    if(type==="toggle" && el.localName==="details") {
+        el.toggleAttribute("open",checked);
+        el.dispatchEvent(new Event("toggle"));
+        return;
+    }
     if (value!==null) el._value=value;
     if (checked!==null) el._checked=checked;
     if (type==="focus" || type==="blur") {
@@ -154,7 +179,13 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFra
 }
 function flatten() {
     const rows=[];
-    const index=new Map([[0,doc]]);
+    const compact=handles instanceof InitialTree && !hasShadow && !hasAdopted;
+    const index=compact?handles:new Map([[0,doc]]);
+    if(compact) {
+        for(const el of handles.exposed) if(el.isConnected) handles.touch(el);
+        handles.touch(doc.head);
+        handles.touch(doc.body);
+    }
     const stack=[[doc.documentElement,0]];
     while (stack.length) {
         const [n,parent,projected,sheetOwner]=stack.pop();
@@ -162,7 +193,15 @@ function flatten() {
             appendSheets(sheetOwner,parent,rows);
             continue;
         }
+        if (compact && typeof n==="number") {
+            rows.push([n,parent]);
+            continue;
+        }
         if (!n || n.nodeType===8) continue;
+        if(compact && handles.initial(n) && !handles.paths.has(n) && !handles.missing[n._key]) {
+            rows.push([n._key,parent]);
+            continue;
+        }
         const tag=n.localName || "#text";
         const terminal=tag==="#text" || raw.has(tag);
         index.set(n._key,n);
@@ -175,12 +214,20 @@ function flatten() {
         if (terminal || empty.has(tag)) continue;
         if(hasAdopted && (n===doc.head || shadow))
             stack.push([null,n._key,false,shadow||doc]);
+        if(compact && handles.lazyChildren.has(n)) {
+            handles.pushInitial(stack,n._key);
+            continue;
+        }
         const slots=hasShadow && n instanceof HTMLSlotElement?assignedList(n):null;
         const children=slots?.length?slots:shadow?.childNodes||n.childNodes;
         for (let i=children.length-1;i>=0;--i)
             stack.push([children[i],n._key,!!slots?.length]);
     }
     handles=index;
+    if(compact) {
+        handles.publish();
+        return {splice:rows};
+    }
     return rows;
 }
 function flush() {
@@ -192,6 +239,7 @@ function flush() {
     if(!dirty && edits.size) for(const n of edits.values())
         if(n.localName==="script")prepareScript(n);
     edits.clear();
+    if(handles instanceof InitialTree) handles.exposed.clear();
     incremental=staged;
     const deadlines=Array.from(timers.values(),t=>t.at);
     // Zero means a task is ready. Timers use a positive delay and keep
@@ -253,6 +301,8 @@ function dispatch([action,...args]) {
         case 6: return receivePicture(...args);
         case 7: return fireScript(handles.get(args[0]),false);
         case 8: return receiveFullscreen(...args);
+        case 9: loading.parts.push(args); return;
+        case 10: return finishPacked(...args);
         default: throw TypeError("Unknown document message");
     }
 }

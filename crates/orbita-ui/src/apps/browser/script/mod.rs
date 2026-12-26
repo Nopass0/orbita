@@ -8,6 +8,7 @@ pub(super) use debug::Recording;
 mod dynamic;
 mod engine;
 mod imports;
+mod initial;
 mod media;
 mod message;
 mod picture;
@@ -58,6 +59,7 @@ pub(super) struct Change {
     notes: Vec<(u8, String)>,
     writes: Vec<storage::Edit>,
     pub tree: Option<Tree>,
+    splice: Option<Vec<serde_json::Value>>,
     pub edits: Edits,
     pub media: Vec<media::Control>,
     video_watch: Vec<u32>,
@@ -413,7 +415,6 @@ impl Session {
             return Err(Fault::Entropy);
         }
         let view = p.view();
-        let rows = p.doc.tree.snapshot().map_err(|_| Fault::Capacity)?;
         // Only a canonical network address is made visible to script.
         // Local directory names and internal URLs are never passed through.
         let url = if orbita_web::Address::parse(p.url).is_some() {
@@ -432,10 +433,6 @@ impl Session {
             p.doc.charset.name(),
         ))
         .map_err(|_| Fault::Capacity)?;
-        let init = format!("[0,{rows},{}", &env[1..]);
-        if init.len() > orbita_js::MESSAGE_BYTES {
-            return Err(Fault::Capacity);
-        }
         self.view = Some(view);
         self.offset = sys
             .clock()
@@ -451,7 +448,7 @@ impl Session {
         let base = p.doc.tree.base(url);
         batch.maps.collect(&p.doc.tree, &base);
         batch.boot();
-        batch.setup(init);
+        initial::queue(&mut batch, &p.doc.tree, &env)?;
         batch.debugger = self.recording.as_ref().map(|r| r.controls.clone());
         (self.errors, self.script_count, self.script_bytes) =
             p.scripts(r, &mut batch, &base, self.recording.as_deref_mut());
@@ -763,6 +760,9 @@ impl Session {
                 Ok(Poll::Pending)
             }
             State::Complete(realm, mut change) => {
+                if let Some(rows) = change.splice.take() {
+                    change.tree = Some(p.doc.tree.splice(&rows).map_err(|_| Fault::Message)?);
+                }
                 change
                     .edits
                     .validate(&p.doc.tree)

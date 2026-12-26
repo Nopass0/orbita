@@ -284,7 +284,7 @@ class Element extends Node {
     }
     get defaultValue() {
         if (this.localName === "textarea") return this.textContent;
-        if (this.localName === "option") return this.getAttribute("value") ?? this.textContent;
+        if (this.localName === "option") return this.getAttribute("value") ?? this.text;
         if (this.localName === "select") return (this.querySelector("option[selected]") || this.querySelector("option"))?.value || "";
         return this.getAttribute("value") ?? (this.type === "checkbox" || this.type === "radio" ? "on" : "");
     }
@@ -292,13 +292,68 @@ class Element extends Node {
         if (this.localName === "textarea") this.textContent=v;
         else this.setAttribute("value",v);
     }
-    get value() { return this._value ?? this.defaultValue; }
-    set value(v) { this._value=string(v??""); field(this); }
+    get value() {
+        if (this.localName==="select") return this.selectedOptions[0]?.value??"";
+        return this._value ?? this.defaultValue;
+    }
+    set value(v) {
+        const text=string(v??"");
+        if(this.localName==="option") { this.setAttribute("value",text); return; }
+        if(this.localName==="select") {
+            this.selectedIndex=optionList(this).findIndex(el=>el.value===text);
+            return;
+        }
+        this._value=text;
+        field(this);
+    }
     get checked() { return this._checked ?? this.hasAttribute("checked"); }
     set checked(v) { this._checked=!!v; field(this); }
-    get options() { return this.querySelectorAll("option"); }
-    get selectedIndex() { return this.options.findIndex(o => o.value===this.value); }
-    set selectedIndex(i) { this.value=this.options[i]?.value ?? ""; }
+    get options() {
+        if (this.localName!=="select") return undefined;
+        return this._options??=new HTMLOptionsCollection(this);
+    }
+    get selectedOptions() {
+        if (this.localName!=="select") return undefined;
+        return this._selection??=new HTMLCollection(this);
+    }
+    get selectedIndex() {
+        const options=optionList(this);
+        return options.indexOf(chosen(this,options)[0]);
+    }
+    set selectedIndex(i) {
+        i=Number(i)|0;
+        const options=optionList(this);
+        for(let j=0;j<options.length;j++) options[j]._selected=i===j;
+        this._empty=!options[i];
+        this._value=undefined;
+        field(this);
+    }
+    get selected() {
+        if(this.localName!=="option") return false;
+        const owner=selectOwner(this);
+        return owner?chosen(owner,optionList(owner)).includes(this):this._selected??this.defaultSelected;
+    }
+    set selected(v) {
+        if(this.localName!=="option") return;
+        const owner=selectOwner(this);
+        this._selected=!!v;
+        if(!owner) return;
+        if(v && !owner.multiple)
+            for(const item of optionList(owner)) if(item!==this) item._selected=false;
+        owner._empty=false;
+        owner._value=undefined;
+        field(owner);
+    }
+    get defaultSelected() { return this.hasAttribute("selected"); }
+    set defaultSelected(v) { this.toggleAttribute("selected",!!v); }
+    get label() { return this.getAttribute("label")??this.text; }
+    set label(text) { this.setAttribute("label",text); }
+    get text() { return this.textContent.replace(/[\t\n\r\f ]+/g," ").trim(); }
+    set text(value) { this.textContent=value; }
+    get index() {
+        const owner=selectOwner(this);
+        return owner?optionList(owner).indexOf(this):0;
+    }
     get form() { return this.closest("form"); }
     get elements() { return this.querySelectorAll("input,textarea,select,button"); }
     getBoundingClientRect() {
@@ -360,7 +415,7 @@ for (const name of ["id","className","name","slot","type","src","srcset","sizes"
         set(v) { this.setAttribute(attr,v); }, configurable:true
     });
 }
-for (const name of ["disabled","hidden","required","readOnly","multiple","selected"]) {
+for (const name of ["disabled","hidden","required","readOnly","multiple","open"]) {
     Object.defineProperty(Element.prototype,name,{
         get() { return this.hasAttribute(name); },
         set(v) { this.toggleAttribute(name,!!v); }, configurable:true
@@ -372,6 +427,135 @@ class SVGElement extends Element {
 }
 class MathMLElement extends Element {
     constructor(tag,key){super(tag,key);this.namespaceURI=mathNS;}
+}
+// Native snapshots, createElement and innerHTML all share Element's
+// prototype. Test the HTML namespace to avoid accepting SVG links.
+function htmlTag(node,tag) {
+    return node instanceof Element && node.localName===tag &&
+        node.namespaceURI==="http://www.w3.org/1999/xhtml";
+}
+class HTMLAnchorElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    static [Symbol.hasInstance](n){return htmlTag(n,"a");}
+}
+class HTMLAreaElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    static [Symbol.hasInstance](n){return htmlTag(n,"area");}
+}
+// Keep the native URL parser authoritative. Relative links must observe
+// edits to <base> and pushState, even after their first property read.
+const linkAddresses=new WeakMap();
+function linkAddress(el) {
+    const raw=el.getAttribute("href");
+    if(raw===null) return null;
+    const base=doc.baseURI, old=linkAddresses.get(el);
+    if(old && old.raw===raw && old.base===base) return old.url;
+    const url=URL.parse(raw,base);
+    linkAddresses.set(el,{raw,base,url});
+    return url;
+}
+for(const type of [HTMLAnchorElement,HTMLAreaElement]) {
+    for(const key of ["origin","protocol","host","hostname","port","pathname","search","hash"]) {
+        Object.defineProperty(type.prototype,key,{
+            configurable:true,enumerable:true,
+            get(){return linkAddress(this)?.[key] ?? (key==="protocol"?":":"");},
+            set:key==="origin"?undefined:function(value) {
+                const url=linkAddress(this);
+                if(!url) return;
+                // Convert before reading the URL again in case toString
+                // calls a setter on the same link.
+                const str=string(value), next=linkAddress(this);
+                if(!next) return;
+                try { next[key]=str; } catch { return; }
+                this.setAttribute("href",next.href);
+            }
+        });
+    }
+    type.prototype.toString=function(){return this.href;};
+}
+class HTMLDetailsElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    static [Symbol.hasInstance](n){return htmlTag(n,"details");}
+}
+class HTMLSelectElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    static [Symbol.hasInstance](n){return htmlTag(n,"select");}
+}
+class HTMLOptionElement extends Element {
+    constructor(text="",value,defaultSelected=false,selected=false) {
+        super("option");
+        this.text=text;
+        if(arguments.length>=2) this.value=value;
+        if(defaultSelected) this.defaultSelected=true;
+        this._selected=!!selected;
+    }
+    static [Symbol.hasInstance](n){return htmlTag(n,"option");}
+}
+function selectOwner(item) {
+    const group=item.parentElement;
+    const owner=group?.localName==="optgroup"?group.parentElement:group;
+    return owner instanceof HTMLSelectElement?owner:null;
+}
+function optionList(owner) {
+    const result=[];
+    for(const node of owner.childNodes) {
+        if(node instanceof HTMLOptionElement) result.push(node);
+        else if(htmlTag(node,"optgroup"))
+            for(const item of node.childNodes) if(item instanceof HTMLOptionElement) result.push(item);
+    }
+    return result;
+}
+function chosen(owner,options) {
+    // A native input event supplies the current value. Later programmatic
+    // writes use option identity, so duplicate values stay distinguishable.
+    if(owner._value!==undefined) return options.filter(n=>n.value===owner._value).slice(0,1);
+    const active=options.filter(n=>n._selected??n.defaultSelected);
+    if(owner.multiple) return active;
+    if(active.length) return active.slice(-1);
+    if(owner._empty || Number(owner.getAttribute("size"))>1) return [];
+    const first=options.find(n=>!n.disabled && !n.parentElement?.disabled);
+    return first?[first]:[];
+}
+class HTMLCollection {
+    constructor(owner) {
+        this.owner=owner;
+        return new Proxy(this,{get(target,key,receiver) {
+            if(typeof key==="string" && /^(0|[1-9][0-9]*)$/.test(key)) return target.items()[key];
+            return Reflect.get(target,key,receiver);
+        }});
+    }
+    items() { return chosen(this.owner,optionList(this.owner)); }
+    get length() { return this.items().length; }
+    item(index) { return this.items()[Number(index)>>>0]??null; }
+    namedItem(name) {
+        name=string(name);
+        return (name && this.items().find(n=>n.id===name||n.getAttribute("name")===name))||null;
+    }
+    [Symbol.iterator]() { return this.items()[Symbol.iterator](); }
+}
+class HTMLOptionsCollection extends HTMLCollection {
+    items() {return optionList(this.owner);}
+    get selectedIndex(){return this.owner.selectedIndex;}
+    set selectedIndex(i){this.owner.selectedIndex=i;}
+    add(item,before=null) {
+        if(!(item instanceof HTMLOptionElement) && !htmlTag(item,"optgroup"))
+            throw TypeError("Expected an option or optgroup");
+        if(before!=null && !(before instanceof Element)) before=this.item(before);
+        if(before && !this.owner.contains(before)) throw new DOMException("Not in select","NotFoundError");
+        const parent=before?.parentNode??this.owner;
+        parent.insertBefore(item,before);
+        this.owner._value=undefined;
+        this.owner._empty=false;
+        field(this.owner);
+    }
+    remove(i) {
+        const node=this.item(i);
+        if(!node) return;
+        node.remove();
+        this.owner._value=undefined;
+        this.owner._empty=false;
+        field(this.owner);
+    }
 }
 class HTMLImageElement extends Element {
     constructor(width,height) {
@@ -427,6 +611,10 @@ class Document extends Node {
         this.compatMode="CSS1Compat";
         this.characterSet="UTF-8";
     }
+    // The browser advertises navigator.cookieEnabled=false. Code using the
+    // standard document.cookie.split(...) path still needs a string.
+    get cookie() { return ""; }
+    set cookie(value) { string(value); }
     get scrollingElement() { return this.documentElement; }
     get forms() { return this.querySelectorAll("form"); }
     get links() { return this.querySelectorAll("a[href]"); }
@@ -493,6 +681,8 @@ class Document extends Node {
 Object.assign(win, {
     window:win, self:win, top:win, parent:win,
     Node, Element, HTMLElement:Element, SVGElement, MathMLElement, HTMLIFrameElement, HTMLImageElement, Image:HTMLImageElement,
+    HTMLAnchorElement, HTMLAreaElement, HTMLDetailsElement, HTMLSelectElement, HTMLCollection,
+    HTMLOptionsCollection, HTMLOptionElement, Option:HTMLOptionElement,
     Text, Comment, Document, DocumentFragment,
     Event, NodeList, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)

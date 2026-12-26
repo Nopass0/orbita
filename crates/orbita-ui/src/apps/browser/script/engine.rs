@@ -42,11 +42,17 @@ pub(super) struct Batch {
     pub debugger: Option<alloc::sync::Arc<orbita_js::Debugger>>,
     pub maps: super::imports::Maps,
     queue: VecDeque<Step>,
+    pub(super) initial_nodes: u16,
     slices: u16,
     exceptions: u32,
     messages: alloc::vec::Vec<String>,
 }
 impl Batch {
+    #[cfg(test)]
+    pub(super) fn initial_messages(&self) -> impl Iterator<Item = &str> {
+        self.queue.iter().map(|step| step.code.as_ref())
+    }
+
     pub fn setup(&mut self, code: impl Into<Cow<'static, str>>) {
         self.queue.push_back(Step {
             code: code.into(),
@@ -160,6 +166,7 @@ impl Engine {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
                 realm: realm
+                    .with_initial_document(usize::from(batch.initial_nodes))
                     .with_debugger(batch.debugger.take())
                     .with_imports(core::mem::take(&mut batch.maps).compile())
                     .with_styles(super::super::css::probe),
@@ -184,7 +191,8 @@ impl Engine {
     fn run(mut self: Box<Self>, worker: bool, epoch: u64) -> State {
         for _ in 0..if worker { WORKER_SLICES } else { 1 } {
             self.batch.slices += 1;
-            if self.batch.slices > MAX_BATCH {
+            let initial = self.batch.initial_nodes.saturating_sub(768).min(11_520);
+            if self.batch.slices > MAX_BATCH + initial {
                 return State::Failed(Fault::Timeout);
             }
             let p = if self.realm.suspended() {

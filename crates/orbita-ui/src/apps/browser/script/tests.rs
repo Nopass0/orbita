@@ -2,7 +2,9 @@ use alloc::string::String;
 use core::task::Poll;
 use orbita_js::{Mode, Realm};
 
+mod large;
 mod messages;
+mod warehouse;
 
 #[test]
 fn dom_in_quickjs_has_no_host_bindings_and_receives_only_a_snapshot() {

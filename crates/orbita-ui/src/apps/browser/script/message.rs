@@ -317,7 +317,14 @@ impl Change {
             (false, false, None)
         };
         let mut edits = Edits::default();
-        let tree = if nodes.is_object() {
+        let mut splice = None;
+        let tree = if let Some(rows) = nodes.get("splice") {
+            if nodes.as_object().is_none_or(|v| v.len() != 1) {
+                return Err(Fault::Message);
+            }
+            splice = Some(list(rows, super::super::dom::NODES)?.to_vec());
+            None
+        } else if nodes.is_object() {
             edits = Edits::decode(nodes).map_err(|_| Fault::Message)?;
             None
         } else if nodes.is_null() {
@@ -453,6 +460,7 @@ impl Change {
             scroll,
             routes,
             tree,
+            splice,
             edits,
             values,
             fetch,

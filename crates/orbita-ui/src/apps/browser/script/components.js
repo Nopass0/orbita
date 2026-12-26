@@ -130,6 +130,8 @@ class HTMLTemplateElement extends Element {
 
 function plainElement(tag) {
     switch(tag) {
+        case "a":return Object.setPrototypeOf(new Element(tag),HTMLAnchorElement.prototype);
+        case "area":return Object.setPrototypeOf(new Element(tag),HTMLAreaElement.prototype);
         case "script":return new HTMLScriptElement();
         case "slot":return new HTMLSlotElement();
         case "img":return new HTMLImageElement();

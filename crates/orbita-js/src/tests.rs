@@ -912,3 +912,28 @@ globalThis.answer = outer();"#;
         assert!(!d.set(point(4), true));
     }
 }
+
+#[test]
+fn mount_credit_is_bounded_per_document_not_per_script_or_event() {
+    let bundle = " ".repeat(130 * 1024);
+    let mut small = Mount::for_nodes(768);
+    assert_eq!(small.take(Mode::Script, &bundle), 0);
+    assert_eq!(small.take(Mode::Message, "[2]"), 0);
+    assert_eq!(small.take(Mode::Value, "__orbita.flush()"), 0);
+    let mut mount = Mount::for_nodes(usize::MAX);
+    let limit = Mount::for_nodes(12_288);
+    assert_eq!(mount.take(Mode::Script, "while(true){}"), 0);
+    assert_eq!(mount.take(Mode::Message, "[2,1]"), 0);
+    let first = mount.take(Mode::Script, &bundle[..40_000]);
+    assert!(first > 0 && first < limit.script);
+    assert_eq!(first + mount.take(Mode::Module, &bundle), limit.script);
+    assert_eq!(mount.take(Mode::Script, &bundle), 0);
+    assert_eq!(mount.take(Mode::Message, "[2]"), limit.ready);
+    assert_eq!(mount.take(Mode::Message, "[2]"), 0);
+    assert_eq!(mount.take(Mode::Value, "__orbita.flush()"), limit.publish);
+    assert_eq!(mount.take(Mode::Value, "__orbita.flush()"), 0);
+    let mut unused = Mount::for_nodes(6000);
+    assert_eq!(unused.take(Mode::Value, "1"), 0);
+    assert_eq!(unused.take(Mode::Message, "[2]"), 0);
+    assert_eq!(unused.take(Mode::Script, &bundle), 0);
+}

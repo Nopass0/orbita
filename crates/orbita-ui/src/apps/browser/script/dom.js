@@ -11,6 +11,10 @@ let baseVersion=0, hasShadow=false;
 let incremental=false, staged=false;
 const edits=new Map();
 function mark(node) {
+    if(handles instanceof InitialTree) {
+        handles.modified(node);
+        if(!node.isConnected) return;
+    }
     if(node.localName==="base") baseVersion++;
     if(dirty) return;
     if(!incremental) {dirty=true;return;}
@@ -349,6 +353,7 @@ function detached(target,node) {
 function changedChildren(target,added,removed,prev,next) {
     if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) {
         baseVersion++;
+        if(handles instanceof InitialTree) handles.structure(target,added,removed);
         if(documentIds.size) documentIds.clear();
     }
     if (!dirty && incremental && added.length===1 && removed.length===1 &&
@@ -362,6 +367,13 @@ function changedChildren(target,added,removed,prev,next) {
         handles.set(slot,after);
         if(before._raw!==after._raw || edits.has(slot)) mark(after);
     } else if(!incremental || handles.get(target._key)===target || target.isConnected) {
+        if(handles instanceof InitialTree) {
+            for(const n of removed) if(n.nodeType===3 && handles.initial(n)) {
+                handles.originalOrder=false;
+                handles.removed.add(n);
+            }
+            if(target.isConnected) handles.touch(target);
+        }
         dirty=true;
     }
     if (hasShadow) invalidateSlots(target);
@@ -418,6 +430,9 @@ class Node extends EventTarget {
         }
     }
     contains(node) {
+        if(handles instanceof InitialTree && handles.originalOrder &&
+                handles.initial(node) && handles.initial(this))
+            return this===doc || (node!==doc && this._key<=node._key && node._key<=handles.end(this._key));
         for (let n=node;n;n=n.parentNode) if (n === this) return true;
         return false;
     }
@@ -496,11 +511,16 @@ class Node extends EventTarget {
     querySelector(selector) {
         if (typeof selector==="string" && /^#[\w-]+$/.test(selector))
             return this.getElementById(selector.slice(1));
+        if(handles instanceof InitialTree) {
+            const match=handles.select(this,selector);
+            if(match!==undefined) return match;
+        }
         return selectWithin(this,selectorPlan(selector));
     }
     querySelectorAll(selector) {
         const out=[];
-        selectWithin(this,selectorPlan(selector),null,out);
+        if(!(handles instanceof InitialTree) || handles.select(this,selector,out)===undefined)
+            selectWithin(this,selectorPlan(selector),null,out);
         return list(out);
     }
     getElementsByTagName(name) { return this.querySelectorAll(name); }
@@ -508,6 +528,10 @@ class Node extends EventTarget {
     getElementById(id) {
         id=string(id);
         if(!id) return null;
+        if(handles instanceof InitialTree && id.length<=MAX_ID_LENGTH) {
+            const match=handles.select(this,null,null,id);
+            if(match!==undefined) return match;
+        }
         if(this!==doc || id.length>MAX_ID_LENGTH) return selectWithin(this,null,id);
         const cached=documentIds.get(id);
         if(cached!==undefined) return cached;

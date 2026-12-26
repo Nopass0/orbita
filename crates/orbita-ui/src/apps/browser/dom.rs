@@ -7,6 +7,7 @@ use alloc::{collections::BTreeSet, format, string::String, vec, vec::Vec};
 
 mod delta;
 mod disclosure;
+mod splice;
 pub(super) use delta::Edits;
 
 // Newlines between indented tags often account for half the original
@@ -713,6 +714,10 @@ impl Tree {
     /// Parents must be ancestors in preorder. Keys may be sparse, never
     /// duplicate. A page cannot smuggle a second root or a cycle.
     pub fn replace(rows: &[serde_json::Value]) -> Result<Self, Problem> {
+        Self::rebuild(rows, None)
+    }
+
+    fn rebuild(rows: &[serde_json::Value], previous: Option<&Self>) -> Result<Self, Problem> {
         if !(3..=NODES).contains(&rows.len()) {
             return Err(Problem::Limit);
         }
@@ -723,7 +728,18 @@ impl Tree {
                 .and_then(|k| u32::try_from(k).ok())
                 .ok_or(Problem::Invalid)
         };
-        for (i, row) in rows.iter().enumerate() {
+        let old = previous.map(splice::Previous::new);
+        for row in rows {
+            if let [key, parent] = row.as_array().ok_or(Problem::Invalid)?.as_slice() {
+                old.as_ref().ok_or(Problem::Invalid)?.append(
+                    &mut b,
+                    &mut seen,
+                    u32_key(key)?,
+                    u32_key(parent)?,
+                )?;
+                continue;
+            }
+            let i = b.tree.nodes.len();
             let [key, parent, tag, attrs, text, flags @ ..] =
                 row.as_array().ok_or(Problem::Invalid)?.as_slice()
             else {
