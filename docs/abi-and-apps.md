@@ -294,6 +294,14 @@ Linux/Windows программы. Ниже — ограничения прямо
   (`dm alias pkgbuild`); `pack-all --ui-smoke` добавляет `orbit-note`;
 - маркер `auto = true` в `[package.metadata.orbita]` включает автозапуск.
 
+В обычной сборке список доставленных пакетов находится в
+`target/orbita-pkg.list`. Он учитывает только файлы текущего образа,
+даже если в каталоге пакетов сохранились результаты старых тестов.
+Из обычного набора исключены `apps/elf` и компонент `servo-abi` пакета
+браузера. Для [автономного движка V8](browser-v8.md) добавьте аргумент
+`--v8-browser path/to/v8-engine.orbimg`. Профили для проверки динамических
+приложений описаны [отдельно](elf-runtime.md).
+
 ## Форматы
 
 - **ORBEXEC** (`orbita-process/src/format.rs`): magic `ORBEXEC\0`,

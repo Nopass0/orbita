@@ -1,0 +1,18 @@
+:root { background: #151d2b; }
+section { background: #253047; }
+label { color: #f4f6fd; }
+button { background: #27334c; color: #f4f6fd; }
+.soft { background: #354461; color: #edf3ff; }
+.control { background: #354461; color: #f0f4fc; }
+.eye { color: #b7caff; }
+#mat { background: #354461; }
+#divider { background: #3c4d6c; }
+#status { color: #c8d6ed; }
+#hex { color: #c8d6ed; }
+#opacity { color: #c8d6ed; }
+#thickness { color: #c8d6ed; }
+#remove { color: #ff9aaf; }
+#selection { background: #526fee; color: #ffffff; }
+#muted { background: #2a364c; color: #90a0bc; }
+#hoverb { background: #44577c; color: #ffffff; }
+#edge { background: #52627e; }

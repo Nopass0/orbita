@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Exercise Orbita Paint with real pointer events on a disposable disk."""
+import re
+import struct
+import time
+import zlib
+
+from gui_fixture import actions, arguments, gui, move_pointer, run, touch
+
+
+def layers(data):
+    """Independently read the on-disk project, including every layer checksum."""
+    if not data.startswith(b"ORBPAINT\x01\x02\x01"):
+        raise ValueError("expected two layers and the foreground selected")
+    offset = 11
+    for _ in range(2):
+        size, = struct.unpack_from("<I", data, offset)
+        offset += 4
+        raw = zlib.decompress(data[offset:offset+size])
+        if len(raw) != 2 + 640*416*4 or raw[:2] != b"\x01\xff":
+            raise ValueError("bad layer or opacity")
+        offset += size
+        yield raw[2:]
+    if offset != len(data):
+        raise ValueError("unexpected project trailer")
+
+
+def drawing_origin(frame):
+    """Locate the white board at the stock window size, without its cursor."""
+    w, h, rgb = frame
+    for y in range(h):
+        row = rgb[3*w*y:3*w*(y+1)]
+        m = re.search(b"\xff{1440,}", row)
+        if m and m.end() - m.start() <= 1560:
+            return m.start() // 3, y, (m.end() - m.start()) / (3*640)
+    raise RuntimeError("no board in the frame")
+
+
+def exercise(qmp, out, root, verifier):
+    serial = root / "serial.log"
+    key, command, capture, persisted = actions(qmp, out, root, verifier, "paint")
+    gui["wait_ready"](serial, "software", 140)
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("ctrl", "alt", "t")
+    gui["wait_for_gui_cycles"](serial, 1)
+    command("bg paint")
+    blank = capture("blank")
+    ox, oy, scale = drawing_origin(blank)
+
+    def xy(x, y):
+        return round(ox + x * scale), round(oy + y * scale)
+
+    def button(x, y):
+        touch(qmp, *xy(x-22, y-142))
+        time.sleep(0.35)
+
+    def canvas(x, y):
+        touch(qmp, *xy(x, y))
+        time.sleep(0.60)
+
+    def stroke(start, *points):
+        move_pointer(qmp, *xy(*start))
+        for down in (True, False):
+            qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+            time.sleep(0.25)
+            if down:
+                for point in points:
+                    move_pointer(qmp, *xy(*point))
+                    time.sleep(0.12)
+        time.sleep(0.35)
+
+    def color(shot, x, y):
+        px, py = xy(x, y)
+        i = 3 * (shot[0]*py + px)
+        return shot[2][i:i+3].hex()
+
+    def check(frame, x, y, expected):
+        got = color(frame, x, y)
+        if got != expected:
+            raise RuntimeError(f"({x},{y}) expected #{expected}, got #{got}")
+
+    button(715, 150)  # Midnight sky
+    button(426, 100)
+    canvas(30, 50)
+    button(786, 187)
+    button(340, 100)
+    stroke((212, 62), (322, 190), (452, 302))
+    button(426, 100)
+    canvas(330, 160)
+    button(852, 245)  # Separate mountain layer
+    button(61, 104)
+    button(825, 150)
+    stroke((3, 322), (93, 248), (150, 265), (235, 182), (357, 270),
+           (424, 218), (484, 276), (530, 248), (637, 335))
+    button(426, 100)
+    canvas(325, 360)
+    button(61, 104)
+    landscape = capture("layers")
+    check(landscape, 80, 52, "233554")
+    check(landscape, 325, 155, "ffbd2c")
+    check(landscape, 325, 365, "8764de")
+    check(landscape, 235, 207, "8764de")
+    check(landscape, 424, 239, "8764de")
+    button(251, 35)
+    check(capture("undo"), 325, 365, "233554")
+    button(395, 35)
+    check(capture("redo"), 325, 365, "8764de")
+    button(889, 286)
+    check(capture("hidden"), 325, 365, "233554")
+    button(889, 286)
+    def readback(file):
+        # The guest can sync an empty entry after create_new but before
+        # write_all. Wait for the owner's close and byte-for-byte readback.
+        until = time.monotonic() + 45
+        while not re.search(r"\[app\] paint: (save|export) " + re.escape(file) + r"\s",
+                            serial.read_text(errors="replace")):
+            if time.monotonic() > until:
+                raise TimeoutError(f"Paint did not finish writing {file}")
+            time.sleep(0.25)
+        gui["wait_for_gui_cycles"](serial, 1)
+        return persisted(file)
+
+    button(702, 36)
+    project = readback("Drawing-001.orbpaint")
+    sky, peak = layers(project)
+    if not (sky[3] == 255 and peak[3] == 0 and peak[4*(640*365+325)+3] == 255):
+        raise RuntimeError("foreground has incorrect alpha on disk")
+    # The disc is solid after filling, including the antialiased inner edge.
+    gold = b"\xff\xbd\x2c\xff"
+    for y in range(72, 292):
+        for x in range(222, 442):
+            if (x - 332)**2 + (y - 182)**2 < 110**2:
+                p = (640*y + x) * 4
+                if sky[p:p+4] != gold:
+                    raise RuntimeError(f"unfilled pixel inside disc at {x},{y}")
+    button(872, 36)
+    png = readback("Drawing-001.png")
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or struct.unpack_from(">II", png, 16) != (640, 416):
+        raise RuntimeError("bad export")
+    (out / "Drawing-001.orbpaint").write_bytes(project)
+    (out / "Drawing-001.png").write_bytes(png)
+    check(capture("saved"), 325, 365, "8764de")
+    key("alt", "f4")
+    gui["wait_for_gui_cycles"](serial, 1)
+    for c in "bg paint /home/user/Drawing-001.orbpaint":
+        key(*{" ": ("spc",), "-": ("minus",), "D": ("shift", "d"),
+              "/": ("slash",), ".": ("dot",)}.get(c, (c,)))
+    key("ret")
+    reopened = capture("reopened")
+    check(reopened, 325, 365, "8764de")
+    check(reopened, 325, 155, "ffbd2c")
+    if serial.read_text(errors="replace").count("native window opened paint") != 2:
+        raise RuntimeError("expected two independent Paint windows")
+    print("PAINT_LAYERS_PASS", flush=True)
+
+
+if __name__ == "__main__":
+    run(arguments(__doc__).parse_args(), exercise, memory_mib=1024, cpus=3)

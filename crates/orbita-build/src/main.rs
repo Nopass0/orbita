@@ -569,6 +569,20 @@ fn port_image(kind: Smoke<'_>) -> (&'static str, &'static [&'static str]) {
     }
 }
 
+/// Keep the opt-in port runner and its browser hooks off ordinary desktops.
+/// The reduced tests for individual runtimes pack their own explicit lists.
+fn dynamic_desktop(smoke: Option<Smoke<'_>>) -> bool {
+    match smoke {
+        Some(Smoke::Profile(..)) => true,
+        Some(Smoke::Browser(path)) => !is_native_worker(path),
+        _ => false,
+    }
+}
+
+fn is_native_worker(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext == "orbimg")
+}
+
 /// Packs the regular Rust applications and any explicitly selected smoke
 /// fixtures. Descriptors bundles the C and C++ probes and their wait child.
 /// Mixed adds the normal Rust packages, fork and exec fixtures.
@@ -597,9 +611,9 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     }
 
     let native_worker = matches!(smoke, Some(Smoke::Browser(p) | Smoke::V8(p))
-        if p.extension().is_some_and(|ext| ext == "orbimg"));
-    if native_worker {
-        // This edition has no dependency on the dynamic ABI application.
+        if is_native_worker(p));
+    let dynamic = dynamic_desktop(smoke);
+    if !dynamic {
         candidates.retain(|dir| dir != &apps.join("elf"));
     }
 
@@ -637,8 +651,9 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             // Neither the workspace benchmark nor the individual demo
             // binaries should overwrite the installed stock package directory.
             let separate = matches!(smoke, Some(Smoke::Workspaces)) || dir.starts_with(&demos);
-            if native_worker && dir == apps.join("browser") {
-                pack_std_profile(&dir, "browser", false, None, &mut packed_files, true);
+            if !dynamic && dir == apps.join("browser") {
+                let output = (!separate && !native_worker).then_some("orbita-pkg");
+                pack_std_profile(&dir, "browser", false, output, &mut packed_files, true);
             } else {
                 pack_one_into(&dir, (!separate).then_some("orbita-pkg"), &mut packed_files);
             }
@@ -796,6 +811,19 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
 #[cfg(test)]
 mod elf_fixture_tests {
     use super::{PROBE_LIMIT, PROFILE_LIMIT, profile_names, read_elf_fixture};
+
+    #[test]
+    fn stock_desktop_excludes_the_port_runner_and_browser_hooks() {
+        use super::{Smoke::*, dynamic_desktop};
+        use std::path::Path;
+        let worker = Path::new("v8-engine.orbimg");
+        let archive = Path::new("worker.tgz");
+        for stock in [None, Some(Mixed), Some(Ui), Some(Workspaces), Some(Browser(worker))] {
+            assert!(!dynamic_desktop(stock));
+        }
+        assert!(dynamic_desktop(Some(Profile("servo", archive))));
+        assert!(dynamic_desktop(Some(Browser(archive))));
+    }
 
     #[test]
     fn each_posix_parent_has_exactly_one_non_autorun_wait_child() {

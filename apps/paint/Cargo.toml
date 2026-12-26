@@ -1,0 +1,22 @@
+[package]
+name = "paint"
+version = "0.1.0"
+license = "MIT"
+edition = "2024"
+
+[workspace]
+
+[dependencies]
+orbita-scene = { path = "../../sdk/scene" }
+orbita-sdk = { path = "../../crates/orbita-sdk" }
+png = "=0.18.1"
+miniz_oxide = "=0.9.1"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+
+[package.metadata.orbita]
+auto = false
+rust_std = true

@@ -1,0 +1,77 @@
+:root { width: 952px; height: 620px; background: #e9eff8; }
+label { color: #23344b; font-size: 19px; }
+section { background: #ffffff; }
+button { font-size: 18px; text-align: center; color: #28374e; background: #ffffff; border-radius: 12px; }
+.accent { background: #3156db; color: #ffffff; }
+.soft { background: #edf2fb; color: #30425f; }
+.swatch { width: 30px; height: 30px; border-radius: 15px; }
+.layer { width: 168px; height: 31px; border-radius: 9px; font-size: 18px; }
+.eye { width: 44px; height: 31px; border-radius: 9px; color: #4465a8; font-size: 15px; }
+.control { font-size: 16px; background: #edf2fb; border-radius: 9px; }
+#header { left: 0px; top: 0px; width: 952px; height: 66px; }
+#brand { left: 22px; top: 17px; width: 32px; height: 32px; border-radius: 10px; background: #3156db; }
+#spark { left: 30px; top: 25px; width: 16px; height: 16px; border-radius: 8px; background: #ffe083; }
+#title { left: 66px; top: 15px; width: 160px; height: 36px; font-size: 27px; }
+#undo { left: 208px; top: 13px; width: 116px; height: 40px; }
+#redo { left: 332px; top: 13px; width: 125px; height: 40px; }
+#save { left: 629px; top: 13px; width: 159px; height: 40px; }
+#export { left: 798px; top: 13px; width: 132px; height: 40px; }
+#brush { left: 22px; top: 84px; width: 83px; height: 39px; }
+#line { left: 111px; top: 84px; width: 83px; height: 39px; }
+#rect { left: 200px; top: 84px; width: 93px; height: 39px; }
+#oval { left: 299px; top: 84px; width: 74px; height: 39px; }
+#fill { left: 379px; top: 84px; width: 100px; height: 39px; }
+#picker { left: 485px; top: 84px; width: 90px; height: 39px; }
+#eraser { left: 581px; top: 84px; width: 81px; height: 39px; }
+#mat { left: 17px; top: 137px; width: 650px; height: 426px; border-radius: 7px; background: #d3deee; }
+#paper { left: 22px; top: 142px; width: 640px; height: 416px; }
+#thickness { left: 22px; top: 575px; width: 104px; height: 34px; font-size: 17px; color: #576b86; }
+#tip0 { left: 121px; top: 574px; width: 42px; height: 34px; }
+#tip1 { left: 169px; top: 574px; width: 42px; height: 34px; }
+#tip2 { left: 217px; top: 574px; width: 42px; height: 34px; }
+#tip3 { left: 265px; top: 574px; width: 42px; height: 34px; }
+#tip4 { left: 313px; top: 574px; width: 42px; height: 34px; }
+#status { left: 375px; top: 572px; width: 291px; height: 39px; font-size: 17px; color: #364c6a; text-align: center; }
+#inspector { left: 682px; top: 83px; width: 248px; height: 522px; border-radius: 18px; }
+#palette { left: 699px; top: 93px; width: 135px; height: 32px; font-size: 21px; }
+#hex { left: 814px; top: 93px; width: 98px; height: 32px; font-size: 16px; color: #6a7f9d; text-align: center; }
+#ink0 { left: 700px; top: 135px; background: #233554; }
+#ink1 { left: 736px; top: 135px; background: #527492; }
+#ink2 { left: 772px; top: 135px; background: #a5bfd4; }
+#ink3 { left: 808px; top: 135px; background: #8764de; }
+#ink4 { left: 844px; top: 135px; background: #3758d7; }
+#ink5 { left: 880px; top: 135px; background: #1691e1; }
+#ink6 { left: 700px; top: 173px; background: #009c8a; }
+#ink7 { left: 736px; top: 173px; background: #58b955; }
+#ink8 { left: 772px; top: 173px; background: #ffbd2c; }
+#ink9 { left: 808px; top: 173px; background: #fc7a3d; }
+#ink10 { left: 844px; top: 173px; background: #de3d5e; }
+#ink11 { left: 880px; top: 173px; background: #ffffff; }
+#divider { left: 698px; top: 216px; width: 216px; height: 1px; background: #e2e8f3; }
+#layers { left: 699px; top: 228px; width: 86px; height: 33px; font-size: 21px; }
+#add { left: 802px; top: 227px; width: 111px; height: 33px; }
+#layer0 { left: 698px; top: 271px; }
+#eye0 { left: 869px; top: 271px; }
+#layer1 { left: 698px; top: 305px; }
+#eye1 { left: 869px; top: 305px; }
+#layer2 { left: 698px; top: 339px; }
+#eye2 { left: 869px; top: 339px; }
+#layer3 { left: 698px; top: 373px; }
+#eye3 { left: 869px; top: 373px; }
+#layer4 { left: 698px; top: 407px; }
+#eye4 { left: 869px; top: 407px; }
+#layer5 { left: 698px; top: 441px; }
+#eye5 { left: 869px; top: 441px; }
+#raise { left: 698px; top: 478px; width: 68px; height: 33px; }
+#lower { left: 770px; top: 478px; width: 68px; height: 33px; }
+#clone { left: 842px; top: 478px; width: 71px; height: 33px; }
+#opacity { left: 699px; top: 517px; width: 139px; height: 32px; font-size: 16px; color: #526785; }
+#fainter { left: 840px; top: 519px; width: 34px; height: 29px; }
+#deeper { left: 879px; top: 519px; width: 34px; height: 29px; }
+#merge { left: 698px; top: 558px; width: 69px; height: 32px; }
+#clear { left: 771px; top: 558px; width: 70px; height: 32px; }
+#remove { left: 845px; top: 558px; width: 68px; height: 32px; color: #bc264b; }
+#selection { width: 1px; height: 1px; display: none; background: #3156db; color: #ffffff; }
+#muted { width: 1px; height: 1px; display: none; background: #f0f3f8; color: #99a6ba; }
+#hoverb { width: 1px; height: 1px; display: none; background: #dae5ff; color: #2444bf; }
+#edge { width: 1px; height: 1px; display: none; background: #d3deee; }
