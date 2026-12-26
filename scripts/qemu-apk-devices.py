@@ -7,6 +7,7 @@ supplies power telemetry. No host profile or physical modem is accessed.
 from contextlib import ExitStack, closing
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+import hashlib
 import runpy
 import socket
 import threading
@@ -112,6 +113,27 @@ def palette(phone, initial):
                 and fraction(f, initial, (74, 809, 405, 962), 20) < .004)
 
 
+POCKET = "/home/user/Android/.storage/dev.orbita.pocket.prs"
+
+
+def pocket_record(site, value):
+    # Match all bytes, including the identity of the installed archive,
+    # the 0 preferences and the two tree nodes in their canonical order.
+    package, folder = b"dev.orbita.pocket", b"settings"
+    name = folder + b"/counter.bin"
+    return (b"ORBPREF\x02" + bytes([len(package)]) + package
+            + hashlib.sha256(site.body).digest() + bytes([0, 2, len(folder)]) + folder
+            + bytes([0, len(name)]) + name + bytes([1, 1, 0, value]))
+
+
+def pocket_save(phone, site, frame, expect, value):
+    row = pin["buttons"](frame)[0]
+    tap(phone, 240, row, 3)
+    expect(POCKET, pocket_record(site, value))
+    phone.frame("counter-" + str(value), lambda f: pin["buttons"](f) == [row]
+                and fraction(f, frame, (39, row - 98, 244, row - 28), 25) > .001)
+
+
 def exercise(phone, site, read, expect, key, line, station):
     if station:
         marker(phone, "battery Some(Battery { percent: 87")
@@ -131,6 +153,9 @@ def exercise(phone, site, read, expect, key, line, station):
         envelope(phone, initial)
     elif site.endpoint == "/tint.apk":
         palette(phone, initial)
+    elif site.endpoint == "/pocket.apk":
+        require(read(POCKET) is None, "private files before Save")
+        pocket_save(phone, site, initial, expect, 1)
     elif site.endpoint == "/route.apk":
         row = pin["buttons"](initial)[0]
         tap(phone, 240, row, 2)
@@ -199,6 +224,20 @@ def run(args):
             disk.expect(True)
             android["review"](phone, True)
             tap(phone, 340, 944, 3)
+            if name == "pocket":
+                _, _, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
+                prior = gui_fixture.gui["read_ppm"](out / "counter-1.ppm")[2]
+                row = pin["buttons"](prior)[0]
+                frame = phone.frame("restored", lambda f: pin["buttons"](f) == [row]
+                                    and fraction(f, prior, (39, row - 98, 244, row - 28), 25) < .0008)
+                require(disk.read(POCKET) == pocket_record(site, 1), "lost private file")
+                pocket_save(phone, site, frame,
+                            lambda path, data: check(path.removeprefix("/home/user/"), data), 2)
+                disk.expect(True)
+                require(site.requests == [site.endpoint], "unexpected second download")
+                android["check_log"](phone)
+                print("APK_PRIVATE_FILES_REBOOT_PASS", flush=True)
+                return
             frame = phone.frame("offline", lambda f: route_text(f, False))
             online = gui_fixture.gui["read_ppm"](out / "ethernet.ppm")[2]
             row = pin["buttons"](frame)[0]
@@ -216,7 +255,8 @@ def run(args):
         try:
             gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
                             devices=devices, pass_fds=fds,
-                            reboot=offline if name == "route" else None, offline_reboot=name == "route")
+                            reboot=offline if name in ("route", "pocket") else None,
+                            offline_reboot=name in ("route", "pocket"))
         finally:
             site.shutdown()
             host.join(timeout=3)
@@ -229,6 +269,8 @@ if __name__ == "__main__":
     parser = gui_fixture.arguments(__doc__)
     mode = parser.add_mutually_exclusive_group()
     parser.set_defaults(example="viewport")
+    mode.add_argument("--pocket", action="store_const", dest="example", const="pocket",
+                      help="write a private file, reboot offline and verify it before a second write")
     mode.add_argument("--route", action="store_const", dest="example", const="route",
                       help="check ACCESS_NETWORK_STATE on Ethernet and after an offline reboot")
     mode.add_argument("--battery", action="store_const", dest="example", const="charge",

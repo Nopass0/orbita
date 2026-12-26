@@ -1,5 +1,33 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-restart"></a>
+
+### Личные файлы APK после перезагрузки
+
+В QEMU x86‑64 телефон 69frame с экраном 480×1040 установил тестовый Pocket с локального HTTP-стенда. Скрипт `scripts/qemu-apk-devices.py --pocket` проверил единственный `GET /pocket.apk`. После первого нажатия приложение записало значение 1 в `settings/counter.bin`. При повторном запуске без сетевой карты оно прочло 1, а второе нажатие сохранило 2. Проверка сверила все 95 байт записи OrbitaFS после каждой операции, включая SHA‑256 APK, имя пакета, каталог и байт файла. Маркер `APK_PRIVATE_FILES_REBOOT_PASS`.
+
+| Повторный запуск без сети | Ещё одно нажатие |
+| --- | --- |
+| [![Повторный запуск без сети](media/orbita-dec26-69-apk-private-restored.webp)](media/orbita-dec26-69-apk-private-restored.webp) | [![Ещё одно нажатие](media/orbita-dec26-69-apk-private-next.webp)](media/orbita-dec26-69-apk-private-next.webp) |
+
+<a id="dec26-route-device"></a>
+
+### Android видит состояние сети Orbita
+
+На сборке 69frame x86-64 в QEMU телефон 480×1040 получил подписанный
+[Route.apk](../crates/orbita-apk/tests/route/RouteActivity.java) с
+локального HTTP-сервера и установил его после подтверждения. После
+обновления состояния на экране виден Ethernet. Второй запуск на том же диске
+прошёл без сетевого устройства, в результате повторного нажатия **Refresh**
+приложение по-прежнему показывает **Offline**. Проверены сохранность APK
+и один запрос на сервер. `scripts/qemu-apk-devices.py --route` завершился
+`APK_NETWORK_OFFLINE_REBOOT_PASS`. Запуск физического модема и внешнее
+VPN-соединение этим тестом не проверяются.
+
+| Виртуальный Ethernet | После перезагрузки без NIC |
+| --- | --- |
+| [![Виртуальный Ethernet](media/orbita-dec26-69-apk-ethernet.webp)](media/orbita-dec26-69-apk-ethernet.webp) | [![После перезагрузки без NIC](media/orbita-dec26-69-apk-offline.webp)](media/orbita-dec26-69-apk-offline.webp) |
+
 <a id="dec26-terminal-download"></a>
 
 ### Закачка из терминала на ПК и телефоне
