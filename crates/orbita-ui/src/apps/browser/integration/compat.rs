@@ -27,6 +27,162 @@ impl StaticSite {
     }
 }
 
+const GRID: &str = "https://grid.example/";
+
+fn check_grid(doc: &Document, layout: &Layout, width: f32) {
+    let rect = |id: &str| {
+        let i = doc
+            .boxes
+            .iter()
+            .position(|b| doc.tree.nodes[b.node].get("id") == id)
+            .unwrap();
+        layout.boxes[i].bounds
+    };
+    let title = rect("intro");
+    let entries = rect("entries");
+    let lunar = rect("lunar");
+    for r in [title, entries, lunar] {
+        assert!(
+            r.w > 0. && r.h > 0. && r.x >= 0. && r.right() <= width + 0.1,
+            "{r:?}"
+        );
+    }
+    assert!(title.bottom() < entries.y);
+    if width <= 820. {
+        assert!(title.bottom() < lunar.y && lunar.bottom() < entries.y);
+        assert!((lunar.w - entries.w).abs() < 0.1);
+    } else {
+        assert!(lunar.x > entries.right() && (lunar.w - 310.).abs() < 0.1);
+        assert!((lunar.y - title.y).abs() < 0.1);
+        assert!((lunar.bottom() - entries.bottom()).abs() < 0.1);
+    }
+    assert!(rect("first").bottom() < rect("last").y);
+    assert!(
+        layout
+            .fragments
+            .iter()
+            .all(|f| f.bounds.x >= -0.5 && f.bounds.right() <= width + 0.5)
+    );
+}
+
+fn has_body(doc: &Document, layout: &Layout) -> bool {
+    // A notice such as "Enable JavaScript" in <noscript> is a real
+    // fallback but cannot establish that the requested site rendered.
+    layout.fragments.iter().any(|f| {
+        let span = &doc.spans[f.span];
+        if f.bounds.is_empty() || span.content[f.range.clone()].trim().is_empty() {
+            return false;
+        }
+        let mut node = span.style.target;
+        while node != 0 {
+            let item = &doc.tree.nodes[node];
+            if item.tag == "noscript" {
+                return false;
+            }
+            node = item.parent;
+        }
+        true
+    })
+}
+
+#[test]
+fn fallback_and_hidden_text_alone_do_not_count_as_a_static_page() {
+    let mut fonts = crate::gfx::text::Fonts::new();
+    for (body, expected) in [
+        ("<noscript><p>Enable JavaScript</p></noscript>", false),
+        (
+            "<div hidden>Not visible</div><noscript>Try again</noscript>",
+            false,
+        ),
+        ("<noscript>Try again</noscript><p>Visible text</p>", true),
+    ] {
+        // A leading noscript without an explicit body belongs in head.
+        let doc = Document::html(&alloc::format!("<body>{body}</body>"), true).unwrap();
+        let mut layout = Layout::default();
+        layout.reflow(&doc, &mut fonts, 390., 100).unwrap();
+        assert_eq!(has_body(&doc, &layout), expected, "{body}");
+    }
+}
+
+#[test]
+fn responsive_grid_rearranges_the_same_document_on_rotation() {
+    let mut sys = Broker {
+        site: Some(StaticSite {
+            styles: BTreeMap::from([(
+                "https://grid.example/grid.css".into(),
+                include_bytes!("../../../../../../scripts/fixtures/web/grid.css").to_vec(),
+            )]),
+            denied: 0,
+        }),
+        ..Default::default()
+    };
+    let mut tab = Tab::blank(1);
+    tab.history[0] = GRID.into();
+    tab.prefs.scripts = false;
+    tab.accept(
+        include_bytes!("../../../../../../scripts/fixtures/web/grid.html").to_vec(),
+        "text/html",
+    )
+    .unwrap();
+    drain(&mut tab, &mut sys);
+    assert_eq!(tab.document.styles.len(), 1);
+    assert_eq!(sys.site.unwrap().denied, 0);
+    let mut fonts = crate::gfx::text::Fonts::new();
+    let mut layout = Layout::default();
+    for width in [1100., 390., 930., 820., 821., 320.] {
+        tab.document
+            .prepare(css::Viewport {
+                width,
+                coarse: width < 1000.,
+                ..Default::default()
+            })
+            .unwrap();
+        layout
+            .reflow(&tab.document, &mut fonts, width, 100)
+            .unwrap();
+        check_grid(&tab.document, &layout, width);
+        assert!(has_body(&tab.document, &layout));
+    }
+}
+
+fn profile_layout(doc: &mut Document, layout: &mut Layout, ui: &mut Ui, samples: usize) {
+    use std::time::Instant;
+    let view = doc.view;
+    let boxes: Vec<_> = layout.boxes.iter().map(|g| g.bounds).collect();
+    let fragments: Vec<_> = layout.fragments.iter().map(|f| f.bounds).collect();
+    let mut times = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let started = Instant::now();
+        doc.invalidate_media();
+        assert!(doc.prepare(view).unwrap());
+        layout.invalidate(doc);
+        layout
+            .reflow(doc, &mut ui.p.fonts, view.width, 100)
+            .unwrap();
+        times.push(started.elapsed().as_nanos());
+        assert!(
+            layout
+                .boxes
+                .iter()
+                .map(|g| g.bounds)
+                .eq(boxes.iter().copied())
+        );
+        assert!(
+            layout
+                .fragments
+                .iter()
+                .map(|f| f.bounds)
+                .eq(fragments.iter().copied())
+        );
+    }
+    times.sort_unstable();
+    std::println!(
+        "  forced CSS/layout, {samples} samples, median {} ns, p95 {} ns, identical rectangles",
+        (times[(samples - 1) / 2] + times[samples / 2]) / 2,
+        times[(95 * samples).div_ceil(100) - 1]
+    );
+}
+
 #[test]
 #[ignore = "scripts/web-compat.py supplies a temporary bounded text-only fixture"]
 fn static_replay() {
@@ -81,7 +237,10 @@ fn static_replay() {
         assert_eq!(doc.styles.len(), 1);
     }
     let mut ui = Ui::new();
-    let mut blank = true;
+    let samples: usize = env::var("ORBITA_STATIC_SAMPLES")
+        .map(|s| s.parse().expect("expected a repetition count"))
+        .unwrap_or(0);
+    assert!(samples <= 31);
     for (w, h, coarse) in [(1100, 700, false), (390, 810, true), (930, 390, true)] {
         let started = Instant::now();
         let view = css::Viewport {
@@ -107,7 +266,16 @@ fn static_replay() {
             layout.height,
             started.elapsed().as_secs_f64() * 1e3
         );
-        blank &= layout.fragments.is_empty();
+        assert!(
+            has_body(doc, &layout),
+            "{w} x {h} contains no visible body text outside noscript. The site may require JavaScript."
+        );
+        if urls[0] == GRID {
+            check_grid(doc, &layout, view.width);
+        }
+        if samples != 0 {
+            profile_layout(doc, &mut layout, &mut ui, samples);
+        }
     }
     if env::var_os("ORBITA_STATIC_PAINT").is_some() {
         for (width, height, touch) in [(1100, 700, false), (390, 810, true), (930, 390, true)] {
@@ -185,8 +353,4 @@ fn static_replay() {
         }
     }
     tab.cancel(&mut sys);
-    assert!(
-        !blank,
-        "no static body text was visible, site may require JS, consent or an application shell"
-    );
 }

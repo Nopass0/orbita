@@ -1,4 +1,5 @@
 """Network-free tests for the public HTML and CSS collector."""
+import io
 import runpy
 import tempfile
 import unittest
@@ -57,6 +58,37 @@ class Collector(unittest.TestCase):
                 self.assertEqual(len(list(compat["page"](name, True))), 2)
             self.assertEqual(calls[0], (expected, True, "text/html", None))
             self.assertEqual(calls[1], (urljoin(expected, "/one.css"), True, "text/css", None))
+
+    def test_offline_grid_collects_only_local_sources(self):
+        with mock.patch.object(compat["request"], "build_opener") as network:
+            html, css = compat["page"]("grid", False)
+            network.assert_not_called()
+        self.assertEqual(html[0], "https://grid.example/")
+        self.assertEqual(css[0], "https://grid.example/grid.css")
+        self.assertIn(b'href="/grid.css"', html[1])
+        self.assertIn(b"grid-template-areas", css[1])
+
+    def test_unavailable_stylesheets_cannot_pass_as_a_styled_page(self):
+        def blocked(url, mobile, mime, origin=None, *, language):
+            if mime == "text/html":
+                return b'<link rel="stylesheet" href="/main.css"><h1>News</h1>'
+            raise OSError("unavailable")
+
+        with mock.patch.dict(compat["page"].__globals__, {"get": blocked}):
+            with self.assertRaisesRegex(ValueError, "all selected stylesheets"):
+                list(compat["page"]("pypi", False))
+
+    def test_repeated_measurements_must_be_reported_by_every_view(self):
+        with mock.patch.object(compat["subprocess"], "run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = "test result: ok. 1 passed;"
+            replay = compat["replay"]
+            with mock.patch("sys.stderr", io.StringIO()) as stderr, mock.patch("sys.stdout", io.StringIO()):
+                self.assertFalse(replay("grid", False, Path("tests"), samples=7))
+                self.assertIn("Rebuild", stderr.getvalue())
+                self.assertEqual(run.call_args.kwargs["env"]["ORBITA_STATIC_SAMPLES"], "7")
+                run.return_value.stdout += "forced CSS/layout, 7 samples," * len(compat["VIEWS"])
+                self.assertTrue(replay("grid", False, Path("tests"), samples=7))
 
     def test_language_is_shared_by_page_and_its_styles(self):
         calls = []

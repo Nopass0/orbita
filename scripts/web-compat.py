@@ -99,6 +99,11 @@ def get(url, mobile, mime, origin=None, *, language="ru"):
 
 
 def page(name, mobile, language="ru"):
+    if name == "grid":
+        site = "https://grid.example/"
+        yield site, (LOCAL / "grid.html").read_bytes()
+        yield site + "grid.css", (LOCAL / "grid.css").read_bytes()
+        return
     if name == "fixture":
         site = "https://source.example/"
         yield site, (LOCAL / "index.html").read_bytes()
@@ -112,15 +117,20 @@ def page(name, mobile, language="ru"):
     links = Links()
     links.feed(html.decode("utf-8", errors="replace"))
     attempted = set()
+    loaded = 0
     for href in links.hrefs:
         url = style_url(base, href, hosts)
         if url and url not in attempted:
             attempted.add(url)
             try:
                 cors = None if url.startswith(origin + "/") else origin
-                yield url, get(url, mobile, "text/css", cors, language=language)
+                body = get(url, mobile, "text/css", cors, language=language)
+                loaded += 1
+                yield url, body
             except (ValueError, OSError) as exc:
                 print(f"  stylesheet unavailable: {exception_text(exc)}")
+    if attempted and not loaded:
+        raise ValueError("all selected stylesheets were unavailable")
 
 
 def pypi_sources(phone):
@@ -175,7 +185,7 @@ def save_views(source, output, name, mobile):
             print(f"Saved {output / path.name}")
 
 
-def replay(name, mobile, binary, paint=None, language="ru"):
+def replay(name, mobile, binary, paint=None, language="ru", samples=0):
     args = ([str(binary.resolve())] if binary else
             ["cargo", "test", "--locked", "-p", "orbita-ui", "--lib", "--"])
     with tempfile.TemporaryDirectory(prefix="orbita-web-") as root:
@@ -185,7 +195,7 @@ def replay(name, mobile, binary, paint=None, language="ru"):
             (target / str(i)).write_bytes(body)
             urls.append(url)
         (target / "urls.json").write_text(json.dumps(urls))
-        env = dict(os.environ, ORBITA_STATIC_SITE=str(target))
+        env = dict(os.environ, ORBITA_STATIC_SITE=str(target), ORBITA_STATIC_SAMPLES=str(samples))
         if paint is not None:
             env["ORBITA_STATIC_PAINT"] = "1"
         env.setdefault("CARGO_BUILD_JOBS", "1")
@@ -197,6 +207,10 @@ def replay(name, mobile, binary, paint=None, language="ru"):
         if result.returncode == 0 and "test result: ok. 1 passed;" not in result.stdout:
             print("No static replay test in this build", file=sys.stderr)
             return False
+        if (result.returncode == 0 and samples
+                and result.stdout.count(f"forced CSS/layout, {samples} samples,") != len(VIEWS)):
+            print("Rebuild orbita-ui host tests to enable --samples", file=sys.stderr)
+            return False
         if result.returncode == 0 and paint is not None:
             save_views(target, paint, name if language == "ru" else f"{name}-{language}", mobile)
         return result.returncode == 0
@@ -204,22 +218,30 @@ def replay(name, mobile, binary, paint=None, language="ru"):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--public", choices=(*TARGETS, *PAIRS),
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--public", choices=(*TARGETS, *PAIRS),
                         help="opt in to public HTTPS using the configured network")
+    source.add_argument("--fixture", choices=("garden", "grid"), default="garden",
+                        help="offline page to render (default: garden)")
+    parser.add_argument("--samples", type=int, default=0, metavar="N",
+                        help="force N extra CSS/layout passes per view, checking every rectangle (1-31)")
     parser.add_argument("--binary", type=Path, help="existing orbita-ui test executable")
     parser.add_argument("--paint", type=Path, metavar="DIR",
                         help="save native PPM renders at three viewport sizes for each profile")
     parser.add_argument("--language", choices=("ru", "en"), default="ru",
                         help="send this Accept-Language on the page and its stylesheets")
     args = parser.parse_args()
-    targets = PAIRS.get(args.public, (args.public or "fixture",))
+    if not 0 <= args.samples <= 31:
+        parser.error("--samples must be between 0 and 31")
+    fixture = "fixture" if args.fixture == "garden" else args.fixture
+    targets = PAIRS.get(args.public, (args.public or fixture,))
     passed = True
     for name in targets:
         for mobile in ((False, True) if args.public else (False,)):
             profile = "mobile" if mobile else "desktop"
             print(f"Static layout only, {name} ({profile}, {args.language})", flush=True)
             try:
-                passed &= replay(name, mobile, args.binary, args.paint, args.language)
+                passed &= replay(name, mobile, args.binary, args.paint, args.language, args.samples)
             except (ValueError, OSError) as exc:
                 print(f"  unavailable: {exception_text(exc)}", flush=True)
                 passed = False
