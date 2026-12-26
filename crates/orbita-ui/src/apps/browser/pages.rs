@@ -85,6 +85,7 @@ impl Tab {
         debug_assert!(self.private == dest.private);
         dest.visited = core::mem::take(&mut self.visited);
         dest.downloads = core::mem::take(&mut self.downloads);
+        dest.files = core::mem::take(&mut self.files);
         dest.bookmarks = core::mem::take(&mut self.bookmarks);
         self.owns_library = false;
         dest.owns_library = true;

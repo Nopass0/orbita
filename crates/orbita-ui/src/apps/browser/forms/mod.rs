@@ -316,6 +316,17 @@ impl Tab {
                                 if let Ok(url) = location::follow(&t.base(self.url()), href)
                                     .and_then(|v| location::with_anchor(v, href))
                                 {
+                                    if self.owns_library
+                                        && matches!(action, DefaultAction::Click(_))
+                                        && super::download::candidate(
+                                            self.url(),
+                                            href,
+                                            &url,
+                                            n.has("download"),
+                                        )
+                                    {
+                                        return self.enqueue_file(url, sys);
+                                    }
                                     let destination = match action {
                                         DefaultAction::Link(_, mode) => Some(mode.destination()),
                                         _ if n

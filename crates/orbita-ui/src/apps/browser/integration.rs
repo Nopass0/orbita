@@ -6,6 +6,7 @@ mod parallel;
 mod children;
 mod compat;
 mod disclosure;
+mod downloads;
 mod late_scripts;
 mod overlay;
 mod spare;

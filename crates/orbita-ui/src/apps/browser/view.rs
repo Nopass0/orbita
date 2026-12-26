@@ -3,6 +3,12 @@
 
 mod network;
 
+pub(super) fn download_error(reason: &str, l: orbita_abi::appearance::Language) -> &'static str {
+    network::explain(reason, l)
+        .map(|details| details.title)
+        .unwrap_or_else(|| l.text("Ошибка сети", "Network error"))
+}
+
 use super::{Find, Panel, Problem, Tab, TabAction, chrome, location, profile};
 use crate::{
     apps::{AppCx, AppKind, Request, ShellDesign},
@@ -353,6 +359,7 @@ impl Tab {
         cx.ui
             .p
             .rect(area, 0., Paint::Solid(d.paper.color(cx.ui.theme)));
+        let area = self.file_shelf(cx, area);
         let opacity = self.motion.reveal(cx.ui, self.panel, self.awaiting_page());
         cx.ui.p.push_opacity(opacity);
         match self.panel {

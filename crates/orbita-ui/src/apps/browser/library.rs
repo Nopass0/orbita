@@ -123,6 +123,17 @@ impl Tab {
 
     fn list(&mut self, cx: &mut AppCx, pane: Rect) {
         let scope = id2(cx.id("browser-items"), self.slot * 8 + self.panel as u64);
+        let live = if self.panel == Panel::Downloads && !self.files.empty() {
+            let Some(view) = self.file_rows(cx, pane, scope) else {
+                return;
+            };
+            if self.downloads.is_empty() {
+                return;
+            }
+            Some(view)
+        } else {
+            None
+        };
         let l = self.language;
         let ui = &mut *cx.ui;
         let t = ui.theme;
@@ -169,8 +180,13 @@ impl Tab {
             return;
         }
         let step = 65.;
-        let height = items.len() as f32 * step + 14.;
-        let offset = ui.scroll(scope, pane, height, &mut self.list_scroll);
+        let (height, offset) = live.unwrap_or_else(|| {
+            let height = items.len() as f32 * step + 14.;
+            (
+                height,
+                ui.scroll(scope, pane, height, &mut self.list_scroll),
+            )
+        });
         let mut open = None;
         let mut remove = None;
         for (i, url) in items

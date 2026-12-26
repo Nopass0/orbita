@@ -106,7 +106,9 @@ impl BrowserApp {
 
     /// All pending transfers, including ones in background tabs.
     pub fn transfers(&self) -> impl Iterator<Item = (u64, usize, Option<usize>)> + '_ {
-        self.tabs.iter().filter_map(Tab::transfer)
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.transfer().into_iter().chain(tab.files.active()))
     }
 
     /// First active transfer, if any, for a compact status display.
@@ -132,6 +134,9 @@ impl BrowserApp {
                 tab.session.camera.revoke();
             }
             tab.session.cold = self.hidden || !self.recent.contains(&Some(tab.slot));
+            // This queue belongs to the profile, not the current document.
+            // Continue even if its owning tab was parked or navigated away.
+            updated |= tab.files.poll(sys);
             let had = tab.pending.is_some();
             // Parked static documents have no wakeup of their own. Once
             // their layout is gone, skip rebuilding the per-request client
@@ -183,6 +188,13 @@ impl BrowserApp {
 
     /// Only the tab that still owns this ticket can be stopped by a notice.
     pub fn cancel_ticket(&mut self, ticket: u64, sys: &mut dyn SystemPort) -> bool {
+        if self
+            .tabs
+            .iter_mut()
+            .any(|tab| tab.files.cancel(ticket, sys))
+        {
+            return true;
+        }
         if let Some(tab) = self
             .tabs
             .iter_mut()
@@ -197,6 +209,7 @@ impl BrowserApp {
     /// Release pending work when closing this window or cancelling its notice.
     pub fn cancel(&mut self, sys: &mut dyn SystemPort) {
         for tab in &mut self.tabs {
+            tab.files.release(sys);
             tab.cancel(sys);
         }
     }
@@ -260,6 +273,9 @@ impl BrowserApp {
         {
             old.hand_over_library(sibling);
         }
+        // hand_over_library moved live jobs to the sibling, if one
+        // exists. Dropping the last tab in a profile revokes its tickets.
+        old.files.release(sys);
         if let Some(entry) = old.close_history() {
             if self.closed.len() >= MAX_TABS {
                 self.closed.remove(0);
@@ -782,6 +798,33 @@ mod tests {
             polls: 0,
             cancelled: Vec::new(),
         }
+    }
+
+    #[test]
+    fn download_tickets_follow_only_sibling_tabs_in_the_same_profile() {
+        let mut sys = system();
+        let mut app = BrowserApp::new(None, &mut sys);
+        app.tabs[0].target("https://example.test/page".into());
+        assert!(app.tabs[0].enqueue_file("https://cdn.example/a.zip".into(), &mut sys));
+        assert!(app.add());
+        assert!(app.tabs[0].files.empty());
+        assert_eq!(app.tabs[1].files.active().count(), 1);
+        assert!(app.add_kind(true));
+        assert!(app.tabs[2].files.empty());
+        app.tabs[2].target("https://example.test/page".into());
+        assert!(app.tabs[2].enqueue_file("https://cdn.example/b.zip".into(), &mut sys));
+        assert_eq!(app.transfers().count(), 2);
+        app.close(2, &mut sys);
+        assert_eq!(sys.cancelled, [2]);
+        assert_eq!(app.transfer(), Some((1, 0, None)));
+        assert!(app.cancel_ticket(1, &mut sys));
+        assert_eq!(app.transfer(), None);
+        assert!(app.tabs[0].problem.is_none());
+        assert!(app.tabs[1].problem.is_none());
+        assert_eq!(sys.cancelled, [2, 1]);
+        assert!(!app.cancel_ticket(1, &mut sys));
+        app.cancel(&mut sys);
+        assert_eq!(sys.cancelled, [2, 1]);
     }
 
     #[test]

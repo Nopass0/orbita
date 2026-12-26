@@ -1,5 +1,7 @@
-//! Explicit Android download flow. Web content can supply bytes, never a
+//! Explicit file and Android download flow. Web content can supply bytes, never a
 //! path, package-manager operation, preselected confirmation or launch.
+mod controls;
+mod queue;
 use super::{DOWNLOADS, Tab};
 use crate::{
     anim::Ease,
@@ -11,6 +13,7 @@ use crate::{
     ui::{ButtonKind, ButtonSize, id2},
 };
 use alloc::{format, string::String};
+pub(super) use queue::{Queue, candidate};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Android {
