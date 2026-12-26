@@ -2,45 +2,107 @@
 // construct cross-origin hyperlinks without gaining the right to fetch them.
 const parseURL=win.__orbitaURL;
 delete win.__orbitaURL;
+// Non-special addresses are plain data for client routers. They have no
+// network origin, and no scheme here is a document navigation capability.
+const nonApplicationScheme=/^(?:https?|ftp|wss?|file|blob|data|about|javascript|vbscript|orbita):/i;
+const applicationScheme=/^[a-z][a-z0-9+.-]*:/i;
+const applicationParts=/^([a-z][a-z0-9+.-]*:)(?:\/\/([a-z0-9._~-]*(?::\d+)?)(?=\/|\?|$)|(?!\/\/))([^?]*)(\?.*)?$/i;
+function applicationURL(target,base,fragment) {
+    if(target.length>2048 || base.length>2048 || nonApplicationScheme.test(target)) return null;
+    if(!applicationScheme.test(target)) {
+        if(!base || nonApplicationScheme.test(base)) return null;
+        const parent=applicationParts.exec(base.split("#",1)[0]);
+        if(!parent) return null;
+        const [,protocol,host,pathname,search=""]=parent;
+        if(host===undefined && !pathname.startsWith("/") && (target || !fragment)) return null;
+        if(target.startsWith("//")) target=protocol+target;
+        else {
+            const path=!target ? pathname+search : target[0]==="?" ? pathname+target :
+                target[0]==="/" ? target : (pathname.slice(0,pathname.lastIndexOf("/")+1)||"/")+target;
+            target=protocol+(host===undefined?"":"//"+host)+path;
+        }
+    }
+    if(target.length>2048 || /[\x00-\x1f\x7f\\]/.test(target)) return null;
+    const match=applicationParts.exec(target);
+    if(!match) return null;
+    const [,protocol,host="",pathname,search=""]=match;
+    if(host.startsWith(":")) return null;
+    const port=host.match(/:(\d+)$/);
+    if(port && Number(port[1])>65535) return null;
+    const authority=port?host.slice(0,-port[1].length)+Number(port[1]):host;
+    const encode=s=>s.replace(/[ "<>]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
+    let path=pathname;
+    if(path.startsWith("/")) {
+        const parts=[],segments=path.slice(1).split("/");
+        for(let i=0;i<segments.length;i++) {
+            const key=segments[i].replace(/%2e/gi,".");
+            if(key==="." || key==="..") {
+                if(key==="..") parts.pop();
+                if(i+1===segments.length) parts.push("");
+            } else parts.push(segments[i]);
+        }
+        path="/"+encode(parts.join("/"));
+    }
+    return [null,protocol.toLowerCase(),authority,path,encode(search),match[2]===undefined];
+}
+
+const webParts=/^(https?:)\/\/([^/?#]+)([^?#]*)(\?[^#]*)?$/;
 class URL {
     constructor(value,base) { this._parse(value,base); }
     _parse(value,base) {
         const raw=string(value), index=raw.indexOf("#");
         const target=index<0?raw:raw.slice(0,index);
         const origin=base===undefined?"":string(base);
-        const canonical=parseURL(target || origin,origin);
-        const [_,protocol,host,path,query]=/^(https?:)\/\/([^/?#]+)([^?#]*)(\?[^#]*)?$/.exec(canonical);
-        this._protocol=protocol; this._host=host; this._path=path||"/";
-        this._query=query||"";
+        const app=applicationURL(target,origin,index>=0);
+        // Keep native URL validation on every web input. Most addresses
+        // are only compared, so split fields and query pairs on demand.
+        this._address=app ? app[1]+(app[5]?"":"//"+app[2])+app[3]+app[4] :
+            parseURL(target || origin,origin);
         this._fragment=index<0?"":raw.slice(index).replace(/ /g,"%20");
-        const params=new URLSearchParams(this._query);
-        if (!this._params) {
-            this._params=params;
-            params._change=()=>{
-                const q=params.toString();
-                this._query=q?"?"+q:"";
-            };
-        } else this._params._items=params._items;
+        this._fields=app;
+        if(this._params) this._params._items=new URLSearchParams(this.search)._items;
     }
-    get href() { return this.origin+this.pathname+this.search+this.hash; }
+    get _parts() { return this._fields ||= webParts.exec(this._address); }
+    get _prefix() { return this.protocol+(this._parts[5]?"":"//"+this.host); }
+    get href() { return this._address+this._fragment; }
     set href(value) { this._parse(value); }
-    get origin() { return this.protocol+"//"+this.host; }
-    get protocol() { return this._protocol; }
-    set protocol(value) { this._parse(string(value).replace(/:$/,"")+"://"+this.host+this.pathname+this.search+this.hash); }
-    get host() { return this._host; }
-    set host(value) { this._parse(this.protocol+"//"+value+this.pathname+this.search+this.hash); }
+    get origin() { return /^https?:$/.test(this.protocol)?this.protocol+"//"+this.host:"null"; }
+    get protocol() { return this._parts[1]; }
+    set protocol(value) {
+        const protocol=string(value).replace(/:$/,"").toLowerCase()+":";
+        if(!/^[a-z][a-z0-9+.-]*:$/.test(protocol)) return;
+        if(/^https?:$/.test(this.protocol)!==/^https?:$/.test(protocol)) return;
+        if(nonApplicationScheme.test(protocol) && !/^https?:$/.test(protocol)) return;
+        this._parse(protocol+this.href.slice(this.protocol.length));
+    }
+    get host() { return this._parts[2]; }
+    set host(value) { if(!this._parts[5]) this._parse(this.protocol+"//"+value+this.pathname+this.search+this.hash); }
     get hostname() { return this.host.replace(/:\d+$/,""); }
     set hostname(value) { this.host=string(value)+(this.port?":"+this.port:""); }
     get port() { return this.host.match(/:(\d+)$/)?.[1]||""; }
     set port(value) { this.host=this.hostname+(string(value)?":"+value:""); }
-    get pathname() { return this._path; }
-    set pathname(value) { this._parse(this.origin+"/"+string(value).replace(/^\//,"").replace(/\?/g,"%3F").replace(/#/g,"%23")+this.search+this.hash); }
-    get search() { return this._query; }
+    get pathname() { return this._parts[3]; }
+    set pathname(value) {
+        if(this._parts[5] && !this.pathname.startsWith("/")) return;
+        this._parse(this._prefix+"/"+string(value).replace(/^\//,"").replace(/\?/g,"%3F").replace(/#/g,"%23")+this.search+this.hash);
+    }
+    get search() { return this._parts[4]||""; }
     set search(value) {
         const q=string(value).replace(/^\?/,"").replace(/#/g,"%23");
-        this._parse(this.origin+this.pathname+(q?"?"+q:"")+this.hash);
+        this._parse(this._prefix+this.pathname+(q?"?"+q:"")+this.hash);
     }
-    get searchParams() { return this._params; }
+    get searchParams() {
+        if(!this._params) {
+            const params=this._params=new URLSearchParams(this.search);
+            params._change=()=>{
+                const q=params.toString();
+                const query=q?"?"+q:"";
+                this._address=this._prefix+this.pathname+query;
+                this._parts[4]=query;
+            };
+        }
+        return this._params;
+    }
     get hash() { return this._fragment; }
     set hash(value) {
         const fragment=string(value).replace(/^#/,"").replace(/ /g,"%20");

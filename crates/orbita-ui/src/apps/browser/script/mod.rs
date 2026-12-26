@@ -30,6 +30,10 @@ use engine::{Batch, Engine, Lease, State};
 use orbita_abi::appearance::Language;
 
 const MAX_SCRIPTS: usize = 32;
+// A bundle may split one entry point into many small ES modules. Imported
+// modules share the byte and network budgets, but do not consume new script
+// tags or event handlers. Count refusals as well as successful requests.
+const MAX_IMPORTS: usize = 48;
 const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
@@ -300,6 +304,7 @@ pub(super) struct Session {
     initial: bool,
     importing: bool,
     script_count: usize,
+    import_count: usize,
     script_bytes: usize,
     offset: u64,
     deadline: Option<u64>,
@@ -477,6 +482,7 @@ impl Session {
         batch.boot();
         initial::queue(&mut batch, &p.doc.tree, &env)?;
         batch.debugger = self.recording.as_ref().map(|r| r.controls.clone());
+        self.import_count = 0;
         (self.errors, self.script_count, self.script_bytes) =
             p.scripts(r, &mut batch, &base, self.recording.as_deref_mut());
         batch.setup("[2]");
@@ -543,9 +549,15 @@ impl Session {
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
             return Ok(true);
         }
+        let link = self
+            .events
+            .is_empty()
+            .then(|| r.next_link_event(p.doc))
+            .flatten();
         // Caption batches carry plain strings in a separate envelope.
         // Do not delay a click, an awaited request or a SourceBuffer ACK.
         if self.events.is_empty()
+            && link.is_none()
             && r.images.is_empty()
             && r.replies.is_empty()
             && r.source_reply.is_none()
@@ -581,6 +593,7 @@ impl Session {
             && media.is_none()
             && video_frame.is_none()
             && self.events.is_empty()
+            && link.is_none()
             && r.images.is_empty()
             && r.replies.is_empty()
             && r.source_reply.is_none()
@@ -592,6 +605,7 @@ impl Session {
         let event = self
             .events
             .pop_front()
+            .or(link)
             .or_else(|| r.images.pop_front())
             .map(|e| {
                 self.action = e.action;
@@ -776,12 +790,12 @@ impl Session {
                 Ok(Poll::Pending)
             }
             State::Module(realm, name) => {
-                if self.script_count >= MAX_SCRIPTS {
+                if self.import_count >= MAX_IMPORTS {
                     // Resume with a refused import. Existing handlers may
                     // catch it and continue to operate the rest of the page.
                     self.work = Some(realm.resume(self.offset.saturating_add(self.now)));
                 } else {
-                    self.script_count += 1;
+                    self.import_count += 1;
                     self.importing = true;
                     self.ready = Some(realm);
                     r.module(p.url, &name);

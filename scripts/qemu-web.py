@@ -263,8 +263,8 @@ class Site(BaseHTTPRequestHandler):
 
     def serve(self):
         if getattr(self.server, "component", False):
-            mobile = "; Mobile" if self.server.phone else ""
-            expected = f"Mozilla/5.0 (Orbita{mobile}) Orbita/1.0"
+            device = "Mobile" if self.server.phone else "Desktop"
+            expected = f"Mozilla/5.0 (Orbita OS; {device}) OrbitaWeb/1.0 Orbita/1.0"
             if (self.headers.get_all("User-Agent") != [expected]
                     or self.headers.get_all("Accept-Language") not in (["ru"], ["en"])
                     or any(name.lower().startswith("sec-ch-") for name in self.headers)

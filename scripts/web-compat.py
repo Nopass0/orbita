@@ -73,9 +73,9 @@ def style_url(base, href, hosts):
 
 
 def get(url, mobile, mime, origin=None, *, language="ru", timings=None):
-    suffix = "; Mobile" if mobile else ""
+    device = "Mobile" if mobile else "Desktop"
     headers = {
-        "User-Agent": f"Mozilla/5.0 (Orbita{suffix}) Orbita/1.0",
+        "User-Agent": f"Mozilla/5.0 (Orbita OS; {device}) OrbitaWeb/1.0 Orbita/1.0",
         "Accept": mime,
         "Accept-Language": language,
         "Accept-Encoding": "identity",

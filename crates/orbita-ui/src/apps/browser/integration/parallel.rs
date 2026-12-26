@@ -64,3 +64,23 @@ fn capacity_can_return_after_a_saturated_frame_without_losing_requests() {
     tab.cancel(&mut sys);
     assert!(sys.routes.is_empty());
 }
+
+#[test]
+fn parsing_the_response_starts_critical_connections_before_the_next_draw() {
+    let mut sys = Broker {
+        embedded: Some(HTML),
+        ..Default::default()
+    };
+    let mut tab = Tab::blank(45);
+    tab.prefs.record = false;
+    tab.navigate(BASE, &mut sys);
+    assert_eq!(sys.requests, [BASE]);
+    assert!(tab.poll(&mut sys));
+    assert!(tab.pending.is_none());
+    assert!(tab.awaiting_page());
+    assert_eq!(sys.routes.len(), 4);
+    assert!(sys.requests[1].ends_with("/style.css"));
+    assert!(sys.requests[2].ends_with("/script.js"));
+    tab.cancel(&mut sys);
+    assert!(sys.routes.is_empty());
+}

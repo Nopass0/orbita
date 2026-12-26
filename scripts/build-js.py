@@ -100,11 +100,10 @@ def build(temp: Path) -> None:
             "--target=wasm32-wasi",
             "--sysroot=" + environ.get("WASI_SYSROOT", "/usr"),
             "-I" + str(core), "-I" + str(temp), "-I" + str(ENGINE),
-            # Select QuickJS's portable switch dispatch on Wasm. Clang
-            # otherwise lowers the computed goto to one huge branch table.
-            # Its maximum branch cost is charged at *every* JS opcode.
+            # Use QuickJS's portable switch rather than a computed goto.
+            # Let Clang select br_table for dense switches with Wasmi 2.
             "-O2", "-DNDEBUG", "-D_GNU_SOURCE", "-fno-ident", "-mbulk-memory",
-            "-DEMSCRIPTEN", "-DORBITA_INSPECT", "-fno-jump-tables",
+            "-DEMSCRIPTEN", "-DORBITA_INSPECT",
             "-mexec-model=reactor", "-Wl,-z,stack-size=1048576",
             "-Wl,--max-memory=16777216", "-Wl,--strip-all", "-Wl,--stack-first",
             ENGINE / "realm.c",

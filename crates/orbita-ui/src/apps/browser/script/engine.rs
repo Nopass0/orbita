@@ -48,6 +48,7 @@ pub(super) struct Batch {
     queue: VecDeque<Step>,
     pub(super) initial_nodes: u16,
     slices: u16,
+    import_slices: u16,
     exceptions: u32,
     messages: alloc::vec::Vec<String>,
 }
@@ -183,7 +184,11 @@ impl Engine {
     pub fn deliver(&mut self, url: String, text: String) -> Result<(), Fault> {
         self.realm
             .supply_module(url, text)
-            .map_err(|_| Fault::Message)
+            .map_err(|_| Fault::Message)?;
+        // At most one bounded extension per batch. Never add an entire
+        // graph again when resuming one of its dependencies.
+        self.batch.import_slices = self.batch.import_slices.max(self.realm.import_slices());
+        Ok(())
     }
     pub fn submit(mut self: Box<Self>, batch: Batch, epoch: u64) -> Work<State> {
         self.batch = batch;
@@ -201,7 +206,7 @@ impl Engine {
         for _ in 0..quantum {
             self.batch.slices += 1;
             let initial = self.batch.initial_nodes.saturating_sub(768).min(11_520);
-            if self.batch.slices > MAX_BATCH + initial {
+            if self.batch.slices > MAX_BATCH + initial + self.batch.import_slices {
                 return State::Failed(Fault::Timeout);
             }
             let p = if self.realm.suspended() {

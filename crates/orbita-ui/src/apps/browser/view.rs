@@ -395,23 +395,8 @@ impl Tab {
         let ui = &mut cx.ui;
         let t = ui.theme;
         if self.awaiting_page() {
-            let msg = match &self.pending {
-                Some(job) if job.received == 0 => lang.text("Загрузка…", "Loading…").into(),
-                Some(job) => format!(
-                    "{}  {} KiB",
-                    lang.text("Получено", "Received"),
-                    job.received.div_ceil(1024)
-                ),
-                None => format!(
-                    "{}  {}",
-                    lang.text("Осталось файлов стилей", "Stylesheets remaining"),
-                    self.resources.remaining_styles()
-                ),
-            };
-            let r = pane.center_box(pane.w, 87.);
-            let (spinner, label) = r.split_top(48.);
-            self.symbol(ui, spinner.center_box(32., 32.));
-            ui.p.text_in(label, &text::BODY_MD, &msg, t.ink_muted, 0.5);
+            // Navigation progress belongs to the browser controls. Do not
+            // replace the page with transfer counters or a second spinner.
             return;
         }
         if matches!(self.problem, Some(Problem::Binary)) && self.source.is_some() {

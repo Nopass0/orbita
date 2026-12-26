@@ -450,7 +450,7 @@ function setClient(view) {
     if (first) {
         const secure=installCrypto(win,DOMException,win.location);
         const navigator={
-            get userAgent(){return "Mozilla/5.0 (Orbita"+(handset?"; Mobile":"")+") Orbita/1.0";},
+            get userAgent(){return "Mozilla/5.0 (Orbita OS; "+(handset?"Mobile":"Desktop")+") OrbitaWeb/1.0 Orbita/1.0";},
             get appVersion(){return this.userAgent.slice(8);},
             get language(){return languages[0];},
             get languages(){return languages;},

@@ -753,6 +753,7 @@ fn navigator_identity_matches_http_and_updates_language_without_replacing_the_ob
         let mut c = orbita_web::BrowserClient::default();
         c.mobile = true;
         assert_eq!(eval(Mode::Value, "navigator.userAgent"), c.user_agent());
+        assert_eq!(eval(Mode::Value, "navigator.appVersion"), &c.user_agent()[8..]);
         assert_eq!(
             eval(
                 Mode::Value,
@@ -795,6 +796,7 @@ fn navigator_identity_matches_http_and_updates_language_without_replacing_the_ob
         );
         c.mobile = false;
         assert_eq!(eval(Mode::Value, "navigator.userAgent"), c.user_agent());
+        assert_eq!(eval(Mode::Value, "navigator.appVersion"), &c.user_agent()[8..]);
         assert_eq!(
             eval(
                 Mode::Value,

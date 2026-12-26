@@ -3,8 +3,41 @@
 //! reject every request. There is no OS or network handle in a realm.
 
 use super::{Caller, Error, Host, ImportMap, MESSAGE_BYTES, Realm};
-use alloc::string::String;
+use alloc::{collections::BTreeSet, string::String};
 use orbita_web::{Address, URL_LIMIT};
+
+// Imported client routers process link tables and nested component
+// metadata in the same evaluation as the entry point. Charge that extra
+// work to unique, validated source bytes during startup only. This is
+// separate from parser fuel; no allowance survives the current evaluation.
+#[derive(Default)]
+pub(super) struct ImportWork {
+    names: BTreeSet<String>,
+    bytes: usize,
+}
+impl ImportWork {
+    fn grant(&mut self, canonical: &str, bytes: usize) -> u64 {
+        if bytes == 0 || self.names.len() >= 48 || self.names.contains(canonical) {
+            return 0;
+        }
+        let before = self.fuel();
+        self.names.insert(canonical.into());
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.fuel() - before
+    }
+
+    pub(super) fn fuel(&self) -> u64 {
+        if self.names.len() < 2 {
+            return 0;
+        }
+        // 64 KiB of imports fit in the existing allowance. An additional
+        // 24k units/byte, capped at one more compile budget, accounts for
+        // the measured module linking work of split application shells.
+        (self.bytes.saturating_sub(64 * 1024) as u64)
+            .saturating_mul(24_000)
+            .min(super::COMPILED_FUEL)
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Exchange {
@@ -142,6 +175,12 @@ impl Exchange {
 }
 
 impl Realm {
+    /// Extra slices earned by the current startup evaluation. An embedder
+    /// can account for this within its own bounded batch deadline.
+    pub fn import_slices(&self) -> u16 {
+        self.import_work.fuel().div_ceil(super::STEP) as u16
+    }
+
     /// Configure the declarations visible to static and dynamic imports.
     /// This is independent of the document's module fetch permissions.
     pub fn with_imports(mut self, imports: ImportMap) -> Self {
@@ -162,16 +201,89 @@ impl Realm {
         let Some(request) = self.requested_module().and_then(Address::parse) else {
             return Err(Error::Idle);
         };
-        if text.len() > MESSAGE_BYTES
-            || !Address::parse(&final_url).is_some_and(|u| request.same_origin(&u))
-        {
+        let valid = Address::parse(&final_url).ok_or(Error::Input)?;
+        if text.len() > MESSAGE_BYTES || !request.same_origin(&valid) {
             return Err(Error::Input);
         }
         self.allow_module(text.len());
+        if self.script && self.startup_credit.is_some() {
+            self.remaining += self.import_work.grant(valid.as_str(), text.len());
+        }
         self.store.data_mut().exchange = Exchange {
             url: None,
             source: Some((final_url, text)),
         };
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ImportWork;
+    use crate::{COMPILED_FUEL, MESSAGE_BYTES};
+
+    #[test]
+    fn import_work_counts_distinct_nonempty_sources_and_is_bounded() {
+        let mut work = ImportWork::default();
+        assert_eq!(work.grant("https://site.test/a", 64 * 1024), 0);
+        assert_eq!(work.grant("https://site.test/a", MESSAGE_BYTES), 0);
+        assert_eq!(work.grant("https://site.test/empty", 0), 0);
+        assert_eq!(work.grant("https://site.test/b", 1), 24_000);
+        assert_eq!(
+            work.grant("https://site.test/c", MESSAGE_BYTES),
+            COMPILED_FUEL - 24_000
+        );
+        for i in 0..64 {
+            assert_eq!(
+                work.grant(&alloc::format!("https://site.test/{i}"), MESSAGE_BYTES),
+                0
+            );
+        }
+        assert!(work.names.len() <= 48);
+        assert_eq!(work.fuel(), COMPILED_FUEL);
+        let mut split = ImportWork::default();
+        assert_eq!(split.grant("https://site.test/a", 16 * 1024), 0);
+        assert_eq!(split.grant("https://site.test/b", 48 * 1024), 0);
+    }
+
+    #[test]
+    fn consecutive_suspensions_never_replenish_startup_import_fuel() {
+        let mut ctx = crate::Realm::new([11; crate::SEED_BYTES]).unwrap();
+        let run = |ctx: &mut crate::Realm, mode, code: &str| {
+            let mut next = ctx.start(code, mode, 1);
+            while next.is_pending() {
+                next = ctx.resume(1);
+            }
+            assert!(matches!(next, core::task::Poll::Ready(Ok(_))));
+        };
+        run(&mut ctx, crate::Mode::Browser, "");
+        run(
+            &mut ctx,
+            crate::Mode::Base,
+            "https://example.test/start.mjs",
+        );
+        let mut call = ctx.start("import './a';import './b';", crate::Mode::Module, 1);
+        let mut imports = 0;
+        let mut prior = 0;
+        while call.is_pending() {
+            if let Some(name) = ctx.requested_module().map(alloc::string::String::from) {
+                let body = alloc::format!("/*{}*/", ".".repeat(40 * 1024));
+                assert_eq!(
+                    ctx.supply_module("https://elsewhere.test/".into(), body.clone()),
+                    Err(crate::Error::Input)
+                );
+                assert_eq!(ctx.import_slices(), prior);
+                ctx.supply_module(name, body).unwrap();
+                imports += 1;
+                prior = ctx.import_slices();
+                assert_eq!(prior > 0, imports == 2);
+            }
+            assert_eq!(ctx.import_slices(), prior);
+            call = ctx.resume(1);
+        }
+        assert_eq!(imports, 2);
+        assert!(matches!(call, core::task::Poll::Ready(Ok(_))));
+        run(&mut ctx, crate::Mode::Value, "0");
+        assert_eq!(ctx.import_slices(), 0);
     }
 }

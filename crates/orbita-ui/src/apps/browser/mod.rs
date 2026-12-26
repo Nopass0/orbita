@@ -554,7 +554,7 @@ impl Tab {
             self.resources
                 .scan(&mut self.document, &self.history[self.current], self.prefs);
             self.resources.begin_first_paint(self.session.now);
-            // The loading indicator is the only visible content while
+            // The address bar already shows progress while
             // styles are pending. Avoid building and discarding a full
             // unstyled box tree, including on a headless WebView.
             if !self.resources.waiting_for_styles() {
@@ -836,6 +836,17 @@ impl Tab {
         };
         self.pending = None;
         self.problem = result.err();
+        if self.problem.is_none()
+            && self.source.as_ref().is_some_and(|s| s.kind == Media::Html)
+            && self.resources.busy()
+        {
+            // Start the first batch as soon as the document is parsed. A
+            // paint, a script quantum or another tab must not add a frame
+            // of latency before opening the CSS and JS connections.
+            self.resources.now = self.session.now;
+            self.resources.client = self.device.profile(self.language, self.prefs);
+            self.resources.poll(sys, &mut self.document, &self.history[self.current]);
+        }
         self.visit(sys);
         true
     }

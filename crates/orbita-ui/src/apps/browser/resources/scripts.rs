@@ -52,3 +52,26 @@ impl Resources {
             .any(|r| r.role == Role::Script && r.key == key)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_accepted_modules_can_spend_the_import_reserve() {
+        const PAGE: &str = "https://site.test/index.html";
+        let mut r = Resources::default();
+        r.attempts = REQUESTS;
+        r.module(PAGE, "file:///never.js");
+        assert!(matches!(r.imported, Some(None)));
+        assert_eq!(r.reserved_imports, 0);
+        for i in 0..super::super::IMPORT_RESERVE {
+            r.module(PAGE, &alloc::format!("./part-{i}.js"));
+            assert_eq!(r.queue.pop_front().unwrap().role, Role::Import);
+            assert_eq!(r.attempts, REQUESTS);
+        }
+        r.module(PAGE, "./last.js");
+        assert!(r.queue.is_empty());
+        assert!(matches!(r.imported, Some(None)));
+    }
+}

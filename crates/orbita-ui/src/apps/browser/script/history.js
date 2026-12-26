@@ -72,7 +72,7 @@ function address(href) {
     };
     function navigate(value,replace=false) {
         const url=URL.parse(value,doc.baseURI);
-        if (!current || !url) return;
+        if (!current || !url || !/^https?:$/.test(url.protocol)) return;
         const dest=url.href;
         if(url.origin===origin && url.pathname===current.pathname && url.search===current.search &&
             (url.hash!==current.hash || dest.includes("#"))) {

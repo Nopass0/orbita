@@ -6,6 +6,7 @@ mod backgrounds;
 pub(super) mod captions;
 pub(super) use captions::CaptionReply;
 mod integrity;
+mod links;
 mod live;
 mod origin;
 mod pictures;
@@ -140,6 +141,10 @@ impl Preview {
 }
 
 const REQUESTS: usize = 48;
+// Keep a small, separate allowance for same-document ES graph expansion.
+// These slots cannot be consumed by images, streams, arbitrary fetches or
+// late script tags. Existing byte, connection and module limits still apply.
+const IMPORT_RESERVE: usize = 24;
 // A single document can fill six lanes. The network owner budgets the
 // remaining capacity across other tabs and direct navigation.
 const PARALLEL: usize = orbita_web::HTTP_SLOTS - 2;
@@ -339,6 +344,7 @@ pub(super) struct Resources {
     pub replies: VecDeque<Reply>,
     bodies: BTreeMap<u32, Body>,
     pub images: VecDeque<super::script::Event>,
+    links: links::Links,
     pub failures: usize,
     used: usize,
     css_bytes: usize,
@@ -348,6 +354,7 @@ pub(super) struct Resources {
     style_encodings: BTreeMap<u32, Charset>,
     script_bytes: usize,
     attempts: usize,
+    reserved_imports: usize,
     scanned: bool,
     viewport: Option<Viewport>,
     responsive: bool,
@@ -625,6 +632,7 @@ impl Resources {
                     .and_then(|i| candidate(&doc.tree, i, prefs, false, view, &inline))
                     .is_some_and(|(next_role, next)| role == next_role && value == next)
             });
+            self.reconcile_links();
             self.images.retain(|event| {
                 let role = if event.kind == "mediaerror" {
                     Role::Movie
@@ -703,11 +711,15 @@ impl Resources {
             let Some((role, value)) = candidate(&doc.tree, i, prefs, initial, view, &inline) else {
                 continue;
             };
-            if self.attempts >= REQUESTS {
-                break;
-            }
             let key = node.key;
             if self.seen.contains_key(&(role, key)) {
+                continue;
+            }
+            let notify = role == Role::Sheet && prefs.scripts && !initial;
+            if self.attempts >= REQUESTS {
+                if notify {
+                    self.refuse_link(key, value);
+                }
                 continue;
             }
             // A pending attachment must pass a separate, exact-origin
@@ -732,6 +744,9 @@ impl Resources {
                 Destination::resolve(page, value, role, external)
             };
             let Some(Destination { url, anonymous }) = destination else {
+                if notify {
+                    self.refuse_link(key, value);
+                }
                 if matches!(role, Role::Image | Role::Movie)
                     && value.len() <= location::LIMIT
                     && self.denied.len() < REQUESTS
@@ -755,11 +770,11 @@ impl Resources {
                 self.failures += 1;
                 continue;
             };
-            if self.denied.remove(&(role, key)).is_some() {
-                self.images.retain(|event| event.target != key);
-            }
             let integrity = if matches!(role, Role::Sheet | Role::Script) {
                 let Ok(integrity) = Integrity::parse(node.get("integrity")) else {
+                    if notify {
+                        self.refuse_link(key, value);
+                    }
                     self.failures += 1;
                     continue;
                 };
@@ -767,12 +782,19 @@ impl Resources {
             } else {
                 None
             };
+            if self.denied.remove(&(role, key)).is_some() {
+                self.images.retain(|event| event.target != key);
+                self.links.discard(key);
+            }
             if matches!(role, Role::Movie | Role::Image) {
                 self.surfaces.remove(&key);
                 doc.sizes.remove(&key);
             }
             if role == Role::Sheet {
                 doc.styles.remove(&key);
+                if notify {
+                    self.links.start(key);
+                }
             }
             self.seen.insert((role, key), url.clone());
             self.attempts += 1;
@@ -793,11 +815,15 @@ impl Resources {
     pub fn module(&mut self, page: &str, value: &str) {
         self.imported = None;
         if !self.cancelled
-            && self.attempts < REQUESTS
+            && (self.reserved_imports < IMPORT_RESERVE || self.attempts < REQUESTS)
             && let Some(Destination { url, anonymous }) =
                 Destination::resolve(page, value, Role::Import, self.external)
         {
-            self.attempts += 1;
+            if self.reserved_imports < IMPORT_RESERVE {
+                self.reserved_imports += 1;
+            } else {
+                self.attempts += 1;
+            }
             self.queue.push_front(Request {
                 anonymous,
                 integrity: None,
@@ -883,6 +909,10 @@ impl Resources {
             }
         }
         self.seen.retain(|&(role, _), _| allowed(role));
+        if !prefs.css || !prefs.scripts {
+            self.links = Default::default();
+            self.denied.retain(|&(role, _), _| role != Role::Sheet);
+        }
         if !prefs.images || !prefs.scripts {
             self.drop_source(prefs.scripts);
             self.images.clear();
@@ -893,7 +923,7 @@ impl Resources {
             self.close_live(sys);
             self.surfaces.clear();
             self.posters.clear();
-            self.denied.clear();
+            self.denied.retain(|&(role, _), _| role == Role::Sheet);
             self.decode = None;
             self.playlist = None;
         }
@@ -916,6 +946,7 @@ impl Resources {
         self.posters.clear();
         self.verifying.clear();
         self.images.clear();
+        self.links = Default::default();
         self.denied.clear();
         self.decode = None;
         if let Some(stream) = self.playlist.take() {
@@ -959,6 +990,7 @@ impl Resources {
     }
 
     fn failed(&mut self, req: Request) {
+        self.finish_link(&req, false);
         if req.role == Role::Caption && self.seen.get(&(req.role, req.key)) == Some(&req.url) {
             self.captions.failed(req.key);
         }
@@ -1141,6 +1173,7 @@ impl Resources {
                         });
                         doc.imports.insert(key, included);
                         doc.styles.insert(key, text);
+                        self.finish_link(&req, true);
                     }
                     self.queue.make_contiguous().sort_by_key(|q| q.role);
                     self.pending_style_since.get_or_insert(self.now);

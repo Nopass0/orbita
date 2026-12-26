@@ -244,3 +244,42 @@ fn dynamic_modules_require_real_permission_integrity_and_credential_free_transpo
         assert_eq!(tab.resources.foreign_scripts, runs);
     }
 }
+
+#[test]
+fn dynamic_stylesheets_settle_loader_promises_without_image_loading() {
+    let _guard = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut sys = Broker::default();
+    let mut tab = start(
+        r#"<button id=run>Wait</button>
+        <script>
+          let events = 0;
+          const sheet=href=>new Promise(resolve=>{
+            const link=document.createElement("link");
+            link.rel="stylesheet";
+            link.href=href;
+            document.head.appendChild(link);
+            const done=e=>{
+              if(e.target!==link || e.bubbles) throw Error("invalid event");
+              events++;
+              resolve(e.type);
+            };
+            link.addEventListener("load",done);
+            link.addEventListener("error",done);
+          });
+          Promise.all([sheet("/style.css"),sheet("/answer"),sheet("file:///not-a-sheet")]).then(rows=>{
+            document.title=events+" "+rows.join(" ");
+            document.getElementById("run").textContent="Ready";
+          });
+        </script>"#,
+    );
+    tab.prefs.images = false;
+    drain(&mut tab, &mut sys);
+    assert_eq!(
+        tab.document.title, "3 load error error",
+        "{:?} {} {:?}",
+        tab.session.fault, tab.session.errors, sys.requests
+    );
+    assert_eq!(tab.document.styles.len(), 1);
+    assert_eq!(sys.requests.len(), 2);
+    assert_eq!(tab.session.errors, 0);
+}

@@ -123,6 +123,11 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
         receiveMedia([key,value,0,0,0,0,0,32,0]);
         return;
     }
+    if (type==="stylesheet") {
+        if(el.localName==="link" && el.isConnected)
+            el.dispatchEvent(new Event(checked?"load":"error"));
+        return;
+    }
     if (type==="image") {
         if (el instanceof HTMLImageElement) {
             el._chosen=value;

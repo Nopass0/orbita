@@ -87,7 +87,11 @@ impl Grants {
                 hints = entry.hints;
             }
         }
-        Some(Identity { client, hints })
+        Some(Identity {
+            client,
+            hints,
+            navigation: matches!(scope, Scope::Navigation),
+        })
     }
 }
 
@@ -108,6 +112,7 @@ impl NetworkStack {
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub(super) struct Identity {
     pub client: BrowserClient,
+    pub(super) navigation: bool,
     hints: Hints,
 }
 
@@ -129,6 +134,9 @@ impl Identity {
         bytes.extend_from_slice(b"\r\n");
         if !secure {
             return;
+        }
+        if self.navigation {
+            bytes.extend_from_slice(b"Sec-Fetch-Mode: navigate\r\nSec-Fetch-Dest: document\r\n");
         }
         bytes.extend_from_slice(b"Sec-CH-UA: \"Orbita\";v=\"1\"\r\nSec-CH-UA-Platform: \"Orbita\"\r\nSec-CH-UA-Mobile: ?");
         bytes.push(if c.mobile { b'1' } else { b'0' });
@@ -172,7 +180,14 @@ mod tests {
             let bytes = Wire::encode(url, None, "close", scope.cors(), None, Some(id));
             String::from_utf8(bytes.to_vec()).unwrap()
         };
+        let navigation = print(&g, c, &url, &Scope::Navigation);
+        assert!(navigation.contains("\r\nAccept: text/html,"));
+        assert!(navigation.contains("\r\nSec-Fetch-Mode: navigate\r\n"));
+        assert!(navigation.contains("\r\nSec-Fetch-Dest: document\r\n"));
+        assert!(!navigation.contains("Sec-Fetch-User:"));
         let first = print(&g, c, &url, &Scope::SameOrigin);
+        assert!(!first.contains("Sec-Fetch-"));
+        assert!(first.contains("\r\nAccept: */*\r\n"));
         assert!(first.contains("\r\nSec-CH-Prefers-Reduced-Motion: no-preference\r\n"));
         assert!(!first.contains("Color-Scheme") && !first.contains("Model"));
         assert!(first.contains("\r\nSec-CH-UA-Mobile: ?0\r\n"));

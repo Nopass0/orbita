@@ -237,6 +237,7 @@ pub struct Realm {
     // Subresources, timers and subsequent events cannot inherit it.
     startup_credit: Option<u64>,
     initial_graph: bool,
+    import_work: modules::ImportWork,
     // One-shot allowances for hydration. Only native, bounded tree sizes
     // enter this calculation. All three expire at the first DOM flush.
     mount: Mount,
@@ -381,6 +382,7 @@ impl Realm {
             base_bytes: BASE_SOURCE_BYTES,
             startup_credit: None,
             initial_graph: false,
+            import_work: modules::ImportWork::default(),
             mount: Mount::default(),
             script: false,
             stopped: false,
@@ -471,6 +473,7 @@ impl Realm {
             self.remaining = DOM_FUEL;
             self.parse_left = 0;
         }
+        self.import_work = modules::ImportWork::default();
         self.base_bytes = BASE_SOURCE_BYTES;
         self.allow_source(text.len());
         self.remaining += self.mount.take(mode, text);
@@ -578,7 +581,7 @@ impl Realm {
             && let Some(credit) = &mut self.startup_credit
         {
             let source_allowance = COMPILED_FUEL - SCRIPT_FUEL - self.parse_left;
-            *credit = source_allowance.min(self.remaining);
+            *credit = source_allowance.min(self.remaining.saturating_sub(self.import_work.fuel()));
         }
         self.stopped = false;
         Poll::Ready(if status == 1 {

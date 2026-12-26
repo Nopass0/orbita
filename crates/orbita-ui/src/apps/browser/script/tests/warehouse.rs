@@ -139,3 +139,48 @@ fn tab_links_expose_fragments_and_resolve_after_a_change_of_base() {
         "#file%20list|https://example.test/packages/project?q=1#file%20list|example.test"
     );
 }
+
+#[test]
+fn client_router_urls_are_data_without_network_or_history_authority() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r##"
+        const empty = new URL("a://"), opaque = new URL("a:");
+        if (empty.href!=="a://" || empty.pathname || opaque.href!=="a:" || opaque.pathname)
+            throw Error("empty route");
+        if (empty.origin!=="null" || opaque.origin!=="null" || new URL("#one",opaque).href!=="a:#one")
+            throw Error("unknown origins");
+        if (URL.canParse("next",opaque) || URL.canParse("bundle://site:65536/path") ||
+            URL.canParse("bundle://:80") || URL.canParse("bundle://host:bad/path"))
+            throw Error("invalid address");
+        const route = new URL("../r%20s?q=0#top","Demo+App://Books:080/list/2026/index");
+        const params = route.searchParams;
+        params.set("q",2);
+        if (route.hostname!=="Books" || route.port!=="80" || route.pathname!=="/list/r%20s")
+            throw Error("hierarchy");
+        route.protocol="https:";
+        opaque.host="example.test";
+        opaque.pathname="ignored";
+        opaque.search="q=1";
+        if (new URL("../next","parts:/one/two").href!=="parts:/next" ||
+            new URL("./file","a://").href!=="a:///file" || opaque.href!=="a:?q=1")
+            throw Error("authority");
+        for (const value of ["file:///private","javascript:void(0)","data:,test","orbita:home"])
+            if(URL.canParse(value)) throw Error("reserved scheme");
+        let denied = false;
+        try { history.pushState({},"",route); } catch(error) { denied=error.name==="SecurityError"; }
+        location.assign(route);
+        location.replace(opaque);
+        "##,
+    );
+    assert_eq!(
+        eval(
+            Mode::Value,
+            "[route.href,route.origin,denied,history.length,location.href].join('|')"
+        ),
+        "demo+app://Books:80/list/r%20s?q=2#top|null|true|1|https://example.test/"
+    );
+    let change = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(change.redirect.is_none() && change.routes.is_empty());
+}

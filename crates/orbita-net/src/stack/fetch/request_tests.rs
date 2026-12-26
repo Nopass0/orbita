@@ -192,7 +192,11 @@ fn browser_device_and_locale_stay_per_request_across_redirects_and_generic_clien
         .fetch_browser(PAGE, client, BrowserRequest::Navigate, None)
         .unwrap();
     let check = |text: &str| {
-        assert!(text.contains("\r\nUser-Agent: Mozilla/5.0 (Orbita; Mobile) Orbita/1.0\r\n"));
+        assert!(text.contains("\r\nUser-Agent: Mozilla/5.0 (Orbita OS; Mobile) OrbitaWeb/1.0 Orbita/1.0\r\n"));
+        assert_eq!(text.matches("\r\nUser-Agent: ").count(), 1);
+        assert_eq!(text.matches("\r\nAccept: ").count(), 1);
+        assert!(text.contains("\r\nAccept: text/html,application/xhtml+xml;"));
+        assert!(!text.contains("Sec-Fetch-"));
         assert!(text.contains("\r\nAccept-Language: en-NZ,en;q=0.9\r\n"));
         assert!(
             !text.contains("Sec-CH-")
@@ -211,13 +215,14 @@ fn browser_device_and_locale_stay_per_request_across_redirects_and_generic_clien
         )
         .unwrap();
     let (_, data) = read(&mut net, listener, desktop);
-    assert!(data.contains("\r\nUser-Agent: Mozilla/5.0 (Orbita) Orbita/1.0\r\n"));
+    assert!(data.contains("\r\nUser-Agent: Mozilla/5.0 (Orbita OS; Desktop) OrbitaWeb/1.0 Orbita/1.0\r\n"));
     assert!(data.contains("\r\nAccept-Language: ru\r\n"));
     assert!(!data.contains("NZ"));
     net.fetch_cancel(desktop);
     let generic = net.fetch_start(PAGE, None).unwrap();
     let (_, data) = read(&mut net, listener, generic);
     assert!(data.contains("\r\nUser-Agent: Orbita/0.1\r\n"));
+    assert!(data.contains("\r\nAccept: */*\r\n"));
     assert!(!data.contains("Accept-Language"));
     net.fetch_cancel(generic);
     reroute(&mut net, server, 302, "/more");

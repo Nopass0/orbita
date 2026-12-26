@@ -7,7 +7,9 @@ use alloc::{string::String, vec::Vec};
 
 const IMPORTS: u32 = 24;
 const DEPTH: usize = 4;
-const FIRST_PAINT_LIMIT_MS: u64 = 6_000;
+// Bound the blank page when a third party stylesheet is stalled. Late
+// arrivals still participate in the cascade in their original source order.
+const FIRST_PAINT_LIMIT_MS: u64 = 1_200;
 
 fn pending<'a>(
     rules: &'a mut [Entry],

@@ -408,6 +408,8 @@ for (const name of ["id","className","name","slot","type","src","srcset","sizes"
     Object.defineProperty(Element.prototype,name,{
         get() {
             const value=this.getAttribute(attr);
+            if (value!=null && name==="href" && this.localName!=="base")
+                return linkAddress(this,value)?.href??value;
             if (value!=null && (name==="src" || name==="href" || name==="action"))
                 return URL.parse(value,this.localName==="base"?doc.URL:doc.baseURI)?.href??value;
             return value??"";
@@ -445,8 +447,7 @@ class HTMLAreaElement extends Element {
 // Keep the native URL parser authoritative. Relative links must observe
 // edits to <base> and pushState, even after their first property read.
 const linkAddresses=new WeakMap();
-function linkAddress(el) {
-    const raw=el.getAttribute("href");
+function linkAddress(el,raw=el.getAttribute("href")) {
     if(raw===null) return null;
     const base=doc.baseURI, old=linkAddresses.get(el);
     if(old && old.raw===raw && old.base===base) return old.url;

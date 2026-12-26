@@ -64,9 +64,9 @@ impl BrowserClient {
     /// Stable product/version, without device model or exact OS version.
     pub fn user_agent(&self) -> &'static str {
         if self.mobile {
-            "Mozilla/5.0 (Orbita; Mobile) Orbita/1.0"
+            "Mozilla/5.0 (Orbita OS; Mobile) OrbitaWeb/1.0 Orbita/1.0"
         } else {
-            "Mozilla/5.0 (Orbita) Orbita/1.0"
+            "Mozilla/5.0 (Orbita OS; Desktop) OrbitaWeb/1.0 Orbita/1.0"
         }
     }
 }

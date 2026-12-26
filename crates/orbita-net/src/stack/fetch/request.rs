@@ -58,7 +58,16 @@ impl Wire {
         } else {
             bytes.extend_from_slice(b"User-Agent: Orbita/0.1\r\n");
         }
-        bytes.extend_from_slice(b"Accept: */*\r\nAccept-Encoding: ");
+        // Prefer a renderable document on an address-bar navigation.
+        // Keep subresource, fetch(), media range and shell negotiation separate.
+        if identity.is_some_and(|id| id.navigation) {
+            bytes.extend_from_slice(
+                b"Accept: text/html,application/xhtml+xml;q=0.9,image/webp,image/png,image/jpeg,*/*;q=0.8\r\n",
+            );
+        } else {
+            bytes.extend_from_slice(b"Accept: */*\r\n");
+        }
+        bytes.extend_from_slice(b"Accept-Encoding: ");
         bytes.extend_from_slice(coding.as_bytes());
         bytes.extend_from_slice(b"\r\nConnection: ");
         bytes.extend_from_slice(connection.as_bytes());
