@@ -164,6 +164,31 @@ impl Client {
         }
     }
 
+    /// Offer a bounded prefix of the current TLS flight. The socket
+    /// accounts for congestion, peer window and queued bytes after each
+    /// segment. Never mark unsent ciphertext as accepted by TCP.
+    pub(super) fn queue(&mut self, net: &mut super::NetworkStack, socket: usize) -> usize {
+        const SEGMENTS_PER_POLL: usize = 4;
+        let bytes = self.pending();
+        let mut queued = 0;
+        for _ in 0..SEGMENTS_PER_POLL {
+            let n = (bytes.len() - queued)
+                .min(crate::tcp_flow::MSS)
+                .min(net.tcp_send_space(socket));
+            if n == 0 || !net.tcp_send(socket, &bytes[queued..queued + n]) {
+                break;
+            }
+            queued += n;
+            if queued == bytes.len() {
+                break;
+            }
+        }
+        if queued != 0 {
+            self.sent(queued);
+        }
+        queued
+    }
+
     /// Only at a complete HTTP boundary and with neither ciphertext nor
     /// an outbound flight pending. The same verified Rustls session stays
     /// attached to its original TCP socket until the next request.
@@ -375,15 +400,22 @@ mod tests {
         panic!("handshake did not complete")
     }
 
-    #[test]
-    fn native_https_keeps_nondefault_port_in_tcp_and_host_but_not_in_sni() {
-        use super::super::{FetchProgress, NetworkStack};
+    // Return the number of fetch polls, polls with client data, largest
+    // per-poll batch and total ciphertext received by the local peer.
+    fn native_transfer(post: bool, window: usize) -> (usize, usize, usize, usize) {
+        use super::super::{Endpoint, FetchProgress, NetworkStack};
 
         let mut net = NetworkStack::new();
         net.set_fetch_clock(clock);
         let listener = net.tcp_listen(8443);
         let url = "https://localhost:8443/download";
-        let ticket = net.fetch_start(url, None).unwrap();
+        let ticket = if post {
+            let payload = "X".repeat(orbita_web::POST_LIMIT);
+            let form = orbita_web::Post::new("text/plain", payload).unwrap();
+            net.fetch_post(url, url, None, form).unwrap()
+        } else {
+            net.fetch_start(url, None).unwrap()
+        };
         // Give this test client only the fresh test server's certificate.
         // The request, peer address and socket come from the native fetch API.
         let (mut peer, roots) = server_for("localhost");
@@ -399,12 +431,20 @@ mod tests {
             Client::connect(job.url.host(), Some(clock), roots).unwrap(),
         ));
 
+        let expected = job.request.to_vec();
+        let Endpoint::Tcp(client) = job.endpoint else {
+            panic!("expected local TCP endpoint");
+        };
+        assert!(net.tcp_set_send_limit(client, window));
         net.tcp_pump();
         let id = net.tcp_accept(listener).expect("TCP on the requested port");
         net.tcp_nodelay(id, true);
         let mut request = Vec::new();
         let mut sent = false;
-        for _ in 0..192 {
+        let mut batches = 0;
+        let mut largest = 0;
+        let mut total = 0;
+        for poll in 1..=256 {
             if let FetchProgress::Complete {
                 status,
                 body,
@@ -416,10 +456,16 @@ mod tests {
                 assert_eq!(status, 200);
                 assert_eq!(body, b"file");
                 assert_eq!(final_url, url);
-                return;
+                assert_eq!(request, expected);
+                return (poll, batches, largest, total);
             }
             net.tcp_pump();
             let incoming = net.tcp_take_rx(id);
+            if !incoming.is_empty() {
+                batches += 1;
+                largest = largest.max(incoming.len());
+                total += incoming.len();
+            }
             let mut input = &incoming[..];
             while !input.is_empty() {
                 assert!(peer.read_tls(&mut input).unwrap() > 0);
@@ -431,8 +477,18 @@ mod tests {
                     peer.reader().read_exact(&mut request[pos..]).unwrap();
                 }
             }
-            if !sent && request.ends_with(b"\r\n\r\n") {
-                assert!(request.starts_with(b"GET /download HTTP/1.1\r\nHost: localhost:8443\r\n"));
+            assert!(expected.starts_with(&request));
+            if !sent && request == expected {
+                if post {
+                    assert!(
+                        request.starts_with(b"POST /download HTTP/1.1\r\nHost: localhost:8443\r\n")
+                    );
+                    assert!(request.ends_with(&[b'X'; orbita_web::POST_LIMIT]));
+                } else {
+                    assert!(
+                        request.starts_with(b"GET /download HTTP/1.1\r\nHost: localhost:8443\r\n")
+                    );
+                }
                 assert_eq!(peer.server_name(), Some("localhost"));
                 peer.writer()
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile")
@@ -451,6 +507,32 @@ mod tests {
             net.tcp_pump();
         }
         panic!("native HTTPS exchange did not finish")
+    }
+
+    #[test]
+    fn native_https_keeps_nondefault_port_in_tcp_and_host_but_not_in_sni() {
+        native_transfer(false, 65535);
+    }
+
+    #[test]
+    fn native_tls_poll_cost() {
+        let (polls, batches, largest, total) = native_transfer(true, 65535);
+        std::println!(
+            "post={} polls={polls} batches={batches} largest={largest} ciphertext={total}",
+            orbita_web::POST_LIMIT
+        );
+        assert_eq!(largest, 4 * crate::tcp_flow::MSS);
+        assert!(batches <= 10);
+        assert!(polls <= 16);
+    }
+
+    #[test]
+    fn partial_tcp_window_stops_a_tls_batch_without_losing_plaintext() {
+        for limit in [177, 2 * crate::tcp_flow::MSS + 41] {
+            let (_, _, largest, total) = native_transfer(true, limit);
+            assert_eq!(largest, limit);
+            assert!(total > orbita_web::POST_LIMIT);
+        }
     }
 
     #[test]

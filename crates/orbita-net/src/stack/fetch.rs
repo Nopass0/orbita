@@ -1,5 +1,5 @@
 //! Cooperative HTTP client. Each poll advances at most one DNS response,
-//! a single TCP write and one bounded read. The kernel drives TCP separately.
+//! one bounded write batch and one bounded read. The kernel drives TCP separately.
 #[cfg(test)]
 mod cors_tests;
 mod address_cache;
@@ -466,13 +466,8 @@ impl NetworkStack {
         if let Some(tls) = job.tls.as_mut() {
             return match tls.advance(&job.request, &mut job.decoder)? {
                 secure::Step::Send => {
-                    let n = tls
-                        .pending()
-                        .len()
-                        .min(crate::tcp_flow::MSS)
-                        .min(self.tcp_send_space(id));
-                    if n > 0 && self.tcp_send(id, &tls.pending()[..n]) {
-                        tls.sent(n);
+                    let n = tls.queue(self, id);
+                    if n > 0 {
                         job.sent = job.sent.saturating_add(n);
                         job.expires = self.tcp_now.saturating_add(IDLE_MS);
                     }
