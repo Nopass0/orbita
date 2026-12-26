@@ -1,0 +1,387 @@
+//! Import plans for direct x86-64 console processes. Inspection is pure:
+//! this crate never maps the input or executes instructions. The kernel
+//! separately reserves private pages and uses the plan only in ring 3.
+//! The existing reviewed document and GUI actions keep their own policy.
+
+use super::{Error, Platform, Result, image::Plan, platform::Api};
+use alloc::{borrow::Cow, vec::Vec};
+use object::{
+    pe,
+    read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile64},
+};
+
+mod console;
+mod pie;
+pub use console::{Action, AddressSpace, Console, Host};
+mod stack;
+pub use stack::{STACK_BASE, STACK_SIZE, Stack};
+
+/// Page alignment of all mappings in a console launch.
+pub const PAGE: u64 = 4096;
+/// First eligible low address. Firmware and the AP starter stay inaccessible.
+pub const LOW: u64 = 2 << 20;
+/// Exclusive limit of the private low memory lease.
+pub const END: u64 = 160 << 20;
+/// Separate sparse page table slot for relocatable Win64 programs.
+pub const BASE: u64 = 80 << 39;
+/// Address of the single read-only page of Win64 entry points.
+pub const GATES: u64 = BASE + (8 << 20);
+/// Size of each native API entry.
+pub const STRIDE: u64 = 16;
+
+/// Imported Win64 operations. Numbers are private to the calling process.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WinCall {
+    /// GetStdHandle.
+    Handle,
+    /// WriteFile.
+    Write,
+    /// WriteConsoleA.
+    Console,
+    /// WriteConsoleW.
+    WideConsole,
+    /// GetFileType.
+    Type,
+    /// GetLastError.
+    LastError,
+    /// SetLastError.
+    SetError,
+    /// GetConsoleMode.
+    Mode,
+    /// ExitProcess.
+    Exit,
+}
+
+impl WinCall {
+    fn from_import(api: Api) -> Result<Self> {
+        match api {
+            Api::GetStdHandle => Ok(Self::Handle),
+            Api::WriteFile => Ok(Self::Write),
+            Api::WriteConsoleA => Ok(Self::Console),
+            Api::WriteConsoleW => Ok(Self::WideConsole),
+            Api::GetFileType => Ok(Self::Type),
+            Api::GetLastError => Ok(Self::LastError),
+            Api::SetLastError => Ok(Self::SetError),
+            Api::ConsoleMode => Ok(Self::Mode),
+            Api::ExitProcess => Ok(Self::Exit),
+            _ => Err(Error::Import),
+        }
+    }
+}
+
+/// A range of initialized data followed by zeroes. The memory size is
+/// rounded up to whole pages only after checking adjacent sections.
+pub struct Region<'a> {
+    address: u64,
+    length: u64,
+    data: Cow<'a, [u8]>,
+    rights: u32,
+}
+
+impl Region<'_> {
+    /// First virtual page of this region.
+    pub fn address(&self) -> u64 {
+        self.address
+    }
+    /// Page-rounded length to reserve.
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+    /// Bytes to copy before revoking write access to immutable pages.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+    /// Final protection using the Orbita page-operation bit layout.
+    pub fn rights(&self) -> u32 {
+        self.rights
+    }
+}
+
+/// The result of validating a whole file. No external address, DLL lookup
+/// or file name supplied by the program selects any kernel function.
+pub struct Program<'a> {
+    entry: u64,
+    platform: Platform,
+    regions: Vec<Region<'a>>,
+    imports: Vec<WinCall>,
+    phdr: Option<(u64, u64)>,
+}
+
+impl<'a> Program<'a> {
+    /// Parse Linux x86-64 (fixed or self-relocating) or PE32+ console input.
+    /// Require non-overlapping, independently protectable page ranges.
+    pub fn parse(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.starts_with(b"\x7fELF") && bytes.get(16..18) == Some(&[3, 0]) {
+            return pie::read(bytes);
+        }
+        let plan = Plan::read(bytes)?;
+        if plan.word != 8 {
+            return Err(Error::Architecture);
+        }
+        if plan.dialog() {
+            return Err(Error::WindowRequired);
+        }
+        let win = plan.platform == Platform::Windows;
+        let (original, base, limit) = if win {
+            let image = PeFile64::parse(bytes).map_err(|_| Error::Format)?;
+            let opt = image.nt_headers().optional_header();
+            if !opt
+                .dll_characteristics()
+                .contains(pe::IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE)
+                || image
+                    .nt_headers()
+                    .file_header()
+                    .characteristics
+                    .get(object::LittleEndian)
+                    .contains(pe::IMAGE_FILE_RELOCS_STRIPPED)
+                || opt.subsystem() != pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+            {
+                return Err(Error::Layout);
+            }
+            (opt.image_base(), BASE, GATES)
+        } else {
+            (0, 0, END)
+        };
+        let rebase = |address: u64| {
+            address
+                .checked_sub(original)
+                .and_then(|rva| base.checked_add(rva))
+                .filter(|&p| (if win { BASE } else { LOW }..limit).contains(&p))
+                .ok_or(Error::Layout)
+        };
+        let mut result = Self {
+            entry: rebase(plan.entry)?,
+            platform: plan.platform,
+            regions: Vec::new(),
+            imports: Vec::new(),
+            phdr: None,
+        };
+        // AT_PHDR must be the actual mapped address, including any file offset.
+        let table = if win {
+            None
+        } else {
+            let offset = u64::from_le_bytes(bytes[32..40].try_into().unwrap());
+            let count = u64::from(u16::from_le_bytes(bytes[56..58].try_into().unwrap()));
+            Some((offset, count))
+        };
+        for s in plan.regions {
+            let address = rebase(s.base)?;
+            let length = (s.size as u64).next_multiple_of(PAGE);
+            if address % PAGE != 0 || address + length > limit {
+                return Err(Error::Layout);
+            }
+            if let Some((offset, count)) = table {
+                // Both slices originate from Plan::read in this same input.
+                let start = (s.data.as_ptr() as usize)
+                    .checked_sub(bytes.as_ptr() as usize)
+                    .ok_or(Error::Layout)? as u64;
+                if offset >= start && offset + count * 56 <= start + s.data.len() as u64 {
+                    result.phdr = Some((address + (offset - start), count));
+                }
+            }
+            result.regions.push(Region {
+                address,
+                length,
+                data: Cow::Borrowed(s.data),
+                rights: 1 | (u32::from(s.write) << 1) | (u32::from(s.execute) << 2),
+            });
+        }
+        result.regions.sort_unstable_by_key(|s| s.address);
+        if result
+            .regions
+            .windows(2)
+            .any(|s| s[0].address + s[0].length > s[1].address)
+        {
+            return Err(Error::Layout);
+        }
+        if win {
+            result.relocate(bytes, original)?;
+            for (slot, api) in plan.imports {
+                let call = WinCall::from_import(api)?;
+                let target = GATES + result.imports.len() as u64 * STRIDE;
+                result.patch(rebase(slot)?, |_| Ok(target))?;
+                result.imports.push(call);
+            }
+            if !result.imports.contains(&WinCall::Exit) {
+                return Err(Error::Import);
+            }
+        }
+        Ok(result)
+    }
+
+    fn patch(&mut self, slot: u64, change: impl FnOnce(u64) -> Result<u64>) -> Result<()> {
+        let region = self
+            .regions
+            .iter_mut()
+            .find(|r| {
+                slot >= r.address
+                    && slot + 8 <= r.address + r.data.len() as u64
+                    && r.address != BASE
+            })
+            .ok_or(Error::Layout)?;
+        let offset = (slot - region.address) as usize;
+        let cell = &mut region.data.to_mut()[offset..offset + 8];
+        let value = change(u64::from_le_bytes((*cell).try_into().unwrap()))?;
+        cell.copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
+    fn relocate(&mut self, bytes: &[u8], original: u64) -> Result<()> {
+        let pe = PeFile64::parse(bytes).map_err(|_| Error::Format)?;
+        let size = u64::from(pe.nt_headers().optional_header().size_of_image());
+        let Some(mut blocks) = pe
+            .data_directories()
+            .relocation_blocks(bytes, &pe.section_table())
+            .map_err(|_| Error::Format)?
+        else {
+            return Ok(());
+        };
+        while let Some(block) = blocks.next().map_err(|_| Error::Format)? {
+            for rel in block {
+                if rel.typ == pe::IMAGE_REL_BASED_ABSOLUTE {
+                    continue;
+                }
+                if rel.typ != pe::IMAGE_REL_BASED_DIR64 {
+                    return Err(Error::Layout);
+                }
+                self.patch(BASE + u64::from(rel.virtual_address), |old| {
+                    let rva = old
+                        .checked_sub(original)
+                        .filter(|v| *v < size)
+                        .ok_or(Error::Layout)?;
+                    Ok(BASE + rva)
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The selected ABI. This value comes from the file, never its extension.
+    pub fn platform(&self) -> Platform {
+        self.platform
+    }
+    /// Validated file-backed entry in the new address space.
+    pub fn entry(&self) -> u64 {
+        self.entry
+    }
+    /// All program regions, sorted by virtual address.
+    pub fn regions(&self) -> &[Region<'a>] {
+        &self.regions
+    }
+    /// Trusted API order for filling the per-process entry table.
+    pub fn imports(&self) -> &[WinCall] {
+        &self.imports
+    }
+
+    /// Small, read-only Win64 import thunks. The syscall instruction
+    /// preserves the first argument in R10, as required by the x86-64 ABI.
+    /// No instruction bytes or API numbers are taken from the source file.
+    pub fn gates(&self) -> Vec<u8> {
+        let mut bytes = alloc::vec![0xcc; self.imports.len() * STRIDE as usize];
+        for (index, slot) in bytes.chunks_exact_mut(STRIDE as usize).enumerate() {
+            slot[..4].copy_from_slice(&[0x4c, 0x8b, 0xd1, 0xb8]); // mov r10,rcx; mov eax,imm32
+            slot[4..8].copy_from_slice(&(index as u32).to_le_bytes());
+            slot[8..11].copy_from_slice(&[0x0f, 0x05, 0xc3]); // syscall; ret
+        }
+        bytes
+    }
+
+    /// Initial Linux argument vectors and auxiliary values or a Win64
+    /// start stack with 32 bytes of caller-provided home space.
+    pub fn stack(
+        &self,
+        arguments: &[u8],
+        environment: &[u8],
+        uid: u32,
+        gid: u32,
+        random: Option<[u8; 16]>,
+    ) -> Result<Stack> {
+        if self.platform == Platform::Windows {
+            return Ok(Stack::windows());
+        }
+        Stack::linux(self, arguments, environment, uid, gid, random)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const LINUX: &[u8] = include_bytes!("../tests/examples/hello.elf");
+    const WINDOWS: &[u8] = include_bytes!("../tests/examples/hello.exe");
+
+    #[test]
+    fn gnu_program_maps_original_code_and_aligned_process_stack() {
+        let p = Program::parse(LINUX).unwrap();
+        assert_eq!((p.platform(), p.entry()), (Platform::Linux, 0x401000));
+        assert_eq!(p.regions().len(), 3);
+        assert!(p.imports().is_empty());
+        assert_eq!(p.regions()[1].rights(), 5);
+        assert_eq!(p.regions()[1].data(), &LINUX[4096..4096 + 0x58]);
+        let s = p
+            .stack(b"./file\0one two\0\0", b"USER=x\0", 17, 19, Some([3; 16]))
+            .unwrap();
+        let sp = s.pointer();
+        assert_eq!(sp % 16, 0);
+        let word = |i: usize| u64::from_le_bytes(s.data()[i * 8..i * 8 + 8].try_into().unwrap());
+        let open = |n: u64| &s.data()[(n - sp) as usize..];
+        assert_eq!(word(0), 3);
+        assert!(open(word(1)).starts_with(b"./file\0"));
+        assert!(open(word(2)).starts_with(b"one two\0"));
+        assert_eq!(open(word(3))[0], 0);
+        assert_eq!(word(4), 0);
+        assert!(open(word(5)).starts_with(b"USER=x\0"));
+        assert_eq!(word(6), 0);
+        assert_eq!((word(7), word(8)), (3, 0x400040));
+        assert!(s.data().ends_with(&[3; 16]));
+        assert!(p.stack(b"", b"", 0, 0, None).is_err());
+        assert!(p.stack(b"a\0", b"bad", 0, 0, None).is_err());
+    }
+
+    #[test]
+    fn win64_import_slots_point_only_at_process_local_gates() {
+        let p = Program::parse(WINDOWS).unwrap();
+        assert_eq!(p.entry(), BASE + 4096);
+        assert_eq!(p.platform(), Platform::Windows);
+        assert_eq!(
+            p.imports(),
+            [WinCall::Exit, WinCall::Handle, WinCall::Write]
+        );
+        let gates = p.gates();
+        assert_eq!(gates.len(), 48);
+        for (i, slot) in gates.chunks_exact(16).enumerate() {
+            assert_eq!(u32::from_le_bytes(slot[4..8].try_into().unwrap()), i as u32);
+            assert_eq!(slot[8..11], [0x0f, 0x05, 0xc3]);
+        }
+        assert_eq!(p.regions()[1].data(), &WINDOWS[0x400..0x486]);
+        for (i, word) in p.regions()[2].data()[0x78..0x90]
+            .chunks_exact(8)
+            .enumerate()
+        {
+            assert_eq!(
+                u64::from_le_bytes(word.try_into().unwrap()),
+                GATES + STRIDE * i as u64
+            );
+        }
+        let s = p.stack(b"demo.exe\0", b"", 0, 0, None).unwrap();
+        assert_eq!((s.pointer() % 16, s.data().len()), (8, 40));
+    }
+
+    #[test]
+    fn rejects_non_console_or_other_architecture_before_mapping() {
+        for input in [
+            &include_bytes!("../tests/examples/hello32.exe")[..],
+            &include_bytes!("../tests/examples/window.exe")[..],
+            &include_bytes!("../tests/examples/reader.exe")[..],
+        ] {
+            assert!(Program::parse(input).is_err());
+        }
+        let mut linux = LINUX.to_vec();
+        linux[16] = 3;
+        assert!(matches!(Program::parse(&linux), Err(Error::Dynamic)));
+        for offset in [0u64, END, 0x10000000, u64::MAX] {
+            let mut linux = LINUX.to_vec();
+            linux[80..88].copy_from_slice(&offset.to_le_bytes());
+            assert!(Program::parse(&linux).is_err());
+        }
+    }
+}

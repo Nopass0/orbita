@@ -1,0 +1,533 @@
+//! Register-level services for a single foreground console process. There
+//! are no implicit file handles, network access or inherited privileges.
+use super::{GATES, Platform, Program, STACK_BASE, STACK_SIZE, STRIDE, WinCall};
+use alloc::{string::String, vec::Vec};
+
+const OUTPUT_LIMIT: usize = 1 << 20;
+const STDOUT: u64 = 0x104;
+const STDERR: u64 = 0x108;
+const BAD_FD: u64 = -9i64 as u64;
+const FAULT: u64 = -14i64 as u64;
+const INVALID: u64 = -22i64 as u64;
+const NOSYS: u64 = -38i64 as u64;
+
+/// Services implemented by the current process's kernel. A caller must
+/// validate the supplied address independently on every memory operation.
+pub trait Host {
+    /// Borrow bytes from this suspended process, never kernel memory.
+    fn read(&self, address: u64, length: usize) -> Option<&[u8]>;
+    /// Write to a checked mutable mapping. A failed operation changes nothing.
+    fn write(&mut self, address: u64, bytes: &[u8]) -> bool;
+    /// Monotonic nanoseconds since the clock origin.
+    fn nanos(&self) -> u64;
+    /// UTC seconds from a valid RTC.
+    fn unix(&self) -> Option<u64>;
+    /// Obtain random data from the operating system.
+    fn random(&mut self, bytes: &mut [u8]) -> bool;
+}
+
+/// Result returned to the kernel trap handler.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Action {
+    /// Return the supplied value in RAX, preserving other syscall registers.
+    Resume(u64),
+    /// Stop the process without returning to user code.
+    Exit(i32),
+}
+
+/// A checked memory map that outlives the source executable. Page permissions
+/// and virtual addresses remain fixed during a console session.
+pub struct AddressSpace(Vec<(u64, u64, bool)>);
+impl AddressSpace {
+    /// Is the entire byte range mapped with the requested access? No
+    /// syscall is allowed to write through the code or import table.
+    pub fn allows(&self, address: u64, len: usize, write: bool) -> bool {
+        let Some(end) = address.checked_add(len as u64) else {
+            return false;
+        };
+        let mut next = address;
+        for &(lo, hi, writable) in &self.0 {
+            if next >= hi {
+                continue;
+            }
+            if next < lo || write && !writable {
+                return false;
+            }
+            if end <= hi {
+                return true;
+            }
+            next = hi;
+        }
+        false
+    }
+}
+
+impl Program<'_> {
+    /// Access ranges for the kernel, derived solely from validated mappings.
+    pub fn address_space(&self) -> AddressSpace {
+        let mut areas: Vec<_> = self
+            .regions
+            .iter()
+            .map(|r| (r.address, r.address + r.length, r.rights & 2 != 0))
+            .collect();
+        areas.push((STACK_BASE, STACK_BASE + STACK_SIZE, true));
+        areas.sort_unstable_by_key(|r| r.0);
+        AddressSpace(areas)
+    }
+}
+
+/// Captured standard streams and OS-visible identity for exactly one launch.
+pub struct Console {
+    platform: Platform,
+    imports: Vec<WinCall>,
+    pid: u32,
+    uid: u32,
+    gid: u32,
+    output: Vec<u8>,
+    errors: Vec<u8>,
+    last_error: u32,
+}
+
+impl Console {
+    /// Bind identity and imports before the first instruction.
+    pub fn new(image: &Program<'_>, pid: u32, uid: u32, gid: u32) -> Self {
+        Self {
+            platform: image.platform,
+            imports: image.imports.clone(),
+            pid,
+            uid,
+            gid,
+            output: Vec::new(),
+            errors: Vec::new(),
+            last_error: 0,
+        }
+    }
+
+    /// Take separate byte streams. Decoding after exit keeps UTF-8 working
+    /// across writes and avoids inserting artificial newlines.
+    pub fn into_streams(self) -> (Vec<u8>, Vec<u8>) {
+        (self.output, self.errors)
+    }
+
+    fn append(&mut self, stderr: bool, data: &[u8]) -> bool {
+        if data.len() > OUTPUT_LIMIT - self.output.len() - self.errors.len() {
+            return false;
+        }
+        let out = if stderr {
+            &mut self.errors
+        } else {
+            &mut self.output
+        };
+        if out.try_reserve(data.len()).is_err() {
+            return false;
+        }
+        out.extend_from_slice(data);
+        true
+    }
+
+    fn write(&mut self, host: &impl Host, fd: u64, address: u64, len: u64) -> u64 {
+        if !matches!(fd, 1 | 2) {
+            return BAD_FD;
+        }
+        if len == 0 {
+            return 0;
+        }
+        let length =
+            len.min((OUTPUT_LIMIT - self.output.len() - self.errors.len()) as u64) as usize;
+        if length == 0 {
+            return -28i64 as u64;
+        }
+        let Some(bytes) = host.read(address, length) else {
+            return FAULT;
+        };
+        if !self.append(fd == 2, bytes) {
+            return -12i64 as u64;
+        }
+        length as u64
+    }
+
+    fn writev(&mut self, host: &impl Host, fd: u64, address: u64, count: u64) -> u64 {
+        if !matches!(fd, 1 | 2) {
+            return BAD_FD;
+        }
+        if count > 1024 {
+            return INVALID;
+        }
+        if count == 0 {
+            return 0;
+        }
+        let Some(table) = host.read(address, count as usize * 16) else {
+            return FAULT;
+        };
+        let mut written = 0;
+        for row in table.chunks_exact(16) {
+            let at = u64::from_le_bytes(row[..8].try_into().unwrap());
+            let len = u64::from_le_bytes(row[8..].try_into().unwrap());
+            let n = self.write(host, fd, at, len);
+            if (n as i64) < 0 {
+                return if written == 0 { n } else { written };
+            }
+            written += n;
+            if n != len {
+                break;
+            }
+        }
+        written
+    }
+
+    /// Dispatch Linux x86-64 register arguments. Unrecognized calls return
+    /// ENOSYS and can never fall through to an Orbita SDK operation.
+    pub fn linux(&mut self, host: &mut impl Host, nr: u64, [a, b, c, _, _, _]: [u64; 6]) -> Action {
+        if self.platform != Platform::Linux {
+            return Action::Exit(126);
+        }
+        let result = match nr {
+            0 if a == 0 => 0, // No redirected input in a foreground console launch.
+            0 => BAD_FD,
+            1 => self.write(host, a, b, c),
+            20 => self.writev(host, a, b, c),
+            39 | 186 => self.pid as u64,
+            60 | 231 => return Action::Exit((a & 255) as i32),
+            63 => {
+                let mut out = [0; 390];
+                for (field, word) in out.chunks_exact_mut(65).zip([
+                    "Linux",
+                    "orbita",
+                    "6.1.0-orbita",
+                    "#1 Orbita native ABI",
+                    "x86_64",
+                    "(none)",
+                ]) {
+                    field[..word.len()].copy_from_slice(word.as_bytes());
+                }
+                if host.write(a, &out) { 0 } else { FAULT }
+            }
+            102 | 107 => self.uid as u64,
+            104 | 108 => self.gid as u64,
+            201 => {
+                let Some(seconds) = host.unix() else {
+                    return Action::Resume(-5i64 as u64);
+                };
+                if a == 0 || host.write(a, &seconds.to_le_bytes()) {
+                    seconds
+                } else {
+                    FAULT
+                }
+            }
+            228 | 229 => {
+                let (sec, nanos) = match (nr, a) {
+                    (229, 0 | 5) => (1, 0),
+                    (229, 1 | 4 | 6 | 7) => (0, 1),
+                    (228, 0 | 5) => {
+                        let Some(seconds) = host.unix() else {
+                            return Action::Resume(-5i64 as u64);
+                        };
+                        (seconds, 0)
+                    }
+                    (228, 1 | 4 | 6 | 7) => {
+                        let ns = host.nanos();
+                        (ns / 1_000_000_000, ns % 1_000_000_000)
+                    }
+                    _ => return Action::Resume(INVALID),
+                };
+                let mut bytes = [0; 16];
+                bytes[..8].copy_from_slice(&sec.to_le_bytes());
+                bytes[8..].copy_from_slice(&nanos.to_le_bytes());
+                if (b == 0 && nr == 229) || host.write(b, &bytes) {
+                    0
+                } else {
+                    FAULT
+                }
+            }
+            318 if c & !7 == 0 && c & 6 != 6 => {
+                let mut bytes = [0; 256];
+                let len = b.min(bytes.len() as u64) as usize;
+                if len == 0 {
+                    0
+                } else if !host.random(&mut bytes[..len]) {
+                    -11i64 as u64
+                } else if host.write(a, &bytes[..len]) {
+                    len as u64
+                } else {
+                    FAULT
+                }
+            }
+            318 => INVALID,
+            _ => NOSYS,
+        };
+        Action::Resume(result)
+    }
+
+    fn error(&mut self, number: u32) -> Action {
+        self.last_error = number;
+        Action::Resume(0)
+    }
+
+    /// Dispatch only an import selected by a validated PE32+ IAT. The fifth
+    /// Win64 argument is above the return address and four home slots.
+    pub fn windows(
+        &mut self,
+        host: &mut impl Host,
+        index: u64,
+        rip: u64,
+        rsp: u64,
+        [a, b, c, d]: [u64; 4],
+    ) -> Action {
+        let Some(&call) = self.imports.get(index as usize) else {
+            return Action::Exit(126);
+        };
+        if self.platform != Platform::Windows || rip != GATES + STRIDE * index + 10 {
+            return Action::Exit(126);
+        }
+        let value = match call {
+            WinCall::Exit => return Action::Exit(a as i32),
+            WinCall::LastError => self.last_error as u64,
+            WinCall::SetError => {
+                self.last_error = a as u32;
+                0
+            }
+            WinCall::Handle => match a as i32 {
+                -11 => STDOUT,
+                -12 => STDERR,
+                _ => {
+                    self.last_error = 6;
+                    u64::MAX
+                }
+            },
+            _ if !matches!(a, STDOUT | STDERR) => return self.error(6),
+            WinCall::Type => 2, // FILE_TYPE_CHAR
+            WinCall::Mode => {
+                if !host.write(b, &3u32.to_le_bytes()) {
+                    return self.error(998);
+                }
+                1
+            }
+            WinCall::Write | WinCall::Console | WinCall::WideConsole => {
+                let Some(fifth) = rsp.checked_add(40).and_then(|p| host.read(p, 8)) else {
+                    return self.error(998);
+                };
+                if fifth != [0; 8] || (d == 0 && call == WinCall::Write) {
+                    return self.error(87);
+                }
+                let count = c as u32 as usize;
+                let width = if call == WinCall::WideConsole { 2 } else { 1 };
+                if count > OUTPUT_LIMIT / width {
+                    return self.error(8);
+                }
+                let bytes = if count == 0 {
+                    &[][..]
+                } else {
+                    let Some(buf) = host.read(b, count * width) else {
+                        return self.error(998);
+                    };
+                    buf
+                };
+                let utf8;
+                let data = if width == 2 {
+                    let words = bytes
+                        .chunks_exact(2)
+                        .map(|p| u16::from_le_bytes([p[0], p[1]]));
+                    utf8 = char::decode_utf16(words)
+                        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        .collect::<String>();
+                    utf8.as_bytes()
+                } else {
+                    bytes
+                };
+                let old = if a == STDERR {
+                    self.errors.len()
+                } else {
+                    self.output.len()
+                };
+                if !self.append(a == STDERR, data) {
+                    return self.error(8);
+                }
+                if d != 0 && !host.write(d, &(count as u32).to_le_bytes()) {
+                    if a == STDERR {
+                        self.errors.truncate(old);
+                    } else {
+                        self.output.truncate(old);
+                    }
+                    return self.error(998);
+                }
+                1
+            }
+        };
+        Action::Resume(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    struct Memory([u8; 1024]);
+    impl Host for Memory {
+        fn read(&self, address: u64, length: usize) -> Option<&[u8]> {
+            self.0.get(address as usize..)?.get(..length)
+        }
+        fn write(&mut self, address: u64, bytes: &[u8]) -> bool {
+            let Some(dest) = self
+                .0
+                .get_mut(address as usize..)
+                .and_then(|b| b.get_mut(..bytes.len()))
+            else {
+                return false;
+            };
+            dest.copy_from_slice(bytes);
+            true
+        }
+        fn nanos(&self) -> u64 {
+            2_000_000_003
+        }
+        fn unix(&self) -> Option<u64> {
+            Some(54321)
+        }
+        fn random(&mut self, bytes: &mut [u8]) -> bool {
+            bytes.fill(5);
+            true
+        }
+    }
+
+    fn linux() -> Console {
+        let p = Program::parse(include_bytes!("../../tests/examples/hello.elf")).unwrap();
+        Console::new(&p, 42, 1000, 1001)
+    }
+    fn windows() -> Console {
+        let p = Program::parse(include_bytes!("../../tests/examples/hello.exe")).unwrap();
+        Console::new(&p, 43, 1000, 1001)
+    }
+
+    #[test]
+    fn address_checks_cross_boundaries_but_never_holes_or_overflow() {
+        let map = AddressSpace(vec![(10, 20, true), (20, 30, false), (31, 40, true)]);
+        assert!(map.allows(10, 20, false));
+        assert!(map.allows(10, 10, true));
+        assert!(!map.allows(10, 11, true));
+        assert!(!map.allows(9, 2, false));
+        assert!(!map.allows(19, 13, false));
+        assert!(!map.allows(31, usize::MAX, false));
+        let p = Program::parse(include_bytes!("../../tests/examples/hello.elf")).unwrap();
+        let actual = p.address_space();
+        assert!(actual.allows(p.entry(), 1, false));
+        assert!(!actual.allows(p.entry(), 1, true));
+        assert!(!actual.allows(GATES, 1, false));
+        assert!(actual.allows(STACK_BASE, STACK_SIZE as usize, true));
+        assert!(!actual.allows(STACK_BASE + STACK_SIZE, 1, true));
+    }
+
+    #[test]
+    fn linux_process_preserves_streams_across_partial_vectors_and_errors() {
+        let mut c = linux();
+        let mut h = Memory([0; 1024]);
+        h.write(80, b"abc");
+        for (i, n) in [80u64, 2, 82, 1, 1024, 2].iter().enumerate() {
+            h.write(8 * i as u64, &n.to_le_bytes());
+        }
+        assert_eq!(c.linux(&mut h, 20, [1, 0, 3, 0, 0, 0]), Action::Resume(3));
+        assert_eq!(c.linux(&mut h, 1, [2, 82, 1, 0, 0, 0]), Action::Resume(1));
+        assert_eq!(
+            c.linux(&mut h, 1, [3, 82, 1, 0, 0, 0]),
+            Action::Resume(BAD_FD)
+        );
+        assert_eq!(
+            c.linux(&mut h, 1, [1, u64::MAX, 1, 0, 0, 0]),
+            Action::Resume(FAULT)
+        );
+        assert_eq!(c.linux(&mut h, 231, [0x117; 6]), Action::Exit(23));
+        assert_eq!(c.into_streams(), (b"abc".to_vec(), b"c".to_vec()));
+    }
+
+    #[test]
+    fn linux_identity_times_random_and_unknown_calls_use_only_their_abi() {
+        let mut c = linux();
+        let mut h = Memory([0; 1024]);
+        for (nr, expected) in [
+            (39, 42),
+            (186, 42),
+            (102, 1000),
+            (108, 1001),
+            (201, 54321),
+            (999, NOSYS),
+        ] {
+            assert_eq!(c.linux(&mut h, nr, [0; 6]), Action::Resume(expected));
+        }
+        assert_eq!(c.linux(&mut h, 228, [1, 16, 0, 0, 0, 0]), Action::Resume(0));
+        assert_eq!(h.read(16, 8).unwrap(), 2u64.to_le_bytes());
+        assert_eq!(h.read(24, 8).unwrap(), 3u64.to_le_bytes());
+        assert_eq!(
+            c.linux(&mut h, 318, [32, 512, 0, 0, 0, 0]),
+            Action::Resume(256)
+        );
+        assert_eq!(h.read(32, 256).unwrap(), [5; 256]);
+        assert_eq!(c.linux(&mut h, 318, [32, 2, 4, 0, 0, 0]), Action::Resume(2));
+        assert_eq!(
+            c.linux(&mut h, 318, [32, 2, 6, 0, 0, 0]),
+            Action::Resume(INVALID)
+        );
+        assert_eq!(c.linux(&mut h, 63, [1020; 6]), Action::Resume(FAULT));
+        assert_eq!(c.linux(&mut h, 63, [16; 6]), Action::Resume(0));
+        assert_eq!(h.read(16, 6).unwrap(), b"Linux\0");
+    }
+
+    #[test]
+    fn win64_import_sites_are_bound_to_this_process_and_reject_invalid_outputs() {
+        let mut c = windows();
+        let mut h = Memory([0; 1024]);
+        h.write(128, b"hello");
+        assert_eq!(c.linux(&mut h, 60, [0; 6]), Action::Exit(126));
+        assert_eq!(
+            c.windows(&mut h, 1, GATES + 10, 0, [0; 4]),
+            Action::Exit(126)
+        );
+        assert_eq!(
+            c.windows(&mut h, 3, GATES + 58, 0, [0; 4]),
+            Action::Exit(126)
+        );
+        assert_eq!(
+            c.windows(&mut h, 1, GATES + 26, 0, [(-11i64) as u64, 0, 0, 0]),
+            Action::Resume(STDOUT)
+        );
+        assert_eq!(
+            c.windows(&mut h, 2, GATES + 42, 0, [STDOUT, 128, 5, 1021]),
+            Action::Resume(0)
+        );
+        assert_eq!(
+            c.windows(&mut h, 2, GATES + 42, 0, [STDOUT, 128, 5, 80]),
+            Action::Resume(1)
+        );
+        assert_eq!(h.read(80, 4).unwrap(), 5u32.to_le_bytes());
+        assert_eq!(
+            c.windows(&mut h, 0, GATES + 10, 0, [27, 0, 0, 0]),
+            Action::Exit(27)
+        );
+        assert_eq!(c.into_streams(), (b"hello".to_vec(), vec![]));
+    }
+
+    #[test]
+    fn win64_wide_console_counts_utf16_units_and_detects_overlapped_io() {
+        let mut c = windows();
+        c.imports = vec![WinCall::WideConsole, WinCall::LastError];
+        let mut h = Memory([0; 1024]);
+        let text = "Я🌍";
+        let buf: Vec<_> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        h.write(128, &buf);
+        h.write(40, &[1]);
+        assert_eq!(
+            c.windows(&mut h, 0, GATES + 10, 0, [STDERR, 128, 3, 80]),
+            Action::Resume(0)
+        );
+        assert_eq!(
+            c.windows(&mut h, 1, GATES + 26, 0, [0; 4]),
+            Action::Resume(87)
+        );
+        h.write(40, &[0]);
+        assert_eq!(
+            c.windows(&mut h, 0, GATES + 10, 0, [STDERR, 128, 3, 80]),
+            Action::Resume(1)
+        );
+        assert_eq!(h.read(80, 4).unwrap(), 3u32.to_le_bytes());
+        assert_eq!(c.into_streams(), (vec![], text.as_bytes().to_vec()));
+    }
+}

@@ -1,7 +1,6 @@
-//! Isolated console and Win32 dialog compatibility profiles. Target machine code is
-//! data for an interpreter, never a native call target or host mapping.
-//! Programs may emit a text transcript and, with explicit GUI consent,
-//! suspend for bounded interaction inside the review window.
+//! Console and Win32 dialog inspection. Reviewed tasks use the bounded
+//! interpreter. The separate [native] API supplies validated, non-executing
+//! import plans to the kernel for direct ring-3 console launches.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
@@ -10,6 +9,7 @@ mod cpu;
 mod dialog;
 pub use dialog::{DialogAnswer, DialogIcon, Message};
 mod image;
+pub mod native;
 mod memory;
 mod platform;
 mod shortcut;
@@ -159,7 +159,7 @@ pub enum Error {
     Format,
     /// Only 64-bit little-endian x86-64 is supported.
     Architecture,
-    /// Linux dynamic linking, PIE or TLS not supported.
+    /// Linux layout requires a runtime outside the selected execution path.
     Dynamic,
     /// Windows DLL, .NET or an unavailable subsystem.
     Subsystem,
