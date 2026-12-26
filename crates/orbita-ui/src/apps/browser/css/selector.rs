@@ -1,5 +1,7 @@
 //! Right-to-left selectors indexed by their last compound. An invalid pseudo
 //! or combinator discards its selector, never broadens it to match all nodes.
+mod relative;
+
 use super::{
     Viewport,
     syntax::{boundary, split, unquote},
@@ -10,6 +12,9 @@ use alloc::{boxed::Box, format, string::String, vec::Vec};
 const MAX_PARTS: usize = 16;
 const MAX_TESTS: usize = 18;
 const MATCH_STEPS: usize = 96;
+const HOVER: u8 = 1;
+const ACTIVE: u8 = 2;
+const FOCUS: u8 = 4;
 
 #[derive(Clone, Copy)]
 enum Relation {
@@ -45,6 +50,7 @@ enum Test {
     FocusWithin,
     Nth(i32, i32),
     Group(Vec<Compound>, bool),
+    Has(Vec<Selector>),
 }
 
 pub(super) struct Selector {
@@ -59,7 +65,8 @@ pub(super) struct Selector {
 struct Compound {
     tests: Vec<Test>,
     specificity: u32,
-    dynamic: bool,
+    dynamic: u8,
+    relative: u8,
 }
 
 fn named(s: &mut &str) -> Option<String> {
@@ -152,13 +159,14 @@ fn nth(value: &str) -> Option<Test> {
 }
 
 impl Compound {
-    fn parse(mut s: &str, depth: usize) -> Option<Self> {
+    fn parse(mut s: &str, depth: usize, allow_has: bool) -> Option<Self> {
         if depth > 3 || s.is_empty() {
             return None;
         }
         let mut tests = Vec::new();
         let mut specificity = 0;
-        let mut dynamic = false;
+        let mut dynamic = 0;
+        let mut relative = 0;
         if let Some(next) = s.strip_prefix('*') {
             s = next;
         } else if !s.starts_with(['#', '.', '[', ':']) {
@@ -192,15 +200,15 @@ impl Compound {
                         "disabled" => Test::Disabled,
                         "checked" => Test::Checked,
                         "hover" => {
-                            dynamic = true;
+                            dynamic |= HOVER;
                             Test::Hover
                         }
                         "active" => {
-                            dynamic = true;
+                            dynamic |= ACTIVE;
                             Test::Active
                         }
                         key @ ("focus" | "focus-visible" | "focus-within") => {
-                            dynamic = true;
+                            dynamic |= FOCUS;
                             match key {
                                 "focus-visible" => Test::FocusVisible,
                                 "focus-within" => Test::FocusWithin,
@@ -211,6 +219,16 @@ impl Compound {
                             s = s.strip_prefix('(')?;
                             nth(balanced(&mut s, b')')?)?
                         }
+                        "has" if allow_has => {
+                            s = s.strip_prefix('(')?;
+                            let (branches, weight, changes) =
+                                relative::parse(balanced(&mut s, b')')?, depth + 1)?;
+                            specificity -= 1 << 10;
+                            specificity += weight;
+                            dynamic |= changes;
+                            relative |= changes;
+                            Test::Has(branches)
+                        }
                         "where" | "is" | "not" => {
                             s = s.strip_prefix('(')?;
                             let values = balanced(&mut s, b')')?;
@@ -220,7 +238,8 @@ impl Compound {
                                 if options.len() == MAX_TESTS {
                                     return None;
                                 }
-                                let part = Self::parse(item, depth + 1)?;
+                                let part = Self::parse(item, depth + 1, allow_has)?;
+                                relative |= part.relative;
                                 dynamic |= part.dynamic;
                                 max = max.max(part.specificity);
                                 options.push(part);
@@ -245,10 +264,16 @@ impl Compound {
             tests,
             specificity,
             dynamic,
+            relative,
         })
     }
 
     fn matches(&self, t: &Tree, i: usize, view: Viewport) -> bool {
+        let mut work = relative::Work::new();
+        self.test(t, i, view, &mut work) && !work.exhausted()
+    }
+
+    fn test(&self, t: &Tree, i: usize, view: Viewport, work: &mut relative::Work) -> bool {
         let n = &t.nodes[i];
         let within = |target: Option<usize>| target.is_some_and(|v| (i..n.end).contains(&v));
         self.tests.iter().all(|test| match test {
@@ -323,14 +348,19 @@ impl Compound {
                 }
             }
             Test::Group(options, negative) => {
-                options.iter().any(|q| q.matches(t, i, view)) != *negative
+                options.iter().any(|q| q.test(t, i, view, work)) != *negative
             }
+            Test::Has(branches) => relative::matches(branches, t, i, view, work),
         })
     }
 }
 
 impl Selector {
     pub fn parse(s: &str) -> Option<Self> {
+        Self::parse_at(s, 0, true)
+    }
+
+    fn parse_at(s: &str, depth: usize, allow_has: bool) -> Option<Self> {
         if s.len() > 512 {
             return None;
         }
@@ -370,9 +400,9 @@ impl Selector {
         let mut host = false;
         let slot_prefix;
         let slotted = if let Some((prefix, raw)) = target.rsplit_once("::slotted(") {
-            let qualifier = Compound::parse(raw.strip_suffix(')')?.trim(), 0)?;
+            let qualifier = Compound::parse(raw.strip_suffix(')')?.trim(), depth, allow_has)?;
             specificity += 1 + qualifier.specificity;
-            dynamic |= qualifier.dynamic;
+            dynamic |= qualifier.dynamic != 0;
             target = if prefix.is_empty()
                 || prefix.ends_with(char::is_whitespace)
                 || prefix.ends_with(['>', '+', '~'])
@@ -403,7 +433,7 @@ impl Selector {
                 host = true;
                 specificity += 1 << 10;
                 if rest.is_empty() {
-                    Compound::parse("*", 0)?
+                    Compound::parse("*", depth, allow_has)?
                 } else if let Some(mut argument) = rest.strip_prefix('(') {
                     let filter = balanced(&mut argument, b')')?.trim();
                     if filter.is_empty()
@@ -411,17 +441,17 @@ impl Selector {
                     {
                         return None;
                     }
-                    Compound::parse(&format!("{filter}{argument}"), 0)?
+                    Compound::parse(&format!("{filter}{argument}"), depth, allow_has)?
                 } else if rest.starts_with(['.', '#', '[', ':']) {
-                    Compound::parse(rest, 0)?
+                    Compound::parse(rest, depth, allow_has)?
                 } else {
                     return None;
                 }
             } else {
-                Compound::parse(token, 0)?
+                Compound::parse(token, depth, allow_has)?
             };
             specificity += part.specificity;
-            dynamic |= part.dynamic;
+            dynamic |= part.dynamic != 0;
             parts.push((part, relation));
             remaining = remaining[end..].trim_start();
             let Some(&ch) = remaining.as_bytes().first() else {
@@ -453,7 +483,7 @@ impl Selector {
     pub fn path_only(&self) -> bool {
         fn plain(c: &Compound) -> bool {
             c.tests.iter().all(|test| match test {
-                Test::Nth(..) => false,
+                Test::Nth(..) | Test::Has(..) => false,
                 // URLs commonly differ on every repeated card. Recheck the
                 // selector instead of keying the entire subtree on the URL.
                 Test::Attr { name, op, .. }
@@ -523,7 +553,7 @@ impl Selector {
     /// :host can test the host at its outer edge, and only ::slotted()
     /// can target a projected node from inside.
     pub fn scoped(&self, t: &Tree, i: usize, view: Viewport, scope: u16) -> bool {
-        let mut steps = MATCH_STEPS;
+        let mut steps = relative::Work::new();
         let anchor = if let Some(filter) = &self.slotted {
             let n = &t.nodes[i];
             if !n.assigned
@@ -538,6 +568,7 @@ impl Selector {
             i
         };
         self.ancestor(t, anchor, self.parts.len() - 1, view, scope, &mut steps)
+            && !steps.exhausted()
     }
 
     fn ancestor(
@@ -547,7 +578,7 @@ impl Selector {
         part: usize,
         view: Viewport,
         scope: u16,
-        steps: &mut usize,
+        steps: &mut relative::Work,
     ) -> bool {
         if part == 0 && self.host {
             if scope == 0 || usize::from(scope) != i {
@@ -556,12 +587,12 @@ impl Selector {
         } else if t.nodes[i].scope != scope {
             return false;
         }
-        if *steps == 0 {
+        if steps.ancestors == 0 || steps.exhausted() {
             return false;
         }
-        *steps -= 1;
+        steps.ancestors -= 1;
         let (compound, relation) = &self.parts[part];
-        if !compound.matches(t, i, view) {
+        if !compound.test(t, i, view, steps) {
             return false;
         }
         if part == 0 {
@@ -608,8 +639,11 @@ impl super::Sheet {
         old: Viewport,
         next: Viewport,
     ) -> bool {
-        let state = |v: Viewport| (v.hover, v.active, v.focus, v.focus_visible);
-        if !self.dynamic || state(old) == state(next) {
+        let changes = (u8::from(old.hover != next.hover) * HOVER)
+            | (u8::from(old.active != next.active) * ACTIVE)
+            | (u8::from((old.focus, old.focus_visible) != (next.focus, next.focus_visible))
+                * FOCUS);
+        if !self.dynamic || changes == 0 {
             return false;
         }
 
@@ -661,8 +695,13 @@ impl super::Sheet {
                 .iter()
                 .map(|(part, _)| part)
                 .chain(selector.slotted.as_deref());
-            for (index, part) in compounds.enumerate().filter(|(_, c)| c.dynamic) {
-                if count > remaining {
+            for (index, part) in compounds
+                .enumerate()
+                .filter(|(_, c)| c.dynamic & changes != 0)
+            {
+                // A relative selector may change a sibling of an ancestor,
+                // e.g. label:has(+ input:focus) after a keyboard traversal.
+                if part.relative & changes != 0 || count > remaining {
                     return true;
                 }
                 remaining -= count;
