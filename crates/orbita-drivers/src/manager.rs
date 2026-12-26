@@ -155,11 +155,17 @@ fn identify(vendor: u16, device: u16) -> &'static str {
         (0x1234, 0x1111) => "qemu std vga",
         (0x1B36, 0x0100) => "qxl virtual gpu",
         (0x1AF4, 0x1050) => "virtio-gpu modern",
+        (0x8086, 0x100C) => "intel e1000 nic (82544gc)",
         (0x8086, 0x100E) => "intel e1000 nic",
         (0x8086, 0x100F) => "intel e1000 nic (82545em)",
+        (0x8086, 0x10D3) => "intel e1000e nic (82574l)",
+        (0x8086, 0x10C9) => "intel igb nic (82576)",
+        (0x8086, 0x10CA) => "intel 82576 virtual function",
         (0x1AF4, 0x1000) => "virtio-net legacy",
         (0x1AF4, 0x1041) => "virtio-net modern",
         (0x10EC, 0x8139) => "realtek rtl8139 nic",
+        (0x10EC, 0x8168) => "realtek rtl8111/rtl8168 nic",
+        (0x10EC, 0x8169) => "realtek rtl8169 nic",
         (0x1022, 0x2000) => "amd pcnet32 nic",
         (0x8086, 0x2922) => "intel ahci sata",
         (0x8086, 0x7010) => "intel ide piix",
@@ -209,6 +215,25 @@ mod tests {
         mgr.observe_pci(obs(0, 5, 0x8086, 0x2415, 0x04));
         assert_eq!(mgr.count(SystemDeviceKind::Audio), 1);
         assert!(mgr.report_lines().join("\n").contains("intel 82801aa ac97"));
+    }
+
+    #[test]
+    fn ethernet_inventory_distinguishes_supported_controller_ids_and_virtual_functions() {
+        let mut mgr = DeviceManager::new();
+        for (slot, (vendor, device, expected)) in [
+            (0x8086, 0x100C, "82544gc"),
+            (0x8086, 0x10D3, "82574l"),
+            (0x8086, 0x10C9, "igb nic (82576)"),
+            (0x8086, 0x10CA, "82576 virtual function"),
+            (0x10EC, 0x8168, "rtl8111/rtl8168"),
+            (0x10EC, 0x8169, "rtl8169"),
+            (0x10EC, 0x10C9, "unknown"),
+            (0x8086, 0x8168, "unknown"),
+        ].into_iter().enumerate() {
+            mgr.observe_pci(obs(0, slot as u8, vendor, device, 2));
+            assert!(mgr.devices[slot].identity.contains(expected));
+        }
+        assert_eq!(mgr.count(SystemDeviceKind::Network), 8);
     }
 
     #[test]

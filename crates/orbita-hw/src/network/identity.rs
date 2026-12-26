@@ -8,6 +8,7 @@
 pub const fn pci_name(vendor: u16, device: u16) -> Option<&'static str> {
     Some(match (vendor, device) {
         (0x1af4, 0x1000 | 0x1041) => "Virtio Ethernet",
+        (0x1022, 0x2000) => "AMD PCnet32",
         (0x10ec, 0x8139) => "Realtek RTL8139",
         (0x10ec, 0x8136) => "Realtek RTL810x",
         (0x10ec, 0x8168) => "Realtek RTL8111 / RTL8168",
@@ -63,6 +64,7 @@ mod tests {
     #[test]
     fn a_known_name_must_not_enable_the_controller() {
         for (vendor, device, name) in [
+            (0x1022, 0x2000, "AMD PCnet32"),
             (0x10ec, 0x8125, "Realtek RTL8125"),
             (0x10ec, 0x8126, "Realtek RTL8126"),
             (0x10ec, 0x8136, "Realtek RTL810x"),
