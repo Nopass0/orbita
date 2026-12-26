@@ -1,8 +1,17 @@
-//! Per-document, transient diagnostics. The browser stores no HTTP bodies,
-//! cookie values, request headers, query strings, fragments or local paths
-//! in this view. Rejected CORS responses are visible as failures only.
-use alloc::{collections::VecDeque, string::String};
+//! Per-document diagnostics. Never retain bodies, cookies, form data, raw
+//! errors, arbitrary headers, query strings, fragments or local paths.
+//! Rejected CORS responses are visible as failures only.
+use super::super::HttpProgress;
+use alloc::{collections::VecDeque, format, string::String};
+use core::fmt::Write;
+use orbita_web::ContentRange;
 const ROWS: usize = 64;
+
+pub(in crate::apps::browser) enum Reply<'a> {
+    Response(&'a HttpProgress),
+    Failed(&'a str),
+    Blocked,
+}
 
 pub(in crate::apps::browser) struct Entry {
     pub url: String,
@@ -11,51 +20,164 @@ pub(in crate::apps::browser) struct Entry {
     pub status: u16,
     pub bytes: usize,
     pub elapsed: Option<u32>,
+    pub mime: String,
+    pub length: Option<usize>,
+    pub range: Option<ContentRange>,
+    pub target: Option<String>,
+    pub failure: Option<&'static str>,
+}
+
+impl Entry {
+    pub(super) fn line(&self) -> String {
+        let mut text = format!("{} {} {} ", self.verb, self.kind, self.url);
+        if let Some(target) = &self.target {
+            let _ = write!(text, "→ {target} ");
+        }
+        if let Some(error) = self.failure {
+            let _ = write!(text, "ERROR {error}");
+        } else {
+            let _ = write!(text, "HTTP {} {} B", self.status, self.bytes);
+            if self.status >= 400 {
+                text.push_str(" ERROR");
+            }
+            if !self.mime.is_empty() {
+                let _ = write!(text, " Content-Type={}", self.mime);
+            }
+            if let Some(n) = self.length {
+                let _ = write!(text, " Content-Length={n}");
+            }
+            if let Some(value) = self.range {
+                let _ = write!(text, " Content-Range={value}");
+            }
+        }
+        if let Some(ms) = self.elapsed {
+            let _ = write!(text, " {ms} ms");
+        }
+        text
+    }
 }
 
 #[derive(Default)]
 pub(in crate::apps::browser) struct Network {
     pub rows: VecDeque<Entry>,
+    pub revision: u64,
+}
+
+fn address(url: &str) -> Option<String> {
+    let trimmed = url.split(['?', '#']).next()?;
+    let ("http" | "https", tail) = trimmed.split_once("://")? else {
+        return None;
+    };
+    let host = tail.split('/').next()?;
+    if host.is_empty() || host.contains('@') || trimmed.contains(['\\', '\r', '\n']) {
+        return None;
+    }
+    Some(super::label(trimmed, 192))
+}
+
+fn media_type(header: &str) -> String {
+    let name = header.split(';').next().unwrap_or_default().trim();
+    if name.len() <= 96
+        && let Some((ty, subtype)) = name.split_once('/')
+        && [ty, subtype].iter().all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_+.-".contains(&b))
+        })
+    {
+        name.to_ascii_lowercase()
+    } else {
+        String::new()
+    }
+}
+
+// A transport message can include an arbitrary path or server text. Only
+// stable categories may enter a local log, including on synchronous failure.
+fn category(reason: &str) -> &'static str {
+    use orbita_web::network::*;
+    match reason {
+        NO_ADAPTER => "NO_ADAPTER",
+        NO_ROUTE | LINK_DOWN => "OFFLINE",
+        NO_V6 => "IPv6",
+        NO_DNS => "NO_DNS",
+        NO_REPLY | DNS_TIMEOUT | STREAM_TIMEOUT => "DNS_TIMEOUT",
+        NAME_MISSING => "DNS_NXDOMAIN",
+        NO_ADDRESS | BAD_ANSWER | DNS_BUSY | BAD_STREAM | NO_REQUEST | ALIAS_LIMIT => "DNS",
+        "Для HTTPS нужен источник случайных данных" => "TLS_RANDOM",
+        "Для HTTPS нужны часы с датой UTC" => "TLS_CLOCK",
+        s if s.contains("сертификат") => "TLS_CERTIFICATE",
+        s if s.contains("TLS") => "TLS",
+        s if s.contains("CORS") => "CORS",
+        _ => "NETWORK",
+    }
 }
 
 impl Network {
+    pub fn clear(&mut self) {
+        self.rows.clear();
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     pub fn record(
         &mut self,
         url: &str,
         kind: &'static str,
         verb: &'static str,
-        status: u16,
-        bytes: usize,
+        reply: Reply<'_>,
         times: (u64, u64),
     ) {
-        let no_params = url.split(['?', '#']).next().unwrap_or_default();
-        if !matches!(no_params.split_once("://"),Some(("http"|"https",host)) if !host.split('/').next().unwrap_or("").contains('@'))
-        {
-            return;
-        }
-        if self.rows.len() >= ROWS {
-            self.rows.pop_front();
-        }
+        let Some(url) = address(url) else { return };
         let (start, now) = times;
-        self.rows.push_back(Entry {
-            url: super::label(no_params, 192),
+        let mut entry = Entry {
+            url,
             kind,
             verb,
-            status,
-            bytes,
+            status: 0,
+            bytes: 0,
+            mime: String::new(),
+            length: None,
+            range: None,
+            target: None,
+            failure: None,
             elapsed: if start == 0 {
                 None
             } else {
                 now.checked_sub(start)
                     .map(|ms| ms.min(u64::from(u32::MAX)) as u32)
             },
-        });
+        };
+        match reply {
+            Reply::Response(HttpProgress::Receiving { .. }) => return,
+            Reply::Response(HttpProgress::Complete {
+                status,
+                url,
+                content_type,
+                body,
+                wire_length,
+                content_range,
+            }) => {
+                entry.target = address(url).filter(|other| *other != entry.url);
+                entry.status = *status;
+                entry.bytes = body.len();
+                entry.mime = media_type(content_type);
+                entry.length = *wire_length;
+                entry.range = *content_range;
+            }
+            Reply::Failed(reason) => entry.failure = Some(category(reason)),
+            Reply::Blocked => entry.failure = Some("BLOCKED"),
+        }
+        if self.rows.len() >= ROWS {
+            self.rows.pop_front();
+        }
+        self.rows.push_back(entry);
+        self.revision = self.revision.wrapping_add(1);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
     #[test]
     fn recent_transfers_discard_fragments_form_values_and_paths() {
         let mut network = Network::default();
@@ -64,8 +186,10 @@ mod tests {
             "file:///home/test",
             "data:text/plain,abc",
             "https://token@site.test/path",
+            "https:///home/user/token",
+            "https://site.test\n/path",
         ] {
-            network.record(url, "Doc", "GET", 200, 96, (0, 56));
+            network.record(url, "Doc", "GET", Reply::Blocked, (0, 56));
         }
         assert!(network.rows.is_empty());
         for i in 0..100 {
@@ -73,14 +197,64 @@ mod tests {
                 "https://site.test/path?q=private#token",
                 "Doc",
                 "POST",
-                201,
-                i,
+                Reply::Response(&HttpProgress::Complete {
+                    url: "https://site.test/final?t=key#details".into(),
+                    status: 201,
+                    content_type: "TEXT/Plain; charset=secret".into(),
+                    body: vec![b'!'; i],
+                    wire_length: Some(259),
+                    content_range: None,
+                }),
                 (96, 174),
             );
         }
         assert_eq!(network.rows.len(), ROWS);
-        assert_eq!(network.rows[0].url, "https://site.test/path");
-        assert_eq!(network.rows[0].bytes, 100 - ROWS);
-        assert_eq!(network.rows[0].elapsed, Some(78));
+        let first = &network.rows[0];
+        assert_eq!(first.url, "https://site.test/path");
+        assert_eq!(first.bytes, 100 - ROWS);
+        assert_eq!(first.elapsed, Some(78));
+        assert_eq!(
+            first.line(),
+            "POST Doc https://site.test/path → https://site.test/final HTTP 201 36 B Content-Type=text/plain Content-Length=259 78 ms"
+        );
+        assert_eq!(network.revision, 100);
+        network.clear();
+        assert!(network.rows.is_empty());
+        assert_eq!(network.revision, 101);
+    }
+
+    #[test]
+    fn failed_transfers_preserve_categories_without_server_text_or_headers() {
+        let mut network = Network::default();
+        for reply in [
+            Reply::Blocked,
+            Reply::Failed(orbita_web::network::NAME_MISSING),
+            Reply::Failed("Истёк срок действия сертификата"),
+            Reply::Failed("file=/home/user/secret"),
+        ] {
+            network.record("https://a.test/?x=1", "Fetch", "GET", reply, (30, 100));
+        }
+        for (row, reason) in
+            network
+                .rows
+                .iter()
+                .zip(["BLOCKED", "DNS_NXDOMAIN", "TLS_CERTIFICATE", "NETWORK"])
+        {
+            assert_eq!(
+                row.line(),
+                format!("GET Fetch https://a.test/ ERROR {reason} 70 ms")
+            );
+            assert_eq!(row.length, None);
+            assert!(row.mime.is_empty() && row.target.is_none());
+        }
+        for malformed in [
+            "none",
+            "image/jpeg\nCustom: secret",
+            "txt/x?secret",
+            &"x".repeat(500),
+        ] {
+            assert_eq!(media_type(malformed), "");
+        }
+        assert_eq!(media_type("application/ld+json"), "application/ld+json");
     }
 }

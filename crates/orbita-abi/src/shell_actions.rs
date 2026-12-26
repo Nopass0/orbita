@@ -368,6 +368,9 @@ pub const BROWSER_MENU: [&str; 18] = [
 /// Native browser inspector. A document cannot request these actions.
 pub const BROWSER_INSPECT: [&str; 5] = ["elements", "styles", "console", "network", "performance"];
 
+/// Local journal actions, always scoped to the active inspector and tab.
+pub const BROWSER_LOG: [&str; 4] = ["filter", "copy", "save", "clear"];
+
 /// Quick links on a local new tab.
 pub const BROWSER_HOME: [&str; 6] = [
     "bookmarks", "history", "downloads", "settings", "files", "readme",
@@ -583,6 +586,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "browser-phone" => &BROWSER_PHONE,
         "browser-menu" => &BROWSER_MENU,
         "browser-inspect" => &BROWSER_INSPECT,
+        "browser-log" => &BROWSER_LOG,
         "browser-home" => &BROWSER_HOME,
         "browser-library" => &BROWSER_LIBRARY,
         "browser-preferences" => &BROWSER_PREFERENCES,
@@ -617,7 +621,7 @@ mod tests {
             "desktop-options",
             "display-options",
             "monitor-actions",
-            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect",
+            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect", "browser-log",
             "terminal-tabs", "terminal-menu", "terminal-keys",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",
         ]) {
@@ -635,6 +639,8 @@ mod tests {
         }
         assert!(allows("browser-menu","inspect"));
         assert!(allows("browser-inspect","network"));
+        assert!(allows("browser-log","save"));
+        assert!(!allows("browser-log","execute"));
         assert!(!allows("browser-inspect","paste"));
         assert!(allows("dock", "launcher"));
         assert!(allows("quick", "quiet"));

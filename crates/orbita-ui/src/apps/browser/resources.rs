@@ -635,7 +635,10 @@ impl Resources {
                 };
                 self.seen.contains_key(&(role, key))
             });
-            if self.pip.is_some_and(|overlay| !self.seen.contains_key(&(Role::Movie, overlay.key))) {
+            if self
+                .pip
+                .is_some_and(|overlay| !self.seen.contains_key(&(Role::Movie, overlay.key)))
+            {
                 // A new URL reusing the same DOM node needs its own activation.
                 self.pip = None;
             }
@@ -1308,20 +1311,22 @@ impl Resources {
                 continue;
             }
             let pending = self.loading.swap_remove(index);
-            let (code, bytes) = match &outcome {
-                Ok(HttpProgress::Complete {
-                    status, body, url, ..
-                }) if pending.request.valid_reply(page, url, self.external) => {
-                    (*status, body.len())
+            use super::inspect::Reply;
+            let response = match &outcome {
+                Ok(reply @ HttpProgress::Complete { url, .. })
+                    if pending.request.valid_reply(page, url, self.external) =>
+                {
+                    Reply::Response(reply)
                 }
-                _ => (0, 0),
+                Ok(_) => Reply::Blocked,
+                Err(error) => Reply::Failed(error),
             };
+            let accepted = matches!(response, Reply::Response(_));
             self.network.record(
                 &pending.request.url,
                 pending.request.role.label(),
                 pending.method,
-                code,
-                bytes,
+                response,
                 (pending.started, self.now),
             );
             match outcome {
@@ -1332,7 +1337,7 @@ impl Resources {
                     body,
                     content_range,
                     wire_length,
-                }) if code != 0 => {
+                }) if accepted && status != 0 => {
                     if pending.request.role == Role::Fetch {
                         self.finish_fetch(
                             pending.request,
@@ -1438,13 +1443,12 @@ impl Resources {
                     ticket,
                     request,
                 }),
-                Err(_) => {
+                Err(reason) => {
                     self.network.record(
                         &request.url,
                         request.role.label(),
                         method,
-                        0,
-                        0,
+                        super::inspect::Reply::Failed(&reason),
                         (self.now, self.now),
                     );
                     self.failed(request)

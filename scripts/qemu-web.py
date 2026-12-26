@@ -444,6 +444,49 @@ def check_bundle(tap, server, command, capture, serial, base):
     print("verified Webpack 5 auto public path, click-triggered lazy import, route and module reuse")
 
 
+def check_journal(key, server, command, capture, persisted, serial, base):
+    """Save two filtered diagnostic files and read exact guest bytes."""
+    def press(*keys):
+        key(*keys)
+        gui["wait_for_gui_cycles"](serial, 2)
+
+    command(base + "/journal")
+    wait_for(server, "/ready", serial, timeout=160)
+    gui["wait_for_gui_cycles"](serial, 4)
+    press("ctrl", "shift", "e")
+    network = capture("network")
+    require_area(network, (27, 90, 120), 4200)
+    press("ctrl", "f")
+    command("404")
+    gui["wait_for_gui_cycles"](serial, 2)
+    press("down")
+    press("ret")
+    capture("network-response")
+    press("ctrl", "shift", "s")
+    log = persisted("Загрузки/Orbita-Network-1.txt").decode("utf-8")
+    if (not log.startswith("GET Fetch " + base + "/tide HTTP 404 ")
+            or "ERROR Content-Type=text/html" not in log or "ticket" in log
+            or "private" in log or log.count("\n") != 1):
+        raise RuntimeError(f"unexpected HTTP export {log!r}")
+    press("esc")
+    press("esc")
+    press("ctrl", "shift", "j")
+    press("ctrl", "f")
+    command("warn")
+    gui["wait_for_gui_cycles"](serial, 2)
+    capture("console-filtered")
+    press("ctrl", "shift", "s")
+    log = persisted("Загрузки/Orbita-Console-1.txt").decode("utf-8")
+    if not log.endswith(" ms [warn] Tide forecast 404\n") or log.count("\n") != 1:
+        raise RuntimeError(f"unexpected console export {log!r}")
+    press("f12")
+    if server.seen != ["/journal", "/report?station=7", "/tide?ticket=private", "/ready"]:
+        raise RuntimeError(f"unexpected HTTP traffic {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("BROWSER_JOURNAL_PASS filtered HTTP 404 and warning saved on OrbitaFS", flush=True)
+
+
 def check_inspector(tap, key, server, command, capture, serial, base):
     """Exercise the picker, the sandbox console, native resizing and return."""
     command(base + "/inspector")
@@ -672,6 +715,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     if server.bundle:
         check_bundle(tap, server, command, capture, serial, base)
         return
+    if getattr(server, "journal", False):
+        check_journal(key, server, command, capture, persisted, serial, base)
+        return
     if server.inspect:
         check_inspector(tap, key, server, command, capture, serial, base)
         return
@@ -869,6 +915,7 @@ def main():
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
     scenario.add_argument("--bundle", action="store_true", help="test Webpack dynamic chunk loading")
+    scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
@@ -888,6 +935,13 @@ def main():
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect, args.bundle)
+        server.journal = args.journal
+        if server.journal:
+            server.sources = {
+                "/journal": ("text/html", (TEST_SITE / "journal.html").read_bytes()),
+                "/report?station=7": ("application/json", b'{"wind":13}'),
+                "/ready": ("text/plain", b"ok"),
+            }
         server.current_date = args.current_date
         server.phone = args.phone
         server.brotli = args.brotli

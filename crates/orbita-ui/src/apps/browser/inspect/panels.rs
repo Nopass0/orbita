@@ -93,10 +93,15 @@ impl Inspector {
                 0.5,
             );
         }
+        let journal = &mut self.logs[0];
+        let step = if ui.touch { 34. } else { 25. };
+        journal.update(tab, CONSOLE, &mut self.scroll[CONSOLE]);
+        journal.navigate(ui, scope, CONSOLE, tab, step, r, &mut self.scroll[CONSOLE]);
+        let session = &tab.session;
         let log = &session.console;
-        if log.revision != self.log_revision {
-            self.log_revision = log.revision;
-            self.scroll[CONSOLE] = f32::MAX;
+        if !log.rows.is_empty() && journal.visible.is_empty() {
+            no_results(ui, r, l);
+            return;
         }
         if log.rows.is_empty() {
             ui.p.text_in(
@@ -109,9 +114,19 @@ impl Inspector {
             return;
         }
         ui.push_clip(r, 0.);
-        let step = if ui.touch { 34. } else { 25. };
-        for (i, row) in content(ui, id, r, &mut self.scroll[CONSOLE], log.rows.len(), step) {
-            let note = &log.rows[i];
+        for (i, row) in content(
+            ui,
+            id,
+            r,
+            &mut self.scroll[CONSOLE],
+            journal.visible.len(),
+            step,
+        ) {
+            let index = journal.visible[i];
+            let note = &log.rows[index];
+            if journal.picked(index) {
+                ui.p.rect(row, 4., Paint::Solid(t.accent.fade(0.13)));
+            }
             let (marker, ink) = match note.level {
                 1 => ("i", t.accent_text),
                 2 => ("·", t.ink_muted),
@@ -147,76 +162,23 @@ impl Inspector {
                     1.,
                 );
             }
-            let hit = ui.interact(id2(id, i as u64 + 100), row);
+            let hit = ui.interact(
+                id2(
+                    id2(id, 0x125),
+                    log.revision.wrapping_sub((log.rows.len() - index) as u64),
+                ),
+                row,
+            );
             if hit.hovered {
                 ui.cursor = CursorKind::Hand;
                 ui.show_tooltip(&note.text, row);
             }
             if hit.clicked && !ui.panning() {
+                journal.activate(ui, scope, CONSOLE, index);
                 let _ = ui.clipboard.set_text(&note.text);
             }
         }
         ui.pop_clip();
-    }
-
-    pub(super) fn transfers(&mut self, ui: &mut Ui, id: u64, tab: &Tab, r: Rect) {
-        let rows = &tab.resources.network.rows;
-        let t = ui.theme;
-        let l = tab.language;
-        if rows.is_empty() {
-            let msg = if tab.pending.is_some() {
-                l.text("Получение документа…", "Receiving document…")
-            } else {
-                l.text("Нет завершённых запросов", "No completed requests")
-            };
-            ui.p.text_in(r, &text::LABEL_MD, msg, t.ink_muted, 0.5);
-            return;
-        }
-        let max = rows
-            .iter()
-            .filter_map(|row| row.elapsed)
-            .max()
-            .unwrap_or(0)
-            .max(1);
-        for (i, row) in content(ui, id, r, &mut self.scroll[NETWORK], rows.len(), 56.) {
-            let req = &rows[i];
-            let (status, body) = row.inset_xy(10., 3.).split_left(51.);
-            let ink = match req.status {
-                200..=299 => t.success,
-                300..=399 => t.warning,
-                _ => t.danger,
-            };
-            let badge = status.center_box(42., 25.);
-            ui.p.rect(badge, 7., Paint::Solid(ink.fade(0.12)));
-            let code = if req.status == 0 {
-                String::from("×")
-            } else {
-                format!("{}", req.status)
-            };
-            ui.p.text_in(badge, &text::MONO_SM, &code, ink, 0.5);
-            let (name, meta) = body.split_top(25.);
-            mono(ui, name, &req.url, t.ink);
-            let (type_size, time) = meta.split_right(80.);
-            let detail = format!("{} · {} · {} B", req.verb, req.kind, req.bytes);
-            ui.p.text_in(type_size, &text::LABEL_SM, &detail, t.ink_muted, 0.);
-            if let Some(ms) = req.elapsed {
-                ui.p.text_in(time, &text::MONO_SM, &format!("{ms} ms"), t.ink_muted, 1.);
-                let bar = body.split_bottom(2.).1;
-                ui.p.rect(
-                    bar.split_left(bar.w * ms as f32 / max as f32).0,
-                    1.,
-                    Paint::Solid(ink.fade(0.46)),
-                );
-            }
-            let hit = ui.interact(id2(id, i as u64 + 5), row);
-            if hit.hovered {
-                ui.cursor = CursorKind::Hand;
-                ui.show_tooltip(&req.url, row);
-            }
-            if hit.clicked && !ui.panning() {
-                let _ = ui.clipboard.set_text(&req.url);
-            }
-        }
     }
 
     pub(super) fn metrics(&mut self, ui: &mut Ui, id: u64, tab: &Tab, r: Rect) {

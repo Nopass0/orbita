@@ -9,6 +9,9 @@ pub(crate) struct Design {
     pub(super) phone: Order<8>,
     pub(super) menu: Order<18>,
     pub(super) inspector: Order<5>,
+    pub(super) log: Order<4>,
+    pub(super) filter_height: f32,
+    pub(super) network_height: f32,
     pub(super) inspect_position: usize,
     pub(super) inspect_width: f32,
     pub(super) inspect_height: f32,
@@ -128,6 +131,17 @@ impl Design {
                 sdk::BROWSER_INSPECT,
                 &["elements"],
             )?,
+            log: doc.nav_or_default("browser-log", sdk::BROWSER_LOG, &[])?,
+            filter_height: if s.has("--inspect-filter-height") {
+                s.px("--inspect-filter-height", 32, 54)?
+            } else {
+                38.
+            },
+            network_height: if s.has("--inspect-network-height") {
+                s.px("--inspect-network-height", 66, 96)?
+            } else {
+                70.
+            },
             inspect_position: if s.has("--inspect-position") {
                 s.choice("--inspect-position", &["auto", "bottom", "right"])?
             } else {
@@ -307,6 +321,7 @@ mod tests {
         assert!(!old.home_palette);
         assert!(old.inspector.iter().eq(0..5));
         assert_eq!(old.inspect_position, 0);
+        assert!(old.log.iter().eq(0..4));
         assert_eq!(old.overview_preview, 1);
         assert_eq!(old.overview_columns, 4);
         assert_eq!(Design::parse(HTML, CSS).unwrap().overview_preview, 0);
@@ -330,6 +345,11 @@ mod tests {
         assert!(current.home_palette);
         for (valid, bad) in [
             ("inspect-motion: 170", "inspect-motion: 600"),
+            ("inspect-filter-height: 38px", "inspect-filter-height: 20px"),
+            (
+                "inspect-network-height: 70px",
+                "inspect-network-height: 1024px",
+            ),
             ("inspect-position: auto", "inspect-position: hidden"),
             ("inspect-height: 48%", "inspect-height: 100%"),
             ("overview-radius: 22px", "overview-radius: 34px"),
@@ -358,6 +378,19 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn inspector_log_controls_have_stable_identity_and_no_page_actions() {
+        let base = HTML.split_once("<nav id=\"browser-log\">").unwrap().0;
+        let nav =
+            |items: &str| alloc::format!("{base}<nav id=\"browser-log\">{items}</nav></main>");
+        let order =
+            nav("<button data-action=\"save\"></button><button data-action=\"filter\"></button>");
+        assert!(Design::parse(&order, CSS).unwrap().log.iter().eq([2, 0]));
+        for invalid in ["play", "launch", "execute", "inspect"] {
+            assert!(Design::parse(&order.replace("save", invalid), CSS).is_err());
+        }
     }
 
     #[test]

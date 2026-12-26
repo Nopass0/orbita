@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta name="theme-color" content="#eef4f9">
+<title>Harbour weather</title>
+<style>
+  body { margin:0; background:#eef4f9; color:#142b42; padding:24px; }
+  main { max-width:540px; margin:auto; }
+  h1 { margin:7px 0 20px; font-size:31px; }
+  small { color:#47647c; font-size:13px; font-weight:600; }
+  section { padding:20px; background:white; border-radius:18px; margin:12px 0; }
+  #wind { background:#1b5a78; color:white; }
+  #reading { font-size:30px; margin:8px 0 0; font-weight:600; }
+  #tide { color:#994015; font-weight:600; font-size:17px; margin:4px 0; }
+  @media(max-height:430px) {
+    body { padding:10px 18px; }
+    h1 { font-size:21px; margin:3px 0 7px; }
+    section { padding:9px 14px; margin:6px 0; }
+    #reading { font-size:20px; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <small>COASTAL STATIONS &nbsp; / &nbsp; 07</small>
+  <h1>North harbour</h1>
+  <section id="wind">
+    Wind speed
+    <p id="reading">Waiting for report</p>
+  </section>
+  <section>
+    <small>Tide forecast</small>
+    <p id="tide">Checking availability</p>
+  </section>
+</main>
+<script>
+  fetch("/report?station=7").then(response => response.json()).then(report => {
+    document.getElementById("reading").textContent = report.wind + " knots";
+    console.info("Wind", report.wind);
+    return fetch("/tide?ticket=private");
+  }).then(response => {
+    if (response.status !== 404) throw Error("Unexpected status");
+    document.getElementById("tide").textContent = "Forecast unavailable";
+    console.warn("Tide forecast", response.status);
+    console.error("No tide data");
+    return fetch("/ready");
+  });
+</script>
+</body>
+</html>

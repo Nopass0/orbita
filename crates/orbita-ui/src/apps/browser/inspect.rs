@@ -2,8 +2,10 @@
 //! input into the page below its controls. Commands use the same sandbox as
 //! the inspected page. Its contents are discarded with the document.
 mod elements;
+mod journal;
 mod network;
 mod panels;
+mod transfers;
 use super::{Panel, Tab, document::Kind, forms::Forms, location};
 use crate::{
     Color,
@@ -17,7 +19,7 @@ use crate::{
     ui::{CursorKind, TextEdit, Ui, id2},
 };
 use alloc::{boxed::Box, format, string::String, vec::Vec};
-pub(super) use network::Network;
+pub(super) use network::{Network, Reply};
 use orbita_abi::appearance::Language;
 
 const ELEMENTS: usize = 0;
@@ -46,7 +48,9 @@ pub(super) struct Inspector {
     signature: Option<(u32, usize)>,
     styles: Vec<(String, String)>,
     style_key: Option<(u32, u32)>,
-    log_revision: u64,
+    logs: [journal::Journal; 2],
+    export: Option<usize>,
+    copy: bool,
     size: [f32; 2],
     previous: Vec2,
     dock: Option<bool>,
@@ -97,7 +101,13 @@ impl Tab {
             };
             tools.pick = preset == Some(ELEMENTS);
             tools.enter = tools.panel == CONSOLE;
-            ui.focus = tools.enter.then_some(command(tool(scope, self.slot)));
+            ui.focus = if tools.enter {
+                Some(command(tool(scope, self.slot)))
+            } else if tools.journal_panel() {
+                Some(journal::table(tool(scope, self.slot), tools.panel))
+            } else {
+                None
+            };
             ui.hide_keyboard = !tools.enter;
         }
         ui.keys_taken = true;
@@ -116,8 +126,15 @@ impl Tab {
             self.inspect_toggle(ui, scope, Some(ELEMENTS));
         } else if shift && (input.ctrl('j') || input.ctrl('k')) {
             self.inspect_toggle(ui, scope, Some(CONSOLE));
+        } else if shift && input.ctrl('e') {
+            self.inspect_toggle(ui, scope, Some(NETWORK));
         } else if let Some(tools) = self.inspector.as_mut() {
-            let owns = ui.focus == Some(command(tool(scope, self.slot)));
+            let key = tool(scope, self.slot);
+            let owns = tools.owns_input(ui, key);
+            if (owns || ui.focus.is_none()) && tools.journal_keys(ui, key) {
+                return true;
+            }
+            let input = &ui.input;
             if input.pressed(Key::Escape) && (owns || tools.pick || ui.focus.is_none()) {
                 if tools.pick {
                     tools.pick = false;
@@ -126,7 +143,9 @@ impl Tab {
                     self.inspect_toggle(ui, scope, None);
                 }
             } else if owns {
-                return true;
+                return ui.focus != Some(journal::table(key, tools.panel))
+                    || !input.mods.ctrl
+                    || input.ctrl('c');
             }
         }
         false
@@ -151,7 +170,7 @@ impl Tab {
             cx.ui.push_clip(page, 0.);
             let mask = tools.pick
                 || bar.contains(cx.ui.mouse)
-                || cx.ui.focus == Some(command(scope)) && !cx.ui.left_pressed();
+                || tools.owns_input(cx.ui, scope) && !cx.ui.left_pressed();
             let held = mask.then(|| cx.ui.hold_input());
             self.page(cx, pane, advance);
             if let Some(held) = held {
@@ -167,10 +186,12 @@ impl Tab {
             tools.navigation();
         }
         if bar.w < 120. || bar.h < 64. {
+            tools.export = None;
             self.inspector = Some(tools);
             return;
         }
         if tools.draw(cx, scope, self, bar, side) {
+            tools.publish(cx, self);
             self.inspector = Some(tools);
         } else {
             cx.ui.focus = None;
@@ -299,6 +320,9 @@ impl Inspector {
         let t = ui.theme;
         let d = ui.views.browser;
         if !d.inspector.contains(self.panel) {
+            if self.owns_input(ui, scope) {
+                ui.focus = None;
+            }
             self.panel = ELEMENTS;
         }
         let (grip, content) = if side {
@@ -432,7 +456,8 @@ impl Inspector {
             if hit.clicked {
                 self.panel = i;
                 self.pick = false;
-                ui.focus = None;
+                self.enter = false;
+                ui.focus = self.journal_panel().then_some(journal::table(scope, i));
                 ui.hide_keyboard = true;
             }
         }
@@ -444,54 +469,36 @@ impl Inspector {
         }
         if work.h >= 44. {
             let (title, body) = work.split_top(32.);
-            let (label_area, controls) = title.inset_xy(11., 0.).split_right(32.);
-            let (label_area, stats) = label_area.split_left(108.);
-            ui.p.text_in(
-                label_area,
-                &text::LABEL_MD,
-                captions(l)[self.panel].0,
-                t.ink,
-                0.,
-            );
-            let figure = match self.panel {
-                ELEMENTS | STYLES => format!(
-                    "{} × {} · {} DOM",
-                    tab.document.view.width as usize,
-                    tab.document.view.height as usize,
-                    tab.document.tree.nodes.len()
-                ),
-                CONSOLE => format!(
-                    "{} · {} {}",
-                    tab.session.console.rows.len(),
-                    tab.session.errors,
-                    l.text("ошибок", "errors")
-                ),
-                NETWORK => format!("{} HTTP", tab.resources.network.rows.len()),
-                _ => format!("{:.0} fps", ui.input.fps),
+            let body = if self.journal_panel() {
+                self.journal_header(ui, scope, tab, title, body)
+            } else {
+                let label_area = title.inset_xy(11., 0.);
+                let (label_area, stats) = label_area.split_left(108.);
+                ui.p.text_in(
+                    label_area,
+                    &text::LABEL_MD,
+                    captions(l)[self.panel].0,
+                    t.ink,
+                    0.,
+                );
+                let figure = match self.panel {
+                    ELEMENTS | STYLES => format!(
+                        "{} × {} · {} DOM",
+                        tab.document.view.width as usize,
+                        tab.document.view.height as usize,
+                        tab.document.tree.nodes.len()
+                    ),
+                    _ => format!("{:.0} fps", ui.input.fps),
+                };
+                ui.p.text_in(stats, &text::LABEL_SM, &figure, t.ink_muted, 1.);
+                body
             };
-            ui.p.text_in(stats, &text::LABEL_SM, &figure, t.ink_muted, 1.);
-            if matches!(self.panel, NETWORK | CONSOLE)
-                && action(
-                    ui,
-                    id2(scope, 45),
-                    controls,
-                    Icon::ITrash,
-                    l.text("Очистить", "Clear"),
-                    false,
-                )
-            {
-                if self.panel == NETWORK {
-                    tab.resources.network.rows.clear();
-                } else {
-                    tab.session.console.push(tab.session.now, 6, "");
-                }
-            }
             if !body.is_empty() {
                 ui.push_clip(body, 0.);
                 let id = id2(scope, 60 + self.panel as u64);
                 match self.panel {
                     CONSOLE => self.terminal(ui, scope, id, tab, body),
-                    NETWORK => self.transfers(ui, id, tab, body),
+                    NETWORK => self.transfers(ui, scope, id, tab, body),
                     STYLES => self.properties(ui, id, tab, body),
                     METRICS => self.metrics(ui, id, tab, body),
                     _ => self.elements(ui, id, tab, body),
@@ -536,4 +543,14 @@ fn content(
     let first = (y / step).max(0.) as usize;
     let last = (first + (r.h / step) as usize + 2).min(len);
     (first..last).map(move |i| (i, Rect::new(r.x, r.y + i as f32 * step - y, r.w, step)))
+}
+
+fn no_results(ui: &mut Ui, r: Rect, l: Language) {
+    ui.p.text_in(
+        r,
+        &text::LABEL_SM,
+        l.text("Нет совпадений", "No matching entries"),
+        ui.theme.ink_muted,
+        0.5,
+    );
 }

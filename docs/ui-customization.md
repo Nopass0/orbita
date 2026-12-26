@@ -645,6 +645,12 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 Цвет задают `--inspect-dark` и `--inspect-light` с теми же пределами
 контраста, что и для фона страницы.
 
+В `browser-log` можно менять порядок и видимость действий журналов «Сеть»
+и «Консоль». Доступны `filter`, `copy`, `save` и `clear`. Высота строки фильтра
+задаётся через `--inspect-filter-height` от 32 до 54 px, высота строки
+сетевого журнала через `--inspect-network-height` от 66 до 96 px.
+В шаблоне без этих настроек действуют высоты 38 и 70 px соответственно.
+
 В конце шаблона v1 можно изменить порядок строк настроек в
 `browser-preferences` и кнопок встроенного плеера в `browser-media`.
 Доступны действия `engine`, `zoom`, `styles`, `scripts`, `media`, `external`,

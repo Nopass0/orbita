@@ -348,9 +348,22 @@ impl Tab {
                     total: None,
                 })
             }
-            Err(e) => self.problem = Some(Problem::Transport(e)),
+            Err(e) => {
+                self.request_failed(method, &e);
+                self.problem = Some(Problem::Transport(e));
+            }
         }
         self.visit(sys);
+    }
+
+    fn request_failed(&mut self, method: &'static str, reason: &str) {
+        self.resources.network.record(
+            &self.history[self.current],
+            "Doc",
+            method,
+            inspect::Reply::Failed(reason),
+            (self.session.now, self.session.now),
+        );
     }
 
     fn load(&mut self, sys: &mut dyn SystemPort) {
@@ -385,7 +398,10 @@ impl Tab {
             }
             Ok(url) => sys
                 .http_browser(&url, self.identity(), orbita_web::BrowserRequest::Navigate)
-                .map_err(Problem::Transport)
+                .map_err(|e| {
+                    self.request_failed("GET", &e);
+                    Problem::Transport(e)
+                })
                 .map(|ticket| {
                     self.pending = Some(Transfer {
                         ticket,
@@ -691,61 +707,57 @@ impl Tab {
         let Some(transfer) = self.pending.as_mut() else {
             return self.poll_page(sys);
         };
-        let result = match sys.http_poll(transfer.ticket) {
+        let outcome = sys.http_poll(transfer.ticket);
+        let response = match &outcome {
             Ok(HttpProgress::Receiving { received, total }) => {
-                transfer.received = received;
-                transfer.total = total;
+                transfer.received = *received;
+                transfer.total = *total;
                 return true;
             }
+            Ok(reply @ HttpProgress::Complete { url, .. })
+                if orbita_web::Address::parse(url).is_some()
+                    && (!transfer.confined
+                        || resources::same_origin(&self.history[self.current], url).is_some()) =>
+            {
+                inspect::Reply::Response(reply)
+            }
+            Ok(_) => inspect::Reply::Blocked,
+            Err(error) => inspect::Reply::Failed(error),
+        };
+        let accepted = matches!(response, inspect::Reply::Response(_));
+        self.resources.network.record(
+            &self.history[self.current],
+            "Doc",
+            transfer.method,
+            response,
+            (transfer.started, self.session.now),
+        );
+        let result = match outcome {
             Ok(HttpProgress::Complete {
                 url,
                 status,
                 content_type,
                 body,
                 ..
-            }) => {
-                if orbita_web::Address::parse(&url).is_none()
-                    || transfer.confined
-                        && resources::same_origin(&self.history[self.current], &url).is_none()
-                {
-                    Err(Problem::Invalid)
+            }) if accepted => {
+                let url = if self.url().split('#').next() == Some(url.as_str()) {
+                    location::with_anchor(url.clone(), self.url()).unwrap_or(url)
                 } else {
-                    self.resources.network.record(
-                        &url,
-                        "Doc",
-                        transfer.method,
-                        status,
-                        body.len(),
-                        (transfer.started, self.session.now),
-                    );
-                    let url = if self.url().split('#').next() == Some(url.as_str()) {
-                        location::with_anchor(url.clone(), self.url()).unwrap_or(url)
-                    } else {
-                        self.routes.anchor = false;
-                        url
-                    };
-                    if self.address.text == self.url() {
-                        self.address = TextEdit::new(&url);
-                    }
-                    self.history[self.current] = url;
-                    if (200..300).contains(&status) {
-                        self.accept(body, &content_type)
-                    } else {
-                        Err(Problem::Status(status))
-                    }
+                    self.routes.anchor = false;
+                    url
+                };
+                if self.address.text == self.url() {
+                    self.address = TextEdit::new(&url);
+                }
+                self.history[self.current] = url;
+                if (200..300).contains(&status) {
+                    self.accept(body, &content_type)
+                } else {
+                    Err(Problem::Status(status))
                 }
             }
-            Err(error) => {
-                self.resources.network.record(
-                    &self.history[self.current],
-                    "Doc",
-                    transfer.method,
-                    0,
-                    0,
-                    (transfer.started, self.session.now),
-                );
-                Err(Problem::Transport(error))
-            }
+            Ok(_) => Err(Problem::Invalid),
+            Err(error) => Err(Problem::Transport(error)),
         };
         self.pending = None;
         self.problem = result.err();
@@ -813,37 +825,52 @@ impl Tab {
         // Never use an untrusted URL or response header as a path. A unique
         // generated name prevents overwriting a previous download. Saving an
         // APK only writes its bytes, never opening the installer by itself.
-        sys.mkdir(DOWNLOADS)?;
-        let entries = sys.list_dir(DOWNLOADS)?;
-        let name = (1..=entries.len() + 1)
-            .map(|n| format!("Orbita-{n}.{ext}"))
-            .find(|name| !entries.iter().any(|e| e.name.eq_ignore_ascii_case(name)))
-            .ok_or_else(|| String::from("No available file name"))?;
-        let path = format!("{DOWNLOADS}/{name}");
-        sys.write_file(&path, &source.bytes)?;
+        let path = save_download(sys, "Orbita", ext, &source.bytes)?;
         if let Media::Android(state) = &mut source.kind
             && let Some(saved) = download::Android::saved(&path)
         {
             *state = saved;
         }
+        self.track_download(sys, &path);
+        Ok(path)
+    }
+
+    fn track_download(&mut self, sys: &mut dyn SystemPort, path: &str) {
         if self.private {
             // The file is an explicit user save. Its index is transient.
             if self.downloads.len() == MAX_ITEMS {
                 self.downloads.remove(0);
             }
-            self.downloads.push(path.clone());
-            return Ok(path);
+            self.downloads.push(path.into());
+            return;
         }
         // A full index or write error must not retract an already saved file.
-        match profile::remember(sys, profile::SAVED, &path) {
+        match profile::remember(sys, profile::SAVED, path) {
             Ok(list) => self.downloads = list,
             Err(_) => {
                 if self.downloads.len() == MAX_ITEMS {
                     self.downloads.remove(0);
                 }
-                self.downloads.push(path.clone());
+                self.downloads.push(path.into());
             }
         }
-        Ok(path)
     }
+}
+
+// Only browser-owned static stems and extensions may cross this boundary.
+fn save_download(
+    sys: &mut dyn SystemPort,
+    stem: &'static str,
+    ext: &'static str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    sys.mkdir(DOWNLOADS)?;
+    let entries = sys.list_dir(DOWNLOADS)?;
+    let name = (1..=entries.len() + 1)
+        .map(|n| format!("{stem}-{n}.{ext}"))
+        .find(|name| !entries.iter().any(|e| e.name.eq_ignore_ascii_case(name)))
+        .ok_or_else(|| String::from("No available file name"))?;
+    let path = format!("{DOWNLOADS}/{name}");
+    sys.write_file(&path, bytes)?;
+    Ok(path)
 }

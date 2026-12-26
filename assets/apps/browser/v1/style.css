@@ -58,4 +58,6 @@
   --inspect-dark: #1B1D22;
   --inspect-light: #FCFDFF;
   --inspect-motion: 170;
+  --inspect-filter-height: 38px;
+  --inspect-network-height: 70px;
 }
