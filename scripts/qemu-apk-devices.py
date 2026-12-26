@@ -92,6 +92,26 @@ def envelope(phone, initial):
                 and fraction(f, initial, area, 22) < .002)
 
 
+def palette(phone, initial):
+    # Inspect the application's message row below the trusted caption.
+    # Rasterized edges blend with the background, so count solid interiors.
+    def colors(frame):
+        mint = warm = 0
+        for y in range(808, 960):
+            offset = 3 * (480 * y + 105)
+            data = frame[offset:offset + 3 * 270]
+            for r, g, b in zip(data[::3], data[1::3], data[2::3]):
+                mint += g > 166 and b > r + 49 and g > b + 11
+                warm += r > 180 and r > g + 45 and g > b + 24
+        return mint > 12 and warm > 12
+
+    require(not colors(initial), "preexisting palette message")
+    phone.tap(240, pin["buttons"](initial)[0])
+    phone.frame("palette", colors)
+    phone.frame("dismissed", lambda f: not colors(f)
+                and fraction(f, initial, (74, 809, 405, 962), 20) < .004)
+
+
 def exercise(phone, site, read, expect, key, line, station):
     if station:
         marker(phone, "battery Some(Battery { percent: 87")
@@ -109,6 +129,8 @@ def exercise(phone, site, read, expect, key, line, station):
         battery(phone, station, initial)
     elif site.endpoint == "/envelope.apk":
         envelope(phone, initial)
+    elif site.endpoint == "/tint.apk":
+        palette(phone, initial)
     else:
         change_theme(phone, initial)
     require(read(site.installed) == read(web["source"]) == site.body, "fixture changed")
@@ -126,7 +148,7 @@ def modem(station, stream):
 
 
 def run(args):
-    name = "charge" if args.battery else "envelope" if args.envelope else "viewport"
+    name = args.example
     fixture = pin["FIXTURES"] / name / f"{name.title()}.apk"
     installed = f"/home/user/Android/dev.orbita.{name}.apk"
     with ExitStack() as stack:
@@ -135,7 +157,7 @@ def run(args):
         site.delivered, site.requests = threading.Event(), []
         station = None
         devices, fds = (), ()
-        if args.battery:
+        if name == "charge":
             station = orbita_devices.Modem()
             local, remote = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
             stack.enter_context(closing(local))
@@ -171,6 +193,11 @@ def run(args):
 if __name__ == "__main__":
     parser = gui_fixture.arguments(__doc__)
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--battery", action="store_true", help="test BatteryManager instead of configuration")
-    mode.add_argument("--envelope", action="store_true", help="test Bundle snapshots across two activities")
+    parser.set_defaults(example="viewport")
+    mode.add_argument("--battery", action="store_const", dest="example", const="charge",
+                      help="test BatteryManager instead of configuration")
+    mode.add_argument("--envelope", action="store_const", dest="example", const="envelope",
+                      help="test Bundle snapshots across two activities")
+    mode.add_argument("--tint", action="store_const", dest="example", const="tint",
+                      help="test a signed DEX foreground-colored Toast")
     run(parser.parse_args())

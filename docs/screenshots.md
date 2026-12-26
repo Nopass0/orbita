@@ -1,5 +1,16 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-tint"></a>
+
+### Android Toast с двумя цветами
+
+[Tint](apk-spans.md) в госте 69dock x86-64, QEMU, virtio-2d 480×1040 при
+масштабе 100 %. Подпись «Только в приложении» рисует оболочка.
+
+| Кнопка приложения | Подпись оболочки и два цвета |
+| --- | --- |
+| [![Кнопка приложения](media/orbita-dec26-69-tint-app.webp)](media/orbita-dec26-69-tint-app.webp) | [![Подпись оболочки и два цвета](media/orbita-dec26-69-tint-toast.webp)](media/orbita-dec26-69-tint-toast.webp) |
+
 <a id="dec26-glass-dock"></a>
 
 ### Док и браузер после открытия с панели
