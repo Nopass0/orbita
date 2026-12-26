@@ -19,6 +19,14 @@ DEB = "6d4d6b154f3147771709e47ac2fca84c38d9bd57407cf0bc1f806f9fc082b9fc"
 ELF = "d11869f8c475e8161ce7790b54264c3fc02524c93ed3b20b242e0118bc2c2fbb"
 PE = "757e1f716ee4852020df07dd728e0f96e408a40d671d5c1accdc5f3875d47e9a"
 TEXT = "Orbita · Linux\n".encode("utf-8")
+XXD = "dc9742c877d76aae7bc20f1970de152e0f2132d68624e7931acd49e80b8fdfc2"
+XXD_BINARY = b"\0\x07\xff\x80" + "Orbita · Windows 🪐\n".encode("utf-8")
+XXD_TEXT = "Orbita · Windows\n".encode("utf-8")
+XXD_CASES = (
+    ("columns", "compat run --stdin sample.bin xxd.exe -p -u -c 8"),
+    ("decoded", "compat run --stdin source.hex xxd.exe -r -p"),
+    ("denied", "compat run xxd.exe sample.bin"),
+)
 
 
 def prepare_debian(source, work, compressed):
@@ -48,18 +56,31 @@ def prepare_debian(source, work, compressed):
     print("Verified Debian klibc-utils 2.0.14-1 amd64", ELF, flush=True)
 
 
-def prepare_windows(source, work):
-    if source.is_symlink() or not source.is_file() or source.stat().st_size != 44184:
-        raise ValueError("expected make2compdb.exe from W64DevKit x64 2.12.1")
-    data = source.read_bytes()
-    if sha256(data).hexdigest() != PE:
-        raise ValueError("unrecognized make2compdb.exe")
-    (work / "make2compdb.exe").write_bytes(data)
-    (work / "build.txt").write_bytes(b"gcc -o main main.c\n")
-    print("Verified W64DevKit 2.12.1 make2compdb.exe", PE, flush=True)
+def prepare_windows(source, work, *, xxd=False):
+    name, size, digest = ("xxd.exe", 44688, XXD) if xxd else ("make2compdb.exe", 44184, PE)
+    if source.is_symlink() or not source.is_file() or source.stat().st_size != size:
+        raise ValueError(f"expected {name} from W64DevKit x64 2.12.1")
+    with source.open("rb") as stream:
+        data = stream.read(size + 1)
+    if len(data) != size or sha256(data).hexdigest() != digest:
+        raise ValueError(f"unrecognized {name}")
+    (work / name).write_bytes(data)
+    if xxd:
+        (work / "sample.bin").write_bytes(XXD_BINARY)
+        (work / "source.hex").write_bytes(XXD_TEXT.hex().encode("ascii") + b"\n")
+    else:
+        (work / "build.txt").write_bytes(b"gcc -o main main.c\n")
+    print(f"Verified W64DevKit 2.12.1 {name}", digest, flush=True)
 
 
-def verify(data, label, windows, compressed):
+def verify(data, label, windows, compressed, *, xxd=False):
+    if xxd:
+        if label == "columns":
+            rows = (XXD_BINARY[i:i+8].hex().upper() for i in range(0, len(XXD_BINARY), 8))
+            return data == ("\n".join(rows) + "\n").encode("ascii")
+        if label == "decoded":
+            return data == XXD_TEXT
+        return label == "denied" and data == b"xxd: error opening input file: sample.bin\n"
     if windows:
         if label == "version":
             return data.strip() == b"Version: 2026-09-15"
@@ -78,9 +99,9 @@ def verify(data, label, windows, compressed):
     return data == (TEXT * 4 if compressed else TEXT)
 
 
-def exercise(qmp, out, root, verifier, *, windows, compressed):
+def exercise(qmp, out, root, verifier, *, windows, compressed, xxd=False):
     serial = root / "serial.log"
-    prefix = "windows" if windows else "debian"
+    prefix = "xxd" if xxd else "windows" if windows else "debian"
     key, _, capture, persisted = actions(qmp, out, root, verifier, prefix)
     gui["wait_ready"](serial, "software", 120)
     key("ctrl", "alt", "t")
@@ -103,6 +124,8 @@ def exercise(qmp, out, root, verifier, *, windows, compressed):
     if windows:
         cases = [("version", "compat run make2compdb.exe --version"),
                  ("text", "compat run --stdin build.txt make2compdb.exe")]
+    if xxd:
+        cases = XXD_CASES
     for label, cmd in cases:
         command(cmd + " > " + label)
         try:
@@ -112,16 +135,17 @@ def exercise(qmp, out, root, verifier, *, windows, compressed):
             errors.append(f"no redirected output for {label}")
             data = b""
         print(f"{label} output {data[:240]!r}", flush=True)
-        if not verify(data, label, windows, compressed):
+        if not verify(data, label, windows, compressed, xxd=xxd):
             errors.append(f"unexpected {label} output")
         command(cmd)
         command(f"echo $? > status{label}")
         status = persisted("status" + label)
         print(f"{label} interactive status {status!r}", flush=True)
-        if status.strip() != b"0":
-            errors.append(f"nonzero {label} status")
+        wanted = b"2" if xxd and label == "denied" else b"0"
+        if status.strip() != wanted:
+            errors.append(f"unexpected {label} status, expected {wanted!r}")
         capture(label)
-    command("cat version text")
+    command("cat " + " ".join(label for label, _ in cases))
     capture("output")
     log = serial.read_text(errors="replace")
     if "compat offloaded to AP worker" not in log:
@@ -130,7 +154,8 @@ def exercise(qmp, out, root, verifier, *, windows, compressed):
         errors.append("guest boot failed")
     if errors:
         raise RuntimeError("\n".join(errors))
-    print("W64DEVKIT_MAKE2COMPDB_PASS" if windows else "DEBIAN_GUNZIP_PASS", flush=True)
+    result = "W64DEVKIT_MAKE2COMPDB_PASS" if windows else "DEBIAN_GUNZIP_PASS"
+    print("W64DEVKIT_XXD_PASS" if xxd else result, flush=True)
 
 
 if __name__ == "__main__":
@@ -138,6 +163,7 @@ if __name__ == "__main__":
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--deb", type=Path, help="klibc-utils_2.0.14-1_amd64.deb")
     target.add_argument("--exe", type=Path, help="make2compdb.exe from W64DevKit x64 2.12.1")
+    target.add_argument("--xxd", type=Path, help="xxd.exe from W64DevKit x64 2.12.1")
     parser.add_argument("--compressed", action="store_true",
                         help="DEFLATE fixed Huffman sample for --deb in addition to version")
     args = parser.parse_args()
@@ -145,11 +171,12 @@ if __name__ == "__main__":
         parser.error("--compressed requires --deb")
     with TemporaryDirectory(prefix="orbita-upstream-") as temp:
         work = Path(temp)
-        if args.exe:
-            prepare_windows(args.exe, work)
-            seed = "seed-w64"
+        if args.exe or args.xxd:
+            prepare_windows(args.exe or args.xxd, work, xxd=bool(args.xxd))
+            seed = "seed-xxd" if args.xxd else "seed-w64"
         else:
             prepare_debian(args.deb, work, args.compressed)
             seed = "seed-gunzip"
-        run(args, lambda *ctx: exercise(*ctx, windows=bool(args.exe), compressed=args.compressed),
+        run(args, lambda *ctx: exercise(*ctx, windows=bool(args.exe), compressed=args.compressed,
+                                        xxd=bool(args.xxd)),
             cpus=2, seed=f"{seed}={work}")

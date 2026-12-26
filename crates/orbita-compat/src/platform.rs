@@ -1,6 +1,7 @@
 //! Console-only API projections. These operations do not perform a host
 //! syscall, open a DLL, use inherited file handles or write to the host.
 mod crt;
+mod unicode;
 mod win32;
 use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -9,6 +10,13 @@ const INPUT_HANDLE: u64 = 0x100;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Api {
+    GetFileType,
+    CreateFileW,
+    SetFilePointerEx,
+    GetLastError,
+    SetLastError,
+    MultiByteToWideChar,
+    WideCharToMultiByte,
     GetStdHandle,
     WriteFile,
     ReadFile,
@@ -40,6 +48,13 @@ impl Api {
             return Err(Error::Import);
         }
         Ok(match name {
+            b"GetFileType" => Self::GetFileType,
+            b"CreateFileW" => Self::CreateFileW,
+            b"SetFilePointerEx" => Self::SetFilePointerEx,
+            b"GetLastError" => Self::GetLastError,
+            b"SetLastError" => Self::SetLastError,
+            b"MultiByteToWideChar" => Self::MultiByteToWideChar,
+            b"WideCharToMultiByte" => Self::WideCharToMultiByte,
             b"GetStdHandle" => Self::GetStdHandle,
             b"WriteFile" => Self::WriteFile,
             b"ReadFile" => Self::ReadFile,
@@ -56,6 +71,13 @@ impl Api {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Self::GetFileType => "GetFileType",
+            Self::CreateFileW => "CreateFileW",
+            Self::SetFilePointerEx => "SetFilePointerEx",
+            Self::GetLastError => "GetLastError",
+            Self::SetLastError => "SetLastError",
+            Self::MultiByteToWideChar => "MultiByteToWideChar",
+            Self::WideCharToMultiByte => "WideCharToMultiByte",
             Self::GetStdHandle => "GetStdHandle",
             Self::WriteFile => "WriteFile",
             Self::ReadFile => "ReadFile",
@@ -88,11 +110,18 @@ pub(super) struct Console {
     closed: [bool; 3],
     crt: crt::State,
     arguments: win32::Arguments,
+    last_error: u32,
+    converted_input: usize,
     pub narrow: u64,
     pub unicode: u64,
 }
 
 impl Console {
+    fn failure(&mut self, code: u32) -> Result<Reply> {
+        self.last_error = code;
+        Ok(Reply::Value(0))
+    }
+
     fn read(&mut self, mem: &mut Memory, buffer: u64, count: u64) -> Result<u64> {
         let Some(stream) = &self.stdin else {
             return Ok(0);
@@ -204,7 +233,32 @@ impl Console {
             Api::GetCommandLineW => Ok(Reply::Value(self.unicode)),
             Api::ArgvW => self.argv(mem, a, b),
             Api::DirectoryW => Self::current_dir(mem, a, b),
-            Api::ConsoleMode => Self::mode(a),
+            Api::ConsoleMode => {
+                let result = Self::mode(a)?;
+                self.last_error = 6; // ERROR_INVALID_HANDLE, the streams are pipes.
+                Ok(result)
+            }
+            Api::GetFileType => match a {
+                1 | 2 | INPUT_HANDLE => Ok(Reply::Value(3)), // FILE_TYPE_PIPE
+                _ => self.failure(6),
+            },
+            Api::GetLastError => Ok(Reply::Value(u64::from(self.last_error))),
+            Api::SetLastError => {
+                self.last_error = a as u32;
+                Ok(Reply::Value(0))
+            }
+            // No namespace of files exists in this profile. Never consult a path
+            // or produce a handle. Standard streams are not seekable.
+            Api::CreateFileW => {
+                self.last_error = 5; // ERROR_ACCESS_DENIED
+                Ok(Reply::Value(u64::MAX))
+            }
+            Api::SetFilePointerEx => self.failure(if matches!(a, 1 | 2 | INPUT_HANDLE) {
+                1 // ERROR_INVALID_FUNCTION
+            } else {
+                6 // ERROR_INVALID_HANDLE
+            }),
+            Api::MultiByteToWideChar | Api::WideCharToMultiByte => self.convert(mem, api, args, sp),
             Api::VirtualAlloc if a == 0 && c == 0x3000 && d == 4 => {
                 mem.virtual_alloc(b).map(Reply::Value)
             }
@@ -280,6 +334,69 @@ impl Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pipe_handles_report_type_and_deny_path_or_seek_without_side_effects() {
+        let mut mem = Memory::new(
+            &crate::image::Plan::read(include_bytes!("../tests/examples/hello.exe")).unwrap(),
+        )
+        .unwrap();
+        let p = crate::memory::STACK_BASE;
+        let mut c = Console::default();
+        mem.write(p, b"protected").unwrap();
+        for handle in [1, 2, INPUT_HANDLE] {
+            let args = [handle, 0, p, 0];
+            assert_eq!(
+                c.windows(&mut mem, Api::GetFileType, args, p),
+                Ok(Reply::Value(3))
+            );
+            assert_eq!(
+                c.windows(&mut mem, Api::SetFilePointerEx, args, p),
+                Ok(Reply::Value(0))
+            );
+            assert_eq!(
+                c.windows(&mut mem, Api::GetLastError, [0; 4], p),
+                Ok(Reply::Value(1))
+            );
+        }
+        for name in [
+            b"CreateFileW".as_slice(),
+            b"SetFilePointerEx",
+            b"GetFileType",
+            b"GetLastError",
+            b"SetLastError",
+            b"MultiByteToWideChar",
+            b"WideCharToMultiByte",
+        ] {
+            assert_eq!(
+                Api::parse(b"Kernel32.dll", name).unwrap().name().as_bytes(),
+                name
+            );
+            assert!(Api::parse(b"shell32.dll", name).is_err());
+        }
+        assert_eq!(
+            c.windows(&mut mem, Api::CreateFileW, [u64::MAX; 4], p),
+            Ok(Reply::Value(u64::MAX))
+        );
+        assert_eq!(
+            c.windows(&mut mem, Api::GetLastError, [0; 4], p),
+            Ok(Reply::Value(5))
+        );
+        for api in [Api::GetFileType, Api::SetFilePointerEx] {
+            assert_eq!(
+                c.windows(&mut mem, api, [80, 0, p, 0], p),
+                Ok(Reply::Value(0))
+            );
+            assert_eq!(c.last_error, 6);
+        }
+        c.windows(&mut mem, Api::SetLastError, [42, 0, 0, 0], p)
+            .unwrap();
+        assert_eq!(
+            c.windows(&mut mem, Api::GetLastError, [0; 4], p),
+            Ok(Reply::Value(42))
+        );
+        assert_eq!(Console::default().last_error, 0);
+        assert_eq!(mem.read(p, 9).unwrap(), b"protected");
+    }
     #[test]
     fn no_implicit_environment_device_or_untrusted_escape_strings() {
         assert!(Api::parse(b"kernel32.dll", b"OpenFile").is_err());

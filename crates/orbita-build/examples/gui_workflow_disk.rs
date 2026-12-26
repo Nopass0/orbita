@@ -141,7 +141,10 @@ fn main() {
             assert!(fs.write_file(&mut image, "/.orbita-accounts.dat", b"truncated fixture"));
             image.0.sync_all().unwrap();
         }
-        _ if action.starts_with("seed-sbase=") || action.starts_with("seed-gunzip=") || action.starts_with("seed-w64=") => {
+        _ if action.starts_with("seed-sbase=")
+            || action.starts_with("seed-gunzip=")
+            || action.starts_with("seed-w64=")
+            || action.starts_with("seed-xxd=") => {
             // Only the named fixtures on a fresh test disk. External programs
             // are copied as bytes. No host command runs on the input files.
             let (kind, dir) = action.split_once('=').unwrap();
@@ -149,6 +152,12 @@ fn main() {
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
             let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
                 &[("echo.elf", b"\x7fELF"), ("echo.exe", b"MZ")]
+            } else if kind == "seed-xxd" {
+                &[
+                    ("xxd.exe", b"MZ"),
+                    ("sample.bin", b"\x00\x07\xff\x80"),
+                    ("source.hex", b"4f7262697461"),
+                ]
             } else if kind == "seed-w64" {
                 &[("make2compdb.exe", b"MZ"), ("build.txt", b"gcc ")]
             } else {

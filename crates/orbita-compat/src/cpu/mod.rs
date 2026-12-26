@@ -212,6 +212,39 @@ impl Cpu {
         Ok(())
     }
 
+    // SCAS compares AL/AX/EAX/RAX with the next element. Repeating scans
+    // yield at the same byte boundary as copies, even without a match.
+    fn scan(&mut self, i: &Instruction) -> Result<()> {
+        if i.op1_kind() != OpKind::MemoryESRDI {
+            return Err(Unsupported);
+        }
+        let width = Self::width(i, 0)?;
+        let repeat = i.has_rep_prefix() || i.has_repne_prefix();
+        let count = if repeat {
+            self.regs[CX].min(32 / width as u64)
+        } else {
+            1
+        };
+        for _ in 0..count {
+            let word = self.mem.number(self.regs[DI], width)?;
+            let equal = self
+                .flags
+                .calculate(Mnemonic::Cmp, self.regs[AX], word, width)?
+                == 0;
+            self.regs[DI] = self.regs[DI].wrapping_add(width as u64);
+            if repeat {
+                self.regs[CX] -= 1;
+                if equal != i.has_rep_prefix() {
+                    return Ok(());
+                }
+            }
+        }
+        if repeat && self.regs[CX] != 0 {
+            self.ip = i.ip();
+        }
+        Ok(())
+    }
+
     fn step(&mut self) -> Result<Option<u32>> {
         let i = {
             let data = self.mem.fetch(self.ip)?;
@@ -236,7 +269,17 @@ impl Cpu {
         if matches!(op, Nop | Endbr64) {
             return Ok(None);
         }
-        if i.is_invalid() || i.has_segment_prefix() || i.has_lock_prefix() || i.has_repne_prefix() {
+        if i.is_invalid() || i.has_segment_prefix() || i.has_lock_prefix() {
+            return Err(Unsupported);
+        }
+        if matches!(
+            i.code(),
+            Code::Scasb_AL_m8 | Code::Scasw_AX_m16 | Code::Scasd_EAX_m32 | Code::Scasq_RAX_m64
+        ) {
+            self.scan(&i)?;
+            return Ok(None);
+        }
+        if i.has_repne_prefix() {
             return Err(Unsupported);
         }
         if matches!(
@@ -258,7 +301,16 @@ impl Cpu {
         }
         match op {
             Cld => {}
-            Movaps | Movups | Xorps => self.vector(&i)?,
+            Movaps | Movups | Movdqa | Movdqu | Xorps | Pxor => self.vector(&i)?,
+            Bswap => {
+                let value = self.read(&i, 0)?;
+                let swapped = match Self::width(&i, 0)? {
+                    4 => u64::from((value as u32).swap_bytes()),
+                    8 => value.swap_bytes(),
+                    _ => return Err(Unsupported),
+                };
+                self.write(&i, swapped)?;
+            }
             Cdqe => self.regs[AX] = signed(self.regs[AX], 4),
             Cdq => self.regs[DX] = u64::from(((self.regs[AX] as i32) >> 31) as u32),
             Cqo => self.regs[DX] = ((self.regs[AX] as i64) >> 63) as u64,
@@ -298,7 +350,7 @@ impl Cpu {
                     self.write(&i, out)?
                 }
             }
-            Shl | Shr | Sar => {
+            Shl | Shr | Sar | Rol | Ror => {
                 let width = Self::width(&i, 0)?;
                 let value = self.read(&i, 0)?;
                 let shift = self.read(&i, 1)?;
@@ -394,6 +446,61 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repeated_scans_stop_at_match_without_reading_past_it() {
+        let bytes = include_bytes!("../../tests/examples/hello.elf");
+        let mut cpu = Cpu::new(Plan::read(bytes).unwrap(), &[]).unwrap();
+        let base = crate::memory::STACK_TOP - 35;
+        cpu.mem.write(base, &[1; 34]).unwrap();
+        let mut ins = Instruction::default();
+        ins.set_code(Code::Scasb_AL_m8);
+        ins.set_op0_register(Register::AL);
+        ins.set_op1_kind(OpKind::MemoryESRDI);
+        ins.set_has_repne_prefix(true);
+        ins.set_len(2);
+        ins.set_ip(100);
+        cpu.regs[AX] = 0;
+        cpu.regs[DI] = base;
+        cpu.regs[CX] = 40;
+        cpu.instruction(ins).unwrap();
+        assert_eq!((cpu.ip, cpu.regs[DI], cpu.regs[CX]), (100, base + 32, 8));
+        cpu.instruction(ins).unwrap();
+        assert_eq!((cpu.ip, cpu.regs[DI], cpu.regs[CX]), (102, base + 35, 5));
+        assert!(cpu.flags.condition(Mnemonic::Je).unwrap());
+        assert_eq!(cpu.instruction(ins), Err(Error::Address));
+        cpu.regs[CX] = 0;
+        cpu.instruction(ins).unwrap();
+        assert_eq!(cpu.regs[DI], base + 35);
+        assert!(cpu.flags.condition(Mnemonic::Je).unwrap());
+        ins.set_has_repne_prefix(false);
+        ins.set_has_rep_prefix(true);
+        cpu.regs[DI] = base;
+        cpu.regs[CX] = 8;
+        cpu.instruction(ins).unwrap();
+        assert_eq!((cpu.regs[DI], cpu.regs[CX]), (base + 1, 7));
+        assert!(cpu.flags.condition(Mnemonic::Jb).unwrap());
+        ins.set_op1_kind(OpKind::MemoryESEDI);
+        assert_eq!(cpu.instruction(ins), Err(Unsupported));
+    }
+
+    #[test]
+    fn byte_swaps_preserve_flags_and_extend_dwords() {
+        let bytes = include_bytes!("../../tests/examples/hello.elf");
+        let mut cpu = Cpu::new(Plan::read(bytes).unwrap(), &[]).unwrap();
+        let mut ins = Instruction::default();
+        cpu.flags.calculate(Mnemonic::Cmp, 1, 2, 8).unwrap();
+        cpu.regs[AX] = 0x0123_4567_89ab_cdef;
+        ins.set_code(Code::Bswap_r64);
+        ins.set_op0_register(Register::RAX);
+        cpu.instruction(ins).unwrap();
+        assert_eq!(cpu.regs[AX], 0xefcd_ab89_6745_2301);
+        ins.set_code(Code::Bswap_r32);
+        ins.set_op0_register(Register::EAX);
+        cpu.instruction(ins).unwrap();
+        assert_eq!(cpu.regs[AX], 0x0123_4567);
+        assert!(cpu.flags.condition(Mnemonic::Jb).unwrap());
+    }
+
     #[test]
     fn repeated_stores_and_copies_are_sliced_and_target_only_private_memory() {
         let bytes = include_bytes!("../../tests/examples/hello.elf");

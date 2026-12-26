@@ -138,6 +138,25 @@ impl Flags {
             return Ok(value);
         }
         let high = 1u64 << (width * 8 - 1);
+        if matches!(op, Rol | Ror) {
+            let bits = width * 8;
+            let value = value & mask(width);
+            let shift = n % bits;
+            // A full turn of an 8- or 16-bit operand still sets CF.
+            let result = if shift == 0 {
+                value
+            } else if op == Rol {
+                (value << shift) | (value >> (bits - shift))
+            } else {
+                (value >> shift) | (value << (bits - shift))
+            } & mask(width);
+            self.carry = result & if op == Rol { 1 } else { high } != 0;
+            if n == 1 {
+                let other = if op == Rol { 1 } else { high >> 1 };
+                self.overflow = (result & high != 0) != (result & other != 0);
+            }
+            return Ok(result);
+        }
         let result = match op {
             Shl => value << n,
             Shr => value >> n,
@@ -223,6 +242,28 @@ mod tests {
         assert_eq!(registers[15] & 255, 0x23);
         assert!(Part::get(Register::XMM0).is_err())
     }
+    #[test]
+    fn rotations_wrap_with_operand_width_and_keep_unrelated_flags() {
+        use Mnemonic::*;
+        for width in [1, 2, 4, 8] {
+            let mut f = Flags::default();
+            let top = 1 << (width * 8 - 1);
+            f.calculate(Cmp, 3, 3, width).unwrap();
+            assert_eq!(f.shift(Rol, top, 1, width), Ok(1));
+            assert!(f.carry && f.overflow && f.zero && f.parity && !f.sign);
+            assert_eq!(f.shift(Ror, 1, 1, width), Ok(top));
+            assert!(f.carry && f.overflow && f.zero && f.parity && !f.sign);
+            assert_eq!(f.shift(Ror, 0, 64, width), Ok(0));
+            assert!(f.carry && f.overflow);
+            assert_eq!(f.shift(Ror, top, 1, width), Ok(top >> 1));
+            assert!(!f.carry && f.overflow);
+            assert_eq!(f.shift(Rol, 1, width as u64 * 8, width), Ok(1));
+            assert_eq!(f.carry, width < 4);
+            assert_eq!(f.shift(Rol, 3, 65, width), Ok(6));
+            assert!(!f.carry && !f.overflow);
+        }
+    }
+
     #[test]
     fn status_flags_obey_width_and_signed_comparison() {
         use Mnemonic::*;

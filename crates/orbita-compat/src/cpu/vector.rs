@@ -13,13 +13,14 @@ fn slot(r: Register) -> Result<usize> {
 impl Cpu {
     fn vector_address(&self, i: &Instruction) -> Result<u64> {
         let address = self.addr(i)?;
-        if i.mnemonic() != Mnemonic::Movups && address % 16 != 0 {
+        if !matches!(i.mnemonic(), Mnemonic::Movups | Mnemonic::Movdqu) && address % 16 != 0 {
             return Err(Error::Address);
         }
         Ok(address)
     }
 
     pub(super) fn vector(&mut self, i: &Instruction) -> Result<()> {
+        let xor = matches!(i.mnemonic(), Mnemonic::Xorps | Mnemonic::Pxor);
         let mut source = [0; 16];
         match i.op1_kind() {
             OpKind::Register => source = self.xmm[slot(i.op1_register())?],
@@ -29,7 +30,7 @@ impl Cpu {
         match i.op0_kind() {
             OpKind::Register => {
                 let dst = &mut self.xmm[slot(i.op0_register())?];
-                if i.mnemonic() == Mnemonic::Xorps {
+                if xor {
                     for (byte, other) in dst.iter_mut().zip(source) {
                         *byte ^= other;
                     }
@@ -38,9 +39,7 @@ impl Cpu {
                 }
                 Ok(())
             }
-            OpKind::Memory if i.mnemonic() != Mnemonic::Xorps => {
-                self.mem.write(self.vector_address(i)?, &source)
-            }
+            OpKind::Memory if !xor => self.mem.write(self.vector_address(i)?, &source),
             _ => Err(Unsupported),
         }
     }
@@ -81,5 +80,23 @@ mod tests {
         cpu.regs[AX] = cpu.ip;
         assert_eq!(cpu.vector(&store), Err(Error::Address));
         assert!(slot(Register::XMM16).is_err());
+
+        store.set_code(Code::Movdqa_xmmm128_xmm);
+        cpu.regs[AX] = private + 1;
+        assert_eq!(cpu.instruction(store), Err(Error::Address));
+        store.set_code(Code::Movdqu_xmmm128_xmm);
+        cpu.regs[AX] = private + 4095;
+        cpu.instruction(store).unwrap();
+        load.set_code(Code::Movdqu_xmm_xmmm128);
+        cpu.instruction(load).unwrap();
+        assert_eq!(cpu.xmm[1], cpu.xmm[6]);
+        load.set_code(Code::Pxor_xmm_xmmm128);
+        assert_eq!(cpu.instruction(load), Err(Error::Address));
+        load.set_op1_register(Register::XMM6);
+        load.set_op1_kind(OpKind::Register);
+        cpu.instruction(load).unwrap();
+        assert_eq!(cpu.xmm[1], [0; 16]);
+        load.set_op1_register(Register::MM1);
+        assert_eq!(cpu.instruction(load), Err(Unsupported));
     }
 }
