@@ -31,7 +31,7 @@ impl Slot {
         let Ok(shortcut) = sys.android_shortcut(&self.package, language) else {
             return;
         };
-        if sys.file_stamp(&self.path) != Some(self.stamp) {
+        if shortcut.text_receiver || sys.file_stamp(&self.path) != Some(self.stamp) {
             return;
         }
         let title = shortcut.label;

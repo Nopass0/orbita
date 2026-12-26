@@ -1,7 +1,7 @@
 //! Explicit user-to-APK text delivery. An APK cannot open this editor with
 //! a payload, read the clipboard, or export its reply without another tap.
 use super::*;
-use crate::ui::TextEdit;
+use crate::{apps::SharedText, system::FileSnapshot, ui::TextEdit};
 use orbita_apk::TextReply;
 
 pub(super) struct Panel {
@@ -10,6 +10,7 @@ pub(super) struct Panel {
     rejected: bool,
     reply: Option<TextReply>,
     copied: bool,
+    from_picker: bool,
     wrap_width: f32,
     lines: Vec<(usize, usize)>,
 }
@@ -22,9 +23,17 @@ impl Panel {
             rejected: false,
             reply: None,
             copied: false,
+            from_picker: false,
             wrap_width: 0.,
             lines: Vec::new(),
         }
+    }
+
+    pub(super) fn selection(package: Package, text: SharedText) -> Self {
+        let mut panel = Self::new(package);
+        panel.field.set(text.as_str());
+        panel.from_picker = true;
+        panel
     }
 
     fn ready(&self) -> bool {
@@ -159,7 +168,7 @@ impl Panel {
             // when an edit could dismiss a previous status message.
             let before = ((self.rejected || self.copied)
                 && (!cx.ui.input.text.is_empty() || !cx.ui.input.keys.is_empty()))
-                .then(|| self.field.text.clone());
+            .then(|| self.field.text.clone());
             let (sent, rejected) = cx.ui.filtered_field(
                 id2(cx.id("android-send-text"), sequence),
                 row,
@@ -265,5 +274,40 @@ impl Panel {
             x += width + s.gap;
         }
         event
+    }
+}
+
+impl Packages {
+    /// Create a dedicated pending review. There is no URI or launch
+    /// argument capable of delivering text or confirming it from a script.
+    pub(crate) fn receive_text(
+        path: &str,
+        stamp: FileSnapshot,
+        text: SharedText,
+        sys: &mut dyn SystemPort,
+    ) -> Option<Self> {
+        if sys.share_snapshot(path) != Some(stamp) {
+            return None;
+        }
+        let mut app = Self::new(Some(path), sys);
+        let Page::Loading(job) = &mut app.android.page else {
+            return None;
+        };
+        if job.path != path || job.remove {
+            return None;
+        }
+        job.sent_text = Some((text, stamp));
+        Some(app)
+    }
+
+    pub(crate) fn revoke_text(&mut self) {
+        let pending = match &self.android.page {
+            Page::Loading(job) => job.sent_text.is_some(),
+            Page::TextShare(panel) => panel.from_picker,
+            _ => false,
+        };
+        if pending {
+            self.android.set(Page::Hidden);
+        }
     }
 }

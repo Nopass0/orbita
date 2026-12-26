@@ -24,7 +24,32 @@ action = (204, 915, 465, 972)
 field = (43, 260, 215, 318)
 
 
-def exercise(phone, site, read, expect, key, line):
+def pick_receiver(phone, key):
+    # No launch from the install page. Use the editor on the home screen.
+    mobile = android["mobile"]
+    home = gui_fixture.gui["read_ppm"](phone.out / "home.ppm")[2]
+    phone.swipe(236, 1035, 237, 650)
+    phone.frame("return", lambda f: fraction(f, home, mobile["GRID"]) < 0.025
+                and fraction(f, home, mobile["DOCK"]) < 0.025)
+    tap(phone, 404, 355, 2)
+    editor = phone.frame("editor", lambda f: fraction(f, home, mobile["GRID"]) > 0.5)
+    for code in ("o", "r", "b", "i", "t", "a", "spc", "6", "9"):
+        key(code)
+    phone.settle(2)
+    key("ctrl", "a")
+    phone.settle(2)
+    selected = phone.frame("selection", lambda f: fraction(f, editor, (10, 104, 300, 277), 28) > 0.002)
+    key("ctrl", "e")
+    phone.settle(4)
+    picker = phone.frame("picker", lambda f: fraction(f, selected, android["SHEET"], 22) > 0.10
+                         and android["contrast"](f, (77, 934, 393, 994), 36) > 60)
+    tap(phone, 240, 968, 4)
+    return phone.frame("typed", lambda f: primary(f, action)
+                       and fraction(f, picker, field, 35) > 0.1
+                       and android["contrast"](f, field, 50) > 65)
+
+
+def exercise(phone, site, read, expect, key, line, editor):
     downloaded = web["download"](phone, site, read, expect, key, line, False)
     reviewed = phone.frame("review", lambda f: fraction(f, downloaded, android["SHEET"]) > 0.07
                            and primary(f, action))
@@ -32,13 +57,16 @@ def exercise(phone, site, read, expect, key, line):
     tap(phone, 340, 944, 2)
     expect(saved, site.body)
     installed = phone.frame("installed", lambda f: fraction(f, reviewed, android["SHEET"], 35) > 0.022)
-    tap(phone, 340, 944, 2)
-    blank = phone.frame("compose", lambda f: not primary(f, action)
-                        and fraction(f, installed, android["CARD"], 35) > 0.12)
-    tap(phone, 220, 292, 2)
-    line("orbita 69")
-    phone.settle(2)
-    typed = phone.frame("typed", lambda f: primary(f, action) and fraction(f, blank, field, 35) > 0.02)
+    if editor:
+        typed = pick_receiver(phone, key)
+    else:
+        tap(phone, 340, 944, 2)
+        blank = phone.frame("compose", lambda f: not primary(f, action)
+                            and fraction(f, installed, android["CARD"], 35) > 0.12)
+        tap(phone, 220, 292, 2)
+        line("orbita 69")
+        phone.settle(2)
+        typed = phone.frame("typed", lambda f: primary(f, action) and fraction(f, blank, field, 35) > 0.02)
     tap(phone, 340, 944, 2)
     reply = phone.frame("reply", lambda f: primary(f, action) and fraction(f, typed, field, 35) > 0.07
                         and android["contrast"](f, (29, 293, 203, 331), 50) > 70)
@@ -60,6 +88,8 @@ def exercise(phone, site, read, expect, key, line):
     require(site.requests == [site.endpoint], "unexpected network requests")
     android["check_log"](phone)
     print("X86_64_APK_COPYTEXT_SEND_PASS", flush=True)
+    if editor:
+        print("X86_64_APK_EDITOR_SEND_PASS", flush=True)
 
 
 def run(args, source):
@@ -72,7 +102,7 @@ def run(args, source):
             read = android["Disk"](root, verifier).read
             key, line, _, persisted = gui_fixture.actions(qmp, out, root, verifier, "share")
             exercise(phone, site, read, lambda name, data: persisted(name.removeprefix("/home/user/"), data),
-                     key, line)
+                     key, line, args.editor)
 
         thread = threading.Thread(target=site.serve_forever, daemon=True)
         thread.start()
@@ -85,6 +115,8 @@ def run(args, source):
 
 if __name__ == "__main__":
     parser = gui_fixture.arguments(__doc__)
+    parser.add_argument("--editor", action="store_true",
+                        help="share a selected line in the editor with the installed APK")
     parser.add_argument("--download", action="store_true", help="fetch only missing pinned fixtures")
     parser.add_argument("--verify-only", action="store_true", help="verify without starting a guest")
     parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")

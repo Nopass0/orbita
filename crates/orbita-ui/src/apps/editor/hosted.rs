@@ -77,6 +77,9 @@ impl EditorApp {
                 for k in input.keys.iter().filter(|k| k.down) {
                     match k.key {
                         Key::Char('s') if k.mods.ctrl => save_requested = true,
+                        Key::Char('e') if k.mods.ctrl && !k.mods.alt => {
+                            self.command(cx, "share-text")
+                        }
                         Key::Char('w') if k.mods.ctrl && !k.mods.alt => close_requested = true,
                         Key::Char('a') if k.mods.ctrl => {
                             let last = self.lines.len() - 1;

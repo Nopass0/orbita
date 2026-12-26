@@ -11,6 +11,24 @@
 | --- | --- | --- |
 | [![CopyText в установщике](media/orbita-dec26-69-apk-copy-review.webp)](media/orbita-dec26-69-apk-copy-review.webp) | [![Ответ CopyText](media/orbita-dec26-69-apk-copy-reply.webp)](media/orbita-dec26-69-apk-copy-reply.webp) | [![Проверка через Ctrl+V](media/orbita-dec26-69-apk-copy-paste.webp)](media/orbita-dec26-69-apk-copy-paste.webp) |
 
+## Из редактора
+
+1. Установите CopyText или [Echo](../crates/orbita-apk/tests/echo/).
+2. Выделите слово или фрагмент одной строки. В меню правки нажмите
+   **Поделиться текстом…** или используйте **Ctrl+E**.
+3. Выберите получателя. Проверьте строку в открывшемся окне. Можно
+   изменить её или нажать «Закрыть», чтобы отменить отправку.
+4. Нажмите **Отправить**. Если приложение вернуло текст, сначала
+   проверьте его и затем нажмите **Скопировать** по желанию.
+
+Допустима одна непустая строка до 256 единиц UTF-16 и 512 байт UTF-8.
+Выбирается только выделенный фрагмент. Исходный файл, путь, остальные
+вкладки и буфер обмена получателю недоступны. Список строится по
+манифестам установленных пакетов без запуска кода. Система проверяет
+снимок пакета при выборе, в фоновом задании и перед выдачей строки.
+Замена получателя требует повторного выбора. Блокировка сбрасывает
+диалог с переданным фрагментом.
+
 ## Как работает мост
 
 Приёмник обязан быть включён, явно экспортирован, не требовать разрешений
@@ -38,8 +56,11 @@
 ```sh
 cargo test --locked -p orbita-apk --features storage text_share
 cargo test --locked -p orbita-ui android_text_share
+cargo test --locked -p orbita-ui share_text
 cargo build --locked --release -p orbita-build --example gui_workflow_disk
 python3 -B scripts/qemu-apk-share.py --download --out target/proof-copytext \
+  --efi /path/to/phone/EFI/BOOT/BOOTX64.EFI
+python3 -B scripts/qemu-apk-share.py --download --editor --out target/proof-editor \
   --efi /path/to/phone/EFI/BOOT/BOOTX64.EFI
 ```
 
@@ -50,3 +71,17 @@ python3 -B scripts/qemu-apk-share.py --download --out target/proof-copytext \
 копирования тест снова открыл редактор, вставил текст через Ctrl+V и
 сопоставил изображение поля с исходным вводом. Получены
 `COPYTEXT_V2_X509_V1_PASS` и `X86_64_APK_COPYTEXT_SEND_PASS`.
+
+### Из редактора Orbita в CopyText
+
+| Выбор в редакторе | Ответ приложения | Проверка вставки |
+| --- | --- | --- |
+| [![Выделенная строка и получатель](media/orbita-dec26-69-apk-editor-picker.webp)](media/orbita-dec26-69-apk-editor-picker.webp) | [![Приватный ответ CopyText](media/orbita-dec26-69-apk-editor-reply.webp)](media/orbita-dec26-69-apk-editor-reply.webp) | [![Вставка в пустое поле](media/orbita-dec26-69-apk-editor-paste.webp)](media/orbita-dec26-69-apk-editor-paste.webp) |
+
+Сборка 69i, QEMU x86-64, 2 vCPU, 480×1040. Браузер скачал CopyText
+с локального сервера. Сценарий `qemu-apk-share.py --editor` установил
+исходный APK размером 10 128 байт, вернулся на домашний экран и открыл
+редактор. После Ctrl+A и Ctrl+E, выбора приложения и подтверждения
+DEX получил строку `orbita 69`. После отдельной команды копирования
+Ctrl+V вернул ту же строку. В журнале отмечены `X86_64_APK_EDITOR_SEND_PASS`
+и `X86_64_APK_COPYTEXT_SEND_PASS`.

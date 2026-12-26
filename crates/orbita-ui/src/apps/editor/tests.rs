@@ -836,3 +836,50 @@ fn wheel_scroll_survives_idle_frames_until_caret_moves() {
     frame(&mut editor, &mut NullSystem, &mut ui, &[(Key::Down, Modifiers::default())], "");
     assert_eq!(editor.scroll, 22.);
 }
+
+#[test]
+fn share_text_emits_only_the_selected_line_without_mutating_clipboard_or_disclosing_logs() {
+    let mut sys = NullSystem;
+    let mut editor = EditorApp::new(None, &mut sys);
+    let mut ui = Ui::new();
+    ui.clipboard.set_text("private").unwrap();
+    let mut requests = Vec::new();
+    let mut settings = Settings::default();
+    let stats = Stats::default();
+    let mut cx = AppCx {
+        ui: &mut ui,
+        sys: &mut sys,
+        settings: &mut settings,
+        stats: &stats,
+        requests: &mut requests,
+        focused: true,
+        wid: 1,
+    };
+    editor.insert("start привет 🪐 end");
+    assert!(!editor.enabled("share-text"));
+    editor.anchor = Some((0, 6));
+    editor.cur = (0, 14);
+    assert!(editor.enabled("share-text"));
+    cx.focused = false;
+    editor.command(&mut cx, "share-text");
+    assert!(cx.requests.is_empty());
+    cx.focused = true;
+    cx.ui.input.keys.push(KeyEvent {
+        key: Key::Char('e'),
+        mods: ctrl(),
+        down: true,
+    });
+    editor.keyboard(&mut cx);
+    let [Request::ShareText(value)] = cx.requests.as_slice() else {
+        panic!()
+    };
+    assert_eq!(value.as_str(), "привет 🪐");
+    assert!(!alloc::format!("{value:?}").contains("привет"));
+    assert_eq!(cx.ui.clipboard.text(), "private");
+    editor.command(&mut cx, "select");
+    editor.insert("first\nsecond");
+    editor.command(&mut cx, "select");
+    editor.command(&mut cx, "share-text");
+    assert_eq!(cx.requests.len(), 1);
+    assert!(editor.message.is_some());
+}

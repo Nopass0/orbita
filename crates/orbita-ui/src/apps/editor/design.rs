@@ -16,7 +16,7 @@ pub(crate) struct Design {
     pub(super) phone: Order<7>,
     pub(super) file: Order<5>,
     pub(super) module: Order<4>,
-    pub(super) edit: Order<9>,
+    pub(super) edit: Order<10>,
     pub(super) view: Order<8>,
     pub(super) status: Order<5>,
     pub(in crate::apps) surface: Surface,

@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-editor-share"></a>
+
+### Из редактора Orbita в CopyText
+
+| Выбор в редакторе | Ответ приложения | Проверка вставки |
+| --- | --- | --- |
+| [![Выделенная строка и получатель](media/orbita-dec26-69-apk-editor-picker.webp)](media/orbita-dec26-69-apk-editor-picker.webp) | [![Приватный ответ CopyText](media/orbita-dec26-69-apk-editor-reply.webp)](media/orbita-dec26-69-apk-editor-reply.webp) | [![Вставка в пустое поле](media/orbita-dec26-69-apk-editor-paste.webp)](media/orbita-dec26-69-apk-editor-paste.webp) |
+
+Сборка 69i, QEMU x86-64, 2 vCPU, 480×1040. Браузер скачал CopyText
+с локального сервера. Сценарий `qemu-apk-share.py --editor` установил
+исходный APK размером 10 128 байт, вернулся на домашний экран и открыл
+редактор. После Ctrl+A и Ctrl+E, выбора приложения и подтверждения
+DEX получил строку `orbita 69`. После отдельной команды копирования
+Ctrl+V вернул ту же строку. В журнале отмечены `X86_64_APK_EDITOR_SEND_PASS`
+и `X86_64_APK_COPYTEXT_SEND_PASS`.
+
 <a id="dec26-apk-ec"></a>
 
 ### Проверка ECDSA на телефоне

@@ -42,6 +42,20 @@ impl EditorApp {
             "close" => self.close_tab(self.active, cx),
             "undo" => self.undo(),
             "redo" => self.redo(),
+            "share-text" if cx.focused => {
+                if let Some(text) = self
+                    .selected_text(512)
+                    .ok()
+                    .and_then(crate::apps::SharedText::new)
+                {
+                    cx.requests.push(Request::ShareText(text));
+                } else {
+                    self.message = Some(String::from(lang.text(
+                        "Выберите одну непустую строку до 256 символов",
+                        "Select one nonempty line up to 256 characters",
+                    )));
+                }
+            }
             "copy" | "cut" => {
                 if self
                     .copy_selection(&mut cx.ui.clipboard, key == "cut")
@@ -118,7 +132,7 @@ impl EditorApp {
             }
             "undo" => self.history.can_undo(),
             "redo" => self.history.can_redo(),
-            "copy" => self.selection().is_some(),
+            "copy" | "share-text" => self.selection().is_some(),
             "cut" => !self.read_only && self.selection().is_some(),
             "paste" | "save" | "save-as" | "replace" => !self.read_only,
             "larger" => self.prefs.zoom < 100,
@@ -175,6 +189,7 @@ impl EditorApp {
                         .kbd("Ctrl ⇧ Enter"),
                     "module-unwatch" => item("Вручную", "Stop watching", Some(Icon::IPause)),
                     "module-stop" => item("Выгрузить модуль", "Unload module", Some(Icon::IClose)),
+                    "share-text" => item("Поделиться текстом…", "Share text…", Some(Icon::IShare)),
                     "copy" => item("Копировать", "Copy", Some(Icon::ICopy)).kbd("Ctrl C"),
                     "cut" => item("Вырезать", "Cut", Some(Icon::IScissors)).kbd("Ctrl X"),
                     "paste" => item("Вставить", "Paste", Some(Icon::IFile)).kbd("Ctrl V"),

@@ -434,6 +434,7 @@ impl EditorApp {
                 continue;
             }
             if (k.mods.ctrl && k.key == Key::Enter && self.module_name().is_some())
+                || (k.mods.ctrl && k.key == Key::Char('e'))
                 || (k.mods.ctrl
                     && matches!(
                         k.key,
@@ -515,6 +516,7 @@ impl EditorApp {
                         .step(&mut self.tabs[self.active], k.mods.shift, false)
                 }
                 Key::Char('f') | Key::F(3) => self.command(cx, "find"),
+                Key::Char('e') => self.command(cx, "share-text"),
                 Key::Char('g') => self.command(cx, "line"),
                 Key::Char('h') => self.command(cx, "replace"),
                 Key::Char('=' | '+') => self.command(cx, "larger"),

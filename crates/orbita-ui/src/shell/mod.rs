@@ -1370,6 +1370,7 @@ impl Desktop {
                 Request::Devices(owner,line) => self.device_command(owner,&line),
                 Request::Nearby(path) => self.show_sharing(path),
                 Request::ShareWithApp(path) => self.show_app_share(path),
+                Request::ShareText(text) => self.show_text_share(text),
                 Request::Mobile(action) => {
                     if !self.mobile_action(action) {
                         let l = self.settings.language;

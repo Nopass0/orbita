@@ -31,6 +31,7 @@ enum Work {
 }
 
 struct Job {
+    sent_text: Option<(crate::apps::SharedText, crate::system::FileSnapshot)>,
     path: String,
     work: Work,
     remove: bool,
@@ -224,6 +225,7 @@ impl Android {
             return;
         }
         self.set(Page::Loading(Job {
+            sent_text: None,
             path,
             work: Work::Read,
             remove,
@@ -321,7 +323,7 @@ impl Android {
             return;
         };
         let next = match result {
-            Err(Error::Limit) if !job.remove && job.candidate.is_none() => {
+            Err(Error::Limit) if !job.remove && job.candidate.is_none() && job.sent_text.is_none() => {
                 match cx.sys.android_metadata(&job.path) {
                     Ok((info, size)) => Page::Metadata {
                         info,
@@ -347,6 +349,15 @@ impl Android {
                     .is_some_and(|p| p.starts_with('/'));
                 if (in_library || job.remove) && !installed {
                     Page::Failed(Error::Changed)
+                } else if let Some((text, stamp)) = job.sent_text.take() {
+                    if !installed || !package.share_only() || package.uses_preferences()
+                        || cx.sys.share_snapshot(&job.path) != Some(stamp)
+                        || cx.sys.android_apply(Operation::Check, &package).is_err()
+                    {
+                        Page::Failed(Error::Changed)
+                    } else {
+                        Page::TextShare(Box::new(text_share::Panel::selection(package, text)))
+                    }
                 } else {
                     // Decode at most once per reviewed snapshot, never on
                     // every scroll frame or on a transition to deletion.

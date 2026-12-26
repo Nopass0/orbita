@@ -97,11 +97,11 @@ fn entries(fs: &MemoryVolume) -> Result<(Vec<String>, u64)> {
     Ok((names, total))
 }
 
-/// Read launcher metadata from the current profile only. Names are
+/// Read launcher and share-target metadata from the current profile only. Names are
 /// validated package IDs, never arbitrary file paths from a menu skin.
 pub fn shortcut(fs: &MemoryVolume, id: &str, language: &str) -> Result<Shortcut> {
     let path = installed_path(id).ok_or(Error::Storage)?;
-    Shortcut::inspect(literal(fs, &path)?, id, language)
+    Shortcut::entry(literal(fs, &path)?, id, language)
 }
 
 /// Names of files eligible for review. A launch always checks the current

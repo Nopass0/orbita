@@ -13,6 +13,10 @@ fn exported_send_target_runs_only_on_one_confirmed_text_and_returns_app_local_da
     );
     assert_eq!(pkg.installable(), Ok(()));
     assert!(Shortcut::inspect(ECHO, "dev.orbita.echo", "en").is_err());
+    let target = Shortcut::entry(ECHO, "dev.orbita.echo", "en").unwrap();
+    assert!(target.text_receiver);
+    assert_eq!(target.label, pkg.info().label);
+    assert!(Shortcut::entry(ECHO, "dev.orbita.counter", "en").is_err());
     for line in ["Привет", "🌊 Sea", "https://example.org/"] {
         let reply = pkg.send_text(line).unwrap();
         assert_eq!(reply.text, Some(format!("Echo: {line}")));

@@ -257,6 +257,25 @@ pub enum ShellDesign {
     Reset,
 }
 
+/// A short, explicitly selected line. Request logs omit its contents.
+#[derive(Clone, PartialEq)]
+pub struct SharedText(String);
+
+impl SharedText {
+    pub(crate) fn new(text: String) -> Option<Self> {
+        (!text.trim().is_empty() && orbita_apk::Package::accepts_share_edit(&text))
+            .then_some(Self(text))
+    }
+
+    pub(crate) fn as_str(&self) -> &str { &self.0 }
+}
+
+impl core::fmt::Debug for SharedText {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SharedText(..)")
+    }
+}
+
 /// Запрос приложения к оболочке.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -302,6 +321,8 @@ pub enum Request {
     /// Ask for an already running recipient. Selection is followed by
     /// a separate, revocable consent prompt for this exact source.
     ShareWithApp(String),
+    /// Offer a selected line to installed receivers via the native picker.
+    ShareText(SharedText),
     /// Explicitly forget recent calls on this device.
     ClearRecents,
     /// Query or control attached power and cellular devices in the terminal.

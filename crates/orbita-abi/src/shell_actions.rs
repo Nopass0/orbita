@@ -436,8 +436,8 @@ pub const EDITOR_MODULE: [&str; 4] = [
 ];
 
 /// Text, clipboard and search actions.
-pub const EDITOR_EDIT: [&str; 9] = [
-    "undo", "redo", "cut", "copy", "paste", "select", "find", "replace", "line",
+pub const EDITOR_EDIT: [&str; 10] = [
+    "undo", "redo", "cut", "copy", "paste", "select", "find", "replace", "line", "share-text",
 ];
 
 /// Reading and formatting commands.

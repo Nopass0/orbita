@@ -2,7 +2,7 @@
 //! package identities and source metadata, and never grants file access.
 //! The chosen window still needs a separate explicit consent gesture.
 use super::*;
-use crate::apps::packages::Packages;
+use crate::apps::{SharedText, packages::Packages};
 use crate::system::FileSnapshot;
 
 impl Ui {
@@ -12,9 +12,19 @@ impl Ui {
     }
 }
 
+enum Payload {
+    File {
+        path: String,
+        stamp: FileSnapshot,
+    },
+    Text {
+        line: SharedText,
+        pending: Vec<(String, FileSnapshot)>,
+    },
+}
+
 pub(super) struct Chooser {
-    path: String,
-    stamp: FileSnapshot,
+    payload: Payload,
     targets: Vec<Recipient>,
     selected: usize,
     opened: f64,
@@ -108,9 +118,39 @@ impl Desktop {
         self.ui.focus = None;
         self.cancel_phone_gesture();
         self.app_share = Some(Chooser {
-            path,
-            stamp,
+            payload: Payload::File { path, stamp },
             targets,
+            selected: 0,
+            opened: self.ui.now,
+            closing: None,
+        });
+        self.ui.anims.mark_active();
+    }
+
+    pub(super) fn show_text_share(&mut self, line: SharedText) {
+        if self.app_share.is_some() || self.sharing.visible() || self.call_in_foreground() {
+            return;
+        }
+        let mut names = self.sys.android_catalog().unwrap_or_default();
+        names.sort_unstable();
+        names.dedup();
+        let pending = names
+            .into_iter()
+            .take(orbita_apk::MAX_INSTALLED)
+            .rev()
+            .filter_map(|id| {
+                let path = orbita_apk::installed_path(&id)?;
+                Some((id, self.sys.share_snapshot(&path)?))
+            })
+            .collect();
+        self.ui.active = None;
+        self.ui.popup = None;
+        self.ui.focus = None;
+        self.ui.hide_keyboard = true;
+        self.cancel_phone_gesture();
+        self.app_share = Some(Chooser {
+            payload: Payload::Text { line, pending },
+            targets: Vec::new(),
             selected: 0,
             opened: self.ui.now,
             closing: None,
@@ -122,9 +162,27 @@ impl Desktop {
         let Some(target) = sheet.targets.get(selected) else {
             return false;
         };
-        if self.sys.share_snapshot(&sheet.path) != Some(sheet.stamp) {
-            return false;
-        }
+        let path = match &sheet.payload {
+            Payload::File { path, stamp } if self.sys.share_snapshot(path) == Some(*stamp) => path,
+            Payload::File { .. } => return false,
+            Payload::Text { line, pending } => {
+                let Some(path) = orbita_apk::installed_path(&target.package) else {
+                    return false;
+                };
+                if !pending.is_empty() {
+                    return false;
+                }
+                let Some(app) = Packages::receive_text(
+                    &path,
+                    target.app_stamp,
+                    line.clone(),
+                    self.sys.as_mut(),
+                ) else {
+                    return false;
+                };
+                return self.attach(AppKind::Packages, App::Packages(app), None) != 0;
+            }
+        };
         let Some(w) = self
             .windows
             .iter_mut()
@@ -142,7 +200,7 @@ impl Desktop {
             return false;
         }
         if app
-            .offer_drop(core::slice::from_ref(&sheet.path), self.sys.as_mut())
+            .offer_drop(core::slice::from_ref(path), self.sys.as_mut())
             .is_err()
         {
             return false;
@@ -162,6 +220,14 @@ impl Desktop {
         let now = self.ui.now;
         let lang = self.settings.language;
         let phone = self.phone.is_some();
+        if sheet.closing.is_none() {
+            let language = self.ui.locale.active_tag().unwrap_or(lang.key());
+            if sheet.discover(self.sys.as_mut(), language) {
+                // A formerly empty area can gain a row only after fresh input.
+                self.ui.active = None;
+                self.ui.anims.mark_active();
+            }
+        }
         let duration = if self.ui.look.animations {
             style.customize_duration as f64
         } else {
@@ -230,6 +296,36 @@ impl Desktop {
     }
 }
 impl Chooser {
+    // Inspect a single bounded manifest and its optional icon per frame.
+    // Code, resources for other screens and signatures wait for selection.
+    fn discover(&mut self, sys: &mut dyn SystemPort, language: &str) -> bool {
+        let Payload::Text { pending, .. } = &mut self.payload else {
+            return false;
+        };
+        let Some((package, stamp)) = pending.pop() else {
+            return false;
+        };
+        if let Some(path) = orbita_apk::installed_path(&package)
+            && sys.share_snapshot(&path) == Some(stamp)
+            && let Ok(entry) = sys.android_shortcut(&package, language)
+            && entry.text_receiver
+            && sys.share_snapshot(&path) == Some(stamp)
+        {
+            self.targets.push(Recipient {
+                id: id(&package),
+                label: entry.label,
+                package,
+                app_stamp: stamp,
+                logo: entry
+                    .png
+                    .as_deref()
+                    .and_then(crate::apps::icon_pack::decode),
+                sequence: 0,
+            });
+        }
+        true
+    }
+
     fn paint(&mut self, ui: &mut Ui, rect: Rect, lang: Language, rows: usize, style: skin::Style) {
         let t = ui.theme;
         let n = self.targets.len();
@@ -253,11 +349,10 @@ impl Chooser {
             t.ink,
             0.5,
         );
-        let filename = self
-            .path
-            .rsplit_once('/')
-            .map(|(_, name)| name)
-            .unwrap_or("");
+        let filename = match &self.payload {
+            Payload::File { path, .. } => path.rsplit_once('/').map(|(_, name)| name).unwrap_or(""),
+            Payload::Text { .. } => lang.text("Выделенный текст", "Selected text"),
+        };
         line(
             ui,
             row(45., 24.),
@@ -277,6 +372,20 @@ impl Chooser {
             t.ink_muted,
             0.5,
         );
+        let searching =
+            matches!(&self.payload, Payload::Text { pending, .. } if !pending.is_empty());
+        if searching || n == 0 {
+            let label = if searching {
+                lang.text("Поиск приложений…", "Finding apps…")
+            } else {
+                lang.text(
+                    "Нет приложений для приёма текста",
+                    "No apps can receive text",
+                )
+            };
+            line(ui, row(100., 42.), &text::BODY_SM, label, t.ink_muted, 0.5);
+            return;
+        }
         if ui.input.pressed(Key::Down) {
             self.selected = (self.selected + 1) % n;
         }
@@ -366,4 +475,86 @@ impl Chooser {
 fn line(ui: &mut Ui, r: Rect, font: &tokens::TextStyle, value: &str, ink: Color, align: f32) {
     let text = ui.p.ellipsize(font, value, r.w.max(1.));
     ui.p.text_in(r, font, &text, ink, align);
+}
+
+#[cfg(all(test, feature = "system"))]
+mod text_tests {
+    use super::*;
+    use crate::{FrameInput, input::MouseButtons, system::DemoSystem};
+    use orbita_apk::{Operation, Package};
+
+    const ECHO: &[u8] = include_bytes!("../../../orbita-apk/tests/echo/Echo.apk");
+    const COUNTER: &[u8] = include_bytes!("../../../orbita-apk/tests/counter/Counter.apk");
+
+    fn picker() -> Desktop {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        d.enable_phone();
+        d.settings.look.animations = false;
+        for apk in [ECHO, COUNTER] {
+            let package = Package::inspect(apk.to_vec()).unwrap();
+            d.sys.android_apply(Operation::Install, &package).unwrap();
+        }
+        d.ui.clipboard.set_text("private").unwrap();
+        d.open(AppKind::Editor, None);
+        settle(&mut d);
+        d.show_text_share(SharedText::new("выбор".into()).unwrap());
+        settle(&mut d);
+        let sheet = d.app_share.as_ref().unwrap();
+        assert_eq!(sheet.targets.len(), 1);
+        assert_eq!(sheet.targets[0].package, "dev.orbita.echo");
+        d
+    }
+
+    fn step(d: &mut Desktop, mouse: Option<Vec2>, down: bool) {
+        d.frame(&FrameInput {
+            width: 480,
+            height: 1040,
+            scale: 1.,
+            time: d.ui.now + 0.2,
+            mouse,
+            buttons: MouseButtons(if down { MouseButtons::LEFT } else { 0 }),
+            ..Default::default()
+        });
+    }
+    fn settle(d: &mut Desktop) {
+        for _ in 0..6 {
+            step(d, None, false);
+        }
+    }
+    fn tap(d: &mut Desktop, x: f32, y: f32) {
+        for down in [false, true, false] {
+            step(d, Some(Vec2::new(x, y)), down);
+        }
+        settle(d);
+    }
+
+    #[test]
+    fn share_text_picker_installed_receiver_requires_send_then_copy() {
+        let mut d = picker();
+        let editor = d.focused;
+        tap(&mut d, 240., 968.);
+        assert!(d.app_share.is_none());
+        assert_ne!(d.focused, editor);
+        assert_eq!(d.ui.clipboard.text(), "private");
+        tap(&mut d, 340., 944.);
+        assert_eq!(d.ui.clipboard.text(), "private");
+        tap(&mut d, 340., 944.);
+        assert_eq!(d.ui.clipboard.text(), "Echo: выбор");
+    }
+
+    #[test]
+    fn share_text_revoked_target_cannot_receive_the_selected_text() {
+        let mut d = picker();
+        let editor = d.focused;
+        d.sys
+            .write_file(
+                &orbita_apk::installed_path("dev.orbita.echo").unwrap(),
+                b"changed",
+            )
+            .unwrap();
+        tap(&mut d, 240., 968.);
+        assert!(d.app_share.is_none());
+        assert_eq!(d.focused, editor);
+        assert_eq!(d.ui.clipboard.text(), "private");
+    }
 }

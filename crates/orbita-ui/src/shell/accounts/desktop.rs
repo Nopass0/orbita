@@ -76,6 +76,7 @@ impl Desktop {
         for w in &mut self.windows {
             if let App::Packages(packages) = &mut w.app {
                 packages.revoke_drop();
+                packages.revoke_text();
             }
             if let App::Terminal(terminal) = &mut w.app {
                 terminal.cancel_programs();

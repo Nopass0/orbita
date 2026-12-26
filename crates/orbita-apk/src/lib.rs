@@ -413,6 +413,9 @@ impl Info {
 
 /// Menu metadata. This value has no program, paths, or execution capability.
 pub struct Shortcut {
+    /// True only for a launcherless ACTION_SEND receiver. The shell must
+    /// never turn this entry into a home-screen launch action.
+    pub text_receiver: bool,
     /// Localized title from the reviewed APK. It is untrusted plain text.
     pub label: String,
     /// Optional complete PNG file. Always decode with dimensional limits.
@@ -423,11 +426,19 @@ impl Shortcut {
     /// Resolve a single installed shortcut without reading or executing DEX.
     /// The manifest must match the installation selected by the profile.
     pub fn inspect(bytes: &[u8], id: &str, language: &str) -> Result<Self> {
+        let result = Self::entry(bytes, id, language)?;
+        if result.text_receiver {
+            return Err(Error::Changed);
+        }
+        Ok(result)
+    }
+
+    fn entry(bytes: &[u8], id: &str, language: &str) -> Result<Self> {
         let archive = Archive::open(bytes)?;
         let (mut info, label) = Info::read(&archive)?;
         if !valid_id(id)
             || id != info.id
-            || info.launcher.is_none()
+            || (info.launcher.is_none() && info.text_receiver.is_none())
             || info.custom_application
             || info.dex_names(&archive).is_err()
             || !info.abis.is_empty()
@@ -447,6 +458,7 @@ impl Shortcut {
         }
         Ok(Self {
             label: info.label,
+            text_receiver: info.launcher.is_none(),
             png,
         })
     }
