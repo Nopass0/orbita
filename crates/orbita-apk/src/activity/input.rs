@@ -93,6 +93,12 @@ impl State {
             .copied()
             .chain(self.title)
             .chain(self.objects.iter().flat_map(|o| [o.text, o.hint]))
+            .chain(
+                self.objects
+                    .iter()
+                    .filter_map(|o| o.listener.as_ref())
+                    .flat_map(super::listeners::Click::values),
+            )
         {
             if let Value::Input(slot) = value {
                 *used.get_mut(usize::from(slot)).ok_or(Bad)? = true;

@@ -40,6 +40,7 @@ flowchart TD
 | Вызов Android | Что делает Orbita | Проверяемый пример и граница |
 |---|---|---|
 | `Activity.onCreate`, `View.OnClickListener`, `TextView` | Строит элементы из ресурсов и кода, передаёт нажатия в DEX | [Integer](apk.md) считает внутри приложения, [Hello World Self-Aware](apk-release.md) обрабатывает удержание. Произвольный Android UI пока не поддержан. |
+| `View.setOnClickListener` | Связывает анонимный класс или обработчик D8 с экземпляром Activity | [«Закрепить строку»](apk-listeners.md) хранит текст в обработчике и снимает его по нажатию. |
 | `EditText`, `ListView`, `Spinner`, `SeekBar` | Передаёт текст, выбор и изменение значения в обработчик приложения | [Words и списки](apk-list.md), [элементы управления](apk-controls.md). Ввод проверяем и на экранной клавиатуре. |
 | `SharedPreferences`, явный `Intent` внутри пакета | Читает состояние приложения и открывает следующую Activity с данными | [Transit и Jot](apk-state.md). После холодного старта сверяем сохранённое значение. |
 | `Intent.ACTION_VIEW` | Спрашивает разрешение открыть HTTP(S) в системном браузере | [Links](apk-links.md). Установка второго APK требует отдельного решения. |

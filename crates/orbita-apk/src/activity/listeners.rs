@@ -1,0 +1,295 @@
+//! A listener owns only the approved final fields of its DEX constructor.
+//! There is no global object table. A widget retains its callback; removing
+//! it drops the capture, and the next event receives fresh temporary slots.
+use super::*;
+
+const MAX_HANDLERS: usize = 32;
+
+#[derive(Clone)]
+pub(super) enum Click {
+    Activity(usize),
+    Bound(Arc<Bound>),
+}
+
+pub(super) struct Bound {
+    owner: alloc::sync::Weak<()>,
+    init: usize,
+    values: Vec<(u16, Value)>,
+}
+
+pub(super) struct Pending {
+    init: usize,
+    bound: Option<Arc<Bound>>,
+}
+
+impl Bound {
+    fn current(&self, state: &State) -> Result<()> {
+        if self
+            .owner
+            .upgrade()
+            .zip(state.listener_owner.as_ref())
+            .is_some_and(|(original, current)| Arc::ptr_eq(&original, current))
+        {
+            Ok(())
+        } else {
+            Err(Bad)
+        }
+    }
+}
+
+impl Click {
+    pub(super) fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        let fields = match self {
+            Self::Bound(handler) => handler.values.as_slice(),
+            Self::Activity(_) => &[],
+        };
+        fields.iter().map(|&(_, value)| value)
+    }
+
+    pub(super) fn frame(
+        &self,
+        p: &Program,
+        state: &State,
+        target: usize,
+        b: &mut Budget,
+    ) -> Result<Frame> {
+        let (method, receiver) = match self {
+            Self::Activity(id) => (*id, Value::This),
+            Self::Bound(handler) => {
+                handler.current(state)?;
+                let id = p.listeners.get(&handler.init).ok_or(Bad)?.click;
+                (
+                    id,
+                    b.listener_slot(handler.init, Some(Arc::clone(handler)))?,
+                )
+            }
+        };
+        Frame::new(p, method, &[receiver, Value::Object(target)])
+    }
+}
+
+impl Budget {
+    pub(super) fn listener_slot(
+        &mut self,
+        init: usize,
+        bound: Option<Arc<Bound>>,
+    ) -> Result<Value> {
+        if self.handlers.len() >= MAX_HANDLERS {
+            return Err(Error::Budget);
+        }
+        let index = self.handlers.len();
+        self.handlers.push(Pending { init, bound });
+        Ok(Value::Listener(index as u8))
+    }
+
+    pub(super) fn bind_listener(
+        &mut self,
+        p: &Program,
+        state: &State,
+        init: usize,
+        args: &[Value],
+    ) -> Result<()> {
+        let Some(Value::Listener(i)) = args.first() else {
+            return Err(Bad);
+        };
+        let slot = self.handlers.get_mut(usize::from(*i)).ok_or(Bad)?;
+        if slot.init != init || slot.bound.is_some() {
+            return Err(Bad);
+        }
+        let spec = p.listeners.get(&init).ok_or(Bad)?;
+        if spec.captures.len() + 1 != args.len() {
+            return Err(Bad);
+        }
+        let mut values = Vec::with_capacity(spec.captures.len());
+        for &(field, arg) in &spec.captures {
+            let kind = *p.fields.get(usize::from(field)).ok_or(Bad)?;
+            let value = *args.get(usize::from(arg)).ok_or(Bad)?;
+            match (kind, value) {
+                (Field::ListenerOwner, Value::This)
+                | (Field::Int, Value::Int(_))
+                | (Field::View, Value::Int(0)) => {}
+                (Field::View, Value::Object(id)) => {
+                    state.object(id)?;
+                }
+                (Field::String, _) if value.matches(Field::String) => {}
+                _ => return Err(Bad),
+            }
+            values.push((field, value));
+        }
+        let owner = Arc::downgrade(state.listener_owner.as_ref().ok_or(Bad)?);
+        slot.bound = Some(Arc::new(Bound {
+            owner,
+            init,
+            values,
+        }));
+        Ok(())
+    }
+
+    fn bound(&self, index: u8) -> Result<&Arc<Bound>> {
+        self.handlers
+            .get(usize::from(index))
+            .and_then(|s| s.bound.as_ref())
+            .ok_or(Bad)
+    }
+
+    pub(super) fn captured(&self, actor: Value, init: usize, field: u16) -> Result<Value> {
+        let Value::Listener(i) = actor else {
+            return Err(Bad);
+        };
+        let handler = self.bound(i)?;
+        if handler.init != init {
+            return Err(Bad);
+        }
+        handler
+            .values
+            .iter()
+            .find(|(id, _)| *id == field)
+            .map(|(_, value)| *value)
+            .ok_or(Bad)
+    }
+}
+
+impl State {
+    pub(super) fn set_click(&mut self, args: &[Value], b: &Budget) -> Result<()> {
+        let [Value::Object(i), handler] = args else {
+            return Err(Bad);
+        };
+        let kind = self.object(*i)?.kind;
+        if !matches!(kind, Node::Text | Node::Button) && !kind.checkable() {
+            return Err(Bad);
+        }
+        self.objects[*i].listener = match *handler {
+            Value::This => Some(Click::Activity(self.screen.click.ok_or(Bad)?)),
+            Value::Listener(id) => {
+                let callback = b.bound(id)?;
+                callback.current(self)?;
+                Some(Click::Bound(Arc::clone(callback)))
+            }
+            Value::Int(0) => None,
+            _ => return Err(Bad),
+        };
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PIN: &[u8] = include_bytes!("../../tests/pin/Pin.apk");
+    fn start() -> Activity {
+        crate::Package::inspect(PIN.to_vec())
+            .unwrap()
+            .launch()
+            .unwrap()
+    }
+
+    fn listener(app: &Activity, index: usize) -> &Arc<Bound> {
+        let view = &app.views[index];
+        let Click::Bound(closure) = app.state.objects[view.object].listener.as_ref().unwrap()
+        else {
+            panic!()
+        };
+        closure
+    }
+
+    #[test]
+    fn anonymous_click_captures_a_string_and_a_widget_then_detaches_or_replaces_it() {
+        let mut app = start();
+        assert_eq!(app.views[0].text, "Pin a line");
+        assert!(!app.views[3].interactive);
+        app.replace_text(1, "Первый 🍂").unwrap();
+        app.click(2).unwrap();
+        let first = Arc::downgrade(listener(&app, 3));
+        assert!(app.views[3].interactive);
+        for value in 0..150 {
+            app.replace_text(1, &value.to_string()).unwrap();
+        }
+        app.click(3).unwrap();
+        assert_eq!(app.views[0].text, "Первый 🍂");
+        app.click(2).unwrap();
+        assert!(first.upgrade().is_none());
+        let replacement = Arc::downgrade(listener(&app, 3));
+        app.click(3).unwrap();
+        assert_eq!(app.views[0].text, "149");
+        app.click(4).unwrap();
+        assert_eq!(app.views[0].text, "Pin a line");
+        assert!(!app.views[3].interactive);
+        assert!(replacement.upgrade().is_none());
+        assert_eq!(app.click(3), Err(Bad));
+    }
+
+    #[test]
+    fn a_callback_can_never_be_invoked_as_another_activity_and_child_is_released() {
+        let mut app = start();
+        app.click(2).unwrap();
+        let parent = Arc::clone(listener(&app, 3));
+        let other = start();
+        assert_eq!(parent.current(&other.state), Err(Bad));
+        app.click(5).unwrap();
+        assert_eq!(app.depth(), 2);
+        let child = Arc::downgrade(listener(&app, 1));
+        assert_eq!(parent.current(&app.state), Err(Bad));
+        let saved = Click::Bound(Arc::clone(&parent));
+        let mut b = Budget::new(&app.state).unwrap();
+        assert!(
+            saved
+                .frame(&app.program, &app.state, app.views[1].object, &mut b)
+                .is_err()
+        );
+        assert!(b.handlers.is_empty());
+        app.click(1).unwrap();
+        assert_eq!(app.depth(), 1);
+        assert!(child.upgrade().is_none());
+        assert_eq!(parent.current(&app.state), Ok(()));
+        app.click(3).unwrap();
+        assert_eq!(app.views[0].text, "North");
+        drop(app);
+        assert!(parent.owner.upgrade().is_none());
+    }
+
+    #[test]
+    fn temporary_listener_slots_are_bounded_and_cannot_receive_pending_grants() {
+        let mut app = start();
+        let mut b = Budget::new(&app.state).unwrap();
+        let capture = listener(&app, 2);
+        let constructor = capture.init;
+        let slot = b.listener_slot(constructor, None).unwrap();
+        let button = Value::Object(app.views[2].object);
+        assert_eq!(app.state.set_click(&[button, slot], &b), Err(Bad));
+        let spec = &app.program.listeners[&constructor];
+        let mut args = vec![Value::Int(0); spec.captures.len() + 1];
+        args[0] = slot;
+        for &(field, argument) in &spec.captures {
+            args[usize::from(argument)] =
+                if app.program.fields[usize::from(field)] == Field::ListenerOwner {
+                    Value::This
+                } else {
+                    button
+                };
+        }
+        for forged in [
+            Value::Listener(0),
+            Value::ArchiveUri,
+            Value::Selection,
+            Value::Object(usize::MAX),
+        ] {
+            let mut malformed = args.clone();
+            malformed[1] = forged;
+            assert_eq!(
+                b.bind_listener(&app.program, &app.state, constructor, &malformed),
+                Err(Bad)
+            );
+        }
+        b.bind_listener(&app.program, &app.state, constructor, &args)
+            .unwrap();
+        assert_eq!(
+            b.bind_listener(&app.program, &app.state, constructor, &args),
+            Err(Bad)
+        );
+        for _ in 1..MAX_HANDLERS {
+            b.listener_slot(constructor, None).unwrap();
+        }
+        assert_eq!(b.listener_slot(constructor, None), Err(Error::Budget));
+    }
+}

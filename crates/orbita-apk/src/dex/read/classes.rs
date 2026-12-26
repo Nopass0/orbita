@@ -9,6 +9,7 @@ pub(super) const MAX_CLASSES: usize = 32;
 pub(super) struct Symbols {
     pub owner: usize,
     pub client: Option<usize>,
+    pub listeners: BTreeMap<usize, usize>,
     pub fields: Vec<Field>,
     pub bodies: BTreeMap<usize, Body>,
     pub screens: BTreeMap<usize, Handlers>,
@@ -175,6 +176,7 @@ pub(super) fn read(
     let mut symbols = Symbols {
         owner: usize::MAX,
         client: None,
+        listeners: BTreeMap::new(),
         fields: Vec::new(),
         bodies: BTreeMap::new(),
         screens: BTreeMap::new(),
@@ -248,7 +250,24 @@ pub(super) fn read(
             return Err(Error::Framework);
         }
         let interfaces = d.word(def + 12)?;
-        if interfaces != 0 {
+        let listener = interfaces != 0 && !screen && !client && !resource_only;
+        if listener {
+            d.data(interfaces, 4)?;
+            if d.word(interfaces)? != 1 || class(d.u16(interfaces + 4)?)? != LISTENER {
+                return Err(Error::Framework);
+            }
+            let screen_id = types
+                .iter()
+                .position(|ty| {
+                    (*ty == activity || declared.contains(*ty))
+                        && ty
+                            .strip_suffix(';')
+                            .and_then(|prefix| name.strip_prefix(prefix))
+                            .is_some_and(|part| part.starts_with('$') && part.len() > 2)
+                })
+                .ok_or(Error::Framework)?;
+            symbols.listeners.insert(owner, screen_id);
+        } else if interfaces != 0 {
             d.data(interfaces, 4)?;
             let count = d.word(interfaces)?;
             let handler = symbols.screens.get_mut(&owner).ok_or(Error::Framework)?;
@@ -271,7 +290,7 @@ pub(super) fn read(
             }
         }
         let mut at = d.word(def + 24)?;
-        if at == 0 && !screen && !client && d.word(def + 28)? == 0 {
+        if at == 0 && !screen && !client && !listener && d.word(def + 28)? == 0 {
             continue;
         }
         d.data(at, 1)?;
@@ -288,7 +307,8 @@ pub(super) fn read(
             || instances > fields.len()
             || direct > 128
             || virtuals > 128
-            || (!screen && !client && (instances != 0 || virtuals != 0))
+            || (!screen && !client && !listener && (instances != 0 || virtuals != 0))
+            || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))
         {
             return Err(Error::Version);
@@ -316,7 +336,14 @@ pub(super) fn read(
                 if resource_only && (!is_static || member.ty != "I" || i >= supplied) {
                     return Err(Error::Framework);
                 }
+                if listener && access & 0x10 == 0 {
+                    return Err(Error::Framework);
+                }
                 let kind = match (is_static, member.ty) {
+                    (false, ty) if listener && ty == class(symbols.listeners[&owner])? => {
+                        Field::ListenerOwner
+                    }
+                    (false, preferences::STORE) if listener => return Err(Error::Framework),
                     (false, ty) if client && ty == activity => Field::ClientOwner,
                     _ if client => return Err(Error::Framework),
                     (false, web::CALLBACK) if entry => Field::WebCallback,
@@ -366,7 +393,14 @@ pub(super) fn read(
                 if method.class != owner
                     || access & 0x520 != 0
                     || code == 0
-                    || (!screen && !client && access & 8 == 0 && string(method.name)? != "<init>")
+                    || (listener
+                        && (access & 8 != 0
+                            || !matches!(string(method.name)?, "onClick" | "<init>")))
+                    || (!screen
+                        && !client
+                        && !listener
+                        && access & 8 == 0
+                        && string(method.name)? != "<init>")
                 {
                     return Err(Error::Framework);
                 }

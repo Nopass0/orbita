@@ -1,0 +1,10 @@
+<resources>
+    <string name="name">Pin a line</string>
+    <string name="initial">North</string>
+    <string name="other">South</string>
+    <string name="pin">Pin current text</string>
+    <string name="show">Recall</string>
+    <string name="clear">Clear pin</string>
+    <string name="detail">Details</string>
+    <string name="back">Back</string>
+</resources>

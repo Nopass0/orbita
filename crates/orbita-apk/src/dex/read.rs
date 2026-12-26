@@ -205,6 +205,7 @@ impl Program {
             catalog: Vec::new(),
             reads_catalog: false,
             install_declared: false,
+            listeners: BTreeMap::new(),
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
@@ -352,6 +353,7 @@ impl<'a> Tables<'a> {
         let classes::Symbols {
             owner,
             client,
+            listeners,
             mut fields,
             mut bodies,
             mut screens,
@@ -371,6 +373,14 @@ impl<'a> Tables<'a> {
             strings: string_base as u16,
             arrays: out.arrays.len() as u8,
         };
+        let mut handlers = BTreeMap::new();
+        for (id, screen) in listeners {
+            if !screens.contains_key(&screen) {
+                return Err(Error::Framework);
+            }
+            let count = field_owners.iter().filter(|&&i| i == id).count();
+            handlers.insert(id, listeners::Definition::new(screen, count));
+        }
         let mut targets = Vec::new();
         let mut clinit = None;
         let mut chrome = web::Client::default();
@@ -400,6 +410,16 @@ impl<'a> Tables<'a> {
                 )?);
                 continue;
             };
+            if let Some(listener) = handlers.get_mut(&m.class) {
+                let call = listener.declare(name, proto, body.access, method_base + i)?;
+                targets.push(Target {
+                    call,
+                    is_static: false,
+                    argc: proto.count + 1,
+                    returns: false,
+                });
+                continue;
+            }
             let is_static = body.access & 8 != 0;
             if Some(m.class) == client {
                 chrome.declare(name, &proto.descriptor, class(owner)?, body.access, i)?;
@@ -518,6 +538,12 @@ impl<'a> Tables<'a> {
                 returns: !proto.descriptor.ends_with(")V"),
             });
         }
+        if handlers
+            .values()
+            .any(|h| h.init.is_none() || h.click.is_none())
+        {
+            return Err(Error::Framework);
+        }
         if client.is_some() && chrome.init.is_none() {
             return Err(Error::Framework);
         }
@@ -579,6 +605,8 @@ impl<'a> Tables<'a> {
             }
             let (mut ops, guard) = code::Compiler {
                 owner: methods[i].class,
+                listeners: &handlers,
+                method: method_base + i,
                 client,
                 client_init: chrome.init,
                 launcher: owner,
@@ -597,6 +625,31 @@ impl<'a> Tables<'a> {
             }
             .compile(guard)?;
             bases.relocate(&mut ops);
+            if let Call::ListenerInit(id) = targets[i].call {
+                let listener = handlers.get(&methods[i].class).ok_or(Bad)?;
+                let binding = listener.constructor(&ops, registers, params)?;
+                // A cast or mismatched capture must not convert the class
+                // of the parent Activity or another typed DEX reference.
+                let mut descriptor = String::from("(");
+                for arg in 1..params {
+                    let (field, _) = binding
+                        .captures
+                        .iter()
+                        .find(|(_, index)| usize::from(*index) == arg)
+                        .ok_or(Bad)?;
+                    let local = usize::from(field.checked_sub(bases.fields).ok_or(Bad)?);
+                    let at = d.word(84)? + local * 8;
+                    descriptor.push_str(class(d.u16(at + 2)?)?);
+                }
+                descriptor.push_str(")V");
+                if guard.is_some()
+                    || descriptor != protos[methods[i].signature].descriptor
+                    || out.listeners.insert(id, binding).is_some()
+                {
+                    return Err(Bad);
+                }
+                continue;
+            }
             compiled[i] = Some(Method {
                 guard,
                 registers: registers as u8,

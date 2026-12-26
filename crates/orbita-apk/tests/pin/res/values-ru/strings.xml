@@ -1,0 +1,10 @@
+<resources>
+    <string name="name">Закрепить строку</string>
+    <string name="initial">Север</string>
+    <string name="other">Юг</string>
+    <string name="pin">Закрепить текст</string>
+    <string name="show">Вспомнить</string>
+    <string name="clear">Отменить закрепление</string>
+    <string name="detail">Подробнее</string>
+    <string name="back">Назад</string>
+</resources>

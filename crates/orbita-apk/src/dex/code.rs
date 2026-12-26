@@ -6,6 +6,8 @@ use alloc::vec;
 
 pub(super) struct Compiler<'a> {
     pub owner: usize,
+    pub listeners: &'a alloc::collections::BTreeMap<usize, listeners::Definition>,
+    pub method: usize,
     pub client: Option<usize>,
     pub client_init: Option<usize>,
     pub launcher: usize,
@@ -109,7 +111,12 @@ impl Compiler<'_> {
                 0x22 => {
                     let index = usize::from(take()?);
                     let ty = *self.types.get(index).ok_or(Bad)?;
-                    if self.client == Some(index) && self.owner == self.launcher {
+                    if let Some(handler) = self.listeners.get(&index) {
+                        if handler.owner != self.owner {
+                            return Err(Error::Framework);
+                        }
+                        Op::NewListener(a()?, handler.init.ok_or(Bad)?)
+                    } else if self.client == Some(index) && self.owner == self.launcher {
                         Op::NewClient(a()?)
                     } else if ty == intents::INTENT {
                         Op::NewIntent(a()?)
@@ -204,7 +211,11 @@ impl Compiler<'_> {
                             && self.file_callback
                             && self.client == Some(self.owner)
                             && *owner == self.launcher;
-                        if (*owner != self.owner && !client_callback)
+                        let listener = self.listeners.get(&self.owner);
+                        let captured_screen = listener
+                            .is_some_and(|h| h.owner == *owner && h.click == Some(self.method))
+                            && matches!(ty, Field::String | Field::View | Field::Int);
+                        if (*owner != self.owner && !client_callback && !captured_screen)
                             || (*ty == Field::WebCallback && !self.file_callback)
                             || matches!(
                                 ty,
@@ -217,11 +228,26 @@ impl Compiler<'_> {
                         {
                             return Err(Bad);
                         }
-                        Op::Field {
-                            store: code >= 0x59,
-                            register: x()?,
-                            actor: y()?,
-                            field,
+                        if let Some(handler) = listener
+                            && !captured_screen
+                            && handler.click == Some(self.method)
+                        {
+                            if code >= 0x59 {
+                                return Err(Bad);
+                            }
+                            Op::ReadListener {
+                                dst: x()?,
+                                actor: y()?,
+                                field,
+                                init: handler.init.ok_or(Bad)?,
+                            }
+                        } else {
+                            Op::Field {
+                                store: code >= 0x59,
+                                register: x()?,
+                                actor: y()?,
+                                field,
+                            }
                         }
                     }
                 }
@@ -245,7 +271,22 @@ impl Compiler<'_> {
                         }
                     } else {
                         let m = self.methods.get(usize::from(method)).ok_or(Bad)?;
-                        if m.class != self.owner && self.screens.contains_key(&m.class) {
+                        let target = *self.targets.get(usize::from(method)).ok_or(Bad)?;
+                        if let Some(handler) = self.listeners.get(&m.class)
+                            && (self.owner != handler.owner
+                                || !matches!(code, 0x70 | 0x76)
+                                || !matches!(target.call, Call::ListenerInit(_)))
+                        {
+                            return Err(Error::Framework);
+                        }
+                        let owning_callback =
+                            self.listeners.get(&self.owner).is_some_and(|h| {
+                                h.owner == m.class && h.click == Some(self.method)
+                            }) && matches!(target.call, Call::Local(_));
+                        if m.class != self.owner
+                            && self.screens.contains_key(&m.class)
+                            && !owning_callback
+                        {
                             // Enter other Activity classes only through a checked explicit Intent.
                             return Err(Error::Framework);
                         }
@@ -256,7 +297,7 @@ impl Compiler<'_> {
                         {
                             return Err(Error::Framework);
                         }
-                        *self.targets.get(usize::from(method)).ok_or(Bad)?
+                        target
                     };
                     if (info.call == Call::Web(WebCall::Denied) && !self.file_callback)
                         || (info.call == Call::Web(WebCall::ClientInit)
@@ -348,6 +389,8 @@ mod tests {
             .collect::<Vec<_>>();
         Compiler {
             owner: 0,
+            listeners: &Default::default(),
+            method: 0,
             client: None,
             client_init: None,
             launcher: 0,

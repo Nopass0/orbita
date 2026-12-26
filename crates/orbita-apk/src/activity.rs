@@ -30,6 +30,7 @@ mod intents;
 mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
 mod list;
+mod listeners;
 mod meter;
 #[cfg(test)]
 mod picker_tests;
@@ -274,8 +275,8 @@ impl Activity {
         {
             state.run(p, frame, &mut budget)?;
         }
-        if let Some(handler) = state.object(target)?.listener {
-            let frame = Frame::new(p, handler, &[Value::This, Value::Object(target)])?;
+        if let Some(handler) = &state.object(target)?.listener {
+            let frame = handler.frame(p, &state, target, &mut budget)?;
             state.run(p, frame, &mut budget)?;
         }
         if let Some(output) = output {
@@ -305,6 +306,7 @@ enum Value {
     This,
     WebSettings(usize),
     WebClient,
+    Listener(u8),
     JsResult,
     PermissionNames,
     GrantResults(bool),
@@ -410,7 +412,7 @@ struct Object {
     item_listener: bool,
     expanded: bool,
     filtered: bool,
-    listener: Option<usize>,
+    listener: Option<listeners::Click>,
     long_listener: bool,
     drag_listener: bool,
     change_listener: bool,
@@ -465,6 +467,7 @@ impl Object {
 
 #[derive(Clone)]
 struct State {
+    listener_owner: Option<Arc<()>>,
     web: web::WebState,
     camera: camera::CameraState,
     keys: keys::Keys,
@@ -490,6 +493,7 @@ struct Budget {
     steps: usize,
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
+    handlers: Vec<listeners::Pending>,
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
     gesture: bool,
@@ -511,6 +515,7 @@ impl Budget {
             steps: STEPS,
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
+            handlers: Vec::new(),
             adapters: Vec::new(),
             watching: false,
             gesture: false,
@@ -726,12 +731,12 @@ impl State {
             let mut o = Object::new(item.kind);
             o.id = item.id;
             if let Some(name) = item.click.as_deref() {
-                o.listener = Some(
+                o.listener = Some(listeners::Click::Activity(
                     *p.xml_clicks
                         .get(&self.screen.init)
                         .and_then(|m| m.get(name))
                         .ok_or(Error::Resources)?,
-                );
+                ));
             }
             o.ready = true;
             o.enabled = item.enabled;
@@ -986,15 +991,6 @@ impl State {
                             _ => return Err(Bad),
                         }
                     }
-                    SetListener
-                        if matches!(kind, Node::Text | Node::Button) || kind.checkable() =>
-                    {
-                        o.listener = match arg(1)? {
-                            Value::This => Some(self.screen.click.ok_or(Bad)?),
-                            Value::Int(0) => None,
-                            _ => return Err(Bad),
-                        }
-                    }
                     SetSeekListener if kind == Node::Seek => {
                         o.change_listener = match arg(1)? {
                             Value::This if self.screen.seek.is_some() => true,
@@ -1118,6 +1114,13 @@ impl State {
                 }
                 Op::Class(dst, id) => frame.put(dst, Value::Class(id)),
                 Op::NewBuilder(dst) => frame.put(dst, budget.new_builder()?),
+                Op::NewListener(dst, init) => frame.put(dst, budget.listener_slot(init, None)?),
+                Op::ReadListener {
+                    dst,
+                    actor,
+                    field,
+                    init,
+                } => frame.put(dst, budget.captured(frame.get(actor)?, init, field)?),
                 Op::NewClient(dst) => frame.put(dst, self.web_client()?),
                 Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
@@ -1311,6 +1314,14 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::ListenerInit(id) => {
+                            budget.bind_listener(p, self, id, params)?;
+                            None
+                        }
+                        Call::SetListener => {
+                            self.set_click(params, budget)?;
+                            None
+                        }
                         Call::Key(op) => {
                             frame.result = Some(keys::call(op, params)?);
                             None

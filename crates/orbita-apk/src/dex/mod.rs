@@ -10,6 +10,7 @@ pub(crate) use drops::DropOp;
 mod intents;
 pub(crate) use intents::Navigation;
 mod keys;
+mod listeners;
 pub(crate) use keys::KeyOp;
 mod preferences;
 pub(crate) use preferences::Access;
@@ -156,6 +157,7 @@ pub(super) enum Field {
     Preferences,
     Int,
     ClientOwner,
+    ListenerOwner,
     WebCallback,
     View,
     String,
@@ -164,6 +166,7 @@ pub(super) enum Field {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Call {
     Local(usize),
+    ListenerInit(usize),
     Web(WebCall),
     Camera(CameraOp),
     Catalog(CatalogOp),
@@ -262,6 +265,13 @@ pub(super) enum Op {
     NewAdapter(u8),
     NewIntent(u8),
     NewClient(u8),
+    NewListener(u8, usize),
+    ReadListener {
+        dst: u8,
+        actor: u8,
+        field: u16,
+        init: usize,
+    },
     NewBuilder(u8),
     Class(u8, usize),
     GetObject(u8, u8, u8),
@@ -353,7 +363,14 @@ pub(crate) fn callback_name(name: &str) -> bool {
         && chars.all(|c| first(c) || c.is_ascii_digit())
 }
 
+pub(super) struct Listener {
+    pub click: usize,
+    // For each final field, the constructor parameter from which it came.
+    pub captures: Vec<(u16, u8)>,
+}
+
 pub(super) struct Program {
+    pub listeners: alloc::collections::BTreeMap<usize, Listener>,
     pub strings: Vec<String>,
     pub package_name: String,
     pub catalog: Vec<crate::VisiblePackage>,

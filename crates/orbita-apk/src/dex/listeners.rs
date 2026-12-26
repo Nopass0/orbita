@@ -1,0 +1,164 @@
+//! D8 desugars Java lambdas into final fields, a constructor and one callback.
+//! Verify the constructor as a straight-line projection of its arguments.
+//! It may not dispatch a framework event, branch, read state or execute code.
+use super::*;
+use Error::Framework as Bad;
+
+pub(super) struct Definition {
+    pub owner: usize,
+    pub init: Option<usize>,
+    pub click: Option<usize>,
+    pub fields: usize,
+}
+
+impl Definition {
+    pub fn new(owner: usize, fields: usize) -> Self {
+        Self {
+            owner,
+            init: None,
+            click: None,
+            fields,
+        }
+    }
+
+    pub fn declare(&mut self, name: &str, proto: &Proto, access: usize, id: usize) -> Result<Call> {
+        if access & 8 != 0 {
+            return Err(Bad);
+        }
+        match name {
+            "<init>"
+                if proto.descriptor.ends_with(")V")
+                    && usize::from(proto.count) == self.fields
+                    && self.init.replace(id).is_none() =>
+            {
+                Ok(Call::ListenerInit(id))
+            }
+            "onClick"
+                if proto.descriptor == ONE_VIEW
+                    && access & 7 == 1
+                    && self.click.replace(id).is_none() =>
+            {
+                Ok(Call::Initializer)
+            }
+            _ => Err(Bad),
+        }
+    }
+
+    pub fn constructor(&self, ops: &[Op], registers: usize, params: usize) -> Result<Listener> {
+        let receiver = u8::try_from(registers.checked_sub(params).ok_or(Bad)?).map_err(|_| Bad)?;
+        if params != self.fields + 1
+            || self.fields > 4
+            || ops.len() != self.fields + 2
+            || !matches!(ops.last(), Some(Op::Return(None)))
+        {
+            return Err(Bad);
+        }
+        let mut captures = Vec::with_capacity(self.fields);
+        let mut base = false;
+        for op in &ops[..ops.len() - 1] {
+            match *op {
+                Op::Invoke {
+                    target: Call::ObjectInit,
+                    argc: 1,
+                    args,
+                } if args[0] == receiver && !base => base = true,
+                Op::Field {
+                    store: true,
+                    actor,
+                    field,
+                    register,
+                } if actor == receiver && register > receiver => {
+                    let arg = register - receiver;
+                    if usize::from(arg) >= params
+                        || captures
+                            .iter()
+                            .any(|&(slot, index)| slot == field || index == arg)
+                    {
+                        return Err(Bad);
+                    }
+                    captures.push((field, arg));
+                }
+                _ => return Err(Bad),
+            }
+        }
+        if !base || captures.len() != self.fields {
+            return Err(Bad);
+        }
+        Ok(Listener {
+            click: self.click.ok_or(Bad)?,
+            captures,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_matching_immutable_capture_projections_are_accepted() {
+        let def = Definition {
+            owner: 1,
+            init: Some(3),
+            click: Some(4),
+            fields: 2,
+        };
+        let assign = |field, register| Op::Field {
+            store: true,
+            actor: 0,
+            field,
+            register,
+        };
+        let ops = [
+            Op::Invoke {
+                target: Call::ObjectInit,
+                argc: 1,
+                args: [0; 5],
+            },
+            assign(7, 2),
+            assign(8, 1),
+            Op::Return(None),
+        ];
+        let pass = def.constructor(&ops, 3, 3).unwrap();
+        assert_eq!(pass.click, 4);
+        assert_eq!(&pass.captures, &[(7, 2), (8, 1)]);
+        for (index, op) in [
+            (
+                0,
+                Op::Invoke {
+                    target: Call::GetService,
+                    argc: 1,
+                    args: [0; 5],
+                },
+            ),
+            (
+                0,
+                Op::Invoke {
+                    target: Call::ObjectInit,
+                    argc: 1,
+                    args: [1; 5],
+                },
+            ),
+            (1, Op::Goto(3)),
+            (1, assign(8, 2)),
+            (1, assign(7, 1)),
+            (1, assign(7, 0)),
+            (1, assign(7, 3)),
+            (
+                2,
+                Op::Field {
+                    store: false,
+                    actor: 0,
+                    register: 1,
+                    field: 8,
+                },
+            ),
+            (3, Op::Return(Some(1))),
+        ] {
+            let mut bad = ops;
+            bad[index] = op;
+            assert!(def.constructor(&bad, 3, 3).is_err());
+        }
+        assert!(def.constructor(&ops, 2, 3).is_err());
+    }
+}

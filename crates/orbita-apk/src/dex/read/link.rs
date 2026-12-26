@@ -93,7 +93,7 @@ impl Bases {
         for op in ops {
             match op {
                 Op::Label(_, text) => *text += self.strings,
-                Op::Field { field, .. } => *field += self.fields,
+                Op::Field { field, .. } | Op::ReadListener { field, .. } => *field += self.fields,
                 Op::StaticArray(_, slot) => *slot += self.arrays,
                 _ => {}
             }
