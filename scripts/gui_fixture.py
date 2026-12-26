@@ -122,13 +122,16 @@ def graphics_qemu_args(graphics, *, windows=None):
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
-        desktop_mode=None, pass_fds=()):
+        desktop_mode=None, pass_fds=(), memory_mib=768):
     # A smaller single-head firmware framebuffer for test-kit guests. Other
     # scenarios keep exactly their previous 1920x1080 / 768 MiB parameters.
     if pass_fds and (reboot or os.name != "posix"):
         raise ValueError("inherited test sockets require one POSIX guest")
     inherited = {"pass_fds": tuple(pass_fds)} if pass_fds else {}
-    width, height, ram = 1920, 1080, 768
+    if (type(memory_mib) is not int or not 512 <= memory_mib <= 4096
+            or (desktop_mode is not None and memory_mib != 768)):
+        raise ValueError("invalid or conflicting guest RAM in MiB")
+    width, height, ram = 1920, 1080, memory_mib
     if desktop_mode is not None:
         if graphics or displays or portrait:
             raise ValueError("desktop_mode requires the standard desktop VGA fixture")

@@ -1,7 +1,7 @@
 """The V8 proof needs a real worker and a real page transition."""
 import unittest
 
-from web_v8 import COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, evidence
+from web_v8 import COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, evidence, timings
 
 
 class V8Tab(unittest.TestCase):
@@ -15,6 +15,16 @@ class V8Tab(unittest.TestCase):
                         "UEFI entry reached\n" + COMMITTED + "\n" + STARTED):
             with self.assertRaises(RuntimeError):
                 evidence(invalid, seen)
+
+    def test_network_timings_skip_screenshot_wait_and_reject_early_update(self):
+        arrivals = {ROUTE: 100, "/vue.js": 6_000_100, "/counter.js": 2_000_100,
+                    FIRST: 14_000_100, SECOND: 82_500_100}
+        self.assertEqual(timings(arrivals, 80_000_100), (14.0, 8.0, 2.5))
+        for gesture in (13_000_100, 83_000_100):
+            with self.assertRaises(RuntimeError):
+                timings(arrivals, gesture)
+        with self.assertRaises(RuntimeError):
+            timings(dict(arrivals, **{"/vue.js": 15_000_100}), 80_000_100)
 
     def test_reject_static_or_unexpected_loads(self):
         first = [ROUTE, "/counter.js", "/vue.js"]

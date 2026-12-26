@@ -270,6 +270,8 @@ class Site(BaseHTTPRequestHandler):
                     or any(name.lower().startswith("sec-ch-") for name in self.headers)
                     or "Cookie" in self.headers or "Authorization" in self.headers):
                 self.server.client_errors.append(self.path)
+        if getattr(self.server, "v8", False):
+            self.server.v8_times.setdefault(self.path, time.monotonic_ns())
         self.server.seen.append(self.path)
         if getattr(self.server, "cache", False) and self.path in ("/catalog1", "/catalog2"):
             # The shared keyboard helper types letters, digits and path
@@ -1177,6 +1179,7 @@ def main():
         server.v8 = args.v8 is not None
         if server.v8:
             from web_v8 import sources
+            server.v8_times = {}
             server.sources = sources(args.v8)
             server.posts = {}
         server.toolbar = args.toolbar
@@ -1220,7 +1223,9 @@ def main():
         worker.start()
         try:
             run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),
-                seed="seed-web-static" if args.pypi else None, network=True, portrait=args.phone)
+                seed="seed-web-static" if args.pypi else None, network=True, portrait=args.phone,
+                # Keep room for the engine, its archive and the renderer during cold startup.
+                **({"cpus": 2, "memory_mib": 3072} if args.v8 else {}))
         finally:
             server.shutdown()
             worker.join(timeout=5)

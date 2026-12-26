@@ -1,6 +1,7 @@
 """Local-only visual check of the system browser, the V8 process and Vue."""
 from pathlib import Path
 import runpy
+import time
 
 PORT = 18167
 BASE = f"http://10.0.2.2:{PORT}"
@@ -43,6 +44,15 @@ def evidence(log, seen):
         raise RuntimeError("expected one local navigation and two confirmed Vue updates")
 
 
+def timings(arrivals, gesture):
+    """Wall-clock network observations, excluding screenshot/settle waits."""
+    begin, first, second = (arrivals[p] for p in (ROUTE, FIRST, SECOND))
+    scripts = max(arrivals["/counter.js"], arrivals["/vue.js"])
+    if not (begin <= scripts <= first <= gesture <= second):
+        raise RuntimeError("Vue update arrived outside the input interval")
+    return ((first - begin) / 1e6, (first - scripts) / 1e6, (second - gesture) / 1e6)
+
+
 def check(tap, server, command, capture, serial, base, wait_for, center, area):
     if base != BASE:
         raise RuntimeError("the V8 probe requires the fixed guest-only route")
@@ -53,10 +63,16 @@ def check(tap, server, command, capture, serial, base, wait_for, center, area):
     area(before, blue, 4500)
     if SECOND in server.seen:
         raise RuntimeError("Vue updated before input")
-    tap(*center(before, blue, covered=True))
+    target = center(before, blue, covered=True)
+    gesture = time.monotonic_ns()
+    tap(*target)
     wait_for(server, SECOND, serial, timeout=100)
     after = capture("v8-after")
     area(after, (8, 125, 100), 4500)
     evidence(serial.read_text(errors="replace"), server.seen)
+    mounted, scripts, clicked = timings(server.v8_times, gesture)
+    print(f"BROWSER_V8_MS request_to_mount={mounted:.3f} "
+          f"last_script_request_to_mount={scripts:.3f} "
+          f"gesture_to_update={clicked:.3f}", flush=True)
     print("BROWSER_V8_PASS isolated V8, Vue 3.5.13, two broker requests, click 41 to 42",
           flush=True)
