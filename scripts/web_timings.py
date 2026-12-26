@@ -102,6 +102,36 @@ def presentation(log, start):
     return dict(scripts=scripts, videos=output)
 
 
+def overlap(good, begin="start_us"):
+    """Half-open guest intervals. Exclude cache hits, errors, and decode time."""
+    events = []
+    for row in good:
+        a, b = row.get(begin), row.get("transfer_us")
+        if a is None or b is None or b <= a or a < row.get("start_us", a):
+            continue
+        mime = row.get("mime", "").lower()
+        css = int(mime == "text/css")
+        js = int(mime in ("application/javascript", "text/javascript",
+                          "application/ecmascript", "text/ecmascript"))
+        events.extend(((a, 1, css, js), (b, -1, -css, -js)))
+    active = peak = styles = scripts = busy = parallel = mixed = last = 0
+    for time, count, css, js in sorted(events):
+        span = time - last
+        if active:
+            busy += span
+        if active >= 2:
+            parallel += span
+        if styles and scripts:
+            mixed += span
+        active += count
+        styles += css
+        scripts += js
+        peak = max(peak, active)
+        last = time
+    return dict(samples=len(events)//2, peak=peak, busy_ms=busy/1000,
+                parallel_ms=parallel/1000, css_js_ms=mixed/1000)
+
+
 def summary(log):
     rows = timings(log)
     good = [r for r in rows.values() if 200 <= r.get("status", 0) < 300 and "error" not in r]
@@ -114,6 +144,8 @@ def summary(log):
         "received_bytes": sum(r.get("transfer_bytes", 0) for r in rows.values()),
         "delivered_bytes": sum(r["bytes"] for r in good),
         "requests": rows,
+        "in_flight": overlap(good),
+        "receiving_body": overlap(good, "first_body_us"),
         **presentation(log, min((r["start_us"] for r in rows.values()
                                  if "start_us" in r), default=None)),
     }

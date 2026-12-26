@@ -2,6 +2,7 @@
 //! Network policy and UI tests use the production broker and AP queue paths.
 extern crate std;
 mod capture;
+mod parallel;
 mod children;
 mod compat;
 mod disclosure;
@@ -76,6 +77,7 @@ struct Broker {
     deny_random: bool,
     camera_jpeg: Option<Vec<u8>>,
     camera_reads: Vec<u64>,
+    resource_slots: Option<usize>,
     busy: usize,
     spare: spare::Lane,
     workers: usize,
@@ -118,6 +120,10 @@ impl SystemPort for Broker {
         self.workers += 1;
         task(true);
         ThumbnailRequest::Ready(Some(()))
+    }
+    fn http_resource_slots(&self) -> usize {
+        self.resource_slots.unwrap_or(orbita_web::HTTP_SLOTS)
+            .saturating_sub(self.routes.len())
     }
     fn http_browser(
         &mut self,
@@ -805,10 +811,10 @@ fn no_entropy_does_not_execute_and_navigation_revokes_subrequests() {
     assert_eq!(tab.session.fault, Some(script::Fault::Entropy));
     let mut t = start(HTML);
     t.poll(&mut sys);
-    assert_eq!(sys.routes.len(), 2);
+    assert_eq!(sys.routes.len(), 4);
     t.navigate(location::HOME, &mut sys);
     assert!(sys.routes.is_empty());
-    assert_eq!(sys.cancelled.len(), 2);
+    assert_eq!(sys.cancelled.len(), 4);
     assert!(!t.poll(&mut sys));
     let group = sys.assets[0].0;
     assert_eq!(sys.released, [group]);
@@ -1408,21 +1414,36 @@ fn typed_fetch_and_xhr_bodies() {
 
 #[test]
 fn turning_off_script_and_image_loads_revokes_only_their_tickets() {
-    let mut sys = Broker::default();
-    let mut tab = start(HTML);
-    assert!(tab.poll(&mut sys));
-    assert_eq!(sys.routes.len(), 2);
-    tab.apply_preferences(profile::Preferences {
-        scripts: false,
-        images: false,
-        ..tab.prefs
-    });
-    drain(&mut tab, &mut sys);
-    assert_eq!(sys.cancelled, ["https://example.test/script.js"]);
-    assert_eq!(sys.requests.len(), 2);
-    assert_eq!(tab.document.styles.len(), 1);
-    assert!(tab.resources.surfaces.is_empty());
-    assert!(!tab.session.enabled);
+    for slots in [2, 6] {
+        let mut sys = Broker {
+            resource_slots: Some(slots),
+            ..Default::default()
+        };
+        let mut tab = start(HTML);
+        assert!(tab.poll(&mut sys));
+        let in_flight = slots.min(4);
+        assert_eq!(sys.routes.len(), in_flight);
+        tab.apply_preferences(profile::Preferences {
+            scripts: false,
+            images: false,
+            ..tab.prefs
+        });
+        drain(&mut tab, &mut sys);
+        sys.cancelled.sort_unstable();
+        if slots == 2 {
+            assert_eq!(sys.cancelled, ["https://example.test/script.js"]);
+        } else {
+            assert_eq!(sys.cancelled, [
+                "https://example.test/mark.png",
+                "https://example.test/script.js",
+                "https://example.test/test.mov",
+            ]);
+        }
+        assert_eq!(sys.requests.len(), in_flight);
+        assert_eq!(tab.document.styles.len(), 1);
+        assert!(tab.resources.surfaces.is_empty());
+        assert!(!tab.session.enabled);
+    }
 }
 
 #[test]

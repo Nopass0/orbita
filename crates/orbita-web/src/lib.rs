@@ -16,6 +16,10 @@ pub use post::{POST_LIMIT, Post};
 use alloc::string::String;
 use url::{Host, Position, Url};
 
+/// Machine-wide budget shared by navigation, file transfers and assets.
+/// Active jobs and completed replies waiting for collection count equally.
+pub const HTTP_SLOTS: usize = 8;
+
 /// Maximum length before parsing and after percent-encoding, in bytes.
 pub const URL_LIMIT: usize = 2048;
 

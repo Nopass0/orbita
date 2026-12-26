@@ -140,7 +140,9 @@ impl Preview {
 }
 
 const REQUESTS: usize = 48;
-const PARALLEL: usize = 2;
+// A single document can fill six lanes. The network owner budgets the
+// remaining capacity across other tabs and direct navigation.
+const PARALLEL: usize = orbita_web::HTTP_SLOTS - 2;
 const TOTAL: usize = 8 * 1024 * 1024;
 const STYLES: usize = 768 * 1024;
 const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
@@ -1384,6 +1386,11 @@ impl Resources {
             }
         }
         while self.loading.len() + self.verifying.len() < PARALLEL {
+            // Check before dequeueing. Taking an owned POST body or consuming
+            // a module on a full network stack would lose the request.
+            if !self.queue.is_empty() && sys.http_resource_slots() == 0 {
+                break;
+            }
             let Some(mut request) = self.next_dispatch() else {
                 break;
             };

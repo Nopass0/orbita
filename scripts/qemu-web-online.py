@@ -304,6 +304,8 @@ def visit(qmp, out, root, verifier, args, host):
         if "effective_mbit_s" in item:
             print(f"#{ticket} {item['mime']} {item['transfer_bytes']} B "
                   f"in {item['end_to_end_ms']} ms ({item['effective_mbit_s']} Mbit/s)", flush=True)
+    print("Concurrent requests", report["in_flight"], flush=True)
+    print("Concurrent bodies", report["receiving_body"], flush=True)
     print(f"Received {report['success']} / {report['observed']}, failures {report['failed']}",
           flush=True)
     if args.url == PYPI:

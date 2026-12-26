@@ -20,6 +20,18 @@ impl Request {
 
 impl Resources {
     pub(super) fn next_dispatch(&mut self) -> Option<Request> {
+        // A long list of styles must not postpone every script. Preserve
+        // order within each role, as well as explicit front-of-queue work
+        // (a media segment or a dynamic import). Execution order is resolved
+        // separately, after these speculative fetches have completed.
+        let style = |r: &Request| matches!(r.role, Role::Sheet | Role::StyleImport);
+        if self.queue.front().is_some_and(style)
+            && self.loading.iter().filter(|a| style(&a.request)).take(2).count() == 2
+            && self.loading.iter().filter(|a| a.request.role == Role::Script).take(2).count() < 2
+            && let Some(index) = self.queue.iter().position(|r| r.role == Role::Script)
+        {
+            return self.queue.remove(index);
+        }
         // Preserve the decoder's one-job budget without occupying a second
         // HTTP slot for an image that is already in flight.
         let index = self.queue.iter().position(|request| {

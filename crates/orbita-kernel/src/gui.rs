@@ -750,6 +750,11 @@ impl SystemPort for KernelPort {
         })
     }
 
+    fn http_resource_slots(&self) -> usize {
+        // SAFETY: only the GUI owns this stack while dispatching requests.
+        unsafe { (&*self.k.net).fetch_resource_slots() }
+    }
+
     fn http_downloading(&self, ticket: u64) -> bool {
         // SAFETY: the GUI owns the stack. This read ends before the next poll.
         unsafe { (&*self.k.net).fetch_downloading(ticket) }

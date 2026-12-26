@@ -389,12 +389,13 @@ fn cancelled_links_release_both_udp_pools_and_delay_no_other_ticket() {
     let _v6 = net.udp6_bind(Ipv6Addr::LOCALHOST, 5301).unwrap();
     let profile = FetchDns::from_resolv_conf(b"nameserver [::1]:5301");
     for _ in 0..25 {
-        let tickets = [
-            net.fetch_start(URL, DNS).unwrap(),
-            net.fetch_start(URL, profile).unwrap(),
-            net.fetch_start(URL, DNS).unwrap(),
-            net.fetch_start(URL, profile).unwrap(),
-        ];
+        let tickets: [u64; orbita_web::HTTP_SLOTS] = core::array::from_fn(|i| {
+            if i % 2 == 0 {
+                net.fetch_start(URL, DNS).unwrap()
+            } else {
+                net.fetch_start(URL, profile).unwrap()
+            }
+        });
         assert!(net.fetch_start(URL, DNS).is_err());
         net.tcp_pump();
         for id in tickets {
@@ -404,7 +405,8 @@ fn cancelled_links_release_both_udp_pools_and_delay_no_other_ticket() {
             assert!(net.fetch_poll(id).is_err());
         }
         assert!(net.fetch.jobs.is_empty());
-        assert_eq!((net.udp.len(), net.v6.udp.len()), (3, 3));
+        let per_family = 1 + orbita_web::HTTP_SLOTS / 2;
+        assert_eq!((net.udp.len(), net.v6.udp.len()), (per_family, per_family));
         assert!(net.udp[1..].iter().all(|u| !u.open));
         assert!(net.v6.udp[1..].iter().all(|u| !u.open));
     }

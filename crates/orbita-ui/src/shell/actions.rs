@@ -201,9 +201,8 @@ impl Desktop {
             }
             self.ui.anims.mark_active();
             let owner=w.id;
-            // The network stack enforces four simultaneous transfers
-            // machine-wide. Avoid allocations during the animated spinner.
-            let mut progress=[None;4];
+            // A bounded stack array, even when every connection is busy.
+            let mut progress = [None; orbita_web::HTTP_SLOTS];
             // A navigation has a ticket too. Only a final response indicating
             // a file should appear in the notification centre.
             let files = browser.transfers().filter(|t| self.sys.http_downloading(t.0));

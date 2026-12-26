@@ -32,7 +32,7 @@ use orbita_web::{Address, BrowserClient, BrowserRequest, Post};
 use request::Wire;
 use scope::Scope;
 
-const REQUESTS: usize = 4;
+const REQUESTS: usize = orbita_web::HTTP_SLOTS;
 const REDIRECTS: u8 = 6;
 const IDLE_MS: u64 = 15_000;
 const DNS_MS: u64 = 6_000;
@@ -280,7 +280,7 @@ impl NetworkStack {
         client: Option<BrowserClient>,
     ) -> Result<u64, &'static str> {
         if self.fetch.jobs.len() + self.fetch.ready.len() >= REQUESTS {
-            return Err("Одновременно доступны четыре загрузки");
+            return Err("Нет свободных сетевых запросов");
         }
         self.fetch.next = self.fetch.next.wrapping_add(1).max(1);
         let ticket = self.fetch.next;
@@ -523,7 +523,7 @@ impl NetworkStack {
     /// Perform at most one step for a desktop transfer outside the frame
     /// loop. Call after processing NIC data and timers. Round-robin by
     /// ticket, since advancing a job can reorder the job vector. Finished
-    /// results stay bounded by the same four slots as active requests.
+    /// results stay bounded by the same slots as active requests.
     /// Returns true when the UI has a new result to collect.
     pub fn service_downloads(&mut self) -> bool {
         let shell = self.fetch.shell.as_ref().map(|entry| entry.0);
@@ -549,6 +549,12 @@ impl NetworkStack {
             result,
         });
         true
+    }
+
+    /// Leave a slot for direct navigation, shell transfers or a new tab.
+    /// This runs on the network owner immediately before issuing a request.
+    pub fn fetch_resource_slots(&self) -> usize {
+        (REQUESTS - 1).saturating_sub(self.fetch.jobs.len() + self.fetch.ready.len())
     }
 
     /// Only meaningful for pending top-level requests. No path, suggested
@@ -1150,7 +1156,7 @@ mod tests {
         let mut net = NetworkStack::new();
         net.http_start(8080, false).unwrap();
         let url = "http://localhost:8080/";
-        let ids: Vec<_> = (0..4)
+        let ids: Vec<_> = (0..REQUESTS)
             .map(|_| net.fetch_start(url, None).unwrap())
             .collect();
         let mut completions = 0;
@@ -1159,8 +1165,9 @@ mod tests {
             net.tcp_tick(now);
             completions += usize::from(net.service_downloads());
         }
-        assert_eq!(completions, 4);
-        assert_eq!(net.fetch.ready.len(), 4);
+        assert_eq!(completions, REQUESTS);
+        assert_eq!(net.fetch.ready.len(), REQUESTS);
+        assert_eq!(net.fetch_resource_slots(), 0);
         assert!(net.fetch_start(url, None).is_err());
         net.fetch_cancel(ids[0]);
         assert!(net.fetch_poll(ids[0]).is_err());
@@ -1211,9 +1218,13 @@ mod tests {
     #[test]
     fn limits_timeout_cancellation_and_stale_ticket_are_independent() {
         let mut net = NetworkStack::new();
-        let tickets: Vec<_> = (0..4)
-            .map(|_| net.fetch_start("http://localhost:8080/", None).unwrap())
+        let tickets: Vec<_> = (0..REQUESTS)
+            .map(|used| {
+                assert_eq!(net.fetch_resource_slots(), (REQUESTS - 1).saturating_sub(used));
+                net.fetch_start("http://localhost:8080/", None).unwrap()
+            })
             .collect();
+        assert_eq!(net.fetch_resource_slots(), 0);
         assert!(net.fetch_start("http://localhost:8080/", None).is_err());
         net.fetch_cancel(tickets[1]);
         net.fetch_cancel(tickets[1]);

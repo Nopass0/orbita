@@ -393,6 +393,11 @@ pub trait SystemPort {
         run(false);
         ThumbnailRequest::Ready(Some(()))
     }
+    /// Free places for subresources. A saturated port returns zero, an
+    /// offline port still accepts a call so its actual error can be shown.
+    fn http_resource_slots(&self) -> usize {
+        orbita_web::HTTP_SLOTS
+    }
     /// True once a top-level transfer has final headers indicating a file.
     /// Unknown responses and ordinary navigation remain in the address bar.
     fn http_downloading(&self, _ticket: u64) -> bool {

@@ -5,6 +5,29 @@ from web_timings import summary
 
 
 class SpeedTests(TestCase):
+    def test_parallel_requests_do_not_imply_concurrent_body_delivery(self):
+        report = summary("""web-online: timing 1 start 1000 0
+web-online: timing 1 first_body 2000 0
+web-online: timing 1 transfer 4000 10
+web-online: done 1 200 10 domain.test text/css
+web-online: timing 2 start 2500 0
+web-online: timing 2 first_body 4000 0
+web-online: timing 2 transfer 7000 10
+web-online: done 2 200 10 domain.test application/javascript
+web-online: timing 3 start 3000 0
+web-online: timing 3 first_body 3200 0
+web-online: timing 3 transfer 6000 10
+web-online: done 3 200 10 domain.test image/png
+web-online: timing 4 start 1000 0
+web-online: timing 4 transfer 9000 10
+web-online: done 4 503 10 domain.test text/css
+web-online: timing 5 start 1 0
+web-online: done 5 200 10 domain.test text/css""")
+        self.assertEqual(report["in_flight"], dict(
+            samples=3, peak=3, busy_ms=6, parallel_ms=3.5, css_js_ms=1.5))
+        self.assertEqual(report["receiving_body"], dict(
+            samples=3, peak=2, busy_ms=5, parallel_ms=2.8, css_js_ms=0))
+
     def test_script_status_is_separate_from_script_delivery(self):
         data = summary("""web-online: timing 1 start 1500 0
 web-online: scripts 3800 2 published 0
