@@ -75,11 +75,15 @@ impl core::fmt::Debug for Client {
     }
 }
 
-impl Client {
-    pub(super) fn start(
-        host: &str,
-        clock: Option<fn() -> Option<u64>>,
-    ) -> Result<Self, &'static str> {
+/// Reuse only the immutable WebPKI verifier, roots and crypto provider.
+/// Connections never share tickets, session keys, buffers or HTTP state.
+#[derive(Default, Debug)]
+pub(super) struct Policy {
+    config: Option<Arc<ClientConfig>>,
+}
+
+impl Policy {
+    fn roots() -> Result<RootCertStore, &'static str> {
         #[cfg(not(all(target_os = "uefi", feature = "https-probe")))]
         let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         #[cfg(all(target_os = "uefi", feature = "https-egress-probe", not(feature = "https-probe")))]
@@ -99,11 +103,6 @@ impl Client {
         // knows the one-use CA. It cannot contact any other HTTPS origin.
         #[cfg(all(target_os = "uefi", feature = "https-probe"))]
         let roots = {
-            // The reference QEMU Ethernet peer and the explicit direct-VM
-            // loopback fixture are the only permitted test identities.
-            if !matches!(host, "10.0.2.101" | "host.orbita.test") {
-                return Err("Изолированный тест HTTPS");
-            }
             let mut store = RootCertStore::empty();
             let der = include_bytes!(env!("ORBITA_HTTPS_PROBE_DER"));
             store
@@ -111,28 +110,79 @@ impl Client {
                 .map_err(|_| CONFIG)?;
             store
         };
-        Self::connect(host, clock, roots)
+        Ok(roots)
     }
 
-    fn connect(
-        host: &str,
-        clock: Option<fn() -> Option<u64>>,
+    fn build(
+        now: Clock,
         roots: RootCertStore,
-    ) -> Result<Self, &'static str> {
-        let now = Clock(clock.ok_or(NO_CLOCK)?);
-        now.current_time().ok_or(NO_CLOCK)?;
-        getrandom::getrandom(&mut [0u8; 1]).map_err(|_| NO_RANDOM)?;
+        alpn: &[Vec<u8>],
+    ) -> Result<Arc<ClientConfig>, &'static str> {
         let provider = rustls_rustcrypto::provider();
         let mut cfg = ClientConfig::builder_with_details(Arc::new(provider), Arc::new(now))
             .with_protocol_versions(&[&rustls::version::TLS13])
             .map_err(|_| CONFIG)?
             .with_root_certificates(roots)
             .with_no_client_auth();
-        cfg.alpn_protocols.push(b"http/1.1".to_vec());
+        cfg.alpn_protocols = alpn.to_vec();
+        cfg.resumption = rustls::client::Resumption::disabled();
+        Ok(Arc::new(cfg))
+    }
+
+    fn checked(clock: Option<fn() -> Option<u64>>) -> Result<Clock, &'static str> {
+        let now = Clock(clock.ok_or(NO_CLOCK)?);
+        now.current_time().ok_or(NO_CLOCK)?;
+        getrandom::getrandom(&mut [0u8; 1]).map_err(|_| NO_RANDOM)?;
+        Ok(now)
+    }
+
+    pub(super) fn client(
+        &mut self,
+        host: &str,
+        clock: Option<fn() -> Option<u64>>,
+    ) -> Result<Client, &'static str> {
+        // Always check the authority, including on a warm policy.
+        #[cfg(all(target_os = "uefi", feature = "https-probe"))]
+        if !matches!(host, "10.0.2.101" | "host.orbita.test") {
+            return Err("Изолированный тест HTTPS");
+        }
+        let now = Self::checked(clock)?;
+        let cfg = match &self.config {
+            Some(cfg) => Arc::clone(cfg),
+            None => {
+                let config = Self::build(now, Self::roots()?, &[b"http/1.1".to_vec()])?;
+                self.config = Some(Arc::clone(&config));
+                config
+            }
+        };
+        Client::open(host, cfg)
+    }
+}
+
+impl Client {
+    #[cfg(all(test, not(target_os = "uefi")))]
+    fn start(
+        host: &str,
+        clock: Option<fn() -> Option<u64>>,
+    ) -> Result<Self, &'static str> {
+        Policy::default().client(host, clock)
+    }
+
+    #[cfg(all(test, not(target_os = "uefi")))]
+    fn connect(
+        host: &str,
+        clock: Option<fn() -> Option<u64>>,
+        roots: RootCertStore,
+    ) -> Result<Self, &'static str> {
+        let now = Policy::checked(clock)?;
+        Self::open(host, Policy::build(now, roots, &[b"http/1.1".to_vec()])?)
+    }
+
+    fn open(host: &str, cfg: Arc<ClientConfig>) -> Result<Self, &'static str> {
         let name = ServerName::try_from(host)
             .map_err(|_| "Недопустимое имя сервера HTTPS")?
             .to_owned();
-        let engine = UnbufferedClientConnection::new(Arc::new(cfg), name).map_err(message)?;
+        let engine = UnbufferedClientConnection::new(cfg, name).map_err(message)?;
         Ok(Self {
             engine,
             incoming: Vec::new(),
@@ -168,7 +218,7 @@ impl Client {
     /// accounts for congestion, peer window and queued bytes after each
     /// segment. Never mark unsent ciphertext as accepted by TCP.
     pub(super) fn queue(&mut self, net: &mut super::NetworkStack, socket: usize) -> usize {
-        const SEGMENTS_PER_POLL: usize = 4;
+        const SEGMENTS_PER_POLL: usize = 8;
         let bytes = self.pending();
         let mut queued = 0;
         for _ in 0..SEGMENTS_PER_POLL {
@@ -547,15 +597,38 @@ mod tests {
     }
 
     #[test]
+    fn cached_policy_is_not_a_shared_session_and_rechecks_time() {
+        let mut net = super::super::NetworkStack::new();
+        net.set_fetch_clock(clock);
+        let mut same = None;
+        for host in ["example.com", "other.example", "example.com"] {
+            let mut stream = net.fetch.https.client(host, net.fetch.clock).unwrap();
+            let config = net.fetch.https.config.as_ref().unwrap();
+            if let Some(old) = &same {
+                assert!(Arc::ptr_eq(old, config));
+            }
+            same = Some(Arc::clone(config));
+            assert!(stream.pending().is_empty());
+            assert!(!stream.requested);
+            assert!(matches!(stream.advance(REQUEST, &mut Decoder::default()), Ok(Step::Send)));
+            assert_ne!(stream.pending().len(), 0);
+        }
+        assert_eq!(net.fetch.https.client("example.com", Some(|| None)).unwrap_err(), NO_CLOCK);
+        net.set_fetch_clock(|| None);
+        assert!(net.fetch.https.config.is_none());
+        assert_eq!(net.fetch_start("https://example.com/", None).unwrap_err(), NO_CLOCK);
+    }
+
+    #[test]
     fn native_tls_poll_cost() {
         let (polls, batches, largest, total) = native_transfer(true, 65535);
         std::println!(
             "post={} polls={polls} batches={batches} largest={largest} ciphertext={total}",
             orbita_web::POST_LIMIT
         );
-        assert_eq!(largest, 4 * crate::tcp_flow::MSS);
-        assert!(batches <= 10);
-        assert!(polls <= 16);
+        assert!(largest > 4 * crate::tcp_flow::MSS && largest <= 8 * crate::tcp_flow::MSS);
+        assert!(batches < 10);
+        assert!(polls < 14);
     }
 
     #[test]

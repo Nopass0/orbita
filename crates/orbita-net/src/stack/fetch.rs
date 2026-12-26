@@ -72,6 +72,8 @@ pub enum FetchProgress {
 pub(super) struct Fetches {
     next: u64,
     clock: Option<fn() -> Option<u64>>,
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+    https: secure::Policy,
     jobs: Vec<Job>,
     serviced: u64,
     #[cfg(feature = "web-timing")]
@@ -264,6 +266,10 @@ impl NetworkStack {
     /// Supply wall-clock time as Unix seconds in UTC. If the clock is
     /// absent or unavailable an HTTPS request fails before opening a socket.
     pub fn set_fetch_clock(&mut self, clock: fn() -> Option<u64>) {
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        {
+            self.fetch.https = secure::Policy::default();
+        }
         self.fetch.clock = Some(clock);
     }
 
@@ -383,7 +389,7 @@ impl NetworkStack {
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         let tls = if target.url.secure() {
-            Some(alloc::boxed::Box::new(secure::Client::start(
+            Some(alloc::boxed::Box::new(self.fetch.https.client(
                 target.url.host(),
                 self.fetch.clock,
             )?))
@@ -492,7 +498,23 @@ impl NetworkStack {
         }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if let Some(tls) = job.tls.as_mut() {
-            return match tls.advance(&job.request, &mut job.decoder)? {
+            // Consume an available record on this visit. Waiting an extra
+            // turn for each handshake flight or final HTTP record costs a
+            // whole round of every parallel job on the cooperative stack.
+            // Still at most one bounded receive and one send per visit.
+            let mut step = tls.advance(&job.request, &mut job.decoder)?;
+            if matches!(step, secure::Step::Receive) {
+                let mut result = Ok(());
+                let n = self.consume_tcp(id, 18 * 1024, |bytes| result = tls.receive(bytes));
+                if n > 0 {
+                    result?;
+                    job.expires = self.tcp_now.saturating_add(IDLE_MS);
+                    step = tls.advance(&job.request, &mut job.decoder)?;
+                } else if self.tcp_eof(id) == Some(true) {
+                    return Err("Соединение HTTPS оборвалось до конца ответа");
+                }
+            }
+            return match step {
                 secure::Step::Send => {
                     let n = tls.queue(self, id);
                     if n > 0 {
@@ -501,20 +523,7 @@ impl NetworkStack {
                     }
                     Ok(false)
                 }
-                secure::Step::Receive => {
-                    // Accept a full TLS application record when already queued.
-                    // There is no 4 KiB stack copy or zero-fill on idle polls.
-                    let mut result = Ok(());
-                    let n = self.consume_tcp(id, 18 * 1024, |bytes| result = tls.receive(bytes));
-                    if n > 0 {
-                        result?;
-                        job.expires = self.tcp_now.saturating_add(IDLE_MS);
-                    } else if self.tcp_eof(id) == Some(true) {
-                        return Err("Соединение HTTPS оборвалось до конца ответа");
-                    }
-                    Ok(false)
-                }
-                secure::Step::Yield => Ok(false),
+                secure::Step::Receive | secure::Step::Yield => Ok(false),
                 secure::Step::Complete => Ok(true),
             };
         }

@@ -215,7 +215,7 @@ impl NetworkStack {
         let target = parse(job.url.as_str())?;
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if job.url.secure() {
-            job.tls = Some(alloc::boxed::Box::new(secure::Client::start(
+            job.tls = Some(alloc::boxed::Box::new(self.fetch.https.client(
                 job.url.host(),
                 self.fetch.clock,
             )?));
