@@ -169,9 +169,9 @@ deb-libpng16-16t64 servo,chrome,telegram 283368 0f8034d1c2547760430c81e8d87e5d6a
 deb-libselinux1 servo,zed,chrome,dash,steam-installer,telegram 84680 68bb8d32bd8d6d7d2f5952a169db03d1484b46ae1e52abccdec42a19dccea5d5 https://deb.debian.org/debian/pool/main/libs/libselinux/libselinux1_3.8.1-1_amd64.deb
 deb-libstdc++6 servo 713628 ab1fa05837aa7a92aae748fd07a18a35f7d18bb4a71c4724fe2bbf0e32089de0 https://deb.debian.org/debian/pool/main/g/gcc-14/libstdc++6_14.2.0-19_amd64.deb
 deb-libudev1 servo,chrome 152300 5d41c284f5a93b05bc7d648b61a02dd2bb9ff05b2261ad1a8b7d96044a0cfa88 https://deb.debian.org/debian/pool/main/s/systemd/libudev1_257.13-1~deb13u1_amd64.deb
-deb-libwayland-client0 servo 26816 d1607e1db1a7c5378a2e5c6ae7b20f64dc6acf134f953d84a7f5204b74339f33 https://deb.debian.org/debian/pool/main/w/wayland/libwayland-client0_1.23.1-3_amd64.deb
-deb-libwayland-cursor0 servo 11880 26fccae2b1228744de0cad6c688550b8d13cd4e8d4ccf0cfdae015634ece673f https://deb.debian.org/debian/pool/main/w/wayland/libwayland-cursor0_1.23.1-3_amd64.deb
-deb-libwayland-egl1 servo 5860 7c5c3429028b39b9432792db08cb218c43891df439ebc648b83ebee676a80ec5 https://deb.debian.org/debian/pool/main/w/wayland/libwayland-egl1_1.23.1-3_amd64.deb
+deb-libwayland-client0 servo,telegram 26816 d1607e1db1a7c5378a2e5c6ae7b20f64dc6acf134f953d84a7f5204b74339f33 https://deb.debian.org/debian/pool/main/w/wayland/libwayland-client0_1.23.1-3_amd64.deb
+deb-libwayland-cursor0 servo,telegram 11880 26fccae2b1228744de0cad6c688550b8d13cd4e8d4ccf0cfdae015634ece673f https://deb.debian.org/debian/pool/main/w/wayland/libwayland-cursor0_1.23.1-3_amd64.deb
+deb-libwayland-egl1 servo,telegram 5860 7c5c3429028b39b9432792db08cb218c43891df439ebc648b83ebee676a80ec5 https://deb.debian.org/debian/pool/main/w/wayland/libwayland-egl1_1.23.1-3_amd64.deb
 deb-libx11-6 servo,chrome,telegram 815292 b5a3fd3bf8c8fd0364bfb9bea00dcba7fc301229bd02dded084632d31f5b0fb3 https://deb.debian.org/debian/pool/main/libx/libx11/libx11-6_1.8.12-1_amd64.deb
 deb-libx11-xcb1 servo 247128 e05f94d21a932fba5b09b9b13d99df776b155d3bc792c0e294451df9ffe1ba25 https://deb.debian.org/debian/pool/main/libx/libx11/libx11-xcb1_1.8.12-1_amd64.deb
 deb-libxau6 servo,chrome,telegram 20392 689a9f0e0ba3e2c65431f864871e303ee904de69dd28abfc462663fae030227f https://deb.debian.org/debian/pool/main/libx/libxau/libxau6_1.0.11-1_amd64.deb
@@ -188,7 +188,7 @@ deb-libvorbis0a servo-media 89960 0465f7f602f7b00965e58e7273b5876060ab7946f0452a
 deb-libvorbisenc2 servo-media 75432 5fbbf06a5b196235aa2753cd12bbe7f843328571d368f15b1c337578e29f73a2 https://deb.debian.org/debian/pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_amd64.deb
 deb-libvpx9 servo-media 1114728 5c2baac5c97a1fe01c4f0a2216743b901dc72437351e7451725a394c08037bcc https://deb.debian.org/debian/pool/main/libv/libvpx/libvpx9_1.15.0-2.1+deb13u1_amd64.deb
 deb-ca-certificates servo,chrome 160720 c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54 https://deb.debian.org/debian/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1_all.deb
-deb-fonts-dejavu-core servo,chromium,chrome 840460 86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12 https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb
+deb-fonts-dejavu-core servo,chromium,chrome,telegram 840460 86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12 https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb
 deb-libbsd0 servo 130968 e5a85986fa6bec3307ab1bc860736b478b331882bc45e17675a7bdf88eecb43a https://deb.debian.org/debian/pool/main/libb/libbsd/libbsd0_0.12.2-2_amd64.deb
 deb-libdrm-amdgpu1 servo 22632 c1d97a5e32e2bc68e833b8abeae026b6306198e87ee4396a7ffecd4779caefbf https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-amdgpu1_2.4.124-2_amd64.deb
 deb-libdrm-intel1 servo 64104 188ab1fd74c838b3c8055d62107351e16a4bb7a25d39c30bbb9aac30ddd37238 https://deb.debian.org/debian/pool/main/libd/libdrm/libdrm-intel1_2.4.124-2_amd64.deb

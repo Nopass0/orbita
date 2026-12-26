@@ -164,10 +164,12 @@ class PortableFixture(unittest.TestCase):
             self.assertEqual(runner["network_devices"](name), ["-nic", "none"])
         self.assertIn("e1000,netdev=net", runner["network_devices"]("tcp"))
         pins = {p[0]: p[1:] for p in fixture["catalog"](["telegram"])}
-        self.assertEqual(len(pins), 34)
-        self.assertEqual(sum(p[0] for p in pins.values()), 106213812)
+        self.assertEqual(len(pins), 38)
+        self.assertEqual(sum(p[0] for p in pins.values()), 107098828)
         self.assertTrue({"deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0",
-                         "deb-libpangoft2-1_0-0"} <= pins.keys())
+                         "deb-libpangoft2-1_0-0", "deb-libwayland-client0",
+                         "deb-libwayland-cursor0", "deb-libwayland-egl1",
+                         "deb-fonts-dejavu-core"} <= pins.keys())
         self.assertFalse(pins.keys() & {"chrome", "chromium", "musl", "deb-dash"})
         self.assertEqual(pins["telegram"], (
             96282316, "90431460a80947853ce4b5974da3b30fadbbb8968554ae25daa5b43100d8daf9",
@@ -184,17 +186,17 @@ class PortableFixture(unittest.TestCase):
 
     def test_telegram_package_timings_match_the_real_profile_and_ignore_unrelated_suites(self):
         measure = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))["guest_timings"]
-        line = ("[app] elf: packages count=34 bytes=106213812 verify_us=533 "
+        line = ("[app] elf: packages count=38 bytes=107098828 verify_us=533 "
                 "unpack_us=820 prepare_us=0 slowest=telegram slowest_us=731\r\n")
         self.assertIsNone(measure("base", line))
         self.assertIsNone(measure("chrome", ""))
         for suite in ("telegram-link", "telegram-quit"):
             report = measure(suite, line)
-            self.assertEqual((report["bytes"], report["slowest_us"]), (106213812, 731))
+            self.assertEqual((report["bytes"], report["slowest_us"]), (107098828, 731))
             self.assertEqual((report["slowest"], report["profile"]), ("telegram", "telegram"))
             self.assertNotIn("run_us", report)
-            for bad in ("", line + line, line.replace("count=34", "count=35"),
-                        line.replace("106213812", "10621381"), line.replace("731", "821"),
+            for bad in ("", line + line, line.replace("count=38", "count=39"),
+                        line.replace("107098828", "10709882"), line.replace("731", "821"),
                         line.replace("slowest=telegram", "slowest=chrome"),
                         line + "[app] elf: browser engine=chrome run_us=19"):
                 with self.assertRaises(ValueError):

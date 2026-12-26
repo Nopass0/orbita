@@ -394,11 +394,11 @@ fn finish_root(tree: &mut Store, profile: &str) -> Result<(), String> {
     if profile == "chrome" {
         graphics::debian_trust(tree)?;
     }
-    if matches!(profile, "chromium" | "chrome") {
+    if matches!(profile, "chromium" | "chrome" | "telegram") {
         for face in ["DejaVuSans.ttf", "DejaVuSans-Bold.ttf"] {
             let key = format!("/usr/share/fonts/truetype/dejavu/{face}");
             if !tree.files.contains_key(&key) {
-                return Err(format!("missing Chromium font: {key}"));
+                return Err(format!("missing {profile} font: {key}"));
             }
         }
         graphics::fontconfig(tree);
@@ -534,19 +534,21 @@ mod tests {
     fn telegram_reuses_gnu_libraries_without_installing_a_shell_or_another_browser() {
         let pins = dependency_union(&["telegram"]).unwrap();
         assert_eq!(entry("telegram"), Some("/Telegram/Telegram"));
-        assert_eq!(pins.len(), 34);
+        assert_eq!(pins.len(), 38);
         let client = pins.iter().find(|p| p.id == "telegram").unwrap();
         assert_eq!(client.bytes, 96_282_316);
         assert_eq!(client.url, "https://github.com/telegramdesktop/tdesktop/releases/download/v7.5.4/td-setup-linux-x64-7.5.4.tar.xz");
         assert_eq!(client.sha, "90431460a80947853ce4b5974da3b30fadbbb8968554ae25daa5b43100d8daf9");
         assert!(pins.iter().all(|p| p.id == "telegram" || p.url.starts_with("https://deb.debian.org/debian/")));
-        for id in ["deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0", "deb-libpangoft2-1_0-0"] {
+        for id in ["deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0", "deb-libpangoft2-1_0-0",
+                   "deb-libwayland-client0", "deb-libwayland-cursor0", "deb-libwayland-egl1",
+                   "deb-fonts-dejavu-core"] {
             assert!(pins.iter().any(|p| p.id == id));
         }
         assert!(!pins.iter().any(|p| matches!(p.id, "chrome" | "servo" | "musl" | "deb-dash")));
         assert!(dependency_union(&["telegram", "chromium"]).is_err());
         let shared = dependency_union(&["telegram", "chrome"]).unwrap();
-        assert_eq!(shared.len(), packages("chrome").count() + 3);
+        assert_eq!(shared.len(), packages("chrome").count() + 6);
     }
 
     #[test]
@@ -559,6 +561,8 @@ mod tests {
             p.unpack(&mut root, p.validate(&path).unwrap()).unwrap();
         }
         finish_root(&mut root, "telegram").unwrap();
+        let config = root.file("/etc/fonts/fonts.conf").unwrap();
+        assert!(String::from_utf8_lossy(&config).contains("/usr/share/fonts"));
         let file = root.file(entry("telegram").unwrap()).unwrap();
         assert_eq!(file.len(), 279_234_536);
         assert_eq!(format!("{:x}", Sha256::digest(file.as_slice())),
@@ -568,7 +572,8 @@ mod tests {
         assert_eq!(loader, "/lib64/ld-linux-x86-64.so.2");
         crate::image::Image::parse(&root.file(loader).unwrap()).unwrap();
         for key in ["libc.so.6", "libcairo.so.2", "libpangocairo-1.0.so.0", "libpangoft2-1.0.so.0",
-                    "libfontconfig.so.1", "libgio-2.0.so.0", "libfreetype.so.6", "libglib-2.0.so.0"] {
+                    "libfontconfig.so.1", "libgio-2.0.so.0", "libfreetype.so.6", "libglib-2.0.so.0",
+                    "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1"] {
             let path = format!("/usr/lib/x86_64-linux-gnu/{key}");
             assert!(!root.file(&path).unwrap().is_empty(), "{path}");
         }
