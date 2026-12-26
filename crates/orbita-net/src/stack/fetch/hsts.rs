@@ -2,13 +2,16 @@
 //! Only authenticated origin traffic can update the table. Proxy CONNECT,
 //! redirects' Location values, cache hits and anonymous embeds never write it.
 //! All deadlines are monotonic milliseconds for this network stack lifetime.
-use super::{Address, BrowserClient, INVALID_URL, Job, NetworkStack};
+use super::{Address, BrowserClient, INVALID_URL, NetworkStack};
 use alloc::{string::String, vec::Vec};
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 use core::net::Ipv4Addr;
 
 // Do not let private browsing activity evict another profile's policies.
 // At capacity, an unknown host cannot dislodge an unexpired known host.
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 const REGULAR: usize = 128;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 const ISOLATED: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,6 +135,7 @@ impl Store {
         }
     }
 
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     fn set(&mut self, url: &Address, policy: Policy, now: u64, partition: u64) {
         // HTTP ports are deliberately not part of the key. DNS already
         // canonicalized the host through the same URL parser as the request.
@@ -222,7 +226,7 @@ impl Store {
 
 impl NetworkStack {
     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-    pub(super) fn remember_transport(&mut self, job: &Job) {
+    pub(super) fn remember_transport(&mut self, job: &super::Job) {
         // Called at wire completion, before pooled TLS ownership moves. Do
         // not refresh when decoding a compressed body or serving the cache.
         if let Some(policy) = job.decoder.hsts

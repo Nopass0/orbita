@@ -735,6 +735,7 @@ impl SystemPort for KernelPort {
         }
     }
 
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     fn wss_open(
         &mut self, url: &str, document: &str, client: orbita_ui::system::HttpClient,
         protocols: &[String],
@@ -745,16 +746,19 @@ impl SystemPort for KernelPort {
             .map_err(String::from)
     }
 
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     fn wss_send(&mut self, ticket: u64, message: orbita_ui::system::WebSocketSend<'_>) -> Result<(), String> {
         // SAFETY: the GUI owns the stack throughout this call.
         unsafe { (&mut *self.k.net).wss_send(ticket, message) }.map_err(String::from)
     }
 
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     fn wss_poll(&mut self, ticket: u64) -> Result<Option<orbita_ui::system::WebSocketEvent>, String> {
         // SAFETY: no overlapping network borrow during an app frame.
         unsafe { (&mut *self.k.net).wss_poll(ticket) }.map_err(String::from)
     }
 
+    #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
     fn wss_cancel(&mut self, ticket: u64) {
         // SAFETY: same exclusive GUI ownership as http_cancel.
         unsafe { (&mut *self.k.net).wss_cancel(ticket); }
