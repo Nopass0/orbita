@@ -82,7 +82,10 @@ impl Decoder {
     /// Classify a top-level response from the final headers. The address or
     /// an interim hint cannot turn navigation into a desktop download.
     pub(super) fn downloading(&self) -> bool {
-        if self.status != 200 || self.framing == Framing::Headers {
+        // Only browser_navigation leaves Disabled. A fetch() response,
+        // subresource, media range or package check never owns a toast,
+        // even if a CDN sends an attachment header or binary MIME type.
+        if self.apk == Apk::Disabled || self.status != 200 || self.framing == Framing::Headers {
             return false;
         }
         if self.attachment {
@@ -91,6 +94,7 @@ impl Decoder {
         let mime = self.content_type.split(';').next().unwrap_or("").trim();
         [
             "application/octet-stream",
+            "binary/octet-stream",
             "application/zip",
             "application/x-zip-compressed",
             "application/gzip",
@@ -482,6 +486,8 @@ mod tests {
             ("200 OK", "Content-Disposition: attachmentXYZ", false),
             ("200 OK", "Content-Disposition: Attachment ; filename=\"report.csv\"", true),
             ("200 OK", "Content-Type: Application/Octet-Stream; v=1", true),
+            ("200 OK", "Content-Type: Binary/Octet-Stream; version=1", true),
+            ("200 OK", "Content-Type: binary/octet-stream2", false),
             ("200 OK", TYPE, true),
             ("404 Error", "Content-Disposition: attachment", false),
             ("302 Found", "Location: /report\r\nContent-Type: application/zip", false),
@@ -497,6 +503,24 @@ mod tests {
         let mut d = navigation("/page");
         d.feed(b"HTTP/1.1 103 Early Hints\r\nContent-Disposition: attachment\r\nContent-Type: application/zip\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n", false).unwrap();
         assert!(!d.downloading());
+    }
+
+    #[test]
+    fn subresources_cannot_publish_download_notifications() {
+        for header in [
+            "Content-Type: binary/octet-stream",
+            "Content-Type: application/octet-stream",
+            "Content-Disposition: attachment; filename=sample.tar.gz",
+            TYPE,
+        ] {
+            let wire = alloc::format!("HTTP/1.1 200 OK\r\n{header}\r\nContent-Length: 8\r\n\r\n123");
+            let mut resource = Decoder::default();
+            assert_eq!(resource.feed(wire.as_bytes(), false), Ok(false));
+            assert!(!resource.downloading(), "{header}");
+            let mut file = navigation("/sample.tar.gz");
+            assert_eq!(file.feed(wire.as_bytes(), false), Ok(false));
+            assert!(file.downloading(), "{header}");
+        }
     }
 
     #[test]
