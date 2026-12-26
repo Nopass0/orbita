@@ -1,0 +1,291 @@
+//! ORBIMG v2 stores a console application's mapped bytes and ABI profile.
+//! Loading it needs neither an input-file parser nor a dynamic linker. The
+//! kernel applies its own address limits and builds import gates from IDs.
+//! Never pass an imported image to the privileged ORBEXEC v1 installer.
+use super::{
+    BASE, END, Error, GATES, LOW, PAGE, Platform, Program, Region, Result, STRIDE, WinCall, pie,
+};
+use alloc::{borrow::Cow, vec::Vec};
+
+/// Orbita console image, version 2, architecture 1 (x86-64).
+pub const MAGIC: [u8; 8] = *b"ORBIMG\x02\x01";
+const HEADER: usize = 32;
+const REGION: usize = 16;
+const LIMIT: usize = 128;
+const FIXED: u32 = 1;
+const PIE: u32 = 2;
+const WIN: u32 = 3;
+const CALLS: &[WinCall] = &[
+    WinCall::Handle,
+    WinCall::Write,
+    WinCall::Console,
+    WinCall::WideConsole,
+    WinCall::Type,
+    WinCall::LastError,
+    WinCall::SetError,
+    WinCall::Mode,
+    WinCall::Exit,
+];
+
+fn word(bytes: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
+}
+
+fn add(bytes: &mut Vec<u8>, value: u64) -> Result<()> {
+    bytes.extend_from_slice(
+        &u32::try_from(value)
+            .map_err(|_| Error::Layout)?
+            .to_le_bytes(),
+    );
+    Ok(())
+}
+
+fn bounds(profile: u32) -> Result<(u64, u64, u64)> {
+    match profile {
+        FIXED => Ok((0, LOW, END)),
+        PIE => Ok((pie::LOAD, pie::LOAD, pie::LOAD + pie::SPAN)),
+        WIN => Ok((BASE, BASE, GATES)),
+        _ => Err(Error::Architecture),
+    }
+}
+
+/// Convert a checked x86-64 executable into an Orbita console image without
+/// invoking its entry point. The output has no source file wrapper. Linux
+/// startup data referenced by AT_PHDR stays at its original in-memory offset.
+pub fn import(bytes: &[u8]) -> Result<Vec<u8>> {
+    if bytes.starts_with(b"ORBIMG") {
+        return Err(Error::Format);
+    }
+    let program = Program::parse(bytes)?;
+    let profile = match program.platform {
+        Platform::Windows => WIN,
+        Platform::Linux if program.entry >= pie::LOAD => PIE,
+        Platform::Linux => FIXED,
+    };
+    let (base, _, _) = bounds(profile)?;
+    let (phdr, count) = program.phdr.unwrap_or((base, 0));
+    let entry = program.entry.checked_sub(base).ok_or(Error::Layout)?;
+    let (nr, ni) = (program.regions.len(), program.imports.len());
+    if nr > LIMIT || ni > (PAGE / STRIDE) as usize {
+        return Err(Error::Limit);
+    }
+    let size = program
+        .regions
+        .iter()
+        .try_fold(HEADER + nr * REGION + ni, |size, r| {
+            size.checked_add(r.data.len()).ok_or(Error::Limit)
+        })?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(size).map_err(|_| Error::Limit)?;
+    out.extend_from_slice(&MAGIC);
+    for n in [
+        profile as u64,
+        entry,
+        nr as u64,
+        ni as u64,
+        phdr.checked_sub(base).ok_or(Error::Layout)?,
+        count,
+    ] {
+        add(&mut out, n)?;
+    }
+    for r in &program.regions {
+        let flags = match r.rights {
+            1 => 4,
+            3 => 6,
+            5 => 5,
+            _ => return Err(Error::Layout),
+        };
+        let offset = r.address.checked_sub(base).ok_or(Error::Layout)?;
+        for n in [offset, r.data.len() as u64, r.length, flags] {
+            add(&mut out, n)?;
+        }
+    }
+    for call in &program.imports {
+        out.push(CALLS.iter().position(|c| c == call).ok_or(Error::Import)? as u8);
+    }
+    for r in &program.regions {
+        if profile != WIN && r.data.as_ptr() == bytes.as_ptr() && !r.data.is_empty() {
+            // The input header can be mapped along with read-only data.
+            // Remove it without shifting ABI tables or instruction addresses.
+            // Do not change bytes if code or startup tables use this range.
+            let keep = r.data.len().min(64);
+            let area = r.address..r.address + keep as u64;
+            if area.contains(&program.entry) || count != 0 && area.contains(&phdr) {
+                return Err(Error::Layout);
+            }
+            out.resize(out.len() + keep, 0);
+            out.extend_from_slice(&r.data[keep..]);
+        } else {
+            out.extend_from_slice(&r.data);
+        }
+    }
+    read(&out)?;
+    Ok(out)
+}
+
+/// Read only the ORBIMG console format. Reject overlap, unbounded offsets,
+/// executable stacks, ambiguous profile fields and all unused trailing data.
+pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
+    let (head, bytes) = bytes.split_at_checked(HEADER).ok_or(Error::Format)?;
+    if head[..8] != MAGIC {
+        return Err(Error::Format);
+    }
+    let profile = word(head, 8);
+    let (base, mut lower, upper) = bounds(profile)?;
+    let entry = base + u64::from(word(head, 12));
+    let nr = word(head, 16) as usize;
+    let ni = word(head, 20) as usize;
+    let phdr = base + u64::from(word(head, 24));
+    let count = u64::from(word(head, 28));
+    if !(1..=LIMIT).contains(&nr) || ni > (PAGE / STRIDE) as usize || count > LIMIT as u64 {
+        return Err(Error::Limit);
+    }
+    if (profile == WIN) != (ni != 0)
+        || profile == WIN && count != 0
+        || profile == PIE && count == 0
+        || count == 0 && phdr != base
+    {
+        return Err(Error::Layout);
+    }
+    let (descriptors, bytes) = bytes.split_at_checked(nr * REGION).ok_or(Error::Layout)?;
+    let (names, mut data) = bytes.split_at_checked(ni).ok_or(Error::Import)?;
+    let mut imports = Vec::with_capacity(ni);
+    for &name in names {
+        imports.push(*CALLS.get(name as usize).ok_or(Error::Import)?);
+    }
+    if profile == WIN && !imports.contains(&WinCall::Exit) {
+        return Err(Error::Import);
+    }
+    let mut has_entry = false;
+    let mut has_table = false;
+    let mut regions = Vec::with_capacity(nr);
+    for desc in descriptors.chunks_exact(REGION) {
+        let address = base + u64::from(word(desc, 0));
+        let initialized = u64::from(word(desc, 4));
+        let length = u64::from(word(desc, 8));
+        let rights = match word(desc, 12) {
+            4 => 1,
+            5 => 5,
+            6 => 3,
+            _ => return Err(Error::Layout),
+        };
+        if address < lower
+            || address + length > upper
+            || length == 0
+            || (address | length) % PAGE != 0
+            || initialized > length
+        {
+            return Err(Error::Layout);
+        }
+        let (part, rest) = data
+            .split_at_checked(initialized as usize)
+            .ok_or(Error::Layout)?;
+        if profile != WIN && part.starts_with(b"\x7fELF") {
+            return Err(Error::Format);
+        }
+        has_entry |= rights == 5 && (address..address + initialized).contains(&entry);
+        has_table |= address <= phdr && phdr + 56 * count <= address + initialized;
+        regions.push(Region {
+            address,
+            length,
+            rights,
+            data: Cow::Borrowed(part),
+        });
+        lower = address + length;
+        data = rest;
+    }
+    if !has_entry || count != 0 && !has_table || !data.is_empty() {
+        return Err(Error::Layout);
+    }
+    Ok(Program {
+        entry,
+        regions,
+        imports,
+        platform: if profile == WIN {
+            Platform::Windows
+        } else {
+            Platform::Linux
+        },
+        phdr: (count != 0).then_some((phdr, count)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const LINUX: &[u8] = include_bytes!("../../tests/examples/hello.elf");
+    const WIN64: &[u8] = include_bytes!("../../tests/examples/hello.exe");
+
+    #[test]
+    fn native_import_removes_file_wrappers_without_changing_threads_or_code() {
+        for input in [LINUX, WIN64] {
+            let from = Program::parse(input).unwrap();
+            let output = import(input).unwrap();
+            assert!(output.starts_with(&MAGIC));
+            assert!(import(&output).is_err());
+            let to = Program::parse(&output).unwrap();
+            assert_eq!(from.entry(), to.entry());
+            assert_eq!(from.platform(), to.platform());
+            assert_eq!(from.imports(), to.imports());
+            assert_eq!(from.gates(), to.gates());
+            assert_eq!(from.regions.len(), to.regions.len());
+            for (a, b) in from.regions.iter().zip(&to.regions) {
+                assert_eq!(
+                    (a.address, a.length, a.rights),
+                    (b.address, b.length, b.rights)
+                );
+                if a.data.starts_with(b"\x7fELF") {
+                    assert_eq!(&b.data[..64], &[0; 64]);
+                    assert_eq!(&a.data[64..], &b.data[64..]);
+                } else {
+                    assert_eq!(a.data, b.data);
+                }
+                assert!(matches!(b.data, Cow::Borrowed(_)));
+            }
+            let stack = |p: &Program<'_>| {
+                p.stack(b"app\0arg\0", b"PWD=/\0", 42, 73, Some([3; 16]))
+                    .unwrap()
+            };
+            assert_eq!(stack(&from).data(), stack(&to).data());
+        }
+    }
+
+    #[test]
+    fn reject_truncation_overlaps_data_entry_bad_imports_and_unknown_profiles() {
+        for input in [LINUX, WIN64] {
+            let output = import(input).unwrap();
+            for len in 0..output.len() {
+                assert!(read(&output[..len]).is_err(), "len {len}");
+            }
+            let mut extended = output.clone();
+            extended.push(0);
+            assert!(read(&extended).is_err());
+            let first = word(&output, HEADER);
+            for (at, value) in [
+                (8, 0),
+                (12, first),
+                (16, u32::MAX),
+                (20, 257),
+                (24, u32::MAX),
+                (28, u32::MAX),
+                (HEADER, first + 1),
+                (HEADER + 4, u32::MAX),
+                (HEADER + 8, 0),
+                (HEADER + 12, 7),
+                (HEADER + REGION, first),
+            ] {
+                let mut bad = output.clone();
+                bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+                assert!(read(&bad).is_err(), "at={at} value={value}");
+            }
+        }
+        let mut bytes = import(WIN64).unwrap();
+        let pos = HEADER + word(&bytes, 16) as usize * REGION;
+        bytes[pos] = 255;
+        assert!(matches!(read(&bytes), Err(Error::Import)));
+        let mut bytes = import(LINUX).unwrap();
+        let pos = HEADER + word(&bytes, 16) as usize * REGION;
+        bytes[pos..pos + 4].copy_from_slice(b"\x7fELF");
+        assert!(matches!(read(&bytes), Err(Error::Format)));
+    }
+}

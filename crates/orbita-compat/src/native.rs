@@ -11,6 +11,7 @@ use object::{
 };
 
 mod console;
+pub mod image;
 mod pie;
 pub use console::{Action, AddressSpace, Console, Host};
 mod stack;
@@ -108,9 +109,12 @@ pub struct Program<'a> {
 }
 
 impl<'a> Program<'a> {
-    /// Parse Linux x86-64 (fixed or self-relocating) or PE32+ console input.
+    /// Read an ORBIMG console file or import Linux x86-64 or PE32+ input.
     /// Require non-overlapping, independently protectable page ranges.
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
+        if bytes.starts_with(b"ORBIMG") {
+            return image::read(bytes);
+        }
         if bytes.starts_with(b"\x7fELF") && bytes.get(16..18) == Some(&[3, 0]) {
             return pie::read(bytes);
         }

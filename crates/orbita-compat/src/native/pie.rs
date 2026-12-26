@@ -5,8 +5,8 @@ use super::{BASE, Error, PAGE, Platform, Program, Region, Result};
 use alloc::{borrow::Cow, vec::Vec};
 use object::{LittleEndian as LE, elf, read::elf::FileHeader};
 
-const LOAD: u64 = BASE + (1 << 30);
-const SPAN: u64 = 512 << 20;
+pub(super) const LOAD: u64 = BASE + (1 << 30);
+pub(super) const SPAN: u64 = 512 << 20;
 const HEADER: u64 = 56;
 const BAD: Error = Error::Layout;
 
@@ -220,6 +220,20 @@ mod tests {
         assert!(space.allows(image.entry(), 1, false));
         assert!(!space.allows(image.entry(), 1, true));
         assert!(space.allows(super::super::STACK_BASE, 1, true));
+    }
+
+    #[test]
+    fn imported_pie_starts_from_native_regions_and_retains_abi_table() {
+        let input = fixture();
+        let mut bytes = super::super::image::import(&input).unwrap();
+        let program = super::super::image::read(&bytes).unwrap();
+        assert_eq!(program.entry(), LOAD + 0x2080);
+        assert_eq!(program.phdr, Some((LOAD + 64, 3)));
+        assert_eq!(program.regions()[0].data()[..64], [0; 64]);
+        assert_eq!(program.regions()[0].data()[64..], input[64..0x1000]);
+        assert_eq!(program.regions()[1].data()[0x80], 0xc3);
+        bytes[24..28].copy_from_slice(&0x1000u32.to_le_bytes());
+        assert!(super::super::image::read(&bytes).is_err());
     }
 
     #[test]
