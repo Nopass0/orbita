@@ -1,0 +1,65 @@
+name: Browser public origins
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/browser-origins.yml
+      - scripts/web_origins.py
+      - scripts/qemu-web-online.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: browser-origins-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  public-pages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install QEMU and OVMF
+        timeout-minutes: 6
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi, x86_64-unknown-none
+          components: rust-src
+      - name: Build the native browser and diagnostic guest
+        timeout-minutes: 40
+        run: |
+          rustup show active-toolchain
+          cargo run --release --locked -p orbita-build -- pack-all
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          cargo kernel --locked --features web-online-trace
+      - name: Check status classification
+        run: |
+          cd scripts
+          python3 -B -m unittest test_web_origins test_web_timings
+      - name: Check both page sets with the default guest network
+        timeout-minutes: 10
+        run: |
+          failed=0
+          for mode in origins watch-pages; do
+            timeout 260s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 \
+              --out "target/$mode" || failed=1
+          done
+          exit "$failed"
+      - name: Publish public status codes and timings only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: browser-public-status
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            target/origins/origins.json
+            target/watch-pages/origins.json

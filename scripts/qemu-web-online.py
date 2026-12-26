@@ -441,6 +441,8 @@ def main():
     p.add_argument("--frames", action="store_true",
                    help="with --webm or --hls, require advancing decoder timestamps in the guest")
     target = p.add_mutually_exclusive_group()
+    target.add_argument("--watch-pages", action="store_true",
+                        help="measure a public YouTube watch page and NASA Twitch channel, no playback")
     target.add_argument("--origins", action="store_true",
                         help="measure YouTube and Twitch home page responses, no playback")
     target.add_argument("--url", default=PYPI)
@@ -451,9 +453,9 @@ def main():
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
-    if args.origins:
+    if args.origins or args.watch_pages:
         if args.actions or args.context or args.scripts or args.frames or args.domain:
-            p.error("--origins uses only its two built-in hosts and no actions")
+            p.error("public page probes use only their two built-in hosts and no actions")
         args.url = f"https://{HOSTS[0]}/"
         if args.proxy:
             args.domain = list(HOSTS[1:])
@@ -492,7 +494,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="orbita-online-") as work:
         if args.build:
             args.efi = build(args, Path(work), host)
-        if args.origins:
+        if args.origins or args.watch_pages:
             run(args, lambda *params: origin_probe(*params, args, open_browser),
                 network=True, portrait=args.phone)
         else:

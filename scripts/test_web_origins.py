@@ -1,13 +1,24 @@
 """Navigation reports must keep proxy and site status codes distinct."""
 from unittest import TestCase, main
 
-from web_origins import observe
+from web_origins import HOSTS, WATCH, address_keys, observe
 
 
 START = "web-online: start 8 site.test\n"
 
 
 class OriginTests(TestCase):
+    def test_watch_page_keycodes_preserve_case_and_query(self):
+        codes = list(address_keys(HOSTS[0], WATCH[0]))
+        self.assertIn(("shift", "slash"), codes)
+        self.assertIn(("equal",), codes)
+        self.assertEqual(codes[-11:], [
+            ("j",), ("shift", "n"), ("shift", "q"), ("shift", "x"),
+            ("shift", "a"), ("shift", "c"), ("9",), ("shift", "i"),
+            ("shift", "v"), ("shift", "r"), ("w",)])
+        self.assertEqual(list(address_keys(HOSTS[1], WATCH[1]))[-4:],
+                         [("n",), ("a",), ("s",), ("a",)])
+
     def test_denied_connect_is_distinct_from_http_and_observed_on_host(self):
         _, event = observe(START + "web-online: error 8 Прокси запретил соединение с сайтом",
                            "site.test", set(), 12.2, 12., 12.295)

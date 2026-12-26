@@ -7,6 +7,16 @@ from web_timings import START, timings
 
 
 HOSTS = ("www.youtube.com", "www.twitch.tv")
+# A short spoken clip and a public space agency's channel. The network
+# check never chooses a stream, controls playback or signs in.
+WATCH = ("/watch?v=jNQXAC9IVRw", "/nasa")
+
+
+def address_keys(host, path):
+    keys = {".": ("dot",), "/": ("slash",), ":": ("shift", "semicolon"),
+            "?": ("shift", "slash"), "=": ("equal",)}
+    for c in f"https://{host}{path}":
+        yield ("shift", c.lower()) if c.isupper() else keys.get(c, (c,))
 
 
 def observe(log, host, previous, since, sent, now):
@@ -49,8 +59,8 @@ def probe(qmp, out, root, verifier, args, open_browser):
         if i:
             key("ctrl", "l")
             gui["wait_for_gui_cycles"](serial, 1)
-        for c in f"https://{host}/":
-            key(*{".": ("dot",), "/": ("slash",), ":": ("shift", "semicolon")}.get(c, (c,)))
+        for codes in address_keys(host, WATCH[i] if args.watch_pages else "/"):
+            key(*codes)
         previous = set(timings(serial.read_text(errors="replace")))
         sent = time.monotonic()
         qmp.call("send-key", keys=[dict(type="qcode", data="ret")], **{"hold-time": 55})
@@ -68,6 +78,7 @@ def probe(qmp, out, root, verifier, args, open_browser):
                               submit_ms=round((now - sent) * 1000, 2))
                 break
             time.sleep(.01)
+        report["page"] = ("watch", "channel")[i] if args.watch_pages else "home"
         reports.append(report)
         # Never expose arbitrary guest errors, paths, headers, keys or response bodies.
         print("BROWSER_ONLINE_ORIGIN", json.dumps(report, sort_keys=True), flush=True)
