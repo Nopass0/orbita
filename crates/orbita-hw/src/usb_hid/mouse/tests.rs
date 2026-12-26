@@ -165,3 +165,69 @@ fn vendor_absolute_and_ambiguous_reports_never_drive_the_desktop() {
     }
     assert!(MouseReports::parse(&[0; 4097], 64).is_none());
 }
+
+// A separate button report and signed packed Y/X after an opaque vendor
+// word. The word belongs to this same Mouse collection and report ID.
+fn packed_with_vendor_word() -> Vec<u8> {
+    alloc::vec![
+        5, 1, 9, 2, 0xa1, 1, 0x85, 11, 9, 1, 0xa1, 0, 6, 0x00, 0xff, 9, 0x10, 0x75, 32, 0x95, 1,
+        0x81, 2, 5, 1, 9, 0x31, 9, 0x30, 0x16, 0, 0xf8, 0x26, 0xff, 7, 0x75, 12, 0x95, 2, 0x81, 6,
+        0x85, 12, 5, 9, 0x19, 1, 0x29, 5, 0x15, 0, 0x25, 1, 0x75, 1, 0x95, 5, 0x81, 2, 0x75, 3,
+        0x95, 1, 0x81, 3, 0xc0, 0xc0,
+    ]
+}
+
+#[test]
+fn opaque_vendor_input_keeps_axis_offsets_and_separate_button_state() {
+    let desc = packed_with_vendor_word();
+    let mouse = MouseReports::parse(&desc, 8).unwrap();
+    assert_eq!(
+        mouse.pointer_format(),
+        Some(PointerFormat {
+            id: 11,
+            bytes: 8,
+            x_bits: 12,
+            y_bits: 12
+        })
+    );
+    let pressed = mouse.decode(&[12, 1], 0).unwrap();
+    assert_eq!(pressed.buttons, 1);
+    for vendor in [0, 1, 0x7f, 0xff] {
+        let packet = [11, vendor, vendor, vendor, vendor, 0x00, 0xf8, 0x7f];
+        assert_eq!(
+            mouse.decode(&packet, pressed.buttons),
+            Some(Motion {
+                dx: 2047,
+                dy: -2048,
+                buttons: 1,
+                wheel: 0
+            })
+        );
+        for len in 0..packet.len() {
+            assert!(mouse.decode(&packet[..len], pressed.buttons).is_none());
+        }
+    }
+    assert_eq!(
+        mouse.decode(&[12, 0], pressed.buttons),
+        Some(Motion::default())
+    );
+    assert!(mouse.decode(&[11; 9], 0).is_none());
+}
+
+#[test]
+fn vendor_skipping_cannot_widen_an_axis_or_exceed_an_interrupt_packet() {
+    let base = packed_with_vendor_word();
+    assert!(MouseReports::parse(&base, 7).is_none());
+    for (item, replacement) in [
+        (&[0x75, 12][..], &[0x75, 32][..]),         // 32-bit axes
+        (&[0x75, 1][..], &[0x75, 32][..]),          // 32-bit buttons
+        (&[6, 0, 0xff][..], &[5, 1][..]),           // unknown wide desktop usage
+        (&[0x75, 32][..], &[0x76, 0xff, 0xff][..]), // excessive vendor field
+        (&[0x95, 1][..], &[0x96, 0xff, 0xff][..]),  // count times size overflow
+    ] {
+        let mut d = base.clone();
+        let at = d.windows(item.len()).position(|w| w == item).unwrap();
+        d.splice(at..at + item.len(), replacement.iter().copied());
+        assert!(MouseReports::parse(&d, 64).is_none());
+    }
+}

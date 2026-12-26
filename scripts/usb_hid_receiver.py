@@ -2,7 +2,8 @@
 
 No USB passthrough, external socket or host device. Interface 0 is a boot
 keyboard which refuses SET_PROTOCOL. Interface 1 has no boot subclass, a
-vendor report and relative 16-bit motion. Not a clone of a particular mouse.
+vendor report and relative 16-bit motion or signed 12-bit packed axes with
+a separate button report. Not a clone of a particular mouse.
 """
 import socket
 import struct
@@ -30,9 +31,30 @@ POINTER = bytes.fromhex("""
 """)
 
 
-def configuration():
+# ID 11 has an opaque 32-bit vendor field followed by Y and X. Buttons
+# are carried by ID 12 only. Motion must preserve held buttons from ID 12.
+PACKED_POINTER = bytes.fromhex("""
+    06 00 ff 09 01 a1 01 85 01 75 08 95 10 81 02 c0
+    05 01 09 02 a1 01 85 0b 09 01 a1 00
+    06 00 ff 09 10 75 20 95 01 81 02
+    05 01 09 31 09 30 16 00 f8 26 ff 07 75 0c 95 02 81 06
+    85 0c 05 09 19 01 29 05 15 00 25 01 75 01 95 05 81 02
+    75 03 95 01 81 03 c0 c0
+""")
+
+
+def packed_report(dx, dy, left):
+    if not -2048 <= dx <= 2047 or not -2048 <= dy <= 2047:
+        raise ValueError("movement outside signed 12-bit range")
+    if dx == dy == 0:
+        return bytes([12, int(left)])
+    axes = ((dx & 4095) << 12) | (dy & 4095)
+    return bytes.fromhex("0b ff 11 7f a5") + axes.to_bytes(3, "little")
+
+
+def configuration(pointer=POINTER):
     data = bytearray()
-    for index, layout in enumerate((KEYBOARD, POINTER)):
+    for index, layout in enumerate((KEYBOARD, pointer)):
         boot = int(index == 0)
         data.extend((9, 4, index, 0, 1, 3, boot, boot, 0))
         data.extend(struct.pack("<BBHBBBH", 9, 0x21, 0x0111, 0, 1, 0x22, len(layout)))
@@ -54,7 +76,9 @@ def endpoints():
 
 
 class Receiver:
-    def __init__(self):
+    def __init__(self, *, packed=False):
+        self.packed = packed
+        self.pointer = PACKED_POINTER if packed else POINTER
         self.host, self.child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.lock = threading.Lock()
         self.ready = threading.Event()
@@ -86,7 +110,12 @@ class Receiver:
     def report(self, dx=0, dy=0, left=False, vendor=False):
         if not self.interrupt.wait(5):
             raise RuntimeError("guest did not start mouse interrupt endpoint") from self.failure
-        data = b"\x01" + bytes([0x7f] * 16) if vendor else struct.pack("<BBBhhbb", 7, left, 0x11, dx, dy, 0, 0)
+        if vendor:
+            data = b"\x01" + bytes([0x7f] * 16)
+        elif self.packed:
+            data = packed_report(dx, dy, left)
+        else:
+            data = struct.pack("<BBBhhbb", 7, left, 0x11, dx, dy, 0, 0)
         self.send(INTERRUPT, struct.pack("<BBH", 0x82, 0, len(data)) + data)
 
     def send(self, kind, data, tag=0):
@@ -141,9 +170,9 @@ class Receiver:
             ep, request, direction, _, value, index, length = CONTROL_HEADER.unpack_from(data)
             result = None
             if request == 6 and direction == 0x80 and index == 0:
-                result = {0x0100: DEVICE, 0x0200: configuration()}.get(value)
+                result = {0x0100: DEVICE, 0x0200: configuration(self.pointer)}.get(value)
             if request == 6 and direction == 0x81 and value == 0x2200:
-                result = {0: KEYBOARD, 1: POINTER}.get(index)
+                result = {0: KEYBOARD, 1: self.pointer}.get(index)
             # STALL unsupported requests, including SET_PROTOCOL for the
             # unrelated keyboard. The guest must recover EP0 before reading
             # the next HID interface.

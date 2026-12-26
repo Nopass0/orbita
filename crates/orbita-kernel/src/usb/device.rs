@@ -1,4 +1,4 @@
-//! Root devices and HID children of a USB 2.0 hub. EP0 uses control transfers, HID uses one
+//! Root devices and HID children of USB 2.0 hubs. EP0 uses control transfers, HID uses one
 //! outstanding interrupt transfer per interface. Bulk staging buffers are
 //! 64 KiB aligned so no Normal TRB crosses a 64 KiB DMA boundary.
 use super::{
@@ -15,8 +15,11 @@ use orbita_hw::{
         BootKeyboard, Transition,
         mouse::{Motion, MouseReports},
     },
-    xhci::bulk::Write,
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
+    xhci::{
+        bulk::Write,
+        route::{Downstream, Route},
+    },
 };
 use orbita_std::println;
 
@@ -162,8 +165,10 @@ pub(super) struct Device {
     pub speed: u8,
     pub hub: Option<HubInfo>,
     pub changes: u16,
-    // Parent xHCI slot, downstream port and parent speed.
-    pub parent: Option<(u8, u8, u8)>,
+    /// Indexed like the USB hub bitmap, with bit 0 reserved for the hub.
+    pub children: [Downstream; 16],
+    /// The complete path after the root port, including any upstream TT.
+    pub route: Route,
     blocked: bool,
     _output: Dma,
     input: Dma,
@@ -178,10 +183,7 @@ pub(super) struct Device {
 impl Device {
     pub fn describe(&self, out: &mut alloc::string::String) {
         use core::fmt::Write;
-        let _ = write!(out, "  port={}", self.port);
-        if let Some((_, downstream, _)) = self.parent {
-            let _ = write!(out, ".{downstream}");
-        }
+        let _ = write!(out, "  port={}{}", self.port, self.route);
         let _ = write!(
             out,
             " slot={} speed={} {:04x}:{:04x}",
@@ -224,20 +226,16 @@ impl Device {
 
     pub fn attach(host: &mut Host, port: u8) -> Result<Self> {
         let speed = host.reset(port)?;
-        Self::address(host, port, speed, None)
+        Self::address(host, port, speed, Route::default())
     }
 
-    pub fn address(
-        host: &mut Host,
-        port: u8,
-        speed: u8,
-        parent: Option<(u8, u8, u8)>,
-    ) -> Result<Self> {
+    pub fn address(host: &mut Host, port: u8, speed: u8, route: Route) -> Result<Self> {
         let wide = host.wide;
         let mut device = Self {
-            parent,
+            route,
             hub: None,
             changes: 0,
+            children: [Downstream::default(); 16],
             blocked: false,
             port,
             vendor: 0,
@@ -331,15 +329,10 @@ impl Device {
     }
 
     fn slot_context(&self, stride: usize, last: u8) {
-        let mut identity = (u32::from(last) << 27) | (u32::from(self.speed) << 20);
+        let mut identity =
+            (u32::from(last) << 27) | (u32::from(self.speed) << 20) | self.route.bits();
         let mut ports = u32::from(self.port) << 16;
-        let mut translator = 0;
-        if let Some((slot, downstream, parent_speed)) = self.parent {
-            identity |= u32::from(downstream);
-            if parent_speed == 3 && self.speed < 3 {
-                translator = u32::from(slot) | u32::from(downstream) << 8;
-            }
-        }
+        let mut translator = self.route.translator();
         if let Some(hub) = self.hub {
             identity |= 1 << 26;
             ports |= u32::from(hub.ports) << 24;
@@ -435,9 +428,12 @@ impl Device {
             if !crate::LIVE_USB {
                 candidates.retain(|f| f.driver != Driver::Storage);
             }
-            if self.parent.is_some() {
-                candidates
-                    .retain(|f| matches!(f.driver, Driver::Keyboard | Driver::Mouse | Driver::Hid));
+            if !self.route.direct() {
+                candidates.retain(|f| match f.driver {
+                    Driver::Keyboard | Driver::Mouse | Driver::Hid => true,
+                    Driver::Hub => self.route.can_host_hub(),
+                    Driver::Storage => false,
+                });
             }
             if !candidates.is_empty() {
                 selected = Some((value, candidates));
@@ -646,13 +642,10 @@ impl Device {
         }
     }
 
-    /// Recover a stopped interrupt endpoint by re-enumerating a directly
-    /// connected input device. Never reset an active storage or hub function.
+    /// Recover a stopped interrupt endpoint by re-enumerating only its
+    /// input device. Never reset an active storage or hub function.
     pub fn input_halted(&self) -> bool {
-        self.parent.is_none()
-            && self.hub.is_none()
-            && !self.storage()
-            && self.pipes.iter().any(|pipe| !pipe.active)
+        self.hub.is_none() && !self.storage() && self.pipes.iter().any(|pipe| !pipe.active)
     }
 
     pub fn detach(mut self, host: &mut Host, input: &mut Input) -> bool {
@@ -725,7 +718,7 @@ impl Device {
 
     pub fn start_out(&mut self, host: &mut Host, cbw: &[u8; 31], data: &[u8]) -> Result<()> {
         self.check_storage(host)?;
-        if self.blocked || self.parent.is_some() || self.hub.is_some() {
+        if self.blocked || !self.route.direct() || self.hub.is_some() {
             return Err("USB storage control unavailable");
         }
         let out = self.storage_pipe(false)?;

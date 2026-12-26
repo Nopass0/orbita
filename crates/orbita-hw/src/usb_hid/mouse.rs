@@ -180,7 +180,8 @@ impl MouseReports {
                     *offset = before.checked_add(global.bits.checked_mul(global.count)?)?;
                     // Constant and array fields occupy bits but cannot move a mouse.
                     if depth != 0 && collections[depth - 1] && value & 3 == 2 {
-                        if *offset > packet * 8 || global.bits > 16 {
+                        let payload = packet - u16::from(result.numbered);
+                        if *offset > payload * 8 {
                             return None;
                         }
                         result.fields(global, &local, before, value & 4 != 0)?;
@@ -209,6 +210,15 @@ impl MouseReports {
     }
 
     fn fields(&mut self, g: Globals, local: &Local, before: u16, relative: bool) -> Option<()> {
+        // Some receivers prepend a vendor word to packed axes. Its bits
+        // occupy space, but never constitute a button or an axis. Only
+        // skip wide values with explicit vendor-defined usages. The input
+        // size and Report ID prefix were checked before iterating here.
+        if g.bits > 16 {
+            return (0..g.count)
+                .all(|i| local.usage(i).is_some_and(|u| u >> 16 >= 0xff00))
+                .then_some(());
+        }
         for i in 0..g.count {
             let Some(usage) = local.usage(i) else {
                 continue;

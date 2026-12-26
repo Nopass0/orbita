@@ -57,6 +57,17 @@ struct Bus {
     ports: Vec<RootPort>,
 }
 
+fn retryable(error: &str) -> bool {
+    matches!(
+        error,
+        "port reset timeout"
+            | "hub port reset failed"
+            | "unknown port speed"
+            | "control error"
+            | "xHCI completion timeout"
+    )
+}
+
 impl Bus {
     fn scan(&mut self, input: &mut Input, disks: &mut usize) {
         for port in 1..=self.host.ports() {
@@ -71,7 +82,7 @@ impl Bus {
             let root = self
                 .devices
                 .iter()
-                .find(|d| d.port == port && d.parent.is_none());
+                .find(|d| d.port == port && d.route.direct());
             let state = &mut self.ports[port as usize];
             let action = state.observe(
                 status,
@@ -120,13 +131,7 @@ impl Bus {
                 Err(error) => {
                     // Retry transport failures on the next periodic scan,
                     // without spinning on unsupported interfaces or bad DMA.
-                    if !matches!(
-                        error,
-                        "port reset timeout"
-                            | "unknown port speed"
-                            | "control error"
-                            | "xHCI completion timeout"
-                    ) {
+                    if !retryable(error) {
                         state.stop();
                     }
                     println!("usb: port={} skipped ({})", port, error);
@@ -137,56 +142,98 @@ impl Bus {
     }
 
     fn hubs(&mut self, input: &mut Input) {
-        // Check only changed ports. Outside of enumeration no control requests
-        // are issued until the hub's interrupt endpoint reports a change.
+        // No control traffic on a healthy, idle hub. Re-enumerate only a
+        // changed port or a halted input function with retries remaining.
         let mut i = 0;
         while i < self.devices.len() && !self.host.failed {
             let hub = &mut self.devices[i];
             i += 1;
             let Some(info) = hub.hub else { continue };
             let changes = core::mem::take(&mut hub.changes);
-            let (root, speed, slot) = (hub.port, hub.speed, hub.slot);
+            let (root, speed, slot, path) = (hub.port, hub.speed, hub.slot, hub.route);
             for port in 1..=info.ports {
-                if changes & (1 << port) == 0 {
+                let child_port = usize::from(port);
+                let branch = |d: &Device| d.port == root && path.leads_to(port, d.route);
+                // Appending parents first makes the first match the immediate child.
+                let child = self.devices[i..].iter().find(|d| branch(d));
+                let attached = child.is_some();
+                let halted = child.is_some_and(Device::input_halted);
+                if changes & (1 << port) == 0
+                    && !(halted && self.devices[i - 1].children[child_port].may_retry())
+                {
                     continue;
                 }
-                let parent = Some((slot, port, speed));
                 let status = self.devices[i - 1].hub_status(&mut self.host, port);
-                if let Some(index) = self.devices.iter().position(|d| d.parent == parent) {
-                    if status.is_ok_and(|s| s.same_device()) {
+                let action = match status {
+                    Ok(value) => {
+                        self.devices[i - 1].children[child_port].observe(value, attached, halted)
+                    }
+                    Err(_) => PortAction::Idle,
+                };
+                if action == PortAction::Keep {
+                    continue;
+                }
+                // Parents always precede their children. Retire the entire
+                // branch in reverse order before a slot can be reused. A
+                // sibling on a different hub may have the same port number.
+                let mut retired = true;
+                for index in (i..self.devices.len()).rev() {
+                    if !branch(&self.devices[index]) {
                         continue;
                     }
                     let old = self.devices.remove(index);
                     println!(
-                        "usb: detach port={} downstream={} slot={}",
-                        root, port, old.slot
+                        "usb: detach port={} downstream={} slot={} path={}{}",
+                        root, port, old.slot, root, old.route
                     );
-                    if !old.detach(&mut self.host, input) {
-                        continue;
-                    }
+                    retired &= old.detach(&mut self.host, input);
                 }
-                let Ok(status) = status else {
+                if !retired || self.host.failed {
+                    self.devices[i - 1].children[child_port].stop();
+                    continue;
+                }
+                if status.is_err() {
                     println!(
                         "usb: hub port={} downstream={} status unavailable",
                         root, port
                     );
-                    continue;
-                };
-                if !status.connected() {
+                }
+                if action != PortAction::Enumerate {
                     continue;
                 }
                 let child = self.devices[i - 1]
                     .hub_reset(&mut self.host, port)
-                    .and_then(|s| Device::address(&mut self.host, root, s, parent));
+                    .and_then(|s| {
+                        let route = path
+                            .child(slot, speed, port, s)
+                            .ok_or("invalid USB route")?;
+                        Device::address(&mut self.host, root, s, route)
+                    });
                 match child {
                     Ok(d) => {
-                        println!("usb: hub port={} downstream={} slot={}", root, port, d.slot);
+                        println!(
+                            "usb: hub port={} downstream={} slot={} path={}{} tt={:#x}",
+                            root,
+                            port,
+                            d.slot,
+                            root,
+                            d.route,
+                            d.route.translator()
+                        );
                         self.devices.push(d);
                     }
-                    Err(error) => println!(
-                        "usb: hub port={} downstream={} skipped ({})",
-                        root, port, error
-                    ),
+                    Err(error) => {
+                        let hub = &mut self.devices[i - 1];
+                        if !retryable(error) {
+                            hub.children[child_port].stop();
+                        } else if hub.children[child_port].may_retry() {
+                            hub.changes |= 1 << port;
+                        }
+                        println!(
+                            "usb: hub port={} downstream={} skipped ({})",
+                            root, port, error
+                        );
+                    }
                 }
             }
         }
@@ -337,7 +384,7 @@ fn with_disk<T>(id: usize, f: impl FnOnce(&mut Device, &mut Host) -> T) -> Optio
 #[cfg(feature = "live-usb")]
 pub(crate) fn location(disk: usize) -> Option<(orbita_hw::PciAddress, u8, u8)> {
     with_disk(disk, |device, host| {
-        if device.parent.is_some() || host.failed {
+        if !device.route.direct() || host.failed {
             return None;
         }
         Some((host.pci, device.port, device.storage_interface?))

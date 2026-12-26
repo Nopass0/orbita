@@ -3,6 +3,7 @@
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -10,6 +11,24 @@ import tempfile
 import time
 
 ui = runpy.run_path(str(Path(__file__).with_name("qemu-workspaces.py")))
+
+
+def hubs(depth):
+    """Each additional hub is on port 3. The keyboard stays on the first."""
+    return ["2" + ".3" * level for level in range(depth)]
+
+
+def pointer_port(depth):
+    return "2" + ".3" * (depth - 1) + ".2" if depth else "3"
+
+
+def check_branch_detach(log, root, depth):
+    # The port prefix is anchored at the root hub, not QEMU's bus number.
+    paths = re.findall(r"usb: detach port=\d+ downstream=\d+ slot=\d+ path=([\d.]+)", log)
+    sub = [root + ".3" * i for i in range(1, depth)]
+    expected = [sub[-1] + ".2", *reversed(sub)]
+    if paths != expected:
+        raise AssertionError(f"unexpected USB slots retired: {paths}, expected {expected}")
 
 
 def exercise(q, log, out, args, receiver):
@@ -110,7 +129,36 @@ def exercise(q, log, out, args, receiver):
         assert "usb: DMA32 pool pages=" in boot
         assert "dma64=false dma32_pool=true" in boot
     if hub:
-        assert "usb: Hub port=" in boot and boot.count(" downstream=") >= 2
+        depth = args.hub_depth
+        assert boot.count("usb: Hub port=") == depth, [
+            s for s in boot.splitlines() if s.startswith("usb:")]
+        assert boot.count(" downstream=") >= depth + int(not receiver)
+        root = re.search(r"usb: Hub port=(\d+)", boot).group(1)
+        if args.unsupported:
+            # An unbound USB serial adapter must not be reset on each hub
+            # interrupt. Replacing it on the same port should still work.
+            skipped = f"usb: hub port={root} downstream=5 skipped (no supported interface)"
+            boot = wait("gui timings backend=gop", len(boot))
+            if boot.count(skipped) != 1:
+                raise AssertionError(f"unbound USB function enumerated {boot.count(skipped)} times")
+            offset = len(boot)
+            q.call("stop")
+            try:
+                q.call("device_del", id="unsupported")
+                q.call("device_add", driver="usb-mouse", bus=mouse_bus, id="replacement", port="2.5")
+            finally:
+                q.call("cont")
+            count = 1 if receiver else 2
+            wait(f"pointer = USB HID mouse count={count}", offset)
+            after = wait(f"usb: hub port={root} downstream=5 slot=", offset)
+            q.call("device_del", id="replacement")
+            wait(f"usb: detach port={root} downstream=5 slot=", len(after))
+            if receiver:
+                boot = wait("pointer = keyboard fallback (Ctrl+Alt) count=0", len(after))
+            else:
+                boot = wait("pointer = USB HID mouse count=1", len(after))
+            assert boot.count(skipped) == 1
+            print("USB unsupported peer skipped once and replaced on the same port", flush=True)
     if args.split:
         assert "usb: xHCI candidates=2 active=2" in boot
     if args.desktop_packages:
@@ -121,18 +169,23 @@ def exercise(q, log, out, args, receiver):
         assert "pointer = keyboard fallback (Ctrl+Alt) count=0" in boot
         receiver.attach()
         offset = len(boot)
-        for marker in ("vid=1209 pid=0069", "usb: HID STALL recovered",
-                       "interface=1 report_id=7 bytes=9 x_bits=16 y_bits=16",
+        layout = ("interface=1 report_id=11 bytes=8 x_bits=12 y_bits=12" if args.packed_receiver
+                  else "interface=1 report_id=7 bytes=9 x_bits=16 y_bits=16")
+        for marker in ("vid=1209 pid=0069", "usb: HID STALL recovered", layout,
                        "pointer = USB HID mouse count=1"):
             boot = wait(marker, offset)
     for marker in ("usb: Keyboard port=", "usb: Mouse port=", "pointer = USB HID mouse count=1"):
         assert marker in boot, [s for s in boot.splitlines() if "usb:" in s or "pointer =" in s]
+    if hub and depth > 1:
+        route = root + ".3" * (depth - 1) + ".2"
+        wait(f"path={route} tt=0x0")
     background = strip(capture("desktop"))
     key("ctrl", "alt", "t")
     wait("usb: Keyboard first input")
     wait("desktop: builtin terminal opened window=")
     before = settled_view("terminal", 0, background)
     # Relative pointer begins at (960,540), the title bar is at y=270..316.
+    offset = len(ui["read_serial"](log))
     if receiver:
         # Ignore the vendor ID even though its contents look like pressed
         # buttons. Then require one signed Y motion outside the boot range.
@@ -141,18 +194,25 @@ def exercise(q, log, out, args, receiver):
     else:
         for y in (-85, -85, -77):
             move(0, y)
-    first = wait("usb: Mouse first input")
+    first = wait("usb: Mouse first input", offset)
     if receiver:
-        assert any("usb: Mouse first input" in s and "interface=1 bytes=9" in s
-                   for s in first.splitlines())
+        report = "interface=1 bytes=8" if args.packed_receiver else "interface=1 bytes=9"
+        assert any("usb: Mouse first input" in s and report in s for s in first[offset:].splitlines())
     button(True)
+    if args.packed_receiver:
+        receiver.report(vendor=True)  # another ID must not end this drag
     steps = (160,) if receiver else (96, 64)
     for dx in steps:
         move(dx, 0)
     button(False)
     origin = sum(steps)
     check_drag("dragged", before, 0, origin)
+    if hub and depth > 1 and receiver:
+        # Fit the full dotted USB path and both axis widths in the
+        # 760-pixel terminal, using its own Ctrl+- shortcut.
+        key("ctrl", "minus")
     command("usb devices")
+    wait("gui timings backend=gop", len(ui["read_serial"](log)))
     inventory = strip(capture("inventory"), origin)
     # Hold Shift while detaching. The old slot must publish its own break
     # event or the next lower-case command will be typed in upper case.
@@ -192,13 +252,16 @@ def exercise(q, log, out, args, receiver):
     fallback = settled_view("fallback", origin, calculator)
     hold(True, "ctrl", "alt", "ret")
     try:
+        # A host-scheduled keyup can arrive after the 450 ms guest
+        # repeat threshold under TCG contention. Schedule each release
+        # in QEMU virtual time, independently of the held drag chord.
         for _ in range(3):
-            hold(True, "right")
-            hold(False, "right")
+            key("right")
         distance = 3 * 24
         held = check_drag("keyboard-drag", fallback, origin, distance)
         offset = len(ui["read_serial"](log))
-        q.call("device_add", driver="usb-mouse", bus=mouse_bus, id="mouse2", port="2.2" if hub else "3")
+        q.call("device_add", driver="usb-mouse", bus=mouse_bus, id="mouse2",
+               port=pointer_port(args.hub_depth))
         wait("usb: Mouse port=", offset)
         wait("pointer = USB HID mouse count=1", offset)
     finally:
@@ -209,6 +272,31 @@ def exercise(q, log, out, args, receiver):
     residual = ui["changed"](held, released)
     assert residual < 3000, f"terminal jumped when the mouse connected: {residual} changes"
     print("Terminal kept its position across USB reconnect", residual, "changes", flush=True)
+    if hub and depth > 1:
+        # Simulate one unplug of a populated branch. Remove the virtual
+        # leaves first, with all guest CPUs stopped. The OS cannot process
+        # leaf interrupts before seeing the outer hub's connection change.
+        offset = len(ui["read_serial"](log))
+        q.call("stop")
+        try:
+            q.call("device_del", id="mouse2")
+            for index in range(depth, 1, -1):
+                q.call("device_del", id=f"hub{index}")
+        finally:
+            q.call("cont")
+        removed = wait("pointer = keyboard fallback (Ctrl+Alt) count=0", offset)
+        check_branch_detach(removed[offset:], root, depth)
+        offset = len(removed)
+        for index, port in enumerate(hubs(depth)[1:], 2):
+            q.call("device_add", driver="usb-hub", bus=mouse_bus, id=f"newhub{index}", port=port)
+        q.call("device_add", driver="usb-mouse", bus=mouse_bus, id="mouse3",
+               port=pointer_port(depth))
+        wait(f"path={route} tt=0x0", offset)
+        wait("pointer = USB HID mouse count=1", offset)
+        move(-12, 0)
+        wait("usb: Mouse first input", offset)
+        # Ctrl+W from the sibling keyboard must still reach the terminal.
+        print("USB branch retired and reattached", route, flush=True)
     key("ctrl", "w")
     result = wait("desktop: builtin terminal closed window=")
     assert result.count("UEFI entry reached") == 1
@@ -246,6 +334,8 @@ def main():
     parser.add_argument("image", type=Path, help="Live USB .img or desktop BOOTX64.EFI with --desktop-packages")
     parser.add_argument("--desktop-packages", type=Path, help="run desktop EFI with this package image")
     parser.add_argument("--receiver", action="store_true", help="USB composite HID via a private usbredir socket")
+    parser.add_argument("--packed-receiver", action="store_true",
+                        help="use 12-bit Y/X axes, wide vendor data and a separate button report")
     parser.add_argument("--cpus", type=int, choices=range(1, 9), default=4)
     parser.add_argument("--split", action="store_true", help="place the mouse on a second xHCI controller")
     parser.add_argument("code", type=Path)
@@ -254,14 +344,22 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--accel", default="tcg")
     parser.add_argument("--controller", choices=("qemu-xhci", "nec-usb-xhci"), default="qemu-xhci")
-    parser.add_argument("--hub", action="store_true", help="place both input devices behind a USB hub")
+    topology = parser.add_mutually_exclusive_group()
+    topology.add_argument("--hub", dest="hub_depth", action="store_const", const=1, default=0,
+                          help="place both input devices behind one USB 2.0 hub")
+    topology.add_argument("--hub-depth", type=int, choices=range(1, 6), default=0,
+                          help="cascade USB 2.0 hubs and replug the pointer branch")
+    parser.add_argument("--unsupported", action="store_true",
+                        help="put an unbound USB serial adapter on the first hub, then replace it")
     parser.add_argument("--bridge", action="store_true", help="use an xHCI controller behind PCIe")
     parser.add_argument("--same-poll", action="store_true", help="swap the held keyboard while all vCPUs are paused")
     parser.add_argument("--dma32", action="store_true", help="require an xhci-dma32 build with 4 GiB RAM")
     args = parser.parse_args()
+    args.hub = bool(args.hub_depth)
+    args.receiver = args.receiver or args.packed_receiver
     out = args.output
-    if args.hub and args.receiver:
-        parser.error("--receiver hotplugs on a root port")
+    if args.unsupported and not args.hub:
+        parser.error("--unsupported requires a hub")
     if args.hub and args.split:
         parser.error("--hub and --split select different physical configurations")
     files = [args.image, args.code, args.variables]
@@ -288,15 +386,16 @@ def run(args, out, root):
     with ExitStack() as stack:
         receiver = None
         fds = ()
+        port = pointer_port(args.hub_depth)
         if args.receiver:
             from usb_hid_receiver import Receiver
-            receiver = Receiver()
+            receiver = Receiver(packed=args.packed_receiver)
             stack.callback(receiver.close)
             fds = (receiver.child.fileno(),)
             mouse = ["-chardev", f"socket,id=rx,fd={fds[0]}",
-                     "-device", f"usb-redir,chardev=rx,id=mouse,bus={mouse_bus},port=3"]
+                     "-device", f"usb-redir,chardev=rx,id=mouse,bus={mouse_bus},port={port}"]
         else:
-            mouse = ["-device", f"usb-mouse,bus={mouse_bus},port={'2.2' if args.hub else '3'},id=mouse"]
+            mouse = ["-device", f"usb-mouse,bus={mouse_bus},port={port},id=mouse"]
         qemu = [
             args.qemu, "-machine", "q35,i8042=off", "-accel", args.accel, "-cpu", "max", "-m", "4096M" if args.dma32 else "768M", "-smp", str(args.cpus),
             "-vga", "std", "-fw_cfg", "opt/ovmf/XResolution,string=1920", "-fw_cfg", "opt/ovmf/YResolution,string=1080",
@@ -305,9 +404,13 @@ def run(args, out, root):
             *controller,
             *(["-device", "nec-usb-xhci,id=point"] if args.split else []),
             *media(args, root),
-            *(["-device", "usb-hub,bus=xhci.0,port=2,id=hub"] if args.hub else []),
+            *(part for index, path in enumerate(hubs(args.hub_depth), 1)
+              for part in ("-device", f"usb-hub,bus=xhci.0,port={path},id=hub{index}")),
             "-device", f"usb-kbd,bus=xhci.0,port={'2.1' if args.hub else '2'},id=keyboard",
             *mouse,
+            *(["-chardev", "null,id=unused", "-device",
+               "usb-serial,chardev=unused,always-plugged=on,bus=xhci.0,port=2.5,id=unsupported"]
+              if args.unsupported else []),
             "-nic", "none", "-device", "virtio-rng-pci", "-display", "none",
             "-serial", f"file:{log}", "-no-reboot", "-qmp", "stdio",
         ]

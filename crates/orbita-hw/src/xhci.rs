@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 pub mod bulk;
 pub mod dma32;
+pub mod route;
 
 #[cfg(test)]
 mod tests;

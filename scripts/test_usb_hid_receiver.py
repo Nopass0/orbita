@@ -55,6 +55,28 @@ class ReceiverTest(unittest.TestCase):
         self.device.handle(rx.STOP_INTERRUPT, 12, b"\x82")
         self.assertFalse(requested.is_set())
 
+    def test_packed_profile_has_separate_buttons_and_signed_axes(self):
+        self.device = rx.Receiver(packed=True)
+        self.addCleanup(self.device.close)
+        self.device.send = lambda kind, data, tag=0: self.packets.append((kind, data, tag))
+        result, data = self.control(6, 0x80, 0x0200, 0, 59)
+        self.assertEqual(result, 0)
+        self.assertEqual(int.from_bytes(data[50:52], "little"), len(rx.PACKED_POINTER))
+        self.assertEqual(self.control(6, 0x81, 0x2200, 1, 4096), (0, rx.PACKED_POINTER))
+        self.device.handle(rx.START_INTERRUPT, 0, bytes([0x82]))
+        self.device.report(left=True)
+        self.device.report(2047, -2048, left=True)
+        self.device.report(-2048, 2047, left=True)
+        self.device.report()
+        self.assertEqual([d[4:] for k, d, _ in self.packets if k == rx.INTERRUPT], [
+            bytes([12, 1]),
+            bytes.fromhex("0b ff 11 7f a5 00 f8 7f"),
+            bytes.fromhex("0b ff 11 7f a5 ff 07 80"),
+            bytes([12, 0]),
+        ])
+        for x, y in ((2048, 0), (-2049, 0), (0, 2048), (0, -2049)):
+            self.assertRaises(ValueError, self.device.report, x, y)
+
     def test_oversized_frames_are_rejected_before_read(self):
         with self.assertRaises(ValueError):
             self.device.read(65537)
