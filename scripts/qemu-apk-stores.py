@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Verify two upstream Android stores, download each in a fresh phone and
-check that unsupported native code does not grant installation or launch.
+"""Check pinned stores, a package updater and a gallery on Orbita Phone.
+Each selected release has a clean guest disk. Unsupported JNI or DEX
+profiles must not grant installation or launch.
 
 No APK is executed on the host. Downloads from the official release pages
 are opt-in. A test-only Android verifier checks each file before presenting
@@ -21,6 +22,18 @@ HERE = Path(__file__).resolve().parent
 web = runpy.run_path(str(HERE / "qemu-apk-web.py"))
 release, require, android = web["release"], web["require"], web["android"]
 STORES = {
+    "updater": (
+        "ir.morteza.apkup",
+        "https://github.com/amirkhorasani08/app-updater/releases/download/v1.8/app-updater.apk",
+        74_718,
+        "0c2ddb62b215ab75e51cdb527817914b31771b6b0f7dcdb10cc17781dae0af83",
+    ),
+    "gallery": (
+        "com.simple.gallery",
+        "https://github.com/arjncx-lang/Galleries/releases/download/v1.0.0/Galleries-v1.0.0-release.apk",
+        1_078_828,
+        "19fbfabf13af918ff22ecbe06e31ca8988c139f693a65d07fb5f82a2c6bcfec9",
+    ),
     "droidify": (
         "com.looker.droidify",
         "https://github.com/Droid-ify/client/releases/download/v0.7.9/app-release.apk",
@@ -70,10 +83,10 @@ def check(args, product, path):
 
             web["download"](phone, site, read, expect, key, line, False)
             phone.frame("requirements", blocked)
-            require(read(saved) is None, "unsupported native app was installed")
+            require(read(saved) is None, "unsupported app was installed")
             web["tap"](phone, 340, 944, 2)
             phone.frame("back", lambda f: not blocked(f))
-            require(read(web["source"]) == site.body, "changed or truncated store")
+            require(read(web["source"]) == site.body, "changed or truncated download")
             require(read(saved) is None, "Back installed an unsupported app")
             require(site.requests == [site.endpoint], "unexpected HTTP requests")
             android["check_log"](phone)
@@ -90,7 +103,8 @@ def check(args, product, path):
 
 def main():
     parser = gui_fixture.arguments(__doc__)
-    parser.add_argument("--store", choices=(*STORES, "both"), default="both")
+    parser.add_argument("--store", choices=(*STORES, "both", "media", "all"), default="both",
+                        help="both checks the two stores, media checks the updater and gallery")
     parser.add_argument("--download", action="store_true",
                         help="fetch only missing pinned fixtures")
     parser.add_argument("--verify-only", action="store_true",
@@ -99,7 +113,8 @@ def main():
     for product in STORES:
         parser.add_argument("--" + product, type=Path, help="verified release APK")
     args = parser.parse_args()
-    products = tuple(STORES) if args.store == "both" else (args.store,)
+    products = {"both": ("droidify", "neostore"), "media": ("updater", "gallery"),
+                "all": tuple(STORES)}.get(args.store, (args.store,))
     if not args.download and (args.apksig is None or any(getattr(args, p) is None for p in products)):
         parser.error("supply --apksig and each selected release, or explicitly request --download")
     with tempfile.TemporaryDirectory(prefix="orbita-store-review-") as work:
