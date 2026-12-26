@@ -202,6 +202,51 @@ class PortableFixture(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop["transition"](frame, (400, 1, b""), (200, 100, 110))
 
+    def test_client_frame_requires_minimize_maximize_and_the_close_glyph(self):
+        locate = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))["client_buttons"]
+        screen = (1920, 1080, bytearray([255])*(1920*1080*3))
+        self.assertIsNone(locate((1920,1080,b"")))
+        self.assertIsNone(locate(screen))
+
+        def gray(x, y):
+            i = (1920*y+x)*3
+            screen[2][i:i+3] = bytes([154,154,154])
+        for dx in range(-5,6):
+            gray(1272+dx,270+dx)
+            gray(1272+dx,270-dx)
+        self.assertIsNone(locate(screen))
+        for dx in range(-5,6):
+            gray(1236+dx,265)
+            gray(1236+dx,275)
+            gray(1231,270+dx)
+            gray(1241,270+dx)
+        self.assertIsNone(locate(screen))
+        for dx in range(-5,6):
+            gray(1200+dx,275)
+        self.assertEqual(locate(screen), ((1200,270),(1236,270),(1272,270)))
+        # A second complete row must make the position ambiguous.
+        for y in range(260,280):
+            i = y*1920*3
+            j = (y+32)*1920*3
+            screen[2][j:j+5760] = screen[2][i:i+5760]
+        self.assertIsNone(locate(screen))
+        self.assertIsNone(locate((1080, 1920, screen[2])))
+
+    def test_dock_preview_requires_one_active_indicator_in_its_own_guest(self):
+        from types import SimpleNamespace
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        with self.assertRaisesRegex(ValueError, "requires telegram-desktop"):
+            runner["boot"](SimpleNamespace(suite="gdbus-desktop", telegram_preview=True))
+        locate = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))["dock_indicator"]
+        self.assertIsNone(locate((1920, 1080, b"")))
+        frame = (1920, 1080, bytearray(1920 * 1080 * 3))
+        self.assertIsNone(locate(frame))
+        for x, answer in [(1225, (1231, 1028)), (1132, None)]:
+            for y in range(1060, 1064):
+                i = (1920*y+x)*3
+                frame[2][i:i+42] = bytes([35,98,229])*14
+            self.assertEqual(locate(frame), answer)
+
     def test_settings_and_recording_are_opt_in_and_require_a_visible_offline_telegram(self):
         from types import SimpleNamespace
 

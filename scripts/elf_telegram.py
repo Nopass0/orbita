@@ -106,24 +106,96 @@ def _controls_region(frame, button):
             and 886 <= x <= 988 and 550 <= y <= 665 and 210 <= size <= 253)
 
 
-def settings_target(frame, button):
+def client_buttons(frame):
+    """Require Telegram's three neutral title glyphs in one light strip."""
+    w, h, data = frame
+    if (w, h) != (1920, 1080) or len(data) != w*h*3:
+        return None
+    # This check is strictly for the default compact desktop placement.
+    # The OS titlebar has light glyphs on a dark backdrop and cannot match.
+    points = set()
+    for y in range(160, 362):
+        for x in range(1120, 1390):
+            at = (w*y+x)*3
+            pixel = data[at:at+3]
+            if min(pixel) >= 90 and max(pixel) <= 228 and max(pixel)-min(pixel) < 22:
+                points.add((x, y))
+    glyphs = []
+    while points:
+        seed = points.pop()
+        group = {seed}
+        stack = [seed]
+        while stack:
+            px, py = stack.pop()
+            for dx in (-1,0,1):
+                for dy in (-1,0,1):
+                    other = px+dx, py+dy
+                    if other in points:
+                        group.add(other)
+                        points.remove(other)
+                        stack.append(other)
+        if not 6 <= len(group) <= 125:
+            continue
+        xs, ys = zip(*group)
+        x, y = min(xs), min(ys)
+        width, height = max(xs)-x+1, max(ys)-y+1
+        if not 6 <= width <= 16 or height > 16:
+            continue
+        cx, cy = (x+max(xs))//2, (y+max(ys))//2
+        if any(min(data[i:i+3]) < 231
+               for i in [3*(w*cy+x-3), 3*(w*cy+max(xs)+3)]):
+            continue
+        if height <= 3:
+            kind = "min"
+        elif abs(width-height) <= 2:
+            middle = any(abs(px-cx) <= 1 and abs(py-cy) <= 1 for px, py in group)
+            corners = sum((abs(px-cx) >= width*.22 and abs(py-cy) >= height*.22)
+                          for px, py in group)
+            if corners < 4:
+                continue
+            kind = "close" if middle else "max"
+        else:
+            continue
+        glyphs.append((kind, cx, cy))
+    rows = []
+    for tag, cx, cy in glyphs:
+        if tag != "close":
+            continue
+        for role, mx, my in glyphs:
+            step = cx - mx
+            if role == "max" and abs(my-cy) <= 2 and 20 <= step <= 48:
+                for kind, x, y in glyphs:
+                    if kind == "min" and abs(mx-x-step) <= 3 and 1 <= y-cy <= 8:
+                        rows.append(((x,cy), (mx,my), (cx,cy)))
+    return rows[0] if len(rows) == 1 else None
+
+
+def settings_target(frame, button, title=None):
     # Only the short blue Settings label in the upper-right of the login page.
     # Do not inspect or click the header, login prompt, QR area or phone link.
-    if not _controls_region(frame, button) or not past_header(frame, button):
+    if not past_header(frame, button):
         return None
     x, y, _ = button
     width, _, rgb = frame
+    if title is not None and title == client_buttons(frame):
+        right, top = title[-1]
+        xs = range(right-106, right+5)
+        ys = range(top+13, top+68)
+    elif _controls_region(frame, button) and title is None:
+        xs, ys = range(x+264, x+355), range(y-311, y-248)
+    else:
+        return None
     points = []
-    for row in range(y - 311, y - 248):
-        for col in range(x + 264, x + 355):
+    for row in ys:
+        for col in xs:
             i = 3 * (row * width + col)
             r, g, b = rgb[i:i+3]
             if b > 176 and b > r + 49 and b > g + 26 and 110 < g < 221:
                 points.append((col, row))
-    if not 64 <= len(points) <= 355:
+    if not 64 <= len(points) <= (558 if title else 355):
         return None
     xs, ys = zip(*points)
-    if 39 <= max(xs)-min(xs) <= 66 and 6 <= max(ys)-min(ys) <= 13:
+    if 39 <= max(xs)-min(xs) <= (87 if title else 66) and 6 <= max(ys)-min(ys) <= 15:
         return (min(xs)+max(xs))//2, (min(ys)+max(ys))//2
     return None
 
@@ -149,11 +221,35 @@ def close_target(frame, button):
     return targets[0] if len(targets) == 1 else None
 
 
-def click(qmp, x, y, pause=time.sleep):
+def dock_indicator(frame):
+    """Find one short active blue underline in the default Orbita dock."""
+    w, h, data = frame
+    if (w, h) != (1920, 1080) or len(data) != w*h*3:
+        return None
+    points = []
+    for y in range(1058, 1066):
+        for x in range(1010, 1410):
+            i = (w*y+x)*3
+            r, g, b = data[i:i+3]
+            if b > 190 and b > g + 75 and 60 < g < 150 and r < 80:
+                points.append((x, y))
+    if not 25 <= len(points) <= 95:
+        return None
+    xs, ys = zip(*points)
+    if 9 <= max(xs)-min(xs) <= 17 and 2 <= max(ys)-min(ys) <= 4:
+        return ((min(xs)+max(xs))//2, 1028)
+    return None
+
+
+def move(qmp, x, y):
     qmp.call("input-send-event", events=[
         dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
         for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
     ])
+
+
+def click(qmp, x, y, pause=time.sleep):
+    move(qmp, x, y)
     pause(.35)
     press = time.monotonic_ns()
     for down in (True, False):
@@ -218,8 +314,8 @@ def desktop_command(profile, stats=False):
 
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
-            *, timings=None, stats=False, settings=False, record=False):
-    if (settings or record) and profile != "telegram":
+            *, timings=None, stats=False, settings=False, record=False, preview=False):
+    if (settings or record or preview) and profile != "telegram":
         raise ValueError("settings proof is only available for offline Telegram")
     launch_command = desktop_command(profile, stats)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
@@ -294,7 +390,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             raise ValueError("inconsistent GDBus proof")
         return log
 
-    wait("[app] elf: Wayland view presented ", timeout)
+    log = wait("[app] elf: Wayland view presented ", timeout)
+    client = "[app] elf: Wayland client decorations negotiated" in log
     note("launch_to_frame", launch)
     for _ in range(8):
         gui["wait_for_gui_cycles"](serial, 2)
@@ -305,6 +402,21 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     else:
         raise ValueError("no unambiguous Start Messaging button in the visible guest window")
 
+    if preview:
+        target = dock_indicator(before)
+        if not target:
+            raise ValueError("ambiguous active dock indicator")
+        move(qmp, *target)
+        gui["wait_for_gui_cycles"](serial, 3)
+        capture("dock")
+        move(qmp, 1440, 833)
+        gui["wait_for_gui_cycles"](serial, 1)
+        before = capture("welcome")
+        if welcome_button(before) != button:
+            raise ValueError("welcome screen moved while hovering the dock")
+    title = client_buttons(before) if client else None
+    if client and not title:
+        raise ValueError("Telegram did not expose the negotiated client controls")
     x, y, _ = button
     press = (record_click(qmp, capture, out, before, button) if record
              else click(qmp, x, y))
@@ -330,8 +442,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         raise ValueError("inconsistent standalone desktop proof")
     print(f"Welcome button at {x},{y}, changed fraction {change:.3f}", flush=True)
     if settings:
-        link = settings_target(after, button)
-        outer = close_target(after, button)
+        link = settings_target(after, button, title)
+        outer = title[-1] if title else close_target(after, button)
         if not link or not outer:
             raise ValueError("missing distinct Settings and outer close controls")
         press = click(qmp, *link)
@@ -339,8 +451,9 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         for _ in range(20):
             gui["wait_for_gui_cycles"](serial, 2)
             panel = capture("settings")
-            if (not settings_target(panel, button) and transition(after, panel, button) > .12
-                    and close_target(panel, button) == outer):
+            current = client_buttons(panel) if client else close_target(panel, button)
+            if (not settings_target(panel, button, title) and transition(after, panel, button) > .12
+                    and current == (title or outer)):
                 complete += 1
                 if complete >= 2:
                     break
@@ -353,7 +466,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         for _ in range(12):
             gui["wait_for_gui_cycles"](serial, 2)
             closed = capture("closed")
-            if (not close_target(closed, button) and transition(after, closed, button) > .70
+            current = client_buttons(closed) if client else close_target(closed, button)
+            if (not current and transition(after, closed, button) > .70
                     and transition(panel, closed, button) > .27):
                 break
         else:

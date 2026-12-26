@@ -322,6 +322,19 @@ fn portal_settings_are_read_only_and_use_the_documented_variant_depth() {
         assert_eq!(r.string(), Ok(":"));
         assert!(r.done());
     }
+    client.client_frame = true;
+    let bytes = read(&mut client, "ReadOne", group, "button-layout", false);
+    let msg = Message::parse(&bytes).unwrap();
+    let mut r = Reader::new(msg.body);
+    assert_eq!(r.signature(), Ok("s"));
+    assert_eq!(r.string(), Ok(":minimize,maximize,close"));
+    assert!(r.done());
+    let mut other = connected(&mut TestCenter::default());
+    let bytes = read(&mut other, "ReadOne", group, "button-layout", false);
+    let msg = Message::parse(&bytes).unwrap();
+    let mut r = Reader::new(msg.body);
+    assert_eq!(r.signature(), Ok("s"));
+    assert_eq!(r.string(), Ok(":"));
     for (method, group, key, extra) in [
         ("ReadOne", group, "button-layout", true),
         ("ReadOne", "untrusted", "button-layout", false),

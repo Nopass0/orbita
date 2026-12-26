@@ -5,7 +5,7 @@ use crate::runtime::{Descriptor, Memory, Store, events::Passed, locks::Registry}
 use std::rc::Rc;
 
 const MAX_POOL: u32 = 32 << 20;
-const MAX_FRAME: usize = 4 << 20;
+const MAX_FRAME: usize = 8 << 20;
 
 pub(super) struct Pixels<'a> {
     pub fs: &'a Store,
@@ -30,6 +30,7 @@ impl File {
 }
 
 pub(super) struct Pool {
+    pub(super) hd: bool,
     file: Rc<File>,
     size: u32,
 }
@@ -45,7 +46,11 @@ impl Pool {
         }
         let inode = cx.locks.inode(&name);
         let file = Rc::new(File { descriptor, inode });
-        let mut pool = Self { file, size: 0 };
+        let mut pool = Self {
+            file,
+            size: 0,
+            hd: false,
+        };
         pool.grow(size, cx)?;
         Ok(pool)
     }
@@ -59,8 +64,9 @@ impl Pool {
     }
 
     pub fn buffer(&self, [offset, w, h, stride, format]: [u32; 5]) -> Result<Buffer> {
-        if !(1..=1280).contains(&w)
-            || !(1..=720).contains(&h)
+        let (width, height) = if self.hd { (1920, 1080) } else { (1280, 720) };
+        if !(1..=width).contains(&w)
+            || !(1..=height).contains(&h)
             || stride < w * 4
             || stride % 4 != 0
             || offset % 4 != 0
@@ -72,7 +78,8 @@ impl Pool {
             .checked_mul(stride)
             .and_then(|n| n.checked_add(w * 4))
             .ok_or("shared buffer span overflow")?;
-        if len as usize > MAX_FRAME || offset.checked_add(len).is_none_or(|end| end > self.size) {
+        let cap = if self.hd { MAX_FRAME } else { 4 << 20 };
+        if len as usize > cap || offset.checked_add(len).is_none_or(|end| end > self.size) {
             return Err("shared buffer crosses pool");
         }
         Ok(Buffer {

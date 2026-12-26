@@ -12,6 +12,7 @@ use std::{
     time::Instant,
 };
 
+mod geometry;
 mod objects;
 mod pointer;
 mod session;
@@ -43,6 +44,7 @@ pub(super) struct Display {
     start: Instant,
     diagnostic: bool,
     interactive: bool,
+    client_frame: bool,
     frame: Queue,
 }
 
@@ -56,6 +58,7 @@ impl Display {
             start: Instant::now(),
             diagnostic: false,
             interactive: false,
+            client_frame: false,
             frame: Queue::default(),
         })
     }
@@ -71,6 +74,7 @@ impl Display {
                 }
                 let mut client = Client::new(stream);
                 client.interactive = self.interactive;
+                client.client_frame = self.client_frame;
                 self.clients.push(client);
             }
         }
@@ -89,7 +93,8 @@ impl Display {
                     false
                 }
             });
-        self.socket.set_service_slots(MAX_CLIENTS - self.clients.len());
+        self.socket
+            .set_service_slots(MAX_CLIENTS - self.clients.len());
     }
 }
 
@@ -164,7 +169,9 @@ struct Client {
     serial: u32,
     trace_budget: u32,
     interactive: bool,
+    client_frame: bool,
     current: u32,
+    grab: Option<pointer::Grab>,
 }
 
 impl Client {
@@ -178,7 +185,9 @@ impl Client {
             serial: 0,
             trace_budget: 128,
             interactive: false,
+            client_frame: false,
             current: 0,
+            grab: None,
         }
     }
 

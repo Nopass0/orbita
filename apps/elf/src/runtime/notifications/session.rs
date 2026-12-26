@@ -31,6 +31,7 @@ pub(super) struct Session {
     pub(super) output: Vec<u8>,
     serial: u32,
     notices: Notices,
+    pub(super) client_frame: bool,
 }
 
 impl Session {
@@ -143,7 +144,10 @@ impl Session {
                 self.notify(&msg, center, &mut body, &mut closed),
             )
         } else if matches!(msg.dest, portal::NAME | portal::ID) && msg.path == portal::PATH {
-            (portal::ID, portal::request(&msg, &mut body))
+            (
+                portal::ID,
+                portal::request(&msg, &mut body, self.client_frame),
+            )
         } else {
             (BUS, Err(Error::Missing))
         };

@@ -339,6 +339,9 @@ def boot(args):
     stats = getattr(args, "elf_stats", False)
     if stats and args.suite != "telegram-desktop":
         raise ValueError("--elf-stats requires telegram-desktop")
+    preview = getattr(args, "telegram_preview", False)
+    if preview and args.suite != "telegram-desktop":
+        raise ValueError("--telegram-preview requires telegram-desktop")
     settings = getattr(args, "telegram_settings", False)
     if settings and args.suite != "telegram-desktop":
         raise ValueError("--telegram-settings requires telegram-desktop")
@@ -398,7 +401,7 @@ def boot(args):
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
-                                             record=record)
+                                             record=record, preview=preview)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -426,6 +429,8 @@ def boot(args):
         report["elf_stats"] = stats
         if settings:
             report["telegram_settings_closed"] = True
+        if preview:
+            report["telegram_preview_capture"] = "dock.ppm"
         if record:
             report["telegram_click_recording"] = "welcome-click.mp4"
     costs = guest_timings(args.suite, log)
@@ -450,6 +455,8 @@ def main():
                         help="collect aggregate ABI and Wayland counters in telegram-desktop")
     parser.add_argument("--telegram-settings", action="store_true",
                         help="also open Settings after the offline welcome and close the Orbita window")
+    parser.add_argument("--telegram-preview", action="store_true",
+                        help="also capture hover over the active offline client in the dock")
     parser.add_argument("--record-click", action="store_true",
                         help="record the offline Telegram click with ffmpeg, without audio")
     boot(parser.parse_args())

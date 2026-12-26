@@ -48,6 +48,7 @@ const CLIENTS: usize = 8;
 
 pub(super) struct Bus {
     listener: Named,
+    pub(super) client_frame: bool,
     clients: Vec<Client>,
     center: notice::Orbita,
     next: u32,
@@ -72,6 +73,7 @@ impl Bus {
         env.push(format!("DBUS_SESSION_BUS_ADDRESS=unix:path={PATH}"));
         Some(Self {
             listener,
+            client_frame: false,
             clients: Vec::new(),
             center: notice::Orbita::default(),
             next: 1,
@@ -87,10 +89,9 @@ impl Bus {
         if self.listener.ready() & IN != 0 {
             while let Ok((_, stream)) = self.listener.accept(|_| Ok(())) {
                 if self.clients.len() < CLIENTS {
-                    self.clients.push(Client {
-                        stream,
-                        session: Session::new(self.next),
-                    });
+                    let mut session = Session::new(self.next);
+                    session.client_frame = self.client_frame;
+                    self.clients.push(Client { stream, session });
                     self.next = self.next.wrapping_add(1).max(1);
                 }
             }

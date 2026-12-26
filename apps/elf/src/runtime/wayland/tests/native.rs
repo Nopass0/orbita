@@ -1,0 +1,241 @@
+use super::*;
+use geometry::Size;
+use orbita_sdk::view::WindowAction;
+use pointer::Input;
+
+fn native<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, Rc<(u32, u32)>) {
+    let (mut m, stream, _) = connected(fs);
+    let display = m.display.as_mut().unwrap();
+    display.interactive = true;
+    display.client_frame = true;
+    configure(&mut m, &stream, true);
+    send(&stream, &[Word(1)], 8, 4);
+    send(
+        &stream,
+        &[Word(4), Text("wl_seat"), Word(4), Word(12)],
+        2,
+        0,
+    );
+    send(&stream, &[Word(13)], 12, 0);
+    send(&stream, &[Word(9), Word(9), Word(720), Word(500)], 8, 3);
+    send(&stream, &[Word(340), Word(400)], 9, 8);
+    send(&stream, &[], 7, 6);
+    output(&mut m, &stream);
+    let owner = Rc::new((738, 518));
+    let display = m.display.as_mut().unwrap();
+    let Some(Object::Surface(s)) = display.clients[0].objects.get_mut(&7) else {
+        panic!()
+    };
+    s.owner = Some(owner.clone());
+    (m, stream, owner)
+}
+
+fn press(m: &mut Machine<'_>, stream: &Local, owner: &Rc<(u32, u32)>) -> u32 {
+    assert!(
+        m.display
+            .as_mut()
+            .unwrap()
+            .pointer(owner, 40, 8, Input::Press)
+            .unwrap()
+    );
+    let reply = output(m, stream);
+    let mut at = 0;
+    while let Some((mut message, n)) = Request::read(&reply[at..]).unwrap() {
+        if (message.id, message.opcode) == (13, 3) {
+            let serial = message.word().unwrap();
+            let _ms = message.word().unwrap();
+            assert_eq!((message.word(), message.word()), (Ok(0x110), Ok(1)));
+            message.done().unwrap();
+            assert_eq!(at + n, reply.len());
+            return serial;
+        }
+        at += n;
+    }
+    panic!("missing pointer press")
+}
+
+fn command(m: &mut Machine<'_>, owner: &Rc<(u32, u32)>) -> Option<WindowAction> {
+    m.display
+        .as_mut()
+        .unwrap()
+        .update(owner, None)
+        .unwrap()
+        .unwrap()
+        .command
+}
+
+#[test]
+fn movement_is_bound_to_one_live_press_on_its_own_surface_and_seat() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    let serial = press(&mut m, &stream, &owner);
+    // A serial from a previous operation must neither move nor consume.
+    send(&stream, &[Word(12), Word(serial - 1)], 9, 5);
+    output(&mut m, &stream);
+    assert_eq!(command(&mut m, &owner), None);
+    send(&stream, &[Word(12), Word(serial)], 9, 5);
+    output(&mut m, &stream);
+    let unrelated = Rc::new(*owner);
+    assert!(
+        m.display
+            .as_mut()
+            .unwrap()
+            .update(&unrelated, None)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(command(&mut m, &owner), Some(WindowAction::Move));
+    send(&stream, &[Word(12), Word(serial), Word(10)], 9, 6);
+    output(&mut m, &stream);
+    assert_eq!(command(&mut m, &owner), None);
+    let serial = press(&mut m, &stream, &owner);
+    assert!(
+        m.display
+            .as_mut()
+            .unwrap()
+            .pointer(&owner, 40, 8, Input::Release)
+            .unwrap()
+    );
+    send(&stream, &[Word(12), Word(serial)], 9, 5);
+    output(&mut m, &stream);
+    assert_eq!(command(&mut m, &owner), None);
+    let serial = press(&mut m, &stream, &owner);
+    send(
+        &stream,
+        &[Word(4), Text("wl_seat"), Word(4), Word(18)],
+        2,
+        0,
+    );
+    send(&stream, &[Word(18), Word(serial)], 9, 5);
+    output(&mut m, &stream);
+    assert_eq!(command(&mut m, &owner), None);
+}
+
+#[test]
+fn all_resize_edges_round_trip_only_for_a_valid_pointer_grab() {
+    for edge in [1, 2, 4, 5, 6, 8, 9, 10] {
+        let mut fs = Store::new();
+        let (mut m, stream, owner) = native(&mut fs);
+        let serial = press(&mut m, &stream, &owner);
+        send(&stream, &[Word(12), Word(serial), Word(edge)], 9, 6);
+        output(&mut m, &stream);
+        assert_eq!(
+            command(&mut m, &owner),
+            Some(WindowAction::Resize(edge as u8))
+        );
+    }
+    for edge in [3, 7, 11, 15, 257, u32::MAX] {
+        let mut fs = Store::new();
+        let (mut m, stream, owner) = native(&mut fs);
+        let serial = press(&mut m, &stream, &owner);
+        send(&stream, &[Word(12), Word(serial), Word(edge)], 9, 6);
+        output(&mut m, &stream);
+        assert!(m.display.as_ref().unwrap().clients.is_empty());
+    }
+}
+
+fn resize_reply(m: &mut Machine<'_>, stream: &Local, expected: &[u32]) -> u32 {
+    let response = output(m, stream);
+    let (mut top, n) = Request::read(&response).unwrap().unwrap();
+    assert_eq!((top.id, top.opcode), (9, 0));
+    for &arg in expected {
+        assert_eq!(top.word(), Ok(arg));
+    }
+    top.done().unwrap();
+    let (mut shell, size) = Request::read(&response[n..]).unwrap().unwrap();
+    assert_eq!((shell.id, shell.opcode), (8, 0));
+    let serial = shell.word().unwrap();
+    shell.done().unwrap();
+    assert_eq!(size + n, response.len());
+    serial
+}
+
+#[test]
+fn resize_coalesces_until_ack_and_bounds_the_full_hd_backing() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    let desktop = m.display.as_mut().unwrap();
+    let full = Size {
+        width: 3840,
+        height: 2160,
+        maximized: true,
+    };
+    let update = desktop.update(&owner, Some(full)).unwrap().unwrap();
+    assert_eq!(update.constraints.limits, [358, 418, 0, 0]);
+    assert_eq!(update.constraints.caption, [33, 48, 128]);
+    let serial = resize_reply(&mut m, &stream, &[1902, 1062, 8, 1, 4]);
+    assert!(serial > 1);
+    let desktop = m.display.as_mut().unwrap();
+    for width in [820, 720, 110] {
+        desktop
+            .update(
+                &owner,
+                Some(Size {
+                    width,
+                    height: 500,
+                    maximized: false,
+                }),
+            )
+            .unwrap();
+    }
+    assert!(output(&mut m, &stream).is_empty());
+    send(&stream, &[Word(serial)], 8, 4);
+    output(&mut m, &stream);
+    command(&mut m, &owner);
+    let next = resize_reply(&mut m, &stream, &[340, 482, 4, 4]);
+    assert!(next > serial);
+    send(&stream, &[Word(next)], 8, 4);
+    output(&mut m, &stream);
+    command(&mut m, &owner);
+    assert!(output(&mut m, &stream).is_empty());
+}
+
+#[test]
+fn title_buttons_and_close_target_only_the_foreground_extent() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    for (op, action) in [
+        (9, WindowAction::Maximize),
+        (10, WindowAction::Restore),
+        (13, WindowAction::Minimize),
+    ] {
+        send(&stream, &[], 9, op);
+        output(&mut m, &stream);
+        assert_eq!(command(&mut m, &owner), Some(action));
+        assert_eq!(command(&mut m, &owner), None);
+    }
+    let desktop = m.display.as_mut().unwrap();
+    assert!(!desktop.close(&Rc::new(*owner)).unwrap());
+    assert!(desktop.close(&owner).unwrap());
+    let response = output(&mut m, &stream);
+    let (message, n) = Request::read(&response).unwrap().unwrap();
+    assert_eq!(
+        (message.id, message.opcode, n, response.len()),
+        (9, 1, 8, 8)
+    );
+    send(&stream, &[Word(0), Word(0), Word(0)], 7, 1);
+    send(&stream, &[], 7, 6);
+    output(&mut m, &stream);
+    let desktop = m.display.as_mut().unwrap();
+    assert!(!desktop.close(&owner).unwrap());
+    assert!(desktop.update(&owner, None).unwrap().is_none());
+}
+
+#[test]
+fn size_limits_are_atomic_and_invalid_pairs_reject_the_surface() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    send(&stream, &[Word(320), Word(240)], 9, 7);
+    output(&mut m, &stream);
+    let state = m
+        .display
+        .as_mut()
+        .unwrap()
+        .update(&owner, None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.constraints.limits, [358, 418, 0, 0]);
+    send(&stream, &[], 7, 6);
+    output(&mut m, &stream);
+    assert!(m.display.as_ref().unwrap().clients.is_empty());
+}

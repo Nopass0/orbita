@@ -1,17 +1,19 @@
 //! A visible top-level is configured before it can attach a pixel buffer.
 //! Only surfaces with an acknowledged xdg-shell role publish frames.
 use super::{Buffer, Client, Object, Pixels, Queue, Request, Result, Word, event};
+use orbita_sdk::view::WindowAction;
 use std::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct Surface {
     pub shell: Option<u32>,
-    top: Option<u32>,
+    pub(super) top: Option<u32>,
+    pub(super) placement: super::geometry::Placement,
     decoration: Option<u32>,
     pending: Option<(u32, Rc<Buffer>)>,
     callbacks: Vec<u32>,
-    configure: Option<u32>,
-    ready: bool,
+    pub(super) configure: Option<u32>,
+    pub(super) ready: bool,
     entered: bool,
     detach: bool,
     // Object IDs can be reused after delete_id, including by a second
@@ -72,8 +74,10 @@ impl Client {
                 // A commit has no arguments. Validate the entire message
                 // before a request can publish a frame or release a buffer.
                 r.done()?;
+                s.placement.apply()?;
                 if std::mem::take(&mut s.detach) {
                     s.owner = None;
+                    s.placement = Default::default();
                     s.configure = None;
                     s.ready = false;
                     s.entered = false;
@@ -89,10 +93,22 @@ impl Client {
                     let serial = self.next_serial();
                     s.configure = Some(serial);
                     if let Some(decoration) = s.decoration {
-                        // SERVER_SIDE precedes the corresponding xdg_surface.configure.
-                        event(&mut self.output, decoration, 0, &[Word(2)])?;
+                        // A negotiated frame takes precedence over the client hint.
+                        let mode = if self.client_frame { 1 } else { 2 };
+                        event(&mut self.output, decoration, 0, &[Word(mode)])?;
                     }
-                    event(&mut self.output, top, 0, &[Word(960), Word(600), Word(0)])?;
+                    if self.client_frame {
+                        // Match the compact window on first render. A later
+                        // desktop configure supplies the true client extent.
+                        event(
+                            &mut self.output,
+                            top,
+                            0,
+                            &[Word(720), Word(500), Word(4), Word(4)],
+                        )?;
+                    } else {
+                        event(&mut self.output, top, 0, &[Word(960), Word(600), Word(0)])?;
+                    }
                     event(&mut self.output, shell, 0, &[Word(serial)])?;
                 }
                 if let Some((id, handle)) = s.pending.take() {
@@ -161,6 +177,7 @@ impl Client {
                 if size.0 < 1 || size.1 < 1 {
                     return Err("invalid window geometry");
                 }
+                s.placement.content(size.0 as u32, size.1 as u32);
             }
             4 if s.configure == Some(r.word()?) => {
                 s.configure = None;
@@ -199,8 +216,8 @@ impl Client {
                 s.decoration = None;
                 return Ok(false);
             }
-            // A requested mode is a preference. This compositor owns the
-            // desktop title bar, so all preferences resolve to SERVER_SIDE.
+            // A requested mode is a preference. The shell decides whether
+            // a private client frame was successfully negotiated.
             1 if matches!(r.word()?, 1 | 2) => {}
             2 => {}
             _ => return Err("invalid decoration mode"),
@@ -216,6 +233,7 @@ impl Client {
                     return Err("top-level decoration still alive");
                 }
                 s.top = None;
+                s.placement = Default::default();
                 s.owner = None;
                 s.ready = false;
                 s.configure = None;
@@ -231,13 +249,52 @@ impl Client {
             2 | 3 => {
                 r.string()?;
             } // untrusted titles are never shell commands or paths
+            4..=6 => {
+                let (seat, serial) = (r.word()?, r.word()?);
+                let command = match r.opcode {
+                    4 => {
+                        // show_window_menu is advisory. No application command
+                        // or absolute screen coordinate crosses this boundary.
+                        let _position = (r.word()?, r.word()?);
+                        None
+                    }
+                    5 => Some(WindowAction::Move),
+                    _ => match r.word()? {
+                        0 => None,
+                        edge @ (1 | 2 | 4 | 5 | 6 | 8 | 9 | 10) => {
+                            Some(WindowAction::Resize(edge as u8))
+                        }
+                        _ => return Err("invalid toplevel resize edge"),
+                    },
+                };
+                r.done()?;
+                if self.take_grab(base, seat, serial)?
+                    && let Some(action) = command
+                {
+                    self.action(base, action)?;
+                }
+            }
             7 | 8 => {
                 let (w, h) = (r.word()? as i32, r.word()? as i32);
                 if w < 0 || h < 0 {
                     return Err("invalid toplevel size");
                 }
+                self.base(base)?
+                    .placement
+                    .limit([w as u32, h as u32], r.opcode == 8);
             }
-            9 | 10 | 12 | 13 => {} // advisory placement requests
+            9 | 10 | 13 => {
+                r.done()?;
+                self.action(
+                    base,
+                    match r.opcode {
+                        9 => WindowAction::Maximize,
+                        10 => WindowAction::Restore,
+                        _ => WindowAction::Minimize,
+                    },
+                )?;
+            }
+            12 => {} // fullscreen is not exposed to this host
             11 => {
                 let output = r.word()?;
                 if output != 0 && !matches!(self.objects.get(&output), Some(Object::Output)) {

@@ -1,6 +1,8 @@
 use super::*;
 use crate::runtime::{Store, domain::Address};
 
+mod native;
+
 fn connected<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, u64) {
     let mut env = super::super::environment(fs);
     let mut m = Machine::new(fs, false);
@@ -85,7 +87,8 @@ fn configure(m: &mut Machine<'_>, stream: &Local, decorate: bool) {
             mode = Some(r.word().unwrap());
             r.done().unwrap();
         } else if (r.id, r.opcode) == (8, 0) {
-            assert_eq!(mode, decorate.then_some(2));
+            let expected = if m.display.as_ref().unwrap().client_frame { 1 } else { 2 };
+            assert_eq!(mode, decorate.then_some(expected));
             serial = Some(r.word().unwrap());
             r.done().unwrap();
         }

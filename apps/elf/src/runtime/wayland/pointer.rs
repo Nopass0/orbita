@@ -1,18 +1,36 @@
-//! Deliver only completed clicks from the active SDK frame view. Object
+//! Input from the focused SDK frame view. Object
 //! numbers are local to each connection and may be recycled. Keep the
 //! identity of the mapped surface extent that produced the presented frame.
 use super::{Client, Display, Object, Request, Result, Word, event};
-use std::{collections::BTreeMap, rc::Rc};
+use std::{collections::BTreeMap, rc::Rc, time::Instant};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+    Move,
+    Press,
+    Release,
+    Click,
+}
+
+/// Only the client that received an implicit pointer grab on the currently
+/// displayed surface may use this serial. A request consumes the grab.
+pub(super) struct Grab {
+    owner: Rc<(u32, u32)>,
+    serial: u32,
+    when: Instant,
+}
 
 pub(super) struct Pointer {
     version: u32,
+    seat: u32,
     focus: Option<Rc<(u32, u32)>>,
 }
 
 impl Pointer {
-    pub fn new(version: u32) -> Self {
+    pub fn new(version: u32, seat: u32) -> Self {
         Self {
             version,
+            seat,
             focus: None,
         }
     }
@@ -44,13 +62,28 @@ impl Pointer {
 
 impl Display {
     pub(super) fn click(&mut self, owner: &Rc<(u32, u32)>, x: u16, y: u16) -> Result<bool> {
+        self.pointer(owner, x, y, Input::Click)
+    }
+
+    pub(super) fn pointer(
+        &mut self,
+        owner: &Rc<(u32, u32)>,
+        x: u16,
+        y: u16,
+        input: Input,
+    ) -> Result<bool> {
+        if matches!(input, Input::Release | Input::Press | Input::Click) {
+            for client in &mut self.clients {
+                client.grab = None;
+            }
+        }
         if !self.interactive || u32::from(x) >= owner.0 || u32::from(y) >= owner.1 {
             return Ok(false);
         }
         let ms = self.start.elapsed().as_millis() as u32;
         for client in &mut self.clients {
             if let Some(id) = client.surface_id(owner) {
-                return client.click(id, owner, u32::from(x) << 8, u32::from(y) << 8, ms);
+                return client.pointer(id, owner, u32::from(x) << 8, u32::from(y) << 8, ms, input);
             }
         }
         Ok(false)
@@ -58,7 +91,7 @@ impl Display {
 }
 
 impl Client {
-    fn surface_id(&self, target: &Rc<(u32, u32)>) -> Option<u32> {
+    pub(super) fn surface_id(&self, target: &Rc<(u32, u32)>) -> Option<u32> {
         self.objects.iter().find_map(|(&id, obj)| {
             if let Object::Surface(s) = obj
                 && s.owner.as_ref().is_some_and(|o| Rc::ptr_eq(o, target))
@@ -70,13 +103,35 @@ impl Client {
         })
     }
 
-    fn click(
+    pub(super) fn take_grab(&mut self, base: u32, seat: u32, serial: u32) -> Result<bool> {
+        if !matches!(self.objects.get(&seat), Some(Object::Seat(_))) {
+            return Err("unknown toplevel seat");
+        }
+        let Some(grab) = &self.grab else {
+            return Ok(false);
+        };
+        if grab.serial != serial
+            || self.surface_id(&grab.owner) != Some(base)
+            || grab.when.elapsed().as_secs() >= 5
+            || !self.objects.values().any(|object| {
+                matches!(object, Object::Pointer(p)
+                    if p.seat == seat && p.focus.as_ref().is_some_and(|o| Rc::ptr_eq(o, &grab.owner)))
+            })
+        {
+            return Ok(false);
+        }
+        self.grab = None;
+        Ok(true)
+    }
+
+    fn pointer(
         &mut self,
         surface: u32,
         owner: &Rc<(u32, u32)>,
         x: u32,
         y: u32,
         ms: u32,
+        input: Input,
     ) -> Result<bool> {
         // A client may bind several seats/pointers. The global object and
         // send-queue limits also bound the number of pending input events.
@@ -95,8 +150,25 @@ impl Client {
             return Ok(false);
         }
         let enter = self.next_serial();
-        let down = self.next_serial();
-        let up = self.next_serial();
+        let button = self.next_serial();
+        if input == Input::Press {
+            self.grab = Some(Grab {
+                owner: owner.clone(),
+                serial: button,
+                when: Instant::now(),
+            });
+        }
+        let both = [(button, 1), (button.wrapping_add(1).max(1), 0)];
+        let release = [(button, 0)];
+        let buttons: &[(u32, u32)] = match input {
+            Input::Move => &[],
+            Input::Press => &both[..1],
+            Input::Release => &release,
+            Input::Click => {
+                self.next_serial();
+                &both
+            }
+        };
         for (id, previous) in pointers {
             if !previous.as_ref().is_some_and(|p| Rc::ptr_eq(p, owner)) {
                 if let Some(old) = previous.and_then(|p| self.surface_id(&p)) {
@@ -113,7 +185,7 @@ impl Client {
                 }
             }
             event(&mut self.output, id, 2, &[Word(ms), Word(x), Word(y)])?;
-            for (serial, state) in [(down, 1), (up, 0)] {
+            for &(serial, state) in buttons {
                 event(
                     &mut self.output,
                     id,

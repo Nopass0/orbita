@@ -58,6 +58,11 @@ impl Client {
             }
             "wl_output" => {
                 self.create(id, Output)?;
+                let (width, height, mm_w, mm_h) = if self.client_frame {
+                    (1920, 1080, 508, 286)
+                } else {
+                    (1280, 720, 339, 191)
+                };
                 event(
                     &mut self.output,
                     id,
@@ -65,8 +70,8 @@ impl Client {
                     &[
                         Word(0),
                         Word(0),
-                        Word(339),
-                        Word(191),
+                        Word(mm_w),
+                        Word(mm_h),
                         Word(0),
                         Text("Orbita"),
                         Text("Desktop"),
@@ -77,7 +82,7 @@ impl Client {
                     &mut self.output,
                     id,
                     1,
-                    &[Word(3), Word(1280), Word(720), Word(60000)],
+                    &[Word(3), Word(width), Word(height), Word(60000)],
                 )?;
                 if version >= 2 {
                     event(&mut self.output, id, 3, &[Word(1)])?;
@@ -138,7 +143,7 @@ impl Client {
             }
             (Registry, 0) => self.bind(&mut r)?,
             (Seat(version), 0) if self.interactive => {
-                let pointer = super::pointer::Pointer::new(*version);
+                let pointer = super::pointer::Pointer::new(*version, r.id);
                 self.create(r.word()?, Pointer(pointer))?;
             }
             (Pointer(pointer), _) => retain = pointer.request(&mut r, &self.objects)?,
@@ -155,7 +160,8 @@ impl Client {
                 let id = r.word()?;
                 let size = r.word()?;
                 let right = self.rights.pop_front().ok_or("missing shared file")?;
-                let pool = shm::Pool::open(right, size, cx)?;
+                let mut pool = shm::Pool::open(right, size, cx)?;
+                pool.hd = self.client_frame;
                 self.create(id, Pool(pool))?;
             }
             (Pool(pool), 0) => {

@@ -33,11 +33,15 @@ fn version(out: &mut Writer) {
     out.u32(2);
 }
 
-fn layout(out: &mut Writer) {
+fn layout(out: &mut Writer, client_frame: bool) {
     out.signature("s");
-    // The outer Orbita title bar already provides minimize, maximize and
-    // close. The GNOME format is "left-buttons:right-buttons".
-    out.string(":");
+    // The GNOME format is "left-buttons:right-buttons". Enable the
+    // original controls only after Orbita accepted the client's own frame.
+    out.string(if client_frame {
+        ":minimize,maximize,close"
+    } else {
+        ":"
+    });
 }
 
 fn arguments(body: &[u8]) -> Result<(&str, &str), Error> {
@@ -68,7 +72,11 @@ fn requested(body: &[u8]) -> Result<bool, Error> {
     Ok(include)
 }
 
-pub(super) fn request(m: &Message<'_>, out: &mut Writer) -> Result<&'static str, Error> {
+pub(super) fn request(
+    m: &Message<'_>,
+    out: &mut Writer,
+    client_frame: bool,
+) -> Result<&'static str, Error> {
     match (m.interface, m.member, m.signature) {
         ("org.freedesktop.DBus.Introspectable", "Introspect", "") if m.body.is_empty() => {
             out.string(INTROSPECT);
@@ -104,7 +112,7 @@ pub(super) fn request(m: &Message<'_>, out: &mut Writer) -> Result<&'static str,
             if m.member == "Read" {
                 out.signature("v");
             }
-            layout(out);
+            layout(out, client_frame);
             Ok("v")
         }
         ("" | SETTINGS, "ReadAll", "as") => {
@@ -114,7 +122,7 @@ pub(super) fn request(m: &Message<'_>, out: &mut Writer) -> Result<&'static str,
                     out.string(GROUP);
                     out.dictionary(|out| {
                         out.string(KEY);
-                        layout(out);
+                        layout(out, client_frame);
                     });
                 }
             });
