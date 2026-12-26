@@ -21,6 +21,8 @@ pub(crate) enum SystemDisk {
     // In the live profile the storage driver is absent by construction.
     #[cfg(not(feature = "live-usb"))]
     Ahci(AhciDisk),
+    #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+    Installed(alloc::boxed::Box<SystemDisk>, orbita_fs::provision::Extent),
     OrbitaVm,
 }
 
@@ -136,6 +138,19 @@ pub(crate) fn init_persistent_disk(
         }
     };
 
+    #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+    {
+        // No boot-counter or layout writes if the provisioning record is
+        // absent. A deliberate account disable still persists a valid record.
+        let record = fs.read_file_checked(
+            &mut device, ACCOUNTS_PATH, orbita_ui::shell::accounts::MAX_STORE,
+        ).ok()?;
+        let record = zeroize::Zeroizing::new(record);
+        if record.len() < 16 {
+            return None;
+        }
+    }
+
     // Boot counter: read, increment, write back.
     let boots = fs
         .read_file(&mut device, "/boot/counter")
@@ -226,10 +241,23 @@ impl BlockDevice for BootstrapRamDisk {
 }
 
 impl SystemDisk {
+    /// Keep the underlying disk private to the checked partition adapter.
+    #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+    pub(crate) fn installed(disk: AhciDisk, guid: [u8; 16]) -> Result<Self, &'static str> {
+        let sectors = disk.sector_count();
+        let mut raw = alloc::boxed::Box::new(Self::Ahci(disk));
+        let area = orbita_fs::provision::Layout::installed(&mut *raw, sectors, guid)
+            .and_then(|layout| layout.data())
+            .ok_or("ahci: boot ESP or mirrored GPT mismatch")?;
+        Ok(Self::Installed(raw, area))
+    }
+
     pub(crate) fn sectors(&self) -> u64 {
         match self {
             #[cfg(not(feature = "live-usb"))]
             Self::Ahci(disk) => disk.sector_count(),
+            #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+            Self::Installed(_, area) => u64::from(area.sectors()),
             Self::OrbitaVm => u64::from(crate::vm::input(orbita_proto::vm::SECTORS)),
         }
     }
@@ -237,6 +265,8 @@ impl SystemDisk {
         match self {
             #[cfg(not(feature = "live-usb"))]
             Self::Ahci(disk) => disk.storage_kind().label(),
+            #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+            Self::Installed(raw, _) => raw.medium(),
             Self::OrbitaVm => String::from("orbita-vm-block"),
         }
     }
@@ -246,6 +276,8 @@ impl orbita_fs::diskfs::SectorDevice for SystemDisk {
         match self {
             #[cfg(not(feature = "live-usb"))]
             Self::Ahci(d) => d.read_sectors(lba as u64, 1, out),
+            #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+            Self::Installed(raw, area) => area.view(raw.as_mut()).read_sector(lba, out),
             Self::OrbitaVm => crate::vm::transfer(lba, out, false),
         }
     }
@@ -254,6 +286,8 @@ impl orbita_fs::diskfs::SectorDevice for SystemDisk {
         match self {
             #[cfg(not(feature = "live-usb"))]
             Self::Ahci(d) => d.write_sectors(lba as u64, 1, data),
+            #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+            Self::Installed(raw, area) => area.view(raw.as_mut()).write_sector(lba, data),
             Self::OrbitaVm => crate::vm::transfer(lba, &mut { *data }, true),
         }
     }
@@ -265,6 +299,8 @@ impl orbita_fs::diskfs::SectorDevice for SystemDisk {
             Self::Ahci(inner) => data.chunks(8 * 512).enumerate().all(|(i, chunk)| {
                 inner.write_sectors(lba as u64 + i as u64 * 8, (chunk.len() / 512) as u16, chunk)
             }),
+            #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+            Self::Installed(raw, area) => area.view(raw.as_mut()).write_sectors(lba, data),
             Self::OrbitaVm => data.chunks_exact(512).enumerate().all(|(i, sector)| {
                 u32::try_from(i).ok().and_then(|delta| lba.checked_add(delta))
                     .is_some_and(|n| self.write_sector(n, sector.try_into().unwrap()))
@@ -282,6 +318,8 @@ impl orbita_fs::diskfs::SectorDevice for SystemDisk {
                 let start = lba as u64 + (i * AhciDisk::READ_SECTORS) as u64;
                 inner.read_sectors(start, (chunk.len() / 512) as u16, chunk)
             }),
+            #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+            Self::Installed(raw, area) => area.view(raw.as_mut()).read_sectors(lba, out),
             Self::OrbitaVm => out.chunks_exact_mut(512).enumerate().all(|(i, sector)| {
                 u32::try_from(i).ok().and_then(|delta| lba.checked_add(delta))
                     .is_some_and(|n| self.read_sector(n, sector.try_into().unwrap()))

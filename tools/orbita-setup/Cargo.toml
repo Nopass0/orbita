@@ -1,0 +1,41 @@
+[package]
+name = "orbita-setup"
+description = "Orbita x64 UEFI setup, verified installation and offline media builder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# State transitions and frame intervals over the firmware serial protocol.
+trace = []
+# Ship the same record encoders as the running desktop. Omit the desktop
+# when building just the host-side image tool.
+wizard = ["dep:orbita-ui", "dep:orbita-abi", "dep:libm", "dep:zeroize", "dep:subtle"]
+
+[dependencies]
+orbita-fs = { path = "../../crates/orbita-fs" }
+orbita-ui = { path = "../../crates/orbita-ui", optional = true }
+orbita-abi = { path = "../../crates/orbita-abi", optional = true }
+libm = { version = "0.2.11", optional = true }
+sha2 = { version = "0.10.9", default-features = false }
+zeroize = { version = "1.9", default-features = false, features = ["alloc"], optional = true }
+subtle = { version = "2.6.1", default-features = false, optional = true }
+
+[target.'cfg(target_os = "uefi")'.dependencies]
+uefi = { workspace = true, features = ["alloc"] }
+uefi-raw = "0.13"
+r-efi = "=5.3.0"
+getrandom02 = { package = "getrandom", version = "0.2.17", features = ["custom"] }
+rdrand = { version = "0.8", default-features = false }
+
+[target.'cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))'.dependencies]
+getrandom = "0.4.4"
+
+[build-dependencies]
+sha2 = { version = "0.10.9", default-features = false }
+
+[[example]]
+name = "preview"
+required-features = ["wizard"]

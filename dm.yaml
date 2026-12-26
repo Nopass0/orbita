@@ -94,6 +94,7 @@ aliases:
   vm-soft: "python scripts/vm_software.py desktop"
   vm-phone-soft: "python scripts/vm_software.py phone"
   runvm: "cargo kernel --locked && cargo run --locked --release -p orbita-vm --features machine -- boot target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-vm-5g.img --terminal --network"
+  setup: 'python scripts\build_budget.py -- python scripts\build-setup.py'
   live: 'python scripts\build_budget.py -- python scripts\build-live.py'
   vm-run: "cargo run --locked -p orbita-vm -- build-run qemu 4 768 32 --network --accel=auto --resolution=1280x720"
   vm-offline: "cargo run --locked -p orbita-vm -- build-run qemu 4 512 32"

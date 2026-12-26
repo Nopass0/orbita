@@ -1,0 +1,94 @@
+"""Host packaging tests with simulated EFI files and no disks or network."""
+from pathlib import Path
+import hashlib
+import importlib.util
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+spec = importlib.util.spec_from_file_location("setup_build", Path(__file__).with_name("build-setup.py"))
+setup = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(setup)
+
+
+class TestBuild(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=setup.ROOT)
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.folder = self.root / "output" / setup.DIST
+        self.folder.mkdir(parents=True)
+        self.files = [self.root / name for name in setup.FIRMWARE]
+        for file in self.files:
+            file.write_bytes(b"EFI test " + file.name.encode("ascii"))
+
+    def image(self, builder, action, boot, demo, system, output):
+        self.assertEqual((builder, action), ("builder", "image"))
+        self.assertEqual([x.name for x in (boot, demo, system)], list(setup.FIRMWARE))
+        self.assertFalse(output.exists())
+        with output.open("xb") as fp:
+            fp.write(b"".join(path.read_bytes() for path in (boot, demo, system)))
+
+    def test_only_declared_inputs_and_checksums_are_published(self):
+        (self.folder / "stale.txt").write_bytes(b"private")
+        with patch.object(setup, "command", self.image):
+            setup.publish("builder", *self.files, self.folder)
+        with ZipFile(self.folder.parent / "Orbita-Setup.zip") as archive:
+            files = set(archive.namelist())
+            self.assertEqual(files, {*setup.FIRMWARE, setup.IMAGE, "SHA256SUMS", "setup.md",
+                                    "Orbita-Setup-USB.ps1", "Orbita-UsbTarget.ps1"})
+            sums = archive.read("SHA256SUMS").decode("ascii").splitlines()
+            self.assertEqual(len(sums), len(files) - 1)
+            for line in sums:
+                value, file = line.split("  ", 1)
+                files.remove(file)
+                self.assertEqual(hashlib.sha256(archive.read(file)).hexdigest(), value)
+                self.assertEqual(archive.read(file), (self.folder / file).read_bytes())
+            self.assertEqual(files, {"SHA256SUMS"})
+
+    def test_failed_image_keeps_last_published_files(self):
+        old = self.folder / "BOOTX64.EFI"
+        old.write_bytes(b"old")
+        with patch.object(setup, "command", side_effect=RuntimeError("invalid kit")):
+            with self.assertRaises(RuntimeError):
+                setup.publish("builder", *self.files, self.folder)
+        self.assertEqual(old.read_bytes(), b"old")
+        self.assertEqual(list(self.folder.iterdir()), [old])
+        self.assertFalse((self.folder.parent / "Orbita-Setup.zip").exists())
+
+    def test_root_or_external_output_not_accepted(self):
+        for path in (setup.ROOT, setup.ROOT.parent):
+            with self.assertRaises(ValueError):
+                setup.publish("unused", *self.files, path)
+
+    def test_trace_has_distinct_build_flags(self):
+        for trace in (False, True):
+            cache = self.root / str(trace)
+            built = cache / setup.TARGET / "release"
+            built.mkdir(parents=True)
+            payload = built / "orbita-kernel.efi"
+            payload.write_bytes(b"unused")
+            builds = []
+            def compile_step(*args, **kwargs):
+                builds.append(tuple(map(str, args)))
+                if "kernel" in args:
+                    self.assertIn("ORBITA_LIVE_PACKAGES", kwargs["env"])
+                    payload.write_bytes(args[args.index("--features") + 1].encode())
+                elif "--target" in args:
+                    env = kwargs["env"]
+                    self.assertEqual(Path(env["ORBITA_SETUP_DEMO"]).read_bytes(), b"live-usb-ram-only")
+                    self.assertEqual(Path(env["ORBITA_SETUP_SYSTEM"]).read_bytes(), b"installed")
+                    self.assertIn("wizard,trace" if trace else "wizard", args)
+
+            with patch.object(setup, "command", compile_step):
+                host, loader, demo, installed = setup.build(cache, trace)
+            self.assertEqual(len(builds), 5)
+            self.assertTrue(all("--locked" in args for args in builds))
+            self.assertEqual(loader, built / "orbita-setup.efi")
+            self.assertEqual((demo.name, installed.name), ("DEMO.EFI", "SYSTEM.EFI"))
+            self.assertEqual(host.parent, cache / "release")
+
+
+if __name__ == "__main__":
+    unittest.main()

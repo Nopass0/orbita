@@ -182,7 +182,7 @@ class LiveImageTests(unittest.TestCase):
             build["publish"](source, folder)
             with zipfile.ZipFile(Path(work) / "Orbita-Live-USB.zip") as bundle:
                 self.assertEqual(set(bundle.namelist()), {"BOOTX64.EFI", "BOOTX64.sha256",
-                    "Orbita-USB.ps1", "live-usb.md", "SHA256SUMS", "Orbita-Live-x86_64.img"})
+                    "Orbita-USB.ps1", "Orbita-UsbTarget.ps1", "live-usb.md", "SHA256SUMS", "Orbita-Live-x86_64.img"})
                 self.assertEqual(bundle.read("BOOTX64.EFI"), source.read_bytes())
                 self.assertEqual(bundle.read("BOOTX64.sha256").decode(), hashlib.sha256(sample_efi()).hexdigest())
                 with bundle.open("Orbita-Live-x86_64.img") as image:

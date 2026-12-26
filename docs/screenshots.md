@@ -1,5 +1,27 @@
 # Галерея Orbita OS
 
+<a id="dec26-setup"></a>
+
+### Демо и установка с загрузочной флешки
+
+| Выбор режима | Размер разделов | Подтверждение диска |
+| --- | --- | --- |
+| [![Экран выбора режима](media/orbita-dec26-69-setup-welcome.webp)](media/orbita-dec26-69-setup-welcome.webp) | [![Расчёт разделов](media/orbita-dec26-69-setup-partitions.webp)](media/orbita-dec26-69-setup-partitions.webp) | [![Подтверждение перед записью](media/orbita-dec26-69-setup-confirm.webp)](media/orbita-dec26-69-setup-confirm.webp) |
+| Проверка секторов | Вход после отключения USB | Терминал на установленной системе |
+| [![Проверка диска](media/orbita-dec26-69-setup-scanning.webp)](media/orbita-dec26-69-setup-scanning.webp) | [![Вход](media/orbita-dec26-69-setup-login.webp)](media/orbita-dec26-69-setup-login.webp) | [![Запуск терминала](media/orbita-dec26-69-setup-terminal.webp)](media/orbita-dec26-69-setup-terminal.webp) |
+
+| Демо с установочной флешки | Отказ на занятом диске |
+| --- | --- |
+| [![Демо в ОЗУ](media/orbita-dec26-69-setup-demo.webp)](media/orbita-dec26-69-setup-demo.webp) | [![Сектора с данными](media/orbita-dec26-69-setup-rejected.webp)](media/orbita-dec26-69-setup-rejected.webp) |
+
+26 декабря 2026 года. QEMU TCG и OVMF, GOP 1280 × 800 для
+[мастера](setup.md), 1920 × 1080 для рабочего стола, масштаб 1. Для [проверки](../scripts/qemu-setup.py) использовались четыре
+виртуальных диска, два SATA, NVMe и virtio-blk. Демо оставило счётчики операций с внутренними
+дисками без изменений. На занятом диске ни один сектор не был записан.
+После установки на чистый диск Orbita загрузилась без флешки и с новым
+хранилищем переменных UEFI. Проверены вход с PIN и запуск терминала.
+Для проверки на физическом оборудовании понадобится отдельное испытание.
+
 <a id="dec26-apk-archive"></a>
 
 ### Из «Загрузок» через «Обзор APK» к запуску без сети

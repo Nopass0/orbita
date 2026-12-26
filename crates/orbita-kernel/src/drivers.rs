@@ -73,12 +73,13 @@ pub(crate) use usb::UsbDriver;
 pub(crate) use serial::SerialDriver;
 pub(crate) use audio::AudioDriver;
 
-/// PCI storage driver: claims the dedicated SATA/AHCI controller and
-/// brings its disks online — port 0 carries the persistent OrbitaFS
-/// disk, port 1 the firmware ESP (FAT delivery channel for `/pkg`).
+/// Installed images bind the firmware boot controller and port. In
+/// the development VM the dedicated controller carries the data disk
+/// on port 0 and the read-only package image on port 1.
 #[cfg(not(feature = "live-usb"))]
 pub(crate) struct AhciStorageDriver {
     disk: Option<SystemDisk>,
+    #[cfg(not(feature = "installed"))]
     esp_disk: Option<SystemDisk>,
     bound_at: Option<String>,
 }
@@ -88,6 +89,7 @@ impl AhciStorageDriver {
     pub(crate) const fn new() -> Self {
         Self {
             disk: None,
+            #[cfg(not(feature = "installed"))]
             esp_disk: None,
             bound_at: None,
         }
@@ -98,15 +100,21 @@ impl AhciStorageDriver {
         self.disk.take()
     }
 
+    #[cfg(not(feature = "installed"))]
     /// Take the bound ESP FAT disk (mounted read-only as `/pkg`).
     pub(crate) fn take_esp_disk(&mut self) -> Option<SystemDisk> {
         self.esp_disk.take()
     }
 
-    /// The builtin ich9 SATA controller (00:1f.2) belongs to the firmware;
-    /// disks the kernel owns sit on the dedicated ich9-ahci device.
-    fn is_builtin_esp_controller(device: &DeviceProbe) -> bool {
-        device.bus == 0 && device.device == 0x1F && device.function == 2
+    fn eligible(device: &DeviceProbe) -> bool {
+        #[cfg(feature = "installed")]
+        return crate::installed::origin().is_some_and(|source| {
+            device.bus == 0 && device.device == source.sata.device
+                && device.function == source.sata.function
+        });
+        // In development QEMU the builtin ICH9 belongs to firmware.
+        #[cfg(not(feature = "installed"))]
+        !(device.bus == 0 && device.device == 0x1F && device.function == 2)
     }
 }
 
@@ -121,11 +129,11 @@ impl orbita_drivers::DriverTrait for AhciStorageDriver {
     }
 
     fn probe(&self, device: &DeviceProbe) -> bool {
-        !Self::is_builtin_esp_controller(device) && ahci_abar(device).is_some()
+        Self::eligible(device) && ahci_abar(device).is_some()
     }
 
     fn attach(&mut self, device: &DeviceProbe) -> Result<(), &'static str> {
-        if Self::is_builtin_esp_controller(device) {
+        if !Self::eligible(device) {
             return Err("ahci: firmware controller is reserved");
         }
         let abar = ahci_abar(device).ok_or("ahci: standard interface or BAR5 missing")?;
@@ -143,21 +151,32 @@ impl orbita_drivers::DriverTrait for AhciStorageDriver {
             function: device.function,
         });
 
-        // Port 0: the persistent OrbitaFS disk (required).
-        let disk = AhciDisk::probe(abar, 0)
-            .map_err(|_| "ahci: port 0 probe failed")?
-            .ok_or("ahci: port 0 has no disk")?;
-        self.disk = Some(SystemDisk::Ahci(disk));
+        #[cfg(feature = "installed")]
+        {
+            let origin = crate::installed::origin().ok_or("ahci: boot path missing")?;
+            let disk = AhciDisk::probe(abar, origin.sata.port as usize)
+                .map_err(|_| "ahci: system disk probe failed")?
+                .ok_or("ahci: no disk on boot port")?;
+            self.disk = Some(SystemDisk::installed(disk, origin.guid)?);
+        }
+        #[cfg(not(feature = "installed"))]
+        {
+            // Port 0: the persistent OrbitaFS disk (required).
+            let disk = AhciDisk::probe(abar, 0)
+                .map_err(|_| "ahci: port 0 probe failed")?
+                .ok_or("ahci: port 0 has no disk")?;
+            self.disk = Some(SystemDisk::Ahci(disk));
 
-        // Port 1: the firmware ESP FAT drive (optional — the QEMU config
-        // attaches it as bus 1 on the same controller).
-        match AhciDisk::probe(abar, 1) {
-            Ok(Some(esp)) => {
-                self.esp_disk = Some(SystemDisk::Ahci(esp));
-                platform::log_line("Orbita OS: ahci esp disk found on port 1");
-            }
-            _ => {
-                platform::log_line("Orbita OS: ahci esp disk not present (port 1)");
+            // Port 1: the firmware ESP FAT drive (optional — the QEMU config
+            // attaches it as bus 1 on the same controller).
+            match AhciDisk::probe(abar, 1) {
+                Ok(Some(esp)) => {
+                    self.esp_disk = Some(SystemDisk::Ahci(esp));
+                    platform::log_line("Orbita OS: ahci esp disk found on port 1");
+                }
+                _ => {
+                    platform::log_line("Orbita OS: ahci esp disk not present (port 1)");
+                }
             }
         }
 
@@ -377,7 +396,13 @@ pub(crate) fn bind_builtin_drivers(probes: &[DeviceProbe], allow_storage: bool, 
     #[cfg(feature = "live-usb")]
     let _ = allow_storage;
     manager.register(orbita_std::Box::new(Ps2KeyboardDriver::new()));
-    manager.register(orbita_std::Box::new(EthernetDriver { nic: None, dma32 }));
+    #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+    let ethernet = crate::installed::ethernet();
+    #[cfg(any(not(feature = "installed"), feature = "live-usb"))]
+    let ethernet = true;
+    if ethernet {
+        manager.register(orbita_std::Box::new(EthernetDriver { nic: None, dma32 }));
+    }
     if probes.iter().any(AudioDriver::matches) {
         manager.register(orbita_std::Box::new(AudioDriver::default()));
     }

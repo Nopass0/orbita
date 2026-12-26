@@ -24,6 +24,8 @@ desktop-files-smoke = []
 desktop-settings-smoke = []
 desktop-images-smoke = []
 native-lifecycle-trace = []
+# Standalone system installed by Orbita Setup, bound to the actual boot ESP.
+installed = []
 live-usb = ["dep:r-efi"]
 live-usb-ram-only = ["live-usb"]
 # Exercise narrow DMA on wide QEMU xHCI hardware.

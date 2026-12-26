@@ -1,0 +1,25 @@
+/* Baked into the firmware application. No filesystem or CSS work during a frame. */
+:root {
+  --panel-width: 860px;
+  --panel-height: 526px;
+  --rail-width: 284px;
+  --corner: 32px;
+  --gutter: 40px;
+  --track: 300ms;
+  --focus: 126ms;
+  --paper: #f3f8ff;
+  --surface: #ffffff;
+  --text: #112038;
+  --hint: #425572;
+  --accent: #0059dc;
+  --warn: #b12e35;
+  --night-paper: #101b30;
+  --night-surface: #23334e;
+  --night-text: #f4f7ff;
+  --night-hint: #b5c5dd;
+  --night-accent: #91caff;
+  --night-warn: #ffb3ab;
+  --sky: #2445b0;
+  --wave: #047de5;
+  --glow: #44dcff;
+}

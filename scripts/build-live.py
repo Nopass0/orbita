@@ -25,7 +25,8 @@ def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"]):
         (temp / "BOOTX64.sha256").write_text(hashlib.sha256(loader).hexdigest(), encoding="ascii")
         with (temp / "Orbita-Live-x86_64.img").open("xb") as image:
             live["write_image"](image, loader, profile_mib)
-        shutil.copyfile(ROOT / "scripts/Orbita-USB.ps1", temp / "Orbita-USB.ps1")
+        for script in ("Orbita-USB.ps1", "Orbita-UsbTarget.ps1"):
+            shutil.copyfile(ROOT / "scripts" / script, temp / script)
         shutil.copyfile(ROOT / "docs/live-usb.md", temp / "live-usb.md")
         with (temp / "Orbita-Live-x86_64.img").open("rb") as image:
             digest = hashlib.file_digest(image, "sha256").hexdigest()

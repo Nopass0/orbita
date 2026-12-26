@@ -1,5 +1,6 @@
 //! Firmware-independent package transport. Writable user state is isolated.
 
+#[cfg(feature = "live-usb")]
 pub(crate) mod session;
 
 use orbita_fs::diskfs::SectorDevice;

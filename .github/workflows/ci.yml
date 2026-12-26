@@ -18,6 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python scripts/check-c-adapters.py
+      - name: Test removable storage guards with temporary files
+        shell: pwsh
+        run: |
+          ./scripts/test-orbita-usb.ps1
+          ./scripts/test-orbita-setup.ps1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-03
@@ -38,6 +43,8 @@ jobs:
         run: |
           cargo test --locked --manifest-path apps/calculator/Cargo.toml
           cargo test --locked --manifest-path apps/images/Cargo.toml
+          cargo test --locked -p orbita-setup --features wizard
+          python3 scripts/test_build_setup.py
           python3 scripts/test_package_uefi.py
           python3 scripts/test_arm_bundle.py
           python3 scripts/test_orbita_audio.py
@@ -606,6 +613,7 @@ jobs:
             live-output/BOOTX64.EFI
             live-output/BOOTX64.sha256
             live-output/Orbita-USB.ps1
+            live-output/Orbita-UsbTarget.ps1
             live-output/live-usb.md
       - uses: actions/upload-artifact@v4
         if: always()

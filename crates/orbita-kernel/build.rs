@@ -57,6 +57,7 @@ fn compile_compositor(out: &std::path::Path, path: &str, name: &str) {
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("uefi")
         && env::var_os("CARGO_FEATURE_LIVE_USB").is_none()
+        && env::var_os("CARGO_FEATURE_INSTALLED").is_none()
     {
         println!("cargo:rustc-link-arg=/export:orbita_vm_boot_v1");
     }
@@ -69,12 +70,14 @@ fn main() {
     compile_compositor(&out, "../orbita-virgl/src/renderer/desktop.wgsl", "desktop.spv");
     bake_startup(&out);
     println!("cargo:rerun-if-env-changed=ORBITA_LIVE_PACKAGES");
-    if env::var_os("CARGO_FEATURE_LIVE_USB").is_none() {
+    if env::var_os("CARGO_FEATURE_LIVE_USB").is_none()
+        && env::var_os("CARGO_FEATURE_INSTALLED").is_none()
+    {
         return;
     }
     let source = env::var_os("ORBITA_LIVE_PACKAGES")
         .map(PathBuf::from)
-        .expect("live-usb needs ORBITA_LIVE_PACKAGES pointing to the pack-all FAT image");
+        .expect("live-usb or installed needs ORBITA_LIVE_PACKAGES pointing to the pack-all FAT image");
     let source = source.canonicalize().expect("resolve ORBITA_LIVE_PACKAGES");
     let metadata = fs::metadata(&source).expect("inspect live package image");
     assert!(

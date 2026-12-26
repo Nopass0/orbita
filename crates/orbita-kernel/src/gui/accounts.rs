@@ -19,7 +19,9 @@ impl KernelPort {
         };
         match fs.read_file_checked(disk, ACCOUNTS_PATH, MAX_STORE) {
             Ok(bytes) => Storage::Saved(bytes),
-            Err(ReadFileError::NotFound) => Storage::Empty,
+            // The installer always creates this file. The owner can turn
+            // login off by saving a valid empty record, never by losing it.
+            Err(ReadFileError::NotFound) if !cfg!(feature = "installed") => Storage::Empty,
             Err(_) => Storage::Fault,
         }
     }

@@ -65,8 +65,10 @@ mod hosts;
 mod gui;
 #[cfg(any(feature = "xhci-firmware-probe", feature = "live-usb"))]
 mod xhci_firmware;
-#[cfg(feature = "live-usb")]
+#[cfg(any(feature = "live-usb", feature = "installed"))]
 mod live;
+#[cfg(all(feature = "installed", not(feature = "live-usb")))]
+mod installed;
 #[cfg(feature = "live-usb")]
 mod usb;
 
@@ -100,6 +102,14 @@ fn main() -> Status {
     uefi::helpers::init().unwrap();
     platform::init_early_console();
     platform::log_line("Orbita OS: UEFI entry reached");
+
+    // Do not reserve memory, start a controller or fall back to another
+    // volume if the firmware did not boot the expected system partition.
+    #[cfg(all(feature = "installed", not(feature = "live-usb")))]
+    if let Err(error) = installed::identify() {
+        platform::log_line_fmt(format_args!("Orbita OS: installed boot refused ({error})"));
+        return Status::UNSUPPORTED;
+    }
 
     let mut gop = if server::requested() {
         platform::log_line("Orbita OS: server profile (GOP skipped)");
@@ -722,23 +732,23 @@ fn kernel_main(
         .by_name_any("ahci-storage")
         .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
         .and_then(|driver| driver.take_disk());
-    let orbita_disk = if vm::active() && !LIVE_USB {
+    let orbita_disk = if vm::active() && !LIVE_USB && !cfg!(feature = "installed") {
         Some(SystemDisk::OrbitaVm)
     } else {
         orbita_disk
     };
     // Standard VM images use the second AHCI disk as the ESP transport.
-    // The live image instead uses read-only bytes compiled into the EFI app.
-    #[cfg(not(feature = "live-usb"))]
+    // Setup payloads use read-only bytes compiled into each EFI application.
+    #[cfg(not(any(feature = "live-usb", feature = "installed")))]
     let mut esp_disk = driver_manager
         .by_name_any("ahci-storage")
         .and_then(|any| any.downcast_mut::<drivers::AhciStorageDriver>())
         .and_then(|driver| driver.take_esp_disk());
-    #[cfg(not(feature = "live-usb"))]
+    #[cfg(not(any(feature = "live-usb", feature = "installed")))]
     let package_device = esp_disk.as_mut().map(|disk| disk as &mut dyn orbita_fs::diskfs::SectorDevice);
-    #[cfg(feature = "live-usb")]
+    #[cfg(any(feature = "live-usb", feature = "installed"))]
     let mut embedded = live::EmbeddedPackages;
-    #[cfg(feature = "live-usb")]
+    #[cfg(any(feature = "live-usb", feature = "installed"))]
     let package_device = Some(&mut embedded as &mut dyn orbita_fs::diskfs::SectorDevice);
     if let Some(esp) = package_device {
         match orbita_fs::fat::FatVolume::mount(esp) {
@@ -768,7 +778,9 @@ fn kernel_main(
                             Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
                         }
                     }
-                    let source = if LIVE_USB { "embedded live image" } else { "esp" };
+                    let source = if LIVE_USB { "embedded live image" }
+                        else if cfg!(feature = "installed") { "embedded system image" }
+                        else { "esp" };
                     println!("Orbita OS: pkg delivery staged {staged} bundle(s) from {source}");
 
                     // Auto-install + run demo bundles marked auto=1 in
@@ -985,6 +997,11 @@ fn kernel_main(
         }
         None => {
             println!("Orbita OS: persistent disk unavailable");
+            // A missing profile must never boot an unlocked guest desktop.
+            if cfg!(feature = "installed") && !LIVE_USB {
+                platform::log_line("Orbita OS: installed system needs its verified data volume");
+                platform::halt_forever();
+            }
             apply_orbita_conf(orbita_conf_default(), &mut console, &mut shell_fs);
         }
     }
