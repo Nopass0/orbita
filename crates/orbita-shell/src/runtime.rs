@@ -238,6 +238,16 @@ pub trait ShellHost {
     /// code and captured stdout lines.
     fn exec_app(&mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
         -> Result<(i32, String), String>;
+    /// Execute an explicitly requested foreground program. The plan
+    /// borrows one immutable file version for the duration of this call.
+    /// Only hosts without a direct process facility should return None.
+    fn exec_console(
+        &mut self, _env: &ShellEnvironment, _path: &str,
+        _program: &orbita_compat::native::Program<'_>, _args: &[String],
+    ) -> Option<Result<(i32, String), String>> {
+        None
+    }
+
     /// Enter the system-provided x86-64 ABI handler. A downloaded image
     /// must never choose the handler or replace it via a package alias.
     fn exec_linux(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _args: &[String])
@@ -1587,7 +1597,9 @@ fn command_run(
             Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
-    if name.contains('/') || name.ends_with(".elf") {
+    if name.contains('/') || name.ends_with(".elf")
+        || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+    {
         if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background) {
             return result;
         }
@@ -2206,6 +2218,7 @@ mod file_command_tests {
         images: BTreeMap<String, Vec<u8>>,
         fail: bool,
         background: bool,
+        console: bool,
     }
 
     impl ShellHost for ManualTestHost {
@@ -2220,6 +2233,16 @@ mod file_command_tests {
         fn background(&mut self, enabled: bool) -> bool {
             self.background = enabled;
             true
+        }
+        fn exec_console(
+            &mut self, _: &ShellEnvironment, path: &str,
+            program: &orbita_compat::native::Program<'_>, args: &[String],
+        ) -> Option<Result<(i32, String), String>> {
+            if !self.console { return None; }
+            assert!(!self.background);
+            if self.fail { return Some(Err("run: private memory unavailable".into())); }
+            let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };
+            Some(Ok((status, format!("{path}|{}", args.join("|")))))
         }
         fn exec_linux(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, args: &[String])
             -> Result<(i32, String), String>
@@ -2409,6 +2432,42 @@ mod file_command_tests {
         }
         assert_eq!(run_with_host(&mut fs, &mut host, "prefs previews").1.trim(), "hide");
         assert_ne!(run(&mut fs, "prefs previews").0, 0);
+    }
+
+    #[test]
+    fn direct_console_files_keep_argv_status_and_byte_redirection_without_retry() {
+        let mut fs = volume();
+        let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        fs.create_file_path("/work/tool", include_bytes!("../../orbita-compat/tests/examples/hello.elf")).unwrap();
+        fs.create_file_path("/work/test.EXE", include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
+        fs.create_file_path("/work/alias", include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
+        fs.create_file_path("/work/broken", b"MZecho bad").unwrap();
+        fs.create_file_path("/work/gui.exe", include_bytes!("../../orbita-compat/tests/examples/window.exe")).unwrap();
+        for (command, code, output) in [
+            ("./tool 'one two' 3", 23, "/work/tool|one two|3"),
+            ("run test.EXE hi", 27, "/work/test.EXE|hi"),
+            ("./alias", 27, "/work/alias|"),
+        ] {
+            let (status, out) = run_with_host(&mut fs, &mut host, command);
+            assert_eq!(status, code, "{command}: {out}");
+            assert_eq!(out.trim_end(), output);
+        }
+        let (status, _) = run_with_host(&mut fs, &mut host, "./tool 'a b' > capture");
+        assert_eq!(status, 23);
+        assert_eq!(fs.read_file_path("/work/capture").unwrap(), b"/work/tool|a b");
+        for bad in ["./broken", "run ./gui.exe", "bg test.EXE", "bg ./alias"] {
+            let (status, out) = run_with_host(&mut fs, &mut host, bad);
+            assert_ne!(status, 0, "{bad}");
+            assert!(out.contains("Windows"), "{bad}: {out}");
+        }
+        host.fail = true;
+        let (status, out) = run_with_host(&mut fs, &mut host, "./tool");
+        assert_ne!(status, 0);
+        assert!(out.contains("private memory unavailable"));
+        // The direct call failed after admission. The secondary host would
+        // succeed if the shell retried, which must never happen.
+        host.console = false;
+        assert_eq!(run_with_host(&mut fs, &mut host, "./tool").0, 0);
     }
 
     #[test]

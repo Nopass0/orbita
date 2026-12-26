@@ -50,12 +50,25 @@ pub(super) fn path(
     background: bool,
 ) -> Option<CommandResult> {
     let data = fs.file_version(path).ok()?;
-    if !data.starts_with(b"\x7fELF") {
+    let windows = data.starts_with(b"MZ");
+    if !windows && !data.starts_with(b"\x7fELF") {
         return None;
     }
-    if !amd64(&data) {
+    if !windows && !amd64(&data) {
         return Some(CommandResult::err(
             "run: unsupported ELF image (expected x86-64)",
+            None,
+        ));
+    }
+    if !background
+        && let Ok(program) = orbita_compat::native::Program::parse(&data)
+        && let Some(execution) = host.exec_console(env, path, &program, args)
+    {
+        return Some(result(false, path, execution));
+    }
+    if windows {
+        return Some(CommandResult::err(
+            "run: expected a supported foreground Windows x64 console program (see compat inspect)",
             None,
         ));
     }

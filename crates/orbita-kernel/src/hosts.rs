@@ -113,6 +113,21 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         self.launch(fs, &binary, &bytes, false, env, args)
     }
 
+    fn exec_console(
+        &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
+        program: &orbita_compat::native::Program<'_>, args: &[String],
+    ) -> Option<Result<(i32, String), String>> {
+        Some((|| {
+            let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+            let mut startup = orbita_process::startup::Startup::new(
+                path, args.iter().map(String::as_str),
+                env.vars().iter().map(|(k, v)| (k.as_str(), v.as_str())),
+            )?.with_identity(uid, uid);
+            startup.bounding_capabilities = 0;
+            crate::abi::foreign::launch(program, startup)
+        })())
+    }
+
     fn exec_linux(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         args: &[String],

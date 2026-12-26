@@ -2,10 +2,13 @@
 """Check two local console programs on an isolated disposable Orbita disk.
 
 The files are built from tests/examples without foreign libraries. By default the guest
-interprets them as data. --native-linux uses the trusted local ELF in ring 3. QEMU receives no network or external media.
+interprets them as data. --native-linux exercises direct ring-3 syscalls.
+--native-files also verifies the PE32+ entry and Linux argument vector.
+QEMU receives no network or external media.
 """
 from pathlib import Path
 import runpy
+import re
 
 from gui_fixture import actions, arguments, changed, gui, run, touch
 
@@ -15,7 +18,7 @@ def require(value, detail):
         raise RuntimeError(detail)
 
 
-def exercise(qmp, out, root, verifier, *, portrait, direct=False):
+def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "compat")
 
@@ -52,20 +55,40 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False):
 
     start = capture("terminal")
     if direct:
-        # The trusted local x86-64 fixture runs under Orbita in ring 3.
-        # Neither the interpreter nor a manually installed loader is used.
         command("./hello.elf > direct; pwd")
-        transcript = persisted("direct")
+        persisted("direct", b"Hello from Linux\n")
         command("cat direct")
         capture("direct")
-        require(transcript == b"Hello from Linux\n",
-                f"missing direct ELF output: {transcript[:200]!r}")
-        # hello.elf deliberately invokes exit(23) after its last write.
+        if win64:
+            command("./hello.exe > directwin; pwd")
+            persisted("directwin", b"Hello from Windows\r\n")
+            command("cat directwin")
+            capture("direct-win64")
+            # Exercise Linux again after reclaiming the Windows memory map.
+            command("./hello.elf 42 > args; pwd")
+            persisted("args", b"Hello from Linux42\n")
+            command("cat args")
+            capture("direct-args")
         log = serial.read_text(errors="replace")
-        require(log.count("UEFI entry reached") == 1 and "PANIC:" not in log
-                and "pkg install finished" not in log and "app elf exited with code 23" in log,
-                "missing a clean boot-pinned ABI application exit")
+        require(log.count("UEFI entry reached") == 1
+                and not any(bad in log for bad in (
+                    "PANIC:", "Exception Type", "pkg install finished", "app elf exited",
+                    "desktop: load elf", "[app] elf:", "paging: rejected unowned frame")),
+                "expected one clean boot without a userspace binary handler")
+        records = re.findall(r"native: (Linux|Windows) ring3 pid=(\d+) calls=(\d+) exit=(\d+) "
+                             r"load_ms=(\d+) run_ms=(\d+)", log)
+        expected = [("Linux", "23")]
+        if win64:
+            expected += [("Windows", "27"), ("Linux", "23")]
+        require([(row[0], row[3]) for row in records] == expected
+                and len(set(row[1] for row in records)) == len(expected)
+                and all(int(row[2]) >= 3 for row in records),
+                f"unexpected native process results {records!r}")
+        for platform, pid, calls, status, load, elapsed in records:
+            print(f"{platform} pid={pid} calls={calls} exit={status} load_ms={load} run_ms={elapsed}")
         print("ORBITA_LINUX_DIRECT_PASS", flush=True)
+        if win64:
+            print("ORBITA_WIN64_DIRECT_PASS", flush=True)
         return
     command("compat inspect hello.exe > report")
     report = persisted("report")
@@ -116,7 +139,10 @@ if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--phone", action="store_true", help="480x1040 guest with touch input")
     parser.add_argument("--native-linux", action="store_true",
-                        help="run the trusted local ELF using the system ABI handler")
+                        help="run the local Linux program directly in ring 3")
+    parser.add_argument("--native-files", action="store_true",
+                        help="run Linux and Windows x64 files directly in ring 3")
     args = parser.parse_args()
-    run(args, lambda *ctx: exercise(*ctx, portrait=args.phone, direct=args.native_linux),
+    run(args, lambda *ctx: exercise(*ctx, portrait=args.phone, direct=args.native_linux or args.native_files,
+                                     win64=args.native_files),
         cpus=2, portrait=args.phone, seed="seed-compat")

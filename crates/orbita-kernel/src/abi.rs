@@ -1566,7 +1566,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     use orbita_abi::nr as op;
     use orbita_abi::SyscallReq;
 
-    if context::stop(orbita_abi::context::SYSCALL) {
+    if foreign::dispatch() || context::stop(orbita_abi::context::SYSCALL) {
         return 0;
     }
 
@@ -4257,4 +4257,5 @@ mod background;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use background::script;
 pub(crate) mod context;
+pub(crate) mod foreign;
 pub(crate) use background::{account_switch_allowed, clear_job_result, start_background, poll_background, job_status, sync_windows, mount_workspace, warm_launch};

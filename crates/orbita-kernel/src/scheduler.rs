@@ -185,6 +185,9 @@ pub(crate) fn owns_context(root: u64) -> bool {
 }
 
 pub(crate) extern "win64" fn timer_tick() {
+    if crate::abi::foreign::tick() {
+        return;
+    }
     if crate::abi::context::stop(orbita_abi::context::TIMER) {
         if DESKTOP_SLICE.load(Ordering::Relaxed) {
             syscall::finish_ring3(0);

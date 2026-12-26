@@ -192,9 +192,13 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 приложениями [счётчик Vue](docs/screenshots.md#dec26-69-v8-article)
 обновился с 41 до 42. В обычной сборке сохраняется QuickJS.
 
-[Прямой запуск Linux x86-64](docs/screenshots.md#dec26-69-linux-direct)
-в терминале работает через пользовательский обработчик ABI Orbita.
-Пример `./hello.elf > direct` записал в файл только текст программы.
+[Прямой запуск консольных программ Linux и Windows x86-64](docs/compat.md#прямой-запуск-из-терминала)
+проверен в одной сессии с диском только из пакетов `hello` и `sysinfo`.
+Процессор выполняет код в ring 3, системные вызовы обслуживает ядро Orbita.
+[Проверены](docs/screenshots.md#dec26-direct-x64) аргументы, коды выхода и
+точные байты вывода трёх запусков. Есть ограничения на формат и функции ОС.
+
+[![Терминал с результатами запуска Linux и Windows](docs/media/orbita-dec26-console-kernel.webp)](docs/screenshots.md#dec26-direct-x64)
 
 [Telegram Desktop 7.5.4](docs/screenshots.md#dec26-69-tg-direct)
 запускается командой `bg telegram` с [подготовленного диска](docs/elf-runtime.md#быстрый-запуск-telegram-с-подготовленного-носителя).
