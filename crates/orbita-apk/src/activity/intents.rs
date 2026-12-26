@@ -14,6 +14,7 @@ const MAX_EXTRAS: usize = 8;
 pub(super) struct Intent {
     target: usize,
     pub(super) incoming_text: bool,
+    pub(super) main: bool,
     extras: BTreeMap<String, Scalar>,
 }
 
@@ -22,6 +23,7 @@ impl Intent {
         Self {
             target,
             incoming_text: false,
+            main: false,
             extras: BTreeMap::new(),
         }
     }
@@ -44,12 +46,18 @@ pub(super) enum Draft {
     Capture,
     Archive { bound: bool },
     Media(Option<&'static str>),
+    // Explicit intents must never fall through to an implicit browser launch.
+    Send { named: bool, data: bool },
     Web { view: bool, data: Option<Arc<str>> },
 }
 
 impl Draft {
     fn freeze(&self) -> Result<Action> {
         match self {
+            Self::Send {
+                named: true,
+                data: true,
+            } => Err(Error::TargetUnavailable),
             Self::Archive { bound: true } => Ok(Action::ReviewArchive),
             Self::Files(request) if request.resolved() => Ok(Action::Files { finished: false }),
             Self::Local(target) => Ok(Action::Start(target.clone())),
@@ -62,8 +70,8 @@ impl Draft {
     }
 }
 
-impl Activity {
-    pub(crate) fn send_text(p: &Program, text: &str) -> Result<crate::TextReply> {
+impl Intent {
+    fn shared(p: &Program, text: &str) -> Result<Self> {
         if text.trim().is_empty() || !preferences::plain(text) {
             return Err(Error::State);
         }
@@ -73,6 +81,18 @@ impl Activity {
             String::from("android.intent.extra.TEXT"),
             Scalar::Text(String::from(text)),
         );
+        Ok(intent)
+    }
+}
+
+impl Activity {
+    pub(crate) fn receive_text(p: Program, text: &str) -> Result<Self> {
+        let intent = Intent::shared(&p, text)?;
+        Self::open(p, Preferences::default(), intent)
+    }
+
+    pub(crate) fn send_text(p: &Program, text: &str) -> Result<crate::TextReply> {
+        let intent = Intent::shared(p, text)?;
         let state = State::begin(p, intent, Preferences::default(), None)?;
         // Headless handlers must complete synchronously without redirecting
         // to another application, opening a UI or mutating persistent state.
@@ -351,6 +371,18 @@ impl State {
                 return Ok(None);
             }
             (InitView | InitAction | InitEmpty, Value::Intent(i)) => {
+                if op == InitAction && arg(1)?.string_ref(p, self)? == "android.intent.action.SEND"
+                {
+                    let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                    if slot.is_some() {
+                        return Err(Bad);
+                    }
+                    *slot = Some(Draft::Send {
+                        named: false,
+                        data: false,
+                    });
+                    return Ok(None);
+                }
                 if op == InitAction && arg(1)?.string_ref(p, self)? == documents::BROWSE {
                     let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
                     if slot.is_some() {
@@ -408,6 +440,40 @@ impl State {
                 *slot = Some(Draft::Web { view, data });
                 return Ok(None);
             }
+            (SetClassName, Value::Intent(i)) => {
+                let package = arg(1)?.string_ref(p, self)?;
+                let component = arg(2)?.string_ref(p, self)?;
+                b.charge(package.len() + component.len())?;
+                if !crate::valid_id(&package)
+                    || component.len() > 192
+                    || !component.contains('.')
+                    || !component.split('.').all(crate::segment)
+                {
+                    return Err(Bad);
+                }
+                let Some(Draft::Send { named, .. }) =
+                    b.intents.get_mut(usize::from(i)).ok_or(Bad)?
+                else {
+                    return Err(Bad);
+                };
+                *named = true;
+                receiver
+            }
+            (SetData, Value::Intent(i))
+                if matches!(
+                    b.intents.get(usize::from(i)),
+                    Some(Some(Draft::Send { .. }))
+                ) =>
+            {
+                b.uri(arg(1)?)?;
+                let Some(Draft::Send { data, .. }) =
+                    b.intents.get_mut(usize::from(i)).ok_or(Bad)?
+                else {
+                    return Err(Bad);
+                };
+                *data = true;
+                receiver
+            }
             (SetAction | SetData | SetDataType, Value::Intent(i)) => {
                 let uri = if op == SetAction {
                     if arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
@@ -436,6 +502,9 @@ impl State {
                 receiver
             }
             (Current, Value::This) => Value::CurrentIntent,
+            (ReadAction, Value::CurrentIntent) if self.intent.main => {
+                Value::Platform("android.intent.action.MAIN")
+            }
             (ReadAction | ReadType, Value::CurrentIntent) if self.intent.incoming_text => {
                 let value = if op == ReadAction {
                     "android.intent.action.SEND"

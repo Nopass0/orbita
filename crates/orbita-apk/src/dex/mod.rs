@@ -41,6 +41,7 @@ const WATCHER: &str = "Landroid/text/TextWatcher;";
 const SELECTION: &str = "Landroid/widget/AdapterView$OnItemSelectedListener;";
 const ITEM_CLICK: &str = "Landroid/widget/AdapterView$OnItemClickListener;";
 const LIST_VIEW: &str = "Landroid/widget/ListView;";
+const LINEAR_PARAMS: &str = "Landroid/widget/LinearLayout$LayoutParams;";
 const ADAPTER: &str = "Landroid/widget/ArrayAdapter;";
 const STRING_ARRAY: &str = "[Ljava/lang/String;";
 const LIST_HANDLER: &str = "(Landroid/widget/ListView;Landroid/view/View;IJ)V";
@@ -151,6 +152,7 @@ pub(super) enum Field {
     Package(Member),
     ArchiveUri,
     Static(i32),
+    StaticBoolean(bool),
     Label(&'static str),
     Literal(u16),
     Strings(Option<u8>),
@@ -197,6 +199,7 @@ pub(super) enum Call {
     SecureSetting,
     GetService,
     CopyText,
+    GetClip,
     NewClip,
     SetClip,
     MakeToast,
@@ -248,6 +251,8 @@ pub(super) enum Call {
     ToString,
     SetSize,
     SetPadding,
+    LayoutInit,
+    SetLayout,
     SetGravity,
     SetEnabled,
 }
@@ -266,6 +271,7 @@ pub(super) enum Op {
     NewIntent(u8),
     NewClient(u8),
     NewListener(u8, usize),
+    NewLayout(u8),
     ReadListener {
         dst: u8,
         actor: u8,
@@ -483,6 +489,12 @@ impl Target {
             });
         }
         let (call, is_static) = match (owner, name, p.descriptor.as_str()) {
+            (LINEAR_PARAMS, "<init>", "(II)V" | "(IIF)V") => (LayoutInit, false),
+            (
+                VIEW | TEXT | BUTTON,
+                "setLayoutParams",
+                "(Landroid/view/ViewGroup$LayoutParams;)V",
+            ) => (SetLayout, false),
             (ADAPTER, "<init>", "(Landroid/content/Context;I[Ljava/lang/Object;)V") => {
                 (AdapterInit, false)
             }
@@ -555,6 +567,11 @@ impl Target {
             ("Landroid/text/ClipboardManager;", "setText", "(Ljava/lang/CharSequence;)V") => {
                 (CopyText, false)
             }
+            (
+                "Landroid/content/ClipboardManager;",
+                "getPrimaryClip",
+                "()Landroid/content/ClipData;",
+            ) => (GetClip, false),
             (
                 "Landroid/content/ClipboardManager;",
                 "setPrimaryClip",
@@ -732,6 +749,7 @@ impl Target {
                     | Resolver
                     | SecureSetting
                     | GetService
+                    | GetClip
                     | NewClip
                     | MakeToast
                     | MakeTextToast

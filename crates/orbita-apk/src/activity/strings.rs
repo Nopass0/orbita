@@ -178,7 +178,10 @@ impl State {
             return Err(Error::Budget);
         }
         if !result.is_empty()
-            && (!crate::xml::visible(&result, OUTPUT_BYTES)
+            && (result
+                .split('\n')
+                .any(|line| !line.is_empty() && !crate::xml::visible(line, OUTPUT_BYTES))
+                || result.split('\n').count() > 16
                 || result.contains(['\u{061c}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}']))
         {
             return Err(Bad);

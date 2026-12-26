@@ -43,3 +43,47 @@ fn text_share_rejects_missing_oversized_and_unsafe_text_or_changed_package() {
     let pkg = Package::inspect(modified).unwrap();
     assert_eq!(pkg.send_text("a").err(), Some(Error::SignerInvalid));
 }
+
+const RELAY: &[u8] = include_bytes!("../../tests/relay/Relay.apk");
+
+#[test]
+fn a_dual_entry_gets_only_the_confirmed_text_and_owns_its_clipboard() {
+    let package = || Package::inspect(RELAY.to_vec()).unwrap();
+    let shortcut = Shortcut::inspect(RELAY, "dev.orbita.relay", "en").unwrap();
+    assert!(shortcut.accepts_text);
+    assert!(!shortcut.text_receiver);
+    assert!(package().accepts_text());
+    assert!(!package().share_only());
+    assert_eq!(package().send_text("a").err(), Some(Error::Framework));
+    let main = package().launch().unwrap();
+    assert_eq!(main.views()[0].text, "Share a note");
+    let mut app = package().launch_text("Ветер 🌊").unwrap();
+    assert_eq!(app.views().len(), 3);
+    assert_eq!(app.views()[0].text, "Note\nВетер 🌊");
+    assert_eq!(app.views()[1].weight, 0.75);
+    assert_eq!(app.views()[2].weight, 0.25);
+    app.click(1).unwrap();
+    assert_eq!(app.views()[0].text, "Private\nВетер 🌊");
+    assert_eq!(
+        app.click_for_handoff(2).err(),
+        Some(Error::TargetUnavailable)
+    );
+    assert_eq!(app.views()[0].text, "Private\nВетер 🌊");
+    assert_eq!(package().launch().unwrap().views()[0].text, "Share a note");
+}
+
+#[test]
+fn an_interactive_share_cannot_target_a_headless_receiver_or_change_bytes() {
+    let package = || Package::inspect(RELAY.to_vec()).unwrap();
+    for text in ["", "   ", "a\nb", "\u{202e}", &"x".repeat(257)] {
+        assert_eq!(package().launch_text(text).err(), Some(Error::State));
+    }
+    for bytes in [ECHO, COUNTER] {
+        let pkg = Package::inspect(bytes.to_vec()).unwrap();
+        assert_eq!(pkg.launch_text("x").err(), Some(Error::Framework));
+    }
+    let mut changed = RELAY.to_vec();
+    changed[10] ^= 1;
+    let pkg = Package::inspect(changed).unwrap();
+    assert_eq!(pkg.launch_text("hello").err(), Some(Error::SignerInvalid));
+}

@@ -37,6 +37,7 @@ EXAMPLES = {
     "preview": ("Preview", "PreviewActivity"),
     "catalog": ("Catalog", "CatalogActivity"),
     "pin": ("Pin", "PinActivity"),
+    "relay": ("Relay", "NoteActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
     "attach": ("Attachment", "AttachmentActivity"),
@@ -101,7 +102,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay"}
                        else [classes_dir / f"{name}.class"])
         secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
         # Both APKs share the very same sources and Android resources as
@@ -117,7 +118,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                 out = root / f"part{n}"
                 out.mkdir()
                 run("java", "-XX:ActiveProcessorCount=1", "-Xmx240m", "-cp", tools / "r8.jar",
-                    "com.android.tools.r8.D8", "--min-api", "23" if example == "pin" else "26",
+                    "com.android.tools.r8.D8", "--min-api", "23" if example in {"pin", "relay"} else "26",
                     "--lib", tools / "android.jar",
                     "--output", out, *group)
                 entry = "classes.dex" if n == 1 else f"classes{n}.dex"
@@ -188,6 +189,8 @@ if __name__ == "__main__":
                          help="compile a file prefix inspector using ContentResolver streams")
     samples.add_argument("--attach", action="store_const", dest="example", const="attach",
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
+    samples.add_argument("--relay", action="store_const", dest="example", const="relay",
+                         help="compile the interactive SEND receiver and weighted buttons")
     samples.add_argument("--pin", action="store_const", dest="example", const="pin",
                          help="compile anonymous and D8 desugared OnClickListener examples")
     samples.add_argument("--archive", action="store_const", dest="example", const="archive",

@@ -168,3 +168,108 @@ fn text_share_needs_one_enabled_exported_default_filter_without_uri_constraints(
         assert_eq!(c.info.launcher, None);
     }
 }
+
+#[test]
+fn implicit_send_is_limited_to_the_same_legacy_launcher_and_an_independent_filter() {
+    for (sdk, option, ok) in [
+        (None, "normal", true),
+        (Some("30"), "reverse", true),
+        (Some("31"), "normal", false),
+        (Some("preview"), "normal", false),
+        (None, "private", false),
+        (None, "protected", false),
+        (None, "other", false),
+        (None, "combined", false),
+        (None, "send_only", false),
+        (None, "uri", false),
+    ] {
+        let mut c = context(&[]);
+        if let Some(version) = sdk {
+            c.enter(
+                "manifest",
+                "uses-sdk",
+                attrs(&[("targetSdkVersion", version)]),
+                1,
+            )
+            .unwrap();
+        }
+        let mut activity = attrs(&[("name", ".Main")]);
+        match option {
+            "private" => {
+                activity.0.insert("exported", Value::String("false"));
+            }
+            "protected" => {
+                activity
+                    .0
+                    .insert("permission", Value::String("dev.local.PRIVATE"));
+            }
+            _ => {}
+        }
+        c.enter("application", "activity", activity, 2).unwrap();
+        let begin = |c: &mut Context| c.enter("activity", "intent-filter", attrs(&[]), 3).unwrap();
+        let launch = |c: &mut Context| {
+            c.enter(
+                "intent-filter",
+                "action",
+                attrs(&[("name", "android.intent.action.MAIN")]),
+                4,
+            )
+            .unwrap();
+            c.enter(
+                "intent-filter",
+                "category",
+                attrs(&[("name", "android.intent.category.LAUNCHER")]),
+                4,
+            )
+            .unwrap();
+        };
+        if option == "reverse" {
+            begin(&mut c);
+            launch(&mut c);
+            c.leave("intent-filter", 3);
+        }
+        begin(&mut c);
+        c.enter(
+            "intent-filter",
+            "action",
+            attrs(&[("name", "android.intent.action.SEND")]),
+            4,
+        )
+        .unwrap();
+        c.enter(
+            "intent-filter",
+            "category",
+            attrs(&[("name", "android.intent.category.DEFAULT")]),
+            4,
+        )
+        .unwrap();
+        c.enter(
+            "intent-filter",
+            "data",
+            attrs(&[("mimeType", "text/plain")]),
+            4,
+        )
+        .unwrap();
+        if option == "uri" {
+            c.enter("intent-filter", "data", attrs(&[("scheme", "file")]), 4)
+                .unwrap();
+        }
+        if option == "combined" {
+            launch(&mut c);
+        }
+        c.leave("intent-filter", 3);
+        if option == "other" {
+            c.leave("activity", 2);
+            c.enter("application", "activity", attrs(&[("name", ".Other")]), 2)
+                .unwrap();
+        }
+        if !matches!(option, "reverse" | "combined" | "send_only") {
+            begin(&mut c);
+            launch(&mut c);
+            c.leave("intent-filter", 3);
+        }
+        c.leave("activity", 2);
+        c.finish_text();
+        assert_eq!(c.info.text_receiver.is_some(), ok, "{sdk:?} {option}");
+    }
+}

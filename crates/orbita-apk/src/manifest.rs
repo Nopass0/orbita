@@ -16,6 +16,9 @@ struct Context {
     protected: bool,
     declared: BTreeSet<String>,
     exported: BTreeSet<String>,
+    legacy_text: BTreeSet<String>,
+    unknown_sdk: bool,
+    current_alias: bool,
     alias: Option<String>,
     activity: Option<String>,
     activity_label: Option<String>,
@@ -64,6 +67,13 @@ impl Visitor for Context {
             (1, "manifest", "uses-sdk") => {
                 info.min_sdk = attrs.number("minSdkVersion");
                 info.target_sdk = attrs.number("targetSdkVersion");
+                self.unknown_sdk |= ["minSdkVersion", "targetSdkVersion"]
+                    .iter()
+                    .any(|name| attrs.0.contains_key(*name) && attrs.number(name).is_none())
+                    || info
+                        .target_sdk
+                        .or(info.min_sdk)
+                        .is_some_and(|v| !(1..31).contains(&v));
             }
             (
                 1,
@@ -128,6 +138,7 @@ impl Visitor for Context {
                     return Err(Bad);
                 }
                 let alias = tag == "activity-alias";
+                self.current_alias = alias;
                 if alias {
                     if info.components.len() >= 256 {
                         return Err(Error::Limit);
@@ -219,12 +230,15 @@ impl Visitor for Context {
             && self.default_category
             && self.mime_text
             && !self.other_data
-            && self.alias.is_none()
+            && !self.current_alias
             && self.info.text_receiver.is_none()
             && let Some(class) = &self.activity
-            && self.exported.contains(class)
         {
-            self.info.text_receiver = Some(class.clone());
+            if self.exported.contains(class) {
+                self.info.text_receiver = Some(class.clone());
+            } else if !self.main && !self.launcher {
+                self.legacy_text.insert(class.clone());
+            }
         }
         if depth == 3
             && tag == "intent-filter"
@@ -254,11 +268,28 @@ impl Visitor for Context {
     }
 }
 
+impl Context {
+    // Before API 31, components with intent filters defaulted to exported.
+    // Support this only for the same public, directly launchable Activity.
+    // An implicit SEND-only, alias, protected or private target never qualifies.
+    fn finish_text(&mut self) {
+        if !self.unknown_sdk
+            && self.info.text_receiver.is_none()
+            && self.info.launcher_alias.is_none()
+            && let Some(launcher) = self.info.launcher.as_ref()
+            && self.legacy_text.contains(launcher)
+        {
+            self.info.text_receiver = Some(launcher.clone());
+        }
+    }
+}
+
 pub(super) fn read(data: &[u8]) -> Result<(Info, Option<u32>)> {
     let mut context = Context::default();
     xml::walk(data, &mut context)?;
     if !context.application {
         return Err(Bad);
     }
+    context.finish_text();
     Ok((context.info, context.label))
 }

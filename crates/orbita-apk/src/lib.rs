@@ -95,6 +95,8 @@ pub enum Error {
     Version,
     /// Unsupported Android framework class, method or service.
     Framework,
+    /// A named Android component has no supported receiver in this profile.
+    TargetUnavailable,
     /// Unimplemented Dalvik instruction.
     Opcode,
     /// No supported v2 signer was present.
@@ -174,6 +176,10 @@ impl Error {
             ),
             Self::Dex => ("Некорректный файл DEX", "Malformed DEX"),
             Self::Version => ("Неподдерживаемый профиль DEX", "Unsupported DEX profile"),
+            Self::TargetUnavailable => (
+                "Приложение для передачи недоступно",
+                "Requested receiving app unavailable",
+            ),
             Self::Framework => (
                 "Требуется дополнительный API Android",
                 "Additional Android API required",
@@ -278,6 +284,11 @@ pub struct Info {
 }
 
 impl Info {
+    fn receives_text(&self) -> bool {
+        self.text_receiver.is_some()
+            && (self.launcher.is_none() || self.launcher == self.text_receiver)
+    }
+
     /// Version used for update ordering. The displayed version name has
     /// no authority to override the numeric Android version.
     pub fn long_version_code(&self) -> u64 {
@@ -431,6 +442,8 @@ pub struct Shortcut {
     /// True only for a launcherless ACTION_SEND receiver. The shell must
     /// never turn this entry into a home-screen launch action.
     pub text_receiver: bool,
+    /// A declared text receiver, either share-only or the launcher itself.
+    pub accepts_text: bool,
     /// Localized title from the reviewed APK. It is untrusted plain text.
     pub label: String,
     /// Optional complete PNG file. Always decode with dimensional limits.
@@ -474,6 +487,7 @@ impl Shortcut {
             png = image;
         }
         Ok(Self {
+            accepts_text: info.receives_text(),
             id: info.id,
             version: info.version,
             version_code: info.version_code,
@@ -655,6 +669,26 @@ impl Package {
     /// It can only be invoked with explicitly supplied plain text.
     pub fn share_only(&self) -> bool {
         self.info.launcher.is_none() && self.info.text_receiver.is_some()
+    }
+
+    /// The source application and package card must both ask the user.
+    /// SEND never gains access to private preferences or installed-app lists.
+    pub fn accepts_text(&self) -> bool {
+        self.info.receives_text()
+            && self
+                .program
+                .as_ref()
+                .is_ok_and(|p| !p.persistent && !p.reads_catalog)
+    }
+
+    /// Open an interactive receiver using only the supplied plain text.
+    /// A share-only receiver must instead complete via [Self::send_text].
+    pub fn launch_text(self, text: &str) -> Result<Activity> {
+        self.installable()?;
+        if self.share_only() || !self.accepts_text() {
+            return Err(Error::Framework);
+        }
+        Activity::receive_text(self.program?, text)
     }
 
     /// Predicate for the shell's one-line SEND editor. The runtime also

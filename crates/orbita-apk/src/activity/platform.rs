@@ -167,6 +167,21 @@ impl State {
                 }
                 Value::Clipboard
             }
+            (GetClip, [Value::Clipboard]) => {
+                // An Activity can read back its own plain-text copy. The system
+                // clipboard is never an input, including for a SEND receiver.
+                let Some(text) = self.private_clip.clone() else {
+                    return Ok(Some(Value::Int(0)));
+                };
+                if b.clips.len() >= ARRAY_COUNT {
+                    return Err(Error::Budget);
+                }
+                b.charge(text.len())?;
+                let value = self.keep_text(&text, &mut b.live)?;
+                let slot = b.clips.len() as u8;
+                b.clips.push(value);
+                Value::Clip(slot)
+            }
             (NewClip, [label, text]) => {
                 if b.clips.len() >= ARRAY_COUNT {
                     return Err(Error::Budget);

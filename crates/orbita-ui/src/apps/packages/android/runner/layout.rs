@@ -13,6 +13,7 @@ pub(super) struct Metrics {
     toggle: f32,
     list: f32,
     leading: f32,
+    extra_per_weight: f32,
 }
 
 /// Minimize travel while maintaining a little context above/below the field.
@@ -36,13 +37,21 @@ impl Metrics {
             list: s.list_row_height,
             toggle: shrink(s.control, s.compact_height),
             leading: shrink(10., s.compact_gap * 0.5),
+            extra_per_weight: 0.,
         }
     }
 
     pub(super) fn fit(s: Design, app: &Activity, available: f32) -> (Self, f32) {
-        let full = Self::from_style(s, 0.);
+        let mut full = Self::from_style(s, 0.);
         let h = full.total(app);
         if h <= available {
+            // Only share spare vertical space. Minimum touch sizes and
+            // multiline text survive rotation or opening the keyboard.
+            let weight = app.views().iter().map(|v| v.weight).sum::<f32>();
+            if weight > 0. && available.is_finite() {
+                full.extra_per_weight = (available - h) / weight;
+                return (full, full.total(app));
+            }
             return (full, h);
         }
         let small = Self::from_style(s, 1.);
@@ -73,10 +82,11 @@ impl Metrics {
                         | Widget::ToggleButton => self.toggle,
                         Widget::Button => {
                             let h = if row.len() > 1 { self.key } else { self.button };
-                            h.max(line_height(view) + 8.)
+                            h.max(text_height(view) + 8.)
                         }
                     };
                 base + f32::from(view.padding[1] + view.padding[3])
+                    + self.extra_per_weight * view.weight
             })
             .fold(0., f32::max)
     }
@@ -136,6 +146,28 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../../../assets/apps/packages/v1/layout.html");
     const CSS: &str = include_str!("../../../../../../../assets/apps/packages/v1/style.css");
+
+    #[test]
+    fn android_weighted_buttons_split_only_the_extra_space() {
+        let design = Design::parse(HTML, CSS).unwrap();
+        let sample = include_bytes!("../../../../../../orbita-apk/tests/relay/Relay.apk");
+        let app = Package::inspect(sample.to_vec())
+            .unwrap()
+            .launch_text("Hello")
+            .unwrap();
+        let tall = Metrics::fit(design, &app, 690.);
+        let wider = Metrics::fit(design, &app, 390.);
+        let short = Metrics::fit(design, &app, 92.);
+        assert!((tall.1 - 690.).abs() < 0.01);
+        assert!((wider.1 - 390.).abs() < 0.01);
+        assert!(short.1 > 92.);
+        for (index, extra) in [(0, 0.), (1, 225.), (2, 75.)] {
+            let row = &app.views()[index..=index];
+            let delta = tall.0.row(row) - wider.0.row(row);
+            assert!((delta - extra).abs() < 0.01);
+            assert!(short.0.row(row) >= design.compact_height);
+        }
+    }
 
     #[test]
     fn android_keyboard_reveals_a_low_field_but_keeps_manual_scroll_when_visible() {

@@ -122,6 +122,8 @@ impl Compiler<'_> {
                         Op::NewIntent(a()?)
                     } else if ty == strings::BUILDER {
                         Op::NewBuilder(a()?)
+                    } else if ty == LINEAR_PARAMS {
+                        Op::NewLayout(a()?)
                     } else if ty == ADAPTER {
                         Op::NewAdapter(a()?)
                     } else {
@@ -165,10 +167,11 @@ impl Compiler<'_> {
                     let pair = take()?;
                     Op::PutObject(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
-                0x60 | 0x62 => {
+                0x60 | 0x62 | 0x63 => {
                     let field = self.fields.get(usize::from(take()?)).ok_or(Bad)?;
                     match (code, field) {
                         (0x60, Field::Static(n)) => Op::Const(a()?, *n),
+                        (0x63, Field::StaticBoolean(n)) => Op::Const(a()?, i32::from(*n)),
                         (0x62, Field::Strings(Some(slot))) => Op::StaticArray(a()?, *slot),
                         (0x62, Field::Literal(index)) => Op::Label(a()?, *index),
                         (0x62, Field::Label(s)) => Op::Platform(a()?, s),
@@ -220,6 +223,7 @@ impl Compiler<'_> {
                             || matches!(
                                 ty,
                                 Field::Static(_)
+                                    | Field::StaticBoolean(_)
                                     | Field::Label(_)
                                     | Field::Literal(_)
                                     | Field::Strings(_)

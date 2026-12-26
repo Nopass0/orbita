@@ -553,3 +553,53 @@ fn a_phone_tap_only_opens_the_browser_after_review() {
     assert_eq!(browsers(&d), 1);
     assert!(!review(&d));
 }
+
+fn interactive_selection() -> (Guest, String) {
+    let path = orbita_apk::installed_path("dev.orbita.relay").unwrap();
+    let apk = include_bytes!("../../../../../../orbita-apk/tests/relay/Relay.apk");
+    let mut d = Guest::open("/home/user/local.apk", apk);
+    d.0.ui.clipboard.set_text("private").unwrap();
+    d.tap(340., 944.);
+    d.settle();
+    let stamp = d.0.sys.share_snapshot(&path).unwrap();
+    let text = crate::apps::SharedText::new("selected".into()).unwrap();
+    let selection = Packages::receive_text(&path, stamp, text, d.0.sys.as_mut()).unwrap();
+    let win =
+        d.0.windows
+            .iter_mut()
+            .find(|w| matches!(w.app, App::Packages(_)))
+            .unwrap();
+    win.app = App::Packages(selection);
+    d.settle();
+    assert!(matches!(d.page(), Page::TextShare(_)));
+    (d, path)
+}
+
+#[test]
+fn android_interactive_share_delivers_after_consent_and_rolls_back_missing_targets() {
+    let (mut d, _) = interactive_selection();
+    d.tap(340., 944.);
+    d.settle();
+    assert_eq!(d.views()[0].text, "Note\nselected");
+    d.tap(220., 336.);
+    d.settle();
+    assert_eq!(d.views()[0].text, "Private\nselected");
+    d.tap(220., 785.);
+    d.settle();
+    assert_eq!(d.views()[0].text, "Private\nselected");
+    let Page::Running { editors, .. } = d.page() else {
+        panic!()
+    };
+    assert!(editors.message().is_some());
+    assert_eq!(d.0.ui.clipboard.text(), "private");
+}
+
+#[test]
+fn android_interactive_share_rechecks_after_a_package_change() {
+    let (mut d, path) = interactive_selection();
+    d.0.sys.write_file(&path, b"changed").unwrap();
+    d.tap(340., 944.);
+    d.settle();
+    assert!(matches!(d.page(), Page::Failed(Error::Changed)));
+    assert_eq!(d.0.ui.clipboard.text(), "private");
+}

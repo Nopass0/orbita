@@ -199,6 +199,21 @@ impl State {
     ) -> Result<Option<Value>> {
         use DropOp::*;
         use Value::{Int, Transfer as Obj};
+        if b.transfer.is_none() {
+            // Application-private ClipData can never be reinterpreted as a
+            // file drop or acquire a URI. Only its single text item exists.
+            return Ok(Some(match (op, args) {
+                (Count, [Value::Clip(i)]) if usize::from(*i) < b.clips.len() => Int(1),
+                (ItemAt, [Value::Clip(i), Int(0)]) if usize::from(*i) < b.clips.len() => {
+                    Value::ClipItem(*i)
+                }
+                (Text, [Value::ClipItem(i)]) | (Coerce, [Value::ClipItem(i), Value::This]) => {
+                    *b.clips.get(usize::from(*i)).ok_or(Bad)?
+                }
+                (Uri, [Value::ClipItem(i)]) if usize::from(*i) < b.clips.len() => Int(0),
+                _ => return Err(Bad),
+            }));
+        }
         let grant = b.transfer.as_mut().ok_or(Bad)?;
         let mime = grant.mime;
         let out = match (op, args) {

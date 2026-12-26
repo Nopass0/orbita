@@ -29,6 +29,7 @@ mod input;
 mod intents;
 mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
+mod layout;
 mod list;
 mod listeners;
 mod meter;
@@ -115,6 +116,8 @@ pub struct View {
     pub right_aligned: bool,
     /// Android left, top, right and bottom padding, in logical pixels.
     pub padding: [u16; 4],
+    /// Share of spare vertical space for a weighted LinearLayout child.
+    pub weight: f32,
     object: usize,
     columns: u8,
     meter: Option<(u16, u16)>,
@@ -150,12 +153,16 @@ pub struct Activity {
 
 impl Activity {
     pub(crate) fn new(program: Program, preferences: Preferences) -> Result<Self> {
-        let state = State::begin(
-            &program,
-            intents::Intent::new(program.entry),
-            preferences,
-            None,
-        )?;
+        let mut intent = intents::Intent::new(program.entry);
+        intent.main = true;
+        Self::open(program, preferences, intent)
+    }
+
+    fn open(program: Program, preferences: Preferences, intent: intents::Intent) -> Result<Self> {
+        let state = State::begin(&program, intent, preferences, None)?;
+        if state.intent.incoming_text && state.pending.is_some() {
+            return Err(Error::Framework);
+        }
         let closed = matches!(
             state.pending,
             Some(intents::Action::Files { finished: true })
@@ -307,6 +314,7 @@ enum Value {
     WebSettings(usize),
     WebClient,
     Listener(u8),
+    Layout(u8),
     JsResult,
     PermissionNames,
     GrantResults(bool),
@@ -346,6 +354,7 @@ enum Value {
     Clipboard,
     Resolver,
     Clip(u8),
+    ClipItem(u8),
     Toast(u8),
     Resource(u16),
     Editable(usize),
@@ -420,6 +429,7 @@ struct Object {
     broadcasting: bool,
     enabled: bool,
     padding: [u16; 4],
+    weight: f32,
     centered: bool,
     right_aligned: bool,
     size: Option<f32>,
@@ -455,6 +465,7 @@ impl Object {
             broadcasting: false,
             enabled: true,
             padding: [0; 4],
+            weight: 0.,
             centered: kind == Node::Button,
             right_aligned: false,
             size: None,
@@ -494,6 +505,7 @@ struct Budget {
     text_bytes: usize,
     arrays: Vec<Vec<Value>>,
     handlers: Vec<listeners::Pending>,
+    layouts: Vec<Option<f32>>,
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
     gesture: bool,
@@ -516,6 +528,7 @@ impl Budget {
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
             handlers: Vec::new(),
+            layouts: Vec::new(),
             adapters: Vec::new(),
             watching: false,
             gesture: false,
@@ -655,7 +668,12 @@ impl State {
                     _ => return Err(Bad),
                 };
                 let text = o.text.text(p, self)?;
-                if text.split('\n').count() > if kind == Widget::Text { 16 } else { 1 } {
+                let max_lines = match kind {
+                    Widget::Text => 16,
+                    Widget::Button => 4,
+                    _ => 1,
+                };
+                if text.split('\n').count() > max_lines {
                     return Err(Bad);
                 }
                 let input = if kind == Widget::Edit {
@@ -698,6 +716,7 @@ impl State {
                     centered: o.centered,
                     right_aligned: o.right_aligned,
                     padding: o.padding,
+                    weight: o.weight,
                     object,
                     columns: children.len() as u8,
                 });
@@ -1123,6 +1142,7 @@ impl State {
                 } => frame.put(dst, budget.captured(frame.get(actor)?, init, field)?),
                 Op::NewClient(dst) => frame.put(dst, self.web_client()?),
                 Op::NewIntent(dst) => frame.put(dst, budget.allocate_intent()?),
+                Op::NewLayout(dst) => frame.put(dst, budget.allocate_layout()?),
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
                 Op::GetObject(dst, array, index) => {
@@ -1270,6 +1290,7 @@ impl State {
                                 | Call::SetContent
                                 | Call::AddView
                                 | Call::CopyText
+                                | Call::GetClip
                                 | Call::NewClip
                                 | Call::SetClip
                                 | Call::MakeToast
@@ -1303,6 +1324,7 @@ impl State {
                                 | Call::Navigate(_)
                                 | Call::SetDragListener
                                 | Call::CopyText
+                                | Call::GetClip
                                 | Call::SetClip
                                 | Call::NewClip
                                 | Call::Inflate
@@ -1316,6 +1338,10 @@ impl State {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
                         Call::ListenerInit(id) => {
                             budget.bind_listener(p, self, id, params)?;
+                            None
+                        }
+                        Call::LayoutInit | Call::SetLayout => {
+                            self.layout_call(target, params, budget)?;
                             None
                         }
                         Call::SetListener => {
@@ -1348,6 +1374,7 @@ impl State {
                         | Call::Resolver
                         | Call::SecureSetting
                         | Call::GetService
+                        | Call::GetClip
                         | Call::CopyText
                         | Call::NewClip
                         | Call::SetClip

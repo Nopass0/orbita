@@ -10,7 +10,7 @@ pub(super) struct Panel {
     rejected: bool,
     reply: Option<TextReply>,
     copied: bool,
-    from_picker: bool,
+    from_picker: Option<FileSnapshot>,
     wrap_width: f32,
     lines: Vec<(usize, usize)>,
 }
@@ -23,16 +23,16 @@ impl Panel {
             rejected: false,
             reply: None,
             copied: false,
-            from_picker: false,
+            from_picker: None,
             wrap_width: 0.,
             lines: Vec::new(),
         }
     }
 
-    pub(super) fn selection(package: Package, text: SharedText) -> Self {
+    pub(super) fn selection(package: Package, text: SharedText, stamp: FileSnapshot) -> Self {
         let mut panel = Self::new(package);
         panel.field.set(text.as_str());
-        panel.from_picker = true;
+        panel.from_picker = Some(stamp);
         panel
     }
 
@@ -277,6 +277,58 @@ impl Panel {
     }
 }
 
+impl Android {
+    pub(super) fn send_selection(&mut self, cx: &mut AppCx) -> Result<(), Error> {
+        let Page::TextShare(panel) = &mut self.page else {
+            return Ok(());
+        };
+        if !cx.focused || !panel.ready() {
+            return Ok(());
+        }
+        let path = installed_path(&panel.package.info().id).ok_or(Error::Storage)?;
+        if let Some(stamp) = panel.from_picker
+            && cx.sys.share_snapshot(&path) != Some(stamp)
+        {
+            return Err(Error::Changed);
+        }
+        if panel.package.share_only() {
+            if !panel.submit(cx)? {
+                return Ok(());
+            }
+            self.entered = None;
+            self.scroll = 0.;
+            self.sequence = self.sequence.wrapping_add(1);
+        } else {
+            // No launch argument or unsolicited intent is allowed to start
+            // an interactive receiver. The shell must have supplied a selection.
+            if panel.from_picker.is_none() || !panel.package.accepts_text() {
+                return Err(Error::Changed);
+            }
+            cx.sys.android_apply(Operation::Check, &panel.package)?;
+            let Page::TextShare(panel) = core::mem::take(&mut self.page) else {
+                return Err(Error::State);
+            };
+            let package = panel.package;
+            let signer = package.signature();
+            let label = package.info().label.clone();
+            let receiver = drops::Recipient::capture(cx.sys, &path, &package.info().id, None)
+                .ok_or(Error::Changed)?;
+            let activity = package.launch_text(&panel.field.text)?;
+            self.set(Page::Running {
+                label,
+                activity,
+                editors: runner::Editors::default(),
+            });
+            self.receiver = Some(receiver);
+            self.camera.bind(signer);
+        }
+        self.armed_at = cx.ui.now + 0.55;
+        cx.ui.focus = None;
+        cx.ui.hide_keyboard = true;
+        Ok(())
+    }
+}
+
 impl Packages {
     /// Create a dedicated pending review. There is no URI or launch
     /// argument capable of delivering text or confirming it from a script.
@@ -303,7 +355,7 @@ impl Packages {
     pub(crate) fn revoke_text(&mut self) {
         let pending = match &self.android.page {
             Page::Loading(job) => job.sent_text.is_some(),
-            Page::TextShare(panel) => panel.from_picker,
+            Page::TextShare(panel) => panel.from_picker.is_some(),
             _ => false,
         };
         if pending {

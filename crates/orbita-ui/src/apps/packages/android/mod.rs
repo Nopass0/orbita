@@ -392,14 +392,16 @@ impl Android {
                     Page::Failed(Error::Changed)
                 } else if let Some((text, stamp)) = job.sent_text.take() {
                     if !installed
-                        || !package.share_only()
+                        || !package.accepts_text()
                         || package.uses_preferences()
                         || cx.sys.share_snapshot(&job.path) != Some(stamp)
                         || cx.sys.android_apply(Operation::Check, &package).is_err()
                     {
                         Page::Failed(Error::Changed)
                     } else {
-                        Page::TextShare(Box::new(text_share::Panel::selection(package, text)))
+                        Page::TextShare(Box::new(text_share::Panel::selection(
+                            package, text, stamp,
+                        )))
                     }
                 } else {
                     // Decode at most once per reviewed snapshot, never on
@@ -549,7 +551,15 @@ impl Android {
         let before = activity.depth();
         let mut handoff = None;
         match event {
-            Event::Click(i) => handoff = activity.click_for_handoff(i)?,
+            Event::Click(i) => match activity.click_for_handoff(i) {
+                Ok(value) => handoff = value,
+                Err(Error::TargetUnavailable) => {
+                    // The unsuccessful explicit intent made no changes.
+                    editors.unavailable(cx);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            },
             Event::Keys(keys) => {
                 if self
                     .receiver
@@ -688,19 +698,8 @@ impl Android {
                 }
             }
             Event::ShareText if cx.focused && cx.ui.now >= self.armed_at => {
-                if let Page::TextShare(panel) = &mut self.page {
-                    match panel.submit(cx) {
-                        Ok(true) => {
-                            self.entered = None;
-                            self.scroll = 0.;
-                            self.sequence = self.sequence.wrapping_add(1);
-                            self.armed_at = cx.ui.now + 0.55;
-                            cx.ui.focus = None;
-                            cx.ui.hide_keyboard = true;
-                        }
-                        Ok(false) => {}
-                        Err(e) => self.set(Page::Failed(e)),
-                    }
+                if let Err(error) = self.send_selection(cx) {
+                    self.set(Page::Failed(error))
                 }
             }
             Event::CopyConsole if cx.ui.now >= self.armed_at => {

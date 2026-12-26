@@ -353,6 +353,21 @@ pub(super) fn read(
                     } else {
                         0
                     }),
+                    // VALUE_BOOLEAN encodes the value in value_arg, without payload.
+                    (true, "Z") if access & 0x10 != 0 => {
+                        let value = if i < supplied {
+                            let tag = d.at(values, 1)?[0];
+                            values += 1;
+                            match tag {
+                                0x1f => false,
+                                0x3f => true,
+                                _ => return Err(Error::Version),
+                            }
+                        } else {
+                            false
+                        };
+                        Field::StaticBoolean(value)
+                    }
                     (true, STRING) if i < supplied && access & 0x10 != 0 => {
                         Field::Literal(literal(d, &mut values, strings.len())?)
                     }

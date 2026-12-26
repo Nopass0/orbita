@@ -308,7 +308,7 @@ impl Chooser {
         if let Some(path) = orbita_apk::installed_path(&package)
             && sys.share_snapshot(&path) == Some(stamp)
             && let Ok(entry) = sys.android_shortcut(&package, language)
-            && entry.text_receiver
+            && entry.accepts_text
             && sys.share_snapshot(&path) == Some(stamp)
         {
             self.targets.push(Recipient {
@@ -487,10 +487,14 @@ mod text_tests {
     const COUNTER: &[u8] = include_bytes!("../../../orbita-apk/tests/counter/Counter.apk");
 
     fn picker() -> Desktop {
+        picker_for(ECHO, "dev.orbita.echo")
+    }
+
+    fn picker_for(data: &[u8], expected: &str) -> Desktop {
         let mut d = Desktop::new(DemoSystem::boxed());
         d.enable_phone();
         d.settings.look.animations = false;
-        for apk in [ECHO, COUNTER] {
+        for apk in [data, COUNTER] {
             let package = Package::inspect(apk.to_vec()).unwrap();
             d.sys.android_apply(Operation::Install, &package).unwrap();
         }
@@ -501,7 +505,7 @@ mod text_tests {
         settle(&mut d);
         let sheet = d.app_share.as_ref().unwrap();
         assert_eq!(sheet.targets.len(), 1);
-        assert_eq!(sheet.targets[0].package, "dev.orbita.echo");
+        assert_eq!(sheet.targets[0].package, expected);
         d
     }
 
@@ -526,6 +530,18 @@ mod text_tests {
             step(d, Some(Vec2::new(x, y)), down);
         }
         settle(d);
+    }
+
+    #[test]
+    fn share_text_picker_lists_the_interactive_launcher_without_auto_export() {
+        let relay = include_bytes!("../../../orbita-apk/tests/relay/Relay.apk");
+        let mut d = picker_for(relay, "dev.orbita.relay");
+        let editor = d.focused;
+        tap(&mut d, 240., 968.);
+        assert!(d.app_share.is_none());
+        assert_ne!(d.focused, editor);
+        tap(&mut d, 340., 944.);
+        assert_eq!(d.ui.clipboard.text(), "private");
     }
 
     #[test]

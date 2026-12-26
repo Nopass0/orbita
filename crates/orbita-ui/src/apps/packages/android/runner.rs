@@ -33,6 +33,14 @@ fn field_key(cx: &AppCx, sequence: u64, view: &View) -> u64 {
 }
 
 impl Editors {
+    pub(super) fn unavailable(&mut self, cx: &AppCx) {
+        let message = cx.settings.language.text(
+            "Приложение для передачи недоступно",
+            "Requested receiving app unavailable",
+        );
+        self.feedback.alert(message.into(), cx.ui.now);
+    }
+
     pub(super) fn embedded(
         &mut self,
         cx: &mut AppCx,
