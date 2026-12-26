@@ -154,6 +154,16 @@ impl Family {
         self.active.parent
     }
 
+    // PID-directed signals never escape this runtime or address a sibling
+    // through a descriptor inherited from the common parent.
+    pub(super) fn direct_child(&mut self, pid: u64) -> Result<(&mut Tasks, &[Action; 64])> {
+        let caller = self.pid();
+        let child = self.queue.iter_mut()
+            .find(|p| p.identity.pid == pid && p.identity.parent == caller)
+            .ok_or(3)?;
+        Ok((&mut child.tasks, &child.actions))
+    }
+
     fn member(&self, pid: u64) -> Result<&Identity> {
         if pid == 0 || pid == self.pid() {
             return Ok(&self.active);

@@ -59,6 +59,9 @@ pub(super) struct Local {
     pub(super) name: [u8; 16],
     mask: u64,
     pending: u64,
+    // At most one entry per pending standard signal. The first sender
+    // survives coalescing just as the first SIGCHLD status does.
+    senders: Vec<(u64, u64)>,
     child_status: Option<(u64, i32)>,
     alt: Alt,
     // Only a frame emitted by this runtime may be popped.
@@ -79,6 +82,16 @@ impl Local {
             ..Default::default()
         }
     }
+    pub(super) fn unmasked(&self, bit: u64) -> bool {
+        self.mask & bit == 0
+    }
+
+    pub(super) fn record_sender(&mut self, bit: u64, pid: u64) {
+        if self.pending & bit == 0 {
+            self.senders.push((bit, pid));
+        }
+    }
+
     pub(super) fn queue(&mut self, bit: u64) -> bool {
         self.pending |= bit;
         self.mask & bit == 0
@@ -93,7 +106,9 @@ impl Local {
     }
 
     fn info(&self, sig: u64, pid: u64) -> [u8; 128] {
-        Self::encode_info(sig, pid, self.child_status)
+        let bit = 1 << (sig - 1);
+        let sender = self.senders.iter().find(|(b, _)| *b == bit).map_or(pid, |(_, p)| *p);
+        Self::encode_info(sig, sender, self.child_status)
     }
 
     pub(super) fn exit_info(pid: u64, status: i32) -> [u8; 128] {
@@ -106,8 +121,14 @@ impl Local {
         let sender = if sig == 17
             && let Some((child, status)) = child_status
         {
-            data[8..12].copy_from_slice(&1u32.to_le_bytes()); // CLD_EXITED
-            data[24..28].copy_from_slice(&((status >> 8) & 255).to_le_bytes());
+            let signal = status & 0x7f;
+            let (code, value) = if signal == 0 {
+                (1u32, (status >> 8) & 255) // CLD_EXITED
+            } else {
+                (2u32, signal) // CLD_KILLED
+            };
+            data[8..12].copy_from_slice(&code.to_le_bytes());
+            data[24..28].copy_from_slice(&value.to_le_bytes());
             child
         } else {
             pid
@@ -118,7 +139,9 @@ impl Local {
     }
 
     fn clear(&mut self, sig: u64) {
-        self.pending &= !(1 << (sig - 1));
+        let bit = 1 << (sig - 1);
+        self.pending &= !bit;
+        self.senders.retain(|(b, _)| *b != bit);
         if sig == 17 {
             self.child_status = None;
         }
@@ -281,6 +304,20 @@ impl Machine<'_> {
             62 | 200 | 234 => {
                 let (tid, sig) = match r.rax {
                     62 if a == 0 || a == self.family.pid() => (self.tid, b),
+                    62 if a <= i32::MAX as u64 => {
+                        if b > 64 { return Err(22); }
+                        let caller = self.family.pid();
+                        let (tasks, dispositions) = self.family.direct_child(a)?;
+                        if b == 0 { return Ok(0); }
+                        if b == STOP { return Err(95); }
+                        let handler = dispositions[b as usize - 1].handler;
+                        if handler == 1 || (handler == 0 && matches!(b, 17 | 18 | 23 | 28)) {
+                            return Ok(0);
+                        }
+                        tasks.signal_from_parent(bit(b)?, caller)?;
+                        self.family.rotate = true;
+                        return Ok(0);
+                    }
                     200 => (a, b),
                     234 if a == self.family.pid() => (b, c),
                     _ => return Err(3),
@@ -298,7 +335,7 @@ impl Machine<'_> {
                     return Err(95);
                 }
                 if sig == KILL {
-                    self.exit = Some(137);
+                    self.terminate_signal(KILL);
                     return Ok(0);
                 }
                 if self.dispositions[sig as usize - 1].handler == 1 {
@@ -332,7 +369,7 @@ impl Machine<'_> {
                 continue;
             }
             if act.handler == 0 {
-                self.exit = Some(128 + sig as i32);
+                self.terminate_signal(sig);
                 return Ok(());
             }
             let alt = self.local.alt;
@@ -463,6 +500,62 @@ mod tests {
         r.rax = n;
         let [a, b, c, d] = args;
         m.signal_call(r, [a, b, c, d, 0, 0])
+    }
+
+    #[test]
+    fn parent_termination_marks_waitid_and_wait4_as_signalled() {
+        for sig in [9, 15] {
+            let mut fs = Store::new();
+            let mut m = Machine::new(&mut fs, false);
+            let mut r = Registers::default();
+            let p = m.vm.allocate(4096, 4096, 3).unwrap();
+            let child = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+            assert_eq!(call(&mut m, &mut r, 62, [child, 0, 0, 0]), Ok(0));
+            assert_eq!(call(&mut m, &mut r, 62, [child, 65, 0, 0]), Err(22));
+            assert_eq!(call(&mut m, &mut r, 62, [child, STOP, 0, 0]), Err(95));
+            assert_eq!(call(&mut m, &mut r, 62, [child, sig, 0, 0]), Ok(0));
+            assert_eq!(m.exit, None);
+            m.rotate(&mut r, false).unwrap();
+            assert_eq!(m.family.pid(), child);
+            m.deliver(&mut r).unwrap();
+            assert_eq!(m.exit, Some(128 + sig as i32));
+            m.rotate(&mut r, false).unwrap();
+            assert_eq!(m.family.pid(), 1);
+            assert_eq!(m.waitid([1, child, p, 4 | 0x1000000, 0, 0]), Ok(0));
+            assert_eq!(m.vm.word(p + 8), Ok(2));
+            assert_eq!(m.vm.word(p + 16), Ok(child | 1000 << 32));
+            assert_eq!(m.vm.word(p + 24), Ok(sig));
+            assert_eq!(m.wait4([child, p + 128, 0, 0, 0, 0]), Ok(child));
+            assert_eq!(m.vm.word(p + 128), Ok(sig));
+            assert_eq!(call(&mut m, &mut r, 62, [child, 0, 0, 0]), Err(3));
+        }
+    }
+
+    #[test]
+    fn child_signal_preserves_sender_masks_and_process_boundaries() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.local.mask = 1 << 9;
+        m.dispositions[11].handler = 1;
+        let sibling = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+        let child = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+        for sig in [12, 10, 10] {
+            call(&mut m, &mut r, 62, [child, sig, 0, 0]).unwrap();
+        }
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.family.pid(), child);
+        m.deliver(&mut r).unwrap();
+        assert_eq!(m.exit, None);
+        assert_eq!(m.local.pending, 1 << 9);
+        assert_eq!(m.local.senders.len(), 1);
+        assert_eq!(m.local.consume(1 << 9, p, child, &mut m.vm), Ok(Some(10)));
+        assert_eq!(m.vm.word(p + 16), Ok(1 | 1000 << 32));
+        assert!(m.local.senders.is_empty());
+        for target in [1, sibling, 100000, u64::MAX] {
+            assert_eq!(call(&mut m, &mut r, 62, [target, 15, 0, 0]), Err(3));
+        }
     }
 
     #[test]

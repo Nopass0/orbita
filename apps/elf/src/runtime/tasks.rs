@@ -48,6 +48,7 @@ pub(super) struct Tasks {
     pending: VecDeque<Paused>,
     reschedule: bool,
     exiting: Option<i32>,
+    terminating_signal: Option<i32>,
 }
 struct Paused {
     regs: Registers,
@@ -99,6 +100,20 @@ impl Tasks {
     pub(super) fn exists(&self, tid: u64) -> bool {
         self.pending.iter().any(|t| t.tid == tid)
     }
+    pub(super) fn signal_from_parent(&mut self, bit: u64, sender: u64) -> Result<()> {
+        // Prefer a thread specifically waiting for this signal. Otherwise
+        // use an unmasked thread, or keep the signal pending while masked.
+        let index = self.pending.iter()
+            .position(|t| matches!(t.wait, Some(Block::Signal { mask, .. }) if mask & bit != 0))
+            .or_else(|| self.pending.iter().position(|t| t.local.unmasked(bit)))
+            .unwrap_or(0);
+        let target = self.pending.get_mut(index).ok_or(3)?;
+        target.local.record_sender(bit, sender);
+        let tid = target.tid;
+        self.notify(tid, bit);
+        Ok(())
+    }
+
     pub(super) fn notify(&mut self, tid: u64, bit: u64) {
         if let Some(t) = self.pending.iter_mut().find(|t| t.tid == tid)
             && t.local.queue(bit)
@@ -430,6 +445,11 @@ impl Machine<'_> {
         }
     }
 
+    pub(super) fn terminate_signal(&mut self, signal: u64) {
+        self.tasks.terminating_signal = Some(signal as i32);
+        self.exit = Some(128 + signal as i32);
+    }
+
     pub(super) fn rotate(
         &mut self,
         r: &mut Registers,
@@ -438,7 +458,9 @@ impl Machine<'_> {
         let yield_now = std::mem::take(&mut self.tasks.reschedule) || timer;
         let swap =
             std::mem::take(&mut self.family.rotate) || (yield_now && self.family.count() != 0);
-        let dead = self.exit.take().map(|code| (code & 255) << 8);
+        let dead = self.exit.take().map(|code| {
+            self.tasks.terminating_signal.take().unwrap_or((code & 255) << 8)
+        });
         if dead.is_none() && self.tasks.exiting.take().is_none() {
             if !swap && self.tasks.wait.is_none() && (!yield_now || self.tasks.pending.is_empty()) {
                 return Ok(());
