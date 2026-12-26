@@ -21,11 +21,12 @@ fn native<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, Rc<(u32, u32)>) {
     send(&stream, &[Word(340), Word(400)], 9, 8);
     send(&stream, &[], 7, 6);
     output(&mut m, &stream);
-    let owner = Rc::new((738, 518));
+    let owner = Rc::new((720, 500));
     let display = m.display.as_mut().unwrap();
     let Some(Object::Surface(s)) = display.clients[0].objects.get_mut(&7) else {
         panic!()
     };
+    assert_eq!(s.placement.viewport(738, 518), Some([9, 9, 720, 500]));
     s.owner = Some(owner.clone());
     (m, stream, owner)
 }
@@ -161,8 +162,8 @@ fn resize_coalesces_until_ack_and_bounds_the_full_hd_backing() {
         maximized: true,
     };
     let update = desktop.update(&owner, Some(full)).unwrap().unwrap();
-    assert_eq!(update.constraints.limits, [358, 418, 0, 0]);
-    assert_eq!(update.constraints.caption, [33, 48, 128]);
+    assert_eq!(update.constraints.limits, [340, 400, 0, 0]);
+    assert_eq!(update.constraints.caption, [24, 48, 128]);
     let serial = resize_reply(&mut m, &stream, &[1902, 1062, 8, 1, 4]);
     assert!(serial > 1);
     let desktop = m.display.as_mut().unwrap();
@@ -182,7 +183,7 @@ fn resize_coalesces_until_ack_and_bounds_the_full_hd_backing() {
     send(&stream, &[Word(serial)], 8, 4);
     output(&mut m, &stream);
     command(&mut m, &owner);
-    let next = resize_reply(&mut m, &stream, &[340, 482, 4, 4]);
+    let next = resize_reply(&mut m, &stream, &[340, 500, 4, 4]);
     assert!(next > serial);
     send(&stream, &[Word(next)], 8, 4);
     output(&mut m, &stream);
@@ -234,8 +235,71 @@ fn size_limits_are_atomic_and_invalid_pairs_reject_the_surface() {
         .update(&owner, None)
         .unwrap()
         .unwrap();
-    assert_eq!(state.constraints.limits, [358, 418, 0, 0]);
+    assert_eq!(state.constraints.limits, [340, 400, 0, 0]);
     send(&stream, &[], 7, 6);
     output(&mut m, &stream);
     assert!(m.display.as_ref().unwrap().clients.is_empty());
+}
+
+#[test]
+fn exterior_shadow_keeps_coordinates_and_resize_does_not_send_duplicate_enter() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    let desktop = m.display.as_mut().unwrap();
+    assert!(!desktop.pointer(&owner, 720, 0, Input::Move).unwrap());
+    assert!(desktop.pointer(&owner, 0, 0, Input::Move).unwrap());
+    let reply = output(&mut m, &stream);
+    let (mut enter, n) = Request::read(&reply).unwrap().unwrap();
+    assert_eq!((enter.id, enter.opcode), (13, 0));
+    let _serial = enter.word().unwrap();
+    assert_eq!(enter.word(), Ok(7));
+    assert_eq!((enter.word(), enter.word()), (Ok(9 << 8), Ok(9 << 8)));
+    enter.done().unwrap();
+    let (motion, len) = Request::read(&reply[n..]).unwrap().unwrap();
+    assert_eq!((motion.id, motion.opcode, n + len), (13, 2, reply.len()));
+
+    press(&mut m, &stream, &owner);
+    let resized = Rc::new((760, 490));
+    let desktop = m.display.as_mut().unwrap();
+    let client = &mut desktop.clients[0];
+    let Some(Object::Surface(s)) = client.objects.get_mut(&7) else {
+        panic!()
+    };
+    s.owner = Some(resized.clone());
+    client.resize_focus(&owner, &resized);
+    assert!(client.grab.is_none());
+    assert!(!desktop.pointer(&owner, 700, 490, Input::Move).unwrap());
+    assert!(desktop.pointer(&resized, 759, 489, Input::Move).unwrap());
+    let reply = output(&mut m, &stream);
+    let (mut motion, n) = Request::read(&reply).unwrap().unwrap();
+    assert_eq!((motion.id, motion.opcode, n), (13, 2, reply.len()));
+    let _ms = motion.word().unwrap();
+    assert_eq!((motion.word(), motion.word()), (Ok(768 << 8), Ok(498 << 8)));
+    send(&stream, &[Word(0), Word(0), Word(0)], 7, 1);
+    send(&stream, &[], 7, 6);
+    let reply = output(&mut m, &stream);
+    let (mut leave, n) = Request::read(&reply).unwrap().unwrap();
+    assert_eq!((leave.id, leave.opcode, n), (13, 1, reply.len()));
+    let _serial = leave.word().unwrap();
+    assert_eq!(leave.word(), Ok(7));
+}
+
+#[test]
+fn missing_negative_and_stale_geometry_show_the_whole_buffer() {
+    let mut placement = geometry::Placement::default();
+    assert!(placement.viewport(740, 520).is_none());
+    placement.content([8, 9], 722, 502);
+    placement.apply().unwrap();
+    assert_eq!(placement.viewport(740, 520), Some([8, 9, 722, 502]));
+    for (origin, w, h) in [
+        ([u32::MAX, 0], 722, 502),
+        ([8, 9], 740, 521),
+        ([0, 0], 10, 10),
+        ([19, 9], 722, 502),
+    ] {
+        placement.content(origin, w, h);
+        placement.apply().unwrap();
+        assert!(placement.viewport(740, 520).is_none());
+        assert_eq!(placement.origin, [0, 0]);
+    }
 }

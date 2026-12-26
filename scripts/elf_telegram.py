@@ -1,6 +1,6 @@
 """Disposable offline guest sessions of Telegram Desktop or Debian GDBus.
 
-Only click the welcome button and optionally Settings and the outer close control.
+Only click the welcome button, Settings and their verified close controls.
 Never type into Telegram.
 The GDBus demo receives one Enter press to request a plain test message.
 """
@@ -200,6 +200,43 @@ def settings_target(frame, button, title=None):
     return None
 
 
+def panel_close(frame, button, title):
+    """Find just the Settings card's grey X. Never click a preference row."""
+    w, h, rgb = frame
+    if not title or client_buttons(frame) != title:
+        return None
+    cx, _, _ = button
+    if not 880 <= cx <= 988:
+        return None
+    top = title[-1][1]
+
+    def pixel(x, y):
+        at = (w*y+x)*3
+        return rgb[at:at+3]
+
+    def grey(x, y):
+        p = pixel(x, y)
+        return 90 <= min(p) and max(p) <= 224 and max(p)-min(p) < 16
+
+    crosses = []
+    for y in range(top+37, top+85):
+        for x in range(cx+126, cx+191):
+            if not grey(x, y):
+                continue
+            if (any(min(pixel(x+dx,y+dy)) < 236
+                    for dx,dy in [(0,10),(0,-10),(10,0),(-10,0),(-35,0)])
+                    or min(pixel(x+46,y)) > 180):
+                continue
+            if all(any(grey(x+dx*i, y+dy*i+j) for j in [-1, 0, 1])
+                   for dx in (-1, 1) for dy in (-1, 1) for i in (2, 4)):
+                crosses.append((x, y))
+    if crosses:
+        xs, ys = zip(*crosses)
+        if max(xs)-min(xs) <= 3 and max(ys)-min(ys) <= 3:
+            return (min(xs)+max(xs))//2, (min(ys)+max(ys))//2
+    return None
+
+
 def close_target(frame, button):
     """Require the distinctive 8×8 Orbita close glyph on a dark title bar."""
     if not _controls_region(frame, button):
@@ -248,20 +285,20 @@ def move(qmp, x, y):
     ])
 
 
-def click(qmp, x, y, pause=time.sleep):
+def click(qmp, x, y, pause=time.sleep, hold=.9):
     move(qmp, x, y)
     pause(.35)
     press = time.monotonic_ns()
     for down in (True, False):
         qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
-        pause(.3)
+        pause(hold if down else .3)
     return press
 
 
-def record_click(qmp, capture, out, before, button):
+def record_click(qmp, capture, out, before, button, *, name="welcome", target=None, done=None):
     """Use only actual guest pixels. Hold the most recent frame through delays."""
     fps, cap = 10, 18
-    movie = out / "welcome-click.mp4"
+    movie = out / f"{name}-click.mp4"
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", "1920x1080",
            "-framerate", str(fps), "-i", "pipe:0", "-an", "-c:v", "libx264",
@@ -288,13 +325,14 @@ def record_click(qmp, capture, out, before, button):
                     written += 1
                 previous = capture("record")
                 samples += 1
-                if past_header(previous, button) and transition(before, previous, button) >= .15:
+                if (done(previous) if done else
+                        past_header(previous, button) and transition(before, previous, button) >= .15):
                     settled += 1
                 else:
                     settled = 0
 
         pause(.45)
-        press = click(qmp, *button[:2], pause=pause)
+        press = click(qmp, *(target or button[:2]), pause=pause)
         while written < fps * cap and settled < 5:
             pause(.2)
         process.stdin.close()
@@ -393,15 +431,22 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     log = wait("[app] elf: Wayland view presented ", timeout)
     client = "[app] elf: Wayland client decorations negotiated" in log
     note("launch_to_frame", launch)
-    for _ in range(8):
-        gui["wait_for_gui_cycles"](serial, 2)
-        before = capture("welcome")
-        button = welcome_button(before)
-        if button:
-            break
-    else:
-        raise ValueError("no unambiguous Start Messaging button in the visible guest window")
 
+    def settled():
+        # Shell placement and the client's first configure can arrive on
+        # different frames. Use only a repeated, freshly calibrated target.
+        previous = None
+        for _ in range(8):
+            gui["wait_for_gui_cycles"](serial, 1)
+            frame = capture("welcome")
+            candidate = welcome_button(frame)
+            buttons = client_buttons(frame) if client else None
+            if candidate and (not client or buttons) and previous == (candidate, buttons):
+                return frame, candidate, buttons
+            previous = (candidate, buttons)
+        raise ValueError("no stable Start Messaging button and title controls")
+
+    before, button, title = settled()
     if preview:
         target = dock_indicator(before)
         if not target:
@@ -410,13 +455,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         gui["wait_for_gui_cycles"](serial, 3)
         capture("dock")
         move(qmp, 1440, 833)
-        gui["wait_for_gui_cycles"](serial, 1)
-        before = capture("welcome")
-        if welcome_button(before) != button:
-            raise ValueError("welcome screen moved while hovering the dock")
-    title = client_buttons(before) if client else None
-    if client and not title:
-        raise ValueError("Telegram did not expose the negotiated client controls")
+        before, button, title = settled()
     x, y, _ = button
     press = (record_click(qmp, capture, out, before, button) if record
              else click(qmp, x, y))
@@ -446,7 +485,10 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         outer = title[-1] if title else close_target(after, button)
         if not link or not outer:
             raise ValueError("missing distinct Settings and outer close controls")
-        press = click(qmp, *link)
+        press = (record_click(
+            qmp, capture, out, after, button, name="settings", target=link,
+            done=lambda f: transition(after, f, button) > .25
+        ) if record else click(qmp, *link))
         complete = 0
         for _ in range(20):
             gui["wait_for_gui_cycles"](serial, 2)
@@ -462,7 +504,28 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         else:
             raise ValueError("Settings did not open")
         note("settings_to_panel", press)
-        press = click(qmp, *outer)
+        if client:
+            dismiss = panel_close(panel, button, title)
+            if not dismiss:
+                raise ValueError("could not identify the Settings card close glyph")
+            press = (record_click(
+                qmp, capture, out, panel, button, name="dismiss", target=dismiss,
+                done=lambda f: transition(after, f, button) < .04
+            ) if record else click(qmp, *dismiss))
+            for _ in range(15):
+                gui["wait_for_gui_cycles"](serial, 2)
+                returned = capture("returned")
+                if (client_buttons(returned) == title
+                        and settings_target(returned, button, title)
+                        and transition(after, returned, button) < .04):
+                    break
+            else:
+                raise ValueError("Settings did not close")
+            note("dismiss_to_login", press)
+        press = (record_click(
+            qmp, capture, out, after, button, name="close", target=outer,
+            done=lambda f: transition(after, f, button) > .70
+        ) if record else click(qmp, *outer))
         for _ in range(12):
             gui["wait_for_gui_cycles"](serial, 2)
             closed = capture("closed")

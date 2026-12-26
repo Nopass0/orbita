@@ -33,7 +33,7 @@ pub(super) struct Constraints {
 struct Geometry {
     min: [u32; 2],
     max: [u32; 2],
-    content: Option<[u32; 2]>,
+    content: Option<[u32; 4]>,
 }
 
 #[derive(Default)]
@@ -41,6 +41,10 @@ pub(super) struct Placement {
     // Min/max size and geometry are double-buffered per the xdg-shell spec.
     pending: Geometry,
     state: Geometry,
+    // Only a geometry validated against the last attached buffer may affect
+    // pointer coordinates. Geometry-only commits can precede a resize.
+    pub origin: [u32; 2],
+    padding: [u32; 2],
     // Never emit another configure before the previous one was acknowledged.
     // While the client is busy we need only the latest desktop dimensions.
     requested: Option<Size>,
@@ -57,8 +61,10 @@ impl Placement {
         }
     }
 
-    pub fn content(&mut self, width: u32, height: u32) {
-        self.pending.content = Some([width, height]);
+    pub fn content(&mut self, origin: [u32; 2], width: u32, height: u32) {
+        // A negative signed origin is stored as an unsigned value and falls
+        // outside the buffer in viewport(), so it cannot wrap into a pixel.
+        self.pending.content = Some([origin[0], origin[1], width, height]);
     }
 
     pub fn apply(&mut self) -> Result<()> {
@@ -71,43 +77,44 @@ impl Placement {
         Ok(())
     }
 
-    fn margins(&self, owner: &(u32, u32)) -> [u32; 2] {
-        // Qt includes its drop shadow in wl_buffer, not in xdg window
-        // geometry. Never let excessive or stale hints grow this inset.
-        self.state.content.map_or([0, 0], |[w, h]| {
-            let pad = |n: u32, inner| n.checked_sub(inner).filter(|&v| v <= 64).unwrap_or(0);
-            [pad(owner.0, w), pad(owner.1, h)]
-        })
+    pub fn viewport(&mut self, width: u32, height: u32) -> Option<[u32; 4]> {
+        // The complete xdg window, including its title and buttons, already
+        // has a desktop shadow. Qt's exterior translucent pixels do not fit
+        // into opaque RGB24. Exclude only an explicit, bounded margin.
+        self.origin = [0; 2];
+        self.padding = [0; 2];
+        let [x, y, w, h] = self.state.content?;
+        let dx = width.checked_sub(w)?;
+        let dy = height.checked_sub(h)?;
+        if w == 0 || h == 0 || x > dx || y > dy || dx > 64 || dy > 64 {
+            return None;
+        }
+        self.origin = [x, y];
+        self.padding = [dx, dy];
+        Some([x, y, w, h])
     }
 
     fn constraints(&self, owner: &(u32, u32)) -> Constraints {
-        let [x, y] = self.margins(owner);
-        let limit = |value: u32, extra: u32| {
-            if value == 0 {
-                0
-            } else {
-                (value + extra).min(8192) as u16
-            }
-        };
+        let limit = |value: u32| value.min(8192) as u16;
         let [w, h] = self.state.min;
         let [a, b] = self.state.max;
         // Leave the leading controls, all three Telegram title buttons and
         // the resize border to their respective owners. No content scraping.
         let caption = if owner.0 >= 220 && owner.1 > 64 {
-            [24 + (y / 2) as u16, 48, 128]
+            [24, 48, 128]
         } else {
             [0; 3]
         };
         Constraints {
-            limits: [limit(w, x), limit(h, y), limit(a, x), limit(b, y)],
+            limits: [limit(w), limit(h), limit(a), limit(b)],
             caption,
         }
     }
 
-    fn next(&mut self, owner: &(u32, u32)) -> Option<([u32; 2], bool)> {
+    fn next(&mut self) -> Option<([u32; 2], bool)> {
         let size = self.requested?;
         let mut content = size.fit();
-        let pad = self.margins(owner);
+        let pad = self.padding;
         for i in 0..2 {
             let available = [1920u32, 1080][i] - pad[i];
             let max = self.state.max[i];
@@ -117,7 +124,7 @@ impl Placement {
                 max.min(available)
             };
             let lower = self.state.min[i].max(1).min(bound);
-            content[i] = content[i].saturating_sub(pad[i]).clamp(lower, bound);
+            content[i] = content[i].clamp(lower, bound);
         }
         let configure = (content, size.maximized);
         if self.configured == Some(configure) {
@@ -176,7 +183,7 @@ impl Display {
         }
         if s.ready
             && s.configure.is_none()
-            && let Some(([w, h], maximized)) = state.next(owner)
+            && let Some(([w, h], maximized)) = state.next()
         {
             // Last argument is the length-prefixed array of xdg_toplevel
             // states, with ACTIVATED (4) and optionally MAXIMIZED (1).

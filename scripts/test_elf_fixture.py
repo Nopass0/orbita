@@ -202,6 +202,48 @@ class PortableFixture(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop["transition"](frame, (400, 1, b""), (200, 100, 110))
 
+    def test_offline_settings_card_needs_one_close_and_the_original_title_bar(self):
+        controls = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
+        title = ((1202,247),(1238,247),(1274,247))
+        button = (933,652,294)
+        width = 1920
+        rgb = bytearray([128]) * (width * 1080 * 3)
+        screen = width,1080,rgb
+
+        def pixel(x,y,n=154):
+            start = (width*y+x)*3
+            rgb[start:start+3] = bytes([n])*3
+
+        def bar(x,y,w,h):
+            for row in range(y,y+h):
+                at = (width*row+x)*3
+                rgb[at:at+w*3] = bytes([255])*w*3
+
+        def cross(x,y):
+            for offset in range(-5,6):
+                pixel(x+offset,y+offset)
+                pixel(x+offset,y-offset)
+
+        bar(1150,230,160,40)
+        cross(1274,247)
+        for d in range(-5,6):
+            pixel(1202+d,251)
+            pixel(1238+d,242)
+            pixel(1238+d,252)
+            pixel(1233,247+d)
+            pixel(1243,247+d)
+        self.assertEqual(controls["client_buttons"](screen),title)
+        locate = controls["panel_close"]
+        self.assertIsNone(locate(screen,button,title))
+        bar(736,280,392,74)
+        cross(1100,308)
+        self.assertEqual(locate(screen,button,title),(1100,308))
+        self.assertIsNone(locate(screen,button,None))
+        self.assertIsNone(locate(screen,button,title[:-1]))
+        # A second plausible X on the same card must prevent any click.
+        cross(1090,324)
+        self.assertIsNone(locate(screen,button,title))
+
     def test_client_frame_requires_minimize_maximize_and_the_close_glyph(self):
         locate = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))["client_buttons"]
         screen = (1920, 1080, bytearray([255])*(1920*1080*3))

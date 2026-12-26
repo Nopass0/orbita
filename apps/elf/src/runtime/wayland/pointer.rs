@@ -83,7 +83,15 @@ impl Display {
         let ms = self.start.elapsed().as_millis() as u32;
         for client in &mut self.clients {
             if let Some(id) = client.surface_id(owner) {
-                return client.pointer(id, owner, u32::from(x) << 8, u32::from(y) << 8, ms, input);
+                let Some(Object::Surface(surface)) = client.objects.get(&id) else {
+                    return Ok(false);
+                };
+                // wl_pointer uses surface-local coordinates. The SDK frame
+                // excludes the transparent margins of an xdg client window.
+                let [left, top] = surface.placement.origin;
+                let sx = (u32::from(x) + left) << 8;
+                let sy = (u32::from(y) + top) << 8;
+                return client.pointer(id, owner, sx, sy, ms, input);
             }
         }
         Ok(false)
@@ -91,6 +99,45 @@ impl Display {
 }
 
 impl Client {
+    fn discard_grab(&mut self, old: &Rc<(u32, u32)>) {
+        if self
+            .grab
+            .as_ref()
+            .is_some_and(|g| Rc::ptr_eq(old, &g.owner))
+        {
+            self.grab = None;
+        }
+    }
+
+    /// A resize replaces the extent, not the wl_surface. Preserve focus
+    /// without emitting an illegal second enter. Revoke stale press serials.
+    pub(super) fn resize_focus(&mut self, old: &Rc<(u32, u32)>, new: &Rc<(u32, u32)>) {
+        self.discard_grab(old);
+        for object in self.objects.values_mut() {
+            if let Object::Pointer(p) = object
+                && p.focus.as_ref().is_some_and(|o| Rc::ptr_eq(old, o))
+            {
+                p.focus = Some(new.clone());
+            }
+        }
+    }
+
+    /// Unmapping an xdg_toplevel leaves a live wl_surface. Send leave while
+    /// its ID still denotes this surface, before the client can reuse it.
+    pub(super) fn unfocus(&mut self, id: u32, old: &Rc<(u32, u32)>) -> Result<()> {
+        self.discard_grab(old);
+        let serial = self.next_serial();
+        for (&pointer, object) in &mut self.objects {
+            if let Object::Pointer(p) = object
+                && p.focus.as_ref().is_some_and(|o| Rc::ptr_eq(old, o))
+            {
+                event(&mut self.output, pointer, 1, &[Word(serial), Word(id)])?;
+                p.focus = None;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn surface_id(&self, target: &Rc<(u32, u32)>) -> Option<u32> {
         self.objects.iter().find_map(|(&id, obj)| {
             if let Object::Surface(s) = obj

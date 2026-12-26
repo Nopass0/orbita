@@ -76,7 +76,9 @@ impl Client {
                 r.done()?;
                 s.placement.apply()?;
                 if std::mem::take(&mut s.detach) {
-                    s.owner = None;
+                    if let Some(old) = s.owner.take() {
+                        self.unfocus(r.id, &old)?;
+                    }
                     s.placement = Default::default();
                     s.configure = None;
                     s.ready = false;
@@ -117,9 +119,17 @@ impl Client {
                             return Err("buffer attached before initial configure");
                         }
                         let image = frame.commit(&handle, cx)?;
+                        if self.client_frame
+                            && let Some(bounds) = s.placement.viewport(image.width, image.height)
+                        {
+                            image.viewport(bounds)?;
+                        }
                         let extent = (image.width, image.height);
                         if s.owner.as_deref() != Some(&extent) {
-                            s.owner = Some(Rc::new(extent));
+                            let owner = Rc::new(extent);
+                            if let Some(old) = s.owner.replace(owner.clone()) {
+                                self.resize_focus(&old, &owner);
+                            }
                         }
                         image.owner = s.owner.clone();
                         if !s.entered {
@@ -172,12 +182,12 @@ impl Client {
                 self.create(id, Object::Toplevel(base))?;
             }
             3 => {
-                let _origin = (r.word()?, r.word()?);
+                let origin = [r.word()?, r.word()?];
                 let size = (r.word()? as i32, r.word()? as i32);
                 if size.0 < 1 || size.1 < 1 {
                     return Err("invalid window geometry");
                 }
-                s.placement.content(size.0 as u32, size.1 as u32);
+                s.placement.content(origin, size.0 as u32, size.1 as u32);
             }
             4 if s.configure == Some(r.word()?) => {
                 s.configure = None;
@@ -234,10 +244,13 @@ impl Client {
                 }
                 s.top = None;
                 s.placement = Default::default();
-                s.owner = None;
+                let old = s.owner.take();
                 s.ready = false;
                 s.configure = None;
                 s.entered = false;
+                if let Some(old) = old {
+                    self.unfocus(base, &old)?;
+                }
                 return Ok(false);
             }
             1 => {

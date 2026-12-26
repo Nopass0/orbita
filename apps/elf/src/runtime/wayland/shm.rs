@@ -145,6 +145,7 @@ impl Queue {
 
 pub(super) struct Snapshot {
     raw: Vec<u8>,
+    start: usize,
     pub(super) owner: Option<Rc<(u32, u32)>>,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -171,6 +172,7 @@ impl Buffer {
             .map_err(|_| "buffer has no readable shared mapping")?;
         Ok(Snapshot {
             raw,
+            start: 0,
             owner: None,
             width: self.w,
             height: self.h,
@@ -181,6 +183,22 @@ impl Buffer {
 }
 
 impl Snapshot {
+    pub(super) fn viewport(&mut self, [x, y, width, height]: [u32; 4]) -> Result<()> {
+        if width == 0
+            || height == 0
+            || x.checked_add(width).is_none_or(|end| end > self.width)
+            || y.checked_add(height).is_none_or(|end| end > self.height)
+        {
+            return Err("invalid xdg window bounds");
+        }
+        // The underlying shared range, including stride, was validated on
+        // buffer creation and copied only once before releasing wl_buffer.
+        self.start = y as usize * self.stride as usize + x as usize * 4;
+        self.width = width;
+        self.height = height;
+        Ok(())
+    }
+
     fn finish(self) -> Frame {
         let mut raw = self.raw;
         // wl_shm ARGB8888 is premultiplied, XRGB8888 has no alpha.
@@ -190,7 +208,7 @@ impl Snapshot {
         // instead of allocating a second picture during every commit.
         let mut dst = 0;
         for y in 0..self.height as usize {
-            let start = y * self.stride as usize;
+            let start = self.start + y * self.stride as usize;
             for src in (start..start + self.width as usize * 4).step_by(4) {
                 let [b, g, r, a]: [u8; 4] = raw[src..src + 4].try_into().unwrap();
                 let pixel = if self.format == 1 || a == 255 {
@@ -214,4 +232,26 @@ impl Snapshot {
             height: self.height,
         }
     }
+}
+
+#[test]
+fn cropping_uses_explicit_origin_and_original_stride_before_in_place_conversion() {
+    let mut data = Snapshot {
+        raw: vec![0; 3 * 24],
+        owner: None,
+        width: 5,
+        height: 3,
+        start: 0,
+        stride: 24,
+        format: 1,
+    };
+    for (at, color) in [(28, 1), (32, 2), (52, 3), (56, 4)] {
+        data.raw[at..at + 4].copy_from_slice(&[color, 10, 20, 255]);
+    }
+    assert!(data.viewport([u32::MAX, 1, 2, 2]).is_err());
+    assert!(data.viewport([1, 1, 2, 3]).is_err());
+    data.viewport([1, 1, 2, 2]).unwrap();
+    let result = data.finish();
+    assert_eq!((result.width, result.height), (2, 2));
+    assert_eq!(result.rgb, [20, 10, 1, 20, 10, 2, 20, 10, 3, 20, 10, 4]);
 }
