@@ -288,10 +288,17 @@ impl<'d> FatVolume<'d> {
             (cluster_hi << 16) | cluster_lo
         };
         let size = u32::from_le_bytes(raw[28..32].try_into().unwrap());
-        // 8.3 name
-        
-        let stem = String::from_utf8_lossy(&raw[0..8]).trim_end().to_string();
-        let ext = String::from_utf8_lossy(&raw[8..11]).trim_end().to_string();
+        // A short entry may be the only spelling of the name on disk.
+        // DIR_NTRes records lowercase flags independently for the base
+        // and extension. Preserve them on a case-sensitive destination.
+        let mut stem = String::from_utf8_lossy(&raw[0..8]).trim_end().to_string();
+        let mut ext = String::from_utf8_lossy(&raw[8..11]).trim_end().to_string();
+        if raw[12] & 0x08 != 0 {
+            stem.make_ascii_lowercase();
+        }
+        if raw[12] & 0x10 != 0 {
+            ext.make_ascii_lowercase();
+        }
         let name = if ext.is_empty() { stem } else { format!("{stem}.{ext}") };
         Some((false, name, size, cluster))
     }
@@ -320,15 +327,10 @@ impl<'d> FatVolume<'d> {
             push(&slot[28..30]);
             push(&slot[30..32]);
         }
-        let mut text = String::new();
-        for unit in units {
-            if unit == 0x0000 || unit == 0xFFFF {
-                break;
-            }
-            // BMP-only decoding (fine for file names).
-            text.push(char::from_u32(unit as u32).unwrap_or('?'));
-        }
-        text
+        // Decode after collecting all slots. A surrogate pair can straddle
+        // the thirteenth code unit and the following directory entry.
+        let end = units.iter().position(|u| matches!(*u, 0 | 0xffff)).unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
     }
 
     fn read_dir_sectors(
@@ -510,6 +512,37 @@ mod geometry_tests {
         fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
             panic!("mounts are read-only")
         }
+    }
+
+    #[test]
+    fn short_names_preserve_fat_case_flags_when_staged_on_case_sensitive_volumes() {
+        let mut raw = [0; 32];
+        raw[..11].copy_from_slice(b"CODEX      ");
+        raw[11] = 0x20;
+        raw[12] = 0x08;
+        assert_eq!(FatVolume::parse_entry(&raw).unwrap().1, "codex");
+        raw[..11].copy_from_slice(b"TOOL    EXE");
+        for (case, expected) in [(0, "TOOL.EXE"), (8, "tool.EXE"), (16, "TOOL.exe"),
+                                 (24, "tool.exe"), (0xe7, "TOOL.EXE")] {
+            raw[12] = case;
+            assert_eq!(FatVolume::parse_entry(&raw).unwrap().1, expected);
+        }
+        raw[..11].copy_from_slice(b"PKG        ");
+        raw[11] = ATTR_DIRECTORY;
+        raw[12] = 8;
+        assert_eq!(FatVolume::parse_entry(&raw).unwrap().1, "pkg");
+    }
+
+    #[test]
+    fn lfn_surrogate_pair_may_span_directory_slots() {
+        let mut slots = [[0xff; 32]; 2];
+        let offsets = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        let name = "123456789012🚀.txt";
+        for (i, ch) in name.encode_utf16().chain([0]).enumerate() {
+            let at = offsets[i % 13];
+            slots[1 - i / 13][at..at + 2].copy_from_slice(&ch.to_le_bytes());
+        }
+        assert_eq!(FatVolume::decode_lfn(&slots), name);
     }
 
     #[test]
