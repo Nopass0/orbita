@@ -65,7 +65,7 @@ fn submit(
     submit_frame(rgb, width, height, nr::frame_len, send)
 }
 
-fn submit_frame(
+pub(super) fn submit_frame(
     rgb: &[u8],
     width: u32,
     height: u32,

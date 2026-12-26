@@ -3,6 +3,8 @@ use crate::abi::{call, nr};
 use alloc::vec::Vec;
 
 mod window;
+mod decorations;
+pub use orbita_abi::window::{Decorations, FrameInput, WindowAction};
 mod hosted;
 /// Context menus and menu buttons in OV01 HTML.
 pub mod menu;
@@ -46,8 +48,9 @@ pub enum WaitEvent<'a> {
     Closed,
 }
 
-/// A window containing exactly one interactive video surface. Its only input
-/// is a left click on the displayed frame while the window owns focus.
+/// A window containing one interactive video surface. By default it receives
+/// completed left clicks. Use [FrameView::enable_input] to request pointer
+/// phases and size changes, then consume them with [FrameView::wait_input].
 pub struct FrameView { _private: () }
 
 /// Input for a [`FrameView`]. Source coordinates are in the last image's

@@ -54,6 +54,7 @@ mod nearby;
 mod app_share;
 pub mod timezone;
 mod dock;
+mod client_window;
 pub(crate) mod skin;
 pub(crate) mod skin_views;
 pub use skin_views::APP_RESOURCES;
@@ -369,6 +370,7 @@ pub struct Window {
     /// Окно закрывается (идёт анимация, затем удаление).
     pub closing: bool,
     dock_source: Option<dock::Source>,
+    client: client_window::Client,
     drag_prev: Vec2,
     resize_prev: Vec2,
     fit_media: bool,
@@ -840,6 +842,7 @@ impl Desktop {
             minimized: false,
             closing: false,
             dock_source: None,
+            client: client_window::Client::default(),
             drag_prev: Vec2::ZERO,
             resize_prev: Vec2::ZERO,
         });
@@ -1772,7 +1775,9 @@ impl Desktop {
         let primary = screen == self.ui.primary_screen();
         let work = if primary { self.work_area() } else { screen };
         let wid = self.windows[idx].id;
-        self.windows[idx].fit_media_once(self.design.title_height);
+        let own_frame = self.windows[idx].own_frame();
+        let frame_bar = if own_frame { 0. } else { self.design.title_height };
+        self.windows[idx].fit_media_once(frame_bar);
         self.windows[idx].dock_source = None;
         let now = self.ui.now;
         let base = win_key(wid, 10);
@@ -1836,7 +1841,8 @@ impl Desktop {
             || matches!(app,App::Files(_) | App::Photos(_));
         // Only the primary display has a system bar. Opening the launcher
         // releases keyboard focus but must not move or duplicate the buttons.
-        let (attached, bar_height) = self.design.header(maximized && primary, self.settings.bottom, toolbar);
+        let (attached, bar_height) = if own_frame { (false, 0.) }
+            else { self.design.header(maximized && primary, self.settings.bottom, toolbar) };
         if attached && self.focused == Some(wid) {
             *panel_window = Some(wid);
         }
@@ -1877,15 +1883,17 @@ impl Desktop {
             maximized: max_t >= 0.999,
             grain: (self.design.workspace && self.ui.look.noise).then_some(self.design.window_grain),
         }.paint(&mut self.ui, &self.windows[idx].app, skin);
-        if !attached && cx - tx > 90. && !(matches!(kind,AppKind::Terminal|AppKind::Browser) && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
+        if !own_frame && !attached && cx - tx > 90. && !(matches!(kind,AppKind::Terminal|AppKind::Browser) && self.windows[idx].app.header_tabs(&self.ui,cx-tx).is_some()) {
             let slot = Rect::new(tx, bar.center().y - 10., 20., 20.);
-            if !crate::apps::icon_pack::paint(&mut self.ui,kind,slot,kind.glyph()) {
+            if let Some(art) = &self.windows[idx].icon {
+                crate::apps::icon_pack::custom(&mut self.ui,slot,art.0.clone());
+            } else if !crate::apps::icon_pack::paint(&mut self.ui,kind,slot,kind.glyph()) {
                 self.ui.icon(kind.glyph(),slot,t.ink_muted);
             }
             tx += 29.;
         }
         let tabs = self.windows[idx].app.header_tabs(&self.ui,cx-tx);
-        let tw = if attached || tabs.is_some() { 0. } else {
+        let tw = if own_frame || attached || tabs.is_some() { 0. } else {
             let title = self.ui.locale.window(&self.windows[idx].app, self.settings.language);
             let title_color = t.ink_muted.mix(t.ink, focus);
             let limit = (cx - tx - 10.).max(0.).min(bar.w * 0.4);
@@ -1896,7 +1904,7 @@ impl Desktop {
         };
 
         // Maximized workspace controls live on the panel.
-        if !attached {
+        if !attached && !own_frame {
             let x = if skin.left { bar.x + 10. } else { cx };
             if let Some(action) = window_controls::group(&mut self.ui, self.design.controls, base, &self.skin.window,
                 Rect::new(x, bar.center().y - 15., gap, 30.), skin.dots, maximized) {
@@ -1933,6 +1941,7 @@ impl Desktop {
         let drag_area = if let Some(r)=extra.filter(|r| r.w>0. && self.ui.mouse.x>=r.right()){
             Rect::new(r.right(),bar.y,(cx-r.right()-4.).max(0.),bar.h)
         } else {Rect::new(start, bar.y, (drag_right - start).max(0.0), bar.h)};
+        let drag_area = if own_frame { self.windows[idx].drag_strip(body, self.ui.p.scale) } else { drag_area };
         let resp = self.ui.interact(drag_id, drag_area);
         if resp.pressed {
             self.windows[idx].drag_prev = self.ui.mouse;
@@ -1968,14 +1977,15 @@ impl Desktop {
                 if rr.down {
                     let w = &mut self.windows[idx];
                     let old = w.rect;
+                    let [min_w, min_h, max_w, max_h] = w.size_range(self.ui.p.scale, bar_height, work);
                     if !matches!(n, 7 | 9) {
                         let from_left = matches!(n, 8 | 10 | 12);
-                        w.rect.w = (old.w + if from_left { -rr.drag.x } else { rr.drag.x }).max(360.);
+                        w.rect.w = (old.w + if from_left { -rr.drag.x } else { rr.drag.x }).clamp(min_w, max_w);
                         if from_left { w.rect.x = old.right() - w.rect.w; }
                     }
                     if !matches!(n, 6 | 8) {
                         let from_top = matches!(n, 9..=11);
-                        w.rect.h = (old.h + if from_top { -rr.drag.y } else { rr.drag.y }).max(240.);
+                        w.rect.h = (old.h + if from_top { -rr.drag.y } else { rr.drag.y }).clamp(min_h, max_h);
                         if from_top { w.rect.y = old.bottom() - w.rect.h; }
                     }
                 }
@@ -1996,6 +2006,8 @@ impl Desktop {
             // Background controls can be visible during a focus change, a
             // minimize animation, or a modal layer. Never feed them text.
             let active = focused && self_focus_ok(windows, idx);
+            let settled = if maximized { max_t >= 0.999 } else { max_t <= 0.001 };
+            windows[idx].configure_client(ui, body, active, settled);
             let keys_taken = ui.keys_taken;
             ui.keys_taken |= !active;
             let mut cx = AppCx {

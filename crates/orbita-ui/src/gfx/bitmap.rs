@@ -153,6 +153,12 @@ impl BitmapWallpaper {
         Self::copy_rgb24(width, height, data)
     }
 
+    /// Copy a full-size frame from a window that requested extended input.
+    pub fn from_window_rgb24(width: u64, height: u64, data: &[u8]) -> Option<Self> {
+        if orbita_abi::nr::window_frame_len(width, height)? != data.len() { return None; }
+        Self::copy_rgb24(width, height, data)
+    }
+
     /// Copy a checked browser workspace frame directly to native BGRA storage.
     /// The workspace exchange owns exactly one such immutable surface per reply.
     pub fn from_browser_rgb24(width: u64, height: u64, data: &[u8]) -> Option<Self> {

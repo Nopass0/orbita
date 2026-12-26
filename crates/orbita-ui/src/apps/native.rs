@@ -323,6 +323,27 @@ impl NativeView {
     /// Consume the oldest pending action. At most 32 events are queued per window.
     pub fn take_action(&mut self) -> Option<u64> { self.events.pop_front() }
 
+    /// Do not build a backlog of intermediate positions and sizes while a
+    /// renderer is busy. Keep each press/release pair in its original order.
+    pub(crate) fn queue_input(&mut self, event: orbita_abi::window::FrameInput) -> bool {
+        use orbita_abi::window::FrameInput;
+        if !self.interactive_frame() { return false; }
+        let Some(word) = event.encode() else { return false; };
+        if matches!(event, FrameInput::Move { .. })
+            && let Some(last) = self.events.back_mut()
+            && matches!(FrameInput::decode(*last), Some(FrameInput::Move { .. })) {
+            *last = word;
+            return true;
+        }
+        if matches!(event, FrameInput::Resize { .. }) {
+            self.events.retain(|evt| !matches!(FrameInput::decode(*evt), Some(FrameInput::Resize { .. })));
+        }
+        let limit = if matches!(event, FrameInput::Release { .. }) { 32 } else { 31 };
+        if self.events.len() >= limit { return false; }
+        self.events.push_back(word);
+        true
+    }
+
     pub(super) fn pending(&self) -> bool { !self.events.is_empty() }
 
     pub(super) fn background(&self, theme: &Theme) -> Option<Color> {

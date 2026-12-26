@@ -32,6 +32,7 @@ pub mod keyboard_layout;
 pub mod localization;
 pub mod notification;
 pub mod shell_actions;
+pub mod window;
 
 /// Action words returned by [`nr::VIEW_EVENT`] and [`nr::VIEW_WAIT`].
 /// The low 32 bits are a one-based index. Zero high bits preserve ordinary
@@ -770,6 +771,15 @@ pub mod nr {
     /// Assign a PNG to the caller's own visible view. a1 = bytes, a2 = length,
     /// a3 and a4 reserved. This never changes a package ID or an executable.
     pub const VIEW_ICON: u64 = 188;
+    /// Control the caller's registered SDK window. No target ID or pointers.
+    /// See [crate::window::Command] and [crate::window::ACCEPTED].
+    pub const VIEW_WINDOW: u64 = 189;
+    /// An opted-in interactive owner can present an RGB24 surface at Full HD.
+    /// This is not a grant to submit browser replies or audio buffers.
+    pub const fn window_frame_len(width: u64, height: u64) -> Option<usize> {
+        rgb24_len(width, height, 1920, 1080)
+    }
+
     /// Maximal encoded size of a window icon. Decoded dimensions have their
     /// own limits enforced before the PNG decoder allocates its output.
     pub const VIEW_ICON_MAX: usize = 256 * 1024;

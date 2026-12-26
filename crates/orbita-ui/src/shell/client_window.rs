@@ -1,0 +1,250 @@
+//! Owner-scoped client decoration, size negotiation and pointer captures.
+//! The shell keeps focus, screen placement, clipping, and all resize gestures.
+use super::{App, Desktop, Rect, Window, id2, win_key};
+use crate::{input::MouseButtons, math, ui::Ui};
+use orbita_abi::window::{Command, Decorations, FrameInput, WindowAction};
+
+#[derive(Default)]
+pub(super) struct Client {
+    mode: Decorations,
+    titlebar: [u16; 3],
+    limits: [u16; 4],
+    extended: bool,
+    sent: Option<(u16, u16, bool)>,
+    last: Option<(u16, u16)>,
+    held: bool,
+}
+
+fn resize_grip(edge: u8) -> Option<u64> {
+    Some(match edge {
+        1 => 9,
+        2 => 7,
+        4 => 8,
+        5 => 10,
+        6 => 12,
+        8 => 6,
+        9 => 11,
+        10 => 5,
+        _ => return None,
+    })
+}
+
+fn fit(bounds: Rect, dims: (usize, usize)) -> (Rect, f32) {
+    let (w, h) = (dims.0.max(1) as f32, dims.1.max(1) as f32);
+    let k = (bounds.w / w).min(bounds.h / h);
+    (bounds.center_box(w * k, h * k), k)
+}
+
+impl Window {
+    pub(super) fn own_frame(&self) -> bool {
+        self.client.mode == Decorations::Client && matches!(self.app, App::Native(_))
+    }
+
+    /// Keep all app coordinates local to the image, including its letterbox.
+    pub(super) fn drag_strip(&self, body: Rect, scale: f32) -> Rect {
+        let [height, left, right] = self.client.titlebar;
+        let App::Native(v) = &self.app else {
+            return Rect::default();
+        };
+        let (card, k) = if v.interactive_frame() {
+            let Some(dims) = v.intrinsic_media_size() else {
+                return Rect::default();
+            };
+            fit(body, dims)
+        } else {
+            (body, 1. / scale.max(0.1))
+        };
+        Rect::new(
+            card.x + left as f32 * k,
+            card.y,
+            (card.w - (left as f32 + right as f32) * k).max(0.),
+            (height as f32 * k).min(card.h),
+        )
+    }
+
+    pub(super) fn size_range(&self, scale: f32, bar: f32, work: Rect) -> [f32; 4] {
+        let [w, h, x, y] = self.client.limits;
+        let scale = scale.max(0.1);
+        let limit = |lo: u16, hi: u16, preferred: f32, cap: f32, extra: f32| {
+            let upper = if hi == 0 {
+                cap
+            } else {
+                (hi as f32 / scale + extra).min(cap)
+            }
+            .max(1.);
+            let lower = if lo == 0 {
+                preferred
+            } else {
+                lo as f32 / scale + extra
+            };
+            (lower.max(1.).min(upper), upper)
+        };
+        let (minw, maxw) = limit(w, x, 360., work.w, 0.);
+        let (minh, maxh) = limit(h, y, 240., work.h, bar);
+        [minw, minh, maxw, maxh]
+    }
+
+    pub(super) fn configure_client(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        focused: bool,
+        settled: bool,
+    ) {
+        if !self.client.extended || self.closing || self.minimized {
+            return;
+        }
+        let App::Native(v) = &mut self.app else {
+            return;
+        };
+        let client = &mut self.client;
+        // A maximize animation changes the transform every frame. Send only
+        // the settled surface size, independent of window zoom and opacity.
+        if settled {
+            let px = |n| math::round(n * ui.p.scale).max(1.) as u16;
+            let size = (px(body.w), px(body.h), self.maximized);
+            if client.sent != Some(size)
+                && v.queue_input(FrameInput::Resize {
+                    width: size.0,
+                    height: size.1,
+                    maximized: size.2,
+                })
+            {
+                client.sent = Some(size);
+            }
+        }
+        let Some((w, h)) = v.intrinsic_media_size() else {
+            return;
+        };
+        let (card, _) = fit(body, (w, h));
+        if card.is_empty() {
+            return;
+        }
+        let key = win_key(self.id, 0x7700);
+        let active = focused && ui.popup.is_none();
+        let pos = (
+            ((ui.mouse.x - card.x) * w as f32 / card.w).clamp(0., (w - 1) as f32) as u16,
+            ((ui.mouse.y - card.y) * h as f32 / card.h).clamp(0., (h - 1) as f32) as u16,
+        );
+        if client.held
+            && (!active || ui.active != Some(key) || !ui.input.buttons.has(MouseButtons::LEFT))
+        {
+            // If focus was lost, never reveal an unrelated pointer location.
+            let (x, y) = if active && ui.active == Some(key) {
+                pos
+            } else {
+                client.last.unwrap_or((0, 0))
+            };
+            if v.queue_input(FrameInput::Release { x, y }) {
+                client.held = false;
+                client.last = None;
+            }
+            return;
+        }
+        if !active {
+            client.last = None;
+            return;
+        }
+        let resp = ui.interact(key, card);
+        let (x, y) = pos;
+        if resp.pressed {
+            client.held = v.queue_input(FrameInput::Press { x, y });
+            client.last = Some(pos);
+        } else if (resp.hovered || client.held) && client.last != Some(pos) {
+            if v.queue_input(FrameInput::Move { x, y }) {
+                client.last = Some(pos);
+            }
+        } else if !resp.hovered && !client.held {
+            client.last = None;
+        }
+    }
+}
+
+impl Desktop {
+    /// Dispatch one validated request from a process bridge. A client never
+    /// passes the window ID or owner, and cannot obtain focus through an action.
+    pub fn window_command(&mut self, wid: u64, owner: u32, command: Command) -> bool {
+        if command.encode().is_none() {
+            return false;
+        }
+        let Some(index) = self.windows.iter().position(|w| {
+            w.id == wid && !w.closing && w.owner == Some(owner) && matches!(w.app, App::Native(_))
+        }) else {
+            return false;
+        };
+        let work = self.work_area();
+        let scale = self.ui.p.scale;
+        let w = &mut self.windows[index];
+        match command {
+            Command::Decorations(mode) => {
+                if w.client.mode != mode {
+                    w.client.mode = mode;
+                    w.client.sent = None;
+                }
+            }
+            Command::Titlebar(h, l, r) => w.client.titlebar = [h, l, r],
+            Command::Limits(minw, minh, maxw, maxh) => {
+                w.client.limits = [minw, minh, maxw, maxh];
+                let bar = if w.own_frame() {
+                    0.
+                } else {
+                    self.design.title_height
+                };
+                let [a, b, c, d] = w.size_range(scale, bar, work);
+                w.rect.w = w.rect.w.clamp(a, c);
+                w.rect.h = w.rect.h.clamp(b, d);
+                w.rect.x = w.rect.x.min(work.right() - w.rect.w).max(work.x);
+                w.rect.y = w.rect.y.min(work.bottom() - w.rect.h).max(work.y);
+            }
+            Command::EnableInput => {
+                let App::Native(v) = &w.app else { return false };
+                if !v.interactive_frame() {
+                    return false;
+                }
+                w.client.extended = true;
+                w.client.sent = None;
+            }
+            Command::Action(WindowAction::Minimize) => self.set_minimized(wid, true),
+            Command::Action(WindowAction::Close) => self.close(wid),
+            Command::Action(WindowAction::Maximize) => {
+                if !w.resizable() {
+                    return false;
+                }
+                w.maximized = true;
+            }
+            Command::Action(WindowAction::Restore) => w.maximized = false,
+            Command::Action(WindowAction::ToggleMaximize) => self.toggle_maximize(wid),
+            Command::Action(action) => {
+                if self.focused != Some(wid)
+                    || self.ui.popup.is_some()
+                    || !w.client.held
+                    || !self.ui.input.buttons.has(MouseButtons::LEFT)
+                    || self.ui.active != Some(win_key(wid, 0x7700))
+                    || w.minimized
+                {
+                    return false;
+                }
+                let target = match action {
+                    WindowAction::Move => {
+                        w.drag_prev = self.ui.mouse;
+                        4
+                    }
+                    WindowAction::Resize(edge) if w.resizable() && !w.maximized => {
+                        let Some(grip) = resize_grip(edge) else {
+                            return false;
+                        };
+                        w.resize_prev = self.ui.mouse;
+                        w.fit_media = false;
+                        grip
+                    }
+                    _ => return false,
+                };
+                self.ui.active = Some(id2(win_key(wid, 10), target));
+            }
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests;

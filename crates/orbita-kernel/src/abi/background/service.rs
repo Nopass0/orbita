@@ -12,6 +12,7 @@ pub(super) struct Port {
     pub workspace: bool,
     pub accepts_frame: bool,
     pub accepts_icon: bool,
+    pub extended_input: bool,
     pub icon: Option<WindowIcon>,
     pub update: Option<Update>,
     pub count: u64,
@@ -45,7 +46,7 @@ pub(super) fn reclaim(slot: usize) -> Box<Port> {
 impl Port {
     pub fn new(launch: &Startup) -> Self {
         Self { launch: Arc::new(launch.clone()), labels: Labels::default(), workspace: false, accepts_frame: false,
-            accepts_icon: false, icon: None, update: None, count: 0, files: Default::default(), write: None }
+            accepts_icon: false, extended_input: false, icon: None, update: None, count: 0, files: Default::default(), write: None }
     }
 
     /// All user memory belongs exclusively to this stopped root. No
@@ -116,10 +117,10 @@ impl Port {
                 // Another VIEW_FRAME can arrive within this same AP quantum,
                 // before the BSP has had a chance to collect the first one.
                 if self.workspace && self.update.is_some() { return Some(u64::MAX); }
-                if super::frame_len(self.workspace, r.a3, r.a4)? as u64 != r.a2 {
+                if super::frame_len(self.workspace, self.extended_input, r.a3, r.a4)? as u64 != r.a2 {
                     return Some(u64::MAX);
                 }
-                let image = super::copy_frame(self.workspace, r.a3, r.a4, bytes(r.a1, r.a2)?)?;
+                let image = super::copy_frame(self.workspace, self.extended_input, r.a3, r.a4, bytes(r.a1, r.a2)?)?;
                 self.update = Some(Update::Frame(Arc::new(image)));
                 0
             }

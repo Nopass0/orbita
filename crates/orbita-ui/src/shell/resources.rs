@@ -62,6 +62,7 @@ impl Window {
             }
             _ => None,
         };
+        self.client = Default::default();
         self.app = App::Native(view);
     }
 

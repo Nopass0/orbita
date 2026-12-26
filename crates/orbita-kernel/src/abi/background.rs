@@ -5,6 +5,7 @@ use super::*;
 use alloc::{boxed::Box, collections::VecDeque};
 use alloc::sync::Arc;
 use orbita_ui::gfx::bitmap::BitmapWallpaper;
+use orbita_abi::window::{Command as WindowCommand, FrameInput as PointerInput};
 mod service;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
 use orbita_mm::paging::{UserSpaceLayout, map_private_user_space};
@@ -77,6 +78,9 @@ struct Bridge {
     frame: Option<Arc<BitmapWallpaper>>,
     icon: Option<WindowIcon>,
     icon_set: bool,
+    interactive_frame: bool,
+    extended_input: bool,
+    window_commands: VecDeque<WindowCommand>,
     workspace_name: Option<&'static str>,
     argument: Option<String>,
     workspace: bool,
@@ -283,6 +287,7 @@ impl Job {
         port.workspace = bridge.workspace;
         port.accepts_frame = bridge.accepts_frame();
         port.accepts_icon = bridge.accepts_icon();
+        port.extended_input = bridge.extended_input;
         port.labels = core::mem::take(&mut bridge.labels);
         service::deliver(slot, port);
         // SAFETY: worker ownership excludes this job from all BSP entry
@@ -487,13 +492,16 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
 
 // Only the registered browser may accept a frame in workspace mode. Check
 // sizes before mapping caller memory on both the BSP and worker paths.
-fn frame_len(workspace: bool, width: u64, height: u64) -> Option<usize> {
+fn frame_len(workspace: bool, extended: bool, width: u64, height: u64) -> Option<usize> {
     use orbita_abi::nr;
-    if workspace { nr::browser_frame_len(width, height) } else { nr::frame_len(width, height) }
+    if workspace { nr::browser_frame_len(width, height) }
+    else if extended { nr::window_frame_len(width, height) }
+    else { nr::frame_len(width, height) }
 }
 
-fn copy_frame(workspace: bool, width: u64, height: u64, data: &[u8]) -> Option<BitmapWallpaper> {
+fn copy_frame(workspace: bool, extended: bool, width: u64, height: u64, data: &[u8]) -> Option<BitmapWallpaper> {
     if workspace { BitmapWallpaper::from_browser_rgb24(width, height, data) }
+    else if extended { BitmapWallpaper::from_window_rgb24(width, height, data) }
     else { BitmapWallpaper::from_rgb24(width, height, data) }
 }
 
@@ -533,6 +541,9 @@ impl Bridge {
     fn mount(&mut self, view: NativeView) {
         self.labels = Labels::new(view.label_ids());
         self.media = view.accepts_frame();
+        self.interactive_frame = view.interactive_frame();
+        self.extended_input = false;
+        self.window_commands.clear();
         self.frame = None;
         self.view = Some(view);
         if self.inbox.closed() {
@@ -546,7 +557,13 @@ impl Bridge {
 
     fn take_event(&mut self, now: u64) -> Option<u64> {
         let event = self.inbox.take(now)?;
-        self.clicked = event != 0 && event != u64::MAX;
+        // Hover and configure events are not user activations. In particular,
+        // a resize must not allow opening another app or modifying the clipboard.
+        self.clicked = if self.extended_input {
+            matches!(PointerInput::decode(event), Some(PointerInput::Press { .. }))
+        } else {
+            event != 0 && event != u64::MAX
+        };
         Some(event)
     }
 }
@@ -594,6 +611,21 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             crate::drivers::pcm_clear(b.owner);
             0
         }
+        // Processed on the BSP, after reclaiming any same-quantum VIEW_SHOW
+        // from an AP. Only this job's own bridge can carry these requests.
+        nr::VIEW_WINDOW if !b.workspace && !b.inbox.closed()
+            && (b.view.is_some() || b.window.is_some()) && b.window_commands.len() < 24 => {
+            let Some(command) = WindowCommand::decode([r.a1, r.a2, r.a3, r.a4]) else {
+                return u64::MAX;
+            };
+            if command == WindowCommand::EnableInput {
+                if !b.interactive_frame || b.extended_input { return u64::MAX; }
+                b.extended_input = true;
+                b.clicked = false;
+            }
+            b.window_commands.push_back(command);
+            orbita_abi::window::ACCEPTED
+        }
         nr::VIEW_ICON if b.accepts_icon() && nr::view_icon_valid(r.a2, r.a3, r.a4)
             && user_range_ok(r.a1, r.a2) => {
             // SAFETY: validated stopped owner, no user pointer survives parsing.
@@ -602,10 +634,10 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             if b.stage_icon(icon) { 0 } else { u64::MAX }
         }
         nr::VIEW_FRAME if b.accepts_frame()
-            && frame_len(b.workspace, r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
+            && frame_len(b.workspace, b.extended_input, r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
             // SAFETY: copy checked caller data to private storage before returning.
             let bytes = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
-            let Some(pixels) = copy_frame(b.workspace, r.a3, r.a4, bytes) else { return u64::MAX };
+            let Some(pixels) = copy_frame(b.workspace, b.extended_input, r.a3, r.a4, bytes) else { return u64::MAX };
             if b.stage_frame(Arc::new(pixels)) { 0 } else { u64::MAX }
         }
         nr::NOTICE_POST if !b.inbox.closed() => {
@@ -827,6 +859,19 @@ pub(crate) fn sync_windows(
             window.publish(update, fs);
             updated = true;
         }
+        if window.owner != Some(b.owner) {
+            b.inbox.poll(false, || None);
+            continue;
+        }
+        if !b.window_commands.is_empty() {
+            for command in b.window_commands.drain(..) {
+                dirty |= desktop.window_command(id, b.owner, command);
+            }
+        }
+        let Some(window) = desktop.windows.iter_mut().find(|w| w.id == id && !w.closing) else {
+            b.inbox.poll(false, || None);
+            continue;
+        };
         let App::Native(view) = &mut window.app else {
             continue;
         };

@@ -1,0 +1,117 @@
+use super::*;
+use crate::{Vec2, apps::native::NativeView, gfx::bitmap::BitmapWallpaper, system::DemoSystem};
+use alloc::{sync::Arc, vec, vec::Vec};
+
+fn window() -> (Desktop, u64) {
+    let mut d = Desktop::new(DemoSystem::boxed());
+    d.frame(&crate::FrameInput {
+        width: 1280,
+        height: 800,
+        scale: 1.,
+        ..Default::default()
+    });
+    let wid = d.open_native_view("elf", true);
+    let w = d.windows.last_mut().unwrap();
+    w.owner = Some(142);
+    let mut p = Vec::from(*b"OV02\x02");
+    for s in [
+        "Demo",
+        r#"<video id="media">"#,
+        ":root { padding: 0px; gap: 0px; } #media { height: 140px; object-fit: contain; }",
+    ] {
+        p.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        p.extend_from_slice(s.as_bytes());
+    }
+    p.push(0);
+    let mut v = NativeView::parse(&p).unwrap();
+    let px = BitmapWallpaper::from_window_rgb24(320, 200, &vec![10; 320 * 200 * 3]).unwrap();
+    assert!(v.present_frame(Arc::new(px)));
+    w.app = App::Native(v);
+    (d, wid)
+}
+
+fn event(d: &mut Desktop) -> Option<FrameInput> {
+    let App::Native(v) = &mut d.windows[0].app else {
+        panic!()
+    };
+    v.take_action().and_then(FrameInput::decode)
+}
+
+#[test]
+fn only_the_owner_can_replace_or_hide_the_system_bar() {
+    let (mut d, id) = window();
+    let opt_in = Command::Decorations(Decorations::Client);
+    assert!(!d.window_command(id, 143, opt_in));
+    assert!(!d.window_command(id + 1, 142, opt_in));
+    assert!(!d.windows[0].own_frame());
+    assert!(d.window_command(id, 142, opt_in));
+    assert!(d.windows[0].own_frame());
+    assert!(d.window_command(id, 142, Command::Titlebar(20, 30, 60)));
+    let bar = d.windows[0].drag_strip(Rect::new(0., 0., 640., 480.), 1.);
+    assert_eq!(bar, Rect::new(60., 40., 460., 40.));
+    assert!(d.window_command(id, 142, Command::Decorations(Decorations::System)));
+    assert!(!d.windows[0].own_frame());
+    assert!(d.window_command(id, 142, Command::Action(WindowAction::Close)));
+    assert!(!d.window_command(id, 142, opt_in));
+}
+
+#[test]
+fn size_hints_respect_the_work_area_and_only_settled_sizes_are_sent() {
+    let (mut d, id) = window();
+    assert!(d.window_command(id, 142, Command::Limits(320, 200, 640, 380)));
+    assert!(!d.window_command(id, 142, Command::Limits(720, 200, 640, 380)));
+    let r = Rect::new(0., 0., 300., 400.);
+    assert_eq!(
+        d.windows[0].size_range(1., 20., r),
+        [300., 220., 300., 400.]
+    );
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    d.windows[0].configure_client(&mut d.ui, r, false, false);
+    assert_eq!(event(&mut d), None);
+    d.windows[0].configure_client(&mut d.ui, r, false, true);
+    assert!(d.window_command(id, 142, Command::Action(WindowAction::Maximize)));
+    let area = Rect::new(10., 10., 1240., 720.);
+    for _ in 0..4 {
+        d.windows[0].configure_client(&mut d.ui, area, false, true);
+    }
+    assert_eq!(
+        event(&mut d),
+        Some(FrameInput::Resize {
+            width: 1240,
+            height: 720,
+            maximized: true
+        })
+    );
+    assert_eq!(event(&mut d), None);
+    assert!(d.window_command(id, 142, Command::Action(WindowAction::Restore)));
+    assert!(!d.windows[0].maximized);
+}
+
+#[test]
+fn moving_a_window_needs_a_live_press_and_returns_the_release() {
+    let (mut d, id) = window();
+    let move_window = Command::Action(WindowAction::Move);
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    assert!(!d.window_command(id, 142, move_window));
+    let area = Rect::new(100., 50., 640., 480.);
+    // Exercise the client without the previous desktop frame’s icon hit layers.
+    d.ui = Ui::new();
+    d.ui.begin(&crate::FrameInput {
+        width: 1280,
+        height: 800,
+        scale: 1.,
+        time: 1.,
+        mouse: Some(Vec2::new(180., 130.)),
+        buttons: MouseButtons(MouseButtons::LEFT),
+        ..Default::default()
+    });
+    d.windows[0].configure_client(&mut d.ui, area, true, false);
+    assert_eq!(event(&mut d), Some(FrameInput::Press { x: 40, y: 20 }));
+    assert!(d.window_command(id, 142, move_window));
+    assert!(!d.window_command(id, 142, move_window));
+    d.ui.mouse = Vec2::new(1100., 600.);
+    d.windows[0].configure_client(&mut d.ui, area, false, false);
+    assert_eq!(event(&mut d), Some(FrameInput::Release { x: 40, y: 20 }));
+    assert_eq!(event(&mut d), None);
+    d.ui.end();
+}
