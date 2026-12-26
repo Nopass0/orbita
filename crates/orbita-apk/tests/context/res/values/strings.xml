@@ -1,0 +1,4 @@
+<resources>
+    <string name="title">App profile</string>
+    <string name="package_name">Package %1$s</string>
+</resources>

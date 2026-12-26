@@ -18,9 +18,13 @@ fn index(part: &[u8]) -> usize {
 }
 
 fn block() -> (usize, &'static [u8]) {
-    let footer = layout().central - 24;
-    let start = footer + 16 - Input(&LINKS[footer..]).size64().unwrap();
-    let mut pairs = Input(&LINKS[start + 8..footer]);
+    envelope(LINKS, layout())
+}
+
+fn envelope(bytes: &[u8], zip: Layout) -> (usize, &[u8]) {
+    let footer = zip.central - 24;
+    let start = footer + 16 - Input(&bytes[footer..]).size64().unwrap();
+    let mut pairs = Input(&bytes[start + 8..footer]);
     let length = pairs.size64().unwrap();
     let mut first = Input(pairs.take(length).unwrap());
     assert_eq!(first.u32(), Ok(V2));
@@ -32,11 +36,7 @@ fn android_apksig_certificate_and_all_three_content_sections() {
     let Signature::V2(cert) = verify(LINKS, layout()) else {
         panic!()
     };
-    let mut hex = alloc::string::String::new();
-    for byte in cert {
-        use core::fmt::Write;
-        write!(hex, "{byte:02x}").unwrap();
-    }
+    let hex = fingerprint(cert);
     // Independently extracted with Google's ApkVerifier and X509Certificate.getEncoded().
     assert_eq!(
         hex,
@@ -139,4 +139,56 @@ fn signed_v3_protection_claim_requires_a_v3_block() {
     assert_eq!(attributes(&attr, false), Err(Invalid));
     assert_eq!(attributes(&[attr, attr].concat(), true), Err(Invalid));
     assert_eq!(attributes(&attr[..11], true), Err(Invalid));
+}
+
+fn fingerprint(cert: [u8; 32]) -> alloc::string::String {
+    let mut hex = alloc::string::String::new();
+    for byte in cert {
+        use core::fmt::Write;
+        write!(hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+#[test]
+fn android_apksig_ecdsa_p256_der_and_content_are_bound_to_the_same_file() {
+    let bytes = include_bytes!("../../tests/transit/Transit-EC.apk").as_slice();
+    let zip = Archive::open_with_layout(bytes).unwrap().1;
+    let Signature::V2(signer) = verify(bytes, zip) else {
+        panic!()
+    };
+    // Certificate independently obtained from Android ApkVerifier.
+    assert_eq!(
+        fingerprint(signer),
+        "0376e466c493eba214aeec95088e865232db11b662f44d52fc924adebce65504"
+    );
+    let pkg = crate::Package::inspect(bytes.to_vec()).unwrap();
+    assert_eq!(pkg.installable(), Ok(()));
+    assert!(!pkg.launch().unwrap().views().is_empty());
+
+    let (_, raw) = envelope(bytes, zip);
+    let mut signer = Input(Input(raw).single().unwrap());
+    let signed = signer.field().unwrap();
+    let mut record = Input(signer.single().unwrap());
+    assert_eq!(record.u32(), Ok(ECDSA_SHA256));
+    let sig = record.field().unwrap();
+    let key = signer.field().unwrap();
+    assert_eq!(
+        verify_p256(key, signed, &sig[..sig.len() - 1]),
+        Err(Invalid)
+    );
+    assert_eq!(verify_p256(key, signed, &[]), Err(Invalid));
+    let at = |part: &[u8]| part.as_ptr() as usize - bytes.as_ptr() as usize;
+    for offset in [
+        10,
+        zip.central + 12,
+        zip.eocd + 20,
+        at(sig),
+        at(sig) + sig.len() - 1,
+        at(key) + key.len() - 1,
+    ] {
+        let mut other = bytes.to_vec();
+        other[offset] ^= 1;
+        assert_eq!(verify(&other, zip), Invalid);
+    }
 }

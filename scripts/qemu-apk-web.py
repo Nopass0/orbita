@@ -444,6 +444,8 @@ if __name__ == "__main__":
     parser.add_argument("--library", action="store_true",
                         help="enter package review from the Downloads library")
     examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--ecdsa", action="store_true",
+                          help="install the Transit fixture signed with ECDSA P-256")
     examples.add_argument("--links", action="store_true",
                           help="approve ACTION_VIEW in Links, download the pinned MIT release "
                                "from a local fixture server, install and run it offline")
@@ -458,6 +460,8 @@ if __name__ == "__main__":
     options = release["parse"](parser)
     if options.link_frames and (not options.links or options.arm):
         parser.error("--link-frames requires --links and the x86-64 phone")
+    if options.ecdsa:
+        fixture = fixture.with_name("Transit-EC.apk")
     if options.multidex:
         if not options.jot:
             parser.error("--multidex requires --jot")
@@ -480,5 +484,7 @@ if __name__ == "__main__":
         options.home_icon |= options.alias
         options.reboot |= options.jot or options.home_icon
         run(options, alias if options.alias else (jot if options.jot else fixture))
+        if options.ecdsa:
+            print("ARM64_APK_ECDSA_PASS" if options.arm else "X86_64_APK_ECDSA_PASS")
         if options.multidex:
             print("ARM64_APK_MULTIDEX_PASS" if options.arm else "X86_64_APK_MULTIDEX_PASS")

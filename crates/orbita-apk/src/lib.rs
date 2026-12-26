@@ -397,7 +397,8 @@ impl Info {
             remaining -= bytes.len();
             files.push(bytes);
         }
-        let program = dex::Program::parse(&files, class, &self.activities)?;
+        let mut program = dex::Program::parse(&files, class, &self.activities)?;
+        program.package_name.clone_from(&self.id);
         if program.web_load
             && !self
                 .permissions

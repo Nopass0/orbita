@@ -77,9 +77,9 @@ impl Activity {
     }
 }
 
-// Up to 128 fields, two strings per view and a title. Leave 64 extra
+// One entry per field, two strings per view and a title. Leave 64 extra
 // entries for transient formatted strings held in active registers/arrays.
-pub(super) const SLOTS: usize = 128 + 2 * NODES + 1 + 64;
+pub(super) const SLOTS: usize = crate::dex::MAX_FIELDS + 2 * NODES + 1 + 64;
 
 impl State {
     /// Called between events only. Keep all strings reachable from a field,
@@ -184,6 +184,7 @@ impl Value {
             Self::Number(i) => Cow::Owned(i.to_string()),
             Self::Empty => Cow::Borrowed(""),
             Self::Platform(text) => Cow::Borrowed(text),
+            Self::PackageName => Cow::Borrowed(&p.package_name),
             Self::Input(i) => Cow::Borrowed(state.inputs.get(usize::from(i)).ok_or(Bad)?.as_ref()),
             _ => return Err(Bad),
         })

@@ -190,6 +190,7 @@ impl Program {
             persistent: false,
             web_load: false,
             web_alert: None,
+            package_name: String::new(),
             strings: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),

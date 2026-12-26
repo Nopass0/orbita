@@ -785,3 +785,20 @@ fn android_checked_listener_reentry_is_suppressed_and_failed_changes_roll_back()
     assert_eq!(app.click(3), Err(Error::Budget));
     assert_eq!(app.views(), before);
 }
+
+#[test]
+fn app_context_reads_its_signed_package_identity_and_localized_resources() {
+    let data = include_bytes!("../tests/context/Context.apk");
+    for (language, title, text) in [
+        ("ru", "Профиль приложения", "Пакет dev.orbita.context"),
+        ("en", "App profile", "Package dev.orbita.context"),
+    ] {
+        let apk = Package::inspect(data.to_vec())
+            .unwrap()
+            .with_language(language);
+        assert_eq!(apk.installable(), Ok(()));
+        let activity = apk.launch().unwrap();
+        assert_eq!(activity.title(), title);
+        assert_eq!(activity.views()[0].text, text);
+    }
+}

@@ -21,6 +21,8 @@ pub(crate) fn supported_version(bytes: &[u8]) -> bool {
 use super::{Error, Result};
 use alloc::{string::String, vec::Vec};
 
+pub(super) const MAX_FIELDS: usize = 256;
+const RESOURCES: &str = "Landroid/content/res/Resources;";
 const CONTEXT: &str = "Landroid/content/Context;";
 const LIST_ACTIVITY: &str = "Landroid/app/ListActivity;";
 const AUTO: &str = "Landroid/widget/AutoCompleteTextView;";
@@ -171,6 +173,10 @@ pub(super) enum Call {
     Format,
     Integer,
     ApplicationContext,
+    GetPackageName,
+    GetResources,
+    ResourceString,
+    ResourceFormat,
     Resolver,
     SecureSetting,
     GetService,
@@ -326,6 +332,7 @@ pub(crate) fn callback_name(name: &str) -> bool {
 
 pub(super) struct Program {
     pub strings: Vec<String>,
+    pub package_name: String,
     pub resources: crate::resources::Resources,
     pub fields: Vec<Field>,
     pub methods: Vec<Option<Method>>,
@@ -451,6 +458,21 @@ impl Target {
             {
                 (Format, false)
             }
+            (_, "getPackageName", "()Ljava/lang/String;")
+                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT) =>
+            {
+                (GetPackageName, false)
+            }
+            (_, "getResources", "()Landroid/content/res/Resources;")
+                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT) =>
+            {
+                (GetResources, false)
+            }
+            (RESOURCES, "getString", "(I)Ljava/lang/String;")
+            | (RESOURCES, "getText", "(I)Ljava/lang/CharSequence;") => (ResourceString, false),
+            (RESOURCES, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;") => {
+                (ResourceFormat, false)
+            }
             (_, "getApplicationContext", "()Landroid/content/Context;")
                 if own || matches!(owner, ACTIVITY | CONTEXT) =>
             {
@@ -523,7 +545,8 @@ impl Target {
             }
             (_, "setTitle", "(I)V") if own || owner == ACTIVITY => (TitleResource, false),
             (_, "getString", "(I)Ljava/lang/String;")
-                if own || owner == ACTIVITY || owner == "Landroid/content/Context;" =>
+            | (_, "getText", "(I)Ljava/lang/CharSequence;")
+                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT) =>
             {
                 (GetString, false)
             }
@@ -640,6 +663,10 @@ impl Target {
                     | Integer
                     | Format
                     | ApplicationContext
+                    | GetPackageName
+                    | GetResources
+                    | ResourceString
+                    | ResourceFormat
                     | Resolver
                     | SecureSetting
                     | GetService

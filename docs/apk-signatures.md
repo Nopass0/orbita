@@ -43,7 +43,8 @@ flowchart TD
    блок v2 и одного подписанта с одним сертификатом и одной парой
    «подпись — хеш». В сборке 69e профиль включает сертификаты X.509 v3
    с ключами RSA 2048–4096 бит и SHA-256 для PKCS#1 v1.5 и PSS.
-   Следующая версия добавляет X.509 v1 и SHA-512. Это по-прежнему
+   С версии 69f поддержаны X.509 v1 и SHA-512. Для ECDSA с P-256
+   и SHA-256 (`0x0201`) используется RustCrypto `p256`. Это по-прежнему
    схема **APK v2**, независимо от версии сертификата.
    WebPKI читает сертификат. Его открытый ключ должен в точности
    совпасть с объявленным в блоке. RustCrypto проверяет подпись
@@ -120,6 +121,19 @@ python3 -B scripts/build-android-example.py --tools /path/to/android-tools \
   --links --legacy-cert --out target/Links-x509-v1.apk
 ```
 
+[Подписанный вариант Transit](../crates/orbita-apk/tests/transit/Transit-EC.apk)
+собран с одноразовым ключом P-256. Тест сверяет отпечаток сертификата
+с Android ApkVerifier и отклоняет изменённый DER, другой открытый ключ
+и повреждения трёх подписанных участков. После пересборки отпечаток
+будет другим.
+
+```sh
+python3 -B scripts/build-android-example.py --tools /path/to/android-tools \
+  --transit --ecdsa --out target/Transit-EC.apk
+python3 -B scripts/qemu-apk-web.py --ecdsa --out target/proof-ecdsa \
+  --efi /path/to/phone/EFI/BOOT/BOOTX64.EFI
+```
+
 Для следующих оригинальных APK статический проверяющий модуль Orbita
 на хосте получил те же SHA-256 сертификатов, что Android ApkVerifier.
 Это проверка подписи. Код перечисленных приложений на хосте не запускался.
@@ -131,6 +145,7 @@ python3 -B scripts/build-android-example.py --tools /path/to/android-tools \
 | [App Updater 1.8](https://github.com/amirkhorasani08/app-updater/releases/tag/v1.8) | `908b37882581e821f01ae344f92847b122e12b4d17eef967cbd8e2ab18cbd75a` |
 | [Tiny Music Player 1.3](https://github.com/martinmimigames/tiny-music-player/releases/tag/v1.3) | `e7de6a6e56d431b54d6e7452a3c9b69f4f0d89115685b1e46c73dfb251c38806` |
 | [Little File Explorer 4.18](https://github.com/martinmimigames/little-file-explorer/releases/tag/v4.18) | `e7de6a6e56d431b54d6e7452a3c9b69f4f0d89115685b1e46c73dfb251c38806` |
+| [Tiny Calc 1.1](https://github.com/chik175/tiny-calc/releases/tag/v1.1) · ECDSA P-256 | `1086a2ac3966736d02e60ec78b1f271e796cd4ffa3dbafcebe4731f743ee3408` |
 
 ## Проверка в виртуальном телефоне
 

@@ -1,0 +1,4 @@
+<resources>
+    <string name="title">Профиль приложения</string>
+    <string name="package_name">Пакет %1$s</string>
+</resources>

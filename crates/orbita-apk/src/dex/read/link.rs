@@ -8,7 +8,7 @@ pub(crate) const SECTIONS: [(usize, usize, usize); 6] = [
     (56, 4, 2048),
     (64, 4, 512),
     (72, 12, 512),
-    (80, 8, 128),
+    (80, 8, MAX_FIELDS),
     (88, 8, 512),
     (96, 32, classes::MAX_CLASSES),
 ];

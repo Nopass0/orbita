@@ -255,6 +255,8 @@ enum Value {
     WebSettings(usize),
     WebClient,
     JsResult,
+    Resources,
+    PackageName,
     Class(usize),
     Intent(u8),
     Uri(u8),
@@ -308,7 +310,8 @@ impl Value {
                 | (Self::Object(_), Field::View)
                 | (Self::Store(_), Field::Preferences)
                 | (
-                    Self::Platform(_)
+                    Self::PackageName
+                        | Self::Platform(_)
                         | Self::Number(_)
                         | Self::String(_)
                         | Self::Resource(_)
@@ -1175,6 +1178,10 @@ impl State {
                         Call::FilledArray
                         | Call::Format
                         | Call::ApplicationContext
+                        | Call::GetPackageName
+                        | Call::GetResources
+                        | Call::ResourceString
+                        | Call::ResourceFormat
                         | Call::Resolver
                         | Call::SecureSetting
                         | Call::GetService

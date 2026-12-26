@@ -144,6 +144,11 @@ impl State {
             }
             (Integer, [Value::Int(i)]) => Value::Integer(*i),
             (ApplicationContext, [This]) => This,
+            (GetPackageName, [This]) if !p.package_name.is_empty() => Value::PackageName,
+            (GetResources, [This]) => Value::Resources,
+            (ResourceString, [Value::Resources, Value::Int(id)]) => {
+                Value::Resource(p.resources.reference(*id as u32)?)
+            }
             (Resolver, [This]) => Value::Resolver,
             (SecureSetting, [Value::Resolver, key]) => {
                 let key = key.string_ref(p, self)?;
@@ -216,7 +221,8 @@ impl State {
                 self.toast = Some(message);
                 return Ok(None);
             }
-            (Format, [This, Value::Int(id), Value::Array(slot)]) => {
+            (Format, [This, Value::Int(id), Value::Array(slot)])
+            | (ResourceFormat, [Value::Resources, Value::Int(id), Value::Array(slot)]) => {
                 let raw = p.resources.text(p.resources.reference(*id as u32)?)?;
                 b.charge(raw.len())?;
                 let values = b.arrays.get(usize::from(*slot)).ok_or(Bad)?;

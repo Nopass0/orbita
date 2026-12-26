@@ -41,6 +41,7 @@ flowchart TD
 | `View.OnDragListener` и чтение переданного файла | Выдаёт доступ к выбранному файлу после подтверждения | [Inspector](apk-drop.md). Отмена оставляет данные без изменений. |
 | `ACTION_SEND`, `EXTRA_TEXT`, `ClipboardManager` | Однократно передаёт текст, показывает результат DEX, запрашивает отдельное подтверждение для буфера | Оригинальный [CopyText](apk-share.md) на телефоне 69f. Проверена ручная отправка из карточки установленного APK. |
 | `WebView`, `WebSettings`, `WebChromeClient.onJsAlert` | Запрашивает согласие, отделяет профиль страницы от браузера и возвращает уведомление в DEX | [QRMan и Open Web](apk-webview.md) на 69g. В первом проверена отмена подключения к внешнему сайту, во втором локальная страница с JS и сообщением Activity. |
+| `Context.getPackageName`, `getResources`, `Resources.getText` и `getString` | Берёт ID из манифеста текущего пакета и применяет выбранный язык | [Context](../crates/orbita-apk/tests/context/ContextActivity.java) проверен в русском и английском профилях хостового теста. |
 
 ## Очередь работ
 

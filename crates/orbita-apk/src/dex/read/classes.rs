@@ -161,7 +161,7 @@ pub(super) fn read(
         .map(|n| format!("L{};", n.replace('.', "/")))
         .collect();
     let mut fields = Vec::new();
-    for at in d.section(80, 8, 128)? {
+    for at in d.section(80, 8, MAX_FIELDS)? {
         let owner = d.u16(at)?;
         let ty = class(d.u16(at + 2)?)?;
         let name = string(d.word(at + 4)?)?;

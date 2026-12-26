@@ -1,6 +1,6 @@
 //! Read Android's APK Signature Scheme v2 envelope. Only package framing
 //! lives here. WebPKI reads the certificate and RustCrypto verifies RSA
-//! and SHA-256. The signed content uses the Android v2 chunk format:
+//! or ECDSA as well as the content hashes. The signed content uses the Android v2 chunk format:
 //! <https://source.android.com/docs/security/features/apksigning/v2>
 //!
 //! A matching self-signed certificate is an identity for updates, never
@@ -38,6 +38,7 @@ const RSA_PSS_SHA256: u32 = 0x0101;
 const RSA_PSS_SHA512: u32 = 0x0102;
 const RSA_PKCS1_SHA256: u32 = 0x0103;
 const RSA_PKCS1_SHA512: u32 = 0x0104;
+const ECDSA_SHA256: u32 = 0x0201;
 const CHUNK: usize = 1024 * 1024;
 const MAX_PAIRS: usize = 64;
 const MAX_SIGNER: usize = 128 * 1024;
@@ -164,7 +165,7 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
     let wanted = digest.field()?;
     digest.end()?;
     let hash_len = match scheme {
-        RSA_PSS_SHA256 | RSA_PKCS1_SHA256 => 32,
+        RSA_PSS_SHA256 | RSA_PKCS1_SHA256 | ECDSA_SHA256 => 32,
         RSA_PSS_SHA512 | RSA_PKCS1_SHA512 => 64,
         _ => return Err(Unsupported),
     };
@@ -188,6 +189,46 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
     if cert_key.as_ref() != spki {
         return Err(Invalid);
     }
+    if scheme == ECDSA_SHA256 {
+        verify_p256(spki, signed, sig)?;
+    } else {
+        verify_rsa(scheme, spki, signed, sig)?;
+    }
+    attributes(attrs, v3)?;
+    let matches = match scheme {
+        RSA_PSS_SHA256 | RSA_PKCS1_SHA256 | ECDSA_SHA256 => {
+            &content::<Sha256>(bytes, zip, start)?[..] == wanted
+        }
+        RSA_PSS_SHA512 | RSA_PKCS1_SHA512 => &content::<Sha512>(bytes, zip, start)?[..] == wanted,
+        _ => return Err(Unsupported),
+    };
+    if !matches {
+        return Err(Invalid);
+    }
+    Ok(Sha256::digest(leaf).into())
+}
+
+// Android's 0x0201 algorithm is DER-encoded ECDSA over SHA-256.
+// RustCrypto decodes and validates SPKI, curve, point and DER signature.
+fn verify_p256(spki: &[u8], signed: &[u8], sig: &[u8]) -> Result<()> {
+    use p256::{
+        NistP256, ecdsa,
+        elliptic_curve::ALGORITHM_OID,
+        pkcs8::{AssociatedOid, SubjectPublicKeyInfoRef},
+    };
+    let info = SubjectPublicKeyInfoRef::try_from(spki).map_err(|_| Invalid)?;
+    info.algorithm
+        .assert_algorithm_oid(ALGORITHM_OID)
+        .map_err(|_| Invalid)?;
+    if info.algorithm.parameters_oid().map_err(|_| Invalid)? != NistP256::OID {
+        return Err(Unsupported);
+    }
+    let key = ecdsa::VerifyingKey::from_public_key_der(spki).map_err(|_| Invalid)?;
+    let proof = ecdsa::Signature::from_der(sig).map_err(|_| Invalid)?;
+    key.verify(signed, &proof).map_err(|_| Invalid)
+}
+
+fn verify_rsa(scheme: u32, spki: &[u8], signed: &[u8], sig: &[u8]) -> Result<()> {
     let key = RsaPublicKey::from_public_key_der(spki).map_err(|_| Invalid)?;
     if !(2048..=4096).contains(&key.n().bits()) {
         return Err(Unsupported);
@@ -222,16 +263,7 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
         }
         _ => return Err(Unsupported),
     }
-    attributes(attrs, v3)?;
-    let matches = match scheme {
-        RSA_PSS_SHA256 | RSA_PKCS1_SHA256 => &content::<Sha256>(bytes, zip, start)?[..] == wanted,
-        RSA_PSS_SHA512 | RSA_PKCS1_SHA512 => &content::<Sha512>(bytes, zip, start)?[..] == wanted,
-        _ => return Err(Unsupported),
-    };
-    if !matches {
-        return Err(Invalid);
-    }
-    Ok(Sha256::digest(leaf).into())
+    Ok(())
 }
 
 fn attributes(raw: &[u8], v3: bool) -> Result<()> {

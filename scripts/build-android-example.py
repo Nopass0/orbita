@@ -31,6 +31,7 @@ EXAMPLES = {
     "split": ("Split", "SplitActivity"),
     "reader": ("Reader", "ReaderActivity"),
     "links": ("Links", "LinksActivity"),
+    "context": ("Context", "ContextActivity"),
     "web": ("Web", "WebActivity"),
     "echo": ("Echo", "EchoActivity"),
     "inspector": ("Inspector", "InspectorActivity"),
@@ -39,7 +40,7 @@ EXAMPLES = {
 
 
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
-          update=None, legacy_cert=False):
+          update=None, legacy_cert=False, ecdsa=False):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
     if verify_only:
         run(*signer)
@@ -114,8 +115,9 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             run("openssl", "pkcs12", "-export", "-inkey", private, "-in", cert,
                 "-name", "counter", "-out", keys, "-passout", "pass:temporary-counter")
         else:
+            algorithm = ("EC", "-groupname", "secp256r1") if ecdsa else ("RSA", "-keysize", "2048")
             run("keytool", "-genkeypair", "-storetype", "PKCS12", "-alias", "counter",
-                "-keystore", keys, "-keyalg", "RSA", "-keysize", "2048", "-validity", "3650",
+                "-keystore", keys, "-keyalg", *algorithm, "-validity", "3650",
                 "-dname", f"CN=Orbita {EXAMPLES[example][0]} Example", "-storepass", "temporary-counter")
         run(*signer, keys, app)
         run(tools / "aapt2", "dump", "badging", output)
@@ -163,6 +165,8 @@ if __name__ == "__main__":
                          help="compile a bill splitter using StringBuilder and integer parsing")
     samples.add_argument("--inspector", action="store_const", dest="example", const="inspector",
                          help="compile a file prefix inspector using ContentResolver streams")
+    samples.add_argument("--context", action="store_const", dest="example", const="context",
+                         help="compile the localized Resources and package identity example")
     samples.add_argument("--web", action="store_const", dest="example", const="web",
                          help="compile a WebView with an app-local alert callback")
     samples.add_argument("--echo", action="store_const", dest="example", const="echo",
@@ -177,14 +181,17 @@ if __name__ == "__main__":
     parser.add_argument("--multidex", action="store_true",
                         help="put the second Activity or static helper in classes2.dex")
     parser.add_argument("--out", type=Path)
-    parser.add_argument("--legacy-cert", action="store_true",
+    certificates = parser.add_mutually_exclusive_group()
+    certificates.add_argument("--ecdsa", action="store_true",
+                              help="sign the example with a temporary NIST P-256 key")
+    certificates.add_argument("--legacy-cert", action="store_true",
                         help="use OpenSSL req -x509v1 to create a disposable RSA-4096 certificate")
     parser.add_argument("--update", type=Path,
                         help="with --jot sign a second APK as version 2 using the same test certificate")
     parser.add_argument("--verify-only", action="store_true", help="verify an existing --out APK")
     args = parser.parse_args()
-    if args.legacy_cert and args.verify_only:
-        parser.error("--legacy-cert creates a fresh certificate and requires a build")
+    if (args.legacy_cert or args.ecdsa) and args.verify_only:
+        parser.error("--legacy-cert and --ecdsa require a fresh build")
     if args.alias and args.example != "counter":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in {"jot", "basket"}:
@@ -205,4 +212,4 @@ if __name__ == "__main__":
             parser.error("choose a separate fresh --update file")
         args.update.parent.mkdir(parents=True, exist_ok=True)
     build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex,
-          args.alias, args.update.resolve() if args.update else None, args.legacy_cert)
+          args.alias, args.update.resolve() if args.update else None, args.legacy_cert, args.ecdsa)
