@@ -20,9 +20,11 @@ impl Panel {
         &mut self,
         viewport: Option<orbita_apk::Viewport>,
         battery: Option<orbita_apk::Battery>,
+        network: Option<orbita_apk::Network>,
     ) {
         self.package.set_viewport(viewport);
         self.package.set_battery(battery);
+        self.package.set_network(network);
     }
 
     pub(super) fn new(package: Package) -> Self {

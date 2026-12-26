@@ -41,6 +41,7 @@ EXAMPLES = {
     "profile": ("Profile", "ProfileActivity"),
     "viewport": ("Viewport", "ViewportActivity"),
     "charge": ("Charge", "ChargeActivity"),
+    "route": ("Route", "RouteActivity"),
     "fetch": ("Fetch", "FetchActivity"),
     "details": ("Details", "DetailsActivity"),
     "envelope": ("Envelope", "EnvelopeActivity"),
@@ -213,6 +214,8 @@ if __name__ == "__main__":
                          help="select one APK and request a separate native installer review")
     samples.add_argument("--folders", action="store_const", dest="example", const="folders",
                          help="compile a DocumentsContract folder shortcut")
+    samples.add_argument("--route", action="store_const", dest="example", const="route",
+                         help="compile an Android ConnectivityManager route status sample")
     samples.add_argument("--versions", action="store_const", dest="example", const="versions",
                          help="compile a named package lookup and NameNotFoundException example")
     samples.add_argument("--catalog", action="store_const", dest="example", const="catalog",

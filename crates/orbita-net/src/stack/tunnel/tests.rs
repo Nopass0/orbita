@@ -92,6 +92,34 @@ fn pair() -> (NetworkStack, NetworkStack) {
 }
 
 #[test]
+fn default_transport_excludes_unconfigured_links_and_unavailable_full_tunnels() {
+    let mut direct = stack(1);
+    assert_eq!(direct.default_transport(), Some(InterfaceKind::Ethernet));
+    direct.interfaces[1].gateway = None;
+    assert_eq!(direct.default_transport(), None);
+    direct.interfaces[1].ipv6_global = Some(("2001:db8::3".parse().unwrap(), 64));
+    direct.interfaces[1].ipv6_router = Some("fe80::1".parse().unwrap());
+    direct.interfaces[1].ipv6_router_lifetime = 15;
+    assert_eq!(direct.default_transport(), Some(InterfaceKind::Ethernet));
+    direct.interfaces[1].up = false;
+    assert_eq!(direct.default_transport(), None);
+
+    let mut joining = stack(1);
+    joining.vpn_connect(config(1, ALL), UTC).unwrap();
+    assert_eq!(joining.default_transport(), None);
+    let (mut full, split) = pair();
+    assert_eq!(full.default_transport(), Some(InterfaceKind::Tunnel));
+    assert_eq!(split.default_transport(), Some(InterfaceKind::Ethernet));
+    full.interfaces[1].up = false;
+    assert_eq!(full.default_transport(), None);
+    full.interfaces[1].up = true;
+    full.suspend_tunnel();
+    assert_eq!(full.default_transport(), None);
+    assert!(full.vpn_disconnect());
+    assert_eq!(full.default_transport(), Some(InterfaceKind::Ethernet));
+}
+
+#[test]
 fn profile_has_one_peer_no_hooks_and_no_cleartext_dns_fallback() {
     let base = profile(1, ALL);
     for (source, error) in [

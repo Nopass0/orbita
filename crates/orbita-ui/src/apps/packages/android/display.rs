@@ -33,11 +33,15 @@ impl Android {
             Page::Review { package, .. } => {
                 package.set_viewport(viewport);
                 package.set_battery(battery);
+                package.set_network(cx.sys.android_network());
             }
-            Page::TextShare(panel) => panel.set_environment(viewport, battery),
+            Page::TextShare(panel) => {
+                panel.set_environment(viewport, battery, cx.sys.android_network())
+            }
             Page::Running { activity, .. } => {
                 activity.set_viewport(viewport);
                 activity.set_battery(battery);
+                activity.set_network(cx.sys.android_network());
             }
             _ => {}
         }

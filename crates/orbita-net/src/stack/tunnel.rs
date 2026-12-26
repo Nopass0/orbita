@@ -161,6 +161,34 @@ impl NetworkStack {
         self.vpn.as_ref().map(|c| c.state)
     }
 
+    /// Active default transport, without cloning any profile or resolver
+    /// details. This is a route observation, never a connectivity probe.
+    /// A whole-IPv4 tunnel waiting for a peer remains unavailable rather
+    /// than advertising a fallback that routing policy does not allow.
+    pub fn default_transport(&self) -> Option<InterfaceKind> {
+        if let Some(client) = &self.vpn
+            && client.plan.full_ipv4()
+        {
+            return (client.state == State::Connected
+                && self.interfaces.iter().any(|i| {
+                    i.kind == InterfaceKind::Ethernet && i.up && i.address != Ipv4Address::ZERO
+                }))
+            .then_some(InterfaceKind::Tunnel);
+        }
+        self.interfaces
+            .iter()
+            .any(|i| {
+                i.kind == InterfaceKind::Ethernet
+                    && i.up
+                    && ((i.address != Ipv4Address::ZERO
+                        && i.gateway.is_some_and(|gw| gw != Ipv4Address::ZERO))
+                        || (i.ipv6_global.is_some()
+                            && i.ipv6_router.is_some()
+                            && i.ipv6_router_lifetime != 0))
+            })
+            .then_some(InterfaceKind::Ethernet)
+    }
+
     /// Non-secret connection information for the current user.
     pub fn vpn_status(&self) -> Option<Status> {
         let c = self.vpn.as_ref()?;

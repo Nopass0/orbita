@@ -37,6 +37,8 @@ mod layout;
 mod list;
 mod listeners;
 mod meter;
+pub(crate) mod network;
+pub use network::Network;
 #[cfg(test)]
 mod picker_tests;
 mod platform;
@@ -372,6 +374,11 @@ enum Value {
     DownloadClass,
     DownloadManager,
     DownloadRequest,
+    ConnectivityClass,
+    ConnectivityManager,
+    Network(Network),
+    NetworkInfo(Network),
+    Capabilities(Network),
     BatteryClass,
     BatteryManager,
     BatteryFilter(u8),
@@ -1173,6 +1180,12 @@ impl State {
                     }
                 }
                 Op::NewDownload(dst) => frame.put(dst, budget.download.allocate()?),
+                Op::ConnectivityClass(dst) => frame.put(dst, Value::ConnectivityClass),
+                Op::ConnectivityCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::ConnectivityManager) {
+                        return Err(Bad);
+                    }
+                }
                 Op::BatteryClass(dst) => frame.put(dst, Value::BatteryClass),
                 Op::BatteryCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::BatteryManager) {
@@ -1459,6 +1472,10 @@ impl State {
                         }
                         Call::Download(op) => {
                             frame.result = self.download_call(p, op, params, budget)?;
+                            None
+                        }
+                        Call::Network(op) => {
+                            frame.result = Some(network::query(p, op, params)?);
                             None
                         }
                         Call::Power(op) => {

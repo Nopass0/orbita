@@ -206,6 +206,8 @@ impl Program {
             device: Default::default(),
             viewport: None,
             battery: None,
+            network: None,
+            network_access: false,
             legacy_power: false,
             arrays: Vec::new(),
             entry: usize::MAX,

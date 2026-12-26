@@ -358,6 +358,9 @@ pub trait SystemPort {
     fn ethernet(&self) -> Option<EthernetInfo> { None }
     /// Low-cost link indicator. No address formatting on each status update.
     fn wired_link(&self) -> bool { self.ethernet().is_some_and(|i| i.up) }
+    /// Redacted default transport for Android apps with ACCESS_NETWORK_STATE.
+    /// Never expose addresses, profile identities or network controller access.
+    fn android_network(&self) -> Option<orbita_apk::Network> { None }
     /// Secure WebSocket with a native document origin and a list of subprotocols.
     /// Never fall back to a raw TCP stream when no secure adapter exists.
     fn wss_open(&mut self, _url: &str, _document: &str, _client: HttpClient,

@@ -16,6 +16,8 @@ pub(crate) use intents::{Navigation, UriPart, bundle::BundleOp};
 mod keys;
 mod listeners;
 pub(crate) use keys::KeyOp;
+mod network;
+pub(crate) use network::NetworkOp;
 mod power;
 pub(crate) use power::PowerOp;
 mod preferences;
@@ -187,6 +189,7 @@ pub(super) enum Call {
     Catalog(CatalogOp),
     Display(DisplayOp),
     Power(PowerOp),
+    Network(NetworkOp),
     Download(DownloadOp),
     Key(KeyOp),
     Initializer,
@@ -309,6 +312,8 @@ pub(super) enum Op {
     DownloadClass(u8),
     DownloadCast(u8),
     NewDownload(u8),
+    ConnectivityClass(u8),
+    ConnectivityCast(u8),
     BatteryClass(u8),
     BatteryCast(u8),
     NewFilter(u8),
@@ -414,6 +419,8 @@ pub(super) struct Program {
     pub device: crate::DeviceProfile,
     pub viewport: Option<crate::Viewport>,
     pub battery: Option<crate::Battery>,
+    pub network_access: bool,
+    pub network: Option<crate::Network>,
     pub legacy_power: bool,
     pub listeners: alloc::collections::BTreeMap<usize, Listener>,
     pub strings: Vec<String>,
@@ -486,6 +493,9 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = network::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = power::resolve(owner, own, name, p) {

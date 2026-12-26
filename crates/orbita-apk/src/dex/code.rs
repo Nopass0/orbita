@@ -85,6 +85,8 @@ impl Compiler<'_> {
                     let target = usize::from(take()?);
                     if self.types.get(target).copied() == Some(power::MANAGER) {
                         Op::BatteryClass(a()?)
+                    } else if self.types.get(target).copied() == Some(network::MANAGER) {
+                        Op::ConnectivityClass(a()?)
                     } else if self.types.get(target).copied() == Some(download::MANAGER) {
                         Op::DownloadClass(a()?)
                     } else {
@@ -101,6 +103,8 @@ impl Compiler<'_> {
                         Op::ClipboardCast(a()?)
                     } else if target == power::MANAGER {
                         Op::BatteryCast(a()?)
+                    } else if target == network::MANAGER {
+                        Op::ConnectivityCast(a()?)
                     } else if target == download::MANAGER {
                         Op::DownloadCast(a()?)
                     } else if target == catalog::INFO {

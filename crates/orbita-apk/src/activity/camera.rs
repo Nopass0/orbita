@@ -170,6 +170,11 @@ impl State {
         {
             return self.intent_extras(*receiver, b).map(Some);
         }
+        if let (Check, [Value::This, name]) = (op, args)
+            && name.string_ref(p, self)? == network::PERMISSION
+        {
+            return Ok(Some(Value::Int(if p.network_access { 0 } else { -1 })));
+        }
         if self.intent.incoming_text || self.web.confirming.is_some() {
             return Err(Bad);
         }

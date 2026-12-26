@@ -23,8 +23,8 @@ mod xml;
 pub use activity::{
     APK_MIME, Activity, Battery, BatteryStatus, CameraRequest, CameraThumbnail, Download,
     ExternalIntent, Foreground, KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap,
-    MediaRequest, Preferences, TextInput, Toast, View, Viewport, VisiblePackage, WebRequest,
-    Widget,
+    MediaRequest, Network, Preferences, TextInput, Toast, View, Viewport, VisiblePackage,
+    WebRequest, Widget,
 };
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
@@ -448,6 +448,10 @@ impl Info {
             .permissions
             .iter()
             .any(|p| p == "android.permission.REQUEST_INSTALL_PACKAGES");
+        program.network_access = self
+            .permissions
+            .iter()
+            .any(|p| p == activity::network::PERMISSION);
         program.camera_declared = self
             .permissions
             .iter()

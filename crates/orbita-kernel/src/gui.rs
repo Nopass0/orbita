@@ -893,6 +893,17 @@ impl SystemPort for KernelPort {
         net.interfaces.iter().any(|i| i.kind == orbita_net::InterfaceKind::Ethernet && i.up)
     }
 
+    fn android_network(&self) -> Option<orbita_apk::Network> {
+        // SAFETY: GUI owns the network stack for this frame. Only a
+        // copy of the active transport kind will leave this function.
+        let net = unsafe { &*self.k.net };
+        match net.default_transport()? {
+            orbita_net::InterfaceKind::Ethernet => Some(orbita_apk::Network::Ethernet),
+            orbita_net::InterfaceKind::Tunnel => Some(orbita_apk::Network::Vpn),
+            orbita_net::InterfaceKind::Loopback => None,
+        }
+    }
+
     fn vpn(&mut self, _: orbita_ui::system::vpn::Access)
         -> Option<&mut dyn orbita_ui::system::vpn::Service> {
         Some(self)

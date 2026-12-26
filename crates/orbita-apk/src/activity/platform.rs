@@ -166,6 +166,7 @@ impl State {
                 b.charge(key.len())?;
                 match key.as_ref() {
                     "clipboard" => Value::Clipboard,
+                    "connectivity" => Value::ConnectivityManager,
                     "batterymanager" => Value::BatteryManager,
                     "download" => Value::DownloadManager,
                     _ => return Err(Error::Framework),

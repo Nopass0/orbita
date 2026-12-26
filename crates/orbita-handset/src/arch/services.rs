@@ -126,6 +126,13 @@ impl SystemPort for Services {
             .and_then(Link::iface)
             .is_some_and(|i| i.up)
     }
+    fn android_network(&self) -> Option<orbita_apk::Network> {
+        match self.net.as_ref()?.stack.default_transport()? {
+            orbita_net::InterfaceKind::Ethernet => Some(orbita_apk::Network::Ethernet),
+            orbita_net::InterfaceKind::Tunnel => Some(orbita_apk::Network::Vpn),
+            orbita_net::InterfaceKind::Loopback => None,
+        }
+    }
     fn http_resource_slots(&self) -> usize {
         self.net.as_ref().map_or(1, |link| {
             link.stack.fetch_resource_slots()

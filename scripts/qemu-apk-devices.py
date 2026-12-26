@@ -131,12 +131,28 @@ def exercise(phone, site, read, expect, key, line, station):
         envelope(phone, initial)
     elif site.endpoint == "/tint.apk":
         palette(phone, initial)
+    elif site.endpoint == "/route.apk":
+        row = pin["buttons"](initial)[0]
+        tap(phone, 240, row, 2)
+        phone.frame("ethernet", lambda f: route_text(f, True))
     else:
         change_theme(phone, initial)
     require(read(site.installed) == read(web["source"]) == site.body, "fixture changed")
     require(site.requests == [site.endpoint], "unexpected network activity")
     android["check_log"](phone)
     print("X86_64_APK_DEVICES_PASS " + site.endpoint, flush=True)
+
+
+def route_text(frame, online):
+    # The single row is "Offline" or "Default route: Ethernet". Check
+    # visibility at the left and independently look for the longer suffix.
+    rows = pin["buttons"](frame)
+    if len(rows) != 1:
+        return False
+    y = rows[0]
+    visible = android["contrast"](frame, (42, y - 80, 119, y - 30), 62)
+    suffix = android["contrast"](frame, (145, y - 80, 280, y - 30), 62)
+    return visible > 70 and (suffix > 60 if online else suffix < 10)
 
 
 def modem(station, stream):
@@ -177,11 +193,30 @@ def run(args):
                      lambda path, data: check(path.removeprefix("/home/user/"), data),
                      key, line, station)
 
+        def offline(qmp, out, root, verifier):
+            phone = android["Phone"](qmp, out, root)
+            disk = android["Disk"](root, verifier, source=web["source"], example=fixture, saved=installed)
+            disk.expect(True)
+            android["review"](phone, True)
+            tap(phone, 340, 944, 3)
+            frame = phone.frame("offline", lambda f: route_text(f, False))
+            online = gui_fixture.gui["read_ppm"](out / "ethernet.ppm")[2]
+            row = pin["buttons"](frame)[0]
+            require(fraction(frame, online, (43, row - 80, 315, row - 30), 30) > .009,
+                    "offline label did not change")
+            tap(phone, 240, row, 3)
+            phone.frame("still-offline", lambda f: route_text(f, False))
+            disk.expect(True)
+            require(site.requests == [site.endpoint], "unexpected request from offline guest")
+            android["check_log"](phone)
+            print("APK_NETWORK_OFFLINE_REBOOT_PASS", flush=True)
+
         host = threading.Thread(target=site.serve_forever, daemon=True)
         host.start()
         try:
             gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
-                            devices=devices, pass_fds=fds)
+                            devices=devices, pass_fds=fds,
+                            reboot=offline if name == "route" else None, offline_reboot=name == "route")
         finally:
             site.shutdown()
             host.join(timeout=3)
@@ -194,6 +229,8 @@ if __name__ == "__main__":
     parser = gui_fixture.arguments(__doc__)
     mode = parser.add_mutually_exclusive_group()
     parser.set_defaults(example="viewport")
+    mode.add_argument("--route", action="store_const", dest="example", const="route",
+                      help="check ACCESS_NETWORK_STATE on Ethernet and after an offline reboot")
     mode.add_argument("--battery", action="store_const", dest="example", const="charge",
                       help="test BatteryManager instead of configuration")
     mode.add_argument("--envelope", action="store_const", dest="example", const="envelope",
