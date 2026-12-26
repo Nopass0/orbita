@@ -1,4 +1,5 @@
-//! Linux x86-64 syscall convention translated to Orbita at each user stop.
+//! Linux x86-64 execution. Local calls may return directly from the kernel.
+//! Remaining user stops carry registers for the process-specific operations.
 use crate::{
     image::Image,
     memory::{Memory, PAGE, Result, up},
@@ -98,6 +99,7 @@ struct Machine<'a> {
     brk_max: u64,
     brk: u64,
     start: Instant,
+    clock_origin: Option<u64>,
     expires: Option<Instant>,
     slice_deadline: Option<Instant>,
     scheduler_parked: bool,
@@ -139,6 +141,10 @@ impl<'a> Machine<'a> {
             brk_max: 0,
             brk: 0,
             start: Instant::now(),
+            #[cfg(target_os = "orbita")]
+            clock_origin: Some(orbita_sdk::sys::time::now_ms()),
+            #[cfg(not(target_os = "orbita"))]
+            clock_origin: None,
             expires: None,
             slice_deadline: None,
             scheduler_parked: false,
@@ -599,9 +605,20 @@ impl<'a> Machine<'a> {
                     self.rotate(regs, false)?;
                     continue;
                 }
-                // SAFETY: only user-selected trusted programs, mapped into our
-                // private sparse area. The caller approves the binary and loader.
-                match unsafe { context::enter(regs) } {
+                // Recompute labels after every process or TLS switch. Traced
+                // and counted runs need to observe every individual call.
+                let local = self.clock_origin
+                    .filter(|_| !self.trace && self.metrics.is_none())
+                    .and_then(|start| context::Linux::new(self.family.pid(), self.tid, start));
+                // SAFETY: only approved programs in our private sparse area.
+                // No Rust borrows of guest buffers remain live across entry.
+                let reason = unsafe {
+                    match local {
+                        Some(labels) => context::enter_linux(regs, labels),
+                        None => context::enter(regs),
+                    }
+                };
+                match reason {
                     Some(Stop::Timer) => {
                         if let Some(stats) = &mut self.metrics {
                             stats.timers += 1;

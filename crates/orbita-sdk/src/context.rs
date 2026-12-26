@@ -1,6 +1,7 @@
 //! Run another user ABI in the calling process. Native code executes at
 //! CPL3 with the caller's privileges, under Orbita's normal timer.
 use crate::abi::{call, nr};
+pub use orbita_abi::context::linux::Linux;
 pub use orbita_abi::context::{
     COMMIT, FIXED_BASE, FIXED_END, HIGH, LOW, MAP_BASE, MAP_CHUNK, PARKED_SPACES, PROTECT, RELEASE,
     Registers,
@@ -23,14 +24,33 @@ pub enum Stop {
 /// It shares all of the process's memory and can invalidate live Rust data.
 /// Use only trusted binaries. A CPU fault kills the enclosing process.
 pub unsafe fn enter(regs: &mut Registers) -> Option<Stop> {
+    // SAFETY: the caller accepts responsibility for the shared mappings.
+    unsafe { request(regs, (0, 0)) }
+}
+
+/// Resume Linux x86-64 code and allow local OS operations to return directly
+/// in ring 3. Other operations and timer boundaries stop as in [enter].
+/// Older kernels refuse the extra fields before running any instruction,
+/// in which case the same context can be entered in the original mode.
+///
+/// # Safety
+/// All requirements of [enter] apply. The selected context must also use
+/// the Linux syscall convention and its writable output pointers must not
+/// alias any live Rust references.
+pub unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<Stop> {
+    // SAFETY: same context and mappings in both modes.
+    unsafe { request(regs, labels.words()).or_else(|| enter(regs)) }
+}
+
+unsafe fn request(regs: &mut Registers, words: (u64, u64)) -> Option<Stop> {
     use orbita_abi::context;
     for _ in 0..2 {
         match call(
             nr::CONTEXT_RUN,
             regs as *mut _ as u64,
             size_of::<Registers>() as u64,
-            0,
-            0,
+            words.0,
+            words.1,
         ) {
             context::SYSCALL => return Some(Stop::Syscall),
             context::TIMER => return Some(Stop::Timer),

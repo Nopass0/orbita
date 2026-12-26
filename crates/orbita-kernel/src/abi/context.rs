@@ -1,6 +1,8 @@
 //! A user-mode runtime can run a second instruction stream inside its own
 //! address space. Only the BSP trampoline may own a return frame. Every stop
-//! returns to the runtime before the guest can issue an Orbita ABI operation.
+//! prevents the user context from calling the Orbita ABI directly.
+//! Explicit Linux contexts may complete bounded local calls before a stop.
+mod local;
 use super::{CloneFrames, RING3_EXEC, mapped_user_buffer};
 use core::{
     ptr,
@@ -22,15 +24,18 @@ struct Return {
     caller: ResumeFrame,
     output: u64,
     fs_base: u64,
+    local: Option<orbita_abi::context::linux::Linux>,
+    remaining: u16,
 }
 
 static RETURN: Mutex<Option<Return>> = Mutex::new(None);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 pub(super) fn run(req: SyscallReq) -> u64 {
+    let local = orbita_abi::context::linux::Linux::decode(req.a3, req.a4);
     if !RING3_EXEC.load(Ordering::Relaxed)
         || req.a2 != size_of::<Registers>() as u64
-        || req.a3 | req.a4 != 0
+        || (req.a3 | req.a4 != 0 && local.is_none())
         || !mapped_user_buffer(req.a1, req.a2)
     {
         return 0;
@@ -83,6 +88,10 @@ pub(super) fn run(req: SyscallReq) -> u64 {
         caller,
         output: req.a1,
         fs_base,
+        local,
+        // Force a normal stop periodically for cooperative deadlines even
+        // on machines where a timer is not available during this quantum.
+        remaining: 256,
     });
     ACTIVE.store(true, Ordering::Relaxed);
     unsafe { msr::write(IA32_FS_BASE, regs.fs_base) };
@@ -106,6 +115,9 @@ fn take() -> Option<(Return, u64)> {
 
 /// Intercept the stop before the scheduler or syscall table sees guest state.
 pub(crate) fn stop(reason: u64) -> bool {
+    if reason == orbita_abi::context::SYSCALL && local::reply() {
+        return true;
+    }
     let Some((mut saved, fs_base)) = take() else {
         return false;
     };

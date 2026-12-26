@@ -3,6 +3,8 @@
 //! the registers to the runtime before interpreting the guest's syscall ABI.
 //! Both user contexts have the same privileges and share an address space.
 
+pub mod linux;
+
 /// The user context issued SYSCALL. RCX and R11 follow the x86-64 ABI.
 pub const SYSCALL: u64 = 1;
 /// A quantum elapsed. Resume with all registers intact.
