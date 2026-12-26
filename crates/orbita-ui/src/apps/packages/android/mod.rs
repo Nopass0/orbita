@@ -100,6 +100,7 @@ pub(super) struct Android {
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
     link: Option<links::Prompt>,
+    approved_download: Option<ConfirmedDownload>,
     web_prompt: Option<links::Prompt>,
     web: Option<web::Surface>,
 }
@@ -194,6 +195,7 @@ impl Android {
         self.receiver = None;
         self.offer = None;
         self.link = None;
+        self.approved_download = None;
         self.web_prompt = None;
         self.page = page;
         self.entered = None;
@@ -613,6 +615,11 @@ impl Android {
                     self.request_link(cx, &raw);
                     Ok(())
                 }
+                orbita_apk::ExternalIntent::Download(raw) => {
+                    self.archive = None;
+                    self.request_destination(cx, &raw, true);
+                    Ok(())
+                }
                 orbita_apk::ExternalIntent::ReviewArchive => self.handoff_archive(cx),
             };
         }
@@ -807,6 +814,8 @@ impl Android {
     }
 
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
+        // A confirmation belongs to this frame's foreground dispatch only.
+        self.approved_download = None;
         let design = cx.ui.views.packages;
         let area = body.inset(design.inset);
         let title = Rect { h: 42., ..area };

@@ -165,6 +165,7 @@ impl State {
                 match key.as_ref() {
                     "clipboard" => Value::Clipboard,
                     "batterymanager" => Value::BatteryManager,
+                    "download" => Value::DownloadManager,
                     _ => return Err(Error::Framework),
                 }
             }

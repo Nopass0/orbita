@@ -198,3 +198,79 @@ fn only_a_save_persists_bytes_and_the_private_list_never_leaks() {
     assert!(tab.files.empty());
     assert!(tab.save_file(0, &mut sys).is_none());
 }
+
+#[test]
+fn apk_download_handoff_only_enters_a_fresh_public_downloads_page() {
+    let mut sys = system();
+    let raw = "https://example.org/Example.apk?release=1";
+    let accepted = || Address::parse(raw).unwrap();
+    let mut tab = Tab::new(None, &mut sys);
+    assert!(!tab.enqueue_apk(accepted(), &mut sys));
+    tab.navigate(Panel::Downloads.address(), &mut sys);
+    for raw in [
+        "http://example.org/a.apk",
+        "https://example.org/a.zip",
+        "https://example.org/search?pkg=a.apk",
+        "https://example.org/.apk",
+    ] {
+        assert!(!tab.enqueue_apk(Address::parse(raw).unwrap(), &mut sys));
+    }
+    tab.private = true;
+    assert!(!tab.enqueue_apk(accepted(), &mut sys));
+    tab.private = false;
+    tab.session.hidden = true;
+    assert!(!tab.enqueue_apk(accepted(), &mut sys));
+    tab.session.hidden = false;
+    tab.files.next = u64::MAX;
+    assert!(!tab.enqueue_apk(accepted(), &mut sys));
+    tab.files.next = 0;
+    assert_eq!(sys.ticket, 0);
+    assert!(tab.enqueue_apk(accepted(), &mut sys));
+    assert!(!tab.enqueue_apk(accepted(), &mut sys));
+    assert_eq!(sys.ticket, 1);
+    assert_eq!(tab.files.jobs[0].url, raw);
+    assert!(tab.files.cancel(1, &mut sys));
+    assert_eq!(sys.cancelled, [1]);
+    assert!(tab.save_file(0, &mut sys).is_none());
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn apk_download_requires_secure_final_url_valid_archive_and_separate_save() {
+    let mut sys = system();
+    let mut tab = Tab::new(Some(Panel::Downloads.address()), &mut sys);
+    let raw = "https://example.org/Example.apk";
+    let final_url = "https://cdn.example.org/release";
+    let mime = "application/octet-stream";
+    let bytes = include_bytes!("../../../../../../orbita-apk/tests/fetch/Fetch.apk");
+    let file = job(raw);
+    for bad in [
+        response("http://cdn.example.org/release", 200, mime, bytes),
+        response("file:///release", 200, mime, bytes),
+        response(final_url, 206, mime, bytes),
+        response(final_url, 200, mime, &bytes[..bytes.len() - 1]),
+        response(final_url, 200, mime, b"PK\x03\x04invalid"),
+        response(final_url, 200, "text/html", bytes),
+        response(final_url, 403, mime, bytes),
+    ] {
+        assert!(file.finish(bad, MAX_READY).is_err());
+    }
+    for ty in [mime, "application/vnd.android.package-archive"] {
+        assert!(matches!(
+            file.finish(response(final_url, 200, ty, bytes), MAX_READY),
+            Ok(State::Ready { ext: "apk", .. })
+        ));
+    }
+    let state = file
+        .finish(response(final_url, 200, mime, bytes), MAX_READY)
+        .unwrap();
+    tab.files.jobs.push(Job { state, ..file });
+    assert!(tab.downloads.is_empty());
+    let expected = "/home/user/Загрузки/Orbita-1.apk";
+    assert!(sys.read_file(expected).is_err());
+    let path = tab.save_file(0, &mut sys).unwrap().unwrap();
+    assert_eq!(path, expected);
+    assert_eq!(sys.read_file(&path).unwrap(), *bytes);
+    assert!(sys.inner.android_catalog().unwrap().is_empty());
+    assert!(tab.files.empty());
+}

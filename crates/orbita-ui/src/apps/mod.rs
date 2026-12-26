@@ -303,6 +303,8 @@ pub enum Request {
     Open(AppKind, Option<String>),
     /// Toggle the audio row selected in this visible library window.
     PlayRecording(u64, String),
+    /// Consume an approved Android download in the foreground window and activity generation.
+    AndroidDownload(u64, u64),
     /// Open a validated path from the file worker.
     OpenImage(String),
     /// Only complete the move corresponding to the original request.

@@ -107,6 +107,7 @@ impl Packages {
     /// Revoke an outstanding consent dialog before hiding the user session.
     pub(crate) fn revoke_drop(&mut self) {
         self.android.revoke_console_input();
+        self.android.approved_download = None;
         self.android.revoke_archive();
         self.android.revoke_camera();
         self.android.picker = None;

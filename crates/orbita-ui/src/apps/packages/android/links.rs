@@ -1,4 +1,4 @@
-//! An ACTION_VIEW from DEX is a request to the user, never to the network.
+//! ACTION_VIEW and DownloadManager from DEX are requests to the user.
 //! Display only canonical web addresses, and submit the very same string to
 //! the normal browser after a separate tap on the trusted sheet.
 use super::*;
@@ -7,6 +7,7 @@ use orbita_web::Address;
 pub(super) struct Prompt {
     destination: Address,
     embedded: Option<(bool, bool)>,
+    download: bool,
     opened: Option<f64>,
     offset: f32,
     layout: Option<Layout>,
@@ -44,6 +45,7 @@ impl Layout {
         package: &str,
         url: &Address,
         embedded: Option<(bool, bool)>,
+        download: bool,
     ) -> Self {
         let lang = cx.settings.language;
         let mut height = 0.;
@@ -88,7 +90,12 @@ impl Layout {
                 gap,
             );
         }
-        let (note, ink) = if embedded.is_some() && url.secure() {
+        let (note, ink) = if download {
+            (lang.text(
+                "Сайт может перенаправить на другой сервер HTTPS. Сохранение и установку APK нужно подтвердить отдельно.",
+                "The site may redirect to another HTTPS server. Saving and installing the APK each need your confirmation.",
+            ), Ink::Secondary)
+        } else if embedded.is_some() && url.secure() {
             (lang.text("Разрешение только для этого сайта и только до закрытия. Файлы, загрузки и история браузера недоступны.",
                        "Allow this site only until the view closes. No file access, downloads or browser history."), Ink::Secondary)
         } else if url.secure() {
@@ -133,13 +140,33 @@ fn transition(elapsed: f64, duration: f32, animations: bool) -> f32 {
     1. - remaining * remaining * remaining
 }
 
+impl Packages {
+    pub(crate) fn take_android_download(
+        &mut self,
+        sys: &dyn SystemPort,
+        sequence: u64,
+    ) -> Option<ConfirmedDownload> {
+        let app = &mut self.android;
+        let grant = app.approved_download.take()?;
+        if app.sequence != sequence || !matches!(app.page, Page::Running { .. }) {
+            return None;
+        }
+        app.receiver.as_ref()?.current_id(sys)?;
+        Some(grant)
+    }
+}
+
 impl Android {
     pub(super) fn request_link(&mut self, cx: &mut AppCx, raw: &str) {
+        self.request_destination(cx, raw, false);
+    }
+
+    pub(super) fn request_destination(&mut self, cx: &mut AppCx, raw: &str, download: bool) {
         if !cx.focused || self.link.is_some() || self.offer.is_some() {
             return;
         }
         let lang = cx.settings.language;
-        let address = destination(raw);
+        let address = destination(raw).filter(|url| !download || url.secure());
         let reason = if self
             .receiver
             .as_ref()
@@ -154,12 +181,18 @@ impl Android {
             self.link = Some(Prompt {
                 destination,
                 embedded: None,
+                download,
                 opened: None,
                 offset: 0.,
                 layout: None,
             });
             self.link_transition(cx);
             return;
+        } else if download {
+            lang.text(
+                "Нужна ссылка на APK по HTTPS.",
+                "Enter a direct HTTPS link to an APK.",
+            )
         } else {
             lang.text(
                 "Нужна полная ссылка HTTP или HTTPS без логина, пароля и фрагмента.",
@@ -213,7 +246,11 @@ impl Android {
         match prompt.render(cx, body, package, self.sequence) {
             Some(allow) => {
                 self.link_transition(cx);
-                if allow {
+                if allow && prompt.download {
+                    self.approved_download = Some(ConfirmedDownload(prompt.destination));
+                    cx.requests
+                        .push(Request::AndroidDownload(cx.wid, self.sequence));
+                } else if allow {
                     cx.requests.push(Request::Open(
                         AppKind::Browser,
                         Some(prompt.destination.into_string()),
@@ -230,6 +267,7 @@ impl Prompt {
         Some(Self {
             destination: destination(&request.url)?,
             embedded: Some((request.javascript, request.dom_storage)),
+            download: false,
             opened: None,
             offset: 0.,
             layout: None,
@@ -274,6 +312,7 @@ impl Prompt {
                 package,
                 &self.destination,
                 self.embedded,
+                self.download,
             ));
             self.offset = 0.;
         }
@@ -304,12 +343,18 @@ impl Prompt {
                 Paint::Solid(t.accent.fade(0.14)),
             );
             cx.ui.icon(
-                Icon::IGlobe,
+                if self.download {
+                    Icon::IDownload
+                } else {
+                    Icon::IGlobe
+                },
                 emblem.inset(style.control * 0.24),
                 t.accent_text,
             );
             let heading = heading.split_left(gap).1;
-            let title = if self.embedded.is_some() {
+            let title = if self.download {
+                lang.text("Загрузить APK?", "Download APK?")
+            } else if self.embedded.is_some() {
                 lang.text("Открыть в приложении?", "Open inside the app?")
             } else if heading.w < 200. {
                 lang.text("Открыть ссылку?", "Open link?")
@@ -363,6 +408,11 @@ impl Prompt {
         } else {
             buttons.w.max(1.)
         };
+        let confirm = if self.download {
+            lang.text("Скачать", "Download")
+        } else {
+            lang.text("Открыть", "Open")
+        };
         let mut action = None;
         let mut x = buttons.x;
         // Use the installed packages layout. No HTML action may skip consent.
@@ -373,15 +423,11 @@ impl Prompt {
                     lang.text("Отмена", "Cancel"),
                     ButtonKind::Neutral,
                 ),
-                2 if ready => (
-                    "android-link-open",
-                    lang.text("Открыть", "Open"),
-                    ButtonKind::Primary,
-                ),
+                2 if ready => ("android-link-open", confirm, ButtonKind::Primary),
                 2 if room => (
                     "android-link-wait",
                     if end {
-                        lang.text("Открыть", "Open")
+                        confirm
                     } else {
                         lang.text("Прокрутите", "Scroll down")
                     },

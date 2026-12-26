@@ -203,7 +203,7 @@ impl Program {
             screens: BTreeMap::new(),
             xml_clicks: BTreeMap::new(),
             persistent: false,
-            web_load: false,
+            requires_internet: false,
             camera_declared: false,
             web_alert: None,
             package_name: package.into(),
@@ -572,7 +572,12 @@ impl<'a> Tables<'a> {
             return Err(Error::Framework);
         }
         out.web_alert = out.web_alert.or(chrome.alert.map(|i| method_base + i));
-        out.web_load |= targets.iter().any(|t| t.call == Call::Web(WebCall::Load));
+        out.requires_internet |= targets.iter().any(|t| {
+            matches!(
+                t.call,
+                Call::Web(WebCall::Load) | Call::Download(DownloadOp::Enqueue)
+            )
+        });
         let screens = screens
             .into_iter()
             .map(|(id, mut h)| {

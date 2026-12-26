@@ -1313,6 +1313,18 @@ impl Desktop {
         let reqs = core::mem::take(&mut self.requests);
         for r in reqs {
             match r {
+                Request::AndroidDownload(window, generation) => {
+                    if !self.sign_in_active() && !self.center_open
+                        && let Some(i) = self.focused_index()
+                        && win_key(self.windows[i].id, 0) == window
+                        && let App::Packages(app) = &mut self.windows[i].app
+                        && let Some(grant) = app.take_android_download(self.sys.as_ref(), generation)
+                        && let Some(browser) = crate::apps::browser::BrowserApp::android_download(
+                            grant, self.sys.as_mut(), &self.settings, self.phone.is_some())
+                    {
+                        self.attach(AppKind::Browser, App::Browser(browser), None);
+                    }
+                }
                 Request::PlayRecording(viewer, path) => self.play_recording(viewer, &path),
                 Request::Open(AppKind::Video, Some(path)) => {
                     let order = self.focused

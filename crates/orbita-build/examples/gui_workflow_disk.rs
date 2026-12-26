@@ -222,7 +222,7 @@ fn main() {
             image.0.sync_all().unwrap();
         }
         "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop"
-        | "seed-words" | "seed-words-desktop" | "seed-android-drop" => {
+        | "seed-words" | "seed-words-desktop" | "seed-android-drop" | "seed-fetch" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -233,6 +233,8 @@ fn main() {
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action == "seed-fetch" {
+                ("/home/user/Загрузки/Fetch.apk", include_bytes!("../../orbita-apk/tests/fetch/Fetch.apk"))
             } else if action.starts_with("seed-words") {
                 let path = if action.ends_with("-desktop") {"/home/user/words.apk"} else {"/home/user/Загрузки/Words.apk"};
                 (path, include_bytes!("../../orbita-apk/tests/words/Words.apk"))

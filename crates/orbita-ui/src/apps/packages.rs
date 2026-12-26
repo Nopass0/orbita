@@ -16,6 +16,16 @@ use crate::{
 };
 use alloc::{format, string::String, vec::Vec};
 
+/// A fresh Android download confirmation, consumed once by the browser.
+/// Only the package window can mint one. Not cloneable or serializable.
+pub(crate) struct ConfirmedDownload(orbita_web::Address);
+
+impl ConfirmedDownload {
+    pub(crate) fn consume(self) -> orbita_web::Address {
+        self.0
+    }
+}
+
 struct Candidate {
     name: String,
     version: String,

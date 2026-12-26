@@ -431,7 +431,7 @@ impl Info {
             .permissions
             .iter()
             .any(|p| p == "android.permission.CAMERA");
-        if program.web_load
+        if program.requires_internet
             && !self
                 .permissions
                 .iter()

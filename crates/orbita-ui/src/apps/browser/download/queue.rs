@@ -248,7 +248,50 @@ impl Queue {
     }
 }
 
+impl crate::apps::browser::BrowserApp {
+    // No page, click handler or SDK request can supply an Android grant.
+    // Launch a new native downloads page, never reuse tabs or private jobs.
+    pub(crate) fn android_download(
+        grant: crate::apps::packages::ConfirmedDownload,
+        sys: &mut dyn SystemPort,
+        settings: &crate::shell::Settings,
+        phone: bool,
+    ) -> Option<Self> {
+        let mut browser = Self::launch(Some(Panel::Downloads.address()), sys, settings, phone);
+        let [tab] = browser.tabs.as_mut_slice() else {
+            return None;
+        };
+        tab.enqueue_apk(grant.consume(), sys).then_some(browser)
+    }
+}
+
 impl Tab {
+    fn enqueue_apk(&mut self, address: Address, sys: &mut dyn SystemPort) -> bool {
+        if !address.secure()
+            || address.as_str().len() > location::LIMIT
+            || archive(address.as_str()) != Some(Archive::Apk)
+            || self.private
+            || self.session.hidden
+            || self.panel != Panel::Downloads
+            || self.url() != Panel::Downloads.address()
+            || !self.owns_library
+            || self.pending.is_some()
+            || !self.files.empty()
+        {
+            return false;
+        }
+        let id = self.files.next;
+        let Some(next) = id.checked_add(1) else {
+            return false;
+        };
+        let url = address.into_string();
+        let state = Job::start(&url, self.identity(), sys);
+        self.files.jobs.push(Job { url, id, state });
+        self.files.next = next;
+        self.files.expanded = true;
+        true
+    }
+
     pub(in crate::apps::browser) fn enqueue_file(
         &mut self,
         mut url: String,

@@ -7,6 +7,8 @@ pub(crate) use camera::CameraOp;
 mod code;
 mod display;
 pub(crate) use display::{Attribute, DisplayOp};
+mod download;
+pub(crate) use download::DownloadOp;
 mod drops;
 pub(crate) use drops::DropOp;
 mod intents;
@@ -180,6 +182,7 @@ pub(super) enum Call {
     Catalog(CatalogOp),
     Display(DisplayOp),
     Power(PowerOp),
+    Download(DownloadOp),
     Key(KeyOp),
     Initializer,
     Preferences(Access),
@@ -295,6 +298,9 @@ pub(super) enum Op {
     NewArray(u8, u8),
     PutObject(u8, u8, u8),
     ClipboardCast(u8),
+    DownloadClass(u8),
+    DownloadCast(u8),
+    NewDownload(u8),
     BatteryClass(u8),
     BatteryCast(u8),
     NewFilter(u8),
@@ -416,7 +422,7 @@ pub(super) struct Program {
     pub screens: alloc::collections::BTreeMap<usize, Screen>,
     pub arrays: Vec<Vec<u16>>,
     pub persistent: bool,
-    pub web_load: bool,
+    pub requires_internet: bool,
     pub camera_declared: bool,
     pub web_alert: Option<usize>,
 }
@@ -470,6 +476,9 @@ impl Target {
             return Ok(target);
         }
         if let Some(target) = power::resolve(owner, own, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = download::resolve(owner, name, p) {
             return Ok(target);
         }
         if let Some(target) = display::resolve(owner, name, p) {

@@ -25,6 +25,7 @@ pub use content::MediaRequest;
 mod display;
 pub use display::Viewport;
 mod documents;
+mod download;
 mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod input;
@@ -234,7 +235,7 @@ impl Activity {
         self.tap(index, Some(&mut request), false)?;
         match request {
             Some(ExternalIntent::Browser(uri)) => Ok(Some(uri)),
-            Some(ExternalIntent::ReviewArchive) => Err(Bad),
+            Some(ExternalIntent::ReviewArchive | ExternalIntent::Download(_)) => Err(Bad),
             None => Ok(None),
         }
     }
@@ -251,7 +252,7 @@ impl Activity {
         &mut self,
         index: usize,
         output: Option<&mut Option<ExternalIntent>>,
-        allow_archive: bool,
+        allow_handoff: bool,
     ) -> Result<()> {
         if self.closed || self.state.camera.pending.is_some() || self.state.media.is_some() {
             return Err(Bad);
@@ -293,7 +294,10 @@ impl Activity {
         if let Some(output) = output {
             let action = match state.pending.as_ref() {
                 Some(intents::Action::View(uri)) => Some(ExternalIntent::Browser(Arc::clone(uri))),
-                Some(intents::Action::ReviewArchive) if allow_archive => {
+                Some(intents::Action::Download(uri)) if allow_handoff => {
+                    Some(ExternalIntent::Download(Arc::clone(uri)))
+                }
+                Some(intents::Action::ReviewArchive) if allow_handoff => {
                     Some(ExternalIntent::ReviewArchive)
                 }
                 _ => None,
@@ -359,6 +363,9 @@ enum Value {
     Store(u8),
     Editor(u8),
     Clipboard,
+    DownloadClass,
+    DownloadManager,
+    DownloadRequest,
     BatteryClass,
     BatteryManager,
     BatteryFilter(u8),
@@ -523,6 +530,7 @@ struct Budget {
     gesture: bool,
     configuration: Option<bool>,
     filters: power::Filters,
+    download: download::Draft,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Draft>>,
     uris: Vec<Arc<str>>,
@@ -548,6 +556,7 @@ impl Budget {
             gesture: false,
             configuration: None,
             filters: Default::default(),
+            download: Default::default(),
             editors: Vec::new(),
             intents: Vec::new(),
             uris: Vec::new(),
@@ -1147,6 +1156,13 @@ impl State {
                     };
                     frame.put(dst, Value::Int(if granted { 0 } else { -1 }));
                 }
+                Op::DownloadClass(dst) => frame.put(dst, Value::DownloadClass),
+                Op::DownloadCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::DownloadManager) {
+                        return Err(Bad);
+                    }
+                }
+                Op::NewDownload(dst) => frame.put(dst, budget.download.allocate()?),
                 Op::BatteryClass(dst) => frame.put(dst, Value::BatteryClass),
                 Op::BatteryCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::BatteryManager) {
@@ -1318,6 +1334,7 @@ impl State {
                             target,
                             Call::Preferences(_)
                                 | Call::Web(_)
+                                | Call::Download(_)
                                 | Call::Camera(_)
                                 | Call::Catalog(_)
                                 | Call::Navigate(_)
@@ -1356,6 +1373,7 @@ impl State {
                             target,
                             Call::Preferences(_)
                                 | Call::Web(_)
+                                | Call::Download(_)
                                 | Call::Camera(_)
                                 | Call::Catalog(_)
                                 | Call::Navigate(_)
@@ -1400,6 +1418,10 @@ impl State {
                                 return Err(Bad);
                             }
                             budget.configuration = Some(true);
+                            None
+                        }
+                        Call::Download(op) => {
+                            frame.result = self.download_call(p, op, params, budget)?;
                             None
                         }
                         Call::Power(op) => {

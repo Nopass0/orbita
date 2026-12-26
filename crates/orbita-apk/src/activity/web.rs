@@ -28,7 +28,7 @@ pub(super) struct WebState {
 
 // Only a printable, unambiguous ASCII URL may reach the consent prompt.
 // Address::parse enforces the browser's stricter origin / port rules.
-fn valid_url(url: &str) -> bool {
+pub(super) fn valid_url(url: &str) -> bool {
     let Some(path) = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))

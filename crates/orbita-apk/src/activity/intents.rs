@@ -33,6 +33,7 @@ impl Intent {
 pub(super) enum Action {
     Start(Intent),
     View(Arc<str>),
+    Download(Arc<str>),
     ReviewArchive,
     Files { finished: bool },
     Finish,
@@ -161,7 +162,12 @@ impl Activity {
         match state.pending.take() {
             // Only foreground taps may consume external requests. Never queue a redirect
             // from another event for a later, unrelated user gesture.
-            Some(Action::ReviewArchive | Action::View(_) | Action::Files { .. }) => {
+            Some(
+                Action::ReviewArchive
+                | Action::View(_)
+                | Action::Download(_)
+                | Action::Files { .. },
+            ) => {
                 return Err(Bad);
             }
             Some(Action::Finish) if !self.history.is_empty() => {
@@ -215,7 +221,7 @@ impl Budget {
         Ok(Value::Intent(index as u8))
     }
 
-    fn uri(&self, value: Value) -> Result<Arc<str>> {
+    pub(super) fn uri(&self, value: Value) -> Result<Arc<str>> {
         let Value::Uri(at) = value else {
             return Err(Bad);
         };

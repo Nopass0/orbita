@@ -1,6 +1,7 @@
 use super::*;
 mod console_input;
 mod content;
+mod download;
 mod drops;
 mod keys;
 mod links;

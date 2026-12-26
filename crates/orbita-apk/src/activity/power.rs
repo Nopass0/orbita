@@ -107,6 +107,7 @@ impl State {
         use Value::{BatteryFilter, BatteryManager, Int, This};
         Ok(Some(match (op, args) {
             (Service, [This, Value::BatteryClass]) => BatteryManager,
+            (Service, [This, Value::DownloadClass]) => Value::DownloadManager,
             (Property, [BatteryManager, Int(key)]) => {
                 Int(property(p.battery, *key, p.legacy_power))
             }

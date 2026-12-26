@@ -40,6 +40,7 @@ EXAMPLES = {
     "profile": ("Profile", "ProfileActivity"),
     "viewport": ("Viewport", "ViewportActivity"),
     "charge": ("Charge", "ChargeActivity"),
+    "fetch": ("Fetch", "FetchActivity"),
     "relay": ("Relay", "NoteActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
@@ -220,6 +221,8 @@ if __name__ == "__main__":
                          help="compile a WebView with an app-local alert callback")
     samples.add_argument("--echo", action="store_const", dest="example", const="echo",
                          help="compile the one-shot ACTION_SEND text receiver")
+    samples.add_argument("--fetch", action="store_const", dest="example", const="fetch",
+                         help="compile the HTTPS DownloadManager handoff example")
     samples.add_argument("--links", action="store_const", dest="example", const="links",
                          help="compile the ACTION_VIEW link and APK handoff example")
     samples.add_argument("--reader", action="store_const", dest="example", const="reader",

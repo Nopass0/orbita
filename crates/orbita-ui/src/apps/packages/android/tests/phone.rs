@@ -755,3 +755,34 @@ fn android_display_callback_coalesces_resize_and_rechecks_focus_and_installation
     assert_eq!(app.notify_configuration(&mut cx), Err(Error::Changed));
     assert_eq!(label(&app), light);
 }
+
+#[test]
+fn apk_download_phone_forwards_only_the_confirmed_callers_window_key() {
+    let mut d = Guest::open(
+        "/home/user/Fetch.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/fetch/Fetch.apk"),
+    );
+    for _ in 0..2 {
+        d.tap(340., 944.); // Install, then open.
+        d.settle();
+    }
+    assert_eq!(d.views()[3].text, "Request download");
+    let caller = d.0.focused.unwrap();
+    for accept in [false, true] {
+        d.tap(240., 598.);
+        d.settle();
+        assert_eq!(d.0.focused, Some(caller));
+        assert!(d.0.windows.iter().any(|w| matches!(&w.app,
+            App::Packages(app) if w.id == caller && app.android.link.is_some())));
+        d.tap(if accept { 349. } else { 120. }, 666.);
+        d.settle();
+        if !accept {
+            assert_eq!(d.0.focused, Some(caller));
+            assert!(d.0.windows.iter().all(|w| w.kind() != AppKind::Browser));
+        }
+    }
+    let browser = d.0.windows.iter().find(|w| w.kind() == AppKind::Browser).unwrap();
+    assert_eq!(d.0.focused, Some(browser.id));
+    assert_ne!(caller, browser.id);
+    assert_eq!(d.0.sys.android_catalog().unwrap().len(), 1);
+}

@@ -6,11 +6,13 @@ use crate::{Package, dex::CatalogOp};
 /// Android MIME type for a single APK file.
 pub const APK_MIME: &str = "application/vnd.android.package-archive";
 
-/// A requested handoff. Neither case authorizes a network request or a write.
+/// A requested handoff. No request authorizes a network request or a write.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExternalIntent {
     /// Untrusted address for the browser confirmation surface.
     Browser(Arc<str>),
+    /// Untrusted HTTPS address for a confirmed file transfer only.
+    Download(Arc<str>),
     /// Show the native review of the same user-selected archive, once.
     ReviewArchive,
 }
