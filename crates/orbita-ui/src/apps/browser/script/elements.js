@@ -227,6 +227,7 @@ class Element extends Node {
                 documentIds.delete(old);
                 documentIds.delete(v);
             }
+            if(k==="class") classVersion++;
             mark(this);
             if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
         }
@@ -241,6 +242,7 @@ class Element extends Node {
         const old=this._attrs.get(k);
         if (this._attrs.delete(k)) {
             if(k==="id") documentIds.delete(old);
+            if(k==="class") classVersion++;
             mark(this);
             if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
             mutation("attributes",this,k,old);
@@ -594,6 +596,41 @@ class HTMLCollection {
         return (name && this.items().find(n=>n.id===name||n.getAttribute("name")===name))||null;
     }
     [Symbol.iterator]() { return this.items()[Symbol.iterator](); }
+}
+
+// Document and element collections follow insertions, removals and class
+// changes. The query result is a snapshot, so invalidate on the version
+// of the underlying tree rather than retaining all matching wrappers.
+class MatchingElements extends HTMLCollection {
+    constructor(root,value,classes) {
+        super(root);
+        this.byClass=classes;
+        if(classes) {
+            const names=string(value).match(/[^\t\n\f\r ]+/g) || [];
+            if(names.length && names.every(s=>/^[\w-]+$/.test(s)))
+                this.selector="."+names.join(".");
+            else if(names.length) this.accept=el=>names.every(n=>el.classList.contains(n));
+        } else {
+            const tag=string(value).toLowerCase();
+            if(tag==="*" || /^[\w-]+$/.test(tag)) this.selector=tag;
+            else if(tag) this.accept=el=>el.localName===tag;
+        }
+    }
+    items() {
+        if(this.version!==baseVersion || this.byClass && this.classes!==classVersion) {
+            let found;
+            if(this.selector) found=this.owner.querySelectorAll(this.selector);
+            else {
+                found=[];
+                if(this.accept) selectWithin(this.owner,this.accept,null,found);
+            }
+            this.snapshot=found;
+            this.version=baseVersion;
+            this.classes=classVersion;
+        }
+        return this.snapshot;
+    }
+    [Symbol.iterator]() {return Array.prototype.values.call(this);}
 }
 class HTMLOptionsCollection extends HTMLCollection {
     items() {return optionList(this.owner);}

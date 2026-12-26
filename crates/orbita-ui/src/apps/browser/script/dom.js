@@ -5,7 +5,7 @@
 const win = globalThis;
 let doc, nextKey = 1, dirty = false, errors = 0;
 const fields = new Map();
-let baseVersion=0, hasShadow=false;
+let baseVersion=0, classVersion=0, hasShadow=false;
 // Small changes to connected text and attributes can be sent without
 // serializing the entire document. Structural edits retain the full path.
 let incremental=false, staged=false;
@@ -322,6 +322,13 @@ function compound(token) {
     if(tests.length===1) return tests[0];
     return el=>tests.every(test=>test(el));
 }
+function selectorKey(terminal) {
+    const key=/^([.#]?[\w-]+)(?=$|[.#:\[])|^\[\s*([\w:-]+)(?=[\s|*~$^=\]])/.exec(terminal);
+    if(!key) return;
+    const name=key[1];
+    return !name?"["+key[2].toLowerCase():
+        name[0]==="." || name[0]==="#"?name:":"+name.toLowerCase();
+}
 function selectorPlan(source) {
     source=string(source);
     const cached=selectorCache.get(source);
@@ -329,7 +336,7 @@ function selectorPlan(source) {
     if(!source.length || source.length>2048) return noMatch;
     // Recognise the common single-compound path without splitting a selector
     // at spaces or punctuation inside quoted attribute values.
-    let result, terminal=source;
+    let result, terminal=source, alternatives;
     if(!/[\s,>+~]/.test(source)) result=compound(source);
     else {
         const tokens=source.match(/(?:\[[^\]]+\]|\([^()]*\)|[^\s[\](),>+~])+|[>,+~]|\s+/g);
@@ -340,6 +347,7 @@ function selectorPlan(source) {
             if(!token.trim()) continue;
             if(token===","){
                 if(!chain.length) return noMatch;
+                (alternatives??=[]).push(terminal);
                 groups.push(chain);chain=[];relation=" ";
             }else if(token===">" || token==="+" || token==="~") {
                 if(!chain.length || relation!==" ") return noMatch;
@@ -353,7 +361,7 @@ function selectorPlan(source) {
         }
         if(!chain.length || relation!==" ") return noMatch;
         groups.push(chain);
-        if(groups.length!==1) terminal="";
+        if(alternatives) alternatives.push(terminal);
         result=el=>{
             let remaining=2048;
             function branch(node,group,i) {
@@ -371,15 +379,16 @@ function selectorPlan(source) {
             return groups.some(group=>branch(el,group,group.length-1));
         };
     }
-    // Only the final compound in one selector chain can supply a
-    // mandatory index key. Always evaluate the entire predicate after
-    // filtering. Comma groups and functional alternatives remain walks.
+    // A comma-separated selector uses the union of the mandatory keys
+    // from the last compound of each chain. An unkeyed alternative must
+    // fall back to an ordinary walk, otherwise it could drop a match.
     if(result!==noMatch && terminal) {
-        const key=/^([.#]?[\w-]+)(?=$|[.#:\[])|^\[\s*([\w:-]+)(?=[\s|*~$^=\]])/.exec(terminal);
-        if(key) {
-            const name=key[1];
-            selectorKeys.set(result,!name?"["+key[2].toLowerCase():
-                name[0]==="." || name[0]==="#"?name:":"+name.toLowerCase());
+        if(alternatives) {
+            const keys=alternatives.map(selectorKey);
+            if(keys.every(Boolean)) selectorKeys.set(result,keys);
+        } else {
+            const key=selectorKey(terminal);
+            if(key) selectorKeys.set(result,key);
         }
     }
     if(selectorCache.size>=96) selectorCache.delete(selectorCache.keys().next().value);
@@ -573,12 +582,15 @@ class Node extends EventTarget {
     }
     querySelectorAll(selector) {
         const out=[];
-        if(!(handles instanceof InitialTree) || handles.select(this,selector,out)===undefined)
-            selectWithin(this,selectorPlan(selector),null,out);
+        if(handles instanceof InitialTree) {
+            const result=handles.select(this,selector,out);
+            if(result!==undefined) return result??list(out);
+        }
+        selectWithin(this,selectorPlan(selector),null,out);
         return list(out);
     }
-    getElementsByTagName(name) { return this.querySelectorAll(name); }
-    getElementsByClassName(s) { return this.querySelectorAll("." + words(s).join(".")); }
+    getElementsByTagName(name) { return new MatchingElements(this,name,false); }
+    getElementsByClassName(names) { return new MatchingElements(this,names,true); }
     getElementById(id) {
         id=string(id);
         if(!id) return null;

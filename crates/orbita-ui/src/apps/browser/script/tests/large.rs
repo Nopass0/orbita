@@ -225,3 +225,181 @@ fn key_listeners_query_compound_selectors_without_expanding_unrelated_subtrees()
     assert_eq!(change.errors, 0);
     assert!(packet.len() < 4096);
 }
+
+#[test]
+fn broad_indexed_queries_and_comma_chains_fit_one_short_script() {
+    let html = format!(
+        "<body><main>{}</main><span id='last'>done</span></body>",
+        "<i class='repeat' data-row='item'></i>\n".repeat(5400)
+    );
+    let doc = Tree::parse(&html).unwrap();
+    assert!(doc.nodes.len() >= 10_800);
+    let raw = run(
+        &doc,
+        r##"
+        const tags=document.getElementsByTagName("I");
+        const classes=document.getElementsByClassName("repeat");
+        if(!(tags instanceof HTMLCollection) || tags.length!==5400 ||
+           classes.length!==tags.length || tags.item(5399)!==classes[5399])
+           throw Error("indexed collection");
+        for(let i=0;i<10;i++) {
+            const all=document.querySelectorAll("[data-row]");
+            if(!(all instanceof NodeList) || all.length!==5400 ||
+               all[3]!==tags[3] || all.item(5400)!==null) throw Error("snapshot");
+        }
+        const group="span, main > .missing";
+        if(document.querySelectorAll(group).length!==1 ||
+           document.querySelector(group)!==document.getElementById("last"))
+           throw Error("group");
+        const nodes=document.querySelectorAll(".repeat");
+        if(!(3 in nodes) || 5400 in nodes || nodes.values().next().value!==tags[0] ||
+           nodes.at(-1)!==tags[5399] || nodes.slice(5396).length!==4)
+           throw Error("indexed operations");
+        "##,
+    );
+    assert!(raw.len() < 1024);
+}
+
+#[test]
+fn live_named_collections_and_static_queries_keep_distinct_membership_and_order() {
+    for n in [3, 80] {
+        let html = format!(
+            "<body><main>{}</main><section><i id='spare'></i></section></body>",
+            "<i class='row alias'></i>".repeat(n)
+        );
+        let doc = Tree::parse(&html).unwrap();
+        run(
+            &doc,
+            &format!(
+                r##"
+            const root=document.querySelector("main");
+            const live=root.getElementsByClassName("row");
+            const rows=root.getElementsByTagName("i");
+            const fixed=root.querySelectorAll("i, .alias, [class]");
+            const spare=document.getElementById("spare"), first=fixed[0];
+            if(live.length!=={n} || rows.length!=={n} || fixed.length!=={n} ||
+                fixed[0]!==live[0] || document.getElementsByTagName("i.row").length ||
+                document.getElementsByClassName("   ").length)
+                throw Error("initial membership");
+            first.className="was-row";
+            if(live.length!=={n}-1 || rows.length!=={n} || fixed[0]!==first)
+                throw Error("class edit");
+            spare.className="row alias literal.dot";
+            root.prepend(spare);
+            if(rows[0]!==spare || rows.length!=={n}+1 ||
+                live.namedItem("spare")!==spare || live[0]!==spare ||
+                root.getElementsByClassName("literal.dot")[0]!==spare ||
+                root.getElementsByClassName("alias row").length!=={n} ||
+                fixed.length!=={n} || fixed.item(0)!==first)
+                throw Error("moved node");
+            first.remove();
+            if(fixed[0]!==first || first.parentNode!==null || rows.length!=={n} ||
+                [...live][0]!==spare || root.querySelectorAll("i, .row").length!=={n})
+                throw Error("removal");
+        "##
+            ),
+        );
+    }
+}
+
+#[test]
+fn selector_union_preserves_full_predicates_and_falls_back_for_unindexed_alternatives() {
+    let html = format!(
+        "<body><main>{}</main><section id='last'><p data-mark='x'>tail</p></section></body>",
+        "<input class='entry' name='value'>".repeat(80)
+    );
+    let doc = Tree::parse(&html).unwrap();
+    run(
+        &doc,
+        r##"
+        const root=document.querySelector("main");
+        const entries=document.querySelectorAll("input, [name], .entry");
+        const all=document.getElementsByTagName("*");
+        if(entries.length!==80 || root.getElementsByTagName("*").length!==80 ||
+           all.length!==document.querySelectorAll("*").length ||
+           all.item(0)!==document.documentElement) throw Error("union");
+        if(root.querySelectorAll("section > input, p[data-mark]").length ||
+           document.querySelectorAll("section > input, p[data-mark='x']").length!==1 ||
+           document.querySelector("section, main")!==root ||
+           document.querySelectorAll(":is(main,section),p").length!==3)
+            throw Error("predicate");
+        const row=entries.item(9);
+        row.className="changed";
+        if(document.querySelectorAll(".entry, .changed")[9]!==row ||
+           document.querySelectorAll(".entry, .absent").length!==79) throw Error("edit");
+    "##,
+    );
+}
+
+/// Costs are per read. A fresh realm avoids reusing wrappers materialized
+/// by a previous selector. The native parser and initial DOM messages are
+/// deliberately outside the measured interval. Reuse this test with an
+/// older matching bootstrap to inspect timeouts without relaxing limits.
+#[test]
+#[ignore = "host measurement, see docs/browser-performance.md"]
+fn profile_indexed_dom_reads() {
+    extern crate std;
+    use std::time::Instant;
+    let html = format!(
+        "<body><main>{}</main><span id='last'>done</span></body>",
+        "<i class='repeat' data-row='item'></i>\n".repeat(5400)
+    );
+    let doc = Tree::parse(&html).unwrap();
+    let mut setup = Batch::default();
+    initial::queue(&mut setup, &doc, ENV).unwrap();
+    for sample in 1..=3 {
+        for (label, script, expected) in [
+            ("id", "document.getElementById('last').localName", "span"),
+            ("tag", "document.getElementsByTagName('i').length", "5400"),
+            (
+                "class",
+                "document.getElementsByClassName('repeat').length",
+                "5400",
+            ),
+            (
+                "attribute",
+                "document.querySelectorAll('[data-row]').length",
+                "5400",
+            ),
+            (
+                "group",
+                "document.querySelectorAll('span, main > .missing').length",
+                "1",
+            ),
+            (
+                "repeat",
+                "(()=>{let n=0;for(let i=0;i<10;i++)n+=document.querySelectorAll('i').length;return n})()",
+                "54000",
+            ),
+        ] {
+            let mut realm = Realm::new([32; 64])
+                .unwrap()
+                .with_initial_document(doc.nodes.len());
+            let mut evaluate = |source: &str, mode| {
+                let mut result = realm.start(source, mode, 1_780_000_000_000);
+                let mut slices = 1;
+                loop {
+                    if let Poll::Ready(status) = result {
+                        return (slices, status);
+                    }
+                    slices += 1;
+                    result = realm.resume(1_780_000_000_000);
+                }
+            };
+            evaluate("", Mode::Browser).1.unwrap();
+            for packet in setup.initial_messages() {
+                evaluate(packet, Mode::Message).1.unwrap();
+            }
+            let start = Instant::now();
+            let (slices, status) = evaluate(script, Mode::Value);
+            let us = start.elapsed().as_micros();
+            std::println!(
+                "DOM_READ nodes={} sample={sample} case={label} slices={slices} us={us} result={status:?}",
+                doc.nodes.len()
+            );
+            if let Ok(value) = status {
+                assert_eq!(value, expected);
+            }
+        }
+    }
+}

@@ -1,3 +1,77 @@
+// Indexed snapshots retain the matching *keys* in document order. A
+// length check or a single item lookup must not allocate a wrapper for
+// every unobserved sibling. Numeric properties are read-only like the
+// indexed properties of NodeList. Iterators still use the same nodes.
+function indexedNodes(tree,keys,offset,size) {
+    const nodes=list([]);
+    nodes.length=size;
+    function contains(key) {
+        if(typeof key!=="string" || !key.length || key.length>6) return false;
+        const i=key>>>0;
+        return i<size && String(i)===key;
+    }
+    function node(key) {
+        const entry=keys[offset+(key>>>0)];
+        return typeof entry==="number"?tree.get(entry):entry;
+    }
+    return new Proxy(nodes,{
+        get(target,key,receiver) {
+            return contains(key)?node(key):Reflect.get(target,key,receiver);
+        },
+        has(target,key) {return contains(key) || Reflect.has(target,key);},
+        ownKeys(target) {
+            const out=[];
+            for(let i=0;i<size;i++) out.push(String(i));
+            return out.concat(Reflect.ownKeys(target));
+        },
+        getOwnPropertyDescriptor(target,key) {
+            if(contains(key)) return {get(){return node(key);},enumerable:true,configurable:true};
+            return Reflect.getOwnPropertyDescriptor(target,key);
+        },
+        defineProperty(target,key,descriptor) {
+            return key!=="length" && !contains(key) && Reflect.defineProperty(target,key,descriptor);
+        },
+        deleteProperty(target,key) {
+            return !contains(key) && Reflect.deleteProperty(target,key);
+        },
+        preventExtensions() {return false;}
+    });
+}
+function afterKey(keys,value) {
+    let lo=0,hi=keys.length;
+    while(lo<hi) {
+        const mid=(lo+hi)>>>1;
+        if(keys[mid]<=value) lo=mid+1;
+        else hi=mid;
+    }
+    return lo;
+}
+// A selector list is indexable only when every alternative must match
+// a known bucket. Merge in preorder and retain the full predicate for
+// the final test. Fewer than 96 tokens can contribute to one lookup.
+function mergeBuckets(index,buckets,disjoint=false) {
+    const present=new Set();
+    for(const name of buckets) {
+        const keys=index[name];
+        if(keys) present.add(keys);
+    }
+    if(!present.size) return [];
+    if(present.size===1) return present.values().next().value;
+    let count=0;
+    for(const keys of present) count+=keys.length;
+    const ordered=new Uint32Array(count);
+    let offset=0;
+    for(const keys of present) { ordered.set(keys,offset); offset+=keys.length; }
+    ordered.sort();
+    if(disjoint) return ordered;
+    const out=[];
+    let previous=0;
+    for(let i=0;i<count;i++) {
+        const k=ordered[i];
+        if(k!==previous) {out.push(k); previous=k;}
+    }
+    return out;
+}
 // Initial HTML arrives as compact preorder intervals. Materialise a JS
 // wrapper only when a page observes that node. Text, fields,
 // listeners and JS identities then belong to that same instance forever.
@@ -125,17 +199,26 @@ class InitialTree extends Map {
     // Preserve current DOM order by walking changed branches only.
     select(root,selector,out,id) {
         if(!this.initial(root)) return;
-        let bucket, plan;
+        let bucket, plan, exact=false;
         if(id!==undefined) bucket="#"+id;
         else if(selector===":target") {
             const el=fragmentTarget();
             if(!el || el===root || !root.contains(el)) return null;
-            if(out) out.push(el);
-            return el;
+            if(!out) return el;
+            out.push(el);
+            return null;
         }
         else if(typeof selector!=="string") return;
-        else if(/^[.#][\w-]+$/.test(selector)) bucket=selector;
-        else if(/^[\w-]+$/.test(selector)) bucket=":"+selector.toLowerCase();
+        else if(/^[.#][\w-]+$/.test(selector)) {bucket=selector;exact=true;}
+        else if(selector==="*" && out) {
+            if(!this.elements) {
+                const tags=Object.keys(this.index).filter(key=>key[0]===":");
+                this.elements=mergeBuckets(this.index,tags,true);
+            }
+            exact=true;
+            bucket="*";
+        }
+        else if(/^[\w-]+$/.test(selector)) {bucket=":"+selector.toLowerCase();exact=true;}
         else if(/^[\w-]+(?:[.#][\w-]+|\[[^\]]+\])+$/.test(selector)) {
             // A compound such as base[href] can search just the named tag.
             // The existing selector plan verifies all attributes/predicates.
@@ -143,7 +226,7 @@ class InitialTree extends Map {
         }
         else {
             const attr=/^\[\s*([\w:-]+)\s*(?:[|*$^~]?=(?:"[^"]*"|'[^']*'|[^\s\]]+)\s*[iIsS]?)?\]$/.exec(selector);
-            if(attr) bucket="["+attr[1].toLowerCase();
+            if(attr) {bucket="["+attr[1].toLowerCase();exact=!selector.includes("=");}
             else {
                 plan=selectorPlan(selector);
                 if(plan===noMatch) return null;
@@ -151,11 +234,38 @@ class InitialTree extends Map {
                 if(!bucket) return;
             }
         }
-        if(bucket.length>129) return;
-        let keys=this.index[bucket] || [];
-        if(this.changed.size)
-            keys=Array.from(new Set([...keys,...this.changed])).sort((a,b)=>a-b);
+        const group=typeof bucket!=="string";
+        if(group && out) exact=selector.split(",").every(term=>/^(?:[.#]?[\w-]+|\[\s*[\w:-]+\s*\])$/.test(term.trim()));
+        if(group?bucket.some(name=>name.length>129):bucket.length>129) return;
+        let keys=group?mergeBuckets(this.index,bucket):
+            bucket==="*"?this.elements:this.index[bucket] || [];
+        // Tag membership cannot change on an attribute mutation. An
+        // unchanged subtree remains a contiguous immutable key interval.
+        const modified=this.changed.size && (group || bucket[0]!==":" && bucket!=="*");
         const test=id!==undefined?el=>el._attrs.get("id")===id:plan||selectorPlan(selector);
+        if(exact && out && modified && this.changed.size<=32) {
+            // Sparse attribute edits only affect membership at those keys.
+            // Copy before the first edit: earlier NodeLists keep the keys.
+            let copied=false;
+            for(const k of this.changed) {
+                const at=afterKey(keys,k);
+                const present=keys[at-1]===k;
+                if(present===test(this.get(k))) continue;
+                if(!copied) { keys=keys.slice(); copied=true; }
+                if(present) keys.splice(at-1,1); else keys.splice(at,0,k);
+            }
+        } else if(modified) {
+            exact=false;
+            keys=Array.from(new Set([...keys,...this.changed])).sort((a,b)=>a-b);
+        }
+        if(exact && out && !this.reordered.has(root)) {
+            const min=root===doc?0:root._key;
+            const lo=afterKey(keys,min), hi=afterKey(keys,this.end(min));
+            if(hi-lo>=32) return indexedNodes(this,keys,lo,hi-lo);
+            for(let i=lo;i<hi;i++) out.push(this.get(keys[i]));
+            return null;
+        }
+        const defer=exact && out && keys.length>=32;
         // A changed container already has its live child array. Walk just
         // these edges in order and jump over clean siblings in one step.
         const stack=[];
@@ -167,13 +277,9 @@ class InitialTree extends Map {
                     if(children[i].nodeType===1) stack.push(children[i]);
             } else {
                 const min=parent===doc?0:parent._key, max=this.end(min);
-                let lo=0,hi=keys.length;
-                while(lo<hi) {
-                    const mid=(lo+hi)>>>1;
-                    if(keys[mid]<=min) lo=mid+1;
-                    else hi=mid;
-                }
+                const lo=afterKey(keys,min);
                 for(let i=lo;i<keys.length && keys[i]<=max;i++) {
+                    if(defer) {out.push(keys[i]);continue;}
                     const element=this.get(keys[i]);
                     if(!test(element)) continue;
                     if(!out) return element;
@@ -187,7 +293,7 @@ class InitialTree extends Map {
                 out.push(parent);
             }
         }
-        return null;
+        return defer?indexedNodes(this,out,0,out.length):null;
     }
 }
 function finishPacked(count,head,body,index) {
