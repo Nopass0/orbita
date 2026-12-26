@@ -443,7 +443,7 @@ impl Cascade<'_> {
                             continue;
                         }
                         let mut expanded = String::new();
-                        let value = if decl.value.contains("var(") {
+                        let value = if decl.expands {
                             if !expand(&self.vars, &decl.value, &mut expanded, &mut 32, 0) {
                                 continue;
                             }

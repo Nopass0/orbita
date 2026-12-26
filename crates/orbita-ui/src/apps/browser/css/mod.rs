@@ -101,11 +101,19 @@ struct Block {
     end: usize,
 }
 
+// Compile these distinctions once per declaration. In a long article the
+// same reset, font or color value can be applied thousands of times.
+const VARIABLE: u8 = 1;
+const FONT_SIZE: u8 = 2;
+const CONTENT: u8 = 4;
+
 struct Declaration {
     scope: u16,
     name: String,
     value: String,
     important: bool,
+    kind: u8,
+    expands: bool,
 }
 
 struct Condition {
@@ -334,8 +342,16 @@ impl Sheet {
                 } else {
                     value.into()
                 };
+            let kind = match name.as_str() {
+                "font-size" => FONT_SIZE,
+                "content" => CONTENT,
+                _ if name.starts_with("--") => VARIABLE,
+                _ => 0,
+            };
             self.declarations.push(Declaration {
                 scope: self.scope,
+                kind,
+                expands: value.contains("var("),
                 name,
                 value,
                 important,
@@ -366,6 +382,7 @@ impl Sheet {
             view,
             matches,
             vars: Vec::new(),
+            kinds: 0,
             declarations: Vec::new(),
             candidates: Vec::new(),
             paths: paths::Paths::default(),
@@ -384,6 +401,7 @@ pub(super) struct Cascade<'a> {
     matches: Vec<bool>,
     vars: Vec<(&'a str, &'a str)>,
     declarations: Vec<(u64, usize)>,
+    kinds: u8,
     candidates: Vec<paths::Candidate>,
     paths: paths::Paths,
     budget: usize,
@@ -433,6 +451,7 @@ impl<'a> Cascade<'a> {
             }
             self.budget -= 1;
             let decl = &self.sheet.declarations[idx];
+            self.kinds |= decl.kind;
             let rank = self.sheet.layers.weight(block.layer, decl.important);
             // The outer context wins for normal author declarations.
             // Importance reverses the boundary before inline and layer
@@ -474,6 +493,7 @@ impl<'a> Cascade<'a> {
         let n = &t.nodes[i];
         self.scope = n.scope;
         self.declarations.clear();
+        self.kinds = 0;
         self.candidates.clear();
         if !self.sheet.rules.is_empty() {
             let cached = self
@@ -508,6 +528,13 @@ impl<'a> Cascade<'a> {
                         continue;
                     }
                     let scope = if author { block.scope } else { n.scope };
+                    // Keep the candidate and budget order, but cache the
+                    // rejection for light-tree paths. :host and ::slotted
+                    // cannot address a node from a scope-zero stylesheet.
+                    if scope == 0 && rule.selector.needs_shadow() {
+                        entry.remember(false);
+                        continue;
+                    }
                     let matched = rule.selector.scoped(t, i, self.view, scope);
                     if rule.path_only {
                         entry.remember(matched);
@@ -541,36 +568,41 @@ impl<'a> Cascade<'a> {
         // ::before/::after cannot generate a box without content. A
         // universal reset (e.g. box-sizing) still consumes the same selector
         // and declaration budgets, but needs no property evaluation.
-        if generated != 0
-            && !self
-                .declarations
-                .iter()
-                .any(|&(_, id)| self.sheet.declarations[id].name == "content")
-        {
+        if generated != 0 && self.kinds & CONTENT == 0 {
             return start;
         }
         self.declarations.sort_unstable();
-        for &(_, id) in &self.declarations {
-            let decl = &self.sheet.declarations[id];
-            if decl.name.starts_with("--") && self.vars.len() < VARIABLES {
-                self.vars.push((&decl.name, &decl.value));
-            }
-        }
-        // Lengths expressed in em use the element's final font size.
-        for group in 0..2 {
+        if self.kinds & VARIABLE != 0 {
             for &(_, id) in &self.declarations {
                 let decl = &self.sheet.declarations[id];
-                if decl.name.starts_with("--") || (decl.name == "font-size") != (group == 0) {
-                    continue;
+                if decl.kind == VARIABLE && self.vars.len() < VARIABLES {
+                    self.vars.push((&decl.name, &decl.value));
                 }
-                if decl.value.contains("var(") {
-                    let mut expanded = String::new();
-                    if expand(&self.vars, &decl.value, &mut expanded, &mut 32, 0) {
-                        emit(&decl.name, &expanded);
-                    }
-                } else {
-                    emit(&decl.name, &decl.value);
+            }
+        }
+        let mut apply = |decl: &Declaration| {
+            if decl.expands {
+                let mut expanded = String::new();
+                if expand(&self.vars, &decl.value, &mut expanded, &mut 32, 0) {
+                    emit(&decl.name, &expanded);
                 }
+            } else {
+                emit(&decl.name, &decl.value);
+            }
+        };
+        // Lengths expressed in em use the element's final font size.
+        if self.kinds & FONT_SIZE != 0 {
+            for &(_, id) in &self.declarations {
+                let decl = &self.sheet.declarations[id];
+                if decl.kind == FONT_SIZE {
+                    apply(decl);
+                }
+            }
+        }
+        for &(_, id) in &self.declarations {
+            let decl = &self.sheet.declarations[id];
+            if decl.kind & (VARIABLE | FONT_SIZE) == 0 {
+                apply(decl);
             }
         }
         start

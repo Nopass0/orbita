@@ -245,6 +245,54 @@ mod tests {
     }
 
     #[test]
+    fn shadow_rules_do_not_leak_and_values_resolve_in_cascade_order() {
+        let tree = Tree::parse(
+            r#"<style>
+        :host,slot::slotted(p),:host p { color:tomato }
+        p { padding:1em; font-size:var(--size); --size:12px; color:var(--tone, teal) }
+        p::after { color:orange; --lost:1px }
+        p::before { content:var(--quote,'start'); font-size:inherit }
+        </style><main><i></i>
+        <p>one</p><p style="--tone:purple;--size:16px">two</p><p>three</p>
+        <i></i></main>"#,
+        )
+        .unwrap();
+        let sheet = Sheet::load(&tree, &BTreeMap::new(), true);
+        let view = Viewport::default();
+        let (events, budget) = stream(&tree, &sheet, view, 1_000_000, true);
+        assert_eq!(
+            stream(&tree, &sheet, view, 1_000_000, false),
+            (events.clone(), budget)
+        );
+        for (i, node) in tree.nodes.iter().enumerate().filter(|(_, n)| n.tag == "p") {
+            let props = events
+                .iter()
+                .filter(|(at, side, _, _)| *at == i && *side == 0)
+                .map(|(_, _, k, v)| (k.as_str(), v.as_str()))
+                .collect::<Vec<_>>();
+            let styled = node.has("style");
+            let expected_size = if styled { "16px" } else { "12px" };
+            let expected_color = if styled { "purple" } else { "teal" };
+            let font = props
+                .iter()
+                .position(|&entry| entry == ("font-size", expected_size))
+                .unwrap();
+            let padding = props
+                .iter()
+                .position(|&entry| entry == ("padding", "1em"))
+                .unwrap();
+            assert!(font < padding);
+            assert!(props.contains(&("color", expected_color)));
+            assert!(!props.contains(&("color", "tomato")));
+            assert!(events.iter().any(|(at, side, name, value)| *at == i
+                && *side == 1
+                && name == "content"
+                && value == "'start'"));
+            assert!(!events.iter().any(|(at, side, _, _)| *at == i && *side == 2));
+        }
+    }
+
+    #[test]
     fn unique_links_reuse_paths_but_still_recheck_url_and_siblings() {
         let t = Tree::parse(
             r#"<style>

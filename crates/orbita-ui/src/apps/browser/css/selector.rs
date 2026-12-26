@@ -527,6 +527,10 @@ impl Selector {
         self.scoped(t, i, view, 0)
     }
 
+    pub(super) fn needs_shadow(&self) -> bool {
+        self.host || self.slotted.is_some()
+    }
+
     /// Ordinary selectors remain within a logical tree. Only an explicit
     /// :host can test the host at its outer edge, and only ::slotted()
     /// can target a projected node from inside.
