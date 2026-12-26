@@ -56,7 +56,21 @@ impl Counters {
         );
         println!(
             "elf: window phase={phase} connections={} requests={} protocol_errors={} last_error={}",
-            output.connected, output.requests, output.errors, output.last.unwrap_or("none")
+            output.connected,
+            output.requests,
+            output.errors,
+            output.last.unwrap_or("none")
+        );
+        println!(
+            "elf: pointer phase={phase} motion={} presses={} releases={} delivered={} minimized={} maximized={} restored={} unmapped={}",
+            output.motion,
+            output.presses,
+            output.releases,
+            output.delivered,
+            output.minimized,
+            output.maximized,
+            output.restored,
+            output.unmapped
         );
         println!(
             "elf: output phase={phase} shm_commits={} shm_bytes={} reused={} replaced={} sdk_frames={} rgb_bytes={} sdk_notifications={notifications}",
@@ -67,6 +81,14 @@ impl Counters {
 
 #[derive(Default)]
 pub(super) struct Frames {
+    pub(super) motion: u64,
+    pub(super) presses: u64,
+    pub(super) releases: u64,
+    pub(super) delivered: u64,
+    pub(super) minimized: u64,
+    pub(super) maximized: u64,
+    pub(super) restored: u64,
+    pub(super) unmapped: u64,
     pub(super) connected: u64,
     pub(super) requests: u64,
     pub(super) errors: u64,

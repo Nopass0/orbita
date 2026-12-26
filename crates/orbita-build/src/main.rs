@@ -26,6 +26,7 @@ mod c_port;
 mod generated;
 mod port_manifest;
 mod python_host;
+mod ready;
 mod v8_probe;
 
 use std::fs;
@@ -74,6 +75,9 @@ fn main() {
         Some("pack-all") if args.len() == 3 && args[1] == "--v8-probe" => {
             cmd_pack_all(Some(Smoke::V8(Path::new(&args[2]))));
         }
+        Some("pack-all") if args.len() == 3 && args[1] == "--telegram-ready" => {
+            cmd_pack_all(Some(Smoke::Telegram(Path::new(&args[2]))));
+        }
         Some("pack-all") if args.len() == 4 && args[1] == "--profile-fixture" => {
             cmd_pack_all(Some(Smoke::Profile(&args[2], Path::new(&args[3]))));
         }
@@ -104,7 +108,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -451,7 +455,7 @@ fn pack_std(dir: &Path, name: &str, auto: bool, output_subdir: Option<&str>, col
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), V8(&'a Path), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), V8(&'a Path), Telegram(&'a Path), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
 
 // Compact windows are fixtures launched by their exact package paths.
 // Never install the demos into a regular desktop or its I/O benchmark.
@@ -579,7 +583,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
         packed += 1;
     }
-    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::V8(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
+    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::V8(_) | Smoke::Telegram(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
         for dir in candidates {
             // Neither the workspace benchmark nor the individual demo
             // binaries should overwrite the installed stock package directory.
@@ -592,6 +596,19 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     let image_name = match smoke {
         None => "orbita-pkg.img",
         Some(Smoke::Profile(..)) => profile_image.as_str(),
+        Some(Smoke::Telegram(path)) => {
+            // Explicitly selected, no autostart or unrelated desktop bundles.
+            let data = ready::prepare(&root, path).unwrap_or_else(|error| {
+                eprintln!("prepared desktop: {error}");
+                std::process::exit(1);
+            });
+            packed_files.push(("telegram.ready".into(), data));
+            for app in ["elf", "terminal"] {
+                pack_std(&root.join("apps").join(app), app, false, None, &mut packed_files);
+                packed += 1;
+            }
+            "orbita-telegram-ready-pkg.img"
+        }
         Some(Smoke::Ui) => {
             pack_std(&root.join("sdk/ui-template"), "orbit-note", false, Some("orbita-pkg"), &mut packed_files);
             packed += 1;

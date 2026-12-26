@@ -2,7 +2,7 @@
 //! to present frames in an Orbita window or stop on a test-only capture.
 use super::{
     Display, Frame, Machine,
-    geometry::{Constraints, Size},
+    geometry::{Constraints, Size, Visibility},
     pointer::Input,
 };
 use crate::{
@@ -212,6 +212,7 @@ pub(crate) fn window(
     let mut resizing = None;
     let mut applied = None;
     let mut closing = None;
+    let mut visibility = Visibility::default();
     let mut next_probe = Instant::now();
     let result = run(
         fs,
@@ -262,7 +263,15 @@ pub(crate) fn window(
                         FrameInput::Idle => None,
                     };
                     if let (Some((x, y, event)), Some(target)) = (pointer, &shown) {
-                        clicked = display.pointer(target, x, y, event)? && event == Input::Release;
+                        let delivered = display.pointer(target, x, y, event)?;
+                        if let Some(metrics) = &mut display.frame.metrics {
+                            // Count routing outcomes, never pointer locations or window contents.
+                            metrics.motion += u64::from(event == Input::Move);
+                            metrics.presses += u64::from(event == Input::Press);
+                            metrics.releases += u64::from(event == Input::Release);
+                            metrics.delivered += u64::from(delivered);
+                        }
+                        clicked = delivered && event == Input::Release;
                     }
                 } else {
                     match view.wait(1) {
@@ -303,6 +312,7 @@ pub(crate) fn window(
             }
             if client_frame && let Some(target) = &shown {
                 if let Some(update) = display.update(target, resizing)? {
+                    visibility = Visibility::Mapped;
                     resizing = None;
                     if applied != Some(update.constraints) {
                         let Constraints {
@@ -314,7 +324,27 @@ pub(crate) fn window(
                         applied = Some(update.constraints);
                     }
                     if let Some(command) = update.command {
-                        let _ = view.window_action(command);
+                        if view.window_action(command).is_ok()
+                            && let Some(metrics) = &mut display.frame.metrics
+                        {
+                            metrics.minimized += u64::from(command == WindowAction::Minimize);
+                            metrics.maximized += u64::from(command == WindowAction::Maximize);
+                            metrics.restored += u64::from(command == WindowAction::Restore);
+                        }
+                    }
+                } else {
+                    let was_mapped = matches!(&visibility, Visibility::Mapped);
+                    if visibility.last_window_closed(display, Instant::now()) {
+                        // Do not present the stale last buffer or synthesize a
+                        // close click. The client has withdrawn the surface.
+                        println!("elf: last Wayland window withdrawn, ending the view");
+                        return Ok(false);
+                    }
+                    if was_mapped
+                        && matches!(&visibility, Visibility::Withdrawn(_))
+                        && let Some(metrics) = &mut display.frame.metrics
+                    {
+                        metrics.unmapped += 1;
                     }
                 }
             }

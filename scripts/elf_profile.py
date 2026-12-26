@@ -7,7 +7,7 @@ import sys
 import tarfile
 
 
-def verify(source, packages):
+def verify(source, packages, *, retain=None):
     """Accept only the flat, bounded package layout emitted by elf-fixture.py."""
     expected = {"archives/" + key: (size, digest) for key, size, digest, _ in packages}
     if not expected:
@@ -37,6 +37,9 @@ def verify(source, packages):
                 if item is None or item[0] != info.size:
                     raise ValueError("unexpected package, duplicate or wrong size")
                 digest = item[1]
+            # An explicitly requested ready image is built from these exact
+            # verified bytes. Metadata is never a file in the prepared tree.
+            body = bytearray() if retain is not None and digest else None
             h = hashlib.sha256()
             remaining = info.size
             while remaining:
@@ -44,9 +47,13 @@ def verify(source, packages):
                 if not data:
                     raise ValueError("truncated package")
                 h.update(data)
+                if body is not None:
+                    body.extend(data)
                 remaining -= len(data)
             if digest and h.hexdigest() != digest:
                 raise ValueError("profile artifact digest mismatch")
+            if body is not None:
+                retain[info.name[9:]] = body
             padding = (-info.size) % 512
             if stream.read(padding) != bytes(padding):
                 raise ValueError("invalid package padding")

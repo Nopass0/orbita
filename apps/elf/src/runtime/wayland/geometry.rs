@@ -135,6 +135,44 @@ impl Placement {
     }
 }
 
+/// A client can withdraw its last top level while its event loop remains
+/// alive (e.g. to keep a tray icon). This bridge owns only one interactive
+/// surface. Give a temporary unmap time to remap before ending the view.
+#[derive(Default)]
+pub(super) enum Visibility {
+    #[default]
+    Initial,
+    Mapped,
+    Withdrawn(std::time::Instant),
+}
+
+impl Visibility {
+    pub(super) fn last_window_closed(
+        &mut self,
+        display: &Display,
+        now: std::time::Instant,
+    ) -> bool {
+        if matches!(self, Self::Initial) {
+            return false;
+        }
+        if display.clients.iter().any(|client| {
+            client.objects.values().any(|object| {
+                matches!(object, Object::Surface(s) if s.top.is_some()
+                     && (s.owner.is_some() || s.configure.is_some()))
+            })
+        }) {
+            *self = Self::Mapped;
+            return false;
+        }
+        if let Self::Withdrawn(at) = self {
+            now.saturating_duration_since(*at) >= std::time::Duration::from_secs(2)
+        } else {
+            *self = Self::Withdrawn(now);
+            false
+        }
+    }
+}
+
 pub(super) struct Update {
     pub constraints: Constraints,
     pub command: Option<WindowAction>,

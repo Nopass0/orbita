@@ -326,7 +326,10 @@ def guest_timings(suite, log):
     if browser:
         return chromium["timings"](log, suite.split("-")[0], catalog,
                                    packages_only=suite in CHROME_PROFILES)
-    measure = runpy.run_path(str(Path(__file__).with_name("elf_timings.py")))["package_timings"]
+    parser = runpy.run_path(str(Path(__file__).with_name("elf_timings.py")))
+    if suite == "telegram-desktop" and "[app] elf: ready profile=" in log:
+        return parser["ready_timings"](log, catalog)
+    measure = parser["package_timings"]
     profile = "gdbus" if suite == "gdbus-desktop" else "telegram"
     costs = measure(log, profile, catalog)
     if costs is None or "[app] elf: browser engine=" in log:

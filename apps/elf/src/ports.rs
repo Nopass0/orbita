@@ -4,6 +4,7 @@ use crate::{download, store::Store};
 use sha2::{Digest, Sha256};
 mod graphics;
 pub(crate) mod icons;
+mod ready;
 mod servo;
 use std::{
     fs::{self, File, OpenOptions},
@@ -515,6 +516,9 @@ fn listed_archives(source: &mut Store, profile: &str) -> Result<Store, String> {
 /// Explicit, read-only desktop preview from the opt-in profile image.
 /// The delivery archive belongs to /pkg. Never invoke commands from it.
 pub(super) fn bundled(profile: &str) -> Result<Store, String> {
+    if profile == "telegram" && let Some(root) = ready::telegram()? {
+        return Ok(root);
+    }
     let (path, max) = match profile {
         "telegram" => ("/pkg/telegram.tgz", 192 << 20),
         "gdbus" => ("/pkg/gdbus.tgz", 8 << 20),

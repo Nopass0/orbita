@@ -303,3 +303,50 @@ fn missing_negative_and_stale_geometry_show_the_whole_buffer() {
         assert_eq!(placement.origin, [0, 0]);
     }
 }
+
+#[test]
+fn only_a_persistent_unmap_of_the_last_presented_window_ends_the_view() {
+    use geometry::Visibility;
+    use std::time::{Duration, Instant};
+
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    let now = Instant::now();
+    let later = |ms| now + Duration::from_millis(ms);
+    let display = m.display.as_ref().unwrap();
+    let mut visible = Visibility::Mapped;
+    assert!(!visible.last_window_closed(display, now));
+    send(&stream, &[Word(0), Word(0), Word(0)], 7, 1);
+    output(&mut m, &stream);
+    // Null attachment without a commit must leave the current buffer live.
+    assert!(!visible.last_window_closed(m.display.as_ref().unwrap(), later(3000)));
+    assert!(matches!(visible, Visibility::Mapped));
+    send(&stream, &[], 7, 6);
+    output(&mut m, &stream);
+    let display = m.display.as_mut().unwrap();
+    let mut initial = Visibility::default();
+    assert!(!initial.last_window_closed(display, later(3000)));
+    assert!(!initial.last_window_closed(display, later(6000)));
+    assert!(!visible.last_window_closed(display, later(3000)));
+    assert!(!visible.last_window_closed(display, later(4999)));
+    assert!(!display.pointer(&owner, 1, 1, Input::Press).unwrap());
+
+    // A configure handshake for a replacement window cancels the timeout.
+    send(&stream, &[], 7, 6);
+    output(&mut m, &stream);
+    let display = m.display.as_mut().unwrap();
+    assert!(!visible.last_window_closed(display, later(5000)));
+    assert!(matches!(visible, Visibility::Mapped));
+    let Some(Object::Surface(surface)) = display.clients[0].objects.get_mut(&7) else {
+        panic!()
+    };
+    surface.configure = None;
+    surface.owner = Some(Rc::new(*owner));
+    assert!(!visible.last_window_closed(display, later(8000)));
+    send(&stream, &[], 9, 0);
+    output(&mut m, &stream);
+    let display = m.display.as_ref().unwrap();
+    assert!(!visible.last_window_closed(display, later(10_000)));
+    assert!(!visible.last_window_closed(display, later(11_999)));
+    assert!(visible.last_window_closed(display, later(12_000)));
+}

@@ -1,0 +1,79 @@
+"""Prepared ELF profile format, validation and timing with synthetic packages."""
+import gzip
+from hashlib import sha256
+import io
+import lzma
+from pathlib import Path
+import runpy
+import tarfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent
+ready = runpy.run_path(str(ROOT / "elf_ready.py"))
+
+
+def bundle(entries):
+    target = io.BytesIO()
+    with tarfile.open(fileobj=target, mode="w:gz") as stream:
+        for name, data in entries:
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            stream.addfile(member, io.BytesIO(data))
+    return target.getvalue()
+
+
+def deb(data):
+    def member(name, body):
+        return (f"{name:<16}{'':32}{len(body):<10}`\n".encode("ascii")
+                + body + (b"\n" if len(body) % 2 else b""))
+    return (b"!<arch>\n" + member("debian-binary", b"2.0\n")
+            + member("control.tar.gz", b"skip this")
+            + member("data.tar.xz", lzma.compress(data)))
+
+
+class Prepared(unittest.TestCase):
+    def test_output_depends_on_catalog_order_and_authenticated_bodies_only(self):
+        a = b"a" * 512
+        b = b"b" * ready["CHUNK"]
+        data = [("telegram", lzma.compress(a), "file.tar.xz"), ("deb", deb(b), "file.deb")]
+        packages = [(name, len(raw), sha256(raw).hexdigest(), url) for name, raw, url in data]
+        entries = [(f"archives/{name}", raw) for name, raw, _ in data]
+        source = bundle([("test.args", b"outside"), *reversed(entries)])
+        header, body = ready["prepare"](io.BytesIO(source), packages)
+        self.assertEqual(header[:8], b"ORBRDY01")
+        self.assertEqual(body, a+b)
+        self.assertEqual(header[48:80], sha256(body[:ready["CHUNK"]]).digest())
+        self.assertEqual(header[80:], sha256(body[ready["CHUNK"]:]).digest())
+        pin = f"{len(body)} {sha256(header).hexdigest()}"
+        stream = io.BytesIO()
+        ready["write_image"](io.BytesIO(bundle(entries)), stream, packages, pin)
+        self.assertEqual(stream.getvalue(), header + body)
+        for invalid in [bundle(entries[:1]), bundle(entries * 2),
+                        bundle([*entries, ("autorun", b"x")]),
+                        bundle([(entries[0][0], bytes(len(entries[0][1]))), entries[1]])]:
+            with self.assertRaises(ValueError):
+                ready["prepare"](io.BytesIO(invalid), packages)
+        stream = io.BytesIO()
+        with self.assertRaises(ValueError):
+            ready["write_image"](io.BytesIO(source), stream, packages, "stale pin")
+        self.assertEqual(stream.getvalue(), b"")
+
+    def test_no_other_debian_member_is_a_tar_input(self):
+        for invalid in (b"", b"!<arch>\n", deb(b"")[:-9],
+                        deb(b"x").replace(b"data.tar.xz", b"postinst.sh")):
+            with self.assertRaises(ValueError):
+                ready["deb_data"](invalid)
+        with self.assertRaises(ValueError):
+            ready["append_tar"](bytearray(), gzip.compress(b"unaligned"), "data.tar.gz")
+
+    def test_measure_the_prepared_mount_only_in_its_desktop_profile(self):
+        costs = runpy.run_path(str(ROOT / "qemu-elf.py"))["guest_timings"]
+        msg = "[app] elf: ready profile=telegram count=67 bytes=354961776 mount_us=82311\r\n"
+        self.assertEqual(costs("telegram-desktop", msg), dict(
+            profile="telegram", prepared=True, count=67, bytes=354961776, mount_us=82311))
+        for bad in (msg+msg, msg.replace("count=67", "count=66"), msg.replace("1776", "1777"),
+                    msg + "[app] elf: packages count=0", msg + "[app] elf: browser engine=x"):
+            with self.assertRaises(ValueError):
+                costs("telegram-desktop", bad)
+        with self.assertRaises(ValueError):
+            costs("telegram-window", msg)

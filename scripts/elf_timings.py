@@ -1,5 +1,6 @@
 """Verify one ELF profile's measured package costs against its pinned artifacts."""
 import re
+from pathlib import Path
 
 
 def package_timings(log, profile, catalog):
@@ -26,3 +27,22 @@ def package_timings(log, profile, catalog):
     return dict(profile=profile, count=int(count), bytes=int(length), verify_us=int(verify),
                 unpack_us=int(unpack), prepare_us=int(prepare), slowest=slowest,
                 slowest_us=int(cost))
+
+
+def ready_timings(log, catalog):
+    """Distinguish a prepared mount from ordinary decompression and its costs."""
+    lines = [line for line in log.splitlines() if line.startswith("[app] elf: ready ")]
+    if (len(lines) != 1 or "[app] elf: packages " in log or "[app] elf: browser engine=" in log):
+        raise ValueError("expected one ready profile without unrelated counters")
+    timing = re.fullmatch(
+        r"\[app\] elf: ready profile=telegram count=(\d{1,5}) bytes=(\d{1,12}) mount_us=(\d{1,16})",
+        lines[0])
+    if not timing:
+        raise ValueError("invalid prepared profile timing")
+    count, size, micros = map(int, timing.groups())
+    pin = Path(__file__).resolve().parents[1] / "apps/elf/telegram-ready.lock"
+    body = int(pin.read_text(encoding="ascii").split()[0])
+    blocks = (body + 262143) // 262144
+    if size != body + 48 + 32 * blocks or count != len(list(catalog(["telegram"]))):
+        raise ValueError("prepared profile size or number of inputs changed")
+    return dict(profile="telegram", prepared=True, count=count, bytes=size, mount_us=micros)
