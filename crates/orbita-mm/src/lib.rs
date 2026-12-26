@@ -1,6 +1,7 @@
 #![no_std]
 
 mod boot_heap;
+mod frame_ledger;
 pub mod paging;
 pub mod vm;
 
@@ -111,9 +112,9 @@ pub const MAX_PERSISTENT_REGIONS: usize = 256;
 /// Post-boot physical frame allocator.
 ///
 /// Starts at the bootstrap allocator's cursor so frames already handed out
-/// during boot are never reused. Frames are zeroed on allocation; freed
-/// frames form an intrusive free list written into the frame itself, which
-/// requires the identity mapping used by the kernel's page tables.
+/// during boot are never reused. A separate ownership bitmap tracks issued
+/// frames. Released pages are not dereferenced or trusted as free-list links.
+/// The persistent allocator requires a boot heap and the kernel identity map.
 #[derive(Debug)]
 pub struct PersistentFrameAllocator {
     regions: [MemoryRegion; MAX_PERSISTENT_REGIONS + 64],
@@ -121,7 +122,7 @@ pub struct PersistentFrameAllocator {
     region_count: usize,
     region_index: usize,
     next_addr: u64,
-    free_head: u64,
+    ledger: frame_ledger::Ledger,
     free_frames: u64,
     allocated_frames: u64,
 }
@@ -131,7 +132,13 @@ impl PersistentFrameAllocator {
     /// bootstrap allocator's usable-region walk.
     pub fn new(regions: &[MemoryRegion], region_index: usize, next_addr: u64) -> Self {
         let mut stored = [EMPTY_MEMORY_REGION; MAX_PERSISTENT_REGIONS + 64];
-        let count = regions.len().min(MAX_PERSISTENT_REGIONS);
+        let mut count = regions.len().min(MAX_PERSISTENT_REGIONS);
+        let ledger = frame_ledger::Ledger::new(&regions[..count]).unwrap_or_else(|| {
+            // With no ownership metadata, fail allocation without exposing
+            // any RAM. An empty directory requires no boot heap allocation.
+            count = 0;
+            frame_ledger::Ledger::new(&[]).unwrap()
+        });
         stored[..count].copy_from_slice(&regions[..count]);
         let mut pool=Self {
             fixed_index: None,
@@ -139,7 +146,7 @@ impl PersistentFrameAllocator {
             region_count: count,
             region_index,
             next_addr,
-            free_head: 0,
+            ledger,
             free_frames: 0,
             allocated_frames: 0,
         };
@@ -158,7 +165,7 @@ impl PersistentFrameAllocator {
                 continue;
             }
             let cursor = if i == self.region_index { self.next_addr } else { 0 };
-            let start = align_up(region.start.0.max(cursor) as usize, PAGE_SIZE) as u64;
+            let start = align_up(region.start.0.max(cursor).max(1) as usize, PAGE_SIZE) as u64;
             total += region.end().0.saturating_sub(start) / PAGE_SIZE as u64;
         }
         total
@@ -175,7 +182,7 @@ impl PersistentFrameAllocator {
             if self.next_addr < region.start.0 {
                 self.next_addr = region.start.0;
             }
-            let aligned = align_up(self.next_addr as usize, PAGE_SIZE) as u64;
+            let aligned = align_up(self.next_addr.max(1) as usize, PAGE_SIZE) as u64;
             if aligned.checked_add(PAGE_SIZE as u64)? <= region.end().0 {
                 self.next_addr = aligned + PAGE_SIZE as u64;
                 return Some(PageFrame { start: PhysAddr(aligned) });
@@ -229,36 +236,29 @@ impl PersistentFrameAllocator {
     }
 
     fn take_frame(&mut self) -> Option<PageFrame> {
-        let frame = if self.free_head != 0 {
-            let head = self.free_head;
-            // SAFETY: free frames are identity mapped; allocate_frame is the
-            // only reader/writer of the intrusive link.
-            self.free_head = unsafe { *(head as *const u64) };
+        let frame = if let Some(address) = self.ledger.pop() {
             self.free_frames -= 1;
-            PageFrame { start: PhysAddr(head) }
+            PageFrame { start: PhysAddr(address) }
         } else {
-            self.bump()?
+            loop {
+                let frame = self.bump()?;
+                if self.ledger.issue(frame.start.0) {
+                    break frame;
+                }
+            }
         };
         self.allocated_frames += 1;
         Some(frame)
     }
 
-    /// Returns a frame to the free list. Returns false for a misaligned or
-    /// null frame.
+    /// Only currently outstanding frames from this allocator can return.
+    /// This never follows, reads or writes the supplied physical address.
     pub fn free_frame(&mut self, frame: PageFrame) -> bool {
-        let address = frame.start.0;
-        if address == 0 || address % PAGE_SIZE as u64 != 0 {
+        if !self.ledger.release(frame.start.0) {
             return false;
         }
-        // SAFETY: see allocate_frame; the frame is mapped and now free.
-        unsafe {
-            *(address as *mut u64) = self.free_head;
-        }
-        self.free_head = address;
         self.free_frames += 1;
-        if self.allocated_frames != 0 {
-            self.allocated_frames -= 1;
-        }
+        self.allocated_frames -= 1;
         true
     }
 
@@ -564,6 +564,12 @@ pub fn allocate_persistent_batch(output: &mut [u64]) -> usize {
     PERSISTENT_FRAMES.lock().as_mut().map_or(0, |p| p.allocate_batch(output))
 }
 
+/// Check table ownership during teardown of a detached address space.
+/// The caller must hold exclusive ownership of that stopped address space.
+pub fn persistent_frame_owned(address: u64) -> bool {
+    PERSISTENT_FRAMES.lock().as_mut().is_some_and(|pool| pool.ledger.owns(address))
+}
+
 pub fn free_persistent_frame(frame: PageFrame) -> bool {
     PERSISTENT_FRAMES
         .lock()
@@ -571,7 +577,7 @@ pub fn free_persistent_frame(frame: PageFrame) -> bool {
         .is_some_and(|frames| frames.free_frame(frame))
 }
 
-/// (free frames on the intrusive list, frames handed out since boot).
+/// (reusable frames in the ownership ledger, frames handed out since boot).
 pub fn persistent_frame_stats() -> (u64, u64) {
     PERSISTENT_FRAMES
         .lock()
@@ -833,6 +839,11 @@ mod tests {
         // SAFETY: the frame belongs to this test's backing store.
         unsafe { core::ptr::write_bytes(first.start.0 as *mut u8, 0xAB, PAGE_SIZE) };
         assert!(frames.free_frame(first));
+        assert!(!frames.free_frame(first), "double free cannot duplicate a page");
+        assert!(!frames.free_frame(PageFrame { start: PhysAddr(base as u64 + PAGE_SIZE as u64 * 6) }));
+        assert!(!frames.free_frame(PageFrame { start: PhysAddr(0xdead_beef_0000) }));
+        // SAFETY: simulate a late DMA write into this test's aligned memory.
+        unsafe { (base as *mut u64).write(0xdead_beef_0000) };
         assert_eq!(frames.available(), 7);
         let reused = frames.allocate_frame().unwrap();
         assert_eq!(frames.available(), 6);
@@ -860,6 +871,7 @@ mod tests {
         // Starting at a later cursor must never hand out earlier frames.
         let mut later = PersistentFrameAllocator::new(&[region], 0, base as u64 + 4 * PAGE_SIZE as u64);
         assert_eq!(later.available(), 4);
+        assert!(!later.free_frame(first), "the bootstrap cursor owns earlier frames");
         assert_eq!(later.allocate_frame().unwrap().start.0, base as u64 + 4 * PAGE_SIZE as u64);
 
         // SAFETY: paired with the allocation above.

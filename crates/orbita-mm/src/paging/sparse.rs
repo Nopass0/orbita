@@ -314,23 +314,56 @@ impl Detached {
     }
 
     /// Release an entire detached address space. No other owner may use it.
-    pub fn release(self, mem: &dyn FrameMemory, mut free: impl FnMut(u64)) {
-        fn walk(mem: &dyn FrameMemory, frame: u64, level: u8, free: &mut impl FnMut(u64)) {
-            if level != 0 {
-                for &entry in mem.frame(frame).expect("owned table") {
-                    if entry != 0 {
-                        debug_assert!(entry & PRIVATE != 0);
-                        walk(mem, entry & ADDR_MASK, level - 1, free);
-                    }
+    pub fn release(self, mem: &dyn FrameMemory, free: impl FnMut(u64)) {
+        self.release_checked(mem, |_| true, free);
+    }
+
+    /// Check every table against the allocator before following a link.
+    /// A torn or non-private link must never be reinterpreted as an owned
+    /// physical pointer. Report the first bad table and index, still draining
+    /// the other valid subtrees. The free callback validates data ownership.
+    pub fn release_checked(
+        self,
+        mem: &dyn FrameMemory,
+        mut live: impl FnMut(u64) -> bool,
+        mut free: impl FnMut(u64),
+    ) -> Option<(u64, usize)> {
+        fn walk(
+            mem: &dyn FrameMemory,
+            entries: &[u64],
+            parent: u64,
+            level: u8,
+            live: &mut impl FnMut(u64) -> bool,
+            free: &mut impl FnMut(u64),
+            bad: &mut Option<(u64, usize)>,
+        ) {
+            for (i, &entry) in entries.iter().enumerate() {
+                if entry == 0 {
+                    continue;
                 }
+                let frame = entry & ADDR_MASK;
+                if level == 0 {
+                    if frame == 0 || entry & (PRIVATE | PRESENT | HUGE) != PRIVATE | PRESENT {
+                        bad.get_or_insert((parent, i));
+                        continue;
+                    }
+                } else {
+                    if !table(entry) || !live(frame) {
+                        bad.get_or_insert((parent, i));
+                        continue;
+                    }
+                    let Some(children) = mem.frame(frame) else {
+                        bad.get_or_insert((parent, i));
+                        continue;
+                    };
+                    walk(mem, children, frame, level - 1, live, free, bad);
+                }
+                free(frame);
             }
-            free(frame);
         }
-        for e in self.0 {
-            if e != 0 {
-                walk(mem, e & ADDR_MASK, 3, &mut free)
-            }
-        }
+        let mut bad = None;
+        walk(mem, &self.0, 0, 3, &mut live, &mut free, &mut bad);
+        bad
     }
 }
 
@@ -353,6 +386,24 @@ mod tests {
     }
     fn frames(count: u64) -> Vec<u64> {
         (1..=count).map(|n| n * PAGE).collect()
+    }
+
+    #[test]
+    fn detached_walk_skips_unknown_tables_and_nonprivate_leaves() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+        commit(&mut mem, 0, BASE, 2 * PAGE, 3, &frames(5)).unwrap();
+        let mut released = Vec::new();
+        mem.frame_mut(3 * PAGE).unwrap()[0] &= !PRIVATE;
+        // Reject an aligned table address even when it looks present.
+        mem.frame_mut(PAGE).unwrap()[1] = 7 * PAGE | TABLE;
+        mem.frame_mut(7 * PAGE).unwrap()[0] = 8 * PAGE | TABLE;
+        let bad = detach(&mut mem,0).release_checked(
+            &mem, |f| f < 6 * PAGE, |f| released.push(f)
+        );
+        assert_eq!(bad, Some((3*PAGE, 0)));
+        released.sort_unstable();
+        assert_eq!(released, vec![PAGE,2*PAGE,3*PAGE,5*PAGE]);
+        assert_eq!(mem.frame(0).unwrap()[SLOTS.start], 0);
     }
 
     #[test]

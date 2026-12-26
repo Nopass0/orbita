@@ -34,6 +34,24 @@ struct Parked {
     fixed: Option<fixed::Overlay>,
 }
 
+fn release_detached(
+    detached: sparse::Detached,
+    mem: &CloneFrames,
+    aliases: &Mutex<sparse::Aliases>,
+) {
+    let mut aliases = aliases.lock();
+    let bad = detached.release_checked(mem, orbita_mm::persistent_frame_owned, |frame| {
+        if aliases.release(frame) {
+            free_frame(frame);
+        }
+    });
+    if let Some((table, index)) = bad {
+        orbita_platform::log_line_fmt(format_args!(
+            "paging: skipped invalid sparse link table={table:#x} index={index}"
+        ));
+    }
+}
+
 impl Drop for Parked {
     fn drop(&mut self) {
         if let Some(map) = self.fixed.take() {
@@ -42,12 +60,8 @@ impl Drop for Parked {
             }
         }
         let mut mem = CloneFrames::new();
-        let mut aliases = self.aliases.lock();
-        sparse::detach(&mut mem, self.root).release(&mem, |frame| {
-            if aliases.release(frame) {
-                free_frame(frame);
-            }
-        });
+        let detached = sparse::detach(&mut mem, self.root);
+        release_detached(detached, &mem, &self.aliases);
         free_frame(self.root);
     }
 }
@@ -83,12 +97,7 @@ impl Drop for PrivateHeap {
             let mut access = CloneFrames::new();
             let detached = sparse::detach(&mut access, self.root);
             flush(self.root);
-            let mut aliases = self.aliases.lock();
-            detached.release(&access, |frame| {
-                if aliases.release(frame) {
-                    free_frame(frame);
-                }
-            });
+            release_detached(detached, &access, &self.aliases);
         }
         for frame in self.frames.drain(..) {
             free_frame(frame);

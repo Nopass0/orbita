@@ -362,9 +362,15 @@ pub(crate) fn set_alarm(deadline_ms: u64) -> Result<u64, AbiStatus> {
 }
 
 fn free_frame(frame: u64) {
-    orbita_mm::free_persistent_frame(orbita_mm::PageFrame {
+    let released = orbita_mm::free_persistent_frame(orbita_mm::PageFrame {
         start: orbita_mm::PhysAddr(frame),
     });
+    if !released {
+        static REPORTED: AtomicU32 = AtomicU32::new(0);
+        if REPORTED.fetch_add(1, Ordering::Relaxed) < 3 {
+            orbita_platform::log_line_fmt(format_args!("paging: rejected unowned frame {frame:#x}"));
+        }
+    }
 }
 
 /// Recover protection faults on user pages, including kernel copyout.
