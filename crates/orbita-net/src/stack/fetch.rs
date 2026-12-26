@@ -10,6 +10,7 @@ mod encoding;
 mod request;
 mod resolve;
 mod persistent;
+mod parallel_dns;
 mod scope;
 #[cfg(any(test, all(target_os = "uefi", feature = "https-egress-probe")))]
 mod proxy;
@@ -119,6 +120,8 @@ struct Job {
 #[derive(Debug)]
 enum Endpoint {
     Dns(alloc::boxed::Box<resolve::Lookup>),
+    /// Ticket that currently owns the exact matching DNS query.
+    DnsPeer(u64),
     Tcp(usize),
     Decoding(Inflating),
 }
@@ -206,7 +209,7 @@ impl NetworkStack {
                     .any(|j| match &j.endpoint {
                         Endpoint::Tcp(sock) => sock == id,
                         Endpoint::Dns(lookup) => lookup.owns_stream(*id),
-                        Endpoint::Decoding(_) => false,
+                        Endpoint::DnsPeer(_) | Endpoint::Decoding(_) => false,
                     })
                 && !self.fetch.closing.iter().any(|(sock, _)| *sock == *id)
                 && !self.fetch.idle.iter().any(|conn| conn.id == *id)
@@ -388,10 +391,12 @@ impl NetworkStack {
             let address = cached?;
             scope.destination_ip(self, address)?;
             Endpoint::Tcp(self.fetch_socket(address, port)?)
+        } else if let Some(owner) = profile.and_then(|key| self.pending_lookup(key, &target.url)) {
+            Endpoint::DnsPeer(owner)
         } else {
             self.fetch_resolve(target.url.host(), dns)?
         };
-        let expires = self.tcp_now.saturating_add(if matches!(endpoint, Endpoint::Dns(_)) {
+        let expires = self.tcp_now.saturating_add(if endpoint.resolving() {
             DNS_MS
         } else {
             IDLE_MS
@@ -424,21 +429,14 @@ impl NetworkStack {
             return decoder.step(&mut job.decoder.body);
         }
         if self.tcp_now >= job.expires {
-            return Err(if matches!(job.endpoint, Endpoint::Dns(_)) {
+            return Err(if job.endpoint.resolving() {
                 DNS_TIMEOUT
             } else {
                 "Истекло время ожидания HTTP"
             });
         }
-        if let Endpoint::Dns(lookup) = &mut job.endpoint {
-            let result = lookup.advance(self);
-            if let Some(group) = job.scope.group()
-                && job.hops == 0 && job.request.post.is_none()
-            {
-                let key = Profile { group, dns: job.dns, identity: job.request.identity };
-                self.fetch.addresses.remember(key, &job.url, result, lookup.valid_until, self.tcp_now);
-            }
-            let Some(address) = result? else {
+        if job.endpoint.resolving() {
+            let Some(address) = self.advance_lookup(job)? else {
                 return Ok(false);
             };
             job.scope.destination_ip(self, address)?;
@@ -686,6 +684,7 @@ impl NetworkStack {
             let job = &self.fetch.jobs[index];
             let lost = match &job.endpoint {
                 Endpoint::Dns(lookup) => lookup.uses_link(),
+                Endpoint::DnsPeer(_) => job.peer_uses_link(),
                 Endpoint::Tcp(id) => self.tcp.get(*id).is_some_and(|socket| {
                     match socket.addresses6 {
                         Some((_, peer)) => !peer.is_loopback(),
@@ -713,7 +712,7 @@ impl NetworkStack {
             Endpoint::Tcp(id) => {
                 self.tcp_abort(id);
             }
-            Endpoint::Decoding(_) => {}
+            Endpoint::DnsPeer(_) | Endpoint::Decoding(_) => {}
         }
     }
 
@@ -737,7 +736,8 @@ impl NetworkStack {
             return;
         }
         if let Some(pos) = self.fetch.jobs.iter().position(|j| j.ticket == ticket) {
-            let job = self.fetch.jobs.swap_remove(pos);
+            let mut job = self.fetch.jobs.swap_remove(pos);
+            self.preserve_lookup(&mut job);
             self.cancel_job(job);
         }
     }

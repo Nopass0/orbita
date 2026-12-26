@@ -441,3 +441,5 @@ fn cname_cycles_across_packets_stop_without_following_external_glue() {
 }
 
 mod reuse;
+
+mod parallel;

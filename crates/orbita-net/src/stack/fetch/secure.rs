@@ -376,6 +376,84 @@ mod tests {
     }
 
     #[test]
+    fn native_https_keeps_nondefault_port_in_tcp_and_host_but_not_in_sni() {
+        use super::super::{FetchProgress, NetworkStack};
+
+        let mut net = NetworkStack::new();
+        net.set_fetch_clock(clock);
+        let listener = net.tcp_listen(8443);
+        let url = "https://localhost:8443/download";
+        let ticket = net.fetch_start(url, None).unwrap();
+        // Give this test client only the fresh test server's certificate.
+        // The request, peer address and socket come from the native fetch API.
+        let (mut peer, roots) = server_for("localhost");
+        let job = net
+            .fetch
+            .jobs
+            .iter_mut()
+            .find(|j| j.ticket == ticket)
+            .unwrap();
+        assert_eq!(job.url.port(), 8443);
+        assert_eq!(job.url.host(), "localhost");
+        job.tls = Some(alloc::boxed::Box::new(
+            Client::connect(job.url.host(), Some(clock), roots).unwrap(),
+        ));
+
+        net.tcp_pump();
+        let id = net.tcp_accept(listener).expect("TCP on the requested port");
+        net.tcp_nodelay(id, true);
+        let mut request = Vec::new();
+        let mut sent = false;
+        for _ in 0..192 {
+            if let FetchProgress::Complete {
+                status,
+                body,
+                url: final_url,
+                ..
+            } = net.fetch_poll(ticket).unwrap()
+            {
+                assert!(sent);
+                assert_eq!(status, 200);
+                assert_eq!(body, b"file");
+                assert_eq!(final_url, url);
+                return;
+            }
+            net.tcp_pump();
+            let incoming = net.tcp_take_rx(id);
+            let mut input = &incoming[..];
+            while !input.is_empty() {
+                assert!(peer.read_tls(&mut input).unwrap() > 0);
+                let state = peer.process_new_packets().unwrap();
+                let n = state.plaintext_bytes_to_read();
+                if n > 0 {
+                    let pos = request.len();
+                    request.resize(pos + n, 0);
+                    peer.reader().read_exact(&mut request[pos..]).unwrap();
+                }
+            }
+            if !sent && request.ends_with(b"\r\n\r\n") {
+                assert!(request.starts_with(b"GET /download HTTP/1.1\r\nHost: localhost:8443\r\n"));
+                assert_eq!(peer.server_name(), Some("localhost"));
+                peer.writer()
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfile")
+                    .unwrap();
+                peer.send_close_notify();
+                sent = true;
+            }
+            while peer.wants_write() {
+                let mut wire = Vec::new();
+                peer.write_tls(&mut wire).unwrap();
+                for part in wire.chunks(512) {
+                    assert!(net.tcp_send(id, part));
+                    net.tcp_pump();
+                }
+            }
+            net.tcp_pump();
+        }
+        panic!("native HTTPS exchange did not finish")
+    }
+
+    #[test]
     fn three_ordinary_gets_share_a_single_authenticated_tls_session() {
         let (mut peer, roots) = server();
         let mut client = Client::connect("notes.example", Some(clock), roots).unwrap();
