@@ -187,6 +187,15 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 | --- | --- |
 | ![Плеер в браузере](docs/media/orbita-dec24-prism-pc-player-ready.webp) | ![Переход к кадру](docs/media/orbita-dec24-prism-phone-player-seek-logical.webp) |
 
+Для проверки [браузера с V8 15.8](docs/browser-v8.md) нужны ядро с
+`v8-browser` и диск `orbita-v8-browser-pkg.img`. На полном диске с 14
+приложениями [счётчик Vue](docs/screenshots.md#dec26-69-v8-article)
+обновился с 41 до 42. В обычной сборке сохраняется QuickJS.
+
+[Прямой запуск Linux x86-64](docs/screenshots.md#dec26-69-linux-direct)
+в терминале работает через пользовательский обработчик ABI Orbita.
+Пример `./hello.elf > direct` записал в файл только текст программы.
+
 [Telegram Desktop 7.5.4 в окне Orbita](docs/screenshots.md#dec26-telegram-linux)
 прошёл от приветствия до формы входа по клику. Проверяли официальный
 Linux-бинарник в госте x86-64 без сети. Используются системные вызовы
