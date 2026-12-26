@@ -970,6 +970,50 @@ mod tests {
     }
 
     #[test]
+    fn compact_grid_template_switches_to_implicit_flow() {
+        let mut doc = Document::html(
+            r#"<style>
+        body{margin:0}
+        main{display:grid;gap:10px}
+        @supports(grid:"header header"40px "panel details" 60px / 100px 1fr) {
+          main {grid-template:[top]"header header"40px[mid]"panel details"60px[end]/100px 1fr}
+          #head {grid-area:header}
+          #data {grid-area:details}
+          #side {grid-area:panel}
+        }
+        @media(max-width:600px) {
+          main {grid:auto-flow dense 44px / minmax(0,1fr)}
+          #head,#side,#data{grid-area:auto}
+        }
+        </style><main><div id=head></div><div id=data></div><div id=side></div></main>"#,
+            true,
+        )
+        .unwrap();
+        let mut layout = Layout::default();
+        let mut fonts = Fonts::new();
+        for width in [800., 390., 800.] {
+            doc.prepare(super::super::css::Viewport {
+                width,
+                ..Default::default()
+            })
+            .unwrap();
+            layout.reflow(&doc, &mut fonts, width, 100).unwrap();
+            let head = by_id(&doc, &layout, "head");
+            let side = by_id(&doc, &layout, "side");
+            let data = by_id(&doc, &layout, "data");
+            if width > 600. {
+                assert_eq!(head, Rect::new(0., 0., width, 40.));
+                assert_eq!(side, Rect::new(0., 50., 100., 60.));
+                assert_eq!(data, Rect::new(110., 50., width - 110., 60.));
+            } else {
+                assert_eq!(head, Rect::new(0., 0., width, 44.));
+                assert_eq!(data, Rect::new(0., 54., width, 44.));
+                assert_eq!(side, Rect::new(0., 108., width, 44.));
+            }
+        }
+    }
+
+    #[test]
     fn named_and_numeric_grid_lines_span_tracks_and_preserve_empty_cells() {
         let d = Document::html(
             r#"<style>
