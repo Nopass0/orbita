@@ -19,6 +19,12 @@ pub(crate) struct Design {
     pub(super) edit: Order<10>,
     pub(super) view: Order<8>,
     pub(super) status: Order<5>,
+    pub(super) reader: Order<7>,
+    pub(super) reader_width: f32,
+    pub(super) reader_inset: f32,
+    pub(super) reader_switch: f32,
+    pub(super) reader_radius: f32,
+    pub(super) reader_size: f32,
     pub(in crate::apps) surface: Surface,
     pub(super) page: Surface,
     in_header: bool,
@@ -87,6 +93,36 @@ impl Design {
             edit: doc.nav("editor-edit", sdk::EDITOR_EDIT, &["find", "replace"])?,
             view: doc.nav("editor-view", sdk::EDITOR_VIEW, &["style"])?,
             status: doc.nav("editor-status", sdk::EDITOR_STATUS, &["position"])?,
+            reader: doc.nav_or_default(
+                "editor-reader",
+                sdk::EDITOR_READER,
+                &["mode", "options"],
+            )?,
+            reader_width: if s.has("--reader-width") {
+                s.px("--reader-width", 320, 1260)?
+            } else {
+                728.
+            },
+            reader_inset: if s.has("--reader-inset") {
+                s.px("--reader-inset", 12, 90)?
+            } else {
+                38.
+            },
+            reader_switch: if s.has("--reader-switch") {
+                s.px("--reader-switch", 140, 260)?
+            } else {
+                182.
+            },
+            reader_radius: if s.has("--reader-radius") {
+                s.px("--reader-radius", 0, 28)?
+            } else {
+                12.
+            },
+            reader_size: if s.has("--reader-size") {
+                s.percent("--reader-size", 80, 150)?
+            } else {
+                1.06
+            },
             surface: s.surface()?,
             page: s.pair("--page-dark", "--page-light")?,
             in_header: s.choice("--tabs", &["header", "separate"])? == 0,
@@ -217,6 +253,42 @@ mod tests {
     use super::*;
     const HTML: &str = include_str!("../../../../../assets/apps/editor/v1/layout.html");
     const CSS: &str = include_str!("../../../../../assets/apps/editor/v1/style.css");
+    #[test]
+    fn reader_layout_has_legacy_defaults_and_a_validated_custom_order() {
+        let default = Design::parse(HTML, CSS).unwrap();
+        let start = HTML.find(r#"<nav id="editor-reader">"#).unwrap();
+        let end = HTML[start..].find("</nav>").unwrap() + "</nav>".len();
+        let mut old = String::from(HTML);
+        old.replace_range(start..start + end, "");
+        let mut plain = String::new();
+        for line in CSS.lines().filter(|line| !line.contains("--reader-")) {
+            plain.push_str(line);
+            plain.push('\n');
+        }
+        let legacy = Design::parse(&old, &plain).unwrap();
+        assert_eq!(legacy.reader, default.reader);
+        assert_eq!(legacy.reader_width, default.reader_width);
+        assert_eq!(legacy.reader_size, default.reader_size);
+        let reordered = HTML[start..start + end]
+            .replace(r#""mode""#, r#""tmp""#)
+            .replace(r#""options""#, r#""mode""#)
+            .replace(r#""tmp""#, r#""options""#);
+        old.insert_str(start, &reordered);
+        assert_eq!(
+            Design::parse(&old, CSS).unwrap().reader.iter().next(),
+            Some(6)
+        );
+        assert!(Design::parse(&HTML.replace(r#""mode""#, r#""launch""#), CSS).is_err());
+        assert!(Design::parse(HTML, &CSS.replace("106%", "151%")).is_err());
+        assert!(
+            Design::parse(
+                HTML,
+                &CSS.replace("--reader-radius: 12px", "--reader-radius: 30px")
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn templates_are_strict_and_actions_survive_reordering() {
         let d = Design::parse(HTML, CSS).unwrap();

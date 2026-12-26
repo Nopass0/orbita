@@ -29,7 +29,7 @@ impl Document {
             "rs" | "js" | "ts" | "c" | "cc" | "h" | "cpp" | "java" | "kt" => Some(Syntax::Source),
             "sh" | "bash" | "py" => Some(Syntax::Shell),
             "json" | "yaml" | "yml" | "ini" | "toml" => Some(Syntax::Config),
-            "md" | "markdown" => Some(Syntax::Markdown),
+            _ if super::markdown::extension(ext) => Some(Syntax::Markdown),
             _ => None,
         }
     }

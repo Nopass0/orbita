@@ -18,8 +18,9 @@ mod find;
 mod flow;
 mod history;
 mod hosted;
-mod remote;
+mod markdown;
 mod menus;
+mod remote;
 mod search;
 pub(super) mod syntax;
 mod view;
@@ -44,6 +45,7 @@ pub struct Document {
     bom: bool,
     original: Option<(usize, u32)>,
     flow: flow::Flow,
+    reader: markdown::Reader,
     generation: u64,
     goal: Option<((usize, usize), usize)>,
     read_only: bool,
@@ -104,6 +106,10 @@ impl Document {
             newline,
             bom,
             original,
+            reader: markdown::Reader::new(
+                path,
+                !pending_creation && !read_only && !text.trim().is_empty(),
+            ),
             flow,
             generation: 0,
             goal: None,
@@ -399,6 +405,19 @@ impl EditorApp {
         if !cx.focused || cx.ui.keys_taken || cx.ui.popup.is_some() {
             return;
         }
+        if self.markdown()
+            && cx
+                .ui
+                .input
+                .keys
+                .iter()
+                .any(|k| k.down && k.mods.ctrl && !k.mods.alt && k.key == Key::Char('m'))
+        {
+            cx.ui.keys_taken = true;
+            self.switch_reader(cx, !self.reading());
+            return;
+        }
+        let reading = self.reading();
         let find = self.search.mode.is_some() && self.find_focused(cx);
         let shortcuts = cx.ui.input.keys.iter().any(|k| {
             k.down
@@ -447,6 +466,10 @@ impl EditorApp {
                 command = Some(*k);
                 break;
             }
+            if reading {
+                self.reader.key(k.key);
+                continue;
+            }
             match k.key {
                 Key::Char('a') if k.mods.ctrl => {
                     let last = self.lines.len() - 1;
@@ -489,7 +512,7 @@ impl EditorApp {
         }
         // Text already went through the platform's modifier filtering. Keep
         // letters delivered alongside Ctrl+S / Ctrl+W in the source document.
-        if !find && !cx.ui.input.text.is_empty() {
+        if !reading && !find && !cx.ui.input.text.is_empty() {
             let typed: String = cx
                 .ui
                 .input
@@ -511,7 +534,7 @@ impl EditorApp {
                     },
                 ),
                 Key::Escape if self.search.mode.is_some() => self.end_find(cx),
-                Key::F(3) if !self.search.field.text.is_empty() => {
+                Key::F(3) if !reading && !self.search.field.text.is_empty() => {
                     self.search
                         .step(&mut self.tabs[self.active], k.mods.shift, false)
                 }
@@ -524,7 +547,9 @@ impl EditorApp {
                 Key::Char('0') => self.command(cx, "reset"),
                 Key::Char('z') if k.mods.alt => self.command(cx, "wrap"),
                 Key::Char('s') if !k.mods.shift => {
-                    self.save(cx, None);
+                    if !reading || self.dirty {
+                        self.save(cx, None);
+                    }
                 }
                 Key::Char('s' | 'o') => self.begin_path(k.key == Key::Char('s')),
                 Key::Char('t' | 'n') => {
@@ -561,13 +586,19 @@ impl EditorApp {
             self.prompt_ui(cx, layout.toolbar.inset_xy(10., 0.));
         } else {
             if layout.toolbar.h > 0. {
-                self.toolbar(cx, layout.toolbar);
+                if self.markdown() {
+                    self.markdown_toolbar(cx, layout.toolbar);
+                } else {
+                    self.toolbar(cx, layout.toolbar);
+                }
             }
             if let Some(find) = layout.find {
                 self.find_ui(cx, find);
             }
         }
-        self.canvas(cx, layout.area);
+        if !self.reading() || !self.markdown_page(cx, layout.area) {
+            self.canvas(cx, layout.area);
+        }
         if let Some(status) = layout.status {
             self.status(cx, status);
         }

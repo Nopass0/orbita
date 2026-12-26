@@ -445,6 +445,12 @@ pub const EDITOR_VIEW: [&str; 8] = [
     "wrap", "numbers", "highlight", "status", "larger", "smaller", "reset", "style",
 ];
 
+/// Local Markdown reading mode. Only inert viewer commands and the
+/// editor's existing source controls can be assigned to this section.
+pub const EDITOR_READER: [&str; 7] = [
+    "mode", "space", "find", "smaller", "reset", "larger", "options",
+];
+
 /// Information along the document footer.
 pub const EDITOR_STATUS: [&str; 5] = [
     "position", "count", "zoom", "ending", "encoding",
@@ -634,6 +640,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "editor-edit" => &EDITOR_EDIT,
         "editor-view" => &EDITOR_VIEW,
         "editor-status" => &EDITOR_STATUS,
+        "editor-reader" => &EDITOR_READER,
         _ => return false,
     };
     actions.contains(&name)
@@ -655,7 +662,7 @@ mod tests {
             "monitor-actions",
             "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect", "browser-log", "browser-debug",
             "terminal-tabs", "terminal-menu", "terminal-keys",
-            "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",
+            "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status", "editor-reader",
         ]) {
             for key in [
                 "",

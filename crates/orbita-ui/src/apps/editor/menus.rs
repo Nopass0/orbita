@@ -12,6 +12,14 @@ use orbita_abi::shell_actions as sdk;
 
 impl EditorApp {
     pub(super) fn command(&mut self, cx: &mut AppCx, key: &str) {
+        if self.reading()
+            && matches!(
+                key,
+                "undo" | "redo" | "cut" | "paste" | "select" | "find" | "replace" | "line"
+            )
+        {
+            self.switch_reader(cx, false);
+        }
         let view = self.appearance(cx.ui);
         let lang = cx.settings.language;
         match key {

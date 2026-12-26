@@ -23,4 +23,9 @@
   --current-line: 0%;
   --status: show;
   --status-height: 32px;
+  --reader-width: 728px;
+  --reader-inset: 38px;
+  --reader-switch: 182px;
+  --reader-radius: 12px;
+  --reader-size: 106%;
 }

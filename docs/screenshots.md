@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec26-markdown"></a>
+
+### Чтение Markdown на рабочем столе
+
+| Стартовая инструкция | Правка по Ctrl+M | Прокрутка и команды |
+| --- | --- | --- |
+| [![Инструкция](media/orbita-dec26-69-md-guide.webp)](media/orbita-dec26-69-md-guide.webp) | [![Исходный текст](media/orbita-dec26-69-md-source.webp)](media/orbita-dec26-69-md-source.webp) | [![Блок команд](media/orbita-dec26-69-md-commands.webp)](media/orbita-dec26-69-md-commands.webp) |
+
+QEMU TCG, x86-64, 4 vCPU, UEFI GOP, 1280×800 при масштабе 100%.
+Двойной щелчок открывает локальный файл с рабочего стола тестовой сборки.
+Ctrl+M переключает между чтением и правкой. Пробел листает страницу.
+Файл открыт без сети. [Описание формата](editor.md#чтение-markdown).
+
 <a id="dec26-hid"></a>
 
 ### Клавиатура и мышь через USB

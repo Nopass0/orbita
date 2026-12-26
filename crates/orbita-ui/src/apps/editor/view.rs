@@ -612,6 +612,18 @@ impl EditorApp {
             );
             return;
         }
+        if self.reading() {
+            let how = l.text("Режим чтения", "Reading view");
+            let status = if phone || bar.w < 340. {
+                format!("Markdown  ·  {}%", 100 + self.prefs.zoom)
+            } else {
+                format!("Markdown  ·  {how}  ·  Ctrl+M")
+            };
+            cx.ui
+                .p
+                .text_in(bar, &text::LABEL_SM, &status, t.ink_muted, 0.);
+            return;
+        }
         let mut labels: [String; 5] = Default::default();
         let mut widths = [0.; 5];
         let mut left = 0.;
