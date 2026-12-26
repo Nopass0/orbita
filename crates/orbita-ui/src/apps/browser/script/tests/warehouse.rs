@@ -361,3 +361,36 @@ fn numeric_references_translate_legacy_bytes_and_replace_invalid_code_points() {
         "€ 📦 � � � A! < &#no;"
     );
 }
+
+#[test]
+fn query_construction_never_enters_an_uninitialized_subclass() {
+    let mut eval = page();
+    eval(
+        Mode::Script,
+        r#"
+        class ReactiveQuery extends URLSearchParams {
+            #calls=0;
+            append(k,v){this.#calls++;super.append(k,v)}
+            get calls(){return this.#calls}
+        }
+        const query=new ReactiveQuery("?q=slow+query&lang=ru&lang=en&key=a=b");
+        const copy=new ReactiveQuery(query);
+        const record=new ReactiveQuery({size:10});
+        if(query.calls || copy.calls || record.calls || record.get("size")!=="10")
+            throw Error("constructor called a public setter");
+        copy.append("source","local");
+        copy.delete("lang","ru");
+        if (!copy.has("lang","en") || copy.has("lang","ru") || query.size!==4)
+            throw Error("value-aware lookup or removal");
+        for(const row of [[1],[1,2,3],null]) {
+            let rejected=false;
+            try { new ReactiveQuery([row]); } catch(e) { rejected=e instanceof TypeError; }
+            if(!rejected) throw Error("invalid pair accepted");
+        }
+        "#,
+    );
+    assert_eq!(
+        eval(Mode::Value, "copy.calls+'|'+copy.toString()"),
+        "1|q=slow+query&lang=en&key=a%3Db&source=local"
+    );
+}

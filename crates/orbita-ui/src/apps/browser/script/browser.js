@@ -381,17 +381,34 @@ const formDecode=s=>decodeURIComponent(s.replace(/\+/g," "));
 const formEncode=s=>encodeURIComponent(s).replace(/%20/g,"+").replace(/[!'()~]/g,c=>"%"+c.charCodeAt(0).toString(16).toUpperCase());
 class URLSearchParams {
     constructor(src="") {
-        this._items=[];
-        if (typeof src === "string") {
-            for (const p of src.replace(/^\?/,"").split("&")) if (p) {
-                const [key,...rest]=p.split("=");
-                this.append(formDecode(key),formDecode(rest.join("=")));
+        // A subclass may override append() and use private fields that
+        // are only initialized after super() returns. Populate the list
+        // directly, without a virtual call or a premature URL update.
+        const items=this._items=[];
+        if (src==null) return;
+        if (typeof src!=="object" && typeof src!=="function") {
+            for (const p of string(src).replace(/^\?/,"").split("&")) if (p) {
+                const split=p.indexOf("=");
+                items.push([formDecode(split<0?p:p.slice(0,split)),
+                    split<0?"":formDecode(p.slice(split+1))]);
             }
-        } else for (const [k,v] of src[Symbol.iterator]?src:Object.entries(src)) this.append(k,v);
+        } else if (src[Symbol.iterator]!=null) {
+            for (const pair of src) {
+                if (pair==null || typeof pair[Symbol.iterator]!=="function")
+                    throw new TypeError("Expected a pair");
+                const values=Array.from(pair);
+                if (values.length!==2) throw new TypeError("Expected a pair");
+                items.push([string(values[0]),string(values[1])]);
+            }
+        } else for (const [k,v] of Object.entries(src)) items.push([k,string(v)]);
     }
     get size() { return this._items.length; }
     append(k,v) { this._items.push([string(k),string(v)]); this._change?.(); }
-    delete(k) { this._items=this._items.filter(([key])=>key!==string(k)); this._change?.(); }
+    delete(k,v) {
+        const name=string(k),value=v===undefined?undefined:string(v);
+        this._items=this._items.filter(([key,item])=>key!==name || value!==undefined && item!==value);
+        this._change?.();
+    }
     set(k,v) {
         const name=string(k);
         const at=this._items.findIndex(row=>row[0]===name);
@@ -405,7 +422,10 @@ class URLSearchParams {
     }
     getAll(k) { return this._items.filter(([key])=>key===string(k)).map(x=>x[1]); }
     get(k) { return this.getAll(k)[0] ?? null; }
-    has(k) { return this.get(k) !== null; }
+    has(k,v) {
+        const name=string(k),value=v===undefined?undefined:string(v);
+        return this._items.some(([key,item])=>key===name && (value===undefined || item===value));
+    }
     entries() { return this._items[Symbol.iterator](); }
     keys() { return this._items.map(([k])=>k)[Symbol.iterator](); }
     values() { return this._items.map(([,v])=>v)[Symbol.iterator](); }
