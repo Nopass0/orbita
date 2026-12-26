@@ -47,6 +47,16 @@ class TestBuild(unittest.TestCase):
                 self.assertEqual(archive.read(file), (self.folder / file).read_bytes())
             self.assertEqual(files, {"SHA256SUMS"})
 
+    def test_guide_and_diagnostics_use_separate_profile(self):
+        with patch.object(setup, "command", self.image):
+            setup.publish("builder", *self.files, self.folder, test_kit=True)
+        self.assertFalse((self.folder.parent / "Orbita-Setup.zip").exists())
+        with ZipFile(self.folder.parent / "Orbita-Setup-Test.zip") as archive:
+            guide = archive.read("Start.md")
+            self.assertEqual(guide, (setup.ROOT / "assets/test-kit/Старт.md").read_bytes())
+            self.assertIn(hashlib.sha256(guide).hexdigest() + "  Start.md",
+                          archive.read("SHA256SUMS").decode().splitlines())
+
     def test_failed_image_keeps_last_published_files(self):
         old = self.folder / "BOOTX64.EFI"
         old.write_bytes(b"old")
@@ -63,8 +73,9 @@ class TestBuild(unittest.TestCase):
                 setup.publish("unused", *self.files, path)
 
     def test_trace_has_distinct_build_flags(self):
-        for trace in (False, True):
-            cache = self.root / str(trace)
+        for trace, test_kit in ((False, False), (True, False), (False, True), (True, True)):
+            suffix = b",test-kit" if test_kit else b""
+            cache = self.root / f"{trace}-{test_kit}"
             built = cache / setup.TARGET / "release"
             built.mkdir(parents=True)
             payload = built / "orbita-kernel.efi"
@@ -77,12 +88,12 @@ class TestBuild(unittest.TestCase):
                     payload.write_bytes(args[args.index("--features") + 1].encode())
                 elif "--target" in args:
                     env = kwargs["env"]
-                    self.assertEqual(Path(env["ORBITA_SETUP_DEMO"]).read_bytes(), b"live-usb-ram-only")
-                    self.assertEqual(Path(env["ORBITA_SETUP_SYSTEM"]).read_bytes(), b"installed")
+                    self.assertEqual(Path(env["ORBITA_SETUP_DEMO"]).read_bytes(), b"live-usb-ram-only" + suffix)
+                    self.assertEqual(Path(env["ORBITA_SETUP_SYSTEM"]).read_bytes(), b"installed" + suffix)
                     self.assertIn("wizard,trace" if trace else "wizard", args)
 
             with patch.object(setup, "command", compile_step):
-                host, loader, demo, installed = setup.build(cache, trace)
+                host, loader, demo, installed = setup.build(cache, trace, test_kit)
             self.assertEqual(len(builds), 5)
             self.assertTrue(all("--locked" in args for args in builds))
             self.assertEqual(loader, built / "orbita-setup.efi")

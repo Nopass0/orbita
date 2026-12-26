@@ -602,10 +602,20 @@ impl SystemPort for KernelPort {
     }
 
     fn read_file(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        #[cfg(feature="test-kit")]
+        // SAFETY: the foreground GUI thread has exclusive access to the
+        // volume here. No second NIC poll, bus scan or disk I/O is started.
+        if let Some(bytes)=unsafe { crate::test_kit::current(path,&mut *self.k.fs,(*self.k.nic).as_ref()) } {
+            return Ok(bytes);
+        }
         unsafe { (*self.k.fs).read_file_path(path).map_err(|e| format!("{e:?}")) }
     }
 
     fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(feature="test-kit")]
+        if matches!(path,"/proc/hardware.txt"|"/proc/usb.txt") {
+            return self.read_file(path).and_then(|bytes|if bytes.len()<=limit {Ok(Some(bytes))} else {Err(String::from("Report exceeds read limit"))});
+        }
         match unsafe { &*self.k.fs }.metadata_literal_file(path) {
             Err(orbita_fs::FsError::NotFound) => Ok(None),
             Ok(meta) if meta.is_file() && meta.size_bytes <= limit as u64 => self.read_file(path).map(Some),
@@ -614,6 +624,10 @@ impl SystemPort for KernelPort {
     }
 
     fn read_limited(&mut self, path: &str, limit: usize) -> Option<Vec<u8>> {
+        #[cfg(feature="test-kit")]
+        if matches!(path,"/proc/hardware.txt"|"/proc/usb.txt") {
+            return self.read_optional(path,limit).ok().flatten();
+        }
         let meta = unsafe { (*self.k.fs).stat_path(path).ok()? };
         if meta.is_directory() || meta.size_bytes > limit as u64 { return None; }
         self.read_file(path).ok()
@@ -1503,6 +1517,11 @@ pub(crate) fn run(
     let port = KernelPort { k, debug_usb, next_report: 0, devices: devices::PlatformDevices::new(serial, battery), runtime: ShellRuntime::new(), info, active_renderer: active_renderer.clone(), vulkan_adapter };
     unsafe {
         seed_home(&mut *k.fs);
+        #[cfg(feature="test-kit")]
+        match orbita_ui::shell::resources::samples::install(&mut *k.fs) {
+            Ok(n)=>println!("Orbita OS: test-kit ready, new files={n}"),
+            Err(err)=>println!("Orbita OS: test-kit unavailable {err:?}"),
+        }
         if let Err(e) = orbita_ui::shell::resources::install(&mut *k.fs) {
             println!("Orbita OS: UI resources unavailable {e:?}");
         }

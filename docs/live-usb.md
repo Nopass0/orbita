@@ -21,6 +21,10 @@ Legacy BIOS не поддерживается. Образ не подписан 
 Не меняйте настройки Secure Boot или BitLocker на основном ПК ради пробы.
 На физическом ПК пока не проверено. [Режимы загрузки UEFI и BIOS](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/boot-to-uefi-mode-or-legacy-bios-mode).
 
+С [набором примеров и диагностикой](test-kit.md) используйте `dmx live-test`
+или `python scripts/build-live.py --test-kit`. Получится
+`dist/Orbita-Live-USB-Test.zip`. В нём также есть копия инструкции `Start.md`.
+
 ## Подготовка в Windows
 
 1. Распакуйте `Orbita-Live-USB.zip` на компьютере. Для самостоятельной

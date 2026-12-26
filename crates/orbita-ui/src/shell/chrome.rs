@@ -273,6 +273,10 @@ pub fn desktop_icons(d: &mut Desktop) {
             d.ui.p.text_in(nr, &text::LABEL_13, &name, t.on_accent.fade(s), 0.5);
         }
     }
+    #[cfg(feature = "test-kit")]
+    if d.design.icons && style.desktop_files != super::skin::DesktopFiles::Hidden {
+        super::hardware_shortcut::paint(d,rows,capacity);
+    }
     if let Some(index) = d.ui.take_popup_result(menu) {
         if let Some(target) = d.file_menu.take() {
             if let Some(path) = target.path() {
@@ -844,6 +848,21 @@ pub(super) struct LaunchEntry {
 }
 
 impl LaunchEntry {
+    /// Section links remain searchable without filling the application grid.
+    fn in_grid(&self, compact: bool) -> bool {
+        !compact || self.kind != AppKind::Settings || self.arg.is_none()
+    }
+    fn matches(&self, q: &str, compact: bool, language: orbita_abi::appearance::Language, locale: &super::locale::Locale) -> bool {
+        if q.is_empty() { return self.in_grid(compact); }
+        #[cfg(feature = "test-kit")]
+        if self.kind == AppKind::Hardware && ["hardware","devices","диагностика","устройства","оборудование","usb","pci","gpu"].iter().any(|word|word.contains(q)) {
+            return true;
+        }
+        self.key().contains(q) || self.arg.is_none() && self.kind.media_alias(q) ||
+            self.localized(language, locale).to_lowercase().contains(q) ||
+            self.title.to_lowercase().contains(q)
+    }
+
     pub(super) fn key(&self) -> &'static str {
         match self.arg {
             Some("/home/user/Загрузки") => "downloads",
@@ -877,7 +896,7 @@ impl LaunchEntry {
     }
 }
 
-pub(super) const LAUNCH: [LaunchEntry; 21] = [
+pub(super) const LAUNCH: [LaunchEntry; 21 + cfg!(feature = "test-kit") as usize] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
@@ -899,6 +918,8 @@ pub(super) const LAUNCH: [LaunchEntry; 21] = [
     LaunchEntry { title: "Телефон", kind: AppKind::Phone, arg: None, glyph: Icon::IPhone },
     LaunchEntry { title: "Камера", kind: AppKind::Photos, arg: Some("camera"), glyph: Icon::ICamera },
     LaunchEntry { title: "Контакты", kind: AppKind::Phone, arg: Some("contacts"), glyph: Icon::IUser },
+    #[cfg(feature = "test-kit")]
+    LaunchEntry { title: "Устройства", kind: AppKind::Hardware, arg: None, glyph: Icon::ISpeed },
 ];
 
 pub(super) fn launch_icon(d: &mut Desktop, e: &LaunchEntry, r: Rect, rest: f32) {
@@ -923,6 +944,18 @@ fn entry_motion(progress: f32, row: usize, column: usize) -> f32 {
 fn layout_mix(progress: f32) -> (bool, f32) {
     let t = ((progress - 0.5).abs() * 2.).min(1.);
     (progress >= 0.5, t * (2. - t))
+}
+
+#[test]
+fn launcher_hides_stock_settings_sections_until_search() {
+    let l = orbita_abi::appearance::Language::Russian;
+    let locale = super::locale::Locale::default();
+    assert_eq!(LAUNCH.iter().filter(|app|app.kind==AppKind::Settings && app.matches("",true,l,&locale)).count(),1);
+    for entry in LAUNCH.iter().filter(|app|app.kind==AppKind::Settings && app.arg.is_some()) {
+        assert!(entry.matches(entry.key(),true,l,&locale));
+        assert!(entry.matches("",false,l,&locale));
+    }
+    assert!(LAUNCH.iter().any(|e|e.matches("монитор",true,l,&locale)));
 }
 
 #[test]
@@ -1026,7 +1059,9 @@ pub fn launcher(d: &mut Desktop) {
     let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
     let max_h = (screen.h-top-foot).max(176.);
     d.prepare_android_menu();
-    let total = if workspace { d.design.shortcuts.len() } else { d.skin.launcher.len() + d.android_menu.len() };
+    let total = if workspace { d.design.shortcuts.len() } else {
+        d.skin.launcher.iter().filter(|&&i| LAUNCH[i].in_grid(d.skin.compact_launcher)).count() + d.android_menu.len()
+    };
     let rows = total.div_ceil(grid_cols).max(1) as f32;
     let list_rows = total.div_ceil(list_cols) as f32;
     let tile = (style.launcher_icon * d.ui.app_icons.scale.unwrap_or(1.))
@@ -1101,8 +1136,7 @@ pub fn launcher(d: &mut Desktop) {
     } else {
     for &i in &d.skin.launcher {
         let e = &LAUNCH[i];
-        if q.is_empty() || e.key().contains(&q) || e.arg.is_none() && e.kind.media_alias(&q) || e.localized(language, &locale).to_lowercase().contains(&q)
-            || e.title.to_lowercase().contains(&q) {
+        if e.matches(&q, d.skin.compact_launcher, language, &locale) {
             entries[shown] = i;
             shown += 1;
         }

@@ -190,6 +190,18 @@ class LiveImageTests(unittest.TestCase):
                                      bundle.read("SHA256SUMS").decode().split()[0])
             self.assertEqual((folder / "unrelated").read_bytes(), b"user")
 
+    def test_live_kit_does_not_replace_default_archive(self):
+        build = runpy.run_path(str(Path(__file__).with_name("build-live.py")))
+        with tempfile.TemporaryDirectory(dir=build["ROOT"]) as work:
+            folder = Path(work) / "Live-Test"
+            source = Path(work) / "sample.efi"
+            source.write_bytes(sample_efi())
+            build["publish"](source, folder, 4, test_kit=True)
+            self.assertFalse((Path(work) / "Orbita-Live-USB.zip").exists())
+            with zipfile.ZipFile(Path(work) / "Orbita-Live-USB-Test.zip") as archive:
+                self.assertEqual(archive.read("Start.md"),
+                                 (build["ROOT"] / "assets/test-kit/Старт.md").read_bytes())
+
     def test_large_embedded_packages_still_fit_the_esp(self):
         source = sample_efi() + bytes(17 * 1024 * 1024)
         live.verify_loader(source)

@@ -1,0 +1,186 @@
+//! Files for the explicitly selected test image. They are copied once into
+//! the ordinary user volume. Nothing is executed or installed automatically.
+use orbita_fs::{FsError, MemoryVolume};
+
+const MARKER: &str = "/home/user/.orbita-lab-v1";
+const GUIDE: &str = "/home/user/Рабочий стол/Старт.md";
+const APPS: &str = "/home/user/Lab/Apps";
+const SCRIPTS: &str = "/home/user/Lab/Scripts";
+
+const FILES: &[(&str, &[u8])] = &[
+    (
+        GUIDE,
+        include_bytes!("../../../../../assets/test-kit/Старт.md"),
+    ),
+    (
+        "/home/user/Lab/Apps/hello.elf",
+        include_bytes!("../../../../orbita-compat/tests/examples/hello.elf"),
+    ),
+    (
+        "/home/user/Lab/Apps/hello.exe",
+        include_bytes!("../../../../orbita-compat/tests/examples/hello.exe"),
+    ),
+    (
+        "/home/user/Lab/Apps/window.exe",
+        include_bytes!("../../../../orbita-compat/tests/examples/window.exe"),
+    ),
+    (
+        "/home/user/Lab/Apps/Counter.apk",
+        include_bytes!("../../../../orbita-apk/tests/counter/Counter.apk"),
+    ),
+    (
+        "/home/user/Lab/Apps/Camera.apk",
+        include_bytes!("../../../../orbita-apk/tests/camera/Camera.apk"),
+    ),
+    (
+        "/home/user/Lab/Apps/Viewport.apk",
+        include_bytes!("../../../../orbita-apk/tests/viewport/Viewport.apk"),
+    ),
+    (
+        "/home/user/Lab/Apps/Jot.apk",
+        include_bytes!("../../../../orbita-apk/tests/jot/Jot.apk"),
+    ),
+    (
+        "/home/user/Lab/Scripts/hello.sh",
+        include_bytes!("../../../../../assets/test-kit/Scripts/hello.sh"),
+    ),
+    (
+        "/home/user/Lab/Scripts/system.sh",
+        include_bytes!("../../../../../assets/test-kit/Scripts/system.sh"),
+    ),
+    (
+        "/home/user/Lab/Scripts/network.sh",
+        include_bytes!("../../../../../assets/test-kit/Scripts/network.sh"),
+    ),
+    (
+        "/home/user/Lab/Scripts/files.sh",
+        include_bytes!("../../../../../assets/test-kit/Scripts/files.sh"),
+    ),
+    (
+        "/home/user/Lab/Scripts/conditions.sh",
+        include_bytes!("../../../../../assets/test-kit/Scripts/conditions.sh"),
+    ),
+    (
+        "/home/user/Lab/Scripts/android.sh",
+        include_bytes!("../../../../../assets/test-kit/Scripts/android.sh"),
+    ),
+];
+
+/// Populate the current user's test folder. On a partial write retry only
+/// missing files. Never follow aliases or replace existing user content.
+pub fn install(fs: &mut MemoryVolume) -> Result<usize, FsError> {
+    fs.create_dir_all("/home/user")?;
+    match fs.metadata_literal_file(MARKER) {
+        Ok(_) => return Ok(0),
+        Err(FsError::NotFound) => {}
+        Err(e) => return Err(e),
+    }
+    for path in ["/home/user/Рабочий стол", APPS, SCRIPTS] {
+        fs.create_dir_all(path)?;
+    }
+    let mut created = 0;
+    for &(path, bytes) in FILES {
+        match fs.stat_path_nofollow(path) {
+            Ok(_) => continue,
+            Err(FsError::NotFound) => {
+                fs.create_file_path(path, bytes)?;
+                created += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    fs.create_file_path(MARKER, b"1")?;
+    Ok(created)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::{ShellPort, SystemPort};
+    use alloc::{format, string::String};
+
+    fn ready() -> ShellPort {
+        let mut port = ShellPort::demo("x86_64", "GOP");
+        port.fs.create_dir_all("/proc").unwrap();
+        for (path, data) in [
+            (
+                "/proc/hardware.txt",
+                "Display | Wide | 3440x1440\nNetwork | e1000 | link up",
+            ),
+            ("/proc/pci.txt", "PCI test"),
+        ] {
+            port.fs.replace_file_path(path, data.as_bytes()).unwrap();
+        }
+        install(&mut port.fs).unwrap();
+        port
+    }
+    #[test]
+    fn guide_is_on_desktop_binaries_are_real_and_examples_are_not_reseeded() {
+        let mut p = ready();
+        assert!(p.read_file(GUIDE).unwrap().starts_with(b"# "));
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 7);
+        assert_eq!(p.list_dir(SCRIPTS).unwrap().len(), 6);
+        let rev = p.fs.revision();
+        assert_eq!(install(&mut p.fs), Ok(0));
+        assert_eq!(p.fs.revision(), rev);
+        p.fs.remove_path(GUIDE).unwrap();
+        let first = FILES[1].0;
+        p.fs.replace_file_path(first, b"my test").unwrap();
+        install(&mut p.fs).unwrap();
+        assert_eq!(p.fs.read_file_path(first).unwrap(), b"my test");
+        assert!(p.fs.stat_path_nofollow(GUIDE).is_err());
+    }
+    #[test]
+    fn leaves_users_existing_files_alone_and_rejects_linked_folders() {
+        let mut p = ShellPort::demo("x86_64", "GOP");
+        p.fs.create_dir_all("/home/user/Рабочий стол").unwrap();
+        p.fs.create_file_path(GUIDE, b"mine").unwrap();
+        p.fs.create_dir_all("/elsewhere").unwrap();
+        p.fs.create_symlink_path("/home/user/Lab", "/elsewhere")
+            .unwrap();
+        assert!(install(&mut p.fs).is_err());
+        assert!(p.fs.stat_path_nofollow("/elsewhere/Apps").is_err());
+        p.fs.remove_path("/home/user/Lab").unwrap();
+        assert_eq!(install(&mut p.fs), Ok(FILES.len() - 1));
+        assert_eq!(p.fs.read_file_path(GUIDE).unwrap(), b"mine");
+    }
+    #[test]
+    fn programs_open_from_documented_paths_in_the_real_shell() {
+        let mut p = ready();
+        assert_eq!(p.exec("cd '/home/user/Рабочий стол'").status, 0);
+        for (command, code, text) in [
+            ("compat run /home/user/Lab/Apps/hello.elf", 23, "Hello from Linux"),
+            ("compat run /home/user/Lab/Apps/hello.exe", 27, "Hello from Windows"),
+            ("android inspect /home/user/Lab/Apps/Counter.apk", 0, "Counter"),
+        ] {
+            let out = p.exec(command);
+            assert_eq!(out.status, code, "{command} {:?}", out.lines);
+            assert!(
+                out.lines.join("\n").contains(text),
+                "{command} {:?}",
+                out.lines
+            );
+        }
+    }
+    #[test]
+    fn example_scripts_run_without_modifying_the_volume() {
+        let mut p = ready();
+        // Ctrl+Alt+T may inherit a directory from the focused Editor.
+        assert_eq!(p.exec("cd '/home/user/Рабочий стол'").status, 0);
+        let rev = p.fs.revision();
+        for (name, text) in [
+            ("hello", "Hello Linux\nHello Windows\nHello Android\nReady"),
+            ("files", "Counter.apk"),
+            ("conditions", "value 1\nmiddle\nvalue 3"),
+            ("android", "Counter"),
+            ("network", "Network | e1000"),
+            ("system", "Display | Wide"),
+        ] {
+            let out = p.exec(&format!("sh /home/user/Lab/Scripts/{name}.sh"));
+            let result: String = out.lines.join("\n");
+            assert!(result.contains(text), "{name}: {result}");
+            assert_eq!(out.status, 0, "{name}: {result}");
+        }
+        assert_eq!(rev, p.fs.revision());
+    }
+}

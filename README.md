@@ -17,6 +17,16 @@
 [Состояние libc, libm и Rust std](#libc-libm-и-rust-std) ·
 [Дорожная карта](docs/roadmap.md) · [История изменений](CHANGELOG.md)
 
+## Тестовая версия для ПК
+
+[Первые пять минут и команды](docs/test-kit.md) · [Снимки](docs/screenshots.md#dec26-testkit)
+· [Сборка и запуск VM](docs/test-kit-vm.md) · [Флешка для демо](docs/setup.md)
+
+Выполните `dmx vm-test` для запуска в **Orbita VM** или `dmx setup-test`
+для сборки `dist/Orbita-Setup-Test.zip`. На рабочем столе откройте
+**Старт.md**, **Lab** и **Устройства**. Для проверки программ Windows,
+Linux и Android в комплект уже включены небольшие примеры.
+
 ## Прямой запуск в Orbita VM
 
 `dmx vm` открывает рабочий стол, `dmx vm-phone` открывает телефон,
@@ -58,6 +68,7 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 [Стек JavaScript](docs/screenshots.md#dec26-scope) ·
 [Чтение Markdown](docs/screenshots.md#dec26-markdown) ·
 [Два экрана UEFI](docs/screenshots.md#dec26-gop) ·
+[Тестовый комплект](docs/screenshots.md#dec26-testkit) ·
 [Загрузка APK из браузера](docs/screenshots.md#dec24-install) ·
 [Оформление телефона](docs/screenshots.md#dec24-63-lens) · [Браузер на двух экранах](docs/screenshots.md#dec24-browser-sites) ·
 [Телефон ARM64](docs/arm-phone.md) · [Датчики, камера, вход и запуск APK](docs/screenshots.md#dec24-handset-devices)

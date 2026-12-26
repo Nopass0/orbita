@@ -58,6 +58,8 @@ mod keyboard_installed;
 mod disk;
 mod drivers;
 mod seed;
+#[cfg(feature = "test-kit")]
+mod test_kit;
 mod ui;
 mod input;
 mod paging_setup;
@@ -265,10 +267,11 @@ fn kernel_main(
         }
     }
 
+    let ram_capacity = diagnostics::ram_capacity(installed_memory, summary.usable_memory_bytes);
     let mut heap_text = String::new();
     let _ = write!(
         &mut heap_text,
-        "usable={} total={}",
+        "usable={} mapped={} installed={ram_capacity}",
         diagnostics::format_bytes(summary.usable_memory_bytes),
         diagnostics::format_bytes(summary.total_memory_bytes)
     );
@@ -1229,9 +1232,8 @@ fn kernel_main(
         "Orbita OS x86_64-uefi",
         if headless { "headless" } else { gpu_identity.as_deref().unwrap_or("UEFI GOP framebuffer") },
         format!(
-            "memory usable={} total={}",
-            diagnostics::format_bytes(summary.usable_memory_bytes),
-            diagnostics::format_bytes(summary.total_memory_bytes)
+            "memory usable={} installed={ram_capacity}",
+            diagnostics::format_bytes(summary.usable_memory_bytes)
         ),
         format!("{}x{}", summary.framebuffer_width, summary.framebuffer_height),
         started_cpus,
@@ -1298,6 +1300,20 @@ fn kernel_main(
         .unwrap_or(false);
     if !classic {
         splash.advance(&mut framebuffer, 100);
+        #[cfg(feature="test-kit")]
+        {
+            let machine=test_kit::Machine {
+                outputs:firmware_outputs,
+                primary:framebuffer.info,
+                processors:started_cpus,
+                drivers:&bind_report,
+                installed:installed_memory,
+                available:summary.usable_memory_bytes,
+                battery,
+                sectors:persistent_fs.as_ref().map(|(_,drive,_)|drive.sectors()),
+            };
+            machine.record(&mut shell_fs,live_nic.as_ref());
+        }
         let refs = gui::KernelRefs {
             fs: &mut shell_fs,
             env: &mut shell_env,
@@ -1327,11 +1343,7 @@ fn kernel_main(
             timer_plan.quantum_hz as u64,
             started_cpus,
             session_layout,
-            format!(
-                "{} из {}",
-                diagnostics::format_bytes(summary.usable_memory_bytes),
-                diagnostics::format_bytes(summary.total_memory_bytes)
-            ),
+            ram_capacity,
         );
     }
 

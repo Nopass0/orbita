@@ -4,6 +4,9 @@ use crate::apps::native::NativeView;
 use orbita_fs::{FsError, MemoryVolume};
 use orbita_shell::design::Design;
 
+#[cfg(feature = "test-kit")]
+pub mod samples;
+
 macro_rules! design {
     ($id:literal, $dir:literal) => {
         (

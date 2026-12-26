@@ -24,7 +24,7 @@ def command(*args, env=None):
     subprocess.run(list(map(str, args)), cwd=ROOT, env=env, check=True)
 
 
-def build(cache, trace=False):
+def build(cache, trace=False, test_kit=False):
     """Keep each profile's bytes before Cargo updates the shared output."""
     command("cargo", "run", "--locked", "-p", "orbita-build", "--", "pack-all")
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target/orbita-pkg.img"))
@@ -34,7 +34,8 @@ def build(cache, trace=False):
         ("live-usb-ram-only", "DEMO.EFI", "ORBITA_SETUP_DEMO"),
         ("installed", "SYSTEM.EFI", "ORBITA_SETUP_SYSTEM"),
     ]:
-        command("cargo", "kernel", "--locked", "--features", mode, "--target-dir", cache, env=env)
+        features = mode + (",test-kit" if test_kit else "")
+        command("cargo", "kernel", "--locked", "--features", features, "--target-dir", cache, env=env)
         # Atomic replacement also keeps a stale local symlink out of the copy path.
         with TemporaryDirectory(dir=cache) as tmp:
             saved = Path(tmp) / name
@@ -59,7 +60,7 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def publish(builder, loader, demo, installed, folder):
+def publish(builder, loader, demo, installed, folder, *, test_kit=False):
     """Only publish a complete, read-back checked kit. Never include old output."""
     if ROOT not in folder.resolve().parents or folder.is_symlink() or folder.parent.is_symlink():
         raise ValueError("setup output must be a local project directory")
@@ -76,11 +77,13 @@ def publish(builder, loader, demo, installed, folder):
         for name in ("Orbita-Setup-USB.ps1", "Orbita-UsbTarget.ps1"):
             shutil.copyfile(ROOT / "scripts" / name, work / name)
         shutil.copyfile(ROOT / "docs/setup.md", work / "setup.md")
+        if test_kit:
+            shutil.copyfile(ROOT / "assets/test-kit/Старт.md", work / "Start.md")
         files = sorted(work.iterdir())
         manifest = work / "SHA256SUMS"
         manifest.write_bytes("".join(f"{sha256(p)}  {p.name}\n" for p in files).encode("ascii"))
         files.append(manifest)
-        archive = work / (DIST + ".zip")
+        archive = work / (DIST + ("-Test" if test_kit else "") + ".zip")
         with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
             for path in files:
                 bundle.write(path, path.name)
@@ -95,10 +98,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--trace", action="store_true",
                         help="write a separate QEMU test kit with serial page and progress markers")
+    parser.add_argument("--test-kit", action="store_true",
+                        help="include desktop guide, test apps and hardware diagnostics in both systems")
     args = parser.parse_args()
     os.chdir(ROOT)
     output = ROOT / "target/setup-proof" if args.trace else ROOT / "dist"
-    publish(*build(ROOT / "target/setup-build", args.trace), output / DIST)
+    name = DIST + ("-Test" if args.test_kit else "")
+    cache = "setup-test-build" if args.test_kit else "setup-build"
+    publish(*build(ROOT / "target" / cache, args.trace, args.test_kit), output / name,
+            test_kit=args.test_kit)
 
 
 if __name__ == "__main__":

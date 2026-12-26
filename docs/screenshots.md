@@ -1,5 +1,36 @@
 # Галерея Orbita OS
 
+<a id="dec26-testkit"></a>
+
+### Инструкция и примеры на рабочем столе
+
+| Демо из установщика | Инструкция |
+| --- | --- |
+| [![Первый вход с USB](media/orbita-dec26-69-lab-demo.webp)](media/orbita-dec26-69-lab-demo.webp) | [![Старт.md](media/orbita-dec26-69-md-guide.webp)](media/orbita-dec26-69-md-guide.webp) |
+| Диалог Windows | Установка APK |
+| [![Результат диалога](media/orbita-dec26-69-lab-result.webp)](media/orbita-dec26-69-lab-result.webp) | [![Сведения о счётчике](media/orbita-dec26-69-lab-install.webp)](media/orbita-dec26-69-lab-install.webp) |
+| Счётчик при открытии | После нажатия |
+| [![Начальное значение](media/orbita-dec26-69-lab-counter.webp)](media/orbita-dec26-69-lab-counter.webp) | [![Добавлено семь](media/orbita-dec26-69-lab-plus.webp)](media/orbita-dec26-69-lab-plus.webp) |
+
+[Состав и запуск](test-kit.md). Кадры от 26 декабря в QEMU TCG x86-64
+с OVMF. Для демо выбран режим GOP 1920 × 1080, для [проверки рабочего
+стола](../scripts/qemu-test-kit.py) 1280 × 800. Примеры взяты из репозитория.
+Пользователь подтверждает установку APK и запуск программы Windows.
+
+### «Устройства» в тестовой версии
+
+| Сведения о системе | Подключённая USB-мышь |
+| --- | --- |
+| [![Устройства и RAM 1 GiB](media/orbita-dec26-69-hardware-devices.webp)](media/orbita-dec26-69-hardware-devices.webp) | [![После подключения мыши](media/orbita-dec26-69-hardware-connected.webp)](media/orbita-dec26-69-hardware-connected.webp) |
+| После отключения | Повторный поиск |
+| [![Поиск больше не находит мышь](media/orbita-dec26-69-hardware-detached.webp)](media/orbita-dec26-69-hardware-detached.webp) | [![Поиск PCI](media/orbita-dec26-69-hardware-pci.webp)](media/orbita-dec26-69-hardware-pci.webp) |
+
+26 декабря 2026 года. QEMU TCG x86-64, 4 CPU, 1024 МиБ, OVMF, UEFI GOP
+1280 × 800, масштаб 1. [Проверка](../scripts/qemu-hardware.py) с
+`--auto-refresh` подключила и отключила QEMU USB Mouse через xHCI.
+Поиск обновился без F5. На раскрытой карточке видны источник и полный
+отчёт драйвера.
+
 <a id="dec26-usb-receiver"></a>
 
 ### Диагностика ввода до запуска ОС

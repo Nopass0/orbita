@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 live = runpy.run_path(str(ROOT / "scripts/make-live-usb.py"))
 
 
-def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"]):
+def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"], *, test_kit=False):
     loader = efi.read_bytes()
     live["verify_loader"](loader)
     folder.mkdir(parents=True, exist_ok=True)
@@ -32,8 +32,10 @@ def publish(efi, folder, profile_mib=live["DEFAULT_PROFILE_MIB"]):
             digest = hashlib.file_digest(image, "sha256").hexdigest()
         (temp / "SHA256SUMS").write_text(f"{digest}  Orbita-Live-x86_64.img\n", encoding="ascii", newline="\n")
         # Never include files left by another build or supplied by the user.
+        if test_kit:
+            shutil.copyfile(ROOT / "assets/test-kit/Старт.md", temp / "Start.md")
         files = sorted(temp.iterdir())
-        archive = temp / "Orbita-Live-USB.zip"
+        archive = temp / ("Orbita-Live-USB-Test.zip" if test_kit else "Orbita-Live-USB.zip")
         with ZipFile(archive, "x", compression=ZIP_DEFLATED, compresslevel=3) as bundle:
             for f in files:
                 bundle.write(f, f.name)
@@ -47,15 +49,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--profile-mib", type=int, default=live["DEFAULT_PROFILE_MIB"],
                         help="total ORBITA.DAT size in the image (4–1024 MiB)")
+    parser.add_argument("--test-kit", action="store_true",
+                        help="include desktop guide, test apps and hardware diagnostics")
     args = parser.parse_args()
     if not 4 <= args.profile_mib <= 1024:
         parser.error("--profile-mib must be from 4 to 1024")
     os.chdir(ROOT)
     subprocess.run(["cargo", "run", "--locked", "--release", "-p", "orbita-build", "--", "pack-all"], check=True)
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target/orbita-pkg.img"))
-    # Reuse the Cargo cache. Only the Live folder receives this firmware.
-    subprocess.run(["cargo", "kernel", "--locked", "--features", "live-usb", "--target-dir", "target/live-build"], check=True, env=env)
-    publish(ROOT / "target/live-build/x86_64-orbita-uefi/release/orbita-kernel.efi", ROOT / "dist/Orbita-Live", args.profile_mib)
+    cache = "target/live-test-build" if args.test_kit else "target/live-build"
+    features = "live-usb,test-kit" if args.test_kit else "live-usb"
+    subprocess.run(["cargo", "kernel", "--locked", "--features", features,
+                    "--target-dir", cache], check=True, env=env)
+    name = "Orbita-Live-Test" if args.test_kit else "Orbita-Live"
+    publish(ROOT / cache / "x86_64-orbita-uefi/release/orbita-kernel.efi", ROOT / "dist" / name,
+            args.profile_mib, test_kit=args.test_kit)
 
 
 if __name__ == "__main__":

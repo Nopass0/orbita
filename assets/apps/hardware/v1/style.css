@@ -1,0 +1,12 @@
+:root {
+  --surface-dark: #111419;
+  --surface-light: #F1F4F9;
+  --card-dark: #1D2129;
+  --card-light: #FFFFFF;
+  --inset: 16px;
+  --gap: 8px;
+  --radius: 16px;
+  --row-height: 68px;
+  --sidebar: 176px;
+  --split-width: 664px;
+}

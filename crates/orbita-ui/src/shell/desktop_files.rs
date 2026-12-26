@@ -7,6 +7,8 @@ use alloc::{format, string::String, vec::Vec};
 
 const HOME: &str = "/home/user";
 pub(super) const FOLDER: &str = "/home/user/Рабочий стол";
+#[cfg(feature = "test-kit")]
+const KIT_FAVORITES: [&str; 4] = ["Lab", "Проекты", "Документы", "Загрузки"];
 const FAVORITES: [&str; 5] = ["Проекты", "Документы", "readme.md", "hello.sh", "Загрузки"];
 
 #[derive(PartialEq, Eq)]
@@ -57,7 +59,16 @@ impl Directory {
         };
         if mode == DesktopFiles::All {
             if let Ok(home) = sys.list_dir(HOME) {
-                for name in FAVORITES {
+                let favorites = &FAVORITES[..];
+                // A profile without the kit (e.g. a read-only home where
+                // seeding failed) must keep its ordinary document shortcuts.
+                #[cfg(feature = "test-kit")]
+                let favorites = if home.iter().any(|e| e.is_dir && e.name == "Lab") {
+                    &KIT_FAVORITES[..]
+                } else {
+                    favorites
+                };
+                for &name in favorites {
                     if let Some(entry) = home.iter().find(|e| e.name == name) {
                         add(sys, HOME, entry);
                     }

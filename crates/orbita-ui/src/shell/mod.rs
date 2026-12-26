@@ -45,6 +45,8 @@ mod center_layout;
 pub(crate) mod developer;
 pub(crate) mod sensors;
 mod desktop_files;
+#[cfg(feature = "test-kit")]
+mod hardware_shortcut;
 mod floating;
 pub(crate) mod monitors;
 mod modules;
@@ -701,6 +703,14 @@ impl Desktop {
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
         if self.ui.touch && kind == AppKind::Terminal && !self.ui.developer.enabled {
             return self.open(AppKind::Settings, Some("developer"));
+        }
+        #[cfg(feature = "test-kit")]
+        if kind == AppKind::Hardware
+            && let Some(id) = self.windows.iter().find(|w| !w.closing && w.kind() == kind).map(|w| w.id)
+        {
+            self.set_minimized(id, false);
+            self.focus(id);
+            return id;
         }
         if kind == AppKind::Phone {
             for w in self.windows.iter_mut().rev().filter(|w| !w.closing) {
@@ -2398,21 +2408,35 @@ mod focus_tests {
 
     #[test]
     fn real_desktop_double_press_opens_folder_and_document_once() {
-        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
-        desktop.settings.look.animations = false;
-        let mut event = |time, y, buttons| {
-            desktop.frame(&FrameInput { width: 1280, height: 800, scale: 1., time, mouse: Some(Vec2::new(64., y)),
-                buttons: crate::input::MouseButtons(buttons), ..Default::default() });
+        let sys = crate::system::ShellPort::demo("x86_64", "GOP");
+        #[cfg(feature = "test-kit")]
+        let mut sys = sys;
+        #[cfg(feature = "test-kit")]
+        let (folder, document) = {
+            super::resources::samples::install(&mut sys.fs).unwrap();
+            ("/home/user/Lab", "/home/user/Рабочий стол/Старт.md")
         };
-        event(1., 88., 0);
-        for (start, y) in [(2., 88.), (4., 298.)] {
-            for (i, state) in [1,0,1,0].into_iter().enumerate() {
-                event(start + i as f64 * 0.12, y, state);
+        #[cfg(not(feature = "test-kit"))]
+        let (folder, document) = ("/home/user/Проекты", "/home/user/readme.md");
+        let mut desktop = Desktop::new(alloc::boxed::Box::new(sys));
+        desktop.settings.look.animations = false;
+        let mut frame = FrameInput {
+            width: 1280, height: 800, scale: 1., time: 1., ..Default::default()
+        };
+        desktop.frame(&frame);
+        let (rows, _) = desktop.grid();
+        for (start, path) in [(2., folder), (4., document)] {
+            let slot = desktop.icon_positions[path];
+            frame.mouse = Some(desktop.icon_rect(slot, rows).center());
+            for (i, state) in [0, 1, 0, 1, 0].into_iter().enumerate() {
+                frame.time = start + i as f64 * 0.09;
+                frame.buttons = crate::input::MouseButtons(state);
+                desktop.frame(&frame);
             }
         }
         assert_eq!(desktop.windows.len(), 2);
         assert_eq!(desktop.windows[0].app.kind(), AppKind::Files);
-        assert_eq!(desktop.windows[1].app.session_arg().as_deref(), Some("/home/user/readme.md"));
+        assert_eq!(desktop.windows[1].app.session_arg().as_deref(), Some(document));
     }
 
     #[test]

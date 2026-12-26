@@ -10,6 +10,8 @@ authors.workspace = true
 default = ["system"]
 # Guest-only timing probes. No per-frame work in ordinary builds.
 web-timing = []
+# Hardware inspector and test shortcuts for the disposable USB image only.
+test-kit = []
 # Готовая реализация SystemPort поверх orbita-shell + orbita-fs
 # (терминал и проводник работают с настоящим shell'ом ОС).
 system = ["orbita-apk/storage", "orbita-jvm/storage", "orbita-compat/storage", "dep:orbita-shell", "dep:orbita-fs"]

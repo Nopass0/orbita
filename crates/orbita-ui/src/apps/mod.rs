@@ -44,6 +44,8 @@ pub mod explorer;
 mod layout;
 pub(crate) mod accounts;
 pub mod monitor;
+#[cfg(feature = "test-kit")]
+pub mod hardware;
 pub mod native;
 pub mod settings;
 pub mod terminal;
@@ -83,6 +85,9 @@ pub enum AppKind {
     Native,
     /// Native dial pad and cellular call controls.
     Phone,
+    /// Read-only system inventory in the hardware test kit.
+    #[cfg(feature = "test-kit")]
+    Hardware,
 }
 
 impl AppKind {
@@ -90,7 +95,8 @@ impl AppKind {
     #[allow(non_upper_case_globals)]
     pub const Images: AppKind = AppKind::Photos;
 
-    /// Все приложения для поиска и восстановления сессии.
+    /// Installed apps for search and session restore. The temporary USB
+    /// inspector is not a persistent application.
     pub const ALL: [AppKind; 12] =
         [AppKind::About, AppKind::Files, AppKind::Terminal, AppKind::Editor, AppKind::Monitor, AppKind::Settings, AppKind::Calculator, AppKind::Browser, AppKind::Video, AppKind::Packages, AppKind::Photos, AppKind::Phone];
 
@@ -118,6 +124,8 @@ impl AppKind {
             AppKind::Phone => "Телефон",
             AppKind::Packages => "Приложения",
             AppKind::Native => "Приложение",
+            #[cfg(feature = "test-kit")]
+            AppKind::Hardware => "Устройства",
         }
     }
 
@@ -139,6 +147,8 @@ impl AppKind {
             Self::Phone => "Phone",
             Self::Packages => "Packages",
             Self::Native => "Application",
+            #[cfg(feature = "test-kit")]
+            Self::Hardware => "Devices",
         }
     }
 
@@ -158,6 +168,8 @@ impl AppKind {
             AppKind::Phone => Icon::IPhone,
             AppKind::Packages => Icon::IArchive,
             AppKind::Native => Icon::IOrbit,
+            #[cfg(feature = "test-kit")]
+            AppKind::Hardware => Icon::ISpeed,
         }
     }
 
@@ -177,6 +189,8 @@ impl AppKind {
             AppKind::Phone => "phone",
             AppKind::Packages => "packages",
             AppKind::Native => "native",
+            #[cfg(feature = "test-kit")]
+            AppKind::Hardware => "hardware",
         }
     }
 
@@ -201,6 +215,10 @@ impl AppKind {
     /// ```
     pub fn from_key(k: &str) -> Option<AppKind> {
         let k = k.trim();
+        #[cfg(feature = "test-kit")]
+        if matches!(k.to_lowercase().as_str(), "hardware" | "devices" | "устройства" | "диагностика") {
+            return Some(Self::Hardware);
+        }
         if matches!(k.to_lowercase().as_str(), "media" | "images" | "фото") {
             return Some(Self::Photos);
         }
@@ -231,6 +249,8 @@ impl AppKind {
             AppKind::Phone => (396., 710.),
             AppKind::Packages => (640., 536.),
             AppKind::Native => (360.0, 420.0),
+            #[cfg(feature = "test-kit")]
+            AppKind::Hardware => (852., 584.),
         }
     }
 }
@@ -437,6 +457,9 @@ pub enum App {
     Packages(packages::Packages),
     /// An external application window.
     Native(native::NativeView),
+    /// Test-image hardware inspector.
+    #[cfg(feature = "test-kit")]
+    Hardware(hardware::Hardware),
 }
 
 impl App {
@@ -458,6 +481,8 @@ impl App {
             AppKind::Phone => App::Phone(phone::PhoneApp::new(arg)),
             AppKind::Browser => App::Browser(browser::BrowserApp::new(arg, sys)),
             AppKind::Native => App::Native(native::NativeView::default()),
+            #[cfg(feature = "test-kit")]
+            AppKind::Hardware => App::Hardware(hardware::Hardware::new()),
         }
     }
 
@@ -479,6 +504,8 @@ impl App {
             App::Phone(_) => AppKind::Phone,
             App::Packages(_) => AppKind::Packages,
             App::Native(_) => AppKind::Native,
+            #[cfg(feature = "test-kit")]
+            App::Hardware(_) => AppKind::Hardware,
         }
     }
 
@@ -621,6 +648,8 @@ impl App {
             App::Terminal(a) => a.ui(cx, body),
             App::Editor(a) => a.ui(cx, body),
             App::Monitor(a) => a.ui(cx, body),
+            #[cfg(feature = "test-kit")]
+            App::Hardware(a) => a.ui(cx, body),
             App::Settings(a) => a.ui(cx, body),
             App::Calculator(a) => a.ui(cx, body),
             App::Browser(a) => a.ui(cx, body),

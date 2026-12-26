@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Explicit test image. No samples or inspector in the production desktop.
+test-kit = ["orbita-ui/test-kit"]
 server = []
 phone = ["usb-debug"]
 usb-debug = ["xhci-firmware-probe"]

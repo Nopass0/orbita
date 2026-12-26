@@ -158,6 +158,8 @@ pub(super) struct Skin {
     pub style: Style,
     pub dock: Vec<AppKind>,
     pub launcher: Vec<usize>,
+    /// Only simplify the bundled layout. Explicit personal shortcuts win.
+    pub compact_launcher: bool,
     pub panel: Vec<usize>,
     pub window: Vec<usize>,
     pub phone: Vec<usize>,
@@ -487,7 +489,10 @@ pub(crate) fn section<'a>(source: &mut &'a str, slot: &str) -> Result<Vec<&'a st
             .ok_or("layout.html — data-action")?;
         *source = rest;
         take(source, "</button>")?;
-        if !actions::allows(slot, key) || keys.contains(&key) {
+        let allowed = actions::allows(slot, key);
+        #[cfg(feature = "test-kit")]
+        let allowed = allowed || crate::apps::hardware::permits(slot, key);
+        if !allowed || keys.contains(&key) {
             return Err(format!("layout.html — {slot} / {:.40}", key));
         }
         keys.push(key);
@@ -515,6 +520,7 @@ impl Skin {
         if html.len() > LIMIT || css.len() > LIMIT {
             return Err("8 KiB per file".into());
         }
+        let compact_launcher = html == HTML;
         let style = Style::parse(css)?;
         take(&mut html, "<main data-version=\"1\">")?;
         let [dock, launcher, panel, window, phone, phone_dock, quick] =
@@ -609,10 +615,22 @@ impl Skin {
                 }
             })
             .collect::<Result<_, _>>()?;
+        let launcher = apps(&launcher)?;
+        #[cfg(feature = "test-kit")]
+        let launcher = {
+            let mut list = launcher;
+            if let Some(slot) = chrome::LAUNCH.iter().position(|app| app.kind == AppKind::Hardware)
+                && !list.contains(&slot) {
+                // Preserve the keyboard order of all user-defined buttons.
+                list.push(slot);
+            }
+            list
+        };
         Ok(Self {
             style,
             dock: pins,
-            launcher: apps(&launcher)?,
+            launcher,
+            compact_launcher,
             phone: apps(&phone)?,
             phone_dock: apps(&phone_dock)?,
             panel: indices(&panel, &actions::PANEL)?,
@@ -1040,7 +1058,7 @@ mod tests {
         assert_eq!(s.launcher.len() + 1, chrome::LAUNCH.len());
         assert!(s.launcher.iter().all(|&i|chrome::LAUNCH[i].kind != AppKind::Video));
         assert!(s.launcher.iter().any(|&i|chrome::LAUNCH[i].key() == "contacts"));
-        assert_eq!(chrome::LAUNCH.map(|e| e.key()), actions::DESTINATIONS);
+        assert_eq!(&chrome::LAUNCH.map(|e| e.key())[..actions::DESTINATIONS.len()], &actions::DESTINATIONS);
         assert_eq!(s.panel, [0, 1, 5, 6, 2, 3, 4]);
         assert_eq!(s.status, [0,1,2,3]);
         assert!(Skin::parse(&HTML.replace("wired", "shell"), CSS).is_err());

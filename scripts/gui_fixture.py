@@ -121,7 +121,18 @@ def graphics_qemu_args(graphics, *, windows=None):
 
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
-        displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None):
+        displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
+        desktop_mode=None):
+    # A smaller single-head firmware framebuffer for test-kit guests. Other
+    # scenarios keep exactly their previous 1920x1080 / 768 MiB parameters.
+    width, height, ram = 1920, 1080, 768
+    if desktop_mode is not None:
+        if graphics or displays or portrait:
+            raise ValueError("desktop_mode requires the standard desktop VGA fixture")
+        width, height, ram = desktop_mode
+        if not all(type(x) is int for x in desktop_mode) or not (
+                640 <= width <= 4096 and 480 <= height <= 2160 and 512 <= ram <= 4096):
+            raise ValueError("invalid desktop width, height or RAM in MiB")
     peer = ""
     if tls_peer_port is not None:
         if not network or type(tls_peer_port) is not int or not 1 <= tls_peer_port <= 65535:
@@ -134,13 +145,16 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
     executable = shutil.which(args.qemu)
     if executable is None:
         raise FileNotFoundError("provide a QEMU binary")
-    if (seed or not portrait) and not args.verifier.is_file():
+    if (seed or (not portrait and desktop_mode is None)) and not args.verifier.is_file():
         raise FileNotFoundError("build gui_workflow_disk")
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         boot = root / "esp/EFI/BOOT"
         boot.mkdir(parents=True)
         shutil.copyfile(args.efi, boot / "BOOTX64.EFI")
+        if desktop_mode is not None:
+            # With no EDID, the guest normally chooses a larger GOP mode.
+            (root / "esp/orbita-mode.txt").write_text(f"{width}x{height}", encoding="ascii")
         shutil.copyfile(args.pkg, root / "packages.img")
         shutil.copyfile(args.code, root / "code.fd")
         shutil.copyfile(args.vars, root / "vars.fd")
@@ -168,14 +182,14 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         else:
             command += ["-machine", "q35", "-vga", "std", "-display", "none"]
         command += [
-            "-accel", "tcg", "-cpu", "qemu64", "-smp", str(cpus), "-m", "768",
+            "-accel", "tcg", "-cpu", "qemu64", "-smp", str(cpus), "-m", str(ram),
             "-drive", "file=disk.img,format=raw,if=none,id=orbitadisk",
             "-device", "ich9-ahci,id=orbita_ahci", "-device", "ide-hd,drive=orbitadisk,bus=orbita_ahci.0",
             "-drive", "file=packages.img,format=raw,if=none,id=pkg",
             "-device", "ide-hd,drive=pkg,bus=orbita_ahci.1",
             "-drive", "if=pflash,format=raw,readonly=on,file=code.fd",
             "-drive", "if=pflash,format=raw,file=vars.fd", "-drive", "format=raw,file=fat:rw:esp",
-            "-fw_cfg", "opt/ovmf/XResolution,string=1920", "-fw_cfg", "opt/ovmf/YResolution,string=1080",
+            "-fw_cfg", f"opt/ovmf/XResolution,string={width}", "-fw_cfg", f"opt/ovmf/YResolution,string={height}",
             *([] if displays else ["-device", "virtio-tablet-pci"]), "-device", "virtio-rng-pci",
         ]
         tail = [
