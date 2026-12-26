@@ -248,6 +248,7 @@ struct Frame {
     vars: usize,
     parent: usize,
     own: bool,
+    row_without_cells: bool,
     disabled: bool,
 }
 
@@ -468,6 +469,13 @@ impl Output<'_> {
                 if frame.own {
                     self.drop_space(frame.parent);
                     self.boxes[frame.parent].end = self.boxes.len();
+                    // A row whose visible children are all non-cells uses
+                    // a single anonymous table cell. Keep the children in
+                    // normal flow inside that cell. This matters when a
+                    // narrow media query stacks cells with display:block.
+                    if frame.row_without_cells {
+                        self.boxes[frame.parent].layout.display = Display::Block;
+                    }
                     self.row(frame.parent);
                 }
                 css.pop(frame.vars);
@@ -503,6 +511,11 @@ impl Output<'_> {
                 css.pop(vars);
                 i = n.end;
                 continue;
+            }
+            if style.table_cell
+                && let Some(frame) = stack.last_mut()
+            {
+                frame.row_without_cells = false;
             }
             if i == 0 {
                 root = style.ink.text.size;
@@ -731,6 +744,7 @@ impl Output<'_> {
                 parent: element,
                 ink,
                 own,
+                row_without_cells: style.table_row,
                 disabled,
             });
             self.generated(t, &mut css, 1, stack.last().unwrap(), &inline, root, view)?;

@@ -129,6 +129,8 @@ pub(crate) struct Computed {
     pub inline: bool,
     pub list_item: bool,
     pub inline_box: bool,
+    pub table_cell: bool,
+    pub table_row: bool,
     pub clipped: bool,
     pub hidden: bool,
     pub contents: bool,
@@ -352,6 +354,8 @@ impl Computed {
             inline,
             list_item: tag == "li",
             inline_box: false,
+            table_cell: false,
+            table_row: false,
             clipped: false,
             hidden,
             contents: false,
@@ -369,6 +373,8 @@ impl Computed {
             inline: false,
             list_item: false,
             inline_box: false,
+            table_cell: false,
+            table_row: false,
             clipped: false,
             hidden: false,
             contents: false,
@@ -413,6 +419,8 @@ impl Computed {
                     "initial" | "unset" => "inline",
                     other => other,
                 };
+                self.table_cell = raw == "table-cell";
+                self.table_row = raw == "table-row";
                 self.list_item = raw == "list-item";
                 self.inline_box = matches!(raw, "inline-block" | "inline-flex" | "inline-grid");
                 self.contents = raw == "contents";

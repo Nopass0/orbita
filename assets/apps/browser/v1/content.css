@@ -19,8 +19,8 @@ pre, textarea { white-space: pre-wrap; }
 hr { height: 1px; margin: .75em 0; background-color: #8493a780; }
 img, video { max-width: 100%; }
 table { display: block; }
-tr { display: flex; }
-td, th { padding: .25em .45em; flex: 1; }
+tr { display: table-row; }
+td, th { display: table-cell; padding: .25em .45em; flex: 1; }
 th, center, button { text-align: center; }
 input, button, select, textarea { box-sizing: border-box; border-width: 1px; border-style: solid; border-radius: 6px; padding: 7px 10px; max-width: 100%; }
 input, select, textarea { width: 224px; }

@@ -1039,6 +1039,56 @@ mod tests {
     }
 
     #[test]
+    fn responsive_table_cells_stack_inside_anonymous_row_and_restore_columns() {
+        let mut d = Document::html(
+            r#"<style>
+            body{margin:0} *{box-sizing:border-box}
+            .flex{display:flex}
+            @media(max-width:800px){
+                td, th{display:block;width:100%;padding:2px 0}
+                .skip{display:none}
+            }
+            </style>
+            <table><tbody>
+              <tr><td id=source><a href="a.tgz">source-v1.0.tar.gz</a></td>
+                  <td id=size>142.9 kB</td><th class=skip>Extra</th>
+                  <td id=details><button>Details</button></td></tr>
+              <tr class=flex><td id=left>Left</td><td id=right>Right</td></tr>
+            </tbody></table>"#,
+            true,
+        )
+        .unwrap();
+        let mut fonts = Fonts::new();
+        let mut layout = Layout::default();
+        for (width, zoom) in [(1024., 100), (480., 100), (390., 125), (900., 100)] {
+            let css_width = width * 100. / zoom as f32;
+            d.prepare(super::super::css::Viewport {
+                width: css_width,
+                ..Default::default()
+            })
+            .unwrap();
+            layout.reflow(&d, &mut fonts, width, zoom).unwrap();
+            let source = by_id(&d, &layout, "source");
+            let size = by_id(&d, &layout, "size");
+            let details = by_id(&d, &layout, "details");
+            if css_width <= 800. {
+                assert!((source.w - width).abs() < 0.1, "{source:?}");
+                assert!(size.y >= source.bottom() - 0.1);
+                assert!(details.y >= size.bottom() - 0.1);
+                assert_eq!(source.x, details.x);
+            } else {
+                assert_eq!(source.y, details.y);
+                assert!(size.x >= source.right() - 0.1);
+                assert!(details.x >= size.right());
+            }
+            let left = by_id(&d, &layout, "left");
+            let right = by_id(&d, &layout, "right");
+            assert_eq!(left.y, right.y);
+            assert!(right.x >= left.right() - 0.1);
+        }
+    }
+
+    #[test]
     fn compact_grid_template_switches_to_implicit_flow() {
         let mut doc = Document::html(
             r#"<style>
