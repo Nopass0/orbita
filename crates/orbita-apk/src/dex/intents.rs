@@ -1,5 +1,6 @@
-//! Narrow Android explicit Intent contract. Only a class literal from this
-//! package can target a screen. No action strings, component names or URLs.
+//! Activity targets stay inside the same package. ACTION_VIEW can supply
+//! untrusted URI text to a caller that handles foreground taps explicitly.
+//! No component lookup or system action runs here.
 use super::{ACTIVITY, CONTEXT, LIST_ACTIVITY};
 
 pub(super) const INTENT: &str = "Landroid/content/Intent;";
@@ -7,6 +8,8 @@ pub(super) const INTENT: &str = "Landroid/content/Intent;";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Navigation {
     Init,
+    ParseUri,
+    InitView,
     Start,
     Finish,
     Current,
@@ -23,6 +26,8 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, descriptor: &str) -> O
     use Navigation::*;
     let activity = own || matches!(owner, ACTIVITY | LIST_ACTIVITY);
     Some(match (owner, name, descriptor) {
+        ("Landroid/net/Uri;", "parse", "(Ljava/lang/String;)Landroid/net/Uri;") => ParseUri,
+        (INTENT, "<init>", "(Ljava/lang/String;Landroid/net/Uri;)V") => InitView,
         (INTENT, "<init>", "(Landroid/content/Context;Ljava/lang/Class;)V") => Init,
         (INTENT, "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") => {
             PutText

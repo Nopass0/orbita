@@ -26,6 +26,10 @@ impl Recipient {
         })
     }
 
+    pub(super) fn current_id(&self, sys: &dyn SystemPort) -> Option<&str> {
+        self.current(sys).then_some(self.package_id.as_str())
+    }
+
     fn current(&self, sys: &dyn SystemPort) -> bool {
         sys.share_snapshot(&self.path) == Some(self.stamp)
     }
@@ -75,7 +79,9 @@ fn mime_type(path: &str) -> Option<&'static str> {
 impl Packages {
     /// Revoke an outstanding consent dialog before hiding the user session.
     pub(crate) fn revoke_drop(&mut self) {
-        if self.android.offer.take().is_some() {
+        let offer = self.android.offer.take();
+        let link = self.android.link.take();
+        if offer.is_some() || link.is_some() {
             self.android.sequence = self.android.sequence.wrapping_add(1);
             self.android.entered = None;
         }
@@ -90,6 +96,7 @@ impl Packages {
     /// A live Android listener is the only eligible recipient.
     pub fn accepts_drop(&self) -> bool {
         self.android.offer.is_none()
+            && self.android.link.is_none()
             && self.android.receiver.is_some()
             && matches!(&self.android.page, Page::Running { activity, .. } if activity.accepts_drop())
     }

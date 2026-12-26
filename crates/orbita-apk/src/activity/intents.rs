@@ -28,6 +28,7 @@ impl Intent {
 #[derive(Clone)]
 pub(super) enum Action {
     Start(Intent),
+    View(Arc<str>),
     Finish,
 }
 
@@ -71,6 +72,9 @@ impl Activity {
 
     pub(super) fn publish(&mut self, mut state: State) -> Result<()> {
         match state.pending.take() {
+            // Only click_for_link can consume a URL. Never queue a redirect
+            // from another event for a later, unrelated user gesture.
+            Some(Action::View(_)) => return Err(Bad),
             Some(Action::Finish) if !self.history.is_empty() => {
                 return self.resume(state.preferences, state.private_clip);
             }
@@ -168,6 +172,31 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let receiver = arg(0)?;
         let result = match (op, receiver) {
+            (ParseUri, value) if value.matches(Field::String) && value != Value::Int(0) => {
+                if b.uris.len() >= MAX_INTENTS {
+                    return Err(Error::Budget);
+                }
+                let raw = value.string_ref(p, self)?;
+                if raw.len() > 2048 {
+                    return Err(Error::Limit);
+                }
+                b.charge(raw.len())?;
+                let at = b.uris.len();
+                b.uris.push(Arc::from(raw.as_ref()));
+                Value::Uri(at as u8)
+            }
+            (InitView, Value::Intent(i)) => {
+                let Value::Uri(at) = arg(2)? else {
+                    return Err(Bad);
+                };
+                let uri = b.uris.get(usize::from(at)).ok_or(Bad)?;
+                let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                if slot.is_some() || arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
+                    return Err(Bad);
+                }
+                *slot = Some(Action::View(Arc::clone(uri)));
+                return Ok(None);
+            }
             (Current, Value::This) => Value::CurrentIntent,
             (Init, Value::Intent(i)) if arg(1)? == Value::This => {
                 let Value::Class(target) = arg(2)? else {
@@ -177,7 +206,7 @@ impl State {
                 if slot.is_some() || !p.screens.contains_key(&target) {
                     return Err(Bad);
                 }
-                *slot = Some(Intent::new(target));
+                *slot = Some(Action::Start(Intent::new(target)));
                 return Ok(None);
             }
             (Start | Finish, Value::This) if self.created && self.pending.is_none() => {
@@ -190,7 +219,7 @@ impl State {
                         .get(usize::from(i))
                         .and_then(Option::as_ref)
                         .ok_or(Bad)?;
-                    Action::Start(intent.clone())
+                    intent.clone()
                 } else {
                     Action::Finish
                 });
@@ -213,11 +242,14 @@ impl State {
                     }
                     _ => return Err(Bad),
                 };
-                let intent = b
+                let Action::Start(intent) = b
                     .intents
                     .get_mut(usize::from(i))
                     .and_then(Option::as_mut)
-                    .ok_or(Bad)?;
+                    .ok_or(Bad)?
+                else {
+                    return Err(Bad);
+                };
                 intent.extras.insert(key, value);
                 if intent.extras.len() > MAX_EXTRAS {
                     return Err(Error::Budget);
@@ -228,11 +260,12 @@ impl State {
                 let key = self.name(p, arg(1)?, b)?;
                 let intent = match receiver {
                     Value::CurrentIntent => &self.intent,
-                    Value::Intent(i) => b
-                        .intents
-                        .get(usize::from(i))
-                        .and_then(Option::as_ref)
-                        .ok_or(Bad)?,
+                    Value::Intent(i) => {
+                        match b.intents.get(usize::from(i)).and_then(Option::as_ref) {
+                            Some(Action::Start(intent)) => intent,
+                            _ => return Err(Bad),
+                        }
+                    }
                     _ => return Err(Bad),
                 };
                 match (op, intent.extras.get(&key)) {
@@ -262,6 +295,112 @@ mod tests {
     use crate::Package;
 
     const JOT: &[u8] = include_bytes!("../../tests/jot/Jot.apk");
+
+    #[test]
+    fn dex_view_requests_are_consumed_once_by_an_opted_in_tap() {
+        let bytes = include_bytes!("../../tests/links/Links.apk");
+        let package = Package::inspect(bytes.to_vec()).unwrap();
+        assert!(package.info().permissions.is_empty());
+        let mut app = package.launch().unwrap();
+        let url = "http://10.0.2.2:52720/packages/Transit.apk?lang=ru";
+        app.replace_text(1, url).unwrap();
+        assert_eq!(app.click(2), Err(Bad));
+        assert!(app.state.pending.is_none());
+        assert_eq!(app.click_for_link(2).unwrap().as_deref(), Some(url));
+        assert!(app.state.pending.is_none());
+        assert_eq!(app.depth(), 1);
+        assert_eq!(app.views()[1].text, url);
+        assert_eq!(
+            app.click_for_link(3).unwrap().as_deref(),
+            Some(concat!(
+                "https://github.com/Appliberated/HelloWorldSelfAware/releases/download/",
+                "v1.1.0/HelloWorldSelfAware-1.1.0-android.apk"
+            ))
+        );
+        // An ordinary explicit start is still local and preserves history.
+        let mut jot = jot();
+        assert_eq!(jot.click_for_link(2), Ok(None));
+        assert_eq!(jot.depth(), 2);
+    }
+
+    #[test]
+    fn view_has_no_uri_grant_or_unchecked_intent_dispatch() {
+        let mut app = jot();
+        let mut s = app.state.clone();
+        let mut b = Budget::new(&s).unwrap();
+        let intent = b.allocate_intent().unwrap();
+        let view = Value::Platform("android.intent.action.VIEW");
+        let uri = s
+            .navigate(
+                &app.program,
+                Navigation::ParseUri,
+                &[Value::Platform("https://example.org/")],
+                &mut b,
+            )
+            .unwrap()
+            .unwrap();
+        for args in [
+            [intent, view, Value::Int(0)],
+            [intent, view, Value::Uri(99)],
+            [intent, view, Value::Platform("https://example.org/")],
+            [intent, Value::Platform("android.intent.action.SEND"), uri],
+        ] {
+            assert_eq!(
+                s.navigate(&app.program, Navigation::InitView, &args, &mut b),
+                Err(Bad)
+            );
+        }
+        let args = [intent, view, uri];
+        assert_eq!(
+            s.navigate(&app.program, Navigation::InitView, &args, &mut b),
+            Ok(None)
+        );
+        assert_eq!(
+            s.navigate(&app.program, Navigation::InitView, &args, &mut b),
+            Err(Bad)
+        );
+        assert_eq!(
+            s.navigate(
+                &app.program,
+                Navigation::PutInt,
+                &[intent, Value::Platform("x"), Value::Int(2)],
+                &mut b
+            ),
+            Err(Bad)
+        );
+        let start = [Value::This, intent];
+        assert_eq!(
+            s.navigate(&app.program, Navigation::Start, &start, &mut b),
+            Ok(None)
+        );
+        assert_eq!(
+            s.navigate(&app.program, Navigation::Start, &start, &mut b),
+            Err(Bad)
+        );
+        assert_eq!(app.publish(s), Err(Bad));
+        assert!(app.state.pending.is_none());
+        assert_eq!(app.depth(), 1);
+    }
+
+    #[test]
+    fn uri_count_and_bytes_are_bounded_within_the_current_callback() {
+        let app = jot();
+        let mut state = app.state.clone();
+        let mut b = Budget::new(&state).unwrap();
+        let get = |s: &mut State, value, b: &mut Budget| {
+            s.navigate(&app.program, Navigation::ParseUri, &[value], b)
+        };
+        assert_eq!(get(&mut state, Value::Int(0), &mut b), Err(Bad));
+        state.inputs.push(Arc::from("x".repeat(2049)));
+        assert_eq!(get(&mut state, Value::Input(0), &mut b), Err(Error::Limit));
+        for i in 0..MAX_INTENTS {
+            assert_eq!(
+                get(&mut state, Value::Platform("https://example.org"), &mut b),
+                Ok(Some(Value::Uri(i as u8)))
+            );
+        }
+        assert_eq!(get(&mut state, Value::Empty, &mut b), Err(Error::Budget));
+    }
 
     fn jot() -> Activity {
         let p = Package::inspect(JOT.to_vec()).unwrap();

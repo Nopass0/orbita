@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import tempfile
 import threading
+import time
 
 import arm_fixture
 import gui_fixture
@@ -21,6 +22,9 @@ release = runpy.run_path(str(HERE / "qemu-apk-release.py"))
 android, tap, arm = release["android"], release["tap"], release["arm"]
 require, fraction = release["require"], release["fraction"]
 fixture = HERE.parent / "crates/orbita-apk/tests/transit/Transit.apk"
+links = HERE.parent / "crates/orbita-apk/tests/links/Links.apk"
+next_source = "/home/user/Загрузки/Orbita-2.apk"
+links_saved = "/home/user/Android/dev.orbita.links.apk"
 jot = HERE.parent / "crates/orbita-apk/tests/jot/Jot.apk"
 alias = android["EXAMPLE"].with_name("Counter-alias.apk")
 jot_saved = "/home/user/Android/dev.orbita.jot.apk"
@@ -112,7 +116,97 @@ def default_action(image, area):
     return pixels > 1650
 
 
-def exercise(phone, site, read, expect, key, line, library):
+def link_action(image):
+    # The explicit web-navigation button moves with the wrapped URL.
+    rows = []
+    for y in range(590, 766):
+        x = 3 * (480 * y + 258)
+        rgb = image[x:x + 3 * 157]
+        if sum(b > 170 and b > g + 40 and b > r + 65
+               for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3])) > 112:
+            rows.append(y)
+    if 36 <= len(rows) <= 60 and rows[-1] - rows[0] < 55:
+        return (rows[-1] + rows[0]) // 2
+
+
+def capture_link(phone):
+    """Sample the scanout after release, without retiming or interpolation.
+
+    Offsets in the log use the host clock. QMP overhead and scheduling mean
+    these are visual samples, not a guest frame-rate benchmark.
+    """
+    folder = phone.out / "link-frames"
+    folder.mkdir()
+    phone.move(240, 610)
+    phone.button(True)
+    phone.qmp.call("input-send-event", events=[
+        dict(type="btn", data=dict(button="left", down=False))
+    ])
+    start = time.monotonic()
+    offsets = ["frame,host_ms"]
+    for i in range(30):
+        name = f"{i:02d}.ppm"
+        phone.qmp.call("screendump", filename=str(folder / name))
+        offsets.append(f"{name},{(time.monotonic() - start) * 1000:.2f}")
+        time.sleep(0.03)
+    (folder / "samples.csv").write_text("\n".join(offsets) + "\n", encoding="ascii")
+
+
+def links_exercise(phone, site, read, expect, line, installed):
+    """Tap a real DEX listener, cancel one URL and approve a second one."""
+    tap(phone, 340, 944, 2)
+    blank = phone.frame("links", lambda f: fraction(f, installed, android["SHEET"]) > 0.07
+                        and android["contrast"](f, (76, 410, 410, 640)) > 500)
+    if site.frames:
+        capture_link(phone)
+    else:
+        tap(phone, 240, 610)
+    https = phone.frame("link-https", link_action)
+    tap(phone, 140, link_action(https), 2)
+    field = (58, 464, 422, 517)
+    phone.frame("link-cancel", lambda f: fraction(f, blank, field, 35) < 0.012
+                and not link_action(f))
+    require(read(next_source) is None and read(release["SAVED"]) is None,
+            "declining a URL must not install or save a download")
+    target = site.tls_peer or site
+    target.endpoint = "/hello.apk"
+    target.body = site.followup
+    target.delivered.clear()
+    tap(phone, 240, 489)
+    phone.frame("link-keyboard", lambda f: fraction(f, blank, (17, 768, 461, 961)) > 0.18)
+    origin = "https://10.0.2.101" if site.tls_peer else f"http://10.0.2.2:{site.server_port}"
+    line(origin + target.endpoint)
+    phone.settle(2)
+    phone.frame("link-typed", lambda f: fraction(f, blank, field, 35) > 0.018)
+    tap(phone, 240, 550)
+    confirm = phone.frame("link-confirm", link_action)
+    require(site.requests == ["/links.apk"] and not target.delivered.is_set(),
+            "an ACTION_VIEW was sent before the user's approval")
+    tap(phone, 340, link_action(confirm))
+    require(target.delivered.wait(40), "browser never followed the reviewed URL")
+    phone.settle(2)
+    offer = phone.frame("link-offer", lambda f: default_action(f, (123, 550, 357, 605)))
+    require(read(next_source) is None and read(release["SAVED"]) is None,
+            "following a URL must not save or install automatically")
+    tap(phone, 239, 593, 2)
+    expect(next_source, site.followup)
+    expect(index, f"{source}\n{next_source}".encode())
+    require(read(release["SAVED"]) is None, "saving the APK silently installed it")
+    downloaded = phone.frame("link-saved", lambda f: fraction(f, offer, center, 35) > 0.008)
+    tap(phone, 239, 593, 2)
+    before = phone.frame("link-review", lambda f: fraction(f, downloaded, android["SHEET"]) > 0.07
+                         and default_action(f, (204, 915, 465, 972)))
+    require(read(release["SAVED"]) is None, "review must precede installation")
+    tap(phone, 340, 944, 2)
+    expect(release["SAVED"], site.followup)
+    after = phone.frame("link-installed",
+                        lambda f: fraction(f, before, android["SHEET"], 35) > 0.022)
+    require(not release["four_lines"](after), "release unexpectedly launched")
+    require(read(source) == read(links_saved) == site.fixture.read_bytes(), "first APK overwritten")
+    require(site.requests == ["/links.apk", "/hello.apk"], "unexpected additional requests")
+
+
+def download(phone, site, read, expect, key, line, library):
     saved = site.installed
     require(read(source) is None and read(saved) is None, "unexpected package on a clean disk")
     home = phone.frame("home")
@@ -140,6 +234,12 @@ def exercise(phone, site, read, expect, key, line, library):
         tap(phone, 135, 198, 2)
     else:
         tap(phone, 239, 593, 2)
+    return downloaded
+
+
+def exercise(phone, site, read, expect, key, line, library):
+    saved = site.installed
+    downloaded = download(phone, site, read, expect, key, line, library)
     before = phone.frame("review", lambda f: fraction(f, downloaded, android["SHEET"]) > 0.07
                          and default_action(f, (204, 915, 465, 972)))
     require(read(saved) is None, "review must precede installation")
@@ -148,6 +248,9 @@ def exercise(phone, site, read, expect, key, line, library):
     installed = phone.frame("installed", lambda f: fraction(f, before, android["SHEET"], 35) > 0.022)
     require(read(source) == read(saved) == site.body, "installed bytes differ")
     require(site.requests == [site.endpoint], "unexpected additional requests")
+    if site.followup:
+        links_exercise(phone, site, read, expect, line, installed)
+        return
     if site.third_party:
         require(not release["four_lines"](installed), "release unexpectedly launched")
         return
@@ -200,7 +303,18 @@ def restore(phone, read, site):
 
 
 def offline(phone, read, site, arch):
-    if site.third_party:
+    if site.followup:
+        # The launcher sorts installed packages by ID. com.appliberated...
+        # precedes dev.orbita... even though it was installed second.
+        require(read(next_source) == read(release["SAVED"]) == site.followup, "lost second APK")
+        require(read(source) == read(links_saved) == site.fixture.read_bytes(), "lost first APK")
+        reviewed = open_review(phone, site)
+        require(not release["four_lines"](reviewed), "shortcut launched unconfirmed code")
+        release["interact"](phone)
+        require(read(release["SAVED"]) == site.followup, "release changed during execution")
+        require(site.requests == ["/links.apk", "/hello.apk"], "unexpected requests after reboot")
+        print(f"{arch}_APK_LINKS_PASS")
+    elif site.third_party:
         expected = site.body
         require(read(source) == read(site.installed) == expected, "changed release on disk")
         release_review = open_review(phone, site)
@@ -279,19 +393,24 @@ def check(args, site):
             offline(phone, disk.read, site, "X86_64")
             android["check_log"](phone)
         gui_fixture.run(args, x86, network=True, portrait=True, cpus=2,
-                        reboot=reboot if args.reboot else None, offline_reboot=True)
+                        reboot=reboot if args.reboot else None, offline_reboot=True,
+                        tls_peer_port=site.tls_peer.server_port if site.tls_peer else None)
         print("X86_64_APK_WEB_PASS")
 
 
-def run(options, file):
+def run(options, file, followup=None, tls_peer=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), Download) as server:
+        server.frames = getattr(options, "link_frames", False)
         server.fixture = file
         server.body = file.read_bytes()
         server.third_party = options.release
         server.jot = options.jot
         server.alias = options.alias
         server.home_icon = options.home_icon
-        if options.alias:
+        server.followup = followup.read_bytes() if followup else None
+        if server.followup:
+            server.installed, server.endpoint = links_saved, "/links.apk"
+        elif options.alias:
             server.installed, server.endpoint = android["SAVED"], "/clicks.apk"
         elif options.release:
             server.installed, server.endpoint = release["SAVED"], "/hello.apk"
@@ -300,6 +419,10 @@ def run(options, file):
         else:
             server.installed, server.endpoint = saved, "/transit.apk"
         server.delivered, server.requests = threading.Event(), []
+        server.tls_peer = tls_peer
+        if tls_peer:
+            tls_peer.requests = server.requests
+            tls_peer.delivered = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -314,11 +437,16 @@ if __name__ == "__main__":
     parser.add_argument("--reboot", action="store_true", help="also verify local state after restart")
     parser.add_argument("--home-icon", action="store_true",
                         help="cold boot offline, then tap the installed app on the home screen")
+    parser.add_argument("--link-frames", action="store_true",
+                        help="record QMP samples from the x86-64 --links confirmation sheet")
     parser.add_argument("--multidex", action="store_true",
                         help="use the same Jot activities split between two DEX files")
     parser.add_argument("--library", action="store_true",
                         help="enter package review from the Downloads library")
     examples = parser.add_mutually_exclusive_group()
+    examples.add_argument("--links", action="store_true",
+                          help="approve ACTION_VIEW in Links, download the pinned MIT release "
+                               "from a local fixture server, install and run it offline")
     examples.add_argument("--alias", action="store_true",
                           help="install an APK with an enabled launcher alias and test its real DEX class")
     examples.add_argument("--jot", action="store_true",
@@ -328,21 +456,27 @@ if __name__ == "__main__":
     parser.add_argument("--apk", type=Path, help="verified Hello World Self-Aware v1.1.0 release")
     parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")
     options = release["parse"](parser)
+    if options.link_frames and (not options.links or options.arm):
+        parser.error("--link-frames requires --links and the x86-64 phone")
     if options.multidex:
         if not options.jot:
             parser.error("--multidex requires --jot")
         jot = jot.with_name("Jot-split.apk")
-    if options.release:
+    if options.release or options.links:
         if not options.download and (options.apk is None or options.apksig is None):
             parser.error("supply --apk and --apksig, or explicitly request --download")
         options.reboot = True
         with tempfile.TemporaryDirectory(prefix="orbita-http-release-") as folder:
             release_file = release["fixtures"](options, Path(folder).resolve())
             if not options.verify_only:
-                run(options, release_file)
+                if options.links:
+                    options.home_icon = True
+                    run(options, links, release_file)
+                else:
+                    run(options, release_file)
     else:
         if options.download or options.verify_only or options.apk or options.apksig:
-            parser.error("fixture options require --release")
+            parser.error("fixture options require --release or --links")
         options.home_icon |= options.alias
         options.reboot |= options.jot or options.home_icon
         run(options, alias if options.alias else (jot if options.jot else fixture))

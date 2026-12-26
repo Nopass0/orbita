@@ -484,3 +484,39 @@ fn android_phone_share_cannot_retarget_after_an_edit_or_a_closed_window() {
             .all(|w| !matches!(&w.app, App::Packages(_)))
     );
 }
+
+#[test]
+fn a_phone_tap_only_opens_the_browser_after_review() {
+    let mut d = Guest::open("/home/user/Links.apk", super::links::LINKS);
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    let review = |d: &Guest| {
+        d.0.windows
+            .iter()
+            .any(|w| matches!(&w.app, App::Packages(p) if p.android.link.is_some()))
+    };
+    let browsers = |d: &Guest| {
+        d.0.windows
+            .iter()
+            .filter(|w| matches!(&w.app, App::Browser(_)))
+            .count()
+    };
+    assert_eq!(d.views()[3].text, "Hello World Self-Aware · APK");
+    d.tap(240., 610.);
+    d.settle();
+    assert!(review(&d));
+    assert_eq!(browsers(&d), 0);
+    d.tap(145., 670.);
+    d.settle();
+    assert!(!review(&d));
+    assert_eq!(browsers(&d), 0);
+    d.tap(240., 610.);
+    d.settle();
+    assert!(review(&d));
+    d.tap(345., 670.);
+    d.settle();
+    assert_eq!(browsers(&d), 1);
+    assert!(!review(&d));
+}

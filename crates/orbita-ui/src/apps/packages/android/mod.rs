@@ -14,6 +14,7 @@ use orbita_abi::appearance::Language;
 use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 
 mod drops;
+mod links;
 mod runner;
 #[cfg(all(test, feature = "system"))]
 mod tests;
@@ -80,6 +81,7 @@ pub(super) struct Android {
     offsets: Vec<f32>,
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
+    link: Option<links::Prompt>,
 }
 
 pub(super) enum Frame {
@@ -133,6 +135,7 @@ impl Android {
     fn set(&mut self, page: Page) {
         self.receiver = None;
         self.offer = None;
+        self.link = None;
         self.page = page;
         self.entered = None;
         self.scroll = 0.;
@@ -420,8 +423,9 @@ impl Android {
             return Ok(());
         };
         let before = activity.depth();
+        let mut link = None;
         match event {
-            Event::Click(i) => activity.click(i)?,
+            Event::Click(i) => link = activity.click_for_link(i)?,
             Event::Seek(i, value, dragging) => activity.seek(i, value, dragging)?,
             Event::LongClick(i) => {
                 if activity.long_click(i)? {
@@ -438,6 +442,10 @@ impl Android {
         }
         if activity.needs_save() {
             cx.sys.android_save(activity)?;
+        }
+        if let Some(raw) = link {
+            self.request_link(cx, &raw);
+            return Ok(());
         }
         let after = activity.depth();
         if before == after {
@@ -464,6 +472,9 @@ impl Android {
     }
 
     fn event(&mut self, cx: &mut AppCx, event: Event) {
+        if self.link.is_some() {
+            return;
+        }
         cx.ui.anims.mark_active();
         if cx.focused
             && matches!(event, Event::Back)
@@ -567,6 +578,10 @@ impl Android {
     }
 
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
+        if self.link.is_some() {
+            self.link_ui(cx, body);
+            return Frame::Rendered;
+        }
         if self.offer.is_some() {
             self.share_ui(cx, body);
             return Frame::Rendered;

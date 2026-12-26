@@ -181,6 +181,20 @@ impl Activity {
     /// listeners share the same execution budget. A failed callback leaves
     /// the previous fields, selection and visible controls untouched.
     pub fn click(&mut self, index: usize) -> Result<()> {
+        self.tap(index, None)
+    }
+
+    /// Dispatch a foreground tap and return an optional ACTION_VIEW request.
+    /// URI text is untrusted. The caller must validate the destination and
+    /// require separate user consent before opening a browser. No URI grant,
+    /// network access, filesystem operation or automatic download is implied.
+    pub fn click_for_link(&mut self, index: usize) -> Result<Option<Arc<str>>> {
+        let mut request = None;
+        self.tap(index, Some(&mut request))?;
+        Ok(request)
+    }
+
+    fn tap(&mut self, index: usize, output: Option<&mut Option<Arc<str>>>) -> Result<()> {
         if self.closed {
             return Err(Bad);
         }
@@ -217,6 +231,15 @@ impl Activity {
             let frame = Frame::new(p, handler, &[Value::This, Value::Object(target)])?;
             state.run(p, frame, &mut budget)?;
         }
+        if let Some(output) = output
+            && matches!(state.pending, Some(intents::Action::View(_)))
+            && let Some(intents::Action::View(uri)) = state.pending.take()
+        {
+            // Commit the screen before handing the request to the caller.
+            self.publish(state)?;
+            *output = Some(uri);
+            return Ok(());
+        }
         self.publish(state)
     }
 }
@@ -227,6 +250,7 @@ enum Value {
     This,
     Class(usize),
     Intent(u8),
+    Uri(u8),
     Builder(u8),
     Transfer(drops::Ref),
     CurrentIntent,
@@ -383,7 +407,8 @@ struct Budget {
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
     editors: Vec<preferences::Editor>,
-    intents: Vec<Option<intents::Intent>>,
+    intents: Vec<Option<intents::Action>>,
+    uris: Vec<Arc<str>>,
     builders: Vec<Option<Vec<u16>>>,
     transfer: Option<drops::Grant>,
     clips: Vec<Value>,
@@ -399,6 +424,7 @@ impl Budget {
             watching: false,
             editors: Vec::new(),
             intents: Vec::new(),
+            uris: Vec::new(),
             builders: Vec::new(),
             transfer: None,
             clips: Vec::new(),

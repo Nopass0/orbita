@@ -386,10 +386,11 @@ impl Target {
             });
         }
         if let Some(op) = intents::resolve(owner, own, name, &p.descriptor) {
+            let is_static = op == Navigation::ParseUri;
             return Ok(Self {
                 call: Navigate(op),
-                argc: p.count + 1,
-                is_static: false,
+                argc: p.count + u8::from(!is_static),
+                is_static,
                 returns: !p.descriptor.ends_with(")V"),
             });
         }

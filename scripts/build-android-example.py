@@ -30,6 +30,7 @@ EXAMPLES = {
     "fares": ("Fares", "FaresActivity"),
     "split": ("Split", "SplitActivity"),
     "reader": ("Reader", "ReaderActivity"),
+    "links": ("Links", "LinksActivity"),
     "inspector": ("Inspector", "InspectorActivity"),
     "transit": ("Transit", "TransitActivity"),
 }
@@ -128,6 +129,8 @@ if __name__ == "__main__":
                          help="compile a bill splitter using StringBuilder and integer parsing")
     samples.add_argument("--inspector", action="store_const", dest="example", const="inspector",
                          help="compile a file prefix inspector using ContentResolver streams")
+    samples.add_argument("--links", action="store_const", dest="example", const="links",
+                         help="compile the ACTION_VIEW link and APK handoff example")
     samples.add_argument("--reader", action="store_const", dest="example", const="reader",
                          help="compile the DragEvent plain-text receiver")
     samples.add_argument("--alias", action="store_true",

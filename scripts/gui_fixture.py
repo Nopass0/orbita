@@ -121,7 +121,14 @@ def graphics_qemu_args(graphics, *, windows=None):
 
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
-        displays=0, reboot=None, portrait=False, offline_reboot=False):
+        displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None):
+    peer = ""
+    if tls_peer_port is not None:
+        if not network or type(tls_peer_port) is not int or not 1 <= tls_peer_port <= 65535:
+            raise ValueError("expected a local TLS fixture port and networking")
+        # The isolated phone probe accepts only this literal test identity.
+        # No host listening socket or guest-controlled destination is added.
+        peer = f",guestfwd=tcp:10.0.2.101:443-tcp:127.0.0.1:{tls_peer_port}"
     out = args.out.resolve()
     out.mkdir(parents=True)
     executable = shutil.which(args.qemu)
@@ -180,7 +187,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
                 shutil.copyfile(args.vars, root / "vars.fd")
                 (root / "serial.log").write_bytes(b"")
             log = out / ("reboot.log" if index else "serial.log")
-            net = (["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
+            net = (["-netdev", "user,id=net" + peer, "-device", "e1000,netdev=net"]
                    if network and not (index and offline_reboot) else ["-nic", "none"])
             with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
                 try:

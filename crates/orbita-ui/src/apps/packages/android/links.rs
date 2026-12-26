@@ -1,0 +1,400 @@
+//! An ACTION_VIEW from DEX is a request to the user, never to the network.
+//! Display only canonical web addresses, and submit the very same string to
+//! the normal browser after a separate tap on the trusted sheet.
+use super::*;
+use orbita_web::Address;
+
+pub(super) struct Prompt {
+    destination: Address,
+    opened: Option<f64>,
+    offset: f32,
+    layout: Option<Layout>,
+}
+
+struct Layout {
+    width: f32,
+    gap: f32,
+    lang: Language,
+    rows: Vec<Row>,
+    height: f32,
+}
+
+struct Row {
+    style: TextStyle,
+    content: String,
+    y: f32,
+    kind: Ink,
+}
+
+#[derive(Clone, Copy)]
+enum Ink {
+    Body,
+    Destination,
+    Secondary,
+    Warning,
+}
+
+impl Layout {
+    // Cache paragraph breaks across frames, including the longest allowed
+    // path. Unlike a title bar, this sheet must show every URL character.
+    fn build(cx: &mut AppCx, width: f32, package: &str, url: &Address) -> Self {
+        let lang = cx.settings.language;
+        let mut height = 0.;
+        let mut rows = Vec::new();
+        let mut add = |value: &str, style: TextStyle, kind: Ink, before: f32| {
+            height += before;
+            for (l, r) in cx.ui.p.fonts.wrap(&style, value, width) {
+                rows.push(Row {
+                    style,
+                    content: value[l..r].into(),
+                    y: height,
+                    kind,
+                });
+                height += style.line;
+            }
+        };
+        let gap = cx.ui.views.packages.gap;
+        add(url.authority(), text::TITLE_LG, Ink::Destination, 0.);
+        add(url.as_str(), text::MONO_MD, Ink::Body, gap);
+        add(
+            lang.text("Запрос от приложения Android", "Requested by Android app"),
+            text::LABEL_13,
+            Ink::Secondary,
+            gap * 2.,
+        );
+        add(package, text::BODY_MD, Ink::Body, 2.);
+        let (note, ink) = if url.secure() {
+            (lang.text(
+                "Сайт получит адрес ссылки. Сохранение файла потребует отдельного подтверждения.",
+                "The site will receive the link address. Saving a file requires separate confirmation.",
+            ), Ink::Secondary)
+        } else {
+            (
+                lang.text(
+                    "Соединение HTTP не защищено. Открывайте ссылку только на знакомом сайте.",
+                    "This HTTP connection is not secure. Only open links to sites you trust.",
+                ),
+                Ink::Warning,
+            )
+        };
+        add(note, text::BODY_SM, ink, gap * 2.);
+        Self {
+            width,
+            gap,
+            lang,
+            rows,
+            height,
+        }
+    }
+}
+
+fn destination(raw: &str) -> Option<Address> {
+    // The browser removes fragments for network requests. Do not silently
+    // lose an anchor or include it in the contact information we display.
+    if raw.contains('#') || raw.contains(char::is_whitespace) {
+        return None;
+    }
+    Address::parse(raw)
+}
+
+fn transition(elapsed: f64, duration: f32, animations: bool) -> f32 {
+    if !animations {
+        return 1.;
+    }
+    let remaining = 1. - (elapsed as f32 / duration.max(0.01)).clamp(0., 1.);
+    1. - remaining * remaining * remaining
+}
+
+impl Android {
+    pub(super) fn request_link(&mut self, cx: &mut AppCx, raw: &str) {
+        if !cx.focused || self.link.is_some() || self.offer.is_some() {
+            return;
+        }
+        let lang = cx.settings.language;
+        let address = destination(raw);
+        let reason = if self
+            .receiver
+            .as_ref()
+            .and_then(|r| r.current_id(cx.sys))
+            .is_none()
+        {
+            lang.text(
+                "Приложение изменилось. Откройте его заново.",
+                "The app changed. Open it again.",
+            )
+        } else if let Some(destination) = address {
+            self.link = Some(Prompt {
+                destination,
+                opened: None,
+                offset: 0.,
+                layout: None,
+            });
+            self.link_transition(cx);
+            return;
+        } else {
+            lang.text(
+                "Нужна полная ссылка HTTP или HTTPS без логина, пароля и фрагмента.",
+                "Enter a full HTTP or HTTPS link without a login, password or fragment.",
+            )
+        };
+        cx.notify(
+            Notice::new(
+                lang.text("Ссылка не открыта", "Link not opened"),
+                reason,
+                Status::Warning,
+            )
+            .from_app(AppKind::Packages),
+        );
+    }
+
+    fn link_transition(&mut self, cx: &mut AppCx) {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.entered = None;
+        self.armed_at = cx.ui.now + 0.32;
+        if cx.focused {
+            cx.ui.focus = None;
+            cx.ui.active = None;
+            cx.ui.hide_keyboard = true;
+        }
+        cx.ui.anims.mark_active();
+    }
+
+    pub(super) fn link_ui(&mut self, cx: &mut AppCx, body: Rect) {
+        let Some(mut prompt) = self.link.take() else {
+            return;
+        };
+        let package = self.receiver.as_ref().and_then(|r| r.current_id(cx.sys));
+        if !cx.focused || cx.ui.input.pressed(Key::Escape) {
+            self.link_transition(cx);
+            return;
+        }
+        let Some(package) = package else {
+            self.link_transition(cx);
+            let lang = cx.settings.language;
+            cx.notify(
+                Notice::new(
+                    lang.text("Переход отменён", "Navigation cancelled"),
+                    lang.text("Приложение изменилось", "The app changed"),
+                    Status::Warning,
+                )
+                .from_app(AppKind::Packages),
+            );
+            return;
+        };
+        match prompt.render(cx, body, package, self.sequence) {
+            Some(allow) => {
+                self.link_transition(cx);
+                if allow {
+                    cx.requests.push(Request::Open(
+                        AppKind::Browser,
+                        Some(prompt.destination.into_string()),
+                    ));
+                }
+            }
+            None => self.link = Some(prompt),
+        }
+    }
+}
+
+impl Prompt {
+    fn render(&mut self, cx: &mut AppCx, body: Rect, package: &str, sequence: u64) -> Option<bool> {
+        let now = cx.ui.now;
+        let born = *self.opened.get_or_insert(now);
+        let age = now - born;
+        let t = cx.ui.theme;
+        let style = cx.ui.views.packages;
+        let lang = cx.settings.language;
+        let gap = style.gap;
+        let pad = style.inset;
+        let button = style.button;
+        let progress = transition(age, style.duration, cx.ui.look.animations);
+        if age < 0.45 || progress < 1. {
+            cx.ui.anims.mark_active();
+        }
+        cx.ui.p.rect(body, 0., Paint::Solid(style.surface(t)));
+        let w = (body.w - gap * 2.).clamp(1., 500.);
+        let line_width = (w - 2. * pad - 14.).max(1.);
+        if self
+            .layout
+            .as_ref()
+            .is_none_or(|l| l.width != line_width || l.lang != lang || l.gap != gap)
+        {
+            self.layout = Some(Layout::build(cx, line_width, package, &self.destination));
+            self.offset = 0.;
+        }
+        let layout = self.layout.as_ref()?;
+        // Never carry a pressed button or an old scroll animation through
+        // text reflow, a rotation or a change of the installed language.
+        let geometry = (u64::from(body.w.to_bits()) << 32) | u64::from(body.h.to_bits());
+        let sequence = id2(id2(sequence, geometry), lang as u64);
+        let fixed = pad * 2. + style.control + gap * 3. + button;
+        let h = (body.h - 2. * gap).clamp(1., fixed + layout.height);
+        let card = body
+            .center_box(w, h)
+            .translate(Vec2::new(0., style.distance * (1. - progress)));
+        let inner = card.inset(pad);
+        cx.ui.push_clip(body, 0.);
+        cx.ui.p.push_opacity(0.42 + 0.58 * progress);
+        cx.ui
+            .p
+            .rect(card, style.radius, Paint::Solid(style.sheet(t)));
+        let (head, rest) = inner.split_top(style.control);
+        let (space, buttons) = rest.split_bottom(button);
+        let room = inner.w >= 190. && space.h >= 60. + gap * 3.;
+        let end = if room {
+            let (emblem, heading) = head.split_left(style.control);
+            cx.ui.p.rect(
+                emblem,
+                style.control * 0.5,
+                Paint::Solid(t.accent.fade(0.14)),
+            );
+            cx.ui.icon(
+                Icon::IGlobe,
+                emblem.inset(style.control * 0.24),
+                t.accent_text,
+            );
+            let heading = heading.split_left(gap).1;
+            let title = if heading.w < 200. {
+                lang.text("Открыть ссылку?", "Open link?")
+            } else {
+                lang.text("Открыть в браузере?", "Open in browser?")
+            };
+            view::text_line(cx.ui, heading, &text::TITLE_MD, title, t.ink, 0.);
+            let area = Rect {
+                y: space.y + gap * 1.5,
+                h: space.h - gap * 3.,
+                ..space
+            };
+            let key = id2(cx.id("android-link-text"), sequence);
+            let y = cx.ui.scroll(key, area, layout.height, &mut self.offset);
+            cx.ui.push_clip(area, 0.);
+            for line in &layout.rows {
+                let top = line.y - y;
+                if top + line.style.line <= 0. || top >= area.h {
+                    continue;
+                }
+                let ink = match line.kind {
+                    Ink::Body => t.ink,
+                    Ink::Destination => t.accent_text,
+                    Ink::Secondary => t.ink_muted,
+                    Ink::Warning => t.danger,
+                };
+                cx.ui.p.text_in(
+                    Rect::new(area.x, area.y + top, line_width, line.style.line),
+                    &line.style,
+                    &line.content,
+                    ink,
+                    0.,
+                );
+            }
+            cx.ui.pop_clip();
+            y.min(self.offset) + area.h + 0.5 >= layout.height
+        } else {
+            view::text_line(
+                cx.ui,
+                head,
+                &text::BODY_SM,
+                lang.text("Увеличьте окно", "Enlarge the window"),
+                t.ink,
+                0.,
+            );
+            false
+        };
+        let ready = end && progress >= 1. && age >= 0.45;
+        let width = if room {
+            (buttons.w - gap) * 0.5
+        } else {
+            buttons.w.max(1.)
+        };
+        let mut action = None;
+        let mut x = buttons.x;
+        // Use the installed packages layout. No HTML action may skip consent.
+        for choice in style.review.iter() {
+            let (id, label, kind) = match choice {
+                0 => (
+                    "android-link-cancel",
+                    lang.text("Отмена", "Cancel"),
+                    ButtonKind::Neutral,
+                ),
+                2 if ready => (
+                    "android-link-open",
+                    lang.text("Открыть", "Open"),
+                    ButtonKind::Primary,
+                ),
+                2 if room => (
+                    "android-link-wait",
+                    if end {
+                        lang.text("Открыть", "Open")
+                    } else {
+                        lang.text("Прокрутите", "Scroll down")
+                    },
+                    ButtonKind::Neutral,
+                ),
+                _ => continue,
+            };
+            if cx
+                .ui
+                .button(
+                    id2(cx.id(id), sequence),
+                    Rect {
+                        x,
+                        w: width,
+                        ..buttons
+                    },
+                    label,
+                    kind,
+                    ButtonSize::Md,
+                    None,
+                )
+                .clicked
+                && (choice == 0 || ready)
+            {
+                action = Some(choice == 2);
+            }
+            x += width + gap;
+        }
+        cx.ui.p.pop_opacity();
+        cx.ui.pop_clip();
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_complete_http_addresses_can_reach_the_prompt() {
+        for url in [
+            "/home/user/app.apk",
+            "file:///a.apk",
+            "javascript:alert(1)",
+            "apk://install",
+            "intent://example",
+            "https://alice:secret@example.com/a.apk",
+            "https://example.com/a.apk#anchor",
+            " https://example.com/",
+            "https://example.com/two words",
+            "https://example.com\r\n/next",
+        ] {
+            assert!(destination(url).is_none(), "{url}");
+        }
+        let address = destination("https://EXAMPLE.com:443/file.apk?p=%20").unwrap();
+        assert!(address.secure());
+        assert_eq!(address.as_str(), "https://example.com/file.apk?p=%20");
+        assert!(
+            !destination("http://10.0.2.2:8312/test.apk")
+                .unwrap()
+                .secure()
+        );
+    }
+
+    #[test]
+    fn entrance_has_a_finite_steady_state_and_can_be_disabled() {
+        assert_eq!(transition(0., 0.24, true), 0.);
+        assert_eq!(transition(0.12, 0.24, true), 0.875);
+        assert_eq!(transition(0.24, 0.24, true), 1.);
+        assert_eq!(transition(3., 0.24, true), 1.);
+        assert_eq!(transition(0., 0.24, false), 1.);
+    }
+}
