@@ -10,6 +10,8 @@
 
 extern crate alloc;
 
+mod debug;
+pub use debug::{Debugger, Point};
 mod imports;
 pub use imports::ImportMap;
 mod limits;
@@ -100,6 +102,7 @@ struct Host {
     unix_ns: u64,
     monotonic_ns: u64,
     exchange: modules::Exchange,
+    debug: debug::Probes,
     style: Option<StyleTest>,
     probes: u16,
     imports: ImportMap,
@@ -191,6 +194,7 @@ fn link(engine: &Engine) -> Result<Linker<Host>, wasmi::errors::LinkerError> {
     linker.func_wrap("orbita", "style", style::probe)?;
     linker.func_wrap("orbita", "request", modules::request)?;
     linker.func_wrap("orbita", "receive", modules::receive)?;
+    linker.func_wrap("orbita", "point", debug::point)?;
     Ok(linker)
 }
 
@@ -212,6 +216,7 @@ fn compile() -> Option<Module> {
 enum Pending {
     Fuel(TypedResumableCallOutOfFuel<i32>),
     Module(TypedResumableCallHostTrap<i32>),
+    Statement(TypedResumableCallHostTrap<i32>),
 }
 
 /// A live QuickJS context. A suspended evaluation keeps its instruction
@@ -273,6 +278,7 @@ impl Realm {
                 unix_ns: 0,
                 monotonic_ns: 0,
                 exchange: Default::default(),
+                debug: Default::default(),
                 style: None,
                 probes: 0,
                 imports: Default::default(),
@@ -359,6 +365,18 @@ impl Realm {
     /// Run at most one slice of a new script. The clock is supplied by the
     /// platform in Unix milliseconds. Calls are independent of frame rate.
     pub fn start(&mut self, text: &str, mode: Mode, unix_ms: u64) -> Poll<Result<String, Error>> {
+        self.start_source(text, mode, unix_ms, 0)
+    }
+
+    /// Like [Self::start], with an optional document-local source number.
+    /// Only host-selected classic and module scripts receive statement probes.
+    pub fn start_source(
+        &mut self,
+        text: &str,
+        mode: Mode,
+        unix_ms: u64,
+        source: u16,
+    ) -> Poll<Result<String, Error>> {
         if self.stopped {
             return Poll::Ready(Err(Error::Stopped));
         }
@@ -401,7 +419,12 @@ impl Realm {
         }
         self.base_bytes = BASE_SOURCE_BYTES;
         self.allow_source(text.len());
-        self.step(Some((text.len() as i32, mode as i32)), unix_ms)
+        let id = if self.script && source != 0 && self.store.data().debug.active() {
+            i32::from(source) << 8
+        } else {
+            0
+        };
+        self.step(Some((text.len() as i32, (mode as i32) | id)), unix_ms)
     }
 
     /// Run at most one more slice. An endless loop, including a self-queuing
@@ -437,6 +460,10 @@ impl Realm {
             Some(input) => self.evaluate.call_resumable(&mut self.store, input),
             None => match self.pending.take().ok_or(Error::Idle)? {
                 Pending::Fuel(call) => call.resume(&mut self.store),
+                Pending::Statement(call) => {
+                    self.store.data_mut().debug.paused = None;
+                    call.resume(&mut self.store, &[])
+                }
                 Pending::Module(call) => {
                     let length = self.store.data_mut().exchange.finish();
                     call.resume(&mut self.store, &[Val::I32(length)])
@@ -453,6 +480,15 @@ impl Realm {
             }
             TypedResumableCall::HostTrap(call) if self.requested_module().is_some() => {
                 self.pending = Some(Pending::Module(call));
+                self.stopped = false;
+                return Poll::Pending;
+            }
+            TypedResumableCall::HostTrap(call) if self.paused_at().is_some() => {
+                // Keep the unspent part of this slice. Advancing through
+                // statements must neither drain nor replenish the fuel quota.
+                let left = self.store.get_fuel().map_err(|_| Error::Stopped)?;
+                self.remaining += left.min(slice);
+                self.pending = Some(Pending::Statement(call));
                 self.stopped = false;
                 return Poll::Pending;
             }

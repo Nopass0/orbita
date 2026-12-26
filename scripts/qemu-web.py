@@ -331,10 +331,10 @@ class LayerSite(Site):
         super().serve()
 
 
-def wait_for(server, path, serial, timeout=100):
+def wait_for(server, path, serial, timeout=100, *, count=1):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
-        if path in server.seen:
+        if server.seen.count(path) >= count:
             return
         log = serial.read_text(errors="replace")
         if "PANIC" in log or log.count("UEFI entry reached") > 1:
@@ -442,6 +442,42 @@ def check_bundle(tap, server, command, capture, serial, base):
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("guest restarted")
     print("verified Webpack 5 auto public path, click-triggered lazy import, route and module reuse")
+
+
+def check_sources(key, server, command, capture, serial, base):
+    """A fresh page runs once, stops before a second fetch and resumes exactly once."""
+    def press(*keys):
+        key(*keys)
+        gui["wait_for_gui_cycles"](serial, 2)
+
+    command(base + "/gauge")
+    wait_for(server, "/reading/6", serial, timeout=160)
+    press("ctrl", "shift", "y")
+    press("f8")
+    wait_for(server, "/gauge.js", serial, timeout=160, count=2)
+    gui["wait_for_gui_cycles"](serial, 4)
+    require_area(capture("debug-entry"), (35, 80, 114), 4500)
+    press("ctrl", "f10")
+    # Now stopped on line two. Place a real breakpoint on the first body
+    # statement of the loop. Remove it there, step again and resume.
+    press("down")
+    press("down")
+    press("f9")
+    press("f8")
+    require_area(capture("debug-breakpoint"), (35, 80, 114), 4500)
+    if server.seen != ["/gauge", "/gauge.js", "/reading/6", "/gauge", "/gauge.js"]:
+        raise RuntimeError(f"unexpected traffic while suspended {server.seen!r}")
+    press("f9")
+    press("ctrl", "f10")
+    press("f8")
+    wait_for(server, "/reading/6", serial, timeout=160, count=2)
+    gui["wait_for_gui_cycles"](serial, 3)
+    require_area(capture("debug-resumed"), (15, 111, 102), 4500)
+    if server.seen != ["/gauge", "/gauge.js", "/reading/6"] * 2:
+        raise RuntimeError(f"unexpected requests after resume {server.seen!r}")
+    if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
+        raise RuntimeError("guest restarted")
+    print("BROWSER_SOURCES_PASS break, step, resume and fetch in one live realm", flush=True)
 
 
 def check_journal(key, server, command, capture, persisted, serial, base):
@@ -715,6 +751,9 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
     if server.bundle:
         check_bundle(tap, server, command, capture, serial, base)
         return
+    if getattr(server, "debugger", False):
+        check_sources(key, server, command, capture, serial, base)
+        return
     if getattr(server, "journal", False):
         check_journal(key, server, command, capture, persisted, serial, base)
         return
@@ -915,6 +954,7 @@ def main():
     scenario.add_argument("--trails", action="store_true", help="check scoped import maps and CSS backgrounds in a Lit component")
     scenario.add_argument("--sites", action="store_true", help="use Bootstrap and Lit in separate tabs, then touch a preview")
     scenario.add_argument("--bundle", action="store_true", help="test Webpack dynamic chunk loading")
+    scenario.add_argument("--sources", action="store_true", help="step a real QuickJS program in DevTools")
     scenario.add_argument("--journal", action="store_true", help="check DevTools logs on OrbitaFS")
     scenario.add_argument("--inspect", action="store_true", help="test DOM inspection and the sandbox console")
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
@@ -935,6 +975,13 @@ def main():
     handler = LayerSite if args.layers or args.persistent or args.bootstrap else Site
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         prepare(server, args.post, args.app, args.pictures, args.motion, args.suggestions, args.layers, args.persistent, args.bootstrap, args.lit, args.trails, args.cache, args.component, args.inspect, args.bundle)
+        server.debugger = args.sources
+        if server.debugger:
+            server.sources = {
+                "/gauge": ("text/html", (TEST_SITE / "debugger.html").read_bytes()),
+                "/gauge.js": ("text/javascript", (TEST_SITE / "gauge.js").read_bytes()),
+                "/reading/6": ("text/plain", b"received"),
+            }
         server.journal = args.journal
         if server.journal:
             server.sources = {

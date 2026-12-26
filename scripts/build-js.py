@@ -21,6 +21,47 @@ SHA256 = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
 ENGINE = Path(__file__).resolve().parent.parent / "crates/orbita-js/engine"
 
 
+def add_statement_probes(core: Path) -> None:
+    """Instrument the compiler, never rewrite page source or call into JS.
+
+    One opcode layout is shared by the native bootstrap compiler and the
+    reactor. Only selected page buffers get probes in the latter. The pinned
+    archive above and exact splice checks keep upstream drift visible.
+    """
+    def insert(name, marker, snippet):
+        path = core / name
+        text = path.read_text(encoding="utf-8")
+        if text.count(marker) != 1:
+            raise SystemExit(f"unexpected QuickJS-NG layout in {name}")
+        path.write_text(text.replace(marker, snippet + marker), encoding="utf-8")
+
+    insert("quickjs-opcode.h", "DEF(            nop,",
+           "DEF(   orbita_point, 9, 0, 0, u32x2)\n")
+    insert("quickjs.c", '#include "quickjs.h"\n', """#ifdef ORBITA_INSPECT
+#include <stdint.h>
+extern const uint8_t *orbita_buffer;
+extern uint32_t orbita_source;
+extern void orbita_point(uint32_t source, uint32_t line);
+#endif
+""")
+    insert("quickjs.c", "        CASE(OP_nop):\n", """        CASE(OP_orbita_point):
+#ifdef ORBITA_INSPECT
+            orbita_point(get_u32(pc), get_u32(pc + 4));
+#endif
+            pc += 8;
+            BREAK;
+""")
+    insert("quickjs.c", "    /* specific label handling */\n", """#ifdef ORBITA_INSPECT
+    if (orbita_buffer == s->buf_start && s->token.val != '{' && s->token.val != ';') {
+        emit_op(s, OP_orbita_point);
+        emit_u32(s, orbita_source);
+        emit_u32(s, (uint32_t)s->token.line_num |
+                    (s->token.val == TOK_DEBUGGER ? 0x80000000u : 0));
+    }
+#endif
+""")
+
+
 def build(temp: Path) -> None:
     archive = Path(sys.argv[1]) if len(sys.argv) > 1 else temp / (SOURCE + ".crate")
     if len(sys.argv) < 2:
@@ -32,6 +73,7 @@ def build(temp: Path) -> None:
     with taropen(archive, "r:gz") as tar:
         tar.extractall(temp, filter="data")
     core = temp / SOURCE / "quickjs"
+    add_statement_probes(core)
     # QuickJS bytecode is version-specific. The fixed browser bootstrap is
     # compiled and linked into the same private Wasm memory as its reader.
     sources = [core / f"{s}.c" for s in ("quickjs", "dtoa", "libregexp", "libunicode")]
@@ -58,7 +100,7 @@ def build(temp: Path) -> None:
             # otherwise lowers the computed goto to one huge branch table.
             # Its maximum branch cost is charged at *every* JS opcode.
             "-O2", "-DNDEBUG", "-D_GNU_SOURCE", "-fno-ident", "-mbulk-memory",
-            "-DEMSCRIPTEN", "-fno-jump-tables",
+            "-DEMSCRIPTEN", "-DORBITA_INSPECT", "-fno-jump-tables",
             "-mexec-model=reactor", "-Wl,-z,stack-size=1048576",
             "-Wl,--max-memory=16777216", "-Wl,--strip-all", "-Wl,--stack-first",
             ENGINE / "realm.c",

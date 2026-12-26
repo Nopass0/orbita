@@ -5,7 +5,7 @@ use crate::input::{Key, KeyEvent, Modifiers};
 fn press(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, key: Key, chord: bool) {
     let mods = Modifiers {
         ctrl: chord,
-        shift: chord,
+        shift: chord && key != Key::F(10),
         ..Default::default()
     };
     let input = FrameInput {
@@ -162,4 +162,104 @@ fn inspector_only_evaluates_when_scripting_is_allowed_and_drops_pending_actions(
         .unwrap();
     assert!(!tab.session.evaluate("document.title='forbidden'", None));
     assert!(!tab.session.enabled);
+}
+
+#[test]
+fn sources_reload_step_break_and_resume_an_external_script_in_both_layouts() {
+    let _slot = JS_SLOT.lock().unwrap();
+    for width in [390, 1024] {
+        let mut tab = start("<script>document.title='before'</script>");
+        let mut sys = Broker::default();
+        let mut ui = Ui::new();
+        ui.touch = width < 500;
+        ui.look.animations = false;
+        frame(&mut tab, &mut sys, &mut ui, width, None, false);
+        drain(&mut tab, &mut sys);
+        assert!(tab.session.recording.is_none());
+        press(&mut tab, &mut sys, &mut ui, width, Key::Char('y'), true);
+        assert_eq!(tab.document.title, "before");
+        assert!(sys.requests.is_empty());
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(8), false);
+        let at = |line| Some(orbita_js::Point { source: 1, line });
+        assert_eq!(
+            tab.session.paused_at(),
+            at(2),
+            "{:?} {:?}",
+            sys.requests,
+            tab.session.fault
+        );
+        assert_eq!(
+            tab.session.recording.as_ref().unwrap().programs[0]
+                .text
+                .as_ref(),
+            JS
+        );
+        assert!(!tab.session.evaluate("document.title='bad'", None));
+        let workers = sys.workers;
+        for _ in 0..30 {
+            assert!(!tab.poll(&mut sys));
+        }
+        assert_eq!(workers, sys.workers);
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(10), true);
+        assert_eq!(tab.session.paused_at(), at(3));
+        press(&mut tab, &mut sys, &mut ui, width, Key::Down, false);
+        press(&mut tab, &mut sys, &mut ui, width, Key::Down, false);
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(9), false);
+        assert_eq!(
+            tab.session
+                .recording
+                .as_ref()
+                .unwrap()
+                .controls
+                .points()
+                .next(),
+            at(5)
+        );
+        assert!(!sys.requests.iter().any(|u| u.ends_with("/temperature")));
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(8), false);
+        assert_eq!(tab.session.paused_at(), at(5));
+        assert_ne!(tab.document.title, "Ready 6");
+        press(&mut tab, &mut sys, &mut ui, width, Key::F(12), false);
+        assert!(tab.session.paused_at().is_none() && tab.session.recording.is_none());
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(tab.document.title, "Ready 6");
+        assert_eq!(
+            sys.requests
+                .iter()
+                .filter(|u| u.ends_with("/temperature"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            sys.requests
+                .iter()
+                .filter(|u| u.ends_with("/lesson"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn source_debugger_does_not_replay_after_navigation_or_pause_an_unrelated_page() {
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut tab = start("<script>debugger;fetch('/temperature');</script>");
+    let mut sys = Broker::default();
+    tab.session.recording = Some(script::Recording::reload(BASE, None, false));
+    drain(&mut tab, &mut sys);
+    assert!(tab.session.paused_at().is_some());
+    tab.navigate("orbita:home", &mut sys);
+    drain(&mut tab, &mut sys);
+    assert!(tab.session.paused_at().is_none() && tab.session.recording.is_none());
+    assert!(sys.requests.is_empty());
+
+    let mut tab = start("<script>debugger;document.title='done';</script>");
+    tab.session.recording = Some(script::Recording::reload(
+        "https://example.test/other",
+        None,
+        true,
+    ));
+    drain(&mut tab, &mut sys);
+    assert!(tab.session.paused_at().is_none() && tab.session.recording.is_none());
+    assert_eq!(tab.document.title, "done");
 }

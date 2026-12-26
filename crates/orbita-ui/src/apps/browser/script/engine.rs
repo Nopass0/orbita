@@ -35,9 +35,11 @@ struct Step {
     code: Cow<'static, str>,
     mode: Mode,
     page: bool,
+    source: u16,
 }
 #[derive(Default)]
 pub(super) struct Batch {
+    pub debugger: Option<alloc::sync::Arc<orbita_js::Debugger>>,
     pub maps: super::imports::Maps,
     queue: VecDeque<Step>,
     slices: u16,
@@ -50,6 +52,7 @@ impl Batch {
             code: code.into(),
             mode: Mode::Message,
             page: false,
+            source: 0,
         });
     }
     pub fn boot(&mut self) {
@@ -57,18 +60,29 @@ impl Batch {
             code: "".into(),
             mode: Mode::Browser,
             page: false,
+            source: 0,
         });
     }
-    pub fn script(&mut self, url: String, body: String, module: bool) {
+    pub fn script(
+        &mut self,
+        url: String,
+        body: String,
+        module: bool,
+        external: bool,
+        recording: Option<&mut super::Recording>,
+    ) {
+        let source = recording.map_or(0, |rec| rec.add(&url, &body, module, external));
         self.queue.push_back(Step {
             code: url.into(),
             mode: Mode::Base,
             page: false,
+            source: 0,
         });
         self.queue.push_back(Step {
             code: body.into(),
             mode: if module { Mode::Module } else { Mode::Script },
             page: true,
+            source,
         });
     }
 }
@@ -81,6 +95,7 @@ pub(super) struct Engine {
 
 pub(super) enum State {
     Active(Box<Engine>),
+    Statement(Box<Engine>, orbita_js::Point),
     Packing(Lease, Box<Packing>),
     Stored(Box<Parked>),
     Retry(Box<Parked>),
@@ -141,6 +156,7 @@ impl Engine {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
                 realm: realm
+                    .with_debugger(batch.debugger.take())
                     .with_imports(core::mem::take(&mut batch.maps).compile())
                     .with_styles(super::super::css::probe),
                 batch,
@@ -170,11 +186,14 @@ impl Engine {
             let p = if self.realm.suspended() {
                 self.realm.resume(epoch)
             } else if let Some(s) = self.batch.queue.front() {
-                self.realm.start(&s.code, s.mode, epoch)
+                self.realm.start_source(&s.code, s.mode, epoch, s.source)
             } else {
                 self.realm.start("__orbita.flush()", Mode::Value, epoch)
             };
             let Poll::Ready(result) = p else {
+                if let Some(point) = self.realm.paused_at() {
+                    return State::Statement(self, point);
+                }
                 if let Some(url) = self.realm.requested_module() {
                     let name = String::from(url);
                     return State::Module(self, name);

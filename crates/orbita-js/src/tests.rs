@@ -763,3 +763,97 @@ fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
     .unwrap();
     assert_eq!(classes, "true/true/true/true/true");
 }
+
+mod statements {
+    use super::*;
+    use alloc::sync::Arc;
+
+    fn point(line: u32) -> Point {
+        Point { source: 7, line }
+    }
+
+    fn stop(realm: &mut Realm, mut step: Poll<Result<String, Error>>) -> Option<Point> {
+        loop {
+            match step {
+                Poll::Ready(value) => {
+                    value.unwrap();
+                    return None;
+                }
+                Poll::Pending if realm.paused_at().is_some() => return realm.paused_at(),
+                Poll::Pending => step = realm.resume(TIME),
+            }
+        }
+    }
+
+    #[test]
+    fn statement_pause_preserves_the_live_call_and_stepping_spends_only_executed_fuel() {
+        let d = Arc::new(Debugger::default());
+        assert!(d.set(point(4), true));
+        let mut realm = Realm::new([91; SEED_BYTES])
+            .unwrap()
+            .with_debugger(Some(d.clone()));
+        let code = "'use strict';\r\nglobalThis.n = 0;\nfunction twice() {\n  n += 1;\n  n += 2;\n}\ntwice();\nPromise.resolve().then(twice);";
+        let step = realm.start_source(code, Mode::Script, TIME, 7);
+        assert_eq!(stop(&mut realm, step), Some(point(4)));
+        let budget = realm.remaining;
+        assert_eq!(
+            realm.start("n", Mode::Value, TIME),
+            Poll::Ready(Err(Error::Busy))
+        );
+        assert_eq!(realm.paused_at(), Some(point(4)));
+        d.pause_next();
+        let step = realm.resume(TIME + 10_000);
+        assert_eq!(stop(&mut realm, step), Some(point(5)));
+        assert!(realm.remaining < budget && budget - realm.remaining < STEP);
+        let step = realm.resume(TIME);
+        assert_eq!(stop(&mut realm, step), Some(point(4)));
+        d.detach();
+        let step = realm.resume(TIME);
+        assert_eq!(stop(&mut realm, step), None);
+        assert_eq!(eval(&mut realm, "n", Mode::Value).unwrap(), "6");
+    }
+
+    #[test]
+    fn only_selected_source_buffers_stop_and_debugger_keyword_is_not_a_page_callback() {
+        let d = Arc::new(Debugger::default());
+        let mut realm = Realm::new([92; SEED_BYTES])
+            .unwrap()
+            .with_debugger(Some(d.clone()));
+        assert!(d.set(point(1), true));
+        // Unselected scripts, eval strings and plain values never gain instruments.
+        let step = realm.start("debugger; globalThis.calls=0;", Mode::Script, TIME);
+        assert_eq!(stop(&mut realm, step), None);
+        let step = realm.start_source("calls++;", Mode::Script, TIME, 9);
+        assert_eq!(stop(&mut realm, step), None);
+        let step = realm.start_source(
+            "eval('debugger; calls++');\ndebugger;\ncalls++;",
+            Mode::Module,
+            TIME,
+            7,
+        );
+        assert_eq!(stop(&mut realm, step), Some(point(1)));
+        assert!(d.set(point(1), false));
+        let step = realm.resume(TIME);
+        assert_eq!(stop(&mut realm, step), Some(point(2)));
+        let step = realm.resume(TIME);
+        assert_eq!(stop(&mut realm, step), None);
+        assert_eq!(eval(&mut realm, "calls", Mode::Value).unwrap(), "3");
+    }
+
+    #[test]
+    fn point_table_is_bounded_and_reuses_a_deleted_slot() {
+        let d = Debugger::default();
+        assert!(!d.set(point(0), true));
+        assert!(!d.set(Point { source: 0, line: 1 }, true));
+        for n in 1..=16 {
+            assert!(d.set(point(n), true));
+        }
+        assert!(!d.set(point(17), true));
+        assert!(d.set(point(8), false));
+        assert!(d.set(point(17), true));
+        assert!(d.set(point(17), true));
+        assert_eq!(d.points().count(), 16);
+        d.detach();
+        assert!(!d.set(point(4), true));
+    }
+}

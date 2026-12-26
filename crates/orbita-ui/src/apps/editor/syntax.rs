@@ -9,7 +9,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub(super) enum Syntax {
+pub(in crate::apps) enum Syntax {
     Markup,
     Style,
     Source,

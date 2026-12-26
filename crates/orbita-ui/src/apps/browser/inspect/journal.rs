@@ -240,6 +240,7 @@ impl Inspector {
     }
     pub(super) fn owns_input(&self, ui: &Ui, scope: u64) -> bool {
         ui.focus == Some(command(scope))
+            || (self.panel == SOURCES && ui.focus == Some(table(scope, SOURCES)))
             || (self.journal_panel()
                 && (ui.focus == Some(field(scope, self.panel))
                     || ui.focus == Some(table(scope, self.panel))))

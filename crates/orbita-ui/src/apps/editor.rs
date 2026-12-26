@@ -21,7 +21,7 @@ mod hosted;
 mod remote;
 mod menus;
 mod search;
-mod syntax;
+pub(super) mod syntax;
 mod view;
 use document::{Newline, normalize_newlines};
 

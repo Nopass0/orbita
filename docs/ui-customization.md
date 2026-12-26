@@ -637,7 +637,7 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 [инспектор документа](browser.md#инспектор-страницы). Действие
 `extensions` доступно также в `browser-library`.
 В конце разметки `browser-inspect` задаёт видимость и порядок разделов
-`elements`, `styles`, `console`, `network` и `performance`. Раздел
+`elements`, `styles`, `console`, `network`, `sources` и `performance`. Раздел
 `elements` обязателен. Для старого шаблона используется штатный порядок.
 `--inspect-position` принимает `auto`, `right` и `bottom`. Если справа мало
 места, панель ставится снизу. `--inspect-width` задаёт от 300 до 640 px,
@@ -650,6 +650,13 @@ Rust SDK: `orbita_sdk::sys::appearance::snapshot()` возвращает
 задаётся через `--inspect-filter-height` от 32 до 54 px, высота строки
 сетевого журнала через `--inspect-network-height` от 66 до 96 px.
 В шаблоне без этих настроек действуют высоты 38 и 70 px соответственно.
+
+Панель исходников использует `browser-debug`. Действия `previous` и `next`
+переключают файлы. `restart` перезагружает страницу в режиме отладки.
+Обязательное действие `run` запускает или продолжает исполнение. `step`
+делает один шаг, `mark` меняет точку останова, `copy` копирует строку.
+В CSS параметр `--inspect-code-line` задаёт высоту строки от 20 до 40 px,
+параметр `--inspect-code-gutter` задаёт ширину поля номеров от 48 до 80 px.
 
 В конце шаблона v1 можно изменить порядок строк настроек в
 `browser-preferences` и кнопок встроенного плеера в `browser-media`.

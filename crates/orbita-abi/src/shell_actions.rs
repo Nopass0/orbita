@@ -366,7 +366,10 @@ pub const BROWSER_MENU: [&str; 18] = [
 ];
 
 /// Native browser inspector. A document cannot request these actions.
-pub const BROWSER_INSPECT: [&str; 5] = ["elements", "styles", "console", "network", "performance"];
+pub const BROWSER_INSPECT: [&str; 6] = ["elements", "styles", "console", "network", "performance", "sources"];
+
+/// Debugger controls are private to a local, opt-in inspection session.
+pub const BROWSER_DEBUG: [&str; 7] = ["previous", "next", "restart", "run", "step", "mark", "copy"];
 
 /// Local journal actions, always scoped to the active inspector and tab.
 pub const BROWSER_LOG: [&str; 4] = ["filter", "copy", "save", "clear"];
@@ -587,6 +590,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "browser-menu" => &BROWSER_MENU,
         "browser-inspect" => &BROWSER_INSPECT,
         "browser-log" => &BROWSER_LOG,
+        "browser-debug" => &BROWSER_DEBUG,
         "browser-home" => &BROWSER_HOME,
         "browser-library" => &BROWSER_LIBRARY,
         "browser-preferences" => &BROWSER_PREFERENCES,
@@ -621,7 +625,7 @@ mod tests {
             "desktop-options",
             "display-options",
             "monitor-actions",
-            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect", "browser-log",
+            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect", "browser-log", "browser-debug",
             "terminal-tabs", "terminal-menu", "terminal-keys",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status",
         ]) {
@@ -639,6 +643,9 @@ mod tests {
         }
         assert!(allows("browser-menu","inspect"));
         assert!(allows("browser-inspect","network"));
+        assert!(allows("browser-inspect","sources"));
+        assert!(allows("browser-debug","step"));
+        assert!(!allows("browser-debug","execute"));
         assert!(allows("browser-log","save"));
         assert!(!allows("browser-log","execute"));
         assert!(!allows("browser-inspect","paste"));

@@ -8,7 +8,10 @@ pub(crate) struct Design {
     pub(super) tools: Order<14>,
     pub(super) phone: Order<8>,
     pub(super) menu: Order<18>,
-    pub(super) inspector: Order<5>,
+    pub(super) inspector: Order<6>,
+    pub(super) debug: Order<7>,
+    pub(super) code_line: f32,
+    pub(super) code_gutter: f32,
     pub(super) log: Order<4>,
     pub(super) filter_height: f32,
     pub(super) network_height: f32,
@@ -132,6 +135,17 @@ impl Design {
                 &["elements"],
             )?,
             log: doc.nav_or_default("browser-log", sdk::BROWSER_LOG, &[])?,
+            debug: doc.nav_or_default("browser-debug", sdk::BROWSER_DEBUG, &["run"])?,
+            code_line: if s.has("--inspect-code-line") {
+                s.px("--inspect-code-line", 20, 40)?
+            } else {
+                26.
+            },
+            code_gutter: if s.has("--inspect-code-gutter") {
+                s.px("--inspect-code-gutter", 48, 80)?
+            } else {
+                54.
+            },
             filter_height: if s.has("--inspect-filter-height") {
                 s.px("--inspect-filter-height", 32, 54)?
             } else {
@@ -319,7 +333,8 @@ mod tests {
         assert_eq!(old.home_icon_size, 47.);
         assert!(!old.home_engine);
         assert!(!old.home_palette);
-        assert!(old.inspector.iter().eq(0..5));
+        assert!(old.inspector.iter().eq(0..6));
+        assert!(old.debug.iter().eq(0..7));
         assert_eq!(old.inspect_position, 0);
         assert!(old.log.iter().eq(0..4));
         assert_eq!(old.overview_preview, 1);
@@ -345,6 +360,8 @@ mod tests {
         assert!(current.home_palette);
         for (valid, bad) in [
             ("inspect-motion: 170", "inspect-motion: 600"),
+            ("inspect-code-line: 26px", "inspect-code-line: 4px"),
+            ("inspect-code-gutter: 54px", "inspect-code-gutter: 99px"),
             ("inspect-filter-height: 38px", "inspect-filter-height: 20px"),
             (
                 "inspect-network-height: 70px",
@@ -390,6 +407,25 @@ mod tests {
         assert!(Design::parse(&order, CSS).unwrap().log.iter().eq([2, 0]));
         for invalid in ["play", "launch", "execute", "inspect"] {
             assert!(Design::parse(&order.replace("save", invalid), CSS).is_err());
+        }
+    }
+
+    #[test]
+    fn debugger_keeps_a_resume_button_and_rejects_arbitrary_code() {
+        let base = HTML.split_once("<nav id=\"browser-debug\">").unwrap().0;
+        let nav =
+            |items: &str| alloc::format!("{base}<nav id=\"browser-debug\">{items}</nav></main>");
+        let order =
+            nav("<button data-action=\"run\"></button><button data-action=\"mark\"></button>");
+        assert!(Design::parse(&order, CSS).unwrap().debug.iter().eq([3, 5]));
+        for invalid in ["play", "execute", "launch", "copy"] {
+            assert!(
+                Design::parse(
+                    &order.replace("\"run\"", &alloc::format!("\"{invalid}\"")),
+                    CSS
+                )
+                .is_err()
+            );
         }
     }
 

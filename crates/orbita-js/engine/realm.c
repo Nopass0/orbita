@@ -28,6 +28,15 @@ static size_t result_len;
 static char script_url[URL_MAX_BYTES + 1] = "page.js";
 
 #define WEB(name) __attribute__((import_module("orbita"), import_name(#name)))
+// Only the host can select a source by using the high bits of mode.
+// Exact buffer identity excludes eval, dependencies and nested compilations.
+const uint8_t *orbita_buffer;
+uint32_t orbita_source;
+WEB(point) void debug_point(uint32_t source, uint32_t line);
+void orbita_point(uint32_t source, uint32_t line) {
+    debug_point(source, line);
+}
+
 WEB(web_random) int secure_random(uint8_t *dst, size_t length);
 
 static size_t random_budget;
@@ -240,6 +249,9 @@ int evaluate(uint32_t length, int mode) {
     result = NULL;
     result_len = 0;
     message[length] = 0;
+    orbita_source = (uint32_t)mode >> 8;
+    mode &= 255;
+    orbita_buffer = orbita_source && (mode == 0 || mode == 2) ? (const uint8_t *)message : NULL;
     int return_value = mode & 1;
     JSValue value;
     if (mode == 5) {

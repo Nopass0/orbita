@@ -5,6 +5,7 @@ mod elements;
 mod journal;
 mod network;
 mod panels;
+mod sources;
 mod transfers;
 use super::{Panel, Tab, document::Kind, forms::Forms, location};
 use crate::{
@@ -27,6 +28,7 @@ const STYLES: usize = 1;
 const CONSOLE: usize = 2;
 const NETWORK: usize = 3;
 const METRICS: usize = 4;
+const SOURCES: usize = 5;
 
 pub(super) fn label(raw: &str, max: usize) -> String {
     raw.chars().take(max).map(|c|if c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'){' '}else{c}).collect()
@@ -39,7 +41,8 @@ pub(super) struct Inspector {
     pick: bool,
     reveal: bool,
     enter: bool,
-    scroll: [f32; 5],
+    scroll: [f32; 6],
+    sources: sources::Sources,
     edit: TextEdit,
     history: Vec<String>,
     recall: Option<usize>,
@@ -63,17 +66,25 @@ fn command(scope: u64) -> u64 {
 fn tool(scope: u64, slot: u64) -> u64 {
     id2(id2(scope, 0x5acc), slot)
 }
-fn captions(l: Language) -> [(&'static str, Icon); 5] {
+fn captions(l: Language) -> [(&'static str, Icon); 6] {
     [
         (l.text("Элементы", "Elements"), Icon::ICode),
         (l.text("Стили", "Styles"), Icon::IPalette),
         (l.text("Консоль", "Console"), Icon::ITerminal),
         (l.text("Сеть", "Network"), Icon::IGlobe),
         (l.text("Нагрузка", "Performance"), Icon::ISpeed),
+        (l.text("Исходники", "Sources"), Icon::IFile),
     ]
 }
 
 impl Tab {
+    pub(super) fn restart_debugger(&mut self, sys: &mut dyn super::SystemPort) {
+        let plan =
+            super::script::Recording::reload(self.url(), self.session.recording.as_deref(), true);
+        self.load(sys);
+        self.session.recording = Some(plan);
+    }
+
     pub(super) fn inspectable(&self) -> bool {
         self.panel == Panel::Page && self.url() != location::HOME
     }
@@ -84,6 +95,7 @@ impl Tab {
         if self.inspector.is_some() && preset.is_none() {
             self.inspector = None;
             self.session.console.cancel();
+            self.session.end_debugger();
             ui.focus = None;
             ui.hide_keyboard = true;
         } else {
@@ -103,7 +115,7 @@ impl Tab {
             tools.enter = tools.panel == CONSOLE;
             ui.focus = if tools.enter {
                 Some(command(tool(scope, self.slot)))
-            } else if tools.journal_panel() {
+            } else if tools.journal_panel() || tools.panel == SOURCES {
                 Some(journal::table(tool(scope, self.slot), tools.panel))
             } else {
                 None
@@ -126,6 +138,8 @@ impl Tab {
             self.inspect_toggle(ui, scope, Some(ELEMENTS));
         } else if shift && (input.ctrl('j') || input.ctrl('k')) {
             self.inspect_toggle(ui, scope, Some(CONSOLE));
+        } else if shift && input.ctrl('y') {
+            self.inspect_toggle(ui, scope, Some(SOURCES));
         } else if shift && input.ctrl('e') {
             self.inspect_toggle(ui, scope, Some(NETWORK));
         } else if let Some(tools) = self.inspector.as_mut() {
@@ -168,6 +182,10 @@ impl Tab {
         if page.w > 32. && page.h > 32. {
             let pane = self.page_viewport(page, d);
             cx.ui.push_clip(page, 0.);
+            if cx.ui.left_pressed() && page.contains(cx.ui.mouse) && tools.owns_input(cx.ui, scope)
+            {
+                cx.ui.focus = None;
+            }
             let mask = tools.pick
                 || bar.contains(cx.ui.mouse)
                 || tools.owns_input(cx.ui, scope) && !cx.ui.left_pressed();
@@ -192,11 +210,19 @@ impl Tab {
         }
         if tools.draw(cx, scope, self, bar, side) {
             tools.publish(cx, self);
+            let restart = core::mem::take(&mut tools.sources.restart);
             self.inspector = Some(tools);
+            if restart {
+                self.restart_debugger(cx.sys);
+                cx.ui.focus = Some(journal::table(scope, SOURCES));
+                cx.ui.hide_keyboard = true;
+                cx.ui.anims.mark_active();
+            }
         } else {
             cx.ui.focus = None;
             cx.ui.hide_keyboard = true;
             self.session.console.cancel();
+            self.session.end_debugger();
         }
     }
 }
@@ -319,6 +345,15 @@ impl Inspector {
         let l = tab.language;
         let t = ui.theme;
         let d = ui.views.browser;
+        if !d.inspector.contains(SOURCES) {
+            tab.session.end_debugger();
+        } else if self.sources.paused(tab) {
+            self.panel = SOURCES;
+            self.pick = false;
+            self.enter = false;
+            ui.focus = Some(journal::table(scope, SOURCES));
+            ui.hide_keyboard = true;
+        }
         if !d.inspector.contains(self.panel) {
             if self.owns_input(ui, scope) {
                 ui.focus = None;
@@ -457,7 +492,8 @@ impl Inspector {
                 self.panel = i;
                 self.pick = false;
                 self.enter = false;
-                ui.focus = self.journal_panel().then_some(journal::table(scope, i));
+                ui.focus =
+                    (self.journal_panel() || i == SOURCES).then_some(journal::table(scope, i));
                 ui.hide_keyboard = true;
             }
         }
@@ -467,7 +503,9 @@ impl Inspector {
         if ui.focus == Some(command(scope)) && self.panel != CONSOLE {
             ui.focus = None;
         }
-        if work.h >= 44. {
+        if self.panel == SOURCES && work.h >= 44. {
+            self.sources.display(ui, scope, tab, work);
+        } else if work.h >= 44. {
             let (title, body) = work.split_top(32.);
             let body = if self.journal_panel() {
                 self.journal_header(ui, scope, tab, title, body)

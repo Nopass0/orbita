@@ -3,6 +3,8 @@
 mod captions;
 mod console;
 pub(super) use console::COMMAND;
+mod debug;
+pub(super) use debug::Recording;
 mod dynamic;
 mod engine;
 mod imports;
@@ -222,7 +224,13 @@ impl Page<'_> {
             .collect();
         ("geometry", rectangles, anchors, layers, order)
     }
-    fn scripts(&self, r: &mut Resources, batch: &mut Batch, url: &str) -> (u32, usize, usize) {
+    fn scripts(
+        &self,
+        r: &mut Resources,
+        batch: &mut Batch,
+        url: &str,
+        mut recording: Option<&mut Recording>,
+    ) -> (u32, usize, usize) {
         let (mut bytes, mut count, mut errors) = (0, 0, 0);
         for n in self
             .doc
@@ -261,7 +269,7 @@ impl Page<'_> {
             bytes += len;
             count += 1;
             batch.begin_script(n.key, module, external);
-            batch.script(base, source, module);
+            batch.script(base, source, module, external, recording.as_deref_mut());
         }
         r.scripts.clear();
         (errors, count, bytes)
@@ -271,6 +279,8 @@ impl Page<'_> {
 #[derive(Default)]
 pub(super) struct Session {
     pub console: console::Console,
+    pub recording: Option<Box<Recording>>,
+    paused: Option<(Box<Engine>, orbita_js::Point)>,
     interactive: bool,
     pub now: u64,
     pub fault: Option<Fault>,
@@ -324,7 +334,7 @@ impl Session {
         self.interactive = allow;
     }
     pub fn console_enabled(&self) -> bool {
-        self.interactive && self.fault.is_none()
+        self.interactive && self.fault.is_none() && self.paused.is_none()
     }
     pub fn evaluate(&mut self, code: &str, selected: Option<u32>) -> bool {
         if !self.console_enabled() || !self.console.evaluate(code, selected) {
@@ -339,10 +349,11 @@ impl Session {
         true
     }
     pub fn starting(&self) -> bool {
-        self.initial
+        self.initial && self.paused.is_none()
     }
     pub fn timed(&self) -> bool {
-        !self.hidden
+        self.paused.is_none()
+            && !self.hidden
             && (self.retry_at.is_some()
                 || self
                     .deadline
@@ -420,7 +431,9 @@ impl Session {
         batch.maps.collect(&p.doc.tree, &base);
         batch.boot();
         batch.setup(init);
-        (self.errors, self.script_count, self.script_bytes) = p.scripts(r, &mut batch, &base);
+        batch.debugger = self.recording.as_ref().map(|r| r.controls.clone());
+        (self.errors, self.script_count, self.script_bytes) =
+            p.scripts(r, &mut batch, &base, self.recording.as_deref_mut());
         batch.setup("[2]");
         self.work = Some(Engine::launch(
             lease,
@@ -597,6 +610,10 @@ impl Session {
         if !self.enabled {
             return Poll::Ready(None);
         }
+        self.check_debugger(p.url);
+        if self.paused.is_some() {
+            return Poll::Ready(None);
+        }
         match self.advance(sys, r, &mut p) {
             Ok(result) => result,
             Err(fault) => {
@@ -714,6 +731,10 @@ impl Session {
                     self.ready = Some(realm);
                     r.module(p.url, &name);
                 }
+                Ok(Poll::Pending)
+            }
+            State::Statement(realm, point) => {
+                self.stop_at(realm, point);
                 Ok(Poll::Pending)
             }
             State::Active(realm) => {

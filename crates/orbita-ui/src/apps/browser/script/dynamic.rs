@@ -130,7 +130,7 @@ impl Session {
             let mut batch = Batch::default();
             if let Some((base, code)) = data.filter(|_| accepted) {
                 batch.begin_script(key, module, external);
-                batch.script(base, code, module);
+                batch.script(base, code, module, external, self.recording.as_deref_mut());
             } else {
                 self.errors = self.errors.saturating_add(1);
                 batch.script_error(key);
