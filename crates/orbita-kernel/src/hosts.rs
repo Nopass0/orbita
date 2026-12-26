@@ -238,12 +238,12 @@ impl KernelShellHost<'_> {
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err(String::from("manual package has invalid length"));
         }
-        let binary = orbita_process::OrbExec::parse(bytes)
-            .map_err(|_| String::from("invalid ORBEXEC image"))?;
-        if binary.name() != name.as_str() || binary.requires_root() || binary.payload().is_empty() {
-            return Err(String::from("manual package name, privileges or payload invalid"));
-        }
-        Ok(binary)
+        use orbita_process::format::ManualContainerError;
+        orbita_process::OrbExec::parse_manual_for_name(bytes, name.as_str())
+            .map_err(|error| match error {
+                ManualContainerError::IdentityOrPrivileges => String::from("manual package name, privileges or payload invalid"),
+                _ => String::from("invalid ORBEXEC image"),
+            })
     }
 
     /// Launch through the existing native loader, requiring ring 3 for disk packages.
