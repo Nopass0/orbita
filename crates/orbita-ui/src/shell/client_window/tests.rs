@@ -115,3 +115,25 @@ fn moving_a_window_needs_a_live_press_and_returns_the_release() {
     assert_eq!(event(&mut d), None);
     d.ui.end();
 }
+
+
+#[test]
+fn captured_path_survives_backpressure_without_losing_its_endpoints() {
+    let (mut d, _) = window();
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    let point = |x: u16| FrameInput::Move { x, y: (x * 7) % 120 };
+    for x in 0..10 { assert!(v.queue_input(point(x), false)); }
+    assert_eq!(v.take_action().and_then(FrameInput::decode), Some(point(9)));
+    assert!(v.take_action().is_none());
+
+    let press = FrameInput::Press { x: 0, y: 0 };
+    assert!(v.queue_input(press, false));
+    for x in 1..100 { assert!(v.queue_input(point(x), true)); }
+    let release = FrameInput::Release { x: 100, y: 1 };
+    assert!(v.queue_input(release, true));
+    assert_eq!(event(&mut d), Some(press));
+    for x in 1..30 { assert_eq!(event(&mut d), Some(point(x))); }
+    assert_eq!(event(&mut d), Some(point(99)));
+    assert_eq!(event(&mut d), Some(release));
+    assert_eq!(event(&mut d), None);
+}

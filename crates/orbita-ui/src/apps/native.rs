@@ -323,13 +323,15 @@ impl NativeView {
     /// Consume the oldest pending action. At most 32 events are queued per window.
     pub fn take_action(&mut self) -> Option<u64> { self.events.pop_front() }
 
-    /// Do not build a backlog of intermediate positions and sizes while a
-    /// renderer is busy. Keep each press/release pair in its original order.
-    pub(crate) fn queue_input(&mut self, event: orbita_abi::window::FrameInput) -> bool {
+    /// Coalesce hover and size changes. A captured path carries actual stroke
+    /// geometry, so keep its intermediate points until the bounded queue fills.
+    /// Always leave room for the corresponding button release.
+    pub(crate) fn queue_input(&mut self, event: orbita_abi::window::FrameInput, captured: bool) -> bool {
         use orbita_abi::window::FrameInput;
         if !self.interactive_frame() { return false; }
         let Some(word) = event.encode() else { return false; };
         if matches!(event, FrameInput::Move { .. })
+            && (!captured || self.events.len() >= 31)
             && let Some(last) = self.events.back_mut()
             && matches!(FrameInput::decode(*last), Some(FrameInput::Move { .. })) {
             *last = word;

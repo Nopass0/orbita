@@ -108,7 +108,7 @@ impl Window {
                     width: size.0,
                     height: size.1,
                     maximized: size.2,
-                })
+                }, false)
             {
                 client.sent = Some(size);
             }
@@ -135,7 +135,7 @@ impl Window {
             } else {
                 client.last.unwrap_or((0, 0))
             };
-            if v.queue_input(FrameInput::Release { x, y }) {
+            if v.queue_input(FrameInput::Release { x, y }, true) {
                 client.held = false;
                 client.last = None;
             }
@@ -148,10 +148,10 @@ impl Window {
         let resp = ui.interact(key, card);
         let (x, y) = pos;
         if resp.pressed {
-            client.held = v.queue_input(FrameInput::Press { x, y });
+            client.held = v.queue_input(FrameInput::Press { x, y }, false);
             client.last = Some(pos);
         } else if (resp.hovered || client.held) && client.last != Some(pos) {
-            if v.queue_input(FrameInput::Move { x, y }) {
+            if v.queue_input(FrameInput::Move { x, y }, client.held) {
                 client.last = Some(pos);
             }
         } else if !resp.hovered && !client.held {
