@@ -112,6 +112,7 @@ impl Profile {
                     Driver::Firmware => 0,
                     Driver::Accelerated => 1,
                     Driver::Virtio => 2,
+                    Driver::Gop => 3,
                 };
                 out.extend_from_slice(&[key.id, driver, s.role as u8, u8::from(s.hdr)]);
                 out.extend_from_slice(&key.serial.to_le_bytes());
@@ -155,6 +156,7 @@ impl Profile {
                     0 => Driver::Firmware,
                     1 => Driver::Accelerated,
                     2 => Driver::Virtio,
+                    3 => Driver::Gop,
                     _ => return None,
                 };
                 let role = match row[2] {

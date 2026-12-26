@@ -5,17 +5,11 @@ extern crate alloc;
 
 use orbita_mm::{MemoryRegion, MemoryRegionKind, PAGE_SIZE, PhysAddr};
 use orbita_platform as platform;
-use orbita_std::println;
-use orbita_video::{FramebufferInfo, PixelFormat};
-use uefi::boot::{self, ScopedProtocol};
+use uefi::boot;
 use uefi::mem::memory_map::MemoryType as UefiMemoryType;
 use uefi::prelude::*;
-use uefi::proto::console::gop::{GraphicsOutput, Mode, PixelFormat as UefiPixelFormat};
-
-pub(crate) fn open_graphics_output() -> Result<ScopedProtocol<GraphicsOutput>, Status> {
-    let handle = boot::get_handle_for_protocol::<GraphicsOutput>().map_err(|err| err.status())?;
-    boot::open_protocol_exclusive::<GraphicsOutput>(handle).map_err(|err| err.status())
-}
+mod graphics;
+pub(crate) use graphics::{open_graphics_output, FirmwareOutputs};
 
 /// Total installed system RAM, if the firmware provides a complete
 /// inventory. Read it before ExitBootServices. Only the resulting count
@@ -104,91 +98,6 @@ fn requested_mode() -> Option<(usize, usize)> {
         used += count;
     }
     boot_mode::parse(&record[..used])
-}
-
-pub(crate) fn select_best_mode(gop: &mut GraphicsOutput, heap_bytes: usize) {
-    log_gop_modes(gop);
-
-    let current = gop.current_mode_info().resolution();
-    println!("Orbita OS: firmware GOP mode {}x{}", current.0, current.1);
-
-    #[cfg(not(any(feature = "phone", feature = "server")))]
-    if let Some((width, height)) = requested_mode() {
-        let requested = gop.modes().find(|mode| {
-            is_direct_framebuffer_mode(mode) && mode.info().resolution() == (width, height)
-        });
-        if let Some(mode) = requested
-            && gop.set_mode(&mode).is_ok()
-            && gop.current_mode_info().resolution() == (width, height)
-        {
-            println!("Orbita OS: selected GOP mode {}x{} (orbita-mode.txt)", width, height);
-            return;
-        }
-        println!("Orbita OS: requested GOP mode {}x{} unavailable, using auto", width, height);
-    }
-
-    let best_mode = gop
-        .modes()
-        .filter(|mode| is_direct_framebuffer_mode(mode))
-        .max_by_key(|mode| orbita_video::boot_mode_key(mode.info().resolution(), current, heap_bytes));
-
-    if let Some(mode) = best_mode {
-        let (width, height) = mode.info().resolution();
-        if let Err(error) = gop.set_mode(&mode) {
-            println!("Orbita OS: cannot set GOP mode {}x{}: {:?}", width, height, error.status());
-            return;
-        }
-        println!(
-            "Orbita OS: selected GOP mode {}x{}",
-            width, height
-        );
-    }
-}
-
-pub(crate) fn log_gop_modes(gop: &GraphicsOutput) {
-    platform::log_line("Orbita OS: available GOP modes:");
-    for mode in gop.modes() {
-        let (width, height) = mode.info().resolution();
-        let format = match mode.info().pixel_format() {
-            UefiPixelFormat::Rgb => "rgb",
-            UefiPixelFormat::Bgr => "bgr",
-            UefiPixelFormat::Bitmask => "bitmask",
-            UefiPixelFormat::BltOnly => "blt-only",
-        };
-        println!(
-            "  {}x{} stride={} format={}",
-            width,
-            height,
-            mode.info().stride(),
-            format
-        );
-    }
-}
-
-pub(crate) fn is_direct_framebuffer_mode(mode: &Mode) -> bool {
-    matches!(mode.info().pixel_format(), UefiPixelFormat::Rgb | UefiPixelFormat::Bgr)
-}
-
-pub(crate) fn framebuffer_from_gop(gop: &mut GraphicsOutput) -> Result<FramebufferInfo, Status> {
-    let info = gop.current_mode_info();
-    let format = match info.pixel_format() {
-        UefiPixelFormat::Rgb => PixelFormat::Rgb,
-        UefiPixelFormat::Bgr => PixelFormat::Bgr,
-        _ => return Err(Status::UNSUPPORTED),
-    };
-
-    let mut buffer = gop.frame_buffer();
-    let (width, height) = info.resolution();
-
-    Ok(FramebufferInfo {
-        base: buffer.as_mut_ptr(),
-        size_bytes: buffer.size(),
-        width,
-        height,
-        stride: info.stride(),
-        bytes_per_pixel: 4,
-        format,
-    })
 }
 
 pub(crate) fn map_memory_region(descriptor: &uefi::mem::memory_map::MemoryDescriptor) -> MemoryRegion {

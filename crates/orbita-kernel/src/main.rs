@@ -172,9 +172,9 @@ fn main() -> Status {
     });
     platform::log_line_fmt(format_args!("Orbita OS: heap reserved {heap_pages} pages"));
 
+    let mut firmware_outputs = FirmwareOutputs::empty();
     let framebuffer = gop.as_mut().map(|gop| {
-        select_best_mode(gop, heap_pages * PAGE_SIZE);
-        let framebuffer = framebuffer_from_gop(gop).unwrap_or_else(|status| {
+        let framebuffer = firmware_outputs.capture(gop, heap_pages * PAGE_SIZE).unwrap_or_else(|status| {
             platform::log_line("Orbita OS: framebuffer mode unsupported");
             halt_with_status(status)
         });
@@ -223,7 +223,7 @@ fn main() -> Status {
     abi::disable_nx();
 
     kernel_main(
-        boot_info, battery, heap_pages, installed_memory, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count], network_dma32,
+        boot_info, &firmware_outputs, battery, heap_pages, installed_memory, app_region.is_ok(), trampoline_reserved, &ap_ids[..ap_count], network_dma32,
         #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
         xhci_observation,
     )
@@ -231,6 +231,7 @@ fn main() -> Status {
 
 fn kernel_main(
     boot_info: BootInfo,
+    firmware_outputs: &FirmwareOutputs,
     battery: Option<orbita_mobile::Battery>,
     heap_pages: usize,
     installed_memory: Option<u64>,
@@ -366,6 +367,16 @@ fn kernel_main(
         device_manager
             .monitors
             .push_firmware(summary.framebuffer_width as u32, summary.framebuffer_height as u32);
+        for head in firmware_outputs.heads().skip(1) {
+            if let Some(bytes) = head.panel.bytes() {
+                let label = orbita_video::edid::capabilities(bytes)
+                    .map(|info| info.name).filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| String::from("UEFI GOP"));
+                device_manager.monitors.push_edid(&label, "UEFI GOP", head.fb.width as u32, head.fb.height as u32, 0);
+            } else {
+                device_manager.monitors.push_firmware(head.fb.width as u32, head.fb.height as u32);
+            }
+        }
         if let Some(gpu) = gpu_identity.as_deref() {
             device_manager
                 .monitors
@@ -1032,6 +1043,9 @@ fn kernel_main(
             let mut extra = if vm::active() { alloc::vec::Vec::new() } else {
                 alloc::vec![(local_apic.physical_base, 0x1000), (0xFEC0_0000, 0x1000)]
             };
+            for head in firmware_outputs.heads().skip(1) {
+                extra.push((head.fb.base as u64, head.fb.size_bytes as u64));
+            }
             for dev in pci_inventory.devices() {
                 if let Some(region) = orbita_hw::virtio_gpu::venus::shared_window(dev) {
                     extra.push(region);
@@ -1308,6 +1322,7 @@ fn kernel_main(
             serial,
             battery,
             &pci_inventory,
+            firmware_outputs,
             &mut framebuffer,
             timer_plan.quantum_hz as u64,
             started_cpus,

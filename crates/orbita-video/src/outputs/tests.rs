@@ -360,3 +360,30 @@ fn unnamed_tablet_uses_the_phones_inverse_rotation_but_keeps_a_global_multihead_
         assert_eq!(b.pointer(x / 480., y / 1040.), Some((79, 79)));
     }
 }
+
+#[test]
+fn ultrawide_gop_group_extends_moves_and_mirrors_without_changing_modes() {
+    let sinks = [
+        Sink::gop(0, 5120, 1440, None).unwrap(),
+        Sink::gop(1, 1920, 1080, None).unwrap(),
+    ];
+    let desk = Layout::initial(&sinks).unwrap();
+    assert_eq!(desk.size(), (7040, 1440));
+    assert_eq!(desk.source(1).unwrap().x, 5120);
+    let left = desk.moved(&sinks, 1, -1920, 0).unwrap();
+    assert_eq!(left.source(0).unwrap().x, 1920);
+    let primary = left.with_primary(&sinks, 1).unwrap();
+    let mirror = primary.edit(&sinks, 0, |s| s.role = Role::Mirror).unwrap();
+    assert_eq!(mirror.size(), (1920, 1080));
+    let map = Blit::new(mirror.screen(0).unwrap(), mirror.source(0).unwrap()).unwrap();
+    assert_eq!(map.pointer(0.0, 0.5), None);
+    assert!(map.pointer(0.5, 0.5).is_some());
+    assert!(desk.edit(&sinks, 0, |s| s.mode.width = 1920).is_err());
+    assert!(desk.edit(&sinks, 0, |s| s.hdr = true).is_err());
+    let mut profile = Profile::default();
+    profile.remember(&sinks, &left).unwrap();
+    let decoded = Profile::decode(&profile.encode()).unwrap();
+    assert_eq!(decoded.restore(&sinks), Some(left));
+    assert!(Sink::gop(1, 7680, 4320, None).is_none());
+    assert!(Sink::virtio(0, 5120, 1440, None).is_none());
+}

@@ -58,6 +58,7 @@ extern "efiapi" fn orbita_vm_boot_v1(cookie: u64) -> ! {
     unsafe { super::ALLOCATOR.init(NonNull::new(HEAP as *mut u8).unwrap(), size) };
     super::kernel_main(
         boot,
+        &crate::boot::FirmwareOutputs::empty(),
         None,
         size / orbita_mm::PAGE_SIZE,
         Some(RAM_END),

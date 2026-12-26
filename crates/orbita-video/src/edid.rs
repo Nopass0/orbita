@@ -6,6 +6,9 @@
 
 use alloc::string::String;
 
+mod preferred;
+pub use preferred::preferred_size;
+
 /// Parsed contents of an EDID base block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdidInfo {
@@ -58,7 +61,7 @@ pub fn parse(data: &[u8]) -> Option<EdidInfo> {
     // usually detailed timings. The preferred one is the first valid.
     let mut preferred = None;
     for &off in &[0x36usize, 0x48, 0x5A, 0x6C] {
-        if data[off + 1] | data[off + 2] == 0 {
+        if data[off] | data[off + 1] == 0 || data[off + 17] & 0x80 != 0 {
             continue; // monitor-range/serial/text descriptor, not a timing
         }
         preferred = parse_timing(&data[off..off + 18]);

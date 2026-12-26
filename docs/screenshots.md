@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+<a id="dec26-gop"></a>
+
+### Два экрана UEFI
+
+| Основной | Продолжение справа |
+| --- | --- |
+| [![3440×1440](media/orbita-dec26-69-gop-primary.webp)](media/orbita-dec26-69-gop-primary.webp) | [![Справа от ультраширокого](media/orbita-dec26-69-gop-secondary.webp)](media/orbita-dec26-69-gop-secondary.webp) |
+| [![3840×2160](media/orbita-dec26-69-gop-4k-primary.webp)](media/orbita-dec26-69-gop-4k-primary.webp) | [![Справа от 4К](media/orbita-dec26-69-gop-4k-secondary.webp)](media/orbita-dec26-69-gop-4k-secondary.webp) |
+
+QEMU TCG x86-64 с двумя независимыми видеоадаптерами, без VirtIO GPU.
+Оба выхода используют GOP, масштаб 100%. Верхняя строка снята
+с 1600 МиБ ОЗУ, нижняя с 3072 МиБ и файлом `orbita-mode.txt`.
+Второй монитор в обоих случаях 1920×1080. [Как повторить](displays.md#выходы-uefi).
+
 <a id="dec26-markdown"></a>
 
 ### Чтение Markdown на рабочем столе

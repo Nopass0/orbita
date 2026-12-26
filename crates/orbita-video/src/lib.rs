@@ -11,6 +11,8 @@ mod backend;
 pub mod boot_mode;
 mod color;
 pub mod edid;
+#[cfg(target_os = "uefi")]
+pub mod firmware;
 mod font;
 mod framebuffer;
 mod gui;

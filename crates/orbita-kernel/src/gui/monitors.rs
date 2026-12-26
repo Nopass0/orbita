@@ -1,4 +1,4 @@
-//! CPU composition into independent virtio-gpu 2D scanouts.
+//! CPU composition into independent virtio-gpu 2D or firmware scanouts.
 //! Only the BSP touches these buffers. A transfer batch completes before
 //! further CPU writes. Never free DMA memory on an unacknowledged reset.
 use super::*;
@@ -51,7 +51,10 @@ impl Buffer {
 }
 
 pub(super) struct Monitors {
-    gpu: VirtioGpu,
+    gpu: Option<VirtioGpu>,
+    // Only the firmware presenter has fixed, non-DMA targets. There are
+    // no protocol handles left here after the switch to kernel page tables.
+    firmware: Vec<Framebuffer>,
     requested: u8,
     sinks: Vec<Sink>,
     live: Layout,
@@ -65,7 +68,8 @@ pub(super) struct Monitors {
 impl Monitors {
     pub(super) fn start(gpu: VirtioGpu, desktop: &mut Desktop, requested: u8) -> Option<Self> {
         let mut host = Self {
-            gpu,
+            gpu: Some(gpu),
+            firmware: Vec::new(),
             requested,
             sinks: Vec::new(),
             live: Layout::default(),
@@ -85,8 +89,79 @@ impl Monitors {
         }
     }
 
+    /// Keep the single-head GOP fast path. In a group all heads use the
+    /// existing compositor and its shared layout, damage and input mapping.
+    pub(super) fn start_firmware(
+        records: &crate::boot::FirmwareOutputs,
+        desktop: &mut Desktop,
+    ) -> Option<Self> {
+        if records.heads().count() < 2 {
+            return None;
+        }
+        let mut firmware = Vec::new();
+        let mut sinks = Vec::new();
+        for head in records.heads() {
+            let fb = head.fb;
+            sinks.push(Sink::gop(
+                sinks.len() as u8,
+                fb.width as u32,
+                fb.height as u32,
+                head.panel.bytes(),
+            )?);
+            firmware.push(Framebuffer::new(fb));
+        }
+        let mut host = Self {
+            gpu: None,
+            firmware,
+            requested: 0,
+            sinks: Vec::new(),
+            live: Layout::default(),
+            buffers: Vec::new(),
+            retired: Vec::new(),
+            lost: false,
+            last_poll: now_s(),
+            needs_frame: true,
+        };
+        let normal = Layout::initial(&sinks).ok()?;
+        let preferred = desktop.preferred_displays(&sinks);
+        let mut selected = None;
+        for plan in preferred
+            .into_iter()
+            .chain(core::iter::once(normal.clone()))
+        {
+            if host.configure(&sinks, &plan) {
+                selected = Some(plan);
+                break;
+            }
+        }
+        // Low-memory systems can keep both outputs lit by sharing the
+        // primary desktop. The existing blitter preserves aspect ratio.
+        if selected.is_none() {
+            let mut clone = normal;
+            for screen in &mut clone.screens {
+                if screen.id != clone.primary {
+                    screen.x = 0;
+                    screen.y = 0;
+                    screen.role = Role::Mirror;
+                }
+            }
+            if host.configure(&sinks, &clone) {
+                selected = Some(clone);
+            }
+        }
+        let applied = selected?;
+        host.sinks = sinks;
+        desktop.attach_displays(host.sinks.clone(), applied);
+        Some(host)
+    }
+
+    pub(super) fn is_firmware(&self) -> bool {
+        self.gpu.is_none()
+    }
+
     pub(super) fn stop(self) {
-        let reset = self.gpu.shutdown();
+        let Some(gpu) = self.gpu else { return };
+        let reset = gpu.shutdown();
         if !reset {
             core::mem::forget((self.buffers, self.retired));
         }
@@ -94,7 +169,7 @@ impl Monitors {
     }
 
     pub(super) fn lost(&self) -> bool {
-        self.lost || self.gpu.timed_out()
+        self.lost || self.gpu.as_ref().is_some_and(|gpu| gpu.timed_out())
     }
 
     pub(super) fn dimensions(&self) -> (u32, u32) {
@@ -112,13 +187,21 @@ impl Monitors {
     }
 
     fn discover(&mut self, desktop: &mut Desktop) -> Result<bool, GpuError> {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Ok(false);
+        };
         if cfg!(feature = "phone") {
             // Never resize a phone to match a desktop EDID or host window.
             // A display event must not disturb an in-progress touch either.
-            if !self.sinks.is_empty() || self.gpu.scanouts == 0 {
+            if !self.sinks.is_empty() || gpu.scanouts == 0 {
                 return Ok(false);
             }
-            let panel = Sink::fixed("Orbita Phone", orbita_video::outputs::Driver::Virtio, 480, 1040);
+            let panel = Sink::fixed(
+                "Orbita Phone",
+                orbita_video::outputs::Driver::Virtio,
+                480,
+                1040,
+            );
             let sinks = vec![panel];
             let Ok(layout) = Layout::initial(&sinks) else {
                 return Ok(false);
@@ -131,12 +214,12 @@ impl Monitors {
             return Ok(true);
         }
         let mut sinks = Vec::new();
-        let mut ports = self.gpu.scanout_info()?;
+        let mut ports = gpu.scanout_info()?;
         // A headless or SDL QEMU session often starts with just head zero
         // enabled. The VM can request additional virtual scanouts at boot
         // by explicitly binding panel tablets. Never infer them from the
         // device maximum. Once a port reports live geometry, follow hotplug.
-        for slot in 0..self.gpu.scanouts.min(MAX_HEADS as u32) {
+        for slot in 0..gpu.scanouts.min(MAX_HEADS as u32) {
             if ports.iter().any(|p| p.slot == slot) {
                 self.requested &= !(1 << slot);
             } else if self.requested & (1 << slot) != 0 {
@@ -152,7 +235,7 @@ impl Monitors {
         }
         ports.sort_unstable_by_key(|p| p.slot);
         for port in ports {
-            let edid = match self.gpu.monitor_edid(port.slot) {
+            let edid = match gpu.monitor_edid(port.slot) {
                 Ok(data) => data,
                 Err(GpuError::Device(_)) => None,
                 Err(error) => return Err(error),
@@ -204,7 +287,7 @@ impl Monitors {
     pub(super) fn poll(&mut self, desktop: &mut Desktop, time: f64) -> bool {
         if time - self.last_poll >= 0.20 {
             self.last_poll = time;
-            if self.gpu.display_changed() {
+            if self.gpu.as_mut().is_some_and(|gpu| gpu.display_changed()) {
                 match self.discover(desktop) {
                     Ok(true) => return true,
                     Ok(false) => {}
@@ -235,7 +318,8 @@ impl Monitors {
         let (w, h) = next.size();
         let mut additions = Vec::new();
         let mut plans = Vec::new();
-        let mut reserve = w as usize * h as usize * 10 + 14 * 1024 * 1024;
+        let per_pixel = if self.is_firmware() { 20 } else { 10 };
+        let mut reserve = w as usize * h as usize * per_pixel + 14 * 1024 * 1024;
         for &screen in next.screens.iter().filter(|s| s.role != Role::Off) {
             let Some(map) = Blit::new(screen, next.source(screen.id).unwrap()) else {
                 return false;
@@ -270,7 +354,7 @@ impl Monitors {
         }
         if let Err(err) = self.switch(next, &mut additions) {
             println!("Orbita OS: display switch failed {err:?}");
-            if self.gpu.timed_out() || self.rebind(&additions).is_err() {
+            if self.lost() || self.rebind(&additions).is_err() {
                 self.lost = true;
             }
             self.retired.extend(additions);
@@ -296,9 +380,14 @@ impl Monitors {
         self.live = next.clone();
         self.needs_frame = true;
         println!(
-            "Orbita OS: desktop outputs={} primary={} canvas={w}x{h} scanout=virtio-2d",
+            "Orbita OS: desktop outputs={} primary={} canvas={w}x{h} scanout={}",
             self.buffers.len(),
-            next.primary
+            next.primary,
+            if self.is_firmware() {
+                "gop"
+            } else {
+                "virtio-2d"
+            }
         );
         for b in &self.buffers {
             let s = b.screen;
@@ -319,37 +408,46 @@ impl Monitors {
     }
 
     fn switch(&mut self, next: &Layout, new: &mut [Buffer]) -> Result<(), GpuError> {
+        let Some(gpu) = self.gpu.as_mut() else {
+            // An inactive GOP has no DPMS API after ExitBootServices.
+            // Clear its surface once, then stop submitting frames to it.
+            for (slot, fb) in self.firmware.iter_mut().enumerate() {
+                if next.source(slot as u8).is_none() {
+                    fb.clear();
+                }
+            }
+            return Ok(());
+        };
         for b in new.iter_mut() {
             let m = b.screen.mode;
             // VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM. A heap allocation on this
             // kernel is identity-mapped and contiguous until its owner drops.
-            b.res = self.gpu.resource_create_2d(2, m.width, m.height)?;
-            self.gpu.attach_backing(
-                b.res,
-                b.pixels.as_ptr() as u64,
-                (b.pixels.len() * 4) as u32,
-            )?;
+            b.res = gpu.resource_create_2d(2, m.width, m.height)?;
+            gpu.attach_backing(b.res, b.pixels.as_ptr() as u64, (b.pixels.len() * 4) as u32)?;
         }
         for b in new {
-            b.bind(&mut self.gpu)?;
+            b.bind(gpu)?;
         }
         for old in &self.buffers {
             if next.source(old.screen.id).is_none() {
-                self.gpu.set_scanout(old.screen.id.into(), 0, 0, 0)?;
+                gpu.set_scanout(old.screen.id.into(), 0, 0, 0)?;
             }
         }
         Ok(())
     }
 
     fn rebind(&mut self, new: &[Buffer]) -> Result<(), GpuError> {
+        let Some(gpu) = self.gpu.as_mut() else {
+            return Ok(());
+        };
         for b in &self.buffers {
-            b.bind(&mut self.gpu)?;
+            b.bind(gpu)?;
         }
         for b in new
             .iter()
             .filter(|b| b.res != 0 && self.live.source(b.screen.id).is_none())
         {
-            self.gpu.set_scanout(b.screen.id.into(), 0, 0, 0)?;
+            gpu.set_scanout(b.screen.id.into(), 0, 0, 0)?;
         }
         Ok(())
     }
@@ -358,8 +456,12 @@ impl Monitors {
         if self.lost() {
             return;
         }
+        let Some(gpu) = self.gpu.as_mut() else {
+            self.retired.clear();
+            return;
+        };
         while let Some(b) = self.retired.pop() {
-            if b.res != 0 && self.gpu.resource_unref(b.res).is_err() {
+            if b.res != 0 && gpu.resource_unref(b.res).is_err() {
                 // Don't release unacknowledged guest backing.
                 self.retired.push(b);
                 self.lost = true;
@@ -420,7 +522,12 @@ impl Monitors {
                     println!("Orbita OS: phone scanout={w}x{h} presented");
                 }
                 println!(
-                    "Orbita OS: virtio-2d presented {} heads",
+                    "Orbita OS: {} presented {} heads",
+                    if self.is_firmware() {
+                        "gop"
+                    } else {
+                        "virtio-2d"
+                    },
                     self.buffers.len()
                 );
             }
@@ -448,11 +555,30 @@ impl Monitors {
 
     fn send(&mut self, time: f64) -> Result<bool, GpuError> {
         let mut changed = false;
-        for b in &mut self.buffers {
-            changed |= b.transfer(&mut self.gpu, time)?;
-        }
-        if changed {
-            self.gpu.wait()?
+        if let Some(gpu) = &mut self.gpu {
+            for b in &mut self.buffers {
+                changed |= b.transfer(gpu, time)?;
+            }
+            if changed {
+                gpu.wait()?
+            }
+        } else {
+            for b in &mut self.buffers {
+                let Some(rect) = b.damage.due(time, b.screen.limit()) else {
+                    continue;
+                };
+                let fb = &mut self.firmware[b.screen.id as usize];
+                let stride = fb.width();
+                let start = rect.y * stride + rect.x;
+                let end = (rect.bottom() - 1) * stride + rect.right();
+                // SAFETY: BOOTX64 checked size, format, pitch and disjoint
+                // addresses before handoff. Only the BSP presents and the
+                // source is an independent, complete RAM surface.
+                unsafe {
+                    fb.write_bgra_rect(rect.x, rect.y, &b.pixels[start..end], stride, rect.width);
+                }
+                changed = true;
+            }
         }
         Ok(changed)
     }

@@ -29,6 +29,16 @@ pub enum Driver {
     Accelerated,
     /// Scanout resources owned by the 2D presenter.
     Virtio,
+    /// An independent GOP surface inside a group owned by the CPU presenter.
+    /// Its physical timing is fixed, but position and sampling can change.
+    Gop,
+}
+
+impl Driver {
+    /// Whether the active presenter accepts changes to layout and scale.
+    pub const fn configurable(self) -> bool {
+        matches!(self, Self::Virtio | Self::Gop)
+    }
 }
 
 /// Physical or virtual sink. Only the driver supplies this data.
@@ -68,6 +78,27 @@ impl Sink {
         }
     }
 
+    /// One physical GOP. Never turn EDID timings into switchable modes
+    /// after ExitBootServices. Software caps are pacing limits, not measured Hz.
+    pub fn gop(id: u8, width: u32, height: u32, bytes: Option<&[u8]>) -> Option<Self> {
+        let mut sink = Self::fixed("", Driver::Gop, width, height);
+        if id as usize >= MAX_HEADS || !safe_mode(sink.native) {
+            return None;
+        }
+        sink.id = id;
+        let info = bytes.and_then(edid::capabilities).unwrap_or_default();
+        sink.hdr10 = info.hdr10;
+        sink.name = if !info.name.is_empty() {
+            info.name
+        } else {
+            format!("UEFI GOP {}", id + 1)
+        };
+        if let Some(meta) = bytes.and_then(edid::parse) {
+            sink.serial = identity(&meta);
+        }
+        Some(sink)
+    }
+
     /// Host-backed output. The refresh is a host property. Virtio allows
     /// arbitrary scanout resource sizes, so offer a bounded selection along
     /// with safe, non-interlaced, advertised modes of the same refresh.
@@ -87,15 +118,13 @@ impl Sink {
             })
             .map_or(60, |t| t.refresh_hz);
         let native = ModeInfo::new(width, height, hz);
-        if !safe_mode(native) {
+        if !safe_mode(native)
+            || u64::from(width) * u64::from(height) > PIXEL_LIMIT
+            || width.max(height) > 4096
+        {
             return None;
         }
-        let serial = metadata.as_ref().map_or(0, |m| {
-            let vendor = m.manufacturer_id.iter().fold(0u64, |a, &c| {
-                a << 5 | u64::from(c.saturating_sub(b'@') & 31)
-            });
-            vendor << 48 | u64::from(m.product_code) << 32 | u64::from(m.serial)
-        });
+        let serial = metadata.as_ref().map_or(0, identity);
         let name = if !info.name.is_empty() {
             info.name
         } else if let Some(m) = metadata {
@@ -239,13 +268,20 @@ fn oriented(mode: ModeInfo, rotation: u16) -> (u32, u32) {
         (mode.width, mode.height)
     }
 }
+fn identity(m: &edid::EdidInfo) -> u64 {
+    let vendor = m.manufacturer_id.iter().fold(0u64, |a, &c| {
+        a << 5 | u64::from(c.saturating_sub(b'@') & 31)
+    });
+    vendor << 48 | u64::from(m.product_code) << 32 | u64::from(m.serial)
+}
+
 fn safe_mode(mode: ModeInfo) -> bool {
     // Portrait panels have the same minimum short edge as landscape ones.
-    (480..=4096).contains(&mode.width)
-        && (480..=4096).contains(&mode.height)
+    (480..=7680).contains(&mode.width)
+        && (480..=7680).contains(&mode.height)
         && mode.width.max(mode.height) >= 640
         && mode.refresh_hz >= 24
-        && u64::from(mode.width) * u64::from(mode.height) <= PIXEL_LIMIT
+        && u64::from(mode.width) * u64::from(mode.height) <= crate::boot_mode::MAX_PIXELS as u64
 }
 
 impl Layout {
@@ -310,7 +346,7 @@ impl Layout {
                 || !matches!(screen.rotation, 0 | 90 | 180 | 270)
                 || !SCALES.contains(&screen.scale)
                 || (screen.fps != 0 && !(10..=mode.refresh_hz).contains(&screen.fps))
-                || (sink.driver != Driver::Virtio
+                || (!sink.driver.configurable()
                     && (screen.role != Role::Extend || screen.rotation != 0 || screen.scale != 100))
             {
                 return Err(Invalid::Mode);
@@ -342,7 +378,15 @@ impl Layout {
             return Err(Invalid::Placement);
         }
         let (w, h) = self.size();
-        if pixels > PIXEL_LIMIT || u64::from(w) * u64::from(h) > PIXEL_LIMIT {
+        // Multiple physical screens cannot shrink their framebuffers.
+        // Keep ordinary VM allocation limits and additionally require the
+        // kernel presenter to reserve actual free memory before a switch.
+        let limit = if sinks.iter().all(|s| s.driver == Driver::Gop) {
+            24 * 1024 * 1024
+        } else {
+            PIXEL_LIMIT
+        };
+        if pixels > limit || u64::from(w) * u64::from(h) > limit {
             return Err(Invalid::Budget);
         }
         Ok(())

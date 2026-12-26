@@ -447,7 +447,7 @@ fn proposal(l: &Layout, sinks: &[Sink], words: &[&str]) -> Result<Layout, Invali
         .iter()
         .find(|s| s.id == id)
         .ok_or(Invalid::Connector)?;
-    if monitor.driver != Driver::Virtio {
+    if !monitor.driver.configurable() {
         return Err(Invalid::Mode);
     }
     let screen = l.screen(id).ok_or(Invalid::Connector)?;

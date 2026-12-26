@@ -13,6 +13,33 @@ pub struct FramebufferInfo {
 }
 
 impl FramebufferInfo {
+    /// The full last scanline must fit in the advertised CPU-visible
+    /// aperture. Reject wraparound, overlapping rows and unaligned stores.
+    pub fn valid_aperture(self) -> bool {
+        let start = self.base as usize;
+        start != 0
+            && start.is_multiple_of(4)
+            && self.width != 0
+            && self.height != 0
+            && self.stride >= self.width
+            && self.bytes_per_pixel == 4
+            && self
+                .stride
+                .checked_mul(self.height)
+                .and_then(|n| n.checked_mul(4))
+                .is_some_and(|need| need <= self.size_bytes)
+            && start
+                .checked_add(self.size_bytes)
+                .is_some_and(|end| end <= (1u64 << 47) as usize)
+    }
+
+    /// Two GOP handles can point at the same console surface. Never
+    /// treat aliases as independent screens, even with different pitches.
+    pub fn overlaps(self, other: Self) -> bool {
+        let (a, b) = (self.base as usize, other.base as usize);
+        a < b.saturating_add(other.size_bytes) && b < a.saturating_add(self.size_bytes)
+    }
+
     pub const fn size(self) -> Size {
         Size::new(self.width, self.height)
     }
@@ -184,14 +211,22 @@ impl Framebuffer {
     #[inline]
     pub unsafe fn write_bgra_row(&mut self, x: usize, y: usize, pixels: &[u32]) {
         let info = self.info;
-        if y >= info.height || x >= info.width || pixels.is_empty()
-            || info.bytes_per_pixel != 4 || info.stride < info.width
+        if y >= info.height
+            || x >= info.width
+            || pixels.is_empty()
+            || info.bytes_per_pixel != 4
+            || info.stride < info.width
         {
             return;
         }
         let len = pixels.len().min(info.width - x);
-        let Some(row) = y.checked_mul(info.stride) else { return };
-        if row.checked_add(info.width).is_none_or(|end| end > info.size_bytes / 4) {
+        let Some(row) = y.checked_mul(info.stride) else {
+            return;
+        };
+        if row
+            .checked_add(info.width)
+            .is_none_or(|end| end > info.size_bytes / 4)
+        {
             return;
         }
         // SAFETY: the full visible row fits the caller's disjoint mapping;
@@ -234,18 +269,27 @@ impl Framebuffer {
         width: usize,
     ) {
         let info = self.info;
-        if x >= info.width || y >= info.height || info.bytes_per_pixel != 4
-            || info.stride < info.width || width == 0 || stride < width || pixels.len() < width
+        if x >= info.width
+            || y >= info.height
+            || info.bytes_per_pixel != 4
+            || info.stride < info.width
+            || width == 0
+            || stride < width
+            || pixels.len() < width
         {
             return;
         }
         // Include the last full visible scanline even if the mapping ends
         // before its pitch gap. The bound also proves all row offsets fit.
-        let Some(last) = (info.size_bytes / 4).checked_sub(info.width) else { return; };
+        let Some(last) = (info.size_bytes / 4).checked_sub(info.width) else {
+            return;
+        };
         let mapped = (last / info.stride + 1).min(info.height);
         let rows = (1 + (pixels.len() - width) / stride).min(mapped.saturating_sub(y));
         let len = width.min(info.width - x);
-        if rows == 0 { return; }
+        if rows == 0 {
+            return;
+        }
 
         #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
         if len >= 128 && rows * len >= 32 * 1024 {
@@ -254,12 +298,15 @@ impl Framebuffer {
             unsafe {
                 let dst = info.base.cast::<u32>().add(y * info.stride + x);
                 match info.format {
-                    PixelFormat::Bgr | PixelFormat::Abgr =>
-                        stream_rect::<false, true>(dst, info.stride, pixels, stride, len, rows),
-                    PixelFormat::Rgb =>
-                        stream_rect::<true, false>(dst, info.stride, pixels, stride, len, rows),
-                    PixelFormat::Argb =>
-                        stream_rect::<true, true>(dst, info.stride, pixels, stride, len, rows),
+                    PixelFormat::Bgr | PixelFormat::Abgr => {
+                        stream_rect::<false, true>(dst, info.stride, pixels, stride, len, rows)
+                    }
+                    PixelFormat::Rgb => {
+                        stream_rect::<true, false>(dst, info.stride, pixels, stride, len, rows)
+                    }
+                    PixelFormat::Argb => {
+                        stream_rect::<true, true>(dst, info.stride, pixels, stride, len, rows)
+                    }
                 }
             }
             return;
@@ -267,7 +314,9 @@ impl Framebuffer {
         for i in 0..rows {
             let start = i * stride;
             // SAFETY: same mapping and disjointness as the caller.
-            unsafe { self.write_bgra_row(x, y + i, &pixels[start..start + len]); }
+            unsafe {
+                self.write_bgra_row(x, y + i, &pixels[start..start + len]);
+            }
         }
     }
 
@@ -287,7 +336,8 @@ impl Framebuffer {
         // Early boot framebuffer writes are raw and intentionally unbuffered.
         unsafe {
             for (i, color) in pixels.iter().take(count).enumerate() {
-                base.add(row_offset / 4 + i).write_volatile(self.info.format.pack(*color));
+                base.add(row_offset / 4 + i)
+                    .write_volatile(self.info.format.pack(*color));
             }
         }
     }
@@ -350,7 +400,9 @@ unsafe fn stream_rect<const SWAP: bool, const ALPHA: bool>(
         if SWAP {
             let mask = if ALPHA { 0xff00_ff00 } else { 0x0000_ff00 };
             (v & mask) | (v & 255) << 16 | (v >> 16) & 255
-        } else { v }
+        } else {
+            v
+        }
     };
     // SAFETY: the caller establishes SSE2, width >= 128 and valid disjoint
     // full rows. A u32-aligned destination has at most 15 leading pixels
@@ -368,7 +420,11 @@ unsafe fn stream_rect<const SWAP: bool, const ALPHA: bool>(
                 for delta in [0, 4, 8, 12] {
                     let mut v = _mm_loadu_si128(src.add(i + delta).cast());
                     if SWAP {
-                        let mask = if ALPHA { 0xff00_ff00u32 as i32 } else { 0x0000_ff00 };
+                        let mask = if ALPHA {
+                            0xff00_ff00u32 as i32
+                        } else {
+                            0x0000_ff00
+                        };
                         let rb = _mm_and_si128(v, _mm_set1_epi32(0x00ff_00ff));
                         v = _mm_or_si128(
                             _mm_and_si128(v, _mm_set1_epi32(mask)),
@@ -404,7 +460,12 @@ mod tests {
         let input: alloc::vec::Vec<_> = (0..stride * 171 + 270)
             .map(|i| (i as u32).wrapping_mul(0x8195_8325))
             .collect();
-        for format in [PixelFormat::Rgb, PixelFormat::Argb, PixelFormat::Bgr, PixelFormat::Abgr] {
+        for format in [
+            PixelFormat::Rgb,
+            PixelFormat::Argb,
+            PixelFormat::Bgr,
+            PixelFormat::Abgr,
+        ] {
             for start in 0..16 {
                 let pitch = 278;
                 let len = 173 * pitch + 265;
@@ -421,7 +482,9 @@ mod tests {
                 });
                 // SAFETY: the mapping lies in the separate output vector.
                 // One source span and one final framebuffer row are short.
-                unsafe { fb.write_bgra_rect(5, 3, &input, stride, 271); }
+                unsafe {
+                    fb.write_bgra_rect(5, 3, &input, stride, 271);
+                }
                 for row in 0..171 {
                     for x in 0..260 {
                         let pixel = input[row * stride + x];
@@ -441,8 +504,13 @@ mod tests {
     fn bgra_rect_ignores_short_rows_and_overflow_without_touching_padding() {
         let mut output = [0u32; 20];
         let mut fb = Framebuffer::new(FramebufferInfo {
-            base: output.as_mut_ptr().cast(), size_bytes: 13 * 4,
-            width: 4, height: 4, stride: 5, bytes_per_pixel: 4, format: PixelFormat::Bgr,
+            base: output.as_mut_ptr().cast(),
+            size_bytes: 13 * 4,
+            width: 4,
+            height: 4,
+            stride: 5,
+            bytes_per_pixel: 4,
+            format: PixelFormat::Bgr,
         });
         // SAFETY: all writes are bounded by the output array.
         unsafe {
@@ -453,7 +521,7 @@ mod tests {
             fb.write_bgra_rect(0, usize::MAX, &[1; 20], 3, 3);
             fb.write_bgra_rect(1, 0, &[3, 4, 5, 0, 6, 7, 8, 0, 9, 10, 11], 4, 3);
         }
-        assert_eq!(output[..10], [0,3,4,5,0,0,6,7,8,0]);
+        assert_eq!(output[..10], [0, 3, 4, 5, 0, 0, 6, 7, 8, 0]);
         assert_eq!(output[10..], [0; 10]);
     }
 
@@ -467,8 +535,13 @@ mod tests {
         ] {
             let mut screen = [7u32; 12];
             let mut fb = Framebuffer::new(FramebufferInfo {
-                base: screen.as_mut_ptr().cast(), size_bytes: screen.len() * 4,
-                width: 3, height: 3, stride: 4, bytes_per_pixel: 4, format,
+                base: screen.as_mut_ptr().cast(),
+                size_bytes: screen.len() * 4,
+                width: 3,
+                height: 3,
+                stride: 4,
+                bytes_per_pixel: 4,
+                format,
             });
             // SAFETY: the mapping points into screen, disjoint from the input.
             unsafe {
@@ -480,5 +553,55 @@ mod tests {
             }
             assert_eq!(screen, [7, 7, 7, 7, 7, 7, expected, 7, 7, 7, 7, 7]);
         }
+    }
+}
+
+#[cfg(test)]
+mod firmware_tests {
+    use super::*;
+    #[test]
+    fn reject_malformed_or_overlapping_apertures() {
+        let fb = FramebufferInfo {
+            base: core::ptr::without_provenance_mut(0x1_0000_0000),
+            size_bytes: 2048 * 4 * 1080,
+            width: 1920,
+            height: 1080,
+            stride: 2048,
+            bytes_per_pixel: 4,
+            format: PixelFormat::Bgr,
+        };
+        assert!(fb.valid_aperture());
+        for bad in [
+            FramebufferInfo { stride: 1900, ..fb },
+            FramebufferInfo {
+                stride: usize::MAX,
+                ..fb
+            },
+            FramebufferInfo {
+                size_bytes: fb.size_bytes - 1,
+                ..fb
+            },
+            FramebufferInfo {
+                base: core::ptr::null_mut(),
+                ..fb
+            },
+            FramebufferInfo {
+                base: core::ptr::without_provenance_mut(usize::MAX - 3),
+                ..fb
+            },
+        ] {
+            assert!(!bad.valid_aperture());
+        }
+        let duplicate = FramebufferInfo {
+            base: fb.base.wrapping_add(4096),
+            ..fb
+        };
+        assert!(fb.overlaps(duplicate));
+        assert!(duplicate.overlaps(fb));
+        let neighbour = FramebufferInfo {
+            base: fb.base.wrapping_add(fb.size_bytes),
+            ..fb
+        };
+        assert!(!fb.overlaps(neighbour));
     }
 }

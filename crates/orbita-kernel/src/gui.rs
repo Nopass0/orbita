@@ -1450,6 +1450,7 @@ pub(crate) fn run(
     serial: Option<orbita_hw::virtio_serial::Serial>,
     battery: Option<orbita_mobile::Battery>,
     pci: &PciInventory,
+    firmware_outputs: &crate::boot::FirmwareOutputs,
     framebuffer: &mut Framebuffer,
     quantum_hz: u64,
     cpus: u32,
@@ -1608,11 +1609,14 @@ pub(crate) fn run(
     #[cfg(feature = "screenshot-notice-open-pilot")]
     desktop.enable_screenshot_notice_open(gpu.is_none());
     let mut outputs = software_device.and_then(|dev| monitors::Monitors::start(dev, &mut desktop, panels));
+    if outputs.is_none() && !direct && gpu.is_none() && !cfg!(feature = "phone") {
+        outputs=monitors::Monitors::start_firmware(firmware_outputs,&mut desktop);
+    }
     let (mut width, mut height) = if gpu.is_some() { virgl_size } else {
         outputs.as_ref().map(monitors::Monitors::dimensions)
     }.unwrap_or_else(|| (framebuffer.width() as u32, framebuffer.height() as u32));
-    if outputs.is_some() {
-        active_renderer.set(Renderer::Virtio2d);
+    if let Some(host) = &outputs {
+        if !host.is_firmware() { active_renderer.set(Renderer::Virtio2d); }
     } else if direct {
         desktop.vm_display(width,height);
     } else {

@@ -33,7 +33,7 @@ impl Shape {
     pub(super) fn new(ui: &Ui, panel: &Panel) -> Self {
         let d = &ui.displays;
         Self {
-            dynamic: !ui.touch && d.sinks.first().is_some_and(|s| s.driver == Driver::Virtio),
+            dynamic: !ui.touch && d.sinks.first().is_some_and(|s| s.driver.configurable()),
             multiple: d.sinks.len() > 1,
             details: panel.details,
         }
