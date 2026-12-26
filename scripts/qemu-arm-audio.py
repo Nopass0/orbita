@@ -28,8 +28,16 @@ def bright(frame, x, y):
 def prompt(frame):
     # The cursor keeps blinking even on an idle console. Wait for the
     # coloured user@node prompt, never for identical whole-screen frames.
+    # The stock starter buttons add 51–52 pixels above a fresh prompt.
+    # Require each label independently before changing the sampled row.
+    # Never pool green pixels from two rows or accept a settings switch.
+    shortcuts = all(mobile["contrast"](frame, (x, 106, x + 138, 139), 60) >= 160
+                    for x in (14, 172, 330))
+    if shortcuts and not mobile["terminal_content"](frame):
+        return False
+    top = 196 if shortcuts else 145
     ink = 0
-    for y in range(145, 174):
+    for y in range(top, top + 29):
         for x in range(8, 116):
             offset = 3 * (480 * y + x)
             red, green, blue = frame[offset:offset + 3]

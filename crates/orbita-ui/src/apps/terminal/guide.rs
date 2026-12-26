@@ -5,7 +5,7 @@ use crate::{
     icons::Icon,
     ui::{ButtonKind, ButtonSize, id2},
 };
-use orbita_abi::appearance::Language;
+use orbita_abi::{appearance::Language, shell_actions as sdk};
 use orbita_shell::manual;
 
 pub(super) struct Guide {
@@ -156,7 +156,9 @@ impl Session {
     /// Quick, read-only first commands. They use the normal input path,
     /// including history and the session's own working directory.
     fn shortcuts_row(&mut self, cx: &mut AppCx, body: Rect) -> Rect {
+        let design = cx.ui.views.terminal;
         if !cx.ui.touch
+            || !design.shortcuts
             || body.h < 265.
             || body.w < 262.
             || self.lines.len() > 2
@@ -165,21 +167,20 @@ impl Session {
         {
             return body;
         }
-        let (bar, content) = body.split_top(51.);
-        let row = bar.inset_xy(8., 5.);
-        let cell = row.w / 3.;
+        let (bar, content) = body.split_top(design.phone_guide_height + 4.);
+        let row = bar.inset_xy(8., 4.);
+        let cell = row.w / design.start.iter().len().max(1) as f32;
         let lang = cx.settings.language;
-        for (i, (cmd, label, icon)) in [
-            ("help", lang.text("Справка", "Help"), Icon::IBook),
-            ("ls", lang.text("Файлы", "Files"), Icon::IFolder),
-            ("ps", lang.text("Процессы", "Processes"), Icon::ITerminal),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r = Rect::new(row.x + i as f32 * cell + 2., row.y, cell - 4., row.h);
+        for (position, index) in design.start.iter().enumerate() {
+            let (cmd, label, icon) = match sdk::TERMINAL_START[index] {
+                "help" => ("help", lang.text("Справка", "Help"), Icon::IBook),
+                "files" => ("ls", lang.text("Файлы", "Files"), Icon::IFolder),
+                "processes" => ("ps", lang.text("Процессы", "Processes"), Icon::ITerminal),
+                _ => continue,
+            };
+            let r = Rect::new(row.x + position as f32 * cell + 2., row.y, cell - 4., row.h);
             let glyph = (cell >= 116.).then_some(icon);
-            let key = id2(cx.id("terminal-starter"), self.id * 4 + i as u64);
+            let key = id2(cx.id("terminal-starter"), self.id * 4 + index as u64);
             let size = if cell >= 130. {
                 ButtonSize::Md
             } else {
@@ -245,14 +246,33 @@ impl Session {
         };
         let (page, count) = (g.current, g.count);
         let id = id2(cx.id("terminal-guide"), self.id);
-        let h = if cx.ui.touch { 48. } else { 40. };
+        let design = cx.ui.views.terminal;
+        let h = if cx.ui.touch {
+            design.phone_guide_height
+        } else {
+            design.guide_height
+        };
         let (content, bar) = body.split_bottom(h);
         let t = cx.ui.theme;
-        let px = h - 4.;
-        let (prev, rest) = bar.inset_xy(5., 2.).split_left(px);
-        let (rest, close) = rest.split_right(px);
-        let (rest, search) = rest.split_right(px);
-        let (title, next) = rest.split_right(px);
+        let mut remaining = bar.inset_xy(5., 2.);
+        let controls = design.guide.iter().len().saturating_sub(1).max(1) as f32;
+        let px = (h - 4.).min((remaining.w - 64.) / controls);
+        let width = remaining.w - px * controls;
+        let mut slots = [None; sdk::TERMINAL_GUIDE.len()];
+        for index in design.guide.iter() {
+            let step = if sdk::TERMINAL_GUIDE[index] == "page" {
+                width
+            } else {
+                px
+            };
+            let (slot, rest) = remaining.split_left(step);
+            slots[index] = Some(slot);
+            remaining = rest;
+        }
+        // All controls except the search shortcut are required in v1.
+        let [Some(prev), Some(title), Some(next), search, Some(close)] = slots else {
+            return body;
+        };
         cx.ui
             .p
             .rect(bar, 0., Paint::Solid(cx.ui.views.terminal.surface.color(t)));
@@ -322,23 +342,25 @@ impl Session {
             };
             cx.ui.keys_taken = true;
         }
-        if self.input.text.is_empty() {
-            if tabs::button(
-                cx,
-                id2(id, 2),
-                search,
-                Icon::ISearch,
-                language.text("Поиск по командам", "Search commands"),
-            ) {
-                self.input.set("help ? ");
-                self.follow = true;
-                if cx.ui.touch {
-                    cx.ui.show_keyboard = true;
+        if let Some(search) = search {
+            if self.input.text.is_empty() {
+                if tabs::button(
+                    cx,
+                    id2(id, 2),
+                    search,
+                    Icon::ISearch,
+                    language.text("Поиск по командам", "Search commands"),
+                ) {
+                    self.input.set("help ? ");
+                    self.follow = true;
+                    if cx.ui.touch {
+                        cx.ui.show_keyboard = true;
+                    }
                 }
+            } else {
+                cx.ui
+                    .icon(Icon::ISearch, search.center_box(16., 16.), t.ink_faint);
             }
-        } else {
-            cx.ui
-                .icon(Icon::ISearch, search.center_box(16., 16.), t.ink_faint);
         }
         if tabs::button(
             cx,

@@ -54,7 +54,13 @@ impl Session {
         if area.h < 105. || area.w < 135. {
             return area;
         }
-        let (rest, row) = area.split_bottom(if cx.ui.touch { 62. } else { 56. });
+        let design = cx.ui.views.terminal;
+        let height = if cx.ui.touch {
+            design.phone_download_height
+        } else {
+            design.download_height
+        };
+        let (rest, row) = area.split_bottom(height.min(area.h - 48.));
         let key = id2(cx.id("terminal-download"), job.ticket);
         let theme = cx.ui.theme;
         let lang = cx.settings.language;

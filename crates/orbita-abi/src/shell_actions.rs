@@ -427,6 +427,12 @@ pub const TERMINAL_KEYS: [&str; 8] = [
     "esc", "tab", "ctrl", "left", "right", "up", "down", "paste",
 ];
 
+/// Read-only shortcuts in the empty phone terminal. No shell text or arguments.
+pub const TERMINAL_START: [&str; 3] = ["help", "files", "processes"];
+
+/// Paging, the current section label, search and dismissal of built-in help.
+pub const TERMINAL_GUIDE: [&str; 5] = ["previous", "page", "next", "search", "close"];
+
 /// Desktop toolbar commands in the editor.
 pub const EDITOR_TOOLS: [&str; 9] = [
     "file", "edit", "view", "space", "undo", "redo", "find", "save", "options",
@@ -646,6 +652,8 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "terminal-tabs" => &TERMINAL_TABS,
         "terminal-menu" => &TERMINAL_MENU,
         "terminal-keys" => &TERMINAL_KEYS,
+        "terminal-start" => &TERMINAL_START,
+        "terminal-guide" => &TERMINAL_GUIDE,
         "editor-tools" => &EDITOR_TOOLS,
         "editor-phone" => &EDITOR_PHONE,
         "editor-file" => &EDITOR_FILE,
@@ -674,7 +682,7 @@ mod tests {
             "display-options",
             "monitor-actions",
             "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect", "browser-log", "browser-debug",
-            "terminal-tabs", "terminal-menu", "terminal-keys",
+            "terminal-tabs", "terminal-menu", "terminal-keys", "terminal-start", "terminal-guide",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status", "editor-reader",
         ]) {
             for key in [

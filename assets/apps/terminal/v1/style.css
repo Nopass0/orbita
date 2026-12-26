@@ -18,4 +18,9 @@
   --phone-keys: show;
   --phone-key-height: 44px;
   --command-marks: show;
+  --phone-shortcuts: show;
+  --guide-height: 40px;
+  --phone-guide-height: 48px;
+  --download-height: 56px;
+  --phone-download-height: 62px;
 }
