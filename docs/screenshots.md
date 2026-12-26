@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-return"></a>
+
+### Из APK в браузер и обратно по подтверждённой ссылке
+
+Телефон в QEMU x86‑64, 69engine, кадры 480×1040. [Проверка](apk-browser-return.md) использует собственный подписанный Returning и локальную тестовую HTTPS-страницу. По кнопке Continue приложение запросило открытие сайта. В приватной вкладке ссылка с неверным `state` оставила браузер открытым. Правильная вызвала отдельный диалог передачи ответа тому же приложению.
+
+| Страница в приватной вкладке | Системное подтверждение |
+| --- | --- |
+| [![Страница в приватной вкладке](media/orbita-dec26-69-apk-private-page.webp)](media/orbita-dec26-69-apk-private-page.webp) | [![Системное подтверждение](media/orbita-dec26-69-apk-private-reply.webp)](media/orbita-dec26-69-apk-private-reply.webp) |
+
+Вторая Activity получила `Ready` из URI. По кнопке Back система вернула исходную Activity. По данным стенда был один запрос файла APK и один запрос сайта по TLS 1.3 и HTTP/1.1. История браузера не изменилась, установленный пакет совпал с исходным побайтно. `APK_BROWSER_RETURN_TLS13_PASS`. Вход в сторонний аккаунт не выполнялся.
+
+| Данные получены через Intent | Возврат к первому экрану |
+| --- | --- |
+| [![Данные получены через Intent](media/orbita-dec26-69-apk-private-ready.webp)](media/orbita-dec26-69-apk-private-ready.webp) | [![Возврат к первому экрану](media/orbita-dec26-69-apk-private-back.webp)](media/orbita-dec26-69-apk-private-back.webp) |
+
 <a id="dec26-telegram-qt"></a>
 
 ### Telegram Desktop 7.5.4 со своей строкой заголовка
