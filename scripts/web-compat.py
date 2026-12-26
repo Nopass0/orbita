@@ -14,6 +14,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 from urllib import error, parse, request
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +72,7 @@ def style_url(base, href, hosts):
     return url
 
 
-def get(url, mobile, mime, origin=None, *, language="ru"):
+def get(url, mobile, mime, origin=None, *, language="ru", timings=None):
     suffix = "; Mobile" if mobile else ""
     headers = {
         "User-Agent": f"Mozilla/5.0 (Orbita{suffix}) Orbita/1.0",
@@ -85,7 +86,10 @@ def get(url, mobile, mime, origin=None, *, language="ru"):
     if origin is not None:
         headers["Origin"] = origin
     req = request.Request(url, headers=headers)
-    with request.build_opener(NoRedirect).open(req, timeout=15) as reply:
+    opener = request.build_opener(NoRedirect)
+    started = time.perf_counter_ns()
+    with opener.open(req, timeout=15) as reply:
+        headers_ready = time.perf_counter_ns()
         if reply.status != 200 or reply.headers.get_content_type() != mime:
             raise ValueError(f"expected HTTP 200 and {mime}")
         if reply.headers.get("Content-Encoding", "identity").lower() != "identity":
@@ -93,13 +97,17 @@ def get(url, mobile, mime, origin=None, *, language="ru"):
         if origin and reply.headers.get_all("Access-Control-Allow-Origin") not in ([origin], ["*"]):
             raise ValueError("stylesheet has no valid CORS grant")
         limit = CAP if mime == "text/html" else CAP // 8
+        read_started = time.perf_counter_ns()
         data = reply.read(limit + 1)
+        finished = time.perf_counter_ns()
         if not 0 < len(data) <= limit:
             raise ValueError(f"{mime} exceeds native limit or is empty")
+        if timings is not None:
+            timings.append((mime, len(data), headers_ready - started, finished - read_started))
         return data
 
 
-def page(name, mobile, language="ru"):
+def page(name, mobile, language="ru", timings=None):
     if name == "grid":
         site = "https://grid.example/"
         yield site, (LOCAL / "grid.html").read_bytes()
@@ -113,7 +121,10 @@ def page(name, mobile, language="ru"):
     hosts = TARGETS[name]
     origin = "https://" + hosts[int(mobile)]
     base = origin + ENTRY.get(name, "/")
-    html = get(base, mobile, "text/html", language=language)
+    options = {"language": language}
+    if timings is not None:
+        options["timings"] = timings
+    html = get(base, mobile, "text/html", **options)
     yield base, html
     links = Links()
     links.feed(html.decode("utf-8", errors="replace"))
@@ -125,7 +136,7 @@ def page(name, mobile, language="ru"):
             attempted.add(url)
             try:
                 cors = None if url.startswith(origin + "/") else origin
-                body = get(url, mobile, "text/css", cors, language=language)
+                body = get(url, mobile, "text/css", cors, **options)
                 loaded += 1
                 yield url, body
             except (ValueError, OSError) as exc:
@@ -192,9 +203,12 @@ def replay(name, mobile, binary, paint=None, language="ru", samples=0):
     with tempfile.TemporaryDirectory(prefix="orbita-web-") as root:
         target = Path(root)
         urls = []
-        for i, (url, body) in enumerate(page(name, mobile, language)):
+        timings = [] if samples else None
+        for i, (url, body) in enumerate(page(name, mobile, language, timings)):
             (target / str(i)).write_bytes(body)
             urls.append(url)
+        for i, (mime, size, headers, read) in enumerate(timings or (), 1):
+            print(f"Host HTTPS {i} {mime} {size} bytes, open to headers {headers} ns, body read {read} ns")
         (target / "urls.json").write_text(json.dumps(urls))
         env = dict(os.environ, ORBITA_STATIC_SITE=str(target), ORBITA_STATIC_SAMPLES=str(samples))
         if paint is not None:
@@ -208,8 +222,17 @@ def replay(name, mobile, binary, paint=None, language="ru", samples=0):
         if result.returncode == 0 and "test result: ok. 1 passed;" not in result.stdout:
             print("No static replay test in this build", file=sys.stderr)
             return False
-        if (result.returncode == 0 and samples
-                and result.stdout.count(f"forced CSS/layout, {samples} samples,") != len(VIEWS)):
+        expected = {
+            "decode document bytes": 1,
+            "parse HTML into DOM": 1,
+            "compile complete CSS": 1,
+            "apply CSS and build boxes": len(VIEWS),
+            "measure text and reflow": len(VIEWS),
+            "forced CSS/layout": len(VIEWS),
+        }
+        if result.returncode == 0 and samples and any(
+                result.stdout.count(f"{phase}, {samples} samples,") != count
+                for phase, count in expected.items()):
             print("Rebuild orbita-ui host tests to enable --samples", file=sys.stderr)
             return False
         if result.returncode == 0 and paint is not None:
@@ -225,7 +248,7 @@ def main():
     source.add_argument("--fixture", choices=("garden", "grid"), default="garden",
                         help="offline page to render (default: garden)")
     parser.add_argument("--samples", type=int, default=0, metavar="N",
-                        help="force N extra CSS/layout passes per view, checking every rectangle (1-31)")
+                        help="profile HTTPS once and repeat parsing and each layout N times (1-31)")
     parser.add_argument("--binary", type=Path, help="existing orbita-ui test executable")
     parser.add_argument("--paint", type=Path, metavar="DIR",
                         help="save native PPM renders at three viewport sizes for each profile")

@@ -12,6 +12,20 @@ BASE = "https://www.youtube.com/"
 
 
 class Collector(unittest.TestCase):
+    def test_host_timing_excludes_validation_and_does_not_repeat_requests(self):
+        with mock.patch.object(compat["request"], "build_opener") as opener, \
+                mock.patch.object(compat["time"], "perf_counter_ns", side_effect=[5, 22, 35, 41]):
+            response = opener.return_value.open.return_value.__enter__.return_value
+            response.status = 200
+            response.headers.get_content_type.return_value = "text/html"
+            response.headers.get.return_value = "identity"
+            response.read.return_value = b"<main>"
+            events = []
+            self.assertEqual(compat["get"](BASE, False, "text/html", timings=events), b"<main>")
+            self.assertEqual(events, [("text/html", 6, 17, 6)])
+            opener.return_value.open.assert_called_once()
+            response.read.assert_called_once_with(compat["CAP"] + 1)
+
     def test_resource_selection_is_bounded_and_text_only(self):
         links = compat["Links"]()
         links.feed("""
@@ -89,6 +103,11 @@ class Collector(unittest.TestCase):
                 self.assertIn("Rebuild", stderr.getvalue())
                 self.assertEqual(run.call_args.kwargs["env"]["ORBITA_STATIC_SAMPLES"], "7")
                 run.return_value.stdout += "forced CSS/layout, 7 samples," * len(compat["VIEWS"])
+                self.assertFalse(replay("grid", False, Path("tests"), samples=7))
+                for phase in ("decode document bytes", "parse HTML into DOM", "compile complete CSS"):
+                    run.return_value.stdout += f"{phase}, 7 samples,"
+                for phase in ("apply CSS and build boxes", "measure text and reflow"):
+                    run.return_value.stdout += f"{phase}, 7 samples," * len(compat["VIEWS"])
                 self.assertTrue(replay("grid", False, Path("tests"), samples=7))
 
     def test_language_is_shared_by_page_and_its_styles(self):

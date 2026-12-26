@@ -145,21 +145,85 @@ fn responsive_grid_rearranges_the_same_document_on_rotation() {
     }
 }
 
+fn percentiles(times: &mut [u128]) -> (u128, u128) {
+    times.sort_unstable();
+    let n = times.len();
+    let a = times[(n - 1) / 2];
+    let b = times[n / 2];
+    (a + (b - a) / 2, times[(95 * n).div_ceil(100) - 1])
+}
+
+#[test]
+fn stage_statistics_cover_even_median_and_nearest_rank_tail() {
+    assert_eq!(percentiles(&mut [25]), (25, 25));
+    assert_eq!(percentiles(&mut [14, 4, 11, 8]), (9, 14));
+    assert_eq!(
+        percentiles(&mut (1..=20).rev().collect::<Vec<_>>()),
+        (10, 19)
+    );
+    assert_eq!(percentiles(&mut [u128::MAX; 3]), (u128::MAX, u128::MAX));
+}
+
+fn phase(name: &str, times: &mut [u128]) {
+    let (middle, tail) = percentiles(times);
+    std::println!(
+        "  {name}, {} samples, median {middle} ns, p95 {tail} ns",
+        times.len()
+    );
+}
+
+fn profile_parse(source: &Source, doc: &Document, samples: usize) {
+    use std::time::Instant;
+    let mut decode = Vec::with_capacity(samples);
+    let mut html = Vec::with_capacity(samples);
+    let mut styles = Vec::with_capacity(samples);
+    for _ in 0..samples {
+        let start = Instant::now();
+        let text = source.charset.read(&source.bytes, MAX_DOCUMENT).unwrap();
+        let decoded = Instant::now();
+        let tree = dom::Tree::parse(&text).unwrap();
+        let parsed = Instant::now();
+        let sheet = css::Sheet::with_imports(
+            &tree,
+            &doc.styles,
+            &doc.imports,
+            true,
+            doc.user_style.as_deref(),
+        );
+        let compiled = Instant::now();
+        decode.push((decoded - start).as_nanos());
+        html.push((parsed - decoded).as_nanos());
+        styles.push((compiled - parsed).as_nanos());
+        assert_eq!(tree.nodes.len(), doc.tree.nodes.len());
+        assert_eq!(tree.title(), doc.title);
+        assert_eq!(sheet.dynamic, doc.sheet.dynamic);
+    }
+    phase("decode document bytes", &mut decode);
+    phase("parse HTML into DOM", &mut html);
+    phase("compile complete CSS", &mut styles);
+}
+
 fn profile_layout(doc: &mut Document, layout: &mut Layout, ui: &mut Ui, samples: usize) {
     use std::time::Instant;
     let view = doc.view;
     let boxes: Vec<_> = layout.boxes.iter().map(|g| g.bounds).collect();
     let fragments: Vec<_> = layout.fragments.iter().map(|f| f.bounds).collect();
     let mut times = Vec::with_capacity(samples);
+    let mut cascade = Vec::with_capacity(samples);
+    let mut reflow = Vec::with_capacity(samples);
     for _ in 0..samples {
         let started = Instant::now();
         doc.invalidate_media();
         assert!(doc.prepare(view).unwrap());
+        let prepared = Instant::now();
         layout.invalidate(doc);
         layout
             .reflow(doc, &mut ui.p.fonts, view.width, 100)
             .unwrap();
-        times.push(started.elapsed().as_nanos());
+        let done = Instant::now();
+        times.push((done - started).as_nanos());
+        cascade.push((prepared - started).as_nanos());
+        reflow.push((done - prepared).as_nanos());
         assert!(
             layout
                 .boxes
@@ -175,11 +239,11 @@ fn profile_layout(doc: &mut Document, layout: &mut Layout, ui: &mut Ui, samples:
                 .eq(fragments.iter().copied())
         );
     }
-    times.sort_unstable();
+    phase("apply CSS and build boxes", &mut cascade);
+    phase("measure text and reflow", &mut reflow);
+    let (middle, tail) = percentiles(&mut times);
     std::println!(
-        "  forced CSS/layout, {samples} samples, median {} ns, p95 {} ns, identical rectangles",
-        (times[(samples - 1) / 2] + times[samples / 2]) / 2,
-        times[(95 * samples).div_ceil(100) - 1]
+        "  forced CSS/layout, {samples} samples, median {middle} ns, p95 {tail} ns, identical rectangles"
     );
 }
 
@@ -241,6 +305,13 @@ fn static_replay() {
         .map(|s| s.parse().expect("expected a repetition count"))
         .unwrap_or(0);
     assert!(samples <= 31);
+    if samples != 0 {
+        profile_parse(
+            tab.source.as_ref().expect("retained HTML source"),
+            doc,
+            samples,
+        );
+    }
     for (w, h, coarse) in [(1100, 700, false), (390, 810, true), (930, 390, true)] {
         let started = Instant::now();
         let view = css::Viewport {
