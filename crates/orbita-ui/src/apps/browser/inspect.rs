@@ -315,9 +315,7 @@ impl Inspector {
             && let Some(key) = self.picked
             && let Some(i) = doc.tree.index(key)
         {
-            if let Some((bi, _)) = doc.boxes.iter().enumerate().find(|(_, el)| {
-                el.node == i && el.decor.generated == 0 && !matches!(el.kind, Kind::Lines { .. })
-            }) {
+            if let Some(bi) = self.outline_box(doc, i) {
                 let g = &tab.layout.boxes[bi];
                 let mut bounds = tab
                     .layout

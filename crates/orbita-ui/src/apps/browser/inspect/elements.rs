@@ -9,6 +9,13 @@ fn hex(c: Color) -> String {
     format!("#{:02X}{:02X}{:02X}", byte(c.r), byte(c.g), byte(c.b))
 }
 
+fn declaration_columns(row: Rect) -> (Rect, Rect) {
+    let area = row.inset_xy(12., 0.);
+    let name_width = ((area.w - 12.).max(0.) * 0.46).min(160.);
+    let (name, rest) = area.split_left(name_width);
+    (name, rest.split_left(12.).1)
+}
+
 fn selector(n: &Node) -> String {
     let mut out = label(&n.tag, 30);
     if let Some(id) = n.attr("id") {
@@ -199,6 +206,22 @@ impl Inspector {
         }
     }
 
+    pub(super) fn outline_box(&self, doc: &Document, i: usize) -> Option<usize> {
+        let node = &doc.tree.nodes[i];
+        let current = self.style_key == Some((node.key, doc.geometry_revision));
+        if current && let Some(index) = self.style_box {
+            let element = doc.boxes.get(index)?;
+            // The CSS panel describes the parent of a text node. Hovering
+            // that node must still highlight the text fragment, not its parent.
+            if element.node == i && !matches!(element.kind, Kind::Lines { .. }) {
+                return Some(index);
+            }
+        }
+        doc.boxes.iter().position(|el| {
+            el.node == i && el.decor.generated == 0 && !matches!(el.kind, Kind::Lines { .. })
+        })
+    }
+
     fn cascade(&mut self, doc: &Document, i: usize) {
         let n = &doc.tree.nodes[i];
         let key = (n.key, doc.geometry_revision);
@@ -283,7 +306,7 @@ impl Inspector {
         let step = if ui.touch { 34. } else { 26. };
         for (i, row) in content(ui, id, r, &mut self.scroll[STYLES], self.styles.len(), step) {
             let (name, value) = &self.styles[i];
-            let (left, right) = row.inset_xy(12., 0.).split_left((r.w * 0.40).min(168.));
+            let (left, right) = declaration_columns(row);
             if name == "CSS" {
                 ui.p.rect(row, 0., Paint::Solid(t.accent.fade(0.08)));
                 mono(ui, left, name, t.ink);
@@ -294,7 +317,10 @@ impl Inspector {
             if hit.hovered {
                 ui.cursor = CursorKind::Hand;
                 ui.p.rect(row, 0., Paint::Solid(t.accent.fade(0.06)));
-                ui.show_tooltip(l.text("Скопировать свойство", "Copy declaration"), row);
+                if !ui.touch {
+                    let action = l.text("Скопировать", "Copy");
+                    ui.show_tooltip(&format!("{action}  ·  {name}: {value}"), row);
+                }
             }
             if hit.clicked && !ui.panning() {
                 let _ = ui.clipboard.set_text(&format!("{name}: {value}"));
@@ -325,6 +351,42 @@ impl Inspector {
 mod tests {
     use super::*;
     use alloc::vec;
+    #[test]
+    fn styles_keep_columns_separate_and_outline_the_live_selection() {
+        let ui = Ui::new();
+        for width in [220., 294., 320., 390., 392., 720.] {
+            let row = Rect::new(43., 16., width, 34.);
+            let (name, value) = declaration_columns(row);
+            assert!(value.x - name.right() >= 11.99);
+            assert!(name.x >= row.x && value.right() <= row.right() + 0.01);
+            assert!(value.w >= name.w);
+            if width >= 390. {
+                assert!(ui.p.measure(&text::MONO_SM, "grid-template-columns") <= name.w);
+            }
+        }
+        let mut doc = Document::html(
+            "<main><div>first</div><section>second</section></main>",
+            true,
+        )
+        .unwrap();
+        let node = |tag: &str| doc.tree.nodes.iter().position(|n| n.tag == tag).unwrap();
+        let div = node("div");
+        let section = node("section");
+        let mut tools = Inspector::default();
+        tools.cascade(&doc, section);
+        let cached = tools.style_box.unwrap();
+        assert_eq!(tools.outline_box(&doc, section), Some(cached));
+        assert_ne!(tools.outline_box(&doc, div), Some(cached));
+        tools.cascade(&doc, section + 1);
+        assert_eq!(tools.outline_box(&doc, section + 1), None);
+        doc.tree.nodes[div].attrs.push(("hidden".into(), "".into()));
+        doc.restyle(true);
+        doc.prepare(doc.view).unwrap();
+        let fresh = tools.outline_box(&doc, section).unwrap();
+        assert_eq!(doc.boxes[fresh].node, section);
+        assert_ne!(fresh, cached);
+    }
+
     #[test]
     fn hidden_branches_are_skipped_and_css_resolves_variables_after_reflow() {
         let mut doc=Document::html("<style>main{--ink:#2dca67}.a{color:var(--ink)}</style><main><div class=a>First</div></main><aside>end</aside>",true).unwrap();
