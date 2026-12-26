@@ -531,7 +531,9 @@ eager-copy x10 на 1MB-процессе; zero-copy ping-pong latency замер
 
 ## Этап I — Пакетная экосистема
 
-Отдельный постоянный трек — [совместимость Android API с нативными службами Orbita Phone](android-native-api.md).
+[Требования к нативной совместимости на Rust](native-compatibility.md) охватывают
+Android, Linux, Windows и доступ сайтов к устройствам.
+[Таблица Android API](android-native-api.md) ведётся по проверенным вызовам и APK.
 В нём сверяем вызовы, разрешения и результаты на настоящих APK.
 При расширении слоя Android обновляйте матрицу и очередь проверок.
 
