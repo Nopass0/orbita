@@ -518,7 +518,7 @@ impl Tab {
         }
         let text = source.charset.read(&source.bytes, MAX_DOCUMENT)?;
         self.document = match source.kind {
-            Media::Html => Document::html_styled(
+            Media::Html => Document::parse_html(
                 &text,
                 self.prefs.css,
                 self.prefs.scripts,
@@ -538,6 +538,12 @@ impl Tab {
             self.resources
                 .scan(&mut self.document, &self.history[self.current], self.prefs);
             self.resources.begin_first_paint(self.session.now);
+            // The loading indicator is the only visible content while
+            // styles are pending. Avoid building and discarding a full
+            // unstyled box tree, including on a headless WebView.
+            if !self.resources.waiting_for_styles() {
+                self.document.prepare(css::Viewport::default())?;
+            }
         }
         Ok(())
     }

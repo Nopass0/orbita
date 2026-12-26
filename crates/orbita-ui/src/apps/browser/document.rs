@@ -94,6 +94,20 @@ impl Document {
         scripts: bool,
         user_style: Option<alloc::sync::Arc<str>>,
     ) -> Result<Self, Problem> {
+        let mut document = Self::parse_html(input, use_css, scripts, user_style)?;
+        document.prepare(Viewport::default())?;
+        Ok(document)
+    }
+
+    /// A navigation can discover blocking CSS from the DOM alone. Keep
+    /// local styles available for the timeout path, but leave the first
+    /// layout to the caller once it knows whether a sheet is in flight.
+    pub fn parse_html(
+        input: &str,
+        use_css: bool,
+        scripts: bool,
+        user_style: Option<alloc::sync::Arc<str>>,
+    ) -> Result<Self, Problem> {
         let tree = if scripts {
             Tree::with_scripts(input, true)?
         } else {
@@ -106,7 +120,6 @@ impl Document {
             ..Self::default()
         };
         document.restyle(use_css);
-        document.prepare(Viewport::default())?;
         Ok(document)
     }
 
@@ -678,6 +691,38 @@ mod tests {
         d.prepare(Viewport::default()).unwrap();
         assert!(visible(&d, "Before") && visible(&d, "Second") && visible(&d, "Nested"));
         assert!(!visible(&d, "Inner"));
+    }
+
+    #[test]
+    fn navigation_only_defers_geometry_when_a_sheet_is_actually_pending() {
+        use super::super::Tab;
+        for css in [true, false] {
+            let mut tab = Tab::blank(1);
+            tab.history[0] = "https://example.test/".into();
+            tab.prefs.css = css;
+            let source = format!(
+                "<link rel=stylesheet href=/catalog.css><main>{}</main>",
+                "<div>Card</div>".repeat(300)
+            );
+            tab.accept(source.into_bytes(), "text/html").unwrap();
+            assert_eq!(tab.resources.waiting_for_styles(), css);
+            assert_eq!(tab.document.geometry_revision, u32::from(!css));
+            assert_eq!(tab.document.boxes.is_empty(), css);
+            assert_eq!(tab.document.spans.is_empty(), css);
+            assert_eq!(tab.document.needs_layout(), css);
+            if css {
+                // CSS timeout still has the complete DOM and local rules
+                // available for a single layout at the real viewport.
+                tab.resources.now = 6_001;
+                tab.resources.publish_styles(&mut tab.document);
+                assert!(!tab.resources.waiting_for_styles());
+            }
+            let view = Viewport::default();
+            assert_eq!(tab.document.prepare(view).unwrap(), css);
+            assert_eq!(tab.document.geometry_revision, 1);
+            assert_eq!(tab.document.spans.len(), 300);
+            assert!(!tab.document.prepare(view).unwrap());
+        }
     }
 
     #[test]
