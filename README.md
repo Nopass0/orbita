@@ -170,6 +170,8 @@ Windows в этом окружении пока не работают.
 В примере [Integer](docs/media/orbita-dec24-prism-integer-result.webp)
 нажатия экранных клавиш вызывают обработчик DEX.
 Telegram для Android требует функций, которых пока нет.
+[План поддержки Android API](docs/android-native-api.md) связывает функции
+приложений с нативными службами Orbita Phone и проверками на APK.
 
 | Проверка APK | После нажатия +7 | После нажатия −3 | Запуск Java |
 | --- | --- | --- | --- |
