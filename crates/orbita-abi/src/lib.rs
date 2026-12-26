@@ -767,6 +767,30 @@ pub mod nr {
     pub const NOTICE_POST: u64 = 186;
     /// Withdraw the caller's notice by local ID. The other words are zero.
     pub const NOTICE_CLOSE: u64 = 187;
+    /// Assign a PNG to the caller's own visible view. a1 = bytes, a2 = length,
+    /// a3 and a4 reserved. This never changes a package ID or an executable.
+    pub const VIEW_ICON: u64 = 188;
+    /// Maximal encoded size of a window icon. Decoded dimensions have their
+    /// own limits enforced before the PNG decoder allocates its output.
+    pub const VIEW_ICON_MAX: usize = 256 * 1024;
+
+    /// Reject invalid sizes and flags before accessing an application's memory.
+    pub const fn view_icon_valid(len: u64, a3: u64, a4: u64) -> bool {
+        len >= 33 && len <= VIEW_ICON_MAX as u64 && a3 == 0 && a4 == 0
+    }
+
+    #[test]
+    fn view_icon_packet_is_bounded_and_additive() {
+        assert_eq!((NOTICE_CLOSE, VIEW_ICON), (187, 188));
+        for len in [0, 32, VIEW_ICON_MAX as u64 + 1, u64::MAX] {
+            assert!(!view_icon_valid(len, 0, 0));
+        }
+        assert!(view_icon_valid(33, 0, 0));
+        assert!(view_icon_valid(VIEW_ICON_MAX as u64, 0, 0));
+        assert!(!view_icon_valid(1024, 1, 0));
+        assert!(!view_icon_valid(1024, 0, 1));
+    }
+
     /// Version tag shared by caller and kernel for [`RANDOM_FILL`].
     pub const RANDOM_FILL_V1: u64 = 0x4f52_4252_4e47_0001;
     /// Maximum bytes per [`RANDOM_FILL`] call. Larger buffers are chunked in user mode.

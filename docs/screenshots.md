@@ -1,5 +1,15 @@
 # Галерея Orbita OS
 
+<a id="dec26-telegram-settings"></a>
+
+### Telegram Desktop и параметры клиента
+
+| Переход к форме входа | Параметры официального клиента |
+|:---:|:---:|
+| [![Telegram после нажатия Start Messaging](media/orbita-dec26-69-telegram-login.webp)](media/orbita-dec26-69-telegram-login.webp) | [![Панель Settings в Telegram Desktop 7.5.4](media/orbita-dec26-69-telegram-settings.webp)](media/orbita-dec26-69-telegram-settings.webp) |
+
+26 декабря 2026 года. Официальная Linux-версия Telegram 7.5.4 на рабочем столе Orbita, два последовательных нажатия в одноразовой ВМ без сетевого адаптера. Отображены полные кадры GOP после перехода в форму и открытия настроек. Окно закрылось через системный крестик, процесс завершился с кодом 0. Вход в аккаунт не выполнялся. Подробности в [документации запуска](elf-runtime.md).
+
 <a id="dec26-terminal-checks"></a>
 
 ### Терминал на телефоне и ПК

@@ -17,6 +17,7 @@
 #dock { display: flex; gap: 8px; margin-bottom: 12px; border-radius: 22px; }
 #dock button { width: 44px; transition-duration: 165ms; }
 #dock button:hover { margin-bottom: 7px; }
+#dock .preview { display: flex; width: 218px; height: 154px; transition-delay: 210ms; transition-duration: 155ms; }
 #dock .indicator { width: 4px; }
 #dock button:focus .indicator { width: 14px; }
 #launcher { width: 814px; border-radius: 22px; }

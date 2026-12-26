@@ -11,7 +11,7 @@ use orbita_mm::paging::{UserSpaceLayout, map_private_user_space};
 use orbita_ui::{
     apps::{App, native::NativeView},
     shell::{Desktop, native_notices::{Outbox, Channel}},
-    view_updates::{Labels, Mailbox, PATCH_LIMIT},
+    view_updates::{Labels, Mailbox, PATCH_LIMIT, WindowIcon},
 };
 
 const MAX_JOBS: usize = 16;
@@ -75,6 +75,8 @@ struct Bridge {
     view: Option<NativeView>,
     media: bool,
     frame: Option<Arc<BitmapWallpaper>>,
+    icon: Option<WindowIcon>,
+    icon_set: bool,
     workspace_name: Option<&'static str>,
     argument: Option<String>,
     workspace: bool,
@@ -280,6 +282,7 @@ impl Job {
         port.files.refresh(&self.files, fs);
         port.workspace = bridge.workspace;
         port.accepts_frame = bridge.accepts_frame();
+        port.accepts_icon = bridge.accepts_icon();
         port.labels = core::mem::take(&mut bridge.labels);
         service::deliver(slot, port);
         // SAFETY: worker ownership excludes this job from all BSP entry
@@ -302,6 +305,9 @@ impl Job {
             Some(service::Update::Mount(view)) if !b.workspace => b.mount(view),
             Some(service::Update::Frame(image)) => { b.stage_frame(image); },
             _ => {}
+        }
+        if let Some(icon) = port.icon.take() {
+            b.stage_icon(icon);
         }
         self.port = Some(port);
     }
@@ -502,6 +508,18 @@ impl Bridge {
         }
     }
 
+    fn accepts_icon(&self) -> bool {
+        !self.workspace && !self.icon_set && !self.inbox.closed()
+            && (self.view.is_some() || self.window.is_some())
+    }
+
+    fn stage_icon(&mut self, icon: WindowIcon) -> bool {
+        if !self.accepts_icon() { return false; }
+        self.icon_set = true;
+        self.icon = Some(icon);
+        true
+    }
+
     fn stage_frame(&mut self, image: Arc<BitmapWallpaper>) -> bool {
         if !self.accepts_frame() { return false; }
         if self.workspace {
@@ -517,7 +535,11 @@ impl Bridge {
         self.media = view.accepts_frame();
         self.frame = None;
         self.view = Some(view);
-        if self.inbox.closed() { self.window = None; }
+        if self.inbox.closed() {
+            self.window = None;
+            self.icon = None;
+            self.icon_set = false;
+        }
         self.inbox = Mailbox::default();
         self.clicked = false;
     }
@@ -571,6 +593,13 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
         nr::MEDIA_SILENCE if (b.media || browser_audio) && r.a1 | r.a2 | r.a3 | r.a4 == 0 => {
             crate::drivers::pcm_clear(b.owner);
             0
+        }
+        nr::VIEW_ICON if b.accepts_icon() && nr::view_icon_valid(r.a2, r.a3, r.a4)
+            && user_range_ok(r.a1, r.a2) => {
+            // SAFETY: validated stopped owner, no user pointer survives parsing.
+            let png = unsafe { core::slice::from_raw_parts(r.a1 as *const u8, r.a2 as usize) };
+            let Some(icon) = WindowIcon::parse(png) else { return u64::MAX };
+            if b.stage_icon(icon) { 0 } else { u64::MAX }
         }
         nr::VIEW_FRAME if b.accepts_frame()
             && frame_len(b.workspace, r.a3, r.a4) == Some(r.a2 as usize) && user_range_ok(r.a1, r.a2) => {
@@ -801,6 +830,10 @@ pub(crate) fn sync_windows(
         let App::Native(view) = &mut window.app else {
             continue;
         };
+        if let Some(icon) = b.icon.take() {
+            window.icon = Some(icon);
+            updated = true;
+        }
         if let Some(image) = b.frame.take() {
             if job.name == "images" {
                 let (w, h) = image.dimensions();

@@ -338,6 +338,14 @@ def boot(args):
     stats = getattr(args, "elf_stats", False)
     if stats and args.suite != "telegram-desktop":
         raise ValueError("--elf-stats requires telegram-desktop")
+    settings = getattr(args, "telegram_settings", False)
+    if settings and args.suite != "telegram-desktop":
+        raise ValueError("--telegram-settings requires telegram-desktop")
+    record = getattr(args, "record_click", False)
+    if record and args.suite != "telegram-desktop":
+        raise ValueError("--record-click requires telegram-desktop")
+    if record and not shutil.which("ffmpeg"):
+        raise ValueError("--record-click requires ffmpeg")
     for source in [args.kernel, args.packages, args.code, args.variables]:
         if not source.is_file() or "," in str(source):
             raise ValueError("expected a regular image file with no comma in path")
@@ -388,7 +396,8 @@ def boot(args):
                 try:
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
                                              args.suite.removesuffix("-desktop"),
-                                             timings=timings, stats=stats)
+                                             timings=timings, stats=stats, settings=settings,
+                                             record=record)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -410,6 +419,10 @@ def boot(args):
     if timings:
         report["host_timings_ms"] = timings
         report["elf_stats"] = stats
+        if settings:
+            report["telegram_settings_closed"] = True
+        if record:
+            report["telegram_click_recording"] = "welcome-click.mp4"
     costs = guest_timings(args.suite, log)
     if costs is not None:
         report["guest_timings"] = costs
@@ -430,6 +443,10 @@ def main():
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--elf-stats", action="store_true",
                         help="collect aggregate ABI and Wayland counters in telegram-desktop")
+    parser.add_argument("--telegram-settings", action="store_true",
+                        help="also open Settings after the offline welcome and close the Orbita window")
+    parser.add_argument("--record-click", action="store_true",
+                        help="record the offline Telegram click with ffmpeg, without audio")
     boot(parser.parse_args())
 
 

@@ -354,6 +354,8 @@ pub struct Window {
     pub app: App,
     /// Name of the package owning this SDK window, independent of its caption.
     pub package: Option<String>,
+    /// Optional artwork from this window's registered process.
+    pub icon: Option<crate::view_updates::WindowIcon>,
     /// Owner of a process-backed window. Remains stable across design swaps.
     pub owner: Option<u32>,
     #[cfg(feature = "system")]
@@ -829,6 +831,7 @@ impl Desktop {
             fit_media: matches!(&app, App::Native(_)),
             app,
             package: None,
+            icon: None,
             owner,
             #[cfg(feature = "system")]
             design_watch: resources::panel(kind),

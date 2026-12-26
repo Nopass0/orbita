@@ -202,6 +202,41 @@ class PortableFixture(unittest.TestCase):
         with self.assertRaises(ValueError):
             desktop["transition"](frame, (400, 1, b""), (200, 100, 110))
 
+    def test_settings_and_recording_are_opt_in_and_require_a_visible_offline_telegram(self):
+        from types import SimpleNamespace
+
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        for option in ("record_click", "telegram_settings"):
+            for suite in ("online", "gdbus-desktop", "telegram-window"):
+                with self.assertRaisesRegex(ValueError, "requires telegram-desktop"):
+                    runner["boot"](SimpleNamespace(suite=suite, **{option: True}))
+        desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
+        button = (933, 602, 222)
+        buf = bytearray(b"\xff" * (1920 * 1080 * 3))
+        frame = (1920, 1080, buf)
+        for control in ("close_target", "settings_target"):
+            self.assertIsNone(desktop[control](frame, button))
+            self.assertIsNone(desktop[control]((1920, 1080, b""), button))
+
+        def point(x, y, color):
+            start = 3 * (1920 * y + x)
+            buf[start:start+3] = bytes(color)
+
+        for row in range(8):
+            for col in range(8):
+                shade = 183 if col == row or col + row == 7 else 45
+                point(1268 + col, 247 + row, [shade] * 3)
+        for row in range(8):
+            for col in range(0, 49, 2):
+                point(1227 + col, 315 + row, [23, 145, 245])
+        self.assertEqual(desktop["close_target"](frame, button), (1272, 251))
+        self.assertEqual(desktop["settings_target"](frame, button), (1251, 318))
+        # A partial cross or unrelated blue controls must not lead to a click.
+        point(1268, 247, [41] * 3)
+        point(1286, 345, [24, 145, 236])
+        self.assertIsNone(desktop["close_target"](frame, button))
+        self.assertIsNone(desktop["settings_target"](frame, button))
+
     def test_telegram_reuses_gnu_libraries_and_probes_have_no_network(self):
         runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
         for name, program in (

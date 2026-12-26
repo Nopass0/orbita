@@ -352,6 +352,13 @@ impl NativeView {
             .then_some((i, node))
     }
 
+    // The view already owns the last submitted pixels. Hover and minimize
+    // take one Arc, never a second full-resolution snapshot or a screen crop.
+    pub(crate) fn dock_frame(&self) -> Option<crate::apps::icon_pack::Tile> {
+        if !self.media_presented { return None; }
+        self.standalone_media()?.1.image.clone()
+    }
+
     // Only a standalone, edge-to-edge media element has an intrinsic
     // window size. A control strip, padding or object-fit: cover opts out.
     pub(crate) fn intrinsic_media_size(&self) -> Option<(usize, usize)> {

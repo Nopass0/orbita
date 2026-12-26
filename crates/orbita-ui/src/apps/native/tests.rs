@@ -491,7 +491,10 @@ fn interactive_window_gets_room_for_controls_within_the_display() {
         let mut client = NativeView::parse(&view).unwrap();
         d.open_native_view("elf", client.interactive_frame());
         let image = BitmapWallpaper::from_rgb24(80, 50, &[0; 80*50*3]).unwrap();
-        assert!(client.present_frame(Arc::new(image)));
+        assert!(client.dock_frame().is_none());
+        let submitted = Arc::new(image);
+        assert!(client.present_frame(submitted.clone()));
+        assert!(Arc::ptr_eq(&client.dock_frame().unwrap().1, &submitted));
         d.windows[0].app = crate::apps::App::Native(client);
         d.frame(&crate::FrameInput {time: 1.3,..input});
         let r = d.windows[0].rect;

@@ -11,6 +11,8 @@ pub(super) struct Port {
     pub labels: Labels,
     pub workspace: bool,
     pub accepts_frame: bool,
+    pub accepts_icon: bool,
+    pub icon: Option<WindowIcon>,
     pub update: Option<Update>,
     pub count: u64,
     pub files: orbita_fs::WorkerFiles,
@@ -43,7 +45,7 @@ pub(super) fn reclaim(slot: usize) -> Box<Port> {
 impl Port {
     pub fn new(launch: &Startup) -> Self {
         Self { launch: Arc::new(launch.clone()), labels: Labels::default(), workspace: false, accepts_frame: false,
-            update: None, count: 0, files: Default::default(), write: None }
+            accepts_icon: false, icon: None, update: None, count: 0, files: Default::default(), write: None }
     }
 
     /// All user memory belongs exclusively to this stopped root. No
@@ -102,6 +104,14 @@ impl Port {
                 self.update = Some(Update::Mount(view));
                 0
             }
+            // The mount can be in this same AP quantum. Keep artwork in a
+            // separate slot so the next frame cannot overwrite it.
+            nr::VIEW_ICON if !self.workspace && self.icon.is_none()
+                && (self.accepts_icon || matches!(self.update, Some(Update::Mount(_))))
+                && nr::view_icon_valid(r.a2, r.a3, r.a4) => {
+                self.icon = Some(WindowIcon::parse(bytes(r.a1, r.a2)?)?);
+                0
+            }
             nr::VIEW_FRAME if self.accepts_frame => {
                 // Another VIEW_FRAME can arrive within this same AP quantum,
                 // before the BSP has had a chance to collect the first one.
@@ -134,7 +144,7 @@ pub(super) unsafe fn dispatch(slot: usize, owner: u32, op: u64, address: u64) ->
     if !matches!(op, nr::PROCESS_ID | nr::PROCESS_CPU_COUNT | nr::PROCESS_START
         | nr::APPEARANCE_SNAPSHOT | nr::TIME_MS | nr::FS_SIGNED_CAPS | nr::FS_SEEK_CAPS
         | nr::FS_FD_CAPS | nr::FS_FD_READ | nr::FS_SEEK | nr::FS_FD_WRITE
-        | nr::VIEW_SHOW | nr::VIEW_PATCH | nr::VIEW_TEXT | nr::VIEW_FRAME)
+        | nr::VIEW_SHOW | nr::VIEW_PATCH | nr::VIEW_TEXT | nr::VIEW_FRAME | nr::VIEW_ICON)
         || !mapped_user_buffer(address, core::mem::size_of::<SyscallReq>() as u64)
     {
         return None;
@@ -164,7 +174,7 @@ pub(super) unsafe fn dispatch(slot: usize, owner: u32, op: u64, address: u64) ->
         ));
     }
     port.count += 1;
-    if matches!(op, nr::VIEW_SHOW | nr::VIEW_PATCH | nr::VIEW_TEXT | nr::VIEW_FRAME) {
+    if matches!(op, nr::VIEW_SHOW | nr::VIEW_PATCH | nr::VIEW_TEXT | nr::VIEW_FRAME | nr::VIEW_ICON) {
         Some(result.unwrap_or(u64::MAX))
     } else {
         result

@@ -122,19 +122,23 @@ pub(crate) fn window(
     trace: bool,
     offline: bool,
     stats: bool,
+    app: Option<&crate::ports::icons::App>,
 ) -> Result<i32, String> {
     use orbita_sdk::view::{FrameEvent, FrameView, media};
-    let title = if args.first().is_some_and(|v| v == "/Telegram/Telegram") {
-        "Telegram Desktop · Linux"
-    } else {
-        "Wayland · Linux"
-    };
+    let title = app.map_or("Wayland · Linux", |app| app.title);
     let view = FrameView::show(
         title,
         include_str!("../../../ui/display.html"),
         include_str!("../../../ui/display.css"),
     )
     .ok_or("the desktop could not open a Wayland view")?;
+    if let Some(app) = app
+        && let Some(icon) = args.first().and_then(|program| app.png(fs, program))
+    {
+        // One synchronous copy per window, no PNG processing on redraw.
+        // Older shells keep the default icon.
+        let _ = view.set_icon(icon);
+    }
     let policy = if offline {
         ip::Policy::Offline
     } else {

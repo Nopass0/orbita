@@ -3,6 +3,7 @@
 use crate::{download, store::Store};
 use sha2::{Digest, Sha256};
 mod graphics;
+pub(crate) mod icons;
 mod servo;
 use std::{
     fs::{self, File, OpenOptions},
@@ -324,6 +325,11 @@ pub fn install(profile: &str, from: Option<&Path>) -> Result<(), String> {
         };
         result.map_err(|e| format!("{name}: {e}"))?;
     }
+    if let Some(app) = icons::profile(profile)
+        && let Err(e) = app.export()
+    {
+        println!("elf: using the default icon for {profile} ({e})");
+    }
     if profile == "steam-installer" {
         println!("elf: Debian installer only. Steam requires a GUI, Valve download and 32-bit runtime.");
     } else if profile == "telegram" {
@@ -624,6 +630,8 @@ mod tests {
         }
         let file = root.file(entry("telegram").unwrap()).unwrap();
         assert_eq!(file.len(), 279_234_536);
+        let icon = icons::profile("telegram").unwrap().png(&root, "/Telegram/Telegram").unwrap();
+        assert_eq!(icon.len(), 21447);
         assert_eq!(format!("{:x}", Sha256::digest(file.as_slice())),
                    "739bd108eee6ade6274f9baa72047ed0c82db78a5313c29f3313adca3b2718e2");
         let exe = crate::image::Image::parse(&file).unwrap();

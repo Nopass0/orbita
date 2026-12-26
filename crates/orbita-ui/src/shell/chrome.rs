@@ -525,30 +525,39 @@ pub fn topbar(d: &mut Desktop, panel_window: Option<u64>) {
     }
 
     if bottom {
-        let kinds = d.dock.kinds(&d.windows);
+        let kinds = d.dock.entries(&d.windows);
         let step = ((rx-screen.x) / kinds.len() as f32).clamp(19.,46.);
         let width = step * kinds.len() as f32;
         let start = (screen.x + (screen.w - width) * 0.5).min(rx-width).max(screen.x);
-        for (i,kind) in kinds.iter().copied().enumerate() {
+        for (i,entry) in kinds.iter().copied().enumerate() {
+            let kind = entry.kind;
             let x = start + step * i as f32;
             if x + step > rx+1. { break; }
             let bounds = Rect::new(x,cy-2.,step-2.,34.);
-            let active = fi.is_some_and(|i| d.windows[i].app.kind() == kind);
-            let key = id2(id("task"),id(kind.key()));
+            let active = fi.is_some_and(|i| entry.owns(&d.windows[i]));
+            let key = entry.key(id("task"));
             let resp = chip(d,key,bounds,active);
             let side = (step - 5.).min(29.);
-            crate::apps::draw_app_icon(&mut d.ui,kind,bounds.center_box(side,side),false);
-            let recent = d.windows.iter().rev().find(|w| !w.closing && w.app.kind() == kind).map(|w|w.id);
+            entry.paint(d, bounds.center_box(side,side), None);
+            let recent = d.windows.iter().rev().find(|w| entry.owns(w)).map(|w|w.id);
             if recent.is_some() {
                 let focus = d.ui.anim(id2(key, 3), if active { 1. } else { 0. }, d.design.panel_duration, Ease::Out);
                 let w = 6. + 10. * focus;
                 d.ui.p.rect(Rect::new(bounds.center().x-w*0.5,bar.bottom()-3.,w,3.),1.5,
                     Paint::Solid(t.ink_muted.mix(t.accent_line, focus)));
             }
-            if resp.hovered { d.ui.show_tooltip(d.ui.locale.clone().app(kind,language),bounds); }
-            if resp.clicked { super::dock::open_or_toggle(d,kind); }
+            if resp.hovered {
+                if recent.is_some() && d.design.dock_preview {
+                    super::dock::hover(d, entry);
+                } else {
+                    d.ui.show_tooltip(d.ui.locale.clone().app(kind,language),bounds);
+                }
+            }
+            if resp.clicked { super::dock::open_or_toggle(d,entry); }
             if resp.right_clicked { super::dock::launch_menu(d,kind,recent,key); }
         }
+        let track = Rect::new(start - 14., bar.y, width + 28., bar.h);
+        super::dock::thumbnails(d, track, screen, &kinds, step, 0.);
     } else {
     let mut x = lx;
     let logo_r = Rect::new(x, cy, 34., 30.);

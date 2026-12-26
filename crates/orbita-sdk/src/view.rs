@@ -70,6 +70,17 @@ fn decode_frame_event(raw: u64) -> FrameEvent {
     }
 }
 
+fn send_icon(png: &[u8]) -> Result<(), i64> {
+    let len = png.len() as u64;
+    if !nr::view_icon_valid(len, 0, 0) {
+        return Err(-1);
+    }
+    match call(nr::VIEW_ICON, png.as_ptr() as u64, len, 0, 0) {
+        0 => Ok(()),
+        status => Err(status as i64),
+    }
+}
+
 impl FrameView {
     /// Request an edge-to-edge `<video>` with `object-fit: contain`, no
     /// padding, menus or actions. Older desktops reject this packet.
@@ -80,6 +91,13 @@ impl FrameView {
         packet.push(0);
         let ok = call(nr::VIEW_SHOW, packet.as_ptr() as u64, packet.len() as u64, 0, 0);
         (ok == 0).then_some(Self { _private: () })
+    }
+
+    /// Supply a PNG (8..=512 pixels per axis, at most 256 KiB) to identify
+    /// this window in the shell. Send once after showing the view. A desktop
+    /// without support keeps its default icon.
+    pub fn set_icon(&self, png: &[u8]) -> Result<(), i64> {
+        send_icon(png)
     }
 
     /// Wait for frame input. As for [`View::wait`], zero waits indefinitely.
@@ -135,6 +153,13 @@ impl<'a> View<'a> {
     pub fn text(&self, id: &str, value: &str) -> bool {
         call(nr::VIEW_TEXT, id.as_ptr() as u64, id.len() as u64,
             value.as_ptr() as u64, value.len() as u64) == 0
+    }
+
+    /// Supply a PNG (8..=512 pixels per axis, at most 256 KiB) to identify
+    /// this window in the shell. Send once after showing the view. A desktop
+    /// without support keeps its default icon.
+    pub fn set_icon(&self, png: &[u8]) -> Result<(), i64> {
+        send_icon(png)
     }
 
     /// Wait up to `timeout_ms` milliseconds (0 waits indefinitely, capped at

@@ -1,12 +1,14 @@
 """Disposable offline guest sessions of Telegram Desktop or Debian GDBus.
 
-Only click the welcome button in Telegram. Never type into that client.
+Only click the welcome button and optionally Settings and the outer close control.
+Never type into Telegram.
 The GDBus demo receives one Enter press to request a plain test message.
 """
 from pathlib import Path
 import re
 import runpy
 import time
+import subprocess
 
 
 def welcome_button(frame):
@@ -97,6 +99,115 @@ def past_header(frame, button):
     return total > 0 and pale > total * .54 and blue < total * .025
 
 
+def _controls_region(frame, button):
+    width, height, rgb = frame
+    x, y, size = button
+    return ((width, height) == (1920, 1080) and len(rgb) == width * height * 3
+            and 886 <= x <= 988 and 550 <= y <= 665 and 210 <= size <= 253)
+
+
+def settings_target(frame, button):
+    # Only the short blue Settings label in the upper-right of the login page.
+    # Do not inspect or click the header, login prompt, QR area or phone link.
+    if not _controls_region(frame, button) or not past_header(frame, button):
+        return None
+    x, y, _ = button
+    width, _, rgb = frame
+    points = []
+    for row in range(y - 311, y - 248):
+        for col in range(x + 264, x + 355):
+            i = 3 * (row * width + col)
+            r, g, b = rgb[i:i+3]
+            if b > 176 and b > r + 49 and b > g + 26 and 110 < g < 221:
+                points.append((col, row))
+    if not 64 <= len(points) <= 355:
+        return None
+    xs, ys = zip(*points)
+    if 39 <= max(xs)-min(xs) <= 66 and 6 <= max(ys)-min(ys) <= 13:
+        return (min(xs)+max(xs))//2, (min(ys)+max(ys))//2
+    return None
+
+
+def close_target(frame, button):
+    """Require the distinctive 8×8 Orbita close glyph on a dark title bar."""
+    if not _controls_region(frame, button):
+        return None
+    x, y, _ = button
+    width, _, rgb = frame
+
+    def light(col, row):
+        i = 3 * (row * width + col)
+        return min(rgb[i:i+3]) > 147
+
+    targets = []
+    for row in range(y - 392, y - 322):
+        for col in range(x + 330, x + 350):
+            if (light(col, row) and light(col+7, row)
+                    and all(light(col+dx, row+dy) == (dx == dy or dx+dy == 7)
+                            for dx in range(8) for dy in range(8))):
+                targets.append((col+4, row+4))
+    return targets[0] if len(targets) == 1 else None
+
+
+def click(qmp, x, y, pause=time.sleep):
+    qmp.call("input-send-event", events=[
+        dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
+        for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
+    ])
+    pause(.35)
+    press = time.monotonic_ns()
+    for down in (True, False):
+        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
+        pause(.3)
+    return press
+
+
+def record_click(qmp, capture, out, before, button):
+    """Use only actual guest pixels. Hold the most recent frame through delays."""
+    fps, cap = 10, 18
+    movie = out / "welcome-click.mp4"
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s:v", "1920x1080",
+           "-framerate", str(fps), "-i", "pipe:0", "-an", "-c:v", "libx264",
+           "-preset", "ultrafast", "-threads", "1", "-crf", "18",
+           "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(movie)]
+    written = samples = settled = 0
+    previous = before
+    with subprocess.Popen(cmd, stdin=subprocess.PIPE) as process:
+        start = time.monotonic()
+
+        def pause(seconds):
+            nonlocal written, samples, previous, settled
+            until = time.monotonic() + seconds
+            while time.monotonic() < until:
+                if written >= fps * cap:
+                    time.sleep(max(0, until - time.monotonic()))
+                    break
+                now = time.monotonic()
+                if now < start + written / fps:
+                    time.sleep(min(until, start + written / fps) - now)
+                    continue
+                while written < fps * cap and start + written / fps <= now:
+                    process.stdin.write(previous[2])
+                    written += 1
+                previous = capture("record")
+                samples += 1
+                if past_header(previous, button) and transition(before, previous, button) >= .15:
+                    settled += 1
+                else:
+                    settled = 0
+
+        pause(.45)
+        press = click(qmp, *button[:2], pause=pause)
+        while written < fps * cap and settled < 5:
+            pause(.2)
+        process.stdin.close()
+        if process.wait(timeout=40):
+            raise RuntimeError("ffmpeg could not finish the offline screen recording")
+    print(f"Offline click capture {samples} snapshots, {written} frames at {fps} fps", flush=True)
+    return press
+
+
 def desktop_command(profile, stats=False):
     # Only these fixed offline commands may receive generated keyboard input.
     if profile == "gdbus" and not stats:
@@ -107,7 +218,9 @@ def desktop_command(profile, stats=False):
 
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
-            *, timings=None, stats=False):
+            *, timings=None, stats=False, settings=False, record=False):
+    if (settings or record) and profile != "telegram":
+        raise ValueError("settings proof is only available for offline Telegram")
     launch_command = desktop_command(profile, stats)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
@@ -193,17 +306,12 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         raise ValueError("no unambiguous Start Messaging button in the visible guest window")
 
     x, y, _ = button
-    qmp.call("input-send-event", events=[
-        dict(type="abs", data=dict(axis=axis, value=round(v * 32767 / limit)))
-        for axis, v, limit in (("x", x, 1920), ("y", y, 1080))
-    ])
-    time.sleep(.35)
-    press = time.monotonic_ns()
-    for down in (True, False):
-        qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=down))])
-        time.sleep(.3)
+    press = (record_click(qmp, capture, out, before, button) if record
+             else click(qmp, x, y))
     log = wait("[app] elf: Wayland view updated after pointer input", 140)
-    note("press_to_repaint", press)
+    # A movie deliberately samples frames before checking the serial marker.
+    if not record:
+        note("press_to_repaint", press)
     complete = 0
     for _ in range(40):
         gui["wait_for_gui_cycles"](serial, 2)
@@ -221,4 +329,34 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             or not re.search(r"elf: Wayland view presented \d{1,4}x\d{1,4}", log)):
         raise ValueError("inconsistent standalone desktop proof")
     print(f"Welcome button at {x},{y}, changed fraction {change:.3f}", flush=True)
+    if settings:
+        link = settings_target(after, button)
+        outer = close_target(after, button)
+        if not link or not outer:
+            raise ValueError("missing distinct Settings and outer close controls")
+        press = click(qmp, *link)
+        complete = 0
+        for _ in range(20):
+            gui["wait_for_gui_cycles"](serial, 2)
+            panel = capture("settings")
+            if (not settings_target(panel, button) and transition(after, panel, button) > .12
+                    and close_target(panel, button) == outer):
+                complete += 1
+                if complete >= 2:
+                    break
+            else:
+                complete = 0
+        else:
+            raise ValueError("Settings did not open")
+        note("settings_to_panel", press)
+        press = click(qmp, *outer)
+        for _ in range(12):
+            gui["wait_for_gui_cycles"](serial, 2)
+            closed = capture("closed")
+            if (not close_target(closed, button) and transition(after, closed, button) > .70
+                    and transition(panel, closed, button) > .27):
+                break
+        else:
+            raise ValueError("Orbita window did not close")
+        note("close_to_desktop", press)
     return log

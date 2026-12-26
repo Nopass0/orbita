@@ -2,6 +2,51 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
 use crate::gfx::bitmap::BitmapWallpaper;
 
+/// A decoded, window-local application icon. It has no file or program name
+/// attached. A client cannot use the image to claim another package's actions.
+#[derive(Clone)]
+pub struct WindowIcon(pub(crate) crate::apps::icon_pack::Tile);
+
+impl WindowIcon {
+    /// Decode one bounded noninterlaced PNG with transparency. Inspect the
+    /// header before allocating the output and reject malformed CRCs as well.
+    pub fn parse(bytes: &[u8]) -> Option<Self> {
+        if !orbita_abi::nr::view_icon_valid(bytes.len() as u64, 0, 0)
+            || bytes.get(8..16)? != b"\0\0\0\rIHDR"
+        {
+            return None;
+        }
+        for dim in bytes.get(16..24)?.chunks_exact(4) {
+            if !(8..=512).contains(&u32::from_be_bytes(dim.try_into().ok()?)) {
+                return None;
+            }
+        }
+        let image = BitmapWallpaper::icon(bytes)?;
+        let key = crate::gfx::bitmap::crc32(bytes) as usize;
+        Some(Self((key, Arc::new(image))))
+    }
+}
+
+#[test]
+fn view_icons_are_bounded_validated_and_share_pixels() {
+    let bytes = include_bytes!("../../../assets/icons/tide/ui/browser.png");
+    let good = WindowIcon::parse(bytes).expect("bundled PNG");
+    let other = good.clone();
+    assert!(Arc::ptr_eq(&good.0.1, &other.0.1));
+    let mut invalid = bytes.to_vec();
+    invalid[28] ^= 1;
+    assert!(WindowIcon::parse(&invalid).is_none());
+    for size in [0u32, 7, 513, u32::MAX] {
+        invalid[16..20].copy_from_slice(&size.to_be_bytes());
+        assert!(WindowIcon::parse(&invalid).is_none());
+    }
+    for end in [0, 8, 32, 33, bytes.len() - 1] {
+        assert!(WindowIcon::parse(&bytes[..end]).is_none());
+    }
+    invalid.resize(orbita_abi::nr::VIEW_ICON_MAX + 1, 0);
+    assert!(WindowIcon::parse(&invalid).is_none());
+}
+
 /// Maximum OP01 packet including the magic, lengths and 32 UTF-8 pairs.
 pub const PATCH_LIMIT: usize = 4 + 32 * (8 + 48 + 256);
 
