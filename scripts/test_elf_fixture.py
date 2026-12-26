@@ -166,6 +166,24 @@ class PortableFixture(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(fixture["catalog"](["telegram"]))
 
+    def test_telegram_package_timings_match_the_real_profile_and_ignore_unrelated_suites(self):
+        measure = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))["guest_timings"]
+        line = ("[app] elf: packages count=34 bytes=106213812 verify_us=533 "
+                "unpack_us=820 prepare_us=0 slowest=telegram slowest_us=731\r\n")
+        self.assertIsNone(measure("base", line))
+        self.assertIsNone(measure("chrome", ""))
+        for suite in ("telegram-link", "telegram-quit"):
+            report = measure(suite, line)
+            self.assertEqual((report["bytes"], report["slowest_us"]), (106213812, 731))
+            self.assertEqual((report["slowest"], report["profile"]), ("telegram", "telegram"))
+            self.assertNotIn("run_us", report)
+            for bad in ("", line + line, line.replace("count=34", "count=35"),
+                        line.replace("106213812", "10621381"), line.replace("731", "821"),
+                        line.replace("slowest=telegram", "slowest=chrome"),
+                        line + "[app] elf: browser engine=chrome run_us=19"):
+                with self.assertRaises(ValueError):
+                    measure(suite, bad)
+
     def test_telegram_link_requires_distinct_resolved_sonames_and_cannot_prove_main(self):
         runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
         marks = ["UEFI entry reached", "ring3: fault-kill ok=true",

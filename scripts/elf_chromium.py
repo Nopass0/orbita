@@ -6,6 +6,7 @@ import hashlib
 import http.server
 from pathlib import Path
 import re
+import runpy
 import threading
 
 SOURCE = Path(__file__).with_name("fixtures") / "chromium" / "test.html"
@@ -13,31 +14,18 @@ DIGEST = "12fb0c6b383c9e0fa7962828877a9d4bfe806cd85ae5cfd32cef26e69d8ab830"
 PORT = 18166
 HOST = f"10.0.2.2:{PORT}"
 SIZE = (800, 450)
+package_timings = runpy.run_path(str(Path(__file__).with_name("elf_timings.py")))["package_timings"]
 
 
 def timings(log, profile, catalog, *, packages_only=False):
     """Read measured guest costs. Old probes can have no timings at all."""
-    package_lines = [line for line in log.splitlines() if line.startswith("[app] elf: packages ")]
+    result = package_timings(log, profile, catalog)
     engine_lines = [line for line in log.splitlines() if line.startswith("[app] elf: browser engine=")]
-    if not package_lines and not engine_lines:
+    if result is None and not engine_lines:
         return None
-    if (len(package_lines) != 1 or len(engine_lines) != (0 if packages_only else 1)
+    if (result is None or len(engine_lines) != (0 if packages_only else 1)
             or profile not in ("chrome", "chromium")):
         raise ValueError("unexpected number of browser or package timings")
-    packages = re.fullmatch(
-        r"\[app\] elf: packages count=(\d{1,5}) bytes=(\d{1,12}) verify_us=(\d{1,16}) "
-        r"unpack_us=(\d{1,16}) prepare_us=(\d{1,16}) slowest=([a-z0-9+._-]{1,96}) "
-        r"slowest_us=(\d{1,16})", package_lines[0], re.ASCII)
-    if not packages:
-        raise ValueError("invalid package timing fields")
-    count, length, verify, unpack, prepare, slowest, cost = packages.groups()
-    pins = {name: size for name, size, _, _ in catalog([profile])}
-    if (int(count) != len(pins) or int(length) != sum(pins.values()) or slowest not in pins
-            or int(cost) > int(unpack)):
-        raise ValueError("inconsistent package timing")
-    result = dict(profile=profile, count=int(count), bytes=int(length), verify_us=int(verify),
-                  unpack_us=int(unpack), prepare_us=int(prepare), slowest=slowest,
-                  slowest_us=int(cost))
     if not packages_only:
         engine = re.fullmatch(
             rf"\[app\] elf: browser engine={profile} run_us=([0-9]{{1,16}})", engine_lines[0])

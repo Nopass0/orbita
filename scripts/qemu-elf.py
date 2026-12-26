@@ -276,6 +276,21 @@ def network_devices(suite):
     return ["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
 
 
+def guest_timings(suite, log):
+    browser = suite in CHROME_FRAMES or suite in ("chrome-dom", "chromium-dom", *CHROME_PROFILES)
+    if not browser and suite not in TELEGRAM_PROBES:
+        return None
+    catalog = runpy.run_path(str(Path(__file__).with_name("elf-fixture.py")))["catalog"]
+    if browser:
+        return chromium["timings"](log, suite.split("-")[0], catalog,
+                                   packages_only=suite in CHROME_PROFILES)
+    measure = runpy.run_path(str(Path(__file__).with_name("elf_timings.py")))["package_timings"]
+    costs = measure(log, "telegram", catalog)
+    if costs is None or "[app] elf: browser engine=" in log:
+        raise ValueError("expected one Telegram package timing without a browser measurement")
+    return costs
+
+
 def boot(args):
     for source in [args.kernel, args.packages, args.code, args.variables]:
         if not source.is_file() or "," in str(source):
@@ -330,12 +345,9 @@ def boot(args):
     report = dict(suite=args.suite, elapsed_s=round(time.monotonic() - start, 3),
                   accelerator=args.accel, cpus=args.cpus, memory_mib=args.memory,
                   checks=REQUIRED[args.suite])
-    if args.suite in CHROME_FRAMES or args.suite in ("chrome-dom", "chromium-dom", "chrome", "chromium"):
-        catalog = runpy.run_path(str(Path(__file__).with_name("elf-fixture.py")))["catalog"]
-        costs = chromium["timings"](log, args.suite.split("-")[0], catalog,
-                                    packages_only=args.suite in ("chrome", "chromium"))
-        if costs is not None:
-            report["guest_timings"] = costs
+    costs = guest_timings(args.suite, log)
+    if costs is not None:
+        report["guest_timings"] = costs
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report))
 
