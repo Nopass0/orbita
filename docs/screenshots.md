@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="dec26-terminal-download"></a>
+
+### Закачка из терминала на ПК и телефоне
+
+В QEMU x86-64 на сборке 69icon прогнали `scripts/qemu-terminal-guide.py --download`
+и тот же сценарий с `--phone`. ПК использовал GOP 1920×1080. У телефона
+`scanout=virtio-2d` 480×1040, масштаб 100%, метрики с меткой `backend=gop`.
+Локальный HTTP-сервер приостановил ответ после 32 768 из 65 536 байт.
+На обоих кадрах в терминале и уведомлении видны 50%. В этот момент файла
+в «Загрузках» ещё не было. После возобновления сверили все байты на диске
+и один запрос `GET /test`. Оба прогона завершились `TERMINAL_DOWNLOAD_PASS`.
+Показанная скорость зависит от намеренной задержки ответа тестового сервера.
+
+| Терминал ПК и уведомление | Панель над быстрыми клавишами |
+| --- | --- |
+| [![Терминал ПК и уведомление](media/orbita-dec26-69-terminal-progress.webp)](media/orbita-dec26-69-terminal-progress.webp) | [![Панель над быстрыми клавишами](media/orbita-dec26-69-terminal-mobile-progress.webp)](media/orbita-dec26-69-terminal-mobile-progress.webp) |
+
 <a id="dec26-telegram-android"></a>
 
 ### Сведения о Telegram X на телефоне
