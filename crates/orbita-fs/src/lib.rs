@@ -25,6 +25,7 @@ mod memory;
 pub use memory::profile::Profile;
 pub mod mirror;
 pub mod portable;
+pub mod provision;
 mod process_files;
 mod superblock;
 mod runtime;

@@ -109,7 +109,7 @@ fn update_crc(previous: u32, bytes: &[u8]) -> u32 {
     })
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     update_crc(0, bytes)
 }
 
