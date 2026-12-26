@@ -187,7 +187,7 @@ impl Hardware {
                 .data
                 .entries
                 .get(i)
-                .map(|r| r.detail.chars().count().div_ceil(max_chars) as f32 * 19. + 14.)
+                .map(|r| inventory::lines(&r.detail, max_chars).count() as f32 * 19. + 14.)
                 .unwrap_or(0.);
             (fraction, height * fraction)
         };
@@ -285,19 +285,12 @@ impl Hardware {
             );
             if progress > 0. {
                 cx.ui.p.push_clip(card, d.radius);
-                let mut rest = &entry.detail[..];
                 let mut line = Rect::new(card.x + 16., card.y + d.row, card.w - 32., 19.);
-                while !rest.is_empty() {
-                    let boundary = rest
-                        .char_indices()
-                        .nth(max_chars)
-                        .map_or(rest.len(), |(at, _)| at);
-                    let (part, next) = rest.split_at(boundary);
+                for part in inventory::lines(&entry.detail, max_chars) {
                     cx.ui
                         .p
                         .text_in(line, &text::MONO_SM, part, t.ink.fade(progress), 0.);
                     line.y += 19.;
-                    rest = next;
                 }
                 cx.ui.p.pop_clip();
             }

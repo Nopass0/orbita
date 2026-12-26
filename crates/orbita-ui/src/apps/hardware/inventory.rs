@@ -90,6 +90,28 @@ fn clean(s: &str) -> String {
         .collect()
 }
 
+/// Use the same UTF-8 boundaries for animated height and drawing. Keep
+/// identifiers intact when possible. Split a long token only if necessary.
+pub(super) fn lines(mut text: &str, width: usize) -> impl Iterator<Item = &str> {
+    core::iter::from_fn(move || {
+        text = text.trim_start();
+        if text.is_empty() {
+            return None;
+        }
+        let mut boundary = text.len();
+        if let Some((at, ch)) = text.char_indices().nth(width.max(1)) {
+            boundary = if ch.is_whitespace() {
+                at
+            } else {
+                text[..at].rfind(char::is_whitespace).unwrap_or(at)
+            };
+        }
+        let (line, rest) = text.split_at(boundary);
+        text = rest;
+        Some(line.trim_end())
+    })
+}
+
 #[derive(Default)]
 pub(super) struct Inventory {
     pub entries: Vec<Entry>,
@@ -191,6 +213,7 @@ impl Inventory {
             return;
         };
         let before = self.entries.len();
+        let mut bus = None;
         for line in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
             if self.entries.len() >= MAX_ROWS {
                 self.truncated = true;
@@ -217,7 +240,12 @@ impl Inventory {
                 continue;
             }
             match source {
-                super::usb::SOURCE => self.add_usb(line, language),
+                super::usb::SOURCE => {
+                    if line.starts_with("xHCI ") {
+                        bus = super::usb::controller(line);
+                    }
+                    self.add_usb(line, language, bus);
+                }
                 2 => {
                     if let Some((head, detail)) = line.split_once(" vendor=") {
                         let name = line

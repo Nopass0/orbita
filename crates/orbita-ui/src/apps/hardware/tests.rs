@@ -182,3 +182,62 @@ fn disclosure_is_continuous_on_reversal_and_settles_without_motion() {
     frame(&mut hw, &mut cx, 1.10, false);
     assert!(hw.closing.is_none() && cx.ui.anims.get(key, cx.ui.now).is_none());
 }
+
+#[test]
+fn separate_usb_failures_are_localized_without_disabling_a_working_pointer() {
+    let raw = b"xHCI 00:02.0 ports=8\n  port=6.3.2 slot=2 speed=1 1209:0069 Mouse Keyboard#13 if=1 report-id max=64 id=11 bytes=8 XY=12/12\n  unbound port=6.3.2 speed=1 1209:0069 if=0 class=03:01:01 reason=boot-stall\n  unbound port=6.5 speed=1 0403:6001 if=0 class=ff:ff:ff reason=class\n";
+    let mut data = Inventory::default();
+    parse(&mut data, 1, raw);
+    assert_eq!(data.visible(Group::Usb, "1209:0069 клавиатура мышь"), [1]);
+    assert_eq!(data.visible(Group::Usb, "HID stall 1209"), [2]);
+    assert_eq!(data.visible(Group::Usb, "vid pid 0403"), [3]);
+    assert!(data.entries[1].title.contains("Клавиатура и мышь"));
+    assert!(data.entries[2].detail.contains("отклонило"));
+    assert!(data.entries[3].detail.contains("Нет драйвера"));
+    let mut english = Inventory::default();
+    english.parse(1, raw, Language::English);
+    assert_eq!(english.visible(Group::Usb, "keyboard mouse 13"), [1]);
+    assert_eq!(english.visible(Group::Usb, "Boot Protocol rejected"), [2]);
+    assert_eq!(english.visible(Group::Usb, "no driver 00:02.0"), [3]);
+}
+
+#[test]
+fn controller_path_preserves_identical_devices_and_unknown_ids_have_no_vendor() {
+    let mut data = Inventory::default();
+    let raw = b"xHCI 00:02.0 ports=8\nport=6 slot=2 speed=1 0627:0001 Keyboard\nxHCI 00:03.0 ports=8\nport=6 slot=2 speed=1 0627:0001 Keyboard\nunbound port=3 speed=0 ? reason=reset\nUSB inventory truncated";
+    parse(&mut data, 1, raw);
+    assert_eq!(data.visible(Group::Usb, "keyboard"), [1, 3]);
+    assert_eq!(data.visible(Group::Usb, "keyboard 00:03.0"), [3]);
+    assert_eq!(data.visible(Group::Usb, "сбросить порт"), [4]);
+    assert_eq!(data.visible(Group::Usb, "vid 1532").len(), 0);
+    assert!(data.truncated);
+    for bogus in [
+        "unbound port=6.16 speed=1 1532:0123 if=0 class=03:01:01 reason=boot-stall",
+        "unbound port=6.3.3.3.3.3.3 speed=1 1532:0123 if=0 class=03:01:01 reason=class",
+        "unbound port=6 speed=1 1532:0123 if=abc class=03:01:01 reason=boot-stall",
+        "unbound port=6 speed=1 1532:0123 if=1 class=abc reason=boot-stall",
+        "unbound port=6 speed=1 1532:abcd reason=unknown-format",
+    ] {
+        let mut malformed = Inventory::default();
+        parse(&mut malformed, 1, bogus.as_bytes());
+        assert!(malformed.visible(Group::Usb, "Razer").is_empty());
+    }
+}
+
+#[test]
+fn expanded_details_wrap_at_words_and_never_break_utf8() {
+    let s = "Порт 6.3.2 · 1209:0069 · хаб";
+    assert_eq!(
+        inventory::lines(s, 12).collect::<Vec<_>>(),
+        ["Порт 6.3.2 ·", "1209:0069 ·", "хаб"]
+    );
+    for width in 0..35 {
+        let lines: Vec<_> = inventory::lines(s, width).collect();
+        assert!(
+            lines
+                .iter()
+                .all(|line| !line.is_empty() && line.chars().count() <= width.max(1))
+        );
+        assert_eq!(lines.concat().replace(' ', ""), s.replace(' ', ""));
+    }
+}

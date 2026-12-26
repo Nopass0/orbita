@@ -122,9 +122,12 @@ def graphics_qemu_args(graphics, *, windows=None):
 
 def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, cpus=4,
         displays=0, reboot=None, portrait=False, offline_reboot=False, tls_peer_port=None,
-        desktop_mode=None):
+        desktop_mode=None, pass_fds=()):
     # A smaller single-head firmware framebuffer for test-kit guests. Other
     # scenarios keep exactly their previous 1920x1080 / 768 MiB parameters.
+    if pass_fds and (reboot or os.name != "posix"):
+        raise ValueError("inherited test sockets require one POSIX guest")
+    inherited = {"pass_fds": tuple(pass_fds)} if pass_fds else {}
     width, height, ram = 1920, 1080, 768
     if desktop_mode is not None:
         if graphics or displays or portrait:
@@ -203,7 +206,8 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
             log = out / ("reboot.log" if index else "serial.log")
             net = (["-netdev", "user,id=net" + peer, "-device", "e1000,netdev=net"]
                    if network and not (index and offline_reboot) else ["-nic", "none"])
-            with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as vm:
+            with subprocess.Popen([*command, *net, *tail], cwd=root, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, **inherited) as vm:
                 try:
                     qmp = gui["Qmp"](vm.stdout, vm.stdin)
                     try:

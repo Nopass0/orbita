@@ -4,6 +4,7 @@ use crate::usb_hid::Transition;
 use alloc::vec::Vec;
 
 pub mod bulk;
+pub mod diagnostics;
 pub mod dma32;
 pub mod route;
 
@@ -274,22 +275,22 @@ pub fn interfaces(data: &[u8]) -> Option<Vec<Interface>> {
         if endpoints != usize::from(descriptor[4]) {
             return None;
         }
-        if let (Some(driver), Some(input)) = (driver, input) {
-            if match driver {
+        if let (Some(driver), Some(input)) = (driver, input)
+            && match driver {
                 Driver::Keyboard => input.packet >= 8,
                 Driver::Mouse => input.packet >= 3,
                 Driver::Hid => report_len.is_some(),
                 Driver::Storage => output.is_some(),
                 Driver::Hub => true,
-            } {
-                functions.push(Interface {
-                    number,
-                    report_len,
-                    driver,
-                    input,
-                    output,
-                });
             }
+        {
+            functions.push(Interface {
+                number,
+                report_len,
+                driver,
+                input,
+                output,
+            });
         }
     }
     (count == usize::from(data[4])).then_some(functions)
@@ -300,7 +301,7 @@ fn hid_report_length(hid: &[u8]) -> Option<u16> {
     if hid.len() != 6 + count * 3 {
         return None;
     }
-    let mut descriptors = hid[6..].chunks_exact(3).filter(|d| d[0] == 0x22);
+    let mut descriptors = hid[6..].as_chunks::<3>().0.iter().filter(|d| d[0] == 0x22);
     let entry = descriptors.next()?;
     let size = u16::from_le_bytes([entry[1], entry[2]]);
     ((1..=4096).contains(&size) && descriptors.next().is_none()).then_some(size)

@@ -9,6 +9,7 @@ use device::Device;
 use orbita_hw::{
     PciInventory, is_xhci_class,
     usb_hid::Transition,
+    xhci::diagnostics::{PortNotes, Probe, append},
     xhci::{PortAction, RootPort, set1},
 };
 use orbita_std::println;
@@ -55,6 +56,7 @@ struct Bus {
     host: Host,
     devices: Vec<Device>,
     ports: Vec<RootPort>,
+    notes: PortNotes,
 }
 
 fn retryable(error: &str) -> bool {
@@ -92,6 +94,9 @@ impl Bus {
             if action == PortAction::Keep {
                 continue;
             }
+            if status & 1 == 0 || root.is_some() {
+                self.notes.clear(port);
+            }
             let mut retired = true;
             if root.is_some() {
                 // Children are appended after their hub. Disable them first.
@@ -118,7 +123,11 @@ impl Bus {
                 continue;
             }
             self.host.acknowledge(port);
-            match Device::attach(&mut self.host, port) {
+            let mut probe = Probe::default();
+            let result = Device::attach(&mut self.host, port, &mut probe);
+            self.notes
+                .replace(port, probe, result.as_ref().err().copied());
+            match result {
                 Ok(mut device) => {
                     if device.storage() {
                         device.disk = Some(*disks);
@@ -173,6 +182,11 @@ impl Bus {
                 if action == PortAction::Keep {
                     continue;
                 }
+                // An unsupported function may cause a reset IRQ while
+                // still connected. Keep its diagnosis until removal.
+                if attached || !status.is_ok_and(|s| s.connected()) {
+                    self.devices[i - 1].notes.clear(port);
+                }
                 // Parents always precede their children. Retire the entire
                 // branch in reverse order before a slot can be reused. A
                 // sibling on a different hub may have the same port number.
@@ -201,14 +215,18 @@ impl Bus {
                 if action != PortAction::Enumerate {
                     continue;
                 }
+                let mut probe = Probe::default();
                 let child = self.devices[i - 1]
                     .hub_reset(&mut self.host, port)
                     .and_then(|s| {
                         let route = path
                             .child(slot, speed, port, s)
                             .ok_or("invalid USB route")?;
-                        Device::address(&mut self.host, root, s, route)
+                        Device::address(&mut self.host, root, s, route, &mut probe)
                     });
+                self.devices[i - 1]
+                    .notes
+                    .replace(port, probe, child.as_ref().err().copied());
                 match child {
                     Ok(d) => {
                         println!(
@@ -284,6 +302,7 @@ pub(crate) fn init(pci: &PciInventory) {
                     host,
                     devices: Vec::new(),
                     ports,
+                    notes: PortNotes::default(),
                 });
             }
             Err(error) => println!("usb: xHCI {} skipped ({})", device.address_string(), error),
@@ -353,17 +372,31 @@ pub(crate) fn devices() -> String {
     let mut out = String::new();
     for bus in &state.buses {
         let pci = bus.host.pci;
-        let _ = writeln!(
-            out,
-            "xHCI {:02x}:{:02x}.{} ports={}{}",
-            pci.bus,
-            pci.device,
-            pci.function,
-            bus.host.ports(),
-            if bus.host.failed { " offline" } else { "" }
-        );
+        if !append(&mut out, |out| {
+            let _ = writeln!(
+                out,
+                "xHCI {:02x}:{:02x}.{} ports={}{}",
+                pci.bus,
+                pci.device,
+                pci.function,
+                bus.host.ports(),
+                if bus.host.failed { " offline" } else { "" }
+            );
+        }) {
+            return out;
+        }
         for device in &bus.devices {
-            device.describe(&mut out);
+            if !append(&mut out, |out| device.describe(out)) {
+                return out;
+            }
+        }
+        if !bus.notes.describe(&mut out, None) {
+            return out;
+        }
+        for hub in &bus.devices {
+            if hub.hub.is_some() && !hub.notes.describe(&mut out, Some((hub.port, hub.route))) {
+                return out;
+            }
         }
     }
     out

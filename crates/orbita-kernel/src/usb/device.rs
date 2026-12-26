@@ -19,6 +19,7 @@ use orbita_hw::{
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
     xhci::{
         bulk::Write,
+        diagnostics::{PortNotes, Probe, Rejection},
         route::{Downstream, Route},
     },
 };
@@ -35,6 +36,7 @@ struct Pipe {
     buffer: Dma,
     outstanding: u64,
     active: bool,
+    failed: Option<u8>,
     receiver: Receiver,
     repeat: Option<(u8, f64)>,
     reported: bool,
@@ -59,6 +61,7 @@ impl Pipe {
             )?,
             outstanding: 0,
             active: true,
+            failed: None,
             receiver: Receiver::default(),
             repeat: None,
             reported: false,
@@ -174,6 +177,8 @@ pub(super) struct Device {
     pub storage_interface: Option<u8>,
     pub speed: u8,
     pub hub: Option<HubInfo>,
+    /// Unbound functions on immediate downstream ports only.
+    pub notes: PortNotes,
     pub changes: u16,
     /// Indexed like the USB hub bitmap, with bit 0 reserved for the hub.
     pub children: [Downstream; 16],
@@ -207,6 +212,12 @@ impl Device {
                     p.driver,
                     if p.active { "" } else { " (offline)" }
                 );
+                if let Some(code) = p.failed {
+                    let _ = write!(out, " completion={code}");
+                }
+                if p.driver == Driver::Keyboard {
+                    let _ = write!(out, " if={} boot", p.interface);
+                }
                 if p.driver == Driver::Mouse {
                     if let Some(id) = p.mouse_reports.as_ref().and_then(MouseReports::keyboard_id) {
                         let _ = write!(out, " Keyboard#{id}");
@@ -237,16 +248,23 @@ impl Device {
         out.push('\n');
     }
 
-    pub fn attach(host: &mut Host, port: u8) -> Result<Self> {
+    pub fn attach(host: &mut Host, port: u8, probe: &mut Probe) -> Result<Self> {
         let speed = host.reset(port)?;
-        Self::address(host, port, speed, Route::default())
+        Self::address(host, port, speed, Route::default(), probe)
     }
 
-    pub fn address(host: &mut Host, port: u8, speed: u8, route: Route) -> Result<Self> {
+    pub fn address(
+        host: &mut Host,
+        port: u8,
+        speed: u8,
+        route: Route,
+        probe: &mut Probe,
+    ) -> Result<Self> {
         let wide = host.wide;
         let mut device = Self {
             route,
             hub: None,
+            notes: PortNotes::default(),
             changes: 0,
             children: [Downstream::default(); 16],
             blocked: false,
@@ -265,7 +283,7 @@ impl Device {
             pipes: Vec::new(),
         };
         device.slot = host.enable(port, &device._output)?;
-        if let Err(error) = device.setup(host) {
+        if let Err(error) = device.setup(host, probe) {
             if host.disable(device.slot).is_err() {
                 // A controller still able to fetch this context keeps it pinned.
                 core::mem::forget(device);
@@ -387,7 +405,7 @@ impl Device {
         Err("hub port reset failed")
     }
 
-    fn setup(&mut self, host: &mut Host) -> Result<()> {
+    fn setup(&mut self, host: &mut Host, probe: &mut Probe) -> Result<()> {
         let stride = host.stride;
         let default = match self.speed {
             1 | 2 => 8,
@@ -424,6 +442,7 @@ impl Device {
         }
         self.vendor = u16::from_le_bytes([desc[8], desc[9]]);
         self.product = u16::from_le_bytes([desc[10], desc[11]]);
+        probe.identify(self.vendor, self.product, self.speed);
         println!(
             "usb: descriptor port={} slot={} vid={:04x} pid={:04x} configs={}",
             self.port, self.slot, self.vendor, self.product, desc[17]
@@ -448,6 +467,7 @@ impl Device {
                     Driver::Storage => false,
                 });
             }
+            probe.configuration(&data, &candidates, crate::LIVE_USB, self.route);
             if !candidates.is_empty() {
                 selected = Some((value, candidates));
                 break;
@@ -481,6 +501,7 @@ impl Device {
             if matches!(driver, Driver::Keyboard | Driver::Mouse | Driver::Hid)
                 && interrupt_interval(self.speed, interface.input.interval).is_none()
             {
+                probe.reject(interface.number, Rejection::Interval);
                 println!(
                     "usb: HID slot={} interface={} invalid interrupt interval",
                     self.slot, interface.number
@@ -493,13 +514,18 @@ impl Device {
             if matches!(driver, Driver::Mouse | Driver::Hid)
                 || (driver == Driver::Keyboard && interface.input.packet >= 9)
             {
+                let mut rejected = Rejection::HidEndpoint;
                 if let Some(setup) = interface
                     .report_len
                     .and_then(|len| SetupPacket::read_hid_report(interface.number, len))
-                    && let Some(bytes) = self.control_request(host, setup, true)?
                 {
-                    reports = MouseReports::parse(&bytes, interface.input.packet)
-                        .filter(|r| driver != Driver::Keyboard || r.keyboard_id().is_some());
+                    if let Some(bytes) = self.control_request(host, setup, true)? {
+                        rejected = Rejection::Layout;
+                        reports = MouseReports::parse(&bytes, interface.input.packet)
+                            .filter(|r| driver != Driver::Keyboard || r.keyboard_id().is_some());
+                    } else {
+                        rejected = Rejection::ReportStall;
+                    }
                 }
                 if let Some(layout) = &reports {
                     // USB reset defaults to Report Protocol (HID 1.11
@@ -523,17 +549,20 @@ impl Device {
                 } else if driver == Driver::Hid {
                     // A keyboard, touch surface or vendor channel cannot
                     // become a mouse just because it has interrupt input.
+                    probe.reject(interface.number, rejected);
                     continue;
                 }
             }
             if driver == Driver::Storage {
                 if storage || self.speed == 2 {
+                    probe.reject(interface.number, Rejection::StorageMode);
                     continue;
                 }
                 storage = true;
             } else if driver != Driver::Hub && reports.is_none() {
                 let setup = SetupPacket::set_boot_protocol(interface.number);
                 if self.control_request(host, setup, true)?.is_none() {
+                    probe.reject(interface.number, Rejection::BootStall);
                     continue;
                 }
                 println!(
@@ -638,6 +667,7 @@ impl Device {
                     "usb: interrupt endpoint stopped slot={} ep={} code={}",
                     event.slot, event.ep, event.code
                 );
+                pipe.failed = Some(event.code);
                 pipe.release(input);
             }
         }

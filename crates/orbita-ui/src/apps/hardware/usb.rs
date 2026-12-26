@@ -3,6 +3,8 @@
 use super::{Group, Inventory, Language, PATHS, String, Vec, format};
 use crate::system::SystemPort;
 
+mod probe;
+
 pub(super) const SOURCE: usize = 1;
 
 /// Ignore transient contention to avoid dropping a selected row for one
@@ -23,17 +25,24 @@ pub(super) fn current(sys: &mut dyn SystemPort, cached: &mut Option<Vec<u8>>) ->
 fn device_id(line: &str) -> Option<&str> {
     let mut fields = line.split_ascii_whitespace();
     let port = fields.next()?.strip_prefix("port=")?;
-    if port.split('.').any(|n| n.parse::<u8>().is_err()) {
-        return None;
-    }
-    fields.next()?.strip_prefix("slot=")?.parse::<u8>().ok()?;
-    fields.next()?.strip_prefix("speed=")?.parse::<u8>().ok()?;
+    let slot = fields.next()?.strip_prefix("slot=")?.parse::<u8>().ok()?;
+    let speed = fields.next()?.strip_prefix("speed=")?.parse::<u8>().ok()?;
     let id = fields.next()?;
-    let (vendor, product) = id.split_once(':')?;
-    [vendor, product]
-        .iter()
-        .all(|part| part.len() == 4 && part.bytes().all(|c| c.is_ascii_hexdigit()))
-        .then_some(id)
+    (probe::port(port) && slot > 0 && (1..=5).contains(&speed) && probe::id(id)).then_some(id)
+}
+
+pub(super) fn controller(line: &str) -> Option<&str> {
+    probe::controller(line)
+}
+
+fn keyboard_id(line: &str) -> Option<u8> {
+    line.split_ascii_whitespace().find_map(|field| {
+        field
+            .strip_prefix("Keyboard#")?
+            .parse::<u8>()
+            .ok()
+            .filter(|&id| id > 0)
+    })
 }
 
 fn label(line: &str, language: Language) -> (String, &'static str) {
@@ -49,11 +58,14 @@ fn label(line: &str, language: Language) -> (String, &'static str) {
     let mut mouse = false;
     let mut keyboard = false;
     let mut storage = false;
+    let mut hub = false;
     for field in line.split_ascii_whitespace() {
         mouse |= field == "Mouse";
         keyboard |= field == "Keyboard";
         storage |= field.starts_with("disk=");
+        hub |= field == "Hub";
     }
+    keyboard |= mouse && keyboard_id(line).is_some();
     let (kind, aliases) = match (mouse, keyboard, storage) {
         (true, true, _) => (
             language.text("Клавиатура и мышь", "Keyboard and mouse"),
@@ -68,6 +80,7 @@ fn label(line: &str, language: Language) -> (String, &'static str) {
             language.text("Накопитель", "Drive"),
             "диск накопитель storage disk",
         ),
+        _ if hub => (language.text("USB-хаб", "USB hub"), "хаб hub"),
         _ => ("USB", ""),
     };
     let vendor = if id.starts_with("1532:") {
@@ -84,17 +97,53 @@ fn label(line: &str, language: Language) -> (String, &'static str) {
 }
 
 impl Inventory {
-    pub(super) fn add_usb(&mut self, line: &str, language: Language) {
-        let (title, aliases) = label(line, language);
+    pub(super) fn add_usb(&mut self, line: &str, language: Language, bus: Option<&str>) {
+        if line == "USB inventory truncated" {
+            self.truncated = true;
+            return;
+        }
+        let failure = probe::unbound(line, language);
+        let (title, mut detail, aliases, has_id) = if let Some(note) = failure {
+            self.truncated |= note.truncated;
+            (note.title, note.detail, "без драйвера unbound", note.has_id)
+        } else {
+            let (title, aliases) = label(line, language);
+            let id = device_id(line).is_some();
+            let detail = if id && let Some(key) = keyboard_id(line) {
+                format!(
+                    "{} {key} · {line}",
+                    language.text("Клавиатура ID", "Keyboard ID")
+                )
+            } else if id
+                && line.contains("(offline)")
+                && let Some((_, status)) = line.split_once(" completion=")
+            {
+                let code = status.split_ascii_whitespace().next().unwrap_or_default();
+                format!("{} {code} · {line}", language.text("Код xHCI", "xHCI code"))
+            } else {
+                String::from(line)
+            };
+            (title, detail, aliases, id)
+        };
+        if !line.starts_with("xHCI ")
+            && let Some(pci) = bus
+        {
+            detail.push_str(" · xHCI ");
+            detail.push_str(pci);
+        }
         let before = self.entries.len();
-        self.add(Group::Usb, &title, line, PATHS[SOURCE]);
+        self.add(Group::Usb, &title, &detail, PATHS[SOURCE]);
         if self.entries.len() > before
             && let Some(last) = self.entries.last_mut()
         {
             last.search.push(' ');
             last.search.push_str(aliases);
-            if device_id(line).is_some() {
+            if has_id {
                 last.search.push_str(" vid pid");
+            }
+            if line.starts_with("unbound ") {
+                last.search.push(' ');
+                last.search.push_str(&line.to_lowercase());
             }
         }
     }
