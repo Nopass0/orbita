@@ -1,5 +1,23 @@
 # Галерея Orbita OS
 
+<a id="dec26-69-apk-journal"></a>
+
+### Холодный запуск APK и сохранённая запись UTF‑8
+
+Виртуальный телефон Orbita 69windows, QEMU x86‑64, 2 vCPU, 768 МиБ, 480×1040, GOP. Два раздельных гостевых прогона используют подписанные тестовые APK из репозитория. В каждом случае приложение один раз скачано по HTTP с локального стенда. Повторный запуск проходит с того же диска без сетевой карты.
+
+В `scripts/qemu-apk-devices.py --application` объект `JournalApplication` увеличивает счётчик в `SharedPreferences`. На первом и втором экранах остаётся 1, даже после возврата. После холодной перезагрузки счётчик равен 2. Сценарий сравнивает все 125 байт личного журнала до и после каждой навигации.
+
+| Первый запуск | Вторая Activity того же запуска |
+| --- | --- |
+| [![Первый запуск](media/orbita-dec26-69-apk-journal-start.webp)](media/orbita-dec26-69-apk-journal-start.webp) | [![Вторая Activity того же запуска](media/orbita-dec26-69-apk-journal-next.webp)](media/orbita-dec26-69-apk-journal-next.webp) |
+
+В отдельном сценарии `--bytes` DEX записал строку «Привет, Orbita!» двумя фрагментами в `note.txt`. Проверка сверила все 92 байта записи OrbitaFS до и после перезапуска, в том числе имя пакета, SHA‑256 исходного APK, имя файла и само содержимое UTF‑8.
+
+| Повторный запуск без сети | Записанный текст после перезагрузки |
+| --- | --- |
+| [![Повторный запуск без сети](media/orbita-dec26-69-apk-journal-relaunch.webp)](media/orbita-dec26-69-apk-journal-relaunch.webp) | [![Записанный текст после перезагрузки](media/orbita-dec26-69-apk-bytes-restored.webp)](media/orbita-dec26-69-apk-bytes-restored.webp) |
+
 <a id="dec26-win32"></a>
 
 ### Windows x86 и x64 в Orbita

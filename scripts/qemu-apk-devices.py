@@ -134,6 +134,43 @@ def pocket_save(phone, site, frame, expect, value):
                 and fraction(f, frame, (39, row - 98, 244, row - 28), 25) > .001)
 
 
+NOTE = "/home/user/Android/.storage/dev.orbita.bytes.prs"
+JOURNAL = "/home/user/Android/.storage/dev.orbita.application.prs"
+
+
+def note_record(site):
+    package, name, value = b"dev.orbita.bytes", b"note.txt", "Привет, Orbita!".encode()
+    return (b"ORBPREF\x02" + bytes([len(package)]) + package
+            + hashlib.sha256(site.body).digest() + bytes([0, 1, len(name)]) + name
+            + bytes([1]) + len(value).to_bytes(2, "little") + value)
+
+
+def journal_record(site, count):
+    package = b"dev.orbita.application"
+    return (b"ORBPREF\x01" + bytes([len(package)]) + package
+            + hashlib.sha256(site.body).digest() + b"\x02\x07journal\x08launches\x00"
+            + count.to_bytes(4, "little") + b"\x07journal\x05owner\x02"
+            + len(package).to_bytes(2, "little") + package)
+
+
+def journal(phone, site, initial, read, expect, count):
+    # The two windows display a different title and action. Neither of
+    # these local intents may re-run the application start callback.
+    record = journal_record(site, count)
+    expect(JOURNAL, record)
+    row = pin["buttons"](initial)[0]
+    area = (39, row - 169, 370, row + 17)
+    tap(phone, 240, row, 3)
+    second = phone.frame(f"next-{count}", lambda f: pin["buttons"](f) == [row]
+                         and fraction(f, initial, area, 25) > .012)
+    require(read(JOURNAL) == record, "nested intent ran Application twice")
+    tap(phone, 240, row, 3)
+    phone.frame(f"back-{count}", lambda f: pin["buttons"](f) == [row]
+                and fraction(f, initial, area, 25) < .002
+                and fraction(f, second, area, 25) > .012)
+    require(read(JOURNAL) == record, "Back ran Application twice")
+
+
 def exercise(phone, site, read, expect, key, line, station):
     if station:
         marker(phone, "battery Some(Battery { percent: 87")
@@ -156,6 +193,15 @@ def exercise(phone, site, read, expect, key, line, station):
     elif site.endpoint == "/pocket.apk":
         require(read(POCKET) is None, "private files before Save")
         pocket_save(phone, site, initial, expect, 1)
+    elif site.endpoint == "/bytes.apk":
+        require(read(NOTE) is None, "unexpected note before Save")
+        row = pin["buttons"](initial)[0]
+        tap(phone, 240, row, 3)
+        expect(NOTE, note_record(site))
+        phone.frame("note", lambda f: pin["buttons"](f) == [row]
+                    and fraction(f, initial, (39, row - 86, 240, row - 27), 25) > .008)
+    elif site.endpoint == "/application.apk":
+        journal(phone, site, initial, read, expect, 1)
     elif site.endpoint == "/route.apk":
         row = pin["buttons"](initial)[0]
         tap(phone, 240, row, 2)
@@ -224,6 +270,26 @@ def run(args):
             disk.expect(True)
             android["review"](phone, True)
             tap(phone, 340, 944, 3)
+            if name in ("bytes", "application"):
+                _, _, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
+                prior = gui_fixture.gui["read_ppm"](
+                    out / ("note.ppm" if name == "bytes" else "initial.ppm"))[2]
+                row = pin["buttons"](prior)[0]
+                area = (39, row - 86, 240, row - 27)
+                if name == "bytes":
+                    phone.frame("note-restored", lambda f: pin["buttons"](f) == [row]
+                                and fraction(f, prior, area, 25) < .001)
+                    require(disk.read(NOTE) == note_record(site), "lost UTF-8 note")
+                else:
+                    frame = phone.frame("restarted", lambda f: pin["buttons"](f) == [row]
+                                        and fraction(f, prior, area, 25) > .001)
+                    journal(phone, site, frame, disk.read,
+                            lambda path, data: check(path.removeprefix("/home/user/"), data), 2)
+                disk.expect(True)
+                require(site.requests == [site.endpoint], "unexpected second download")
+                android["check_log"](phone)
+                print(f"APK_{name.upper()}_REBOOT_PASS", flush=True)
+                return
             if name == "pocket":
                 _, _, _, check = gui_fixture.actions(qmp, out, root, verifier, name)
                 prior = gui_fixture.gui["read_ppm"](out / "counter-1.ppm")[2]
@@ -255,8 +321,8 @@ def run(args):
         try:
             gui_fixture.run(args, guest, network=True, portrait=True, cpus=2,
                             devices=devices, pass_fds=fds,
-                            reboot=offline if name in ("route", "pocket") else None,
-                            offline_reboot=name in ("route", "pocket"))
+                            reboot=offline if name in ("route", "pocket", "bytes", "application") else None,
+                            offline_reboot=name in ("route", "pocket", "bytes", "application"))
         finally:
             site.shutdown()
             host.join(timeout=3)
@@ -269,6 +335,10 @@ if __name__ == "__main__":
     parser = gui_fixture.arguments(__doc__)
     mode = parser.add_mutually_exclusive_group()
     parser.set_defaults(example="viewport")
+    mode.add_argument("--bytes", action="store_const", dest="example", const="bytes",
+                      help="verify raw UTF-8 file bytes and the same note after cold restart")
+    mode.add_argument("--application", action="store_const", dest="example", const="application",
+                      help="verify Application.onCreate across two Activities and a cold restart")
     mode.add_argument("--pocket", action="store_const", dest="example", const="pocket",
                       help="write a private file, reboot offline and verify it before a second write")
     mode.add_argument("--route", action="store_const", dest="example", const="route",
