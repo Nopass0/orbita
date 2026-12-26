@@ -16,7 +16,7 @@ use orbita_hw::{
     usb_control::{ConfigurationRead, DataStage, SetupPacket},
     usb_hid::{
         Transition,
-        mouse::{Motion, MouseReports},
+        mouse::{Bitmap, Motion, MouseReports},
         receiver::{Receiver, Report},
     },
     xhci::{Driver, Endpoint, HubInfo, HubStatus, interfaces, interrupt_interval, mouse, set1},
@@ -44,7 +44,8 @@ struct Pipe {
     repeat: Option<(u8, f64)>,
     reported: bool,
     keys_reported: bool,
-    mouse_reports: Option<MouseReports>,
+    input_reports: Option<MouseReports>,
+    bitmap: Option<Bitmap>,
     interface: u8,
 }
 
@@ -69,7 +70,8 @@ impl Pipe {
             repeat: None,
             reported: false,
             keys_reported: false,
-            mouse_reports: None,
+            input_reports: None,
+            bitmap: None,
             interface,
         })
     }
@@ -84,10 +86,37 @@ impl Pipe {
     fn release(&mut self, input: &mut Input) {
         self.active = false;
         self.repeat = None;
+        if let Some(bitmap) = &mut self.bitmap {
+            for &edge in bitmap.reset() {
+                input.key(edge);
+            }
+        }
         for &edge in self.receiver.reset().as_slice() {
             input.key(edge);
         }
     }
+    fn keys(input: &mut Input, repeat: &mut Option<(u8, f64)>, transitions: &[Transition]) {
+        for &edge in transitions {
+            if let Some((_, sc)) = set1(edge) {
+                match edge {
+                    Transition::KeyPressed(key)
+                        if matches!(sc, 0x02..=0x0e | 0x10..=0x1b |
+                                0x1e..=0x29 | 0x2b..=0x35 | 0x39 | 0x47..=0x53) =>
+                    {
+                        *repeat = Some((key.id(), now() + 0.45));
+                    }
+                    Transition::KeyReleased(key)
+                        if repeat.is_some_and(|(id, _)| id == key.id()) =>
+                    {
+                        *repeat = None
+                    }
+                    _ => {}
+                }
+            }
+            input.key(edge);
+        }
+    }
+
     fn report(&mut self, event: Event, input: &mut Input, changes: &mut u16) -> Result<()> {
         // A wireless receiver may share one 64-byte endpoint among
         // several report IDs. Preserve the complete transfer length.
@@ -95,10 +124,29 @@ impl Pipe {
         let n = event.length(self.endpoint.packet as usize)?;
         let bytes = bytes.get_mut(..n).ok_or("oversize HID report")?;
         self.buffer.copy_out(bytes);
+        if let Some(bitmap) = &mut self.bitmap
+            && let Some(edges) = bitmap.update(bytes)
+        {
+            Self::keys(input, &mut self.repeat, edges);
+            if !edges.is_empty() && !self.keys_reported {
+                self.keys_reported = true;
+                println!(
+                    "usb: Keyboard first input slot={} ep={} interface={} bytes={}",
+                    event.slot, event.ep, self.interface, n
+                );
+            }
+            return Ok(());
+        }
         let report = match self.driver {
-            Driver::Keyboard => self.receiver.keyboard(bytes),
+            Driver::Keyboard => {
+                if let Some(layout) = &self.input_reports {
+                    self.receiver.decode(layout, bytes)
+                } else {
+                    self.receiver.keyboard(bytes)
+                }
+            }
             Driver::Mouse => {
-                if let Some(layout) = &self.mouse_reports {
+                if let Some(layout) = &self.input_reports {
                     self.receiver.decode(layout, bytes)
                 } else {
                     mouse(bytes).map(|(buttons, x, y, wheel)| {
@@ -122,25 +170,7 @@ impl Pipe {
         };
         let (kind, action, reported) = match report {
             Some(Report::Keyboard(report)) => {
-                for &edge in report.transitions() {
-                    if let Some((_, sc)) = set1(edge) {
-                        match edge {
-                            Transition::KeyPressed(key)
-                                if matches!(sc, 0x02..=0x0e | 0x10..=0x1b |
-                                0x1e..=0x29 | 0x2b..=0x35 | 0x39 | 0x47..=0x53) =>
-                            {
-                                self.repeat = Some((key.id(), now() + 0.45));
-                            }
-                            Transition::KeyReleased(key)
-                                if self.repeat.is_some_and(|(id, _)| id == key.id()) =>
-                            {
-                                self.repeat = None
-                            }
-                            _ => {}
-                        }
-                    }
-                    input.key(edge);
-                }
+                Self::keys(input, &mut self.repeat, report.transitions());
                 (
                     Driver::Keyboard,
                     !report.transitions().is_empty(),
@@ -225,20 +255,25 @@ impl Device {
                     let _ = write!(out, " completion={code}");
                 }
                 if p.driver == Driver::Keyboard {
-                    let _ = write!(out, " if={} boot", p.interface);
+                    if let Some(id) = p.input_reports.as_ref().and_then(MouseReports::keyboard_id) {
+                        let format = if p.bitmap.is_some() { "nkro" } else { "6kro" };
+                        let _ = write!(out, " if={} report={format} id={id}", p.interface);
+                    } else {
+                        let _ = write!(out, " if={} boot", p.interface);
+                    }
                 }
                 if p.driver == Driver::Mouse {
-                    if let Some(id) = p.mouse_reports.as_ref().and_then(MouseReports::keyboard_id) {
+                    if let Some(id) = p.input_reports.as_ref().and_then(MouseReports::keyboard_id) {
                         let _ = write!(out, " Keyboard#{id}");
                     }
-                    let mode = match &p.mouse_reports {
+                    let mode = match &p.input_reports {
                         Some(map) if map.numbered() => "report-id",
                         Some(_) => "report",
                         None => "boot",
                     };
                     let _ = write!(out, " if={} {mode} max={}", p.interface, p.endpoint.packet);
                     if let Some(info) = p
-                        .mouse_reports
+                        .input_reports
                         .as_ref()
                         .and_then(MouseReports::pointer_format)
                     {
@@ -542,8 +577,14 @@ impl Device {
                 {
                     if let Some(bytes) = self.control_request(host, setup, true)? {
                         rejected = Rejection::Layout;
-                        reports = MouseReports::parse(&bytes, interface.input.packet)
-                            .filter(|r| driver != Driver::Keyboard || r.keyboard_id().is_some());
+                        reports =
+                            MouseReports::parse_input(&bytes, interface.input.packet).filter(|r| {
+                                match driver {
+                                    Driver::Keyboard => r.keyboard_id().is_some(),
+                                    Driver::Mouse => r.pointer_format().is_some(),
+                                    _ => true,
+                                }
+                            });
                     } else {
                         rejected = Rejection::ReportStall;
                     }
@@ -552,8 +593,14 @@ impl Device {
                     // USB reset defaults to Report Protocol (HID 1.11
                     // 7.2.6). A boot request would discard the descriptor's
                     // report IDs and high-resolution axes.
-                    driver = Driver::Mouse;
-                    if let Some(id) = layout.keyboard_id() {
+                    driver = if layout.pointer_format().is_some() {
+                        Driver::Mouse
+                    } else {
+                        Driver::Keyboard
+                    };
+                    if driver == Driver::Mouse
+                        && let Some(id) = layout.keyboard_id()
+                    {
                         println!(
                             "usb: HID combo slot={} interface={} keyboard_id={}",
                             self.slot, interface.number, id
@@ -568,7 +615,7 @@ impl Device {
                         interface.report_len.unwrap_or(0)
                     );
                 } else if driver == Driver::Hid {
-                    // A keyboard, touch surface or vendor channel cannot
+                    // A touch surface or vendor channel cannot
                     // become a mouse just because it has interrupt input.
                     probe.reject(interface.number, rejected);
                     continue;
@@ -583,22 +630,53 @@ impl Device {
             } else if driver != Driver::Hub && reports.is_none() {
                 let setup = SetupPacket::set_boot_protocol(interface.number);
                 if self.control_request(host, setup, true)?.is_none() {
-                    probe.reject(interface.number, Rejection::BootStall);
-                    continue;
+                    // An eight-byte boot interface may expose a standard
+                    // Report layout even though it rejects SET_PROTOCOL.
+                    // Try it only after the failed EP0 transfer was recovered.
+                    if driver == Driver::Keyboard
+                        && interface.input.packet == 8
+                        && let Some(query) = interface
+                            .report_len
+                            .and_then(|n| SetupPacket::read_hid_report(interface.number, n))
+                        && let Some(bytes) = self.control_request(host, query, true)?
+                    {
+                        reports = MouseReports::parse_input(&bytes, 8).filter(|layout| {
+                            layout.pointer_format().is_none() && layout.keyboard_id().is_some()
+                        });
+                    }
+                    if reports.is_none() {
+                        probe.reject(interface.number, Rejection::BootStall);
+                        continue;
+                    }
+                } else {
+                    println!(
+                        "usb: HID slot={} interface={} mode=boot",
+                        self.slot, interface.number
+                    );
                 }
-                println!(
-                    "usb: HID slot={} interface={} mode=boot",
-                    self.slot, interface.number
-                );
             }
             for ep in [Some(interface.input), interface.output]
                 .into_iter()
                 .flatten()
             {
                 let mut pipe = Pipe::new(ep, driver, interface.number, host.wide)?;
-                pipe.mouse_reports = reports.take();
+                pipe.input_reports = reports.take();
+                if let Some(layout) = &pipe.input_reports
+                    && let Some(id) = layout.keyboard_id()
+                {
+                    pipe.bitmap = layout.keyboard_bitmap();
+                    let mode = if pipe.bitmap.is_some() {
+                        "nkro"
+                    } else {
+                        "6kro"
+                    };
+                    println!(
+                        "usb: keys slot={} interface={} report={mode} id={id}",
+                        self.slot, interface.number
+                    );
+                }
                 if let Some(info) = pipe
-                    .mouse_reports
+                    .input_reports
                     .as_ref()
                     .and_then(MouseReports::pointer_format)
                 {

@@ -3,6 +3,7 @@
 //! Offsets are measured per input Report ID, including padding and other
 //! collections that share the same ID. No allocation happens on a report.
 mod keyboard;
+pub use keyboard::Bitmap;
 
 use alloc::vec::Vec;
 
@@ -116,6 +117,12 @@ impl MouseReports {
     /// Compile the exact interface report descriptor, after SET_CONFIGURATION.
     /// The transport supplies wMaxPacketSize excluding high-bandwidth flags.
     pub fn parse(descriptor: &[u8], packet: u16) -> Option<Self> {
+        Self::parse_input(descriptor, packet).filter(|r| r.pointer_format().is_some())
+    }
+
+    /// USB desktop input may also bind a verified keyboard-only endpoint.
+    /// Pointer-only consumers must continue to use `parse`.
+    pub fn parse_input(descriptor: &[u8], packet: u16) -> Option<Self> {
         if !(1..=1024).contains(&packet) || !(1..=MAX_DESCRIPTOR).contains(&descriptor.len()) {
             return None;
         }
@@ -223,11 +230,13 @@ impl MouseReports {
         result
             .layouts
             .retain(|layout| layout.len + usize::from(result.numbered) <= result.packet);
-        result
-            .layouts
-            .iter()
-            .any(|l| l.axes[0].is_some() && l.axes[1].is_some())
-            .then_some(result)
+        if result.pointer_format().is_none() {
+            result.keyboard.as_ref()?;
+            // A keyboard-only pipe cannot change any pointer state,
+            // including stray unpaired button/axis reports.
+            result.layouts.clear();
+        }
+        Some(result)
     }
 
     fn fields(&mut self, g: Globals, local: &Local, before: u16, relative: bool) -> Option<()> {
@@ -281,10 +290,15 @@ impl MouseReports {
         Some(())
     }
 
-    /// Optional numbered keyboard on this same receiver. Its ID is
-    /// independent of pointer layouts and permitted only for standard 6KRO.
+    /// Keyboard Report ID. Zero denotes a report without an ID prefix.
     pub fn keyboard_id(&self) -> Option<u8> {
         self.keyboard.map(|k| k.id)
+    }
+
+    /// Preallocate per-endpoint state only for a supported key bitmap.
+    /// The existing receiver handles a six-key array report directly.
+    pub fn keyboard_bitmap(&self) -> Option<Bitmap> {
+        self.keyboard?.bitmap(self.packet)
     }
 
     /// Extract a validated 8-byte keyboard payload for BootKeyboard::update.

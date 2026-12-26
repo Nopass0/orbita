@@ -81,8 +81,9 @@ def endpoints():
 
 
 class Receiver:
-    def __init__(self, *, packed=False, combo=False, high_speed=False):
+    def __init__(self, *, packed=False, combo=False, high_speed=False, unreadable_keys=False):
         self.speed = 2 if high_speed else 1  # usbredir: High Speed or Full Speed
+        self.unreadable_keys = unreadable_keys
         self.combo = combo
         self.packed = packed or combo
         self.pointer = COMBO_POINTER if combo else PACKED_POINTER if packed else POINTER
@@ -187,7 +188,7 @@ class Receiver:
             if request == 6 and direction == 0x80 and index == 0:
                 result = {0x0100: DEVICE, 0x0200: configuration(self.pointer)}.get(value)
             if request == 6 and direction == 0x81 and value == 0x2200:
-                result = {0: KEYBOARD, 1: self.pointer}.get(index)
+                result = {0: None if self.unreadable_keys else KEYBOARD, 1: self.pointer}.get(index)
             # STALL unsupported requests, including SET_PROTOCOL for the
             # unrelated keyboard. The guest must recover EP0 before reading
             # the next HID interface.

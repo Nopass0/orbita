@@ -1,7 +1,9 @@
-//! Optional keyboard on a mouse receiver's existing interrupt pipe.
-//! Only a separate, numbered 6KRO keyboard may share this endpoint.
+//! A standard six-key array or a bitmap keyboard on its own input
+//! report. It may share an interrupt endpoint with a numbered pointer.
 //! Unknown keyboard layouts do not invalidate a supported pointer.
 use super::{Globals, Local};
+mod bitmap;
+pub use bitmap::Bitmap;
 
 const KEYS: u32 = 0x0007_0000;
 
@@ -9,18 +11,31 @@ const KEYS: u32 = 0x0007_0000;
 pub(super) struct Format {
     pub(super) id: u8,
     last: u8,
+    bits: Option<bitmap::Range>,
 }
 
 impl Format {
+    pub(super) fn bitmap(self, packet: usize) -> Option<Bitmap> {
+        Some(Bitmap::new(self.id, self.bits?, packet))
+    }
+
+    fn length(self) -> u16 {
+        self.bits.map_or(64, |m| m.total)
+    }
+
     pub(super) fn payload(self, data: &[u8], packet: usize) -> Option<&[u8; 8]> {
-        if data.len() > packet || data.first() != Some(&self.id) {
+        if self.bits.is_some()
+            || data.len() > packet
+            || self.id != 0 && data.first() != Some(&self.id)
+        {
             return None;
         }
         // Accept a fixed USB packet size only with zero tail padding.
-        let report: &[u8; 8] = data.get(1..9)?.try_into().ok()?;
+        let data = &data[usize::from(self.id != 0)..];
+        let report: &[u8; 8] = data.first_chunk()?;
         (report[1] == 0
             && report[2..].iter().all(|&id| id <= self.last)
-            && data[9..].iter().all(|&byte| byte == 0))
+            && data[8..].iter().all(|&byte| byte == 0))
         .then_some(report)
     }
 }
@@ -55,8 +70,7 @@ impl Candidate {
     pub(super) fn input(&mut self, g: Globals, local: &Local, before: u16, flags: u32) {
         *self = match *self {
             Self::Started
-                if g.id != 0
-                    && before == 0
+                if before == 0
                     && flags == 2
                     && g.bits == 1
                     && g.count == 8
@@ -91,7 +105,27 @@ impl Candidate {
                 Self::Complete(Format {
                     id,
                     last: g.max.unwrap_or(0) as u8,
+                    bits: None,
                 })
+            }
+            Self::Modifiers(id) | Self::Padding(id)
+                if g.id == id
+                    && let Some(bits) = bitmap::Range::parse(g, local, before, flags) =>
+            {
+                Self::Complete(Format {
+                    id,
+                    last: 0,
+                    bits: Some(bits),
+                })
+            }
+            Self::Complete(mut fmt)
+                if fmt.id == g.id
+                    && fmt.length() == before
+                    && let Some(range) = fmt.bits
+                    && let Some(padded) = range.pad(g, flags) =>
+            {
+                fmt.bits = Some(padded);
+                Self::Complete(fmt)
             }
             _ => Self::Invalid,
         };
@@ -99,7 +133,12 @@ impl Candidate {
 
     pub(super) fn complete(self, offsets: &[u16; 256], packet: usize) -> Option<Format> {
         match self {
-            Self::Complete(fmt) if packet >= 9 && offsets[usize::from(fmt.id)] == 64 => Some(fmt),
+            Self::Complete(fmt)
+                if packet >= usize::from(fmt.length()).div_ceil(8) + usize::from(fmt.id != 0)
+                    && offsets[usize::from(fmt.id)] == fmt.length() =>
+            {
+                Some(fmt)
+            }
             _ => None,
         }
     }

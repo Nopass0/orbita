@@ -114,7 +114,8 @@ if __name__ == "__main__":
     args = arguments(__doc__).parse_args()
     if not args.verifier.is_file():
         raise FileNotFoundError("build gui_workflow_disk")
-    rx = Receiver(combo=True)
+    # A refusal of Boot alone is recoverable with a valid Report descriptor.
+    rx = Receiver(combo=True, unreadable_keys=True)
     try:
         fd = rx.child.fileno()
         run(args, partial(exercise, receiver=rx), desktop_mode=MODE, pass_fds=(fd,), devices=(
