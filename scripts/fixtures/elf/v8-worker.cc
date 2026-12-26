@@ -3,6 +3,9 @@
 #include <libplatform/libplatform.h>
 #include "v8-codec.h"
 #include "v8-sources.inc"
+#ifdef ORBITA_V8_STATIC
+#include "v8-modules.h"
+#endif
 
 #ifdef ORBITA_NATIVE_V8
 // V8 already provides its own C++ runtime. The header-only containers
@@ -54,6 +57,9 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
         if (length > input.size() - offset) return false;
         switch (mode) {
             case 0: if (length > kBundle) return false; break;
+#ifdef ORBITA_V8_STATIC
+            case 2: case 6: if (length > kBody) return false; break;
+#endif
             case 3: if (length || i) return false; break;
             case 4: if (length > kBody || !length) return false; break;
             case 5: if (length > 2048) return false; break;
@@ -72,6 +78,7 @@ class Page {
     v8::Global<v8::Object> bridge;
     v8::Global<v8::Function> dispatch, flush, finish;
 #ifdef ORBITA_V8_STATIC
+    Modules modules;
     v8::Global<v8::Function> parse;
 #endif
     v8::Global<v8::String> filename;
@@ -142,15 +149,23 @@ class Page {
 #else
             v8::ScriptOrigin origin(vm, filename.Get(vm));
 #endif
-            v8::Local<v8::Script> script;
-            const bool failed = !v8::Script::Compile(ctx, value, &origin).ToLocal(&script)
-                || script->Run(ctx).IsEmpty();
+            bool failed;
+#ifdef ORBITA_V8_STATIC
+            if (step.mode == 2 || step.mode == 6) {
+                failed = !modules.evaluate(value, filename.Get(vm), step.mode == 6);
+            } else
+#endif
+            {
+                v8::Local<v8::Script> script;
+                failed = !v8::Script::Compile(ctx, value, &origin).ToLocal(&script)
+                    || script->Run(ctx).IsEmpty();
+            }
             if (failed) {
                 if (!caught.CanContinue() || caught.HasTerminated()) return false;
                 ++errors;
                 caught.Reset();
             }
-            // For classic scripts only the completion flag is significant.
+            // The DOM receives only the completion flag for an author step.
             Value args[] = {v8::Boolean::New(vm, failed), v8::Undefined(vm)};
             if (finish.Get(vm)->Call(ctx, bridge.Get(vm), 2, args).IsEmpty()) return false;
         }
@@ -158,7 +173,11 @@ class Page {
         return !caught.HasCaught() && !link.failed;
     }
 public:
-    Page(v8::Isolate *vm, Context ctx, Channel &link) : vm(vm), ctx(ctx), link(link) {}
+    Page(v8::Isolate *vm, Context ctx, Channel &link) : vm(vm), ctx(ctx), link(link)
+#ifdef ORBITA_V8_STATIC
+        , modules(vm, ctx, link)
+#endif
+    {}
     bool cycle() {
         v8::HandleScope scope(vm);
         v8::TryCatch caught(vm);

@@ -28,14 +28,57 @@ def large_source(code):
     return b"/*" + b"." * (size - len(code) - 5) + b"*/\n" + code
 
 
-def sources(path, route=ROUTE, large=False):
+MODULE_PATHS = ["/modules/start.mjs", "/modules/seed.mjs", "/modules/check.mjs"]
+MODULES_PINNED = "desktop: v8 module protocol enabled"
+
+
+def graph(counter):
+    """Every visible state depends on successful V8 module evaluation."""
+    page = PAGE.replace(b'<script src="/counter.js">',
+                        b'<script type="importmap">{"imports":{"counter":"/modules/start.mjs",'
+                        b'"private":null}}</script><script type="module" src="/counter.js">')
+    app = b"""
+        import {start} from 'counter';
+        if (!import.meta.url.endsWith('/counter.js') || start() !== 41) throw Error('module');
+        const again = await import('./modules/start.mjs');
+        const check = await import('./modules/check.mjs');
+        const blocked = await import('private').then(() => false, () => true);
+        if (!blocked || again.start !== start || check.default !== 42) throw Error('identity');
+    """
+    top = b"""
+        import {seed} from './seed.mjs';
+        export function increment(x) { return x + 1; }
+        export function start() { return seed(); }
+    """
+    seed = b"""
+        import {increment} from './start.mjs';
+        export function seed() {
+            if (!import.meta.url.endsWith('/modules/seed.mjs')) throw Error('referrer');
+            return increment(39) + 1;
+        }
+    """
+    last = b"import {start} from 'counter'; export default start() + 1;"
+    # Preserve the pin on the original counter. Change only the approved
+    # fixture's visible label after all module assertions have passed.
+    return page, app + counter.replace(b"Orbita  /  V8", b"V8  /  ES Modules"), (top, seed, last)
+
+
+def sources(path, route=ROUTE, large=False, modules=False):
     builder = runpy.run_path(str(Path(__file__).with_name("v8-fixture.py")))
     # Only the pinned local UMD script and the reviewed component are served.
     code = builder["dom_sources"](path)
     if large:
         code["counter"] = large_source(code["counter"])
+    page, extra = PAGE, {}
+    if modules:
+        if large:
+            raise ValueError("the module fixture cannot contain a large classic script")
+        page, code["counter"], components = graph(code["counter"])
+        extra = {key: ("text/javascript; charset=utf-8", body)
+                 for key, body in zip(MODULE_PATHS, components, strict=True)}
     return {
-        route: ("text/html; charset=utf-8", PAGE),
+        **extra,
+        route: ("text/html; charset=utf-8", page),
         "/vue.js": ("text/javascript; charset=utf-8", code["framework"]),
         "/counter.js": ("text/javascript; charset=utf-8", code["counter"]),
         FIRST: ("text/plain", b"ok"),
@@ -43,15 +86,18 @@ def sources(path, route=ROUTE, large=False):
     }
 
 
-def evidence(log, seen, route=ROUTE):
+def evidence(log, seen, route=ROUTE, modules=False):
     if (log.count("UEFI entry reached") != 1 or "PANIC" in log
             or log.count(PINNED) != 1 or log.count(STARTED) != 1 or COMMITTED not in log
             or not log.index(PINNED) < log.index(STARTED) < log.index(COMMITTED)
             or FAILED in log):
         raise RuntimeError("missing a successful isolated V8 process")
-    if (len(seen) != 5 or seen[0] != route
+    if modules and log.count(MODULES_PINNED) != 1:
+        raise RuntimeError("no V8 module capability")
+    requests = MODULE_PATHS if modules else []
+    if (len(seen) != 5 + len(requests) or seen[0] != route
             or sorted(seen[1:3]) != ["/counter.js", "/vue.js"]
-            or seen[3:] != [FIRST, SECOND]):
+            or seen[3:] != [*requests, FIRST, SECOND]):
         raise RuntimeError("expected one local navigation and two confirmed Vue updates")
 
 
@@ -81,7 +127,10 @@ def check(tap, server, command, capture, serial, base, wait_for, center, area):
     wait_for(server, SECOND, serial, timeout=100)
     after = capture("v8-after")
     area(after, (8, 125, 100), 4500)
-    evidence(serial.read_text(errors="replace"), server.seen, route)
+    evidence(serial.read_text(errors="replace"), server.seen, route, server.v8_modules)
+    if server.v8_modules:
+        print("BROWSER_V8_MODULES_PASS import map, cycle, import.meta, dynamic import, await, denial",
+              flush=True)
     mounted, scripts, clicked = timings(server.v8_times, gesture, route)
     print(f"BROWSER_V8_MS request_to_mount={mounted:.3f} "
           f"last_script_request_to_mount={scripts:.3f} "

@@ -1144,6 +1144,8 @@ def main():
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
     parser.add_argument("--v8-direct", action="store_true",
                         help="require the native ORBIMG worker with no unrecognized syscalls")
+    parser.add_argument("--v8-modules", action="store_true",
+                        help="require static, mapped, cyclic and dynamic imports in the ORBIMG process")
     parser.add_argument("--v8-tabs", action="store_true",
                         help="verify two independent native desktop V8 documents")
     parser.add_argument("--v8-large", action="store_true",
@@ -1160,6 +1162,10 @@ def main():
         args.v8_direct = True
         if args.phone:
             parser.error("--v8-tabs uses desktop keyboard shortcuts")
+    if args.v8_modules:
+        args.v8_direct = True
+        if args.v8_large or args.v8_tabs:
+            parser.error("--v8-modules requires its own document")
     if args.v8_direct and not args.v8_browser:
         parser.error("--v8-direct requires --v8-browser")
     if args.v8_large and not args.v8_browser:
@@ -1207,7 +1213,8 @@ def main():
             from web_v8 import ARTICLE, ROUTE, sources
             server.v8_route = ARTICLE if args.v8_browser else ROUTE
             server.v8_times = {}
-            server.sources = sources(args.v8, server.v8_route, args.v8_large)
+            server.v8_modules = args.v8_modules
+            server.sources = sources(args.v8, server.v8_route, args.v8_large, args.v8_modules)
             server.v8_direct, server.v8_tabs = args.v8_direct, args.v8_tabs
             if args.v8_tabs:
                 server.sources[ROUTE] = server.sources[server.v8_route]

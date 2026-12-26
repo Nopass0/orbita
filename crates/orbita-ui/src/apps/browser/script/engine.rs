@@ -44,6 +44,7 @@ struct Step {
     mode: Mode,
     page: bool,
     bundle: bool,
+    inline_module: bool,
     source: u16,
 }
 /// Only the initial batch gets a clock. Measure each worker call on the
@@ -116,14 +117,15 @@ impl Batch {
             mode: Mode::Message,
             page: false,
             bundle: false,
+            inline_module: false,
             source: 0,
         });
     }
     // Count author steps rather than the quota counter. The first
     // external classic scripts are charged to a separate reserve.
-    pub(super) fn largest_classic(&self) -> usize {
+    pub(super) fn largest_source(&self) -> usize {
         self.queue.iter()
-            .filter(|step| step.page && matches!(step.mode, Mode::Script))
+            .filter(|step| step.page && matches!(step.mode, Mode::Script | Mode::Module))
             .map(|step| step.code.len())
             .max().unwrap_or(0)
     }
@@ -134,6 +136,7 @@ impl Batch {
             mode: Mode::Browser,
             page: false,
             bundle: false,
+            inline_module: false,
             source: 0,
         });
     }
@@ -151,9 +154,11 @@ impl Batch {
             mode: Mode::Base,
             page: false,
             bundle: false,
+            inline_module: false,
             source: 0,
         });
         self.queue.push_back(Step {
+            inline_module: module && !external,
             bundle: external && !module && body.len() > orbita_js::BUNDLE_THRESHOLD,
             code: body.into(),
             mode: if module { Mode::Module } else { Mode::Script },
@@ -283,8 +288,9 @@ impl Engine {
         })
     }
     pub fn deliver(&mut self, url: String, text: String) -> Result<(), Fault> {
-        let Runtime::Wasm(realm) = &mut self.realm else {
-            return Err(Fault::Message);
+        let realm = match &mut self.realm {
+            Runtime::V8(remote) => return remote.deliver(url, text),
+            Runtime::Wasm(realm) => realm,
         };
         realm.supply_module(url, text).map_err(|_| Fault::Message)?;
         // At most one bounded extension per batch. Never add an entire

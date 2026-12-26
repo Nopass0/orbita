@@ -4,10 +4,31 @@ import runpy
 from types import SimpleNamespace
 import unittest
 
+from web_v8 import MODULE_PATHS, MODULES_PINNED, graph
 from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, direct_evidence, evidence, large_source, timings
 
 
 class V8Tab(unittest.TestCase):
+    def test_module_graph_evidence_needs_the_capability_and_exactly_one_load_per_url(self):
+        page, entry, files = graph(b'/* Orbita  /  V8 */')
+        self.assertIn(b'type="importmap"', page)
+        self.assertIn(b'type="module"', page)
+        self.assertIn(b'await import(', entry)
+        self.assertIn(b'ES Modules', entry)
+        self.assertEqual(len(files), len(MODULE_PATHS))
+        prefix = [ARTICLE, "/vue.js", "/counter.js"]
+        seen = [*prefix, *MODULE_PATHS, FIRST, SECOND]
+        log = "\n".join(("UEFI entry reached", PINNED, MODULES_PINNED, STARTED, COMMITTED))
+        evidence(log, seen, ARTICLE, True)
+        for invalid in ([*prefix, FIRST, SECOND],
+                        [*prefix, *MODULE_PATHS, MODULE_PATHS[0], FIRST, SECOND],
+                        [*prefix, *MODULE_PATHS, "/private", FIRST, SECOND],
+                        [*prefix, *reversed(MODULE_PATHS), FIRST, SECOND]):
+            with self.assertRaises(RuntimeError):
+                evidence(log, invalid, ARTICLE, True)
+        with self.assertRaises(RuntimeError):
+            evidence(log.replace(MODULES_PINNED, ""), seen, ARTICLE, True)
+
     def test_each_native_tab_must_start_its_own_direct_process_in_order(self):
         boot = "UEFI entry reached\n" + PINNED + " (direct ORBIMG)\n"
         doc = STARTED + "\ndesktop: v8 direct image entered\n" + COMMITTED + " (direct ORBIMG)\n"

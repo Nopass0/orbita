@@ -528,19 +528,15 @@ impl Session {
         batch.setup("[2]");
         // Select once per document before exposing any page data. A failed
         // or cancelled process is never retried in another engine.
-        let largest = batch.largest_classic();
-        let native = self.recording.is_none()
-            && largest > 0
-            && !url.is_empty()
-            && !p.doc.tree.nodes.iter().any(|n| {
-                n.tag == "script"
-                    && ["module", "importmap"]
-                        .iter()
-                        .any(|t| n.get("type").trim().eq_ignore_ascii_case(t))
-            });
-        let port = if native {
-            let id = r.identity().document;
-            if id == 0 { None } else { sys.open_v8(id, url, largest) }
+        let largest = batch.largest_source();
+        let needs_modules = p.doc.tree.nodes.iter().any(|n| {
+            n.tag == "script"
+                && ["module", "importmap"].iter().any(|t| n.get("type").trim().eq_ignore_ascii_case(t))
+        });
+        let id = r.identity().document;
+        let port = if self.recording.is_none() && largest > 0 && !url.is_empty() && id != 0 {
+            sys.open_v8(id, url, largest)
+                .filter(|port| !needs_modules || port.modules())
         } else {
             None
         };

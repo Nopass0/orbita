@@ -27,11 +27,11 @@ enum State {
 pub struct Exchange {
     state: State,
     deadline: Option<u64>,
-    cold: bool,
+    startup_until: Option<u64>,
 }
 
-// The first reply includes unpacking the pinned engine in software emulation.
-// Once the isolate has started no repeated cold-start allowance is granted.
+// The first batch can suspend for browser callbacks before the framework
+// has started. Bound that entire batch to a single nonrenewable deadline.
 const BOOT_MS: u64 = 120_000;
 const STEP_MS: u64 = 10_000;
 
@@ -41,7 +41,7 @@ impl Exchange {
         Self {
             state: State::Idle,
             deadline: Some(now.saturating_add(BOOT_MS)),
-            cold: true,
+            startup_until: Some(now.saturating_add(BOOT_MS)),
         }
     }
 
@@ -68,9 +68,7 @@ impl Exchange {
             self.close();
             return false;
         }
-        if !self.cold {
-            self.deadline = Some(now.saturating_add(STEP_MS));
-        }
+        self.deadline = Some(self.startup_until.unwrap_or_else(|| now.saturating_add(STEP_MS)));
         self.state = State::Ready(packet);
         true
     }
@@ -88,9 +86,7 @@ impl Exchange {
         }
         match &self.state {
             State::Idle | State::Reply(_) => {
-                if !self.cold {
-                    self.deadline = None;
-                }
+                self.deadline = self.startup_until;
                 Poll::Pending
             }
             State::Ready(packet) if packet.len() <= capacity => {
@@ -126,8 +122,14 @@ impl Exchange {
         self.state = State::Reply(result);
         // A worker must return to a parked read after replying. Never
         // leave a running user context with no deadline.
-        self.deadline = Some(now.saturating_add(STEP_MS));
-        self.cold = false;
+        // URL, CSS, entropy, canvas, resolution and import are intermediate
+        // calls. A page may request any of them during its first script.
+        // Never grant additional startup time for a later callback.
+        if !(bytes.starts_with(b"OBV1") && matches!(bytes.get(8), Some(16..=21))) {
+            self.startup_until = None;
+        }
+        let spin = now.saturating_add(STEP_MS);
+        self.deadline = Some(self.startup_until.map_or(spin, |end| end.min(spin)));
         true
     }
 
@@ -199,6 +201,40 @@ mod tests {
         assert!(y.request(1, 200).is_ready());
         assert!(!y.reply(&[2], 120 + STEP_MS));
         assert_eq!(y.receive(121 + STEP_MS), Poll::Ready(None));
+    }
+
+    #[test]
+    fn intermediate_services_keep_one_cold_deadline_and_a_short_park_watchdog() {
+        let mut x = Exchange::new(0);
+        let mut service = *b"OBV1\x01\0\0\0\x10";
+        let mut now = 0;
+        for kind in 16..=21 {
+            service[8] = kind;
+            assert!(x.send(vec![1], now));
+            assert!(x.request(1, now).is_ready());
+            now += STEP_MS + 1;
+            assert!(x.reply(&service, now));
+            assert!(x.receive(now).is_ready());
+            assert!(x.request(1, now).is_pending());
+        }
+        assert!(x.send(vec![1], BOOT_MS - 1));
+        assert!(x.closed(BOOT_MS));
+
+        let mut y = Exchange::new(0);
+        assert!(y.send(vec![1], 0));
+        assert!(y.request(1, 0).is_ready());
+        assert!(y.reply(&service, 1));
+        assert!(y.closed(1 + STEP_MS));
+
+        let mut z = Exchange::new(0);
+        assert!(z.send(vec![1], 0));
+        assert!(z.request(1, 0).is_ready());
+        service[8] = 0;
+        assert!(z.reply(&service, 1));
+        assert!(z.receive(2).is_ready());
+        assert!(z.request(1, 2).is_pending());
+        assert!(z.send(vec![1], 3));
+        assert!(z.closed(3 + STEP_MS));
     }
 
     #[test]

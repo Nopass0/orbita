@@ -148,6 +148,15 @@ impl ImportMap {
         true
     }
 
+    /// Normalize a module specifier without doing I/O. Both browser engines
+    /// must pass the resulting address through the document's network policy,
+    /// including MIME, redirect, integrity, credential and CORS checks.
+    pub fn resolve_web(&self, referrer: &Address, name: &str) -> Option<Address> {
+        let url = self.resolve(referrer, name)?;
+        (referrer.same_origin(&url) || orbita_web::CorsOrigin::between(referrer, &url).is_some())
+            .then_some(url)
+    }
+
     pub(super) fn resolve(&self, referrer: &Address, name: &str) -> Option<Address> {
         if self.count == 0 {
             return explicit(referrer, name);

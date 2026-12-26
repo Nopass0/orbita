@@ -62,11 +62,7 @@ fn normalize(
 ) -> Option<Address> {
     let base = Address::parse(field(data, base, size)?)?;
     let name = field(data, name, length)?;
-    let url = imports.resolve(&base, name)?;
-    // Normalization performs no I/O. A foreign module still needs the
-    // embedder's explicit response after its anonymous CORS checks.
-    (base.same_origin(&url) || orbita_web::CorsOrigin::between(&base, &url).is_some())
-        .then_some(url)
+    imports.resolve_web(&base, name)
 }
 
 pub(super) fn resolve(

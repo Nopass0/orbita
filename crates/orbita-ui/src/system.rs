@@ -264,6 +264,8 @@ pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 /// Never log frames. A handler on a worker must not wait on the UI thread.
 /// Dropping the only handle cancels pending work and invalidates the realm.
 pub trait V8Port: Send {
+    /// This version can suspend for document-scoped ES module imports.
+    fn modules(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.

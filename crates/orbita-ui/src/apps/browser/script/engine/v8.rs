@@ -1,10 +1,12 @@
 //! One V8 process per document. Only the browser initiates script execution.
 //! The script never receives a socket or path. Requests for resources still
 //! arrive in the regular, fully validated DOM reply and use the web broker.
+mod modules;
+
 use super::{Batch, Change, Engine, Fault, Mode, Runtime, State};
 use crate::apps::browser::{css, resources::canvas, worker::Work};
-use crate::system::{SystemPort, V8Port, V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
-use alloc::{boxed::Box, format, vec, vec::Vec};
+use crate::system::{SystemPort, V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port};
+use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
 use core::{str, task::Poll};
 use orbita_js::{BUNDLE_BYTES, CanvasFrame, MESSAGE_BYTES, StyleQuery};
 use orbita_web::{Address, URL_LIMIT};
@@ -17,6 +19,9 @@ const URL: u8 = 16;
 const CSS: u8 = 17;
 const ENTROPY: u8 = 18;
 const CANVAS: u8 = 19;
+const RESOLVE: u8 = 20;
+const LOAD: u8 = 21;
+const INLINE_MODULE: u8 = 6;
 const ANSWER: u8 = 128;
 const HEADER: usize = 9;
 const MAX_STEPS: usize = 1024;
@@ -43,7 +48,8 @@ fn frame(sequence: u32, batch: &mut Batch, limit: usize) -> Result<(Vec<u8>, u32
             Mode::Base => URL_LIMIT,
             Mode::Script if step.bundle => BUNDLE_BYTES,
             Mode::Script => MESSAGE_BYTES,
-            Mode::Module | Mode::Value => return Err(Fault::Message),
+            Mode::Module => MESSAGE_BYTES,
+            Mode::Value => return Err(Fault::Message),
         };
         if step.code.len() > limit {
             return Err(Fault::Capacity);
@@ -64,7 +70,11 @@ fn frame(sequence: u32, batch: &mut Batch, limit: usize) -> Result<(Vec<u8>, u32
     data.push(u8::from(batch.queue.len() == count));
     data.extend_from_slice(&(count as u16).to_le_bytes());
     for step in batch.queue.drain(..count) {
-        data.push(step.mode as u8);
+        data.push(if step.inline_module {
+            INLINE_MODULE
+        } else {
+            step.mode as u8
+        });
         data.extend_from_slice(&(step.code.len() as u32).to_le_bytes());
         data.extend_from_slice(step.code.as_bytes());
     }
@@ -157,6 +167,7 @@ pub(super) struct Remote {
     calls: usize,
     random: usize,
     surfaces: Surfaces,
+    modules: modules::Modules,
 }
 
 impl Remote {
@@ -168,6 +179,7 @@ impl Remote {
             calls: 0,
             random: 0,
             surfaces: Surfaces::default(),
+            modules: modules::Modules::default(),
         }
     }
     fn send(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
@@ -179,7 +191,22 @@ impl Remote {
         }
         Ok(())
     }
+    pub(super) fn deliver(&mut self, url: String, text: String) -> Result<(), Fault> {
+        self.modules.deliver(url, text)
+    }
+
     fn submit(&mut self, batch: &mut Batch) -> Result<(), Fault> {
+        if let Some(reply) = self.modules.reply(self.sequence) {
+            return self.send(reply);
+        }
+        if self.sequence == 0 && self.port.modules() {
+            self.modules.imports = core::mem::take(&mut batch.maps).compile();
+            for step in &batch.queue {
+                if matches!(step.mode, Mode::Base) {
+                    self.modules.base(&step.code);
+                }
+            }
+        }
         self.sequence = self.sequence.checked_add(1).ok_or(Fault::Capacity)?;
         let (packet, scripts) = frame(self.sequence, batch, self.port.request_limit())?;
         self.scripts = scripts;
@@ -228,6 +255,7 @@ impl Remote {
         let data = &input.bytes[HEADER..];
         let response = match kind {
             DONE => {
+                self.modules.finish_batch();
                 let errors = word(data, 0).ok_or(Fault::Message)?;
                 if errors > self.scripts {
                     return Err(Fault::Message);
@@ -261,6 +289,8 @@ impl Remote {
             CSS => style(data),
             ENTROPY => input.random,
             CANVAS => self.surfaces.update(data),
+            RESOLVE if self.port.modules() => self.modules.normalize(data),
+            LOAD if self.port.modules() => return Ok(Action::Module(self.modules.request(data)?)),
             _ => return Err(Fault::Message),
         };
         let mut answer = Vec::new();
@@ -276,6 +306,7 @@ impl Remote {
 
 enum Action {
     Waiting,
+    Module(String),
     Complete(Box<Change>),
 }
 pub(in crate::apps::browser::script) struct Incoming {
@@ -312,12 +343,21 @@ mod tests {
     fn large_classic_scripts_require_a_capable_worker_before_dispatch() {
         let mut batch = Batch::default();
         batch.boot();
-        assert_eq!(batch.largest_classic(), 0);
-        batch.script("https://example.org/bundle.js".into(), " ".repeat(3_465_823), false, true, None);
-        assert_eq!(batch.largest_classic(), 3_465_823);
+        assert_eq!(batch.largest_source(), 0);
+        batch.script(
+            "https://example.org/bundle.js".into(),
+            " ".repeat(3_465_823),
+            false,
+            true,
+            None,
+        );
+        assert_eq!(batch.largest_source(), 3_465_823);
         let (_, scripts) = frame(1, &mut batch, 2_621_440).unwrap();
         assert_eq!(scripts, 0);
-        assert!(matches!(frame(2, &mut batch, 2_621_440), Err(Fault::Capacity)));
+        assert!(matches!(
+            frame(2, &mut batch, 2_621_440),
+            Err(Fault::Capacity)
+        ));
         let (data, scripts) = frame(2, &mut batch, V8_REQUEST_LIMIT).unwrap();
         assert_eq!(scripts, 1);
         assert_eq!(data.len(), 3_465_823 + 17);
@@ -353,7 +393,33 @@ mod tests {
             false,
             None,
         );
-        assert!(matches!(frame(4, &mut batch, V8_REQUEST_LIMIT), Err(Fault::Capacity)));
+        assert!(matches!(
+            frame(4, &mut batch, V8_REQUEST_LIMIT),
+            Err(Fault::Capacity)
+        ));
+    }
+
+    #[test]
+    fn inline_and_external_modules_keep_their_distinct_identities() {
+        let mut batch = Batch::default();
+        for external in [true, false] {
+            batch.script(
+                "https://example.test/".into(),
+                "export {}".into(),
+                true,
+                external,
+                None,
+            );
+        }
+        assert_eq!(batch.largest_source(), 9);
+        let (packet, count) = frame(8, &mut batch, V8_REQUEST_LIMIT).unwrap();
+        assert_eq!(count, 2);
+        let mut offset = 12;
+        for kind in [5, 2, 5, INLINE_MODULE] {
+            assert_eq!(packet[offset], kind);
+            offset += 5 + word(&packet, offset + 1).unwrap() as usize;
+        }
+        assert_eq!(offset, packet.len());
     }
 
     #[test]
@@ -447,6 +513,7 @@ impl Engine {
             };
             match remote.handle(input, &mut self.batch) {
                 Ok(Action::Waiting) => State::Waiting(self),
+                Ok(Action::Module(name)) => State::Module(self, name),
                 Ok(Action::Complete(change)) => State::Complete(self, *change),
                 Err(err) => State::Failed(err),
             }

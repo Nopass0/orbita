@@ -9,6 +9,7 @@ const NAME: &str = "v8-engine";
 const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
 type Channel = Arc<Mutex<Exchange>>;
 struct Runtime {
+    modules: bool,
     source_limit: usize,
     package: Option<Arc<Vec<u8>>>,
     bundle: Arc<Vec<u8>>,
@@ -24,20 +25,37 @@ static EXECUTING: AtomicBool = AtomicBool::new(false);
 /// No later file operation or app installation may replace these references.
 pub(crate) fn pin(fs: &MemoryVolume) {
     if let Ok(image) = fs.file_version("/pkg/v8-engine.orbimg") {
-        if image.len() > 128 << 20
-            || !orbita_compat::native::image::read(&image)
-                .is_ok_and(|program| program.platform() == orbita_compat::Platform::Linux)
-        {
+        if image.len() > 128 << 20 {
             return;
         }
+        let Ok(program) = orbita_compat::native::image::read(&image) else {
+            return;
+        };
+        if program.platform() != orbita_compat::Platform::Linux {
+            return;
+        }
+        // Format negotiation only. This immutable, aligned marker changes
+        // neither the process capabilities nor any origin checks.
+        let modules = program.regions().iter().any(|region| {
+            region.rights() == 1
+                && region
+                    .data()
+                    .chunks_exact(16)
+                    .any(|chunk| chunk == b"OBV1:ES-MODULES1")
+        });
+        drop(program);
         let mut pinned = RUNTIME.lock();
         if pinned.is_none() {
             *pinned = Some(Runtime {
+                modules,
                 package: None,
                 bundle: image,
                 source_limit: 4 << 20,
             });
             orbita_platform::log_line("desktop: v8 runtime pinned (direct ORBIMG)");
+            if modules {
+                orbita_platform::log_line("desktop: v8 module protocol enabled");
+            }
         }
         return;
     }
@@ -68,6 +86,7 @@ pub(crate) fn pin(fs: &MemoryVolume) {
                 .is_some_and(|s| s.starts_with(b"orbita-v8-4m\0"));
         let source_limit = if extended { 4 << 20 } else { 2 << 20 };
         *pinned = Some(Runtime {
+            modules: false,
             package: Some(package),
             bundle,
             source_limit,
@@ -78,8 +97,11 @@ pub(crate) fn pin(fs: &MemoryVolume) {
 
 /// A one-document endpoint. Dropping a tab cancels even a worker executing
 /// guest code. A new tab cannot re-use its context or take outstanding data.
-struct Browser(Channel, usize);
+struct Browser(Channel, usize, bool);
 impl V8Port for Browser {
+    fn modules(&self) -> bool {
+        self.2
+    }
     fn request_limit(&self) -> usize {
         self.1
     }
@@ -130,7 +152,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     if !fixture && !cfg!(feature = "v8-browser") {
         return None;
     }
-    let (package, bundle, limit) = {
+    let (package, bundle, limit, modules) = {
         let guard = RUNTIME.lock();
         let pinned = guard.as_ref()?;
         if max_source == 0 || max_source > pinned.source_limit {
@@ -140,6 +162,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
             pinned.package.clone(),
             pinned.bundle.clone(),
             pinned.source_limit + (512 << 10),
+            pinned.modules,
         )
     };
     if !fixture
@@ -190,7 +213,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     )
     .ok()?;
     orbita_platform::log_line("desktop: v8 worker started");
-    Some(Box::new(Browser(channel, limit)))
+    Some(Box::new(Browser(channel, limit, modules)))
 }
 
 pub(super) fn enter(active: bool) {

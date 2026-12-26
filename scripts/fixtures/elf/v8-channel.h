@@ -21,7 +21,8 @@ constexpr size_t kBundle = 4u << 20;
 constexpr size_t kRequest = kBundle + kBody;
 constexpr size_t kHeader = 9;
 enum : Byte { kDone = 0, kBatch = 1, kInvalid = 2, kCapacity = 3,
-              kUrl = 16, kCss = 17, kEntropy = 18, kCanvas = 19, kServiceReply = 128 };
+              kUrl = 16, kCss = 17, kEntropy = 18, kCanvas = 19,
+              kResolve = 20, kLoad = 21, kServiceReply = 128 };
 
 inline U32 number(const Byte *p) {
     return U32(p[0]) | (U32(p[1]) << 8) | (U32(p[2]) << 16) | (U32(p[3]) << 24);
@@ -53,14 +54,17 @@ inline bool transmit(const Bytes &data) {
 }
 
 inline bool receive(Bytes &data, U32 expected, Byte kind) {
-    const auto limit = kind == kServiceReply ? kBody : kRequest;
-    data.resize(limit);
+    // A worker has one thread and only one in-flight request. Avoid
+    // touching the full 4.5 MiB allowance on every nested URL/CSS query.
+    // Copy only the bytes the kernel actually wrote. No pointer into
+    // this scratch area survives a nested callback or a parked read.
+    static Byte scratch[kRequest];
     long n;
     do {
-        n = ::syscall(kRead, data.data(), data.size());
+        n = ::syscall(kRead, scratch, sizeof(scratch));
     } while (n == kReady);
-    if (n < long(kHeader) || n > long(limit)) return false;
-    data.resize(size_t(n));
+    if (n < long(kHeader) || n > long(sizeof(scratch))) return false;
+    data.assign(scratch, scratch + n);
     return !std::memcmp(data.data(), "OBV1", 4)
         && number(data.data() + 4) == expected && data[8] == kind;
 }
