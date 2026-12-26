@@ -233,6 +233,8 @@ def script(suite: str):
         ]
     if suite == "process-local":
         return ["tcc"], [["@offline", "/usr/bin/tcc", "-run", "/tmp/process-local.c"]]
+    if suite == "process-pidfd":
+        return ["dash"], [["@profile", "dash"], ["@offline", "/home/pidfd"]]
     if suite == "memory-pie":
         return ["dash"], [["@profile", "dash"], ["@offline", "/home/protect"]]
     if suite == "memory":
@@ -303,11 +305,13 @@ def script(suite: str):
     ]
 
 
-def private_image():
+def private_image(suite="memory-pie"):
     """Compile only our fixture. Execution belongs to the Orbita guest."""
-    source = ROOT / "scripts/fixtures/elf/protect.c"
+    # The selector is never a user-supplied path, even for direct callers.
+    stem = {"memory-pie": "protect", "process-pidfd": "pidfd"}[suite]
+    source = ROOT / "scripts/fixtures/elf" / f"{stem}.c"
     with tempfile.TemporaryDirectory() as folder:
-        image = Path(folder) / "protect"
+        image = Path(folder) / stem
         subprocess.run(["x86_64-linux-gnu-gcc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
                         "-fPIE", "-pie", "-pthread", "-O2", str(source), "-o", str(image)], check=True)
         data = image.read_bytes()
@@ -323,7 +327,7 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
     # Runtime profile tests deliver exact package bytes. Recompressing XZ
     # and gzip payloads wastes CPU without reducing the test image.
     raw = (suite in SERVO_PAGES or suite in SERVO_SESSIONS or suite in CHROMIUM_PROBES
-           or suite in ("memory-pie", "chromium", "chrome", "dash", "steam-installer", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
+           or suite in ("memory-pie", "process-pidfd", "chromium", "chrome", "dash", "steam-installer", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS))
     with tarfile.open(output, "w:gz", format=tarfile.PAX_FORMAT, compresslevel=0 if raw else 5) as tar:
         def add(name, data):
             info = tarfile.TarInfo(name)
@@ -335,6 +339,8 @@ def archive(suite: str, output: Path, cache: Path, trace: bool):
             add("debug.trace", b"")
         if suite == "memory-pie":
             add("home/protect", private_image())
+        elif suite == "process-pidfd":
+            add("home/pidfd", private_image(suite))
         if suite in ("servo-page", "servo-live"):
             for name in ("servo.html", "servo.css", "servo.js"):
                 add("home/" + name, (SERVO_FIXTURE / name).read_bytes())
@@ -567,7 +573,7 @@ int main(void) {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("suite", choices=("base", "process", "process-local", "memory", "memory-pie", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "chrome", "dash", "steam-installer", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
+    parser.add_argument("suite", choices=("base", "process", "process-local", "process-pidfd", "memory", "memory-pie", "node", "bun", "online", "tcp", "tcp-parallel", "compiler", "compiler-offline", "bootstrap", "node-online", "bun-online", "chromium", "chrome", "dash", "steam-installer", *TELEGRAM_PROBES, "servo", "servo-media", "zed", "zed-spec", "gcc", "python3", "rustc", "cargo", "node-configure", "node-base", "node-build", "sdk-native", *COMPONENTS, *SERVO_PAGES, *SERVO_SESSIONS, *CHROMIUM_PROBES))
     parser.add_argument("output", type=Path)
     parser.add_argument("--cache", type=Path, default=ROOT / "target/elf-downloads")
     parser.add_argument("--trace", action="store_true")

@@ -52,6 +52,22 @@ class PortableFixture(unittest.TestCase):
             with self.assertRaises(ValueError):
                 runner["verify"](suite, bad)
 
+    def test_guest_pidfd_requires_single_ordered_offline_result(self):
+        suite = "process-pidfd"
+        self.assertEqual(fixture["script"](suite), (["dash"], [
+            ["@profile", "dash"], ["@offline", "/home/pidfd"]]))
+        runner = runpy.run_path(str(Path(__file__).with_name("qemu-elf.py")))
+        self.assertEqual(runner["network_devices"](suite), ["-nic", "none"])
+        marks = runner["REQUIRED"][suite]
+        prefix = ["UEFI entry reached", "ring3: fault-kill ok=true",
+                  "elf: x86_64 syscall FS SSE OK ticks=1"]
+        suffix = ["autorun3 elf-probe exit=0 ring3"]
+        runner["verify"](suite, "\n".join(prefix + marks + suffix))
+        for bad in (marks[:2] + marks[3:], marks[::-1], marks + [marks[2]],
+                    marks + ["[app] elf: starting @offline\t/other"]):
+            with self.assertRaises(ValueError):
+                runner["verify"](suite, "\n".join(prefix + bad + suffix))
+
     def test_private_image_requires_guest_reuse_and_isolation(self):
         suite = "memory-pie"
         self.assertEqual(fixture["script"](suite), (["dash"], [

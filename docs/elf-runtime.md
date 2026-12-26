@@ -502,6 +502,17 @@ cargo run --release --locked -p orbita-build -- pack-all --elf-smoke target/base
 python scripts/qemu-elf.py base target/x86_64-orbita-uefi/release/orbita-kernel.efi target/orbita-elf-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd target/qemu-firmware/edk2-vars.fd
 ```
 
+Для проверки запуска дочернего процесса замените `base` во всех командах
+на `process-pidfd`. На хосте нужен `x86_64-linux-gnu-gcc`. Скрипт собирает
+только [небольшой исходник](../scripts/fixtures/elf/pidfd.c). В госте без
+сетевой карты используется профиль `dash` с glibc. Проверка начинает с
+`waitid` на заведомо неверном номере, создаёт процесс с `CLONE_PIDFD` и
+наблюдает его через `poll` и `epoll`. Код завершения 37 читается с
+`WNOWAIT`, затем забирается через второй дескриптор. Повторная попытка
+должна вернуть `ECHILD`. Доказательство успеха содержит строку
+`pidfd exit 37 observed twice and reaped once` и успешные завершения
+`@offline` и `elf-probe` в одном запуске.
+
 Замените `base` во всех командах на `node`, `tcp`, `bun`, `compiler`,
 `process`, `online`, `node-online`, `bun-online`, `bootstrap`, `servo`, `chromium`, `chrome`,
 `dash`, `steam-installer`, `telegram-link`, `telegram-quit`, `gcc`, `rustc`,

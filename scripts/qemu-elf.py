@@ -72,6 +72,10 @@ REQUIRED = {
                "[app] shared mmap writeback verified", "[app] fallocate reserve and zero extension verified",
                "[app] shared mmap remap after exec verified", "[app] memfd shared bytes and seals verified",
                "[app] elf: @offline exit=0"],
+    "process-pidfd": ["[app] elf: @profile exit=0",
+                      "[app] elf: starting @offline\t/home/pidfd",
+                      "[app] pidfd exit 37 observed twice and reaped once",
+                      "[app] elf: @offline exit=0"],
     "process-local": ["[app] truncate and zero regrowth ok", "[app] Unix listener accepted child 42",
                       "[app] SIGCHLD and waitpid status 7", "[app] PI futex ownership transferred",
                       "[app] elf: @offline exit=0"],
@@ -176,6 +180,12 @@ def verify(suite, log):
             raise ValueError("missing guest evidence: " + marker)
     if "elf: x86_64 syscall FS SSE OK ticks=0" in log:
         raise ValueError("the probe did not exercise timer preemption")
+    if suite == "process-pidfd":
+        lines = log.splitlines()
+        markers = REQUIRED[suite]
+        if ([line for line in lines if line in markers] != markers
+                or [line for line in lines if line.startswith("[app] elf: starting @offline")] != [markers[1]]):
+            raise ValueError("inconsistent pidfd probe sequence")
     if suite in TELEGRAM_PROBES:
         profile, start, end = REQUIRED[suite]
         lines = log.splitlines()
@@ -271,7 +281,7 @@ def echo_server():
 
 
 def network_devices(suite):
-    if suite in TELEGRAM_PROBES:
+    if suite in TELEGRAM_PROBES or suite == "process-pidfd":
         return ["-nic", "none"]
     return ["-netdev", "user,id=net", "-device", "e1000,netdev=net"]
 
