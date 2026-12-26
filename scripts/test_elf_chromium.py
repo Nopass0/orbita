@@ -23,8 +23,10 @@ class ChromiumDiagnostic(unittest.TestCase):
         ids = {row[0] for row in fixture["catalog"](["chromium"])}
         self.assertTrue({"chromium", "deb-fonts-dejavu-core"} <= ids)
         with tempfile.TemporaryDirectory() as tmp:
-            for suite in ("chromium-dom", "chromium-frame", "chromium-http"):
-                self.assertEqual(fixture["script"](suite), (["chromium"], [["@" + suite]]))
+            for suite in ("chromium-dom", "chromium-frame", "chromium-http",
+                          "chrome-dom", "chrome-frame", "chrome-http"):
+                profile = suite.split("-")[0]
+                self.assertEqual(fixture["script"](suite), ([profile], [["@" + suite]]))
                 self.assertIn(suite, runner["REQUIRED"])
                 output = Path(tmp) / f"{suite}.tgz"
                 with patch.dict(fixture["archive"].__globals__, catalog=lambda _: []):
@@ -94,9 +96,49 @@ class ChromiumDiagnostic(unittest.TestCase):
         log = "\n".join(rows)
         with self.assertRaisesRegex(ValueError, "title pixels"):
             chrome["verify"](log, runner["graphics"])
+        with self.assertRaisesRegex(ValueError, "title pixels"):
+            chrome["verify"](log.replace("chromium", "chrome"), runner["graphics"], "chrome")
+        with self.assertRaisesRegex(ValueError, "single guest frame"):
+            chrome["verify"](log, runner["graphics"], "chrome")
+        with self.assertRaisesRegex(ValueError, "unexpected browser profile"):
+            chrome["verify"](log, runner["graphics"], "servo")
         for invalid in ("", log.replace("chromium", "servo"), log + "\n" + log, log[:-2]):
             with self.assertRaises(ValueError):
                 chrome["verify"](invalid, runner["graphics"])
+
+    def test_chrome_sandbox_failure_cannot_pass_with_stale_dom_markers(self):
+        failure = ("UEFI entry reached\nring3: fault-kill ok=true\n"
+                   "elf: x86_64 syscall FS SSE OK ticks=1\nautorun3 elf-probe exit=0 ring3\n"
+                   "[app] FATAL:sandbox/linux/suid/client/setuid_sandbox_host.cc:172\n")
+        for suite in ("chrome-dom", "chrome-frame", "chrome-http"):
+            log = failure + "\n".join(runner["REQUIRED"][suite])
+            with self.assertRaisesRegex(ValueError, "Linux sandbox"):
+                runner["verify"](suite, log)
+
+    def test_guest_costs_must_match_the_profile_dependency_set(self):
+        catalog = fixture["catalog"]
+        pins = list(catalog(["chrome"]))
+        length = sum(p[1] for p in pins)
+        packages = (f"[app] elf: packages count={len(pins)} bytes={length} verify_us=300 "
+                    "unpack_us=80 prepare_us=0 slowest=chrome slowest_us=73\r\n")
+        engine = "[app] elf: browser engine=chrome run_us=1578\r\n"
+        good = packages + "other log line\n" + engine
+        self.assertIsNone(chrome["timings"]("", "chrome", catalog))
+        version = chrome["timings"](packages, "chrome", catalog, packages_only=True)
+        self.assertEqual(version["slowest_us"], 73)
+        self.assertNotIn("run_us", version)
+        for bad in (good, packages + packages, packages.replace(str(length), "1")):
+            with self.assertRaises(ValueError):
+                chrome["timings"](bad, "chrome", catalog, packages_only=True)
+        costs = chrome["timings"](good, "chrome", catalog)
+        self.assertEqual((costs["slowest"], costs["slowest_us"], costs["run_us"]), ("chrome", 73, 1578))
+        for bad in (engine, packages, packages + good, good + engine,
+                    good.replace(str(length), "1"), good.replace("slowest_us=73", "slowest_us=81"),
+                    good.replace("slowest=chrome", "slowest=servo"),
+                    good.replace("engine=chrome", "engine=chromium"),
+                    good.replace("verify_us=300", "verify_us=-1")):
+            with self.assertRaises(ValueError):
+                chrome["timings"](bad, "chrome", catalog)
 
     def test_dynamic_values_must_come_from_the_dom(self):
         log = ("UEFI entry reached\nring3: fault-kill ok=true\n"
@@ -105,3 +147,8 @@ class ChromiumDiagnostic(unittest.TestCase):
         source = chrome["SOURCE"].read_text(encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "missing guest evidence"):
             runner["verify"]("chromium-dom", log + source)
+        valid = log + '<body class="live"><output>42</output><em class="moon">'
+        runner["verify"]("chromium-dom", valid)
+        with self.assertRaisesRegex(ValueError, "missing guest evidence"):
+            runner["verify"]("chrome-dom", valid)
+        runner["verify"]("chrome-dom", valid.replace("chromium", "chrome"))

@@ -19,11 +19,14 @@ graphics = runpy.run_path(str(Path(__file__).with_name("elf_graphics.py")))
 chromium = runpy.run_path(str(Path(__file__).with_name("elf_chromium.py")))
 SERVO_PAGES = ("servo-page", "servo-http")
 SERVO_SESSIONS = ("servo-live", "servo-navigation", "servo-https", "servo-webm")
+CHROME_PROFILES = ("chromium", "chrome")
+CHROME_FRAMES = {f"{name}-{kind}": name
+                 for name in CHROME_PROFILES for kind in ("frame", "http")}
 REQUIRED = {
-    "chromium-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
-                     "[app] elf: @chromium-dom exit=0"],
-    **{suite: ["[app] elf: chromium PNG ", f"[app] elf: @{suite} exit=0"]
-       for suite in ("chromium-frame", "chromium-http")},
+    **{f"{name}-dom": ["<output>42</output>", '<body class="live">', 'class="moon"',
+                       f"[app] elf: @{name}-dom exit=0"] for name in CHROME_PROFILES},
+    **{suite: [f"[app] elf: {name} PNG ", f"[app] elf: @{suite} exit=0"]
+       for suite, name in CHROME_FRAMES.items()},
     **{suite: ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
                "[app] elf: @servo-page exit=0"] for suite in SERVO_PAGES},
     "servo-live": ["[app] elf: @profile exit=0", "[app] Orbita Servo JS 42",
@@ -144,6 +147,9 @@ def finished(log):
 def verify(suite, log):
     if log.count("UEFI entry reached") != 1 or has_panic(log):
         raise ValueError("expected exactly one boot without a panic")
+    if (suite in ("chrome-dom", "chrome-frame", "chrome-http")
+            and "FATAL:sandbox/linux/suid/client/setuid_sandbox_host.cc:" in log):
+        raise ValueError("Chrome rejected the available Linux sandbox. See serial.log.")
     for marker in ["ring3: fault-kill ok=true", "elf: x86_64 syscall FS SSE OK ticks=",
                    "autorun3 elf-probe exit=0 ring3", *REQUIRED[suite]]:
         if marker not in log:
@@ -162,8 +168,8 @@ def verify(suite, log):
     if suite in ("memory", "memory-pie") and not re.search(
             r"(?m)^\[app\] mprotect transitions 2500 elapsed_us [1-9][0-9]{0,15}\r?$", log):
         raise ValueError("invalid guest memory timing")
-    if suite in ("chromium-frame", "chromium-http"):
-        return chromium["verify"](log, graphics)
+    if suite in CHROME_FRAMES:
+        return chromium["verify"](log, graphics, CHROME_FRAMES[suite])
     if suite in SERVO_PAGES or suite in SERVO_SESSIONS:
         return graphics["verify"](log, live=suite in SERVO_SESSIONS,
                                   public=suite == "servo-https", media=suite == "servo-webm")
@@ -260,7 +266,7 @@ def boot(args):
         peer = parallel_server()
     if args.suite in ("servo-http", "servo-navigation"):
         peer = graphics["serve"](navigation=args.suite == "servo-navigation")
-    if args.suite == "chromium-http":
+    if args.suite in ("chromium-http", "chrome-http"):
         peer = chromium["serve"]()
     priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
     with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -270,7 +276,7 @@ def boot(args):
             log = helper["wait_for"](serial, args.timeout, finished, args.suite)
             png = verify(args.suite, log)
             if png is not None:
-                filename = "chromium.png" if args.suite.startswith("chromium-") else "servo.png"
+                filename = CHROME_FRAMES.get(args.suite, "servo") + ".png"
                 (out / filename).write_bytes(png)
         finally:
             if proc.poll() is None:
@@ -278,6 +284,12 @@ def boot(args):
     report = dict(suite=args.suite, elapsed_s=round(time.monotonic() - start, 3),
                   accelerator=args.accel, cpus=args.cpus, memory_mib=args.memory,
                   checks=REQUIRED[args.suite])
+    if args.suite in CHROME_FRAMES or args.suite in ("chrome-dom", "chromium-dom", "chrome", "chromium"):
+        catalog = runpy.run_path(str(Path(__file__).with_name("elf-fixture.py")))["catalog"]
+        costs = chromium["timings"](log, args.suite.split("-")[0], catalog,
+                                    packages_only=args.suite in ("chrome", "chromium"))
+        if costs is not None:
+            report["guest_timings"] = costs
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(json.dumps(report))
 

@@ -305,7 +305,7 @@ pub fn smoke() -> Result<(), String> {
         {
             graphics::navigation_probe(&fs, fs_trace, args[0] == "@servo-https")?;
             0
-        } else if args[0].starts_with("@chromium-") {
+        } else if args[0].starts_with("@chromium-") || args[0].starts_with("@chrome-") {
             graphics::chromium_probe(&mut fs, &args, fs_trace)?;
             0
         } else if args[0] == "@offline" && args.len() > 1 {

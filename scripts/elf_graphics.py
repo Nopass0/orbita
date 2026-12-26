@@ -115,7 +115,7 @@ def pixels(blob: bytes, *, expected=SIZE):
 
 def read_frame(log: str, engine: str, *, live=False) -> bytes:
     """Reassemble exactly one length- and SHA-checked guest result."""
-    if engine not in ("servo", "chromium"):
+    if engine not in ("servo", "chromium", "chrome"):
         raise ValueError("unknown rendering engine")
     prefix = r"^\[app\] elf: " + engine + " "
     headers = re.findall(prefix + r"(PNG|base64) (\d+) ([\da-f]{64})\r?$", log, re.M)

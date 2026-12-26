@@ -29,7 +29,9 @@ CHROME_DEB = re.compile(
     r"/linux/chrome/deb/pool/main/g/google-chrome-stable/"
     r"google-chrome-stable_[0-9]+(?:\.[0-9]+){3}-[0-9]+_amd64\.deb"
 )
-CHROMIUM_PROBES = ("chromium-dom", "chromium-frame", "chromium-http")
+CHROMIUM_PROBES = {f"{profile}-{kind}": profile
+                   for profile in ("chromium", "chrome")
+                   for kind in ("dom", "frame", "http")}
 
 
 def catalog(profiles):
@@ -91,7 +93,7 @@ COMPONENTS = {
 
 def script(suite: str):
     if suite in CHROMIUM_PROBES:
-        return ["chromium"], [["@" + suite]]
+        return [CHROMIUM_PROBES[suite]], [["@" + suite]]
     if suite == "sdk-native":
         profiles = ["gcc", "rustc"]
         return profiles, [["@profile", *profiles], ["@sdk-native"]]

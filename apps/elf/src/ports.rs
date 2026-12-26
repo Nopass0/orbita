@@ -435,21 +435,46 @@ fn dependency_union(profiles: &[&str]) -> Result<Vec<Artifact>, String> {
 }
 
 pub(super) fn load_profiles(tree: &mut Store, profiles: &[&str], fixture: bool) -> Result<(), String> {
-    for p in dependency_union(profiles)? {
+    use std::time::{Duration, Instant};
+
+    let mut verify = Duration::ZERO;
+    let mut unpack = Duration::ZERO;
+    let mut slowest = (Duration::ZERO, "");
+    let mut bytes = 0;
+    let pins = dependency_union(profiles)?;
+    let count = pins.len();
+    for p in pins {
         if fixture {
+            let start = Instant::now();
             let key = format!("/archives/{}", p.id);
             let data = tree.files.remove(&key).ok_or_else(|| format!("missing {key}"))?;
             if data.len() as u64 != p.bytes || format!("{:x}", Sha256::digest(data.as_slice())) != p.sha {
                 return Err(format!("{}: fixture checksum mismatch", p.id));
             }
+            verify += start.elapsed();
+            bytes += p.bytes;
+            let start = Instant::now();
             p.unpack(tree, data.as_slice())?;
+            let elapsed = start.elapsed();
+            unpack += elapsed;
+            if slowest.1.is_empty() || elapsed > slowest.0 {
+                slowest = (elapsed, p.id);
+            }
         } else {
             let file = p.validate(&p.file()).map_err(|e| format!("{}: {e}, install required profiles first", p.id))?;
             p.unpack(tree, file)?;
         }
     }
+    let start = fixture.then(Instant::now);
     for &profile in profiles {
         finish_root(tree, profile)?;
+    }
+    if let Some(start) = start.filter(|_| count > 0) {
+        println!(
+            "elf: packages count={count} bytes={bytes} verify_us={} unpack_us={} prepare_us={} slowest={} slowest_us={}",
+            verify.as_micros(), unpack.as_micros(), start.elapsed().as_micros(),
+            slowest.1, slowest.0.as_micros(),
+        );
     }
     Ok(())
 }
@@ -457,14 +482,17 @@ pub(super) fn load_profiles(tree: &mut Store, profiles: &[&str], fixture: bool) 
 /// Create a fresh test root containing only the original checked package
 /// inputs. Never pass the boot archive's home, settings or commands to
 /// the fixed Chromium diagnostic.
-pub(super) fn chromium_fixture(source: &mut Store) -> Result<Store, String> {
+pub(super) fn chromium_fixture(source: &mut Store, profile: &str) -> Result<Store, String> {
+    if !matches!(profile, "chromium" | "chrome") {
+        return Err("unsupported browser profile".into());
+    }
     let mut root = Store::new();
-    for item in packages("chromium") {
+    for item in packages(profile) {
         let key = format!("/archives/{}", item.id);
         let data = source.files.remove(&key).ok_or_else(|| format!("missing {key}"))?;
         root.files.insert(key, data);
     }
-    load_profiles(&mut root, &["chromium"], true)?;
+    load_profiles(&mut root, &[profile], true)?;
     Ok(root)
 }
 
