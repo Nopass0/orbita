@@ -132,14 +132,7 @@ struct Member<'a> {
 }
 
 fn builtin(owner: &str, name: &str, ty: &str) -> Option<Field> {
-    // No Android platform is installed. Zero never claims a supported
-    // Android API level, and no hardware or host identifier is exposed.
-    match (owner, name, ty) {
-        ("Landroid/os/Build$VERSION;", "SDK_INT", "I") => Some(Field::Static(0)),
-        ("Landroid/os/Build$VERSION;", "RELEASE", STRING) => Some(Field::Label("Orbita")),
-        ("Landroid/os/Build;", "SERIAL" | "UNKNOWN", STRING) => Some(Field::Label("unknown")),
-        _ => catalog::field(owner, name, ty),
-    }
+    crate::device::field(owner, name, ty).or_else(|| catalog::field(owner, name, ty))
 }
 
 fn resource_class(name: &str, root: &str) -> bool {

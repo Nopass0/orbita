@@ -16,8 +16,8 @@
 
 Программа через `AndroidInfo` запрашивает Android Build. Профиль
 [интерпретатора](apk.md#границы-совместимости) передаёт `unknown` вместо
-серийного номера, `Orbita` как имя среды и `0` как признак отсутствия
-реального Android API. Так гостевой DEX выбирает ветвь для старых систем.
+серийного номера, `Orbita 0.1.0` как имя и версию среды и `0` вместо
+неподтверждённого уровня Android API. Так гостевой DEX выбирает ветвь для старых систем.
 Эти значения не содержат данных устройства или учётной записи владельца.
 Поддержка конкретных методов проверяется отдельно по разрешённым
 [сигнатурам](../crates/orbita-apk/src/dex/mod.rs). Значение `targetSdkVersion`
@@ -64,6 +64,41 @@ v1 и v2, один подписант и совпадение отпечатка
 [гостевой установщик](apk-signatures.md) самостоятельно проверяет v2
 и показывает тот же отпечаток сертификата. Даже известная подпись
 файла не делает произвольный DEX доверенным.
+
+## Идентификация устройства
+
+В исходном Hello World Self-Aware есть только три обращения к Build.
+Строка «i'm unknown» формируется из `Build.SERIAL`. Она не говорит
+о том, удалось ли определить модель устройства. Вместо серийного номера
+Orbita всегда возвращает `unknown`. В `Build.VERSION.SDK_INT` остаётся
+ноль. Совместимость с Android зависит от конкретных методов.
+
+В сборке 69u [профиль устройства](../crates/orbita-apk/src/device.rs)
+задаётся при открытии карточки пакета. Проверить его можно через
+[Profile.apk](../crates/orbita-apk/tests/profile/Profile.apk), собранный
+из [короткой Activity](../crates/orbita-apk/tests/profile/ProfileActivity.java).
+Приложение читает восемь полей и выводит их в порядке таблицы.
+
+| Поле | Телефон | Рабочий стол |
+| --- | --- | --- |
+| `MODEL` | Orbita Phone | Orbita Desktop |
+| `MANUFACTURER` | Orbita | Orbita |
+| `BRAND` | Orbita | Orbita |
+| `DEVICE` | `orbita_phone` | `orbita_desktop` |
+| `PRODUCT` | `orbita_os_phone` | `orbita_os_desktop` |
+| `VERSION.RELEASE` | Orbita 0.1.0 | Orbita 0.1.0 |
+| `VERSION.SDK_INT` | 0 | 0 |
+| `SERIAL` | unknown | unknown |
+
+Это общие имена профилей интерфейса. Модель хоста, серийный номер,
+сетевые адреса и пользовательские данные не выдаются. Версия берётся
+из общего номера версии рабочей области Rust.
+
+```sh
+python3 -B scripts/build-android-example.py --profile --tools /path/to/tools --out /tmp/Profile.apk
+cargo test --locked -p orbita-apk --features storage -- device::tests
+cargo test --locked -p orbita-ui --lib -- android_profile_reports
+```
 
 ## Что показали телефоны
 

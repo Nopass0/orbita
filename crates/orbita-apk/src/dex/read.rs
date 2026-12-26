@@ -193,6 +193,7 @@ impl Program {
             links.declare(unit, syms)?;
         }
         let mut out = Self {
+            device: Default::default(),
             arrays: Vec::new(),
             entry: usize::MAX,
             screens: BTreeMap::new(),

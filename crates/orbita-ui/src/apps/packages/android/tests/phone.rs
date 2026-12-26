@@ -603,3 +603,37 @@ fn android_interactive_share_rechecks_after_a_package_change() {
     assert!(matches!(d.page(), Page::Failed(Error::Changed)));
     assert_eq!(d.0.ui.clipboard.text(), "private");
 }
+
+#[test]
+fn android_profile_reports_the_selected_shell_without_real_device_ids() {
+    let src = "/home/user/profile.apk";
+    let apk = include_bytes!("../../../../../../orbita-apk/tests/profile/Profile.apk");
+    let mut phone = Guest::open(src, apk);
+    for _ in 0..2 {
+        phone.tap(340., 944.);
+        phone.settle();
+    }
+    let title = &phone.views()[0].text;
+    assert!(title.starts_with("Orbita Phone\nOrbita\nOrbita\norbita_phone\norbita_os_phone\n"));
+    assert!(title.ends_with("\n0\nunknown"));
+
+    let mut desktop = setup();
+    desktop.sys.write_file(src, apk).unwrap();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut desktop, &mut requests);
+    let mut app = Android::default();
+    assert!(app.route(src, cx.sys));
+    app.poll(&mut cx);
+    for _ in 0..2 {
+        cx.ui.now += 1.;
+        app.event(&mut cx, Event::Confirm);
+    }
+    let Page::Running { activity, .. } = &app.page else {
+        panic!()
+    };
+    let title = &activity.views()[0].text;
+    assert!(
+        title.starts_with("Orbita Desktop\nOrbita\nOrbita\norbita_desktop\norbita_os_desktop\n")
+    );
+    assert!(title.ends_with("\n0\nunknown"));
+}

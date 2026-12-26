@@ -9,7 +9,9 @@
 extern crate alloc;
 
 mod activity;
+mod device;
 mod dex;
+pub use device::DeviceProfile;
 mod headers;
 mod manifest;
 mod resources;

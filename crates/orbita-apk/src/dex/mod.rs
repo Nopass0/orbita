@@ -153,6 +153,7 @@ pub(super) enum Field {
     ArchiveUri,
     Static(i32),
     StaticBoolean(bool),
+    Device(crate::device::Property),
     Label(&'static str),
     Literal(u16),
     Strings(Option<u8>),
@@ -267,6 +268,7 @@ pub(super) enum Op {
     Const(u8, i32),
     Label(u8, u16),
     Platform(u8, &'static str),
+    Device(u8, crate::device::Property),
     NewAdapter(u8),
     NewIntent(u8),
     NewClient(u8),
@@ -376,6 +378,7 @@ pub(super) struct Listener {
 }
 
 pub(super) struct Program {
+    pub device: crate::DeviceProfile,
     pub listeners: alloc::collections::BTreeMap<usize, Listener>,
     pub strings: Vec<String>,
     pub package_name: String,

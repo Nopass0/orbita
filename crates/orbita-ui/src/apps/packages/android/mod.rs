@@ -381,7 +381,12 @@ impl Android {
                     .locale
                     .active_tag()
                     .unwrap_or(cx.settings.language.key());
-                let package = package.with_language(tag);
+                let profile = if cx.ui.touch {
+                    orbita_apk::DeviceProfile::Phone
+                } else {
+                    orbita_apk::DeviceProfile::Desktop
+                };
+                let package = package.with_language(tag).with_device_profile(profile);
                 let installed =
                     installed_path(&package.info().id).as_deref() == Some(job.path.as_str());
                 let in_library = job

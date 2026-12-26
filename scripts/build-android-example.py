@@ -37,6 +37,7 @@ EXAMPLES = {
     "preview": ("Preview", "PreviewActivity"),
     "catalog": ("Catalog", "CatalogActivity"),
     "pin": ("Pin", "PinActivity"),
+    "profile": ("Profile", "ProfileActivity"),
     "relay": ("Relay", "NoteActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
@@ -191,6 +192,8 @@ if __name__ == "__main__":
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
     samples.add_argument("--relay", action="store_const", dest="example", const="relay",
                          help="compile the interactive SEND receiver and weighted buttons")
+    samples.add_argument("--profile", action="store_const", dest="example", const="profile",
+                         help="compile an Android Build identity probe")
     samples.add_argument("--pin", action="store_const", dest="example", const="pin",
                          help="compile anonymous and D8 desugared OnClickListener examples")
     samples.add_argument("--archive", action="store_const", dest="example", const="archive",

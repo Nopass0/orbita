@@ -1092,6 +1092,7 @@ impl State {
                 Op::Result(a) => frame.put(a, previous.ok_or(Bad)?),
                 Op::Const(a, n) => frame.put(a, Value::Int(n)),
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
+                Op::Device(a, property) => frame.put(a, Value::Platform(property.read(p.device))),
                 Op::Platform(a, s) => frame.put(a, Value::Platform(s)),
                 Op::PackageCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::PackageInfo(_)) {
