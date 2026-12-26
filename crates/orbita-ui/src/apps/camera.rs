@@ -17,14 +17,14 @@ use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::task::Poll;
 use orbita_mobile::camera::Capture;
 
-struct Work {
+pub(super) struct Work {
     task: Task,
     ticket: Option<Box<dyn ThumbnailTicket<Output>>>,
     at: Option<f64>,
 }
 
 impl Work {
-    fn new(task: Task) -> Self {
+    pub(super) fn new(task: Task) -> Self {
         Self {
             task,
             ticket: None,
@@ -32,7 +32,7 @@ impl Work {
         }
     }
 
-    fn pump(&mut self, sys: &mut dyn SystemPort, now: f64) -> Poll<Option<Output>> {
+    pub(super) fn pump(&mut self, sys: &mut dyn SystemPort, now: f64) -> Poll<Option<Output>> {
         if self.at == Some(now) {
             return Poll::Pending;
         }

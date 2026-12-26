@@ -79,6 +79,7 @@ fn mime_type(path: &str) -> Option<&'static str> {
 impl Packages {
     /// Revoke an outstanding consent dialog before hiding the user session.
     pub(crate) fn revoke_drop(&mut self) {
+        self.android.revoke_camera();
         let offer = self.android.offer.take();
         let link = self.android.link.take();
         if offer.is_some() || link.is_some() {

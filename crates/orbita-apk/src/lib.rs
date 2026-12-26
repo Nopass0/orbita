@@ -19,7 +19,8 @@ pub mod storage;
 mod xml;
 
 pub use activity::{
-    Activity, MAX_DROP_BYTES, Preferences, TextInput, Toast, View, WebRequest, Widget,
+    Activity, CameraRequest, CameraThumbnail, MAX_DROP_BYTES, Preferences, TextInput, Toast, View,
+    WebRequest, Widget,
 };
 pub use headers::Diagnostic;
 pub use signature::Signature;
@@ -399,6 +400,10 @@ impl Info {
         }
         let mut program = dex::Program::parse(&files, class, &self.activities)?;
         program.package_name.clone_from(&self.id);
+        program.camera_declared = self
+            .permissions
+            .iter()
+            .any(|p| p == "android.permission.CAMERA");
         if program.web_load
             && !self
                 .permissions

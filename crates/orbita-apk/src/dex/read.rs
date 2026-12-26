@@ -189,6 +189,7 @@ impl Program {
             xml_clicks: BTreeMap::new(),
             persistent: false,
             web_load: false,
+            camera_declared: false,
             web_alert: None,
             package_name: String::new(),
             strings: Vec::new(),
@@ -428,9 +429,26 @@ impl<'a> Tables<'a> {
             {
                 return Err(Error::Version);
             }
+            // Android dispatches these methods. In particular, an invoke
+            // must never be able to fabricate a user-granted result.
+            let camera_callback = handler.is_some()
+                && matches!(
+                    (name, proto.descriptor.as_str()),
+                    ("onRequestPermissionsResult", camera::PERMISSIONS)
+                        | ("onActivityResult", web::RESULT)
+                );
+            if camera_callback && !matches!(body.access & 7, 1 | 4) {
+                return Err(Error::Framework);
+            }
             let special = handler.and_then(|h| match (name, proto.descriptor.as_str()) {
                 ("<init>", "()V") => Some(&mut h.init),
                 ("onCreate", BUNDLE) => Some(&mut h.create),
+                ("onRequestPermissionsResult", camera::PERMISSIONS) => {
+                    Some(&mut h.permission_result)
+                }
+                ("onActivityResult", web::RESULT) if client.is_none() => {
+                    Some(&mut h.capture_result)
+                }
                 _ if list_handler => Some(&mut h.list_click),
                 ("onItemClick", ITEM_HANDLER) if h.has_item => Some(&mut h.item_click),
                 ("onItemSelected", ITEM_HANDLER) if h.has_selected => Some(&mut h.selected),
@@ -463,6 +481,7 @@ impl<'a> Tables<'a> {
                 // Platform callbacks are dispatched only by trusted events.
                 // A DEX invoke cannot manufacture a result or file grant.
                 call: if static_literals
+                    || camera_callback
                     || [chrome.alert, chrome.chooser, activity_result].contains(&Some(i))
                 {
                     Call::Initializer

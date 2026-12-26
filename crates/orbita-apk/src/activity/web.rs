@@ -22,7 +22,7 @@ pub(super) struct WebState {
     allocated: bool,
     initialized: bool,
     attached: bool,
-    confirming: Option<bool>,
+    pub(super) confirming: Option<bool>,
     pub(super) request: WebRequest,
 }
 

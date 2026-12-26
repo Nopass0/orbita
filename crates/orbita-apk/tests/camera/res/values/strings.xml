@@ -1,0 +1,9 @@
+<resources>
+    <string name="title">Postcard</string>
+    <string name="intro">Take a picture</string>
+    <string name="take">Open camera</string>
+    <string name="denied">Camera access denied</string>
+    <string name="cancel">Shot cancelled</string>
+    <string name="size">Photo · %1$d × %2$d</string>
+    <string name="photo">Your picture</string>
+</resources>

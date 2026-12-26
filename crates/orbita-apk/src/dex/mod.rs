@@ -1,5 +1,7 @@
 //! Strict, finite DEX subset. All input offsets are turned into owned
 //! instructions, local method IDs or known framework calls before launch.
+mod camera;
+pub(crate) use camera::CameraOp;
 mod code;
 mod drops;
 pub(crate) use drops::DropOp;
@@ -92,6 +94,7 @@ pub(super) enum Node {
     Spinner,
     Grid,
     Web,
+    Image,
 }
 impl Node {
     pub(super) fn container(self) -> bool {
@@ -131,6 +134,7 @@ impl Node {
             SPINNER => Ok(Self::Spinner),
             GRID => Ok(Self::Grid),
             web::WEB => Ok(Self::Web),
+            camera::IMAGE => Ok(Self::Image),
             LIST_VIEW => Ok(Self::List),
             _ => Err(Error::Framework),
         }
@@ -155,6 +159,7 @@ pub(super) enum Field {
 pub(super) enum Call {
     Local(usize),
     Web(WebCall),
+    Camera(CameraOp),
     Initializer,
     Preferences(Access),
     Navigate(Navigation),
@@ -256,6 +261,9 @@ pub(super) enum Op {
     NewArray(u8, u8),
     PutObject(u8, u8, u8),
     ClipboardCast(u8),
+    BitmapCast(u8),
+    ArrayLength(u8, u8),
+    GetInt(u8, u8, u8),
     New(u8, Node),
     Cast(u8, Option<Node>),
     Neg(u8, u8),
@@ -344,6 +352,7 @@ pub(super) struct Program {
     pub arrays: Vec<Vec<u16>>,
     pub persistent: bool,
     pub web_load: bool,
+    pub camera_declared: bool,
     pub web_alert: Option<usize>,
 }
 
@@ -363,6 +372,8 @@ pub(super) struct Screen {
     pub selected: Option<usize>,
     pub item_click: Option<usize>,
     pub list_activity: bool,
+    pub permission_result: Option<usize>,
+    pub capture_result: Option<usize>,
 }
 
 struct Ref {
@@ -387,6 +398,9 @@ struct Target {
 impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
+        if let Some(target) = camera::resolve(owner, own, name, p) {
+            return Ok(target);
+        }
         if let Some(target) = web::resolve(owner, name, p) {
             return Ok(target);
         }
@@ -533,6 +547,9 @@ impl Target {
                 "<init>",
                 "(Landroid/content/Context;)V",
             ) => (Construct(Node::from_class(owner)?), false),
+            (camera::IMAGE, "<init>", "(Landroid/content/Context;)V") => {
+                (Construct(Node::Image), false)
+            }
             (web::WEB, "<init>", "(Landroid/content/Context;)V") => (Construct(Node::Web), false),
             (ACTIVITY, "setContentView", ONE_VIEW) => (SetContent, false),
             (_, "setContentView", ONE_VIEW) if own => (SetContent, false),

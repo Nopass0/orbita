@@ -91,6 +91,8 @@ impl Compiler<'_> {
                         "Landroid/text/ClipboardManager;" | "Landroid/content/ClipboardManager;"
                     ) {
                         Op::ClipboardCast(a()?)
+                    } else if target == camera::BITMAP {
+                        Op::BitmapCast(a()?)
                     } else {
                         Op::Cast(
                             a()?,
@@ -132,6 +134,7 @@ impl Compiler<'_> {
                         Op::New(a()?, class)
                     }
                 }
+                0x21 => Op::ArrayLength(x()?, y()?),
                 0x23 => {
                     let ty = self.types.get(usize::from(take()?)).copied();
                     if ty != Some("[Ljava/lang/Object;")
@@ -140,6 +143,10 @@ impl Compiler<'_> {
                         return Err(Error::Framework);
                     }
                     Op::NewArray(x()?, y()?)
+                }
+                0x44 => {
+                    let pair = take()?;
+                    Op::GetInt(a()?, self.reg(pair & 255)?, self.reg(pair >> 8)?)
                 }
                 0x46 => {
                     let pair = take()?;
@@ -211,13 +218,13 @@ impl Compiler<'_> {
                     let method = take()?;
                     let packed = take()?;
                     let info = if array {
-                        if self.types.get(usize::from(method)).copied()
-                            != Some("[Ljava/lang/Object;")
-                        {
-                            return Err(Error::Framework);
-                        }
+                        let call = match self.types.get(usize::from(method)).copied() {
+                            Some("[Ljava/lang/Object;") => Call::FilledArray,
+                            Some(STRING_ARRAY) if argc == 1 => Call::Camera(CameraOp::Names),
+                            _ => return Err(Error::Framework),
+                        };
                         Target {
-                            call: Call::FilledArray,
+                            call,
                             is_static: true,
                             argc,
                             returns: true,

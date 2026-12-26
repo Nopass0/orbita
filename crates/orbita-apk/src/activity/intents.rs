@@ -38,6 +38,7 @@ pub(super) enum Action {
 // startActivity freezes its values, not an index into this table.
 pub(super) enum Draft {
     Local(Intent),
+    Capture,
     Web { view: bool, data: Option<Arc<str>> },
 }
 
@@ -120,6 +121,12 @@ impl Activity {
     }
 
     pub(super) fn publish(&mut self, mut state: State) -> Result<()> {
+        if state.pending.is_some() {
+            if state.camera.pending.is_some() {
+                return Err(Bad);
+            }
+            state.camera = Default::default();
+        }
         match state.pending.take() {
             // Only click_for_link can consume a URL. Never queue a redirect
             // from another event for a later, unrelated user gesture.
@@ -193,6 +200,7 @@ impl State {
         let screen = *p.screens.get(&intent.target).ok_or(Bad)?;
         let mut state = Self {
             web: Default::default(),
+            camera: Default::default(),
             screen,
             intent,
             pending: None,
@@ -245,6 +253,16 @@ impl State {
                 Value::Uri(at as u8)
             }
             (InitView | InitAction | InitEmpty, Value::Intent(i)) => {
+                if op == InitAction
+                    && arg(1)?.string_ref(p, self)? == "android.media.action.IMAGE_CAPTURE"
+                {
+                    let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                    if slot.is_some() {
+                        return Err(Bad);
+                    }
+                    *slot = Some(Draft::Capture);
+                    return Ok(None);
+                }
                 let view = op != InitEmpty;
                 if view && arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
                     return Err(Bad);

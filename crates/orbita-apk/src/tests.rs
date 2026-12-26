@@ -2,6 +2,7 @@ use super::*;
 mod aliases;
 mod basket;
 mod callbacks;
+mod camera;
 mod headers;
 mod locale;
 mod multidex;

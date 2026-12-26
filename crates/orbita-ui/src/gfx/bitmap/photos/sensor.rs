@@ -97,6 +97,34 @@ pub(super) fn exposure(
 }
 
 impl BitmapWallpaper {
+    /// Copy at most 256² texels on the shutter event. No JPEG, EXIF, live
+    /// source, full-size backing allocation or device capability enters DEX.
+    pub(crate) fn android_photo(&self) -> Option<orbita_apk::CameraThumbnail> {
+        let limit = orbita_apk::CameraThumbnail::MAX_EDGE;
+        let large = self.width.max(self.height);
+        if self.width == 0 || self.height == 0 || large > 1920 {
+            return None;
+        }
+        let scale = |n: usize| ((n * large.min(limit) + large / 2) / large).max(1);
+        let w = scale(self.width);
+        let h = scale(self.height);
+        let mut pixels = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let row = (2 * y + 1) * self.height / (2 * h) * self.width;
+            for x in 0..w {
+                let src = row + (2 * x + 1) * self.width / (2 * w);
+                pixels.push(self.pixels[src] | 0xff00_0000);
+            }
+        }
+        orbita_apk::CameraThumbnail::new(w, h, pixels)
+    }
+
+    /// The trusted preview and the installed Activity use the same pixels.
+    pub(crate) fn from_android_photo(photo: &orbita_apk::CameraThumbnail) -> Self {
+        let (width, height) = photo.dimensions();
+        Self { width, height, pixels: photo.pixels(), opaque: true }
+    }
+
     /// Sample the outer thirds at a fixed cost. The camera uses these two
     /// colors to soften empty margins without blurring full-size frames.
     pub(crate) fn sensor_tints(&self) -> [Color; 2] {

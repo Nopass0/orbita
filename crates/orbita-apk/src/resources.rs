@@ -67,6 +67,7 @@ pub(crate) struct Item {
     pub toggle: Option<[u16; 2]>,
     pub radio_id: i32,
     pub size: Option<f32>,
+    pub image_height: u16,
     pub spacing: f32,
     pub color: Option<u32>,
     pub centered: bool,

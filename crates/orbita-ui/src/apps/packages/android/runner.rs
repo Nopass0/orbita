@@ -176,6 +176,7 @@ pub(super) fn draw(
     scroll: &mut f32,
     editors: &mut Editors,
     sequence: u64,
+    photo: Option<&crate::system::Thumbnail>,
 ) -> Option<Event> {
     let s = cx.ui.views.packages;
     let t = cx.ui.theme;
@@ -187,6 +188,11 @@ pub(super) fn draw(
         l.text(
             "Проверьте длину и символы",
             "Check text length and characters",
+        )
+    } else if photo.is_some() {
+        l.text(
+            "Передан только снимок · камера выключена",
+            "Photo shared · camera off",
         )
     } else if app.observes_input() {
         l.text(
@@ -295,6 +301,18 @@ pub(super) fn draw(
                 continue;
             }
             let key = id2(id2(cx.id("android-widget"), sequence), v.identity() as u64);
+            if v.kind == Widget::ImageView {
+                cx.ui.p.rect(row, s.radius, Paint::Solid(t.surface_raised));
+                cx.ui.push_clip(row, s.radius);
+                if let Some(image) = photo.filter(|_| app.camera_image(v.identity()).is_some()) {
+                    camera::present(cx, row, key, image);
+                } else {
+                    cx.ui
+                        .icon(Icon::ICamera, row.center_box(30., 30.), t.ink_muted);
+                }
+                cx.ui.pop_clip();
+                continue;
+            }
             if let Some(range) = v.progress() {
                 if let Some(next) =
                     meter::draw(cx, row, key, v, range, &mut editors.tracking, index)

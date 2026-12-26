@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="12dp">
+    <TextView android:id="@+id/status" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="@string/intro"
+        android:gravity="center" android:textSize="20sp" />
+    <Button android:id="@+id/shutter" android:layout_height="wrap_content"
+        android:layout_width="match_parent" android:text="@string/take" />
+    <ImageView android:id="@+id/image" android:layout_height="192dp"
+        android:layout_width="match_parent" android:contentDescription="@string/photo" />
+</LinearLayout>

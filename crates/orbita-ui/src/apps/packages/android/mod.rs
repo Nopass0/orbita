@@ -13,12 +13,13 @@ use core::task::Poll;
 use orbita_abi::appearance::Language;
 use orbita_apk::{Activity, Error, Operation, Package, installed_path, user_apk};
 
+mod camera;
 mod drops;
 mod links;
 mod runner;
-mod text_share;
 #[cfg(all(test, feature = "system"))]
 mod tests;
+mod text_share;
 mod view;
 mod web;
 
@@ -86,6 +87,7 @@ pub(super) struct Android {
     sequence: u64,
     selected: Option<usize>,
     offsets: Vec<f32>,
+    camera: camera::Bridge,
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
     link: Option<links::Prompt>,
@@ -162,6 +164,7 @@ impl Job {
 
 impl Android {
     fn set(&mut self, page: Page) {
+        self.camera = camera::Bridge::default();
         self.receiver = None;
         self.offer = None;
         self.link = None;
@@ -179,7 +182,10 @@ impl Android {
     pub(super) fn replace_review(&mut self, path: &str, sys: &mut dyn SystemPort) -> bool {
         !matches!(
             self.page,
-            Page::Running { .. } | Page::TextShare(_) | Page::Console(compat::Panel::Running(_)) | Page::Hidden
+            Page::Running { .. }
+                | Page::TextShare(_)
+                | Page::Console(compat::Panel::Running(_))
+                | Page::Hidden
         ) && self.route(path, sys)
     }
 
@@ -323,7 +329,9 @@ impl Android {
             return;
         };
         let next = match result {
-            Err(Error::Limit) if !job.remove && job.candidate.is_none() && job.sent_text.is_none() => {
+            Err(Error::Limit)
+                if !job.remove && job.candidate.is_none() && job.sent_text.is_none() =>
+            {
                 match cx.sys.android_metadata(&job.path) {
                     Ok((info, size)) => Page::Metadata {
                         info,
@@ -350,7 +358,9 @@ impl Android {
                 if (in_library || job.remove) && !installed {
                     Page::Failed(Error::Changed)
                 } else if let Some((text, stamp)) = job.sent_text.take() {
-                    if !installed || !package.share_only() || package.uses_preferences()
+                    if !installed
+                        || !package.share_only()
+                        || package.uses_preferences()
                         || cx.sys.share_snapshot(&job.path) != Some(stamp)
                         || cx.sys.android_apply(Operation::Check, &package).is_err()
                     {
@@ -441,12 +451,8 @@ impl Android {
                     self.armed_at = cx.ui.now + 0.42;
                     return Ok(());
                 }
-                let receiver = drops::Recipient::capture(
-                    cx.sys,
-                    &path,
-                    &package.info().id,
-                    logo,
-                );
+                let receiver = drops::Recipient::capture(cx.sys, &path, &package.info().id, logo);
+                let signer = package.signature();
                 let mut activity = package.launch_with(values)?;
                 if activity.needs_save() {
                     cx.sys.android_save(&mut activity)?;
@@ -457,6 +463,7 @@ impl Android {
                     editors: runner::Editors::default(),
                 });
                 self.receiver = receiver;
+                self.camera.bind(signer);
                 self.armed_at = cx.ui.now + 0.35;
             }
             _ => return Err(Error::State),
@@ -523,7 +530,9 @@ impl Android {
     }
 
     fn event(&mut self, cx: &mut AppCx, event: Event) {
-        if self.link.is_some() {
+        if self.link.is_some()
+            || matches!(&self.page, Page::Running { activity, .. } if activity.camera_request().is_some())
+        {
             return;
         }
         cx.ui.anims.mark_active();
@@ -646,6 +655,9 @@ impl Android {
     }
 
     pub(super) fn ui(&mut self, cx: &mut AppCx, body: Rect, show_tabs: bool) -> Frame {
+        if self.camera_ui(cx, body) {
+            return Frame::Rendered;
+        }
         if self.link.is_some() {
             self.link_ui(cx, body);
             return Frame::Rendered;
@@ -776,7 +788,15 @@ impl Android {
                     if self.receiver.is_some() && activity.accepts_drop() {
                         cx.ui.drop_android(main, cx.wid);
                     }
-                    runner::draw(cx, main, activity, &mut self.scroll, editors, self.sequence)
+                    runner::draw(
+                        cx,
+                        main,
+                        activity,
+                        &mut self.scroll,
+                        editors,
+                        self.sequence,
+                        self.camera.display.as_ref(),
+                    )
                 }
             }
             Page::Hidden => None,

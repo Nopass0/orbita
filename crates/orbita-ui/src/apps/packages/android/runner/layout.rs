@@ -63,6 +63,7 @@ impl Metrics {
                             .max(if view.long_press { 44. } else { 0. }),
                         Widget::ListRow | Widget::ChoiceRow | Widget::GridCell => self.list,
                         Widget::WebView | Widget::Spinner => self.input,
+                        Widget::ImageView => f32::from(view.image_height),
                         Widget::SeekBar => self.toggle.max(44.),
                         Widget::ProgressBar => self.toggle * 0.5,
                         Widget::Edit => self.input,

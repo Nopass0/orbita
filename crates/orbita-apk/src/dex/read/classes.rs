@@ -41,6 +41,8 @@ pub(super) struct Handlers {
     pub change: Option<usize>,
     pub long_click: Option<usize>,
     pub list_click: Option<usize>,
+    pub permission_result: Option<usize>,
+    pub capture_result: Option<usize>,
 }
 
 impl Handlers {
@@ -67,6 +69,8 @@ impl Handlers {
             drag: self.drag,
             list_click: self.list_click,
             list_activity: self.list,
+            permission_result: self.permission_result,
+            capture_result: self.capture_result,
             radio: self.radio,
             seek: if let [Some(start), Some(progress), Some(stop)] = self.seek {
                 Some([start, progress, stop])
@@ -281,7 +285,7 @@ pub(super) fn read(
                     (false, ty) if client && ty == activity => Field::ClientOwner,
                     _ if client => return Err(Error::Framework),
                     (false, web::CALLBACK) if entry => Field::WebCallback,
-                    (false, web::WEB) if screen => Field::View,
+                    (false, web::WEB | camera::IMAGE) if screen => Field::View,
                     (true, "I") => Field::Static(if i < supplied {
                         integer(d, &mut values)?
                     } else {

@@ -1,0 +1,9 @@
+<resources>
+    <string name="title">Открытка</string>
+    <string name="intro">Добавьте снимок</string>
+    <string name="take">Открыть камеру</string>
+    <string name="denied">Нет доступа к камере</string>
+    <string name="cancel">Съёмка отменена</string>
+    <string name="size">Снимок · %1$d × %2$d</string>
+    <string name="photo">Ваш снимок</string>
+</resources>

@@ -81,6 +81,7 @@ impl Visitor for Tree<'_> {
         }
         let kind = match tag {
             "WebView" | "android.webkit.WebView" => Node::Web,
+            "ImageView" | "android.widget.ImageView" => Node::Image,
             "GridView" | "android.widget.GridView" => Node::Grid,
             "RadioButton" | "android.widget.RadioButton" => Node::Radio,
             "RadioGroup" | "android.widget.RadioGroup"
@@ -155,6 +156,7 @@ impl Visitor for Tree<'_> {
                     && (matches!(kind, Node::Button | Node::Text) || kind.checkable()))
                 && !(row && *name == "layout_marginRight")
                 && !(kind.meter() && matches!(*name, "max" | "progress" | "indeterminate"))
+                && !(kind == Node::Image && *name == "contentDescription")
                 && !(kind == Node::RadioGroup && *name == "checkedButton")
                 && !(kind == Node::ToggleButton && matches!(*name, "textOn" | "textOff"))
                 && !(kind.checkable() && *name == "checked")
@@ -219,19 +221,32 @@ impl Visitor for Tree<'_> {
         {
             return Err(Bad);
         }
-        if !matches!(
+        let image_height = if matches!(
             attrs.number("layout_height"),
             Some(0xffff_ffff | 0xffff_fffe)
         ) {
+            192
+        } else if kind == Node::Image {
+            dimension(&attrs, "layout_height", 1)?
+                .ok_or(Bad)?
+                .clamp(32., 384.) as u16
+        } else {
             return Err(Bad);
-        }
+        };
         let mut label = |name| match attrs.0.get(name) {
             Some(Value::Reference(n)) => self.res.reference(*n).map(Some),
             Some(Value::String(s)) => self.res.literal(s).map(Some),
             None => Ok(None),
             _ => Err(Bad),
         };
-        let text = label("text")?;
+        let text = if kind == Node::Image {
+            if attrs.0.contains_key("text") {
+                return Err(Bad);
+            }
+            label("contentDescription")?
+        } else {
+            label("text")?
+        };
         let hint = label("hint")?;
         let off = label("textOff")?;
         let on = label("textOn")?;
@@ -334,6 +349,7 @@ impl Visitor for Tree<'_> {
             max_units,
             picker: picker(&attrs, kind)?,
             size,
+            image_height,
             spacing,
             color,
             centered,

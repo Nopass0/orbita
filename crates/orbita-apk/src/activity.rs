@@ -12,6 +12,8 @@ use alloc::{
     vec::Vec,
 };
 
+mod camera;
+pub use camera::{CameraRequest, CameraThumbnail};
 mod drops;
 pub use drops::MAX_DROP_BYTES;
 mod input;
@@ -41,6 +43,8 @@ const NODES: usize = crate::resources::MAX_NODES;
 pub enum Widget {
     /// A system-controlled WebView. Empty until the user approves its origin.
     WebView,
+    /// An ImageView displaying only a confirmed system camera thumbnail.
+    ImageView,
     /// An Android TextView.
     Text,
     /// A plain, single-line Android EditText.
@@ -87,6 +91,8 @@ pub struct View {
     pub checked: bool,
     /// Explicit Android text size in scaled pixels when provided.
     pub text_sp: Option<f32>,
+    /// Bounded ImageView height in density-independent pixels.
+    pub image_height: u16,
     /// Distance between consecutive baselines, in multiples of the line height.
     pub spacing: f32,
     /// Requested Android ARGB color. Renderers may adapt it for contrast.
@@ -199,7 +205,7 @@ impl Activity {
     }
 
     fn tap(&mut self, index: usize, output: Option<&mut Option<Arc<str>>>) -> Result<()> {
-        if self.closed {
+        if self.closed || self.state.camera.pending.is_some() {
             return Err(Bad);
         }
         let view = self.views.get(index).filter(|v| v.interactive).ok_or(Bad)?;
@@ -207,6 +213,7 @@ impl Activity {
         let mut budget = Budget::new(&state)?;
         let p = &self.program;
         let target = view.object;
+        budget.camera_click = true;
         if view.kind == Widget::SeekBar {
             return Err(Bad);
         }
@@ -255,6 +262,11 @@ enum Value {
     WebSettings(usize),
     WebClient,
     JsResult,
+    PermissionNames,
+    GrantResults(bool),
+    CameraIntent,
+    CameraExtras,
+    CameraBitmap,
     Resources,
     PackageName,
     Class(usize),
@@ -353,6 +365,7 @@ struct Object {
     centered: bool,
     right_aligned: bool,
     size: Option<f32>,
+    image_height: u16,
     spacing: f32,
     color: Option<u32>,
 }
@@ -387,6 +400,7 @@ impl Object {
             centered: kind == Node::Button,
             right_aligned: false,
             size: None,
+            image_height: 192,
             spacing: 1.,
             color: None,
         }
@@ -396,6 +410,7 @@ impl Object {
 #[derive(Clone)]
 struct State {
     web: web::WebState,
+    camera: camera::CameraState,
     screen: crate::dex::Screen,
     intent: intents::Intent,
     pending: Option<intents::Action>,
@@ -418,6 +433,7 @@ struct Budget {
     arrays: Vec<Vec<Value>>,
     adapters: Vec<Option<list::Adapter>>,
     watching: bool,
+    camera_click: bool,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Draft>>,
     uris: Vec<Arc<str>>,
@@ -435,6 +451,7 @@ impl Budget {
             arrays: Vec::new(),
             adapters: Vec::new(),
             watching: false,
+            camera_click: false,
             editors: Vec::new(),
             intents: Vec::new(),
             uris: Vec::new(),
@@ -556,6 +573,7 @@ impl State {
                     Node::Text => Widget::Text,
                     Node::Edit | Node::Auto => Widget::Edit,
                     Node::Web => Widget::WebView,
+                    Node::Image => Widget::ImageView,
                     Node::Spinner => Widget::Spinner,
                     Node::Seek => Widget::SeekBar,
                     Node::Progress => Widget::ProgressBar,
@@ -604,6 +622,7 @@ impl State {
                     meter: o.kind.meter().then_some((o.meter.value, o.meter.maximum)),
                     ems: o.ems,
                     text_sp: o.size,
+                    image_height: o.image_height,
                     spacing: o.spacing,
                     color: o.color,
                     centered: o.centered,
@@ -663,6 +682,7 @@ impl State {
                 o.text = Value::Resource(labels[usize::from(o.checked)]);
             }
             o.size = item.size;
+            o.image_height = item.image_height;
             o.spacing = item.spacing;
             o.color = item.color;
             o.centered = item.centered;
@@ -993,6 +1013,27 @@ impl State {
                 Op::Const(a, n) => frame.put(a, Value::Int(n)),
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
                 Op::Platform(a, s) => frame.put(a, Value::Platform(s)),
+                Op::BitmapCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::CameraBitmap) {
+                        return Err(Bad);
+                    }
+                }
+                Op::ArrayLength(dst, array) => {
+                    let len = match frame.get(array)? {
+                        Value::PermissionNames | Value::GrantResults(_) => 1,
+                        Value::Array(i) => budget.arrays.get(usize::from(i)).ok_or(Bad)?.len(),
+                        a => p.words(a)?.len(),
+                    };
+                    frame.put(dst, Value::Int(len as i32));
+                }
+                Op::GetInt(dst, array, index) => {
+                    let (Value::GrantResults(granted), Value::Int(0)) =
+                        (frame.get(array)?, frame.get(index)?)
+                    else {
+                        return Err(Bad);
+                    };
+                    frame.put(dst, Value::Int(if granted { 0 } else { -1 }));
+                }
                 Op::ClipboardCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::Clipboard) {
                         return Err(Bad);
@@ -1005,7 +1046,13 @@ impl State {
                 Op::NewAdapter(dst) => frame.put(dst, budget.allocate_adapter()?),
                 Op::StaticArray(dst, key) => frame.put(dst, Value::Strings(key)),
                 Op::GetObject(dst, array, index) => {
-                    frame.put(dst, p.word(frame.get(array)?, frame.get(index)?)?);
+                    let value = match (frame.get(array)?, frame.get(index)?) {
+                        (Value::PermissionNames, Value::Int(0)) => {
+                            Value::Platform(camera::PERMISSION)
+                        }
+                        (a, i) => p.word(a, i)?,
+                    };
+                    frame.put(dst, value);
                 }
                 Op::NewArray(dst, count) => {
                     let n = frame.get(count)?.int()?;
@@ -1134,6 +1181,7 @@ impl State {
                             target,
                             Call::Preferences(_)
                                 | Call::Web(_)
+                                | Call::Camera(_)
                                 | Call::Navigate(_)
                                 | Call::SetAdapter
                                 | Call::BindAdapter(_)
@@ -1157,6 +1205,7 @@ impl State {
                             target,
                             Call::Preferences(_)
                                 | Call::Web(_)
+                                | Call::Camera(_)
                                 | Call::Navigate(_)
                                 | Call::SetDragListener
                                 | Call::CopyText
@@ -1171,6 +1220,10 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
+                        Call::Camera(op) => {
+                            frame.result = self.camera_call(p, op, params, budget)?;
+                            None
+                        }
                         Call::Web(op) => {
                             frame.result = self.web_call(p, op, params, budget)?;
                             None

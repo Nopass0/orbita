@@ -42,8 +42,7 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         (SETTINGS, "setAppCacheEnabled", "(Z)V") => AppCache,
         (SETTINGS, "setCacheMode", "(I)V") => CacheMode,
         ("Landroid/webkit/JsResult;", "confirm", "()V") => Confirm,
-        (ACTIVITY, "startActivityForResult", "(Landroid/content/Intent;I)V")
-        | (
+        (
             intents::INTENT,
             "createChooser",
             "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",

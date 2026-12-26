@@ -1,5 +1,25 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-camera"></a>
+
+### Из видоискателя в Android Activity
+
+| Запрос доступа | Проверка кадра | ImageView в APK |
+| --- | --- | --- |
+| [![Доступ к камере](media/orbita-dec26-69-apk-camera-permission.webp)](media/orbita-dec26-69-apk-camera-permission.webp) | [![Подтверждение одной миниатюры](media/orbita-dec26-69-apk-camera-confirm.webp)](media/orbita-dec26-69-apk-camera-confirm.webp) | [![Снимок в приложении](media/orbita-dec26-69-apk-camera-result.webp)](media/orbita-dec26-69-apk-camera-result.webp) |
+
+26 декабря 2026 года, сборка 69j, QEMU x86-64, два vCPU, 480×1040.
+В браузере гостя скачан и установлен тестовый APK размером 12 557 байт.
+До выдачи согласия, в том числе [после отказа](media/orbita-dec26-69-apk-camera-denied.webp),
+VirtIO-датчик не получил ни одного запроса. После разрешения и до
+остановки видоискателя поступило 275 запросов. После нажатия «Снять»
+новых запросов не было. Число запросов зависит от длительности просмотра.
+
+Сценарий сравнил область фото с известным JPEG из Spiral. По каждому
+цветовому каналу вычислена средняя абсолютная разница. Максимум из
+трёх значений равен 0,40 при подтверждении и 0,65 в Activity по
+шкале от 0 до 255. В журнале получен `X86_64_APK_CAMERA_PASS`.
+
 <a id="dec26-pe64"></a>
 
 ### Две утилиты Windows в терминале Orbita
