@@ -48,6 +48,7 @@
 | [Intel 82544GC](e1000.md) | `8086:100c` | Только rev 03, медь, обычная 32-битная PCI и уже доступный BAR0 |
 | [Intel e1000](e1000.md) | `8086:100e`, `8086:100f` | Legacy-дескрипторы, RX 128 × 2048 байт и 64 TX |
 | Intel 82574L, e1000e | `8086:10d3` | Тот же формат дескрипторов, отдельная адресация EEPROM |
+| [Intel 82576, igb](igb.md) | `8086:10c9` | Только rev 01, PCIe, медный PF, одна пара очередей в формате Advanced, 128 RX и 128 TX |
 | [virtio-net](../../crates/orbita-hw/src/network/virtio_net.rs) | `1af4:1041`, `1af4:1000` с modern capabilities | Две split-очереди до 128 слотов, 12-байтовый заголовок, один буфер на кадр |
 | [RTL8139](../../crates/orbita-hw/src/network/rtl8139.rs) | `10ec:8139` | C-mode, RX-кольцо 32 КиБ и четыре TX-слота с DMA32 |
 

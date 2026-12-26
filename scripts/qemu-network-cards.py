@@ -11,6 +11,7 @@ from pathlib import Path
 import runpy
 import secrets
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -27,7 +28,8 @@ DEVICES = {
     "e1000": ("e1000", "e1000"),
     "82544gc": ("e1000-82544gc", "e1000"),
     "fallback": ("rtl8139", "rtl8139"),
-    "unbound": ("igb", None),
+    "igb": ("igb", "igb"),
+    "unbound": ("pcnet", None),
 }
 MAC = "52:54:00:71:00:01"
 HOST = "10.71.0.2"
@@ -66,7 +68,39 @@ def set_link(qmp, name, up):
         raise RuntimeError(f"{command} returned {result}")
 
 
-def exercise(qmp, server, serial, model, timeout, reconnect, link_only):
+def http_frames(stream, port):
+    """Count only the isolated test's HTTP frames to or from the selected MAC."""
+    header = stream.read(24)
+    if len(header) != 24 or header[:4] not in (b"\xd4\xc3\xb2\xa1", b"\xa1\xb2\xc3\xd4"):
+        raise ValueError("missing QEMU PCAP header")
+    endian = "<" if header[0] == 0xd4 else ">"
+    if struct.unpack_from(endian + "I", header, 20)[0] != 1:
+        raise ValueError("expected Ethernet framing")
+    mac = bytes.fromhex(MAC.replace(":", ""))
+    rx, tx = 0, 0
+    while record := stream.read(16):
+        if len(record) != 16:
+            raise ValueError("incomplete QEMU packet header")
+        length = struct.unpack_from(endian + "I", record, 8)[0]
+        if not 14 <= length <= 2048:
+            raise ValueError("invalid QEMU capture length")
+        frame = stream.read(length)
+        if len(frame) != length:
+            raise ValueError("incomplete QEMU packet")
+        if length < 54 or frame[12:14] != b"\x08\x00" or frame[14] >> 4 != 4 or frame[23] != 6:
+            continue
+        offset = 14 + (frame[14] & 15) * 4
+        if offset < 34 or offset + 20 > length or struct.unpack_from("!H", frame, 20)[0] & 0x3fff:
+            continue
+        src, dst = struct.unpack_from("!HH", frame, offset)
+        if frame[:6] == mac and src == port:
+            rx += 1
+        elif frame[6:12] == mac and dst == port:
+            tx += 1
+    return rx, tx
+
+
+def exercise(qmp, server, serial, model, timeout, reconnect, link_only, capture_config):
     def wait(marker, count=1):
         return UI["wait_for"](serial, timeout, lambda s: s.count(marker) >= count, marker)
 
@@ -81,30 +115,46 @@ def exercise(qmp, server, serial, model, timeout, reconnect, link_only):
     label = DEVICES[model][1]
     if label is None:
         boot = wait("network inventory pci_nics=1 interfaces=1 ")
-        card = next((line for line in boot.splitlines() if "8086:10c9 rev " in line), "")
+        card = next((line for line in boot.splitlines() if "1022:2000 rev " in line), "")
         if not ("unbound" in card and "no matching driver" in card):
             raise RuntimeError("missing unsupported controller diagnostics: " + card)
         if "driver ethernet bound to" in boot or "ethernet selected=" in boot:
-            raise RuntimeError("unsupported Intel controller was selected")
+            raise RuntimeError("unsupported controller was selected")
         print(f"{model}: {card}", flush=True)
         return
-    selected = f"ethernet selected={label} link=true"
-    boot = wait(selected)
+    selected = f"ethernet selected={label} link="
+    boot = wait("network inventory pci_nics=")
+    if not any(selected + state in boot for state in ("true", "false")):
+        report = [line for line in boot.splitlines() if "ethernet" in line or "igb:" in line]
+        raise RuntimeError(f"{label} was not selected: " + " / ".join(report[-4:]))
+    initially_up = selected + "true" in boot
+    if model == "igb" and not initially_up:
+        # PF reset can restart the PHY asynchronously during boot.
+        boot = wait(f"ethernet carrier={label} link=true")
+    elif not initially_up:
+        raise RuntimeError("expected initial carrier")
+    if model == "igb":
+        card = next((s for s in boot.splitlines() if "ethernet PCI Intel 82576" in s), "")
+        if "8086:10c9 rev 01" not in card or not card.endswith("active") or "inactive" in card:
+            raise RuntimeError("82576 not active: " + card)
     if model == "82544gc":
         card = next((s for s in boot.splitlines() if "ethernet PCI Intel 82544GC" in s), "")
         if "8086:100c rev 03" not in card or not card.endswith("active") or "inactive" in card:
             raise RuntimeError("82544GC not active: " + card)
-    if f"mac={MAC} link=true" not in boot:
+    if f"mac={MAC} link={str(initially_up).lower()}" not in boot:
         raise RuntimeError("unexpected hardware address or initial carrier")
     if model == "fallback" and "mac=52:54:00:71:00:02 link=false" not in boot:
         raise RuntimeError("disconnected first controller was not observed")
     wait("gui timings backend=gop")
     wait(f"eth-{label} {LEASE}")
+    if not initially_up:
+        selected = f"ethernet carrier={label} link="
+    selected += "true"
     if reconnect:
         set_link(qmp, "primary", False)
         wait(f"ethernet carrier={label} link=false")
         set_link(qmp, "primary", True)
-        wait(f"ethernet carrier={label} link=true")
+        wait(f"ethernet carrier={label} link=true", 1 if initially_up else 2)
         wait(f"eth-{label} {LEASE}", 2)
     if link_only:
         print(f"{model}: {selected}, DHCP {LEASE}, reconnect={reconnect}", flush=True)
@@ -125,6 +175,30 @@ def exercise(qmp, server, serial, model, timeout, reconnect, link_only):
         raise RuntimeError("expected a single UEFI entry")
     key("ctrl", "w")
     wait("desktop job browser exit=0")
+    if capture_config:
+        # The process can exit before the compositor restores the terminal.
+        # Synchronize with the guest clock, even under heavy TCG contention.
+        def next_interval():
+            offset = len(UI["read_serial"](serial))
+            UI["wait_for"](serial, timeout, lambda s: "gui timings backend=gop" in s[offset:],
+                           "guest compositor after browser exit")
+
+        def terminal_view():
+            path = serial.with_name("ifconfig.ppm").resolve()
+            qmp.call("screendump", filename=str(path))
+            w, h, rgb = UI["read_ppm"](path)
+            return b"".join(rgb[(y * w + w // 3) * 3:(y * w + w * 2 // 3) * 3]
+                            for y in range(h * 2 // 5, h * 3 // 5))
+
+        next_interval()
+        before = terminal_view()
+        for char in "ifconfig":
+            key(char)
+        key("ret")
+        next_interval()
+        after = terminal_view()
+        if UI["changed"](before, after) < 3000:
+            raise RuntimeError("terminal did not show ifconfig output")
     print(f"{model}: {selected}, DHCP {LEASE}, reconnect={reconnect}, "
           f"HTTP {len(server.payload)} bytes + stylesheet in {server.seconds:.3f}s", flush=True)
 
@@ -157,7 +231,7 @@ def guest_args(args, model, scratch, state):
     if model == "unbound":
         # Ethernet segment with no host backend. No QEMU userspace gateway.
         return cmd + ["-netdev", "hubport,id=wire,hubid=0",
-                      "-device", f"igb,id=primary,netdev=wire,mac={MAC}",
+                      "-device", f"{DEVICES[model][0]},id=primary,netdev=wire,mac={MAC}",
                       "-S", "-qmp", "stdio"]
     if model == "fallback":
         cmd += ["-netdev", "user,id=offline,restrict=on",
@@ -186,7 +260,7 @@ def run(args, server, model):
             try:
                 qmp = UI["Qmp"](proc.stdout, proc.stdin)
                 exercise(qmp, server, state / "serial.log", model, args.timeout,
-                         not args.skip_reconnect, args.link_only)
+                         not args.skip_reconnect, args.link_only, args.capture_config)
             finally:
                 proc.terminate()
                 try:
@@ -194,6 +268,12 @@ def run(args, server, model):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait(timeout=5)
+    if args.min_http_frames:
+        with (state / "net.pcap").open("rb") as stream:
+            rx, tx = http_frames(stream, server.server_port)
+        print(f"{model}: HTTP frames RX={rx}, TX={tx}", flush=True)
+        if min(rx, tx) < args.min_http_frames:
+            raise RuntimeError(f"expected at least {args.min_http_frames} HTTP frames in each direction")
 
 
 def main():
@@ -204,7 +284,7 @@ def main():
     parser.add_argument("--efi", type=Path, default=ROOT / "target/x86_64-orbita-uefi/release/orbita-kernel.efi")
     parser.add_argument("--pkg", type=Path, default=ROOT / "target/orbita-pkg.img")
     parser.add_argument("--models", nargs="+", choices=DEVICES,
-                        default=[name for name, (_, driver) in DEVICES.items() if driver])
+                        default=[name for name, (_, driver) in DEVICES.items() if driver and name != "igb"])
     parser.add_argument("--out", type=Path, required=True, help="new directory for serial logs and packet traces")
     parser.add_argument("--accel", default="whpx,kernel-irqchip=off")
     parser.add_argument("--memory", default="512M")
@@ -212,7 +292,15 @@ def main():
     parser.add_argument("--timeout", type=int, default=65)
     parser.add_argument("--skip-reconnect", action="store_true")
     parser.add_argument("--link-only", action="store_true", help="stop after carrier and DHCP checks")
+    parser.add_argument("--min-http-frames", type=int, default=0,
+                        help="require a minimum number of HTTP frames in each direction")
+    parser.add_argument("--capture-config", action="store_true",
+                        help="capture the guest terminal running ifconfig after the browser exits")
     args = parser.parse_args()
+    if args.min_http_frames < 0:
+        parser.error("--min-http-frames cannot be negative")
+    if (args.capture_config or args.min_http_frames) and (args.link_only or "unbound" in args.models):
+        parser.error("frame counts and screenshots require a browser test with a supported NIC")
     if not 1 <= args.kib <= 1024:
         parser.error("--kib must be in 1..1024")
     for file in (args.efi, args.pkg, args.firmware / "edk2-x86_64-code.fd", args.firmware / "edk2-vars.fd"):

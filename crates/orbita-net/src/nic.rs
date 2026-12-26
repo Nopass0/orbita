@@ -11,6 +11,7 @@ use alloc::{format, string::String};
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 pub enum NicDriverKind {
     IntelE1000,
+    IntelIgb,
     VirtioNet,
     Realtek8139,
     /// RTL8168/RTL8169 family. Hardware support depends on MAC revision.
@@ -24,6 +25,7 @@ impl NicDriverKind {
     pub fn label(self) -> &'static str {
         match self {
             NicDriverKind::IntelE1000 => "e1000",
+            NicDriverKind::IntelIgb => "igb",
             NicDriverKind::VirtioNet => "virtio-net",
             NicDriverKind::Realtek8139 => "rtl8139",
             NicDriverKind::RealtekGigabit => "rtl816x",
@@ -37,6 +39,7 @@ impl NicDriverKind {
     pub fn from_pci(vendor_id: u16, device_id: u16) -> Self {
         match (vendor_id, device_id) {
             (0x8086, 0x100C | 0x100E | 0x100F | 0x10D3) => NicDriverKind::IntelE1000,
+            (0x8086, 0x10C9) => NicDriverKind::IntelIgb,
             (0x1AF4, 0x1000) | (0x1AF4, 0x1041) => NicDriverKind::VirtioNet,
             (0x10EC, 0x8139) => NicDriverKind::Realtek8139,
             (0x10EC, 0x8168 | 0x8169) => NicDriverKind::RealtekGigabit,
@@ -110,6 +113,8 @@ mod tests {
         assert_eq!(NicDriverKind::from_pci(0x8086, 0x100C), NicDriverKind::IntelE1000);
         assert_eq!(NicDriverKind::from_pci(0x8086, 0x100D), NicDriverKind::Unknown);
         assert_eq!(NicDriverKind::from_pci(0x8086, 0x100E), NicDriverKind::IntelE1000);
+        assert_eq!(NicDriverKind::from_pci(0x8086, 0x10C9).label(), "igb");
+        assert_eq!(NicDriverKind::from_pci(0x8086, 0x10CA), NicDriverKind::Unknown);
         assert_eq!(NicDriverKind::from_pci(0x1AF4, 0x1000), NicDriverKind::VirtioNet);
         assert_eq!(NicDriverKind::from_pci(0x10EC, 0x8139), NicDriverKind::Realtek8139);
         assert_eq!(NicDriverKind::from_pci(0x10EC, 0x8168), NicDriverKind::RealtekGigabit);

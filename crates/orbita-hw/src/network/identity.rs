@@ -20,6 +20,7 @@ pub const fn pci_name(vendor: u16, device: u16) -> Option<&'static str> {
         (0x8086, 0x100f) => "Intel 82545EM",
         (0x8086, 0x10d3) => "Intel 82574L",
         (0x8086, 0x10c9) => "Intel 82576",
+        (0x8086, 0x10ca) => "Intel 82576 VF",
         (0x8086, 0x153a | 0x153b) => "Intel I217",
         (0x8086, 0x1559 | 0x155a | 0x15a0..=0x15a3) => "Intel I218",
         (
@@ -65,7 +66,7 @@ mod tests {
             (0x10ec, 0x8125, "Realtek RTL8125"),
             (0x10ec, 0x8126, "Realtek RTL8126"),
             (0x10ec, 0x8136, "Realtek RTL810x"),
-            (0x8086, 0x10c9, "Intel 82576"),
+            (0x8086, 0x10ca, "Intel 82576 VF"),
             (0x8086, 0x15be, "Intel I219"),
             (0x8086, 0x15f3, "Intel I225-V"),
             (0x8086, 0x125c, "Intel I226-V"),

@@ -5,6 +5,7 @@
 //! work per call and pass borrowed packet bytes directly to the IP stack.
 
 mod identity;
+mod igb;
 mod orbita_vm;
 mod rtl8139;
 #[cfg(feature = "experimental-rtl816x")]
@@ -40,6 +41,8 @@ pub enum Model {
     E1000,
     /// Intel 82574L in legacy descriptor mode.
     E1000e,
+    /// Intel 82576 copper PF using advanced descriptors.
+    Igb,
     /// Virtio-net 1.x using modern PCI capabilities.
     VirtioNet,
     /// Realtek 8139 in legacy C mode.
@@ -57,6 +60,7 @@ impl Model {
     pub const fn from_pci(vendor: u16, device: u16) -> Option<Self> {
         match (vendor, device) {
             (0x8086, 0x100c | 0x100e | 0x100f) => Some(Self::E1000),
+            (0x8086, 0x10c9) => Some(Self::Igb),
             (0x8086, 0x10d3) => Some(Self::E1000e),
             (0x1af4, 0x1000 | 0x1041) => Some(Self::VirtioNet),
             (0x10ec, 0x8139) => Some(Self::Rtl8139),
@@ -73,6 +77,7 @@ impl Model {
         match self {
             Self::OrbitaVm => "orbita-vm",
             Self::E1000 => "e1000",
+            Self::Igb => "igb",
             Self::E1000e => "e1000e",
             Self::VirtioNet => "virtio-net",
             Self::Rtl8139 => "rtl8139",
@@ -91,6 +96,7 @@ pub(crate) fn valid_mac(mac: [u8; 6]) -> bool {
 enum Controller {
     OrbitaVm(Box<orbita_vm::Nic>),
     Intel(Box<E1000>),
+    Igb(Box<igb::Igb>),
     Virtio(Box<VirtioNet>),
     Realtek(Box<Rtl8139>),
     #[cfg(feature = "experimental-rtl816x")]
@@ -102,6 +108,7 @@ impl Controller {
         match self {
             Self::OrbitaVm(nic) => nic.send(frame),
             Self::Intel(nic) => nic.send(frame),
+            Self::Igb(nic) => nic.send(frame),
             Self::Virtio(nic) => nic.send(frame),
             Self::Realtek(nic) => nic.send(frame),
             #[cfg(feature = "experimental-rtl816x")]
@@ -114,6 +121,10 @@ impl Controller {
             Self::OrbitaVm(nic) => (nic.link_up(), 0),
             Self::Intel(nic) => {
                 let speed = nic.speed_mbps() as u16;
+                (speed != 0, speed)
+            }
+            Self::Igb(nic) => {
+                let speed = nic.speed_mbps();
                 (speed != 0, speed)
             }
             // The optional SPEED_DUPLEX feature is not negotiated.
@@ -238,8 +249,12 @@ impl NetworkDevice {
             return Err("ethernet: missing PCI command");
         }
         let gc = id == (0x8086, 0x100c);
+        let mut igb = None;
         match model {
             Model::OrbitaVm => return Err("orbita-vm: direct boot required"),
+            Model::Igb => {
+                igb = Some(unsafe { igb::Registers::check(&dev, mmio(0, 0x2_0000)?, old)? });
+            }
             Model::E1000 if gc => {
                 let base = mmio(0, 0x2_0000)?;
                 // SAFETY: BAR0 belongs to the checked PCI function. The
@@ -269,7 +284,7 @@ impl NetworkDevice {
         };
         // Keep bus mastering off through reset and NVM reload, until
         // RX and TX addresses have been published to the controller.
-        let defer_dma = gc || (cfg!(feature = "experimental-rtl816x")
+        let defer_dma = gc || igb.is_some() || (cfg!(feature = "experimental-rtl816x")
             && matches!(id, (0x10ec, 0x8168 | 0x8169)));
         write_config_u32(address, 4, if defer_dma { command & !4 } else { command });
         if defer_dma && read_config_u32(address, 4) & 6 != 2 {
@@ -278,6 +293,8 @@ impl NetworkDevice {
         }
         let controller = (|| match model {
             Model::OrbitaVm => Err("orbita-vm: direct boot required"),
+            Model::Igb => igb::Igb::probe(igb.ok_or("igb: missing preflight")?)
+                .map(|nic| Controller::Igb(Box::new(nic))),
             Model::E1000 | Model::E1000e => {
                 let profile = match (gc, model) {
                     (true, _) => Profile::Gc82544,
@@ -298,7 +315,10 @@ impl NetworkDevice {
             Model::Rtl8139 => Rtl8139::probe(mmio(1, 0x100)?, reserved)
                 .map(|nic| Controller::Realtek(Box::new(nic))),
         })();
-        let controller = controller.inspect_err(|_| write_config_u32(address, 4, old))?;
+        // After an unsuccessful igb reset, the old DMA addresses cannot
+        // be trusted. Keep the function masked even if firmware had BME on.
+        let rollback = if model == Model::Igb { old & !4 } else { old };
+        let controller = controller.inspect_err(|_| write_config_u32(address, 4, rollback))?;
         if defer_dma {
             core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
             write_config_u32(address, 4, command);
@@ -342,6 +362,7 @@ impl NetworkDevice {
         match &*self.controller {
             Controller::OrbitaVm(nic) => nic.mac,
             Controller::Intel(nic) => nic.mac(),
+            Controller::Igb(nic) => nic.mac(),
             Controller::Virtio(nic) => nic.mac,
             Controller::Realtek(nic) => nic.mac,
             #[cfg(feature = "experimental-rtl816x")]
@@ -388,6 +409,7 @@ impl NetworkDevice {
         match &*self.controller {
             Controller::OrbitaVm(nic) => nic.rx_pending(),
             Controller::Intel(nic) => nic.rx_pending(),
+            Controller::Igb(nic) => nic.rx_pending(),
             _ => false,
         }
     }
@@ -398,12 +420,14 @@ impl NetworkDevice {
             match &mut *self.controller {
                 Controller::OrbitaVm(nic) => nic.send_burst(|send| self.tx.flush(send)),
                 Controller::Intel(nic) => nic.send_burst(|send| self.tx.flush(send)),
+                Controller::Igb(nic) => nic.send_burst(|send| self.tx.flush(send)),
                 nic => self.tx.flush(|frame| nic.send(frame)),
             }
         }
         match &mut *self.controller {
             Controller::OrbitaVm(nic) => nic.drain(consume),
             Controller::Intel(nic) => nic.drain_rx_with(consume),
+            Controller::Igb(nic) => nic.drain(consume),
             Controller::Virtio(nic) => nic.drain(consume),
             Controller::Realtek(nic) => nic.drain(consume),
             #[cfg(feature = "experimental-rtl816x")]
@@ -442,6 +466,7 @@ impl NetworkDevice {
         match &mut *self.controller {
             Controller::OrbitaVm(nic) => nic.send_burst(|send| self.tx.drain(frames, send, recycle)),
             Controller::Intel(nic) => nic.send_burst(|send| self.tx.drain(frames, send, recycle)),
+            Controller::Igb(nic) => nic.send_burst(|send| self.tx.drain(frames, send, recycle)),
             nic => self.tx.drain(frames, |frame| nic.send(frame), recycle),
         }
     }
@@ -451,6 +476,7 @@ impl NetworkDevice {
         match &*self.controller {
             Controller::OrbitaVm(nic) => nic.stats,
             Controller::Intel(nic) => nic.stats(),
+            Controller::Igb(nic) => nic.stats,
             Controller::Virtio(nic) => nic.stats,
             Controller::Realtek(nic) => nic.stats,
             #[cfg(feature = "experimental-rtl816x")]
@@ -464,6 +490,7 @@ impl Drop for NetworkDevice {
         let stopped = match &mut *self.controller {
             Controller::OrbitaVm(_) => true, // No DMA and no outstanding host references.
             Controller::Intel(nic) => nic.reset().is_ok(),
+            Controller::Igb(nic) => nic.stop(),
             Controller::Virtio(nic) => nic.stop(),
             Controller::Realtek(nic) => nic.stop(),
             #[cfg(feature = "experimental-rtl816x")]
@@ -522,6 +549,7 @@ mod tests {
             (0x8086, 0x100e, "e1000"),
             (0x8086, 0x100f, "e1000"),
             (0x8086, 0x10d3, "e1000e"),
+            (0x8086, 0x10c9, "igb"),
             (0x1af4, 0x1041, "virtio-net"),
             (0x1af4, 0x1000, "virtio-net"),
             (0x10ec, 0x8139, "rtl8139"),
@@ -532,6 +560,7 @@ mod tests {
         assert_eq!(Model::from_pci(0x8086, 0x8139), None);
         assert_eq!(Model::from_pci(0x8086, 0x100d), None);
         assert_eq!(Model::from_pci(0x8086, 0x1009), None);
+        assert_eq!(Model::from_pci(0x8086, 0x10ca), None); // 82576 VF
         assert_eq!(
             Model::from_pci(0x10ec, 0x8168).is_some(),
             cfg!(feature = "experimental-rtl816x")
