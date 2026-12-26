@@ -75,12 +75,31 @@ impl Activity {
     /// method cannot run a callback and cannot issue a data grant.
     pub fn revoke_media(&mut self) {
         self.state.media = None;
+        self.state.media_view = None;
     }
 
     /// Deliver a freshly confirmed file snapshot or RESULT_CANCELED. Data is
     /// read-only and all streams are revoked when onActivityResult returns.
     pub fn media_result(&mut self, item: Option<(&'static str, Vec<u8>)>) -> Result<()> {
+        self.media_result_with_bitmap(item, None)
+    }
+
+    /// Deliver the original bytes and, only when requested, the immutable
+    /// pixel buffer that the trusted shell decoded from this very snapshot.
+    /// An unavailable or rejected decode behaves like BitmapFactory returning null.
+    pub fn media_result_with_bitmap(
+        &mut self,
+        item: Option<(&'static str, Vec<u8>)>,
+        picture: Option<MediaBitmap>,
+    ) -> Result<()> {
         let request = self.state.media.take().ok_or(Bad)?;
+        if picture.is_some()
+            && !item
+                .as_ref()
+                .is_some_and(|(mime, _)| mime.starts_with("image/"))
+        {
+            return Err(Bad);
+        }
         let mut state = self.state.clone();
         let callback = state.screen.activity_result.ok_or(Bad)?;
         let mut budget = Budget::new(&state)?;
@@ -92,6 +111,8 @@ impl Activity {
                 return Err(Bad);
             }
             budget.transfer = Some(drops::Grant::selection(mime, bytes)?);
+            budget.selected = true;
+            budget.picture = picture;
             (-1, Value::Selection)
         } else {
             (0, Value::Int(0))
@@ -145,6 +166,7 @@ impl State {
             }
             intents::Draft::Media(Some(mime)) => {
                 self.media = Some(MediaRequest { mime, code });
+                self.media_view = None;
                 b.gesture = false;
                 Ok(())
             }

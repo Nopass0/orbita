@@ -42,6 +42,11 @@ pub struct Picture {
 }
 
 impl BitmapWallpaper {
+    /// BitmapFactory reads the same immutable ARGB pixels as ImageView.
+    pub(crate) fn android_media_bitmap(&self) -> Option<orbita_apk::MediaBitmap> {
+        orbita_apk::MediaBitmap::new(self.width, self.height, Arc::clone(&self.pixels))
+    }
+
     fn histogram(&self)->[u32;64] {
         let mut histogram = [0; 64];
         for &pixel in self.pixels.iter() {
@@ -173,6 +178,9 @@ pub enum Task {
     /// Inspect a movie in the library. The worker decodes its first
     /// frame, then releases both the source bytes and decoder state.
     Poster(alloc::string::String),
+    /// Decode the exact bytes of an approved Android image selection.
+    /// No filename is resolved by the worker. Preserve original dimensions.
+    AndroidImage(Arc<Vec<u8>>),
     /// Decode one bounded virtual sensor JPEG on the photo worker.
     Exposure {
         /// Shared with the foreground view for lossless capture.
@@ -317,6 +325,10 @@ impl Work {
                 }
                 let (thumb, duration) = crate::apps::video::poster(self.file?)?;
                 return Some(Output::Poster(thumb, duration));
+            }
+            Task::AndroidImage(bytes) => {
+                let (image, _, _) = decode::web(&bytes, orbita_apk::MediaBitmap::MAX_PIXELS)?;
+                return Some(Output::Card((crc32(&bytes) as usize, Arc::new(image))));
             }
             Task::Exposure { data, zoom, mirror, framing, anchor } => return sensor::exposure(&data, zoom, mirror, framing, anchor),
             Task::Snapshot(image) => return Some(Output::Png(image.encode_png()?)),

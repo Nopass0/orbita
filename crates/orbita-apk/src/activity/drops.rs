@@ -78,6 +78,19 @@ impl Grant {
         .then_some(crate::dex::IoKind::Io)
     }
 
+    // The worker predecodes one complete, immutable source. A stream
+    // advanced by earlier reads cannot silently obtain a different image.
+    pub(super) fn consume_picture(&mut self, id: u8) -> Result<bool> {
+        let cursor = self
+            .positions
+            .get_mut(usize::from(id))
+            .and_then(Option::as_mut)
+            .ok_or(Bad)?;
+        let whole = *cursor == 0 && self.action == DROP && self.mime.starts_with("image/");
+        *cursor = self.bytes.len();
+        Ok(whole)
+    }
+
     fn read_op(&mut self, id: u8, op: DropOp) -> Result<Option<Value>> {
         if self.action != DROP {
             return Err(Bad);

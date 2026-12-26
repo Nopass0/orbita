@@ -127,6 +127,7 @@ impl Activity {
                 return Err(Bad);
             }
             state.camera = Default::default();
+            state.media_view = None;
             state.keys = Default::default();
         }
         match state.pending.take() {
@@ -204,6 +205,7 @@ impl State {
             web: Default::default(),
             camera: Default::default(),
             media: None,
+            media_view: None,
             keys: Default::default(),
             screen,
             intent,

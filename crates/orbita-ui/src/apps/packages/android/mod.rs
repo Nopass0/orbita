@@ -91,6 +91,7 @@ pub(super) struct Android {
     offsets: Vec<f32>,
     camera: camera::Bridge,
     picker: Option<content::Picker>,
+    attachment: Option<crate::system::Thumbnail>,
     receiver: Option<drops::Recipient>,
     offer: Option<drops::Offer>,
     link: Option<links::Prompt>,
@@ -170,6 +171,7 @@ impl Android {
     fn set(&mut self, page: Page) {
         self.camera = camera::Bridge::default();
         self.picker = None;
+        self.attachment = None;
         self.receiver = None;
         self.offer = None;
         self.link = None;
@@ -823,7 +825,10 @@ impl Android {
                         &mut self.scroll,
                         editors,
                         self.sequence,
-                        self.camera.display.as_ref(),
+                        runner::Images {
+                            photo: self.camera.display.as_ref(),
+                            attachment: self.attachment.as_ref(),
+                        },
                     )
                 }
             }

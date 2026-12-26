@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="dec26-apk-preview"></a>
+
+### Изображение в гостевой системе
+
+| `ImageView.setImageURI` | `BitmapFactory.decodeStream` и `Bitmap.getPixel` |
+| --- | --- |
+| [![Фото из URI](media/orbita-dec26-69-apk-preview-uri.webp)](media/orbita-dec26-69-apk-preview-uri.webp) | [![Размер и канал R](media/orbita-dec26-69-apk-preview-bitmap.webp)](media/orbita-dec26-69-apk-preview-bitmap.webp) |
+
+26 декабря 2026 года на телефоне 69m в QEMU x86-64 через браузер
+установлен `Preview.apk`. Оба пути показали `Glacier.png` на экране
+480 × 1040. Для каждого кадра сценарий сравнил с оригиналом
+область фото 341 × 192 пикселя. Наибольшая из средних абсолютных
+ошибок трёх цветовых каналов составила 0,35 по шкале 0–255.
+Второй путь вывел в Activity исходное разрешение **960 × 540**
+и красный канал **R 4**. Получены `X86_64_APK_BITMAP_FACTORY_PASS`
+и `X86_64_APK_GET_CONTENT_PASS`.
+
 <a id="dec26-web-download"></a>
 
 ### От веб-загрузки к сохранённому файлу

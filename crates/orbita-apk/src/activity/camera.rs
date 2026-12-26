@@ -189,6 +189,32 @@ impl State {
                     Value::Int(0)
                 }
             }
+            (Decode, [Value::Transfer(drops::Ref::Stream(id))]) if b.selected => {
+                let whole = b.transfer.as_mut().ok_or(Bad)?.consume_picture(*id)?;
+                if whole && b.picture.is_some() {
+                    Value::MediaBitmap
+                } else {
+                    Value::Int(0)
+                }
+            }
+            (Uri, [Value::Object(i), Value::Transfer(drops::Ref::Uri)])
+                if b.selected && self.object(*i)?.kind == Node::Image =>
+            {
+                self.media_view = b.picture.as_ref().map(|_| *i);
+                if self.camera.display == Some(*i) {
+                    self.camera.display = None;
+                }
+                return Ok(None);
+            }
+            (Width, [Value::MediaBitmap]) => {
+                Value::Int(b.picture.as_ref().ok_or(Bad)?.width as i32)
+            }
+            (Height, [Value::MediaBitmap]) => {
+                Value::Int(b.picture.as_ref().ok_or(Bad)?.height as i32)
+            }
+            (Pixel, [Value::MediaBitmap, Value::Int(x), Value::Int(y)]) => {
+                Value::Int(b.picture.as_ref().ok_or(Bad)?.pixel(*x, *y)?)
+            }
             (Width, [Value::CameraBitmap]) => {
                 Value::Int(self.camera.photo.as_ref().ok_or(Bad)?.width as i32)
             }
@@ -199,7 +225,14 @@ impl State {
                 Value::Int(self.camera.photo.as_ref().ok_or(Bad)?.pixel(*x, *y)?)
             }
             (Display, [Value::Object(i), photo]) if self.object(*i)?.kind == Node::Image => {
+                if self.media_view == Some(*i) {
+                    self.media_view = None;
+                }
                 self.camera.display = match photo {
+                    Value::MediaBitmap if b.selected && b.picture.is_some() => {
+                        self.media_view = Some(*i);
+                        None
+                    }
                     Value::CameraBitmap if self.camera.photo.is_some() => Some(*i),
                     Value::Int(0) => None,
                     _ => return Err(Bad),

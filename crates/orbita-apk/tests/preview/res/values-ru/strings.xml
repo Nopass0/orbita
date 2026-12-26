@@ -1,0 +1,10 @@
+<resources>
+    <string name="title">Просмотр</string>
+    <string name="intro">Откройте изображение</string>
+    <string name="photo">Открыть фото</string>
+    <string name="inspect">Проверить пиксели</string>
+    <string name="cancel">Выбор отменён</string>
+    <string name="chosen">Выбранное фото</string>
+    <string name="failed">Не удалось открыть фото</string>
+    <string name="size">%1$d × %2$d · R %3$d</string>
+</resources>

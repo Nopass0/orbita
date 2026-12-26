@@ -1,0 +1,10 @@
+<resources>
+    <string name="title">Preview</string>
+    <string name="intro">Select an image</string>
+    <string name="photo">Open a photo</string>
+    <string name="inspect">Inspect pixels</string>
+    <string name="cancel">No selection</string>
+    <string name="chosen">Selected photo</string>
+    <string name="failed">Cannot decode the image</string>
+    <string name="size">%1$d × %2$d · R %3$d</string>
+</resources>

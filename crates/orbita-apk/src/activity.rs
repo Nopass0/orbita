@@ -12,6 +12,8 @@ use alloc::{
     vec::Vec,
 };
 
+mod bitmap;
+pub use bitmap::MediaBitmap;
 mod camera;
 pub use camera::{CameraRequest, CameraThumbnail};
 mod content;
@@ -272,6 +274,7 @@ enum Value {
     Selection,
     CameraExtras,
     CameraBitmap,
+    MediaBitmap,
     Key(KeyEvent, u16),
     Resources,
     PackageName,
@@ -419,6 +422,7 @@ struct State {
     camera: camera::CameraState,
     keys: keys::Keys,
     media: Option<MediaRequest>,
+    media_view: Option<usize>,
     screen: crate::dex::Screen,
     intent: intents::Intent,
     pending: Option<intents::Action>,
@@ -447,6 +451,8 @@ struct Budget {
     uris: Vec<Arc<str>>,
     builders: Vec<Option<Vec<u16>>>,
     transfer: Option<drops::Grant>,
+    selected: bool,
+    picture: Option<MediaBitmap>,
     clips: Vec<Value>,
     messages: Vec<Toast>,
     live: [bool; input::SLOTS],
@@ -465,6 +471,8 @@ impl Budget {
             uris: Vec::new(),
             builders: Vec::new(),
             transfer: None,
+            selected: false,
+            picture: None,
             clips: Vec::new(),
             messages: Vec::new(),
             live: state.live_inputs()?,
@@ -1022,7 +1030,10 @@ impl State {
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
                 Op::Platform(a, s) => frame.put(a, Value::Platform(s)),
                 Op::BitmapCast(r) => {
-                    if !matches!(frame.get(r)?, Value::Int(0) | Value::CameraBitmap) {
+                    if !matches!(
+                        frame.get(r)?,
+                        Value::Int(0) | Value::CameraBitmap | Value::MediaBitmap
+                    ) {
                         return Err(Bad);
                     }
                 }
@@ -1209,6 +1220,7 @@ impl State {
                     // An external drop never triggers navigation, storage,
                     // clipboard writes or implicit delegation to another listener.
                     if budget.transfer.is_some()
+                        && !budget.selected_bitmap_call(target, params)
                         && !matches!(
                             (target, &*params),
                             (

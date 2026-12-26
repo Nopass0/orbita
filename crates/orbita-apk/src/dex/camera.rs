@@ -18,6 +18,8 @@ pub(crate) enum CameraOp {
     Width,
     Height,
     Pixel,
+    Decode,
+    Uri,
 }
 
 pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<Target> {
@@ -37,6 +39,12 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
         (intents::INTENT, "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;") => {
             Extra
         }
+        (IMAGE, "setImageURI", "(Landroid/net/Uri;)V") => Uri,
+        (
+            "Landroid/graphics/BitmapFactory;",
+            "decodeStream",
+            "(Ljava/io/InputStream;)Landroid/graphics/Bitmap;",
+        ) => Decode,
         (IMAGE, "setImageBitmap", "(Landroid/graphics/Bitmap;)V") => Display,
         (BITMAP, "getWidth", "()I") => Width,
         (BITMAP, "getHeight", "()I") => Height,
@@ -45,8 +53,8 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
     };
     Some(Target {
         call: Call::Camera(op),
-        argc: p.count + 1,
-        is_static: false,
+        argc: p.count + u8::from(op != Decode),
+        is_static: op == Decode,
         returns: !p.descriptor.ends_with(")V"),
     })
 }

@@ -71,3 +71,42 @@ fn get_content_rejects_mismatches_partial_files_and_results_after_cancel() {
     );
     assert_eq!(app.views(), before);
 }
+
+#[test]
+fn picker_bitmap_factory_and_image_uri_only_display_the_confirmed_image() {
+    use alloc::sync::Arc;
+    let mut app = Package::inspect(include_bytes!("../../tests/preview/Preview.apk").to_vec())
+        .unwrap()
+        .with_language("en")
+        .launch()
+        .unwrap();
+    let target = app.views()[3].identity();
+    let input = || {
+        Some((
+            "image/png",
+            include_bytes!("../../tests/counter/alias.png").to_vec(),
+        ))
+    };
+    let output = || MediaBitmap::new(2, 1, Arc::new(vec![0xff712233, 0]));
+    assert!(!app.wants_media_bitmap());
+    app.click(1).unwrap();
+    assert!(app.wants_media_bitmap());
+    app.media_result_with_bitmap(input(), output()).unwrap();
+    assert_eq!(app.media_view(), Some(target));
+    assert_eq!(app.views()[0].text, "Selected photo");
+    app.click(2).unwrap();
+    assert_eq!(app.media_view(), None);
+    app.media_result_with_bitmap(input(), output()).unwrap();
+    assert_eq!(app.media_view(), Some(target));
+    assert_eq!(app.views()[0].text, "2 × 1 · R 113");
+    app.revoke_media();
+    assert_eq!(app.media_view(), None);
+    app.click(2).unwrap();
+    app.media_result(input()).unwrap();
+    assert_eq!(app.media_view(), None);
+    assert_eq!(app.views()[0].text, "Cannot decode the image");
+    app.click(1).unwrap();
+    app.media_result(None).unwrap();
+    assert_eq!(app.views()[0].text, "No selection");
+    assert_eq!(app.media_view(), None);
+}

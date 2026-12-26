@@ -9,7 +9,11 @@ const IMAGE: &str = "/home/user/Изображения/00-test.png";
 const MOVIE: &str = "/home/user/Загрузки/00-test.avi";
 
 fn open(cx: &mut AppCx) -> Packages {
-    for (path, bytes) in [(SOURCE_APK, APK), (IMAGE, PNG), (MOVIE, AVI)] {
+    prepare(cx, APK)
+}
+
+fn prepare(cx: &mut AppCx, apk: &[u8]) -> Packages {
+    for (path, bytes) in [(SOURCE_APK, apk), (IMAGE, PNG), (MOVIE, AVI)] {
         cx.sys.write_file(path, bytes).unwrap();
     }
     let mut p = Packages::new(Some(SOURCE_APK), cx.sys);
@@ -44,8 +48,12 @@ fn running(app: &Android) -> &Activity {
 }
 
 fn offer(app: &mut Android, cx: &mut AppCx, video: bool) {
+    choose(app, cx, if video { 3 } else { 2 }, video);
+}
+
+fn choose(app: &mut Android, cx: &mut AppCx, index: usize, video: bool) {
     cx.ui.now += 1.;
-    app.event(cx, Event::Click(if video { 3 } else { 2 }));
+    app.event(cx, Event::Click(index));
     assert_eq!(
         running(app).media_request().unwrap().mime(),
         if video { "video/*" } else { "image/*" }
@@ -120,4 +128,71 @@ fn native_picker_discards_partial_reads_on_file_change_focus_loss_or_lock() {
         assert!(running(&p.android).media_request().is_none());
         assert!(running(&p.android).views()[1].text.is_empty());
     }
+}
+
+const PREVIEW: &[u8] = include_bytes!("../../../../../../orbita-apk/tests/preview/Preview.apk");
+const GLACIER: &[u8] = include_bytes!("../../../../../../../assets/wallpapers/glacier-arc.png");
+
+#[test]
+fn image_view_and_bitmap_factory_share_the_real_worker_output_and_clear_on_blur() {
+    let mut d = setup();
+    let mut req = Vec::new();
+    let mut cx = context(&mut d, &mut req);
+    let mut p = prepare(&mut cx, PREVIEW);
+    let app = &mut p.android;
+    cx.sys.write_file(IMAGE, GLACIER).unwrap();
+    for index in [1, 2] {
+        choose(app, &mut cx, index, false);
+        assert!(app.attachment.is_none());
+        app.resolve_drop(&mut cx, true);
+        assert!(app.attachment.is_none());
+        for _ in 0..4 {
+            frame(app, &mut cx, false);
+        }
+        assert!(app.offer.is_none());
+        assert_eq!(
+            running(app).media_view(),
+            Some(running(app).views()[3].identity())
+        );
+        assert_eq!(app.attachment.as_ref().unwrap().1.dimensions(), (960, 540));
+        if index == 2 {
+            assert_eq!(running(app).views()[0].text, "960 × 540 · R 4");
+        }
+    }
+    cx.focused = false;
+    frame(app, &mut cx, false);
+    assert!(app.attachment.is_none() && running(app).media_view().is_none());
+    cx.focused = true;
+    cx.sys
+        .write_file(IMAGE, b"\x89PNG\r\n\x1a\ninvalid")
+        .unwrap();
+    choose(app, &mut cx, 2, false);
+    app.resolve_drop(&mut cx, true);
+    assert!(app.attachment.is_none() && running(app).media_view().is_none());
+    assert!(app.offer.is_none());
+}
+
+#[test]
+fn image_view_never_reuses_a_bitmap_after_user_lock_or_apk_replacement() {
+    let mut d = setup();
+    let mut req = Vec::new();
+    let mut cx = context(&mut d, &mut req);
+    let mut p = prepare(&mut cx, PREVIEW);
+    choose(&mut p.android, &mut cx, 1, false);
+    p.android.resolve_drop(&mut cx, true);
+    assert_eq!(
+        p.android.attachment.as_ref().unwrap().1.dimensions(),
+        (128, 128)
+    );
+    p.revoke_drop();
+    assert!(p.android.attachment.is_none());
+    choose(&mut p.android, &mut cx, 2, false);
+    p.android.resolve_drop(&mut cx, true);
+    assert_eq!(running(&p.android).views()[0].text, "128 × 128 · R 0");
+    cx.sys
+        .write_file("/home/user/Android/dev.orbita.preview.apk", b"changed")
+        .unwrap();
+    frame(&mut p.android, &mut cx, false);
+    assert!(p.android.attachment.is_none());
+    assert!(matches!(p.android.page, Page::Failed(Error::Changed)));
 }

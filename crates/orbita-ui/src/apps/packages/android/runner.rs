@@ -169,6 +169,11 @@ fn text_height(view: &View) -> f32 {
     line_height(view) * (1. + view.spacing * gaps as f32)
 }
 
+pub(super) struct Images<'a> {
+    pub photo: Option<&'a crate::system::Thumbnail>,
+    pub attachment: Option<&'a crate::system::Thumbnail>,
+}
+
 pub(super) fn draw(
     cx: &mut AppCx,
     r: Rect,
@@ -176,7 +181,7 @@ pub(super) fn draw(
     scroll: &mut f32,
     editors: &mut Editors,
     sequence: u64,
-    photo: Option<&crate::system::Thumbnail>,
+    images: Images<'_>,
 ) -> Option<Event> {
     let s = cx.ui.views.packages;
     let t = cx.ui.theme;
@@ -189,7 +194,12 @@ pub(super) fn draw(
             "Проверьте длину и символы",
             "Check text length and characters",
         )
-    } else if photo.is_some() {
+    } else if images.attachment.is_some() {
+        l.text(
+            "Открыта одна копия · доступ к папке закрыт",
+            "One image · no folder access",
+        )
+    } else if images.photo.is_some() {
         l.text(
             "Передан только снимок · камера выключена",
             "Photo shared · camera off",
@@ -304,7 +314,15 @@ pub(super) fn draw(
             if v.kind == Widget::ImageView {
                 cx.ui.p.rect(row, s.radius, Paint::Solid(t.surface_raised));
                 cx.ui.push_clip(row, s.radius);
-                if let Some(image) = photo.filter(|_| app.camera_image(v.identity()).is_some()) {
+                if let Some(image) = images
+                    .attachment
+                    .filter(|_| app.media_view() == Some(v.identity()))
+                    .or_else(|| {
+                        images
+                            .photo
+                            .filter(|_| app.camera_image(v.identity()).is_some())
+                    })
+                {
                     camera::present(cx, row, key, image);
                 } else {
                     cx.ui

@@ -1,7 +1,11 @@
 //! One drag, one explicit grant, one immutable snapshot. The running DEX
 //! never receives the source path or a handle into the guest filesystem.
 use super::*;
-use crate::system::FileSnapshot;
+use crate::{
+    apps::camera::Work as PhotoJob,
+    gfx::bitmap::photos::{Output, Task},
+    system::FileSnapshot,
+};
 use orbita_apk::MAX_DROP_BYTES;
 
 pub(super) struct Recipient {
@@ -44,6 +48,7 @@ pub(super) struct Offer {
     stamp: FileSnapshot,
     opened: Option<f64>,
     copying: Option<Vec<u8>>,
+    decoding: Option<(Arc<Vec<u8>>, PhotoJob)>,
 }
 
 impl Offer {
@@ -55,6 +60,7 @@ impl Offer {
             attachment: true,
             opened: None,
             copying: None,
+            decoding: None,
         }
     }
 }
@@ -99,6 +105,7 @@ impl Packages {
     pub(crate) fn revoke_drop(&mut self) {
         self.android.revoke_camera();
         self.android.picker = None;
+        self.android.attachment = None;
         if let Page::Running { activity, .. } = &mut self.android.page {
             activity.reset_keys();
             activity.revoke_media();
@@ -179,6 +186,7 @@ impl Packages {
             stamp,
             opened: None,
             copying: None,
+            decoding: None,
         });
         Ok(())
     }
@@ -189,6 +197,7 @@ impl Android {
         &mut self,
         offer: &mut Offer,
         sys: &mut dyn SystemPort,
+        now: f64,
     ) -> Result<Option<bool>, Error> {
         let Page::Running { activity, .. } = &mut self.page else {
             return Err(Error::State);
@@ -207,22 +216,49 @@ impl Android {
             return Err(Error::Changed);
         }
         let data = offer.copying.get_or_insert_with(Vec::new);
-        let done = offer
-            .stamp
-            .read_step_bounded(sys, &offer.path, data, COPY_STEP)
-            .map_err(|_| Error::Changed)?;
+        let mut image = None;
+        if offer.decoding.is_none() {
+            let done = offer
+                .stamp
+                .read_step_bounded(sys, &offer.path, data, COPY_STEP)
+                .map_err(|_| Error::Changed)?;
+            if !done {
+                return Ok(None);
+            }
+            if offer.attachment && offer.mime.starts_with("image/") && activity.wants_media_bitmap()
+            {
+                // Only share the confirmed bytes. The photo worker cannot
+                // open a pathname or fetch a later version of the file.
+                let bytes = Arc::new(core::mem::take(data));
+                let work = PhotoJob::new(Task::AndroidImage(Arc::clone(&bytes)));
+                offer.decoding = Some((bytes, work));
+            }
+        }
+        if let Some((_, job)) = offer.decoding.as_mut() {
+            let Poll::Ready(output) = job.pump(sys, now) else {
+                return Ok(None);
+            };
+            let (bytes, work) = offer.decoding.take().ok_or(Error::State)?;
+            drop(work);
+            *data = Arc::try_unwrap(bytes).map_err(|_| Error::State)?;
+            if let Some(Output::Card(picture)) = output {
+                image = Some(picture);
+            }
+        }
         if sys.share_snapshot(&offer.path) != Some(offer.stamp)
             || !self.receiver.as_ref().is_some_and(|r| r.current(sys))
         {
             return Err(Error::Changed);
         }
-        if !done {
-            return Ok(None);
-        }
         // Move the only allocation into the event. DEX cannot observe a
         // partial prefix and the URI expires at the end of the callback.
         if offer.attachment {
-            activity.media_result(Some((offer.mime, core::mem::take(data))))?;
+            let picture = image
+                .as_ref()
+                .and_then(|(_, surface)| surface.android_media_bitmap());
+            activity
+                .media_result_with_bitmap(Some((offer.mime, core::mem::take(data))), picture)?;
+            self.attachment = activity.media_view().and(image);
             if activity.needs_save() {
                 sys.android_save(activity)?;
             }
@@ -262,7 +298,7 @@ impl Android {
             return;
         }
         let l = cx.settings.language;
-        let result = self.deliver_step(&mut offer, cx.sys);
+        let result = self.deliver_step(&mut offer, cx.sys, cx.ui.now);
         let why = match result {
             Ok(None) => {
                 self.offer = Some(offer);
@@ -343,7 +379,9 @@ impl Android {
             .p
             .rect(card, design.radius, Paint::Solid(design.sheet(t)));
         let line = |dy| Rect::new(card.x + 13., card.y + dy, (card.w - 26.).max(1.), 24.);
-        let title = if copying {
+        let title = if offer.decoding.is_some() {
+            l.text("Открываем фото", "Opening photo")
+        } else if copying {
             l.text("Подготовка копии", "Preparing copy")
         } else {
             l.text("Передать копию?", "Share a copy?")
@@ -385,7 +423,11 @@ impl Android {
                 0.5,
             );
             if let Some(data) = &offer.copying {
-                let fraction = data.len() as f32 / offer.stamp.size().max(1) as f32;
+                let fraction = if offer.decoding.is_some() {
+                    1.
+                } else {
+                    data.len() as f32 / offer.stamp.size().max(1) as f32
+                };
                 let line = line(149.);
                 let (progress, percent) = line.split_right(51.);
                 let track = progress.inset_xy(4., 9.);

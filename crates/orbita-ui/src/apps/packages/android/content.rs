@@ -313,6 +313,22 @@ impl Android {
         let Page::Running { activity, .. } = &mut self.page else {
             return false;
         };
+        if self.attachment.is_some() {
+            if !cx.focused || activity.media_view().is_none() {
+                self.attachment = None;
+                if !cx.focused {
+                    activity.revoke_media();
+                }
+            } else if self
+                .receiver
+                .as_ref()
+                .and_then(|r| r.current_id(cx.sys))
+                .is_none()
+            {
+                self.set(Page::Failed(Error::Changed));
+                return true;
+            }
+        }
         let Some(request) = activity.media_request() else {
             return false;
         };
