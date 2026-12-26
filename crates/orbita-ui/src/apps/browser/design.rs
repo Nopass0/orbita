@@ -8,7 +8,7 @@ pub(crate) struct Design {
     pub(super) tools: Order<14>,
     pub(super) phone: Order<8>,
     pub(super) menu: Order<18>,
-    pub(super) inspector: Order<6>,
+    pub(super) inspector: Order<7>,
     pub(super) debug: Order<7>,
     pub(super) code_line: f32,
     pub(super) code_gutter: f32,
@@ -363,7 +363,22 @@ mod tests {
         assert_eq!(old.home_icon_size, 47.);
         assert!(!old.home_engine);
         assert!(!old.home_palette);
-        assert!(old.inspector.iter().eq(0..6));
+        assert!(old.inspector.iter().eq(0..7));
+        let previous = HTML.replace("<button data-action=\"storage\"></button>", "");
+        assert!(
+            Design::parse(&previous, CSS)
+                .unwrap()
+                .inspector
+                .iter()
+                .eq([0, 1, 2, 3, 5, 4])
+        );
+        assert!(
+            Design::parse(HTML, CSS)
+                .unwrap()
+                .inspector
+                .iter()
+                .eq([0, 1, 2, 3, 5, 6, 4])
+        );
         assert!(old.debug.iter().eq(0..7));
         assert_eq!(old.inspect_position, 0);
         assert!(old.log.iter().eq(0..4));

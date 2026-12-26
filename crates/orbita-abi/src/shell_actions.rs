@@ -366,7 +366,15 @@ pub const BROWSER_MENU: [&str; 18] = [
 ];
 
 /// Native browser inspector. A document cannot request these actions.
-pub const BROWSER_INSPECT: [&str; 6] = ["elements", "styles", "console", "network", "performance", "sources"];
+pub const BROWSER_INSPECT: [&str; 7] = [
+    "elements",
+    "styles",
+    "console",
+    "network",
+    "performance",
+    "sources",
+    "storage",
+];
 
 /// Debugger controls are private to a local, opt-in inspection session.
 pub const BROWSER_DEBUG: [&str; 7] = ["previous", "next", "restart", "run", "step", "mark", "copy"];

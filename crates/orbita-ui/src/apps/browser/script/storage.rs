@@ -126,6 +126,36 @@ impl Stores {
         self.window = other.window.clone();
     }
 
+    /// Visit one current document, under the storage lock only for a small
+    /// metadata copy. The inspector cannot enumerate origins, set an origin,
+    /// refresh a worker snapshot, or read a revoked/disabled store.
+    pub(in crate::apps::browser) fn inspect<R>(
+        &self,
+        current: &str,
+        session: bool,
+        visit: impl FnOnce(&str, u64, &[(String, String)]) -> R,
+    ) -> Option<R> {
+        if self.disabled || self.cleared {
+            return None;
+        }
+        let origin = self.origin.as_deref()?;
+        if Address::parse(current)?.resolve("/")?.into_string() != origin {
+            return None;
+        }
+        let read = |stores: &Origins| {
+            let entry = stores.records.iter().find(|(name, _, _)| name == origin);
+            match entry {
+                Some((_, revision, rows)) => visit(origin, *revision, rows),
+                None => visit(origin, 0, &[]),
+            }
+        };
+        Some(if session {
+            read(&self.session)
+        } else {
+            read(&self.window.lock())
+        })
+    }
+
     pub fn clear(&mut self) {
         self.window.lock().records.clear();
         self.session.records.clear();
@@ -209,6 +239,39 @@ impl Stores {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inspection_honours_the_final_origin_isolation_and_revocation() {
+        let mut first = Stores::default();
+        let mut second = Stores::default();
+        let url = "https://page.example/a";
+        first.open(url).unwrap();
+        second.share_window(&first);
+        second.open(url).unwrap();
+        first
+            .apply(decode(&json!([[0, "theme", "cloud"], [1, "step", "2"]])).unwrap())
+            .unwrap();
+        let len = |stores: &Stores, url: &str, session| {
+            stores.inspect(url, session, |_, _, rows| rows.len())
+        };
+        assert_eq!(len(&first, "https://page.example/b", false), Some(1));
+        assert_eq!(len(&second, url, false), Some(1));
+        assert_eq!(len(&first, url, true), Some(1));
+        assert_eq!(len(&second, url, true), Some(0));
+        for other in [
+            "http://page.example",
+            "https://page.example:8443",
+            "https://sub.page.example",
+            "about:blank",
+        ] {
+            assert_eq!(len(&first, other, false), None);
+        }
+        assert_eq!(len(&Stores::isolated(false), url, false), None);
+        assert_eq!(len(&Stores::default(), url, false), None);
+        first.clear();
+        assert_eq!(len(&first, url, true), None);
+        assert_eq!(len(&second, url, false), Some(0));
+    }
 
     #[test]
     fn storage_authority_never_comes_from_a_message_or_a_previous_address() {

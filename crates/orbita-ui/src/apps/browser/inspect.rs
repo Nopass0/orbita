@@ -7,6 +7,7 @@ mod journal;
 mod network;
 mod panels;
 mod sources;
+mod storage;
 mod transfers;
 use super::{Panel, Tab, document::Kind, forms::Forms, location};
 use crate::{
@@ -30,6 +31,7 @@ const CONSOLE: usize = 2;
 const NETWORK: usize = 3;
 const METRICS: usize = 4;
 const SOURCES: usize = 5;
+const STORAGE: usize = 6;
 
 pub(super) fn label(raw: &str, max: usize) -> String {
     raw.chars().take(max).map(|c|if c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'){' '}else{c}).collect()
@@ -44,6 +46,7 @@ pub(super) struct Inspector {
     enter: bool,
     scroll: [f32; 6],
     sources: sources::Sources,
+    storage: storage::Storage,
     edit: TextEdit,
     history: Vec<String>,
     recall: Option<usize>,
@@ -69,7 +72,7 @@ fn command(scope: u64) -> u64 {
 fn tool(scope: u64, slot: u64) -> u64 {
     id2(id2(scope, 0x5acc), slot)
 }
-fn captions(l: Language) -> [(&'static str, Icon); 6] {
+fn captions(l: Language) -> [(&'static str, Icon); 7] {
     [
         (l.text("Элементы", "Elements"), Icon::ICode),
         (l.text("Стили", "Styles"), Icon::IPalette),
@@ -77,6 +80,7 @@ fn captions(l: Language) -> [(&'static str, Icon); 6] {
         (l.text("Сеть", "Network"), Icon::IGlobe),
         (l.text("Нагрузка", "Performance"), Icon::ISpeed),
         (l.text("Исходники", "Sources"), Icon::IFile),
+        (l.text("Данные", "Storage"), Icon::IDrive),
     ]
 }
 
@@ -143,6 +147,8 @@ impl Tab {
             self.inspect_toggle(ui, scope, Some(CONSOLE));
         } else if shift && input.ctrl('y') {
             self.inspect_toggle(ui, scope, Some(SOURCES));
+        } else if shift && input.ctrl('m') && ui.views.browser.inspector.contains(STORAGE) {
+            self.inspect_toggle(ui, scope, Some(STORAGE));
         } else if shift && input.ctrl('e') {
             self.inspect_toggle(ui, scope, Some(NETWORK));
         } else if let Some(tools) = self.inspector.as_mut() {
@@ -163,6 +169,11 @@ impl Tab {
             }
             let input = &ui.input;
             if input.pressed(Key::Escape) && (owns || tools.pick || ui.focus.is_none()) {
+                if tools.panel == STORAGE && tools.storage.dismiss() {
+                    ui.keys_taken = true;
+                    ui.anims.mark_active();
+                    return true;
+                }
                 if tools.panel == SOURCES && tools.sources.dismiss_trace(ui, key) {
                     return true;
                 }
@@ -525,7 +536,12 @@ impl Inspector {
         if ui.focus == Some(command(scope)) && self.panel != CONSOLE {
             ui.focus = None;
         }
-        if self.panel == SOURCES && work.h >= 44. {
+        if self.panel != STORAGE || !open {
+            self.storage = storage::Storage::default();
+        }
+        if self.panel == STORAGE && work.h >= 44. {
+            self.storage.display(ui, id2(scope, 0xd1), tab, work);
+        } else if self.panel == SOURCES && work.h >= 44. {
             self.sources.display(ui, scope, tab, work);
         } else if work.h >= 44. {
             let (title, body) = work.split_top(32.);
