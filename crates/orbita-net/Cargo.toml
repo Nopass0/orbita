@@ -9,6 +9,10 @@ authors.workspace = true
 # Isolated, non-distributable QEMU fixture. The normal build has no
 # provision for changing roots via the environment or a guest disk.
 https-probe = []
+# Temporary online test guest with an explicit HTTP CONNECT proxy.
+https-egress-probe = []
+# Anonymous ticket/size events, opted into by the online test profile.
+web-timing = []
 
 [dependencies]
 brotli-decompressor = { version = "=6.4.2", default-features = false }

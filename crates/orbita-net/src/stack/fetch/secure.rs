@@ -82,6 +82,19 @@ impl Client {
     ) -> Result<Self, &'static str> {
         #[cfg(not(all(target_os = "uefi", feature = "https-probe")))]
         let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        #[cfg(all(target_os = "uefi", feature = "https-egress-probe", not(feature = "https-probe")))]
+        let roots = {
+            let mut store = roots;
+            // The online probe routes every request through an allowlisted
+            // CONNECT. No additional roots are read by release images.
+            let der = include_bytes!(env!("ORBITA_HTTPS_PROXY_DER"));
+            if !der.is_empty() {
+                store
+                    .add(rustls::pki_types::CertificateDer::from(der.as_slice()))
+                    .map_err(|_| CONFIG)?;
+            }
+            store
+        };
         // Only the isolated fixture (built in a private temporary target)
         // knows the one-use CA. It cannot contact any other HTTPS origin.
         #[cfg(all(target_os = "uefi", feature = "https-probe"))]

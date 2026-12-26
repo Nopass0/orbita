@@ -637,8 +637,22 @@ impl SystemPort for KernelPort {
     ) -> Result<u64, String> {
         // SAFETY: same single-owner GUI network and volume access as http_start.
         let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
-        net.fetch_browser(url, client, request, crate::hosts::fetch_dns(fs))
-            .map_err(String::from)
+        #[cfg(feature = "web-online-trace")]
+        net.set_download_observer(|ticket, phase, bytes| {
+            let us = (now_s() * 1_000_000.0) as u64;
+            orbita_std::println!("web-online: timing {} {} {} {}", ticket, phase, us, bytes);
+        });
+        let result = net.fetch_browser(url, client, request, crate::hosts::fetch_dns(fs));
+        #[cfg(feature = "web-online-trace")]
+        if let Ok(ticket) = &result
+            && let Some(origin) = url.strip_prefix("https://")
+            && let Some(name) = origin.split(['/', '?', '#']).next()
+            && name.len() <= 253
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+        {
+            orbita_std::println!("web-online: start {} {}", ticket, name);
+        }
+        result.map_err(String::from)
     }
 
     fn http_start(&mut self, url: &str) -> Result<u64, String> {
@@ -702,7 +716,23 @@ impl SystemPort for KernelPort {
         use orbita_ui::system::HttpProgress;
         // SAFETY: no overlapping network borrow during an app frame.
         let net = unsafe { &mut *self.k.net };
-        Ok(match net.fetch_poll(ticket)? {
+        let result = net.fetch_poll(ticket);
+        #[cfg(feature = "web-online-trace")]
+        match &result {
+            Ok(FetchProgress::Complete { url, status, content_type, body, .. }) => {
+                let origin = url.strip_prefix("https://").unwrap_or("");
+                let name = origin.split(['/', '?', '#']).next().unwrap_or("");
+                let mime = content_type.split(';').next().unwrap_or("");
+                if name.len() <= 253 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b".-".contains(&b))
+                    && mime.len() <= 96 && mime.bytes().all(|b| b.is_ascii_alphanumeric() || b"/.-+".contains(&b))
+                {
+                    orbita_std::println!("web-online: done {} {} {} {} {}", ticket, status, body.len(), name, mime);
+                }
+            }
+            Err(message) => orbita_std::println!("web-online: error {} {}", ticket, message),
+            _ => {}
+        }
+        Ok(match result? {
             FetchProgress::Receiving { received, total } => HttpProgress::Receiving { received, total },
             FetchProgress::Complete { url, status, content_type, wire_length, content_range, body } => {
                 HttpProgress::Complete { url, status, content_type, wire_length, content_range, body }

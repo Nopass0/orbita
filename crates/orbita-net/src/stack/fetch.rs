@@ -11,6 +11,10 @@ mod request;
 mod resolve;
 mod persistent;
 mod scope;
+#[cfg(any(test, all(target_os = "uefi", feature = "https-egress-probe")))]
+mod proxy;
+#[cfg(all(target_os = "uefi", feature = "https-probe", feature = "https-egress-probe"))]
+compile_error!("Online and offline HTTPS probes require different guests");
 #[cfg(test)]
 mod request_tests;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -68,6 +72,8 @@ pub(super) struct Fetches {
     clock: Option<fn() -> Option<u64>>,
     jobs: Vec<Job>,
     serviced: u64,
+    #[cfg(feature = "web-timing")]
+    observer: Option<fn(u64, &'static str, usize)>,
     ready: Vec<Ready>,
     shell: Option<(u64, Result<FetchProgress, &'static str>)>,
     tcp: Vec<usize>,
@@ -101,6 +107,8 @@ struct Job {
     endpoint: Endpoint,
     port: u16,
     request: Wire,
+    #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
+    tunnel: Option<proxy::Tunnel>,
     reused: u8,
     sent: usize,
     decoder: Decoder,
@@ -215,6 +223,13 @@ impl NetworkStack {
         Ok(id)
     }
 
+    /// Observe timing boundaries in a diagnostic VM. Fields are a ticket, a
+    /// constant phase name and a byte count, never content or credentials.
+    #[cfg(feature = "web-timing")]
+    pub fn set_download_observer(&mut self, observer: fn(u64, &'static str, usize)) {
+        self.fetch.observer = Some(observer);
+    }
+
     /// Supply wall-clock time as Unix seconds in UTC. If the clock is
     /// absent or unavailable an HTTPS request fails before opening a socket.
     pub fn set_fetch_clock(&mut self, clock: fn() -> Option<u64>) {
@@ -288,6 +303,10 @@ impl NetworkStack {
         client: Option<BrowserClient>,
     ) -> Result<(), &'static str> {
         let target = parse(url)?;
+        #[cfg(feature = "web-timing")]
+        if let Some(observe) = self.fetch.observer {
+            observe(ticket, if hops == 0 { "start" } else { "redirect" }, 0);
+        }
         #[cfg(all(target_os = "uefi", not(target_feature = "sse2")))]
         if target.url.secure() {
             return Err("Для HTTPS выберите сборку Orbita с SSE2");
@@ -321,6 +340,8 @@ impl NetworkStack {
                 scope,
                 dns,
                 hops,
+                #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
+                tunnel: None,
                 reused: idle.count,
                 sent: 0,
                 decoder: Decoder::default(),
@@ -349,7 +370,16 @@ impl NetworkStack {
         }
         let request = Wire::encode(&target.url, post, connection, scope.cors(), scope.range(), identity);
         let port = target.url.port();
-        let endpoint = if let Some(address) = target.address {
+        #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
+        let (proxied, tunnel) = {
+            let (socket, tunnel) = proxy::Tunnel::begin(self, &target.url)?;
+            (Some(socket), tunnel)
+        };
+        #[cfg(not(all(target_os = "uefi", feature = "https-egress-probe")))]
+        let proxied = None;
+        let endpoint = if let Some(socket) = proxied {
+            socket
+        } else if let Some(address) = target.address {
             scope.destination(self,address)?;
             self.fetch_connect(address, port)?
         } else if let Some(cached) = profile.and_then(|key|
@@ -377,6 +407,8 @@ impl NetworkStack {
             dns,
             hops,
             request,
+            #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
+            tunnel: Some(tunnel),
             reused: 0,
             sent: 0,
             decoder,
@@ -424,6 +456,14 @@ impl NetworkStack {
             TcpState::Established | TcpState::CloseWait => {}
             _ => return Err("Сервер закрыл соединение TCP"),
         }
+        #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
+        if let Some(tunnel) = job.tunnel.as_mut() {
+            if tunnel.poll(self, id)? {
+                job.tunnel = None;
+                job.expires = self.tcp_now.saturating_add(IDLE_MS);
+            }
+            return Ok(false);
+        }
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         if let Some(tls) = job.tls.as_mut() {
             return match tls.advance(&job.request, &mut job.decoder)? {
@@ -441,10 +481,12 @@ impl NetworkStack {
                     Ok(false)
                 }
                 secure::Step::Receive => {
-                    let mut buf = [0; 4096];
-                    let n = self.tcp_read(id, &mut buf);
+                    // Accept a full TLS application record when already queued.
+                    // There is no 4 KiB stack copy or zero-fill on idle polls.
+                    let mut result = Ok(());
+                    let n = self.consume_tcp(id, 18 * 1024, |bytes| result = tls.receive(bytes));
                     if n > 0 {
-                        tls.receive(&buf[..n])?;
+                        result?;
                         job.expires = self.tcp_now.saturating_add(IDLE_MS);
                     } else if self.tcp_eof(id) == Some(true) {
                         return Err("Соединение HTTPS оборвалось до конца ответа");
@@ -467,12 +509,15 @@ impl NetworkStack {
                 return Ok(false);
             }
         }
-        let mut buf = [0; 4096];
-        let n = self.tcp_read(id, &mut buf);
+        let mut result = Ok(false);
+        let n = self.consume_tcp(id, 16 * 1024, |bytes| result = job.decoder.feed(bytes, false));
         if n > 0 {
             job.expires = self.tcp_now.saturating_add(IDLE_MS);
         }
-        job.decoder.feed(&buf[..n], self.tcp_eof(id) == Some(true))
+        if !result? && self.tcp_eof(id) == Some(true) {
+            return job.decoder.feed(&[], true);
+        }
+        result
     }
 
     /// Perform at most one step for a desktop transfer outside the frame
@@ -531,7 +576,22 @@ impl NetworkStack {
             .position(|j| j.ticket == ticket)
             .ok_or("Загрузка не найдена")?;
         let mut job = self.fetch.jobs.swap_remove(pos);
-        match self.advance(&mut job) {
+        #[cfg(feature = "web-timing")]
+        let waiting = job.decoder.body.is_empty() && matches!(job.endpoint, Endpoint::Tcp(_));
+        let advanced = self.advance(&mut job);
+        #[cfg(feature = "web-timing")]
+        if let Some(observe) = self.fetch.observer
+            && matches!(job.endpoint, Endpoint::Tcp(_))
+            && advanced.is_ok()
+        {
+            if waiting && !job.decoder.body.is_empty() {
+                observe(ticket, "first_body", job.decoder.body.len());
+            }
+            if matches!(advanced, Ok(true)) {
+                observe(ticket, "transfer", job.decoder.body.len());
+            }
+        }
+        match advanced {
             Ok(false) => {
                 let progress = FetchProgress::Receiving {
                     received: match &job.endpoint {
@@ -577,6 +637,10 @@ impl NetworkStack {
                     }
                     self.fetch.jobs.push(job);
                     return Ok(FetchProgress::Receiving { received, total });
+                }
+                #[cfg(feature = "web-timing")]
+                if let Some(observe) = self.fetch.observer {
+                    observe(ticket, "decoded", job.decoder.body.len());
                 }
                 self.learn_hints(&job);
                 self.remember_asset(&job);
@@ -1035,7 +1099,7 @@ mod tests {
         assert!(d.feed(b"HTTP/1.1 103 Early Hints\r\n\r\n", false).is_err());
     }
 
-    fn with_slow_frames(background: bool) -> u64 {
+    fn with_slow_frames(background: bool, period: u64) -> u64 {
         let mut net = NetworkStack::new();
         let data = vec![42; 65536];
         net.http_start(8080, false).unwrap();
@@ -1045,7 +1109,7 @@ mod tests {
             net.tcp_pump();
             net.tcp_tick(tick);
             let ready = background && net.service_downloads();
-            if ready || tick % 50 == 0 {
+            if ready || tick % period == 0 {
                 match net.fetch_poll(ticket).unwrap() {
                     FetchProgress::Complete { body, .. } => {
                         assert_eq!(body.len(), data.len());
@@ -1061,16 +1125,17 @@ mod tests {
 
     #[test]
     fn network_ticks_move_payload_independently_of_slow_frames() {
-        let old = with_slow_frames(false);
-        let new = with_slow_frames(true);
-        #[cfg(test)]
-        {
+        // The UI now drains up to 16 KiB per read too. Bound both paths
+        // directly so slowing down the foreground cannot improve a ratio.
+        for period in [50, 100] {
+            let ui = with_slow_frames(false, period);
+            let background = with_slow_frames(true, period);
             extern crate std;
-            std::println!(
-                "64 KiB loopback, one UI update per 50 network ticks: {old} -> {new} ticks"
-            );
+            std::println!("64 KiB loopback, frame every {period} ticks: {ui} -> {background}");
+            assert!(ui <= 6 * period, "UI transfer took {ui} ticks");
+            assert!(background <= 131, "background transfer took {background} ticks");
+            assert!(background * if period == 50 { 2 } else { 3 } < ui);
         }
-        assert!(new * 3 < old, "{new} vs {old}");
     }
 
     #[test]

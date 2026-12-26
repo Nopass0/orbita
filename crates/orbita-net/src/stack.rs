@@ -1457,10 +1457,16 @@ impl NetworkStack {
     /// returns zero without changing any receive queue. The unread suffix
     /// stays queued for the next call; unused output bytes stay unchanged.
     pub fn tcp_read(&mut self, id: usize, buf: &mut [u8]) -> usize {
+        self.consume_tcp(id, buf.len(), |bytes| buf[..bytes.len()].copy_from_slice(bytes))
+    }
+
+    /// Consume one bounded view of the receive queue. The callback cannot
+    /// retain the slice or re-enter the stack while the buffer is borrowed.
+    fn consume_tcp(&mut self, id: usize, limit: usize, receive: impl FnOnce(&[u8])) -> usize {
         let Some(endpoint) = self.tcp.get_mut(id) else { return 0 };
-        let n = endpoint.normal().len().min(buf.len());
+        let n = endpoint.normal().len().min(limit);
         if n != 0 {
-            buf[..n].copy_from_slice(&endpoint.normal()[..n]);
+            receive(&endpoint.normal()[..n]);
             let consumed = n + endpoint.urgent.skip();
             let urgent = consumed != n || endpoint.urgent.pending(endpoint.rx.len());
             endpoint.urgent.consume(consumed);

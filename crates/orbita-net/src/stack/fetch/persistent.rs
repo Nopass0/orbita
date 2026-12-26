@@ -213,7 +213,17 @@ impl NetworkStack {
                 self.fetch.clock,
             )?));
         }
-        job.endpoint = if let Some(address) = target.address {
+        #[cfg(all(target_os = "uefi", feature = "https-egress-probe"))]
+        let proxied = {
+            let (stream, tunnel) = super::proxy::Tunnel::begin(self, &target.url)?;
+            job.tunnel = Some(tunnel);
+            Some(stream)
+        };
+        #[cfg(not(all(target_os = "uefi", feature = "https-egress-probe")))]
+        let proxied = None;
+        job.endpoint = if let Some(socket) = proxied {
+            socket
+        } else if let Some(address) = target.address {
             job.scope.destination(self, address)?;
             self.fetch_connect(address, job.port)?
         } else {
