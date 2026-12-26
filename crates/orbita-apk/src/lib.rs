@@ -21,9 +21,9 @@ pub mod storage;
 mod xml;
 
 pub use activity::{
-    APK_MIME, Activity, CameraRequest, CameraThumbnail, ExternalIntent, KeyCode, KeyEvent,
-    MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Preferences, TextInput, Toast, View,
-    Viewport, VisiblePackage, WebRequest, Widget,
+    APK_MIME, Activity, Battery, BatteryStatus, CameraRequest, CameraThumbnail, ExternalIntent,
+    KeyCode, KeyEvent, MAX_DROP_BYTES, MAX_KEY_EVENTS, MediaBitmap, MediaRequest, Preferences,
+    TextInput, Toast, View, Viewport, VisiblePackage, WebRequest, Widget,
 };
 pub use headers::Diagnostic;
 pub use signature::Signature;
@@ -422,6 +422,7 @@ impl Info {
             &self.activity_changes,
             &self.id,
         )?;
+        program.legacy_power = self.target_sdk.or(self.min_sdk).unwrap_or(1) < 28;
         program.install_declared = self
             .permissions
             .iter()

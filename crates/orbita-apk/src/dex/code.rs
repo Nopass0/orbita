@@ -83,8 +83,12 @@ impl Compiler<'_> {
                 }
                 0x1c => {
                     let target = usize::from(take()?);
-                    let screen = self.screens.get(&target).ok_or(Error::Framework)?;
-                    Op::Class(a()?, *screen)
+                    if self.types.get(target).copied() == Some(power::MANAGER) {
+                        Op::BatteryClass(a()?)
+                    } else {
+                        let screen = self.screens.get(&target).ok_or(Error::Framework)?;
+                        Op::Class(a()?, *screen)
+                    }
                 }
                 0x1f => {
                     let target = *self.types.get(usize::from(take()?)).ok_or(Bad)?;
@@ -93,6 +97,8 @@ impl Compiler<'_> {
                         "Landroid/text/ClipboardManager;" | "Landroid/content/ClipboardManager;"
                     ) {
                         Op::ClipboardCast(a()?)
+                    } else if target == power::MANAGER {
+                        Op::BatteryCast(a()?)
                     } else if target == catalog::INFO {
                         Op::PackageCast(a()?)
                     } else if target == camera::BITMAP {
@@ -118,6 +124,8 @@ impl Compiler<'_> {
                         Op::NewListener(a()?, handler.init.ok_or(Bad)?)
                     } else if self.client == Some(index) && self.owner == self.launcher {
                         Op::NewClient(a()?)
+                    } else if ty == power::FILTER {
+                        Op::NewFilter(a()?)
                     } else if ty == intents::INTENT {
                         Op::NewIntent(a()?)
                     } else if ty == strings::BUILDER {

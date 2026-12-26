@@ -503,6 +503,11 @@ impl State {
                 receiver
             }
             (Current, Value::This) => Value::CurrentIntent,
+            (ReadAction, Value::BatterySnapshot(_)) => Value::Platform(power::ACTION),
+            (ReadInt | ReadFlag | ReadText | Contains, Value::BatterySnapshot(snapshot)) => {
+                let key = self.name(p, arg(1)?, b)?;
+                power::extra(snapshot, op, &key, args.get(2).copied())?
+            }
             (ReadAction, Value::CurrentIntent) if self.intent.main => {
                 Value::Platform("android.intent.action.MAIN")
             }

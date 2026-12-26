@@ -162,10 +162,11 @@ impl State {
             (GetService, [This, key]) => {
                 let key = key.string_ref(p, self)?;
                 b.charge(key.len())?;
-                if key != "clipboard" {
-                    return Err(Error::Framework);
+                match key.as_ref() {
+                    "clipboard" => Value::Clipboard,
+                    "batterymanager" => Value::BatteryManager,
+                    _ => return Err(Error::Framework),
                 }
-                Value::Clipboard
             }
             (GetClip, [Value::Clipboard]) => {
                 // An Activity can read back its own plain-text copy. The system

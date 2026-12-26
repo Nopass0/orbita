@@ -38,6 +38,8 @@ mod meter;
 #[cfg(test)]
 mod picker_tests;
 mod platform;
+mod power;
+pub use power::{Battery, BatteryStatus};
 pub(crate) mod preferences;
 mod radio;
 mod strings;
@@ -357,6 +359,10 @@ enum Value {
     Store(u8),
     Editor(u8),
     Clipboard,
+    BatteryClass,
+    BatteryManager,
+    BatteryFilter(u8),
+    BatterySnapshot(Option<Battery>),
     Resolver,
     Clip(u8),
     ClipItem(u8),
@@ -516,6 +522,7 @@ struct Budget {
     watching: bool,
     gesture: bool,
     configuration: Option<bool>,
+    filters: power::Filters,
     editors: Vec<preferences::Editor>,
     intents: Vec<Option<intents::Draft>>,
     uris: Vec<Arc<str>>,
@@ -540,6 +547,7 @@ impl Budget {
             watching: false,
             gesture: false,
             configuration: None,
+            filters: Default::default(),
             editors: Vec::new(),
             intents: Vec::new(),
             uris: Vec::new(),
@@ -1139,6 +1147,13 @@ impl State {
                     };
                     frame.put(dst, Value::Int(if granted { 0 } else { -1 }));
                 }
+                Op::BatteryClass(dst) => frame.put(dst, Value::BatteryClass),
+                Op::BatteryCast(r) => {
+                    if !matches!(frame.get(r)?, Value::Int(0) | Value::BatteryManager) {
+                        return Err(Bad);
+                    }
+                }
+                Op::NewFilter(dst) => frame.put(dst, budget.filters.new_filter()?),
                 Op::ClipboardCast(r) => {
                     if !matches!(frame.get(r)?, Value::Int(0) | Value::Clipboard) {
                         return Err(Bad);
@@ -1385,6 +1400,10 @@ impl State {
                                 return Err(Bad);
                             }
                             budget.configuration = Some(true);
+                            None
+                        }
+                        Call::Power(op) => {
+                            frame.result = self.power_call(p, op, params, budget)?;
                             None
                         }
                         Call::Display(op) => {

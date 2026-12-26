@@ -2,7 +2,8 @@
 //! title, trusted controls and status bar belong to Orbita.
 use super::*;
 use crate::tokens::ThemeMode;
-use orbita_apk::Viewport;
+use orbita_apk::{Battery, BatteryStatus, Viewport};
+use orbita_mobile::Direction;
 
 impl Android {
     pub(super) fn sync_display(&mut self, cx: &AppCx, main: Rect) {
@@ -19,10 +20,25 @@ impl Android {
             cx.ui.p.scale,
             cx.ui.theme.mode == ThemeMode::Dark,
         );
+        let battery = cx.stats.devices.battery.and_then(|sample| {
+            let status = match sample.direction {
+                Direction::Charging => BatteryStatus::Charging,
+                Direction::Discharging => BatteryStatus::Discharging,
+                Direction::Idle => BatteryStatus::Idle,
+                Direction::Unknown => BatteryStatus::Unknown,
+            };
+            Battery::new(sample.percent, status)
+        });
         match &mut self.page {
-            Page::Review { package, .. } => package.set_viewport(viewport),
-            Page::TextShare(panel) => panel.set_viewport(viewport),
-            Page::Running { activity, .. } => activity.set_viewport(viewport),
+            Page::Review { package, .. } => {
+                package.set_viewport(viewport);
+                package.set_battery(battery);
+            }
+            Page::TextShare(panel) => panel.set_environment(viewport, battery),
+            Page::Running { activity, .. } => {
+                activity.set_viewport(viewport);
+                activity.set_battery(battery);
+            }
             _ => {}
         }
     }

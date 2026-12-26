@@ -14,6 +14,8 @@ pub(crate) use intents::Navigation;
 mod keys;
 mod listeners;
 pub(crate) use keys::KeyOp;
+mod power;
+pub(crate) use power::PowerOp;
 mod preferences;
 pub(crate) use preferences::Access;
 mod read;
@@ -177,6 +179,7 @@ pub(super) enum Call {
     Camera(CameraOp),
     Catalog(CatalogOp),
     Display(DisplayOp),
+    Power(PowerOp),
     Key(KeyOp),
     Initializer,
     Preferences(Access),
@@ -292,6 +295,9 @@ pub(super) enum Op {
     NewArray(u8, u8),
     PutObject(u8, u8, u8),
     ClipboardCast(u8),
+    BatteryClass(u8),
+    BatteryCast(u8),
+    NewFilter(u8),
     BitmapCast(u8),
     PackageCast(u8),
     DisplayRead {
@@ -392,6 +398,8 @@ pub(super) struct Listener {
 pub(super) struct Program {
     pub device: crate::DeviceProfile,
     pub viewport: Option<crate::Viewport>,
+    pub battery: Option<crate::Battery>,
+    pub legacy_power: bool,
     pub listeners: alloc::collections::BTreeMap<usize, Listener>,
     pub strings: Vec<String>,
     pub package_name: String,
@@ -459,6 +467,9 @@ impl Target {
     fn framework(owner: &str, own: bool, name: &str, p: &Proto) -> Result<Self> {
         use Call::*;
         if let Some(target) = keys::resolve(owner, name, p) {
+            return Ok(target);
+        }
+        if let Some(target) = power::resolve(owner, own, name, p) {
             return Ok(target);
         }
         if let Some(target) = display::resolve(owner, name, p) {

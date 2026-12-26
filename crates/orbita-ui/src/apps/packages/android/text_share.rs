@@ -16,8 +16,13 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub(super) fn set_viewport(&mut self, viewport: Option<orbita_apk::Viewport>) {
+    pub(super) fn set_environment(
+        &mut self,
+        viewport: Option<orbita_apk::Viewport>,
+        battery: Option<orbita_apk::Battery>,
+    ) {
         self.package.set_viewport(viewport);
+        self.package.set_battery(battery);
     }
 
     pub(super) fn new(package: Package) -> Self {

@@ -39,6 +39,7 @@ EXAMPLES = {
     "pin": ("Pin", "PinActivity"),
     "profile": ("Profile", "ProfileActivity"),
     "viewport": ("Viewport", "ViewportActivity"),
+    "charge": ("Charge", "ChargeActivity"),
     "relay": ("Relay", "NoteActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
@@ -104,7 +105,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge"}
                        else [classes_dir / f"{name}.class"])
         secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
         # Both APKs share the very same sources and Android resources as
@@ -120,7 +121,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                 out = root / f"part{n}"
                 out.mkdir()
                 run("java", "-XX:ActiveProcessorCount=1", "-Xmx240m", "-cp", tools / "r8.jar",
-                    "com.android.tools.r8.D8", "--min-api", "23" if example in {"pin", "relay", "viewport"} else "26",
+                    "com.android.tools.r8.D8", "--min-api", "23" if example in {"pin", "relay", "viewport", "charge"} else "26",
                     "--lib", tools / "android.jar",
                     "--output", out, *group)
                 entry = "classes.dex" if n == 1 else f"classes{n}.dex"
@@ -193,6 +194,8 @@ if __name__ == "__main__":
                          help="compile an ACTION_GET_CONTENT example for photos and videos")
     samples.add_argument("--relay", action="store_const", dest="example", const="relay",
                          help="compile the interactive SEND receiver and weighted buttons")
+    samples.add_argument("--charge", action="store_const", dest="example", const="charge",
+                         help="compile the BatteryManager and sticky intent probe")
     samples.add_argument("--viewport", action="store_const", dest="example", const="viewport",
                          help="compile an Android window metrics and locale probe")
     samples.add_argument("--profile", action="store_const", dest="example", const="profile",
