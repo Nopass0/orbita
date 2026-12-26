@@ -696,6 +696,15 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-online-trace")]
+    fn web_assets(&self, document: u64, counts: [u32; 16]) {
+        let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = counts;
+        orbita_std::println!(
+            "web-online: assets {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {} {}",
+            document, a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
     fn web_page(&self, document: u64, state: &'static str, counts: [u32; 8]) {
         let us = (now_s() * 1_000_000.) as u64;
         let [nodes, boxes, sheets, requests, reserved, failures, imports, errors] = counts;

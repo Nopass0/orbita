@@ -262,6 +262,9 @@ pub trait SystemPort {
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]
     fn web_scripts(&self, _document: u64, _finished: bool, _errors: u32) {}
+    /// Asset processing counters. Only in an explicitly instrumented guest.
+    #[cfg(feature = "web-timing")]
+    fn web_assets(&self, _document: u64, _counts: [u32; 16]) {}
     /// Bounded, text-free page milestones after startup. Includes the DOM,
     /// layout and admission counters without exposing the actual documents.
     #[cfg(feature = "web-timing")]

@@ -843,6 +843,7 @@ impl Tab {
             events = sent;
         }
         self.trace = Some((self.epoch, state, counts, events + 1));
+        sys.web_assets(self.epoch, self.resources.asset_counts());
         sys.web_page(self.epoch, state, counts);
     }
 

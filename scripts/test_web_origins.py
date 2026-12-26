@@ -28,6 +28,43 @@ class OriginTests(TestCase):
         for item in ["private-value", "site.test"]:
             self.assertNotIn(item, repr(report))
 
+    def test_finished_responses_preserve_fixed_types_and_status_counts_only(self):
+        log = ("web-online: done 1 200 600000 private.test application/javascript\n"
+               "web-online: done 2 200 524288 private.test text/javascript;charset=q\n"
+               "web-online: done 3 403 12 private.test application/x-javascript\n"
+               "web-online: done 4 200 400 private.test TEXT/CSS\n"
+               "web-online: done 5 200 200 private.test private/type\n"
+               "web-online: done 6 200 0 private.test \n"
+               "web-online: done 7 999 500 private.test image/svg+xml\n"
+               "web-online: error 8 private-error\n"
+               "web-online: js-cost 2 1 48 300 414 0 3 1 0 77 123 45 18750 0 167 34 0\n")
+        report = diagnostics(log)
+        self.assertNotIn("private", repr(report))
+        parts = report["responses"]
+        self.assertEqual(parts["js"], dict(count=2, bytes=1124288, over_512k=1,
+                                           largest=600000, statuses={"200": 2}))
+        self.assertEqual(parts["legacy_js"]["statuses"], {"403": 1})
+        self.assertEqual(parts["image"]["statuses"], {"invalid": 1})
+        self.assertEqual(parts["css"]["bytes"], 400)
+        self.assertEqual(parts["other"]["count"], 1)
+        self.assertEqual(parts["empty"]["largest"], 0)
+        self.assertEqual(report["script_cost"]["phases"]["classic"]["worker_ms"], 18.75)
+        self.assertEqual(report["script_cost"]["phases"]["ready"]["calls"], 3)
+        self.assertEqual(report["errors"], 1)
+
+    def test_resource_attribution_is_aggregated_for_the_last_document_only(self):
+        page = "web-online: page 100 2 timeout 232 21 1 48 0 46 0 0\n"
+        metrics = ("web-online: assets 2 3 4 25 5 4 0 2 1 0 3 0 1 1 2000000 730000 5500000\r\n"
+                   "web-online: assets 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"
+                   "web-online: assets 2 9 1 1 extra\n")
+        report = diagnostics(metrics + page)
+        self.assertEqual(report["assets"]["single_js_limit"], 4)
+        self.assertEqual(report["assets"]["total_js_limit"], 25)
+        self.assertEqual(report["assets"]["loaded_js"], 3)
+        self.assertEqual(report["assets"]["asset_bytes"], 5500000)
+        self.assertNotIn("assets", diagnostics(metrics))
+        self.assertNotIn("assets", diagnostics(metrics + page.replace("100 2", "100 12")))
+
     def test_watch_page_keycodes_preserve_case_and_query(self):
         codes = list(address_keys(HOSTS[0], WATCH[0]))
         self.assertIn(("shift", "slash"), codes)

@@ -6,6 +6,8 @@ mod backgrounds;
 pub(super) mod canvas;
 pub(super) mod captions;
 pub(super) use captions::CaptionReply;
+#[cfg(feature = "web-timing")]
+mod diagnostics;
 mod integrity;
 mod links;
 mod live;
@@ -356,6 +358,8 @@ pub(super) struct Resources {
     pub images: VecDeque<super::script::Event>,
     links: links::Links,
     pub failures: usize,
+    #[cfg(feature = "web-timing")]
+    diagnostics: diagnostics::Assets,
     used: usize,
     css_bytes: usize,
     pending_style_since: Option<u64>,
@@ -790,6 +794,10 @@ impl Resources {
                 Destination::resolve(page, value, role, external)
             };
             let Some(Destination { url, anonymous }) = destination else {
+                #[cfg(feature = "web-timing")]
+                {
+                    self.diagnostics.policy += 1;
+                }
                 if notify {
                     self.refuse_link(key, value);
                 }
@@ -818,6 +826,10 @@ impl Resources {
             };
             let integrity = if matches!(role, Role::Sheet | Role::Script) {
                 let Ok(integrity) = Integrity::parse(node.get("integrity")) else {
+                    #[cfg(feature = "web-timing")]
+                    {
+                        self.diagnostics.integrity += 1;
+                    }
                     if notify {
                         self.refuse_link(key, value);
                     }
@@ -1123,6 +1135,12 @@ impl Resources {
         let n = body.len();
         self.used = self.used.saturating_add(n);
         if self.used > TOTAL || !(200..300).contains(&status) {
+            #[cfg(feature = "web-timing")]
+            if !(200..300).contains(&status) {
+                self.diagnostics.http += 1;
+            } else {
+                self.diagnostics.total += 1;
+            }
             self.failed(req);
             return;
         }
@@ -1133,6 +1151,8 @@ impl Resources {
                 || (matches!(req.role, Role::Script | Role::Import)
                     && (n > orbita_js::MESSAGE_BYTES || n + self.script_bytes > SCRIPT_BYTES))
             {
+                #[cfg(feature = "web-timing")]
+                self.rejected_type_or_size(req.role, n);
                 self.failed(req);
             } else {
                 self.verifying
@@ -1209,6 +1229,12 @@ impl Resources {
                     self.publish_styles(doc);
                     return;
                 }
+                #[cfg(feature = "web-timing")]
+                {
+                    self.diagnostics.encoding += 1;
+                    self.failed(req);
+                    return;
+                }
             }
             Role::Script | Role::Import
                 if n <= orbita_js::MESSAGE_BYTES
@@ -1234,12 +1260,22 @@ impl Resources {
                 let limit = (SCRIPT_BYTES - self.script_bytes).min(orbita_js::MESSAGE_BYTES);
                 if let Ok(text) = charset.owned(body, limit) {
                     self.script_bytes += text.len().max(n);
+                    #[cfg(feature = "web-timing")]
+                    {
+                        self.diagnostics.loaded += 1;
+                    }
                     if req.role == Role::Import {
                         self.finish_module(&req, Some((url, text)));
                     } else {
                         self.foreign_scripts |= req.anonymous;
                         self.scripts.insert(key, (url, text));
                     }
+                    return;
+                }
+                #[cfg(feature = "web-timing")]
+                {
+                    self.diagnostics.encoding += 1;
+                    self.failed(req);
                     return;
                 }
             }
@@ -1303,6 +1339,8 @@ impl Resources {
             }
             _ => {}
         }
+        #[cfg(feature = "web-timing")]
+        self.rejected_type_or_size(req.role, n);
         self.failed(req);
     }
 
@@ -1357,6 +1395,10 @@ impl Resources {
             if let Some(body) = body {
                 self.install(doc, done.request, done.url, done.mime, body);
             } else {
+                #[cfg(feature = "web-timing")]
+                {
+                    self.diagnostics.integrity += 1;
+                }
                 self.failed(done.request);
             }
         }
@@ -1380,6 +1422,10 @@ impl Resources {
                         self.surfaces.insert(key, Surface::Picture(image));
                     }
                 } else {
+                    #[cfg(feature = "web-timing")]
+                    {
+                        self.diagnostics.pictures += 1;
+                    }
                     self.failed(active.request);
                 }
             }
@@ -1452,7 +1498,15 @@ impl Resources {
                     }
                     self.receive(doc, pending.request, status, url, &content_type, body)
                 }
-                _ => self.failed(pending.request),
+                _ => {
+                    #[cfg(feature = "web-timing")]
+                    if outcome.is_err() {
+                        self.diagnostics.transport += 1;
+                    } else {
+                        self.diagnostics.policy += 1;
+                    }
+                    self.failed(pending.request)
+                }
             }
         }
         while self.loading.len() + self.verifying.len() < PARALLEL {
@@ -1468,6 +1522,10 @@ impl Resources {
                 continue;
             }
             if self.used >= TOTAL {
+                #[cfg(feature = "web-timing")]
+                {
+                    self.diagnostics.total += 1;
+                }
                 self.failed(request);
                 continue;
             }
@@ -1539,6 +1597,10 @@ impl Resources {
                         super::inspect::Reply::Failed(&reason),
                         (self.now, self.now),
                     );
+                    #[cfg(feature = "web-timing")]
+                    {
+                        self.diagnostics.transport += 1;
+                    }
                     self.failed(request)
                 }
             }

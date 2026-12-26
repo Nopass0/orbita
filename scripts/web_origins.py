@@ -1,9 +1,10 @@
 """Observe top-level navigation to fixed public pages without playing video."""
 
 import json
+import re
 import time
 
-from web_timings import START, pages, timings
+from web_timings import START, pages, script_profiles, timings
 
 
 HOSTS = ("www.youtube.com", "www.twitch.tv")
@@ -20,6 +21,50 @@ def plan(site, watch):
             for i in indices]
 
 
+def response_kind(mime):
+    # These are fixed labels, never arbitrary header values. Separate legacy
+    # JavaScript and unrelated types from the four currently accepted types.
+    kind = mime.split(";", 1)[0].strip().lower()
+    if kind in ("text/javascript", "application/javascript",
+                "application/ecmascript", "text/ecmascript"):
+        return "js"
+    if kind in ("application/x-javascript", "application/x-ecmascript",
+                "text/x-javascript", "text/x-ecmascript", "text/jscript",
+                "text/livescript") or kind in {f"text/javascript1.{i}" for i in range(6)}:
+        return "legacy_js"
+    if kind.startswith("image/"):
+        return "image"
+    return {"text/css": "css", "text/plain": "text", "text/html": "html",
+            "application/octet-stream": "octets", "application/json": "json",
+            "application/wasm": "wasm", "": "empty"}.get(kind, "other")
+
+
+def response_counts(calls):
+    """Only aggregate numeric data from completed responses, including HTTP errors."""
+    groups = {}
+    for item in calls.values():
+        if "status" not in item:
+            continue
+        group = response_kind(item.get("mime", ""))
+        counts = groups.setdefault(group, dict(count=0, bytes=0, largest=0, over_512k=0,
+                                               statuses={}))
+        status = item["status"]
+        code = str(status) if 100 <= status <= 599 or status == 0 else "invalid"
+        size = item["bytes"]
+        counts["count"] += 1
+        counts["bytes"] += size
+        counts["largest"] = max(size, counts["largest"])
+        counts["over_512k"] += int(size > 512 * 1024)
+        counts["statuses"][code] = counts["statuses"].get(code, 0) + 1
+    return groups
+
+
+ASSET_FIELDS = ("loaded_js", "single_js_limit", "total_js_limit", "css_limit",
+                "mime", "encoding", "integrity", "policy", "transport", "http",
+                "total_limit", "images", "other", "js_bytes", "css_bytes", "asset_bytes")
+ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
+
+
 def diagnostics(log):
     """Report only aggregate counters and numeric states from this navigation."""
     calls = timings(log)
@@ -28,8 +73,16 @@ def diagnostics(log):
                   replies=sum("status" in item for item in calls.values()),
                   errors=sum("error" in item for item in calls.values()),
                   cycles=log.count("gui stats updates_per_s="))
+    if groups := response_counts(calls):
+        result["responses"] = groups
+    if profiles := script_profiles(log):
+        result["script_cost"] = profiles[-1]
     if rows:
         result["page_sample"] = rows[-1]
+        for doc, data in reversed(ASSETS.findall(log)):
+            if int(doc) == rows[-1]["document"]:
+                result["assets"] = dict(zip(ASSET_FIELDS, map(int, data.split())))
+                break
     return result
 
 
