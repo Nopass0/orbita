@@ -534,7 +534,7 @@ mod tests {
     fn telegram_reuses_gnu_libraries_without_installing_a_shell_or_another_browser() {
         let pins = dependency_union(&["telegram"]).unwrap();
         assert_eq!(entry("telegram"), Some("/Telegram/Telegram"));
-        assert_eq!(pins.len(), 38);
+        assert_eq!(pins.len(), 60);
         let client = pins.iter().find(|p| p.id == "telegram").unwrap();
         assert_eq!(client.bytes, 96_282_316);
         assert_eq!(client.url, "https://github.com/telegramdesktop/tdesktop/releases/download/v7.5.4/td-setup-linux-x64-7.5.4.tar.xz");
@@ -542,13 +542,14 @@ mod tests {
         assert!(pins.iter().all(|p| p.id == "telegram" || p.url.starts_with("https://deb.debian.org/debian/")));
         for id in ["deb-libc6", "deb-libcairo2", "deb-libpangocairo-1_0-0", "deb-libpangoft2-1_0-0",
                    "deb-libwayland-client0", "deb-libwayland-cursor0", "deb-libwayland-egl1",
-                   "deb-fonts-dejavu-core"] {
+                   "deb-fonts-dejavu-core", "deb-libgtk-3-0t64", "deb-libxkbcommon0",
+                   "deb-xkb-data", "deb-libc-bin"] {
             assert!(pins.iter().any(|p| p.id == id));
         }
         assert!(!pins.iter().any(|p| matches!(p.id, "chrome" | "servo" | "musl" | "deb-dash")));
         assert!(dependency_union(&["telegram", "chromium"]).is_err());
         let shared = dependency_union(&["telegram", "chrome"]).unwrap();
-        assert_eq!(shared.len(), packages("chrome").count() + 6);
+        assert_eq!(shared.len(), packages("chrome").count() + 16);
     }
 
     #[test]
@@ -563,6 +564,10 @@ mod tests {
         finish_root(&mut root, "telegram").unwrap();
         let config = root.file("/etc/fonts/fonts.conf").unwrap();
         assert!(String::from_utf8_lossy(&config).contains("/usr/share/fonts"));
+        for path in ["/usr/lib/locale/C.utf8/LC_CTYPE", "/usr/share/X11/xkb/rules/evdev",
+                     "/usr/share/X11/xkb/symbols/ru", "/usr/share/X11/xkb/symbols/us"] {
+            assert!(!root.file(path).unwrap().is_empty(), "{path}");
+        }
         let file = root.file(entry("telegram").unwrap()).unwrap();
         assert_eq!(file.len(), 279_234_536);
         assert_eq!(format!("{:x}", Sha256::digest(file.as_slice())),
@@ -573,7 +578,8 @@ mod tests {
         crate::image::Image::parse(&root.file(loader).unwrap()).unwrap();
         for key in ["libc.so.6", "libcairo.so.2", "libpangocairo-1.0.so.0", "libpangoft2-1.0.so.0",
                     "libfontconfig.so.1", "libgio-2.0.so.0", "libfreetype.so.6", "libglib-2.0.so.0",
-                    "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1"] {
+                    "libwayland-client.so.0", "libwayland-cursor.so.0", "libwayland-egl.so.1",
+                    "libgdk-3.so.0", "libgtk-3.so.0", "libxkbcommon.so.0", "libdbus-1.so.3"] {
             let path = format!("/usr/lib/x86_64-linux-gnu/{key}");
             assert!(!root.file(&path).unwrap().is_empty(), "{path}");
         }
