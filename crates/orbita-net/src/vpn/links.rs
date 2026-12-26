@@ -368,5 +368,43 @@ impl Proxy {
     }
 }
 
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+impl Proxy {
+    /// VLESS v0 TCP command, sent as the *first application data* of the
+    /// existing verified outer TLS connection. There is no plaintext path.
+    pub(crate) fn tcp_request(&self, host: &str, port: u16) -> Result<Zeroizing<Vec<u8>>, Invalid> {
+        let Credentials::Vless(id) = &self.key else {
+            return Err(Invalid::Unsupported);
+        };
+        if port == 0 {
+            return Err(Invalid::Endpoint);
+        }
+        let host = name(host)?;
+        // The buffer holding the identity must never grow and leave an old
+        // copy of a credential in a freed allocation.
+        let mut header = Zeroizing::new(Vec::with_capacity(23 + 253));
+        header.push(0);
+        header.extend_from_slice(&id[..]);
+        header.extend_from_slice(&[0, 1]);
+        header.extend_from_slice(&port.to_be_bytes());
+        match host.parse::<IpAddr>() {
+            Ok(IpAddr::V4(ip)) => {
+                header.push(1);
+                header.extend_from_slice(&ip.octets());
+            }
+            Ok(IpAddr::V6(ip)) => {
+                header.push(3);
+                header.extend_from_slice(&ip.octets());
+            }
+            Err(_) => {
+                header.push(2);
+                header.push(u8::try_from(host.len()).map_err(|_| Invalid::Endpoint)?);
+                header.extend_from_slice(host.as_bytes());
+            }
+        }
+        Ok(header)
+    }
+}
+
 #[cfg(test)]
 mod tests;

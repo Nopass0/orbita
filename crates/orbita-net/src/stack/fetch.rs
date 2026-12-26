@@ -21,6 +21,8 @@ compile_error!("Online and offline HTTPS probes require different guests");
 mod request_tests;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod secure;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+pub use secure::TlsStream;
 use super::{Ipv4Address, NetworkStack, TcpState};
 use alloc::{string::String, vec::Vec};
 #[cfg(test)]

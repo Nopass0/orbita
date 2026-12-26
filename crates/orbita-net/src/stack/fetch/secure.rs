@@ -1,5 +1,8 @@
 //! TLS 1.3 over the stack's nonblocking sockets. Rustls owns all record,
 //! certificate and handshake processing. This adapter only moves bytes.
+mod stream;
+pub use stream::TlsStream;
+
 use super::Decoder;
 use alloc::{sync::Arc, vec::Vec};
 use core::time::Duration;
@@ -261,6 +264,19 @@ impl Client {
         request: &[u8],
         decoder: &mut Decoder,
     ) -> Result<Step, &'static str> {
+        let mut write = (!self.requested).then_some(request);
+        self.exchange(&mut write, false, |bytes, eof| decoder.feed(bytes, eof))
+    }
+
+    // A write can be consumed only in authenticated WriteTraffic. A
+    // partial TCP send leaves the encrypted flight pending. Empty data
+    // explicitly requests close_notify, never a zero-byte application record.
+    fn exchange(
+        &mut self,
+        write: &mut Option<&[u8]>,
+        allow_greeting: bool,
+        mut accept: impl FnMut(&[u8], bool) -> Result<bool, &'static str>,
+    ) -> Result<Step, &'static str> {
         if self.ready {
             return Ok(Step::Send);
         }
@@ -291,27 +307,29 @@ impl Client {
                 }
                 ConnectionState::BlockedHandshake => step = Some(Step::Receive),
                 ConnectionState::WriteTraffic(mut tx) => {
-                    if self.requested {
-                        step = Some(Step::Receive);
-                    } else {
+                    if let Some(request) = write.take() {
                         self.outgoing.resize(FLIGHT, 0);
-                        let n = tx
-                            .encrypt(request, &mut self.outgoing)
-                            .map_err(|_| TOO_LARGE)?;
+                        let n = if request.is_empty() {
+                            tx.queue_close_notify(&mut self.outgoing)
+                        } else {
+                            tx.encrypt(request, &mut self.outgoing)
+                        }.map_err(|_| TOO_LARGE)?;
                         self.outgoing.truncate(n);
                         self.requested = true;
                         self.ready = true;
                         step = Some(Step::Send);
+                    } else {
+                        step = Some(Step::Receive);
                     }
                 }
                 ConnectionState::ReadTraffic(mut rx) => {
-                    if !self.requested {
+                    if !self.requested && !allow_greeting {
                         return Err(BAD_RECORD);
                     }
                     while let Some(result) = rx.next_record() {
                         let record = result.map_err(message)?;
                         discard += record.discard;
-                        if decoder.feed(record.payload, false)? {
+                        if accept(record.payload, false)? {
                             // Consume all bytes of the authenticated record
                             // before considering this connection reusable.
                             step = Some(Step::Complete);
@@ -321,7 +339,7 @@ impl Client {
                 ConnectionState::PeerClosed | ConnectionState::Closed => {
                     // Only authenticated close_notify can delimit a response
                     // that lacks Content-Length or chunked framing.
-                    if self.requested && decoder.feed(&[], true)? {
+                    if (self.requested || allow_greeting) && accept(&[], true)? {
                         return Ok(Step::Complete);
                     }
                     return Err("Сервер завершил сеанс TLS до получения ответа");
@@ -350,7 +368,7 @@ mod tests {
     use std::io::{Read, Write};
 
     const REQUEST: &[u8] = b"GET /notes HTTP/1.1\r\nHost: notes.example\r\n\r\n";
-    fn clock() -> Option<u64> {
+    pub(super) fn clock() -> Option<u64> {
         Some(1_800_000_000)
     }
 
@@ -358,7 +376,7 @@ mod tests {
         server_for("notes.example")
     }
 
-    fn server_for(host: &str) -> (ServerConnection, RootCertStore) {
+    pub(super) fn server_for(host: &str) -> (ServerConnection, RootCertStore) {
         let pair = rcgen::generate_simple_self_signed(alloc::vec![host.into()]).unwrap();
         let key = PrivatePkcs8KeyDer::from(pair.signing_key.serialize_der());
         let mut roots = RootCertStore::empty();

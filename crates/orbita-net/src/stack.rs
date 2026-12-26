@@ -11,6 +11,8 @@ mod http;
 mod fetch;
 mod tunnel;
 pub use fetch::FetchProgress;
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+pub use fetch::TlsStream;
 pub use http::{HttpStatus, MAX_HTTP_DOCUMENT};
 
 use crate::arp::{ArpCache, ArpOperation, ArpPacket};
