@@ -378,8 +378,20 @@ impl Fonts {
     /// assert!(xs[2] > xs[1]);
     /// ```
     pub fn caret_positions(&mut self, style: &TextStyle, text: &str) -> Vec<f32> {
-        let k = style.size / self.upem[style.face as usize];
         let mut out = Vec::with_capacity(text.len() + 1);
+        self.append_caret_positions(style, text, &mut out);
+        out
+    }
+
+    /// Append one run of character positions starting at zero. Each run
+    /// resets kerning so independently styled text can share a buffer.
+    pub(crate) fn append_caret_positions(
+        &mut self,
+        style: &TextStyle,
+        text: &str,
+        out: &mut Vec<f32>,
+    ) {
+        let k = style.size / self.upem[style.face as usize];
         let mut x = 0.0;
         let mut prev: Option<GlyphId> = None;
         out.push(0.0);
@@ -392,7 +404,6 @@ impl Fonts {
             out.push(x);
             prev = Some(id);
         }
-        out
     }
 
     /// Разбивает текст на строки не шире `max_w` по словам.
