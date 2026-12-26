@@ -110,6 +110,8 @@ struct Source {
     // The attested destination of the last explicit save belongs to this
     // response only. Never reconstruct a path from the displayed remote name.
     saved: Option<String>,
+    // A display hint, never an input to saving or installing a file.
+    display_name: Option<alloc::boxed::Box<str>>,
     archive: bool,
     kind: Media,
     charset: charset::Charset,
@@ -434,6 +436,15 @@ impl Tab {
     }
 
     fn accept(&mut self, bytes: Vec<u8>, content_type: &str) -> Result<(), Problem> {
+        self.accept_from(bytes, content_type, None)
+    }
+
+    fn accept_from(
+        &mut self,
+        bytes: Vec<u8>,
+        content_type: &str,
+        requested: Option<&str>,
+    ) -> Result<(), Problem> {
         if bytes.len() > orbita_apk::MAX_APK {
             return Err(Problem::Limit);
         }
@@ -477,6 +488,7 @@ impl Tab {
         };
         self.source = Some(Source {
             saved: None,
+            display_name: None,
             archive: bytes.starts_with(b"PK\x03\x04")
                 && (matches!(
                     content_type.as_str(),
@@ -494,6 +506,9 @@ impl Tab {
             && matches!(source.kind, Media::Html | Media::Text)
         {
             source.kind = Media::Binary;
+        }
+        if let Some(source) = &mut self.source {
+            source.set_download_name(&self.history[self.current], requested);
         }
         result
     }
@@ -798,9 +813,9 @@ impl Tab {
                 if self.address.text == self.url() {
                     self.address = TextEdit::new(&url);
                 }
-                self.history[self.current] = url;
+                let requested = core::mem::replace(&mut self.history[self.current], url);
                 if (200..300).contains(&status) {
-                    self.accept(body, &content_type)
+                    self.accept_from(body, &content_type, Some(&requested))
                 } else {
                     Err(Problem::Status(status))
                 }

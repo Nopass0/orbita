@@ -72,6 +72,32 @@ fn remote_label(url: &str) -> Option<&str> {
     .then_some(label)
 }
 
+impl super::Source {
+    /// Release servers often redirect a readable file URL to a signed CDN
+    /// path with an opaque ID. Prefer a name that agrees with the actual
+    /// download kind. Never retain the signed query or use it as a name.
+    pub(super) fn set_download_name(&mut self, final_url: &str, requested: Option<&str>) {
+        let ext = match self.kind {
+            super::Media::Android(_) => Some("apk"),
+            super::Media::Binary if self.archive => Some("zip"),
+            super::Media::Binary => None,
+            _ => return,
+        };
+        self.display_name = [Some(final_url), requested]
+            .into_iter()
+            .flatten()
+            .filter_map(remote_label)
+            .find(|label| {
+                ext.is_none_or(|expected| {
+                    label.rsplit_once('.').is_some_and(|(stem, suffix)| {
+                        !stem.is_empty() && suffix.eq_ignore_ascii_case(expected)
+                    })
+                })
+            })
+            .map(Into::into);
+    }
+}
+
 impl Tab {
     pub(super) fn download_card(&mut self, cx: &mut AppCx, pane: Rect, key: u64) {
         let Some(source) = self.source.as_ref() else {
@@ -135,7 +161,7 @@ impl Tab {
             .saved
             .as_deref()
             .and_then(|path| path.rsplit('/').next())
-            .or_else(|| remote_label(self.url()))
+            .or(source.display_name.as_deref())
             .unwrap_or_else(|| {
                 if apk.is_some() {
                     l.text("Файл APK", "APK file")
@@ -323,6 +349,38 @@ mod tests {
         );
         assert!(tab.downloads.is_empty());
         assert!(sys.android_catalog().unwrap().is_empty());
+    }
+
+    #[cfg(feature = "system")]
+    #[test]
+    fn apk_redirect_retains_only_a_matching_display_name() {
+        use crate::apps::browser::{Media, Problem};
+        let mut tab = Tab::blank(0);
+        for (landing, requested, expected) in [
+            (
+                "d289b5-abad-4404?filename=ignore.apk",
+                "HelloWorldSelfAware-1.1.0-android.apk?key=secret",
+                Some("HelloWorldSelfAware-1.1.0-android.apk"),
+            ),
+            ("current.APK#v", "first.apk", Some("current.APK")),
+            ("index.zip", "first.exe", None),
+            ("d230", "fake\u{202e}.apk", None),
+            ("d230", "%2fsecret.apk", None),
+            ("d230", ".apk", None),
+        ] {
+            let end = format!("https://assets.example.org/id/{landing}");
+            let start = format!("https://example.org/download/{requested}");
+            tab.history[0] = end.clone();
+            assert_eq!(
+                tab.accept_from(SAMPLE.to_vec(), "application/octet-stream", Some(&start)),
+                Err(Problem::Binary)
+            );
+            let source = tab.source.as_ref().unwrap();
+            assert_eq!(tab.url(), end);
+            assert_eq!(source.kind, Media::Android(Android::Incoming));
+            assert_eq!(source.display_name.as_deref(), expected);
+            assert_eq!(source.saved, None);
+        }
     }
 
     #[cfg(feature = "system")]
