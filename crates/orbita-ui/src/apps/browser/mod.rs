@@ -268,7 +268,7 @@ impl Tab {
         app.extensions = extensions::Profile::read(sys);
         app.visited = profile::entries(sys, profile::VISITS);
         app.downloads = profile::entries(sys, profile::SAVED);
-        app.navigate(arg.unwrap_or(location::HOME), sys);
+        app.navigate(location::launch_address(arg.unwrap_or(location::HOME)), sys);
         app
     }
 

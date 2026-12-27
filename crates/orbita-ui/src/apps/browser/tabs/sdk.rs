@@ -1,7 +1,7 @@
 //! Process-bound compatibility for the separately installed browser.
 //! Only a launch record can attach an endpoint. A URL, CSS rule or reply
 //! cannot turn a native reader tab into a workspace.
-use super::{BrowserApp, SystemPort, Tab, Ui};
+use super::{BrowserApp, Tab, Ui};
 use crate::{
     Color,
     apps::{native::NativeView, sdk_browser, workspace::Endpoint},
@@ -9,33 +9,7 @@ use crate::{
 };
 use alloc::{boxed::Box, string::String, sync::Arc};
 
-const PREFERENCE: &str = "/home/user/.browser-engine";
-
-fn web_url(url: &str) -> bool {
-    !url.contains(char::is_control) && orbita_web::Address::parse(url).is_some()
-}
-
 impl BrowserApp {
-    /// Decide at a trusted launch boundary whether the SDK package is needed.
-    /// Ordinary URLs use the built-in engine unless a user selected Servo.
-    pub fn wants_workspace(arg: Option<&str>, sys: &mut dyn SystemPort) -> bool {
-        let value = arg.unwrap_or("");
-        if let Some(url) = value.strip_prefix("servo:") {
-            return web_url(url);
-        }
-        if !matches!(
-            value,
-            "" | "orbita:home" | "orbita:history" | "orbita:bookmarks"
-        ) && !web_url(value)
-        {
-            return false;
-        }
-        matches!(
-            sys.read_optional(PREFERENCE, 32).ok().flatten().as_deref(),
-            Some(b"servo" | b"servo-media")
-        )
-    }
-
     pub(in crate::apps) fn connect(arg: Option<&str>) -> Self {
         let mut app = Self::with_tab(Tab::blank(0));
         app.sdk = Some(Box::new(sdk_browser::BrowserApp::connect(arg)));
@@ -86,26 +60,6 @@ mod tests {
     use alloc::vec;
 
     #[test]
-    fn launcher_only_selects_explicit_http_servo_addresses_by_default() {
-        let mut sys = NullSystem;
-        for arg in [
-            None,
-            Some("https://example.org/"),
-            Some("orbita:home"),
-            Some("servo:file:///home/user/doc"),
-            Some("servo:/home/user/doc"),
-            Some("servo:https://example.org/\nopen editor"),
-            Some("--engine servo"),
-        ] {
-            assert!(!BrowserApp::wants_workspace(arg, &mut sys), "{arg:?}");
-        }
-        assert!(BrowserApp::wants_workspace(
-            Some("servo:https://example.org/"),
-            &mut sys
-        ));
-    }
-
-    #[test]
     fn mailbox_and_frames_are_confined_to_the_explicit_workspace() {
         let mut sys = NullSystem;
         let picture = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[0; 6]).unwrap());
@@ -114,11 +68,11 @@ mod tests {
         assert!(native.panel_mut().is_none() && native.endpoint_mut().is_none());
         assert!(!native.present_frame(picture.clone()));
         assert!(native.session_arg().is_none());
-        let mut remote = BrowserApp::connect(Some("servo:https://example.org/"));
+        let mut remote = BrowserApp::connect(Some("https://example.org/"));
         assert!(remote.is_workspace() && remote.panel_mut().is_some());
         assert_eq!(
             remote.endpoint_mut().unwrap().take().unwrap(),
-            b"open\nservo:https://example.org/"
+            b"open\nhttps://example.org/"
         );
         assert!(remote.present_frame(picture.clone()));
         assert!(!remote.present_frame(picture.clone()));

@@ -842,21 +842,8 @@ impl Desktop {
     }
 
     fn open_window(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
-        if !self.ui.touch && kind == AppKind::Browser
-            && crate::apps::browser::BrowserApp::wants_workspace(arg, self.sys.as_mut())
-            && let Some(result) = self.sys.start_window("browser", arg, self.next_id)
-        {
-            let pid = match result {
-                Ok(pid) => pid,
-                Err(error) => {
-                    self.notify(Notice::new(kind.title(), &error, Status::Warning));
-                    return 0;
-                }
-            };
-            if let Some(id) = self.mount_workspace(pid, "browser", arg) { return id; }
-            self.next_id += 1;
-            return 0;
-        }
+        // A web address or a retired engine preference cannot launch
+        // another package. Only an explicit workspace can bind an endpoint.
         let app = if kind == AppKind::Browser {
             App::Browser(crate::apps::browser::BrowserApp::launch(arg,self.sys.as_mut(),&self.settings,self.phone.is_some()))
         } else {App::new(kind,arg,self.sys.as_mut())};

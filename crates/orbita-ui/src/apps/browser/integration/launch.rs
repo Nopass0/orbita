@@ -7,25 +7,19 @@ use crate::{
 };
 
 #[test]
-fn desktop_dispatch_selects_builtin_or_workspace_at_the_trusted_launch_boundary() {
-    for (engine, touch, installed, arg, expected) in [
-        (None, false, true, None, false),
-        (None, false, true, Some("orbita:settings"), false),
-        (None, false, true, Some(BASE), false),
-        (
-            None,
-            false,
-            true,
-            Some("servo:https://example.test/lesson"),
-            true,
-        ),
-        (Some("servo"), false, true, Some(BASE), true),
-        (Some("servo-media"), false, true, None, true),
-        (Some("native"), false, true, None, false),
-        (Some("servo"), true, true, None, false),
-        (Some("servo"), false, false, None, false),
-        (Some("servo"), false, true, Some("orbita:extensions"), false),
-        (Some("servo"), false, true, Some("servo:bad"), false),
+fn no_saved_preference_or_address_transfers_browser_ownership_to_the_sdk() {
+    for (engine, touch, installed, arg) in [
+        (None, false, true, None),
+        (None, false, true, Some("orbita:settings")),
+        (None, false, true, Some(BASE)),
+        (None, false, true, Some("servo:https://example.test/lesson")),
+        (Some("servo"), false, true, Some(BASE)),
+        (Some("servo-media"), false, true, None),
+        (Some("native"), false, true, None),
+        (Some("servo"), true, true, Some("servo:https://example.test/lesson")),
+        (Some("servo"), false, false, None),
+        (Some("servo"), false, true, Some("orbita:extensions")),
+        (Some("servo"), false, true, Some("servo:bad")),
     ] {
         let mut desktop = Desktop::new(Box::new(NullSystem));
         desktop.ui.touch = touch;
@@ -40,15 +34,15 @@ fn desktop_dispatch_selects_builtin_or_workspace_at_the_trusted_launch_boundary(
         let App::Browser(browser) = &window.app else {
             panic!("wrong app");
         };
-        assert_eq!(
-            browser.is_workspace(),
-            expected,
-            "{engine:?}, {arg:?}, touch={touch}"
-        );
-        assert_eq!(window.owner.is_some(), expected);
-        assert_eq!(window.package.as_deref(), expected.then_some("browser"));
-        if arg == Some(BASE) && !expected {
+        assert!(!browser.is_workspace(), "{engine:?}, {arg:?}, touch={touch}");
+        assert!(window.owner.is_none() && window.package.is_none());
+        if arg == Some(BASE) {
             assert!(browser.transfer().is_some());
+        } else if arg == Some("servo:https://example.test/lesson") {
+            assert_eq!(browser.tabs[0].url(), "https://example.test/lesson");
+            assert!(browser.transfer().is_some());
+        } else if arg == Some("servo:bad") {
+            assert!(browser.transfer().is_none());
         }
     }
 }

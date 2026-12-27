@@ -46,6 +46,20 @@ fn web(raw: &str) -> Result<String, Problem> {
         .ok_or(Problem::Invalid)
 }
 
+/// Migrate the retired prefix at a trusted launch boundary. Keep invalid
+/// addresses intact so normal validation rejects them. Never use this for
+/// links, redirects or requests initiated by a document.
+pub(super) fn launch_address(input: &str) -> &str {
+    if let Some(url) = input.strip_prefix("servo:")
+        && validate(input).is_ok()
+        && (url.starts_with("https://") || url.starts_with("http://"))
+        && Address::parse(url).is_some()
+    {
+        return url;
+    }
+    input
+}
+
 /// Interpret only an explicit user address or a previously stored address.
 pub(super) fn typed(input: &str) -> Result<String, Problem> {
     let input = input.trim();
@@ -136,4 +150,21 @@ pub(super) fn follow(base: &str, href: &str) -> Result<String, Problem> {
         format!("{dir}/{href}")
     };
     typed(&resolved)
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_launch_prefix_only_migrates_a_valid_web_address() {
+    for raw in [
+        "servo:/home/user/doc", "servo:file:///home/user/doc", "servo:orbita:settings",
+        "servo:https://example.org/\nopen editor", "servo:servo:https://example.org/",
+        "servo:https://example.org/\\file", "servo:bad", "servo:http://",
+    ] {
+        assert_eq!(launch_address(raw), raw);
+        assert!(typed(raw).is_err());
+    }
+    let raw = "servo:https://example.org/page#section";
+    assert_eq!(launch_address(raw), "https://example.org/page#section");
+    assert_eq!(launch_address("servo:http://example.org/"), "http://example.org/");
+    assert!(follow("https://example.test/", raw).is_err());
 }
