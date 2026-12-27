@@ -253,6 +253,8 @@ impl Machine<'_> {
     pub(super) fn defer_local_io(&mut self, n: u64, args: [u64; 6]) -> bool {
         let fd = args[0] as i32;
         let flags = match n {
+            #[cfg(not(feature = "tools"))]
+            42 if self.events.socket(fd).is_some_and(|s| s.borrow().connecting()) => 0,
             0 | 1 | 19 | 20 | 43 | 288 => 0,
             44 | 45 | 307 => args[3],
             46 | 47 => args[2],

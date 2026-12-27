@@ -90,6 +90,8 @@ struct Machine<'a> {
     notices: Option<Box<notifications::Bus>>,
     metrics: Option<Box<metrics::Counters>>,
     ip: ip::Policy,
+    #[cfg(not(feature = "tools"))]
+    dial: Option<crate::kernel::tcp::Connect>,
     #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
     script: Option<Box<v8::Channel>>,
     vm: Memory,
@@ -135,6 +137,8 @@ impl<'a> Machine<'a> {
             ip: ip::Policy::Online,
             #[cfg(not(feature = "tools"))]
             ip: ip::Policy::Offline,
+            #[cfg(not(feature = "tools"))]
+            dial: None,
             #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
             script: None,
             output: Vec::new(),

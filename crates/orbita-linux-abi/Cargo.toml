@@ -12,18 +12,21 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"
 [features]
 default = []
 desktop-profile = ["dep:sha2"]
+desktop-network = ["dep:orbita-net"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 
 [dependencies]
 orbita-abi = { path = "../orbita-abi" }
 spin.workspace = true
+orbita-net = { path = "../orbita-net", optional = true }
 orbita-sdk = { path = "../orbita-sdk", optional = true }
 orbita-shell = { path = "../orbita-shell", default-features = false }
 flate2 = { optional = true, version = "1.1", default-features = false, features = ["rust_backend"] }
 getrandom = { optional = true, version = "0.4" }
 
 [dev-dependencies]
+orbita-net = { path = "../orbita-net" }
 getrandom = "0.4"
 
 [target.'cfg(all(target_os = "uefi", not(target_feature = "sse2")))'.dependencies]

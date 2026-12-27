@@ -5,6 +5,8 @@ use alloc::string::String;
 use orbita_abi::context::{Registers, linux::Linux};
 use spin::Once;
 
+pub mod tcp;
+
 /// Why the isolated ring-3 process returned to the scheduler.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Stop {

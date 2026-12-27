@@ -56,7 +56,7 @@ pub struct Statistics {
     pub last_error: Option<&'static str>,
 }
 
-/// A private offline Wayland application. The owning kernel job serializes
+/// A private Wayland application. The owning kernel job serializes
 /// entry, input and destruction with its page tables bound on the same CPU.
 pub struct Desktop<'a> {
     machine: Machine<'a>,
@@ -76,6 +76,22 @@ impl Desktop<'static> {
     pub fn open(mut root: Store, args: &[String], preview: bool) -> Result<Self, String> {
         let env = environment(&mut root);
         let machine = Machine::with_root(Root::Owned(Box::new(root)), false);
+        Self::prepare(machine, args, preview, env)
+    }
+
+    /// Prepare a command with an explicit outbound TCP service. The service
+    /// validates every destination. No datagrams, listeners or SDK socket
+    /// identifiers are made available through this entry point.
+    pub fn open_with_tcp(
+        mut root: Store,
+        args: &[String],
+        preview: bool,
+        dial: crate::kernel::tcp::Connect,
+    ) -> Result<Self, String> {
+        let env = environment(&mut root);
+        let mut machine = Machine::with_root(Root::Owned(Box::new(root)), false);
+        machine.dial = Some(dial);
+        machine.ip = crate::runtime::ip::Policy::Client;
         Self::prepare(machine, args, preview, env)
     }
 }

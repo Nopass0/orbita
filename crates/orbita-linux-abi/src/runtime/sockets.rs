@@ -1,9 +1,11 @@
 //! IP descriptors backed by Orbita's TCP and UDP stack, and family-local
-//! Unix-domain sockets backed by the ELF endpoint registry.
+//! Unix-domain sockets backed by the private endpoint registry.
 //! Never pass a guest buffer to std::net. Check the complete destination
 //! first so a bad pointer cannot consume bytes from the socket.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
+#[cfg(not(feature = "tools"))]
+mod client;
 use super::{
     MAX_IO, Machine, Memory, Result,
     domain::{Address, Named},
@@ -83,7 +85,6 @@ pub(super) fn parse(vm: &Memory, at: u64, size: u64) -> Result<SocketAddr> {
     }
 }
 
-#[cfg(any(test, feature = "tools"))]
 fn output(vm: &mut Memory, at: u64, len: u64, addr: SocketAddr) -> Result<()> {
     let mut buf = [0; 28];
     buf[2..4].copy_from_slice(&addr.port().to_be_bytes());
@@ -119,6 +120,8 @@ fn ready(result: io::Result<usize>, udp: bool) -> u32 {
 enum Endpoint {
     New,
     Local(super::unix::Local),
+    #[cfg(not(feature = "tools"))]
+    Tcp(client::Client),
     #[cfg(feature = "tools")]
     Control(super::driver::Listener),
     #[cfg(feature = "tools")]
@@ -142,17 +145,20 @@ pub(super) struct Socket {
     connected: Endpoint,
     reuse: bool,
     receive_errors: bool,
+    #[cfg(not(feature = "tools"))]
+    nodelay: bool,
     #[cfg(feature = "tools")]
     resolver: Resolver,
 }
 pub(super) type Shared = Rc<RefCell<Socket>>;
 
-// Only private endpoints are compiled for a kernel job. Even an invalid
-// policy cannot cause IP socket creation or host DNS lookups on this path.
+// Every IP connection requires an explicit process-owned transport.
+// Offline tasks can only use their private domain sockets.
 #[cfg(not(feature = "tools"))]
 impl Socket {
     pub(super) fn ready(&mut self) -> u32 {
-        match &self.connected {
+        match &mut self.connected {
+            Endpoint::Tcp(client) => client.ready(),
             Endpoint::New => self.named.as_ref().map_or(0, Named::ready),
             Endpoint::Local(pair) => pair.ready(),
         }
@@ -163,16 +169,26 @@ impl Socket {
     }
 
     pub(super) fn is_private_stream(&self) -> bool {
-        self.named.is_some()
+        self.named.is_some() || self.connecting()
+    }
+
+    pub(super) fn connecting(&self) -> bool {
+        matches!(self.connected, Endpoint::Tcp(_))
     }
 
     pub(super) fn read_into(&mut self, dst: &mut [u8], peek: bool) -> Result<usize> {
+        if let Endpoint::Tcp(stream) = &mut self.connected {
+            return stream.read(dst, peek, &mut self.stalled.0);
+        }
         self.pair().ok_or(107)?.recv(dst, peek)
     }
 
     pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: u32) -> Result<u64> {
         if addr.is_some() {
             return Err(97);
+        }
+        if let Endpoint::Tcp(stream) = &mut self.connected {
+            return stream.write(data);
         }
         self.pair().ok_or(107)?.enqueue(data, Vec::new(), pid)
     }
@@ -214,7 +230,7 @@ impl Socket {
 
     fn new(domain: u64, kind: u64, protocol: u64) -> Result<Self> {
         #[cfg(not(feature = "tools"))]
-        if domain != 1 {
+        if domain != 1 && (!matches!(domain, 2 | 10) || kind & !0x80800 != 1) {
             return Err(97);
         }
         let local = match domain {
@@ -244,6 +260,8 @@ impl Socket {
             connected: Endpoint::New,
             reuse: false,
             receive_errors: false,
+            #[cfg(not(feature = "tools"))]
+            nodelay: false,
             #[cfg(feature = "tools")]
             resolver: Resolver::default(),
         })
@@ -461,6 +479,13 @@ impl Socket {
                 }
                 pair.recv(&mut buf, peek)?
             }
+            #[cfg(not(feature = "tools"))]
+            Endpoint::Tcp(stream) => {
+                if let Some((at, len)) = peer {
+                    output(vm, at, len, stream.peer()?)?;
+                }
+                stream.read(&mut buf, peek, &mut self.stalled.0)?
+            }
             #[cfg(target_os = "orbita")]
             Endpoint::Outbound(stream) => stream.read(&mut buf, peek, &mut self.stalled.0)?,
             #[cfg(feature = "tools")]
@@ -592,6 +617,8 @@ impl Machine<'_> {
                 connected: Endpoint::Local(pair),
                 reuse: false,
                 receive_errors: false,
+                #[cfg(not(feature = "tools"))]
+                nodelay: false,
                 #[cfg(feature = "tools")]
                 resolver: Resolver::default(),
             };
@@ -620,6 +647,15 @@ impl Machine<'_> {
         let mut s = shared.borrow_mut();
         let answer = match n {
             42 | 43 | 49..=52 | 288 if s.named.is_some() => self.named_call(&mut s, n, b, c, d),
+            #[cfg(not(feature = "tools"))]
+            43 | 49 | 50 | 288 => Err(13),
+            #[cfg(not(feature = "tools"))]
+            42 => {
+                let address = parse(&self.vm, b, c)?;
+                if !self.ip.destination(address) { return Err(13); }
+                let nonblocking = self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 != 0);
+                s.dial(address, self.dial.ok_or(13)?, nonblocking, self.tid)
+            }
             #[cfg(feature = "tools")]
             43 | 49 | 50 | 288 if self.ip != super::ip::Policy::Online => Err(13),
             #[cfg(feature = "tools")]
@@ -689,6 +725,11 @@ impl Machine<'_> {
                     (e != 0).then_some((e, f)),
                 )
             }
+            #[cfg(not(feature = "tools"))]
+            48 if matches!(s.connected, Endpoint::Tcp(_)) => {
+                let Endpoint::Tcp(stream) = &mut s.connected else { unreachable!() };
+                stream.shutdown(b)
+            }
             #[cfg(target_os = "orbita")]
             48 if matches!(s.connected, Endpoint::Outbound(_)) => {
                 let Endpoint::Outbound(stream) = &mut s.connected else {
@@ -757,6 +798,17 @@ impl Machine<'_> {
                 self.vm.write(c, &2u32.to_le_bytes())?;
                 Ok(0)
             }
+            #[cfg(not(feature = "tools"))]
+            51 | 52 => {
+                let addr = if n == 51 {
+                    s.local
+                } else if let Endpoint::Tcp(stream) = &mut s.connected {
+                    stream.peer()?
+                } else {
+                    return Err(107);
+                };
+                output(&mut self.vm, b, c, addr).map(|_| 0)
+            }
             #[cfg(feature = "tools")]
             51 | 52 => {
                 let addr = if n == 51 { s.local } else { s.peer()? };
@@ -775,6 +827,13 @@ impl Machine<'_> {
                         s.pair().unwrap().set_passcred(enabled);
                     }
                     (1, 16) if s.named.is_some() => s.named.as_mut().unwrap().passcred = enabled,
+                    #[cfg(not(feature = "tools"))]
+                    (6, 1) if s.named.is_none() && s.pair().is_none() => {
+                        if let Endpoint::Tcp(stream) = &mut s.connected {
+                            stream.nodelay(enabled)?;
+                        }
+                        s.nodelay = enabled;
+                    }
                     // A control stream delivers each write immediately.
                     #[cfg(feature = "tools")]
                     (6, 1) if matches!(s.connected, Endpoint::Client(_)) => {}
@@ -797,6 +856,13 @@ impl Machine<'_> {
                 Ok(0)
             }
             55 => {
+                // SO_ERROR drains a pending error. Validate both destinations
+                // before consuming it so a failed copy can be retried.
+                if (b, c) == (1, 4) {
+                    let len = integer(&self.vm, e)?.min(4);
+                    self.vm.writable(e, 4)?;
+                    self.vm.writable(d, len as usize)?;
+                }
                 let value: u32 = match (b, c) {
                     (1, 3) if s.named.is_some() => s.named.as_ref().unwrap().kind as u32,
                     (1, 30) if s.named.is_some() => {
@@ -816,7 +882,11 @@ impl Machine<'_> {
                             1
                         }
                     }
+                    #[cfg(not(feature = "tools"))]
+                    (6, 1) if s.named.is_none() && s.pair().is_none() => u32::from(s.nodelay),
                     (1, 4) => match &mut s.connected {
+                        #[cfg(not(feature = "tools"))]
+                        Endpoint::Tcp(stream) => stream.take_error(),
                         #[cfg(target_os = "orbita")]
                         Endpoint::Outbound(stream) => stream.take_error(),
                         #[cfg(feature = "tools")]

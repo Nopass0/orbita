@@ -71,7 +71,7 @@ orbita-drivers = { path = "../orbita-drivers" }
 orbita-fs = { path = "../orbita-fs" }
 orbita-zip = { path = "../orbita-zip" }
 orbita-hw = { path = "../orbita-hw" }
-orbita-linux-abi = { path = "../orbita-linux-abi", features = ["desktop-profile"] }
+orbita-linux-abi = { path = "../orbita-linux-abi", features = ["desktop-profile", "desktop-network"] }
 orbita-mm = { path = "../orbita-mm" }
 orbita-net = { path = "../orbita-net" }
 orbita-process = { path = "../orbita-process" }

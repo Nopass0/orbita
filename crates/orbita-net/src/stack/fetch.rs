@@ -14,6 +14,8 @@ mod persistent;
 mod parallel_dns;
 mod scope;
 mod measure;
+mod private_tcp;
+pub use private_tcp::{ConnectError, PrivateTcp};
 #[cfg(any(test, all(target_os = "uefi", feature = "https-egress-probe")))]
 mod proxy;
 #[cfg(all(target_os = "uefi", feature = "https-probe", feature = "https-egress-probe"))]
@@ -92,6 +94,7 @@ pub(super) struct Fetches {
     ready: Vec<Ready>,
     shell: Option<(u64, Result<FetchProgress, &'static str>)>,
     tcp: Vec<usize>,
+    streams: Vec<private_tcp::Slot>,
     pub(super) udp: Vec<usize>,
     udp6: Vec<usize>,
     dns_id: u16,
@@ -203,9 +206,10 @@ fn reserve<T>(items: &mut Vec<T>, ids: &mut Vec<usize>, free: Option<usize>) -> 
 }
 
 impl NetworkStack {
-    /// Returns true for private kernel HTTP endpoints, including idle slots.
+    /// Returns true for kernel-only HTTP and private TCP endpoints, including idle slots.
     pub fn http_owns_tcp(&self, id: usize) -> bool {
         self.http.owns(id) || self.fetch.tcp.contains(&id)
+            || self.fetch.streams.iter().any(|slot| slot.endpoint == id)
     }
 
     /// Returns true for DNS endpoints reserved by the HTTP client.
@@ -747,6 +751,7 @@ impl NetworkStack {
     /// network hands out the same gateway and DNS addresses. Preserve files
     /// already downloaded and local services independent of the link.
     pub(super) fn reset_fetch_link(&mut self) {
+        self.reap_private_tcp(true);
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         self.reap_sockets(true);
         self.fetch.addresses = address_cache::Cache::default();
@@ -874,6 +879,7 @@ impl NetworkStack {
     }
 
     pub(super) fn reap_fetches(&mut self) {
+        self.reap_private_tcp(false);
         self.reap_idle();
         #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
         self.reap_sockets(false);

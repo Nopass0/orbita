@@ -46,33 +46,8 @@ impl Scope {
         stack: &NetworkStack,
         address: core::net::IpAddr,
     ) -> Result<(), &'static str> {
-        use core::net::IpAddr;
-        let ip = match address.to_canonical() {
-            IpAddr::V4(ip) => return self.destination(stack, Ipv4Address(ip.octets())),
-            IpAddr::V6(ip) => ip,
-        };
-        if self.cors().is_none() {
-            return Ok(());
-        }
-        // Only globally routable unicast for an anonymous cross-origin
-        // request. Also exclude transition protocols, documentation space,
-        // the connected prefix, router and recursive resolvers.
-        let [first, second, ..] = ip.segments();
-        let global = (0x2000..0x4000).contains(&first)
-            && !matches!((first, second),
-                (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff));
-        let local = stack.interfaces.iter().any(|nic| {
-            nic.link_local == Some(ip)
-                || nic.ipv6_router == Some(ip)
-                || nic.ipv6_dns.contains(&ip)
-                || nic.ipv6_global.is_some_and(|(address, prefix)| {
-                    prefix > 0 && (address.to_bits() ^ ip.to_bits()).leading_zeros() >= u32::from(prefix)
-                })
-        });
-        if stack.isolated_link || local || !global {
-            return Err(DENIED);
-        }
-        Ok(())
+        if self.cors().is_none() { return Ok(()); }
+        stack.remote_address(address).then_some(()).ok_or(DENIED)
     }
 
     pub(super) fn destination(
@@ -80,19 +55,47 @@ impl Scope {
         stack: &NetworkStack,
         ip: Ipv4Address,
     ) -> Result<(), &'static str> {
-        if self.cors().is_none() {
-            return Ok(());
-        }
-        let local = stack.interfaces.iter().any(|nic| {
+        self.destination_ip(stack, core::net::IpAddr::from(ip.0))
+    }
+}
+
+impl NetworkStack {
+    /// Public unicast destinations outside the directly attached networks.
+    /// Excludes special ranges, link-local addresses, gateways, local
+    /// interfaces and configured DNS servers, including IPv4 mapped in IPv6.
+    pub fn remote_address(&self, address: core::net::IpAddr) -> bool {
+        use core::net::IpAddr;
+        if self.isolated_link { return false; }
+        let ip = match address.to_canonical() {
+            IpAddr::V4(ip) => return self.remote_v4(Ipv4Address(ip.octets())),
+            IpAddr::V6(ip) => ip,
+        };
+        // Only globally routable unicast for an anonymous cross-origin
+        // request. Also exclude transition protocols, documentation space,
+        // the connected prefix, router and recursive resolvers.
+        let [first, second, ..] = ip.segments();
+        let global = (0x2000..0x4000).contains(&first)
+            && !matches!((first, second),
+                (0x2001, 0..=0x1ff | 0xdb8) | (0x2002, _) | (0x3fff, 0..=0xfff));
+        let local = self.interfaces.iter().any(|nic| {
+            nic.link_local == Some(ip)
+                || nic.ipv6_router == Some(ip)
+                || nic.ipv6_dns.contains(&ip)
+                || nic.ipv6_global.is_some_and(|(address, prefix)| {
+                    prefix > 0 && (address.to_bits() ^ ip.to_bits()).leading_zeros() >= u32::from(prefix)
+                })
+        });
+        !local && global
+    }
+
+    fn remote_v4(&self, ip: Ipv4Address) -> bool {
+        let local = self.interfaces.iter().any(|nic| {
             nic.address == ip
                 || nic.gateway == Some(ip)
                 || nic.ipv4_dns.contains(&ip)
                 || nic.prefix > 0 && nic.address.same_network(ip, nic.prefix)
         });
-        if stack.isolated_link || local || !public(ip) {
-            return Err(DENIED);
-        }
-        Ok(())
+        !local && public(ip)
     }
 }
 

@@ -1,6 +1,6 @@
-//! Connection policy for the lifetime of a single ELF machine.
+//! Network policy for the lifetime of a single application tree.
 //! Children and execve use the same machine and cannot widen this policy.
-//! This restricts the ELF socket adapter, not arbitrary native machine code.
+//! Programs can only reach the network through owner-provided operations.
 use core::net::SocketAddr;
 #[cfg(feature = "tools")]
 use core::net::{Ipv4Addr, SocketAddrV4};
@@ -14,14 +14,14 @@ pub(super) enum Policy {
     #[cfg(feature = "tools")]
     Online,
     Offline,
+    #[cfg(not(feature = "tools"))]
+    Client,
     #[cfg(feature = "tools")]
     ChromiumFixture,
 }
 
 impl Policy {
     pub(super) fn socket(self, domain: u64, kind: u64, protocol: u64) -> bool {
-        #[cfg(not(feature = "tools"))]
-        let _ = (kind, protocol);
         if domain == 1 {
             // Private AF_UNIX sockets and descriptor passing are scoped to
             // this machine. Their names never leave the guest.
@@ -31,6 +31,10 @@ impl Policy {
             #[cfg(feature = "tools")]
             Self::Online => true,
             Self::Offline => false,
+            #[cfg(not(feature = "tools"))]
+            Self::Client => {
+                matches!(domain, 2 | 10) && kind & !0x80800 == 1 && matches!(protocol, 0 | 6)
+            }
             #[cfg(feature = "tools")]
             Self::ChromiumFixture => {
                 domain == 2 && kind & !0x80800 == 1 && matches!(protocol, 0 | 6)
@@ -39,12 +43,17 @@ impl Policy {
     }
 
     pub(super) fn destination(self, address: SocketAddr) -> bool {
-        #[cfg(not(feature = "tools"))]
-        let _ = address;
         match self {
             #[cfg(feature = "tools")]
             Self::Online => true,
             Self::Offline => false,
+            #[cfg(not(feature = "tools"))]
+            Self::Client => {
+                address.port() != 0
+                    && !address.ip().is_unspecified()
+                    && !address.ip().is_multicast()
+                    && address.ip() == address.ip().to_canonical()
+            }
             #[cfg(feature = "tools")]
             Self::ChromiumFixture => address == FIXTURE_ORIGIN,
         }
