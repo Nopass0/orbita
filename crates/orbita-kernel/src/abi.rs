@@ -397,21 +397,46 @@ fn install_image(bytes: &[u8], replace: bool, fresh: bool) -> Result<u64, LoadEr
             _ => LoadError::NoReservation,
         })?;
     }
+    // Only background::prepare passes fresh after mapping exclusively zeroed
+    // frames from allocate_persistent_batch. Image::parse excludes overlaps
+    // including BSS, so earlier copies cannot dirty a later region's tail.
+    let zeroed = fresh && !replace;
     for region in image.regions() {
-        // Private roots are zeroed on allocation. Reused roots must have
-        // their BSS and heap cleared even if this application's code is small.
-        if fresh && region.heap {
-            continue;
-        }
-        let dest = region.address as *mut u8;
         // SAFETY: Image checked all sizes, disjoint ranges and entry bytes.
         // APP is mapped in this CR3, separate from the kernel package buffer.
-        unsafe {
-            ptr::copy_nonoverlapping(region.data.as_ptr(), dest, region.data.len());
-            ptr::write_bytes(dest.add(region.data.len()), 0, region.size - region.data.len());
-        }
+        unsafe { install_region(region.address as *mut u8, region.data, region.size, zeroed) };
     }
     Ok(image.entry())
+}
+
+// SAFETY: dest must be writable for size bytes, disjoint from data, and
+// size must cover data. Set zeroed only for untouched private APP pages.
+unsafe fn install_region(dest: *mut u8, data: &[u8], size: usize, zeroed: bool) {
+    if !data.is_empty() {
+        unsafe { ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len()) };
+    }
+    if !zeroed {
+        unsafe { ptr::write_bytes(dest.add(data.len()), 0, size - data.len()) };
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn private_and_reused_image_regions_match() {
+    for data in [&b"abc"[..], &b""[..], &b"abcdef"[..]] {
+        let mut fresh = [0; 7];
+        fresh[6] = 0xa5;
+        let mut reused = [0xa5; 7];
+        // SAFETY: both buffers cover the six-byte region and a guard byte.
+        unsafe {
+            install_region(fresh.as_mut_ptr(), data, 6, true);
+            install_region(reused.as_mut_ptr(), data, 6, false);
+        }
+        assert_eq!(&fresh[..data.len()], data);
+        assert!(fresh[data.len()..6].iter().all(|&b| b == 0));
+        assert_eq!(fresh[6], 0xa5);
+        assert_eq!(reused, fresh);
+    }
 }
 
 /// Protects the single shared load region and ABI state from overlapping runs.
