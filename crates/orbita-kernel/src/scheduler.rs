@@ -27,7 +27,7 @@ use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
 
 const MAX_PROCESSES: usize = 16;
 mod heap;
-pub(crate) use heap::{grow_heap,user_pages};
+pub(crate) use heap::{grow_heap, isolated_pages, user_pages};
 
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 /// >0 while a synchronous nested run owns the machine (no switching).

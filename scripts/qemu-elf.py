@@ -342,7 +342,8 @@ def boot(args):
     stats = getattr(args, "elf_stats", False)
     if stats and args.suite != "telegram-desktop":
         raise ValueError("--elf-stats requires telegram-desktop")
-    direct = getattr(args, "telegram_direct", False)
+    native = getattr(args, "telegram_native", False)
+    direct = native or getattr(args, "telegram_direct", False)
     if direct and (args.suite != "telegram-desktop" or stats):
         raise ValueError("--telegram-direct requires telegram-desktop without --elf-stats")
     preview = getattr(args, "telegram_preview", False)
@@ -407,7 +408,8 @@ def boot(args):
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
-                                             record=record, preview=preview, direct=direct)
+                                             record=record, preview=preview, direct=direct,
+                                             native=native)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -441,7 +443,12 @@ def boot(args):
             report["telegram_preview_capture"] = "dock.ppm"
         if record:
             report["telegram_click_recording"] = "welcome-click.mp4"
-    costs = guest_timings(args.suite, log)
+    if native:
+        report["telegram_native"] = True
+        report["checks"] = desktop["NATIVE_CHECKS"]
+        costs = desktop["native_measurements"](log, settings)
+    else:
+        costs = guest_timings(args.suite, log)
     if costs is not None:
         report["guest_timings"] = costs
     (out / "result.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -461,6 +468,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=300)
     parser.add_argument("--elf-stats", action="store_true",
                         help="collect aggregate ABI and Wayland counters in telegram-desktop")
+    parser.add_argument("--telegram-native", action="store_true",
+                        help="require the kernel-owned Telegram process and no adapter package")
     parser.add_argument("--telegram-direct", action="store_true",
                         help="run bg telegram without installing the adapter on the prepared disk")
     parser.add_argument("--telegram-settings", action="store_true",

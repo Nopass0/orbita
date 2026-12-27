@@ -355,8 +355,42 @@ def desktop_command(profile, stats=False, direct=False):
     raise ValueError("unknown desktop profile or unsupported diagnostic")
 
 
+NATIVE_CHECKS = [
+    "linux: Telegram desktop table pinned", "desktop: load telegram pid=",
+    "linux: verified profile=telegram ", "linux: Telegram mapped private root sdk=0 network=offline ",
+    "desktop: native window opened telegram pid=", "linux: Wayland view presented ",
+    "linux: Wayland view updated after pointer input",
+]
+
+
+def native_measurements(log, closed):
+    """Check the origin of the window independently of its pixels."""
+    if any(key not in log for key in NATIVE_CHECKS) or any(
+            key in log for key in ("desktop: load elf pid=", "pkg install finished",
+                                  "[app] elf:", "kernel fault", "linux: Telegram stopped:")):
+        raise ValueError("unexpected Telegram launch path")
+    if closed and "desktop job telegram exit=0 " not in log:
+        raise ValueError("the Telegram job did not close normally")
+    first = re.search(
+        r"linux: Telegram first elapsed_ms=(\d+) calls=(\d+) timers=(\d+) enosys=(\d+) "
+        r"clients=(\d+) protocol_errors=(\d+) frames=1 ", log)
+    loaded = re.search(r"verified profile=telegram files=(\d+) mount_ms=(\d+)", log)
+    if not first or not loaded or any(int(v) < 1 for v in (loaded[1], first[2], first[5])):
+        raise ValueError("missing kernel desktop counters")
+    result = dict(zip(("first_frame_ms", "calls", "timers", "enosys", "clients",
+                       "protocol_errors"), map(int, first.groups())))
+    result.update(files=int(loaded[1]), mount_ms=int(loaded[2]))
+    if result["mount_ms"] > result["first_frame_ms"] or result["protocol_errors"]:
+        raise ValueError("inconsistent Telegram measurements")
+    return result
+
+
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
-            *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False):
+            *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
+            native=False):
+    program = "telegram" if native else "elf"
+    prefix = "linux:" if native else "[app] elf:"
+    direct = direct or native
     if (settings or record or preview) and profile != "telegram":
         raise ValueError("settings proof is only available for offline Telegram")
     launch_command = desktop_command(profile, stats, direct)
@@ -368,8 +402,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             if (profile == "gdbus" and "[app] elf: gdbus exit=" in log
                     and "[app] elf: gdbus exit=0 notifications=1" not in log):
                 raise ValueError("GDBus did not obtain an accepted notification")
-            if "desktop job elf exit=" in log or "kernel fault" in log:
-                raise ValueError("ELF job exited before completing desktop proof")
+            if f"desktop job {program} exit=" in log or "kernel fault" in log:
+                raise ValueError(f"{program} exited before completing desktop proof")
             return marker in log
 
         return helper["wait_for"](serial, min(until - time.monotonic(), max_s), reached, marker)
@@ -414,9 +448,9 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         note("install_to_ready", install)
         gui["wait_for_gui_cycles"](serial, 1)
     launch = command(launch_command)
-    wait("desktop: load elf pid=", 180)
+    wait(f"desktop: load {program} pid=", 180)
     note("launch_to_load", launch)
-    wait("desktop: native window opened elf pid=", timeout)
+    wait(f"desktop: native window opened {program} pid=", timeout)
     note("launch_to_open", launch)
     if profile == "gdbus":
         wait("[app] elf: gdbus ready", 60)
@@ -433,10 +467,11 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             raise ValueError("inconsistent GDBus proof")
         return log
 
-    log = wait("[app] elf: Wayland view presented ", timeout)
-    client = "[app] elf: Wayland client decorations negotiated" in log
+    log = wait(f"{prefix} Wayland view presented ", timeout)
+    client = f"{prefix} Wayland client decorations negotiated" in log
     note("launch_to_frame", launch)
-    if direct and ("[app] elf: ready profile=telegram " not in log or "pkg install finished" in log):
+    prepared = "linux: verified profile=" if native else "[app] elf: ready profile="
+    if direct and (prepared + "telegram " not in log or "pkg install finished" in log):
         raise ValueError("missing direct launch from the prepared disk")
 
     def settled():
@@ -466,7 +501,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     x, y, _ = button
     press = (record_click(qmp, capture, out, before, button) if record
              else click(qmp, x, y))
-    log = wait("[app] elf: Wayland view updated after pointer input", 140)
+    log = wait(f"{prefix} Wayland view updated after pointer input", 140)
     # A movie deliberately samples frames before checking the serial marker.
     if not record:
         note("press_to_repaint", press)
@@ -483,8 +518,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             complete = 0
     else:
         raise ValueError("welcome animation did not finish after the first click")
-    if (log.count("UEFI entry reached") != 1 or log.count("desktop: load elf pid=") != 1
-            or not re.search(r"elf: Wayland view presented \d{1,4}x\d{1,4}", log)):
+    if (log.count("UEFI entry reached") != 1 or log.count(f"desktop: load {program} pid=") != 1
+            or not re.search(re.escape(prefix) + r" Wayland view presented \d{1,4}x\d{1,4}", log)):
         raise ValueError("inconsistent standalone desktop proof")
     print(f"Welcome button at {x},{y}, changed fraction {change:.3f}", flush=True)
     if settings:
@@ -543,4 +578,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         else:
             raise ValueError("Orbita window did not close")
         note("close_to_desktop", press)
+        if native:
+            log = helper["wait_for"](serial, 120, lambda txt: "desktop job telegram exit=" in txt,
+                                     "Telegram process teardown")
     return log

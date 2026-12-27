@@ -236,6 +236,21 @@ fn flush(root: u64) {
 /// Mutate up to one 2 MiB chunk of a single process. The root and its
 /// process state remain pinned on the BSP until the final TLB invalidation.
 pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
+    page_operation(req, false)
+}
+
+/// Only the BSP while running a desktop application with EFER.NXE enabled.
+/// This profile has no fixed identity overlay or SDK memory.
+pub(crate) fn isolated_pages(req: orbita_abi::SyscallReq) -> Option<()> {
+    if !matches!(req.a1, orbita_abi::context::EXCHANGE | orbita_abi::context::DISCARD)
+        && !(sparse::BASE..sparse::END).contains(&req.a2)
+    {
+        return None;
+    }
+    page_operation(req, true)
+}
+
+fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     use orbita_abi::context::{
         ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PRIVATE_COPY, PROTECT, RELEASE,
     };
@@ -257,6 +272,7 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
     }
     let mut mem = CloneFrames::new();
     let (addr, len, prot) = (req.a2, req.a3, req.a4);
+    let access = if isolated { sparse::Protection::isolated(prot) } else { prot.into() };
     if req.a1 == ALIAS_FROM {
         // A slot is a handle in this loader's private family. No PID,
         // external page table or physical address is accepted from the app.
@@ -423,7 +439,7 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
         COMMIT => {
             let count = sparse::required(&mem, root, addr, len)?;
             with_fresh_frames(count, |frames| {
-                sparse::commit(&mut mem, root, addr, len, prot, frames)
+                sparse::commit(&mut mem, root, addr, len, access, frames)
             })?;
             heap.sparse_frames += count;
             heap.root = root;
@@ -441,7 +457,7 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
             })?;
         }
         PROTECT => {
-            let change = sparse::protect_with_flush(&mut mem, root, addr, len, prot)?;
+            let change = sparse::protect_with_flush(&mut mem, root, addr, len, access)?;
             if let sparse::ProtectionFlush::Pages(first, second) = change {
                 if root == read_cr3() {
                     for address in [Some(first), second].into_iter().flatten() {

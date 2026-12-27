@@ -804,6 +804,9 @@ fn kernel_main(
                     let source = if LIVE_USB { "embedded live image" }
                         else if cfg!(feature = "installed") { "embedded system image" }
                         else { "esp" };
+                    if !headless {
+                        abi::linux_window::pin(&shell_fs);
+                    }
                     #[cfg(feature = "v8-runtime")]
                     if !headless && (!LIVE_USB || shell_fs.file_version("/pkg/v8-engine.orbimg").is_ok()) {
                         abi::script::pin(&shell_fs);

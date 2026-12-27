@@ -7,6 +7,7 @@ use alloc::sync::Arc;
 use orbita_ui::gfx::bitmap::BitmapWallpaper;
 use orbita_abi::window::{Command as WindowCommand, FrameInput as PointerInput};
 mod service;
+pub(crate) mod linux_window;
 #[cfg(feature = "v8-runtime")]
 pub(crate) mod script;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
@@ -48,6 +49,7 @@ static BRIDGE: Mutex<Option<Box<Bridge>>> = Mutex::new(None);
 struct Job {
     name: String,
     root: u64,
+    linux: Option<linux_window::Session>,
     #[cfg(feature = "v8-runtime")]
     resident: Option<foreign::Resident>,
     tables: CloneFrames,
@@ -151,7 +153,7 @@ pub(crate) fn start_background(
     reserved: Option<u64>,
     bundled: bool,
 ) -> Result<u32, String> {
-    launch(name, net, payload, startup, reserved, bundled,
+    launch(name, net, payload, startup, reserved, bundled, None,
         #[cfg(feature = "v8-runtime")]
         None,
     )
@@ -164,6 +166,7 @@ fn launch(
     startup: Startup,
     reserved: Option<u64>,
     bundled: bool,
+    linux: Option<linux_window::Session>,
     #[cfg(feature = "v8-runtime")] worker: Option<script::Worker>,
 ) -> Result<u32, String> {
     let started = monotonic_ms();
@@ -191,6 +194,9 @@ fn launch(
     let direct_entry = resident.as_ref().map(|r| r.entry());
     #[cfg(not(feature = "v8-runtime"))]
     let direct_entry: Option<u64> = None;
+    // A profile has no user-mode loader to install. The actual entry is
+    // selected after the complete volume and program mappings are checked.
+    let direct_entry = direct_entry.or_else(|| linux.as_ref().map(|_| orbita_abi::context::MAP_BASE));
     let mut cache = LAUNCH_CACHE.lock();
     let warmed = cache.len().min(pages as usize);
     if crate::scheduler::available_frames() + (warmed as u64) < pages + 3 + pages.div_ceil(512) {
@@ -237,7 +243,8 @@ fn launch(
     // the temporary rollback list, never the pages it describes.
     drop(data);
     let pid = startup.pid;
-    let channel = Channel::launch(bundled, name, &startup.arguments);
+    let channel = if linux.is_some() { Channel::Telegram }
+        else { Channel::launch(bundled, name, &startup.arguments) };
     let workspace_name = ["terminal", "editor", "explorer", "preferences", "browser"].into_iter().find(|s| *s == name);
     let argument = startup.arguments.split(|b| *b == 0).nth(1)
         .filter(|s| !s.is_empty()).and_then(|s| core::str::from_utf8(s).ok()).map(String::from);
@@ -255,7 +262,7 @@ fn launch(
         port: Some(Box::new(service::Port::new(&startup))),
         preemptions: 0,
         last: None,
-        local: smp_ap::online_workers() == 0
+        local: linux.is_some() || smp_ap::online_workers() == 0
             || {
                 #[cfg(feature = "v8-runtime")]
                 { worker.is_some() }
@@ -263,6 +270,7 @@ fn launch(
                 { false }
             },
         family: None,
+        linux,
         startup: Some(startup),
         files: ProcessFiles::new(),
         net,
@@ -294,6 +302,9 @@ fn launch(
 impl Job {
     fn ready(&self, now: u64) -> bool {
         let b = self.bridge.as_ref().unwrap();
+        if let Some(linux) = &self.linux {
+            return b.inbox.ready(now) || linux.ready(now);
+        }
         #[cfg(feature = "v8-runtime")]
         if let Some(engine) = &b.script {
             return b.parked.is_none() || engine.ready(now);
@@ -328,6 +339,7 @@ impl Job {
     }
 
     fn send(&mut self, slot: usize, now: u64, fs: &MemoryVolume) -> bool {
+        if self.linux.is_some() { return false; }
         // Script jobs never enter the AP file or view service. A future
         // change to scheduling policy must not silently enlarge their ABI.
         #[cfg(feature = "v8-runtime")]
@@ -410,6 +422,12 @@ impl Job {
             self.resume = None;
             REPORTED_EXIT.store(125, Ordering::Relaxed);
             0
+        } else if let Some(linux) = self.linux.as_mut() {
+            if let Some(status) = linux.run(self.root) {
+                REPORTED_EXIT.store(status, Ordering::Relaxed);
+                self.linux = None;
+            }
+            0
         } else if let Some(mut completed) = remote {
             use orbita_abi::nr;
             if completed.reason == ap_user::Stop::Fault {
@@ -459,7 +477,7 @@ impl Job {
         }
         self.slices += 1;
         let parked = BRIDGE.lock().as_ref().is_some_and(|b| b.parked.is_some());
-        if self.resume.is_some() || parked {
+        if self.resume.is_some() || parked || self.linux.is_some() {
             self.family = Some(crate::scheduler::park_family());
             self.exchange_abi();
             return None;

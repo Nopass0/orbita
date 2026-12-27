@@ -209,6 +209,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
         startup,
         None,
         false,
+        None,
         Some(worker),
     )
     .ok()?;

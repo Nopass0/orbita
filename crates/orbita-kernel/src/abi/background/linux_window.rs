@@ -1,0 +1,317 @@
+//! Offline desktop profiles. A single kernel job owns its process tree,
+//! private Wayland display, input mailbox and window. The application cannot
+//! select the source volume, access the Orbita ABI, or replace its identity.
+use super::{
+    BRIDGE, Bridge, Channel, JOBS, NativeView, PointerInput, WindowCommand, WindowIcon, copy_frame,
+    foreign::desktop, frame_len, launch, monotonic_ms,
+};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use orbita_abi::window::Decorations;
+use orbita_fs::MemoryVolume;
+use orbita_linux_abi::{
+    kernel::{Notices, Sound},
+    profile::{COMMAND, PACKAGE, Telegram},
+    runtime::wayland::Desktop,
+};
+use orbita_platform::{log_line, log_line_fmt};
+use orbita_process::startup::Startup;
+use spin::Mutex;
+
+static DELIVERY: Mutex<Option<Telegram>> = Mutex::new(None);
+const NAME: &str = "telegram";
+
+fn port<T>(f: impl FnOnce(&mut Bridge) -> T) -> Option<T> {
+    let mut slot = BRIDGE.lock();
+    let b = slot.as_mut().filter(|b| !b.inbox.closed())?;
+    Some(f(b))
+}
+
+/// Pin the immutable FAT version. Network downloads or changes to the RAM
+/// filesystem can never create a new entry in this registry.
+pub(crate) fn pin(fs: &MemoryVolume) {
+    // The historical comparison medium explicitly selects the SDK
+    // launcher. Never let a comparison accidentally measure this path.
+    if fs.metadata_literal_file("/pkg/elf.orbpkg").is_ok() {
+        return;
+    }
+    let Ok(data) = fs.file_version(PACKAGE) else {
+        return;
+    };
+    let Ok(source) = Telegram::new(data) else {
+        log_line("linux: invalid desktop profile table");
+        return;
+    };
+    let notices = Notices {
+        post: |id, title, body| {
+            port(|b| b.notifications.post(monotonic_ms(), id, title, body)).ok_or(-13)?
+        },
+        close: |id| port(|b| b.notifications.close(id)).ok_or(-13)?,
+    };
+    let sound = Sound {
+        pending: || port(|b| crate::drivers::pcm_pending(b.owner)).flatten(),
+        send: |pcm, rate| {
+            let Some(size) = pcm.len().checked_mul(2) else {
+                return false;
+            };
+            if orbita_abi::nr::pcm_bytes(pcm.len() as u64, rate as u64) != Some(size) {
+                return false;
+            }
+            // SAFETY: i16 has no padding. The immutable slice is borrowed
+            // only while the driver copies a bounded number of samples.
+            let data = unsafe { core::slice::from_raw_parts(pcm.as_ptr().cast::<u8>(), size) };
+            port(|b| crate::drivers::pcm_push(b.owner, rate, data)).unwrap_or(false)
+        },
+        clear: || {
+            port(|b| crate::drivers::pcm_clear(b.owner));
+        },
+    };
+    if desktop::install(notices, sound) {
+        *DELIVERY.lock() = Some(source);
+        log_line("linux: Telegram desktop table pinned");
+    }
+}
+
+pub(crate) fn available() -> bool {
+    DELIVERY.lock().is_some()
+}
+
+pub(crate) fn start(fs: &MemoryVolume, startup: Startup) -> Result<u32, String> {
+    let source = DELIVERY.lock().clone().ok_or("missing boot profile")?;
+    let data = fs
+        .file_version(PACKAGE)
+        .map_err(|_| "missing profile file")?;
+    if !source.matches(&data) {
+        return Err("desktop profile changed after boot".into());
+    }
+    if JOBS.lock().iter().any(|j| j.linux.is_some()) {
+        return Err("Telegram is already running".into());
+    }
+    let job = Session {
+        source,
+        app: None,
+        fresh: true,
+        wake: 0,
+        progress: 0,
+        started: monotonic_ms(),
+        frames: 0,
+        presses: 0,
+        click_pending: false,
+        last_report: 0,
+    };
+    launch(
+        NAME,
+        String::new(),
+        &[],
+        startup,
+        None,
+        true,
+        Some(job),
+        #[cfg(feature = "v8-runtime")]
+        None,
+    )
+}
+
+fn show(icon: WindowIcon) -> Result<(), &'static str> {
+    // Use the same versioned frame layout and validation as package views.
+    let mut packet = Vec::from(*b"OV02\x02");
+    for text in [
+        "Telegram Desktop · Linux",
+        include_str!("../../../../orbita-linux-abi/ui/display.html"),
+        include_str!("../../../../orbita-linux-abi/ui/display.css"),
+    ] {
+        packet.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        packet.extend_from_slice(text.as_bytes());
+    }
+    packet.push(0);
+    let view = NativeView::parse(&packet).ok_or("invalid display resources")?;
+    if !view.interactive_frame() || !view.accepts_frame() {
+        return Err("missing interactive frame");
+    }
+    port(|b| {
+        b.mount(view);
+        b.extended_input = true;
+        b.window_commands.push_back(WindowCommand::EnableInput);
+        b.window_commands
+            .push_back(WindowCommand::Decorations(Decorations::Client));
+        b.notifications = super::Outbox::new(Channel::Telegram);
+        b.stage_icon(icon)
+    })
+    .filter(|v| *v)
+    .ok_or("cannot open Telegram window")?;
+    log_line("linux: Wayland client decorations negotiated");
+    Ok(())
+}
+
+pub(super) struct Session {
+    source: Telegram,
+    app: Option<Box<Desktop<'static>>>,
+    fresh: bool,
+    wake: u64,
+    progress: u8,
+    started: u64,
+    frames: u64,
+    presses: u64,
+    click_pending: bool,
+    last_report: u64,
+}
+
+// SAFETY: Session creates the private Store, display and every Rc reachable
+// from Desktop inside its own methods. No handle or borrowed process object
+// ever leaves it. Only Arc-owned snapshots, copied RGB and numeric messages
+// cross the boundary. The queue is locked; this job is BSP-only from creation
+// through teardown, and cannot be submitted to an AP or shared concurrently.
+unsafe impl Send for Session {}
+
+impl Session {
+    pub(super) fn ready(&self, now: u64) -> bool {
+        now >= self.wake
+    }
+
+    fn elapsed(&self) -> u64 {
+        monotonic_ms().saturating_sub(self.started)
+    }
+
+    fn report(&self, phase: &str) {
+        let Some(app) = &self.app else { return };
+        let stats = app.statistics();
+        log_line_fmt(format_args!(
+            "linux: Telegram {phase} elapsed_ms={} calls={} timers={} enosys={} clients={} protocol_errors={} frames={} releases={} notices={} last={}",
+            self.elapsed(),
+            stats.syscalls,
+            stats.timers,
+            stats.unsupported,
+            stats.clients,
+            stats.protocol_errors,
+            self.frames,
+            self.presses,
+            stats.notifications,
+            stats.last_error.unwrap_or("none"),
+        ));
+        if cfg!(feature = "test-kit") && matches!(phase, "first" | "stop") {
+            for (nr, count) in stats.missing {
+                if count != 0 {
+                    log_line_fmt(format_args!(
+                        "linux: Telegram {phase} missing nr={nr} calls={count}"
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The caller has installed this family's scheduler and CR3. Return
+    /// None to park the job, or Some(status) after releasing all mappings.
+    pub(super) fn run(&mut self, root: u64) -> Option<i64> {
+        let Some(_slice) = desktop::Slice::start(root, self.fresh) else {
+            log_line("linux: cannot bind private desktop root");
+            return Some(139);
+        };
+        self.fresh = false;
+        match self.step() {
+            Ok(None) => None,
+            result => {
+                self.report("stop");
+                self.app.take();
+                match result {
+                    Ok(code) => code,
+                    Err(why) => {
+                        log_line_fmt(format_args!("linux: Telegram stopped: {why}"));
+                        Some(139)
+                    }
+                }
+            }
+        }
+    }
+
+    fn step(&mut self) -> Result<Option<i64>, String> {
+        if self.app.is_none() {
+            let began = monotonic_ms();
+            // The source is shared by Arc. Only one version, bound to the
+            // original boot medium, can be reused after a complete check.
+            while !self.source.complete() {
+                self.source.check_block()?;
+                let progress = self.source.percent() / 25;
+                if progress > self.progress {
+                    self.progress = progress;
+                    log_line_fmt(format_args!("linux: Telegram verified {}%", progress * 25));
+                }
+                if monotonic_ms().saturating_sub(began) >= 16 {
+                    return Ok(None);
+                }
+            }
+            *DELIVERY.lock() = Some(self.source.clone());
+            let fs = self.source.mount()?;
+            let icon = self
+                .source
+                .icon(&fs)
+                .and_then(WindowIcon::parse)
+                .ok_or("invalid original Telegram icon")?;
+            log_line_fmt(format_args!(
+                "linux: verified profile=telegram files={} mount_ms={}",
+                fs.files.len(),
+                self.elapsed()
+            ));
+            show(icon)?;
+            let app = Desktop::open(fs, &[COMMAND.into()], true)?;
+            self.app = Some(Box::new(app));
+            log_line_fmt(format_args!(
+                "linux: Telegram mapped private root sdk=0 network=offline elapsed_ms={}",
+                self.elapsed()
+            ));
+            return Ok(None);
+        }
+        let now = monotonic_ms();
+        let event = BRIDGE
+            .lock()
+            .as_mut()
+            .and_then(|b| b.take_event(now))
+            .and_then(PointerInput::decode)
+            .unwrap_or(PointerInput::Idle);
+        let app = self.app.as_mut().ok_or("missing application state")?;
+        let step = app.advance(core::slice::from_ref(&event), 12)?;
+        self.wake = if step.parked {
+            now.saturating_add(2)
+        } else {
+            0
+        };
+        self.presses += step.releases as u64;
+        self.click_pending |= step.releases != 0;
+        if let Some(frame) = step.frame {
+            let (w, h) = (frame.width as u64, frame.height as u64);
+            if frame_len(false, true, w, h) != Some(frame.rgb.len()) {
+                return Err("invalid desktop frame length".into());
+            }
+            let image = copy_frame(false, true, w, h, &frame.rgb).ok_or("invalid frame data")?;
+            app.recycle(frame.rgb);
+            if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
+                self.frames += 1;
+                if self.frames == 1 {
+                    log_line_fmt(format_args!(
+                        "linux: Wayland view presented {w}x{h} elapsed_ms={}",
+                        self.elapsed()
+                    ));
+                    self.report("first");
+                }
+                if self.click_pending {
+                    self.click_pending = false;
+                    log_line("linux: Wayland view updated after pointer input");
+                }
+            }
+        }
+        port(|b| {
+            for command in step
+                .commands
+                .into_iter()
+                .chain(step.action.map(WindowCommand::Action))
+            {
+                if command.encode().is_some() && b.window_commands.len() < 24 {
+                    b.window_commands.push_back(command);
+                }
+            }
+        });
+        if cfg!(feature = "test-kit") && self.elapsed().saturating_sub(self.last_report) >= 20_000 {
+            self.last_report = self.elapsed();
+            self.report("running");
+        }
+        Ok(step.exit.map(i64::from))
+    }
+}

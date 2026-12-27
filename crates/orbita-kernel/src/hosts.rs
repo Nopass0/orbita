@@ -137,6 +137,18 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         args: &[String],
     ) -> Result<(i32, String), String> {
+        if self.background == Some(true)
+            && matches!(args, [flag, app] if flag == "--bundle" && app == "telegram")
+            && crate::abi::linux_window::available()
+        {
+            let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+            let mut startup = orbita_process::startup::Startup::new(
+                "telegram", core::iter::empty(), core::iter::empty(),
+            )?.with_identity(uid, uid);
+            startup.bounding_capabilities = 0;
+            return crate::abi::linux_window::start(fs, startup)
+                .map(|pid| (0, format!("telegram started pid={pid}")));
+        }
         let image = DELIVERY_LOADER.lock().clone()
             .ok_or_else(|| String::from("run: Linux ABI adapter missing from boot media"))?;
         let binary = orbita_process::OrbExec::parse_version(&image)

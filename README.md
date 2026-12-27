@@ -218,11 +218,16 @@ Linux x86_64-musl запустился без пакета `elf`. После [и
 
 [![Codex CLI в терминале](docs/media/orbita-dec26-codex-image.webp)](docs/screenshots.md#dec26-orbimg)
 
-[Telegram Desktop 7.5.4](docs/screenshots.md#dec26-69-tg-direct)
-запускается командой `bg telegram` с [подготовленного диска](docs/elf-runtime.md#быстрый-запуск-telegram-с-подготовленного-носителя).
+[Telegram Desktop 7.5.4](docs/screenshots.md#dec27-telegram-kernel)
+запускается командой `bg telegram` с [диска без пакета elf](docs/linux-desktop.md).
+Инструкции выполняются на процессоре в ring 3. Системные вызовы,
+память и обмен с окном обслуживает само ядро Orbita.
 В госте x86-64 проверены миниатюра в доке, форма входа, настройки и закрытие
 собственной рамки. Использован официальный клиент Linux в автономном режиме.
 Получение сообщений и вход в аккаунт ещё не проверены.
+
+[![Telegram в отдельном процессе ядра](docs/media/orbita-dec27-kernel-telegram-settings.webp)](docs/screenshots.md#dec27-telegram-kernel)
+
 [Доставка уведомления через D-Bus](docs/screenshots.md#dec26-linux-notify)
 проверена отдельно с GDBus.
 

@@ -4254,6 +4254,7 @@ pub(crate) fn _unused_duration_helper(d: Duration) -> String {
 
 
 mod background;
+pub(crate) use background::linux_window;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use background::script;
 pub(crate) mod context;

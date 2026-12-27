@@ -2,6 +2,7 @@
 //! installing the image. No loader, runtime process or SDK dispatcher shares
 //! the launched program's user address space.
 pub(crate) mod android;
+pub(super) mod desktop;
 #[cfg(feature = "v8-runtime")]
 mod resident;
 #[cfg(feature = "v8-runtime")]
@@ -253,7 +254,7 @@ fn resume(process: &mut Process, decision: Next<ResumeFrame>) {
 
 /// Service a timer interrupt only while a direct process owns the BSP.
 pub(crate) fn tick() -> bool {
-    if android::tick() {
+    if desktop::stop(context::TIMER) || android::tick() {
         return true;
     }
     if !ACTIVE.load(Ordering::Relaxed) {
@@ -284,7 +285,7 @@ pub(crate) fn tick() -> bool {
 /// Consume the whole syscall while this ABI is active, even for an unknown
 /// number. Never reinterpret its registers as a native SDK request.
 pub(super) fn dispatch() -> bool {
-    if android::dispatch() {
+    if desktop::stop(context::SYSCALL) || android::dispatch() {
         return true;
     }
     if !ACTIVE.load(Ordering::Relaxed) {

@@ -77,3 +77,22 @@ class Prepared(unittest.TestCase):
                 costs("telegram-desktop", bad)
         with self.assertRaises(ValueError):
             costs("telegram-window", msg)
+
+    def test_native_measurements_require_the_kernel_window_and_matching_exit(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        collect = module["native_measurements"]
+        log = "\n".join(module["NATIVE_CHECKS"]).replace(
+            "verified profile=telegram ", "verified profile=telegram files=1019 mount_ms=305")
+        log += ("\nlinux: Telegram first elapsed_ms=1390 calls=1579 timers=20 enosys=12 "
+                "clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none\n")
+        self.assertEqual(collect(log, False)["calls"], 1579)
+        with self.assertRaises(ValueError):
+            collect(log, True)
+        log += "desktop job telegram exit=0 slices=320 pid=1\n"
+        self.assertEqual(collect(log, True)["files"], 1019)
+        for bad in (log.replace("clients=2", "clients=0"), log.replace("calls=1579", "calls=0"),
+                    log.replace("sdk=0", "sdk=1"), log.replace("exit=0", "exit=139"),
+                    log + "[app] elf:", log + "desktop: load elf pid=7",
+                    log.replace("errors=0", "errors=3"), log.replace("mount_ms=305", "mount_ms=1500")):
+            with self.assertRaises(ValueError):
+                collect(bad, True)

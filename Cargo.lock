@@ -2367,6 +2367,7 @@ dependencies = [
  "orbita-fs",
  "orbita-hw",
  "orbita-jvm",
+ "orbita-linux-abi",
  "orbita-mm",
  "orbita-mobile",
  "orbita-modules",

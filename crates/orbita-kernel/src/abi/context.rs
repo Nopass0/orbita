@@ -58,29 +58,7 @@ pub(super) fn run(req: SyscallReq) -> u64 {
     {
         return 0;
     }
-    let frame = ResumeFrame {
-        cr3: caller.cr3,
-        rax: regs.rax,
-        rbx: regs.rbx,
-        rcx: regs.rcx,
-        rdx: regs.rdx,
-        rsi: regs.rsi,
-        rdi: regs.rdi,
-        rbp: regs.rbp,
-        r8: regs.r8,
-        r9: regs.r9,
-        r10: regs.r10,
-        r11: regs.r11,
-        r12: regs.r12,
-        r13: regs.r13,
-        r14: regs.r14,
-        r15: regs.r15,
-        rip: regs.rip,
-        rflags: regs.rflags,
-        rsp: regs.rsp,
-        fpu: regs.fpu,
-        pad: 0,
-    };
+    let frame = frame_for(caller.cr3, &regs);
     // SAFETY: Ring 0 on the BSP, interrupts off. FS is not a kernel TLS
     // register. Restore the old base at every stop, including a fatal fault.
     let fs_base = unsafe { msr::read(IA32_FS_BASE) };
@@ -122,7 +100,54 @@ pub(crate) fn stop(reason: u64) -> bool {
         return false;
     };
     let frame = syscall::captured_frame();
-    let regs = Registers {
+    let regs = registers(frame, fs_base);
+    // SAFETY: the root and mappings have not changed since validation. No
+    // Orbita syscall or task switch occurs before returning this snapshot.
+    unsafe { ptr::write_unaligned(saved.output as *mut Registers, regs) };
+    saved.caller.rax = reason;
+    // SAFETY: the intercepted context has not entered the system call
+    // dispatcher or changed mappings. A deferred timer return drops the hint.
+    unsafe { syscall::request_context_switch(&saved.caller) };
+    true
+}
+
+/// Same requirements as enter_ring3. A CPU fault can bypass both stop paths.
+pub(super) unsafe fn enter(entry: u64, stack: u64) -> u64 {
+    let code = unsafe { syscall::enter_ring3(entry, stack) };
+    let _ = take();
+    code
+}
+
+/// Assemble a sanitized user frame with a root selected by the kernel.
+pub(super) fn frame_for(root: u64, regs: &Registers) -> ResumeFrame {
+    ResumeFrame {
+        cr3: root,
+        rax: regs.rax,
+        rbx: regs.rbx,
+        rcx: regs.rcx,
+        rdx: regs.rdx,
+        rsi: regs.rsi,
+        rdi: regs.rdi,
+        rbp: regs.rbp,
+        r8: regs.r8,
+        r9: regs.r9,
+        r10: regs.r10,
+        r11: regs.r11,
+        r12: regs.r12,
+        r13: regs.r13,
+        r14: regs.r14,
+        r15: regs.r15,
+        rip: regs.rip,
+        rflags: regs.rflags,
+        rsp: regs.rsp,
+        fpu: regs.fpu,
+        pad: 0,
+    }
+}
+
+/// Collect the stopped context without disclosing the kernel-selected CR3.
+pub(super) fn registers(frame: ResumeFrame, fs_base: u64) -> Registers {
+    Registers {
         rax: frame.rax,
         rbx: frame.rbx,
         rcx: frame.rcx,
@@ -144,20 +169,5 @@ pub(crate) fn stop(reason: u64) -> bool {
         fs_base,
         reserved: 0,
         fpu: frame.fpu,
-    };
-    // SAFETY: the root and mappings have not changed since validation. No
-    // Orbita syscall or task switch occurs before returning this snapshot.
-    unsafe { ptr::write_unaligned(saved.output as *mut Registers, regs) };
-    saved.caller.rax = reason;
-    // SAFETY: the intercepted context has not entered the system call
-    // dispatcher or changed mappings. A deferred timer return drops the hint.
-    unsafe { syscall::request_context_switch(&saved.caller) };
-    true
-}
-
-/// Same requirements as enter_ring3. A CPU fault can bypass both stop paths.
-pub(super) unsafe fn enter(entry: u64, stack: u64) -> u64 {
-    let code = unsafe { syscall::enter_ring3(entry, stack) };
-    let _ = take();
-    code
+    }
 }
