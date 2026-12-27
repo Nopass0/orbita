@@ -259,7 +259,9 @@ Linux x86_64-musl запустился без пакета `elf`. После [и
 на нажатие. До команды запуска для Telegram не создаётся процесс.
 Формирование носителя по-прежнему требует сборщика ORBIMG.
 
-[![Telegram в поиске приложений](docs/media/orbita-dec27-telegram-menu.webp)](docs/screenshots.md#dec27-telegram-menu)
+| Чтение после нажатия | Первый кадр клиента |
+| --- | --- |
+| [![Прогресс чтения](docs/media/orbita-dec27-tg-read.webp)](docs/screenshots.md#dec27-file-check-and-first-frame) | [![Telegram Desktop](docs/media/orbita-dec27-tg-screen.webp)](docs/screenshots.md#dec27-file-check-and-first-frame) |
 
 [Доставка уведомления через D-Bus](docs/screenshots.md#dec26-linux-notify)
 проверена отдельно с GDBus.
