@@ -67,7 +67,7 @@ impl Machine<'_> {
                 items.push(Item {
                     name: name.into(),
                     kind,
-                    inode: self.locks.inode(key),
+                    inode: self.locks.inode(self.fs.primary(key)),
                 });
             }
         }

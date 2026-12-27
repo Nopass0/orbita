@@ -70,6 +70,8 @@ pub struct Store {
     pub files: BTreeMap<String, Bytes>,
     /// Link targets as written, relative or absolute.
     pub links: BTreeMap<String, String>,
+    // Extra names map directly to a primary key, independent of symlinks.
+    pub(crate) hardlinks: BTreeMap<String, String>,
     /// Known directories including the root.
     pub dirs: BTreeSet<String>,
     // Explicit owner/group/other permission bits for the private overlay.
@@ -120,12 +122,15 @@ impl Store {
         self.install(key, data.into());
     }
     fn install(&mut self, key: &str, data: Content) {
+        let primary = self.hardlinks.get(key).cloned();
+        let key = primary.as_deref().unwrap_or(key);
         self.mkdir_all(parent(key));
         self.links.remove(key);
         if !self.files.contains_key(key) {
             self.times.remove(key);
         }
         self.files.insert(key.into(), Rc::new(data));
+        self.refresh_names(key);
     }
     /// Follow symbolic links within the tree with a bounded traversal.
     pub fn resolve(&self, key: &str) -> Result<String> {
@@ -148,7 +153,7 @@ impl Store {
             if let Some(p) = next {
                 key = p
             } else {
-                return Ok(key);
+                return Ok(self.hardlinks.get(&key).cloned().unwrap_or(key));
             }
         }
         Err(40)

@@ -237,6 +237,19 @@ impl Registry {
             q.dispatch(path, DELETE_SELF, dir, 0, false);
         });
     }
+    pub(in crate::runtime) fn detached(&mut self, name: &str, old: &str, new: &str) {
+        self.each(|q| {
+            q.dispatch(name, DELETE, false, 0, true);
+            q.dispatch(old, ATTRIB, false, 0, false);
+            if old != new {
+                for watch in &mut q.descriptors {
+                    if watch.path == old {
+                        watch.path = new.into();
+                    }
+                }
+            }
+        });
+    }
     pub(in crate::runtime) fn moved(&mut self, from: &str, to: &str, dir: bool) {
         if self.handles.is_empty() {
             return;

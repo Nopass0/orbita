@@ -12,6 +12,7 @@ use alloc::rc::Rc;
 
 mod audio;
 mod directory;
+mod hardlinks;
 mod memfd;
 mod metadata;
 mod namespace;
@@ -167,7 +168,7 @@ impl Machine<'_> {
             if only_dir { return Err(20); }
         }
         self.check_owner(&key, 4)?;
-        Ok(key)
+        Ok(self.fs.hardlinks.get(&key).cloned().unwrap_or(key))
     }
 
     fn key(&self, fd: i32, name: &str) -> Result<String> {
@@ -238,6 +239,7 @@ impl Machine<'_> {
         Ok(n as u64)
     }
     fn check_owner(&self, key: &str, requested: u64) -> Result<()> {
+        let key = self.fs.primary(key);
         if requested & !7 != 0 {
             return Err(22);
         }
@@ -471,7 +473,8 @@ impl Machine<'_> {
         let name = if follow {
             self.fs.resolve(key)?
         } else {
-            self.unfollowed(key)?
+            let raw = self.unfollowed(key)?;
+            self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
         };
         let (mode, size) = if name == audio::PATH {
             self.audio_permission()?;
@@ -515,7 +518,7 @@ impl Machine<'_> {
         for (off, value) in [
             (0, 1u64),
             (8, inode),
-            (16, u64::from(!name.starts_with('\0'))),
+            (16, self.fs.names(&name)),
             (24, mode | 1000 << 32),
             (32, 1000),
             (48, size as u64),
@@ -825,6 +828,7 @@ impl Machine<'_> {
                 self.unlink_entry(&key);
                 Ok(0)
             }
+            86 | 265 => self.link_entry(n, [a, b, c, d, e, 0]),
             88 | 266 => {
                 let target = self.vm.string(a)?;
                 if target.is_empty() {

@@ -369,19 +369,38 @@ def native_measurements(log, closed):
             key in log for key in ("desktop: load elf pid=", "pkg install finished",
                                   "[app] elf:", "kernel fault", "linux: Telegram stopped:")):
         raise ValueError("unexpected Telegram launch path")
-    if closed and "desktop job telegram exit=0 " not in log:
-        raise ValueError("the Telegram job did not close normally")
-    first = re.search(
-        r"linux: Telegram first elapsed_ms=(\d+) calls=(\d+) timers=(\d+) enosys=(\d+) "
-        r"clients=(\d+) protocol_errors=(\d+) frames=1 ", log)
     loaded = re.search(r"verified profile=telegram files=(\d+) mount_ms=(\d+)", log)
-    if not first or not loaded or any(int(v) < 1 for v in (loaded[1], first[2], first[5])):
-        raise ValueError("missing kernel desktop counters")
-    result = dict(zip(("first_frame_ms", "calls", "timers", "enosys", "clients",
-                       "protocol_errors"), map(int, first.groups())))
-    result.update(files=int(loaded[1]), mount_ms=int(loaded[2]))
-    if result["mount_ms"] > result["first_frame_ms"] or result["protocol_errors"]:
-        raise ValueError("inconsistent Telegram measurements")
+    if not loaded or int(loaded[1]) < 1:
+        raise ValueError("missing verified Telegram profile")
+
+    def snapshot(phase):
+        records = list(re.finditer(
+            rf"^linux: Telegram {phase} elapsed_ms=(\d+) calls=(\d+) timers=(\d+) enosys=(\d+) "
+            r"clients=(\d+) protocol_errors=(\d+) frames=(\d+) releases=(\d+) ", log, re.M))
+        if len(records) != 1:
+            raise ValueError(f"expected exactly one Telegram {phase} snapshot")
+        row = dict(zip(("elapsed_ms", "calls", "timers", "enosys", "clients",
+                        "protocol_errors", "frames", "releases"), map(int, records[0].groups())))
+        if (row["enosys"] or row["protocol_errors"] or not row["calls"]
+                or not row["clients"] or row["elapsed_ms"] < int(loaded[2])):
+            raise ValueError(f"incomplete Telegram {phase} snapshot: {row}")
+        return records[0].start(), row
+
+    when, first = snapshot("first")
+    if when < loaded.end() or first["frames"] != 1:
+        raise ValueError("inconsistent Telegram first frame")
+    result = dict(first, files=int(loaded[1]), mount_ms=int(loaded[2]))
+    result["first_frame_ms"] = result.pop("elapsed_ms")
+    if closed:
+        stop, final = snapshot("stop")
+        jobs = re.findall(r"^desktop job telegram exit=(-?\d+) ", log, re.M)
+        if jobs != ["0"] or log.find("desktop job telegram exit=0 ") < stop:
+            raise ValueError("the Telegram job did not close normally")
+        if (stop <= when or final["frames"] < 2 or final["releases"] < 4
+                or any(final[key] < first[key] for key in
+                       ("elapsed_ms", "calls", "timers", "releases"))):
+            raise ValueError("inconsistent Telegram shutdown counters")
+        result["stop"] = final
     return result
 
 

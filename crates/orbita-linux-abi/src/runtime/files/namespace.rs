@@ -16,7 +16,7 @@ fn reroot(path: &mut String, from: &str, to: &str) {
 }
 
 impl Machine<'_> {
-    fn move_entry(&mut self, from: &str, to: &str) {
+    pub(super) fn move_entry(&mut self, from: &str, to: &str) {
         if let Some(data) = self.fs.files.remove(from) {
             self.fs.files.insert(to.into(), data);
         } else if self.fs.dirs.remove(from) {
@@ -30,10 +30,14 @@ impl Machine<'_> {
         if let Some(times) = self.fs.times.remove(from) {
             self.fs.times.insert(to.into(), times);
         }
+        self.fs.renamed_key(from, to);
         self.locks.rebind(from, to);
     }
 
     pub(super) fn unlink_entry(&mut self, key: &str) {
+        if self.detach_name(key) {
+            return;
+        }
         self.changes.deleted(key, self.fs.dirs.contains(key));
         self.locks.collect(&mut self.fs, false);
         if let Some(hidden) = self.locks.retire(key) {
@@ -130,7 +134,7 @@ impl Machine<'_> {
         if flags == 1 && exists {
             return Err(17);
         }
-        if from == to {
+        if self.fs.primary(&from) == self.fs.primary(&to) {
             return Ok(0);
         }
         if exists && directory != dest_dir {

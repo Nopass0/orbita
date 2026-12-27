@@ -24,6 +24,7 @@ impl Machine<'_> {
         if created {
             self.changes.created(key, self.fs.dirs.contains(key));
         } else {
+            self.fs.refresh_names(key);
             self.changes.modified(key);
         }
         let t = now();
@@ -113,6 +114,7 @@ impl Machine<'_> {
         {
             return Err(2);
         }
+        let key = self.fs.hardlinks.get(&key).cloned().unwrap_or(key);
         let times = self.fs.times.entry(key).or_default();
         for (i, value) in pair.into_iter().enumerate() {
             if let Some(v) = value {
