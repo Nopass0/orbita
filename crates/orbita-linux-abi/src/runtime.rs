@@ -667,7 +667,7 @@ impl<'a> Machine<'a> {
             let n = regs.rax;
             let result = self.syscall(regs, args);
             if result == Err(38) && let Some(stats) = &mut self.metrics {
-                stats.unsupported += 1;
+                stats.unimplemented(n);
             }
             if (self.display.is_some() || self.notices.is_some())
                 && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)

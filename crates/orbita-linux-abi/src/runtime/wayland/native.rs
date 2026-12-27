@@ -43,6 +43,9 @@ pub struct Statistics {
     pub timers: u64,
     /// Calls that returned ENOSYS.
     pub unsupported: u64,
+    /// First sixteen distinct unsupported syscall numbers with totals.
+    /// Slots with no calls are represented by a zero count.
+    pub missing: [(u16, u64); 16],
     /// Notifications accepted by the owning job.
     pub notifications: u32,
     /// Connections to the private display.
@@ -254,6 +257,7 @@ impl<'a> Desktop<'a> {
             result.syscalls = m.calls;
             result.timers = m.timers;
             result.unsupported = m.unsupported;
+            result.missing = m.missing;
         }
         if let Some(m) = self
             .machine

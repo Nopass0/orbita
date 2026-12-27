@@ -51,6 +51,11 @@ impl Telegram {
         })
     }
 
+    /// Match the exact boot allocation, including after a directory change.
+    pub fn matches(&self, data: &Arc<Vec<u8>>) -> bool {
+        Arc::ptr_eq(&self.volume, data)
+    }
+
     /// The caller can cache only this exact, fully checked allocation.
     pub fn complete(&self) -> bool {
         self.checked == self.volume.len() - self.first
@@ -153,6 +158,17 @@ mod tests {
             assert!(Telegram::begin(Arc::new(original[..n].to_vec()), &pin).is_err());
         }
         assert!(Telegram::new(Arc::new(original)).is_err());
+    }
+
+    #[test]
+    fn only_the_pinned_version_can_reuse_integrity_checks() {
+        let (original, pin) = sample();
+        let data = Arc::new(original.clone());
+        let mut image = Telegram::begin(data.clone(), &pin).unwrap();
+        while !image.check_block().unwrap() {}
+        assert!(image.matches(&data.clone()));
+        assert!(!image.matches(&Arc::new(original)));
+        assert!(image.clone().matches(&data));
     }
 
     #[test]

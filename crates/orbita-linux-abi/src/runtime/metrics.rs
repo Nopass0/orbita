@@ -7,6 +7,7 @@ pub(super) struct Counters {
     pub(super) timers: u64,
     pub(super) deferred: u64,
     pub(super) unsupported: u64,
+    pub(super) missing: [(u16, u64); 16],
     io: u64,
     mapping: u64,
     sockets: u64,
@@ -20,6 +21,21 @@ pub(super) struct Counters {
 }
 
 impl Counters {
+    pub(super) fn unimplemented(&mut self, n: u64) {
+        self.unsupported += 1;
+        // Only standard syscall numbers go into the histogram. Unknown
+        // or out-of-range values count towards the total without storing
+        // arbitrary guest register contents. A full table never grows.
+        if n <= 511
+            && let Some(entry) = self
+                .missing
+                .iter_mut()
+                .find(|(nr, count)| *count == 0 || u64::from(*nr) == n)
+        {
+            *entry = (n as u16, entry.1 + 1);
+        }
+    }
+
     pub(super) fn trap(&mut self, n: u64) {
         self.calls += 1;
         let category = match n {
@@ -123,4 +139,19 @@ fn all_traps_have_exactly_one_group_and_retries_do_not_increment_the_trap_total(
         [1; 6]
     );
     assert_eq!(s.deferred, 1);
+}
+
+#[test]
+fn aggregate_missing_calls_without_leaking_arguments_or_growing_the_table() {
+    let mut metrics = Counters::default();
+    metrics.unimplemented(u64::MAX);
+    for nr in 0..32 {
+        metrics.unimplemented(nr);
+    }
+    metrics.unimplemented(0);
+    metrics.unimplemented(15);
+    assert_eq!(metrics.unsupported, 35);
+    assert_eq!(metrics.missing[0], (0, 2));
+    assert_eq!(metrics.missing[15], (15, 2));
+    assert_eq!(metrics.missing.iter().map(|p| p.1).sum::<u64>(), 18);
 }
