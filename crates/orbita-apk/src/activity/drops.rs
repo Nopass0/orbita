@@ -416,6 +416,93 @@ mod tests {
     }
 
     #[test]
+    fn a_drag_listener_keeps_its_scoped_uri_methods_and_cannot_inspect_a_path() {
+        use crate::dex::{Navigation, UriPart};
+        let mut app = reader();
+        let id = app.state.screen.drag.unwrap();
+        let scheme = Call::Navigate(Navigation::ReadUri(UriPart::Scheme));
+        let slot = app.program.methods[id]
+            .as_ref()
+            .unwrap()
+            .ops
+            .iter()
+            .position(|op| matches!(op, Op::Invoke { target, .. } if *target == scheme))
+            .unwrap();
+        // Reader accepts the exact scheme "content". Its textual URI is
+        // longer and must be declined normally. Path and host are unavailable.
+        for (accessor, expected) in [
+            (Navigation::UriText, Ok(false)),
+            (Navigation::ReadUri(UriPart::Path), Err(Bad)),
+            (Navigation::ReadUri(UriPart::Host), Err(Error::Framework)),
+            (Navigation::ReadUri(UriPart::Scheme), Ok(true)),
+        ] {
+            let Op::Invoke { target, .. } =
+                &mut app.program.methods[id].as_mut().unwrap().ops[slot]
+            else {
+                unreachable!()
+            };
+            *target = Call::Navigate(accessor);
+            assert_eq!(app.drop_file("text/plain", b"sample".to_vec()), expected);
+        }
+        assert_eq!(app.views()[1].text, "sample");
+    }
+
+    #[test]
+    fn a_parsed_copy_of_a_picker_uri_cannot_read_the_grant() {
+        use crate::dex::{Navigation, UriPart};
+        let mut app = reader();
+        let p = &app.program;
+        let s = &mut app.state;
+        for (grant, token) in [
+            (
+                Grant::selection("image/png", vec![1, 2, 3]).unwrap(),
+                Value::Transfer(Ref::Uri),
+            ),
+            (
+                Grant::archive(Arc::new(vec![4, 5, 6])).unwrap(),
+                Value::ArchiveUri,
+            ),
+        ] {
+            let mut b = Budget::new(s).unwrap();
+            b.transfer = Some(grant);
+            let display = s
+                .drop_call(p, DropOp::String, &[token], &mut b)
+                .unwrap()
+                .unwrap();
+            let grant = b.transfer.take();
+            let parsed = s
+                .navigate(p, Navigation::ParseUri, &[display], &mut b)
+                .unwrap()
+                .unwrap();
+            assert_eq!(b.uri(token), Err(Bad));
+            assert_eq!(s.drop_call(p, DropOp::String, &[token], &mut b), Err(Bad));
+            let path = s
+                .navigate(p, Navigation::ReadUri(UriPart::Path), &[parsed], &mut b)
+                .unwrap()
+                .unwrap();
+            assert_ne!(path, Value::ArchivePath);
+            b.transfer = grant;
+            for value in [
+                parsed,
+                display,
+                path,
+                Value::Document(documents::Folder::Root),
+            ] {
+                for op in [DropOp::Open, DropOp::Type] {
+                    assert_eq!(
+                        s.drop_call(p, op, &[Value::Resolver, value], &mut b),
+                        Err(Bad)
+                    );
+                }
+            }
+            assert_eq!(
+                s.drop_call(p, DropOp::Open, &[Value::Resolver, token], &mut b),
+                Ok(Some(Value::Transfer(Ref::Stream(0))))
+            );
+        }
+    }
+
+    #[test]
     fn android_drop_uri_is_unforgeable_and_stream_cursors_cannot_escape() {
         use Value::{Int, Transfer as Obj};
         let mut a = reader();

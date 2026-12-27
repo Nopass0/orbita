@@ -1,9 +1,10 @@
 //! Android's drag receiver sees only the current event and its scoped clip.
+use super::{Navigation, UriPart};
+
 const EVENT: &str = "Landroid/view/DragEvent;";
 const DESCRIPTION: &str = "Landroid/content/ClipDescription;";
 const CLIP: &str = "Landroid/content/ClipData;";
 const ITEM: &str = "Landroid/content/ClipData$Item;";
-const URI: &str = "Landroid/net/Uri;";
 const RESOLVER: &str = "Landroid/content/ContentResolver;";
 const STREAM: &str = "Ljava/io/InputStream;";
 
@@ -33,6 +34,19 @@ pub(crate) enum DropOp {
     Close,
 }
 
+impl DropOp {
+    // Uri methods resolve once in intents. Only opaque, system-issued
+    // receivers can select these grant-specific implementations.
+    pub(crate) fn granted_uri(op: Navigation) -> Option<Self> {
+        Some(match op {
+            Navigation::ReadUri(UriPart::Scheme) => Self::Scheme,
+            Navigation::ReadUri(UriPart::Path) => Self::Path,
+            Navigation::UriText => Self::String,
+            _ => return None,
+        })
+    }
+}
+
 pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<DropOp> {
     use DropOp::*;
     Some(match (owner, name, proto) {
@@ -50,9 +64,6 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<DropOp> {
         (ITEM, "getUri", "()Landroid/net/Uri;") => Uri,
         (ITEM, "getText", "()Ljava/lang/CharSequence;") => Text,
         (ITEM, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;") => Coerce,
-        (URI, "getPath", "()Ljava/lang/String;") => Path,
-        (URI, "getScheme", "()Ljava/lang/String;") => Scheme,
-        (URI, "toString", "()Ljava/lang/String;") => String,
         (RESOLVER, "getType", "(Landroid/net/Uri;)Ljava/lang/String;") => Type,
         (RESOLVER, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;") => Open,
         (STREAM, "available", "()I") => Available,
@@ -61,4 +72,55 @@ pub(super) fn resolve(owner: &str, name: &str, proto: &str) -> Option<DropOp> {
         (STREAM, "close", "()V") => Close,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dex::{Call, Op, Proto, Target};
+    use crate::{Activity, ExternalIntent, Package, Preferences};
+
+    #[test]
+    fn parsed_uri_accessors_follow_the_framework_resolver_in_a_click() {
+        let address = "https://example.org/a/%D0%94.apk?tag=1";
+        for (name, title) in [
+            ("getScheme", "https"),
+            ("getPath", "/a/Д.apk"),
+            ("toString", address),
+        ] {
+            let package =
+                Package::inspect(include_bytes!("../../tests/details/Details.apk").to_vec())
+                    .unwrap();
+            package.installable().unwrap();
+            // Exercise the same D8 callback and Uri.parse for three other
+            // zero-argument string accessors. Only the resolved getHost
+            // call in the test program changes. The APK stays untouched.
+            let mut program = package.program.unwrap();
+            let click = program.screens[&program.entry].click.unwrap();
+            let handler = program.methods[click].as_mut().unwrap();
+            let host = Call::Navigate(Navigation::ReadUri(UriPart::Host));
+            let slot = handler.ops.iter_mut().find_map(|op| match op {
+                Op::Invoke {
+                    target, argc: 1, ..
+                } if *target == host => Some(target),
+                _ => None,
+            });
+            let proto = Proto {
+                descriptor: "()Ljava/lang/String;".into(),
+                count: 0,
+            };
+            let resolved = Target::framework("Landroid/net/Uri;", false, name, &proto).unwrap();
+            assert!(!resolved.is_static && resolved.returns && resolved.argc == 1);
+            *slot.unwrap() = resolved.call;
+            let mut app = Activity::new(program, Preferences::default()).unwrap();
+            app.replace_text(2, address).unwrap();
+            let Some(ExternalIntent::Download(request)) = app.click_for_handoff(3).unwrap() else {
+                panic!("expected a download request");
+            };
+            assert_eq!(request.title.as_deref(), Some(title));
+            assert_eq!(request.description.as_deref(), Some("Д.apk"));
+            assert_eq!(&*request.url, address);
+            assert!(!app.retains_archive());
+        }
+    }
 }

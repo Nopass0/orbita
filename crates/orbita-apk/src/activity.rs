@@ -1486,12 +1486,17 @@ impl State {
                     for (slot, r) in params.iter_mut().zip(args) {
                         *slot = frame.get(r)?
                     }
-                    // A generic InputStream receiver keeps the provenance of
-                    // the object that was actually returned by the framework.
+                    // Resolve shared InputStream and Uri methods by the actual
+                    // receiver before applying the callback restrictions below.
+                    // A parsed "content:" string cannot become a picker grant.
                     let target = match (target, params.first()) {
                         (Call::Drop(kind), Some(Value::Private(_))) => {
                             Call::File(crate::dex::FileOp::input(kind).ok_or(Bad)?)
                         }
+                        (
+                            Call::Navigate(op),
+                            Some(Value::ArchiveUri | Value::Transfer(drops::Ref::Uri)),
+                        ) => crate::dex::DropOp::granted_uri(op).map_or(target, Call::Drop),
                         _ => target,
                     };
                     if matches!(target, Call::Snapshot | Call::Length | Call::CharAt)
