@@ -136,7 +136,14 @@ park:
 .section .text.vectors,"ax"
 .balign 2048
 vectors:
-.rept 16
+.rept 8
+    b fault
+    .balign 128
+.endr
+    // Lower AArch64 synchronous exception. Keep every other slot fatal.
+    b arm_activity_sync
+    .balign 128
+.rept 7
     b fault
     .balign 128
 .endr

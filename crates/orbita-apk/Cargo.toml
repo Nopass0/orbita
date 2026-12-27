@@ -29,7 +29,7 @@ sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"]
 [target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
 sha2 = { version = "0.10.9", default-features = false }
 
-[target.'cfg(target_os = "uefi")'.dependencies]
+[target.'cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))'.dependencies]
 spin.workspace = true
 
 [dev-dependencies]

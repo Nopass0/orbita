@@ -439,7 +439,11 @@ pub(super) struct Listener {
 }
 
 pub(super) struct Program {
-    #[cfg(any(test, target_os = "uefi"))]
+    #[cfg(any(
+        test,
+        target_os = "uefi",
+        all(target_os = "none", target_arch = "aarch64")
+    ))]
     pub image: Option<crate::native::Image>,
     pub device: crate::DeviceProfile,
     pub viewport: Option<crate::Viewport>,

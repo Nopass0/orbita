@@ -1,7 +1,7 @@
 //! A small, isolated Android application profile for Orbita.
 //!
 //! Inspecting and installing only validate bytes. The caller must explicitly
-//! launch an activity. On UEFI, verified methods execute in a private
+//! launch an activity. On UEFI and Orbita Phone ARM64, methods execute in a private
 //! native process. The host implementation is a reference for tests.
 //! No application can issue arbitrary filesystem, network or JNI calls.
 #![no_std]
@@ -15,7 +15,11 @@ mod dex;
 pub use device::DeviceProfile;
 mod headers;
 mod manifest;
-#[cfg(any(test, target_os = "uefi"))]
+#[cfg(any(
+    test,
+    target_os = "uefi",
+    all(target_os = "none", target_arch = "aarch64")
+))]
 pub mod native;
 mod resources;
 mod signature;

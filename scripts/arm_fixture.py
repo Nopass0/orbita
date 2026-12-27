@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -38,6 +39,38 @@ class InteractivePhone(arm["Handset"]):
                 return
             previous = current
         raise TimeoutError("ARM64 scanout did not settle")
+
+
+READY = "ARM64 APK EL0 ready SVC=ok kernel=private text=RX slots=RW-NX guard=ok"
+EVENT = re.compile(r"ARM64 APK EL0 code=([0-9]{1,7}) calls=([0-9]{1,4}) steps=([0-9]{1,4})")
+
+
+def check_native(text, *, review_only=False, require_compute=True):
+    """Require the boot isolation check and multiple metered EL0 events."""
+    count = services = compute = 0
+    ready = False
+    for line in text.splitlines():
+        if not line.startswith("ARM64 APK "):
+            continue
+        if line == READY:
+            require(not ready, "EL0 initialized twice")
+            ready = True
+            continue
+        match = EVENT.fullmatch(line)
+        require(ready and match, "missing EL0 isolation or malformed activity event")
+        code, calls, steps = map(int, match.groups())
+        require(0 < code <= 4 << 20 and code % 4 == 0, "invalid AArch64 text span")
+        require(0 < calls <= steps <= 4096, "invalid EL0 call or step count")
+        services += calls
+        compute += steps - calls
+        count += 1
+    require(ready, "missing EL0 self-test")
+    if review_only:
+        require(count == 0, "APK executed before Open")
+        return
+    require(count >= 2, "expected EL0 launch and interaction")
+    require(compute or not require_compute, "no native computation")
+    print(f"ARM64_APK_EL0_PASS events={count} services={services} compute={compute}", flush=True)
 
 
 class Guest:

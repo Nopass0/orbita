@@ -1,9 +1,12 @@
 //! RDI is immutable. Only [rdi + 8 * validated_register] can be read
 //! or written. No indirect jumps, stack operations or user-chosen opcodes.
-use super::{EXHAUSTED, INVALID, LIMIT, MAX_REGISTERS, Method, Site, TRAP_END};
+use super::{EXHAUSTED, INVALID, LIMIT, MAX_REGISTERS, Method, Site};
 use crate::{Error, Result, dex::Op};
 use Error::Dex as Bad;
 use alloc::vec::Vec;
+
+pub(super) const GATE_LEN: u32 = 9;
+pub(super) const TRAP_END: u32 = GATE_LEN - 2;
 
 // MOV EAX, service / SYSCALL / UD2. SYSCALL is terminal even for a
 // successful request. Only Orbita chooses a continuation on the next entry.

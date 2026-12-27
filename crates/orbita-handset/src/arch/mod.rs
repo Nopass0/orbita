@@ -6,7 +6,11 @@ use core::ptr::{NonNull, read_volatile, write_volatile};
 use orbita_handset::board::{self, Board};
 use orbita_mm::KernelAllocator;
 
-global_asm!(include_str!("entry.S"), options(raw));
+global_asm!(
+    include_str!("entry.S"),
+    include_str!("activity.S"),
+    options(raw)
+);
 
 #[global_allocator]
 static HEAP: KernelAllocator = KernelAllocator::new();
@@ -93,10 +97,12 @@ fn memory(dtb: usize) -> Option<Board> {
 extern "C" fn arm_main(dtb: usize) -> ! {
     log!("Orbita Phone ARM64 EL1 dtb={dtb:#x}");
     let board = memory(dtb).expect("unsupported boot tree or memory layout");
+    activity::init();
     phone::start(board)
 }
 
 mod accounts;
+mod activity;
 mod bus;
 mod input;
 mod network;

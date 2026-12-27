@@ -206,7 +206,11 @@ impl Program {
             links.declare(unit, syms)?;
         }
         let mut out = Self {
-            #[cfg(any(test, target_os = "uefi"))]
+            #[cfg(any(
+                test,
+                target_os = "uefi",
+                all(target_os = "none", target_arch = "aarch64")
+            ))]
             image: None,
             device: Default::default(),
             viewport: None,
@@ -265,7 +269,11 @@ impl Program {
         for unit in tables {
             out.strings.extend(unit.strings);
         }
-        #[cfg(any(test, target_os = "uefi"))]
+        #[cfg(any(
+            test,
+            target_os = "uefi",
+            all(target_os = "none", target_arch = "aarch64")
+        ))]
         {
             out.image = Some(crate::native::Image::compile(&out.methods)?);
         }

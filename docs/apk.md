@@ -8,9 +8,9 @@ Activity и ListActivity. Экраны строятся из `TextView`, `Button
 `CheckBox`, `Switch`, `RadioGroup`, `RadioButton`, `ToggleButton`,
 `LinearLayout`, `ListView`, `ScrollView`, `AutoCompleteTextView`,
 `Spinner`, `GridView`, [`SeekBar` и `ProgressBar`](apk-controls.md).
-В сборке x86‑64 под UEFI методы из [одного или нескольких DEX](apk-multidex.md)
+В сборках x86‑64 под UEFI и Orbita Phone ARM64 методы из [одного или нескольких DEX](apk-multidex.md)
 [компилируются в машинный код](apk-native.md). Расчёты и переходы
-исполняются в ring 3. Операции с объектами и экраном выполняет Orbita. Для демонстрации в репозитории
+исполняются в ring 3 или EL0. Операции с объектами и экраном выполняет Orbita. Для демонстрации в репозитории
 есть [приложение Counter](../crates/orbita-apk/tests/counter/Counter.apk) и
 [его исходный код](../crates/orbita-apk/tests/counter/CounterActivity.java).
 Во втором примере [Integer](../crates/orbita-apk/tests/calculator/Integer.apk)
@@ -372,8 +372,12 @@ python3 scripts/qemu-android.py --words --desktop --efi "$DESKTOP_EFI" --out tar
 Для [проверки на AArch64](../scripts/qemu-arm-apps.py) нужен образ
 телефона для QEMU `virt` и тот же `gui_workflow_disk`. Каждый пример
 ставится на отдельный временный том. Один Cortex-A72, 384 МиБ памяти,
-экран 480×1040 и сенсорный ввод через VirtIO. Сети нет. Эта сборка
-выполняет проверку APK на единственном ядре.
+экран 480×1040 и сенсорный ввод через VirtIO. Сети нет. Для прогона
+с параллельной отрисовкой добавьте `--cpus 2`. Обработчики Activity
+исполняются на первичном ядре [в EL0](apk-native.md#исполнение-на-телефоне-arm64).
+Перед открытием проверяется отсутствие событий приложения. После работы
+нужны успешная загрузочная проверка защиты, несколько событий,
+вызовы служб Orbita и хотя бы одна вычислительная операция.
 
 ```sh
 python3 -B scripts/qemu-arm-apps.py --image "$ARM_IMAGE" \

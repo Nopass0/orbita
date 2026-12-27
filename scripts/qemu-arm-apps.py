@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise bundled APK, Java and x86-64 text examples on the ARM64 guest.
+"""Exercise APK and Java examples and the x86 launch guard on ARM64.
 
 Each example starts with a new isolated OrbitaFS volume. Only fixtures from
 this repository are supplied to the guest. No network device is attached.
@@ -9,7 +9,7 @@ import runpy
 import subprocess
 import tempfile
 
-from arm_fixture import Guest, arm, arguments, parse, require
+from arm_fixture import Guest, arm, arguments, check_native, parse, require
 from gui_fixture import gui
 
 android = runpy.run_path(str(Path(__file__).with_name("qemu-android.py")))
@@ -30,6 +30,7 @@ def activity(guest, suite):
     tap(phone, 340, 944, 2)
     guest.expect(installed, lambda data: data == expected)
     phone.frame(suite + "-installed")
+    check_native(guest.phone.log.read_text(errors="replace"), review_only=True)
     tap(phone, 340, 944, 2)
 
     def capture(name):
@@ -70,6 +71,8 @@ def terminal(guest, suite):
 
     def command(line):
         def press(*codes, hold):
+            if len(codes) == 1:
+                codes = {"$": ("shift", "4"), "?": ("shift", "slash")}.get(codes[0], codes)
             p.qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
                        **{"hold-time": hold})
         gui["type_console_text"](line, press)
@@ -84,11 +87,23 @@ def terminal(guest, suite):
         )
         name = "order.jar"
     else:
-        samples = (
-            ("compat run hello.elf", "linux", b"Hello from Linux\n"),
-            ("compat run hello.exe", "windows", b"Hello from Windows\r\n"),
-        )
-        name = "hello.exe"
+        # x86 files remain inspectable on ARM. Never silently interpret
+        # them or publish a redirected file on an incompatible processor.
+        for ext, label in (("elf", "linux"), ("exe", "windows")):
+            path = "/home/user/hello." + ext
+            before = guest.read(path)
+            require(before, "missing architecture guard input")
+            command("compat run hello." + ext + " > " + label)
+            command("echo $? > status" + label)
+            guest.expect("/home/user/status" + label, lambda data: data.strip() == b"1")
+            require(guest.read("/home/user/" + label) is None, "foreign code wrote output")
+            require(guest.read(path) == before, "input changed during launch")
+        p.frame("compat-rejected")
+        command("compat inspect hello.exe > review")
+        guest.expect("/home/user/review", lambda data: b"PE32+" in data and b"KERNEL32" in data)
+        command("cat review")
+        p.frame("compat-inspection")
+        return
     for line, file, expected in samples:
         command(line + " > " + file)
         p.frame(suite + "-" + file)
@@ -114,6 +129,8 @@ def run(args, suite, root):
         else:
             terminal(guest, suite)
         text = base.log.read_text(errors="replace")
+        if suite in ("words", "calculator"):
+            check_native(text)
         require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected guest reset")
         for marker in ("ARM64 panic", "ARM64 fault", "disk error", "incomplete", "flushed=false"):
             require(marker not in text, "unexpected ARM64 guest error")

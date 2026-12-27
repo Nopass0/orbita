@@ -1,4 +1,4 @@
-//! Native x86-64 activity code. The only input to the compiler is the
+//! Native x86-64 and AArch64 activity code. The only input to the compiler is the
 //! verifier's linked methods. Neither an APK nor an application can supply
 //! code bytes, jump addresses, service numbers or a host pointer.
 use crate::{
@@ -8,11 +8,18 @@ use crate::{
 use Error::State as Bad;
 use alloc::vec::Vec;
 
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 mod emit;
-#[cfg(test)]
+#[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
 mod aarch64;
+#[cfg(all(target_os = "none", target_arch = "aarch64"))]
+use aarch64 as emit;
 
-#[cfg(target_os = "uefi")]
+/// Upper bound on an activity entry. Every branch target charges one
+/// operation, including backward branches and calls into Orbita.
+pub const MAX_EVENT_STEPS: u32 = crate::activity::STEPS as u32;
+
+#[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
 mod platform {
     use super::*;
     use alloc::boxed::Box;
@@ -32,9 +39,9 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "uefi")]
+#[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
 pub(crate) use platform::begin;
-#[cfg(target_os = "uefi")]
+#[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
 pub use platform::{Factory, register};
 
 #[cfg(test)]
@@ -44,8 +51,8 @@ mod tests;
 /// process never receives the address of an object in Orbita.
 pub type Slots = [u64; MAX_REGISTERS];
 
-/// Start of a verified native continuation. RDI addresses the scratch
-/// array, R8D counts remaining operations and R9 is the maximum integer tag.
+/// Start of a verified native continuation. RDI or X0 addresses the scratch
+/// array, R8D or W8 counts remaining operations and R9 or X9 bounds integers.
 #[derive(Clone, Copy, Debug)]
 pub struct Entry {
     /// Byte offset from this image's executable mapping.
@@ -54,14 +61,14 @@ pub struct Entry {
     pub steps: u32,
 }
 
-/// Machine registers captured at a terminating SYSCALL.
+/// Machine registers captured at a terminating SYSCALL or SVC.
 #[derive(Clone, Copy, Debug)]
 pub struct Trap {
     /// Offset just after the trapping instruction, relative to the image.
     pub next: u64,
-    /// RAX, an index into the current method's service sites.
+    /// RAX or X10, an index into the current method's service sites.
     pub service: u64,
-    /// R8, the remaining operation count.
+    /// R8 or X8, the remaining operation count.
     pub steps: u64,
 }
 
@@ -89,10 +96,11 @@ struct Site {
 
 // The first two instructions sequences are failure returns, reachable by
 // fixed relative branches. A service always has a nonzero, method-local ID.
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
 const INVALID: u32 = 0;
-const GATE_LEN: u32 = 9;
+const GATE_LEN: u32 = emit::GATE_LEN;
 const EXHAUSTED: u32 = GATE_LEN;
-const TRAP_END: u32 = GATE_LEN - 2;
+const TRAP_END: u32 = emit::TRAP_END;
 const LIMIT: usize = 4 * 1024 * 1024;
 
 impl Image {

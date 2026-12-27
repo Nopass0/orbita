@@ -9,7 +9,7 @@ import runpy
 import subprocess
 import tempfile
 
-from arm_fixture import Guest, arm, arguments, parse, require
+from arm_fixture import Guest, arm, arguments, check_native, parse, require
 
 example = runpy.run_path(str(Path(__file__).with_name("qemu-android-drop.py")))
 fraction = arm["fraction"]
@@ -41,6 +41,7 @@ def run(args, root):
         tap(phone, 340, 944, 2)
         guest.expect(INSTALLED, lambda data: data == APK.read_bytes())
         phone.frame("installed")
+        check_native(base.log.read_text(errors="replace"), review_only=True)
         tap(phone, 340, 944, 2)
         ready = phone.frame("waiting")
         if args.ocr:
@@ -70,6 +71,7 @@ def run(args, root):
         require(guest.read(SOURCE) == IMAGE.read_bytes(), "source changed during transfer")
         require(guest.read(INSTALLED) == APK.read_bytes(), "APK changed during transfer")
         log = base.log.read_text(errors="replace")
+        check_native(log, require_compute=False)
         require(log.count("Orbita Phone ARM64 EL1") == 1, "unexpected reset")
         for marker in ("ARM64 panic", "ARM64 fault", "disk error", "incomplete", "flushed=false"):
             require(marker not in log, "unexpected ARM64 guest error")
