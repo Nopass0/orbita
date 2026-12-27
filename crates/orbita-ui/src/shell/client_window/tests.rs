@@ -218,3 +218,57 @@ fn paste_uses_the_focused_keypress_snapshot_even_when_the_job_is_delayed() {
     assert!(v.take_action().is_none());
     d.ui.end();
 }
+#[test]
+
+fn first_buffer_must_not_undo_the_clients_minimum_before_configure() {
+    let (mut d, id) = window();
+    d.settings.look.animations = false;
+    let input = crate::FrameInput {
+        width: 1280,
+        height: 800,
+        scale: 1.,
+        ..Default::default()
+    };
+    let publish = |d: &mut Desktop, h: u64| {
+        let App::Native(v) = &mut d.windows[0].app else { panic!() };
+        let px = BitmapWallpaper::from_window_rgb24(
+            720, h, &vec![10; 720 * h as usize * 3],
+        ).unwrap();
+        assert!(v.present_frame(Arc::new(px)));
+    };
+    // A real Qt window delivers an initial 720x500 buffer, then publishes
+    // limits and a 720x504 buffer. Fit only once, respecting those hints.
+    d.windows[0].rect = Rect::new(64., 72., 720., 600.);
+    publish(&mut d, 500);
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    assert!(d.window_command(id, 142, Command::Decorations(Decorations::Client)));
+    assert!(d.window_command(id, 142, Command::Limits(380, 504, 8192, 8192)));
+    d.frame(&input);
+    assert_eq!(d.windows[0].rect, Rect::new(64., 72., 720., 504.));
+    assert_eq!(event(&mut d), Some(FrameInput::Resize {
+        width: 720, height: 504, maximized: false,
+    }));
+    publish(&mut d, 504);
+    let frame = d.frame(&input);
+    let drawn = frame.previews.iter().find(|p| p.stream.is_some()).unwrap();
+    assert_eq!(drawn.card, [64, 72, 720, 504]);
+    assert_eq!(drawn.image.dimensions(), (720, 504));
+    assert_eq!(event(&mut d), None);
+}
+
+#[test]
+fn first_fit_scales_client_width_limits_and_preserves_a_small_screen() {
+    let (mut d, id) = window();
+    assert!(d.window_command(id, 142, Command::Limits(1000, 100, 0, 0)));
+    let work = Rect::new(0., 0., 1100., 640.);
+    let w = &mut d.windows[0];
+    w.rect = Rect::new(0., 0., 700., 280.);
+    w.fit_media_once(30., 2., work);
+    // The 320x200 media would fit in 400x250 logical pixels before
+    // applying the client's minimum 1000 physical pixels.
+    assert_eq!(w.rect, Rect::new(0., 0., 500., 280.));
+    w.fit_media = true;
+    w.rect = Rect::new(0., 0., 310., 180.);
+    w.fit_media_once(30., 1., w.rect);
+    assert_eq!(w.rect, Rect::new(0., 0., 310., 180.));
+}
