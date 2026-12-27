@@ -536,6 +536,12 @@ impl Machine<'_> {
     }
     pub(super) fn files(&mut self, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<u64> {
         let fd = a as i32;
+        #[cfg(not(feature = "tools"))]
+        if n == 16 && (0x8900..=0x89ff).contains(&(b as u32))
+            && let Some(m) = self.metrics.as_mut()
+        {
+            m.ip.interfaces += 1;
+        }
         match n {
             #[cfg(not(feature = "tools"))]
             137 | 138 => self.statfs(n, a, b),

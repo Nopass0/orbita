@@ -101,6 +101,7 @@ struct Bridge {
     open: Option<orbita_ui::shell::ViewOpen>,
     copy: Option<String>,
     notifications: Outbox,
+    telegram_tcp: Option<linux_window::network::Grant>,
 }
 
 /// Account changes run between scheduler slices. Keep the old file

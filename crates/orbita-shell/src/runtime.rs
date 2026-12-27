@@ -1605,6 +1605,11 @@ fn command_run(
     let Some(name) = args.first() else {
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
     };
+    // A grant can target only the pinned desktop. Resolve it before
+    // manual packages, path aliases and old /apps entries of the same name.
+    if name == "telegram" && args[1..].iter().any(|a| a == "--tcp") {
+        return transport::launch(env, fs, host, name, &args[1..], background);
+    }
     let stem = package_stem(name);
     // Explicit paths keep their original direct-file behavior. Canonical
     // package names resolve to the managed image before transient staging.
@@ -2592,8 +2597,14 @@ mod file_command_tests {
         }
         assert!(run_with_host(&mut fs, &mut host, "./not-a-script").1.contains("unsupported ELF"));
         assert!(run_with_host(&mut fs, &mut host, "which bun").1.contains("not installed"));
+        assert_ne!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").0, 0);
         fs.create_dir_all("/pkg").unwrap();
         fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
+            "--bundle|telegram|--tcp");
+        for bad in ["telegram --tcp", "bg telegram -quit --tcp", "bg telegram --tcp arg"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, bad).0, 0, "{bad}");
+        }
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "--bundle|telegram");
         assert!(run_with_host(&mut fs, &mut host, "which telegram").1.contains("offline"));
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram -quit").1, "telegram|-quit");
@@ -2601,6 +2612,21 @@ mod file_command_tests {
         assert_eq!(fs.read_file_path("/work/version").unwrap(), b"bun|--version");
         fs.create_file_path("/work/bun", image).unwrap();
         assert_eq!(run_with_host(&mut fs, &mut host, "bg bun").1, "bun");
+    }
+
+    #[test]
+    fn a_manual_package_cannot_replace_the_pinned_tcp_target() {
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/apps/telegram.orbpkg", b"staged").unwrap();
+        let mut host = ManualTestHost::default();
+        host.images.insert("telegram".into(), b"manual".to_vec());
+        assert_ne!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").0, 0);
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
+            "--bundle|telegram|--tcp");
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "manual");
     }
 
     #[test]

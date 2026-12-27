@@ -91,10 +91,17 @@ pub(super) fn launch(
     args: &[String],
     background: bool,
 ) -> CommandResult {
-    // The prepared desktop is a read-only offline preview. Never combine
-    // it with user-supplied argv, overlay paths or an installed profile.
+    // A grant belongs to one pinned desktop launch. Never forward the
+    // option to installed programs or combine it with application args.
+    let tcp = program == "telegram" && args.iter().any(|a| a == "--tcp");
+    if tcp && (!background || args.len() != 1 || !prepared(fs)) {
+        return CommandResult::err(
+            "use bg telegram --tcp with the native boot profile and no other arguments",
+            None,
+        );
+    }
     let mut argv = Vec::with_capacity(args.len() + 2);
-    if program == "telegram" && args.is_empty() && prepared(fs) {
+    if tcp || (program == "telegram" && args.is_empty() && prepared(fs)) {
         argv.push(String::from("--bundle"));
     }
     argv.push(String::from(program));
@@ -132,7 +139,7 @@ fn prepared(fs: &MemoryVolume) -> bool {
 pub(super) fn installed(fs: &MemoryVolume, name: &str) -> Option<String> {
     if name == "telegram" && prepared(fs) {
         return Some(String::from(
-            "telegram: Linux x86-64 · /pkg/telegram.ready (offline)",
+            "telegram: Linux x86-64 · /pkg/telegram.ready (offline by default, bg telegram --tcp for public TCP)",
         ));
     }
     let group = match name {

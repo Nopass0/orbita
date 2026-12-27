@@ -284,7 +284,7 @@ impl SystemPort for KernelPort {
                 let fs = unsafe { &*self.k.fs };
                 let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
                 raster::log_desktop(format_args!("desktop: launcher requested telegram"));
-                return crate::abi::linux_window::start(fs, uid, Some(reserved));
+                return crate::abi::linux_window::start(fs, uid, Some(reserved), false);
             }
             if !matches!(name, "terminal" | "editor" | "explorer" | "preferences" | "browser"
                 | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video" | "paint" | "office") {

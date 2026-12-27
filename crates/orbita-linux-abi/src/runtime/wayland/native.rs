@@ -37,6 +37,8 @@ pub struct Step {
 /// Cumulative counts for diagnostics. No user text or input is retained.
 #[derive(Clone, Copy, Default)]
 pub struct Statistics {
+    /// Aggregate IP requests, including failures before reaching the stack.
+    pub ip: crate::kernel::tcp::Calls,
     /// SYSCALL stops serviced in the kernel.
     pub syscalls: u64,
     /// Timer stops.
@@ -267,6 +269,7 @@ impl<'a> Desktop<'a> {
             ..Statistics::default()
         };
         if let Some(m) = &self.machine.metrics {
+            result.ip = m.ip;
             result.syscalls = m.calls;
             result.timers = m.timers;
             result.unsupported = m.unsupported;

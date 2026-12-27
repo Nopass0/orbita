@@ -143,11 +143,14 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         args: &[String],
     ) -> Result<(i32, String), String> {
-        if self.background == Some(true)
-            && matches!(args, [flag, app] if flag == "--bundle" && app == "telegram")
-            && crate::abi::linux_window::available()
-        {
-            return crate::abi::linux_window::start(fs, env.login_uid().unwrap_or(1000), None)
+        let tcp = matches!(args, [flag, app, mode]
+            if flag == "--bundle" && app == "telegram" && mode == "--tcp");
+        let preview = matches!(args, [flag, app] if flag == "--bundle" && app == "telegram");
+        if tcp && (self.background != Some(true) || !crate::abi::linux_window::available()) {
+            return Err(String::from("bg telegram --tcp requires the native boot profile"));
+        }
+        if self.background == Some(true) && (tcp || preview) && crate::abi::linux_window::available() {
+            return crate::abi::linux_window::start(fs, env.login_uid().unwrap_or(1000), None, tcp)
                 .map(|pid| (0, format!("telegram started pid={pid}")));
         }
         let image = DELIVERY_LOADER.lock().clone()

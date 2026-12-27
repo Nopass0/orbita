@@ -118,6 +118,17 @@ fn stopped() -> Option<u64> {
     (owner != 0 && !RUNNING.load(Ordering::Relaxed) && owner == cpu::read_cr3()).then_some(owner)
 }
 
+/// Only the BSP services sockets, between timer stops. Never let a user
+/// address, a stack borrow or a network callback cross the next entry.
+pub(in crate::abi) fn network<T>(
+    op: impl FnOnce(&mut orbita_net::NetworkStack) -> Result<T, i32>,
+) -> Result<T, i32> {
+    if stopped().is_none() || smp_ap::apic_id() != BSP.load(Ordering::Acquire) {
+        return Err(13);
+    }
+    op(crate::abi::net_stack().ok_or(101)?)
+}
+
 fn pages(op: u64, at: u64, len: u64, arg: u64) -> bool {
     stopped().is_some()
         && scheduler::isolated_pages(SyscallReq {

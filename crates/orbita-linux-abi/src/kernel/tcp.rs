@@ -44,3 +44,27 @@ pub trait Stream {
     /// Apply TCP_NODELAY.
     fn nodelay(&mut self, value: bool) -> Result<()>;
 }
+
+/// A bounded, per-launch summary of IP discovery and connection attempts.
+/// The caller receives counts and kernel errno values only.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct Calls {
+    /// IPv4 or IPv6 TCP socket creation requests.
+    pub streams: u64,
+    /// IPv4 or IPv6 datagram creation requests.
+    pub datagrams: u64,
+    /// Interface discovery through the routing socket family.
+    pub netlink: u64,
+    /// Network interface control requests.
+    pub interfaces: u64,
+    /// Attempts to connect an IP socket.
+    pub connect: u64,
+    /// Unsuccessful bind attempts on an IP socket.
+    pub bind_errors: u64,
+    /// Failed option lookups or updates on an IP socket.
+    pub option_errors: u64,
+    /// Latest error opening an IP stream.
+    pub open_error: i32,
+    /// Latest error starting a connection, excluding in-progress.
+    pub connect_error: i32,
+}

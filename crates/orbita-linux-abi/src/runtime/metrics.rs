@@ -3,6 +3,8 @@
 //! transitions; a restarted, previously deferred operation is not a new trap.
 #[derive(Default)]
 pub(super) struct Counters {
+    #[cfg(not(feature = "tools"))]
+    pub(super) ip: crate::kernel::tcp::Calls,
     pub(super) calls: u64,
     pub(super) timers: u64,
     pub(super) deferred: u64,

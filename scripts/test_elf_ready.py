@@ -93,6 +93,23 @@ class Prepared(unittest.TestCase):
         log += "desktop job telegram exit=0 slices=320 pid=1\n"
         self.assertEqual(collect(log, True)["stop"]["calls"], 8945)
         self.assertEqual(collect(log, True)["files"], 1019)
+        self.assertEqual(module["desktop_command"]("telegram", direct=True, tcp=True),
+                         "bg telegram --tcp")
+        with self.assertRaises(ValueError):
+            module["desktop_command"]("telegram", tcp=True)
+        counters = ("linux: Telegram tcp first started=0 connected=0 sent=0 received=0 denied=0\n"
+                    "linux: Telegram tcp stop started=2 connected=0 sent=0 received=0 denied=1\n")
+        active = log.replace("network=offline", "network=tcp") + counters
+        self.assertEqual(collect(active, True, tcp=True)["tcp_stop"]["started"], 2)
+        for bad in (log, log + counters, active.replace("started=2", "started=0"),
+                    active.replace("sent=0", "sent=1"), active + counters,
+                    active.replace("started=2 connected=0", "started=1 connected=2")):
+            with self.assertRaises(ValueError):
+                collect(bad, True, tcp=True)
+        with self.assertRaises(ValueError):
+            collect(log + counters, True)
+        with self.assertRaises(ValueError):
+            collect(active, True, launcher=True, tcp=True)
         launched = "desktop: launcher requested telegram\n" + log
         self.assertEqual(collect(launched, True, True)["files"], 1019)
         for bad in (log, launched + "desktop: load terminal pid=1",
@@ -110,3 +127,76 @@ class Prepared(unittest.TestCase):
                     log.replace("errors=0", "errors=3"), log.replace("mount_ms=305", "mount_ms=1500")):
             with self.assertRaises(ValueError):
                 collect(bad, True)
+
+
+class DesktopLink(unittest.TestCase):
+    def setUp(self):
+        self.link = runpy.run_path(str(ROOT / "desktop_tcp_peer.py"))
+        self.local = bytes.fromhex("525400ca4401")
+        self.target = bytes((192, 0, 2, 15))
+        self.peer = self.link["Peer"]()
+
+    def test_isolated_lease_issues_router_for_guest_only(self):
+        import struct
+        link = self.link
+        for request, response in [(1, 2), (3, 5)]:
+            data = bytearray(300)
+            data[:3] = bytes((1, 1, 6))
+            data[4:8] = b"ABCD"
+            data[28:34] = self.local
+            data[236:243] = link["COOKIE"] + bytes((53, 1, request))
+            segment = struct.pack("!HHHH", 68, 67, 8 + len(data), 0) + data
+            self.assertIsNone(link["lease"](bytes(6), segment))
+            self.assertIsNone(link["lease"](self.local, segment[:-1]))
+            lease = link["lease"](self.local, segment)[42:]
+            self.assertEqual(lease[4:8], b"ABCD")
+            self.assertEqual(lease[16:20], link["ADDRESS"])
+            self.assertEqual(lease[242], response)
+            self.assertIn(bytes((3, 4)) + link["GATEWAY"], lease[243:])
+
+    def segment(self, flags, seq, ack, data=b"", port=443):
+        import struct
+        link = self.link
+        dst, src = self.target, link["ADDRESS"]
+        packet = struct.pack("!HHIIBBHHH", 50001, port, seq, ack, 80, flags, 8192, 0, 0) + data
+        check = link["checksum"](link["pseudo"](src, dst, 6, len(packet)) + packet)
+        segment = packet[:16] + struct.pack("!H", check) + packet[18:]
+        ip = link["ipv4"](link["MAC"], src, dst, 6, segment)
+        return ip[:6] + self.local + ip[12:]
+
+    def test_link_counts_once_on_retransmission_and_drops_invalid_packets(self):
+        import struct
+        syn = self.segment(2, 0xffffffff, 0)
+        for invalid in [b"", syn[:24], syn[:-1], syn[:-1] + b"\x03", self.segment(2, 1, 0, port=25)]:
+            self.assertIsNone(self.peer.answer(invalid))
+        reply = self.peer.answer(syn)
+        self.assertEqual(self.peer.answer(syn), reply)
+        self.assertEqual(len(reply), 54)
+        tx, rx = struct.unpack_from("!II", reply, 38)
+        self.assertEqual(rx, 0)
+        self.assertEqual(reply[47], 18)
+        self.assertIsNone(self.peer.answer(self.segment(16, 0, tx + 1)))
+        packet = self.segment(24, 0, tx + 1, b"example")
+        for _ in range(2):
+            ack = self.peer.answer(packet)
+            self.assertEqual(len(ack), 54)
+            self.assertEqual(int.from_bytes(ack[42:46], "big"), 7)
+        self.assertEqual(self.peer.totals, {"syn": 1, "established": 1, "data": 7})
+        self.assertIsNone(self.peer.answer(self.segment(4, 7, tx + 1)))
+        self.assertIsNone(self.peer.answer(packet))
+
+    def test_socketpair_is_local_and_no_external_network_is_attached(self):
+        import socket
+        probe = runpy.run_path(str(ROOT / "qemu-elf.py"))
+        self.assertEqual(probe["network_devices"]("telegram-desktop", True), [])
+        with self.assertRaises(ValueError):
+            probe["network_devices"]("chromium", True)
+        with self.link["isolated"]() as (fd, received):
+            with socket.fromfd(fd, socket.AF_UNIX, socket.SOCK_STREAM) as guest:
+                guest.settimeout(3)
+                frame = self.segment(2, 42, 0)
+                guest.sendall(len(frame).to_bytes(4, "big") + frame)
+                with guest.makefile("rb") as stream:
+                    self.assertEqual(int.from_bytes(stream.read(4), "big"), 54)
+                    self.assertEqual(stream.read(54)[47], 18)
+            self.assertEqual(received, {"syn": 1, "established": 0, "data": 0})

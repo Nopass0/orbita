@@ -47,7 +47,7 @@ jobs:
           python3 scripts/test_web_v8.py
       - name: Check Linux ABI and its optional desktop client
         run: |
-          cargo test --locked -p orbita-linux-abi --features desktop-profile
+          cargo test --locked -p orbita-linux-abi --features desktop-profile,desktop-network
           cargo test --locked -p orbita-linux-abi --features v8-worker
           cargo test --locked --manifest-path apps/elf/Cargo.toml --features v8-worker
       - name: Test standalone desktop applications and bundle packaging
@@ -117,7 +117,7 @@ jobs:
       - name: Check standalone Linux ABI without std or an SDK
         env:
           RUSTFLAGS: -D warnings
-        run: cargo check --locked -p orbita-linux-abi --features desktop-profile --target x86_64-unknown-uefi
+        run: cargo check --locked -p orbita-linux-abi --features desktop-profile,desktop-network --target x86_64-unknown-uefi
       - name: Build kernel (release, warnings denied)
         env:
           RUSTFLAGS: -D warnings

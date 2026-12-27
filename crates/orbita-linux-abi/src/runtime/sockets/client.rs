@@ -194,6 +194,7 @@ mod tests {
         NET.with_borrow_mut(|n| *n = NetworkStack::new());
         EVENTS.with_borrow_mut(Vec::clear);
         let mut m = Machine::new(store, false);
+        m.metrics = Some(Box::default());
         m.ip = ip::Policy::Client;
         m.dial = Some(stack::connect::<Owner>);
         let p = m.vm.allocate(4096, 4096, 3).unwrap();
@@ -303,6 +304,16 @@ mod tests {
         assert_eq!(m.network(42, [fd, p, 16, 0, 0, 0]), Err(13));
         m.vm.write(p + 4, &[224, 1, 2, 3]).unwrap();
         assert_eq!(m.network(42, [fd, p, 16, 0, 0, 0]), Err(13));
+        assert_eq!(m.network(41, [16, 3, 0, 0, 0, 0]), Err(97));
+        let _ = m.files(16, [fd, 0x8912, p, 0, 0, 0]);
+        let stats = m.metrics.as_ref().unwrap().ip;
+        assert_eq!(stats.streams, 1);
+        assert_eq!(stats.datagrams, 1);
+        assert_eq!(stats.netlink, 1);
+        assert_eq!(stats.interfaces, 1);
+        assert_eq!(stats.connect, 2);
+        assert_eq!(stats.connect_error, 13);
+        assert_eq!(stats.bind_errors, 1);
         NET.with_borrow(|n| assert!(n.tcp.is_empty()));
         EVENTS.with_borrow(|e| assert_eq!(&e[..], [Event::Denied]));
     }

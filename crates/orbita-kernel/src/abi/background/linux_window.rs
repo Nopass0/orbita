@@ -1,6 +1,8 @@
-//! Offline desktop profiles. A single kernel job owns its process tree,
+//! Pinned desktop profiles. A single kernel job owns its process tree,
 //! private Wayland display, input mailbox and window. The application cannot
 //! select the source volume, access the Orbita ABI, or replace its identity.
+pub(super) mod network;
+
 use super::{
     BRIDGE, BitmapWallpaper, Bridge, Channel, JOBS, NativeView, PointerInput, WindowCommand,
     WindowIcon, foreign::desktop, launch, monotonic_ms,
@@ -105,7 +107,12 @@ pub(crate) fn status(name: &str, fs: &MemoryVolume) -> DesktopProgram {
         .map_or(DesktopProgram::Ready, |b| DesktopProgram::Running(b.owner))
 }
 
-pub(crate) fn start(fs: &MemoryVolume, uid: u32, reserved: Option<u64>) -> Result<u32, String> {
+pub(crate) fn start(
+    fs: &MemoryVolume,
+    uid: u32,
+    reserved: Option<u64>,
+    tcp: bool,
+) -> Result<u32, String> {
     let uid = if uid == 0 { 1000 } else { uid };
     let mut startup =
         Startup::new(NAME, core::iter::empty(), core::iter::empty())?.with_identity(uid, uid);
@@ -122,6 +129,7 @@ pub(crate) fn start(fs: &MemoryVolume, uid: u32, reserved: Option<u64>) -> Resul
     }
     let job = Session {
         source,
+        tcp,
         app: None,
         fresh: true,
         wake: 0,
@@ -146,7 +154,7 @@ pub(crate) fn start(fs: &MemoryVolume, uid: u32, reserved: Option<u64>) -> Resul
     )
 }
 
-fn preparing(source: &Telegram) -> Result<(), &'static str> {
+fn preparing(source: &Telegram, tcp: bool) -> Result<(), &'static str> {
     let icon = icon(NAME).ok_or("missing registered icon")?;
     let mut view = NativeView::starting_application("Telegram Desktop", &icon)
         .ok_or("invalid launch resources")?;
@@ -156,6 +164,7 @@ fn preparing(source: &Telegram) -> Result<(), &'static str> {
     port(|b| {
         b.mount(view);
         b.notifications = super::Outbox::new(Channel::Telegram);
+        b.telegram_tcp = tcp.then(network::Grant::default);
         b.stage_icon(icon)
     })
     .filter(|v| *v)
@@ -194,6 +203,7 @@ fn show() -> Result<(), &'static str> {
 
 pub(super) struct Session {
     source: Telegram,
+    tcp: bool,
     app: Option<Box<Desktop<'static>>>,
     fresh: bool,
     wake: u64,
@@ -238,6 +248,15 @@ impl Session {
             stats.notifications,
             stats.last_error.unwrap_or("none"),
         ));
+        if cfg!(feature = "test-kit") && self.tcp {
+            network::report(phase);
+            let ip = stats.ip;
+            log_line_fmt(format_args!(
+                "linux: Telegram ip {phase} stream={} dgram={} netlink={} interface={} connect={} bind_errors={} option_errors={} open_errno={} connect_errno={}",
+                ip.streams, ip.datagrams, ip.netlink, ip.interfaces, ip.connect,
+                ip.bind_errors, ip.option_errors, ip.open_error, ip.connect_error,
+            ));
+        }
         if cfg!(feature = "test-kit") && matches!(phase, "first" | "stop") {
             for (nr, count) in stats.missing {
                 if count != 0 {
@@ -282,7 +301,7 @@ impl Session {
                 return Ok(Some(0));
             }
             if first {
-                preparing(&self.source)?;
+                preparing(&self.source, self.tcp)?;
                 return Ok(None);
             }
             let seconds = self.elapsed() / 1000;
@@ -332,10 +351,17 @@ impl Session {
                 fs.files.len(),
                 self.elapsed()
             ));
-            let app = Desktop::open(fs, &[COMMAND.into()], true)?;
+            let argv = [COMMAND.into()];
+            let app = if self.tcp {
+                let connect = orbita_linux_abi::kernel::tcp::stack::connect::<network::Network>;
+                Desktop::open_with_tcp(fs, &argv, true, connect)?
+            } else {
+                Desktop::open(fs, &argv, true)?
+            };
             self.app = Some(Box::new(app));
             log_line_fmt(format_args!(
-                "linux: Telegram mapped private root sdk=0 network=offline elapsed_ms={}",
+                "linux: Telegram mapped private root sdk=0 network={} elapsed_ms={}",
+                if self.tcp { "tcp" } else { "offline" },
                 self.elapsed()
             ));
             return Ok(None);

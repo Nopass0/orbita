@@ -342,11 +342,13 @@ def record_click(qmp, capture, out, before, button, *, name="welcome", target=No
     return press
 
 
-def desktop_command(profile, stats=False, direct=False):
+def desktop_command(profile, stats=False, direct=False, tcp=False):
+    if tcp and not direct:
+        raise ValueError("TCP requires a native process")
     if direct:
         if profile != "telegram" or stats:
             raise ValueError("the direct desktop requires Telegram and no diagnostic flags")
-        return "bg telegram"
+        return "bg telegram --tcp" if tcp else "bg telegram"
     # Only these fixed offline commands may receive generated keyboard input.
     if profile == "gdbus" and not stats:
         return "bg elf --bundle gdbus"
@@ -364,9 +366,19 @@ NATIVE_CHECKS = [
 ]
 
 
-def native_measurements(log, closed, launcher=False):
+def native_checks(tcp=False):
+    if tcp:
+        return [s.replace("network=offline", "network=tcp") for s in NATIVE_CHECKS]
+    return NATIVE_CHECKS
+
+
+def native_measurements(log, closed, launcher=False, tcp=False):
     """Check the origin of the window independently of its pixels."""
-    if any(key not in log for key in NATIVE_CHECKS) or any(
+    if tcp and (launcher or not closed):
+        raise ValueError("TCP test requires a terminal and a clean close")
+    if not tcp and "linux: Telegram tcp " in log:
+        raise ValueError("unexpected network grant on an offline launch")
+    if any(key not in log for key in native_checks(tcp)) or any(
             key in log for key in ("desktop: load elf pid=", "pkg install finished",
                                   "[app] elf:", "kernel fault", "linux: Telegram stopped:")):
         raise ValueError("unexpected Telegram launch path")
@@ -407,18 +419,36 @@ def native_measurements(log, closed, launcher=False):
                        ("elapsed_ms", "calls", "timers", "releases"))):
             raise ValueError("inconsistent Telegram shutdown counters")
         result["stop"] = final
+    if tcp:
+        for phase in ("first", "stop"):
+            matches = re.findall(
+                rf"^linux: Telegram tcp {phase} started=(\d+) connected=(\d+) sent=(\d+) "
+                r"received=(\d+) denied=(\d+)\r?$", log, re.M)
+            if len(matches) != 1:
+                raise ValueError(f"missing or repeated TCP counters for {phase}")
+            fields = ("started", "connected", "sent", "received", "denied")
+            counts = dict(zip(fields, map(int, matches[0])))
+            if counts["connected"] > counts["started"] or (
+                    not counts["connected"] and (counts["sent"] or counts["received"])):
+                raise ValueError(f"inconsistent TCP counters for {phase}")
+            if phase == "stop" and (not counts["started"] or any(
+                    counts[f] < result["tcp_first"][f] for f in fields)):
+                raise ValueError("TCP test did not observe a connection attempt or lost counters")
+            result["tcp_" + phase] = counts
     return result
 
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
-            native=False, launcher=False):
+            native=False, launcher=False, tcp=False):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
     if (settings or record or preview) and profile != "telegram":
         raise ValueError("settings proof is only available for offline Telegram")
-    launch_command = desktop_command(profile, stats, direct)
+    if tcp and (launcher or not native):
+        raise ValueError("TCP test requires the native terminal command")
+    launch_command = desktop_command(profile, stats, direct, tcp)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
 

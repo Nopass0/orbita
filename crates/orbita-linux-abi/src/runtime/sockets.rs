@@ -598,7 +598,41 @@ impl Machine<'_> {
         };
         self.socket_event(Rc::new(RefCell::new(socket)), flags & 0x80800 | 2)
     }
-    pub(super) fn network(&mut self, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Result<u64> {
+    pub(super) fn network(&mut self, n: u64, args: [u64; 6]) -> Result<u64> {
+        let result = self.network_call(n, args);
+        #[cfg(not(feature = "tools"))]
+        if let Some(stats) = &mut self.metrics {
+            let calls = &mut stats.ip;
+            match (n, args[0], args[1] & !0x80800) {
+                (41, 2 | 10, 1) => {
+                    calls.streams += 1;
+                    if let Err(code) = result { calls.open_error = code; }
+                }
+                (41, 2 | 10, 2) => calls.datagrams += 1,
+                (41, 16, _) => calls.netlink += 1,
+                (42 | 49 | 54 | 55, fd, _) if self.events.socket(fd as i32).is_some_and(|s| {
+                    let s = s.borrow();
+                    s.named.is_none() && s.pair().is_none()
+                }) => {
+                    match (n, result) {
+                        (42, r) => {
+                            calls.connect += 1;
+                            if let Err(code) = r && !matches!(code, 11 | 114 | 115) {
+                                calls.connect_error = code;
+                            }
+                        }
+                        (49, Err(_)) => calls.bind_errors += 1,
+                        (54 | 55, Err(_)) => calls.option_errors += 1,
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        result
+    }
+
+    fn network_call(&mut self, n: u64, [a, b, c, d, e, f]: [u64; 6]) -> Result<u64> {
         let fd = a as i32;
         if n == 53 {
             if a != 1 {

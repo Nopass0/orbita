@@ -25,6 +25,21 @@ pub struct Telegram {
 }
 
 impl Telegram {
+    /// Public TCP endpoints used by Telegram Desktop. The application must
+    /// already have an explicit grant. Exclude local services, gateways,
+    /// IPv6 scopes, transition addresses and ports outside the profile.
+    #[cfg(any(test, feature = "desktop-network"))]
+    pub fn permits_tcp(
+        net: &orbita_net::NetworkStack,
+        remote: core::net::SocketAddr,
+    ) -> bool {
+        matches!(remote.port(), 80 | 443 | 5222)
+            && !matches!(remote, core::net::SocketAddr::V6(v) if v.scope_id() != 0 || v.flowinfo() != 0)
+            && remote.ip().to_canonical() == remote.ip()
+            && net.remote_address(remote.ip())
+    }
+
+
     /// Authenticate the entire block table before believing an offset.
     pub fn new(volume: Arc<Vec<u8>>) -> Result<Self, &'static str> {
         Self::begin(volume, PIN)
@@ -207,6 +222,23 @@ impl Telegram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_tcp_profile_excludes_local_services_and_scoped_addresses() {
+        let net = orbita_net::NetworkStack::new();
+        for addr in ["149.154.167.50:443", "149.154.167.50:80", "[2001:67c:4e8:f002::a]:5222"] {
+            assert!(Telegram::permits_tcp(&net, addr.parse().unwrap()), "{addr}");
+        }
+        for addr in [
+            "0.0.0.0:80", "10.0.2.2:443", "127.0.0.1:80", "192.168.10.1:443",
+            "169.254.169.254:80", "149.154.167.50:25", "149.154.167.50:0",
+            "[::1]:80", "[::ffff:149.154.167.50]:443", "[fc00::1]:5222",
+            "[2001:db8::1]:80", "[2001:67c:4e8:f002::a%2]:443",
+        ] {
+            assert!(!Telegram::permits_tcp(&net, addr.parse().unwrap()), "{addr}");
+        }
+    }
+
     use alloc::vec;
 
     fn sample() -> (Vec<u8>, String) {

@@ -308,7 +308,12 @@ def echo_server():
             worker.join()
 
 
-def network_devices(suite):
+def network_devices(suite, tcp=False):
+    if tcp:
+        if suite != "telegram-desktop":
+            raise ValueError("isolated TCP test requires Telegram Desktop")
+        # The socketpair is attached at process creation. No host IP stack.
+        return []
     if suite in ("v8", "v8-dom"):
         return ["-nic", "none", "-device", "virtio-rng-pci"]
     if suite in TELEGRAM_PROBES or suite in ("process-pidfd", "telegram-desktop", "gdbus-desktop"):
@@ -337,6 +342,21 @@ def guest_timings(suite, log):
     return costs
 
 
+@contextlib.contextmanager
+def guest_process(cmd, tcp, priority):
+    link = (runpy.run_path(str(Path(__file__).with_name("desktop_tcp_peer.py")))["isolated"]()
+            if tcp else contextlib.nullcontext())
+    with link as fixture:
+        fds, totals = (), None
+        if tcp:
+            fd, totals = fixture
+            fds = (fd,)
+            cmd = [*cmd, "-netdev", f"socket,id=link,fd={fd}", "-device", "e1000,netdev=link"]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              pass_fds=fds, creationflags=priority) as proc:
+            yield proc, totals
+
+
 def boot(args):
     timings = {}
     stats = getattr(args, "elf_stats", False)
@@ -344,6 +364,9 @@ def boot(args):
         raise ValueError("--elf-stats requires telegram-desktop")
     native = getattr(args, "telegram_native", False)
     launcher = getattr(args, "telegram_launcher", False)
+    tcp = getattr(args, "telegram_tcp", False)
+    if tcp and (not native or launcher or not getattr(args, "telegram_settings", False)):
+        raise ValueError("--telegram-tcp requires --telegram-native --telegram-settings without --telegram-launcher")
     if launcher and not native:
         raise ValueError("--telegram-launcher requires --telegram-native")
     direct = native or getattr(args, "telegram_direct", False)
@@ -380,7 +403,7 @@ def boot(args):
     cmd = [args.qemu, "-machine", "q35", "-m", str(args.memory), "-smp", str(args.cpus),
            "-cpu", "max", "-accel", args.accel, "-display", "none", "-no-reboot",
            "-serial", f"file:{serial}", "-qmp", "stdio", "-device", "virtio-tablet-pci",
-           *network_devices(args.suite),
+           *network_devices(args.suite, tcp),
            "-drive", f"format=raw,if=none,id=d,file={out/'scratch.img'}",
            "-device", "ich9-ahci,id=storage", "-device", "ide-hd,drive=d,bus=storage.0",
            "-drive", f"format=raw,if=none,id=p,file={out/'package.img'}",
@@ -401,8 +424,7 @@ def boot(args):
     if args.suite in ("chromium-http", "chrome-http"):
         peer = chromium["serve"]()
     priority = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-    with peer, subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                creationflags=priority) as proc:
+    with peer, guest_process(cmd, tcp, priority) as (proc, received):
         try:
             qmp = helper["Qmp"](proc.stdout, proc.stdin)
             if args.suite in ("telegram-desktop", "gdbus-desktop"):
@@ -412,7 +434,7 @@ def boot(args):
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
-                                             native=native, launcher=launcher)
+                                             native=native, launcher=launcher, tcp=tcp)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -448,8 +470,15 @@ def boot(args):
             report["telegram_click_recording"] = "welcome-click.mp4"
     if native:
         report["telegram_native"] = True
-        report["checks"] = desktop["NATIVE_CHECKS"]
-        costs = desktop["native_measurements"](log, settings, launcher)
+        report["checks"] = desktop["native_checks"](tcp)
+        costs = desktop["native_measurements"](log, settings, launcher, tcp)
+        if tcp:
+            report["telegram_tcp"] = "isolated Ethernet peer, no external forwarding"
+            report["local_peer"] = received
+            sent = costs["tcp_stop"]
+            if (not received["established"] or not received["data"] or not sent["connected"]
+                    or not 0 < received["data"] <= sent["sent"]):
+                raise ValueError(f"no confirmed TCP payload on isolated link: {received}, {sent}")
         if launcher:
             report["telegram_launcher"] = "launcher.ppm"
     else:
@@ -475,6 +504,8 @@ def main():
                         help="collect aggregate ABI and Wayland counters in telegram-desktop")
     parser.add_argument("--telegram-native", action="store_true",
                         help="require the kernel-owned Telegram process and no adapter package")
+    parser.add_argument("--telegram-tcp", action="store_true",
+                        help="exercise native outgoing TCP with an isolated NIC and no external network")
     parser.add_argument("--telegram-launcher", action="store_true",
                         help="open the registered offline Telegram from app search without a terminal")
     parser.add_argument("--telegram-direct", action="store_true",
