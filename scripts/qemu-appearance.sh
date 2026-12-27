@@ -52,6 +52,8 @@ first = first.split(marker, 1)[1]
 second = second.split(marker, 1)[1]
 for term in ("[app] appearance SDK: theme=dark lang=ru revision=0",
              "[app] appearance SDK: theme=light lang=en revision=2",
+             "Orbita OS: app sysinfo exited with code 0",
+             "desktop: builtin settings opened section=language window=",
              "Orbita OS: appearance saved"):
     assert term in first, term
 assert "[app] appearance SDK: theme=light lang=en revision=1" in second
@@ -60,7 +62,8 @@ assert first.count(override) >= 2, "expected initial and updated app-local verif
 assert second.count(override) == 1, "expected one app-local verification after fresh boot"
 assert "autorun3 sysinfo exit=0 ring3" in second
 assert "gui first frame (software)" in second
-assert not any(tag in first + second for tag in ("PANIC:", "Orbita OS panic", "Exception Type"))
+assert not any(tag in first + second for tag in ("PANIC:", "Orbita OS panic", "Exception Type",
+                                                "Orbita OS: allocation failure"))
 print("Verified native SDK appearance, app-local overrides and persisted settings on a fresh boot")
 PY
 sha256sum -c "$out/sources.sha"

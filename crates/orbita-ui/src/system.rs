@@ -391,6 +391,10 @@ pub trait SystemPort {
     /// The id is a window handle, without a process id or command text.
     fn terminal_window(&mut self, _id: u64, _attached: bool) {}
 
+    /// Observe the initial, validated section of a newly attached built-in
+    /// Settings window. Only the view's static key and window handle are exposed.
+    fn settings_opened(&mut self, _id: u64, _section: &'static str) {}
+
     /// Enqueue a typed modem action. A false result leaves the current state unchanged.
     fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
     /// Report the availability of an optional, registered desktop program.

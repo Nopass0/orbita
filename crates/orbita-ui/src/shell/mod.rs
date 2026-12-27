@@ -905,6 +905,9 @@ impl Desktop {
         if owner.is_none() && kind == AppKind::Terminal {
             self.sys.terminal_window(id, true);
         }
+        if let Some(Window { app: App::Settings(panel), .. }) = self.windows.last() {
+            self.sys.settings_opened(id, panel.section_key());
+        }
         id
     }
 

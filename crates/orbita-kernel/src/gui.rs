@@ -273,6 +273,12 @@ impl SystemPort for KernelPort {
         raster::log_desktop(format_args!("desktop: builtin terminal {state} window={id}"));
     }
 
+    fn settings_opened(&mut self, id: u64, section: &'static str) {
+        raster::log_desktop(format_args!(
+            "desktop: builtin settings opened section={section} window={id}"
+        ));
+    }
+
     fn desktop_program(&self, name: &str) -> orbita_ui::system::DesktopProgram {
         // SAFETY: desktop queries run on the BSP outside the volume's mutable phases.
         crate::abi::linux_window::status(name, unsafe { &*self.k.fs })

@@ -10,6 +10,9 @@ import subprocess
 import time
 
 
+GUEST_FAILURES = ("PANIC:", "Orbita OS panic", "Exception Type", "Orbita OS: allocation failure")
+
+
 class Qmp:
     def __init__(self, reader, writer):
         self.reader = reader
@@ -76,7 +79,7 @@ def wait_ready(path, backend, timeout):
             data = path.read_text(errors="replace")
             if marker in data:
                 return
-            if "PANIC:" in data or "Exception Type" in data:
+            if any(tag in data for tag in GUEST_FAILURES):
                 raise RuntimeError("the guest stopped before producing its first GUI frame")
         time.sleep(0.20)
     raise TimeoutError(f"the guest did not reach {marker!r}")
@@ -101,13 +104,13 @@ def wait_for_disk_sync(path, previous, timeout=20):
 
 
 def wait_for_gui_cycles(path, count=2, timeout=65):
-    """Wait for completed guest frames rather than assuming TCG keeps up with input."""
+    """Pace input with guest reports. An idle interval can have no displayed frame."""
     marker = "gui stats updates_per_s="
     start = path.read_text(errors="replace").count(marker)
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         log = path.read_text(errors="replace")
-        if "PANIC:" in log or "Exception Type" in log:
+        if any(tag in log for tag in GUEST_FAILURES):
             raise RuntimeError("guest stopped while processing input")
         if log.count(marker) >= start + count:
             return
@@ -299,12 +302,45 @@ def type_console_text(value, send, after_key=None):
             after_key()
 
 
+def wait_for_appearance_redraw(path, offset, resolution, timeout=65):
+    """Require a newly attached Language pane and, on async GOP, a large repaint."""
+    width, height = resolution
+    deadline = time.monotonic() + timeout
+    opened = None
+    peak = 0
+    while time.monotonic() < deadline:
+        log = path.read_bytes()
+        tail = log[offset:].decode(errors="replace")
+        if any(tag in tail for tag in GUEST_FAILURES):
+            raise RuntimeError("guest stopped while opening Settings")
+        opened = re.search(r"desktop: builtin settings opened section=(\S+) window=(\d+)\r?\n",
+                           tail)
+        if opened:
+            if opened[1] != "language" or not int(opened[2]):
+                raise AssertionError(f"appearance: unexpected Settings window: {opened[0]!r}")
+            if b"gui first frame (software) async AP" not in log[:offset]:
+                return  # Synchronous renderers have no AP raster reports.
+            # A stats interval can have no scanout, or only a caret/scrollbar.
+            # The GOP worker reports pixels_max after copying an actual frame.
+            peak = max((int(n) for n in re.findall(
+                r"gui raster frames=[1-9]\d* [^\n]*?\bpixels_max=(\d+)\s",
+                tail[opened.end():])), default=0)
+            if peak >= width * height * .02:
+                return
+        time.sleep(.25)
+    if not opened:
+        raise TimeoutError("appearance: no new built-in Settings window after Enter")
+    raise TimeoutError(f"appearance: Language opened without a large repaint (pixels_max={peak})")
+
+
 def appearance_flow(args, capture, send, observe):
     """Read changed preferences from a normal native app, then show the new settings pane."""
     def wait_line(text, *, after=None):
         deadline = time.monotonic() + 35
         while time.monotonic() < deadline:
             log = args.serial.read_text(errors="replace")
+            if any(tag in log for tag in GUEST_FAILURES):
+                raise RuntimeError(f"guest stopped while waiting for {text}")
             if after is not None:
                 log = log.partition(after)[2]
             if text in log:
@@ -324,10 +360,14 @@ def appearance_flow(args, capture, send, observe):
                 time.sleep(.57)
         wait_for_gui_cycles(args.serial, count=1)
         capture(f"appearance-input-{label}")
+        offset = args.serial.stat().st_size
+        entered = time.monotonic()
         send("ret")
         wait_for_gui_cycles(args.serial, count=1)
         capture(f"appearance-command-{label}")
+        return offset, entered
 
+    wait_line("desktop: builtin terminal opened window=")
     wait_line("[app] appearance SDK: theme=dark lang=ru revision=0")
     command("theme light", "theme")
     wait_line("appearance theme=light lang=ru revision=1")
@@ -341,12 +381,18 @@ def appearance_flow(args, capture, send, observe):
     # An autorun instance on this same boot already printed the override line.
     wait_line("[app] appearance SDK override: independent, inherited and reset correctly",
               after=current)
+    wait_line("Orbita OS: app sysinfo exited with code 0", after=current)
     wait_line("Orbita OS: appearance saved")
     wait_for_gui_cycles(args.serial, count=1)
     terminal = capture("appearance-terminal")
-    command("open settings language", "settings", fence_each_key=True)
-    delta, elapsed = observe(terminal, lambda d: d >= .02, "appearance-settings-en", timeout=30)
-    print(f"Appearance settings visual transition {delta:.4f} after {elapsed:.3f}s")
+    offset, entered = command("open settings language", "settings", fence_each_key=True)
+    try:
+        wait_for_appearance_redraw(args.serial, offset, terminal[:2])
+    except (AssertionError, TimeoutError):
+        capture("appearance-settings-en")
+        raise
+    delta, _ = observe(terminal, lambda d: d >= .02, "appearance-settings-en", timeout=30)
+    print(f"Appearance settings visual transition {delta:.4f} after {time.monotonic() - entered:.3f}s from Enter")
     return True
 
 
@@ -709,13 +755,17 @@ def main():
             (args.output / "workspace-result.json").write_text(json.dumps(result, indent=2) + "\n")
             print(json.dumps(result))
             return
-        baseline = desktop_baseline(capture, "desktop")
+        # Under TCG, an already queued launcher animation can keep GOP busy
+        # for several reporting intervals before it starts drawing the close.
+        startup_timeout = 65 if args.appearance_session else 20
+        baseline = desktop_baseline(capture, "desktop", timeout=startup_timeout)
         send("meta_l")
-        opened, open_s = observe(baseline, lambda d: d >= 0.12, "launcher")
+        opened, open_s = observe(baseline, lambda d: d >= 0.12, "launcher", timeout=startup_timeout)
         time.sleep(0.5)
         capture("launcher")
         send("esc")
-        closed, close_s = observe(baseline, lambda d: d <= max(0.05, opened * 0.48), "closed")
+        closed, close_s = observe(baseline, lambda d: d <= max(0.05, opened * 0.48), "closed",
+                                  timeout=startup_timeout)
         result = {
             "backend": args.backend,
             "resolution": list(baseline[:2]),
@@ -730,7 +780,8 @@ def main():
             time.sleep(0.5)
             terminal_base = capture("desktop")
             send("ctrl", "alt", "t")
-            changed, duration = observe(terminal_base, lambda d: d >= 0.04, "terminal", timeout=30)
+            changed, duration = observe(terminal_base, lambda d: d >= 0.04, "terminal",
+                                        timeout=max(30, startup_timeout))
             time.sleep(0.5)
             capture("terminal")
             result["terminal_pixel_delta"] = round(changed, 4)

@@ -684,7 +684,7 @@ jobs:
           for log in target/appearance-proof/{first,second}.log; do
             test -f "$log" || continue
             echo "Guest display and settings from $log"
-            grep -aE 'gui (stats|budget|raster)|appearance (SDK|saved|theme=)|kernel fault|panicked at|allocation of|desktop: (load|admitted|native window)' "$log" \
+            grep -aE 'gui (stats|budget|raster)|appearance (SDK|saved|theme=)|kernel fault|panicked at|allocation (of|failure)|app sysinfo exited|desktop: (builtin|load|admitted|native window)' "$log" \
               | tail -n 72 | cut -c1-240 | sed 's/^/guest | /' || true
           done
           for frame in target/appearance-proof/first/appearance-*.ppm; do

@@ -1,5 +1,15 @@
 # Галерея Orbita OS
 
+<a id="settings-language-persist"></a>
+## Настройки языка после смены темы
+
+Orbita UEFI x86-64, QEMU TCG, два процессора, 512 МиБ, GOP 1920×1080,
+масштаб 100%. После выбора светлой темы и английского языка команда
+`open settings language` открыла раздел Language. После перезагрузки
+на этом же диске приложение SDK `sysinfo` прочитало `light/en`.
+
+![Открытый раздел Language и выбранный English](media/appearance-settings-en-408.png)
+
 <a id="dec27-file-check-and-first-frame"></a>
 ## Холодный запуск Telegram Desktop
 

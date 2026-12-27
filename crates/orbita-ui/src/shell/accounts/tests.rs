@@ -24,6 +24,7 @@ struct Medium {
     jobs: u32,
     photo_offsets: Vec<usize>,
     terminal_events: Vec<(u64, bool)>,
+    settings_events: Vec<(u64, &'static str)>,
     downloads: u64,
     cancelled: Vec<u64>,
 }
@@ -50,6 +51,10 @@ impl ThumbnailTicket<Answer> for Ticket {
 impl SystemPort for Backend {
     fn terminal_window(&mut self, id: u64, attached: bool) {
         self.disk.borrow_mut().terminal_events.push((id, attached));
+    }
+
+    fn settings_opened(&mut self, id: u64, section: &'static str) {
+        self.disk.borrow_mut().settings_events.push((id, section));
     }
 
     fn read_optional(&mut self, path: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
@@ -1022,6 +1027,28 @@ fn protected_screen_always_drops_the_pinned_browser_and_its_global_grant() {
     r.enter("123456");
     r.done();
     assert_eq!(read(&r), (None, false));
+}
+
+#[test]
+fn builtin_settings_reports_the_resolved_section_once_at_open() {
+    let mut rig = Rig::new(false);
+    let terminal = rig.desktop.open(AppKind::Terminal, None);
+    rig.wait(0.5);
+    rig.tick();
+    rig.input.text = "open settings language".into();
+    rig.key(Key::Enter);
+    rig.tick();
+    let id = rig.desktop.focused.unwrap();
+    assert_ne!(id, terminal);
+    rig.wait(0.5);
+    assert_eq!(rig.disk.borrow().settings_events, [(id, "language")]);
+
+    let fallback = rig.desktop.open(AppKind::Settings, Some("unknown-page"));
+    rig.desktop.mount_workspace(17, "preferences", Some("language")).unwrap();
+    assert_eq!(
+        rig.disk.borrow().settings_events,
+        [(id, "language"), (fallback, "appearance")]
+    );
 }
 
 #[test]
