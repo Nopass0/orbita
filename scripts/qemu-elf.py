@@ -385,6 +385,10 @@ def boot(args):
     if settings and args.suite != "telegram-desktop":
         raise ValueError("--telegram-settings requires telegram-desktop")
     record = getattr(args, "record_click", False)
+    restore = getattr(args, "telegram_restore", False)
+    if restore and not (native and launcher and settings and not record):
+        raise ValueError("--telegram-restore needs --telegram-native --telegram-launcher "
+                         "--telegram-settings without --record-click")
     if record and args.suite != "telegram-desktop":
         raise ValueError("--record-click requires telegram-desktop")
     if record and not shutil.which("ffmpeg"):
@@ -440,7 +444,8 @@ def boot(args):
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
-                                             native=native, launcher=launcher, tcp=tcp, keyboard=keyboard)
+                                             native=native, launcher=launcher, tcp=tcp, keyboard=keyboard,
+                                             restore=restore)
                     if repeat:
                         # Keep QEMU and all disks alive. Only events after the
                         # first teardown can count for the second process.
@@ -450,7 +455,7 @@ def boot(args):
                         again = desktop["desktop"](
                             qmp, second, serial, helper, args.timeout, timings=more,
                             native=True, launcher=True, settings=True, keyboard=keyboard,
-                            offset=len(log))
+                            offset=len(log), restore=restore)
                         pair = desktop["relaunch_measurements"](log, again, keyboard=keyboard)
                         pair["host_timings_ms"] = more
                 except Exception:
@@ -501,6 +506,8 @@ def boot(args):
                 raise ValueError(f"no confirmed TCP payload on isolated link: {received}, {sent}")
         if launcher:
             report["telegram_launcher"] = "launcher.ppm"
+        if restore:
+            report["telegram_dock_restore"] = ["first-visible.ppm", "minimized.ppm", "restored.ppm"]
         if repeat:
             report["relaunch"] = pair
     else:
@@ -534,6 +541,8 @@ def main():
                         help="run bg telegram without installing the adapter on the prepared disk")
     parser.add_argument("--telegram-settings", action="store_true",
                         help="also open Settings after the offline welcome and close the Orbita window")
+    parser.add_argument("--telegram-restore", action="store_true",
+                        help="minimize and visually verify the same offline client via its dock icon")
     parser.add_argument("--telegram-relaunch", action="store_true",
                         help="close and relaunch via the menu without rebooting, compare guest timings")
     parser.add_argument("--telegram-keyboard", action="store_true",

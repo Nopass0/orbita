@@ -207,6 +207,66 @@ class Prepared(unittest.TestCase):
                 collect(bad, True)
 
 
+class DesktopLatency(unittest.TestCase):
+    def test_release_timestamp_excludes_hold_and_settling_wait(self):
+        from unittest.mock import patch
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        buttons = []
+        pauses = []
+
+        class Qmp:
+            def call(self, operation, *, events):
+                for event in events:
+                    if event["type"] == "btn":
+                        buttons.append(event["data"]["down"])
+
+        with patch("time.monotonic_ns", side_effect=[1000, 1900]):
+            edges = module["click_edges"](Qmp(), 600, 380, pauses.append)
+        self.assertEqual(edges, (1000, 1900))
+        self.assertEqual(buttons, [True, False])
+        self.assertEqual(pauses, [.35, .9])
+
+    def test_small_final_configure_keeps_same_welcome_target(self):
+        same = runpy.run_path(str(ROOT / "elf_telegram.py"))["restored_button"]
+        original = (901, 616, 291)
+        self.assertTrue(same(original, original))
+        self.assertTrue(same(original, (901, 613, 297)))
+        for wrong in [None, (901, 610, 291), (906, 616, 291), (901, 616, 282)]:
+            self.assertFalse(same(original, wrong))
+
+    def test_dock_restore_never_accepts_a_restart_or_new_window(self):
+        same = runpy.run_path(str(ROOT / "elf_telegram.py"))["same_window"]
+        log = """desktop: load telegram pid=41 mapping+image=3ms
+desktop: native window opened telegram pid=41 mount_ms=22
+linux: Telegram mapped private root sdk=0 network=offline
+linux: Wayland view presented 720x500 elapsed_ms=432
+"""
+        self.assertEqual(same(log), 41)
+        for invalid in [log + log, log.replace("opened telegram pid=41", "opened telegram pid=42"),
+                        log + "desktop job telegram exit=0", log + "linux: Wayland view presented 720x500",
+                        log.replace("mapped private root", "unavailable")]:
+            with self.assertRaises(ValueError):
+                same(invalid)
+
+    def test_visual_clock_samples_the_screen_before_recognition(self):
+        from unittest.mock import patch
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        frames = iter(["splash", "welcome"])
+        steps = []
+
+        def accept(frame):
+            steps.append(frame)
+            return frame == "welcome"
+
+        with patch("time.monotonic", return_value=2), patch("time.sleep"), \
+                patch("time.monotonic_ns", side_effect=[100, 500]):
+            result = module["first_picture"](lambda name: next(frames), "welcome", accept, 4)
+            self.assertEqual(result, ("welcome", 500))
+            self.assertEqual(steps, ["splash", "welcome"])
+            with self.assertRaises(TimeoutError):
+                module["first_picture"](lambda name: self.fail("late capture"), "welcome", accept, 1)
+
+
 class DesktopLink(unittest.TestCase):
     def setUp(self):
         self.link = runpy.run_path(str(ROOT / "desktop_tcp_peer.py"))
