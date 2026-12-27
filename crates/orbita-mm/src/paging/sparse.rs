@@ -178,7 +178,8 @@ pub fn accessible(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
 
 /// Can this private leaf be used as an instruction pointer? Enforce
 /// W^X even when examining a root built with the older permission mode.
-pub fn executable(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
+#[inline]
+pub fn executable<M: FrameMemory + ?Sized>(mem: &M, root: u64, at: u64) -> bool {
     (BASE..END).contains(&at) && leaf(mem, root, at)
         .is_some_and(|(_, flags)| flags & (USER | WRITABLE | NO_EXEC) == USER)
 }
@@ -920,6 +921,30 @@ mod tests {
             assert_eq!(protect_with_flush(&mut mem, 0, start, len, prot), None);
             assert_eq!(mem.0, before);
         }
+    }
+
+    #[test]
+    fn executable_rechecks_permissions_and_parent_tables() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 5]);
+        let rx = Protection::isolated(5);
+        let check = |mem: &Ram, expected| {
+            let ip = BASE + PAGE - 1;
+            assert_eq!(executable::<Ram>(mem, 0, ip), expected);
+            assert_eq!(executable::<dyn FrameMemory>(mem, 0, ip), expected);
+        };
+        commit(&mut mem, 0, BASE, PAGE, rx, &frames(4)).unwrap();
+        check(&mem, true);
+        // Legacy mappings can lack USER or allow writes without setting NX.
+        for denied in [Protection::isolated(1), Protection::from(0), Protection::from(7)] {
+            protect(&mut mem, 0, BASE, PAGE, denied).unwrap();
+            check(&mem, false);
+            protect(&mut mem, 0, BASE, PAGE, rx).unwrap();
+            check(&mem, true);
+        }
+        let saved = detach(&mut mem, 0);
+        check(&mem, false);
+        saved.restore(&mut mem, 0);
+        check(&mem, true);
     }
 
     #[test]
