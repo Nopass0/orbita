@@ -28,7 +28,7 @@ fn port<T>(f: impl FnOnce(&mut Bridge) -> T) -> Option<T> {
 
 /// Pin the immutable FAT version. Network downloads or changes to the RAM
 /// filesystem can never create a new entry in this registry.
-pub(crate) fn pin(fs: &MemoryVolume) {
+pub(crate) fn pin(fs: &MemoryVolume, heap_bytes: usize) {
     // The historical comparison medium explicitly selects the SDK
     // launcher. Never let a comparison accidentally measure this path.
     if fs.metadata_literal_file("/pkg/elf.orbpkg").is_ok() {
@@ -65,7 +65,7 @@ pub(crate) fn pin(fs: &MemoryVolume) {
             port(|b| crate::drivers::pcm_clear(b.owner));
         },
     };
-    if desktop::install(notices, sound) {
+    if desktop::install(notices, sound, heap_bytes) {
         *DELIVERY.lock() = Some(source);
         log_line("linux: Telegram desktop table pinned");
     }

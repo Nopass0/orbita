@@ -7,6 +7,7 @@ use alloc::collections::VecDeque;
 use crate::time::Duration;
 
 mod pi;
+mod robust;
 
 #[derive(Debug, Clone, Copy)]
 enum Block {
@@ -440,6 +441,7 @@ impl Machine<'_> {
     }
     pub(super) fn exit_thread(&mut self, code: i32) {
         self.release_pi();
+        self.release_robust();
         if self.clear_tid != 0 {
             let _ = self.vm.write(self.clear_tid, &[0; 4]);
             self.tasks.wake(self.clear_tid, 1, u32::MAX);

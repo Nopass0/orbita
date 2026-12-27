@@ -22,7 +22,7 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 static REASON: AtomicU64 = AtomicU64::new(0);
 static EPOCH: Once<(u64, u64)> = Once::new();
 
-pub(in crate::abi) fn install(notices: Notices, sound: Sound) -> bool {
+pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize) -> bool {
     if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
         return false;
     }
@@ -44,6 +44,8 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound) -> bool {
         },
         random,
         memory_info: os_info_snapshot,
+        heap_bytes,
+        free_heap: || crate::ALLOCATOR.stats().free_bytes,
         sound: Some(sound),
         notices: Some(notices),
     })

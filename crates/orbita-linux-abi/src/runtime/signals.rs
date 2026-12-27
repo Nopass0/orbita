@@ -59,6 +59,7 @@ impl Alt {
 #[derive(Default)]
 pub(super) struct Local {
     pub(super) name: [u8; 16],
+    pub(super) robust_head: u64,
     mask: u64,
     pending: u64,
     // At most one entry per pending standard signal. The first sender

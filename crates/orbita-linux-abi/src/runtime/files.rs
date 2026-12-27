@@ -13,6 +13,7 @@ use alloc::rc::Rc;
 mod audio;
 mod directory;
 mod memfd;
+mod metadata;
 mod namespace;
 pub(super) mod native;
 mod range;
@@ -440,6 +441,12 @@ impl Machine<'_> {
         Ok(sum)
     }
     fn stat(&mut self, key: &str, addr: u64, follow: bool) -> Result<u64> {
+        let bytes = self.stat_record(key, follow)?;
+        self.vm.write(addr, &bytes)?;
+        Ok(0)
+    }
+
+    fn stat_record(&mut self, key: &str, follow: bool) -> Result<[u8; 144]> {
         let name = if follow {
             self.fs.resolve(key)?
         } else {
@@ -501,12 +508,14 @@ impl Machine<'_> {
                 dst.copy_from_slice(&word.to_le_bytes());
             }
         }
-        self.vm.write(addr, &b)?;
-        Ok(0)
+        Ok(b)
     }
     pub(super) fn files(&mut self, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<u64> {
         let fd = a as i32;
         match n {
+            #[cfg(not(feature = "tools"))]
+            137 | 138 => self.statfs(n, a, b),
+            332 => self.statx(fd, b, c as u32, d as u32, e),
             319 => self.memfd_create(a, b),
             436 => self.close_range(a as u32, b as u32, c as u32),
             0 => self.read(fd, b, c, None),

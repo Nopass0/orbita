@@ -53,6 +53,10 @@ pub struct Services {
     pub random: fn(&mut [u8]) -> bool,
     /// The OS memory inventory as returned by OS_INFO.
     pub memory_info: fn() -> String,
+    /// Total bytes in the RAM pool backing file data.
+    pub heap_bytes: usize,
+    /// Currently available bytes in that same pool.
+    pub free_heap: fn() -> usize,
     /// Optional per-job audio channel.
     pub sound: Option<Sound>,
     /// Optional per-job notification channel.

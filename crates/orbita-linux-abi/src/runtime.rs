@@ -460,6 +460,8 @@ impl<'a> Machine<'a> {
                 Ok(0)
             }
             202 => self.futex(args),
+            273 => self.set_robust_list(a, b),
+            274 => self.get_robust_list(a as i32, b, c),
             28 if c == 4 => self.vm.discard(a, b).map(|_| 0),
             28 if matches!(c, 0..=3 | 8 | 14 | 15 | 16) => Ok(0),
             39 => Ok(self.family.pid()),

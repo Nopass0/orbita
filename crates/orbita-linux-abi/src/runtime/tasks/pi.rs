@@ -5,9 +5,9 @@
 use crate::prelude::*;
 use super::{Block, Instant, Machine, Result};
 
-const TID: u32 = 0x3fff_ffff;
-const OWNER_DIED: u32 = 1 << 30;
-const WAITERS: u32 = 1 << 31;
+pub(super) const TID: u32 = 0x3fff_ffff;
+pub(super) const OWNER_DIED: u32 = 1 << 30;
+pub(super) const WAITERS: u32 = 1 << 31;
 
 impl Machine<'_> {
     pub(super) fn pi_futex(&mut self, key: u64, op: u64, at: u64, realtime: bool) -> Result<u64> {
