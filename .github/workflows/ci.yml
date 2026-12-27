@@ -123,6 +123,14 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --locked -p orbita-linux-abi --features desktop-profile,desktop-network --target x86_64-unknown-uefi
+      - name: Keep the hosted instruction decoder out of Orbita
+        run: |
+          cargo tree --locked -p orbita-kernel --target x86_64-unknown-uefi --edges normal --prefix none > target/firmware-tree.txt
+          grep -q '^orbita-compat ' target/firmware-tree.txt
+          if grep -q '^iced-x86 ' target/firmware-tree.txt; then
+            echo "Hosted CPU decoder linked into the firmware graph" >&2
+            exit 1
+          fi
       - name: Build kernel (release, warnings denied)
         env:
           RUSTFLAGS: -D warnings

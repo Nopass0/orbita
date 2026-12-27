@@ -16,6 +16,9 @@ ARCHIVE = (b"/pkg/v8-engine.orbpkg", b"/pkg/v8.tgz")
 # runtime dispatch errors and the old command catalogue instead.
 LEGACY = (b"run: invalid Linux ABI adapter", b"run: unsupported Linux ABI adapter",
           b"Linux ABI adapter missing from boot media", b"elf [OPTIONS] FILE [ARGS]")
+# The x86 decoder and its execution loop belong only to hosted tests.
+# Check both Cargo's selected dependencies in CI and known strings here.
+DECODER = (b"iced-x86", b"iced_x86", b"orbita-compat/src/cpu/", b"orbita-compat\\src\\cpu\\")
 SDK_RUNTIME = (b"error  V8 process unavailable or request failed", b"__orbitaRandom", b"OBV1")
 SDK_LEGACY = (b"invalid opcode (op=%d, pc=%d)", b"bytecode buffer overflow (op=%d, pc=%d)",
               b"bytecode function expected", b"QuickJS tests passed",
@@ -56,13 +59,15 @@ def inspect(image, reactor):
         raise ValueError("legacy V8 archive path in the native kernel")
     if any(image.find(marker) >= 0 for marker in LEGACY):
         raise ValueError("legacy Linux tools in the native kernel")
+    if any(image.find(marker) >= 0 for marker in DECODER):
+        raise ValueError("hosted x86 decoder in the native kernel")
 
 
 def verify(path):
     """Inspect an EFI file without copying a large embedded delivery disk."""
     with path.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
         inspect(image, REACTOR.read_bytes())
-        print(f"V8_NATIVE_EFI_PASS {path.name} {len(image)} bytes, direct image, no QuickJS blob, V8 archive or Linux adapter markers")
+        print(f"V8_NATIVE_EFI_PASS {path.name} {len(image)} bytes, direct image, no QuickJS blob, V8 archive, x86 decoder or Linux adapter markers")
 
 
 if __name__ == "__main__":

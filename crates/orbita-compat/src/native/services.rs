@@ -9,7 +9,7 @@ use crate::{
 use alloc::{borrow::Cow, string::String, sync::Arc, vec::Vec};
 
 impl Task {
-    /// Validate a MessageBoxW invocation that already has an explicit local
+    /// Validate a reviewed USER32 invocation with an explicit local
     /// window binding. File commands cannot enter this path.
     pub fn native_window(&self) -> Option<Result<super::Program<'_>>> {
         self.window.as_ref()?;
@@ -20,8 +20,7 @@ impl Task {
     }
 
     /// Prepare an immutable console image. Already imported files are
-    /// borrowed directly. A recognized native image never falls back to
-    /// an interpreter on errors. Other formats retain their own policy.
+    /// borrowed directly. An incompatible format has no firmware fallback.
     pub fn native_image(&self) -> Option<Result<Cow<'_, [u8]>>> {
         if self.window.is_some() {
             return None;
@@ -54,6 +53,7 @@ impl Task {
 pub(super) struct Services {
     console: platform::Console,
     error: Option<Error>,
+    runtime: Option<Vec<String>>,
 }
 
 impl Services {
@@ -79,6 +79,9 @@ impl Services {
             console.narrow = stack.pointer() + 40;
             console.unicode = stack.pointer() + params.wide_offset;
             console.prepare_argv(&params.argv);
+            if imports.iter().any(|call| matches!(call.api(), platform::Api::Runtime(_))) {
+                services.runtime = Some(params.argv.clone());
+            }
             if imports.contains(&WinCall::Module) {
                 console.prepare_module(&params.argv[0])?;
             }
@@ -86,6 +89,15 @@ impl Services {
             return Err(Error::Arguments);
         }
         Ok(services)
+    }
+
+    // The heap is available only while the matching private root is
+    // stopped. Install argv and stream identities once, on first use.
+    fn initialize(&mut self, memory: &mut Memory) -> Result<()> {
+        if let Some(arguments) = self.runtime.take() {
+            self.console.prepare_crt(memory, &arguments)?;
+        }
+        Ok(())
     }
 
     pub(super) fn call32(&mut self, host: &mut impl Host, call: WinCall, esp: u64) -> Action {
@@ -97,9 +109,10 @@ impl Services {
         let mut memory = Memory::stopped(host);
         memory.word = 4;
         let api = call.api();
-        let result = api.x86_args(&memory, esp).and_then(|args| {
-            self.console.windows(&mut memory, api, args, esp)
-        });
+        let result = self
+            .initialize(&mut memory)
+            .and_then(|()| api.x86_args(&memory, esp))
+            .and_then(|args| self.console.windows(&mut memory, api, args, esp));
         self.reply(result)
     }
 
@@ -111,7 +124,8 @@ impl Services {
         rsp: u64,
     ) -> Action {
         let mut memory = Memory::stopped(host);
-        let result = self.console.windows(&mut memory, call.api(), args, rsp);
+        let result = self.initialize(&mut memory)
+            .and_then(|()| self.console.windows(&mut memory, call.api(), args, rsp));
         self.reply(result)
     }
 
@@ -170,3 +184,6 @@ impl Services {
         self.console.finish(status as u32, 0)
     }
 }
+
+#[cfg(test)]
+mod tests;

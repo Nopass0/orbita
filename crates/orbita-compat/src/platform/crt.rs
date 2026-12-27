@@ -77,9 +77,13 @@ impl State {
         // MSVCRT uses three FILE structures (32 bytes on x86, 48 on x64).
         // Guest programs may pass their addresses back, but may not use
         // the contents to construct, redirect or acquire a new stream.
-        let base = mem.allocate(8192)?;
-        self.streams = base;
         self.file_bytes = if mem.word == 4 { 32 } else { FILE_BYTES };
+        let fixed = 3 * self.file_bytes as usize + (argv.len() + 2) * mem.word;
+        let size = argv.iter().try_fold(fixed, |n, arg| {
+            n.checked_add(arg.len() + 1).filter(|n| *n <= 65536).ok_or(Error::Limit)
+        })?;
+        let base = mem.allocate(size as u64)?;
+        self.streams = base;
         self.argc = argv.len() as u32;
         self.argv = base + 3 * self.file_bytes;
         self.empty_env = self.argv + (u64::from(self.argc) + 1) * mem.word as u64;

@@ -6,7 +6,7 @@ use super::{Error, Result};
 use crate::wizard::Call as Dialog;
 use crate::{
     memory::windows_line,
-    platform::{Api, ProcessCall},
+    platform::{Api, ProcessCall, RuntimeCall},
 };
 use alloc::{string::String, vec::Vec};
 
@@ -21,10 +21,9 @@ macro_rules! table {
         }
         impl WinCall {
             pub(super) const TABLE: &[Self] = &[$(Self::$name,)+];
-            pub(super) fn from_import(api: Api) -> Result<Self> {
+            pub(super) fn from_import(api: Api) -> Self {
                 match api {
-                    $(Api::$api $(($kind::$operation))? => Ok(Self::$name),)+
-                    _ => Err(Error::Import),
+                    $(Api::$api $(($kind::$operation))? => Self::$name,)+
                 }
             }
             pub(super) fn api(self) -> Api {
@@ -87,9 +86,28 @@ table! {
     Show => Window(Dialog::ShowWindow),
     Brush => Window(Dialog::CreateBrushIndirect),
     Controls => Window(Dialog::InitCommonControls),
+    CrtArguments => Runtime(RuntimeCall::Arguments),
+    CrtStreams => Runtime(RuntimeCall::Streams),
+    CrtExit => Runtime(RuntimeCall::Exit),
+    CrtClose => Runtime(RuntimeCall::Close),
+    CrtError => Runtime(RuntimeCall::Error),
+    CrtFlush => Runtime(RuntimeCall::Flush),
+    CrtPrint => Runtime(RuntimeCall::Print),
+    CrtPutCharTo => Runtime(RuntimeCall::PutCharTo),
+    CrtPutsTo => Runtime(RuntimeCall::PutsTo),
+    CrtErrorText => Runtime(RuntimeCall::ErrorText),
+    CrtPutChar => Runtime(RuntimeCall::PutChar),
+    CrtCompare => Runtime(RuntimeCall::Compare),
+    CrtLength => Runtime(RuntimeCall::Length),
+    CrtCompareN => Runtime(RuntimeCall::CompareN),
+    CrtPrintList => Runtime(RuntimeCall::PrintList),
 }
 
 impl WinCall {
+    pub(super) fn exits(self) -> bool {
+        matches!(self, Self::Exit | Self::CrtExit)
+    }
+
     pub(super) fn interactive(self) -> bool {
         matches!(self.api(), Api::MessageBoxW | Api::Window(_))
     }
@@ -167,7 +185,7 @@ mod tests {
         );
         for (i, &call) in WinCall::TABLE.iter().enumerate() {
             assert_eq!(i, call as usize);
-            assert_eq!(WinCall::from_import(call.api()), Ok(call));
+            assert_eq!(WinCall::from_import(call.api()), call);
         }
     }
 

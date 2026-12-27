@@ -1,6 +1,7 @@
 //! Bounded API projections. These operations do not perform a host
 //! syscall, open a DLL, use inherited file handles or write to the host.
 mod crt;
+pub(super) use crt::Call as RuntimeCall;
 mod document;
 mod process;
 pub(super) use process::Call as ProcessCall;

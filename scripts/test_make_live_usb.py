@@ -36,6 +36,9 @@ class BuildProfile(unittest.TestCase):
         inspect = checker["inspect"]
         inspect(good, reactor)
         inspect(good + b"/pkg/elf.orbpkg", reactor)
+        for marker in checker["DECODER"]:
+            with self.assertRaisesRegex(ValueError, "hosted x86 decoder"):
+                inspect(good + marker, reactor)
         for marker in checker["LEGACY"]:
             with self.assertRaisesRegex(ValueError, "legacy Linux tools"):
                 inspect(good + marker, reactor)

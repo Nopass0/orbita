@@ -186,7 +186,7 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     if imports.iter().any(|call| call.interactive()) {
         return Err(Error::WindowRequired);
     }
-    if profile == WIN && !imports.contains(&WinCall::Exit) {
+    if profile == WIN && !imports.iter().any(|call| call.exits()) {
         return Err(Error::Import);
     }
     let mut has_entry = false;

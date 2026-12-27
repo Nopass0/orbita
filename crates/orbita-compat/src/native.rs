@@ -189,9 +189,11 @@ impl<'a> Program<'a> {
             Some((offset, count))
         };
         for s in plan.regions {
-            let address = rebase(s.base)?;
-            let length = (s.size as u64).next_multiple_of(PAGE);
-            if address % PAGE != 0 || address + length > limit {
+            let start_address = rebase(s.base)?;
+            let prefix = start_address % PAGE;
+            let address = start_address - prefix;
+            let length = (prefix + s.size as u64).next_multiple_of(PAGE);
+            if win && prefix != 0 || address + length > limit {
                 return Err(Error::Layout);
             }
             if let Some((offset, count)) = table {
@@ -199,14 +201,27 @@ impl<'a> Program<'a> {
                 let start = (s.data.as_ptr() as usize)
                     .checked_sub(bytes.as_ptr() as usize)
                     .ok_or(Error::Layout)? as u64;
+                if prefix != start % PAGE {
+                    return Err(Error::Layout);
+                }
                 if offset >= start && offset + count * 56 <= start + s.data.len() as u64 {
-                    result.phdr = Some((address + (offset - start), count));
+                    result.phdr = Some((start_address + (offset - start), count));
                 }
             }
+            // GNU ld can place writable data partway into a new virtual
+            // page. Do not copy bytes before p_offset from a previous
+            // segment. The overlap check below covers the full page.
+            let data = if prefix == 0 || s.data.is_empty() {
+                Cow::Borrowed(s.data)
+            } else {
+                let mut padded = alloc::vec![0; prefix as usize];
+                padded.extend_from_slice(s.data);
+                Cow::Owned(padded)
+            };
             result.regions.push(Region {
                 address,
                 length,
-                data: Cow::Borrowed(s.data),
+                data,
                 rights: 1 | (u32::from(s.write) << 1) | (u32::from(s.execute) << 2),
             });
         }
@@ -223,7 +238,7 @@ impl<'a> Program<'a> {
                 result.relocate(bytes, original)?;
             }
             for (slot, api) in plan.imports {
-                let call = WinCall::from_import(api)?;
+                let call = WinCall::from_import(api);
                 if ia32 {
                     result.import32(rebase(slot)?)?;
                 } else {
@@ -232,7 +247,7 @@ impl<'a> Program<'a> {
                 }
                 result.imports.push(call);
             }
-            if !result.imports.contains(&WinCall::Exit) {
+            if !result.imports.iter().any(|call| call.exits()) {
                 return Err(Error::Import);
             }
         }
@@ -395,6 +410,33 @@ mod tests {
         assert!(s.data().ends_with(&[3; 16]));
         assert!(p.stack(b"", b"", 0, 0, None).is_err());
         assert!(p.stack(b"a\0", b"bad", 0, 0, None).is_err());
+    }
+
+    #[test]
+    fn partial_linux_data_page_keeps_offsets_without_exposing_file_padding() {
+        let mut bytes = LINUX.to_vec();
+        let segment = 64 + 2 * 56;
+        // Move 17 bytes of initialized data forward inside a new page,
+        // with extra zero-fill crossing the next page boundary.
+        let original = bytes[0x2000..0x2011].to_vec();
+        bytes.resize(0x2251, 0x7d);
+        bytes[0x2240..0x2251].copy_from_slice(&original);
+        for (field, value) in [(8, 0x2240_u64), (16, 0x402240), (40, 0xe10)] {
+            bytes[segment + field..segment + field + 8].copy_from_slice(&value.to_le_bytes());
+        }
+        let converted = image::import(&bytes).unwrap();
+        let p = image::read(&converted).unwrap();
+        let r = &p.regions()[2];
+        assert_eq!((r.address(), r.length(), r.rights()), (0x402000, 8192, 1));
+        assert_eq!(&r.data()[..0x240], &[0; 0x240]);
+        assert_eq!(&r.data()[0x240..], &original);
+        // Disjoint byte ranges on a shared RX page are still rejected.
+        bytes[segment + 16..segment + 24].copy_from_slice(&0x401240_u64.to_le_bytes());
+        assert!(matches!(Program::parse(&bytes), Err(Error::Layout)));
+        // A declared alignment of one cannot legitimize unequal offsets.
+        bytes[segment + 48..segment + 56].copy_from_slice(&1_u64.to_le_bytes());
+        bytes[segment + 16..segment + 24].copy_from_slice(&0x402241_u64.to_le_bytes());
+        assert!(matches!(Program::parse(&bytes), Err(Error::Layout)));
     }
 
     #[test]

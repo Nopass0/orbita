@@ -2,11 +2,26 @@
 """Run two builds of sbase echo in a fresh, offline Orbita guest.
 
 Pass a newly generated --fixtures directory from build-compat-sbase.py.
-Only the guest's bounded interpreter sees the utility as program code.
+Only the Orbita user process executes the utility. Require six native launches.
 """
 from pathlib import Path
+import re
 
 from gui_fixture import actions, arguments, gui, run
+
+
+def launches(log):
+    """Three independent, directly executed commands per ABI."""
+    if "compat offloaded" in log or "native: PE32 ring3" in log:
+        raise RuntimeError("unexpected execution path")
+    records = re.findall(r"^native: (Linux|Windows) ring3 pid=(\d+) calls=(\d+) exit=(\d+) "
+                         r"load_ms=(\d+) run_ms=(\d+) peak_threads=(\d+) unknown=(\d+)\r?$", log, re.M)
+    if ([e[0] for e in records] != ["Linux"]*3 + ["Windows"]*3
+            or len({e[1] for e in records}) != 6
+            or any(not int(pid) or not int(calls) or status != "0" or unknown != "0"
+                   for _, pid, calls, status, _, _, _, unknown in records)):
+        raise RuntimeError(f"unexpected sbase process records {records!r}")
+    return records
 
 
 def exercise(qmp, out, root, verifier):
@@ -50,8 +65,8 @@ def exercise(qmp, out, root, verifier):
     log = serial.read_text(errors="replace")
     if log.count("UEFI entry reached") != 1 or "PANIC:" in log or "Exception Type" in log:
         errors.append("guest boot error")
-    if "compat offloaded to AP worker" not in log:
-        errors.append("interactive command did not reach the worker")
+    for profile, pid, calls, _, load, elapsed, _, _ in launches(log):
+        print(f"{profile} pid={pid} calls={calls} load_ms={load} run_ms={elapsed}", flush=True)
     if errors:
         raise RuntimeError("\n".join(errors))
     print("SBASE_LINUX_AND_WINDOWS_PASS", flush=True)

@@ -645,31 +645,24 @@ fn foreground(
 /// A failed native launch never retries user code in another execution path.
 pub(crate) fn reviewed(
     task: &orbita_compat::Task,
-) -> Option<Result<orbita_compat::Output, orbita_compat::Error>> {
+) -> Result<orbita_compat::Output, orbita_compat::Error> {
     if let Some(image) = task.native_ia32() {
-        return Some((|| {
-            let program = image?;
-            let answer = if program.imports().contains(&native::WinCall::Message) {
-                task.begin_dialog::<dialog::Pause>()?
-            } else {
-                None
-            };
-            run_task(task, &program, answer)
-        })());
+        let program = image?;
+        let answer = if program.imports().contains(&native::WinCall::Message) {
+            task.begin_dialog::<dialog::Pause>()?
+        } else {
+            None
+        };
+        return run_task(task, &program, answer);
     }
     if let Some(window) = task.native_window() {
-        return Some((|| {
-            let program = window?;
-            let answer = task.begin_dialog::<dialog::Pause>()?;
-            run_task(task, &program, answer)
-        })());
+        let program = window?;
+        let answer = task.begin_dialog::<dialog::Pause>()?;
+        return run_task(task, &program, answer);
     }
-    let bytes = task.native_image()?;
-    Some((|| {
-        let bytes = bytes?;
-        let program = native::image::read(&bytes)?;
-        run_task(task, &program, None)
-    })())
+    let bytes = task.native_image().ok_or(orbita_compat::Error::Architecture)??;
+    let program = native::image::read(&bytes)?;
+    run_task(task, &program, None)
 }
 
 fn run_task(
@@ -693,7 +686,12 @@ fn run_task(
         startup.pid = state.pid;
     }
     let (status, console) = execute(program, startup, Origin::Reviewed(task), answer, None)
-        .map_err(|_| Error::Service)?
+        .map_err(|reason| {
+            if cfg!(feature = "test-kit") {
+                orbita_platform::log_line_fmt(format_args!("native: reviewed launch failed {reason}"));
+            }
+            Error::Service
+        })?
         .ok_or(Error::AwaitingUser)?;
     console.finish_reviewed(status)
 }

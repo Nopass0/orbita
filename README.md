@@ -258,12 +258,14 @@ Linux x86_64-musl запустился без пакета `elf`. После [и
 [Доставка уведомления через D-Bus](docs/screenshots.md#dec26-linux-notify)
 проверена отдельно с GDBus.
 
-Для небольших [консольных программ Linux и Windows](docs/compat.md)
-доступна команда `compat run`. В QEMU проверены статический ELF64 и PE32+,
-включая две сборки `sbase echo`, [`gunzip` из Debian](docs/media/orbita-dec24-prism-debian-output.webp)
-и [`make2compdb.exe` из W64DevKit](docs/media/orbita-dec24-prism-windows-output.webp).
-Графические приложения и установщики
-Windows в этом окружении пока не работают.
+Для небольших [команд Linux и Windows](docs/compat.md) есть
+`compat run`. На x86‑64 процессор исполняет их в ring 3. Ядро
+обрабатывает обращения Linux x64 и поддерживаемые импорты Win32 и
+Win64. Linux-программа устанавливается в формате ORBIMG.
+В QEMU проверены `sbase echo`, `gunzip`, `make2compdb.exe` и
+[чтение файла из программ обеих разрядностей](docs/screenshots.md).
+Из оконных API проверены `MessageBoxW` и отдельный профиль
+диалогов Win64. Полного набора Win32 для произвольных установщиков пока нет.
 
 На x86‑64 для [небольших приложений Android](docs/apk.md) Orbita
 [компилирует методы DEX](docs/apk-native.md) и запускает их в ring 3.

@@ -1,10 +1,11 @@
-//! Console and Win32 dialog inspection. Reviewed tasks use the bounded
-//! interpreter. The separate [native] API supplies validated, non-executing
-//! import plans to the kernel for direct ring-3 console launches.
+//! Reviewed console and window APIs. The kernel installs checked import
+//! plans in ring 3. The hosted reference interpreter is excluded from all
+//! Orbita firmware targets.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 mod cpu;
 mod dialog;
 pub use dialog::{DialogAnswer, DialogIcon, Message};
@@ -163,7 +164,7 @@ pub enum Error {
     Arguments,
     /// Unknown or incomplete file container.
     Format,
-    /// Only 64-bit little-endian x86-64 is supported.
+    /// Machine type or execution profile unavailable on this device.
     Architecture,
     /// Linux layout requires a runtime outside the selected execution path.
     Dynamic,
@@ -176,12 +177,15 @@ pub enum Error {
     /// Target access outside a permitted virtual region.
     Address,
     /// Unsupported instruction, prefix or operand form.
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     Instruction,
     /// The unsupported iced-x86 Code number from the guest program.
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     InstructionCode(u16),
     /// Linux syscall number for a rejected request. No arguments are reported.
     LinuxService(u16),
     /// Division by zero or a quotient too large for the guest register.
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     Division,
     /// Requested guest OS call or descriptor is unavailable.
     Service,
@@ -202,6 +206,7 @@ impl Error {
     pub fn diagnostic(self, russian: bool) -> String {
         let label = self.describe(russian);
         match self {
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             Self::InstructionCode(code) => alloc::format!("{label} · iced-x86 #{code}"),
             Self::LinuxService(number) => alloc::format!("{label} · Linux syscall #{number}"),
             _ => String::from(label),
@@ -236,6 +241,12 @@ impl Error {
                 "Нужен консольный ORBIMG, ELF64, PE32 или PE32+",
                 "Expected a console ORBIMG, ELF64, PE32 or PE32+ executable",
             ),
+            #[cfg(all(target_os = "none", target_arch = "aarch64"))]
+            Self::Architecture => (
+                "На ARM64 нельзя запустить код x86 или x64",
+                "Cannot run x86 or x64 code on ARM64",
+            ),
+            #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
             Self::Architecture => (
                 "Нужен Windows x86/x64 или Linux x86-64",
                 "Requires Windows x86/x64 or Linux x86-64",
@@ -260,10 +271,12 @@ impl Error {
                 "Доступ вне разрешённой области",
                 "Memory access outside the permitted region",
             ),
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             Self::Instruction | Self::InstructionCode(_) => (
                 "Команда процессора не поддерживается",
                 "Unsupported processor instruction",
             ),
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             Self::Division => ("Ошибка целочисленного деления", "Integer division fault"),
             Self::Service | Self::LinuxService(_) => (
                 "Системная операция недоступна",
@@ -483,8 +496,16 @@ impl Task {
     pub fn run_inline(self) -> Result<Output> {
         self.execute(4096)
     }
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     fn execute(self, budget: u32) -> Result<Output> {
         cpu::run(self, budget)
+    }
+
+    #[cfg(any(target_os = "uefi", target_os = "none"))]
+    fn execute(self, _budget: u32) -> Result<Output> {
+        // A caller without a registered native launcher cannot run code.
+        // ARM devices have no x86 fallback.
+        Err(Error::Architecture)
     }
 }
 

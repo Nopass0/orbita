@@ -101,7 +101,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     fn exec_reviewed(&mut self, task: &orbita_compat::Task)
         -> Option<Result<orbita_compat::Output, orbita_compat::Error>>
     {
-        crate::abi::foreign::reviewed(task)
+        Some(crate::abi::foreign::reviewed(task))
     }
 
     fn exec_console(

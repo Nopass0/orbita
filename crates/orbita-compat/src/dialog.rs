@@ -1,6 +1,8 @@
 //! One explicit USER32 interaction per reviewed binary. The guest's
 //! return address stays on its own stack. No worker waits on a user.
-use super::{Error, Result, Task, cpu::Frame, memory::Memory, plain};
+use super::{Error, Result, Task, memory::Memory, plain};
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
+use super::cpu::Frame;
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use orbita_sync::Mutex;
 
@@ -121,6 +123,7 @@ pub(super) fn wide(
 // A native pause holds only owned kernel data. The erased type never
 // crosses the ABI and a mismatched continuation is rejected, not cast.
 enum Saved {
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     Interpreter(Box<Frame>),
     Native(Box<dyn core::any::Any + Send>),
 }
@@ -154,6 +157,7 @@ impl Bridge {
         }
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub(super) fn start(&self) -> Result<Option<(DialogAnswer, Box<Frame>)>> {
         match self.begin()? {
             Some((answer, Saved::Interpreter(frame))) => Ok(Some((answer, frame))),
@@ -178,6 +182,7 @@ impl Bridge {
         Ok(())
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub(super) fn suspend(&self, message: Message, frame: Frame) -> Result<()> {
         self.park(message, Saved::Interpreter(Box::new(frame)))
     }
@@ -211,7 +216,8 @@ impl Task {
                 answer,
                 frame.downcast().map_err(|_| Error::Service)?,
             ))),
-            _ => Err(Error::Service),
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
+            Some((_, Saved::Interpreter(_))) => Err(Error::Service),
         }
     }
 

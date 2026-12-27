@@ -1,4 +1,4 @@
-//! One explicitly requested interpreter invocation. Only immutable bytes
+//! One explicitly requested application launch. Only immutable bytes
 //! and literal arguments leave the GUI thread. Dropping the originating
 //! tab or closing the review window cancels the queued or running job.
 use crate::system::{SystemPort, ThumbnailRequest, ThumbnailTicket};

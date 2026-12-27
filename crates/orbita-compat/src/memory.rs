@@ -2,7 +2,9 @@
 //! address space. Writes cannot target code or read-only data.
 mod sparse;
 mod stack;
-use super::{Error, Result, image::Plan};
+use super::{Error, Result};
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
+use super::image::Plan;
 use Error::Address as Invalid;
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
@@ -11,6 +13,7 @@ pub(super) const STACK_TOP: u64 = STACK_BASE + 128 * 1024;
 pub(super) const HEAP_BASE: u64 = STACK_BASE - 256 * 1024;
 const PAGE: u64 = 4096;
 pub(super) const IMAGE_END: u64 = sparse::BASE;
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 const IMPORT_BASE: u64 = STACK_TOP + 65536;
 
 // Private storage uses one internal layout for both machines. The low
@@ -23,6 +26,7 @@ struct Region {
     base: u64,
     data: Vec<u8>,
     writable: bool,
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     executable: bool,
 }
 impl Region {
@@ -38,6 +42,7 @@ impl Region {
             base,
             data: bytes,
             writable,
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             executable,
         })
     }
@@ -77,6 +82,7 @@ impl<'a> Memory<'a> {
         }
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn new(plan: &Plan<'_>) -> Result<Self> {
         let mut regions = Vec::with_capacity(plan.regions.len());
         for r in &plan.regions {
@@ -128,13 +134,16 @@ impl<'a> Memory<'a> {
         Ok(address)
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn stack_base(&self) -> u64 {
         self.external(STACK_BASE)
     }
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn stack_top(&self) -> u64 {
         self.external(STACK_TOP)
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn word_value(&self, n: u64) -> u64 {
         if self.word == 4 {
             u64::from(n as u32)
@@ -153,6 +162,7 @@ impl<'a> Memory<'a> {
         self.number(sp.checked_add(offset).ok_or(Invalid)?, self.word)
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn import_index(&self, token: u64) -> Option<usize> {
         let offset = token.checked_sub(self.external(IMPORT_BASE))?;
         let word = self.word as u64;
@@ -226,6 +236,7 @@ impl<'a> Memory<'a> {
         Ok(i)
     }
 
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     pub fn fetch(&self, address: u64) -> Result<&[u8]> {
         let region = &self.regions[self.index(address)?];
         if !region.executable {
@@ -288,6 +299,21 @@ impl<'a> Memory<'a> {
     // Read a C byte string without crossing a region. Bounded strncmp
     // may stop before a terminator, all other reads must find one.
     pub fn text(&self, address: u64, max: usize, bounded: bool) -> Result<&[u8]> {
+        if self.native.is_some() {
+            // Validate one page at a time. Never require the next page
+            // when the terminator is the very last mapped byte.
+            let mut scanned = 0;
+            while scanned < max {
+                let at = address.checked_add(scanned as u64).ok_or(Invalid)?;
+                let n = (max - scanned).min((PAGE - at % PAGE) as usize);
+                let bytes = self.read(at, n)?;
+                if let Some(end) = bytes.iter().position(|&b| b == 0) {
+                    return self.read(address, scanned + end);
+                }
+                scanned += n;
+            }
+            return if bounded { self.read(address, max) } else { Err(Error::Limit) };
+        }
         let address = self.internal(address)?;
         let bytes = if address >= STACK_BASE {
             self.stack.text_tail(address)?
@@ -337,6 +363,12 @@ impl<'a> Memory<'a> {
     pub fn store(&mut self, address: u64, width: usize, value: u64) -> Result<()> {
         self.write(address, value.to_le_bytes().get(..width).ok_or(Invalid)?)
     }
+}
+
+// Stack construction and instruction fetch belong to the hosted reference
+// tests. Orbita installs protected user mappings before the first IRET.
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
+impl Memory<'_> {
     pub fn push(&mut self, top: &mut u64, n: u64) -> Result<()> {
         let at = top
             .checked_sub(self.word as u64)
