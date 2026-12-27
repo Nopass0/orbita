@@ -1,6 +1,8 @@
 //! Persistent 16 px tiles. A drag shares untouched tiles with its undo
 //! state, including transparent ones. No full-size framebuffer per gesture.
+mod composite;
 mod tools;
+pub(crate) use composite::Composite;
 pub(crate) use tools::{Point, Tool};
 
 use std::collections::VecDeque;
@@ -35,6 +37,11 @@ fn over(bottom: u32, top: u32, opacity: u8) -> u32 {
         result |= ((c + alpha / 2) / alpha) << shift;
     }
     result
+}
+
+fn on_paper(pixel: u32) -> [u8; 3] {
+    let [r, g, b, _] = over(u32::MAX, pixel, 255).to_le_bytes();
+    [r, g, b]
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,8 +125,7 @@ impl Document {
             .fold(0, |c, l| over(c, l.get(x, y), l.opaque))
     }
     pub(crate) fn paper(&self, x: usize, y: usize) -> [u8; 3] {
-        let [r, g, b, _] = over(u32::MAX, self.pixel(x, y), 255).to_le_bytes();
-        [r, g, b]
+        on_paper(self.pixel(x, y))
     }
     pub(crate) fn selected(&self) -> &Layer {
         &self.layers[self.current]

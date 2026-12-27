@@ -1,6 +1,6 @@
 //! Cached interface resources. All physical positions, colors and action
 //! placements are defined by the installed versioned HTML and CSS pair.
-use crate::document::{HEIGHT, MAX_LAYERS, WIDTH};
+use crate::document::{Composite, HEIGHT, MAX_LAYERS, WIDTH};
 use crate::editor::{Editor, WIDTHS, tool};
 use orbita_scene::{Bitmap, Color, Font, Rect, Scene, Style};
 use orbita_sdk::sys::appearance::{Appearance, Language, Theme};
@@ -62,7 +62,7 @@ pub(crate) struct View {
     pub(crate) en: bool,
     appearance: Appearance,
     design: Option<(String, String)>,
-    composite: Vec<u8>,
+    composite: Composite,
     font: Font,
     header: Font,
 }
@@ -77,7 +77,7 @@ impl View {
             en: appearance.language == Language::English,
             appearance,
             design: None,
-            composite: vec![0; WIDTH * HEIGHT * 3],
+            composite: Composite::default(),
             font: Font::new(TYPEFACE, 510)?,
             header: Font::new(TYPEFACE, 690)?,
         })
@@ -158,11 +158,11 @@ impl View {
         }
     }
 
-    fn image(frame: &mut Bitmap, r: Rect, pixels: &[u8]) {
+    fn image(frame: &mut Bitmap, r: Rect, composite: &Composite) {
         let start = usize::from(r.x) * 3;
-        for (y, source) in pixels.chunks_exact(WIDTH * 3).enumerate() {
+        for y in 0..HEIGHT {
             if let Some(line) = frame.row(r.y + y as u16) {
-                line[start..start + WIDTH * 3].copy_from_slice(source);
+                line[start..start + WIDTH * 3].copy_from_slice(composite.row(y));
             }
         }
     }
@@ -177,11 +177,7 @@ impl View {
         let d = &editor.history.doc;
         let n = d.layers.len();
         if whole {
-            for (y, row) in self.composite.chunks_exact_mut(WIDTH * 3).enumerate() {
-                for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
-                    pixel.copy_from_slice(&d.paper(x, y));
-                }
-            }
+            self.composite.update(d);
         }
         self.frame.fill(
             self.frame.bounds(),

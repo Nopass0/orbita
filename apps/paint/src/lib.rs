@@ -1,4 +1,5 @@
 //! Orbita Paint. All edits, decoding and composition run in the calling application.
+mod burst;
 mod document;
 mod editor;
 mod render;
@@ -64,11 +65,13 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), &'static str> {
                 return Err("Не удалось обновить окно");
             }
         }
-        let event = window.wait_canvas(300);
-        if event == CanvasInput::Frame(FrameInput::Closed) {
+        let Some(change) = burst::read(
+            |ms| window.wait_canvas(ms),
+            |input| app.event(input, &view, &home),
+        ) else {
             return Ok(());
-        }
-        redraw = app.event(event, &view, &home);
+        };
+        redraw = change;
         let now = time::now_ms();
         if app.idle() && now.saturating_sub(refresh) >= 2000 {
             refresh = now;
