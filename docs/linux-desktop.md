@@ -41,6 +41,28 @@ python3 scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-nativ
 Для отдельного [сравнительного прогона](elf-runtime.md#быстрый-запуск-telegram-с-подготовленного-носителя)
 с адаптером предназначены `--telegram-ready` и `--telegram-direct`.
 
+## Общий диск для разработки
+
+К штатным приложениям можно добавить [автономный движок V8](browser-v8.md)
+и профиль Telegram одновременно. Соберите ядро с `test-kit,v8-browser`.
+Для этого тестового диска используйте 4 ГиБ гостевой памяти.
+
+```sh
+cargo run --release --locked -p orbita-build -- pack-all \
+  --v8-browser target/v8-native/v8-esm.orbimg --telegram-native target/telegram-window.tgz
+python3 scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-desktop-pkg.img \
+  "$ORBITA_VM_OVMF_CODE" "$ORBITA_VM_OVMF_VARS" --cpus 1 --memory 4096 --timeout 1400 \
+  --output target/desktop-proof --telegram-native --telegram-launcher --telegram-preview --telegram-settings
+```
+
+Этот вариант принимает только V8 в ORBIMG, отклоняет несовместимые флаги
+и допускает оба порядка параметров. В `target/orbita-desktop-pkg.img`
+находятся обычные пакеты, `telegram.ready` и `v8-engine.orbimg`. Для
+извлечения одного подготовленного файла на машине сборки используйте
+`orbita-build prepare-telegram target/telegram-window.tgz target/TELEGRAM.ORB`.
+Выходной файл должен быть новым. Импорт требует того же компоновщика,
+что и сборка отдельного диска.
+
 ## Программы ORBIMG v3 и библиотеки ORBIMG v4
 
 `orbita-build` вызывает распаковку в памяти и проверяет закреплённый

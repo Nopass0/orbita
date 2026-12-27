@@ -3,7 +3,7 @@
 mod desktop;
 use std::{
     fs::File,
-    io::{self, Error, Read},
+    io::{self, Error, Read, Write},
     path::Path,
     process::Stdio,
 };
@@ -58,6 +58,15 @@ pub(super) fn prepare(root: &Path, path: &Path, direct: bool) -> io::Result<Vec<
         desktop::convert(&mut bytes, &pin, &editor)?;
     }
     Ok(bytes)
+}
+
+/// Export the identical pinned volume used on the development disk to a
+/// new file. The Live builder stores it beside the boot program.
+pub(super) fn export(root: &Path, archive: &Path, output: &Path) -> io::Result<()> {
+    let bytes = prepare(root, archive, true)?;
+    let mut file = File::create_new(output)?;
+    file.write_all(&bytes)?;
+    file.sync_all()
 }
 
 #[cfg(test)]
