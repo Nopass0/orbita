@@ -1,0 +1,92 @@
+//! Negotiation for the direct V8 executable shared by the desktop and terminal.
+//! The caller still has to authenticate its source. Protocol markers grant no rights.
+use super::{Platform, Program, Region};
+
+/// The optional protocols advertised by a static worker in its read-only data.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScriptProtocols {
+    /// ES module loading through the document broker.
+    pub modules: bool,
+    /// Interactive source inspection.
+    pub inspector: bool,
+    /// Standalone script and expression input.
+    pub console: bool,
+}
+
+impl ScriptProtocols {
+    /// Check the process kind before scanning all three 16-byte identifiers
+    /// in a single pass. No name or unaligned byte match enables a protocol.
+    pub fn inspect(program: &Program<'_>) -> Option<Self> {
+        (program.platform() == Platform::Linux && program.imports().is_empty())
+            .then(|| Self::scan(program.regions()))
+    }
+
+    /// Stock deliveries must include every protocol used by the desktop.
+    pub fn complete(self) -> bool {
+        self.modules && self.inspector && self.console
+    }
+
+    fn scan(regions: &[Region<'_>]) -> Self {
+        let mut protocols = Self::default();
+        for region in regions.iter().filter(|r| r.rights() == 1) {
+            for block in region.data().chunks_exact(16) {
+                if !block.starts_with(b"OBV1") {
+                    continue;
+                }
+                match block {
+                    b"OBV1:ES-MODULES1" => protocols.modules = true,
+                    b"OBV1:INSPECTOR01" => protocols.inspector = true,
+                    b"OBV1:CONSOLE-JS1" => protocols.console = true,
+                    _ => continue,
+                }
+                if protocols.complete() {
+                    return protocols;
+                }
+            }
+        }
+        protocols
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::borrow::Cow;
+
+    fn segment(bytes: &[u8], rights: u32) -> Region<'_> {
+        Region {
+            address: 0x400000,
+            length: 4096,
+            data: Cow::Borrowed(bytes),
+            rights,
+        }
+    }
+
+    #[test]
+    fn only_aligned_read_only_identifiers_in_the_same_image_are_accepted() {
+        let all = b"OBV1:ES-MODULES1OBV1:CONSOLE-JS1OBV1:INSPECTOR01";
+        let scan = ScriptProtocols::scan;
+        assert!(scan(&[segment(all, 1)]).complete());
+        assert!(scan(&[segment(&all[..16], 1), segment(&all[16..], 1)]).complete());
+        assert_eq!(scan(&[segment(&all[1..], 1)]), ScriptProtocols::default());
+        for rights in [0, 3, 5, 7] {
+            assert_eq!(scan(&[segment(all, rights)]), ScriptProtocols::default());
+        }
+        let old = scan(&[segment(&all[..16], 1), segment(&all[32..], 1)]);
+        assert!(old.modules && old.inspector && !old.console && !old.complete());
+        assert!(!scan(&[segment(&all[..47], 1)]).inspector);
+        assert!(!scan(&[segment(&all[..26], 1), segment(&all[26..], 1)]).console);
+    }
+
+    #[test]
+    fn installed_linux_commands_and_pe_files_do_not_count_as_stock_workers() {
+        let linux = include_bytes!("../../tests/examples/hello.elf");
+        let windows = include_bytes!("../../tests/examples/hello.exe");
+        let program = Program::parse(linux).unwrap();
+        assert_eq!(
+            ScriptProtocols::inspect(&program),
+            Some(ScriptProtocols::default())
+        );
+        assert!(ScriptProtocols::inspect(&Program::parse(windows).unwrap()).is_none());
+    }
+}

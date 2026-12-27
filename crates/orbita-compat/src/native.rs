@@ -35,6 +35,8 @@ pub const STRIDE: u64 = 16;
 mod paused;
 pub use paused::SavedPages;
 mod services;
+mod worker;
+pub use worker::ScriptProtocols;
 mod win64;
 pub use win64::WinCall;
 
