@@ -691,9 +691,12 @@ impl Desktop {
             _ => AppKind::Native,
         };
         let app = App::Native(Default::default());
-        // Keep the default Office text grid at 1:1 when the work area permits.
+        // Match the first Wayland configure and the Office text grid at
+        // 100%. The client-decorated window also hosts a startup scene.
         // attach_sized still clamps both dimensions on smaller displays.
         let size = match (package, interactive_frame) {
+            ("telegram", true) => (720., 600.),
+            ("wayland", true) => (960., 600. + self.design.title_height),
             ("office", true) => (1026., 692.),
             (_, true) => (740., 600.),
             _ => kind.default_size(),

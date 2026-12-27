@@ -489,7 +489,7 @@ fn interactive_window_gets_room_for_controls_within_the_display() {
         let input = crate::FrameInput { width, height, scale: 1., time: 1., ..Default::default() };
         d.frame(&input);
         let mut client = NativeView::parse(&view).unwrap();
-        d.open_native_view("elf", client.interactive_frame());
+        d.open_native_view("canvas", client.interactive_frame());
         let image = BitmapWallpaper::from_rgb24(80, 50, &[0; 80*50*3]).unwrap();
         assert!(client.dock_frame().is_none());
         let submitted = Arc::new(image);
@@ -500,6 +500,48 @@ fn interactive_window_gets_room_for_controls_within_the_display() {
         let r = d.windows[0].rect;
         assert!(r.x >= 0. && r.right() <= width as f32 && r.y >= 0. && r.bottom() <= height as f32, "{r:?}");
         if width >= 1280 { assert!(r.w >= 700. && r.w <= 740., "{r:?}"); }
+    }
+}
+
+#[test]
+fn desktop_frames_keep_their_texture_owner_and_first_pixel_dimensions() {
+    let mut packet = Vec::from(*b"OV02\x02");
+    for s in ["Window", r#"<video id="media">"#,
+        ":root { padding: 0px; gap: 0px; } #media { height: 550px; object-fit: contain; }"] {
+        put(&mut packet, s);
+    }
+    packet.push(0);
+    for (name, width, height) in [("telegram", 720, 500), ("wayland", 960, 600)] {
+        let mut d = crate::Desktop::new(alloc::boxed::Box::new(crate::system::NullSystem));
+        d.settings.look.animations = false;
+        let input = crate::FrameInput { width: 1920, height: 1080, scale: 1., time: 1., ..Default::default() };
+        d.frame(&input);
+        let mut owners = Vec::new();
+        for index in 0..2 {
+            let client = NativeView::parse(&packet).unwrap();
+            d.open_native_view(name, client.interactive_frame());
+            d.windows[index].app = crate::apps::App::Native(client);
+            let mut last = None;
+            for step in 0..2 {
+                let pixels = alloc::vec![step; width * height * 3];
+                let image = Arc::new(BitmapWallpaper::from_rgb24(width as u64, height as u64, &pixels).unwrap());
+                let crate::apps::App::Native(view) = &mut d.windows[index].app else { unreachable!() };
+                assert!(view.present_frame(image.clone()));
+                let time = 2. + index as f64 + f64::from(step) / 2.;
+                let frame = d.frame(&crate::FrameInput { time, ..input.clone() });
+                let stream = frame.previews.iter().find(|p| p.stream.is_some() && Arc::ptr_eq(&p.image, &image)).unwrap();
+                assert_eq!(&stream.card[2..], &[width as i32, height as i32]);
+                assert_eq!(stream.radius, 0);
+                if let Some((owner, seq)) = last {
+                    assert_eq!(stream.stream, owner);
+                    assert_ne!(stream.identity, seq);
+                } else {
+                    owners.push(stream.stream.unwrap());
+                }
+                last = Some((stream.stream, stream.identity));
+            }
+        }
+        assert_ne!(owners[0], owners[1]);
     }
 }
 
