@@ -67,7 +67,7 @@ impl core::ops::DerefMut for Root<'_> {
     }
 }
 
-// Sparse ELF mappings belong to the calling Orbita process. Never let
+// Sparse user mappings belong to the calling Orbita process. Never let
 // another engine overwrite a paused browser's mappings.
 #[cfg(feature = "tools")]
 struct Permit {
@@ -78,10 +78,12 @@ struct Permit {
 impl Permit {
     fn enter() -> core::result::Result<Self, String> {
         static ACTIVE: spin::Mutex<()> = spin::Mutex::new(());
-        let guard = ACTIVE.try_lock().ok_or("another ELF engine is active in this process")?;
+        let guard = ACTIVE.try_lock().ok_or("another program owns this address space")?;
         Ok(Self { _guard: guard })
     }
 }
+
+const EXECUTION_TIMEOUT: &str = "process execution deadline exceeded";
 
 struct Machine<'a> {
     fs: Root<'a>,
@@ -597,7 +599,7 @@ impl<'a> Machine<'a> {
             return Ok(status);
         }
         self.resume(&mut regs)?
-            .ok_or("unexpected ELF suspension".into())
+            .ok_or("unexpected process suspension".into())
     }
 
     fn should_pause(&self) -> bool {
@@ -626,7 +628,7 @@ impl<'a> Machine<'a> {
                 return Ok(None);
             }
             if self.expires.is_some_and(|limit| Instant::now() >= limit) {
-                return Err("ELF execution deadline exceeded".into());
+                return Err(EXECUTION_TIMEOUT.into());
             }
             if self.scheduler_parked {
                 self.poll_runnable(regs)?;

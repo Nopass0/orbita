@@ -19,6 +19,24 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_browser_version_requires_real_process_timing_and_one_version_line(self):
+        data = b"Chromium 156.0.8078.79 \n"
+        log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
+            "stdout=14", f"stdout={len(data)}")
+        timing = "linux: command pid=8 prepare_ms=21 run_ms=8\r\n"
+        sizes = {"chromium": 12345}
+        rows = check(log + timing, [("chromium", data)], sizes)
+        self.assertEqual((rows[0]["prepare_ms"], rows[0]["run_ms"]), (21, 8))
+        for bad in (log, log + timing * 2, log + timing.replace("pid=8", "pid=7"),
+                    log + timing.replace("ms=21", "ms=24")):
+            with self.assertRaises(ValueError):
+                check(bad, [("chromium", data)], sizes)
+        for bad in (b"Chromium 156.0", b"Chromium 156.0.0.0\nextra\n",
+                    b"Chrome 156.0.8078.79\n", b"Chromium 156.0.0.0 \x01\n"):
+            with self.assertRaises(ValueError):
+                check(log.replace(f"stdout={len(data)}", f"stdout={len(bad)}") + timing,
+                      [("chromium", bad)], sizes)
+
     def test_short_name_does_not_accidentally_execute_shell_cat_or_sdk_hello(self):
         for name in ("cat", "ls", "uname", "gawk", "hello", "jq"):
             self.assertEqual(probe["executable"](name, False), f"/pkg/{name}.orbimg")

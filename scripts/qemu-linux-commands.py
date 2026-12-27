@@ -33,6 +33,7 @@ CASES = {
 DEFAULT_CASES = list(CASES)
 # Additional fixtures. Keep the original PIE-only disk usable.
 CASES.update({
+    "chromium": ("chromium", " --version", 0, None, 0),
     "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
     "timer": ("orb-timer", "", 0, b"timerfd absolute periodic dup epoll poll verified\n", 0),
     "gawk": ("gawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
@@ -60,11 +61,23 @@ def check(serial, completed, sizes, require_local=False):
         if name == "bc":
             correct = (re.match(rb"bc \d+\.\d+", data) is not None
                        and b"Free Software Foundation" in data)
+        if name == "chromium":
+            correct = re.fullmatch(rb"Chromium \d+(?:\.\d+){3}(?: [ -~]*)?\n", data) is not None
         if (not correct or row["status"] != code or not row["pid"] or not row["calls"]
                 or row["bytes"] != sizes[cmd] or row["stdout"] != len(data)
                 or row["stderr"] != err or row["enosys"]):
             raise ValueError(f"{name}: result {data[:160]!r}, record {row!r}")
         row["case"] = name
+    for pid, preparation, execution in re.findall(
+            r"^linux: command pid=(\d+) prepare_ms=(\d+) run_ms=(\d+)\r?$", serial, re.M):
+        pid, preparation, execution = map(int, (pid, preparation, execution))
+        row = next((r for r in rows if r["pid"] == pid), None)
+        if (not row or "prepare_ms" in row
+                or preparation + execution > row["elapsed_ms"]):
+            raise ValueError(f"invalid command timings for pid {pid}")
+        row.update(prepare_ms=preparation, run_ms=execution)
+    if any(r["case"] == "chromium" and "prepare_ms" not in r for r in rows):
+        raise ValueError("missing native Chromium execution timings")
     seen = set()
     for pid, count in re.findall(r"^linux: command pid=(\d+) local_calls=(\d+)\r?$", serial, re.M):
         pid, count = int(pid), int(count)
@@ -153,7 +166,7 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_
         print(f"running {label}: {command}", flush=True)
         gui["type_console_text"](command, send)
         key("ret")
-        gui["wait_for_gui_cycles"](serial, 1, timeout=100)
+        gui["wait_for_gui_cycles"](serial, 1, timeout=240 if label == "chromium" else 100)
         previous = sum(prior == label for prior, _ in completed)
         sample = f"{label}-{previous+1}" if previous else label
         capture(sample)
@@ -177,4 +190,4 @@ if __name__ == "__main__":
     sizes = inspect(options.pkg, options.cases)
     run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes,
                                       short_names=options.short_names, require_local=options.require_local),
-        cpus=1, memory_mib=1536)
+        cpus=1, memory_mib=4096 if "chromium" in options.cases else 1536)

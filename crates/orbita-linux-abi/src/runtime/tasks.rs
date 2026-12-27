@@ -509,7 +509,7 @@ impl Machine<'_> {
             }
             let now = Instant::now();
             if self.expires.is_some_and(|limit| now >= limit) {
-                return Err("ELF execution deadline exceeded".into());
+                return Err(super::EXECUTION_TIMEOUT.into());
             }
             if let Some(i) = self.tasks.poll(
                 now,

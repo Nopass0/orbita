@@ -717,6 +717,9 @@ pub(crate) fn command(
             output.status, output.calls, output.timers, output.enosys, output.stdout.len(),
             output.stderr.len(), super::monotonic_ms().saturating_sub(began)
         ));
+        orbita_platform::log_line_fmt(format_args!(
+            "linux: command pid={pid} prepare_ms={} run_ms={}", output.prepare_ms, output.run_ms
+        ));
         if output.local > 0 {
             orbita_platform::log_line_fmt(format_args!(
                 "linux: command pid={pid} local_calls={}", output.local

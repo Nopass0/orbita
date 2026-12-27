@@ -99,6 +99,10 @@ pub struct Output {
     pub missing: [(u16, u64); 16],
     /// Times the CPU interrupted the command.
     pub timers: u64,
+    /// Time spent checking the container, opening files and building the initial mappings.
+    pub prepare_ms: u64,
+    /// Elapsed user command time including the linked libraries and any children.
+    pub run_ms: u64,
 }
 
 fn capture(machine: &mut Machine<'_>, input: Option<Arc<Vec<u8>>>) {
@@ -126,27 +130,41 @@ pub(super) fn argv(path: String, args: &[String]) -> Result<Vec<String>, &'stati
     Ok(result)
 }
 
+const MAX_FOREGROUND_MS: u64 = 60_000;
+
+// Only the initial, bounded, kernel-side load qualifies. Subsequent
+// execs, child tasks and blocking waits all share the original deadline.
+fn deadline(opened: Instant, ready: Instant, budget_ms: u64) -> Result<Instant, &'static str> {
+    let end = opened + Duration::from_millis(MAX_FOREGROUND_MS);
+    if ready >= end {
+        return Err("command preparation deadline exceeded");
+    }
+    Ok(end.min(ready + Duration::from_millis(budget_ms)))
+}
+
 /// Execute a verified v5 image. The caller must own a private, preemptible
 /// address space for the whole call and set a finite foreground budget.
 /// The application sees only standard, kernel-selected environment entries.
 pub fn run(
     volume: Arc<Vec<u8>>, args: &[String], input: Option<Arc<Vec<u8>>>, budget_ms: u64,
 ) -> Result<Output, String> {
-    if budget_ms == 0 || budget_ms > 60_000 {
+    if budget_ms == 0 || budget_ms > MAX_FOREGROUND_MS {
         return Err("invalid foreground time limit".into());
     }
-    let until = Instant::now() + Duration::from_millis(budget_ms);
+    let opened = Instant::now();
     let (mut fs, path) = Store::from_command(volume)?;
     let args = argv(path, args)?;
     let mut env = environment(&mut fs);
     env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
     let mut machine = Machine::new(&mut fs, false);
     capture(&mut machine, input);
-    machine.expires = Some(until);
     let mut regs = machine.load(&args, &env)?;
+    let ready = Instant::now();
+    let until = deadline(opened, ready, budget_ms)?;
+    machine.expires = Some(until);
     let status = loop {
         if Instant::now() >= until {
-            return Err("command execution deadline exceeded".into());
+            return Err(super::EXECUTION_TIMEOUT.into());
         }
         if let Some(status) = machine.resume(&mut regs)? {
             break status;
@@ -172,6 +190,8 @@ pub fn run(
         enosys: counts.unsupported,
         missing: counts.missing,
         timers: counts.timers,
+        prepare_ms: ready.saturating_duration_since(opened).as_millis() as u64,
+        run_ms: ready.elapsed().as_millis() as u64,
     })
 }
 
@@ -179,6 +199,16 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::context::MAP_BASE;
+
+    #[test]
+    fn large_initial_mappings_cannot_consume_or_renew_the_process_budget() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert_eq!(deadline(start, start, 15_000), Ok(at(15_000)));
+        assert_eq!(deadline(start, at(19_000), 15_000), Ok(at(34_000)));
+        assert_eq!(deadline(start, at(55_000), 15_000), Ok(at(60_000)));
+        assert!(deadline(start, at(60_000), 15_000).is_err());
+    }
 
     #[test]
     fn only_a_window_collects_a_bounded_printable_tail_without_backpressure() {
