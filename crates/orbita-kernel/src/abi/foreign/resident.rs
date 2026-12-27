@@ -106,6 +106,7 @@ impl Resident {
             memory: Memory {
                 fixed: p.address_space(),
                 heap: Heap::default(),
+                windows: native::WinHeap::default(),
                 root: 0,
             },
             calls: 0,

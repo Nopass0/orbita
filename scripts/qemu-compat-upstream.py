@@ -2,10 +2,12 @@
 """Check an original Debian or W64DevKit binary inside an offline Orbita VM.
 
 The utility must be supplied separately, and is treated as inert data on
-the host. Only the guest's bounded CPU interpreter executes instructions.
+the host. Check the execution path in addition to the program's output.
+Approved PE32+ commands must execute directly on the CPU in Orbita ring 3.
 """
 import gzip
 import json
+import re
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -142,6 +144,21 @@ def verify(data, label, profile, compressed=False):
     return data == (TEXT * 4 if compressed else TEXT)
 
 
+def check_native(log, cases):
+    if "compat offloaded to AP worker" in log:
+        raise RuntimeError("unexpected interpreter fallback")
+    pattern = (r"^native: Windows ring3 pid=(\d+) calls=(\d+) exit=(-?\d+) load_ms=(\d+) "
+               r"run_ms=(\d+) peak_threads=1 unknown=0\r?$")
+    records = [tuple(map(int, row)) for row in re.findall(pattern, log, re.M)]
+    wanted = [code for _, _, code in cases for _ in range(2)]
+    if (log.count("native: Windows ring3") != len(wanted)
+            or [row[2] for row in records] != wanted
+            or len({row[0] for row in records}) != len(wanted)
+            or any(not pid or not calls for pid, calls, *_ in records)):
+        raise RuntimeError(f"expected a distinct direct CPU launch per command, {records!r}")
+    return records
+
+
 def exercise(qmp, out, root, verifier, *, profile, compressed):
     serial = root / "serial.log"
     prefix, result = RESULTS[profile]
@@ -186,7 +203,12 @@ def exercise(qmp, out, root, verifier, *, profile, compressed):
     command("cat " + " ".join(label for label, _, _ in cases))
     capture("output")
     log = serial.read_text(errors="replace")
-    if "compat offloaded to AP worker" not in log:
+    if profile in WINDOWS:
+        try:
+            check_native(log, cases)
+        except RuntimeError as error:
+            errors.append(str(error))
+    elif "compat offloaded to AP worker" not in log:
         errors.append("interactive program did not reach AP worker")
     if log.count("UEFI entry reached") != 1 or "PANIC:" in log or "Exception Type" in log:
         errors.append("guest boot failed")

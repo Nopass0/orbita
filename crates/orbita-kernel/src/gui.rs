@@ -439,6 +439,9 @@ impl SystemPort for KernelPort {
     fn compat_run(&mut self, task: orbita_compat::Task)
         -> orbita_ui::system::ThumbnailRequest<Result<orbita_compat::Output, orbita_compat::Error>>
     {
+        if let Some(result) = crate::abi::foreign::reviewed(&task) {
+            return orbita_ui::system::ThumbnailRequest::Ready(Some(result));
+        }
         if orbita_arch_x86_64::smp_ap::online_workers() == 0 {
             return orbita_ui::system::ThumbnailRequest::Ready(Some(task.run_inline()));
         }

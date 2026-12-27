@@ -125,7 +125,11 @@ impl Transcript {
         );
         let status = Rect::new(r.right() - w - 14., title.y, w, title.h);
         let code = l.text("Код", "Exit");
-        let steps = l.text("Шагов", "Steps");
+        let steps = if self.output.instructions == 0 {
+            String::from(l.text("Нативно · x86-64", "Native · x86-64"))
+        } else {
+            format!("{}  {}", l.text("Шагов", "Steps"), self.output.instructions)
+        };
         line(
             cx.ui,
             status,
@@ -138,7 +142,7 @@ impl Transcript {
             cx.ui,
             status.translate(Vec2::new(0., 22.)),
             &text::BODY_SM,
-            &format!("{steps}  {}", self.output.instructions),
+            &steps,
             t.ink_muted,
             1.,
         );

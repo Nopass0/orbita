@@ -238,6 +238,14 @@ pub trait ShellHost {
     /// code and captured stdout lines.
     fn exec_app(&mut self, env: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
         -> Result<(i32, String), String>;
+    /// Start a reviewed, immutable console task if the host supports it.
+    /// A native failure is final. In particular it must never replay input.
+    fn exec_reviewed(&mut self, _task: &orbita_compat::Task)
+        -> Option<Result<orbita_compat::Output, orbita_compat::Error>>
+    {
+        None
+    }
+
     /// Execute an explicitly requested foreground program. The plan
     /// borrows one immutable file version for the duration of this call.
     /// Only hosts without a direct process facility should return None.
@@ -477,7 +485,7 @@ impl ShellRuntime {
             "help" => help_text(&args),
             "table" => command_table(env, fs, &args, &stdin),
             "android" => android::command(env, fs, &args),
-            "compat" => compat::command(env, fs, &args),
+            "compat" => compat::command(env, fs, &args, host),
             "java" => java::command(env, fs, &args),
             "ui" if matches!(args.first().map(String::as_str), Some("path" | "edit" | "reset")) => match crate::design::command(fs, &args) {
                 Ok(path) => CommandResult::ok(path, None),
@@ -2235,6 +2243,17 @@ mod file_command_tests {
             self.background = enabled;
             true
         }
+        fn exec_reviewed(&mut self, task: &orbita_compat::Task)
+            -> Option<Result<orbita_compat::Output, orbita_compat::Error>>
+        {
+            if !self.console { return None; }
+            task.native_windows()?;
+            if self.fail { return Some(Err(orbita_compat::Error::Address)); }
+            Some(Ok(orbita_compat::Output {
+                stdout: task.arguments().join("|"), stderr: String::new(),
+                code: 91, instructions: 0,
+            }))
+        }
         fn exec_console(
             &mut self, _: &ShellEnvironment, path: &str,
             program: &orbita_compat::native::Program<'_>, args: &[String],
@@ -2464,6 +2483,24 @@ mod file_command_tests {
             assert_ne!(status, 0);
             assert!(out.contains("ORBIMG"));
         }
+    }
+
+    #[test]
+    fn reviewed_command_preserves_literal_arguments_and_refuses_interpreter_replay() {
+        let mut fs = volume();
+        fs.create_dir_all("/home/user").unwrap();
+        fs.create_file_path("/home/user/tool.exe",
+            include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
+        let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        let command = "compat run /home/user/tool.exe 'x y' Z";
+        let (status, out) = run_with_host(&mut fs, &mut host, command);
+        assert_eq!(status, 91);
+        assert_eq!(out.trim_end(), "tool.exe|x y|Z");
+        host.fail = true;
+        let (status, out) = run_with_host(&mut fs, &mut host, command);
+        assert_eq!(status, 1);
+        assert!(out.contains(orbita_compat::Error::Address.describe(false)));
+        assert!(!out.contains("Hello from Windows"));
     }
 
     #[test]

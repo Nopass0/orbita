@@ -153,6 +153,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_elf_fixture.py'
           python3 -B -m unittest discover -s scripts -p 'test_elf_ready.py'
           python3 -B -m unittest discover -s scripts -p 'test_orbita_rtld.py'
+          python3 -B -m unittest discover -s scripts -p 'test_native_upstream.py'
           python3 -B -m unittest discover -s scripts -p 'test_build_budget.py'
       - name: Compare SDK string operations with host reference
         run: bash scripts/check-c-sdk-string.sh

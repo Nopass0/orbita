@@ -1,5 +1,17 @@
 # Галерея Orbita OS
 
+<a id="dec27-win64"></a>
+
+### Запуск оригинальной программы Win64
+
+В терминале Orbita утилита `make2compdb.exe` из W64DevKit 2.12.1
+получила строку `gcc -o main main.c` через стандартный ввод. Проверены
+JSON, код 0 и отдельные PID при выводе в терминал и файл. Снимок
+`qemu-compat-upstream.py --exe` в QEMU q35 TCG, 2 vCPU, 768 МиБ,
+GOP 1920×1080, программная отрисовка, масштаб 100%, без сети.
+
+![JSON в терминале после выполнения в ring 3](media/orbita-dec27-win64.webp)
+
 <a id="dec27-telegram-start"></a>
 
 ### Подготовка приложения к запуску

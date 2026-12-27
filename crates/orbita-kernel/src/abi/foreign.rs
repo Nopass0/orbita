@@ -51,12 +51,15 @@ const FOREGROUND_MS: u64 = 15_000;
 struct Memory {
     fixed: AddressSpace,
     heap: Heap,
+    windows: native::WinHeap,
     root: u64,
 }
 
 impl Memory {
     fn allows(&self, address: u64, len: usize, write: bool) -> bool {
-        self.fixed.allows(address, len, write) || self.heap.allows(address, len, write)
+        self.fixed.allows(address, len, write)
+            || self.heap.allows(address, len, write)
+            || self.windows.allows(address, len)
     }
 
     fn pages(&mut self, nr: u64, args: [u64; 6]) -> Action {
@@ -142,6 +145,42 @@ impl linux::Memory for Memory {
     }
 }
 impl Host for Memory {
+    fn allocate(&mut self, length: u64) -> Option<u64> {
+        let root = self.root;
+        self.windows.allocate(length, |base, length| {
+            if map(root, base, length, 0, &[], 3).is_err() {
+                return false;
+            }
+            // SAFETY: this is the current blocked private root. Flush all
+            // newly installed NX leaves before any user-mode return.
+            unsafe { paging_setup::switch_cr3(root) };
+            true
+        })
+    }
+
+    fn release(&mut self, address: u64) -> bool {
+        self.windows.release(address, |base, length| {
+            let mut cursor = 0;
+            while cursor < length {
+                let part = (length - cursor).min(context::MAP_CHUNK);
+                if scheduler::user_pages(SyscallReq {
+                    nr: nr::USER_PAGES,
+                    a1: context::RELEASE,
+                    a2: base + cursor,
+                    a3: part,
+                    a4: 0,
+                    ret: 0,
+                })
+                .is_none()
+                {
+                    return false;
+                }
+                cursor += part;
+            }
+            true
+        })
+    }
+
     fn read(&self, address: u64, length: usize) -> Option<&[u8]> {
         self.allows(address, length, false).then(|| {
             // SAFETY: BSP trap with IF masked, no sibling running, pinned
@@ -341,12 +380,16 @@ pub(super) fn dispatch() -> bool {
             [frame.r10, frame.rdx, frame.r8, frame.r9],
         ),
     };
+    if !process.memory.windows.valid() {
+        stop(process, 139);
+        return true;
+    }
     match action {
         Action::Exit(status) => stop(process, status),
         Action::Resume(value) => {
             frame.rax = value;
             // SAFETY: same pinned private root on the BSP, interrupts off.
-            // No service above changes a page table or schedules a thread.
+            // All changes to user pages are now visible in this root.
             unsafe { syscall::request_context_switch(&frame) };
         }
     }
@@ -500,6 +543,47 @@ pub(crate) fn launch(
     image: Arc<Vec<u8>>,
     home: &str,
 ) -> Result<(i32, String), String> {
+    let (status, console) = execute(program, startup, Some(image), home, None)?;
+    let (stdout, stderr) = console.into_streams();
+    if !stderr.is_empty() {
+        // Keep diagnostics out of redirected standard output.
+        orbita_platform::log_line_fmt(format_args!(
+            "native stderr: {}",
+            String::from_utf8_lossy(&stderr)
+        ));
+    }
+    Ok((status, String::from_utf8_lossy(&stdout).into_owned()))
+}
+
+/// An approved snapshot uses the same native ring-3 entry as a file command.
+/// A failed native launch never retries user code in another execution path.
+pub(crate) fn reviewed(
+    task: &orbita_compat::Task,
+) -> Option<Result<orbita_compat::Output, orbita_compat::Error>> {
+    use orbita_compat::Error;
+    let program = task.native_windows()?;
+    Some((|| {
+        let mut startup = Startup::new(
+            task.name(),
+            task.arguments().iter().skip(1).map(String::as_str),
+            [],
+        )
+        .map_err(|_| Error::Arguments)?
+        .with_identity(1000, 1000);
+        startup.bounding_capabilities = 0;
+        let (status, console) =
+            execute(&program, startup, None, "", Some(task)).map_err(|_| Error::Service)?;
+        console.finish_reviewed(status)
+    })())
+}
+
+fn execute(
+    program: &Program<'_>,
+    startup: Startup,
+    image: Option<Arc<Vec<u8>>>,
+    home: &str,
+    reviewed: Option<&orbita_compat::Task>,
+) -> Result<(i32, Console), String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     if !user_timer::available() || super::monotonic_ms() == 0 || syscall::switch_pending() {
         return Err(String::from("run: foreground preemption unavailable"));
@@ -521,7 +605,12 @@ pub(crate) fn launch(
         )
         .map_err(|_| "run: invalid process arguments")?;
     let pid = startup.pid;
-    let console = Console::new(program, pid, startup.uid, startup.gid);
+    let mut console = Console::new(program, pid, startup.uid, startup.gid);
+    if program.platform() == Platform::Windows {
+        console
+            .bind_windows(&stack, reviewed)
+            .map_err(|_| "run: invalid Windows arguments")?;
+    }
     let linux = if program.platform() == Platform::Linux {
         let name = startup
             .arguments
@@ -529,7 +618,12 @@ pub(crate) fn launch(
             .next()
             .unwrap_or_default();
         let mut linux = Linux::new(pid, name, &startup.cwd);
-        linux.mount(image, home, startup.uid, startup.gid)?;
+        linux.mount(
+            image.ok_or("run: missing snapshot")?,
+            home,
+            startup.uid,
+            startup.gid,
+        )?;
         Some(linux)
     } else {
         None
@@ -548,6 +642,7 @@ pub(crate) fn launch(
         memory: Memory {
             fixed: program.address_space(),
             heap: Heap::default(),
+            windows: native::WinHeap::default(),
             root,
         },
         calls: 0,
@@ -582,13 +677,5 @@ pub(crate) fn launch(
         process.peak_threads,
         process.unknown,
     ));
-    let (stdout, stderr) = process.console.into_streams();
-    if !stderr.is_empty() {
-        // Keep diagnostics out of redirected standard output.
-        orbita_platform::log_line_fmt(format_args!(
-            "native stderr: {}",
-            String::from_utf8_lossy(&stderr)
-        ));
-    }
-    Ok((status, String::from_utf8_lossy(&stdout).into_owned()))
+    Ok((status, process.console))
 }

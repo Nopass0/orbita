@@ -113,6 +113,12 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         self.launch(fs, &binary, &bytes, false, env, args)
     }
 
+    fn exec_reviewed(&mut self, task: &orbita_compat::Task)
+        -> Option<Result<orbita_compat::Output, orbita_compat::Error>>
+    {
+        crate::abi::foreign::reviewed(task)
+    }
+
     fn exec_console(
         &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
         program: &orbita_compat::native::Program<'_>, args: &[String],

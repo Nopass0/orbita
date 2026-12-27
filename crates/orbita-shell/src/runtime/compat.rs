@@ -1,5 +1,5 @@
 //! Explicit program compatibility commands. File association only opens a
-//! review. A literal `compat run` opts in to a text-only interpreter.
+//! review. A literal `compat run` opts in to a text-only program.
 use super::*;
 use orbita_compat::{Error, Task, storage};
 
@@ -63,6 +63,7 @@ pub(super) fn command(
     env: &mut ShellEnvironment,
     fs: &mut MemoryVolume,
     args: &[String],
+    host: &mut dyn ShellHost,
 ) -> CommandResult {
     let usage = || {
         CommandResult::err(
@@ -163,7 +164,10 @@ pub(super) fn command(
             }
             CommandResult::ok(lines.join("\n"), None)
         }
-        "run" => match prepare_run(fs, env.cwd(), file, tail).and_then(Task::run_inline) {
+        "run" => match prepare_run(fs, env.cwd(), file, tail).and_then(|task| {
+            host.exec_reviewed(&task)
+                .unwrap_or_else(|| task.run_inline())
+        }) {
             Ok(mut output) => {
                 let text = output.take_transcript();
                 // The script engine currently exposes a single output pipe.
