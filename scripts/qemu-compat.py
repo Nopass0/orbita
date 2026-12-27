@@ -19,7 +19,7 @@ def require(value, detail):
         raise RuntimeError(detail)
 
 
-def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, imported=False):
+def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, imported=False, require_image=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "compat")
 
@@ -96,6 +96,14 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
                 and len(set(row[1] for row in records)) == len(expected)
                 and all(int(row[2]) >= 3 for row in records),
                 f"unexpected native process results {records!r}")
+        if require_image:
+            images = re.findall(r"^native: ORBIMG console bytes=(\d+) regions=(\d+)", log, re.M)
+            require(len(images) == len(expected) and all(
+                int(size) > 32 and 1 <= int(rows) <= 128 for size, rows in images),
+                "each process must enter through an ORBIMG plan")
+            if win64:
+                require(images[0] == images[2] != images[1], "inconsistent console images")
+            print("ORBITA_CONSOLE_IMAGE_ENTRY_PASS", flush=True)
         for platform, pid, calls, status, load, elapsed in records:
             print(f"{platform} pid={pid} calls={calls} exit={status} load_ms={load} run_ms={elapsed}")
         print("ORBITA_LINUX_DIRECT_PASS", flush=True)
@@ -161,8 +169,12 @@ if __name__ == "__main__":
                         help="run Linux and Windows x64 files directly in ring 3")
     parser.add_argument("--import-files", action="store_true",
                         help="import Linux and Windows consoles inside the guest, then run them")
+    parser.add_argument("--require-image", action="store_true",
+                        help="require test-kit ORBIMG admission records for every launch")
     args = parser.parse_args()
+    if args.require_image and not (args.native_linux or args.native_files or args.import_files):
+        parser.error("--require-image requires a direct launch test")
     both = args.native_files or args.import_files
     run(args, lambda *ctx: exercise(*ctx, portrait=args.phone, direct=args.native_linux or both,
-                                     win64=both, imported=args.import_files),
+                                     win64=both, imported=args.import_files, require_image=args.require_image),
         cpus=2, portrait=args.phone, seed="seed-compat")

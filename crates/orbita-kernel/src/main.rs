@@ -797,6 +797,12 @@ fn kernel_main(
                             continue;
                         }
                         let target = alloc::format!("/pkg/{}", entry.name);
+                        // An old comparison disk must not opt a normal
+                        // kernel into a second process-launch mechanism.
+                        #[cfg(not(feature = "legacy-linux-tools"))]
+                        if target.eq_ignore_ascii_case("/pkg/elf.orbpkg") {
+                            continue;
+                        }
                         if target == orbita_linux_abi::profile::PACKAGE
                             && crate::ALLOCATOR.stats().free_bytes < (entry.size as usize).saturating_add(100 << 20)
                         {
@@ -815,6 +821,7 @@ fn kernel_main(
                         let bytes = alloc::sync::Arc::new(bytes);
                         match shell_fs.install_version(&target, bytes.clone()) {
                             Ok(()) => {
+                                #[cfg(feature = "legacy-linux-tools")]
                                 if target == "/pkg/elf.orbpkg" {
                                     hosts::pin_delivery_loader(bytes);
                                 }

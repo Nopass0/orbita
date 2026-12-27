@@ -11,12 +11,15 @@ use orbita_std::{format, println, String, Vec};
 // Preserve the original delivery version even if /pkg is later edited.
 // Use it both for notification identity and direct ABI dispatch. It
 // never grants privileges and is never obtained from an application path.
+#[cfg(feature = "legacy-linux-tools")]
 static DELIVERY_LOADER: spin::Mutex<Option<Arc<Vec<u8>>>> = spin::Mutex::new(None);
 
+#[cfg(feature = "legacy-linux-tools")]
 pub(crate) fn pin_delivery_loader(image: Arc<Vec<u8>>) {
     DELIVERY_LOADER.lock().get_or_insert(image);
 }
 
+#[cfg(feature = "legacy-linux-tools")]
 fn stock_loader(name: &str, bytes: &Arc<Vec<u8>>) -> bool {
     if name != "elf" { return false; }
     let reference = DELIVERY_LOADER.lock().clone();
@@ -121,8 +124,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
 
     fn exec_console(
         &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
-        program: &orbita_compat::native::Program<'_>, args: &[String],
-        image: &Arc<Vec<u8>>,
+        image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
     ) -> Option<Result<(i32, String), String>> {
         Some((|| {
             let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
@@ -135,24 +137,30 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             startup.cwd = env.cwd().as_bytes().to_vec();
             let home = env.vars().get("HOME").map(String::as_str)
                 .filter(|home| home.starts_with('/')).unwrap_or("/home/user");
-            crate::abi::foreign::launch(program, startup, image.clone(), home)
+            crate::abi::foreign::launch(image, startup, home)
         })())
     }
 
+    fn start_telegram(
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
+        tcp: bool,
+    ) -> Result<(i32, String), String> {
+        if self.background != Some(true) {
+            return Err(String::from("Telegram needs a desktop background job"));
+        }
+        #[cfg(feature = "legacy-linux-tools")]
+        if !tcp && !crate::abi::linux_window::available() {
+            return self.exec_linux(env, fs, &["--bundle".into(), "telegram".into()]);
+        }
+        crate::abi::linux_window::start(fs, env.login_uid().unwrap_or(1000), None, tcp)
+            .map(|pid| (0, format!("telegram started pid={pid}")))
+    }
+
+    #[cfg(feature = "legacy-linux-tools")]
     fn exec_linux(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         args: &[String],
     ) -> Result<(i32, String), String> {
-        let tcp = matches!(args, [flag, app, mode]
-            if flag == "--bundle" && app == "telegram" && mode == "--tcp");
-        let preview = matches!(args, [flag, app] if flag == "--bundle" && app == "telegram");
-        if tcp && (self.background != Some(true) || !crate::abi::linux_window::available()) {
-            return Err(String::from("bg telegram --tcp requires the native boot profile"));
-        }
-        if self.background == Some(true) && (tcp || preview) && crate::abi::linux_window::available() {
-            return crate::abi::linux_window::start(fs, env.login_uid().unwrap_or(1000), None, tcp)
-                .map(|pid| (0, format!("telegram started pid={pid}")));
-        }
         let image = DELIVERY_LOADER.lock().clone()
             .ok_or_else(|| String::from("run: Linux ABI adapter missing from boot media"))?;
         let binary = orbita_process::OrbExec::parse_version(&image)
@@ -352,7 +360,7 @@ impl KernelShellHost<'_> {
     /// Launch through the existing native loader, requiring ring 3 for disk packages.
     fn launch(
         &mut self, fs: &mut orbita_fs::MemoryVolume, binary: &orbita_process::OrbExec,
-        image: &Arc<Vec<u8>>, manual: bool,
+        _image: &Arc<Vec<u8>>, manual: bool,
         env: &orbita_shell::ShellEnvironment, args: &[String],
     ) -> Result<(i32, String), String> {
         if crate::vm::active() && !crate::paging_setup::app_region_is_user() {
@@ -385,14 +393,18 @@ impl KernelShellHost<'_> {
                 startup.bounding_capabilities = 0;
             }
         }
+        #[cfg(feature = "legacy-linux-tools")]
+        let comparison = stock_loader(binary.name(), _image);
+        #[cfg(not(feature = "legacy-linux-tools"))]
+        let comparison = false;
         if self.background == Some(true) {
-            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, stock_loader(binary.name(), image))
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, comparison)
                 .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
         // The ABI adapter writes a byte stream. Its write boundaries need
         // not correspond to lines and must not introduce extra newlines.
-        let output = if stock_loader(binary.name(), image) {
+        let output = if comparison {
             run.stdout.concat()
         } else {
             run.stdout.join("\n")

@@ -5,7 +5,7 @@
 use super::{
     BASE, END, Error, GATES, LOW, PAGE, Platform, Program, Region, Result, STRIDE, WinCall, pie,
 };
-use alloc::{borrow::Cow, vec::Vec};
+use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 
 /// Orbita console image, version 2, architecture 1 (x86-64).
 pub const MAGIC: [u8; 8] = *b"ORBIMG\x02\x01";
@@ -43,6 +43,46 @@ fn bounds(profile: u32) -> Result<(u64, u64, u64)> {
 /// invoking its entry point. The output has no source file wrapper. Linux
 /// startup data referenced by AT_PHDR stays at its original in-memory offset.
 pub fn import(bytes: &[u8]) -> Result<Vec<u8>> {
+    let output = encode(bytes)?;
+    read(&output)?;
+    Ok(output)
+}
+
+/// A validated console launch. The kernel receives the program and the
+/// exact same ORBIMG version for /proc/self/exe. Neither field is replaceable.
+pub struct ConsoleImage<'a> {
+    version: &'a Arc<Vec<u8>>,
+    program: Program<'a>,
+}
+
+impl<'a> ConsoleImage<'a> {
+    /// Borrow the checked mapping and import plan.
+    pub fn program(&self) -> &Program<'a> {
+        &self.program
+    }
+
+    /// Retain the immutable version for process-local file access.
+    pub fn version(&self) -> Arc<Vec<u8>> {
+        self.version.clone()
+    }
+}
+
+/// Admit an existing ORBIMG by reference or import a source file once.
+/// No user instruction runs before the complete output has been checked.
+/// A failed admission never calls the launcher, even on partial imports.
+pub fn prepare<T>(source: &Arc<Vec<u8>>, run: impl FnOnce(ConsoleImage<'_>) -> T) -> Result<T> {
+    let converted;
+    let version = if source.starts_with(b"ORBIMG") {
+        source
+    } else {
+        converted = Arc::new(encode(source)?);
+        &converted
+    };
+    let program = read(version)?;
+    Ok(run(ConsoleImage { version, program }))
+}
+
+fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.starts_with(b"ORBIMG") {
         return Err(Error::Format);
     }
@@ -109,7 +149,6 @@ pub fn import(bytes: &[u8]) -> Result<Vec<u8>> {
             out.extend_from_slice(&r.data);
         }
     }
-    read(&out)?;
     Ok(out)
 }
 
@@ -209,6 +248,46 @@ mod tests {
     use super::*;
     const LINUX: &[u8] = include_bytes!("../../tests/examples/hello.elf");
     const WIN64: &[u8] = include_bytes!("../../tests/examples/hello.exe");
+
+    #[test]
+    fn kernel_entry_always_borrows_a_matching_checked_orbimg_version() {
+        for input in [LINUX, WIN64] {
+            let source = Arc::new(input.to_vec());
+            let saved = prepare(&source, |image| {
+                let ready = image.version();
+                assert!(ready.starts_with(&MAGIC));
+                assert!(!Arc::ptr_eq(&ready, &source));
+                assert_eq!(image.program().entry(), read(&ready).unwrap().entry());
+                for region in image.program().regions() {
+                    let bytes = region.data.as_ref();
+                    assert!(bytes.is_empty() || ready.as_ptr_range().contains(&bytes.as_ptr()));
+                }
+                ready
+            })
+            .unwrap();
+            assert_eq!(source.as_slice(), input);
+            assert_eq!(saved.as_slice(), import(input).unwrap());
+            prepare(&saved, |image| {
+                assert!(Arc::ptr_eq(&image.version(), &saved));
+            })
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn malformed_sources_do_not_call_the_console_entry_point() {
+        let mut damaged = import(LINUX).unwrap();
+        damaged.push(0);
+        for bytes in [
+            damaged,
+            b"ORBIMG".to_vec(),
+            b"MZ".to_vec(),
+            LINUX[..32].to_vec(),
+        ] {
+            let data = Arc::new(bytes);
+            assert!(prepare(&data, |_| panic!("invalid image reached launch")).is_err());
+        }
+    }
 
     #[test]
     fn native_import_removes_file_wrappers_without_changing_threads_or_code() {

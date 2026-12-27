@@ -12,6 +12,10 @@ ROOT = Path(__file__).resolve().parents[1]
 REACTOR = ROOT / "crates/orbita-js/engine/engine.wasm.zlib"
 DIRECT = b"/pkg/v8-engine.orbimg"
 ARCHIVE = (b"/pkg/v8-engine.orbpkg", b"/pkg/v8.tgz")
+# The loader's *rejection* filter still names /pkg/elf.orbpkg. Check
+# runtime dispatch errors and the old command catalogue instead.
+LEGACY = (b"run: invalid Linux ABI adapter", b"run: unsupported Linux ABI adapter",
+          b"Linux ABI adapter missing from boot media", b"elf [OPTIONS] FILE [ARGS]")
 
 
 def inspect(image, reactor):
@@ -28,13 +32,15 @@ def inspect(image, reactor):
         raise ValueError("expected a kernel without the QuickJS reactor")
     if any(image.find(name) >= 0 for name in ARCHIVE):
         raise ValueError("legacy V8 archive path in the native kernel")
+    if any(image.find(marker) >= 0 for marker in LEGACY):
+        raise ValueError("legacy Linux tools in the native kernel")
 
 
 def verify(path):
     """Inspect an EFI file without copying a large embedded delivery disk."""
     with path.open("rb") as source, mmap.mmap(source.fileno(), 0, access=mmap.ACCESS_READ) as image:
         inspect(image, REACTOR.read_bytes())
-        print(f"V8_NATIVE_EFI_PASS {path.name} {len(image)} bytes, direct image, no QuickJS blob or V8 archive path")
+        print(f"V8_NATIVE_EFI_PASS {path.name} {len(image)} bytes, direct image, no QuickJS blob, V8 archive or Linux adapter markers")
 
 
 if __name__ == "__main__":

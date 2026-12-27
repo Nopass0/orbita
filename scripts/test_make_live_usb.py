@@ -34,6 +34,10 @@ class BuildProfile(unittest.TestCase):
         good = sample_efi() + checker["DIRECT"]
         inspect = checker["inspect"]
         inspect(good, reactor)
+        inspect(good + b"/pkg/elf.orbpkg", reactor)
+        for marker in checker["LEGACY"]:
+            with self.assertRaisesRegex(ValueError, "legacy Linux tools"):
+                inspect(good + marker, reactor)
         for bad in (b"", good[:86], sample_efi(), good + reactor,
                     *(good + path for path in checker["ARCHIVE"])):
             with self.assertRaises(ValueError):

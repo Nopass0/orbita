@@ -1,10 +1,19 @@
 //! Resolve x86-64 console executables without shell re-tokenisation, staging
 //! their bytes in the terminal or looking up another application by name.
 use super::{
-    CommandResult, MemoryVolume, ShellEnvironment, ShellHost, String, Vec, format, run_result,
+    CommandResult, MemoryVolume, ShellEnvironment, ShellHost, String, format, run_result,
 };
 
+#[cfg(feature = "legacy-linux-tools")]
+use super::Vec;
+
 pub(super) fn profile(name: &str) -> bool {
+    if name == "telegram" {
+        return true;
+    }
+    #[cfg(not(feature = "legacy-linux-tools"))]
+    return false;
+    #[cfg(feature = "legacy-linux-tools")]
     matches!(
         name,
         "node"
@@ -22,7 +31,6 @@ pub(super) fn profile(name: &str) -> bool {
             | "python3"
             | "rustc"
             | "cargo"
-            | "telegram"
             | "dash"
             | "gdbus"
             | "servo-media"
@@ -30,8 +38,8 @@ pub(super) fn profile(name: &str) -> bool {
     )
 }
 
-// This is format routing only. The user-mode image loader validates the
-// complete program table and interpreter before executing any instructions.
+// Source-file classification only. The importer validates all program
+// headers and the kernel accepts the resulting ORBIMG console plan.
 fn amd64(file: &[u8]) -> bool {
     file.len() >= 64
         && file.starts_with(b"\x7fELF\x02\x01\x01")
@@ -62,8 +70,9 @@ pub(super) fn path(
         ));
     }
     if !background
-        && let Ok(program) = orbita_compat::native::Program::parse(&data)
-        && let Some(execution) = host.exec_console(env, path, &program, args, &data)
+        && let Ok(Some(execution)) = orbita_compat::native::image::prepare(&data, |image| {
+            host.exec_console(env, path, image, args)
+        })
     {
         return Some(result(false, path, execution));
     }
@@ -79,8 +88,20 @@ pub(super) fn path(
             None,
         ));
     }
-    drop(data);
-    Some(launch(env, fs, host, path, args, background))
+    #[cfg(feature = "legacy-linux-tools")]
+    {
+        drop(data);
+        Some(launch(env, fs, host, path, args, background))
+    }
+    #[cfg(not(feature = "legacy-linux-tools"))]
+    Some(CommandResult::err(
+        if background {
+            "run: console images require a foreground command"
+        } else {
+            "run: unsupported Linux console image or native entry unavailable (see compat inspect)"
+        },
+        None,
+    ))
 }
 
 pub(super) fn launch(
@@ -100,13 +121,21 @@ pub(super) fn launch(
             None,
         );
     }
-    let mut argv = Vec::with_capacity(args.len() + 2);
-    if tcp || (program == "telegram" && args.is_empty() && prepared(fs)) {
-        argv.push(String::from("--bundle"));
+    if program == "telegram" && (tcp || args.is_empty()) && prepared(fs) {
+        if !background {
+            return CommandResult::err("use bg telegram to open the desktop window", None);
+        }
+        return result(true, program, host.start_telegram(env, fs, tcp));
     }
-    argv.push(String::from(program));
-    argv.extend_from_slice(args);
-    result(background, program, host.exec_linux(env, fs, &argv))
+    #[cfg(feature = "legacy-linux-tools")]
+    {
+        let mut argv = Vec::with_capacity(args.len() + 1);
+        argv.push(String::from(program));
+        argv.extend_from_slice(args);
+        result(background, program, host.exec_linux(env, fs, &argv))
+    }
+    #[cfg(not(feature = "legacy-linux-tools"))]
+    CommandResult::err("use bg telegram [--tcp] with the native boot profile", None)
 }
 
 /// Keep process diagnostics out of pipes, substitutions and redirected data.
@@ -142,6 +171,14 @@ pub(super) fn installed(fs: &MemoryVolume, name: &str) -> Option<String> {
             "telegram: Linux x86-64 · /pkg/telegram.ready (offline by default, bg telegram --tcp for public TCP)",
         ));
     }
+    #[cfg(feature = "legacy-linux-tools")]
+    return installed_tool(fs, name);
+    #[cfg(not(feature = "legacy-linux-tools"))]
+    None
+}
+
+#[cfg(feature = "legacy-linux-tools")]
+fn installed_tool(fs: &MemoryVolume, name: &str) -> Option<String> {
     let group = match name {
         "make" | "g++" | "ninja" => "gcc",
         "cargo" => "rustc",

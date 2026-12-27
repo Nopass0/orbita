@@ -40,6 +40,8 @@ python3 scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-nativ
 вариант запуска.
 Для отдельного [сравнительного прогона](elf-runtime.md#быстрый-запуск-telegram-с-подготовленного-носителя)
 с адаптером предназначены `--telegram-ready` и `--telegram-direct`.
+Для сравнения нужно собрать ядро с дополнительным флагом
+`legacy-linux-tools`. Обычное ядро игнорирует пакет старого обработчика.
 
 [Окно запуска](screenshots.md#dec27-telegram-start) показывает прогресс
 проверки файлов и прошедшее время. Оформление можно переопределить

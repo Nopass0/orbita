@@ -123,7 +123,7 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("android install FILE.apk", "Установка APK", "Install APK"),
         ("android open / remove ID", "Открыть или удалить", "Open or remove"),
         ("compat inspect / open FILE", "Проверить или открыть", "Check or open"),
-        ("compat run FILE [ARGS]", "Запуск PE и ELF", "Run PE or ELF"),
+        ("compat run FILE [ARGS]", "Проверить и запустить", "Check and run"),
         ("java FILE.class [ARGS]", "Выполнить класс", "Run class"),
         ("java -jar FILE.jar [ARGS]", "Выполнить JAR", "Run JAR"),
     ]),
@@ -141,28 +141,42 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("toolchains", "Инструменты", "Toolchains"),
         ("cc FILE.c [-o OUT]", "Собрать программу", "Compile a program"),
         ("js [--node-libs] FILE.js", "JavaScript", "JavaScript"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("elf [OPTIONS] FILE [ARGS]", "Загрузчик ELF", "ELF loader"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("node / bun / qjs / tcc", "Среды выполнения", "Runtimes"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("servo / chromium / chrome / zed", "Внешние программы", "External programs"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("gcc / g++ / make / ninja", "Инструменты сборки", "Build tools"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("python3 / rustc / cargo", "После установки", "Requires installation"),
     ]),
     (("Порты", "Ports"), &[
         ("ports list / check / get", "Каталог портов", "Ports catalogue"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("ports runtimes", "Среды выполнения", "Installed runtimes"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("ports install NAME [DIR]", "Установить", "Install"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("ports run NAME [ARGS]", "Запустить", "Run"),
         ("ports source NAME [COMMIT]", "Исходный код", "Source code"),
         ("ports verify NAME", "Проверить", "Verify"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("ports native FILE -o OUT", "Собрать для Orbita", "Build for Orbita"),
         ("ports build / test NAME", "Собрать или проверить", "Build or test"),
     ]),
     (("Программы Linux", "Linux applications"), &[
-        ("./FILE [ARGS]", "Запустить ELF x86-64", "Run x86-64 ELF"),
+        ("./FILE [ARGS]", "Запустить образ x86-64", "Run x86-64 image"),
+        ("compat import FILE OUT", "Импорт в ORBIMG", "Import into ORBIMG"),
         ("bg telegram", "Открыть Telegram", "Open Telegram Desktop"),
+        ("bg telegram --tcp", "С исходящим TCP", "Allow outbound TCP"),
         ("which telegram", "Проверить установку", "Check installation"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("dash / gdbus", "Командные утилиты", "Command-line tools"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("servo-media", "Профиль Servo", "Servo media profile"),
+        #[cfg(feature = "legacy-linux-tools")]
         ("steam-installer", "Профиль установщика", "Installer profile"),
     ]),
     (("Сценарии", "Scripts"), &[

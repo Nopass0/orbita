@@ -248,19 +248,27 @@ pub trait ShellHost {
         None
     }
 
-    /// Execute an explicitly requested foreground program. The plan
-    /// borrows one immutable file version for the duration of this call.
+    /// Execute a checked foreground ORBIMG. Even when the original file
+    /// was a Linux or Windows binary, the version and mapping here refer
+    /// to the same immutable Orbita image.
     /// Only hosts without a direct process facility should return None.
     fn exec_console(
         &mut self, _env: &ShellEnvironment, _path: &str,
-        _program: &orbita_compat::native::Program<'_>, _args: &[String],
-        _image: &alloc::sync::Arc<Vec<u8>>,
+        _image: orbita_compat::native::image::ConsoleImage<'_>, _args: &[String],
     ) -> Option<Result<(i32, String), String>> {
         None
     }
 
-    /// Enter the system-provided x86-64 ABI handler. A downloaded image
-    /// must never choose the handler or replace it via a package alias.
+    /// Open the pinned Telegram desktop as a background job. A TCP
+    /// grant never becomes part of an argument vector.
+    fn start_telegram(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _tcp: bool)
+        -> Result<(i32, String), String>
+    {
+        Err("Telegram desktop profile unavailable".into())
+    }
+
+    /// Developer comparison only. Normal kernels do not have this hook.
+    #[cfg(feature = "legacy-linux-tools")]
     fn exec_linux(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _args: &[String])
         -> Result<(i32, String), String>
     {
@@ -559,6 +567,7 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
             "run" => command_run(env, fs, host, &args, false),
+            #[cfg(feature = "legacy-linux-tools")]
             "elf" => {
                 let mut launch = Vec::from([String::from("elf")]);
                 launch.extend(args.iter().cloned());
@@ -570,6 +579,7 @@ impl ShellRuntime {
                 literal.extend(args);
                 command_run(env, fs, host, &literal, false)
             }
+            #[cfg(feature = "legacy-linux-tools")]
             "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes" | "native"))
                 || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && matches!(project.as_str(), "tcc" | "node" | "zed" | "bun" | "servo")) => {
                 let mut launch = Vec::with_capacity(args.len());
@@ -1300,7 +1310,11 @@ fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
             if let Some(location) = transport::installed(fs, arg) {
                 out.push(location);
             } else {
-                out.push(format!("{arg}: not installed (ports install {arg})"));
+                if arg == "telegram" {
+                    out.push(String::from("telegram: not installed (missing native boot profile)"));
+                } else {
+                    out.push(format!("{arg}: not installed (ports install {arg})"));
+                }
                 missing = true;
             }
             continue;
@@ -1347,8 +1361,47 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "help", "table", "clear", "pwd", "cd", "ls", "lsroot", "cat", "touch", "mkdir", "write", "append",
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
-        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "elf", "node", "bun", "tcc", "qjs", "chromium", "chrome", "servo", "zed", "gcc", "g++", "make", "ninja", "python3", "rustc", "cargo",
-        "telegram", "dash", "gdbus", "servo-media", "steam-installer",
+        "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "telegram",
+        #[cfg(feature = "legacy-linux-tools")]
+        "elf",
+        #[cfg(feature = "legacy-linux-tools")]
+        "node",
+        #[cfg(feature = "legacy-linux-tools")]
+        "bun",
+        #[cfg(feature = "legacy-linux-tools")]
+        "tcc",
+        #[cfg(feature = "legacy-linux-tools")]
+        "qjs",
+        #[cfg(feature = "legacy-linux-tools")]
+        "chromium",
+        #[cfg(feature = "legacy-linux-tools")]
+        "chrome",
+        #[cfg(feature = "legacy-linux-tools")]
+        "servo",
+        #[cfg(feature = "legacy-linux-tools")]
+        "zed",
+        #[cfg(feature = "legacy-linux-tools")]
+        "gcc",
+        #[cfg(feature = "legacy-linux-tools")]
+        "g++",
+        #[cfg(feature = "legacy-linux-tools")]
+        "make",
+        #[cfg(feature = "legacy-linux-tools")]
+        "ninja",
+        #[cfg(feature = "legacy-linux-tools")]
+        "python3",
+        #[cfg(feature = "legacy-linux-tools")]
+        "rustc",
+        #[cfg(feature = "legacy-linux-tools")]
+        "cargo",
+        #[cfg(feature = "legacy-linux-tools")]
+        "dash",
+        #[cfg(feature = "legacy-linux-tools")]
+        "gdbus",
+        #[cfg(feature = "legacy-linux-tools")]
+        "servo-media",
+        #[cfg(feature = "legacy-linux-tools")]
+        "steam-installer",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
         "bash",
     ]
@@ -2272,17 +2325,25 @@ mod file_command_tests {
         }
         fn exec_console(
             &mut self, _: &ShellEnvironment, path: &str,
-            program: &orbita_compat::native::Program<'_>, args: &[String],
-            image: &alloc::sync::Arc<Vec<u8>>,
+            image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
         ) -> Option<Result<(i32, String), String>> {
             if !self.console { return None; }
-            let admitted = orbita_compat::native::Program::parse(image).unwrap();
+            let program = image.program();
+            let version = image.version();
+            let admitted = orbita_compat::native::image::read(&version).unwrap();
             assert_eq!(admitted.entry(), program.entry());
             assert!(!self.background);
             if self.fail { return Some(Err("run: private memory unavailable".into())); }
             let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };
             Some(Ok((status, format!("{path}|{}", args.join("|")))))
         }
+        fn start_telegram(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, tcp: bool)
+            -> Result<(i32, String), String>
+        {
+            assert!(self.background);
+            Ok((0, format!("pinned|telegram|tcp={tcp}")))
+        }
+        #[cfg(feature = "legacy-linux-tools")]
         fn exec_linux(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, args: &[String])
             -> Result<(i32, String), String>
         {
@@ -2557,6 +2618,14 @@ mod file_command_tests {
             assert_eq!(status, code, "{command}: {out}");
             assert_eq!(out.trim_end(), output);
         }
+        for (src, dst, status) in [("/work/tool", "cached", 23), ("/work/alias", "win", 27)] {
+            let input = fs.file_version(src).unwrap();
+            let image = orbita_compat::native::image::import(&input).unwrap();
+            fs.create_file_path(&format!("/work/{dst}"), &image).unwrap();
+            let (code, out) = run_with_host(&mut fs, &mut host, &format!("./{dst} ok"));
+            assert_eq!(code, status, "{out}");
+            assert!(alloc::sync::Arc::ptr_eq(&input, &fs.file_version(src).unwrap()));
+        }
         let (status, _) = run_with_host(&mut fs, &mut host, "./tool 'a b' > capture");
         assert_eq!(status, 23);
         assert_eq!(fs.read_file_path("/work/capture").unwrap(), b"/work/tool|a b");
@@ -2572,9 +2641,47 @@ mod file_command_tests {
         // The direct call failed after admission. The secondary host would
         // succeed if the shell retried, which must never happen.
         host.console = false;
-        assert_eq!(run_with_host(&mut fs, &mut host, "./tool").0, 0);
+        let reply = run_with_host(&mut fs, &mut host, "./tool");
+        assert_eq!(reply.0 == 0, cfg!(feature = "legacy-linux-tools"));
     }
 
+    #[test]
+    fn prepared_desktop_never_forwards_a_network_grant_as_an_argument() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        assert_ne!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").0, 0);
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
+            "pinned|telegram|tcp=true");
+        for bad in ["telegram --tcp", "bg telegram -quit --tcp", "bg telegram --tcp arg"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, bad).0, 0, "{bad}");
+        }
+        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "pinned|telegram|tcp=false");
+        assert!(run_with_host(&mut fs, &mut host, "which telegram").1.contains("offline"));
+    }
+
+    #[cfg(not(feature = "legacy-linux-tools"))]
+    #[test]
+    fn old_delivery_media_cannot_enable_implicit_execution() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/elf.orbpkg", b"comparison").unwrap();
+        fs.create_file_path("/work/missing", b"\x7fELF").unwrap();
+        let image = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+        fs.create_file_path("/work/tool", image).unwrap();
+        for bad in ["./tool", "bg ./tool", "./missing", "bg telegram", "elf ./tool", "which bun"] {
+            let (code, output) = run_with_host(&mut fs, &mut host, bad);
+            assert_ne!(code, 0, "{bad}: {output}");
+        }
+        for name in ["elf", "node", "bun", "gdbus", "chrome", "steam-installer"] {
+            assert!(!builtin_command_names().contains(&name));
+            assert!(!transport::profile(name));
+        }
+    }
+
+    #[cfg(feature = "legacy-linux-tools")]
     #[test]
     fn route_port_and_explicit_elfs_without_the_elf_app_or_shell_evaluation() {
         let mut fs = volume();
@@ -2598,15 +2705,6 @@ mod file_command_tests {
         assert!(run_with_host(&mut fs, &mut host, "./not-a-script").1.contains("unsupported ELF"));
         assert!(run_with_host(&mut fs, &mut host, "which bun").1.contains("not installed"));
         assert_ne!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").0, 0);
-        fs.create_dir_all("/pkg").unwrap();
-        fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
-        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
-            "--bundle|telegram|--tcp");
-        for bad in ["telegram --tcp", "bg telegram -quit --tcp", "bg telegram --tcp arg"] {
-            assert_ne!(run_with_host(&mut fs, &mut host, bad).0, 0, "{bad}");
-        }
-        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "--bundle|telegram");
-        assert!(run_with_host(&mut fs, &mut host, "which telegram").1.contains("offline"));
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram -quit").1, "telegram|-quit");
         assert_eq!(run_with_host(&mut fs, &mut host, "bun --version > version").0, 0);
         assert_eq!(fs.read_file_path("/work/version").unwrap(), b"bun|--version");
@@ -2625,10 +2723,11 @@ mod file_command_tests {
         fs.create_dir_all("/pkg").unwrap();
         fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
-            "--bundle|telegram|--tcp");
+            "pinned|telegram|tcp=true");
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "manual");
     }
 
+    #[cfg(feature = "legacy-linux-tools")]
     #[test]
     fn native_runtime_aliases_preserve_argument_boundaries() {
         let mut fs = volume();

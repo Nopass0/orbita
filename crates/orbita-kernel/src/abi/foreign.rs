@@ -564,12 +564,19 @@ fn install(
 }
 
 pub(crate) fn launch(
-    program: &Program<'_>,
+    image: native::image::ConsoleImage<'_>,
     startup: Startup,
-    image: Arc<Vec<u8>>,
     home: &str,
 ) -> Result<(i32, String), String> {
-    let (status, console) = execute(program, startup, Some(image), home, None, None)?
+    let version = image.version();
+    if cfg!(feature = "test-kit") {
+        orbita_platform::log_line_fmt(format_args!(
+            "native: ORBIMG console bytes={} regions={}",
+            version.len(),
+            image.program().regions().len()
+        ));
+    }
+    let (status, console) = execute(image.program(), startup, Some(version), home, None, None)?
         .ok_or("run: unexpected window interaction")?;
     let (stdout, stderr) = console.into_streams();
     if !stderr.is_empty() {

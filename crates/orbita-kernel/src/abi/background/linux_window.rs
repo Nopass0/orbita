@@ -35,6 +35,7 @@ fn port<T>(f: impl FnOnce(&mut Bridge) -> T) -> Option<T> {
 pub(crate) fn pin(fs: &MemoryVolume, heap_bytes: usize) {
     // The historical comparison medium explicitly selects the SDK
     // launcher. Never let a comparison accidentally measure this path.
+    #[cfg(feature = "legacy-linux-tools")]
     if fs.metadata_literal_file("/pkg/elf.orbpkg").is_ok() {
         return;
     }
@@ -76,6 +77,7 @@ pub(crate) fn pin(fs: &MemoryVolume, heap_bytes: usize) {
     }
 }
 
+#[cfg(feature = "legacy-linux-tools")]
 pub(crate) fn available() -> bool {
     DELIVERY.lock().is_some()
 }

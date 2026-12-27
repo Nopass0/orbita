@@ -47,6 +47,7 @@ jobs:
           python3 scripts/test_web_v8.py
       - name: Check Linux ABI and its optional desktop client
         run: |
+          cargo test --locked -p orbita-shell --features legacy-linux-tools
           cargo test --locked -p orbita-linux-abi --features desktop-profile,desktop-network
           cargo test --locked -p orbita-linux-abi --features v8-worker
           cargo test --locked --manifest-path apps/elf/Cargo.toml --features v8-worker
