@@ -368,6 +368,8 @@ pub struct Window {
     pub maximized: bool,
     /// Свёрнуто в док.
     pub minimized: bool,
+    // Set only by the explicit dock launch, cleared on the first reveal.
+    prepared: bool,
     /// Окно закрывается (идёт анимация, затем удаление).
     pub closing: bool,
     dock_source: Option<dock::Source>,
@@ -378,6 +380,11 @@ pub struct Window {
 }
 
 impl Window {
+    /// A process started in the dock that has not yet been shown by the user.
+    pub fn prepared_in_dock(&self) -> bool {
+        self.prepared && self.minimized && !self.closing
+    }
+
     // The SDK layout and the first actual frame determine the aspect
     // ratio. Keep the title position, stay within the original cascade
     // slot and yield permanently to manual resizing.
@@ -691,6 +698,10 @@ impl Desktop {
     /// Pick the slot when the process first supplies its validated view.
     /// The first image can then shrink it to fit its aspect ratio once.
     pub fn open_native_view(&mut self, package: &str, interactive_frame: bool) -> u64 {
+        self.native_window(package, interactive_frame, false)
+    }
+
+    fn native_window(&mut self, package: &str, interactive_frame: bool, in_dock: bool) -> u64 {
         let kind = match package {
             "images" => AppKind::Images,
             "video" => AppKind::Video,
@@ -707,7 +718,7 @@ impl Desktop {
             (_, true) => (740., 600.),
             _ => kind.default_size(),
         };
-        let id = self.attach_sized(kind, app, None, size);
+        let id = self.attach_sized(kind, app, None, size, in_dock);
         self.windows.last_mut().unwrap().package = Some(package.into());
         id
     }
@@ -731,10 +742,10 @@ impl Desktop {
 
     /// Open an installed, registered surface with a literal path. Reserve the
     /// window before its process publishes a view so close works during startup.
-    fn open_surface(&mut self, package: &'static str, path: Option<&str>) -> u64 {
+    fn open_surface(&mut self, package: &'static str, path: Option<&str>, in_dock: bool) -> u64 {
         match self.sys.start_window(package, path, self.next_id) {
             Some(Ok(pid)) => {
-                let id = self.open_native_view(package, true);
+                let id = self.native_window(package, true, in_dock);
                 self.windows.last_mut().unwrap().owner = Some(pid);
                 id
             }
@@ -750,20 +761,38 @@ impl Desktop {
 
     // A user-installed package can reuse the same name. Only a PID supplied
     // by the registration may select a running process and unminimize it.
-    fn open_registered(&mut self, name: &'static str, status: crate::system::DesktopProgram) -> u64 {
+    fn open_registered(&mut self, name: &'static str, status: crate::system::DesktopProgram, in_dock: bool) -> u64 {
         use crate::system::DesktopProgram;
         match status {
             DesktopProgram::Missing => 0,
-            DesktopProgram::Ready => self.open_surface(name, None),
+            DesktopProgram::Ready => self.open_surface(name, None, in_dock),
             DesktopProgram::Running(pid) => {
                 let Some(id) = self.windows.iter()
                     .find(|w| !w.closing && w.owner == Some(pid))
                     .map(|w| w.id) else { return 0 };
-                self.set_minimized(id, false);
-                self.focus(id);
+                if !in_dock { self.set_minimized(id, false); }
                 id
             }
         }
+    }
+
+    // Only the three application shortcuts can be prepared. Do not select
+    // windows by their captions or reuse a user's minimized document.
+    fn open_shortcut(&mut self, name: &str, in_dock: bool) -> u64 {
+        let package = match name {
+            "telegram" => return self.open_registered("telegram", self.sys.desktop_program("telegram"), in_dock),
+            "office" => "office",
+            "paint" => "paint",
+            _ => return 0,
+        };
+        if let Some(id) = self.windows.iter()
+            .find(|w| w.prepared_in_dock() && w.owner.is_some() && w.package.as_deref() == Some(package))
+            .map(|w| w.id)
+        {
+            if !in_dock { self.set_minimized(id, false); }
+            return id;
+        }
+        self.open_surface(package, None, in_dock)
     }
 
     /// Открывает приложение. Файлы редактора используют новое или существующее окно.
@@ -772,16 +801,11 @@ impl Desktop {
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
         if kind == AppKind::Native && let Some(arg) = arg {
-            if arg == "office" { return self.open_surface("office", None); }
-            if arg == "paint" { return self.open_surface("paint", None); }
-            if arg == "telegram" {
-                return self.open_registered("telegram", self.sys.desktop_program("telegram"));
-            }
             if arg.starts_with('/') && arg.len() <= 1024 && !arg.chars().any(char::is_control)
                 && let Some(package) = AppKind::editing_package(arg) {
-                return self.open_surface(package, Some(arg));
+                return self.open_surface(package, Some(arg), false);
             }
-            return 0;
+            return self.open_shortcut(arg, false);
         }
         if self.ui.touch && kind == AppKind::Terminal && !self.ui.developer.enabled {
             return self.open(AppKind::Settings, Some("developer"));
@@ -860,10 +884,10 @@ impl Desktop {
         let size = if matches!(&app, App::Browser(browser) if browser.is_workspace()) {
             (1160., 760.)
         } else { kind.default_size() };
-        self.attach_sized(kind, app, owner, size)
+        self.attach_sized(kind, app, owner, size, false)
     }
 
-    fn attach_sized(&mut self, kind: AppKind, app: App, owner: Option<u32>, (w, h): (f32, f32)) -> u64 {
+    fn attach_sized(&mut self, kind: AppKind, app: App, owner: Option<u32>, (w, h): (f32, f32), in_dock: bool) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         let screen = if self.ui.screen().w > 0.0 { self.ui.primary_screen() } else { Rect::new(0.0, 0.0, 1280.0, 800.0) };
@@ -891,16 +915,18 @@ impl Desktop {
             design_watch: resources::panel(kind),
             rect: Rect::new(x, y, w, h),
             maximized: false,
-            minimized: false,
+            minimized: in_dock,
+            prepared: in_dock,
             closing: false,
             dock_source: None,
             client: client_window::Client::default(),
             drag_prev: Vec2::ZERO,
             resize_prev: Vec2::ZERO,
         });
-        let now = self.ui.now;
-        self.ui.anims.start(win_key(id, 1), 0.0, 1.0, self.design.window_open, Ease::Out, now);
-        self.focus(id);
+        if !in_dock {
+            self.ui.anims.start(win_key(id, 1), 0.0, 1.0, self.design.window_open, Ease::Out, self.ui.now);
+            self.focus(id);
+        }
         if owner.is_none() && kind == AppKind::Terminal {
             self.sys.terminal_window(id, true);
         }
@@ -999,6 +1025,7 @@ impl Desktop {
         let now = self.ui.now;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == id) {
             w.minimized = min;
+            if !min { w.prepared = false; }
             let audible = !w.closing && (matches!(&w.app, App::Video(video) if video.standalone())
                 || matches!(&w.app, App::Browser(b) if b.picture_pinned(win_key(id,0))));
             if let App::Video(video) = &mut w.app {

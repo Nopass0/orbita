@@ -248,6 +248,24 @@ linux: Wayland view presented 720x500 elapsed_ms=432
             with self.assertRaises(ValueError):
                 same(invalid)
 
+    def test_prepared_window_requires_client_then_park_and_a_single_activation(self):
+        check = runpy.run_path(str(ROOT / "elf_telegram.py"))["prepared_window"]
+        log = """desktop: load telegram pid=14 mapping+image=3ms
+desktop: native window opened telegram pid=14 mount_ms=22
+linux: Telegram mapped private root sdk=0 network=offline
+"""
+        first = "linux: Wayland view presented 720x504 elapsed_ms=432\n"
+        dock = "linux: Telegram prepared in dock\n"
+        opened = "linux: Telegram left standby\n"
+        self.assertEqual(check(log + first + dock, False), 14)
+        self.assertEqual(check(log + first + dock + opened, True), 14)
+        for out, shown in [(first + dock + opened, False), (first + dock, True),
+                           (dock + first, False), (first + opened + dock, True),
+                           (first + dock + opened * 2, True), (first + dock * 2, False),
+                           (first + dock + log + opened, True)]:
+            with self.assertRaises(ValueError):
+                check(log + out, shown)
+
     def test_visual_clock_samples_the_screen_before_recognition(self):
         from unittest.mock import patch
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))

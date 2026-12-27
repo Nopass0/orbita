@@ -253,7 +253,11 @@ Linux x86_64-musl запустился без пакета `elf`. После [и
 клиент Linux в автономном режиме. Вход в аккаунт и получение сообщений
 ещё не проверены.
 
-[![Telegram в поиске приложений](docs/media/orbita-dec27-telegram-menu.webp)](docs/screenshots.md#dec27-telegram-menu)
+В поиске **Ctrl+Enter** запускает Telegram свёрнутым.
+[При последующем открытии](docs/linux-desktop.md#подготовка-в-доке)
+оболочка показывает окно того же процесса.
+
+[![Запуск Telegram в доке из поиска](docs/media/orbita-dec27-dock-launcher.webp)](docs/screenshots.md#dec27-start-in-dock)
 
 [Доставка уведомления через D-Bus](docs/screenshots.md#dec26-linux-notify)
 проверена отдельно с GDBus.

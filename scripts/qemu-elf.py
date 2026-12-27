@@ -389,6 +389,9 @@ def boot(args):
     if restore and not (native and launcher and settings and not record):
         raise ValueError("--telegram-restore needs --telegram-native --telegram-launcher "
                          "--telegram-settings without --record-click")
+    in_dock = getattr(args, "telegram_in_dock", False)
+    if in_dock and (not restore or repeat):
+        raise ValueError("--telegram-in-dock requires --telegram-restore without --telegram-relaunch")
     if record and args.suite != "telegram-desktop":
         raise ValueError("--record-click requires telegram-desktop")
     if record and not shutil.which("ffmpeg"):
@@ -445,7 +448,7 @@ def boot(args):
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
                                              native=native, launcher=launcher, tcp=tcp, keyboard=keyboard,
-                                             restore=restore)
+                                             restore=restore, in_dock=in_dock)
                     if repeat:
                         # Keep QEMU and all disks alive. Only events after the
                         # first teardown can count for the second process.
@@ -508,6 +511,8 @@ def boot(args):
             report["telegram_launcher"] = "launcher.ppm"
         if restore:
             report["telegram_dock_restore"] = ["first-visible.ppm", "minimized.ppm", "restored.ppm"]
+        if in_dock:
+            report["telegram_in_dock"] = ["prepared.ppm", "activate.ppm", "first-visible.ppm"]
         if repeat:
             report["relaunch"] = pair
     else:
@@ -543,6 +548,8 @@ def main():
                         help="also open Settings after the offline welcome and close the Orbita window")
     parser.add_argument("--telegram-restore", action="store_true",
                         help="minimize and visually verify the same offline client via its dock icon")
+    parser.add_argument("--telegram-in-dock", action="store_true",
+                        help="Ctrl+Enter starts offline in the dock, Enter reveals the same client")
     parser.add_argument("--telegram-relaunch", action="store_true",
                         help="close and relaunch via the menu without rebooting, compare guest timings")
     parser.add_argument("--telegram-keyboard", action="store_true",

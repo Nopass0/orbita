@@ -333,6 +333,19 @@ def same_window(log):
     return int(started[0])
 
 
+def prepared_window(log, revealed):
+    """The first real client surface must precede parking and user activation."""
+    pid = same_window(log)
+    frames = "linux: Wayland view presented "
+    parked = "linux: Telegram prepared in dock"
+    resumed = "linux: Telegram left standby"
+    if (log.count(parked) != 1 or log.index(parked) < log.index(frames)
+            or log.count(resumed) != int(revealed)
+            or revealed and log.index(resumed) < log.index(parked)):
+        raise ValueError("unexpected Telegram standby sequence")
+    return pid
+
+
 def restored_button(before, current):
     """Allow a late Wayland configure, never a partial dock transition."""
     if current is None:
@@ -598,7 +611,7 @@ def relaunch_measurements(initial, again, *, keyboard=False):
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
-            native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False):
+            native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False, in_dock=False):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -611,6 +624,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     if restore and not (profile == "telegram" and native and launcher and settings
                         and not tcp and not record):
         raise ValueError("dock proof needs an offline native launcher and Settings test")
+    if in_dock and (not restore or offset):
+        raise ValueError("dock startup needs a single offline restore test")
     launch_command = desktop_command(profile, stats, direct, tcp)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
@@ -669,16 +684,22 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         # its hover before the second window is placed in the same slot.
         move(qmp, 1440, 833)
     gui["wait_for_gui_cycles"](serial, 2)
-    if launcher:
-        if not native:
-            raise ValueError("unregistered desktop launcher")
+    def search(name):
         key("meta_l")
         gui["wait_for_gui_cycles"](serial, 2)
         gui["type_console_text"]("telegram", key)
         gui["wait_for_gui_cycles"](serial, 2)
-        capture("launcher")
-        launch = time.monotonic_ns()
-        key("ret")
+        capture(name)
+        return time.monotonic_ns()
+
+    if launcher:
+        if not native:
+            raise ValueError("unregistered desktop launcher")
+        launch = search("launcher")
+        if in_dock:
+            key("ctrl", "ret")
+        else:
+            key("ret")
     else:
         key("ctrl", "alt", "t")
         helper["wait_for"](serial, 90, lambda log: any(marker in log for marker in
@@ -741,9 +762,26 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             previous = (candidate, buttons)
         raise ValueError("no stable Start Messaging button and title controls")
 
+    if in_dock:
+        log = wait("linux: Telegram prepared in dock", 60)
+        note("launch_to_standby", launch)
+        pid = prepared_window(log, False)
+        gui["wait_for_gui_cycles"](serial, 2)
+        hidden = capture("prepared")
+        if welcome_button(hidden) or client_buttons(hidden):
+            raise ValueError("client leaked onto desktop during dock startup")
+        activate = search("activate")
+        key("ret")
     if restore:
         _, observed = first_picture(capture, "first-visible", welcome_button, min(until, time.monotonic() + 90))
-        note("launch_to_visible", launch, observed)
+        if in_dock:
+            note("activate_to_visible", activate, observed)
+            log = wait("linux: Telegram left standby", 60)
+            if prepared_window(log, True) != pid:
+                raise ValueError("new process after activating Telegram")
+            print(f"TELEGRAM_PREPARED_PASS pid={pid} hidden client revealed", flush=True)
+        else:
+            note("launch_to_visible", launch, observed)
     before, button, title = settled()
     if restore:
         owner = same_window(log)

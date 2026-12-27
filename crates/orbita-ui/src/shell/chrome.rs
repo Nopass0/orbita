@@ -1148,6 +1148,7 @@ pub fn launcher(d: &mut Desktop) {
     let gy = head.bottom()+8.;
     let viewport = Rect::new(panel.x+8., gy, panel.w-16., (panel.bottom()-gy-16.).max(1.));
     let mut launched = None;
+    let dock_mods = |m: crate::input::Modifiers| m.ctrl && !m.alt && !m.shift && !m.logo;
     let mut entries = [0usize; super::android_menu::CAPACITY];
     let mut shown = 0;
     if workspace {
@@ -1196,7 +1197,8 @@ pub fn launcher(d: &mut Desktop) {
             l.scroll = l.scroll.min(top).max(top+cell_h-viewport.h);
         }
         if resp.clicked {
-            launched = Some(entries[l.selected]);
+            let dock = d.ui.input.pressed_with(Key::Enter, dock_mods);
+            launched = Some((entries[l.selected], dock));
         }
     }
     let offset = d.ui.scroll(id("launcher-scroll"), viewport, shown.div_ceil(cols) as f32 * cell_h, &mut l.scroll);
@@ -1251,10 +1253,13 @@ pub fn launcher(d: &mut Desktop) {
         d.ui.p.text_in(lr,&text::LABEL_MD,&label,t.ink,if list {0.} else {0.5});
         d.ui.p.pop_transform();
         if r.clicked {
-            launched = Some(i);
+            launched = Some((i, dock_mods(d.ui.input.mods)));
         }
-        if r.hovered {
-            d.ui.cursor = CursorKind::Hand;
+        if r.hovered { d.ui.cursor = CursorKind::Hand; }
+        if d.launcher.open && (r.hovered || (selected && !d.launcher.query.is_empty()))
+            && matches!(program, Some("telegram" | "office" | "paint"))
+        {
+            d.ui.show_tooltip(language.text("Ctrl+Enter  ·  Запустить в доке", "Ctrl+Enter  ·  Start in dock"), cell);
         }
     }
     d.ui.p.pop_opacity();
@@ -1270,7 +1275,7 @@ pub fn launcher(d: &mut Desktop) {
     if bg.clicked && !panel.contains(d.ui.mouse) {
         d.launcher.open = false;
     }
-    if let Some(item) = launched.filter(|_| d.launcher.open) {
+    if let Some((item, dock)) = launched.filter(|_| d.launcher.open) {
         d.launcher.open = false;
         d.ui.focus = None;
         let (kind,arg) = if workspace {
@@ -1282,6 +1287,12 @@ pub fn launcher(d: &mut Desktop) {
             d.open_android_review(item);
             return;
         };
+        if dock && kind == AppKind::Native
+            && let Some(name @ ("telegram" | "office" | "paint")) = arg
+        {
+            d.open_shortcut(name, true);
+            return;
+        }
         let package = match (kind,arg) {
             (AppKind::About,None) => Some("about"),
             (AppKind::Monitor,None) => Some("monitor"),
@@ -1619,14 +1630,62 @@ mod action_tests {
         d.windows.last_mut().unwrap().owner = Some(82);
         let count = d.windows.len();
         assert_eq!(d.open(AppKind::Native, Some("telegram")), 0);
-        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(88)), 0);
+        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(88), false), 0);
         assert_eq!(d.windows.last().unwrap().id, other);
-        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(81)), id);
+        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(81), false), id);
         assert_eq!(d.windows.last().unwrap().id, id);
         assert!(!d.windows.last().unwrap().minimized);
         assert_eq!(d.windows.len(), count);
         d.windows.last_mut().unwrap().closing = true;
-        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(81)), 0);
+        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(81), false), 0);
+    }
+
+    #[test]
+    fn dock_launch_keeps_focus_and_only_first_reveal_reuses_a_blank_document() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        let f = FrameInput { width: 1280, height: 900, scale: 1., ..Default::default() };
+        d.frame_without_cursor(&f);
+        let original = d.open(AppKind::Editor, None);
+        let doc = d.native_window("office", true, true);
+        d.windows.last_mut().unwrap().owner = Some(52);
+        let art = d.native_window("paint", true, true);
+        d.windows.last_mut().unwrap().owner = Some(64);
+        d.frame_without_cursor(&f);
+        assert_eq!(d.focused, Some(original));
+        assert!(d.windows.last().unwrap().prepared_in_dock());
+        assert_eq!(d.open_shortcut("office", true), doc);
+        assert_eq!(d.focused, Some(original));
+        assert_eq!(d.open_shortcut("/home/user/untitled.docx", true), 0);
+        assert_eq!(d.open(AppKind::Native, Some("paint")), art);
+        assert_eq!(d.focused, Some(art));
+        assert!(!d.windows.last().unwrap().prepared_in_dock());
+        d.set_minimized(art, true);
+        // DemoSystem has no process service for a second launch.
+        assert_eq!(d.open(AppKind::Native, Some("paint")), 0);
+        assert_eq!(d.open(AppKind::Native, Some("office")), doc);
+        assert_eq!(d.focused, Some(doc));
+        assert!(!d.windows.last().unwrap().minimized);
+    }
+
+    #[test]
+    fn preparing_a_registered_window_twice_does_not_reveal_it_or_restart_it() {
+        use crate::system::DesktopProgram::Running;
+        let mut d = Desktop::new(DemoSystem::boxed());
+        let f = FrameInput { width: 1024, height: 768, scale: 1., ..Default::default() };
+        d.frame_without_cursor(&f);
+        let original = d.open(AppKind::Editor, None);
+        let id = d.native_window("telegram", true, true);
+        d.windows.last_mut().unwrap().owner = Some(61);
+        assert_eq!(d.open_registered("telegram", Running(61), true), id);
+        assert_eq!(d.focused, Some(original));
+        assert!(d.windows.last().unwrap().prepared_in_dock());
+        let count = d.windows.len();
+        assert_eq!(d.open_registered("telegram", Running(61), false), id);
+        assert_eq!(d.windows.len(), count);
+        assert_eq!(d.focused, Some(id));
+        assert!(!d.windows.last().unwrap().prepared_in_dock());
+        assert_eq!(d.open_registered("telegram", Running(61), true), id);
+        assert!(!d.windows.last().unwrap().minimized);
     }
 
     #[test]

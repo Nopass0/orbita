@@ -1000,6 +1000,7 @@ pub(crate) fn sync_windows(
             .iter_mut()
             .find(|w| w.id == id && !w.closing)
         else {
+            if let Some(linux) = job.linux.as_mut() { linux.dock(false); }
             b.inbox.poll(false, || None);
             continue;
         };
@@ -1039,6 +1040,9 @@ pub(crate) fn sync_windows(
             b.inbox.poll(false, || None);
             continue;
         };
+        if let Some(linux) = job.linux.as_mut() {
+            linux.dock(window.prepared_in_dock());
+        }
         let App::Native(view) = &mut window.app else {
             continue;
         };

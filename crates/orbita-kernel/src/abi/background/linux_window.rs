@@ -243,6 +243,7 @@ pub(super) struct Session {
     app: Option<Box<Desktop<'static>>>,
     fresh: bool,
     wake: u64,
+    in_dock: bool,
     progress: u8,
     seconds: u64,
     started: u64,
@@ -278,6 +279,7 @@ impl Session {
             app: None,
             fresh: true,
             wake: 0,
+            in_dock: false,
             progress: 0,
             seconds: 0,
             started: monotonic_ms(),
@@ -313,7 +315,18 @@ impl Session {
     }
 
     pub(super) fn ready(&self, now: u64) -> bool {
-        now >= self.wake
+        !self.in_dock && now >= self.wake
+    }
+
+    // Only a new offline Telegram launch can be held at the first buffer.
+    // The bridge still wakes a waiting job on close or pending client input.
+    // Never pause an ordinary minimized window or a network session.
+    pub(super) fn dock(&mut self, prepared: bool) {
+        let hold = prepared && !self.tcp && self.frames > 0 && self.telegram();
+        if self.in_dock == hold { return; }
+        self.in_dock = hold;
+        self.wake = 0;
+        log_line(if hold { "linux: Telegram prepared in dock" } else { "linux: Telegram left standby" });
     }
 
     fn elapsed(&self) -> u64 {

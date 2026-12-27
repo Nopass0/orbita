@@ -218,8 +218,8 @@ fn paste_uses_the_focused_keypress_snapshot_even_when_the_job_is_delayed() {
     assert!(v.take_action().is_none());
     d.ui.end();
 }
-#[test]
 
+#[test]
 fn first_buffer_must_not_undo_the_clients_minimum_before_configure() {
     let (mut d, id) = window();
     d.settings.look.animations = false;
