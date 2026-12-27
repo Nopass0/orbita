@@ -30,18 +30,68 @@ impl Telegram {
         Self::begin(volume, PIN)
     }
 
-    fn begin(volume: Arc<Vec<u8>>, pin: &str) -> Result<Self, &'static str> {
+    fn layout(pin: &str) -> Result<(usize, usize, &str), &'static str> {
         let (size, digest) = pin.trim().split_once(' ').ok_or("invalid profile pin")?;
         let size = size.parse::<usize>().map_err(|_| "invalid profile size")?;
         if !(512..=LIMIT).contains(&size) || !size.is_multiple_of(512) {
             return Err("unsupported profile size");
         }
-        let first = HEADER + 32 * size.div_ceil(BLOCK);
-        if volume.len() != first + size
-            || volume[..8] != *b"ORBRDY01"
-            || volume[8..16] != (size as u64).to_le_bytes()
-            || format!("{:x}", Sha256::digest(&volume[..first])) != digest
-        {
+        Ok((size, HEADER + 32 * size.div_ceil(BLOCK), digest))
+    }
+
+    fn header(table: &[u8], size: usize, digest: &str) -> bool {
+        table.starts_with(b"ORBRDY01")
+            && table.get(8..16) == Some((size as u64).to_le_bytes().as_slice())
+            && format!("{:x}", Sha256::digest(table)) == digest
+    }
+
+    /// Copy the optional file from the boot volume into a single owned
+    /// allocation. The pin determines every length. A short read is fine,
+    /// EOF or trailing bytes are errors. The caller must still check every
+    /// body block with [Self::check_block] before mounting it.
+    pub fn read_boot_volume(
+        read: impl FnMut(&mut [u8]) -> Result<usize, &'static str>,
+    ) -> Result<Arc<Vec<u8>>, &'static str> {
+        Self::read_pinned(PIN, read)
+    }
+
+    fn read_pinned(
+        pin: &str,
+        mut read: impl FnMut(&mut [u8]) -> Result<usize, &'static str>,
+    ) -> Result<Arc<Vec<u8>>, &'static str> {
+        let (size, first, digest) = Self::layout(pin)?;
+        let mut bytes = Vec::new();
+        // Authenticate the small header before reserving the body. The
+        // firmware handle is released before returning to the desktop.
+        for end in [first, first + size] {
+            let mut cursor = bytes.len();
+            bytes
+                .try_reserve_exact(end - cursor)
+                .map_err(|_| "profile memory")?;
+            while cursor < end {
+                let limit = (cursor + (1 << 20)).min(end);
+                bytes.resize(limit, 0);
+                while cursor < limit {
+                    let count = read(&mut bytes[cursor..limit])?;
+                    if count == 0 || count > limit - cursor {
+                        return Err("invalid profile read length");
+                    }
+                    cursor += count;
+                }
+            }
+            if end == first && !Self::header(&bytes, size, digest) {
+                return Err("profile table verification failed");
+            }
+        }
+        if read(&mut [0])? != 0 {
+            return Err("unexpected profile data");
+        }
+        Ok(Arc::new(bytes))
+    }
+
+    fn begin(volume: Arc<Vec<u8>>, pin: &str) -> Result<Self, &'static str> {
+        let (size, first, digest) = Self::layout(pin)?;
+        if volume.len() != first + size || !Self::header(&volume[..first], size, digest) {
             return Err("profile table verification failed");
         }
         Ok(Self {
@@ -170,6 +220,55 @@ mod tests {
         let pin = format!("{} {:x}", data.len(), Sha256::digest(&bytes));
         bytes.extend_from_slice(&data);
         (bytes, pin)
+    }
+
+    fn stream(pin: &str, data: &[u8], max: usize) -> Result<Arc<Vec<u8>>, &'static str> {
+        let mut cursor = 0;
+        Telegram::read_pinned(pin, |out| {
+            let count = out.len().min(max).min(data.len() - cursor);
+            out[..count].copy_from_slice(&data[cursor..cursor + count]);
+            cursor += count;
+            Ok(count)
+        })
+    }
+
+    #[test]
+    fn firmware_short_reads_retain_the_original_pinned_data() {
+        let (bytes, pin) = sample();
+        for max in [7, 255, 512, 1 << 20] {
+            let data = stream(&pin, &bytes, max).unwrap();
+            assert_eq!(data.as_slice(), bytes);
+            let mut profile = Telegram::begin(data, &pin).unwrap();
+            assert!(!profile.complete());
+            assert_eq!(profile.check_block(), Ok(false));
+            assert_eq!(profile.check_block(), Ok(true));
+        }
+    }
+
+    #[test]
+    fn boot_read_rejects_eof_suffix_io_error_and_invalid_counts() {
+        let (mut bytes, pin) = sample();
+        for len in [0, 1, HEADER, HEADER + 63, HEADER + 64, bytes.len() - 1] {
+            assert!(stream(&pin, &bytes[..len], 233).is_err());
+        }
+        bytes.push(0);
+        assert!(stream(&pin, &bytes, 1024).is_err());
+        assert_eq!(Telegram::read_pinned(&pin, |_| Err("IO")), Err("IO"));
+        assert!(Telegram::read_pinned(&pin, |out| Ok(out.len() + 1)).is_err());
+    }
+
+    #[test]
+    fn invalid_boot_table_never_reads_the_large_body() {
+        let (mut bytes, pin) = sample();
+        bytes[16] ^= 1;
+        let mut count = 0;
+        let result = Telegram::read_pinned(&pin, |out| {
+            count += out.len();
+            out.copy_from_slice(&bytes[..out.len()]);
+            Ok(out.len())
+        });
+        assert!(result.is_err());
+        assert_eq!(count, HEADER + 64);
     }
 
     #[test]

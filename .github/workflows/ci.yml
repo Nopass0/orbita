@@ -594,6 +594,7 @@ jobs:
           RUSTFLAGS: -D warnings
         run: |
           python3 -B -m unittest discover -s scripts -p 'test_make_live_usb.py'
+          python3 -B -m unittest discover -s scripts -p 'test_live_telegram.py'
           ORBITA_LIVE_PACKAGES="$PWD/live-input/orbita-pkg.img" cargo kernel --locked --features live-usb
           python3 -B -c "import runpy, pathlib; runpy.run_path('scripts/build-live.py')['publish'](pathlib.Path('target/x86_64-orbita-uefi/release/orbita-kernel.efi'), pathlib.Path('live-output'))"
           (cd live-output && sha256sum -c SHA256SUMS)

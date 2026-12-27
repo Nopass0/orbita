@@ -13,19 +13,27 @@ S = 512
 ESP_START = 2048
 DEFAULT_PROFILE_MIB = 256
 RESERVED = 32
+MIB = 1 << 20
+TELEGRAM_MARKER = b"usb: reading TELEGRAM.ORB from boot volume"
+TELEGRAM_PIN = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles/telegram-desktop.lock"
+MAX_DESKTOP = 385 * MIB
 
 
 class Layout:
     """Prepared FAT32 volume. Larger profiles use larger clusters to keep boot reads bounded."""
 
-    def __init__(self, profile_mib, *, ram_only=False):
+    def __init__(self, profile_mib, *, ram_only=False, desktop_bytes=0):
         if type(profile_mib) is not int or (profile_mib != 0 if ram_only else not 4 <= profile_mib <= 1024):
             raise ValueError("RAM-only requires zero profile MiB" if ram_only else
                              "profile size must be an integer from 4 to 1024 MiB for both banks")
-        self.profile_bytes = profile_mib * 1024 * 1024
-        self.spc = 1 << max(0, (profile_mib - 1).bit_length() - 7)
+        if type(desktop_bytes) is not int or not 0 <= desktop_bytes <= MAX_DESKTOP:
+            raise ValueError("invalid desktop application size")
+        self.profile_bytes = profile_mib * MIB
+        extra_mib = (desktop_bytes + MIB - 1) // MIB
+        total_mib = profile_mib + extra_mib
+        self.spc = 1 << max(0, (total_mib - 1).bit_length() - 7)
         self.cluster_bytes = self.spc * S
-        self.esp_sectors = 131072 + self.profile_bytes // S
+        self.esp_sectors = 131072 + total_mib * (MIB // S)
         self.disk_sectors = ESP_START + self.esp_sectors + 2048
         self.fat_sectors = (self.esp_sectors // self.spc + 127) // 128
         self.data = RESERVED + 2 * self.fat_sectors
@@ -101,14 +109,47 @@ def fat_entry(name, attributes, cluster, size=0):
     return e
 
 
-def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB, *, ram_only=False):
-    """Write GPT/ESP; strict RAM-only mode has no portable profile."""
+def verify_telegram(data):
+    """Match the kernel table pin and verify every block before writing."""
+    size, digest = TELEGRAM_PIN.read_text(encoding="ascii").strip().split()
+    size = int(size)
+    block = 256 << 10
+    first = 48 + 32 * ((size + block - 1) // block)
+    data = memoryview(data)
+    if (not 512 <= size <= 384 * MIB or size % 512
+            or len(data) != first + size or data[:8] != b"ORBRDY01"
+            or data[8:16] != size.to_bytes(8, "little")
+            or hashlib.sha256(data[:first]).hexdigest() != digest):
+        raise ValueError("Telegram file does not match the pinned boot profile")
+    for i, start in enumerate(range(first, len(data), block)):
+        slot = 48 + 32 * i
+        if hashlib.sha256(data[start:start+block]).digest() != data[slot:slot+32]:
+            raise ValueError(f"invalid Telegram block {i}")
+    return digest
+
+
+def read_telegram(path):
+    """Read only a bounded, local file produced by prepare-telegram."""
+    if not path.is_file() or path.stat().st_size > MAX_DESKTOP:
+        raise ValueError("expected a local prepared Telegram profile")
+    with path.open("rb") as source:
+        return source.read(MAX_DESKTOP + 1)
+
+
+def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB, *, ram_only=False, telegram=None):
+    """Write GPT/ESP. The optional application is separate from the writable profile."""
     verify_loader(loader, ram_only=ram_only)
-    volume = Layout(profile_mib, ram_only=ram_only)
+    if (TELEGRAM_MARKER in loader) != (telegram is not None):
+        raise ValueError("live-telegram EFI and TELEGRAM.ORB must be selected together")
+    desktop_id = verify_telegram(telegram) if telegram is not None else None
+    size = len(telegram) if telegram is not None else 0
+    volume = Layout(profile_mib, ram_only=ram_only, desktop_bytes=size)
     readme = RAM_ONLY_README if ram_only else README
     image_hash = hashlib.sha256(loader).hexdigest()
     identity = (f"{image_hash}:ram-only" if ram_only else
                 image_hash if profile_mib == 128 else f"{image_hash}:{profile_mib}")
+    if desktop_id:
+        identity += f":telegram:{desktop_id}"
     disk_uuid = uuid.uuid5(uuid.NAMESPACE_URL, f"orbita-live:{identity}")
     part_uuid = uuid.uuid5(disk_uuid, "efi")
     table = bytearray(128 * 128)
@@ -137,7 +178,8 @@ def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB, *, ram_only=Fal
     boot[510:] = b"\x55\xaa"
     app_clusters = 4 + (len(loader) + volume.cluster_bytes - 1) // volume.cluster_bytes
     profile = app_clusters + 2
-    used = app_clusters + volume.profile_bytes // volume.cluster_bytes
+    desktop = profile + volume.profile_bytes // volume.cluster_bytes
+    used = desktop - 2 + (size + volume.cluster_bytes - 1) // volume.cluster_bytes
     if used > volume.clusters:
         raise ValueError("profile and EFI exceed the ESP")
     info = bytearray(S)
@@ -151,7 +193,7 @@ def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB, *, ram_only=Fal
     for c,val in enumerate([0x0FFFFFF8, EOC, EOC, EOC, EOC, EOC]):
         struct.pack_into("<I", fat, c*4, val)
     for c in range(6, used+2):
-        struct.pack_into("<I", fat, c*4, EOC if c in (profile-1, used+1) else c+1)
+        struct.pack_into("<I", fat, c*4, EOC if c in (profile-1, desktop-1, used+1) else c+1)
     for i in range(2):
         put(ESP_START + RESERVED + i * volume.fat_sectors, fat)
     def cluster(c, data):
@@ -160,6 +202,9 @@ def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB, *, ram_only=Fal
             + fat_entry(b"README  TXT",32,5,len(readme)))
     if not ram_only:
         root += fat_entry(b"ORBITA  DAT",32,profile,volume.profile_bytes)
+    if telegram is not None:
+        root += fat_entry(b"TELEGRAMORB", 0x21, desktop, size)
+        cluster(desktop, telegram)
     cluster(2, root)
     dots3 = fat_entry(b".          ",16,3)+fat_entry(b"..         ",16,0)
     cluster(3, dots3 + fat_entry(b"BOOT       ",16,4))
@@ -176,6 +221,7 @@ def main():
     """Parse paths, validate input, and create only a new regular image."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--efi", type=Path, required=True)
+    parser.add_argument("--telegram-ready", type=Path, help="local ORBIMG volume from prepare-telegram")
     parser.add_argument("--output", type=Path, required=True, help="new .img file; never a device")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--profile-mib", type=int,
@@ -193,10 +239,11 @@ def main():
         parser.error("EFI must be a regular file no larger than 56 MiB")
     loader = args.efi.read_bytes()
     verify_loader(loader, ram_only=args.ram_only)
+    telegram = read_telegram(args.telegram_ready) if args.telegram_ready else None
     with args.output.open("xb") as stream:
         if not stat.S_ISREG(args.output.stat().st_mode):
             raise ValueError("not a regular file")
-        write_image(stream, loader, profile_mib, ram_only=args.ram_only)
+        write_image(stream, loader, profile_mib, ram_only=args.ram_only, telegram=telegram)
     with args.output.open("rb") as stream:
         print(f"{hashlib.file_digest(stream, 'sha256').hexdigest()}  {args.output.name}")
 

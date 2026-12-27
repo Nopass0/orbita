@@ -163,11 +163,16 @@ fn main() -> Status {
             .filter(|d| matches!(d.ty, MemoryType::CONVENTIONAL | MemoryType::BOOT_SERVICES_DATA | MemoryType::BOOT_SERVICES_CODE))
             .fold(0u64, |sum, d| sum.saturating_add(d.page_count))
     });
-    let heap = if LIVE_USB {
-        orbita_mm::try_live_boot_heap(available, reserve_heap)
-    } else {
-        try_desktop_boot_heap(available, reserve_heap)
-    };
+    let large_bundle = cfg!(feature = "live-telegram")
+        || (!LIVE_USB && cfg!(feature = "v8-browser") && !cfg!(feature = "installed"));
+    let heap = large_bundle.then(|| orbita_mm::try_bundle_boot_heap(available, reserve_heap))
+        .flatten().or_else(|| {
+            if LIVE_USB {
+                orbita_mm::try_live_boot_heap(available, reserve_heap)
+            } else {
+                try_desktop_boot_heap(available, reserve_heap)
+            }
+        });
     let (heap_ptr, heap_pages) = heap.unwrap_or_else(|| {
         platform::log_line("Orbita OS: failed to allocate heap pages");
         halt_with_status(Status::OUT_OF_RESOURCES)
@@ -192,6 +197,16 @@ fn main() -> Status {
     drop(gop);
     #[cfg(feature = "live-usb")]
     live::session::identify();
+    #[cfg(feature = "live-telegram")]
+    {
+        // SAFETY: this exclusive LOADER_DATA region is already reserved.
+        // This build initializes the heap only here, before reading the
+        // optional file. Firmware allocations still use boot services.
+        unsafe { ALLOCATOR.init(heap_ptr, heap_pages * PAGE_SIZE) };
+        if framebuffer.is_some() {
+            live::desktop::read(uefi_boot::image_handle(), heap_pages * PAGE_SIZE);
+        }
+    }
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     let xhci_observation = xhci_firmware::probe_qemu_xhci();
 
@@ -218,6 +233,7 @@ fn main() -> Status {
         let _ = boot_info.push_memory_region(region);
     }
 
+    #[cfg(not(feature = "live-telegram"))]
     unsafe {
         ALLOCATOR.init(heap_ptr, heap_pages * PAGE_SIZE);
     }
@@ -781,6 +797,12 @@ fn kernel_main(
                             continue;
                         }
                         let target = alloc::format!("/pkg/{}", entry.name);
+                        if target == orbita_linux_abi::profile::PACKAGE
+                            && crate::ALLOCATOR.stats().free_bytes < (entry.size as usize).saturating_add(100 << 20)
+                        {
+                            platform::log_line("linux: insufficient heap for optional desktop volume");
+                            continue;
+                        }
                         let bytes = match fat.read_file(&target) {
                             Ok(bytes) => bytes,
                             Err(e) => {
@@ -801,6 +823,8 @@ fn kernel_main(
                             Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
                         }
                     }
+                    #[cfg(feature = "live-telegram")]
+                    live::desktop::stage(&mut shell_fs);
                     let source = if LIVE_USB { "embedded live image" }
                         else if cfg!(feature = "installed") { "embedded system image" }
                         else { "esp" };

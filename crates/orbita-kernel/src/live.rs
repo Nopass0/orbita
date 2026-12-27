@@ -2,6 +2,8 @@
 
 #[cfg(feature = "live-usb")]
 pub(crate) mod session;
+#[cfg(feature = "live-telegram")]
+pub(crate) mod desktop;
 
 use orbita_fs::diskfs::SectorDevice;
 

@@ -30,6 +30,25 @@ pub fn try_boot_heap<T>(mut allocate: impl FnMut(usize) -> Option<T>) -> Option<
         .find_map(|pages| allocate(pages).map(|allocation| (allocation, pages)))
 }
 
+/// Try a larger region for a desktop with an optional, large read-only
+/// application volume. Leave 2 GiB for page tables and demand-paged apps.
+/// Callers still use their usual fallback policy on fragmented machines.
+pub fn try_bundle_boot_heap<T>(
+    available_pages: u64,
+    mut allocate: impl FnMut(usize) -> Option<T>,
+) -> Option<(T, usize)> {
+    const PER_MIB: usize = MIB / PAGE_SIZE;
+    for size in [768, 640] {
+        let pages = size * PER_MIB;
+        if available_pages >= (pages + 2048 * PER_MIB) as u64
+            && let Some(allocation) = allocate(pages)
+        {
+            return Some((allocation, pages));
+        }
+    }
+    None
+}
+
 /// Leave at least two GiB of reported RAM for desktop applications before
 /// trying a larger contiguous heap for files, the compositor and drivers.
 /// Low-memory or fragmented machines retain the original boot fallback.
@@ -71,6 +90,32 @@ pub fn try_live_boot_heap<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn large_bundle_keeps_process_frames_and_can_fall_back_to_normal_live() {
+        let pages = MIB / PAGE_SIZE;
+        for (free, expected) in [
+            (0, None),
+            (2687, None),
+            (2688, Some(640)),
+            (2815, Some(640)),
+            (2816, Some(768)),
+        ] {
+            let allocation = try_bundle_boot_heap((free * pages) as u64, Some);
+            assert_eq!(allocation, expected.map(|n| (n * pages, n * pages)));
+        }
+        let mut attempts = [0; 3];
+        let mut cursor = 0;
+        let mut allocate = |n| {
+            attempts[cursor] = n / pages;
+            cursor += 1;
+            (n == 512 * pages).then_some(true)
+        };
+        let result = try_bundle_boot_heap(u64::MAX, &mut allocate)
+            .or_else(|| try_live_boot_heap(u64::MAX, &mut allocate));
+        assert_eq!(result, Some((true, 512 * pages)));
+        assert_eq!(attempts, [768, 640, 512]);
+    }
 
     #[test]
     fn desktop_only_uses_larger_regions_with_a_two_gib_reserve() {

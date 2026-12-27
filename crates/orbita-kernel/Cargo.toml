@@ -35,6 +35,8 @@ native-lifecycle-trace = []
 # Standalone system installed by Orbita Setup, bound to the actual boot ESP.
 installed = []
 live-usb = []
+# Read the pinned optional desktop file from the boot FAT before leaving UEFI.
+live-telegram = ["live-usb"]
 live-usb-ram-only = ["live-usb"]
 # Exercise narrow DMA on wide QEMU xHCI hardware.
 xhci-dma32 = ["live-usb"]
