@@ -1,3 +1,4 @@
+use crate::{Debugger, Point};
 use super::*;
 
 const TIME: u64 = 1_776_888_222_456;

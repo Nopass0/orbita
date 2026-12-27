@@ -216,7 +216,8 @@ impl Realm {
 #[cfg(test)]
 mod tests {
     use super::ImportWork;
-    use crate::{COMPILED_FUEL, MESSAGE_BYTES};
+    use super::super::COMPILED_FUEL;
+    use crate::MESSAGE_BYTES;
 
     #[test]
     fn import_work_counts_distinct_nonempty_sources_and_is_bounded() {

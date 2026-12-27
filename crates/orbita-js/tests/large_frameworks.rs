@@ -1,3 +1,4 @@
+#![cfg(feature = "reactor")]
 //! Optional offline check with public unmodified UMD builds. See
 //! docs/browser-startup.md for pinned versions and the required file names.
 use orbita_js::{Mode, Realm, SEED_BYTES};

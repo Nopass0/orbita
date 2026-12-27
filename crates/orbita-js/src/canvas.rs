@@ -2,23 +2,9 @@
 //! originate in this realm's own heap. There is no API for reading UI,
 //! network or file pixels or for obtaining a reference to another canvas.
 use super::{Caller, Host, Realm};
-use alloc::{string::String, vec::Vec};
+use alloc::vec::Vec;
 
-/// Native colour and PNG conversions. Both receive only the supplied bytes.
-#[derive(Clone, Copy)]
-pub struct CanvasCodec {
-    pub color: fn(&str) -> Option<[u8; 4]>,
-    pub png: fn(u32, u32, &[u8]) -> Option<String>,
-}
-
-/// A complete straight-alpha image for a canvas in the current document.
-pub struct CanvasFrame {
-    pub key: u32,
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
+use crate::{CanvasCodec, CanvasFrame};
 const PIXELS: usize = 65536;
 const UPDATES: usize = 8;
 

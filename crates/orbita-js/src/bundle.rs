@@ -5,10 +5,7 @@ use super::{
     SCRIPT_FUEL, String,
 };
 
-/// Maximum UTF-8 length of one external classic script.
-pub const BUNDLE_BYTES: usize = 4 * 1024 * 1024;
-/// Keep smaller scripts on the existing single-call path.
-pub const BUNDLE_THRESHOLD: usize = 256 * 1024;
+use crate::{BUNDLE_BYTES, BUNDLE_THRESHOLD};
 const COMPILE: i32 = 6;
 pub(super) const EXECUTE: i32 = 7;
 pub(super) const READY: i32 = 2;

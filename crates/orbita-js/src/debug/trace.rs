@@ -1,30 +1,11 @@
 //! Fixed records from the trusted QuickJS reactor. Everything the page
 //! controls is read as bounded text and is never evaluated in the host.
-use alloc::{format, string::String, vec::Vec};
+use alloc::{format, string::String};
+use crate::{CallSite, Local, Trace};
 
 const RECORD: usize = 176;
 const FRAMES: usize = 8;
 const LOCALS: usize = 16;
-
-/// A synchronous JavaScript caller. No paths or URL secrets are copied.
-pub struct CallSite {
-    pub function: String,
-    pub line: u32,
-}
-
-/// A top-frame parameter or local slot, with an inert preview.
-pub struct Local {
-    pub argument: bool,
-    pub name: String,
-    pub value: String,
-}
-
-/// Read-only debugger data held only while the owning call is paused.
-#[derive(Default)]
-pub struct Trace {
-    pub frames: Vec<CallSite>,
-    pub locals: Vec<Local>,
-}
 
 fn visible(c: char) -> char {
     if c.is_control()

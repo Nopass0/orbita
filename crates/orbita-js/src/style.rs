@@ -2,20 +2,7 @@
 //! receives only validated UTF-8 and the numbers supplied by the script.
 use super::{Caller, Host};
 
-pub enum StyleQuery {
-    Supports,
-    Media {
-        width: u16,
-        height: u16,
-        density: u16,
-        dark: bool,
-        coarse: bool,
-        reduced_motion: bool,
-    },
-}
-
-pub type StyleTest = fn(&str, StyleQuery) -> bool;
-
+use crate::StyleQuery;
 pub(super) fn probe(
     mut c: Caller<Host>,
     ptr: i32,

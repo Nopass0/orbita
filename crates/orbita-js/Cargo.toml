@@ -6,10 +6,15 @@ edition.workspace = true
 license.workspace = true
 authors.workspace = true
 
+[features]
+default = ["reactor"]
+# The browser can use just the document protocol with a native V8 worker.
+reactor = ["dep:getrandom", "dep:miniz_oxide", "dep:spin", "dep:wasmi", "dep:zeroize"]
+
 [dependencies]
-getrandom = { version = "0.2.17", features = ["custom"] }
+getrandom = { optional = true, version = "0.2.17", features = ["custom"] }
 orbita-web = { path = "../orbita-web" }
-miniz_oxide = { version = "0.8.9", default-features = false, features = ["with-alloc"] }
-spin = { workspace = true, features = ["once"] }
-wasmi = { version = "=2.0.6", default-features = false, features = ["stable", "validate", "auto-dispatch", "libm"] }
-zeroize = { version = "1", default-features = false }
+miniz_oxide = { optional = true, version = "0.8.9", default-features = false, features = ["with-alloc"] }
+spin = { optional = true, workspace = true, features = ["once"] }
+wasmi = { optional = true, version = "=2.0.6", default-features = false, features = ["stable", "validate", "auto-dispatch", "libm"] }
+zeroize = { optional = true, version = "1", default-features = false }
