@@ -52,7 +52,7 @@ macro_rules! tiles {
 tiles! {
     "appearance", "browser", "calculator", "camera", "contacts", "desktop", "display", "downloads",
     "editor", "files", "monitor", "network", "orbita", "packages", "photos", "phone",
-    "security", "settings", "sound", "terminal", "video",
+    "security", "settings", "sound", "terminal", "video", "paint",
 }
 
 fn key(kind: AppKind) -> &'static str {

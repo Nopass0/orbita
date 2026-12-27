@@ -154,5 +154,61 @@ def exercise(qmp, out, root, verifier):
     print("PAINT_LAYERS_PASS", flush=True)
 
 
+def shortcuts(qmp, out, root, verifier):
+    """Use the real launcher, edit through the keyboard, then open from Files."""
+    serial = root / "serial.log"
+    key, _, capture, persisted = actions(qmp, out, root, verifier, "paint")
+    gui["wait_ready"](serial, "software", 140)
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("meta_l")
+    gui["wait_for_gui_cycles"](serial, 1)
+    for c in "paint":
+        key(c)
+    capture("launcher")
+    key("ret")
+    ox, oy, scale = drawing_origin(capture("new"))
+
+    def pixel(image):
+        i = 3 * ((oy + round(100*scale))*1920 + ox + round(150*scale))
+        return image[2][i:i+3].hex()
+
+    # Input goes to the currently focused window. G picks the fill tool.
+    key("ctrl", "n")
+    key("g")
+    gui["wait_for_gui_cycles"](serial, 1)
+    touch(qmp, ox + round(80*scale), oy + round(60*scale))
+    if pixel(capture("filled")) != "3758d7":
+        raise RuntimeError("keyboard-selected fill did not cover the layer")
+    key("ctrl", "z")
+    if pixel(capture("undo")) != "ffffff":
+        raise RuntimeError("Ctrl+Z did not undo the fill")
+    key("ctrl", "shift", "z")
+    if pixel(capture("redo")) != "3758d7":
+        raise RuntimeError("Ctrl+Shift+Z did not restore the layer")
+    key("ctrl", "s")
+    gui["wait_for_gui_cycles"](serial, 3)
+    saved = persisted("Drawing-001.orbpaint")
+    base, top = layers(saved)
+    if any(base) or top != bytes.fromhex("3758d7ff") * (640*416):
+        raise RuntimeError("Ctrl+S did not save two independent layers")
+    key("alt", "f4")
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("ctrl", "shift", "n")
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("ctrl", "f")
+    for c in "orbpaint":
+        key(c)
+    capture("explorer")
+    key("ret")
+    if pixel(capture("from-files")) != "3758d7":
+        raise RuntimeError("Explorer did not reopen the selected drawing")
+    if serial.read_text(errors="replace").count("native window opened paint") != 2:
+        raise RuntimeError("expected a fresh window from Files")
+    print("PAINT_KEYBOARD_PASS", flush=True)
+
+
 if __name__ == "__main__":
-    run(arguments(__doc__).parse_args(), exercise, memory_mib=1024, cpus=3)
+    parser = arguments(__doc__)
+    parser.add_argument("--shortcuts", action="store_true", help=shortcuts.__doc__)
+    args = parser.parse_args()
+    run(args, shortcuts if args.shortcuts else exercise, memory_mib=1024, cpus=3)

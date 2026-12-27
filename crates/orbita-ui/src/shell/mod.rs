@@ -714,11 +714,38 @@ impl Desktop {
         if kind != AppKind::Native { self.open(kind, arg); }
     }
 
+    /// Open an installed, registered surface with a literal path. Reserve the
+    /// window before its process publishes a view so close works during startup.
+    fn open_surface(&mut self, package: &'static str, path: Option<&str>) -> u64 {
+        match self.sys.start_window(package, path, self.next_id) {
+            Some(Ok(pid)) => {
+                let id = self.open_native_view(package, true);
+                self.windows.last_mut().unwrap().owner = Some(pid);
+                id
+            }
+            result => {
+                let message = result.and_then(Result::err).unwrap_or_else(|| {
+                    self.settings.language.text("Запуск пакетов недоступен", "Package launch unavailable").into()
+                });
+                self.notify(Notice::new(package, &message, Status::Warning));
+                0
+            }
+        }
+    }
+
     /// Открывает приложение. Файлы редактора используют новое или существующее окно.
     ///
     /// Принимает: вид приложения и аргумент (путь/раздел).
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
+        if kind == AppKind::Native && let Some(arg) = arg {
+            if arg == "paint" { return self.open_surface("paint", None); }
+            if arg.starts_with('/') && arg.len() <= 1024 && !arg.chars().any(char::is_control)
+                && AppKind::document(arg) == AppKind::Native {
+                return self.open_surface("paint", Some(arg));
+            }
+            return 0;
+        }
         if self.ui.touch && kind == AppKind::Terminal && !self.ui.developer.enabled {
             return self.open(AppKind::Settings, Some("developer"));
         }

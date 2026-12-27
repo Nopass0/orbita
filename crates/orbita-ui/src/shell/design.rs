@@ -89,6 +89,13 @@ const ACTIONS: &[LaunchEntry] = &[
         style: 6,
     },
     LaunchEntry {
+        name: "paint",
+        kind: AppKind::Native,
+        arg: Some("paint"),
+        glyph: Icon::IPalette,
+        style: 1,
+    },
+    LaunchEntry {
         name: "video",
         kind: AppKind::Video,
         arg: None,

@@ -888,6 +888,7 @@ impl LaunchEntry {
             Some("network") => "Network",
             Some("camera") => "Camera",
             Some("contacts") => "Contacts",
+            Some("paint") => "Paint",
             Some("desktop") => "Desktop",
             Some("sound") => "Sound",
             Some("display") => "Display",
@@ -900,13 +901,14 @@ impl LaunchEntry {
             Some("/home/user/Загрузки") => locale.get("launcher.downloads", base),
             Some("camera") => locale.get("launcher.camera", base),
             Some("contacts") => locale.get("launcher.contacts", base),
+            Some("paint") => locale.get("launcher.paint", base),
             Some(section) => locale.section(section, base),
             None => locale.app(self.kind, language),
         }
     }
 }
 
-pub(super) const LAUNCH: [LaunchEntry; 21 + cfg!(feature = "test-kit") as usize] = [
+pub(super) const LAUNCH: [LaunchEntry; 22 + cfg!(feature = "test-kit") as usize] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
@@ -928,6 +930,7 @@ pub(super) const LAUNCH: [LaunchEntry; 21 + cfg!(feature = "test-kit") as usize]
     LaunchEntry { title: "Телефон", kind: AppKind::Phone, arg: None, glyph: Icon::IPhone },
     LaunchEntry { title: "Камера", kind: AppKind::Photos, arg: Some("camera"), glyph: Icon::ICamera },
     LaunchEntry { title: "Контакты", kind: AppKind::Phone, arg: Some("contacts"), glyph: Icon::IUser },
+    LaunchEntry { title: "Рисование", kind: AppKind::Native, arg: Some("paint"), glyph: Icon::IPalette },
     #[cfg(feature = "test-kit")]
     LaunchEntry { title: "Устройства", kind: AppKind::Hardware, arg: None, glyph: Icon::ISpeed },
 ];

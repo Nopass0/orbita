@@ -200,6 +200,7 @@ impl AppKind {
         match path.rsplit_once('.').map(|(_,ext)| ext) {
             Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "elf", "msi", "apk", "deb", "appimage", "rpm", "jar", "class"].iter()
                 .any(|s| ext.eq_ignore_ascii_case(s)) => Self::Packages,
+            Some(ext) if ext.eq_ignore_ascii_case("orbpaint") => Self::Native,
             Some(ext) if video::extension(ext) => Self::Video,
             Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => Self::Browser,
             _ => Self::Editor,

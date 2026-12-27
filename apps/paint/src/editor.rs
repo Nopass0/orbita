@@ -2,7 +2,7 @@ use crate::document::{Document, Edit, History, Point, Tool};
 use crate::render::{View, index};
 use crate::storage;
 use orbita_scene::{Color, Rect};
-use orbita_sdk::view::FrameInput;
+use orbita_sdk::view::{CanvasInput, CanvasKey, FrameInput};
 use std::path::Path;
 
 pub(crate) const WIDTHS: [usize; 5] = [2, 5, 10, 20, 36];
@@ -191,6 +191,54 @@ impl Editor {
         }
     }
 
+    pub(crate) fn event(&mut self, event: CanvasInput, view: &View, home: &Path) -> Redraw {
+        use CanvasInput::*;
+        let key = match event {
+            Frame(frame) => return self.input(frame, view, home),
+            Key {
+                key: CanvasKey::Escape,
+                ..
+            } => {
+                self.pressed = None;
+                if let Some(stroke) = self.stroke.take() {
+                    self.history.doc = stroke.before;
+                    return Redraw::Full;
+                }
+                return Redraw::None;
+            }
+            _ if !self.idle() => return Redraw::None,
+            Key {
+                key: CanvasKey::Letter(c),
+                ctrl: true,
+                shift,
+            } => match (c, shift) {
+                ('z', false) => "undo",
+                ('z', true) | ('y', false) => "redo",
+                ('s', false) => "save",
+                ('s', true) => "export",
+                ('n', false) => "add",
+                _ => return Redraw::None,
+            },
+            Text(c) => match c.to_ascii_lowercase() {
+                'b' => "brush",
+                'e' => "eraser",
+                'l' => "line",
+                'r' => "rect",
+                'o' => "oval",
+                'g' => "fill",
+                'i' => "picker",
+                '1' => "tip0",
+                '2' => "tip1",
+                '3' => "tip2",
+                '4' => "tip3",
+                '5' => "tip4",
+                _ => return Redraw::None,
+            },
+            _ => return Redraw::None,
+        };
+        self.activate(key, view, home)
+    }
+
     pub(crate) fn input(&mut self, event: FrameInput, view: &View, home: &Path) -> Redraw {
         match event {
             FrameInput::Press { x, y } => {
@@ -250,6 +298,42 @@ fn local(r: Rect, x: u16, y: u16) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn keyboard_cancels_previews_and_never_undoes_inside_an_active_stroke() {
+        let v = View::new(Default::default()).unwrap();
+        let mut editor = Editor::new(Document::default());
+        let home = Path::new(".");
+        let key = |c, shift| CanvasInput::Key {
+            key: CanvasKey::Letter(c),
+            ctrl: true,
+            shift,
+        };
+        editor.event(CanvasInput::Text('R'), &v, home);
+        editor.event(CanvasInput::Text('5'), &v, home);
+        assert_eq!(editor.tool, Tool::Rect);
+        assert_eq!(editor.width, 36);
+        editor.event(key('n', false), &v, home);
+        editor.start((41, 90), false);
+        editor.extend((89, 190), false);
+        assert_eq!(editor.event(key('z', false), &v, home), Redraw::None);
+        editor.event(
+            CanvasInput::Key {
+                key: CanvasKey::Escape,
+                ctrl: false,
+                shift: false,
+            },
+            &v,
+            home,
+        );
+        assert!(editor.idle());
+        assert_eq!(editor.history.doc.layers.len(), 2);
+        assert_eq!(editor.history.doc.pixel(41, 90), 0);
+        editor.event(key('z', false), &v, home);
+        assert_eq!(editor.history.doc.layers.len(), 1);
+        editor.event(key('z', true), &v, home);
+        assert_eq!(editor.history.doc.layers.len(), 2);
+    }
+
     #[test]
     fn drag_is_one_change_and_releasing_outside_a_button_cancels_the_action() {
         let view = View::new(Default::default()).unwrap();

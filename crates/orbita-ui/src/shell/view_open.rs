@@ -27,6 +27,7 @@ impl ViewOpen {
             "file" if crate::apps::explorer::video_path(arg) => AppKind::Video,
             "images" => return Some(Self(Request::OpenImage(arg.into()))),
             "file" if image_path(arg) => return Some(Self(Request::OpenImage(arg.into()))),
+            "file" if AppKind::document(arg) == AppKind::Native => AppKind::Native,
             "editor" | "file" => AppKind::Editor,
             _ => return None,
         };
@@ -61,6 +62,8 @@ mod tests {
             ("file", "/home/user/film.H264", AppKind::Video),
             ("file", "/home/user/film.m4v", AppKind::Video),
             ("file", "/x.sh", AppKind::Editor),
+            ("file", "/home/user/space & test.ORBPAINT", AppKind::Native),
+            ("editor", "/home/user/test.orbpaint", AppKind::Editor),
             ("terminal", "/home/user", AppKind::Terminal),
             ("explorer", "/", AppKind::Files),
             ("settings", "language", AppKind::Settings),

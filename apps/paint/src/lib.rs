@@ -6,7 +6,7 @@ mod storage;
 
 use editor::{Editor, Redraw};
 use orbita_sdk::sys::{appearance, time};
-use orbita_sdk::view::{FrameInput, FrameView};
+use orbita_sdk::view::{CanvasInput, FrameInput, FrameView};
 use render::View;
 use std::path::PathBuf;
 
@@ -52,6 +52,7 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), &'static str> {
     window
         .enable_input()
         .map_err(|_| "Требуется ввод на холсте")?;
+    let _ = window.enable_keyboard();
     let _ = window.set_size_limits(500, 330, 0, 0);
     let mut refresh = time::now_ms();
     let mut redraw = Redraw::Full;
@@ -63,11 +64,11 @@ pub fn run(mut args: impl Iterator<Item = String>) -> Result<(), &'static str> {
                 return Err("Не удалось обновить окно");
             }
         }
-        let event = window.wait_input(300);
-        if event == FrameInput::Closed {
+        let event = window.wait_canvas(300);
+        if event == CanvasInput::Frame(FrameInput::Closed) {
             return Ok(());
         }
-        redraw = app.input(event, &view, &home);
+        redraw = app.event(event, &view, &home);
         let now = time::now_ms();
         if app.idle() && now.saturating_sub(refresh) >= 2000 {
             refresh = now;

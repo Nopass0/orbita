@@ -29,7 +29,7 @@ pub const PHONE_STATUS: [&str; 4] = ["cellular", "wired", "battery", "controls"]
 pub const PHONE_RECENTS: [&str; 5] = ["icon", "title", "close", "pages", "hint"];
 
 /// Named destinations are resolved by the shell, including built-in shortcuts.
-pub const DESTINATIONS: [&str; 21] = [
+pub const DESTINATIONS: [&str; 22] = [
     "about",
     "files",
     "terminal",
@@ -51,6 +51,7 @@ pub const DESTINATIONS: [&str; 21] = [
     "phone",
     "camera",
     "contacts",
+    "paint",
 ];
 
 /// Dock pins accept only applications and the app picker. There are no

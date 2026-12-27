@@ -2,13 +2,28 @@
 
 [Редактор](../apps/paint/) работает в отдельном процессе ring 3.
 Пакет `paint.orbpkg` включён в набор рабочего стола и в сборку с
-автономным V8. Для нового рисунка в графическом терминале выполните
+автономным V8. В меню найдите «Рисование» по слову `paint`.
+Двойной щелчок по файлу `.orbpaint` в Проводнике открывает его в редакторе.
+Для нового рисунка в графическом терминале выполните
 `bg paint`. Для продолжения работы передайте путь к файлу.
 
 ```sh
 bg paint /home/user/Drawing-001.orbpaint
 bg paint /home/user/Drawing-001.png
 ```
+
+## Клавиатура
+
+| Клавиши в активном окне | Действие |
+| --- | --- |
+| Ctrl+N | Новый слой |
+| Ctrl+Z | Отменить |
+| Ctrl+Shift+Z или Ctrl+Y | Повторить |
+| Ctrl+S | Сохранить новый файл проекта |
+| Ctrl+Shift+S | Экспортировать в PNG |
+| Esc | Отменить текущий жест |
+| B, E, L, R, O, G, I в английской раскладке | Кисть, ластик, линия, рамка, овал, заливка, пипетка |
+| 1–5 | Толщина от 2 до 36 пикселей |
 
 ## Рисование и слои
 
@@ -73,9 +88,10 @@ cargo test --locked --manifest-path sdk/scene/Cargo.toml
 cargo run --release --locked -p orbita-build -- pack-all
 cargo build --release --locked -p orbita-build --example gui_workflow_disk
 python3 -B scripts/qemu-paint.py --out target/paint-test
+python3 -B scripts/qemu-paint.py --out target/paint-keys --shortcuts
 ```
 
-Последняя команда использует собранное ядро, новую папку результатов
+Каждый сценарий использует собранное ядро, новую папку результатов
 и временный диск. Пути к прошивке задаются через `ORBITA_VM_OVMF_CODE`
 и `ORBITA_VM_OVMF_VARS`. [Кадры проверки](screenshots.md#dec26-paint)
 сопровождаются проверкой цветов на экране и чтением рисунка с диска.
