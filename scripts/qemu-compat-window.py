@@ -83,15 +83,37 @@ def check_page(text, expected):
     require(re.search(rf"\b{expected}\b", text), "missing active RT_DIALOG identifier")
 
 
+def check_dialog(log, completed, pending=False):
+    """Require one matched park/resume per answered native process."""
+    require("compat offloaded to AP worker" not in log, "unexpected interpreter")
+    events = re.findall(r"^native: Windows (dialog parked|dialog resumed|ring3) "
+                        r"pid=(\d+) calls=(\d+)([^\r\n]*)", log, re.M)
+    require(len(events) == 3 * len(completed) + int(pending),
+            f"unexpected Win64 event count {events!r}")
+    pids = set()
+    for i, status in enumerate([*completed, *([None] if pending else [])]):
+        parked, pid, calls, size = events[3*i]
+        require(parked == "dialog parked" and pid not in pids and int(pid) and int(calls)
+                and re.fullmatch(r" saved_bytes=\d+", size), "missing initial snapshot")
+        pids.add(pid)
+        if status is None:
+            continue
+        resumed, returned = events[3*i+1:3*i+3]
+        require(resumed == ("dialog resumed", pid, calls, ""), "resumed a different frame")
+        require(returned[:2] == ("ring3", pid) and int(returned[2]) > int(calls)
+                and returned[3].startswith(f" exit={status} ")
+                and returned[3].endswith(" unknown=0"), "unexpected continuation result")
+
+
 def finish_launcher(qmp, serial, capture, review):
     # Used by the source-file test and by an independently installed
     # copy opened through the desktop launcher's keyboard search.
     area = (675, 379, 1215, 724)
-    marker = "compat offloaded to AP worker"
+    check_dialog(serial.read_text(errors="replace"), [])
     touch(qmp, 1024, 755)
     prompt = capture("launcher-dialog")
     require(changed(review, prompt, area) > 0.02, "question was not drawn")
-    require(marker in serial.read_text(errors="replace"), "no interpreter worker")
+    check_dialog(serial.read_text(errors="replace"), [], pending=True)
     question = recognize(prompt, (716, 539, 1153, 620))
     print("Launcher dialog:", question, flush=True)
     require("failed to launch a login shell" in question, "launcher did not report the missing shell")
@@ -100,6 +122,7 @@ def finish_launcher(qmp, serial, capture, review):
     require(changed(prompt, result, area) > 0.02, "no continuation result")
     status = recognize(result, (1130, 381, 1230, 443))
     print("Launcher result:", status, flush=True)
+    check_dialog(serial.read_text(errors="replace"), [2])
     require("2" in status.split(), "launcher did not return its expected failure code")
     verify_guest(serial)
 
@@ -184,17 +207,25 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
     for label, accept, expected in (("accepted", True, b"6 x 7 = 42"), ("cancelled", False, b"Cancelled")):
         command("compat open window32.exe" if x86 else "compat open window.exe")
         review = capture(label + "-review")
+        previous = [] if accept else [0]
+        if not x86:
+            check_dialog(serial.read_text(errors="replace"), previous)
         if accept:
             require(marker not in serial.read_text(errors="replace"),
                     "review started the worker without approval")
         touch(qmp, 1024, 755)
         prompt = capture(label + "-dialog")
         require(changed(review, prompt, area) > 0.02, "no native question")
-        require(marker in serial.read_text(errors="replace"), "no interpreter worker")
+        if x86:
+            require(marker in serial.read_text(errors="replace"), "no interpreter worker")
+        else:
+            check_dialog(serial.read_text(errors="replace"), previous, pending=True)
         y = button_row(prompt, (997, 532, 1101, 717))
         touch(qmp, 1040 if accept else 827, y)
         result = capture(label + "-result")
         require(changed(prompt, result, area) > 0.02, "no continuation result")
+        if not x86:
+            check_dialog(serial.read_text(errors="replace"), [*previous, 0 if accept else 2])
         copied_answer(label, expected)
     capture("verified")
     verify_guest(serial)

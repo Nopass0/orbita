@@ -112,6 +112,7 @@ impl Resident {
             calls: 0,
             deadline: 0,
             exit: None,
+            question: None,
             worker: true,
         });
         let entry = p.entry();

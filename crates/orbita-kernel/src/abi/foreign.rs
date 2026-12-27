@@ -3,6 +3,7 @@
 //! the launched program's user address space.
 pub(crate) mod android;
 pub(super) mod desktop;
+mod dialog;
 #[cfg(feature = "v8-runtime")]
 mod resident;
 #[cfg(feature = "v8-runtime")]
@@ -235,6 +236,7 @@ struct Process {
     calls: u64,
     deadline: u64,
     exit: Option<i32>,
+    question: Option<alloc::boxed::Box<(orbita_compat::Message, ResumeFrame)>>,
     #[cfg(feature = "v8-runtime")]
     worker: bool,
 }
@@ -403,6 +405,12 @@ pub(super) fn dispatch() -> bool {
         return true;
     }
     match action {
+        Action::Exit(126) if process.platform == Platform::Windows => {
+            if let Some(message) = process.console.question() {
+                process.question = Some(alloc::boxed::Box::new((message, frame)));
+            }
+            stop(process, 126);
+        }
         Action::Exit(status) => stop(process, status),
         Action::Resume(value) => {
             frame.rax = value;
@@ -561,7 +569,8 @@ pub(crate) fn launch(
     image: Arc<Vec<u8>>,
     home: &str,
 ) -> Result<(i32, String), String> {
-    let (status, console) = execute(program, startup, Some(image), home, None)?;
+    let (status, console) = execute(program, startup, Some(image), home, None, None)?
+        .ok_or("run: unexpected window interaction")?;
     let (stdout, stderr) = console.into_streams();
     if !stderr.is_empty() {
         // Keep diagnostics out of redirected standard output.
@@ -578,28 +587,45 @@ pub(crate) fn launch(
 pub(crate) fn reviewed(
     task: &orbita_compat::Task,
 ) -> Option<Result<orbita_compat::Output, orbita_compat::Error>> {
-    use orbita_compat::Error;
+    if let Some(window) = task.native_window() {
+        return Some((|| {
+            let program = window?;
+            let answer = task.begin_dialog::<dialog::Pause>()?;
+            run_task(task, &program, answer)
+        })());
+    }
     let bytes = task.native_image()?;
     Some((|| {
         let bytes = bytes?;
         let program = native::image::read(&bytes)?;
-        if program.regions().iter().map(|r| r.length()).sum::<u64>()
-            > orbita_compat::MAX_IMAGE as u64
-        {
-            return Err(Error::Limit);
-        }
-        let mut startup = Startup::new(
-            task.name(),
-            task.arguments().iter().skip(1).map(String::as_str),
-            [],
-        )
-        .map_err(|_| Error::Arguments)?
-        .with_identity(1000, 1000);
-        startup.bounding_capabilities = 0;
-        let (status, console) =
-            execute(&program, startup, None, "", Some(task)).map_err(|_| Error::Service)?;
-        console.finish_reviewed(status)
+        run_task(task, &program, None)
     })())
+}
+
+fn run_task(
+    task: &orbita_compat::Task,
+    program: &Program<'_>,
+    answer: Option<dialog::Answer>,
+) -> Result<orbita_compat::Output, orbita_compat::Error> {
+    use orbita_compat::Error;
+    if program.regions().iter().map(|r| r.length()).sum::<u64>() > orbita_compat::MAX_IMAGE as u64 {
+        return Err(Error::Limit);
+    }
+    let mut startup = Startup::new(
+        task.name(),
+        task.arguments().iter().skip(1).map(String::as_str),
+        [],
+    )
+    .map_err(|_| Error::Arguments)?
+    .with_identity(1000, 1000);
+    startup.bounding_capabilities = 0;
+    if let Some((_, state)) = &answer {
+        startup.pid = state.pid;
+    }
+    let (status, console) = execute(program, startup, None, "", Some(task), answer)
+        .map_err(|_| Error::Service)?
+        .ok_or(Error::AwaitingUser)?;
+    console.finish_reviewed(status)
 }
 
 fn execute(
@@ -608,7 +634,8 @@ fn execute(
     image: Option<Arc<Vec<u8>>>,
     home: &str,
     reviewed: Option<&orbita_compat::Task>,
-) -> Result<(i32, Console), String> {
+    answer: Option<dialog::Answer>,
+) -> Result<Option<(i32, Console)>, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     if !user_timer::available() || super::monotonic_ms() == 0 || syscall::switch_pending() {
         return Err(String::from("run: foreground preemption unavailable"));
@@ -659,30 +686,39 @@ fn execute(
     };
     let _startup = StartupGuard;
     let guard = Root::open(root, program.entry(), stack.pointer(), startup)?;
-    let frame = install(root, program, &stack)?;
+    let initial = install(root, program, &stack)?;
     let start = super::monotonic_ms();
-    *PROCESS.lock() = Some(Process {
-        root,
-        platform: program.platform(),
-        console,
-        linux,
-        peak_threads: 1,
-        unknown: 0,
-        memory: Memory {
-            fixed: program.address_space(),
-            heap: Heap::default(),
-            windows: native::WinHeap::default(),
-            root,
-        },
-        calls: 0,
-        deadline: start.saturating_add(FOREGROUND_MS),
-        exit: None,
-        #[cfg(feature = "v8-runtime")]
-        worker: false,
-    });
+    let (state, frame) = if let Some(answer) = answer {
+        dialog::restore(root, answer)?
+    } else {
+        (
+            Process {
+                root,
+                platform: program.platform(),
+                console,
+                linux,
+                peak_threads: 1,
+                unknown: 0,
+                memory: Memory {
+                    fixed: program.address_space(),
+                    heap: Heap::default(),
+                    windows: native::WinHeap::default(),
+                    root,
+                },
+                calls: 0,
+                deadline: start.saturating_add(FOREGROUND_MS),
+                exit: None,
+                question: None,
+                #[cfg(feature = "v8-runtime")]
+                worker: false,
+            },
+            initial,
+        )
+    };
+    *PROCESS.lock() = Some(state);
     ACTIVE.store(true, Ordering::Relaxed);
     // A full switch also flushes the TLB after the final NX changes and
-    // clears all general and floating point registers before user entry.
+    // restores only the checked initial or previously suspended user frame.
     syscall::request_switch(&frame);
     // SAFETY: all code, import and data pages have their final protections.
     // Linux and Win64 each receive their required stack alignment. Only the
@@ -691,6 +727,11 @@ fn execute(
     ACTIVE.store(false, Ordering::Relaxed);
     let process = PROCESS.lock().take().expect("console return");
     let end = super::monotonic_ms();
+    if process.question.is_some() && result != syscall::FAULT_KILL_SENTINEL {
+        let task = reviewed.ok_or("run: no dialog owner")?;
+        dialog::park(task, program, pid, process, end)?;
+        return Ok(None);
+    }
     drop(guard);
     let status = if result == syscall::FAULT_KILL_SENTINEL {
         139
@@ -706,5 +747,5 @@ fn execute(
         process.peak_threads,
         process.unknown,
     ));
-    Ok((status, process.console))
+    Ok(Some((status, process.console)))
 }
