@@ -382,60 +382,54 @@ pub(crate) enum LoadError {
 
 /// Load a native payload at its link-time addresses in the active root.
 pub(crate) fn load_image(bytes: &[u8]) -> Result<u64, LoadError> {
-    install_image(bytes, false, false)
+    install_image(bytes, false)
 }
 
-fn install_image(bytes: &[u8], replace: bool, fresh: bool) -> Result<u64, LoadError> {
+// Both private roots and in-place loaders require the firmware reservation
+// and the same complete image validation before allocating or resetting.
+fn checked_image(bytes: &[u8]) -> Result<orbita_abi::image::Image<'_>, LoadError> {
     if !APP_RESERVED.load(Ordering::Acquire) {
         return Err(LoadError::NoReservation);
     }
+    orbita_abi::image::Image::parse(bytes).map_err(LoadError::Image)
+}
+
+fn install_image(bytes: &[u8], replace: bool) -> Result<u64, LoadError> {
     // Never reset a running process or write a partial image on bad input.
-    let image = orbita_abi::image::Image::parse(bytes).map_err(LoadError::Image)?;
+    let image = checked_image(bytes)?;
     if replace {
         crate::scheduler::reset_image().map_err(|error| match error {
             AbiStatus::Unsupported => LoadError::UnsupportedExec,
             _ => LoadError::NoReservation,
         })?;
     }
-    // Only background::prepare passes fresh after mapping exclusively zeroed
-    // frames from allocate_persistent_batch. Image::parse excludes overlaps
-    // including BSS, so earlier copies cannot dirty a later region's tail.
-    let zeroed = fresh && !replace;
     for region in image.regions() {
         // SAFETY: Image checked all sizes, disjoint ranges and entry bytes.
         // APP is mapped in this CR3, separate from the kernel package buffer.
-        unsafe { install_region(region.address as *mut u8, region.data, region.size, zeroed) };
+        unsafe { install_region(region.address as *mut u8, region.data, region.size) };
     }
     Ok(image.entry())
 }
 
 // SAFETY: dest must be writable for size bytes, disjoint from data, and
-// size must cover data. Set zeroed only for untouched private APP pages.
-unsafe fn install_region(dest: *mut u8, data: &[u8], size: usize, zeroed: bool) {
+// size must cover data. In-place loads can reuse dirty pages.
+unsafe fn install_region(dest: *mut u8, data: &[u8], size: usize) {
     if !data.is_empty() {
         unsafe { ptr::copy_nonoverlapping(data.as_ptr(), dest, data.len()) };
     }
-    if !zeroed {
-        unsafe { ptr::write_bytes(dest.add(data.len()), 0, size - data.len()) };
-    }
+    unsafe { ptr::write_bytes(dest.add(data.len()), 0, size - data.len()) };
 }
 
 #[cfg(test)]
 #[test]
-fn private_and_reused_image_regions_match() {
+fn in_place_image_regions_clear_bss_and_preserve_the_guard() {
     for data in [&b"abc"[..], &b""[..], &b"abcdef"[..]] {
-        let mut fresh = [0; 7];
-        fresh[6] = 0xa5;
         let mut reused = [0xa5; 7];
-        // SAFETY: both buffers cover the six-byte region and a guard byte.
-        unsafe {
-            install_region(fresh.as_mut_ptr(), data, 6, true);
-            install_region(reused.as_mut_ptr(), data, 6, false);
-        }
-        assert_eq!(&fresh[..data.len()], data);
-        assert!(fresh[data.len()..6].iter().all(|&b| b == 0));
-        assert_eq!(fresh[6], 0xa5);
-        assert_eq!(reused, fresh);
+        // SAFETY: the buffer covers the six-byte region and a guard byte.
+        unsafe { install_region(reused.as_mut_ptr(), data, 6) };
+        assert_eq!(&reused[..data.len()], data);
+        assert!(reused[data.len()..6].iter().all(|&b| b == 0));
+        assert_eq!(reused[6], 0xa5);
     }
 }
 
@@ -4236,7 +4230,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
                 privileged,
             );
             // Validate before dropping old mappings, then load into zero-backed APP.
-            let entry = match install_image(executable.payload(), true, false) {
+            let entry = match install_image(executable.payload(), true) {
                 Ok(entry) => entry,
                 Err(LoadError::UnsupportedExec) => return count_error(AbiStatus::Unsupported),
                 Err(_) => return count_error(AbiStatus::IoError),

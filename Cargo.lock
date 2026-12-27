@@ -2410,6 +2410,7 @@ dependencies = [
 name = "orbita-mm"
 version = "0.1.0"
 dependencies = [
+ "orbita-abi",
  "spin",
 ]
 

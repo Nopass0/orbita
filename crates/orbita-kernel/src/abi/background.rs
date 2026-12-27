@@ -7,11 +7,12 @@ use alloc::sync::Arc;
 use orbita_ui::gfx::bitmap::BitmapWallpaper;
 use orbita_abi::window::{Command as WindowCommand, FrameInput as PointerInput};
 mod service;
+mod sdk_image;
 pub(crate) mod linux_window;
 #[cfg(feature = "v8-runtime")]
 pub(crate) mod script;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
-use orbita_mm::paging::{UserSpaceLayout, map_direct_user_space, map_private_user_space};
+use orbita_mm::paging::{UserSpaceLayout, map_direct_user_space};
 use orbita_ui::{
     apps::{App, native::NativeView},
     shell::{Desktop, native_notices::{Outbox, Channel}},
@@ -207,49 +208,21 @@ fn prepare(
     }
     let mut tables = CloneFrames::new();
     tables.frames.try_reserve_exact(table_count as usize).map_err(|_| "bg: allocation failed")?;
-    let mut data = CloneFrames::new();
-    data.frames.try_reserve_exact(pages as usize).map_err(|_| "bg: allocation failed")?;
-    data.frames.resize(pages as usize, 0);
-    let mut allocated = 0;
-    for chunk in data.frames.chunks_mut(64) {
-        let n = orbita_mm::allocate_persistent_batch(chunk);
-        allocated += n;
-        if n != chunk.len() { break; }
-    }
-    data.frames.truncate(allocated);
-    let mut leaves = data.frames.iter().copied();
-    let built = if direct_entry.is_some() {
-        map_direct_user_space(&mut tables, source, layout)
+    // Neither path activates the new root here. Direct clients install
+    // their mappings after begin_root. SDK leaves are fully initialized
+    // through the kernel identity map before the first user PTE is set.
+    let (built, entry) = if let Some(entry) = direct_entry {
+        (map_direct_user_space(&mut tables, source, layout), entry)
     } else {
-        map_private_user_space(&mut tables, source, layout, |_, _| leaves.next())
+        let image = checked_image(payload)
+            .map_err(|e| format!("bg: invalid native image ({e:?})"))?;
+        (sdk_image::map(&mut tables, source, layout, image), image.entry())
     };
     let Some(root) = built else {
-        data.release();
+        // The image mapper has already returned every unpublished leaf.
         tables.release();
         return Err(String::from("bg: address space allocation failed"));
     };
-    let entry = if let Some(entry) = direct_entry {
-        // The BSP installs direct images only after begin_root. The
-        // private root stays inactive until its first scheduler slice.
-        entry
-    } else {
-        // SAFETY: only the reserved APP range changes. The application
-        // payload, kernel stack and all kernel allocations remain mapped.
-        unsafe { crate::paging_setup::switch_cr3(root) };
-        let result = install_image(payload, false, true);
-        crate::paging_setup::restore_kernel_address_space();
-        match result {
-            Ok(entry) => entry,
-            Err(e) => {
-                data.release();
-                tables.release();
-                return Err(format!("bg: invalid native image ({e:?})"));
-            }
-        }
-    };
-    // From here the root's COW teardown owns all leaf frames. Release only
-    // the temporary rollback list, never the pages it describes.
-    drop(data);
     let pid = startup.pid;
     // Only the kernel-selected, pinned session can display Telegram's badge.
     // In particular no SDK package name, path or argv can claim a profile.

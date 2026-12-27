@@ -7,3 +7,6 @@ authors.workspace = true
 
 [dependencies]
 spin.workspace = true
+
+[dev-dependencies]
+orbita-abi = { path = "../orbita-abi" }

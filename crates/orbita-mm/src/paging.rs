@@ -144,6 +144,8 @@ pub mod cow;
 pub mod arena;
 pub mod sparse;
 pub mod fixed;
+mod image;
+pub use image::map_image_user_space;
 
 /// Builds a fresh PML4 that clones the kernel's low-half chain and maps the
 /// app region with private 4 KiB frames copied from `source`.
@@ -485,6 +487,8 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
+    mod sdk_image;
+
     /// In-memory frame store: frame 0..N, zero-initialized.
     struct RamFrames {
         frames: Vec<[u64; ENTRIES]>,
@@ -576,24 +580,24 @@ mod tests {
         assert_eq!(mapper.translate(&mem, start).unwrap().1 & NO_EXEC, 0);
     }
 
+    struct Counted(RamFrames, core::cell::Cell<usize>, usize);
+    impl FrameMemory for Counted {
+        fn alloc_frame(&mut self) -> Option<u64> {
+            self.0.alloc_frame()
+        }
+        fn frame(&self, address: u64) -> Option<&[u64; ENTRIES]> {
+            self.1.set(self.1.get() + 1);
+            self.0.frame(address)
+        }
+        fn frame_mut(&mut self, address: u64) -> Option<&mut [u64; ENTRIES]> {
+            self.2 += 1;
+            self.0.frame_mut(address)
+        }
+    }
+
     #[test]
     fn direct_sixteen_mib_reservation_batches_borrows_and_filters_inherited_roots() {
         use core::cell::Cell;
-
-        struct Counted(RamFrames, Cell<usize>, usize);
-        impl FrameMemory for Counted {
-            fn alloc_frame(&mut self) -> Option<u64> {
-                self.0.alloc_frame()
-            }
-            fn frame(&self, address: u64) -> Option<&[u64; ENTRIES]> {
-                self.1.set(self.1.get() + 1);
-                self.0.frame(address)
-            }
-            fn frame_mut(&mut self, address: u64) -> Option<&mut [u64; ENTRIES]> {
-                self.2 += 1;
-                self.0.frame_mut(address)
-            }
-        }
 
         let (mut mem, _, source) = cow_fixture(32);
         let sparse_at = sparse::BASE;

@@ -211,8 +211,8 @@ impl PersistentFrameAllocator {
             .then_some(PageFrame { start: PhysAddr(address) })
     }
 
-    // Both batch paths fully initialize the issued prefix before returning
-    // its frame addresses to the caller.
+    // Every batch path must fully initialize the issued prefix before
+    // releasing the pool lock or returning any frame addresses to callers.
     fn take_batch(&mut self, output: &mut [u64]) -> usize {
         let mut count = 0;
         for address in output.iter_mut() {
