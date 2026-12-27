@@ -1,7 +1,7 @@
 //! Owner-scoped client decoration, size negotiation and pointer captures.
 //! The shell keeps focus, screen placement, clipping, and all resize gestures.
 use super::{App, Desktop, Rect, Window, id2, win_key};
-use crate::{input::MouseButtons, math, ui::Ui};
+use crate::{input::MouseButtons, math, ui::Ui, view_updates::Mailbox};
 use orbita_abi::window::{Command, Decorations, FrameInput, WindowAction};
 
 #[derive(Default)]
@@ -166,6 +166,30 @@ impl Window {
 }
 
 impl Desktop {
+    /// Hand off events already routed by this frame to the owning canvas.
+    /// A captured release can belong to a window which just lost focus.
+    pub fn poll_canvas_input(
+        &mut self,
+        wid: u64,
+        owner: u32,
+        inbox: &mut Mailbox,
+        input: Option<f64>,
+    ) {
+        let Some(window) = self.windows.iter_mut().find(|w| {
+            w.id == wid && w.owner == Some(owner) && !w.closing
+        }) else {
+            // Closing takes precedence even over an unread press or paste.
+            inbox.poll(false, || None);
+            return;
+        };
+        if window.client.extended
+            && let App::Native(view) = &mut window.app
+            && view.interactive_frame()
+        {
+            view.poll_events(inbox, input);
+        }
+    }
+
     /// Dispatch one validated request from a process bridge. A client never
     /// passes the window ID or owner, and cannot obtain focus through an action.
     pub fn window_command(&mut self, wid: u64, owner: u32, command: Command) -> bool {

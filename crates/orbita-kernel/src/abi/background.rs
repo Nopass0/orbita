@@ -946,18 +946,32 @@ pub(crate) fn mount_workspace(desktop: &mut Desktop) -> bool {
     true
 }
 
-/// Exchange owned updates between quanta. No process code runs here.
+/// Make newly routed canvas events visible to the next scheduler admission.
+/// The desktop has finished routing input and no process code runs here.
+pub(crate) fn poll_canvas_input(desktop: &mut Desktop, input: Option<f64>) {
+    for b in JOBS.lock().iter_mut().filter_map(|job| job.bridge.as_mut()) {
+        if !b.workspace && b.extended_input && !b.inbox.closed()
+            && let Some(id) = b.window
+        {
+            desktop.poll_canvas_input(id, b.owner, &mut b.inbox, input);
+        }
+    }
+}
+
+/// Exchange owned updates between quanta. The last flag requests an input
+/// handoff after layout only when an opted-in canvas is mounted.
 pub(crate) fn sync_windows(
     desktop: &mut Desktop,
     closed: Option<u64>,
     fs: &mut MemoryVolume,
     input: Option<f64>,
-) -> (bool, Option<f64>) {
+) -> (bool, Option<f64>, bool) {
     if let Some(id) = closed {
         desktop.close(id);
     }
     let mut dirty = closed.is_some();
     let mut response: Option<f64> = None;
+    let mut canvas_active = false;
     for job in JOBS.lock().iter_mut() {
         let b = job.bridge.as_mut().unwrap();
         if b.view.is_some() && b.window.is_none() {
@@ -1053,7 +1067,10 @@ pub(crate) fn sync_windows(
             view.text(key, label);
             updated = true;
         }
+        // Refill a mailbox freed by the last slice even when layout is skipped.
+        // A busy mailbox leaves the next operation in the window's queue.
         view.poll_events(&mut b.inbox, input);
+        canvas_active |= b.extended_input && !b.inbox.closed() && view.interactive_frame();
         if let Some(text) = b.copy.take() {
             let _ = desktop.ui.clipboard.set_text(&text);
             #[cfg(feature = "desktop-calculator-smoke")]
@@ -1071,5 +1088,5 @@ pub(crate) fn sync_windows(
             }
         }
     }
-    (dirty, response)
+    (dirty, response, canvas_active)
 }

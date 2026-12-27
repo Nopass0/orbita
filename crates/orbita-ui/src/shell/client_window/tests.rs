@@ -38,6 +38,99 @@ fn event(d: &mut Desktop) -> Option<FrameInput> {
 }
 
 #[test]
+fn canvas_frame_wakes_a_parked_reader_once_with_the_original_input_time() {
+    use crate::{Key, KeyEvent, Modifiers, view_updates::PasteError};
+    use orbita_abi::window::{CanvasInput, CanvasKey};
+
+    let (mut d, id) = window();
+    d.settings.look.animations = false;
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    assert!(d.window_command(id, 142, Command::EnableKeyboard));
+    let mut input = crate::FrameInput {
+        width: 1280, height: 800, scale: 1., time: 1., ..Default::default()
+    };
+    let mut b = Mailbox::default();
+    d.frame(&input);
+    d.poll_canvas_input(id, 142, &mut b, None);
+    assert!(matches!(b.take(1000).and_then(FrameInput::decode), Some(FrameInput::Resize { .. })));
+
+    b.wait(1000, 5000);
+    input.time = 2.;
+    input.text = "Я".into();
+    input.keys.push(KeyEvent {
+        key: Key::Char('v'), down: true, mods: Modifiers { ctrl: true, ..Default::default() },
+    });
+    d.ui.clipboard.set_text("При вводе").unwrap();
+    d.frame(&input);
+    assert!(!b.ready(2000));
+    d.poll_canvas_input(id, 142, &mut b, Some(1.75));
+    assert!(b.ready(2000));
+    assert_eq!(b.take(2000).and_then(CanvasInput::decode), Some(CanvasInput::Text('Я')));
+    assert_eq!(b.take_paste(64), Err(PasteError::Unavailable));
+
+    // The usual sync can refill after the slice, without repeating the key
+    // or attributing its response to the next operation.
+    d.ui.clipboard.set_text("Позже").unwrap();
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    v.poll_events(&mut b, Some(1.75));
+    assert_eq!(b.response_time(), Some(1.75));
+    assert_eq!(b.response_time(), None);
+    assert_eq!(b.take(2001).and_then(CanvasInput::decode), Some(CanvasInput::Key {
+        key: CanvasKey::Letter('v'), ctrl: true, shift: false,
+    }));
+    assert_eq!(b.take_paste(64).as_deref(), Ok("При вводе"));
+    assert_eq!(b.take_paste(64), Err(PasteError::Unavailable));
+    d.poll_canvas_input(id, 142, &mut b, None);
+    assert!(!b.ready(2002));
+}
+
+#[test]
+fn early_canvas_handoff_preserves_both_edges_across_a_busy_mailbox() {
+    let (mut d, id) = window();
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    let press = FrameInput::Press { x: 7, y: 8 };
+    let release = FrameInput::Release { x: 12, y: 9 };
+    let mut b = Mailbox::default();
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    assert!(v.queue_input(press, false));
+    d.poll_canvas_input(id, 142, &mut b, Some(0.1));
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    assert!(v.queue_input(release, true));
+    d.focused = None;
+    d.poll_canvas_input(id, 142, &mut b, Some(0.2));
+    assert_eq!(b.take(210), press.encode());
+    assert_eq!(b.response_time(), Some(0.1));
+    d.poll_canvas_input(id, 142, &mut b, Some(0.2));
+    assert_eq!(b.take(220), release.encode());
+    assert_eq!(b.response_time(), Some(0.2));
+    d.poll_canvas_input(id, 142, &mut b, None);
+    assert_eq!(b.take(230), None);
+}
+
+#[test]
+fn canvas_handoff_checks_opt_in_window_owner_and_close_before_delivery() {
+    let (mut d, id) = window();
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    assert!(v.queue_input(FrameInput::Press { x: 5, y: 9 }, false));
+    let mut b = Mailbox::default();
+    d.poll_canvas_input(id, 142, &mut b, None);
+    assert!(!b.ready(0));
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    for (wid, owner) in [(id + 1, 142), (id, 143)] {
+        let mut stale = Mailbox::default();
+        d.poll_canvas_input(wid, owner, &mut stale, None);
+        assert!(stale.closed());
+    }
+    d.poll_canvas_input(id, 142, &mut b, Some(0.5));
+    assert!(b.ready(500) && !b.closed());
+    d.close(id);
+    d.poll_canvas_input(id, 142, &mut b, None);
+    assert_eq!(b.take(501), FrameInput::Closed.encode());
+    assert_eq!(b.response_time(), None);
+    assert!(b.closed());
+}
+
+#[test]
 fn only_the_owner_can_replace_or_hide_the_system_bar() {
     let (mut d, id) = window();
     let opt_in = Command::Decorations(Decorations::Client);

@@ -2227,7 +2227,7 @@ pub(crate) fn run(
         // SAFETY: the ABI released the RAM volume before returning. Native
         // window mounting does not call into the shell or SystemPort.
         let mounted = crate::abi::mount_workspace(&mut desktop);
-        let (window_changed, response) = crate::abi::sync_windows(
+        let (window_changed, response, canvas_active) = crate::abi::sync_windows(
             &mut desktop, completed.as_ref().and_then(|(_, id, _)| *id), unsafe { &mut *k.fs },
             frame_input.take(),
         );
@@ -2325,6 +2325,10 @@ pub(crate) fn run(
         desktop.frame(&input);
         #[cfg(feature = "test-kit")]
         between::input(None);
+        if canvas_active {
+            // Layout may also queue a configure or release without a device poll.
+            crate::abi::poll_canvas_input(&mut desktop, frame_input);
+        }
         link_clock.presented(&mut desktop, input.time);
         if protected || desktop.sign_in_active() { input.clear_sign_in_input(); }
         // The full Settings workspace may accept a selection while the
