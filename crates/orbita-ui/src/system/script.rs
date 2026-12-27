@@ -4,6 +4,8 @@ use super::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
 use alloc::vec::Vec;
 use core::task::Poll;
 
+mod startup;
+
 /// Check physical and heap reserves before allocating a private process.
 pub fn worker_capacity(frames: u64, heap_bytes: usize) -> bool {
     frames >= (512 << 20) / 4096 && heap_bytes >= 48 << 20
@@ -27,6 +29,7 @@ pub struct Exchange {
     state: State,
     deadline: Option<u64>,
     startup_until: Option<u64>,
+    fragment: Option<startup::Fragment>,
     inspect: bool,
     pausing: bool,
     parked_at: Option<u64>,
@@ -44,6 +47,7 @@ impl Exchange {
             state: State::Idle,
             deadline: Some(now.saturating_add(BOOT_MS)),
             startup_until: Some(now.saturating_add(BOOT_MS)),
+            fragment: None,
             inspect: false,
             pausing: false,
             parked_at: None,
@@ -72,6 +76,14 @@ impl Exchange {
         {
             self.close();
             return false;
+        }
+        if let Some(frame) = &mut self.fragment {
+            if !frame.advance(&packet) {
+                self.close();
+                return false;
+            }
+        } else if self.startup_until.is_some() {
+            self.fragment = startup::Fragment::first(&packet);
         }
         if let Some(parked) = self.parked_at.take()
             && let Some(end) = &mut self.startup_until
@@ -140,6 +152,15 @@ impl Exchange {
             self.close();
             return false;
         }
+        let intermediate = if let Some(frame) = &mut self.fragment {
+            let Some(more) = frame.reply(bytes) else {
+                self.close();
+                return false;
+            };
+            more
+        } else {
+            bytes.starts_with(b"OBV1") && matches!(bytes.get(8), Some(16..=22))
+        };
         let mut result = Vec::new();
         if result.try_reserve_exact(bytes.len()).is_err() {
             self.close();
@@ -149,12 +170,12 @@ impl Exchange {
         self.state = State::Reply(result);
         // A worker must return to a parked read after replying. Never
         // leave a running user context with no deadline.
-        // URL, CSS, entropy, canvas, resolution and import are intermediate
-        // calls. A page may request any of them during its first script.
-        // Never grant additional startup time for a later callback.
+        // Callbacks and non-final DONEs spend the same cold deadline. Only
+        // a real inspector stop can suspend it, and only on a parked read.
         self.pausing = self.inspect && bytes.starts_with(b"OBV1") && bytes.get(8) == Some(&22);
-        if !(bytes.starts_with(b"OBV1") && matches!(bytes.get(8), Some(16..=22))) {
+        if !intermediate {
             self.startup_until = None;
+            self.fragment = None;
         }
         let spin = now.saturating_add(STEP_MS);
         self.deadline = Some(self.startup_until.map_or(spin, |end| end.min(spin)));

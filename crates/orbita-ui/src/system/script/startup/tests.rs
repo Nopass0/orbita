@@ -1,0 +1,115 @@
+use super::super::{BOOT_MS, Exchange, Poll, STEP_MS, V8_REQUEST_LIMIT};
+use super::Fragment;
+
+const START: &[u8] = b"OBV1\x01\0\0\0\x01\0\x01\0\x03\0\0\0\0";
+const NEXT: &[u8] = b"OBV1\x02\0\0\0\x01\0\x02\0\x05\x01\0\0\0u\0\x01\0\0\0x";
+const LAST: &[u8] = b"OBV1\x03\0\0\0\x01\x01\x01\0\x04\x03\0\0\0[2]";
+const ACK: &[u8] = b"OBV1\x01\0\0\0\0\0\0\0\0";
+const DOM: &[u8] = b"OBV1\x03\0\0\0\0\0\0\0\0[null,[],[],null,false,null,null,0]";
+
+fn send(x: &mut Exchange, data: &[u8], now: u64) {
+    assert!(x.send(data.to_vec(), now));
+    assert_eq!(
+        x.request(V8_REQUEST_LIMIT, now),
+        Poll::Ready(Some(data.to_vec()))
+    );
+}
+
+fn reply(x: &mut Exchange, data: &[u8], now: u64) {
+    assert!(x.reply(data, now));
+    assert!(x.request(V8_REQUEST_LIMIT, now).is_pending());
+    assert_eq!(x.receive(now), Poll::Ready(Some(data.to_vec())));
+}
+
+#[test]
+fn each_fragment_and_service_spends_the_same_startup_deadline() {
+    let mut x = Exchange::new(0);
+    send(&mut x, START, 1);
+    reply(&mut x, ACK, 10);
+    send(&mut x, NEXT, 11);
+    reply(&mut x, b"OBV1\x02\0\0\0\x12\x01\0\0\0", 20_000);
+    send(&mut x, b"OBV1\x02\0\0\0\x92\x01x", 20_001);
+    reply(&mut x, b"OBV1\x02\0\0\0\0\x01\0\0\0", 40_000);
+    send(&mut x, LAST, 40_001);
+    assert!(!x.closed(BOOT_MS - 1));
+    assert!(x.closed(BOOT_MS));
+}
+
+#[test]
+fn only_the_last_done_ends_startup_and_spinning_still_times_out() {
+    let mut x = Exchange::new(0);
+    send(&mut x, START, 1);
+    reply(&mut x, ACK, 2);
+    send(&mut x, NEXT, 3);
+    reply(&mut x, b"OBV1\x02\0\0\0\0\0\0\0\0", 20_000);
+    send(&mut x, LAST, 20_001);
+    reply(&mut x, DOM, 40_000);
+    send(&mut x, b"OBV1\x04\0\0\0\x01\x01\0\0", 40_001);
+    assert!(x.closed(40_001 + STEP_MS));
+
+    let mut x = Exchange::new(0);
+    send(&mut x, START, 1);
+    assert!(x.reply(ACK, 2));
+    assert!(x.closed(2 + STEP_MS));
+}
+
+#[test]
+fn breakpoint_table_source_ordinals_and_parked_resume_keep_the_frame() {
+    // Inspected install, base and script. One breakpoint at source 1, line 1.
+    let first = b"OBV1\x01\0\0\0\x01\x80\x03\0\x03\x01\x01\0\x01\0\0\0\
+        \x03\0\0\0\0\0\0\x05\x01\0\0\0\0\0u\0\x01\0\0\0\x01\0x";
+    let last = b"OBV1\x02\0\0\0\x01\x81\x01\0\x01\0\x04\x03\0\0\0\0\0[2]";
+    let mut x = Exchange::new(0);
+    send(&mut x, first, 1);
+    reply(&mut x, b"OBV1\x01\0\0\0\x16\x01\0\x01\x01\0\0\0\x01f\0", 10);
+    send(&mut x, b"OBV1\x01\0\0\0\x96\x01\x05\0", 50_010);
+    reply(&mut x, ACK, 50_011);
+    send(&mut x, last, 50_012);
+    assert!(!x.closed(BOOT_MS + 49_999));
+    assert!(x.closed(BOOT_MS + 50_000));
+}
+
+#[test]
+fn malformed_done_stale_replies_and_wrong_continuations_close_the_exchange() {
+    for bad in [
+        &ACK[..12],
+        b"OBV1\x01\0\0\0\0\0\0\0\0[]",
+        b"OBV1\x01\0\0\0\0\x01\0\0\0", // no author script in the install frame
+        b"OBV1\x02\0\0\0\0\0\0\0\0",
+        b"OBV1\x02\0\0\0\x12\x01\0\0\0",
+        b"OBV1\x01\0\0\0\x16",
+    ] {
+        let mut x = Exchange::new(0);
+        send(&mut x, START, 1);
+        assert!(!x.reply(bad, 2));
+        assert_eq!(x.receive(2), Poll::Ready(None));
+    }
+    let mut x = Exchange::new(0);
+    send(&mut x, START, 1);
+    reply(&mut x, ACK, 2);
+    assert!(!x.send(LAST.to_vec(), 3));
+    let mut x = Exchange::new(0);
+    send(&mut x, START, 1);
+    reply(&mut x, ACK, 2);
+    send(&mut x, NEXT, 3);
+    reply(&mut x, b"OBV1\x02\0\0\0\0\0\0\0\0", 4);
+    send(&mut x, LAST, 5);
+    assert!(!x.reply(&DOM[..13], 6)); // a final DONE must carry the flush
+    let mut x = Exchange::new(0);
+    send(&mut x, START, 1);
+    reply(&mut x, b"OBV1\x01\0\0\0\x12\x01\0\0\0", 2);
+    assert!(!x.send(b"OBV1\x02\0\0\0\x92\x01x".to_vec(), 3));
+}
+
+#[test]
+fn truncated_install_and_sdk_strict_packets_do_not_select_split_startup() {
+    for end in 0..START.len() {
+        assert!(Fragment::first(&START[..end]).is_none());
+    }
+    let strict = b"OBV1\x01\0\0\0\x01\0\x01\0\0\x01\0\0\0\x04\0\0\0xtrue";
+    let mut x = Exchange::new(0);
+    send(&mut x, strict, 1);
+    reply(&mut x, b"OBV1\x01\0\0\0\0true", 2);
+    send(&mut x, b"OBV1\x02\0\0\0\x01\0\x01\0\0\x01\0\0\0\x01\0\0\0x1", 3);
+    assert!(x.closed(3 + STEP_MS));
+}

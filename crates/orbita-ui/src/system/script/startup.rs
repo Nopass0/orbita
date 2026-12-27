@@ -1,0 +1,111 @@
+//! Recognize a split browser startup without retaining any source or DOM.
+//! The SDK client shares OBV1, but its byte 9 selects web/strict mode and
+//! its DONE contains a string. Only the browser installs an empty mode 3.
+
+const BATCH: u8 = 1;
+const DONE: u8 = 0;
+const PAUSE: u8 = 22;
+const ANSWER: u8 = 128;
+
+pub(super) struct Fragment {
+    sequence: u32,
+    last: bool,
+    inspected: bool,
+    scripts: u32,
+    service: Option<u8>,
+}
+
+fn header(packet: &[u8], sequence: u32) -> Option<u8> {
+    let head = packet.get(..9)?;
+    (&head[..4] == b"OBV1" && head[4..8] == sequence.to_le_bytes()).then_some(head[8])
+}
+
+impl Fragment {
+    pub(super) fn first(packet: &[u8]) -> Option<Self> {
+        if !matches!(packet.get(9), Some(0 | 0x80)) {
+            return None;
+        }
+        Self::batch(packet, 1)
+    }
+
+    // Read only command headers. The worker validates the commands and
+    // the browser still checks all replies, including the final DOM.
+    fn batch(packet: &[u8], sequence: u32) -> Option<Self> {
+        if header(packet, sequence)? != BATCH {
+            return None;
+        }
+        let flags = *packet.get(9)?;
+        let last = flags & 1 != 0;
+        let inspected = flags & 0x80 != 0;
+        let count = u16::from_le_bytes(packet.get(10..12)?.try_into().ok()?);
+        if flags & 0x7e != 0 || count > 1024 || (count == 0 && !last) {
+            return None;
+        }
+        let mut steps = &packet[12..];
+        if inspected {
+            let [mode, points] = *steps.first_chunk::<2>()?;
+            if points > 16 || !(matches!(mode, 1 | 3) || (mode == 0 && points == 0)) {
+                return None;
+            }
+            steps = steps.get(2 + 6 * usize::from(points)..)?;
+        }
+        let mut scripts = 0;
+        for i in 0..count {
+            let (step, rest) = steps.split_at_checked(if inspected { 7 } else { 5 })?;
+            let size = u32::from_le_bytes(step[1..5].try_into().ok()?) as usize;
+            let author = matches!(step[0], 0 | 2 | 6);
+            if (sequence == 1 && i == 0) != (step[0] == 3)
+                || (step[0] == 3 && size != 0)
+                || (!author && !matches!(step[0], 3..=5))
+                || (inspected && !author && step[5..] != [0, 0])
+            {
+                return None;
+            }
+            scripts += u32::from(author);
+            steps = rest.get(size..)?;
+        }
+        steps.is_empty().then_some(Self {
+            sequence,
+            last,
+            inspected,
+            scripts,
+            service: None,
+        })
+    }
+
+    pub(super) fn advance(&mut self, packet: &[u8]) -> bool {
+        // A service answer resumes the same frame, even after a pause.
+        if let Some(kind) = self.service.take() {
+            return header(packet, self.sequence) == Some(kind | ANSWER)
+                && matches!(packet.get(9), Some(0 | 1));
+        }
+        let Some(next) = self.sequence.checked_add(1).and_then(|n| Self::batch(packet, n)) else {
+            return false;
+        };
+        if next.inspected != self.inspected {
+            return false;
+        }
+        *self = next;
+        true
+    }
+
+    // Some(true) keeps the original startup deadline. None is a protocol
+    // error and closes the channel before the malformed reply is queued.
+    pub(super) fn reply(&mut self, packet: &[u8]) -> Option<bool> {
+        match header(packet, self.sequence)? {
+            DONE => {
+                let errors = u32::from_le_bytes(packet.get(9..13)?.try_into().ok()?);
+                (errors <= self.scripts && (packet.len() > 13) == self.last).then_some(!self.last)
+            }
+            2 | 3 => Some(false), // terminal worker failure
+            kind @ 16..=PAUSE if kind != PAUSE || self.inspected => {
+                self.service = Some(kind);
+                Some(true)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
