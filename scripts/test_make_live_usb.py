@@ -1,4 +1,5 @@
 import importlib.util
+from itertools import product
 import mmap
 import struct
 import hashlib
@@ -56,10 +57,12 @@ class BuildProfile(unittest.TestCase):
             worker = Path(td).resolve() / "standalone.orbimg"
             worker.write_bytes(b"worker")
             for kit in (True, False):
-                for native in (True, False):
+                for native, commands in product((True, False), repeat=2):
                     argv = ["build-live.py"] + (["--test-kit"] if kit else [])
                     if native:
                         argv.extend(["--v8-native", str(worker)])
+                    if commands:
+                        argv.extend(["--commands", str(worker.parent)])
                     checked = []
                     with (patch("sys.argv", argv), patch("os.chdir"), patch("subprocess.run") as run,
                           patch.dict(main.__globals__, {"publish": lambda *a, **k: None, "check_v8": checked.append})):
@@ -68,10 +71,13 @@ class BuildProfile(unittest.TestCase):
                     self.assertEqual(run.call_count, 2)
                     pack, kernel = run.call_args_list
                     args = pack.args[0]
-                    self.assertEqual(args[args.index("pack-all") + 1:],
-                                     ["--v8-browser", worker] if native else [])
+                    expected = ["--v8-browser", worker] if native else []
+                    if commands:
+                        expected.extend(["--commands", worker.parent])
+                    self.assertEqual(args[args.index("pack-all") + 1:], expected)
                     path = Path(kernel.kwargs["env"]["ORBITA_LIVE_PACKAGES"])
-                    self.assertEqual(path.name, "orbita-v8-browser-pkg.img" if native else "orbita-pkg.img")
+                    stock = "orbita-v8-browser-pkg.img" if native else "orbita-pkg.img"
+                    self.assertEqual(path.name, "orbita-commands-pkg.img" if commands else stock)
                     flags = kernel.args[0]
                     self.assertEqual("--no-default-features" in flags, native)
                     features = flags[flags.index("--features") + 1].split(",")

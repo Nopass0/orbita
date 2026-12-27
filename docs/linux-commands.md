@@ -79,6 +79,37 @@ cut, printf и ls. Сборка не подтверждает выполнени
 ограничения остаются у модулей, открываемых по имени во время работы,
 ресурсов, плагинов и данных вне списка `DT_NEEDED`.
 
+## Диск рабочего стола и USB
+
+Создайте отдельный каталог `target/commands/images` и скопируйте
+в него только готовые образы v2 и v5. Каждая программа будет доступна
+по пути `/pkg/ИМЯ.orbimg`. В v5 имя файла без расширения должно
+точно совпадать с именем программы в образе. Подкаталоги, ссылки,
+совпадения без учёта регистра, имена `elf` и `v8-engine` отклоняются.
+Проверяются тип и план отображения каждого файла. Общий предел
+составляет 512 МиБ и 1024 команды. Встроенный диск Live и Setup
+вместе с приложениями рабочего стола должен уложиться в 128 МиБ.
+Большой образ Telegram в варианте Live хранится отдельно на FAT.
+
+```sh
+mkdir -p target/commands/images
+cp target/commands/hello.orbimg target/commands/images/
+target/release/orbita-build pack-all --commands target/commands/images
+fsck.fat -n target/orbita-commands-pkg.img
+python3 scripts/build-live.py --test-kit --commands target/commands/images --v8-native "$V8"
+python3 scripts/build-setup.py --test-kit --commands target/commands/images --v8-native "$V8"
+```
+
+`V8` указывает на готовый образ движка. Для Live можно дополнительно
+передать `--telegram-native target/telegram-window.tgz`. При сборке
+диска для QEMU разрешено сочетание `pack-all --commands КАТАЛОГ
+--v8-browser ОБРАЗ --telegram-native АРХИВ`. В обычной сборке
+без параметра `--commands` дополнительные программы не выбираются
+даже при наличии файлов предыдущей сборки. Сценарий с этим параметром
+пишет в `target/orbita-commands-pkg.img`, оставляя штатный образ
+и перечень для ESP без изменений. Условия распространения сторонних
+программ и библиотек следует проверять отдельно для каждого пакета.
+
 ## Запуск
 
 В терминале Orbita задайте имя образа и аргументы. Для проверки вывода

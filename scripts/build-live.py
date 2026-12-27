@@ -59,9 +59,15 @@ def main():
                         help="include desktop guide, test apps and hardware diagnostics")
     parser.add_argument("--v8-native", type=Path, metavar="WORKER.orbimg",
                         help="embed a standalone V8 worker on the Live medium")
+    parser.add_argument("--commands", type=Path, metavar="DIR",
+                        help="include local ORBIMG v2 and v5 console commands in /pkg")
     parser.add_argument("--telegram-native", type=Path, metavar="ARCHIVE.tgz",
                         help="include the pinned offline Telegram profile on the boot FAT")
     args = parser.parse_args()
+    if args.commands is not None:
+        if args.commands.is_symlink() or not args.commands.is_dir():
+            parser.error("--commands needs a local directory")
+        args.commands = args.commands.resolve()
     if args.telegram_native:
         args.telegram_native = args.telegram_native.resolve()
         if not args.telegram_native.is_file():
@@ -74,9 +80,13 @@ def main():
         parser.error("--profile-mib must be from 4 to 1024")
     os.chdir(ROOT)
     selection = ["--v8-browser", args.v8_native] if args.v8_native else []
+    if args.commands:
+        selection.extend(["--commands", args.commands])
     packer = ["cargo", "run", "--locked", "--release", "-p", "orbita-build", "--"]
     subprocess.run([*packer, "pack-all", *selection], check=True)
     disk = "orbita-v8-browser-pkg.img" if args.v8_native else "orbita-pkg.img"
+    if args.commands:
+        disk = "orbita-commands-pkg.img"
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target" / disk))
     cache = "target/live-test-build" if args.test_kit else "target/live-build"
     features = "live-usb,test-kit" if args.test_kit else "live-usb"

@@ -79,14 +79,20 @@ class TestBuild(unittest.TestCase):
                 setup.build(self.root, v8_native=path)
             command.assert_not_called()
 
+    def test_commands_require_a_local_directory_before_compiling(self):
+        for path in (self.root / "missing", self.files[0]):
+            with self.assertRaises(ValueError), patch.object(setup, "command") as command:
+                setup.build(self.root, commands=path)
+            command.assert_not_called()
+
     def test_trace_has_distinct_build_flags(self):
         native = self.root / "engine.orbimg"
         native.write_bytes(b"worker")
-        for trace, test_kit, standalone in product((False, True), repeat=3):
+        for trace, test_kit, standalone, commands in product((False, True), repeat=4):
             suffix = b",test-kit" if test_kit else b""
             if standalone:
                 suffix += b",v8-browser"
-            cache = self.root / f"{trace}-{test_kit}-{standalone}"
+            cache = self.root / f"{trace}-{test_kit}-{standalone}-{commands}"
             built = cache / setup.TARGET / "release"
             built.mkdir(parents=True)
             payload = built / "orbita-kernel.efi"
@@ -96,8 +102,9 @@ class TestBuild(unittest.TestCase):
                 builds.append(tuple(map(str, args)))
                 if "kernel" in args:
                     self.assertEqual("--no-default-features" in args, standalone)
+                    stock = "orbita-v8-browser-pkg.img" if standalone else "orbita-pkg.img"
                     self.assertEqual(Path(kwargs["env"]["ORBITA_LIVE_PACKAGES"]).name,
-                                     "orbita-v8-browser-pkg.img" if standalone else "orbita-pkg.img")
+                                     "orbita-commands-pkg.img" if commands else stock)
                     payload.write_bytes(args[args.index("--features") + 1].encode())
                 elif "--target" in args:
                     env = kwargs["env"]
@@ -106,10 +113,13 @@ class TestBuild(unittest.TestCase):
                     self.assertIn("wizard,trace" if trace else "wizard", args)
 
             with patch.object(setup, "command", compile_step), patch.object(setup, "check_v8") as audit:
-                host, loader, demo, installed = setup.build(cache, trace, test_kit, native if standalone else None)
+                host, loader, demo, installed = setup.build(
+                    cache, trace, test_kit, native if standalone else None, self.root if commands else None)
             self.assertEqual([c.args[0].name for c in audit.call_args_list],
                              ["DEMO.EFI", "SYSTEM.EFI"] if standalone else [])
             expected = ("--v8-browser", str(native)) if standalone else ()
+            if commands:
+                expected += ("--commands", str(self.root.resolve()))
             self.assertEqual(builds[0][builds[0].index("pack-all") + 1:], expected)
             self.assertEqual(len(builds), 5)
             self.assertTrue(all("--locked" in args for args in builds))

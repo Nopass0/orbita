@@ -26,13 +26,19 @@ def command(*args, env=None):
     subprocess.run(list(map(str, args)), cwd=ROOT, env=env, check=True)
 
 
-def build(cache, trace=False, test_kit=False, v8_native=None):
+def build(cache, trace=False, test_kit=False, v8_native=None, commands=None):
     """Keep each profile's bytes before Cargo updates the shared output."""
     if v8_native and (v8_native.suffix != ".orbimg" or not v8_native.is_file()):
         raise ValueError("--v8-native needs a local .orbimg file")
     selection = ["--v8-browser", v8_native.resolve()] if v8_native else []
+    if commands is not None:
+        if commands.is_symlink() or not commands.is_dir():
+            raise ValueError("--commands needs a local directory")
+        selection.extend(["--commands", commands.resolve()])
     command("cargo", "run", "--locked", "-p", "orbita-build", "--", "pack-all", *selection)
     disk = "orbita-v8-browser-pkg.img" if v8_native else "orbita-pkg.img"
+    if commands is not None:
+        disk = "orbita-commands-pkg.img"
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target" / disk))
     efi = cache / TARGET / "release"
     cache.mkdir(parents=True, exist_ok=True)
@@ -111,13 +117,19 @@ def main():
                         help="include desktop guide, test apps and hardware diagnostics in both systems")
     parser.add_argument("--v8-native", type=Path, metavar="WORKER.orbimg",
                         help="embed the native V8 worker in both demo and installed systems")
+    parser.add_argument("--commands", type=Path, metavar="DIR",
+                        help="include local ORBIMG v2 and v5 commands in both systems")
     args = parser.parse_args()
+    if args.commands is not None:
+        args.commands = args.commands.absolute()
+    if args.v8_native is not None:
+        args.v8_native = args.v8_native.absolute()
     os.chdir(ROOT)
     output = ROOT / "target/setup-proof" if args.trace else ROOT / "dist"
     name = DIST + ("-Test" if args.test_kit else "")
     cache = "setup-test-build" if args.test_kit else "setup-build"
-    publish(*build(ROOT / "target" / cache, args.trace, args.test_kit, args.v8_native), output / name,
-            test_kit=args.test_kit)
+    files = build(ROOT / "target" / cache, args.trace, args.test_kit, args.v8_native, args.commands)
+    publish(*files, output / name, test_kit=args.test_kit)
 
 
 if __name__ == "__main__":

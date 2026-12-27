@@ -14,6 +14,7 @@
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
 //! - `orbita-build prepare-telegram ARCHIVE.tgz NEW.ready` — prepare a verified Live USB file
+//! - `orbita-build pack-all --commands DIR` — desktop with local v2 and v5 console images
 //! - `orbita-build pack-all --v8-browser WORKER.orbimg --telegram-native ARCHIVE.tgz` — complete native desktop
 //! - `orbita-build pack-all --telegram-native ARCHIVE.tgz` — offline desktop with a kernel-owned process
 //! - `orbita-build pack-all --v8-browser WORKER.orbimg|WORKER.tgz` — desktop apps with a private V8 worker
@@ -32,6 +33,7 @@
 
 mod c_port;
 mod generated;
+mod command_delivery;
 mod linux_command;
 mod native;
 mod port_manifest;
@@ -115,6 +117,17 @@ fn main() {
                 std::process::exit(1);
             });
         }
+        Some("pack-all") if args[1..].iter().step_by(2).any(|s| s == "--commands") => {
+            let (path, smoke) = command_delivery::selection(&args[1..]).unwrap_or_else(|e| {
+                eprintln!("pack-all: {e}");
+                std::process::exit(2);
+            });
+            let images = command_delivery::load(path).unwrap_or_else(|e| {
+                eprintln!("pack-all: {}: {e}", path.display());
+                std::process::exit(1);
+            });
+            pack_all(smoke, images);
+        }
         Some("pack-all") if args.len() == 5 => {
             let Some(desktop) = desktop_options(&args[1..]) else {
                 eprintln!("expected --v8-browser WORKER.orbimg and --telegram-native ARCHIVE.tgz");
@@ -161,7 +174,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|WORKER.tgz|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--v8-browser WORKER.tgz|--telegram-ready ARCHIVE.tgz|--telegram-native ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|WORKER.tgz|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--v8-browser WORKER.tgz|--telegram-ready ARCHIVE.tgz|--telegram-native ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -642,6 +655,11 @@ fn is_native_worker(path: &Path) -> bool {
 /// Mixed adds the normal Rust packages, fork and exec fixtures.
 /// Terminal and Layout emit only their own fixtures.
 fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
+    pack_all(smoke, Vec::new());
+}
+
+fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
+    let custom = !commands.is_empty();
     let root = workspace_root();
     let apps = root.join("apps");
     // Accept both apps/<name>/Cargo.toml and apps/<category>/<name>/Cargo.toml.
@@ -706,10 +724,10 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
             // binaries should overwrite the installed stock package directory.
             let separate = matches!(smoke, Some(Smoke::Workspaces)) || dir.starts_with(&demos);
             if !dynamic && dir == apps.join("browser") {
-                let output = (!separate && !native_worker).then_some("orbita-pkg");
+                let output = (!custom && !separate && !native_worker).then_some("orbita-pkg");
                 pack_std_profile(&dir, "browser", false, output, &mut packed_files, true);
             } else {
-                pack_one_into(&dir, (!separate).then_some("orbita-pkg"), &mut packed_files);
+                pack_one_into(&dir, (!custom && !separate).then_some("orbita-pkg"), &mut packed_files);
             }
             packed += 1;
         }
@@ -843,6 +861,21 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         }
     };
 
+    // Keep a custom volume separate from stock files and the ESP manifest.
+    let image_name = if custom {
+        for (name, data) in commands {
+            if packed_files.iter().any(|(file, _)| file.eq_ignore_ascii_case(&name)) {
+                eprintln!("pack-all: duplicate package {name}");
+                std::process::exit(1);
+            }
+            packed_files.push((name, data));
+            packed += 1;
+        }
+        command_delivery::DISK
+    } else {
+        image_name
+    };
+
     // Assemble the delivery image: a plain FAT16 volume with every bundle
     // under /pkg. The kernel mounts it read-only (port-1 disk) — the same
     // mechanism works on real hardware with a second partition.
@@ -855,7 +888,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     generated::write_image(&img_path, image.parts()).expect("write orbita-pkg.img");
     // Test-only and one-off packages may coexist in the build directory.
     // Publish only the ordered names actually included in the stock image.
-    if smoke.is_none() {
+    if !custom && smoke.is_none() {
         let names: Vec<_> = packed_files.iter().map(|(name, _)| name.as_str()).collect();
         write_if_changed(&root.join("target/orbita-pkg.list"), names.join("\n").as_bytes())
             .expect("write stock package list");

@@ -146,7 +146,9 @@ class TelegramUsb(unittest.TestCase):
                   patch.dict(main.__globals__) as env):
                 from unittest.mock import Mock
                 env["publish"] = publish = Mock()
+                env["check_v8"] = audit = Mock()
                 main()
+            audit.assert_called_once_with(publish.call_args.args[0])
             pack, export, kernel = run.call_args_list
             self.assertEqual(pack.args[0][-3:], ["pack-all", "--v8-browser", worker])
             self.assertEqual(export.args[0][-3], "prepare-telegram")
