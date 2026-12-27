@@ -18,6 +18,28 @@ live = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(live)
 
 
+class LiveCommands(unittest.TestCase):
+    def test_require_the_whole_pipeline_and_distinct_native_processes(self):
+        check = runpy.run_path(str(Path(__file__).with_name("qemu-live-telegram.py")))["check_commands"]
+        serial = """Orbita OS: UEFI entry reached
+native: ORBIMG console bytes=28676 regions=8
+native: Windows ring3 pid=8 calls=19 exit=0 load_ms=9 run_ms=23 peak_threads=1 unknown=0
+native: ORBIMG streams stdout=7 stderr=0
+native: ORBIMG command pid=9 bytes=2243608 sdk=0 network=offline exit=0 calls=36 timers=6 enosys=0 stdout=15 stderr=0 elapsed_ms=98
+native: ORBIMG command pid=10 bytes=2246280 sdk=0 network=offline exit=0 calls=34 timers=8 enosys=0 stdout=14 stderr=0 elapsed_ms=88
+"""
+        self.assertEqual(check(serial.replace("\n", "\r\n")), [8, 9, 10])
+        for old, new in (("pid=10", "pid=8"), ("pid=8", "pid=0"), ("stdout=7", "stdout=9"),
+                         ("stdout=15", "stdout=14"), ("stderr=0", "stderr=1"), ("exit=0", "exit=1"),
+                         ("enosys=0", "enosys=1"), ("Windows", "Linux"), ("offline", "online")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check(serial.replace(old, new))
+        for bad in (serial.rsplit("\n", 2)[0], serial * 2, serial + "native: extra record",
+                    serial + "app elf exited", serial + "compat offloaded"):
+            with self.assertRaises(ValueError):
+                check(bad)
+
+
 class TelegramUsb(unittest.TestCase):
     def setUp(self):
         # Exercise a partial last SHA-256 block and a partial FAT cluster.

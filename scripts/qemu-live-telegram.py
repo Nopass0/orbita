@@ -7,6 +7,7 @@ created here as ordinary files. The guest has no network interface.
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 import runpy
 import shutil
@@ -25,7 +26,56 @@ def digest(path):
         return hashlib.file_digest(file, "sha256").hexdigest()
 
 
-def proof(q, out, timeout, expect_v8, low_memory):
+def check_commands(log):
+    """The final GNU Hello is conditional on the guest byte comparison."""
+    rows = [line for line in log.splitlines() if line.startswith("native: ")]
+    if (log.count("UEFI entry reached") != 1 or len(rows) != 5
+            or any(t in log for t in ("app elf exited", "desktop: load elf", "[app] elf:", "compat offloaded",
+                                      "native stderr:", "unowned frame", "Exception Type", "kernel fault", "PANIC:"))):
+        raise ValueError("unexpected process path, fallback or restart")
+    if not re.fullmatch(r"native: ORBIMG console bytes=[1-9]\d* regions=[1-9]\d*", rows[0]):
+        raise ValueError("expected a direct ORBIMG console image")
+    windows = re.fullmatch(r"native: Windows ring3 pid=(\d+) calls=[1-9]\d* exit=0 load_ms=\d+ "
+                           r"run_ms=\d+ peak_threads=1 unknown=0", rows[1])
+    if not windows or rows[2] != "native: ORBIMG streams stdout=7 stderr=0":
+        raise ValueError("incorrect Win64 pipe input")
+    pids = [int(windows[1])]
+    for row, count in zip(rows[3:], (15, 14), strict=True):
+        match = re.fullmatch(
+            r"native: ORBIMG command pid=(\d+) bytes=[1-9]\d* sdk=0 network=offline exit=0 "
+            rf"calls=[1-9]\d* timers=\d+ enosys=0 stdout={count} stderr=0 elapsed_ms=\d+", row)
+        if not match:
+            raise ValueError("missing cross-ABI comparison or wrong command output")
+        pids.append(int(match[1]))
+    if len(set(pids)) != 3 or not all(pids):
+        raise ValueError("expected three distinct native processes")
+    return pids
+
+
+def commands(q, out, log, gui):
+    def send(*codes, hold=100):
+        if len(codes) == 1:
+            codes = {"|": ("shift", "backslash"), ";": ("semicolon",), "=": ("equal",),
+                     "$": ("shift", "4"), "&": ("shift", "7")}.get(codes[0], codes)
+        q.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
+               **{"hold-time": hold})
+
+    send("esc")
+    gui["wait_for_gui_cycles"](log, 2)
+    send("ctrl", "alt", "t")
+    gui["wait_for_gui_cycles"](log, 2)
+    for line in [
+        "echo 00ff4180001782 | /pkg/xxd-win.orbimg -r -p | /pkg/xxd.orbimg -p > hex",
+        "cat hex; test $(cat hex) = 00ff4180001782 && /pkg/hello.orbimg",
+    ]:
+        gui["type_console_text"](line, send)
+        send("ret")
+        gui["wait_for_gui_cycles"](log, 3, timeout=100)
+    q.call("screendump", filename=str(out / "commands.ppm"))
+    return check_commands(VM["read_serial"](log))
+
+
+def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False):
     log = out / "serial.log"
     wait = VM["wait_for"]
     wait(log, timeout, USB["started"], "UEFI entry")
@@ -67,6 +117,9 @@ def proof(q, out, timeout, expect_v8, low_memory):
         text = VM["read_serial"](log)
         if "desktop: load telegram" in text or "launcher requested telegram" in text:
             raise ValueError("missing package appeared as a runnable program")
+    if expect_commands:
+        result["command_pids"] = commands(q, out, log, gui)
+        text = VM["read_serial"](log)
     for denied in ("driver ahci-storage bound", "orbitafs medium=", "vfs sync wrote",
                    "kernel fault", "Orbita OS panic", "PANIC:", "Exception Type"):
         if denied in text:
@@ -86,6 +139,8 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=int, default=1200)
     parser.add_argument("--expect-v8", action="store_true")
+    parser.add_argument("--expect-commands", action="store_true",
+                        help="also check a Windows to Linux binary pipe using xxd-win, xxd and hello")
     parser.add_argument("--low-memory", action="store_true",
                         help="force the 1.5 GiB fallback, check the desktop and missing launcher")
     args = parser.parse_args()
@@ -125,7 +180,7 @@ def main():
         try:
             q = VM["Qmp"](proc.stdout, proc.stdin)
             try:
-                result = proof(q, out, args.timeout, args.expect_v8, args.low_memory)
+                result = proof(q, out, args.timeout, args.expect_v8, args.low_memory, args.expect_commands)
             except Exception:
                 if proc.poll() is None:
                     q.call("screendump", filename=str(out / "failure.ppm"))
