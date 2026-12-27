@@ -442,6 +442,16 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False):
                     counts[f] < result["tcp_first"][f] for f in fields)):
                 raise ValueError("TCP test did not observe a connection attempt or lost counters")
             result["tcp_" + phase] = counts
+        options = re.findall(
+            r"^linux: Telegram ip stop stream=(\d+) dgram=\d+ netlink=\d+ interface=\d+ "
+            r"connect=(\d+) bind_errors=(\d+) option_errors=(\d+) ", log, re.M)
+        if len(options) != 1:
+            raise ValueError("missing or repeated socket option totals")
+        streams, attempts, binds, errors = map(int, options[0])
+        if not streams or attempts < counts["started"] or binds or errors:
+            raise ValueError(f"incomplete IP setup or unsupported socket options: {options[0]}")
+        result["ip_stop"] = dict(streams=streams, attempts=attempts, bind_errors=binds,
+                                 option_errors=errors)
     return result
 
 

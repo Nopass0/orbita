@@ -107,11 +107,17 @@ class Prepared(unittest.TestCase):
         with self.assertRaises(ValueError):
             module["desktop_command"]("telegram", tcp=True)
         counters = ("linux: Telegram tcp first started=0 connected=0 sent=0 received=0 denied=0\n"
-                    "linux: Telegram tcp stop started=2 connected=0 sent=0 received=0 denied=1\n")
+                    "linux: Telegram tcp stop started=2 connected=0 sent=0 received=0 denied=1\n"
+                    "linux: Telegram ip stop stream=4 dgram=0 netlink=0 interface=0 connect=4 "
+                    "bind_errors=0 option_errors=0 open_errno=0 connect_errno=101\n")
         active = log.replace("network=offline", "network=tcp") + counters
         self.assertEqual(collect(active, True, tcp=True)["tcp_stop"]["started"], 2)
         for bad in (log, log + counters, active.replace("started=2", "started=0"),
                     active.replace("sent=0", "sent=1"), active + counters,
+                    active.replace("bind_errors=0", "bind_errors=1"),
+                    active.replace("option_errors=0", "option_errors=1"),
+                    active.replace("connect=4", "connect=1"),
+                    active.replace("Telegram ip stop", "Telegram ip first"),
                     active.replace("started=2 connected=0", "started=1 connected=2")):
             with self.assertRaises(ValueError):
                 collect(bad, True, tcp=True)

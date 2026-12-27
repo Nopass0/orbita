@@ -36,6 +36,8 @@ pub enum Setting {
     SendLimit(u16),
     /// Maximum number of unread application bytes.
     ReceiveLimit(u16),
+    /// Deliver TCP urgent data in the ordinary receive queue.
+    Inline(bool),
     /// Configure probes on an idle connection.
     Keepalive {
         /// Seconds without traffic before the first probe. Zero disables probes.

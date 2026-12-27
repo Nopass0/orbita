@@ -483,4 +483,47 @@ mod tests {
         assert_eq!(m.vm.read(p + 64, 2).unwrap(), [10, 0]);
         assert_eq!(m.vm.read(p + 72, 16).unwrap(), mapped);
     }
+
+    #[test]
+    fn inline_urgent_data_is_visible_to_normal_reads_and_dup_can_turn_it_off() {
+        let mut fs = Store::new();
+        let (mut m, p) = task(&mut fs);
+        let listener = NET.with_borrow_mut(|n| n.tcp_listen(8080));
+        let fd = m.network(41, [2, 0x801, 6, 0, 0, 0]).unwrap();
+        let duplicate = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        m.vm.put(p + 48, 1).unwrap();
+        assert_eq!(m.network(54, [fd, 1, 10, p + 48, 4, 0]), Ok(0));
+        assert_eq!(m.network(42, [fd, p, 16, 0, 0, 0]), Err(115));
+        let server = NET.with_borrow_mut(|n| {
+            n.tcp_pump();
+            let server = n.tcp_accept(listener).unwrap();
+            assert!(n.tcp_send_flags(server, b"abc!", true));
+            n.tcp_pump();
+            server
+        });
+        let source = m.events.local_endpoint(fd as i32).unwrap();
+        assert_eq!(m.events.local_ready(fd as i32, source), Some(IN | OUT | 2));
+        let read = [fd, p + 128, 12, 0, 0, 0];
+        assert_eq!(m.network(45, read), Ok(3));
+        assert_eq!(m.vm.read(p + 128, 3).unwrap(), b"abc");
+        assert_eq!(m.network(45, [duplicate, p + 128, 12, 2, 0, 0]), Ok(1));
+        assert_eq!(m.vm.read(p + 128, 1).unwrap(), b"!");
+        assert_eq!(m.events.local_ready(fd as i32, source), Some(IN | OUT | 2));
+        assert_eq!(m.network(45, read), Ok(1));
+        assert_eq!(m.vm.read(p + 128, 1).unwrap(), b"!");
+        assert_eq!(m.events.local_ready(fd as i32, source), Some(OUT));
+        m.vm.put(p + 40, 4).unwrap();
+        m.vm.put(p + 48, 0).unwrap();
+        assert_eq!(m.network(55, [duplicate, 1, 10, p + 48, p + 40, 0]), Ok(0));
+        assert_eq!(m.vm.read(p + 48, 4).unwrap(), 1u32.to_le_bytes());
+        m.vm.put(p + 48, 0).unwrap();
+        assert_eq!(m.network(54, [duplicate, 1, 10, p + 48, 4, 0]), Ok(0));
+        NET.with_borrow_mut(|n| {
+            assert!(n.tcp_send_flags(server, b"?", true));
+            n.tcp_pump();
+        });
+        assert_eq!(m.events.local_ready(fd as i32, source), Some(OUT | 2));
+        assert_eq!(m.network(45, read), Err(11));
+        assert_eq!(m.metrics.as_ref().unwrap().ip.option_errors, 0);
+    }
 }

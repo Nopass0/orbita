@@ -166,6 +166,7 @@ impl<A: Access> Stream for Connection<A> {
             let set = match setting {
                 Setting::SendLimit(bytes) => net.tcp_set_send_limit(id, bytes as usize),
                 Setting::ReceiveLimit(bytes) => net.tcp_receive_limit(id, bytes),
+                Setting::Inline(enabled) => net.tcp_inline(id, enabled),
                 Setting::Keepalive {
                     idle,
                     interval,

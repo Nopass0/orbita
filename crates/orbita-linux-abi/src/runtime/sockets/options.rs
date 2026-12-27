@@ -9,6 +9,7 @@ use core::net::{IpAddr, SocketAddrV6};
 pub(super) struct Options {
     send: u16,
     receive: u16,
+    inline: bool,
     keepalive: bool,
     delay: u32,
     interval: u32,
@@ -22,6 +23,7 @@ impl Default for Options {
         Self {
             send: u16::MAX,
             receive: u16::MAX,
+            inline: false,
             keepalive: false,
             delay: 7200,
             interval: 75,
@@ -39,6 +41,9 @@ impl Options {
         }
         if self.receive != old.receive {
             stream.configure(Setting::ReceiveLimit(self.receive))?;
+        }
+        if self.inline != old.inline {
+            stream.configure(Setting::Inline(self.inline))?;
         }
         if self.keepalive != old.keepalive
             || self.keepalive
@@ -71,6 +76,7 @@ impl Socket {
             (1, 7) => next.send = buffer(4608),
             (1, 8) => next.receive = buffer(2304),
             (1, 9) => next.keepalive = value != 0,
+            (1, 10) => next.inline = value != 0,
             (6, 1) => next.nodelay = value != 0,
             (6, 4) if (1..=32767).contains(&value) => next.delay = value,
             (6, 5) if (1..=32767).contains(&value) => next.interval = value,
@@ -97,6 +103,7 @@ impl Socket {
             (1, 7) => s.send.into(),
             (1, 8) => s.receive.into(),
             (1, 9) => s.keepalive.into(),
+            (1, 10) => s.inline.into(),
             (6, 1) => s.nodelay.into(),
             (6, 4) => s.delay,
             (6, 5) => s.interval,
