@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 from gui_fixture import actions, arguments, gui, move_pointer, run, touch
 from web_actions import CRATES, complete, controls_visible, probe as action_probe
 from web_timings import REPLY, summary
-from web_origins import HOSTS, probe as origin_probe
+from web_origins import HOSTS, SCRIPT_GUEST, probe as origin_probe
 from web_archive import PROJECT, verify as archive_probe
 from web_playback import chart_frames, chart_transport, thumb, transport
 
@@ -433,13 +433,13 @@ def main():
     p.add_argument("--domain", action="append", default=[], help="additional public proxy destination")
     p.add_argument("--seconds", type=int, default=90)
     p.add_argument("--settle-seconds", type=int, default=0,
-                   help="additional seconds to observe an origin's initial JS result (0-90)")
+                   help="additional host seconds to observe an origin's initial JS result (0-150)")
     p.add_argument("--context", action="store_true",
                    help="open and dismiss the PyPI link menu with a right click or a phone hold")
     p.add_argument("--actions", action="store_true",
                    help="require a tab switch on PyPI or editing the search field on crates.io")
     p.add_argument("--scripts", action="store_true",
-                   help="require error-free publication of the initial script batch")
+                   help="require error-free initial JS publication (public origins need --settle-seconds)")
     p.add_argument("--frames", action="store_true",
                    help="with --webm or --hls, require advancing decoder timestamps in the guest")
     p.add_argument("--origin-site", choices=("both", "youtube", "twitch"), default="both",
@@ -457,15 +457,19 @@ def main():
     target.add_argument("--download", action="store_true",
                         help="download a pinned PyPI wheel and verify its digest on the guest disk")
     args = p.parse_args()
-    if not 0 <= args.settle_seconds <= 90:
-        p.error("--settle-seconds must be between 0 and 90")
+    # Allow observing the guest's 120 s cold-start watchdog under TCG.
+    # This host-side observation window never extends the worker's deadline.
+    if not 0 <= args.settle_seconds <= 150:
+        p.error("--settle-seconds must be between 0 and 150")
     if args.settle_seconds and not (args.origins or args.watch_pages):
         p.error("--settle-seconds requires --origins or --watch-pages")
     if args.origin_site != "both" and not (args.origins or args.watch_pages):
         p.error("--origin-site requires --origins or --watch-pages")
     if args.origins or args.watch_pages:
-        if args.actions or args.context or args.scripts or args.frames or args.domain:
+        if args.actions or args.context or args.frames or args.domain:
             p.error("public page probes use only their two built-in hosts and no actions")
+        if args.scripts and not args.settle_seconds:
+            p.error("--scripts on public origins requires a positive --settle-seconds")
         args.url = f"https://{HOSTS[0]}/"
         if args.proxy:
             args.domain = list(HOSTS[1:])
@@ -504,11 +508,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="orbita-online-") as work:
         if args.build:
             args.efi = build(args, Path(work), host)
-        if args.origins or args.watch_pages:
+        # Match the ordinary V8 browser fixture, including the memory needed
+        # for a private process while the compositor and packages are resident.
+        origins = args.origins or args.watch_pages
+        guest = SCRIPT_GUEST if origins or args.scripts else {}
+        if origins:
             run(args, lambda *params: origin_probe(*params, args, open_browser),
-                network=True, portrait=args.phone)
+                network=True, portrait=args.phone, **guest)
         else:
-            run(args, lambda *params: visit(*params, args, host), network=True, portrait=args.phone)
+            run(args, lambda *params: visit(*params, args, host), network=True, portrait=args.phone, **guest)
 
 
 if __name__ == "__main__":

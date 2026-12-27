@@ -1,13 +1,128 @@
 """Navigation reports must keep proxy and site status codes distinct."""
 from unittest import TestCase, main
 
-from web_origins import HOSTS, WATCH, address_keys, diagnostics, observe, plan, settlement, wait_for_sample
+from web_origins import (HOSTS, WATCH, address_keys, diagnostics, observe, plan,
+                         scripts_published, settlement, wait_for_sample)
 
 
 START = "web-online: start 8 site.test\n"
+BOOT = "UEFI entry reached\ndesktop: v8 runtime pinned (direct ORBIMG)\n"
+RESPONSE = "web-online: done 8 200 500 site.test text/html\n"
+WORKER = ("web-online: v8 memory 131072 50331648 1\r\n"
+          "desktop: v8 worker started\n"
+          "desktop: v8 direct image entered\n"
+          "desktop: v8 reply committed (direct ORBIMG)\n"
+          "web-online: v8 first-reply 2468\n")
+PUBLICATION = ("web-online: scripts 3000000 2 published 0\n"
+               "web-online: page 3000100 2 busy 534 127 5 15 0 0 0 0\n")
 
 
 class OriginTests(TestCase):
+    def test_public_and_explicit_script_probes_provision_native_workers(self):
+        import runpy
+        from pathlib import Path
+        from unittest.mock import patch
+        path = str(Path(__file__).with_name("qemu-web-online.py"))
+        with patch("gui_fixture.run") as run:
+            online = runpy.run_path(path)["main"]
+            for options in (["--origins"], ["--watch-pages", "--phone"],
+                            ["--origins", "--scripts", "--settle-seconds", "150"], ["--scripts"]):
+                with patch("sys.argv", [path, "--out", "unused", *options]):
+                    online()
+                self.assertEqual(run.call_args.kwargs["memory_mib"], 3072)
+                self.assertEqual(run.call_args.kwargs["cpus"], 2)
+            run.reset_mock()
+            for options in (["--scripts"], ["--settle-seconds", "151"], ["--actions"]):
+                with patch("sys.argv", [path, "--out", "unused", "--origins", *options]), \
+                        patch("sys.stderr"), self.assertRaises(SystemExit):
+                    online()
+            run.assert_not_called()
+
+    def test_v8_memory_refusal_is_distinct_from_a_previous_worker(self):
+        log = (WORKER + PUBLICATION + RESPONSE + "desktop: v8 worker stopped exit=125\n"
+               "web-online: v8 memory 120000 60000000 0\n"
+               "web-online: v8 memory 1 2 1 private-value\n"
+               "web-online: v8 first-reply 987 private-value\n"
+               "web-online: scripts 3200000 3 failed 0\n"
+               "web-online: page 3200100 3 engine 232 21 1 48 0 0 0 0\n")
+        sample = diagnostics(log, 8)
+        self.assertEqual(sample["v8"], dict(started=0, entered=0, replies=0, stops_after_start=0,
+                                             direct=False, free_frames=120000,
+                                             free_heap_bytes=60000000, memory_ok=False))
+        self.assertEqual(settlement(dict(result="html"), sample), "document_failed")
+        self.assertNotIn("private", repr(sample))
+        self.assertNotIn("site.test", repr(sample))
+        self.assertNotIn("script_sample", diagnostics(log, 9))
+
+    def test_first_native_reply_does_not_prove_publication(self):
+        from unittest.mock import Mock
+        serial = Mock()
+
+        def capture(log, boot=BOOT):
+            # The prior document finished while the address was being typed.
+            serial.read_text.return_value = boot + WORKER + PUBLICATION + RESPONSE + log
+            report = dict(result="html", ticket=8)
+            wait_for_sample(serial, len(boot), report, 0)
+            return report
+
+        early = capture(WORKER)
+        self.assertEqual(early["sample"]["v8"]["first_reply_ms"], 2468)
+        self.assertTrue(early["sample"]["v8"]["direct"])
+        self.assertFalse(scripts_published(early))
+        self.assertTrue(scripts_published(capture(WORKER + PUBLICATION)))
+        self.assertFalse(scripts_published(capture(WORKER + PUBLICATION, "UEFI entry reached\n")))
+        for data in (PUBLICATION, PUBLICATION + WORKER, WORKER * 2 + PUBLICATION,
+                     WORKER.replace("direct image entered", "missing") + PUBLICATION,
+                     WORKER.replace("50331648 1", "50331647 0") + PUBLICATION,
+                     WORKER + "web-online: scripts 1000000 1 published 0\n" + PUBLICATION,
+                     WORKER + PUBLICATION.replace("published 0", "published 3"),
+                     WORKER + PUBLICATION.replace("published 0", "failed 0"),
+                     WORKER + PUBLICATION.replace("2 busy", "3 busy"),
+                     WORKER + PUBLICATION.replace("2 busy", "2 timeout")):
+            self.assertFalse(scripts_published(capture(data)))
+        stopped = capture(WORKER + "desktop: v8 worker stopped exit=125\n")
+        self.assertEqual(stopped["sample"]["v8"]["stops_after_start"], 1)
+        self.assertFalse(scripts_published(stopped))
+
+    def test_strict_probe_preserves_both_html_results_when_first_script_fails(self):
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+        from gui_fixture import gui
+        from web_origins import probe
+        args = SimpleNamespace(phone=False, origin_site="both", watch_pages=False, cpu_accelerator="kvm",
+                               scripts=True, seconds=1, settle_seconds=1)
+        with TemporaryDirectory() as work:
+            root = Path(work)
+            serial = root / "serial.log"
+            serial.write_text(BOOT)
+            pages = iter([(1, HOSTS[0], PUBLICATION.replace("published 0", "published 1")),
+                          (2, HOSTS[1], PUBLICATION.replace(" 2 ", " 3 "))])
+
+            def submit(*_args, **_kwargs):
+                ticket, host, publication = next(pages)
+                with serial.open("a") as log:
+                    log.write(f"web-online: start {ticket} {host}\n"
+                              f"web-online: done {ticket} 200 500 {host} text/html\n"
+                              + WORKER + publication)
+
+            qmp = Mock()
+            qmp.call.side_effect = submit
+            with patch.dict(gui, wait_for_gui_cycles=Mock()), \
+                    patch("gui_fixture.actions", return_value=(None, None, Mock(), None)), \
+                    patch("builtins.print") as output, self.assertRaisesRegex(RuntimeError, "V8"):
+                probe(qmp, root, root, None, args, Mock(return_value=(Mock(), None)))
+            reports = json.loads((root / "origins.json").read_text())
+            self.assertEqual([r["guest"] for r in reports],
+                             [{"cpus": 2, "memory_mib": 3072, "accelerator": "kvm"}] * 2)
+            self.assertEqual([r["status"] for r in reports], [200, 200])
+            self.assertEqual([r["settle"]["status"] for r in reports],
+                             ["published_with_errors", "published"])
+            self.assertEqual([r["sample"]["v8"]["document"] for r in reports], [2, 3])
+            output.assert_called_with("BROWSER_ONLINE_ORIGINS_HTML_PASS", flush=True)
+
     def test_cold_and_same_tab_runs_use_identical_targets(self):
         for watch in [True, False]:
             yt, tw = plan("both", watch)
@@ -57,6 +172,7 @@ class OriginTests(TestCase):
             wait_for_sample(serial, 0, denied, 45)
         self.assertEqual(denied["status"], 429)
         self.assertEqual(denied["settle"]["status"], "not_html")
+        self.assertFalse(scripts_published(denied))
         self.assertEqual(serial.read_text.call_count, 1)
         serial.read_text.return_value = serial.read_text.return_value.replace("429", "200")
         empty = dict(result="html", ticket=8)

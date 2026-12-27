@@ -4,9 +4,11 @@ import json
 import re
 import time
 
-from web_timings import REPLY, SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
+from web_timings import REPLY, SCRIPT, SCRIPT_MIMES, START, overlap, presentation, script_profiles, timings
+from web_v8 import COMMITTED, FAILED, PINNED, STARTED
 
 
+SCRIPT_GUEST = {"cpus": 2, "memory_mib": 3072}
 HOSTS = ("www.youtube.com", "www.twitch.tv")
 # A short spoken clip and a public space agency's channel. The network
 # check never chooses a stream, controls playback or signs in.
@@ -69,6 +71,35 @@ ASSET_FIELDS = ("loaded_js", "single_js_limit", "total_js_limit", "css_limit",
                 "mime", "encoding", "integrity", "policy", "transport", "http",
                 "total_limit", "images", "other", "js_bytes", "css_bytes", "asset_bytes")
 ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
+V8_MEMORY = re.compile(r"web-online: v8 memory ([0-9]{1,20}) ([0-9]{1,20}) ([01])")
+V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
+V8_STARTUP = [STARTED, "desktop: v8 direct image entered", COMMITTED + " (direct ORBIMG)"]
+
+
+def worker_sample(log):
+    """Only fixed milestones and numeric values after the navigation response."""
+    events = []
+    result = dict(stops_after_start=0)
+    for line in log.splitlines():
+        if line in V8_STARTUP:
+            events.append(line)
+        elif STARTED in events and line.startswith(FAILED + " exit="):
+            # Closing the previous page can also reap a worker. These
+            # are observations in the window, not per-process exit codes.
+            result["stops_after_start"] += 1
+        elif match := V8_MEMORY.fullmatch(line):
+            result.update(free_frames=int(match[1]), free_heap_bytes=int(match[2]),
+                          memory_ok=match[3] == "1")
+        elif match := V8_REPLY.fullmatch(line):
+            result["first_reply_ms"] = int(match[1])
+        elif events == V8_STARTUP and (match := SCRIPT.search(line)):
+            # Never pair an earlier publication with a later worker.
+            result.setdefault("document", int(match[2]))
+    # A reply can be an intermediate browser callback. Only publication
+    # of the initial script batch establishes that execution finished.
+    result.update(started=events.count(V8_STARTUP[0]), entered=events.count(V8_STARTUP[1]),
+                  replies=events.count(V8_STARTUP[2]), direct=events == V8_STARTUP)
+    return result
 
 
 def diagnostics(log, navigation=None):
@@ -77,8 +108,7 @@ def diagnostics(log, navigation=None):
     start = calls.get(navigation, {}).get("start_us")
     if navigation is not None:
         marker = next((m for m in REPLY.finditer(log) if int(m[1]) == navigation), None)
-        if marker:
-            log = log[marker.end():]
+        log = log[marker.end():] if marker else ""
     # The snapshot is taken after page transfer. It can contain a poster or
     # preview. Even moving samples cannot prove that a given title played.
     view = presentation(log, start)
@@ -86,7 +116,8 @@ def diagnostics(log, navigation=None):
     result = dict(requests=len(calls),
                   replies=sum("status" in item for item in calls.values()),
                   errors=sum("error" in item for item in calls.values()),
-                  cycles=log.count("gui stats updates_per_s="))
+                  cycles=log.count("gui stats updates_per_s="),
+                  v8=worker_sample(log))
     completed = [item for item in calls.values() if 200 <= item.get("status", 0) < 300]
     result["overlap"] = overlap(completed)
     result["body_overlap"] = overlap(completed, "first_body_us")
@@ -146,6 +177,8 @@ def wait_for_sample(serial, offset, report, seconds):
         status = settlement(report, sample)
         elapsed = time.monotonic() - started
         if status or elapsed >= seconds:
+            # The runtime is pinned once at boot, before the navigation offset.
+            sample["v8"]["pinned"] = whole[:offset].splitlines().count(PINNED + " (direct ORBIMG)") == 1
             report["sample"] = sample
             report["settle"] = {
                 "status": status or ("timeout" if seconds else "not_requested"),
@@ -154,6 +187,16 @@ def wait_for_sample(serial, offset, report, seconds):
             }
             return
         time.sleep(min(.12, seconds - elapsed))
+
+
+def scripts_published(report):
+    """Require one native worker and an error-free publication for this page."""
+    sample = report.get("sample", {})
+    worker = sample.get("v8", {})
+    return (report["result"] == "html" and worker.get("pinned", False)
+            and worker.get("direct", False) and worker.get("memory_ok") is not False
+            and worker.get("document") == sample.get("script_sample", {}).get("document")
+            and settlement(report, sample) == "published")
 
 
 def address_keys(host, path):
@@ -228,7 +271,8 @@ def probe(qmp, out, root, verifier, args, open_browser):
                               submit_ms=round((now - sent) * 1000, 2))
                 break
             time.sleep(.01)
-        report.update(page=page, opened_after_navigation=bool(i))
+        report.update(page=page, opened_after_navigation=bool(i),
+                      guest=dict(SCRIPT_GUEST, accelerator=args.cpu_accelerator))
         reports.append(report)
         # Keep the transfer result even if the compositor stalls on the page.
         (out / "origins.json").write_text(json.dumps(reports, indent=2) + "\n")
@@ -249,3 +293,7 @@ def probe(qmp, out, root, verifier, args, open_browser):
     if not all(r["result"] == "html" for r in reports):
         raise RuntimeError("not all origins returned HTML, see origins.json")
     print("BROWSER_ONLINE_ORIGINS_HTML_PASS", flush=True)
+    if args.scripts:
+        if not all(scripts_published(r) for r in reports):
+            raise RuntimeError("missing error-free initial V8 publication, see origins.json")
+        print("BROWSER_ONLINE_ORIGINS_SCRIPT_PASS", flush=True)

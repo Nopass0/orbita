@@ -19,7 +19,7 @@ concurrency:
 jobs:
   public-pages:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 82
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -28,7 +28,7 @@ jobs:
         timeout-minutes: 6
         run: |
           sudo apt-get -o Acquire::Retries=2 update
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends qemu-system-x86 ovmf acl
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
           toolchain: nightly-2026-12-03
@@ -49,9 +49,11 @@ jobs:
           cd scripts
           python3 -B -m unittest test_web_origins test_web_timings
       - name: Check cold navigations and transitions on the default guest network
-        timeout-minutes: 26
+        timeout-minutes: 37
         run: |
+          set -euo pipefail
           failed=0
+          accel=auto
           for mode in origins watch-pages; do
             for site in youtube twitch both; do
               # Never re-request a page in this run after a cold HTTP 429.
@@ -59,8 +61,10 @@ jobs:
                 echo "Skipping repeated navigation after rate limit"
                 continue
               fi
-              timeout 245s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 --settle-seconds 35 \
-                --origin-site "$site" --out "target/public/$mode-$site" || failed=1
+              accel=$(bash scripts/qemu-ci-cpu.sh "$accel")
+              echo "Checking $mode/$site with native V8, accelerator=$accel"
+              timeout 355s python3 -B scripts/qemu-web-online.py "--$mode" --seconds 45 --settle-seconds 75 \
+                --cpu-accelerator "$accel" --scripts --origin-site "$site" --out "target/public/$mode-$site" || failed=1
             done
           done
           exit "$failed"

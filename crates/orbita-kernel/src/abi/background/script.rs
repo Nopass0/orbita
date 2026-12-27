@@ -133,14 +133,18 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
             pinned.protocols,
         )
     };
-    if !fixture
-        && !orbita_ui::system::script::browser_candidate(
-            url,
-            orbita_mm::available_persistent_frames(),
-            crate::ALLOCATOR.stats().free_bytes,
-        )
-    {
-        return None;
+    if !fixture {
+        let frames = orbita_mm::available_persistent_frames();
+        let heap = crate::ALLOCATOR.stats().free_bytes;
+        // Use the same snapshot as the admission check. Never expose the URL.
+        #[cfg(feature = "web-online-trace")]
+        orbita_platform::log_line_fmt(format_args!(
+            "web-online: v8 memory {frames} {heap} {}",
+            u8::from(orbita_ui::system::script::worker_capacity(frames, heap))
+        ));
+        if !orbita_ui::system::script::browser_candidate(url, frames, heap) {
+            return None;
+        }
     }
     let startup = unprivileged([]).ok()?;
     let channel = Arc::new(Mutex::new(Exchange::new(monotonic_ms())));
@@ -287,6 +291,11 @@ pub(in crate::abi) fn direct(
             }
             if !engine.reported {
                 orbita_platform::log_line("desktop: v8 reply committed (direct ORBIMG)");
+                #[cfg(feature = "web-online-trace")]
+                orbita_platform::log_line_fmt(format_args!(
+                    "web-online: v8 first-reply {}",
+                    now.saturating_sub(b.started)
+                ));
                 if cfg!(feature = "test-kit") {
                     let (ticks, yields) = budget.counts();
                     orbita_platform::log_line_fmt(format_args!(
