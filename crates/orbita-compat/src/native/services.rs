@@ -88,6 +88,21 @@ impl Services {
         Ok(services)
     }
 
+    pub(super) fn call32(&mut self, host: &mut impl Host, call: WinCall, esp: u64) -> Action {
+        // The gate preserves the caller's stack. Read arguments only from
+        // checked low user pages, including stack-only arguments after #4.
+        if !(super::LOW..super::END).contains(&esp) {
+            return self.reply(Err(Error::Address));
+        }
+        let mut memory = Memory::stopped(host);
+        memory.word = 4;
+        let api = call.api();
+        let result = api.x86_args(&memory, esp).and_then(|args| {
+            self.console.windows(&mut memory, api, args, esp)
+        });
+        self.reply(result)
+    }
+
     pub(super) fn call(
         &mut self,
         host: &mut impl Host,

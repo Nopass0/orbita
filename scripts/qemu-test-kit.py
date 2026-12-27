@@ -83,6 +83,24 @@ def exercise(qmp, out, root, verifier):
     enter("cat /home/user/script /home/user/linux /home/user/windows")
     kit.capture("programs")
 
+    # Both word sizes must see the same explicitly selected document,
+    # including UTF-8 bytes and the Windows line ending. Neither process
+    # acquires the ability to enumerate or modify the rest of the folder.
+    offset = len(serial)
+    folder = "/home/user/Lab/Apps"
+    note = "Добро пожаловать в Orbita OS!\r\n".encode()
+    for reader, output in (("reader32.exe", "read32"), ("reader.exe", "read64")):
+        enter(f"compat run --input {folder}/note.txt {folder}/{reader} > /home/user/{output}",
+              compound=True)
+        persist(output, note)
+    persist("Lab/Apps/note.txt", note)
+    log = kit.serial.read_text(errors="replace")[offset:]
+    if (log.count("native: Windows ring3") != 2 or log.count("native: PE32 ring3") != 1
+            or "compat offloaded" in log):
+        raise AssertionError("document readers did not run directly")
+    enter("cat /home/user/read32 /home/user/read64")
+    kit.capture("documents")
+
     enter("compat open /home/user/Lab/Apps/window.exe")
     review = kit.capture("review")
     marker = "native: Windows dialog parked pid="

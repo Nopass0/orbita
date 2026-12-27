@@ -41,10 +41,12 @@ pub mod access {
     pub const PRESENT: u8 = 1 << 7;
 }
 
-/// Grandularity/size flags (upper 4 bits of the flags byte).
+/// Granularity/size flags (upper 4 bits of the flags byte).
 pub mod flags {
     /// 4 KiB granularity.
     pub const GRANULARITY: u8 = 1 << 3;
+    /// Default 32-bit operands for code and a 32-bit ESP for stacks.
+    pub const DEFAULT_32: u8 = 1 << 2;
     /// Long mode (L bit, 64-bit code).
     pub const LONG_MODE: u8 = 1 << 1;
 }
@@ -115,6 +117,46 @@ const GDT_ENTRIES: usize = 8; // 6 segments + 16-byte TSS descriptor
 static mut GDT: [u64; GDT_ENTRIES] = [0; GDT_ENTRIES];
 static mut TSS: TaskStateSegment = TaskStateSegment::EMPTY;
 
+const fn flat_user32(code: bool) -> u64 {
+    let access = access::PRESENT | access::SYSTEM | access::RING3
+        | access::READ_WRITE | access::ACCESSED
+        | if code { access::CODE } else { 0 };
+    encode_segment(0, 0xfffff, access, flags::GRANULARITY | flags::DEFAULT_32)
+}
+
+/// Keeps the flat IA-32 code selector valid only for the lifetime of a
+/// synchronous PE32 launch. The BSP never lends the descriptor to another task.
+#[must_use]
+pub struct User32 {
+    _bsp: core::marker::PhantomData<*mut ()>,
+}
+
+/// Enable the ring-3 32-bit code descriptor until the guard is dropped.
+///
+/// # Safety
+/// Caller must own the BSP's GDT exclusively, with no pending userspace
+/// execution except the one PE32 process. Do not nest or migrate this guard.
+pub unsafe fn enter_user32() -> User32 {
+    // SAFETY: this is the aligned, BSP-private slot covered by the caller.
+    unsafe { core::ptr::addr_of_mut!(GDT[3]).write_volatile(flat_user32(true)) };
+    User32 { _bsp: core::marker::PhantomData }
+}
+
+impl Drop for User32 {
+    fn drop(&mut self) {
+        // SAFETY: user code has stopped, including on the fault-kill path.
+        // Restore kernel data selectors before releasing the GDT slot.
+        unsafe {
+            asm!(
+                "mov ds, {0:x}", "mov es, {0:x}",
+                in(reg) KERNEL_DATA_SELECTOR,
+                options(nostack, preserves_flags),
+            );
+            core::ptr::addr_of_mut!(GDT[3]).write_volatile(0);
+        }
+    }
+}
+
 /// Kernel stack for ring-3→ring-0 transitions (TSS.rsp0 + the syscall gate).
 /// The array is the stack storage itself — addressed, never "read" as a field.
 #[repr(align(16))]
@@ -170,15 +212,13 @@ pub fn install_kernel_gdt() -> GdtReport {
 
         let kernel_code = access::PRESENT | access::SYSTEM | access::CODE | access::READ_WRITE | access::ACCESSED;
         let kernel_data = access::PRESENT | access::SYSTEM | access::READ_WRITE | access::ACCESSED;
-        let user_code32 = access::PRESENT | access::SYSTEM | access::RING3 | access::CODE | access::READ_WRITE;
-        let user_data = access::PRESENT | access::SYSTEM | access::RING3 | access::READ_WRITE;
         let user_code64 = access::PRESENT | access::SYSTEM | access::RING3 | access::CODE | access::READ_WRITE;
 
         GDT[0] = 0; // null
         GDT[1] = encode_segment(0, 0xFFFF_FFFF, kernel_code, flags::LONG_MODE);
         GDT[2] = encode_segment(0, 0xFFFF_FFFF, kernel_data, flags::GRANULARITY);
-        GDT[3] = encode_segment(0, 0xFFFF_FFFF, user_code32, 0);
-        GDT[4] = encode_segment(0, 0xFFFF_FFFF, user_data, flags::GRANULARITY);
+        GDT[3] = 0; // STAR uses only the selector value. PE32 enables its descriptor per launch.
+        GDT[4] = flat_user32(false);
         GDT[5] = encode_segment(0, 0xFFFF_FFFF, user_code64, flags::LONG_MODE);
         // TSS: 16-byte system descriptor (low = base/limit, high = base high).
         let tss_limit = (core::mem::size_of::<TaskStateSegment>() - 1) as u64;
@@ -227,6 +267,15 @@ pub fn install_kernel_gdt() -> GdtReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ia32_selectors_are_flat_and_unprivileged() {
+        assert_eq!(USER_CODE32_SELECTOR, 0x1b);
+        assert_eq!(USER_DATA_SELECTOR, 0x23);
+        assert_eq!(USER_CODE64_SELECTOR, 0x2b);
+        assert_eq!(flat_user32(true), 0x00cf_fb00_0000_ffff);
+        assert_eq!(flat_user32(false), 0x00cf_f300_0000_ffff);
+    }
 
     #[test]
     fn null_descriptor_is_zero() {

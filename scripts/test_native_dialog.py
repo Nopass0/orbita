@@ -33,3 +33,16 @@ class NativeDialogTests(unittest.TestCase):
                 check(bad, [2])
         with self.assertRaises(RuntimeError):
             check(self.log*2, [2, 2])
+
+    def test_win32_requires_both_hardware_entries_on_the_same_process(self):
+        first = "native: PE32 ring3 pid=9 imports=4 calls=2\r\n"
+        last = first.replace("calls=2", "calls=5")
+        log = first + self.park + self.resume + last + self.exit
+        check(first + self.park, [], True, x86=True)
+        check(log, [2], x86=True)
+        for bad in (self.log, first + self.log, log.replace("imports=4", "imports=0"),
+                    log.replace("pid=9", "pid=6", 1), log.replace("calls=5", "calls=6", 1)):
+            with self.assertRaises(RuntimeError):
+                check(bad, [2], x86=True)
+        with self.assertRaises(RuntimeError):
+            check(log, [2])

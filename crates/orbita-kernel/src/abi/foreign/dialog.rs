@@ -1,4 +1,4 @@
-//! An answered Win64 message resumes the exact stopped SYSCALL. Keep
+//! An answered Windows message resumes the exact stopped SYSCALL. Keep
 //! only checked user bytes and process metadata while the button is idle.
 //! No CR3, borrowed pointer, AP worker or timer is held for an open dialog.
 use super::{super::monotonic_ms, Process, cpu, map, native};
@@ -31,7 +31,8 @@ pub(super) fn park(
         || frame.cr3 != process.root
         || frame.rsp >= 1 << 47
         || program.imports().get(frame.rax as usize) != Some(&native::WinCall::Message)
-        || frame.rip != native::GATES + frame.rax * native::STRIDE + 10
+        || program.gate_return(frame.rax) != Some(frame.rip)
+        || frame.code32 != u64::from(program.ia32())
     {
         return Err("run: invalid Windows dialog frame");
     }

@@ -27,6 +27,7 @@ use crate::msr;
 /// MSR addresses for the syscall gate.
 const MSR_STAR: u32 = 0xC000_0081;
 const MSR_LSTAR: u32 = 0xC000_0082;
+const MSR_CSTAR: u32 = 0xC000_0083;
 const MSR_FMASK: u32 = 0xC000_0084;
 const MSR_EFER: u32 = 0xC000_0080;
 /// EFER bit 0: SYSCALL/SYSRET enable.
@@ -75,8 +76,8 @@ pub struct ResumeFrame {
     pub rip: u64,
     pub rflags: u64,
     pub rsp: u64,
-    /// Explicit padding so `fpu` stays 16-byte aligned.
-    pub pad: u64,
+    /// Set only by the kernel for an IA-32 IRET, never a user selector.
+    pub code32: u64,
     /// FXSAVE64 image captured at syscall entry (16-byte aligned by repr).
     pub fpu: [u8; 512],
 }
@@ -103,7 +104,7 @@ impl ResumeFrame {
             rip: 0,
             rflags: 0,
             rsp: 0,
-            pad: 0,
+            code32: 0,
             fpu: [0; 512],
         }
     }
@@ -230,6 +231,10 @@ orbita_timer_preempt:
     # Only CPL3 reaches here. Hardware pushed RIP, CS, flags, RSP, SS
     # on the aligned TSS stack. RCX and R11 are ordinary user registers.
     capture_user_registers
+    xor r10d, r10d
+    cmp word ptr [rsp + 8], 0x1B
+    sete r10b
+    mov [rip + orbita_syscall_frame + 152], r10
     mov r10, [rsp]
     mov [rip + orbita_syscall_frame + 128], r10
     mov r10, [rsp + 16]
@@ -249,6 +254,7 @@ orbita_timer_preempt:
     .global orbita_x86_64_syscall_entry
 orbita_x86_64_syscall_entry:
     capture_user_registers
+    mov qword ptr [rip + orbita_syscall_frame + 152], 0
     mov [rip + orbita_syscall_frame + 128], rcx
     mov [rip + orbita_syscall_frame + 136], r11
     mov r10, rsp
@@ -321,7 +327,16 @@ orbita_restore_user:
     push 0x23
     push qword ptr [r10 + 144]
     push qword ptr [r10 + 136]
+    cmp qword ptr [r10 + 152], 1
+    jne 8f
+    mov ax, 0x23
+    mov ds, ax
+    mov es, ax
+    push 0x1B
+    jmp 9f
+8:
     push 0x2B
+9:
     push qword ptr [r10 + 128]
     mov rax, [r10 + 8]
     mov rbx, [r10 + 16]
@@ -651,6 +666,16 @@ pub fn install_syscall_gate() {
         msr::write(MSR_STAR, ((crate::gdt::USER_CODE32_SELECTOR as u64) << 48)
             | ((crate::gdt::KERNEL_CODE_SELECTOR as u64) << 32));
         msr::write(MSR_LSTAR, orbita_x86_64_syscall_entry as *const () as u64);
+        // AMD also accepts SYSCALL directly in compatibility mode. Always
+        // route it through the checked dispatcher. Win32 imports normally
+        // switch to user code64 first, which also works on Intel.
+        let id = core::arch::x86_64::__cpuid(0);
+        if matches!((id.ebx, id.edx, id.ecx),
+            (0x6874_7541, 0x6974_6e65, 0x444d_4163) | // AuthenticAMD
+            (0x6f67_7948, 0x6e65_476e, 0x656e_6975)) // HygonGenuine
+        {
+            msr::write(MSR_CSTAR, orbita_x86_64_syscall_entry as *const () as u64);
+        }
         msr::write(MSR_FMASK, SYSCALL_FLAG_MASK);
         let efer = msr::read(MSR_EFER);
         msr::write(MSR_EFER, efer | EFER_SCE);
@@ -736,7 +761,7 @@ mod frame_tests {
         assert_eq!(offset_of!(ResumeFrame, rip), 128);
         assert_eq!(offset_of!(ResumeFrame, rflags), 136);
         assert_eq!(offset_of!(ResumeFrame, rsp), 144);
-        assert_eq!(offset_of!(ResumeFrame, pad), 152);
+        assert_eq!(offset_of!(ResumeFrame, code32), 152);
         assert_eq!(offset_of!(ResumeFrame, fpu), RESUME_FRAME_FPU_OFFSET);
         assert_eq!(RESUME_FRAME_FPU_OFFSET, 160);
         assert_eq!(offset_of!(ResumeFrame, fpu) % 16, 0);

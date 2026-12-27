@@ -2,7 +2,7 @@
 """Check two local console programs on an isolated disposable Orbita disk.
 
 The files are built from tests/examples without foreign libraries. The default scenario
-checks native x86-64 launches and a separate x86-32 execution. --native-linux exercises direct ring-3 syscalls.
+checks native Linux, Win64 and Win32 launches. --native-linux exercises direct ring-3 syscalls.
 --native-files also verifies the PE32+ entry and Linux argument vector.
 --import-files converts both inside Orbita and runs their ORBIMG versions.
 QEMU receives no network or external media.
@@ -137,13 +137,15 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
     require(difference(terminal, review, area) > 0.07, "review missing")
     marker = "compat offloaded to AP worker"
     log = serial.read_text(errors="replace")
-    require(marker not in log and log.count("native: Windows ring3") == 1
+    require(marker not in log and log.count("native: Windows ring3") == 2
+            and log.count("native: PE32 ring3") == 1
             and log.count("native: Linux ring3") == 1, "unexpected run count before confirmation")
     approve()
     result = capture("result")
     require(difference(review, result, area) > 0.02, "program transcript missing")
     log = serial.read_text(errors="replace")
-    require(marker not in log and log.count("native: Windows ring3") == 2,
+    require(marker not in log and log.count("native: Windows ring3") == 3
+            and log.count("native: PE32 ring3") == 1,
             "confirmation did not start a second native Win64 process")
     if not portrait:
         key("ctrl", "w")
@@ -157,6 +159,11 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
     log = serial.read_text(errors="replace")
     require(log.count("UEFI entry reached") == 1, "unexpected reboot")
     require("PANIC:" not in log and "Exception Type" not in log, "guest error")
+    direct32 = re.findall(r"^native: PE32 ring3 pid=(\d+) imports=3 calls=(\d+)\r?$", log, re.M)
+    require(len(direct32) == (1 if portrait else 2) and marker not in log, "wrong Win32 count")
+    for pid, calls in direct32:
+        require(int(calls) >= 3 and f"native: Windows ring3 pid={pid} calls={calls} exit=27 " in log,
+                "Win32 did not complete through the native dispatcher")
     print("COMPAT_ELF_PE_CONSOLE_PASS", flush=True)
 
 

@@ -11,6 +11,7 @@ use object::{
 };
 
 mod arena;
+mod ia32;
 pub use arena::WinHeap;
 mod console;
 pub mod image;
@@ -78,6 +79,17 @@ pub struct Program<'a> {
     phdr: Option<(u64, u64)>,
 }
 
+fn gate_return(short: bool, count: usize, index: u64) -> Option<u64> {
+    if index >= count as u64 {
+        return None;
+    }
+    Some(if short {
+        ia32::GATES + ia32::STRIDE * index + ia32::RETURN
+    } else {
+        GATES + STRIDE * index + 10
+    })
+}
+
 /// Keep the limits of a reviewed home file even though its format also
 /// supports much larger system commands. All sizes include zero-fill.
 pub(super) fn inspect_image(bytes: &[u8]) -> Result<crate::Info> {
@@ -115,15 +127,23 @@ impl<'a> Program<'a> {
     }
 
     fn profile(bytes: &'a [u8], dialog: bool) -> Result<Self> {
+        Self::profile_for(bytes, dialog, false)
+    }
+
+    fn profile_for(bytes: &'a [u8], dialog: bool, ia32: bool) -> Result<Self> {
         let plan = Plan::read(bytes)?;
-        if plan.word != 8 {
+        if plan.word != if ia32 { 4 } else { 8 } || ia32 && plan.platform != Platform::Windows {
             return Err(Error::Architecture);
         }
         if plan.dialog() != dialog || !plan.pages.is_empty() {
             return Err(Error::WindowRequired);
         }
         let win = plan.platform == Platform::Windows;
-        let (original, base, limit) = if win {
+        let (original, base, limit) = if ia32 {
+            // Fixed PE32 images use their preferred addresses in the private
+            // low lease. Plan already validated section and IAT bounds.
+            (0, 0, ia32::GATES)
+        } else if win {
             let image = PeFile64::parse(bytes).map_err(|_| Error::Format)?;
             let opt = image.nt_headers().optional_header();
             if !opt
@@ -148,7 +168,7 @@ impl<'a> Program<'a> {
             address
                 .checked_sub(original)
                 .and_then(|rva| base.checked_add(rva))
-                .filter(|&p| (if win { BASE } else { LOW }..limit).contains(&p))
+                .filter(|&p| (if win && !ia32 { BASE } else { LOW }..limit).contains(&p))
                 .ok_or(Error::Layout)
         };
         let mut result = Self {
@@ -197,11 +217,17 @@ impl<'a> Program<'a> {
             return Err(Error::Layout);
         }
         if win {
-            result.relocate(bytes, original)?;
+            if !ia32 {
+                result.relocate(bytes, original)?;
+            }
             for (slot, api) in plan.imports {
                 let call = WinCall::from_import(api)?;
-                let target = GATES + result.imports.len() as u64 * STRIDE;
-                result.patch(rebase(slot)?, |_| Ok(target))?;
+                if ia32 {
+                    result.import32(rebase(slot)?)?;
+                } else {
+                    let target = GATES + result.imports.len() as u64 * STRIDE;
+                    result.patch(rebase(slot)?, |_| Ok(target))?;
+                }
                 result.imports.push(call);
             }
             if !result.imports.contains(&WinCall::Exit) {
@@ -258,6 +284,27 @@ impl<'a> Program<'a> {
         Ok(())
     }
 
+    /// Win64 is always rebased above the private low lease. PE32 is
+    /// accepted only in the lease and only from a reviewed task.
+    pub fn ia32(&self) -> bool {
+        self.platform == Platform::Windows && self.entry < END
+    }
+
+    /// Base of the protected user import page for this instruction set.
+    pub fn gate_base(&self) -> u64 {
+        if self.ia32() { ia32::GATES } else { GATES }
+    }
+
+    /// Address immediately after a particular checked import's SYSCALL.
+    pub fn gate_return(&self, index: u64) -> Option<u64> {
+        gate_return(self.ia32(), self.imports.len(), index)
+    }
+
+    /// Bottom of the committed stack. The adjacent pages stay unmapped.
+    pub fn stack_base(&self) -> u64 {
+        if self.ia32() { ia32::STACK } else { STACK_BASE }
+    }
+
     /// The selected ABI. This value comes from the file, never its extension.
     pub fn platform(&self) -> Platform {
         self.platform
@@ -279,6 +326,9 @@ impl<'a> Program<'a> {
     /// preserves the first argument in R10, as required by the x86-64 ABI.
     /// No instruction bytes or API numbers are taken from the source file.
     pub fn gates(&self) -> Vec<u8> {
+        if self.ia32() {
+            return ia32::gates(&self.imports);
+        }
         let mut bytes = alloc::vec![0xcc; self.imports.len() * STRIDE as usize];
         for (index, slot) in bytes
             .as_chunks_mut::<{ STRIDE as usize }>()
@@ -304,7 +354,7 @@ impl<'a> Program<'a> {
         random: Option<[u8; 16]>,
     ) -> Result<Stack> {
         if self.platform == Platform::Windows {
-            return Stack::windows(arguments, &self.imports);
+            return Stack::windows(arguments, &self.imports).map(|s| s.at(self.stack_base()));
         }
         Stack::linux(self, arguments, environment, uid, gid, random)
     }

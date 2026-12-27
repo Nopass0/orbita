@@ -1,7 +1,7 @@
 //! Owned Windows continuation data. Captured pages never include code,
 //! gate bytes, a physical address, a page table or a borrowed pointer.
 use super::{
-    Error, Host, PAGE, Platform, Program, Result, STACK_BASE, STACK_SIZE, WinCall, WinHeap,
+    Error, Host, PAGE, Platform, Program, Result, STACK_SIZE, WinCall, WinHeap,
 };
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -32,7 +32,8 @@ impl SavedPages {
         for r in program.regions().iter().filter(|r| r.rights() == 3) {
             saved.region(host, r.address()..r.address() + r.length(), false)?;
         }
-        saved.region(host, STACK_BASE..STACK_BASE + STACK_SIZE, false)?;
+        let stack = program.stack_base();
+        saved.region(host, stack..stack + STACK_SIZE, false)?;
         for r in heap.blocks() {
             saved.region(host, r, true)?;
         }

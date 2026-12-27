@@ -85,13 +85,16 @@ def check_page(text, expected):
     require(re.search(rf"\b{expected}\b", text), "missing active RT_DIALOG identifier")
 
 
-def check_dialog(log, completed, pending=False):
+def check_dialog(log, completed, pending=False, *, x86=False):
     """Require one matched park/resume per answered native process."""
     require("compat offloaded to AP worker" not in log, "unexpected interpreter")
     events = re.findall(r"^native: Windows (dialog parked|dialog resumed|ring3) "
                         r"pid=(\d+) calls=(\d+)([^\r\n]*)", log, re.M)
     require(len(events) == 3 * len(completed) + int(pending),
-            f"unexpected Win64 event count {events!r}")
+            f"unexpected Windows event count {events!r}")
+    pe32 = re.findall(r"^native: PE32 ring3 pid=(\d+) imports=[1-9]\d* calls=(\d+)\r?$", log, re.M)
+    expected = [(pid, calls) for kind, pid, calls, _ in events if kind != "dialog resumed"]
+    require(pe32 == (expected if x86 else []), f"wrong PE32 execution records {pe32!r}")
     pids = set()
     for i, status in enumerate([*completed, *([None] if pending else [])]):
         parked, pid, calls, size = events[3*i]
@@ -210,24 +213,19 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
         command("compat open window32.exe" if x86 else "compat open window.exe")
         review = capture(label + "-review")
         previous = [] if accept else [0]
-        if not x86:
-            check_dialog(serial.read_text(errors="replace"), previous)
+        check_dialog(serial.read_text(errors="replace"), previous, x86=x86)
         if accept:
             require(marker not in serial.read_text(errors="replace"),
                     "review started the worker without approval")
         touch(qmp, 1024, 755)
         prompt = capture(label + "-dialog")
         require(changed(review, prompt, area) > 0.02, "no native question")
-        if x86:
-            require(marker in serial.read_text(errors="replace"), "no interpreter worker")
-        else:
-            check_dialog(serial.read_text(errors="replace"), previous, pending=True)
+        check_dialog(serial.read_text(errors="replace"), previous, pending=True, x86=x86)
         y = button_row(prompt, (997, 532, 1101, 717))
         touch(qmp, 1040 if accept else 827, y)
         result = capture(label + "-result")
         require(changed(prompt, result, area) > 0.02, "no continuation result")
-        if not x86:
-            check_dialog(serial.read_text(errors="replace"), [*previous, 0 if accept else 2])
+        check_dialog(serial.read_text(errors="replace"), [*previous, 0 if accept else 2], x86=x86)
         copied_answer(label, expected)
     capture("verified")
     verify_guest(serial)

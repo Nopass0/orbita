@@ -9,15 +9,21 @@ const FIRST: u64 = BASE + (64 << 20);
 const END: u64 = FIRST + (128 << 20);
 const GRANULARITY: u64 = 65536;
 
-/// Win64 read/write allocations. The owner must discard the process on a
+/// Windows read/write allocations. The owner must discard the process on a
 /// failed page-table update, including a partial commit or release.
 #[derive(Default)]
 pub struct WinHeap {
     blocks: Vec<Range<u64>>,
     poisoned: bool,
+    ia32: bool,
 }
 
 impl WinHeap {
+    /// Select a low, private arena for a 32-bit process.
+    pub fn for_program(program: &super::Program<'_>) -> Self {
+        Self { ia32: program.ia32(), ..Self::default() }
+    }
+
     /// Allocate fresh pages. The supplied kernel operation installs private
     /// zeroed, non-executable pages and invalidates obsolete TLB entries.
     pub fn allocate(&mut self, length: u64, commit: impl FnOnce(u64, u64) -> bool) -> Option<u64> {
@@ -25,7 +31,7 @@ impl WinHeap {
             return None;
         }
         let length = length.checked_next_multiple_of(PAGE)?;
-        let mut start = FIRST;
+        let (mut start, limit) = if self.ia32 { (64 << 20, super::END) } else { (FIRST, END) };
         let mut pos = 0;
         for r in &self.blocks {
             if start.checked_add(length)? <= r.start {
@@ -34,7 +40,7 @@ impl WinHeap {
             start = r.end.next_multiple_of(GRANULARITY);
             pos += 1;
         }
-        let end = start.checked_add(length).filter(|end| *end <= END)?;
+        let end = start.checked_add(length).filter(|end| *end <= limit)?;
         self.blocks.try_reserve(1).ok()?;
         if !commit(start, length) {
             self.poisoned = true;

@@ -25,7 +25,7 @@ use orbita_arch_x86_64::{
 };
 use orbita_compat::{
     Platform,
-    native::{self, Action, AddressSpace, Console, Host, Program, STACK_BASE, STACK_SIZE},
+    native::{self, Action, AddressSpace, Console, Host, Program, STACK_SIZE},
 };
 use orbita_mm::paging::{PageTableMapper, Virt};
 use orbita_process::{
@@ -412,6 +412,10 @@ pub(super) fn dispatch(number: u64) -> bool {
             [frame.r10, frame.rdx, frame.r8, frame.r9],
         ),
     };
+    // Every successful PE32 import returns to the checked IA-32 RET.
+    // Unknown ordinal/PC pairs are stopped by Console before this frame
+    // can ever be scheduled or retained for an open dialog.
+    frame.code32 = u64::from(process.console.ia32());
     if !process.memory.windows.valid() {
         stop(process, 139);
         return true;
@@ -556,19 +560,20 @@ fn install(
         )?;
     }
     if !program.imports().is_empty() {
-        map(root, native::GATES, native::PAGE, 0, &program.gates(), 5)?;
+        map(root, program.gate_base(), native::PAGE, 0, &program.gates(), 5)?;
     }
     map(
         root,
-        STACK_BASE,
+        program.stack_base(),
         STACK_SIZE,
-        stack.pointer() - STACK_BASE,
+        stack.pointer() - program.stack_base(),
         stack.data(),
         3,
     )?;
     let mut frame = ResumeFrame::zeroed();
     frame.cr3 = root;
     frame.rip = program.entry();
+    frame.code32 = u64::from(program.ia32());
     frame.rsp = stack.pointer();
     frame.rflags = 0x202;
     frame.fpu = context::Registers::default().fpu;
@@ -637,6 +642,17 @@ fn foreground(
 pub(crate) fn reviewed(
     task: &orbita_compat::Task,
 ) -> Option<Result<orbita_compat::Output, orbita_compat::Error>> {
+    if let Some(image) = task.native_ia32() {
+        return Some((|| {
+            let program = image?;
+            let answer = if program.imports().contains(&native::WinCall::Message) {
+                task.begin_dialog::<dialog::Pause>()?
+            } else {
+                None
+            };
+            run_task(task, &program, answer)
+        })());
+    }
     if let Some(window) = task.native_window() {
         return Some((|| {
             let program = window?;
@@ -816,7 +832,7 @@ fn execute(
                 memory: Memory {
                     fixed: program.address_space(),
                     heap: Heap::default(),
-                    windows: native::WinHeap::default(),
+                    windows: native::WinHeap::for_program(program),
                     root,
                 },
                 calls: 0,
@@ -834,13 +850,22 @@ fn execute(
     // A full switch also flushes the TLB after the final NX changes and
     // restores only the checked initial or previously suspended user frame.
     syscall::request_switch(&frame);
+    // SAFETY: only this foreground process owns the BSP. Revoke the
+    // selector before another task, including while waiting for a dialog.
+    let mode = program.ia32().then(|| unsafe { orbita_arch_x86_64::gdt::enter_user32() });
     // SAFETY: all code, import and data pages have their final protections.
-    // Linux and Win64 each receive their required stack alignment. Only the
+    // Linux and Windows each receive their required stack alignment. Only the
     // pending frame is restored, and the only return paths stop this root.
     let result = unsafe { syscall::enter_ring3(frame.rip, frame.rsp) };
+    drop(mode);
     ACTIVE.store(false, Ordering::Relaxed);
     let process = PROCESS.lock().take().expect("console return");
     let end = super::monotonic_ms();
+    if cfg!(feature = "test-kit") && program.ia32() {
+        orbita_platform::log_line_fmt(format_args!(
+            "native: PE32 ring3 pid={pid} imports={} calls={}", program.imports().len(), process.calls
+        ));
+    }
     if process.question.is_some() && result != syscall::FAULT_KILL_SENTINEL {
         let task = reviewed.ok_or("run: no dialog owner")?;
         dialog::park(task, program, pid, process, end)?;

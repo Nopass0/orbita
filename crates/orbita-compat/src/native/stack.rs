@@ -9,12 +9,17 @@ pub const STACK_SIZE: u64 = 2 << 20;
 const TOP: u64 = STACK_BASE + STACK_SIZE;
 
 /// Only the initialized suffix needs copying to fresh zero-filled pages.
-pub struct Stack(Vec<u8>, pub(super) Option<super::win64::Parameters>);
+pub struct Stack(Vec<u8>, pub(super) Option<super::win64::Parameters>, u64);
 
 impl Stack {
+    pub(super) fn at(mut self, base: u64) -> Self {
+        self.2 = base + STACK_SIZE;
+        self
+    }
+
     /// Stack pointer at the first user instruction.
     pub fn pointer(&self) -> u64 {
-        TOP - self.0.len() as u64
+        self.2 - self.0.len() as u64
     }
     /// Bytes to write at [Self::pointer].
     pub fn data(&self) -> &[u8] {
@@ -26,7 +31,7 @@ impl Stack {
         // transfers to the unmapped null page and is a process fault.
         let mut bytes = vec![0; 8 + 32];
         let params = super::win64::Parameters::append(&mut bytes, arguments, imports)?;
-        Ok(Self(bytes, params))
+        Ok(Self(bytes, params, TOP))
     }
 
     pub(super) fn linux(
@@ -104,6 +109,6 @@ impl Stack {
         if let Some(random) = random {
             bytes.extend(random);
         }
-        Ok(Self(bytes, None))
+        Ok(Self(bytes, None, TOP))
     }
 }

@@ -53,6 +53,8 @@ pub mod cpu {
         test rax, rax
         jz 3f
         mov dword ptr [rax + 0xb0], 0
+        cmp word ptr [rsp + 16], 0x1b
+        je 6f  # IA-32 has the regular timer, no 64-bit upcall.
         cmp word ptr [rsp + 16], 0x2b
         jne 3f
         mov rax, [rsp + 8]

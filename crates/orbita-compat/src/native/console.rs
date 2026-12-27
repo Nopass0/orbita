@@ -1,6 +1,8 @@
 //! Register-level services for a single foreground console process. There
 //! are no implicit file handles, network access or inherited privileges.
-use super::{GATES, Platform, Program, STACK_BASE, STACK_SIZE, STRIDE, WinCall};
+use super::{Platform, Program, STACK_SIZE, WinCall};
+#[cfg(test)]
+use super::{GATES, STACK_BASE, STRIDE};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
 const OUTPUT_LIMIT: usize = 1 << 20;
@@ -63,8 +65,10 @@ impl AddressSpace {
         {
             return false;
         }
+        // The protected stack is always the last mapping, including PE32.
+        let stack = self.0.last().map(|area| area.0);
         let Some(index) = self.0.iter().position(|&(lo, hi, writable)| {
-            lo != STACK_BASE && writable && lo <= start && end <= hi
+            Some(lo) != stack && writable && lo <= start && end <= hi
         }) else {
             return false;
         };
@@ -110,7 +114,8 @@ impl Program<'_> {
             .iter()
             .map(|r| (r.address, r.address + r.length, r.rights & 2 != 0))
             .collect();
-        areas.push((STACK_BASE, STACK_BASE + STACK_SIZE, true));
+        let stack = self.stack_base();
+        areas.push((stack, stack + STACK_SIZE, true));
         areas.sort_unstable_by_key(|r| r.0);
         AddressSpace(areas)
     }
@@ -120,6 +125,7 @@ impl Program<'_> {
 pub struct Console {
     platform: Platform,
     imports: Vec<WinCall>,
+    ia32: bool,
     pid: u32,
     uid: u32,
     gid: u32,
@@ -137,6 +143,7 @@ impl Console {
         Self {
             platform: image.platform,
             imports: image.imports.clone(),
+            ia32: image.ia32(),
             pid,
             uid,
             gid,
@@ -160,7 +167,12 @@ impl Console {
         Ok(())
     }
 
-    /// Bind Win64 process parameters and, for reviewed commands, only the
+    /// Whether successful Windows imports return in IA-32 user mode.
+    pub fn ia32(&self) -> bool {
+        self.ia32
+    }
+
+    /// Bind Windows process parameters and, for reviewed commands, only the
     /// immutable input selected by the user. Call before entering ring 3.
     pub fn bind_windows(
         &mut self,
@@ -170,7 +182,7 @@ impl Console {
         if self.platform != Platform::Windows || self.services.is_some() || (task.is_some() && self.input.is_some()) {
             return Err(crate::Error::Service);
         }
-        if task.is_some() || self.imports.iter().any(|call| call.extended()) {
+        if self.ia32 || task.is_some() || self.imports.iter().any(|call| call.extended()) {
             self.services = Some(Box::new(super::services::Services::windows(
                 stack,
                 task,
@@ -446,8 +458,16 @@ impl Console {
         let Some(&call) = self.imports.get(index as usize) else {
             return Action::Exit(126);
         };
-        if self.platform != Platform::Windows || rip != GATES + STRIDE * index + 10 {
+        if self.platform != Platform::Windows
+            || Some(rip) != super::gate_return(self.ia32, self.imports.len(), index)
+        {
             return Action::Exit(126);
+        }
+        if self.ia32 {
+            let Some(windows) = &mut self.services else {
+                return Action::Exit(126);
+            };
+            return windows.call32(host, call, rsp);
         }
         if let Some(windows) = &mut self.services {
             return windows.call(host, call, [a, b, c, d], rsp);

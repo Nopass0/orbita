@@ -18,6 +18,14 @@ pub(in crate::apps::packages) struct Transcript {
     rows: Vec<Row>,
 }
 
+fn native_label(lang: Language, bits: u8) -> &'static str {
+    match bits {
+        32 => lang.text("Нативно · x86", "Native · x86"),
+        64 => lang.text("Нативно · x86-64", "Native · x86-64"),
+        _ => lang.text("Нативно", "Native"),
+    }
+}
+
 impl Transcript {
     pub(super) fn new(
         name: String,
@@ -126,7 +134,11 @@ impl Transcript {
         let status = Rect::new(r.right() - w - 14., title.y, w, title.h);
         let code = l.text("Код", "Exit");
         let steps = if self.output.instructions == 0 {
-            String::from(l.text("Нативно · x86-64", "Native · x86-64"))
+            let bits = match self.review.as_deref() {
+                Some(Reviewed::Binary { info, .. }) => info.bits,
+                _ => 0,
+            };
+            String::from(native_label(l, bits))
         } else {
             format!("{}  {}", l.text("Шагов", "Steps"), self.output.instructions)
         };
@@ -298,6 +310,13 @@ impl Transcript {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_label_describes_the_reviewed_architecture_only() {
+        assert_eq!(native_label(Language::Russian, 32), "Нативно · x86");
+        assert_eq!(native_label(Language::English, 64), "Native · x86-64");
+        assert_eq!(native_label(Language::English, 0), "Native");
+    }
     #[test]
     fn compat_reflow_preserves_unicode_empty_rows_and_diagnostics() {
         let output = Output {

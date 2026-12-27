@@ -141,7 +141,7 @@ pub(super) fn frame_for(root: u64, regs: &Registers) -> ResumeFrame {
         rflags: regs.rflags,
         rsp: regs.rsp,
         fpu: regs.fpu,
-        pad: 0,
+        code32: 0,
     }
 }
 
