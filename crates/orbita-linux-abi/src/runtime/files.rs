@@ -233,6 +233,19 @@ impl Machine<'_> {
         self.fds.get(&fd).is_some_and(|desc| desc.memfd.is_some())
     }
 
+    /// Validate the access mode before flushing or replacing a fixed mapping.
+    /// Seeking and file metadata can also refer to write-only descriptors.
+    pub(super) fn mapping_data(&self, fd: i32) -> Result<Bytes> {
+        let flags = self.fd(fd)?.status();
+        if flags & 0x20_0000 != 0 {
+            return Err(9);
+        }
+        if !matches!(flags & 3, 0 | 2) {
+            return Err(13);
+        }
+        self.file_data(fd)
+    }
+
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
         if self.fd(fd)?.audio.is_some() {
             return Err(9);

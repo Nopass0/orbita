@@ -27,6 +27,8 @@ mod metrics;
 #[cfg(all(feature = "tools", any(test, target_os = "orbita")))]
 mod outbound;
 mod process;
+#[cfg(all(test, not(feature = "tools")))]
+mod remap;
 #[cfg(feature = "tools")]
 mod resolver;
 mod signals;
@@ -296,13 +298,19 @@ impl<'a> Machine<'a> {
         self.brk
     }
 
-    fn mmap(&mut self, [hint, len, rights, flags, fd, offset]: [u64; 6]) -> Result<u64> {
-        let len = up(len).filter(|&n| n > 0).ok_or(22)?;
+    fn mmap(&mut self, [hint, size, rights, flags, fd, offset]: [u64; 6]) -> Result<u64> {
+        let len = up(size).filter(|&n| n > 0).ok_or(22)?;
         if rights > 7 || flags & 3 == 0 || offset % PAGE != 0 {
             return Err(22);
         }
+        // Reject unsupported permissions before a fixed mapping can
+        // write back or release any part of the old address range.
+        #[cfg(not(feature = "tools"))]
+        if rights & 6 == 6 {
+            return Err(13);
+        }
         let mut file = if flags & 32 == 0 {
-            Some(self.file_data(fd as i32)?)
+            Some(self.mapping_data(fd as i32)?)
         } else {
             None
         };
@@ -319,6 +327,8 @@ impl<'a> Machine<'a> {
             Some((0, true))
         };
         let prot = rights as u32;
+        #[cfg(not(feature = "tools"))]
+        let private_file = file.is_some() && shared.is_none() && !noexec && flags & 0x100000 == 0;
         let initial = if file.is_some() || shared.is_some() { 3 } else { prot };
         let at = if flags & (0x10 | 0x100000) != 0 {
             if flags & 0x100000 == 0 {
@@ -327,7 +337,15 @@ impl<'a> Machine<'a> {
                 let reload = file.take().is_some();
                 self.writeback(hint, len, true)?;
                 if reload {
-                    file = Some(self.file_data(fd as i32)?);
+                    let data = self.mapping_data(fd as i32)?;
+                    #[cfg(not(feature = "tools"))]
+                    if private_file
+                        && size == len
+                        && self.vm.remap_file(hint, len, prot, &data, offset)?
+                    {
+                        return Ok(hint);
+                    }
+                    file = Some(data);
                 }
                 self.vm.release(hint, len)?;
             }
@@ -339,15 +357,16 @@ impl<'a> Machine<'a> {
         } else {
             self.vm.allocate(len, PAGE, initial)?
         };
-        if let Some(data) = file {
+        if let Some(data) = &file {
             if let Some(bytes) = data.get(offset as usize..) {
                 self.vm.write(at, &bytes[..bytes.len().min(len as usize)])?;
             }
         } else if flags & 3 == 2 {
             self.vm.anonymous(at, len)?;
         }
-        if initial != prot {
-            self.vm.protect(at, len, prot)?;
+        if initial != prot && let Err(error) = self.vm.protect(at, len, prot) {
+            self.vm.release(at, len)?;
+            return Err(error);
         }
         if noexec && let Err(error) = self.vm.noexec(at, len) {
             self.vm.release(at, len)?;
@@ -365,6 +384,13 @@ impl<'a> Machine<'a> {
         {
             self.vm.release(at, len)?;
             return Err(error);
+        }
+        #[cfg(not(feature = "tools"))]
+        if private_file
+            && matches!(prot, 1 | 5)
+            && let Some(data) = file
+        {
+            self.vm.remember_file(at, len, &data, offset);
         }
         Ok(at)
     }

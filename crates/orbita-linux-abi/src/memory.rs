@@ -26,6 +26,8 @@ const EFAULT: i32 = 14;
 const ENOMEM: i32 = 12;
 
 mod program;
+#[cfg(not(feature = "tools"))]
+mod remap;
 mod shared;
 
 #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
@@ -62,6 +64,8 @@ pub struct Memory {
     // their drop path must never issue unmap against the current addresses.
     parked: u32,
     program: Option<program::Program>,
+    #[cfg(not(feature = "tools"))]
+    last_file: Option<remap::FilePages>,
     areas: Vec<Area>,
     // Only search hints, never mappings, pointers, or protection bits.
     // Threads revisiting a poll table often access the same few pages.
@@ -73,6 +77,9 @@ pub struct Memory {
     pages: alloc::collections::BTreeMap<u64, HostPage>,
     #[cfg(test)]
     budget: Option<usize>,
+    /// Observe or reject a page operation in the host backend.
+    #[cfg(all(test, not(feature = "tools")))]
+    pub(crate) page_probe: Option<fn(u64, u64, u64, u32) -> bool>,
 }
 
 fn extent(at: u64, len: u64) -> Result<u64> {
@@ -270,6 +277,28 @@ impl Memory {
     // Write access to raw pages is confined to this module. A mapping is
     // never accessed while its user code is running on a CPU.
     fn change(&mut self, op: u64, lo: u64, hi: u64, prot: u32) -> Result<()> {
+        self.change_chunks(op, lo, hi, prot, None)
+    }
+
+    fn change_chunks(
+        &mut self,
+        op: u64,
+        lo: u64,
+        hi: u64,
+        prot: u32,
+        previous: Option<u32>,
+    ) -> Result<()> {
+        // Forget the whole range before granting even temporary write
+        // access or replacing any of its frames, including a partial change.
+        #[cfg(not(feature = "tools"))]
+        if (op != PROTECT || prot & 2 != 0)
+            && self
+                .last_file
+                .as_ref()
+                .is_some_and(|f| f.lo < hi && lo < f.hi)
+        {
+            self.last_file = None;
+        }
         let mut cursor = lo;
         while cursor < hi {
             let n = (hi - cursor).min(MAP_CHUNK);
@@ -279,8 +308,14 @@ impl Memory {
             #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
             let ok = self.simulate(op, cursor, n, prot);
             if !ok {
-                if op == COMMIT && cursor != lo {
-                    self.change(RELEASE, lo, cursor, 0)?
+                // Each operation is atomic for one chunk. Restore the
+                // successful prefix only, never touch the failed chunk.
+                if cursor != lo {
+                    if op == COMMIT {
+                        self.change(RELEASE, lo, cursor, 0)?;
+                    } else if let Some(old) = previous {
+                        self.change(PROTECT, lo, cursor, old)?;
+                    }
                 }
                 return Err(ENOMEM);
             }
@@ -290,6 +325,13 @@ impl Memory {
     }
     #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
     fn simulate(&mut self, op: u64, start: u64, n: u64, _prot: u32) -> bool {
+        #[cfg(all(test, not(feature = "tools")))]
+        if self
+            .page_probe
+            .is_some_and(|probe| !probe(op, start, n, _prot))
+        {
+            return false;
+        }
         #[cfg(test)]
         if op == COMMIT
             && self
@@ -320,6 +362,10 @@ impl Memory {
         let index = self.first(at);
         if prot > 7 {
             return Err(EINVAL);
+        }
+        #[cfg(not(feature = "tools"))]
+        if prot & 6 == 6 {
+            return Err(13);
         }
         if self.areas.get(index).is_some_and(|a| a.lo < end) {
             return Err(17);
@@ -471,6 +517,10 @@ impl Memory {
         if prot > 7 {
             return Err(EINVAL);
         }
+        #[cfg(not(feature = "tools"))]
+        if prot & 6 == 6 {
+            return Err(13);
+        }
         let end = extent(at, len)?;
         if let Some(a) = self.areas.get(self.first(at))
             && a.lo <= at
@@ -512,7 +562,12 @@ impl Memory {
             if a.prot == prot {
                 continue;
             }
-            if let Err(e) = self.change(if a.backed { PROTECT } else { COMMIT }, a.lo, a.hi, prot) {
+            let result = if a.backed {
+                self.change_chunks(PROTECT, a.lo, a.hi, prot, Some(a.prot))
+            } else {
+                self.change(COMMIT, a.lo, a.hi, prot)
+            };
+            if let Err(e) = result {
                 for j in first..i {
                     let old = self.areas[j];
                     if old.prot != prot {
@@ -696,6 +751,11 @@ mod tests {
         let at = base + PAGE - 1;
         m.write(at, &[42, 17]).unwrap();
         for prot in 0..=7 {
+            #[cfg(not(feature = "tools"))]
+            if prot & 6 == 6 {
+                assert_eq!(m.protect(base + PAGE, PAGE, prot), Err(13));
+                continue;
+            }
             m.protect(base + PAGE, PAGE, prot).unwrap();
             let expected = m.writable(at, 2).and_then(|_| m.readable(at, 2));
             let mut out = [9, 9];

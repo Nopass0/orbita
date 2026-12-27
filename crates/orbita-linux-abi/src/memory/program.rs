@@ -348,15 +348,43 @@ mod tests {
 
     #[test]
     fn writable_and_bss_segments_never_acquire_aliases() {
-        for (flags, memsz) in [(7u8, PAGE), (5, PAGE * 2)] {
-            let mut file = program(PAGE);
-            let data = crate::store::edit(&mut file).unwrap();
-            data[68] = flags;
-            data[104..112].copy_from_slice(&memsz.to_le_bytes());
-            let (active, base) = load(&file);
-            assert!(active.program.is_none());
-            let parked = active.fork(1).unwrap();
-            assert!(!Rc::ptr_eq(&active.pages[&base], &parked.pages[&base]));
+        // Separate execute and write access, just as in a desktop image.
+        // The text segment has a page of BSS and the data segment has
+        // exactly one fully file-backed, writable page.
+        let mut file = program(PAGE);
+        let data = crate::store::edit(&mut file).unwrap();
+        data.resize((2 * PAGE) as usize, 0x46);
+        data[56] = 2;
+        data[24..32].copy_from_slice(&192u64.to_le_bytes());
+        data[104..112].copy_from_slice(&(2 * PAGE).to_le_bytes());
+        data[120..176].fill(0);
+        data[120] = 1;
+        data[124] = 6;
+        for (at, value) in [(128, PAGE), (136, 2 * PAGE), (152, PAGE), (160, PAGE), (168, PAGE)] {
+            data[at..at + 8].copy_from_slice(&value.to_le_bytes());
         }
+        let (mut active, base) = load(&file);
+        assert!(active.program.is_none());
+        let parked = active.fork(1).unwrap();
+        for page in [base, base + PAGE, base + 2 * PAGE] {
+            assert!(!Rc::ptr_eq(&active.pages[&page], &parked.pages[&page]));
+        }
+        assert_eq!(parked.word(base + PAGE), Ok(0));
+        active.write(base + 2 * PAGE, b"x").unwrap();
+        assert_eq!(parked.read(base + 2 * PAGE, 1).unwrap(), [0x46]);
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn a_writable_executable_segment_cannot_be_published() {
+        let mut file = program(PAGE);
+        crate::store::edit(&mut file).unwrap()[68] = 7;
+        let mut vm = Memory::default();
+        let result = Image::parse(&file)
+            .unwrap()
+            .load_program(&file, &mut vm, core::iter::empty());
+        assert!(matches!(result, Err("memory protection failed")));
+        assert!(vm.program.is_none());
+        assert!(vm.areas.iter().all(|a| a.prot & 6 != 6));
     }
 }

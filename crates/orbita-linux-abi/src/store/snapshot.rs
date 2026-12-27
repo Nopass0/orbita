@@ -67,7 +67,21 @@ impl fmt::Debug for Content {
 /// Do not invalidate the original contents if allocation fails. Even an
 /// outstanding Weak program reference must lose its identity on mutation.
 pub(crate) fn edit(bytes: &mut Bytes) -> Result<&mut Vec<u8>> {
-    if !matches!(Rc::get_mut(bytes), Some(Content(Backing::Private(_)))) {
+    if Rc::strong_count(bytes) == 1 && matches!(bytes.0, Backing::Private(_)) {
+        if Rc::weak_count(bytes) != 0 {
+            // A mapping hint owns only a Weak. Retire that identity by
+            // moving the Vec into a new owner instead of copying its bytes.
+            let old = core::mem::replace(bytes, Rc::new(Vec::new().into()));
+            let content = match Rc::try_unwrap(old) {
+                Ok(content) => content,
+                Err(old) => {
+                    *bytes = old;
+                    return Err(12);
+                }
+            };
+            *Rc::get_mut(bytes).expect("new file identity is exclusive") = content;
+        }
+    } else {
         let mut copy = Vec::new();
         copy.try_reserve_exact(bytes.len()).map_err(|_| 12)?;
         copy.extend_from_slice(bytes);
@@ -77,6 +91,28 @@ pub(crate) fn edit(bytes: &mut Bytes) -> Result<&mut Vec<u8>> {
         return Err(12);
     };
     Ok(data)
+}
+
+#[test]
+fn weak_file_hint_expires_without_copying_an_exclusive_private_allocation() {
+    let mut data = Vec::with_capacity(65536);
+    data.extend_from_slice(b"old");
+    let mut file: Bytes = Rc::new(data.into());
+    let (ptr, capacity) = (file.as_ptr(), file.capacity());
+    let hint = Rc::downgrade(&file);
+    let writable = edit(&mut file).unwrap();
+    writable.extend_from_slice(b" and new");
+    assert!(hint.upgrade().is_none());
+    assert_eq!((file.as_ptr(), file.capacity()), (ptr, capacity));
+    assert_eq!(file.as_slice(), b"old and new");
+
+    // A real snapshot still requires a private copy.
+    let held = file.clone();
+    let hint = Rc::downgrade(&held);
+    edit(&mut file).unwrap()[0] = b'O';
+    assert_eq!(file.as_slice(), b"Old and new");
+    assert_eq!(hint.upgrade().unwrap().as_slice(), b"old and new");
+    assert!(!Rc::ptr_eq(&file, &held));
 }
 
 /// The caller verifies the exact snapshot before parsing any tar records.
