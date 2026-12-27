@@ -13,6 +13,7 @@ import tempfile
 import time
 
 import arm_fixture
+import check_android_native
 import gui_fixture
 
 
@@ -156,7 +157,7 @@ def check(args, apk):
         disk = android["Disk"](root, verifier, source=SOURCE, example=apk, saved=SAVED)
         key = gui_fixture.actions(qmp, out, root, verifier, "telegram-x")[0]
         review(phone, disk.read, expected, mode=args.checksum, key=key)
-        android["mobile"]["verify_boot"](phone.log.read_text(errors="replace"))
+        check_android_native.check_preview(phone.log.read_text(errors="replace"))
         print("TELEGRAM_X_VIEW_ONLY_PASS", APK[1], flush=True)
 
     gui_fixture.run(args, exercise, seed=seed, portrait=True, cpus=2)

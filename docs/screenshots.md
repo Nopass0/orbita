@@ -1,5 +1,17 @@
 # Галерея Orbita OS
 
+<a id="dec27-apk-hash-arm64"></a>
+
+### Карточка Telegram X и буфер обмена на ARM64
+
+Orbita Phone ARM64, QEMU virt, два Cortex-A72, 768 МиБ, VirtIO GPU
+BGRA8888, 480×1040, масштаб 100 %. После копирования хеша из карточки
+Telegram X 0.29.1.1817 текст передан в терминал клавишами Ctrl+V.
+Содержание проверено чтением временного файла. Журнал показал защиту
+страниц EL0 при загрузке и ни одного события исполнения APK.
+
+![Вставка SHA-256 Telegram X в терминал Orbita Phone ARM64](media/orbita-dec27-telegram-paste-arm64.webp)
+
 <a id="dec27-apk-hash"></a>
 
 ### Копирование SHA-256 файла из карточки Telegram X

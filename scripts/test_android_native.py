@@ -1,15 +1,25 @@
 """Checks for native Android test-kit instrumentation."""
 import unittest
 try:
-    from .check_android_native import check
+    from .check_android_native import check, check_preview
 except ImportError:
-    from check_android_native import check
+    from check_android_native import check, check_preview
 
 BOOT = "UEFI entry reached\r\nandroid offloaded to AP worker\r\n"
 EVENT = "native: Android ring3 pid=101 code=582 calls=20 steps=24 elapsed_ms=8\r\n"
 
 
 class AndroidNative(unittest.TestCase):
+    def test_metadata_preview_is_distinct_from_review_of_executable_code(self):
+        boot = "UEFI entry reached\r\n"
+        check_preview(boot)
+        for log in ("", boot + boot, BOOT, boot + EVENT, boot + "native: Android ring3",
+                    boot + "PANIC:", boot + "panicked at", boot + "Exception Type"):
+            with self.assertRaises(ValueError):
+                check_preview(log)
+        with self.assertRaises(ValueError):
+            check(boot, review_only=True)
+
     def test_running_counts(self):
         second = EVENT.replace("pid=101", "pid=102")
         self.assertEqual(check(BOOT + EVENT + second), (2, 40, 8, 16))
