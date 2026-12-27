@@ -9,6 +9,9 @@ SECTIONS
     .text : {
         KEEP(*(.text.head))
         KEEP(*(.text.vectors))
+        /* The EL0 vector's conditional branches back to fault span +/-1 MiB.
+         * Keep the exception path together even when LTO reorders functions. */
+        KEEP(*(.text.activity))
         *(.text .text.*)
     }
     . = ALIGN(2M);
