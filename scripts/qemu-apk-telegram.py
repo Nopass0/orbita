@@ -11,6 +11,7 @@ import runpy
 import subprocess
 import tempfile
 
+import arm_fixture
 import gui_fixture
 
 
@@ -41,40 +42,63 @@ def preview(frame):
             and not web["default_action"](frame, (204, 915, 465, 972)))
 
 
+def review(phone, read, expected):
+    def unchanged():
+        require(read(SOURCE) == expected, "source APK changed")
+        require(read(SAVED) is None, "unexpected installation")
+
+    unchanged()
+    tap = android["tap"]
+    difference, area = android["fraction"], android["CARD"]
+    home = phone.frame("home")
+    tap(phone, 404, 477)
+    packages = phone.frame("packages", lambda f: difference(f, home, area) > 0.32)
+    tap(phone, 167, 88)
+    index = phone.frame("android", lambda f: difference(f, packages, area, 26) > 0.055)
+    tap(phone, 155, 194, 2)
+    card = phone.frame("telegram-x", lambda f: preview(f) and difference(f, index, area) > 0.07)
+    require(read(SAVED) is None, "unexpected installation")
+    # Tap the part of Back normally occupied by Install.
+    tap(phone, 340, 944, 2)
+    phone.frame("back", lambda f: not preview(f) and difference(card, f, area) > 0.07
+                and difference(index, f, area) < 0.02)
+    unchanged()
+
+
 def check(args, apk):
+    seed = "seed-telegram-x=" + str(apk)
+    expected = apk.read_bytes()
+    if args.arm:
+        with tempfile.TemporaryDirectory(prefix="orbita-telegram-arm-") as tmp:
+            root = Path(tmp)
+            subprocess.run([args.verifier, seed, root / "phone.img"], check=True, timeout=30)
+            with arm_fixture.arm["boot"](args, root, "telegram-x") as base:
+                guest = arm_fixture.Guest(args, root, base)
+                guest.phone.settle()
+                review(guest.phone, guest.read, expected)
+                log = base.log.read_text(errors="replace")
+                require(log.count("Orbita Phone ARM64 EL1") == 1, "unexpected reset")
+                for marker in ("ARM64 panic", "ARM64 fault", "disk error", "incomplete", "flushed=false"):
+                    require(marker not in log, "unexpected ARM64 guest error")
+                arm_fixture.check_native(log, review_only=True)
+        print("ARM64_TELEGRAM_X_VIEW_ONLY_PASS", APK[1], flush=True)
+        return
+
     def exercise(qmp, out, root, verifier):
         phone = android["Phone"](qmp, out, root)
         disk = android["Disk"](root, verifier, source=SOURCE, example=apk, saved=SAVED)
-        disk.expect(False)
-        tap = android["tap"]
-        difference, area = android["fraction"], android["CARD"]
-        home = phone.frame("home")
-        tap(phone, 404, 477)
-        packages = phone.frame("packages", lambda f: difference(f, home, area) > 0.32)
-        tap(phone, 167, 88)
-        index = phone.frame("android", lambda f: difference(f, packages, area, 26) > 0.055)
-        tap(phone, 155, 194, 2)
-        card = phone.frame("telegram-x", lambda f: preview(f) and difference(f, index, area) > 0.07)
-        require(disk.read(SAVED) is None, "unexpected installation")
-        # Tap the part of Back normally occupied by Install.
-        tap(phone, 340, 944, 2)
-        phone.frame("back", lambda f: not preview(f) and difference(card, f, area) > 0.07
-                    and difference(index, f, area) < 0.02)
-        disk.expect(False)
+        review(phone, disk.read, expected)
         android["mobile"]["verify_boot"](phone.log.read_text(errors="replace"))
         print("TELEGRAM_X_VIEW_ONLY_PASS", APK[1], flush=True)
 
-    gui_fixture.run(args, exercise, seed="seed-telegram-x=" + str(apk),
-                    portrait=True, cpus=2)
+    gui_fixture.run(args, exercise, seed=seed, portrait=True, cpus=2)
 
 
 def main():
-    parser = gui_fixture.arguments(__doc__)
+    parser = release["arguments"](__doc__)
     parser.add_argument("--apk", type=Path, help="Telegram X v0.29.1.1817 universal APK")
     parser.add_argument("--apksig", type=Path, help="Android apksig-8.8.2.jar")
-    parser.add_argument("--download", action="store_true", help="fetch only missing pinned files")
-    parser.add_argument("--verify-only", action="store_true", help="check files without booting")
-    args = parser.parse_args()
+    args = release["parse"](parser)
     if not args.download and (args.apksig is None or args.apk is None):
         parser.error("supply --apk and --apksig or opt into --download")
     with tempfile.TemporaryDirectory(prefix="orbita-telegram-x-") as tmp:

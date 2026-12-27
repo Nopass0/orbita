@@ -114,9 +114,13 @@ def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, 
         with arm["boot"](args, folder, name) as base:
             guest = arm_fixture.Guest(args, folder, base)
             guest.phone.settle()
-            runner(guest.phone, guest.read,
-                   lambda: guest.expect(saved, lambda b: b == expected), expected)
+            def installed():
+                guest.expect(saved, lambda b: b == expected)
+                arm_fixture.check_native(base.log.read_text(errors="replace"), review_only=True)
+
+            runner(guest.phone, guest.read, installed, expected)
             text = base.log.read_text(errors="replace")
+            arm_fixture.check_native(text, require_compute=False)
             require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected guest reset")
             for marker in ("ARM64 panic", "ARM64 fault", "flushed=false", "disk error"):
                 require(marker not in text, "unexpected ARM64 guest error")

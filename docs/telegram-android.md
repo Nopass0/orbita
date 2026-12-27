@@ -1,6 +1,6 @@
 # Telegram на Android и требования к Orbita
 
-Проверка 24–26 декабря 2026 года охватывает два разных приложения.
+Проверка 24–27 декабря 2026 года охватывает два разных приложения.
 Для основного Telegram доступны исходники официального проекта. Для
 Telegram X удалось получить и проверить конкретный APK. В Orbita пока
 не запускается ни одно из этих приложений. Установки на хосте, выполнения
@@ -136,7 +136,8 @@ cargo run --locked -p orbita-apk --example inspect-apk -- "$APK"
 `Telegram X` и растровый значок 320 dpi (9 231 байт) получены из ресурсов
 этого пакета. Код DEX и нативные библиотеки в госте не загружаются.
 Для проверки через профиль нужен том достаточного объёма. В стандартный
-тестовый том ARM64 на 32 МиБ этот файл не помещается.
+тестовый том ARM64 на 32 МиБ этот файл не помещается. Сценарий
+Telegram X создаёт отдельный том на 96 МиБ и на ARM64.
 
 ### Воспроизводимый тест на телефоне
 
@@ -154,6 +155,8 @@ cargo run --locked -p orbita-apk --example inspect-apk -- "$APK"
 cargo build --locked --release -p orbita-build --example gui_workflow_disk
 python3 scripts/qemu-apk-telegram.py --apk "$APK" --apksig "$APKSIG" \
     --efi "$PHONE_EFI" --pkg "$PKG" --out target/telegram-x-preview
+python3 scripts/qemu-apk-telegram.py --apk "$APK" --apksig "$APKSIG" \
+    --arm --image "$ARM_IMAGE" --cpus 2 --ram 768 --out target/telegram-x-preview-arm
 ```
 
 Вместо указания локальных файлов `--apk` и `--apksig` можно явно выбрать
@@ -169,6 +172,17 @@ Telegram X с GitHub и apksig 8.8.2 от Google. Файлы не попадаю
 | Локальный файл | Карточка с настоящим значком |
 | --- | --- |
 | [![Вкладка Android](media/orbita-dec26-69-telegram-x-file.webp)](media/orbita-dec26-69-telegram-x-file.webp) | [![Карточка Telegram X](media/orbita-dec26-69-telegram-x-preview.webp)](media/orbita-dec26-69-telegram-x-preview.webp) |
+
+### Проверка в ARM64 с компилятором DEX
+
+На двух Cortex‑A72 QEMU virt с 768 МиБ памяти 27 декабря 2026 года
+получены `TELEGRAM_X_SIGNATURE_V2_V3_PASS` на хосте и
+`ARM64_TELEGRAM_X_VIEW_ONLY_PASS 47891189` в стенде.
+[Карточка ARM64](screenshots.md#dec27-arm-release) показывает
+три DEX и необходимость JNI. Все 47 891 189 байтов файла совпали
+до и после просмотра. В журнале есть проверка защиты памяти при старте
+и нет событий исполнения APK. Нажатие на место кнопки установки
+вернуло список. Приложение не установлено и не запускалось.
 
 ## Первые вызовы в Telegram X
 

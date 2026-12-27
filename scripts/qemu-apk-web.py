@@ -390,6 +390,8 @@ def check(args, site):
                          guest.key, guest.line, args.library)
                 text = base.log.read_text(errors="replace")
                 require(text.count("Orbita Phone ARM64 EL1") == 1, "unexpected reboot")
+                if site.third_party:
+                    arm_fixture.check_native(text, review_only=True)
                 require("ARM64 panic" not in text and "ARM64 fault" not in text, "guest error")
             if args.reboot:
                 (root / "serial.log").write_bytes(b"")
@@ -399,6 +401,8 @@ def check(args, site):
                     offline(guest.phone, guest.read, site, "ARM64")
                     text = base.log.read_text(errors="replace")
                     require("virtio-net" not in text and "DHCP bound" not in text, "unexpected NIC")
+                    if site.third_party:
+                        arm_fixture.check_native(text)
                     require("ARM64 panic" not in text and "ARM64 fault" not in text, "guest error")
         print("ARM64_APK_WEB_PASS")
     else:
