@@ -105,3 +105,27 @@ python3 -B scripts/check_android_native.py target/android-integer/serial.log
 ```
 
 [Снимок Integer и счётчики](screenshots.md#dec27-android-integer).
+
+Для камеры используется тестовый датчик со спиралью из репозитория.
+Сценарий CopyText загружает две закреплённые версии артефактов из сети
+на машине проверки. Для автономного прогона вместо `--download` передайте
+`--apk CopyText.v1.0.apk --apksig apksig.jar`.
+
+```sh
+python3 -B scripts/qemu-apk-camera.py --efi "$EFI" --pkg "$PKG" --out target/android-photo
+python3 -B scripts/check_android_native.py target/android-photo/serial.log
+python3 -B scripts/qemu-apk-share.py --editor --download --efi "$EFI" --pkg "$PKG" --out target/android-copy
+python3 -B scripts/check_android_native.py --review-only target/android-copy/serial.log
+python3 -B scripts/check_android_native.py target/android-copy/reboot.log
+```
+
+[Результаты](screenshots.md#dec27-android-services) собраны при одновременных
+задачах на машине сборки. Общее время внутри обработчиков по гостевым часам
+зависит от загрузки хоста и планирования QEMU TCG.
+
+| Проверка | Событий | Вызовов служб | Операций машинного кода на уровне DEX | Время обработки, мс |
+| --- | ---: | ---: | ---: | ---: |
+| Integer | 10 | 281 | 340 | 284 |
+| Camera | 7 | 67 | 29 | 848 |
+| Установка CopyText | 0 | 0 | 0 | 0 |
+| Передача строки в CopyText 1.0 | 2 | 24 | 8 | 90 |
