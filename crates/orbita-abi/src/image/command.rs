@@ -6,12 +6,18 @@ use core::ops::Range;
 
 /// Version 5, architecture 1. Never executable as an SDK package.
 pub const MAGIC: [u8; 8] = *b"ORBIMG\x05\x01";
-/// Magic, total byte length and number of members, little endian.
+/// Magic, total byte length, u16 executable member count and u16 data file
+/// count, little endian. Readers predating resources reject a nonzero high
+/// half as more than MAX_FILES. Old images have a zero high half.
 pub const HEADER: usize = 16;
 /// Maximum total file size. All member ranges must fit inside the image.
 pub const MAX_BYTES: usize = 512 << 20;
 /// Includes the main program and the application linker.
 pub const MAX_FILES: usize = 514;
+/// Limit directory growth independently of resource bytes.
+pub const MAX_RESOURCES: usize = 4096;
+/// Bound the complete data section, including names and record headers.
+pub const MAX_RESOURCE_BYTES: usize = 64 << 20;
 /// The only supported x86-64 glibc interpreter, supplied as an ORBIMG v3.
 pub const LINKER: &str = "ld-linux-x86-64.so.2";
 /// Interpreter name passed to the executable at startup.
@@ -25,6 +31,36 @@ pub fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+/// Absolute paths in the process-private data tree. No system libraries,
+/// device nodes, dot components or alternate host separators.
+pub fn resource_path(name: &str) -> bool {
+    let Some(relative) = name
+        .strip_prefix("/usr/share/")
+        .or_else(|| name.strip_prefix("/etc/fonts/"))
+    else {
+        return false;
+    };
+    name.len() <= 512
+        && relative.split('/').count() <= 32
+        && relative.split('/').all(|part| {
+            (1..=255).contains(&part.len())
+                && !matches!(part, "." | "..")
+                && !part.ends_with([' ', '.'])
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b" ._+-,@".contains(&c))
+        })
+}
+
+/// Resource records never enter the executable member directory. Reject
+/// known program headers instead of accepting an unconverted executable.
+pub fn resource_data(bytes: &[u8]) -> bool {
+    bytes.len() <= MAX_RESOURCE_BYTES
+        && ![&b"\x7fELF"[..], b"ORBIMG", b"ORBEXEC", b"MZ", b"#!"]
+            .iter()
+            .any(|signature| bytes.starts_with(signature))
 }
 
 /// A short console name that fits the delivery filesystem with its
@@ -41,9 +77,9 @@ pub fn delivery_name(name: &str) -> bool {
 /// An immutable range relative to the start of the complete command.
 #[derive(Clone, Debug)]
 pub struct Member<'a> {
-    /// Basename, without any directory.
+    /// Basename for code, absolute private path for resources.
     pub name: &'a str,
-    /// File contents including their ORBIMG v3 or v4 header.
+    /// File contents, including the mapping plan header for code.
     pub bytes: Range<usize>,
 }
 
@@ -57,6 +93,8 @@ pub struct Directory<'a> {
     pub linker: Member<'a>,
     modules: Cursor<'a>,
     count: usize,
+    data: Cursor<'a>,
+    data_count: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -73,22 +111,30 @@ impl<'a> Cursor<'a> {
         Ok(part)
     }
 
-    fn file(&mut self, magic: &[u8; 8]) -> Result<Member<'a>, Error> {
+    fn record(&mut self) -> Result<(Member<'a>, &'a [u8]), Error> {
         let header = self.take(8)?;
-        let name = core::str::from_utf8(self.take(word(header, 0) as usize)?)
-            .map_err(|_| Error::Format)?;
-        if !valid_name(name) {
-            return Err(Error::Format);
+        let length = word(header, 0) as usize;
+        if length > 512 {
+            return Err(Error::Length);
         }
+        let name = core::str::from_utf8(self.take(length)?).map_err(|_| Error::Format)?;
         let start = self.position;
         let bytes = self.take(word(header, 4) as usize)?;
-        if bytes.len() < 64 || !bytes.starts_with(magic) {
+        Ok((
+            Member {
+                name,
+                bytes: start..self.position,
+            },
+            bytes,
+        ))
+    }
+
+    fn file(&mut self, magic: &[u8; 8]) -> Result<Member<'a>, Error> {
+        let (member, bytes) = self.record()?;
+        if !valid_name(member.name) || bytes.len() < 64 || !bytes.starts_with(magic) {
             return Err(Error::Format);
         }
-        Ok(Member {
-            name,
-            bytes: start..self.position,
-        })
+        Ok(member)
     }
 }
 
@@ -102,8 +148,13 @@ impl<'a> Directory<'a> {
         if !(HEADER..=MAX_BYTES).contains(&data.len()) || !data.starts_with(&MAGIC) {
             return Err(Error::Format);
         }
-        let count = word(data, 12) as usize;
-        if !(3..=MAX_FILES).contains(&count) || word(data, 8) as usize != data.len() {
+        let counts = word(data, 12) as usize;
+        let count = counts & 0xffff;
+        let data_count = counts >> 16;
+        if !(3..=MAX_FILES).contains(&count)
+            || data_count > MAX_RESOURCES
+            || word(data, 8) as usize != data.len()
+        {
             return Err(Error::Length);
         }
         let mut cursor = Cursor {
@@ -124,6 +175,28 @@ impl<'a> Directory<'a> {
             }
             previous = item.name;
         }
+        if cursor.tail.len() > MAX_RESOURCE_BYTES {
+            return Err(Error::Length);
+        }
+        let data = cursor.clone();
+        let mut previous = "";
+        for _ in 0..data_count {
+            let (item, bytes) = cursor.record()?;
+            // Component order keeps descendants contiguous. A file cannot
+            // also be the parent directory of any later entry.
+            if !resource_path(item.name)
+                || !resource_data(bytes)
+                || !item.name.split('/').cmp(previous.split('/')).is_gt()
+                || (!previous.is_empty()
+                    && item
+                        .name
+                        .strip_prefix(previous)
+                        .is_some_and(|tail| tail.starts_with('/')))
+            {
+                return Err(Error::Format);
+            }
+            previous = item.name;
+        }
         if !cursor.tail.is_empty() {
             return Err(Error::Length);
         }
@@ -132,6 +205,8 @@ impl<'a> Directory<'a> {
             linker,
             modules,
             count: count - 2,
+            data,
+            data_count,
         })
     }
 
@@ -139,6 +214,12 @@ impl<'a> Directory<'a> {
     pub fn libraries(&self) -> impl ExactSizeIterator<Item = Member<'a>> {
         let mut cursor = self.modules.clone();
         (0..self.count).map(move |_| cursor.file(LIBRARY).expect("checked immutable directory"))
+    }
+
+    /// Checked data records, separate from the loader and libraries.
+    pub fn resources(&self) -> impl ExactSizeIterator<Item = Member<'a>> {
+        let mut cursor = self.data.clone();
+        (0..self.data_count).map(move |_| cursor.record().expect("checked data directory").0)
     }
 }
 
@@ -162,6 +243,79 @@ mod tests {
         let n = v.len() as u32;
         v[8..12].copy_from_slice(&n.to_le_bytes());
         v
+    }
+
+    fn with_data(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut v = sample(&["test", LINKER, "libc.so.6"]);
+        v[14..16].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+        for &(name, data) in entries {
+            v.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            v.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            v.extend_from_slice(name.as_bytes());
+            v.extend_from_slice(data);
+        }
+        let len = v.len() as u32;
+        v[8..12].copy_from_slice(&len.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn data_is_separate_from_libraries_and_all_records_are_checked_before_use() {
+        let files = [
+            ("/etc/fonts/fonts.conf", &b"config"[..]),
+            ("/usr/share/one/icon.png", &b"\x89PNG"[..]),
+            ("/usr/share/one-alt/icon.png", &b""[..]),
+        ];
+        let v = with_data(&files);
+        let d = Directory::read(&v).unwrap();
+        assert_eq!(d.libraries().len(), 1);
+        assert_eq!(d.resources().len(), 3);
+        for (r, (name, data)) in d.resources().zip(files) {
+            assert_eq!(r.name, name);
+            assert_eq!(&v[r.bytes], data);
+        }
+        for size in d.libraries().last().unwrap().bytes.end..v.len() {
+            let mut short = v[..size].to_vec();
+            short[8..12].copy_from_slice(&(size as u32).to_le_bytes());
+            assert!(Directory::read(&short).is_err());
+        }
+        for count in [0u16, 1, 4, u16::MAX] {
+            let mut mismatch = v.clone();
+            mismatch[14..16].copy_from_slice(&count.to_le_bytes());
+            assert!(Directory::read(&mismatch).is_err());
+        }
+    }
+
+    #[test]
+    fn resource_paths_do_not_alias_code_system_files_or_directories() {
+        for name in [
+            "usr/share/data",
+            "/usr/share",
+            "/usr/share/",
+            "/etc/fonts",
+            "/usr/share/../bin/program",
+            "/etc/fonts/./data",
+            "/usr/share/data//a",
+            "/etc/hosts",
+            "/dev/input",
+            "/proc/self/fd/5",
+            "/usr/lib/libc.so.6",
+            "/usr/share/sub\\escape",
+            "/usr/share/icon\0.png",
+            "/usr/share/long.",
+        ] {
+            assert!(
+                Directory::read(&with_data(&[(name, b"data")])).is_err(),
+                "{name}"
+            );
+        }
+        let a = "/usr/share/a";
+        for other in [a, "/usr/share/a/b", "/etc/fonts/a"] {
+            assert!(Directory::read(&with_data(&[(a, b""), (other, b"")])).is_err());
+        }
+        for data in [&b"\x7fELF"[..], b"ORBIMG", b"ORBEXEC", b"MZ", b"#!/bin/sh"] {
+            assert!(Directory::read(&with_data(&[(a, data)])).is_err());
+        }
     }
 
     #[test]

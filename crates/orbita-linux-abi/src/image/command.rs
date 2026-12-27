@@ -5,7 +5,8 @@ use super::{desktop, validate_library};
 #[cfg(all(not(feature = "tools"), not(target_os = "uefi")))]
 use crate::prelude::*;
 pub use orbita_abi::image::command::{
-    Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, delivery_name, valid_name,
+    Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, MAX_RESOURCE_BYTES,
+    MAX_RESOURCES, delivery_name, resource_data, resource_path, valid_name,
 };
 
 /// Only a validated primary command requesting absolute addresses can
@@ -79,9 +80,22 @@ impl WindowProgram {
 #[cfg(not(target_os = "uefi"))]
 pub fn import(
     name: &str,
+    program: Vec<u8>,
+    linker: Vec<u8>,
+    modules: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<u8>, &'static str> {
+    import_with_resources(name, program, linker, modules, Vec::new())
+}
+
+/// Build a command and attach data files to its private directory tree.
+/// Only the program, linker and library records receive mapping plans.
+#[cfg(not(target_os = "uefi"))]
+pub fn import_with_resources(
+    name: &str,
     mut program: Vec<u8>,
     mut linker: Vec<u8>,
     mut modules: Vec<(String, Vec<u8>)>,
+    mut resources: Vec<(String, Vec<u8>)>,
 ) -> Result<Vec<u8>, &'static str> {
     const BAD: &str = "invalid command member";
     if !valid_name(name) || name == LINKER || !(1..=MAX_FILES - 2).contains(&modules.len()) {
@@ -102,6 +116,22 @@ pub fn import(
                 .filter(|n| *n <= MAX_BYTES)
                 .ok_or(BAD)
         })?;
+    if resources.len() > MAX_RESOURCES {
+        return Err("too many command resources");
+    }
+    let data_size = resources.iter().try_fold(0usize, |n, (key, bytes)| {
+        if !resource_path(key) || !resource_data(bytes) {
+            return Err("invalid command resource");
+        }
+        n.checked_add(8 + key.len() + bytes.len())
+            .filter(|&size| size <= MAX_RESOURCE_BYTES)
+            .ok_or("command data too large")
+    })?;
+    let total = total
+        .checked_add(data_size)
+        .filter(|&size| size <= MAX_BYTES)
+        .ok_or("command too large")?;
+    resources.sort_unstable_by(|a, b| a.0.split('/').cmp(b.0.split('/')));
     desktop::convert(&mut program, true)?;
     super::import_member(&mut linker)?;
     let mut out = Vec::new();
@@ -109,7 +139,8 @@ pub fn import(
         .map_err(|_| "command too large")?;
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(modules.len() as u32 + 2).to_le_bytes());
+    out.extend_from_slice(&(modules.len() as u16 + 2).to_le_bytes());
+    out.extend_from_slice(&(resources.len() as u16).to_le_bytes());
     let mut add = |key: &str, data: &[u8]| {
         out.extend_from_slice(&(key.len() as u32).to_le_bytes());
         out.extend_from_slice(&(data.len() as u32).to_le_bytes());
@@ -121,6 +152,9 @@ pub fn import(
     for (key, mut library) in modules {
         super::import_library(&mut library)?;
         add(&key, &library);
+    }
+    for (path, data) in resources {
+        add(&path, &data);
     }
     validate(&out)?;
     Ok(out)
@@ -269,6 +303,60 @@ mod tests {
         let mut duplicate = modules();
         duplicate[0].0 = duplicate[1].0.clone();
         assert!(import("hello", program(), image(None), duplicate).is_err());
+    }
+
+    #[test]
+    fn resource_order_is_reproducible_without_reinterpreting_data_as_libraries() {
+        let compile =
+            |data| import_with_resources("hello", program(), image(None), modules(), data);
+        assert_eq!(compile(Vec::new()).unwrap(), fixture());
+        let mut files = vec![
+            ("/usr/share/one-alt/icon".into(), b"first".to_vec()),
+            ("/usr/share/one/icon".into(), b"second".to_vec()),
+        ];
+        let forward = compile(files.clone()).unwrap();
+        files.reverse();
+        assert_eq!(compile(files.clone()).unwrap(), forward);
+        let dir = validate(&forward).unwrap();
+        let first = dir.resources().next().unwrap();
+        assert_eq!(first.name, "/usr/share/one/icon");
+        assert_eq!(&forward[first.bytes], b"second");
+        assert_eq!(dir.libraries().len(), modules().len());
+        files.push(files[0].clone());
+        assert!(compile(files).is_err());
+        assert!(compile(vec![("/usr/share/app".into(), program())]).is_err());
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn shared_data_is_non_executable_and_cannot_change_another_invocation() {
+        use crate::store::{Store, edit};
+        use alloc::sync::Arc;
+        let name = "/usr/share/app/icon.png";
+        let version = Arc::new(
+            import_with_resources(
+                "hello",
+                program(),
+                image(None),
+                modules(),
+                vec![(name.into(), b"PNG".to_vec())],
+            )
+            .unwrap(),
+        );
+        let (mut a, _) = Store::from_command(version.clone()).unwrap();
+        let (b, _) = Store::from_command(version.clone()).unwrap();
+        assert!(a.dirs.contains("/usr/share/app"));
+        assert_eq!(a.modes[name], 0o444);
+        assert_eq!(a.files[name].as_ptr(), b.files[name].as_ptr());
+        let range = validate(&version)
+            .unwrap()
+            .resources()
+            .next()
+            .unwrap()
+            .bytes;
+        assert_eq!(a.files[name].as_ptr(), version[range].as_ptr());
+        edit(a.files.get_mut(name).unwrap()).unwrap()[0] = 0xff;
+        assert_eq!(&b.files[name][..], b"PNG");
     }
 
     #[cfg(not(feature = "tools"))]

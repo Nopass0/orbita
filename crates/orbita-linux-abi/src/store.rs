@@ -130,6 +130,10 @@ impl Store {
         for lib in files.libraries() {
             attach(&format!("/usr/lib/x86_64-linux-gnu/{}", lib.name), lib.bytes);
         }
+        for data in files.resources() {
+            fs.install(data.name, Content::window(volume.clone(), data.bytes));
+            fs.modes.insert(data.name.into(), 0o444);
+        }
         Ok((fs, executable))
     }
 

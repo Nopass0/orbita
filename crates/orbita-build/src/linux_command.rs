@@ -12,6 +12,8 @@ use std::fs::OpenOptions;
 use std::io::{self, Error, Write};
 use std::path::{Path, PathBuf};
 
+mod resources;
+
 fn malformed(e: object::read::Error) -> Error {
     Error::other(e.to_string())
 }
@@ -159,7 +161,7 @@ fn collect(root: &Path, program: &[u8], mut budget: usize) -> io::Result<Vec<(St
     Ok(modules.into_iter().collect())
 }
 
-pub(super) fn prepare(root: &Path, file: &Path, output: &Path) -> io::Result<()> {
+pub(super) fn prepare(root: &Path, file: &Path, output: &Path, data: &[String]) -> io::Result<()> {
     let root = root.canonicalize()?;
     if !root.is_dir() || !file.is_file() {
         return Err(Error::other(
@@ -175,7 +177,10 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path) -> io::Result<()>
     let program = bounded(file, (MAX_BYTES - linker.len()) as u64)?;
     let modules = collect(&root, &program, MAX_BYTES - linker.len() - program.len())?;
     let count = modules.len();
-    let image = command::import(name, program, linker, modules).map_err(Error::other)?;
+    let files = resources::collect(&root, data)?;
+    let resources = files.len();
+    let image = command::import_with_resources(name, program, linker, modules, files)
+        .map_err(Error::other)?;
     let mut new = OpenOptions::new()
         .create_new(true)
         .write(true)
@@ -183,7 +188,7 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path) -> io::Result<()>
     new.write_all(&image)?;
     new.sync_all()?;
     println!(
-        "{} -> {} (ORBIMG v5, {count} libraries, {} bytes)",
+        "{} -> {} (ORBIMG v5, {count} libraries, {resources} resources, {} bytes)",
         file.display(),
         output.display(),
         image.len()
