@@ -125,7 +125,8 @@ class Document {
         Value result;
         bool ok;
         if (step.kind == Module) {
-            ok = modules.evaluate(source, label, true, inspector, 0);
+            v8::Local<v8::Promise> evaluated;
+            ok = modules.evaluate(source, label, true, inspector, 0, evaluated);
         } else {
             v8::ScriptOrigin origin(label);
             v8::Local<v8::Script> script;

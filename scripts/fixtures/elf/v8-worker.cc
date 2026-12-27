@@ -172,11 +172,15 @@ class Page {
             v8::ScriptOrigin origin(vm, filename.Get(vm));
 #endif
             bool failed;
+            Value completion = v8::Undefined(vm);
 #ifdef ORBITA_V8_STATIC
             bool compile_failed = false;
             if (kinds) caught.SetCaptureMessage(false);
             if (step.mode == 2 || step.mode == 6) {
-                failed = !modules.evaluate(value, filename.Get(vm), step.mode == 6, inspector, step.source);
+                v8::Local<v8::Promise> result;
+                failed = !modules.evaluate(value, filename.Get(vm), step.mode == 6,
+                                           inspector, step.source, result);
+                if (!failed) completion = result;
             } else
 #endif
             {
@@ -197,8 +201,9 @@ class Page {
 #endif
                 caught.Reset();
             }
-            // The DOM receives only the completion flag for an author step.
-            Value args[] = {v8::Boolean::New(vm, failed), v8::Undefined(vm)};
+            // The DOM waits for top-level await before firing load/error.
+            // Classic script results stay private to the author.
+            Value args[] = {v8::Boolean::New(vm, failed), completion};
             if (finish.Get(vm)->Call(ctx, bridge.Get(vm), 2, args).IsEmpty()) return false;
         }
         vm->PerformMicrotaskCheckpoint();

@@ -63,18 +63,22 @@ class Modules {
             v8::Global<v8::String>(vm, final_url), v8::Global<v8::Module>(vm, mod), {}});
         return mod;
     }
-    Maybe dependency(Text base, Text specifier, Attributes attributes) {
-        if (attributes->Length()) return deny();
+    // import.meta.resolve uses the same browser policy as an import,
+    // but stops before looking up or fetching the module.
+    bool normalize(Text base, Text specifier, Text &key) {
         Bytes args, normalized;
         append(args, 0);
-        if (!utf8(vm, specifier, 2048, args)) return deny(true);
+        if (!utf8(vm, specifier, 2048, args)) return false;
         const auto n = U32(args.size() - 4);
         for (unsigned i = 0; i != 4; ++i) args[i] = Byte(n >> (8 * i));
+        return utf8(vm, base, 2048, args)
+            && link.call(kResolve, args, normalized) && !normalized.empty()
+            && normalized.size() <= 2048 && text(vm, normalized.data(), normalized.size(), key);
+    }
+    Maybe dependency(Text base, Text specifier, Attributes attributes) {
+        if (attributes->Length()) return deny();
         Text key;
-        if (!utf8(vm, base, 2048, args)
-            || !link.call(kResolve, args, normalized) || normalized.empty()
-            || normalized.size() > 2048 || !text(vm, normalized.data(), normalized.size(), key))
-            return deny(true);
+        if (!normalize(base, specifier, key)) return deny(true);
         Module existing;
         if (cached(key, existing)) return existing;
         // An empty fetch consumes the last resolved address. A response
@@ -96,11 +100,30 @@ class Modules {
         if (!row) return self.deny();
         return self.dependency(row->url.Get(self.vm), specifier, attributes);
     }
+    static void meta_resolve(Args args) {
+        auto ctx = args.GetIsolate()->GetCurrentContext();
+        auto &self = get(ctx);
+        Text specifier, key;
+        if (args.Length() && !args[0]->ToString(ctx).ToLocal(&specifier)) return;
+        if (!args.Length() || !self.normalize(args.Data().As<v8::String>(), specifier, key)) {
+            self.deny(true);
+            return;
+        }
+        args.GetReturnValue().Set(key);
+    }
     static void meta(Context ctx, Module mod, v8::Local<v8::Object> meta) {
         auto &self = get(ctx);
         if (auto *row = self.entry(mod)) {
-            const auto key = v8::String::NewFromUtf8Literal(self.vm, "url");
-            if (!meta->CreateDataProperty(ctx, key, row->url.Get(self.vm)).FromMaybe(false))
+            // Capture the final URL even if the resolver is detached or
+            // import.meta.url is later overwritten by the page.
+            const auto url = row->url.Get(self.vm);
+            const auto key = v8::String::NewFromUtf8Literal(self.vm, "resolve");
+            v8::Local<v8::Function> fn;
+            if (!v8::Function::New(ctx, meta_resolve, url, 1, v8::ConstructorBehavior::kThrow)
+                    .ToLocal(&fn)) return;
+            fn->SetName(key);
+            if (!meta->CreateDataProperty(ctx, v8::String::NewFromUtf8Literal(self.vm, "url"), url)
+                    .FromMaybe(false) || !meta->CreateDataProperty(ctx, key, fn).FromMaybe(false))
                 self.deny();
         } else {
             self.deny();
@@ -167,11 +190,11 @@ public:
         vm->SetHostImportModuleDynamicallyCallback(dynamic);
     }
     ~Modules() { vm->SetData(1, nullptr); }
-    bool evaluate(Text source, Text name, bool is_inline, Inspector &inspector, unsigned ordinal) {
+    bool evaluate(Text source, Text name, bool is_inline, Inspector &inspector, unsigned ordinal,
+                  Promise &result) {
         Module mod;
         if ((is_inline || !cached(name, mod))
             && !compile(source, name, name, !is_inline).ToLocal(&mod)) return false;
-        Promise result;
         if (!start(mod, result, &inspector, ordinal)) return false;
         result->MarkAsHandled();
         vm->PerformMicrotaskCheckpoint();
