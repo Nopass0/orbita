@@ -119,6 +119,72 @@ def check_depth(worker, mode):
     print(f"mode={mode}  outer:6 -> inner:2 (x=40) -> outer:7 (y=41)  over:6->7  PASS")
 
 
+def check_exception_kinds(worker):
+    """Only numeric counters may accompany the initial browser flush."""
+    url = "https://example.test/"
+    dom = b"[null,[],[],null,false,null,null,0]"
+    mount = ('[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],'
+             '"https://example.test/",[390,804,true,true,false,"en"],[],125]')
+    bootstrap = [(3, ""), (4, mount), (5, url)]
+    url_request = packet(16, struct.pack("<I", len(url)) + url.encode())
+    url_reply = packet(144, b"\x01" + url.encode())
+
+    def request(seq, flags, steps):
+        inspected = bool(flags & 128)
+        body = struct.pack("<BH", flags, len(steps)) + (controls() if inspected else b"")
+        return packet(1, body + b"".join(step(mode, src, debug=inspected)
+                                        for mode, src in steps), seq)
+
+    def expect(data, reply):
+        proc = subprocess.run([worker], input=data, capture_output=True, timeout=15, check=True)
+        require(not proc.stderr and proc.stdout == reply, "unexpected V8 exception diagnostics")
+
+    def done(seq, count, payload=b""):
+        return packet(0, struct.pack("<I", count) + payload, seq)
+
+    poison = """
+        let touched = 0;
+        const trap = () => { touched++; return null; };
+        const hostile = {get:trap, getPrototypeOf:trap, getOwnPropertyDescriptor:trap};
+        const fake = Object.create(TypeError.prototype);
+        const sample = new TypeError("private");
+        for (const key of ["stack","name","message","constructor","toString",Symbol.toPrimitive])
+            Object.defineProperty(sample,key,{get:trap});
+        Object.defineProperty(globalThis,"TypeError",{get:trap});
+        Error.prepareStackTrace = trap;
+        throw sample;
+    """
+    part = bootstrap + [(0, "("), (6, "throw 1"), (0, "missingPrivateName"), (0, poison)]
+    last = [(0, src) for src in (
+        "null.bad()", "new Array(-1)", "JSON.parse('!')",
+        "throw new Proxy(new Error(),hostile)",
+        "throw Object.setPrototypeOf(new Error(),new Proxy({},hostile))",
+        "throw fake", "throw 'private'", "throw Error('private')", "if(touched) throw 1",
+    )]
+    # One counter per failed author step, across a callback and two packets.
+    # The later batch and the same page on the original protocol use plain DONE.
+    first = request(1, 64, part) + url_reply
+    second = request(2, 65, last)
+    trailer = struct.pack("<7IB", 1, 1, 1, 2, 1, 1, 5, 0)
+    expected = url_request + done(1, 4) + done(2, 8, dom + trailer)
+    expect(first + second + request(3, 1, [(0, "throw 1")]), expected + done(3, 1, dom))
+    expect(first + request(2, 1, last), url_request + done(1, 4))
+    expect(first + second + request(3, 65, []), expected)
+    expect(request(1, 1, bootstrap + [(0, "throw 1")]) + url_reply, url_request + done(1, 1, dom))
+    expect(request(1, 193, bootstrap) + url_reply, url_request + done(1, 0, dom + bytes(29)))
+    expect(request(1, 33, bootstrap), b"")
+    # The counters cannot take space away from the DOM, even at the exact
+    # byte immediately before the trailer fits in the original message limit.
+    flat = (b'[[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],'
+            b'[4,3,"#text",[],"!"]],[],[],null,false,null,null,0]')
+    for free in (0, 28, 29):
+        size = (512 << 10) - 13 - len(flat) + 1 - free
+        steps = bootstrap + [(0, f'document.body.textContent="x".repeat({size})')]
+        data = flat.replace(b"!", b"x" * size) + (bytes(29) if free >= 29 else b"")
+        expect(request(1, 65, steps) + url_reply, url_request + done(1, 0, data))
+    print("V8_EXCEPTION_KINDS_PASS  fixed counters, inert errors, fragments and legacy frames")
+
+
 def check(worker):
     done = bytes(5)
     for mode in (0, 2, 6):
@@ -153,6 +219,7 @@ def check(worker):
     for invalid in [b"", b"\x01\x11", b"\x02\x00", b"\x01\x01" + bytes(6)]:
         require(not execute(worker, batch(invalid)), "accepted invalid controls")
     print("V8_INSPECTOR_PASS  detach, ordinary batch, unknown script, malformed controls")
+    check_exception_kinds(worker)
 
 
 if __name__ == "__main__":

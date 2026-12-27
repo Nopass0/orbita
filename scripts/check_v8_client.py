@@ -105,3 +105,8 @@ if __name__ == "__main__":
     if args.build:
         build(args.worker, args.cache)
     check(args.worker.resolve())
+    if args.build:
+        # A freshly built test worker also carries the optional browser
+        # extension. Pre-existing SDK workers need only the original wire API.
+        from check_v8_inspector import check_exception_kinds
+        check_exception_kinds(args.worker.resolve())

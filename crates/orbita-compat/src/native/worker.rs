@@ -11,6 +11,8 @@ pub struct ScriptProtocols {
     pub inspector: bool,
     /// Optional step into/out on a suspended local inspector.
     pub stepping: bool,
+    /// Optional, numeric exception counters for the initial browser batch.
+    pub exception_kinds: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -26,7 +28,7 @@ impl ScriptProtocols {
     }
 
     /// Baseline interfaces required by existing boot media. Depth changes
-    /// are negotiated separately so older inspector workers still work.
+    /// and exception counters are negotiated separately.
     pub fn complete(self) -> bool {
         self.modules && self.inspector && self.console && self.client
     }
@@ -42,11 +44,12 @@ impl ScriptProtocols {
                     b"OBV1:ES-MODULES1" => protocols.modules = true,
                     b"OBV1:INSPECTOR01" => protocols.inspector = true,
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
+                    b"OBV1:EXCEPTIONS1" => protocols.exception_kinds = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
                 }
-                if protocols.complete() && protocols.stepping {
+                if protocols.complete() && protocols.stepping && protocols.exception_kinds {
                     return protocols;
                 }
             }
@@ -114,6 +117,29 @@ mod tests {
         };
         assert_eq!(scan(&[segment(depth, 1), segment(baseline, 1)]), full);
         assert_eq!(scan(&[base, extension]), full);
+    }
+
+    #[test]
+    fn exception_counters_are_optional_even_after_all_earlier_protocols() {
+        let old =
+            b"OBV1:ES-MODULES1OBV1:CONSOLE-JS1OBV1:INSPECTOR01OBV1:WEB-CLIENT1OBV1:STEPSTACK01";
+        let marker = b"OBV1:EXCEPTIONS1";
+        let scan = ScriptProtocols::scan;
+        let baseline = scan(&[segment(old, 1)]);
+        assert!(baseline.complete() && baseline.stepping && !baseline.exception_kinds);
+        for flags in [0, 3, 5, 7] {
+            assert_eq!(scan(&[segment(old, 1), segment(marker, flags)]), baseline);
+        }
+        assert_eq!(
+            scan(&[segment(old, 1), segment(b"xOBV1:EXCEPTIONS1", 1)]),
+            baseline
+        );
+        let current = ScriptProtocols {
+            exception_kinds: true,
+            ..baseline
+        };
+        assert_eq!(scan(&[segment(old, 1), segment(marker, 1)]), current);
+        assert_eq!(scan(&[segment(marker, 1), segment(old, 1)]), current);
     }
 
     #[test]

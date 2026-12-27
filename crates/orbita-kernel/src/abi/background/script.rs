@@ -75,6 +75,10 @@ impl V8Port for Browser {
     fn stack_stepping(&self) -> bool {
         self.2.stepping
     }
+    #[cfg(feature = "web-online-trace")]
+    fn exception_kinds(&self) -> bool {
+        self.2.exception_kinds
+    }
     fn request_limit(&self) -> usize {
         self.1
     }

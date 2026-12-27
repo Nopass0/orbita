@@ -36,6 +36,28 @@ fn each_fragment_and_service_spends_the_same_startup_deadline() {
 }
 
 #[test]
+fn exception_counts_neither_enable_pauses_nor_reset_the_cold_deadline() {
+    let mut start = START.to_vec();
+    start[9] = 0x40;
+    if !cfg!(feature = "web-timing") {
+        assert!(Fragment::first(&start).is_none());
+        return;
+    }
+    let mut frame = Fragment::first(&start).unwrap();
+    assert!(frame.reply(b"OBV1\x01\0\0\0\x16").is_none());
+    assert!(!frame.advance(NEXT));
+    let mut next = NEXT.to_vec();
+    next[9] = 0x40;
+    assert!(!Fragment::first(START).unwrap().advance(&next));
+    let mut x = Exchange::new(0);
+    send(&mut x, &start, 1);
+    reply(&mut x, ACK, 2);
+    send(&mut x, &next, 3);
+    assert!(!x.closed(BOOT_MS - 1));
+    assert!(x.closed(BOOT_MS));
+}
+
+#[test]
 fn only_the_last_done_ends_startup_and_spinning_still_times_out() {
     let mut x = Exchange::new(0);
     send(&mut x, START, 1);

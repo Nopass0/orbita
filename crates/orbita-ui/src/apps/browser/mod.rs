@@ -701,6 +701,9 @@ impl Tab {
         if starting && !self.session.starting() && self.session.paused_at().is_none() {
             if let Some(counts) = self.session.initial_v8_errors() {
                 sys.web_script_errors(self.epoch, counts);
+                if let Some(kinds) = self.session.initial_exception_kinds() {
+                    sys.web_exception_kinds(self.epoch, kinds);
+                }
             }
             sys.web_scripts(
                 self.epoch,

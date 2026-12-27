@@ -4,6 +4,7 @@
 #include "v8-codec.h"
 #include "v8-sources.inc"
 #ifdef ORBITA_V8_STATIC
+#include "v8-exceptions.h"
 #include "v8-modules.h"
 #endif
 
@@ -48,10 +49,10 @@ struct Command {
 };
 
 bool commands(const Bytes &input, std::vector<Command> &steps) {
-    if (input.size() < 12 || (input[9] & 0x7e)) return false;
+    if (input.size() < 12 || (input[9] & 0x3e)) return false;
     const bool inspected = input[9] & 0x80;
 #ifndef ORBITA_V8_STATIC
-    if (inspected) return false;
+    if (input[9] & 0xc0) return false;
 #endif
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
     if (count > 1024 || (!count && !(input[9] & 1))) return false;
@@ -99,6 +100,7 @@ class Page {
 #ifdef ORBITA_V8_STATIC
     Modules modules;
     Inspector inspector;
+    std::unique_ptr<ExceptionKinds> kinds;
     v8::Global<v8::Function> parse;
 #endif
     v8::Global<v8::String> filename;
@@ -171,6 +173,8 @@ class Page {
 #endif
             bool failed;
 #ifdef ORBITA_V8_STATIC
+            bool compile_failed = false;
+            if (kinds) caught.SetCaptureMessage(false);
             if (step.mode == 2 || step.mode == 6) {
                 failed = !modules.evaluate(value, filename.Get(vm), step.mode == 6, inspector, step.source);
             } else
@@ -179,6 +183,7 @@ class Page {
                 v8::Local<v8::Script> script;
                 failed = !v8::Script::Compile(ctx, value, &origin).ToLocal(&script);
 #ifdef ORBITA_V8_STATIC
+                compile_failed = failed;
                 if (!failed && step.source && !inspector.bind(step.source,
                         script->GetUnboundScript()->GetId())) return false;
 #endif
@@ -187,6 +192,9 @@ class Page {
             if (failed) {
                 if (!caught.CanContinue() || caught.HasTerminated()) return false;
                 ++errors;
+#ifdef ORBITA_V8_STATIC
+                if (kinds) kinds->record(vm, step.mode, compile_failed, caught);
+#endif
                 caught.Reset();
             }
             // The DOM receives only the completion flag for an author step.
@@ -212,6 +220,12 @@ public:
         std::vector<Command> steps;
         if (!commands(input, steps)) return false;
 #ifdef ORBITA_V8_STATIC
+        const bool requested = input[9] & kExceptionKinds;
+        if (requested && link.seq == 1) {
+            kinds = std::make_unique<ExceptionKinds>();
+            if (!kinds->capture(vm, ctx)) return false;
+        }
+        if (requested != bool(kinds)) return false;
         if ((input[9] & 0x80)
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
 #endif
@@ -231,6 +245,12 @@ public:
                 if (!link.failed) transmit(header(link.seq, kCapacity));
                 return false;
             }
+#ifdef ORBITA_V8_STATIC
+            if (kinds) {
+                kinds->finish(response);
+                kinds.reset();
+            }
+#endif
         }
         return !link.failed && !caught.HasCaught() && transmit(response);
     }

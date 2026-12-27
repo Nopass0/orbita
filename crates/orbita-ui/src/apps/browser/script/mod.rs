@@ -54,6 +54,7 @@ struct ScriptErrors {
     submitted: u32,
     dom_errors: u32,
     v8_exceptions: u32,
+    exception_kinds: Option<[u32; 7]>,
 }
 
 // Resources accounts for received bodies. Execution also needs to account
@@ -416,6 +417,12 @@ impl Session {
             e.dom_errors,
             e.v8_exceptions,
         ])
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn initial_exception_kinds(&self) -> Option<[u32; 7]> {
+        self.initial_v8_errors()?;
+        self.initial_cost.errors.exception_kinds
     }
 
     pub fn starting(&self) -> bool {

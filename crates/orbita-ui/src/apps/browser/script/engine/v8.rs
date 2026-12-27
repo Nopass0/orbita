@@ -2,6 +2,8 @@
 //! The script never receives a socket or path. Requests for resources still
 //! arrive in the regular, fully validated DOM reply and use the web broker.
 mod inspect;
+#[cfg(feature = "web-timing")]
+mod kinds;
 mod modules;
 
 use super::{Batch, CallStep, Change, Engine, Fault, Mode, State};
@@ -193,6 +195,8 @@ impl Surfaces {
 
 pub(super) struct Remote {
     port: Box<dyn V8Port>,
+    #[cfg(feature = "web-timing")]
+    exception_kinds: bool,
     sequence: u32,
     scripts: u32,
     calls: usize,
@@ -205,6 +209,8 @@ pub(super) struct Remote {
 impl Remote {
     pub(super) fn new(port: Box<dyn V8Port>) -> Self {
         Self {
+            #[cfg(feature = "web-timing")]
+            exception_kinds: port.exception_kinds(),
             port,
             sequence: 0,
             scripts: 0,
@@ -270,6 +276,14 @@ impl Remote {
         self.scripts = scripts;
         self.calls = 0;
         self.random = 0;
+        #[cfg(feature = "web-timing")]
+        let packet = if self.exception_kinds {
+            let mut data = packet;
+            data[HEADER] |= crate::system::V8_EXCEPTION_KINDS;
+            data
+        } else {
+            packet
+        };
         self.send(packet)
     }
     fn poll(&mut self, sys: &mut dyn SystemPort) -> Result<Option<Incoming>, Fault> {
@@ -332,8 +346,14 @@ impl Remote {
                     self.submit(batch)?;
                     return Ok(Action::Waiting);
                 }
-                let mut change =
-                    Change::decode(str::from_utf8(&data[4..]).map_err(|_| Fault::Message)?)?;
+                let body = &data[4..];
+                #[cfg(feature = "web-timing")]
+                let body = if core::mem::take(&mut self.exception_kinds) {
+                    kinds::extract(body, batch)?
+                } else {
+                    body
+                };
+                let mut change = Change::decode(str::from_utf8(body).map_err(|_| Fault::Message)?)?;
                 #[cfg(feature = "web-timing")]
                 {
                     batch.cost.errors.dom_errors = change.errors;

@@ -76,6 +76,8 @@ V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
 V8_STARTUP = [STARTED, "desktop: v8 direct image entered", COMMITTED + " (direct ORBIMG)"]
 JS_ERRORS = re.compile(r"web-online: js-errors ([0-9]{1,20})((?: [0-9]{1,10}){6})")
 JS_FIELDS = ("tag_limit", "byte_limit", "unavailable", "submitted", "dom_errors", "v8_exceptions")
+JS_KINDS = re.compile(r"web-online: js-kinds ([0-9]{1,20})((?: [0-9]{1,10}){7})")
+KIND_FIELDS = ("compile", "module", "reference", "type", "range", "syntax", "other")
 
 
 def script_breakdown(log, script):
@@ -104,6 +106,26 @@ def script_breakdown(log, script):
                     and min(total, 0xffff_ffff) == script["errors"]):
                 return counts
             return None
+    return None
+
+
+def exception_kinds(log, document, total):
+    """Only accept a complete histogram between validated counts and publication."""
+    started = False
+    kinds = None
+    for line in log.splitlines():
+        if (match := JS_ERRORS.fullmatch(line)) and int(match[1]) == document:
+            started = True
+        elif (event := SCRIPT.fullmatch(line)) and int(event[2]) == document:
+            return kinds if event[3] == "published" else None
+        elif line.startswith(f"web-online: js-kinds {document} "):
+            match = JS_KINDS.fullmatch(line)
+            if not started or kinds is not None or not match:
+                return None
+            values = [int(n) for n in match[2].split()]
+            if sum(values) != total or any(n > 0xffff_ffff for n in values):
+                return None
+            kinds = dict(zip(KIND_FIELDS, values, strict=True))
     return None
 
 
@@ -158,6 +180,8 @@ def diagnostics(log, navigation=None):
         result["script_sample"] = script
         if counts := script_breakdown(log, script):
             result["script_breakdown"] = counts
+            if kinds := exception_kinds(log, script["document"], counts["v8_exceptions"]):
+                result["v8_exception_kinds"] = kinds
     if groups := response_counts(calls):
         result["responses"] = groups
     # Only instrumented engines provide phase clocks. An empty profile

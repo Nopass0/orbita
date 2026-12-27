@@ -239,6 +239,38 @@ class OriginTests(TestCase):
             self.assertNotIn("script_breakdown", report)
             self.assertNotIn("private", repr(report))
 
+    def test_v8_exception_kinds_belong_to_one_published_batch_only(self):
+        counts = "web-online: js-errors 2 1 0 0 41 0 3\r\n"
+        kinds = "web-online: js-kinds 2 0 0 1 2 0 0 0\r\n"
+        end = PUBLICATION.replace("published 0", "published 4")
+        report = diagnostics(counts + kinds + RESPONSE + WORKER + counts + kinds + end, 8)
+        self.assertEqual(report["v8_exception_kinds"], dict(
+            compile=0, module=0, reference=1, type=2, range=0, syntax=0, other=0))
+        self.assertEqual(report["script_breakdown"]["v8_exceptions"], 3)
+        self.assertEqual(settlement({"result": "html"}, report), "published_with_errors")
+        old = diagnostics(counts + end)
+        self.assertNotIn("v8_exception_kinds", old)
+        self.assertEqual(old["script_breakdown"], report["script_breakdown"])
+        zero = diagnostics("web-online: js-errors 2 0 0 0 1 0 0\n"
+                           "web-online: js-kinds 2 0 0 0 0 0 0 0\n" + PUBLICATION)
+        self.assertEqual(sum(zero["v8_exception_kinds"].values()), 0)
+
+    def test_malformed_or_unconfirmed_exception_kinds_never_enter_the_report(self):
+        counts = "web-online: js-errors 2 0 0 0 41 0 3\n"
+        kinds = "web-online: js-kinds 2 1 1 0 0 0 1 0\n"
+        end = PUBLICATION.replace("published 0", "published 3")
+        for log in (kinds + end, kinds + counts + end, counts + end + kinds,
+                    counts + kinds + kinds + end, counts + kinds + PUBLICATION,
+                    counts + kinds + end.replace("published", "failed"),
+                    counts + kinds.replace("kinds 2", "kinds 3") + end,
+                    counts + kinds.replace(" 1 1 ", " 1 2 ") + end,
+                    counts + kinds.replace(" 1 1 ", " 1 4294967296 ") + end,
+                    counts + kinds.rstrip() + " private\n" + end,
+                    counts + kinds[:-3] + "\n" + end):
+            report = diagnostics(log)
+            self.assertNotIn("v8_exception_kinds", report)
+            self.assertNotIn("private", repr(report))
+
     def test_v8_empty_or_stale_phase_array_is_not_a_zero_cost_measurement(self):
         zero = "web-online: js-cost 2" + " 0" * 16 + "\n"
         other = "web-online: js-cost 3" + " 1" * 16 + "\n"
