@@ -84,6 +84,16 @@ pub struct Desktop<'a> {
     done: Option<i32>,
 }
 
+// libxkbcommon checks this directory when it creates a context, before
+// receiving the complete XKB text from wl_keyboard. A command has a fresh
+// private root, with no external include files or access to the host.
+fn command_environment(fs: &mut Store) -> Vec<String> {
+    fs.mkdir_all("/usr/share/X11/xkb");
+    let mut env = environment(fs);
+    env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
+    env
+}
+
 impl Desktop<'static> {
     /// Open an offline v5 program in its own Wayland display. The display
     /// uses Orbita decorations. Arguments cannot add environment variables,
@@ -94,8 +104,7 @@ impl Desktop<'static> {
     ) -> Result<Self, String> {
         let (mut fs, path) = Store::from_command(program.image())?;
         let args = crate::runtime::console::argv(path, arguments)?;
-        let mut env = environment(&mut fs);
-        env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
+        let env = command_environment(&mut fs);
         let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
         crate::runtime::console::Capture::watch_window(&mut machine);
         Self::prepare(machine, &args, false, env, false)
@@ -357,6 +366,19 @@ impl<'a> Desktop<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_graphical_command_has_its_own_xkb_search_root_but_no_external_layout_files() {
+        let mut root = Store::new();
+        let other = Store::new();
+        let dir = "/usr/share/X11/xkb";
+        let env = command_environment(&mut root);
+        assert!(root.dirs.contains(dir));
+        assert!(root.dirs.contains("/usr/share/X11"));
+        assert!(!other.dirs.contains(dir));
+        assert!(!root.files.keys().chain(root.links.keys()).any(|p| p.starts_with(dir)));
+        assert!(env.iter().any(|e| e == "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu"));
+    }
+
     #[test]
     fn no_raw_process_entry_or_network_on_an_invalid_bundle() {
         let fs = Store::new();
