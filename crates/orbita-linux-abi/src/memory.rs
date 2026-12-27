@@ -48,6 +48,12 @@ struct Area {
 }
 
 impl Area {
+    // Nonzero x86 user mappings are readable. Writes (including a
+    // read-modify-write) always require the current write bit.
+    fn permits(&self, needed: u32) -> bool {
+        (needed == 0 || self.prot != 0) && (needed & 2 == 0 || self.prot & 2 != 0)
+    }
+
     fn adjacent(self, next: Area) -> bool {
         self.hi == next.lo
             && self.prot == next.prot
@@ -197,18 +203,29 @@ impl Memory {
         if end > HIGH || at < FIXED_BASE || (at < MAP_BASE && end > FIXED_END) {
             return Err(EFAULT);
         }
-        let mut cursor = at;
-        for a in &self.areas[self.first_for_copy(at)..] {
-            if cursor >= end {
-                break;
-            }
-            if a.lo > cursor || (needed != 0 && a.prot == 0) || (needed & 2 != 0 && a.prot & 2 == 0)
-            {
+        if len == 0 {
+            return Ok(end);
+        }
+        let first = self.first_for_copy(at);
+        let area = self.areas.get(first).ok_or(EFAULT)?;
+        if area.lo > at || !area.permits(needed) {
+            return Err(EFAULT);
+        }
+        // Most copies fit in this live area, even across page boundaries.
+        if end <= area.hi {
+            return Ok(end);
+        }
+        let mut cursor = area.hi;
+        for a in &self.areas[first + 1..] {
+            if a.lo > cursor || !a.permits(needed) {
                 return Err(EFAULT);
+            }
+            if end <= a.hi {
+                return Ok(end);
             }
             cursor = a.hi;
         }
-        (cursor >= end).then_some(end).ok_or(EFAULT)
+        Err(EFAULT)
     }
 
     /// Report residency from the active process's mapping metadata. A page
@@ -796,6 +813,48 @@ mod tests {
         assert_eq!(m.word(at), Ok(92));
         assert_eq!(m.word(FIXED_BASE), Ok(0));
         canonical(&m);
+    }
+
+    #[test]
+    fn single_area_checks_stop_at_the_exact_end_and_recheck_current_rights() {
+        let mut m = Memory::default();
+        for limit in [FIXED_END, HIGH] {
+            let base = limit - 3 * PAGE;
+            let last = limit - PAGE;
+            let at = base + PAGE - 1;
+            let len = last - at;
+            m.map(base, 3 * PAGE, 3).unwrap();
+            m.protect(last, PAGE, 0).unwrap();
+            for prot in [3, 0, 1, 2, 4, 5, 3] {
+                m.protect(base, 2 * PAGE, prot).unwrap();
+                for needed in 0..=3 {
+                    let allowed = match needed {
+                        0 => true,
+                        1 => prot != 0,
+                        _ => prot & 2 != 0,
+                    };
+                    let expected = if allowed { Ok(last) } else { Err(EFAULT) };
+                    for _ in 0..2 {
+                        assert_eq!(m.checked(at, len, needed), expected);
+                    }
+                    let next = if needed == 0 {
+                        Ok(last + 1)
+                    } else {
+                        Err(EFAULT)
+                    };
+                    assert_eq!(m.checked(at, len + 1, needed), next);
+                }
+            }
+            m.protect(last, PAGE, 1).unwrap();
+            assert_eq!(m.checked(at, len + PAGE, 1), Ok(limit));
+            assert_eq!(m.checked(at, len + PAGE, 2), Err(EFAULT));
+            assert_eq!(m.checked(at, len + PAGE + 1, 1), Err(EFAULT));
+            assert_eq!(m.checked(at, u64::MAX, 1), Err(EFAULT));
+            assert_eq!(m.checked(limit, 0, 2), Ok(limit));
+            m.release(last, PAGE).unwrap();
+            assert_eq!(m.checked(at, len, 2), Ok(last));
+            assert_eq!(m.checked(at, len + 1, 0), Err(EFAULT));
+        }
     }
 
     #[test]
