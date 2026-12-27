@@ -369,15 +369,37 @@ class DesktopLink(unittest.TestCase):
 
 
 class ColdDelivery(unittest.TestCase):
+    def test_process_phases_preserve_the_clock_domain_and_the_last_complete_stage(self):
+        phases = runpy.run_path(str(ROOT / "elf_telegram.py"))["process_phases"]
+        source = "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=12137\r\n"
+        mapped = "linux: Telegram mapped private root sdk=0 network=offline elapsed_ms=25681\r\n"
+        log = source + mapped
+        parts = phases(log, 25190, 105445)
+        self.assertEqual(parts, dict(to_volume=12137, verify_and_mount=13053,
+                                     open_process=491, run_until_frame=79764))
+        self.assertEqual(sum(parts.values()), 105445)
+        self.assertIsNone(phases(mapped, 25190, 105445))
+        self.assertEqual(phases(log.replace("offline", "tcp"), 25681, 25681)["run_until_frame"], 0)
+        for text in (source, mapped + source, log + mapped, source + log,
+                     log.replace("354961776", "0"), log.replace("25681", "25189")):
+            with self.assertRaises(ValueError):
+                phases(text, 25190, 105445)
+        for bounds in [(12136, 105445), (25682, 105445), (25190, 25680)]:
+            with self.assertRaises(ValueError):
+                phases(log, *bounds)
+
     def test_instrumented_launch_needs_visible_output_input_and_exit_in_order(self):
         measure = runpy.run_path(str(ROOT / "qemu-elf.py"))["cold_observations"]
-        keys = ("load", "open", "first_read", "volume", "mapped", "frame",
+        keys = ("load", "open", "first_read", "first_transfer", "volume", "mapped", "frame",
                 "visible", "stable_controls", "input_repaint", "login")
         times = {"launch_to_" + key: i for i, key in enumerate(keys, 1)}
         costs = {"admission_ns": {"request": 12000}, "stop": {"frames": 12}}
         medium = {"first_bytes": 43520, "read_bytes": 355050496}
         self.assertEqual(measure(times, costs, medium), dict(
-            admission_ns=12000, visible_ms=7, stable_controls_ms=8, responded_ms=9, login_ms=10))
+            admission_ns=12000, visible_ms=8, stable_controls_ms=9, responded_ms=10, login_ms=11))
+        for bad in (2, 6, float("nan")):
+            with self.assertRaises(ValueError):
+                measure(times | {"launch_to_first_transfer": bad}, costs, medium)
         for bad in (None, float("nan"), float("inf"), False, 0, 3, 10):
             with self.assertRaises(ValueError):
                 measure(times | {"launch_to_visible": bad}, costs, medium)

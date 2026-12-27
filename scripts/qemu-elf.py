@@ -360,7 +360,7 @@ def guest_process(cmd, tcp, priority):
 def cold_observations(timings, costs, medium):
     """Report the guest request separately from the observed client and its response."""
     import math
-    milestones = ("load", "open", "first_read", "volume", "mapped", "frame",
+    milestones = ("load", "open", "first_read", "first_transfer", "volume", "mapped", "frame",
                   "visible", "stable_controls", "input_repaint", "login")
     samples = [timings.get("launch_to_" + key) for key in milestones]
     if (not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in samples)
@@ -469,7 +469,7 @@ def boot(args):
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
                                              native=native, launcher=launcher, tcp=tcp, keyboard=keyboard,
-                                             restore=restore, medium=medium)
+                                             restore=restore, medium=medium, require_cold=cold)
                     if repeat:
                         # Keep QEMU and all disks alive. Only events after the
                         # first teardown can count for the second process.

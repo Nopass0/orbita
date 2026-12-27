@@ -512,6 +512,27 @@ def launch_intervals(log):
     return intervals
 
 
+def process_phases(log, mounted_ms, frame_ms):
+    """Split guest times from session creation through the first real surface."""
+    volume = list(re.finditer(
+        r"^linux: Telegram desktop table pinned bytes=(\d+) elapsed_ms=(\d+)\r?$", log, re.M))
+    mapped = list(re.finditer(
+        r"^linux: Telegram mapped private root sdk=0 network=(?:offline|tcp) elapsed_ms=(\d+)\r?$",
+        log, re.M))
+    if not volume:
+        # A second launch has no transfer. Earlier firmware could also
+        # omit this timestamp. Never manufacture phases for these logs.
+        return None
+    if len(volume) != 1 or len(mapped) != 1 or volume[0].end() >= mapped[0].start():
+        raise ValueError("missing, duplicate or reversed mapping observations")
+    length, transferred = map(int, volume[0].groups())
+    mapped_ms = int(mapped[0][1])
+    if not length or not transferred <= mounted_ms <= mapped_ms <= frame_ms:
+        raise ValueError("inconsistent time from volume transfer to first surface")
+    return dict(to_volume=transferred, verify_and_mount=mounted_ms - transferred,
+                open_process=mapped_ms - mounted_ms, run_until_frame=frame_ms - mapped_ms)
+
+
 def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
     """Check the origin of the window independently of its pixels."""
     if tcp and (launcher or not closed):
@@ -559,6 +580,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         raise ValueError("inconsistent Telegram first frame")
     result = dict(first, files=int(loaded[1]), mount_ms=int(loaded[2]))
     result["first_frame_ms"] = result.pop("elapsed_ms")
+    if (phases := process_phases(log, result["mount_ms"], result["first_frame_ms"])) is not None:
+        result["phases_ms"] = phases
     if (intervals := launch_intervals(log)) is not None:
         result["native_launch_us"] = intervals
     if (gaps := desktop_intervals(log, intervals)) is not None:
@@ -712,7 +735,8 @@ def on_demand(log, medium):
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
-            native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False, medium=None):
+            native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False, medium=None,
+            require_cold=False):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -727,6 +751,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         raise ValueError("dock proof needs an offline native launcher and Settings test")
     cold = (profile == "telegram" and native and launcher and settings
             and not (offset or tcp or restore or preview or record))
+    if require_cold and not (cold and medium is not None):
+        raise ValueError("first transfer timing needs an instrumented cold boot")
     launch_command = desktop_command(profile, stats, direct, tcp)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
@@ -825,7 +851,12 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     note("launch_to_open", launch)
     if medium is not None:
         wait("linux: Telegram package read ", timeout)
+        # The historical first_read mark precedes device I/O. A successful
+        # header transfer is confirmed only by the next test-kit record.
         note("launch_to_first_read", launch)
+        if require_cold:
+            wait("linux: Telegram first sectors bytes=", min(timeout, 120))
+            note("launch_to_first_transfer", launch)
         capture("reading")
         wait("linux: Telegram desktop table pinned bytes=", timeout)
         note("launch_to_volume", launch)
