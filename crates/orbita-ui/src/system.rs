@@ -269,6 +269,8 @@ pub trait V8Port: Send {
     fn modules(&self) -> bool { false }
     /// Supports local statement breaks and inert frame previews.
     fn inspector(&self) -> bool { false }
+    /// Supports step into and step out in replies to a local pause.
+    fn stack_stepping(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.

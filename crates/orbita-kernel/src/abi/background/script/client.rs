@@ -43,7 +43,7 @@ pub(in crate::abi) fn request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
     let client = &mut b.client;
     let now = monotonic_ms();
     if op == nr::REALM_OPEN {
-        if r.a1 | r.a2 | r.a3 != 0 || !RUNTIME.lock().as_ref().is_some_and(|r| r.client) {
+        if r.a1 | r.a2 | r.a3 != 0 || !RUNTIME.lock().as_ref().is_some_and(|r| r.protocols.client) {
             return FAILED;
         }
         let channel = Arc::new(Mutex::new(Exchange::new(now)));
@@ -127,7 +127,7 @@ pub(in crate::abi::background) fn spawn(parent: &mut Job) -> Option<Box<Job>> {
         {
             return None;
         }
-        let bundle = RUNTIME.lock().as_ref().filter(|r| r.client)?.bundle.clone();
+        let bundle = RUNTIME.lock().as_ref().filter(|r| r.protocols.client)?.bundle.clone();
         let startup = unprivileged(["--sdk-client"]).ok()?;
         let pid = startup.pid;
         let worker = Worker {
