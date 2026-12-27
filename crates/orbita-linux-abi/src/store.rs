@@ -68,6 +68,9 @@ pub fn parent(p: &str) -> &str {
 pub struct Store {
     /// File contents indexed by canonical guest path.
     pub files: BTreeMap<String, Bytes>,
+    // Set only by v5 images with explicitly declared helpers. The retained
+    // references distinguish a checked file from a replacement or COW edit.
+    command_images: BTreeMap<String, Bytes>,
     /// Link targets as written, relative or absolute.
     pub links: BTreeMap<String, String>,
     // Extra names map directly to a primary key, independent of symlinks.
@@ -125,27 +128,57 @@ impl Store {
         // Directory::read restricts every /opt entry to this program's
         // directory and reserves the actual executable and its descendants.
         // Applications resolving assets via /proc/self/exe see that directory.
-        let executable = if files.resources().any(|r| r.name.starts_with("/opt/")) {
+        let with_helpers = files.helpers().len() != 0;
+        let executable = if with_helpers || files.resources().any(|r| r.name.starts_with("/opt/")) {
             let path = format!("/opt/{name}/{name}");
             fs.links.insert(on_path, path.clone());
             path
         } else {
             on_path
         };
-        let mut attach = |path: &str, span| {
+        let mut attach = |path: &str, span, program: bool| {
             fs.install(path, Content::window(volume.clone(), span));
             fs.modes.insert(path.into(), 0o555);
+            if program && with_helpers {
+                fs.command_images
+                    .insert(path.into(), fs.files[path].clone());
+            }
         };
-        attach(&executable, files.program.bytes.clone());
-        attach(INTERPRETER, files.linker.bytes.clone());
+        attach(&executable, files.program.bytes.clone(), true);
+        attach(INTERPRETER, files.linker.bytes.clone(), true);
+        for helper in files.helpers() {
+            attach(&format!("/opt/{name}/{}", helper.name), helper.bytes, true);
+        }
         for lib in files.libraries() {
-            attach(&format!("/usr/lib/x86_64-linux-gnu/{}", lib.name), lib.bytes);
+            attach(
+                &format!("/usr/lib/x86_64-linux-gnu/{}", lib.name),
+                lib.bytes,
+                false,
+            );
         }
         for data in files.resources() {
             fs.install(data.name, Content::window(volume.clone(), data.bytes));
             fs.modes.insert(data.name.into(), 0o444);
         }
         Ok((fs, executable))
+    }
+
+    // Check the resolved program before shebang dispatch and the linker
+    // before mapping. A user's chmod, rename or private copy cannot add a
+    // program to the command. The interpreter is never a helper.
+    pub(crate) fn code_file(&self, key: &str, interpreter: bool) -> Result<Bytes> {
+        let bytes = self.file(key)?;
+        if !self.command_images.is_empty()
+            && (interpreter != (key == crate::image::command::INTERPRETER)
+                || !self
+                    .command_images
+                    .get(key)
+                    .is_some_and(|p| Rc::ptr_eq(p, &bytes))
+                || self.modes.get(key).is_none_or(|mode| mode & 0o100 == 0))
+        {
+            return Err(13);
+        }
+        Ok(bytes)
     }
 
     /// Ensure a directory and every ancestor exist in this tree.

@@ -254,7 +254,7 @@ impl<'a> Machine<'a> {
             .set_name(path.rsplit('/').next().unwrap_or(path).as_bytes());
         let file = self
             .fs
-            .file(path)
+            .code_file(path, false)
             .map_err(|e| format!("cannot open {path} errno={e}"))?;
         let image = Image::parse(&file).map_err(|e| format!("{path}: {e}"))?;
         // During exec, the previous image is still parked for rollback.
@@ -279,7 +279,7 @@ impl<'a> Machine<'a> {
         let (ld, rip) = if let Some(name) = image.interpreter {
             let loader = self
                 .fs
-                .file(&name)
+                .code_file(&name, true)
                 .map_err(|_| format!("interpreter {name} missing"))?;
             let interpreter = Image::parse(&loader)?;
             if interpreter.interpreter.is_some() {

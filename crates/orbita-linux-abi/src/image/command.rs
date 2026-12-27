@@ -5,8 +5,9 @@ use super::{desktop, validate_library};
 #[cfg(all(not(feature = "tools"), not(any(target_os = "uefi", target_os = "none"))))]
 use crate::prelude::*;
 pub use orbita_abi::image::command::{
-    Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, MAX_RESOURCE_BYTES,
-    MAX_RESOURCES, delivery_name, resource_data, resource_path, resource_path_for, valid_name,
+    Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, MAX_HELPERS,
+    MAX_RESOURCE_BYTES, MAX_RESOURCES, delivery_name, helper_name, resource_data, resource_path,
+    resource_path_for, valid_name,
 };
 
 /// Only a validated primary command requesting absolute addresses can
@@ -32,6 +33,12 @@ pub fn validate(source: &[u8]) -> Result<Directory<'_>, &'static str> {
     }
     for module in dir.libraries() {
         validate_library(&source[module.bytes])?;
+    }
+    for helper in dir.helpers() {
+        let plan = desktop::read(&source[helper.bytes])?;
+        if plan.fixed.is_some() || plan.interpreter.as_deref() != Some(INTERPRETER) {
+            return Err("command helper requires a PIE and the application linker");
+        }
     }
     Ok(dir)
 }
@@ -92,14 +99,37 @@ pub fn import(
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub fn import_with_resources(
     name: &str,
+    program: Vec<u8>,
+    linker: Vec<u8>,
+    modules: Vec<(String, Vec<u8>)>,
+    resources: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<u8>, &'static str> {
+    import_with_helpers(name, program, linker, modules, Vec::new(), resources)
+}
+
+/// Convert each named sibling to a v3 PIE. Helpers share the command's
+/// linker and library closure and cannot supply their own interpreter.
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
+pub fn import_with_helpers(
+    name: &str,
     mut program: Vec<u8>,
     mut linker: Vec<u8>,
     mut modules: Vec<(String, Vec<u8>)>,
+    mut helpers: Vec<(String, Vec<u8>)>,
     mut resources: Vec<(String, Vec<u8>)>,
 ) -> Result<Vec<u8>, &'static str> {
     const BAD: &str = "invalid command member";
-    if !valid_name(name) || name == LINKER || !(1..=MAX_FILES - 2).contains(&modules.len()) {
+    if !valid_name(name)
+        || name == LINKER
+        || helpers.len() > MAX_HELPERS
+        || !(1..=MAX_FILES - 2 - helpers.len()).contains(&modules.len())
+        || helpers.iter().any(|(key, _)| !helper_name(name, key))
+    {
         return Err(BAD);
+    }
+    helpers.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    if helpers.windows(2).any(|p| p[0].0 == p[1].0) {
+        return Err("duplicate command helper");
     }
     modules.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     if modules.windows(2).any(|p| p[0].0 == p[1].0) {
@@ -107,7 +137,12 @@ pub fn import_with_resources(
     }
     let total = [(name, program.len()), (LINKER, linker.len())]
         .into_iter()
-        .chain(modules.iter().map(|(n, b)| (n.as_str(), b.len())))
+        .chain(
+            modules
+                .iter()
+                .chain(&helpers)
+                .map(|(n, b)| (n.as_str(), b.len())),
+        )
         .try_fold(HEADER, |n, (key, size)| {
             if !valid_name(key) || !(64..=MAX_BYTES).contains(&size) {
                 return Err(BAD);
@@ -139,7 +174,7 @@ pub fn import_with_resources(
         .map_err(|_| "command too large")?;
     out.extend_from_slice(&MAGIC);
     out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(modules.len() as u16 + 2).to_le_bytes());
+    out.extend_from_slice(&((modules.len() + helpers.len() + 2) as u16).to_le_bytes());
     out.extend_from_slice(&(resources.len() as u16).to_le_bytes());
     let mut add = |key: &str, data: &[u8]| {
         out.extend_from_slice(&(key.len() as u32).to_le_bytes());
@@ -153,6 +188,10 @@ pub fn import_with_resources(
         super::import_library(&mut library)?;
         add(&key, &library);
     }
+    for (key, mut helper) in helpers {
+        super::import_member(&mut helper)?;
+        add(&key, &helper);
+    }
     for (path, data) in resources {
         add(&path, &data);
     }
@@ -161,7 +200,7 @@ pub fn import_with_resources(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::image::{library::tests::elf, tests::sample};
 
@@ -190,6 +229,104 @@ mod tests {
 
     fn fixture() -> Vec<u8> {
         import("hello", program(), image(None), modules()).unwrap()
+    }
+
+    fn with_helpers(helpers: Vec<(String, Vec<u8>)>) -> Result<Vec<u8>, &'static str> {
+        import_with_helpers("hello", program(), image(None), modules(), helpers, vec![])
+    }
+
+    #[cfg(not(feature = "tools"))]
+    pub(crate) fn helper_fixture() -> Vec<u8> {
+        let mut helper = program();
+        helper[256] = 0xc3;
+        with_helpers(vec![("report".into(), helper)]).unwrap()
+    }
+
+    #[test]
+    fn helper_conversion_is_deterministic_and_preserves_images_without_helpers() {
+        assert_eq!(with_helpers(vec![]).unwrap(), fixture());
+        let mut entries = vec![("report".into(), program()), ("check".into(), program())];
+        let file = with_helpers(entries.clone()).unwrap();
+        entries.reverse();
+        assert_eq!(file, with_helpers(entries.clone()).unwrap());
+        let d = validate(&file).unwrap();
+        assert_eq!(d.libraries().len(), 2);
+        assert_eq!(d.resources().len(), 0);
+        assert_eq!(
+            d.helpers().map(|m| m.name).collect::<Vec<_>>(),
+            ["check", "report"]
+        );
+        assert!(!file.windows(4).any(|s| s == b"\x7fELF"));
+        entries.push(entries[0].clone());
+        assert!(with_helpers(entries).is_err());
+        let mut full = modules();
+        full.resize_with(MAX_FILES - 2, || ("extra.so".into(), vec![]));
+        let err = import_with_helpers(
+            "hello",
+            program(),
+            image(None),
+            full,
+            vec![("report".into(), program())],
+            vec![],
+        );
+        assert_eq!(err, Err("invalid command member"));
+    }
+
+    #[test]
+    fn each_helper_requires_the_same_linker_and_a_complete_relocatable_v3_plan() {
+        for bad in [image(None), image(Some("/bad")), absolute(0x400000), elf()] {
+            assert!(with_helpers(vec![("report".into(), bad)]).is_err());
+        }
+        let file = with_helpers(vec![
+            ("check".into(), program()),
+            ("report".into(), program()),
+        ])
+        .unwrap();
+        let dir = validate(&file).unwrap();
+        for helper in dir.helpers() {
+            let start = helper.bytes.start;
+            let mut fixed = absolute(0x400000);
+            desktop::convert(&mut fixed, true).unwrap();
+            let mut bad = file.clone();
+            bad[helper.bytes.clone()].copy_from_slice(&fixed);
+            assert!(Directory::read(&bad).is_ok());
+            assert!(validate(&bad).is_err());
+            for offset in [8, 12, 16, 36, 528, 532] {
+                let mut bad = file.clone();
+                bad[start + offset..start + offset + 4].fill(0);
+                assert!(Directory::read(&bad).is_ok());
+                assert!(validate(&bad).is_err(), "offset {offset}");
+            }
+        }
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn helpers_mount_only_beside_the_primary_even_without_data() {
+        use crate::store::Store;
+        use alloc::sync::Arc;
+        let file = Arc::new(helper_fixture());
+        let (fs, entry) = Store::from_command(file.clone()).unwrap();
+        let helper = "/opt/hello/report";
+        assert_eq!(entry, "/opt/hello/hello");
+        assert_eq!(fs.resolve("/usr/bin/hello").unwrap(), entry);
+        assert_eq!(fs.modes[helper], 0o555);
+        assert_eq!(fs.file("/usr/bin/report"), Err(2));
+        let member = validate(&file).unwrap().helpers().next().unwrap();
+        assert_eq!(fs.files[helper].as_ptr(), file[member.bytes].as_ptr());
+        assert_eq!(WindowProgram::new(file.clone()).unwrap().name(), "hello");
+        let mut bad = (*file).clone();
+        let start = validate(&bad)
+            .unwrap()
+            .helpers()
+            .next()
+            .unwrap()
+            .bytes
+            .start;
+        bad[start + 8..start + 12].fill(0);
+        let bad = Arc::new(bad);
+        assert!(WindowProgram::new(bad.clone()).is_err());
+        assert!(Store::from_command(bad).is_err());
     }
 
     fn absolute(base: u64) -> Vec<u8> {

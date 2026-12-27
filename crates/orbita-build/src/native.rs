@@ -49,8 +49,13 @@ pub(crate) fn check(path: &Path) -> io::Result<()> {
     if bytes.starts_with(&orbita_linux_abi::image::command::MAGIC) {
         let d = orbita_linux_abi::image::command::validate(&bytes).map_err(io::Error::other)?;
         println!(
-            "{}  ORBIMG v5 x86-64  {}  {} libraries  {} resources  {} bytes",
-            path.display(), d.program.name, d.libraries().len(), d.resources().len(), bytes.len()
+            "{}  ORBIMG v5 x86-64  {}  {} libraries  {} helpers  {} resources  {} bytes",
+            path.display(),
+            d.program.name,
+            d.libraries().len(),
+            d.helpers().len(),
+            d.resources().len(),
+            bytes.len()
         );
         return Ok(());
     }

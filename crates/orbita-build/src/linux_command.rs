@@ -8,7 +8,7 @@ use object::{
 };
 use orbita_linux_abi::image::command::{self, LINKER, MAX_BYTES, MAX_FILES, valid_name};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::OpenOptions;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Error, Write};
 use std::path::{Path, PathBuf};
 
@@ -137,15 +137,27 @@ fn find(root: &Path, name: &str) -> io::Result<PathBuf> {
     )))
 }
 
-fn collect(root: &Path, program: &[u8], mut budget: usize) -> io::Result<Vec<(String, Vec<u8>)>> {
+fn collect(
+    root: &Path,
+    program: &[u8],
+    helpers: &[(String, Vec<u8>)],
+    mut budget: usize,
+) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let limit = (MAX_FILES - 2)
+        .checked_sub(helpers.len())
+        .ok_or_else(|| Error::other("too many command members"))?;
     let mut modules = BTreeMap::new();
     let mut pending = BTreeSet::new();
     pending.extend(needed(program, true)?);
+    for (name, helper) in helpers {
+        pending.extend(needed(helper, false).map_err(|e| Error::other(format!("{name}: {e}")))?);
+    }
+    pending.remove(LINKER);
     while let Some(name) = pending.pop_first() {
         if name == LINKER || modules.contains_key(&name) {
             continue;
         }
-        if modules.len() + pending.len() >= MAX_FILES - 2 {
+        if modules.len() + pending.len() >= limit {
             return Err(Error::other("too many dependencies"));
         }
         let source = bounded(&find(root, &name)?, budget as u64)?;
@@ -161,7 +173,90 @@ fn collect(root: &Path, program: &[u8], mut budget: usize) -> io::Result<Vec<(St
     Ok(modules.into_iter().collect())
 }
 
-pub(super) fn prepare(root: &Path, file: &Path, output: &Path, data: &[String]) -> io::Result<()> {
+// Guest path grammar has already been checked by the appropriate directory
+// validator. Reject symlinks even when their target would be in the sysroot.
+fn private_path(root: &Path, guest: &str) -> io::Result<PathBuf> {
+    let mut path = root.to_owned();
+    for part in guest[1..].split('/') {
+        path.push(part);
+        if fs::symlink_metadata(&path)?.is_symlink() {
+            return Err(Error::other(format!("{guest}: link not allowed")));
+        }
+    }
+    let path = path.canonicalize()?;
+    if !path.starts_with(root) {
+        return Err(Error::other(format!("{guest}: file outside sysroot")));
+    }
+    Ok(path)
+}
+
+fn options(mut args: &[String]) -> io::Result<(Vec<&str>, &[String])> {
+    let mut helpers = Vec::new();
+    let mut data = &args[..0];
+    while let Some((key, tail)) = args.split_first() {
+        match key.as_str() {
+            "--helper"
+                if helpers.len() < command::MAX_HELPERS
+                    && tail.first().is_some_and(|s| s.starts_with('/')) =>
+            {
+                helpers.push(tail[0].as_str());
+                args = &tail[1..];
+            }
+            "--resources"
+                if data.is_empty() && tail.first().is_some_and(|s| s.starts_with('/')) =>
+            {
+                let n = tail.iter().take_while(|s| s.starts_with('/')).count();
+                (data, args) = tail.split_at(n);
+            }
+            _ => {
+                return Err(Error::other(
+                    "expected --helper /opt/NAME/FILE or --resources /path ...",
+                ));
+            }
+        }
+    }
+    Ok((helpers, data))
+}
+
+fn read_helpers(
+    root: &Path,
+    program: &str,
+    paths: &[&str],
+    budget: &mut usize,
+) -> io::Result<Vec<(String, Vec<u8>)>> {
+    let mut files = BTreeMap::new();
+    let prefix = format!("/opt/{program}/");
+    for &guest in paths {
+        let name = guest
+            .strip_prefix(&prefix)
+            .filter(|name| command::helper_name(program, name))
+            .ok_or_else(|| Error::other(format!("{guest}: expected {prefix}BASENAME")))?;
+        if files.contains_key(name) || files.len() == command::MAX_HELPERS {
+            return Err(Error::other(format!("{guest}: duplicate or excess helper")));
+        }
+        let path = private_path(root, guest)?;
+        let meta = fs::symlink_metadata(&path)?;
+        if !meta.is_file() {
+            return Err(Error::other(format!("{guest}: expected a regular program")));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.nlink() != 1 || meta.mode() & 0o6100 != 0o100 {
+                return Err(Error::other(format!(
+                    "{guest}: expected an unprivileged executable without links"
+                )));
+            }
+        }
+        let source = bounded(&path, *budget as u64)?;
+        *budget -= source.len();
+        files.insert(name.to_owned(), source);
+    }
+    Ok(files.into_iter().collect())
+}
+
+pub(super) fn prepare(root: &Path, file: &Path, output: &Path, args: &[String]) -> io::Result<()> {
+    let (paths, data) = options(args)?;
     let root = root.canonicalize()?;
     if !root.is_dir() || !file.is_file() {
         return Err(Error::other(
@@ -175,11 +270,13 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path, data: &[String]) 
         .ok_or_else(|| Error::other("unsupported command name"))?;
     let linker = ready::read_editor(&workspace_root())?;
     let program = bounded(file, (MAX_BYTES - linker.len()) as u64)?;
-    let modules = collect(&root, &program, MAX_BYTES - linker.len() - program.len())?;
+    let mut budget = MAX_BYTES - linker.len() - program.len();
+    let helpers = read_helpers(&root, name, &paths, &mut budget)?;
+    let modules = collect(&root, &program, &helpers, budget)?;
     let count = modules.len();
     let files = resources::collect(&root, name, data)?;
     let resources = files.len();
-    let image = command::import_with_resources(name, program, linker, modules, files)
+    let image = command::import_with_helpers(name, program, linker, modules, helpers, files)
         .map_err(Error::other)?;
     let mut new = OpenOptions::new()
         .create_new(true)
@@ -188,9 +285,10 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path, data: &[String]) 
     new.write_all(&image)?;
     new.sync_all()?;
     println!(
-        "{} -> {} (ORBIMG v5, {count} libraries, {resources} resources, {} bytes)",
+        "{} -> {} (ORBIMG v5, {count} libraries, {} helpers, {resources} resources, {} bytes)",
         file.display(),
         output.display(),
+        paths.len(),
         image.len()
     );
     Ok(())
@@ -199,6 +297,86 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path, data: &[String]) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helper_flags_select_one_file_at_a_time_and_do_not_absorb_resource_paths() {
+        let args = [
+            "--helper",
+            "/opt/test/report",
+            "--resources",
+            "/usr/share/icons",
+            "/etc/fonts/file",
+            "--helper",
+            "/opt/test/check",
+        ]
+        .map(String::from);
+        let (helpers, data) = options(&args).unwrap();
+        assert_eq!(helpers, ["/opt/test/report", "/opt/test/check"]);
+        assert_eq!(data, &args[3..5]);
+        let (helpers, data) = options(&[]).unwrap();
+        assert!(helpers.is_empty() && data.is_empty());
+        for raw in [
+            &["--helper"][..],
+            &["--resources"],
+            &["--resources", "--helper", "/opt/t/a"],
+            &["--helper", "/opt/t/a", "/opt/t/b"],
+            &["--helper", "foo"],
+            &["--resource", "/usr/share/file"],
+        ] {
+            let args = raw.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+            assert!(options(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn helper_selection_rejects_foreign_paths_links_privilege_and_oversized_files() {
+        let root = std::env::temp_dir().join(format!("orbita-helpers-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let dir = root.join("opt/test");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("report");
+        fs::write(&file, metadata(&["libc.so.6"])).unwrap();
+        let path = "/opt/test/report";
+        let read = |paths: &[&str]| read_helpers(&root, "test", paths, &mut 1024);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            for mode in [0o644, 0o4755, 0o2755] {
+                fs::set_permissions(&file, fs::Permissions::from_mode(mode)).unwrap();
+                assert!(read(&[path]).is_err());
+            }
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            symlink(&file, dir.join("alias")).unwrap();
+            assert!(read(&["/opt/test/alias"]).is_err());
+            symlink(&dir, root.join("opt/link")).unwrap();
+            assert!(read_helpers(&root, "link", &["/opt/link/report"], &mut 1024).is_err());
+            fs::hard_link(&file, dir.join("hard")).unwrap();
+            assert!(read(&[path]).is_err());
+            fs::remove_file(dir.join("hard")).unwrap();
+        }
+        let mut budget = 1024;
+        let helpers = read_helpers(&root, "test", &[path], &mut budget).unwrap();
+        assert_eq!(budget, 0);
+        assert_eq!(helpers[0].0, "report");
+        assert_eq!(helpers[0].1.len(), 1024);
+        assert!(read_helpers(&root, "test", &[path], &mut 1023).is_err());
+        assert!(read(&[path, path]).is_err());
+        for invalid in [
+            "/opt/other/report",
+            "/opt/test/test",
+            "/opt/test/./report",
+            "/opt/test/../test/report",
+            "/opt/test/sub/report",
+            "/usr/bin/report",
+            "/opt/test",
+            "/opt/test/report/",
+        ] {
+            assert!(read(&[invalid]).is_err(), "{invalid}");
+        }
+        assert!(resources::collect(&root, "test", &[path.to_owned()]).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     // Minimal PT_LOAD + PT_DYNAMIC, no sections. There is deliberately no
     // entry point: dependency discovery must never try to run this file.
@@ -286,11 +464,11 @@ mod tests {
         std::fs::create_dir_all(&lib).unwrap();
         let command = metadata(&["b.so", "a.so", "a.so"]);
         std::fs::write(lib.join("a.so"), metadata(&["b.so", LINKER])).unwrap();
-        assert!(collect(&root, &command, 2048).is_err());
+        assert!(collect(&root, &command, &[], 2048).is_err());
         std::fs::write(lib.join("b.so"), metadata(&["a.so"])).unwrap();
-        assert!(collect(&root, &command, 2047).is_err());
+        assert!(collect(&root, &command, &[], 2047).is_err());
         assert_eq!(
-            collect(&root, &command, 2048)
+            collect(&root, &command, &[], 2048)
                 .unwrap()
                 .iter()
                 .map(|(k, _)| k.as_str())
@@ -298,11 +476,19 @@ mod tests {
             ["a.so", "b.so"]
         );
         assert!(find(&root, "../a.so").is_err());
+        let helpers = [("report".to_owned(), metadata(&["a.so", "c.so"]))];
+        assert!(collect(&root, &command, &helpers, 3072).is_err());
+        fs::write(lib.join("c.so"), metadata(&["a.so", LINKER])).unwrap();
+        assert!(collect(&root, &command, &helpers, 3071).is_err());
+        let combined = collect(&root, &command, &helpers, 3072).unwrap();
+        assert_eq!(combined.len(), 3);
+        assert_eq!(combined[2].0, "c.so");
+        fs::remove_file(lib.join("c.so")).unwrap();
         #[cfg(unix)]
         {
             std::fs::write(base.join("external"), metadata(&[])).unwrap();
             std::os::unix::fs::symlink(base.join("external"), lib.join("c.so")).unwrap();
-            assert!(collect(&root, &metadata(&["c.so"]), 1024).is_err());
+            assert!(collect(&root, &metadata(&["c.so"]), &[], 1024).is_err());
         }
         std::fs::remove_dir_all(&base).unwrap();
     }

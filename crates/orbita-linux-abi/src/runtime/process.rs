@@ -703,6 +703,63 @@ mod tests {
     use super::*;
     use crate::image::tests::sample;
 
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn child_executes_only_the_mounted_helper_with_its_original_linker() {
+        use crate::image::command::{INTERPRETER, tests::helper_fixture};
+        use alloc::sync::Arc;
+        let (mut fs, main) = Store::from_command(Arc::new(helper_fixture())).unwrap();
+        let path = "/opt/hello/report";
+        let mut m = Machine::new(&mut fs, false);
+        let mut regs = m.load(core::slice::from_ref(&main), &[]).unwrap();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/opt/hello/report\0").unwrap();
+        m.vm.put(p + 128, p).unwrap();
+        let id = m.fork_process(&regs, [SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
+        regs.rax = id;
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.family.pid(), id);
+        assert_eq!(m.execve(&mut regs, p, p + 128, 0), Ok(0));
+        assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), path);
+        assert_eq!(m.vm.read(regs.rip, 1).unwrap(), [0xcc]);
+        let aux = m.fs.file("/proc/self/auxv").unwrap();
+        let entry = aux
+            .chunks_exact(16)
+            .find(|row| row[..8] == 9u64.to_le_bytes())
+            .unwrap();
+        let entry = u64::from_le_bytes(entry[8..].try_into().unwrap());
+        assert_eq!(m.vm.read(entry, 1).unwrap(), [0xc3]);
+        assert!(m.vm.write(entry, &[0]).is_err());
+        m.exit = Some(23);
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.family.pid(), 1);
+        assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), main);
+        assert_eq!(m.wait4([id, p + 64, 0, 0, 0, 0]), Ok(id));
+        assert_eq!(m.vm.word(p + 64), Ok(23 << 8));
+
+        let copy = m.fs.file(path).unwrap().to_vec();
+        m.fs.insert("/tmp/copy", copy);
+        m.fs.modes.insert("/tmp/copy".into(), 0o555);
+        for denied in ["/tmp/copy", INTERPRETER] {
+            m.vm.write(p, format!("{denied}\0").as_bytes()).unwrap();
+            assert_eq!(m.execve(&mut regs, p, 0, 0), Err(13));
+        }
+        m.vm.write(p, b"/opt/hello/report\0").unwrap();
+        let linker = m.fs.file(INTERPRETER).unwrap();
+        m.fs.insert(INTERPRETER, linker.to_vec());
+        assert_eq!(m.execve(&mut regs, p, 0, 0), Err(8));
+        m.fs.files.insert(INTERPRETER.into(), linker);
+        m.fs.modes.insert(path.into(), 0o444);
+        assert_eq!(m.execve(&mut regs, p, 0, 0), Err(13));
+        m.fs.modes.insert(path.into(), 0o555);
+        store::edit(m.fs.files.get_mut(path).unwrap()).unwrap()[256] ^= 1;
+        assert_eq!(m.execve(&mut regs, p, 0, 0), Err(13));
+        m.fs.insert(path, b"#!/bin/true\n".to_vec());
+        assert_eq!(m.execve(&mut regs, p, 0, 0), Err(13));
+        assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), main);
+        assert!(m.exit.is_none());
+    }
+
     #[test]
     fn a_helper_can_detach_without_changing_its_parent_or_other_groups() {
         let mut store = Store::new();

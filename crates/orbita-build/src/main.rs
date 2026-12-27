@@ -1,7 +1,7 @@
 //! Host-side application build & packaging tool for Orbita OS.
 //!
 //! Subcommands:
-//! - `orbita-build import-linux ROOT FILE NEW.orbimg [--resources /path ...]` — link a command and its private files
+//! - `orbita-build import-linux ROOT FILE NEW.orbimg [--helper /opt/NAME/FILE] [--resources /path ...]` — link a command and its private files
 //! - `orbita-build import FILE NEW.orbimg` — prepare an x64 console image offline
 //! - `orbita-build verify FILE...` — validate packaged native images
 //! - `orbita-build repack OLD NEW` — convert a trusted legacy Orbita package
@@ -64,14 +64,12 @@ fn main() {
                 });
             }
         }
-        Some("import-linux")
-            if args.len() == 4 || (args.len() >= 6 && args[4] == "--resources") =>
-        {
+        Some("import-linux") if args.len() >= 4 => {
             linux_command::prepare(
                 Path::new(&args[1]),
                 Path::new(&args[2]),
                 Path::new(&args[3]),
-                args.get(5..).unwrap_or_default(),
+                &args[4..],
             )
             .unwrap_or_else(|e| {
                 eprintln!("import-linux: {e}");
@@ -153,7 +151,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg [--resources /path ...] | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--v8-probe WORKER.orbimg|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--telegram-native ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg [--helper /opt/NAME/FILE] [--resources /path ...] | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--v8-probe WORKER.orbimg|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--telegram-native ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }

@@ -57,7 +57,7 @@ pub(in crate::runtime) fn resolve<'a>(
         if fs.command(&path).is_some() {
             return Ok((path, argv));
         }
-        let bytes = fs.file(&path)?;
+        let bytes = fs.code_file(&path, false)?;
         let Some((program, flag)) = interpreter(&bytes)? else {
             return Ok((path, argv));
         };

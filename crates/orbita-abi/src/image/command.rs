@@ -1,5 +1,6 @@
 //! ORBIMG v5 describes a single x86-64 command with a private linker
-//! and libraries. This allocation-free pass checks the complete envelope.
+//! and libraries, optionally with private helper programs. This
+//! allocation-free pass checks the complete envelope.
 //! The kernel must still verify the mapping plan of each individual member.
 use super::{Error, word};
 use core::ops::Range;
@@ -12,8 +13,10 @@ pub const MAGIC: [u8; 8] = *b"ORBIMG\x05\x01";
 pub const HEADER: usize = 16;
 /// Maximum total file size. All member ranges must fit inside the image.
 pub const MAX_BYTES: usize = 512 << 20;
-/// Includes the main program and the application linker.
+/// Includes the main program, application linker, libraries and helpers.
 pub const MAX_FILES: usize = 514;
+/// Bound the additional executable names checked against every resource.
+pub const MAX_HELPERS: usize = 16;
 /// Limit directory growth independently of resource bytes.
 pub const MAX_RESOURCES: usize = 4096;
 /// Bound the complete data section, including names and record headers.
@@ -49,13 +52,19 @@ pub fn resource_path(name: &str) -> bool {
 /// /opt/NAME. Neither the executable nor a descendant of it can be data.
 /// Other packages' directories are outside this command's private tree.
 pub fn resource_path_for(program: &str, name: &str) -> bool {
+    resource_path_excluding(program, name, &[])
+}
+
+fn resource_path_excluding(program: &str, name: &str, helpers: &[&str]) -> bool {
     if let Some(path) = name.strip_prefix("/opt/") {
         let Some((owner, relative)) = path.split_once('/') else {
             return false;
         };
+        let first = relative.split('/').next().unwrap_or_default();
         return owner == program
             && valid_name(program)
-            && relative.split('/').next() != Some(program)
+            && first != program
+            && !helpers.contains(&first)
             && valid_resource_components(name, relative);
     }
     resource_path(name)
@@ -94,6 +103,16 @@ pub fn delivery_name(name: &str) -> bool {
             .any(|key| name.eq_ignore_ascii_case(key))
 }
 
+/// A helper can occupy exactly one sibling of the primary executable.
+/// The application directory is derived from the primary, never the helper.
+pub fn helper_name(program: &str, name: &str) -> bool {
+    valid_name(program)
+        && delivery_name(name)
+        && !name.eq_ignore_ascii_case(program)
+        && !name.eq_ignore_ascii_case("telegram")
+        && !name.contains(".so")
+}
+
 /// An immutable range relative to the start of the complete command.
 #[derive(Clone, Debug)]
 pub struct Member<'a> {
@@ -112,7 +131,9 @@ pub struct Directory<'a> {
     /// A v3 program that must not request another interpreter.
     pub linker: Member<'a>,
     modules: Cursor<'a>,
-    count: usize,
+    library_count: usize,
+    helpers: Cursor<'a>,
+    helper_count: usize,
     data: Cursor<'a>,
     data_count: usize,
 }
@@ -187,12 +208,35 @@ impl<'a> Directory<'a> {
             return Err(Error::Format);
         }
         let modules = cursor.clone();
+        let mut library_count = 0;
         let mut previous = "";
         for _ in 2..count {
-            let item = cursor.file(LIBRARY)?;
+            // Older readers reject a v3 in this section. Require all v4
+            // modules first so the two groups have one canonical order.
+            let mut next = cursor.clone();
+            let Ok(item) = next.file(LIBRARY) else {
+                break;
+            };
             if item.name <= previous || item.name == LINKER || !item.name.contains(".so") {
                 return Err(Error::Format);
             }
+            cursor = next;
+            library_count += 1;
+            previous = item.name;
+        }
+        let helper_count = count - 2 - library_count;
+        if library_count == 0 || helper_count > MAX_HELPERS {
+            return Err(Error::Length);
+        }
+        let helpers = cursor.clone();
+        let mut names = [""; MAX_HELPERS];
+        let mut previous = "";
+        for name in &mut names[..helper_count] {
+            let item = cursor.file(PROGRAM)?;
+            if item.name <= previous || !helper_name(program.name, item.name) {
+                return Err(Error::Format);
+            }
+            *name = item.name;
             previous = item.name;
         }
         if cursor.tail.len() > MAX_RESOURCE_BYTES {
@@ -204,7 +248,7 @@ impl<'a> Directory<'a> {
             let (item, bytes) = cursor.record()?;
             // Component order keeps descendants contiguous. A file cannot
             // also be the parent directory of any later entry.
-            if !resource_path_for(program.name, item.name)
+            if !resource_path_excluding(program.name, item.name, &names[..helper_count])
                 || !resource_data(bytes)
                 || !item.name.split('/').cmp(previous.split('/')).is_gt()
                 || (!previous.is_empty()
@@ -224,7 +268,9 @@ impl<'a> Directory<'a> {
             program,
             linker,
             modules,
-            count: count - 2,
+            library_count,
+            helpers,
+            helper_count,
             data,
             data_count,
         })
@@ -233,7 +279,14 @@ impl<'a> Directory<'a> {
     /// The checked library directory in lexical order.
     pub fn libraries(&self) -> impl ExactSizeIterator<Item = Member<'a>> {
         let mut cursor = self.modules.clone();
-        (0..self.count).map(move |_| cursor.file(LIBRARY).expect("checked immutable directory"))
+        (0..self.library_count)
+            .map(move |_| cursor.file(LIBRARY).expect("checked immutable directory"))
+    }
+
+    /// Explicitly listed v3 programs, each named by a single basename.
+    pub fn helpers(&self) -> impl ExactSizeIterator<Item = Member<'a>> {
+        let mut cursor = self.helpers.clone();
+        (0..self.helper_count).map(move |_| cursor.file(PROGRAM).expect("checked helper directory"))
     }
 
     /// Checked data records, separate from the loader and libraries.
@@ -266,7 +319,19 @@ mod tests {
     }
 
     fn with_data(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        with_helpers(&[], entries)
+    }
+
+    fn with_helpers(helpers: &[&str], entries: &[(&str, &[u8])]) -> Vec<u8> {
         let mut v = sample(&["test", LINKER, "libc.so.6"]);
+        v[12..14].copy_from_slice(&(3 + helpers.len() as u16).to_le_bytes());
+        for &name in helpers {
+            v.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            v.extend_from_slice(&64u32.to_le_bytes());
+            v.extend_from_slice(name.as_bytes());
+            v.extend_from_slice(PROGRAM);
+            v.extend_from_slice(&[0; 56]);
+        }
         v[14..16].copy_from_slice(&(entries.len() as u16).to_le_bytes());
         for &(name, data) in entries {
             v.extend_from_slice(&(name.len() as u32).to_le_bytes());
@@ -277,6 +342,77 @@ mod tests {
         let len = v.len() as u32;
         v[8..12].copy_from_slice(&len.to_le_bytes());
         v
+    }
+
+    #[test]
+    fn helpers_have_a_separate_ordered_group_and_reserve_their_own_paths() {
+        let v = with_helpers(
+            &["a", "helper"],
+            &[
+                ("/opt/test/helper-icons/a", b"icon"),
+                ("/usr/share/helper", b"x"),
+            ],
+        );
+        let dir = Directory::read(&v).unwrap();
+        assert_eq!(dir.libraries().len(), 1);
+        assert_eq!(
+            dir.helpers().map(|m| m.name).collect::<Vec<_>>(),
+            ["a", "helper"]
+        );
+        assert_eq!(dir.resources().len(), 2);
+        for name in ["/opt/test/helper", "/opt/test/helper/icon", "/opt/test/a/b"] {
+            assert!(Directory::read(&with_helpers(&["a", "helper"], &[(name, b"")])).is_err());
+        }
+        for name in [
+            "test",
+            "TEST",
+            LINKER,
+            "libc.so.6",
+            ".",
+            "../helper",
+            "x/y",
+            "/opt/test/a",
+            "elf",
+            "telegram",
+            "v8-engine",
+            "foo.",
+            "-foo",
+        ] {
+            assert!(
+                Directory::read(&with_helpers(&[name], &[])).is_err(),
+                "{name}"
+            );
+        }
+        for names in [["a", "a"], ["b", "a"]] {
+            assert!(Directory::read(&with_helpers(&names, &[])).is_err());
+        }
+        let names = (0..=MAX_HELPERS)
+            .map(|i| std::format!("h{i:02}"))
+            .collect::<Vec<_>>();
+        let names = names.iter().map(|s| s.as_str()).collect::<Vec<_>>();
+        assert!(Directory::read(&with_helpers(&names[..MAX_HELPERS], &[])).is_ok());
+        assert!(Directory::read(&with_helpers(&names, &[])).is_err());
+    }
+
+    #[test]
+    fn helpers_cannot_replace_the_last_library_or_smuggle_other_record_types() {
+        let v = with_helpers(&["a", "helper"], &[]);
+        let d = Directory::read(&v).unwrap();
+        for pos in d.helpers().map(|m| m.bytes.start) {
+            for wrong_magic in [LIBRARY, b"\x7fELF\x02\x01\x01\0", &MAGIC] {
+                let mut bad = v.clone();
+                bad[pos..pos + 8].copy_from_slice(wrong_magic);
+                assert!(Directory::read(&bad).is_err());
+            }
+        }
+        let mut no_lib = sample(&["test", LINKER, "helper"]);
+        let pos = no_lib.len() - 64;
+        no_lib[pos..pos + 8].copy_from_slice(PROGRAM);
+        assert!(Directory::read(&no_lib).is_err());
+        let mut misplaced = with_helpers(&["a", "late.so"], &[]);
+        let pos = misplaced.len() - 64;
+        misplaced[pos..pos + 8].copy_from_slice(LIBRARY);
+        assert!(Directory::read(&misplaced).is_err());
     }
 
     #[test]

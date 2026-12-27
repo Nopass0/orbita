@@ -43,17 +43,7 @@ impl Import<'_> {
             )));
         }
         self.entries -= 1;
-        let mut path = self.root.to_owned();
-        for part in guest[1..].split('/') {
-            path.push(part);
-            if fs::symlink_metadata(&path)?.is_symlink() {
-                return Err(Error::other(format!("{guest}: resource link not allowed")));
-            }
-        }
-        let path = path.canonicalize()?;
-        if !path.starts_with(self.root) {
-            return Err(Error::other(format!("{guest}: resource outside sysroot")));
-        }
+        let path = super::private_path(self.root, guest)?;
         let meta = fs::symlink_metadata(&path)?;
         if meta.is_dir() {
             for entry in path.read_dir()? {
