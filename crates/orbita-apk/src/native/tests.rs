@@ -139,7 +139,7 @@ fn real_apk_methods_compile_only_after_verification() {
     let source = include_bytes!("../../tests/camera/Camera.apk");
     let info = crate::Package::inspect(source.to_vec()).unwrap();
     let apk = info.program.unwrap();
-    let image = Image::compile(&apk.methods).unwrap();
+    let image = apk.image.unwrap();
     assert!(image.methods.iter().flatten().any(|s| s.resume > 0));
     assert!(image.methods.iter().flatten().any(|s| s.resume == 0));
 }

@@ -1,6 +1,7 @@
 //! Direct x86-64 processes. The input file is consulted only while
 //! installing the image. No loader, runtime process or SDK dispatcher shares
 //! the launched program's user address space.
+pub(crate) mod android;
 #[cfg(feature = "v8-runtime")]
 mod resident;
 #[cfg(feature = "v8-runtime")]
@@ -252,6 +253,9 @@ fn resume(process: &mut Process, decision: Next<ResumeFrame>) {
 
 /// Service a timer interrupt only while a direct process owns the BSP.
 pub(crate) fn tick() -> bool {
+    if android::tick() {
+        return true;
+    }
     if !ACTIVE.load(Ordering::Relaxed) {
         return false;
     }
@@ -280,6 +284,9 @@ pub(crate) fn tick() -> bool {
 /// Consume the whole syscall while this ABI is active, even for an unknown
 /// number. Never reinterpret its registers as a native SDK request.
 pub(super) fn dispatch() -> bool {
+    if android::dispatch() {
+        return true;
+    }
     if !ACTIVE.load(Ordering::Relaxed) {
         return false;
     }
@@ -349,6 +356,34 @@ struct Root {
     efer: u64,
     fs: u64,
     gs: u64,
+}
+
+impl Root {
+    fn open(root: u64, entry: u64, stack: u64, startup: Startup) -> Result<Self, &'static str> {
+        // SAFETY: the foreground execution gate serializes entry on the BSP.
+        // NXE is enabled before setting any NX leaf. The guard handles early
+        // errors, normal exit, timeout, and the fault-kill trampoline.
+        let guard = unsafe {
+            let saved = Root {
+                efer: msr::read(EFER),
+                fs: msr::read(FS_BASE),
+                gs: msr::read(GS_BASE),
+            };
+            msr::write(EFER, saved.efer | NXE);
+            msr::write(FS_BASE, 0);
+            msr::write(GS_BASE, 0);
+            saved
+        };
+        if !paging_setup::enter_user_address_space() || cpu::read_cr3() != root {
+            return Err("run: cannot enter user address space");
+        }
+        RING3_EXEC.store(true, Ordering::Relaxed);
+        scheduler::begin_root(root, entry, stack, startup);
+        if !scheduler::owns_context(root) {
+            return Err("run: cannot reserve private process");
+        }
+        Ok(guard)
+    }
 }
 
 impl Drop for Root {
@@ -499,28 +534,7 @@ pub(crate) fn launch(
         None
     };
     let _startup = StartupGuard;
-    // SAFETY: the foreground execution gate serializes entry on the BSP.
-    // NXE is enabled before setting any NX leaf. The guard handles early
-    // errors, normal exit, timeout, and the fault-kill trampoline.
-    let guard = unsafe {
-        let saved = Root {
-            efer: msr::read(EFER),
-            fs: msr::read(FS_BASE),
-            gs: msr::read(GS_BASE),
-        };
-        msr::write(EFER, saved.efer | NXE);
-        msr::write(FS_BASE, 0);
-        msr::write(GS_BASE, 0);
-        saved
-    };
-    if !paging_setup::enter_user_address_space() || cpu::read_cr3() != root {
-        return Err(String::from("run: cannot enter user address space"));
-    }
-    RING3_EXEC.store(true, Ordering::Relaxed);
-    scheduler::begin_root(root, program.entry(), stack.pointer(), startup);
-    if !scheduler::owns_context(root) {
-        return Err(String::from("run: cannot reserve private process"));
-    }
+    let guard = Root::open(root, program.entry(), stack.pointer(), startup)?;
     let frame = install(root, program, &stack)?;
     let start = super::monotonic_ms();
     *PROCESS.lock() = Some(Process {

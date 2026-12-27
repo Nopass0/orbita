@@ -29,5 +29,8 @@ sha2 = { version = "0.10.9", default-features = false, features = ["force-soft"]
 [target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
 sha2 = { version = "0.10.9", default-features = false }
 
+[target.'cfg(target_os = "uefi")'.dependencies]
+spin.workspace = true
+
 [dev-dependencies]
 crc32fast = { version = "1.5", default-features = false }

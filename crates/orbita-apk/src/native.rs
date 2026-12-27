@@ -9,6 +9,32 @@ use Error::State as Bad;
 use alloc::vec::Vec;
 
 mod emit;
+
+#[cfg(target_os = "uefi")]
+mod platform {
+    use super::*;
+    use alloc::boxed::Box;
+
+    /// A trusted kernel constructor for one isolated event executor.
+    pub type Factory = fn(&Image) -> Result<Box<dyn Executor>>;
+
+    static BACKEND: spin::Once<Factory> = spin::Once::new();
+
+    /// Install the kernel entry point once, before the GUI can launch an APK.
+    pub fn register(f: Factory) {
+        BACKEND.call_once(|| f);
+    }
+
+    pub(crate) fn begin(image: &Image) -> Result<Box<dyn Executor>> {
+        (BACKEND.get().ok_or(Bad)?)(image)
+    }
+}
+
+#[cfg(target_os = "uefi")]
+pub(crate) use platform::begin;
+#[cfg(target_os = "uefi")]
+pub use platform::{Factory, register};
+
 #[cfg(test)]
 mod tests;
 

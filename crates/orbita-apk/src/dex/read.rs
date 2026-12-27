@@ -206,6 +206,8 @@ impl Program {
             links.declare(unit, syms)?;
         }
         let mut out = Self {
+            #[cfg(any(test, target_os = "uefi"))]
+            image: None,
             device: Default::default(),
             viewport: None,
             battery: None,
@@ -262,6 +264,10 @@ impl Program {
         out.strings.reserve_exact(string_base);
         for unit in tables {
             out.strings.extend(unit.strings);
+        }
+        #[cfg(any(test, target_os = "uefi"))]
+        {
+            out.image = Some(crate::native::Image::compile(&out.methods)?);
         }
         Ok(out)
     }

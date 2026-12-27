@@ -1578,6 +1578,7 @@ pub(crate) fn run(
     memory: String,
 ) -> ! {
     println!("Orbita OS: gui starting (orbita-ui design system)");
+    crate::abi::foreign::android::install();
     let _ = quantum_hz;
     let tsc_hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
     println!("Orbita OS: tsc {} MHz", (tsc_hz / 1.0e6) as u64);

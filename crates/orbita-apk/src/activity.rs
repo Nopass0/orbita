@@ -41,6 +41,8 @@ mod layout;
 mod list;
 mod listeners;
 mod meter;
+#[cfg(any(test, target_os = "uefi"))]
+mod native;
 pub(crate) mod network;
 pub use network::Network;
 #[cfg(test)]
@@ -547,6 +549,8 @@ struct State {
 }
 
 struct Budget {
+    #[cfg(target_os = "uefi")]
+    executor: Option<alloc::boxed::Box<dyn crate::native::Executor>>,
     groups: [bool; collections::SLOTS],
     steps: usize,
     text_bytes: usize,
@@ -580,6 +584,8 @@ impl Budget {
     fn new(state: &State) -> Result<Self> {
         Ok(Self {
             groups: state.groups.mark(&state.fields)?,
+            #[cfg(target_os = "uefi")]
+            executor: None,
             steps: STEPS,
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
@@ -1131,13 +1137,36 @@ impl State {
     fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<Option<Value>> {
         let mut stack = vec![first];
         while budget.steps > 0 {
-            budget.steps -= 1;
             let frame = stack.last_mut().ok_or(Bad)?;
             let method = p.methods[frame.method].as_ref().ok_or(Bad)?;
+            #[cfg(target_os = "uefi")]
+            {
+                let image = p.image.as_ref().ok_or(Bad)?;
+                if budget.executor.is_none() {
+                    budget.executor = Some(crate::native::begin(image)?);
+                }
+                frame.service(
+                    image,
+                    budget.executor.as_deref_mut().ok_or(Bad)?,
+                    method.registers,
+                    &mut budget.steps,
+                )?;
+            }
+            #[cfg(not(target_os = "uefi"))]
+            {
+                budget.steps -= 1;
+            }
             let op = *method.ops.get(frame.ip).ok_or(Bad)?;
             frame.ip += 1;
             let previous = frame.result.take();
             match op {
+                // In a kernel build these instructions have no service
+                // points. Reject a bad continuation rather than replay it.
+                #[cfg(target_os = "uefi")]
+                Op::Nop | Op::Move(..) | Op::Const(..) | Op::ToByte(..) | Op::ToFloat(..)
+                | Op::FloatToInt(..) | Op::Neg(..) | Op::Goto(..) | Op::If { .. }
+                | Op::Math { .. } | Op::Literal { .. } => return Err(Bad),
+                #[cfg(not(target_os = "uefi"))]
                 Op::Nop => {}
                 Op::DiscardException(reg) => {
                     if !core::mem::take(&mut frame.caught_exception) {
@@ -1152,8 +1181,10 @@ impl State {
                         return Err(Bad);
                     }
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::Move(a, b) => frame.put(a, frame.get(b)?),
                 Op::Result(a) => frame.put(a, previous.ok_or(Bad)?),
+                #[cfg(not(target_os = "uefi"))]
                 Op::Const(a, n) => frame.put(a, Value::Int(n)),
                 Op::Label(a, s) => frame.put(a, Value::String(s)),
                 Op::Device(a, property) => frame.put(a, Value::Platform(property.read(p.device))),
@@ -1263,6 +1294,7 @@ impl State {
                 Op::PutByte(value, array, index) => {
                     budget.put_byte(frame.get(array)?, frame.get(index)?, frame.get(value)?)?;
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::ToByte(dst, src) => {
                     frame.put(dst, Value::Int(i32::from(frame.get(src)?.int()? as i8)));
                 }
@@ -1277,15 +1309,18 @@ impl State {
                         frame.get(value)?,
                     )?;
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::ToFloat(a, b) => {
                     let n = frame.get(b)?.int()? as f32;
                     frame.put(a, Value::Int(n.to_bits() as i32));
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::FloatToInt(a, b) => {
                     let n = f32::from_bits(frame.get(b)?.int()? as u32);
                     // Both Java and Rust saturate at the integer bounds and map NaN to zero.
                     frame.put(a, Value::Int(n as i32));
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::Neg(a, b) => frame.put(a, Value::Int(frame.get(b)?.int()?.wrapping_neg())),
                 Op::Cast(r, ty) => {
                     let value = frame.get(r)?;
@@ -1346,7 +1381,9 @@ impl State {
                         frame.put(register, self.fields[index])
                     }
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::Goto(to) => frame.ip = usize::from(to),
+                #[cfg(not(target_os = "uefi"))]
                 Op::If {
                     condition,
                     left,
@@ -1371,6 +1408,7 @@ impl State {
                         frame.ip = usize::from(target)
                     }
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::Math {
                     operation,
                     dst,
@@ -1381,6 +1419,7 @@ impl State {
                         arithmetic(operation, frame.get(left)?.int()?, frame.get(right)?.int()?)?;
                     frame.put(dst, Value::Int(value));
                 }
+                #[cfg(not(target_os = "uefi"))]
                 Op::Literal {
                     operation,
                     dst,
@@ -1726,6 +1765,7 @@ impl State {
     }
 }
 
+#[cfg(not(target_os = "uefi"))]
 pub(crate) fn arithmetic(op: u8, x: i32, y: i32) -> Result<i32> {
     Ok(match op {
         0 => x.wrapping_add(y),
