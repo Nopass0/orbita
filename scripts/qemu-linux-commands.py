@@ -37,6 +37,9 @@ CASES.update({
     "wall": ("orb-wall", "", 0, b"32768 wall clock calls verified\n", 0),
     "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
     "spawn": ("orb-spawn", "", 0, b"spawn ENOENT reaped private shared exec verified\n", 0),
+    "process-local": ("orb-proc", "", 0, b"truncate and zero regrowth ok\n"
+                      b"Unix listener accepted child 42\nSIGCHLD and waitpid status 7\n"
+                      b"PI futex ownership transferred\n", 0),
     "timer": ("orb-timer", "", 0, b"timerfd absolute periodic dup epoll poll verified\n", 0),
     "gawk": ("gawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
     "gawkfile": ("gawk", " 'END {print NR}' /etc/os-release", 0, b"3\n", 0),

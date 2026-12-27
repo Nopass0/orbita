@@ -19,6 +19,19 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_process_local_checks_every_result_and_a_zero_exit(self):
+        data = (b"truncate and zero regrowth ok\nUnix listener accepted child 42\n"
+                b"SIGCHLD and waitpid status 7\nPI futex ownership transferred\n")
+        log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
+            "stdout=14", f"stdout={len(data)}")
+        sizes = {"orb-proc": 12345}
+        rows = check(log, [("process-local", data)], sizes)
+        self.assertEqual(rows[0]["status"], 0)
+        for trace, body in ((log.replace("exit=0", "exit=41"), data),
+                            (log, data.replace(b"42", b"24")), (log, data[:-1])):
+            with self.assertRaises(ValueError):
+                check(trace, [("process-local", body)], sizes)
+
     def test_browser_version_requires_real_process_timing_and_one_version_line(self):
         data = b"Chromium 156.0.8078.79 \n"
         log = self.log.partition("native: ORBIMG command pid=9")[0].replace(

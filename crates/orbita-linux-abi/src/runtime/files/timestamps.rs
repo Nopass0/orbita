@@ -115,6 +115,9 @@ impl Machine<'_> {
             return Err(2);
         }
         let key = self.fs.hardlinks.get(&key).cloned().unwrap_or(key);
+        if crate::store::is_proc(&key) {
+            return Err(1);
+        }
         let times = self.fs.times.entry(key).or_default();
         for (i, value) in pair.into_iter().enumerate() {
             if let Some(v) = value {

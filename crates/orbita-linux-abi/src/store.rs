@@ -63,6 +63,12 @@ pub fn parent(p: &str) -> &str {
         .unwrap_or("/")
 }
 
+// Only canonical guest paths reach this check. Do not reserve similarly
+// named package directories such as /process or /proc-tools.
+pub(crate) fn is_proc(key: &str) -> bool {
+    key == "/proc" || key.starts_with("/proc/")
+}
+
 #[derive(Clone, Default)]
 /// Private filesystem for a command tree including its descendants.
 pub struct Store {
@@ -86,6 +92,23 @@ pub struct Store {
     pub times: BTreeMap<String, [[u64; 2]; 3]>,
 }
 impl Store {
+    // procfs is populated by the runtime. Never derive write access to its
+    // entries from a package mode or from the ordinary overlay defaults.
+    pub(crate) fn permissions(&self, key: &str) -> Option<u64> {
+        if !is_proc(key) {
+            return self.modes.get(key).copied();
+        }
+        Some(if self.dirs.contains(key) {
+            0o555
+        } else if self.links.contains_key(key) {
+            0o777
+        } else if key == "/proc/self/auxv" {
+            0o400
+        } else {
+            0o444
+        })
+    }
+
     /// Create the initial directory layout for a process.
     pub fn new() -> Self {
         let mut s = Self::default();
@@ -167,7 +190,11 @@ impl Store {
     // before mapping. A user's chmod, rename or private copy cannot add a
     // program to the command. The interpreter is never a helper.
     pub(crate) fn code_file(&self, key: &str, interpreter: bool) -> Result<Bytes> {
-        let bytes = self.file(key)?;
+        let resolved = self.resolve(key)?;
+        if is_proc(&resolved) {
+            return Err(13);
+        }
+        let bytes = self.resolved_file(&resolved)?;
         if !self.command_images.is_empty()
             && (interpreter != (key == crate::image::command::INTERPRETER)
                 || !self
@@ -264,10 +291,14 @@ impl Store {
     /// Resolve a path and borrow the shared contents of a regular file.
     pub fn file(&self, key: &str) -> Result<Bytes> {
         let key = self.resolve(key)?;
+        self.resolved_file(&key)
+    }
+
+    fn resolved_file(&self, key: &str) -> Result<Bytes> {
         self.files
-            .get(&key)
+            .get(key)
             .cloned()
-            .ok_or(if self.dirs.contains(&key) { 21 } else { 2 })
+            .ok_or(if self.dirs.contains(key) { 21 } else { 2 })
     }
     #[cfg(feature = "tools")]
     /// Import a bounded gzip stream containing a tar filesystem.
@@ -437,7 +468,12 @@ impl Store {
             let target = long_link
                 .take()
                 .unwrap_or(field(&hdr[157..257])?.to_string());
-            if key.starts_with("/.SIGN.") || matches!(key.as_str(), "/.PKGINFO" | "/.INSTALL") {
+            // A package can contain a mount point. Neither its contents
+            // nor an alias at that name may replace the runtime's tree.
+            if is_proc(&key)
+                || key.starts_with("/.SIGN.")
+                || matches!(key.as_str(), "/.PKGINFO" | "/.INSTALL")
+            {
                 continue;
             }
             match kind {
@@ -471,16 +507,43 @@ mod tests {
     use super::*;
 
     fn add(tar: &mut Vec<u8>, name: &str, data: &[u8]) {
+        add_entry(tar, name, data, b'0', "");
+    }
+
+    fn add_entry(tar: &mut Vec<u8>, name: &str, data: &[u8], kind: u8, link: &str) {
         let mut hdr = [0u8; 512];
         hdr[..name.len()].copy_from_slice(name.as_bytes());
         hdr[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
         hdr[148..156].fill(b' ');
-        hdr[156] = b'0';
+        hdr[156] = kind;
+        hdr[157..157 + link.len()].copy_from_slice(link.as_bytes());
         let sum: u64 = hdr.iter().map(|&b| b as u64).sum();
         hdr[148..154].copy_from_slice(format!("{sum:06o}").as_bytes());
         tar.extend(hdr);
         tar.extend(data);
         tar.resize(tar.len().next_multiple_of(512), 0);
+    }
+
+    #[test]
+    fn archives_cannot_supply_process_files_or_redirect_the_proc_tree() {
+        let mut tar = Vec::new();
+        add_entry(&mut tar, "./proc/", b"", b'5', "");
+        add_entry(&mut tar, "proc", b"", b'2', "/tmp");
+        add_entry(&mut tar, "proc/self/exe", b"", b'1', "bin/other");
+        add(&mut tar, "proc//self/./uid_map", b"untrusted");
+        add(&mut tar, "proc/self/cmdline", b"other");
+        add(&mut tar, "process/data", b"ok");
+        add_entry(&mut tar, "tmp/self", b"", b'2', "/proc/self");
+        let mut fs = Store::new();
+        fs.insert("/proc/self/cmdline", b"original".to_vec());
+        fs.tar(&tar[..]).unwrap();
+        assert!(fs.dirs.contains("/proc/self/fd"));
+        assert!(!fs.links.contains_key("/proc"));
+        assert!(!fs.links.contains_key("/proc/self/exe"));
+        assert_eq!(fs.file("/proc/self/uid_map"), Err(2));
+        assert_eq!(fs.file("/tmp/self/cmdline").unwrap().as_slice(), b"original");
+        assert_eq!(fs.code_file("/tmp/self/cmdline", false), Err(13));
+        assert_eq!(fs.file("/process/data").unwrap().as_slice(), b"ok");
     }
 
     #[cfg(not(feature = "tools"))]

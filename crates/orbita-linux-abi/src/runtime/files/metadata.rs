@@ -64,7 +64,7 @@ impl Machine<'_> {
             if name.is_empty() {
                 return Err(2);
             }
-            self.stat_record(&self.key(CWD, &name)?, true)?;
+            self.stat_record(CWD, &name, true)?;
         } else {
             self.fd(file as i32)?;
         }
@@ -96,12 +96,12 @@ impl Machine<'_> {
         if name.is_empty() && flags & EMPTY == 0 {
             return Err(2);
         }
-        let key = if name.is_empty() && fd == CWD {
+        let name = if name.is_empty() && fd == CWD {
             self.cwd.clone()
         } else {
-            self.key(fd, &name)?
+            name
         };
-        let stat = self.stat_record(&key, flags & NOFOLLOW == 0)?;
+        let stat = self.stat_record(fd, &name, flags & NOFOLLOW == 0)?;
         self.vm.write(dst, &expanded(&stat))?;
         Ok(0)
     }
@@ -146,7 +146,7 @@ mod tests {
         m.vm.write(at, b"/b\0").unwrap();
         let call = [u64::MAX, at, NO_AUTOMOUNT as u64, 0xfff, dst, 0];
         assert_eq!(m.files(332, call), Ok(0));
-        m.stat("/data/a", at + 1024, true).unwrap();
+        m.stat(CWD, "/data/a", at + 1024, true).unwrap();
         let bytes = m.vm.read(dst, 256).unwrap();
         assert_eq!(m.vm.word(dst + 32), m.vm.word(at + 1032));
         assert_eq!(m.vm.word(dst + 40), Ok(513));

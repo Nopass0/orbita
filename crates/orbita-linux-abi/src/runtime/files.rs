@@ -27,6 +27,9 @@ pub(super) struct Descriptor {
     pub(super) channel: Option<super::console::Channel>,
     #[cfg(not(feature = "tools"))]
     pub(super) input: Option<alloc::sync::Arc<Vec<u8>>>,
+    // /proc/self is switched on a context change. An inherited descriptor
+    // retains the bytes of the image that opened it, including across exec.
+    proc_data: Option<Bytes>,
     offset: Rc<Cell<usize>>,
     directory: Option<directory::Cursor>,
     audio: Option<Rc<RefCell<audio::Output>>>,
@@ -44,6 +47,7 @@ impl Descriptor {
             channel: None,
             #[cfg(not(feature = "tools"))]
             input: None,
+            proc_data: None,
             offset: Rc::new(Cell::new(offset)),
             flags: Rc::new(Cell::new(flags & !CLOEXEC)),
             cloexec: flags & CLOEXEC != 0,
@@ -236,9 +240,13 @@ impl Machine<'_> {
     /// Validate the access mode before flushing or replacing a fixed mapping.
     /// Seeking and file metadata can also refer to write-only descriptors.
     pub(super) fn mapping_data(&self, fd: i32) -> Result<Bytes> {
-        let flags = self.fd(fd)?.status();
+        let desc = self.fd(fd)?;
+        let flags = desc.status();
         if flags & 0x20_0000 != 0 {
             return Err(9);
+        }
+        if desc.proc_data.is_some() {
+            return Err(19); // ENODEV: no shared inode or mmap for procfs.
         }
         if !matches!(flags & 3, 0 | 2) {
             return Err(13);
@@ -247,10 +255,14 @@ impl Machine<'_> {
     }
 
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
-        if self.fd(fd)?.audio.is_some() {
+        let desc = self.fd(fd)?;
+        if desc.audio.is_some() {
             return Err(9);
         }
-        let key = self.fd(fd)?.current_path();
+        if let Some(data) = &desc.proc_data {
+            return Ok(data.clone());
+        }
+        let key = desc.current_path();
         if let Some(data) = self.fs.files.get(key.as_ref()) {
             return Ok(data.clone());
         }
@@ -273,8 +285,7 @@ impl Machine<'_> {
         }
         if self
             .fs
-            .modes
-            .get(key)
+            .permissions(key)
             .is_some_and(|mode| (mode >> 6) & requested != requested)
         {
             return Err(13);
@@ -322,6 +333,10 @@ impl Machine<'_> {
             }
             self.fs.insert(&key, Vec::new());
             self.changed(&key, true);
+        } else if store::is_proc(&key) && flags & (3 | 512) != 0 {
+            // An O_PATH combination must not bypass the access check and
+            // install a writable descriptor or truncate a generated file.
+            return Err(13);
         } else if flags & 0x20_0000 == 0 {
             self.check_owner(
                 &key,
@@ -342,6 +357,9 @@ impl Machine<'_> {
             0
         };
         let mut desc = Descriptor::new(key, offset, flags);
+        if store::is_proc(&desc.path) {
+            desc.proc_data = self.fs.files.get(&desc.path).cloned();
+        }
         desc.lock = Some(self.locks.open(&desc.path));
         if directory {
             desc.directory = Some(directory::Cursor::default());
@@ -381,7 +399,7 @@ impl Machine<'_> {
             return Ok(0);
         }
         let f = self.fd(n)?;
-        if f.status() & 3 == 1 {
+        if f.status() & 3 == 1 || f.status() & 0x20_0000 != 0 {
             return Err(9);
         }
         let start = pos.unwrap_or(f.offset.get());
@@ -520,20 +538,28 @@ impl Machine<'_> {
         }
         Ok(sum)
     }
-    fn stat(&mut self, key: &str, addr: u64, follow: bool) -> Result<u64> {
-        let bytes = self.stat_record(key, follow)?;
+    fn stat(&mut self, dir: i32, path: &str, addr: u64, follow: bool) -> Result<u64> {
+        let bytes = self.stat_record(dir, path, follow)?;
         self.vm.write(addr, &bytes)?;
         Ok(0)
     }
 
-    fn stat_record(&mut self, key: &str, follow: bool) -> Result<[u8; 144]> {
+    fn stat_record(&mut self, dir: i32, path: &str, follow: bool) -> Result<[u8; 144]> {
+        let key = self.key(dir, path)?;
         let name = if follow {
-            self.fs.resolve(key)?
+            self.fs.resolve(&key)?
         } else {
-            let raw = self.unfollowed(key)?;
+            let raw = self.unfollowed(&key)?;
             self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
         };
-        let (mode, size) = if name == audio::PATH {
+        let pinned = if path.is_empty() {
+            self.fd(dir)?.proc_data.as_ref()
+        } else {
+            None
+        };
+        let (mode, size) = if let Some(data) = pinned {
+            (0o100444, data.len())
+        } else if name == audio::PATH {
             self.audio_permission()?;
             (0o20200, 0)
         } else if name == "anon_inode:[socket]" || self.domain.contains(&name) {
@@ -568,9 +594,8 @@ impl Machine<'_> {
         };
         let mode = self
             .fs
-            .modes
-            .get(&name)
-            .map_or(mode, |bits| mode & !0o777 | *bits);
+            .permissions(&name)
+            .map_or(mode, |bits| mode & !0o777 | bits);
         let mut b = [0; 144];
         let inode = self.locks.inode(&name);
         for (off, value) in [
@@ -633,14 +658,8 @@ impl Machine<'_> {
                     Err(9)
                 }
             }
-            4 | 6 => {
-                let key = self.key(CWD, &self.vm.string(a)?)?;
-                self.stat(&key, b, n == 4)
-            }
-            5 => {
-                let key = self.fd(fd)?.current_path().into_owned();
-                self.stat(&key, b, true)
-            }
+            4 | 6 => self.stat(CWD, &self.vm.string(a)?, b, n == 4),
+            5 => self.stat(fd, "", b, true),
             8 => {
                 if self.fd(fd)?.console() || self.events.is_pipe(fd) {
                     return Err(29);
@@ -952,6 +971,9 @@ impl Machine<'_> {
                 {
                     return Err(2);
                 }
+                if store::is_proc(&key) {
+                    return Err(1);
+                }
                 self.changes.attributes(&key, self.fs.dirs.contains(&key));
                 self.fs.modes.insert(key, mode & 0o777);
                 Ok(0)
@@ -999,10 +1021,7 @@ impl Machine<'_> {
             217 => self.dirents(fd, b, c),
             221 => self.advise(fd, c, d as u32),
             257 => self.open(fd, b, c, d),
-            262 => {
-                let key = self.key(fd, &self.vm.string(b)?)?;
-                self.stat(&key, c, d & 256 == 0)
-            }
+            262 => self.stat(fd, &self.vm.string(b)?, c, d & 256 == 0),
             _ => Err(38),
         }
     }
@@ -1012,6 +1031,64 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn procfs_rejects_creation_through_aliases_and_directory_descriptors() {
+        let mut fs = Store::new();
+        fs.links.insert("/tmp/me".into(), "/proc/self".into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/tmp/me\0").unwrap();
+        let dir = m.files(2, [p, 65536, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(21, [p, 5, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(21, [p, 2, 0, 0, 0, 0]), Err(13));
+        assert_eq!(m.files(91, [dir, 0o777, 0, 0, 0, 0]), Err(1));
+        for file in ["uid_map", "gid_map", "setgroups", "fd/9"] {
+            m.vm.write(p + 64, format!("{file}\0").as_bytes()).unwrap();
+            let open = |flags| [dir, p + 64, flags, 0o600, 0, 0];
+            assert_eq!(m.files(257, open(1)), Err(2));
+            assert_eq!(m.files(257, open(65)), Err(13));
+            assert_eq!(m.files(258, [dir, p + 64, 0o755, 0, 0, 0]), Err(13));
+            assert_eq!(m.files(266, [p, dir, p + 64, 0, 0, 0]), Err(13));
+            assert_eq!(m.files(257, open(0)), Err(2));
+        }
+        let socket = m.network(41, [1, 1, 0, 0, 0, 0]).unwrap();
+        let address = b"\x01\0/tmp/me/uid_map\0";
+        m.vm.write(p, address).unwrap();
+        assert_eq!(m.network(49, [socket, p, address.len() as u64, 0, 0, 0]), Err(13));
+        assert!(!m.domain.contains("/proc/self/uid_map"));
+        m.vm.write(p, b"/process\0").unwrap();
+        assert!(m.files(2, [p, 65, 0o600, 0, 0, 0]).is_ok());
+    }
+
+    #[test]
+    fn procfs_metadata_and_contents_stay_read_only_across_file_operations() {
+        let mut fs = Store::new();
+        fs.insert("/proc/self/auxv", b"aux".to_vec());
+        fs.links.insert("/tmp/aux".into(), "/proc/self/auxv".into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/tmp/aux\0").unwrap();
+        for flags in [1, 2, 512, 514, 0x20_0002, 0x20_0201] {
+            assert_eq!(m.files(2, [p, flags, 0, 0, 0, 0]), Err(13));
+        }
+        assert_eq!(m.files(90, [p, 0o777, 0, 0, 0, 0]), Err(1));
+        assert_eq!(m.files(76, [p, 0, 0, 0, 0, 0]), Err(13));
+        assert_eq!(m.files(132, [p, 0, 0, 0, 0, 0]), Err(1));
+        let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(1, [fd, p, 1, 0, 0, 0]), Err(9));
+        assert_eq!(m.files(77, [fd, 0, 0, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(280, [fd, 0, 0, 0, 0, 0]), Err(1));
+        assert_eq!(m.mmap([0, 4096, 1, 1, fd, 0]), Err(19));
+        assert_eq!(m.files(5, [fd, p + 64, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.word(p + 88).unwrap() & 0o777, 0o400);
+        assert_eq!(m.files(0, [fd, p + 64, 32, 0, 0, 0]), Ok(3));
+        assert_eq!(m.vm.read(p + 64, 3).unwrap(), b"aux");
+        m.vm.write(p, b"/proc/self/auxv\0").unwrap();
+        assert_eq!(m.files(87, [p, 0, 0, 0, 0, 0]), Err(13));
+        assert!(!m.fs.times.contains_key("/proc/self/auxv"));
+        assert_eq!(m.fs.file("/proc/self/auxv").unwrap().as_slice(), b"aux");
+    }
 
     #[test]
     fn short_writes_check_the_whole_buffer_before_changing_file_or_offset() {

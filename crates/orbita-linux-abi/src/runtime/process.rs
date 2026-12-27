@@ -903,6 +903,58 @@ mod tests {
     }
 
     #[test]
+    fn inherited_proc_descriptors_keep_the_opening_image_after_child_exec() {
+        let mut tree = Store::new();
+        tree.insert("/bin/parent", sample());
+        tree.insert("/bin/child", sample());
+        tree.links.insert("/tmp/me".into(), "/proc/self".into());
+        let mut m = Machine::new(&mut tree, false);
+        let mut regs = m.load(&["/bin/parent".into()], &[]).unwrap();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/tmp/me/cmdline\0").unwrap();
+        m.vm.write(p + 32, b"/proc/self/auxv\0").unwrap();
+        let cmd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        let dup = m.files(32, [cmd, 0, 0, 0, 0, 0]).unwrap();
+        let aux = m.files(2, [p + 32, 0, 0, 0, 0, 0]).unwrap();
+        let original = m.fs.file("/proc/self/auxv").unwrap();
+        m.vm.write(p + 64, b"/bin/child\0").unwrap();
+        m.vm.write(p + 96, b"child\0").unwrap();
+        m.vm.put(p + 128, p + 96).unwrap();
+        let pid = m.fork_process(&regs, [17, 0, 0, 0, 0, 0]).unwrap();
+        regs.rax = pid;
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.family.pid(), pid);
+        m.execve(&mut regs, p + 64, p + 128, 0).unwrap();
+
+        let q = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(q, b"/tmp/me/cmdline\0").unwrap();
+        let fresh = m.files(2, [q, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(0, [fresh, q, 32, 0, 0, 0]), Ok(6));
+        assert_eq!(m.vm.read(q, 6).unwrap(), b"child\0");
+        assert_eq!(m.files(0, [dup, q, 5, 0, 0, 0]), Ok(5));
+        assert_eq!(m.vm.read(q, 5).unwrap(), b"/bin/");
+        assert!(Rc::ptr_eq(&original, &m.file_data(aux as i32).unwrap()));
+        assert!(!Rc::ptr_eq(&original, &m.fs.file("/proc/self/auxv").unwrap()));
+        m.vm.write(q, b"\0").unwrap();
+        m.files(5, [cmd, q + 128, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.vm.word(q + 128 + 48), Ok(12));
+        m.files(262, [cmd, q, q + 128, 0x1000, 0, 0]).unwrap();
+        assert_eq!(m.vm.word(q + 128 + 48), Ok(12));
+        m.files(332, [cmd, q, 0x1000, 0x7ff, q + 128, 0]).unwrap();
+        assert_eq!(m.vm.word(q + 128 + 40), Ok(12));
+        m.vm.write(q, format!("/proc/self/fd/{cmd}\0").as_bytes()).unwrap();
+        assert_eq!(m.files(89, [q, q + 128, 64, 0, 0, 0]), Ok(18));
+        assert_eq!(m.vm.read(q + 128, 18).unwrap(), b"/proc/self/cmdline");
+        assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), "/bin/child");
+
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(m.family.pid(), 1);
+        assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), "/bin/parent");
+        assert_eq!(m.files(0, [cmd, p, 32, 0, 0, 0]), Ok(7));
+        assert_eq!(m.vm.read(p, 7).unwrap(), b"parent\0");
+    }
+
+    #[test]
     fn child_can_exec_before_parent_resumes_and_cloexec_is_per_descriptor() {
         let mut s = Store::new();
         s.insert("/bin/tool", sample());

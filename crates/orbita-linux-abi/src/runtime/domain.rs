@@ -59,6 +59,9 @@ impl Address {
                 return Err(2);
             }
             let path = store::path(&parent, path.rsplit('/').next().ok_or(22)?)?;
+            if store::is_proc(&path) {
+                return Err(13);
+            }
             if fs.links.contains_key(&path)
                 || fs.files.contains_key(&path)
                 || fs.dirs.contains(&path)

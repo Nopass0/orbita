@@ -1,4 +1,4 @@
-/* Run inside a private, offline Orbita ELF context with the guest compiler. */
+/* Run as an offline, private Orbita command or in the compiler fixture. */
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
@@ -20,6 +20,20 @@ static const char *alias = "/tmp/orbita.link";
 /* musl's installed headers include the syscall numbers, not linux/futex.h. */
 enum { LOCK_PI = 6, UNLOCK_PI = 7, TRYLOCK_PI = 8, PRIVATE = 128 };
 static volatile unsigned pi;
+
+static int check_proc(void) {
+    char first, exe[128];
+    int fd = open("/proc/self/cmdline", O_RDONLY);
+    if (fd < 0 || read(fd, &first, 1) != 1 || close(fd)) return 41;
+    if (readlink("/proc/self/exe", exe, sizeof exe) <= 0) return 42;
+    if (open("/proc/self/cmdline", O_WRONLY) != -1 || errno != EACCES) return 43;
+    int dir = open("/proc/self", O_RDONLY | O_DIRECTORY);
+    if (dir < 0) return 44;
+    if (openat(dir, "orbita-probe", O_CREAT | O_WRONLY, 0600) != -1 ||
+        errno != EACCES) return 45;
+    if (openat(dir, "orbita-probe", O_RDONLY) != -1 || errno != ENOENT) return 46;
+    return close(dir) ? 47 : 0;
+}
 
 static int futex(int op) {
     return syscall(SYS_futex, &pi, op | PRIVATE, 0, NULL, NULL, 0);
@@ -71,6 +85,8 @@ static int client(int server) {
 }
 
 int main(void) {
+    int proc = check_proc();
+    if (proc) return proc;
     int file = open("/tmp/data", O_CREAT | O_RDWR, 0600);
     if (file < 0 || write(file, "abc", 3) != 3) return 1;
     if (ftruncate(file, 1) || truncate("/tmp/data", 3)) return 2;
