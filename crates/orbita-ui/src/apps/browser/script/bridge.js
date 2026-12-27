@@ -97,16 +97,23 @@ function appendInitial(rows) {
 function finishInitial(url,view,rects) {
     dirty=false;
     address(url);
+    documentTimeline.begin();
     resize(view,rects);
 }
 function ready() {
     activeScript=runningScript=null;
+    documentTimeline.stamp("domInteractive");
     doc.readyState="interactive";
     doc.dispatchEvent(new Event("readystatechange"));
+    documentTimeline.stamp("domContentLoadedEventStart");
     doc.dispatchEvent(new Event("DOMContentLoaded",{bubbles:true}));
+    documentTimeline.stamp("domContentLoadedEventEnd");
+    documentTimeline.stamp("domComplete");
     doc.readyState="complete";
     doc.dispatchEvent(new Event("readystatechange"));
+    documentTimeline.stamp("loadEventStart");
     win.dispatchEvent(new Event("load"));
+    documentTimeline.stamp("loadEventEnd");
 }
 function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
     if(type==="navigation") {

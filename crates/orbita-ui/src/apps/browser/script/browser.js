@@ -524,7 +524,7 @@ Object.assign(win, {
     setInterval:(fn,ms,...args)=>schedule(fn,ms,true,false,args),
     requestAnimationFrame:fn=>schedule(fn,16,false,true,[]),
     clearTimeout:cancel,clearInterval:cancel,cancelAnimationFrame:cancel,
-    queueMicrotask:enqueueMicrotask, performance:{now:()=>now}, devicePixelRatio:1,
+    queueMicrotask:enqueueMicrotask, devicePixelRatio:1,
     URL, AbortController, AbortSignal, DOMException,
     fetch, Headers, Request, Response, XMLHttpRequest, URLSearchParams, FormData, matchMedia,
     alert(message=""){recordConsole(7,[String(message)]);},

@@ -4,6 +4,7 @@ use orbita_js::{Mode, Realm};
 
 mod large;
 mod messages;
+mod performance;
 mod warehouse;
 
 #[test]
