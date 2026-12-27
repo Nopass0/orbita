@@ -101,17 +101,11 @@ impl Client {
                         let mode = if self.client_frame { 1 } else { 2 };
                         event(&mut self.output, decoration, 0, &[Word(mode)])?;
                     }
+                    let [w, h] = s.placement.initial(self.client_frame);
                     if self.client_frame {
-                        // Match the compact window on first render. A later
-                        // desktop configure supplies the true client extent.
-                        event(
-                            &mut self.output,
-                            top,
-                            0,
-                            &[Word(720), Word(500), Word(4), Word(4)],
-                        )?;
+                        event(&mut self.output, top, 0, &[Word(w), Word(h), Word(4), Word(4)])?;
                     } else {
-                        event(&mut self.output, top, 0, &[Word(960), Word(600), Word(0)])?;
+                        event(&mut self.output, top, 0, &[Word(w), Word(h), Word(0)])?;
                     }
                     event(&mut self.output, shell, 0, &[Word(serial)])?;
                 }

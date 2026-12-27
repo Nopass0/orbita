@@ -350,3 +350,31 @@ fn only_a_persistent_unmap_of_the_last_presented_window_ends_the_view() {
     assert!(!visible.last_window_closed(display, later(11_999)));
     assert!(visible.last_window_closed(display, later(12_000)));
 }
+
+#[test]
+fn first_configure_uses_only_committed_hints_and_clamps_to_the_display() {
+    let mut p = geometry::Placement::default();
+    p.limit([820, 400], true);
+    p.limit([0, 488], false);
+    assert_eq!(p.initial(true), [720, 504]);
+    p.apply().unwrap();
+    assert_eq!(p.initial(true), [820, 488]);
+    assert_eq!(p.initial(false), [960, 488]);
+    p.limit([2048, 1440], true);
+    p.limit([0, 0], false);
+    p.apply().unwrap();
+    assert_eq!(p.initial(true), [1920, 1080]);
+}
+
+#[test]
+fn client_acknowledgement_is_not_followed_by_an_identical_resize() {
+    let mut fs = Store::new();
+    let (mut m, stream, owner) = native(&mut fs);
+    let initial = Size { width: 720, height: 504, maximized: false };
+    let display = m.display.as_mut().unwrap();
+    display.update(&owner, Some(initial)).unwrap().unwrap();
+    assert!(output(&mut m, &stream).is_empty());
+    let display = m.display.as_mut().unwrap();
+    display.update(&owner, Some(Size { maximized: true, ..initial })).unwrap().unwrap();
+    assert!(resize_reply(&mut m, &stream, &[720, 504, 8, 1, 4]) > 1);
+}
