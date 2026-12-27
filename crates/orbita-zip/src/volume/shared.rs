@@ -1,10 +1,12 @@
-//! ORBVOL02 partitions a FAT image at optional byte boundaries supplied
+//! ORBVOL02/03 partition a FAT image at optional byte boundaries supplied
 //! by the builder. Identical immutable slices store just one zlib stream.
 //! Index references are physical offsets, never recursive logical links.
-use super::{BLOCK, SECTOR, valid, word};
+use super::{BLOCK, SECTOR, branch, valid, word};
 use alloc::{collections::BTreeMap, vec, vec::Vec};
 
 pub(super) const MAGIC: &[u8; 8] = b"ORBVOL02";
+pub(super) const FILTERED: &[u8; 8] = b"ORBVOL03";
+const BRANCH: usize = 1 << 31;
 const HEADER: usize = 20;
 const ENTRY: usize = 12;
 const MAX_ENTRIES: usize = 8192;
@@ -14,6 +16,23 @@ const CACHE: usize = 6;
 
 fn record(data: &mut [u8], at: usize, n: usize) {
     data[at..at + 4].copy_from_slice(&(n as u32).to_le_bytes());
+}
+
+// Only incur extra work on read when the smaller deflate stream saves
+// at least one sector and 1% of its original compressed length.
+fn compress(bytes: &[u8]) -> (Vec<u8>, usize) {
+    use miniz_oxide::deflate::compress_to_vec_zlib;
+    let plain = compress_to_vec_zlib(bytes, 8);
+    if plain.len() > SECTOR {
+        let mut candidate = bytes.to_vec();
+        if branch::convert(&mut candidate, true) >= 32 {
+            let alternative = compress_to_vec_zlib(&candidate, 8);
+            if alternative.len() + SECTOR.max(plain.len().div_ceil(100)) <= plain.len() {
+                return (alternative, BRANCH);
+            }
+        }
+    }
+    (plain, 0)
 }
 
 /// Pack a read-only sector image using sorted interior boundaries. The
@@ -63,8 +82,12 @@ pub fn pack_shared(image: &[u8], boundaries: &[usize]) -> Option<Vec<u8>> {
         let bytes = &image[range[0]..range[1]];
         let (offset, size) = *entries.entry(bytes).or_insert_with(|| {
             let at = out.len();
-            out.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(bytes, 8));
-            (at, out.len() - at)
+            let (encoded, flag) = compress(bytes);
+            if flag != 0 {
+                out[..8].copy_from_slice(FILTERED);
+            }
+            out.extend_from_slice(&encoded);
+            (at, encoded.len() | flag)
         });
         let at = HEADER + i * ENTRY;
         record(&mut out, at, range[0]);
@@ -82,6 +105,7 @@ struct Entry {
     end: usize,
     offset: usize,
     size: usize,
+    branch: bool,
 }
 
 pub(super) struct View<'a> {
@@ -111,7 +135,9 @@ impl<'a> View<'a> {
             let at = HEADER + ENTRY * i;
             let start = word(encoded, at)?;
             let offset = word(encoded, at + 4)?;
-            let size = word(encoded, at + 8)?;
+            let record = word(encoded, at + 8)?;
+            let branch = record & BRANCH != 0;
+            let size = record & !BRANCH;
             let last = i + 1 == count;
             let end = if last {
                 bytes
@@ -128,8 +154,8 @@ impl<'a> View<'a> {
             }
             if offset == next {
                 next = offset.checked_add(size).filter(|n| *n <= encoded.len())?;
-                unique.insert(offset, (size, length));
-            } else if unique.get(&offset) != Some(&(size, length)) {
+                unique.insert(offset, (record, length));
+            } else if unique.get(&offset) != Some(&(record, length)) {
                 // Disallow references to the index, partial streams, forward
                 // references and aliases with a different decoded size.
                 return None;
@@ -139,7 +165,12 @@ impl<'a> View<'a> {
                 end,
                 offset,
                 size,
+                branch,
             });
+        }
+        let filtered = index.iter().any(|e| e.branch);
+        if filtered != encoded.starts_with(FILTERED) {
+            return None;
         }
         (next == encoded.len()).then(|| Self {
             encoded,
@@ -163,9 +194,13 @@ impl<'a> View<'a> {
         } else {
             let len = entry.end - entry.start;
             let input = self.encoded.get(entry.offset..entry.offset + entry.size)?;
-            let block = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(input, len).ok()?;
+            let mut block =
+                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(input, len).ok()?;
             if block.len() != len {
                 return None;
+            }
+            if entry.branch {
+                branch::convert(&mut block, false);
             }
             // Evict only after validating the new payload. Keep block zero
             // available for the FAT regardless of which LBA was read first.
@@ -262,6 +297,46 @@ mod tests {
         assert!(disk.sector(n as u32).is_none());
         assert!(disk.sector(u32::MAX).is_none());
         assert_eq!(disk.sector(0).unwrap().as_slice(), &data[..SECTOR]);
+    }
+
+    #[test]
+    fn only_a_smaller_stream_uses_the_filter_and_every_alias_has_the_same_decoder() {
+        let mut data = vec![3; 733];
+        let mut code = Vec::new();
+        for n in 1..=8000i32 {
+            code.push(0xe8);
+            code.extend_from_slice(&(19007 - 5 * n).to_le_bytes());
+        }
+        let cuts = [
+            data.len(),
+            data.len() + code.len(),
+            data.len() + code.len() * 2,
+        ];
+        data.extend_from_slice(&code);
+        data.extend_from_slice(&code);
+        data.resize((data.len() + 1).next_multiple_of(SECTOR), 5);
+        let blob = pack_shared(&data, &cuts).unwrap();
+        assert!(blob.starts_with(FILTERED));
+        assert!(blob.len() < 1024);
+        let mut disk = Volume::open(&blob).unwrap();
+        let index = &disk.shared.as_ref().unwrap().index;
+        assert!(!index[0].branch && index[1].branch && index[2].branch && !index[3].branch);
+        assert_eq!(index[1].offset, index[2].offset);
+        for (i, chunk) in data.as_chunks::<SECTOR>().0.iter().enumerate().rev() {
+            assert_eq!(disk.sector(i as u32).unwrap().as_slice(), chunk);
+        }
+        let mut bad = blob.clone();
+        bad[..8].copy_from_slice(MAGIC);
+        assert!(Volume::open(&bad).is_none());
+        let mut bad = blob;
+        bad[HEADER + 2 * ENTRY + 11] ^= 0x80;
+        reseal(&mut bad);
+        assert!(Volume::open(&bad).is_none());
+        let mut legacy = pack_shared(&[0; 1024], &[512]).unwrap();
+        assert!(legacy.starts_with(MAGIC));
+        assert!(Volume::open(&legacy).is_some());
+        legacy[..8].copy_from_slice(FILTERED);
+        assert!(Volume::open(&legacy).is_none());
     }
 
     #[test]

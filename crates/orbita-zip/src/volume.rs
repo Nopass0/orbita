@@ -3,6 +3,7 @@
 //! untrusted ZIP archive or as an installation package. LBAs always refer
 //! to the original, uncompressed 512-byte sectors.
 use alloc::{boxed::Box, vec, vec::Vec};
+mod branch;
 mod shared;
 pub use shared::pack_shared;
 
@@ -58,7 +59,7 @@ impl<'a> Volume<'a> {
     /// Validate the complete, monotonic index without allocating data pages.
     /// Each payload has a zlib integrity check on its first read.
     pub fn open(encoded: &'a [u8]) -> Option<Self> {
-        if encoded.starts_with(shared::MAGIC) {
+        if encoded.starts_with(shared::MAGIC) || encoded.starts_with(shared::FILTERED) {
             return Some(Self {
                 encoded, bytes: word(encoded, 12)?, first: Vec::new(), recent: None,
                 shared: Some(Box::new(shared::View::open(encoded)?)),
