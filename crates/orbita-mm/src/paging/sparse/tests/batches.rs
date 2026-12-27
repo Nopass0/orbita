@@ -138,3 +138,42 @@ fn every_offset_preserves_leaf_order_and_bounded_work() {
         }
     }
 }
+
+#[test]
+fn direct_checks_validate_all_levels_and_dont_retain_parent_tables() {
+    let mut ram = Ram(vec![[0; ENTRIES]; 8]);
+    let at = BASE + 5 * LIMIT + 7 * PAGE;
+    commit(&mut ram, 0, at, PAGE * 2, 3, &frames(5)).unwrap();
+    let (parents, depth) = path(&ram, 0, at).unwrap();
+    assert_eq!(depth, 3);
+    for (level, shift) in LEVELS.into_iter().enumerate() {
+        let index = index(at, shift);
+        let frame = parents[level];
+        let saved = ram.frame(frame).unwrap()[index];
+        let checked = |mem: &Ram, valid| {
+            assert_eq!(readable(mem, 0, at + 22, 8), valid);
+            assert_eq!(writable(mem, 0, at + PAGE - 1, 2), valid);
+            let backing: &dyn FrameMemory = mem;
+            assert_eq!(readable(backing, 0, at + PAGE - 1, 2), valid);
+            assert_eq!(writable(backing, 0, at + 22, 8), valid);
+        };
+        for broken in [
+            0,
+            TABLE,
+            saved | HUGE,
+            saved & !PRIVATE,
+            saved & !PRESENT,
+            saved & !WRITABLE,
+            saved & !USER,
+            TABLE | 19 * PAGE,
+        ] {
+            checked(&ram, true);
+            ram.frame_mut(frame).unwrap()[index] = broken;
+            checked(&ram, false);
+            ram.frame_mut(frame).unwrap()[index] = saved;
+        }
+        // Hardware may set the accessed bit between two checks.
+        ram.frame_mut(frame).unwrap()[index] |= 1 << 5;
+        checked(&ram, true);
+    }
+}

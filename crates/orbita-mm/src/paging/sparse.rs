@@ -147,13 +147,28 @@ pub fn commit(
     Some(())
 }
 
-fn leaf(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<(u64, u64)> {
-    let (frames, depth) = path(mem, root, at)?;
-    if depth != 3 {
-        return None;
+// A committed page needs the leaf table only. Keep the parent chain and
+// partial-depth result in path() for allocation, unmapping and reclamation.
+// The user-copy path is generic so a direct physical memory implementation
+// can inline the three checked loads. No pointer survives a mapping change.
+#[inline]
+fn committed_table<M: FrameMemory + ?Sized>(mem: &M, root: u64, at: u64) -> Option<u64> {
+    let mut frame = root;
+    for shift in LEVELS {
+        let entry = mem.frame(frame)?[index(at, shift)];
+        if !table(entry) {
+            return None;
+        }
+        frame = entry & ADDR_MASK;
     }
-    let value = mem.frame(frames[3])?[index(at, 12)];
-    runs::valid(value).then_some((frames[3], value))
+    Some(frame)
+}
+
+#[inline]
+fn leaf<M: FrameMemory + ?Sized>(mem: &M, root: u64, at: u64) -> Option<(u64, u64)> {
+    let pt = committed_table(mem, root, at)?;
+    let value = mem.frame(pt)?[index(at, 12)];
+    runs::valid(value).then_some((pt, value))
 }
 
 /// Is this byte in a committed, user-accessible leaf?
@@ -170,18 +185,18 @@ pub fn executable(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
 
 /// Check every leaf before copying a user buffer into supervisor memory.
 /// The caller keeps this root stopped throughout validation and copying.
-pub fn readable(mem: &dyn FrameMemory, root: u64, at: u64, len: u64) -> bool {
+pub fn readable<M: FrameMemory + ?Sized>(mem: &M, root: u64, at: u64, len: u64) -> bool {
     accessible_range(mem, root, at, len, USER)
 }
 
 /// Validate an exact output buffer in the current sparse area. Both
 /// endpoints may be unaligned, including a scalar spanning adjacent pages.
 /// The caller must prevent mapping changes until the copy completes.
-pub fn writable(mem: &dyn FrameMemory, root: u64, at: u64, len: u64) -> bool {
+pub fn writable<M: FrameMemory + ?Sized>(mem: &M, root: u64, at: u64, len: u64) -> bool {
     accessible_range(mem, root, at, len, USER | WRITABLE)
 }
 
-fn accessible_range(mem: &dyn FrameMemory, root: u64, at: u64, len: u64, mask: u64) -> bool {
+fn accessible_range<M: FrameMemory + ?Sized>(mem: &M, root: u64, at: u64, len: u64, mask: u64) -> bool {
     if len == 0 || len > LIMIT || at < BASE {
         return false;
     }
