@@ -891,7 +891,7 @@ impl Session {
                 Ok(Poll::Pending)
             }
             State::Module(realm, name) => {
-                if self.import_count >= MAX_IMPORTS {
+                if self.import_count >= r.import_limit() {
                     // Resume with a refused import. Existing handlers may
                     // catch it and continue to operate the rest of the page.
                     self.work = Some(realm.resume(self.offset.saturating_add(self.now)));

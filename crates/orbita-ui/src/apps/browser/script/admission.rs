@@ -45,8 +45,11 @@ impl Page<'_> {
                 } else {
                     n.text.len()
                 };
+                // Each additional parser request replaces one potential
+                // import. Its execution slot belongs only to that element.
+                let ticket = external && !module && r.classic_ticket(n.key);
                 let dedicated = !module && slots != 0;
-                if !dedicated && count >= MAX_SCRIPTS {
+                if !ticket && !dedicated && count >= MAX_SCRIPTS {
                     #[cfg(feature = "web-timing")]
                     {
                         batch.cost.errors.tag_limit += 1;
@@ -67,10 +70,12 @@ impl Page<'_> {
                     errors += 1;
                     continue;
                 }
-                if dedicated {
-                    slots -= 1;
-                } else {
-                    count += 1;
+                if !ticket {
+                    if dedicated {
+                        slots -= 1;
+                    } else {
+                        count += 1;
+                    }
                 }
                 plan.push((index, module));
             }
@@ -122,9 +127,13 @@ mod tests {
                 r.scripts.insert(node.key, (src.into(), code));
             }
         }
+        queue(&doc, &mut r)
+    }
+
+    fn queue(doc: &Document, r: &mut Resources) -> (Batch, u32, usize, ScriptBytes) {
         let page = Page {
             stores: &mut Default::default(),
-            doc: &doc,
+            doc,
             layout: &Default::default(),
             url: PAGE,
             lang: Default::default(),
@@ -133,9 +142,67 @@ mod tests {
             zoom: 100,
         };
         let mut batch = Batch::default();
-        let (errors, count, bytes) = page.scripts(&mut r, &mut batch, PAGE, None);
+        let (errors, count, bytes) = page.scripts(r, &mut batch, PAGE, None);
         assert!(r.scripts.is_empty());
         (batch, errors, count, bytes)
+    }
+
+    #[test]
+    fn classic_tickets_are_bound_to_delivered_elements_and_keep_the_same_event_limit() {
+        let mut html = "<script>init()</script>".repeat(17);
+        for i in 0..(96 + MAX_SCRIPTS + 1) {
+            html.push_str(&format!("<script src=chunk-{i}.js></script>"));
+        }
+        for failed in [0, 1] {
+            let mut doc = Document::parse_html(&html, true, true, None).unwrap();
+            let mut r = Resources::default();
+            r.scan(&mut doc, PAGE, Default::default());
+            assert_eq!(r.admission_counts(), (96, 0));
+            for i in 0..96 {
+                let status = if i < 96 - failed { 200 } else { 404 };
+                r.respond_script(&mut doc, "text/javascript", status, 1);
+            }
+            assert!(!r.blocking());
+            let (batch, errors, count, bytes) = queue(&doc, &mut r);
+            // Even a failed extra request cannot lend its slot to the
+            // seventeenth inline script, or replenish the import budget.
+            assert_eq!((errors, count), (1, MAX_SCRIPTS));
+            assert_eq!(r.import_limit(), 16);
+            assert_eq!(bytes.classic, 96 - failed);
+            assert_eq!(bytes.ordinary, "init()".len() * 16);
+            assert_eq!(
+                batch
+                    .initial_messages()
+                    .filter(|s| s.starts_with("[7,"))
+                    .count(),
+                MAX_SCRIPTS
+            );
+            assert_eq!(
+                batch.initial_messages().count(),
+                3 * (112 - failed) + MAX_SCRIPTS
+            );
+        }
+    }
+
+    #[test]
+    fn reserving_files_first_keeps_modules_and_classics_in_document_order() {
+        let (batch, errors, count, _) = admit(
+            "<script type=module>first()</script><script src=second></script>\
+             <script>third()</script><script type=module src=fourth></script>",
+            |src| Some(format!("{src}()")),
+        );
+        assert_eq!((errors, count), (0, 2));
+        let steps: Vec<_> = batch.initial_messages().collect();
+        assert_eq!(steps.len(), 12);
+        for (group, (source, flags)) in steps.chunks_exact(3).zip([
+            ("first()", ",true,false]"),
+            ("second()", ",false,true]"),
+            ("third()", ",false,false]"),
+            ("fourth()", ",true,true]"),
+        ]) {
+            assert!(group[0].ends_with(flags));
+            assert_eq!(group[2], source);
+        }
     }
 
     #[test]

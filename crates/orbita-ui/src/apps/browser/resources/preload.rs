@@ -125,7 +125,7 @@ impl Resources {
         if self.used >= super::TOTAL {
             return false;
         }
-        if self.reserved_imports < IMPORT_RESERVE {
+        if self.reserved_imports < IMPORT_RESERVE.min(self.import_limit()) {
             self.reserved_imports += 1;
         } else if !speculative {
             return self.admit_late(Role::Import);

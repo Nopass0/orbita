@@ -1,7 +1,6 @@
 //! A live script can need another chunk and an API reply after the parser
 //! used the last ordinary ticket. Charge each admitted request once for the
 //! lifetime of the document, even on cancellation or transport failure.
-use super::super::script::MAX_IMPORTS;
 use super::{REQUESTS, Resources, Role, TOTAL};
 
 // One full batch of fetches and a separate allowance for late script tags.
@@ -18,15 +17,16 @@ pub(super) struct Allowance {
 impl Resources {
     /// Only call after URL, policy, duplicate and integrity metadata checks.
     /// Parser hints never enter this path. An actual import can extend the
-    /// 40 reserved tickets up to the evaluator's 64-import ceiling.
+    /// reserved tickets up to the evaluator's remaining import ceiling.
     pub(super) fn admit_late(&mut self, role: Role) -> bool {
         if self.cancelled || self.used >= TOTAL {
             return false;
         }
+        let imports = self.import_limit();
         let (spent, limit) = match role {
             Role::Fetch => (&mut self.late.fetches, FETCHES),
             Role::Script => (&mut self.late.scripts, SCRIPTS),
-            Role::Import => (&mut self.reserved_imports, MAX_IMPORTS),
+            Role::Import => (&mut self.reserved_imports, imports),
             _ => return false,
         };
         if self.attempts < REQUESTS {
@@ -58,7 +58,7 @@ impl Resources {
     #[cfg(any(test, feature = "web-timing"))]
     pub(in crate::apps::browser) fn admission_counts(&self) -> (usize, usize) {
         (
-            self.attempts + self.late.fetches + self.late.scripts,
+            self.attempts + self.classic_tickets.len() + self.late.fetches + self.late.scripts,
             self.reserved_imports,
         )
     }

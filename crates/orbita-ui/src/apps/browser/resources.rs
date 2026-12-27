@@ -6,6 +6,7 @@ mod backgrounds;
 pub(super) mod canvas;
 pub(super) mod captions;
 pub(super) use captions::CaptionReply;
+mod classic;
 #[cfg(feature = "web-timing")]
 mod diagnostics;
 mod integrity;
@@ -36,7 +37,7 @@ use crate::{
     system::Thumbnail,
 };
 use alloc::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     string::String,
     sync::Arc,
     vec::Vec,
@@ -146,9 +147,9 @@ impl Preview {
 }
 
 const REQUESTS: usize = 48;
-// Keep a small, separate allowance for same-document ES graph expansion.
-// These slots cannot be consumed by images, streams, arbitrary fetches or
-// late script tags. Existing byte, connection and module limits still apply.
+// Modules and their hints retain the full graph allowance on documents
+// declaring a module graph. Only parser classic scripts may use a portion
+// of it on a page without such declarations.
 const IMPORT_RESERVE: usize = preload::HINTS;
 // A single document can fill six lanes. The network owner budgets the
 // remaining capacity across other tabs and direct navigation.
@@ -376,6 +377,7 @@ pub(super) struct Resources {
     classic_bytes: usize,
     attempts: usize,
     reserved_imports: usize,
+    classic_tickets: BTreeSet<u32>,
     late: late::Allowance,
     vector_jobs: usize,
     scanned: bool,
@@ -737,6 +739,7 @@ impl Resources {
                 }
         });
         let mut hints = Vec::new();
+        let mut classic_only = None;
         for i in 0..doc.tree.nodes.len() {
             let node = &doc.tree.nodes[i];
             if initial && prefs.scripts && hints.len() < preload::HINTS && preload::candidate(node) {
@@ -772,7 +775,13 @@ impl Resources {
             }
             let notify = role == Role::Sheet && prefs.scripts && !initial;
             let inline_svg = self.vector_slot(role, value);
-            if !inline_svg && self.attempts >= REQUESTS {
+            let overflow = !inline_svg && self.attempts >= REQUESTS;
+            if overflow
+                && !(initial
+                    && role == Role::Script
+                    && self.can_extend_classics()
+                    && *classic_only.get_or_insert_with(|| classic::only(&doc.tree)))
+            {
                 if notify {
                     self.refuse_link(key, value);
                 }
@@ -861,7 +870,13 @@ impl Resources {
                 }
             }
             self.seen.insert((role, key), url.clone());
-            self.admit(inline_svg);
+            if overflow {
+                // Charge a validated URL and integrity descriptor exactly
+                // once, including a request that later fails or is revoked.
+                self.classic_tickets.insert(key);
+            } else {
+                self.admit(inline_svg);
+            }
             self.queue.push_back(Request {
                 key,
                 role,
