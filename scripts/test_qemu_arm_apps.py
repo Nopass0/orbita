@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     apps = runpy.run_path(str(Path(__file__).with_name("qemu-arm-apps.py")))
     release = runpy.run_path(str(Path(__file__).with_name("qemu-apk-release.py")))
+    steps = runpy.run_path(str(Path(__file__).with_name("qemu-apk-inherited.py")))
 finally:
     sys.path.pop(0)
 
@@ -57,6 +58,32 @@ class ArmAppsTests(unittest.TestCase):
                             for part in EVENT.split())
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 check(READY, EVENT, line, EVENT)
+
+
+class InheritedActivity(unittest.TestCase):
+    def events(self, arm, records):
+        lines = [READY] if arm else ["UEFI entry reached", "android offloaded to AP worker"]
+        for pid, (calls, cost) in enumerate(records, 1):
+            if arm:
+                lines.append(f"ARM64 APK EL0 code=1508 calls={calls} steps={cost}")
+            else:
+                lines.append(f"native: Android ring3 pid={pid} code=840 calls={calls}"
+                             f" steps={cost} elapsed_ms=2")
+        with redirect_stdout(io.StringIO()):
+            steps["check_steps"]("\r\n".join(lines), arm)
+
+    def test_require_the_four_expected_events_on_either_cpu(self):
+        for arm in (True, False):
+            good = [(4, 4), (35, 39), (8, 9), (8, 9)]
+            self.events(arm, good)
+            for bad in (good[:3], good * 2, good[::-1], good[:2] + [(8, 8)] * 2,
+                        good[:3] + [(9, 10)]):
+                with self.subTest(arm=arm, bad=bad), self.assertRaises(RuntimeError):
+                    self.events(arm, bad)
+
+    def test_content_free_frames_can_never_prove_a_counter_change(self):
+        for number in range(3):
+            self.assertFalse(steps["counter"](bytes(480 * 1040 * 3), number))
 
 
 class PhoneArguments(unittest.TestCase):

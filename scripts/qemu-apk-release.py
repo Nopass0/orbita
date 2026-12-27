@@ -106,8 +106,10 @@ def interact(phone):
                 and fraction(f, toast, MESSAGE, 26) > 0.03)
 
 
-def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, saved=SAVED):
-    seed = {"release": "seed-external-apk=", "commons": "seed-commons-apk="}[name] + str(apk)
+def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, saved=SAVED,
+          seed=None):
+    if seed is None:
+        seed = {"release": "seed-external-apk=", "commons": "seed-commons-apk="}[name] + str(apk)
     expected = apk.read_bytes()
     if args.arm:
         subprocess.run([args.verifier, seed, folder / "phone.img"], check=True, timeout=12)

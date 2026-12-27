@@ -1,5 +1,21 @@
 # Галерея Orbita OS
 
+<a id="dec27-steps"></a>
+
+### Один подписанный APK на двух процессорах
+
+Orbita Phone, QEMU TCG, 480×1040, масштаб 100 %, два виртуальных ядра.
+Слева прошивка x86-64 с VirtIO 2D после первого нажатия. Справа
+ARM64 virt с Cortex-A72 и VirtIO GPU BGRA8888 после второго. Заголовок
+`Reading log` задаёт базовый класс, число изменяет обработчик кнопки
+дочернего класса. На обеих архитектурах сценарий
+[`qemu-apk-inherited.py`](../scripts/qemu-apk-inherited.py) проверяет
+отдельно каждую цифру и отсутствие запуска до команды «Открыть».
+
+| x86-64, ring 3 | ARM64, EL0 |
+|---|---|
+| ![Steps после первого нажатия на x86-64](media/orbita-dec27-steps-x86.webp) | ![Steps после второго нажатия на ARM64](media/orbita-dec27-steps-arm64.webp) |
+
 <a id="dec27-apk-hash-arm64"></a>
 
 ### Карточка Telegram X и буфер обмена на ARM64
