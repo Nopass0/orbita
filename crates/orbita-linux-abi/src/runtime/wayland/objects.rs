@@ -84,7 +84,7 @@ impl Client {
                     &mut self.output,
                     id,
                     1,
-                    &[Word(3), Word(width), Word(height), Word(60000)],
+                    &[Word(3), Word(width), Word(height), Word(super::REFRESH_HZ * 1_000)],
                 )?;
                 if version >= 2 {
                     event(&mut self.output, id, 3, &[Word(1)])?;

@@ -40,6 +40,8 @@ impl Client {
                 if s.shell.is_some() {
                     return Err("shell role still alive");
                 }
+                #[cfg(not(feature = "tools"))]
+                self.cancel_frames(r.id)?;
                 for id in s.callbacks.drain(..) {
                     self.objects.remove(&id);
                     event(&mut self.output, 1, 1, &[Word(id)])?;
@@ -100,6 +102,8 @@ impl Client {
                     s.configure = None;
                     s.ready = false;
                     s.entered = false;
+                    #[cfg(not(feature = "tools"))]
+                    self.finish_frames(Some(r.id), ms)?;
                     for id in s.callbacks.drain(..) {
                         self.callback(id, ms)?;
                     }
@@ -173,6 +177,13 @@ impl Client {
                     {
                         event(&mut self.output, id, 0, &[])?;
                     }
+                }
+                // Snapshot and release are already complete, including on
+                // the first frame. Pace only requests from mapped windows.
+                #[cfg(not(feature = "tools"))]
+                if self.interactive && s.owner.is_some() {
+                    self.refresh.commit(r.id, &mut s.callbacks);
+                    return Ok(true);
                 }
                 for id in s.callbacks.drain(..) {
                     self.callback(id, ms)?;

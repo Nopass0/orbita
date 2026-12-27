@@ -20,6 +20,8 @@ pub use native::{Desktop, Statistics, Step};
 pub use shm::WindowFrame;
 mod geometry;
 #[cfg(not(feature = "tools"))]
+mod refresh;
+#[cfg(not(feature = "tools"))]
 mod keyboard;
 #[cfg(not(feature = "tools"))]
 mod keymap;
@@ -43,6 +45,7 @@ const MAX_CLIENTS: usize = 4;
 const MAX_OBJECTS: usize = 512;
 const MAX_RIGHTS: usize = 32;
 const MAX_STREAM: usize = 128 << 10;
+const REFRESH_HZ: u32 = 60;
 
 /// A packed RGB display buffer for the command-line tools.
 #[cfg(any(test, feature = "tools"))]
@@ -108,19 +111,24 @@ impl Display {
     }
 
     fn pump(&mut self, cx: &mut Pixels<'_>, trace: bool) {
+        let start = self.start;
+        self.pump_with(cx, trace, || start.elapsed().as_millis() as u64);
+    }
+
+    fn pump_with(&mut self, cx: &mut Pixels<'_>, trace: bool, elapsed_ms: impl Fn() -> u64) {
         let previous = self.clients.len();
         if self.socket.ready() & IN != 0 {
             self.accept_clients(trace);
         }
-        // Share one timestamp across the turn, without reading the clock on
-        // unrelated guest I/O. A blocked reply can outlive its request.
+        // A blocked reply or committed frame callback can outlive its
+        // request. Read one clock sample for all clients needing service.
         let mut timestamp = None;
         self.clients.retain_mut(|client| {
             let ready = client.socket.ready();
-            if ready & (IN | HUP) == 0 && client.output.is_empty() {
+            if ready & (IN | HUP) == 0 && !client.has_pending_output() {
                 return true;
             }
-            let ms = *timestamp.get_or_insert_with(|| self.start.elapsed().as_millis() as u32);
+            let ms = *timestamp.get_or_insert_with(&elapsed_ms);
             match client.pump(cx, &mut self.frame, ms, trace, ready) {
                 Ok(open) => open,
                 Err(why) => {
@@ -214,6 +222,8 @@ struct Client {
     output: Vec<u8>,
     outgoing: VecDeque<(usize, Passed)>,
     #[cfg(not(feature = "tools"))]
+    refresh: refresh::Refresh,
+    #[cfg(not(feature = "tools"))]
     keymap: Option<keyboard::Map>,
     serial: u32,
     trace_budget: u32,
@@ -233,6 +243,8 @@ impl Client {
             output: Vec::new(),
             outgoing: VecDeque::new(),
             #[cfg(not(feature = "tools"))]
+            refresh: refresh::Refresh::default(),
+            #[cfg(not(feature = "tools"))]
             keymap: None,
             serial: 0,
             trace_budget: 128,
@@ -246,6 +258,14 @@ impl Client {
     fn next_serial(&mut self) -> u32 {
         self.serial = self.serial.wrapping_add(1).max(1);
         self.serial
+    }
+
+    fn has_pending_output(&self) -> bool {
+        #[cfg(not(feature = "tools"))]
+        if self.refresh.pending() {
+            return true;
+        }
+        !self.output.is_empty()
     }
 
     fn create(&mut self, id: u32, obj: Object) -> Result<()> {
@@ -309,10 +329,14 @@ impl Client {
         &mut self,
         cx: &mut Pixels<'_>,
         frame: &mut Queue,
-        ms: u32,
+        ms: u64,
         trace: bool,
         mut ready: u32,
     ) -> Result<bool> {
+        // Deliver only earlier commits. New requests in this batch are
+        // eligible starting with the next output refresh.
+        #[cfg(not(feature = "tools"))]
+        self.refresh_frames(ms)?;
         // A bounded amount of work between guest turns. Leave partial packets
         // and response backpressure in the private socket until the next call.
         for _ in 0..8 {
@@ -331,7 +355,7 @@ impl Client {
             }
             self.bytes.extend_from_slice(&scratch[..n]);
             self.rights.extend(rights);
-            self.process(cx, frame, ms, trace)?;
+            self.process(cx, frame, ms as u32, trace)?;
             ready = self.socket.ready();
         }
         self.flush()?;

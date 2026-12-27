@@ -6,6 +6,8 @@ mod native;
 mod damage;
 #[cfg(not(feature = "tools"))]
 mod keyboard;
+#[cfg(not(feature = "tools"))]
+mod refresh;
 
 fn connected<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, u64) {
     let mut env = super::super::environment(fs);

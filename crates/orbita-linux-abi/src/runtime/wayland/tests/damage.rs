@@ -3,7 +3,7 @@ use super::*;
 
 const LEN: usize = 3 * 32 + 6 * 4;
 
-fn setup(fs: &mut Store) -> (Machine<'_>, Local, [u64; 2]) {
+pub(super) fn setup(fs: &mut Store) -> (Machine<'_>, Local, [u64; 2]) {
     let (mut m, stream, p) = connected(fs);
     let display = m.display.as_mut().unwrap();
     display.interactive = true;
