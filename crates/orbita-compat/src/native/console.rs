@@ -48,7 +48,10 @@ pub enum Action {
 
 /// A checked memory map that outlives the source executable. Page permissions
 /// can only become more restrictive after the initial load.
-pub struct AddressSpace(Vec<(u64, u64, bool)>);
+pub struct AddressSpace {
+    areas: Vec<(u64, u64, bool)>,
+    stack: u64,
+}
 impl AddressSpace {
     /// Seal a page-aligned subrange of writable data after self-relocation.
     /// The kernel must apply read-only PTEs before returning to user mode.
@@ -60,25 +63,25 @@ impl AddressSpace {
         if !start.is_multiple_of(super::PAGE)
             || !len.is_multiple_of(super::PAGE)
             || len == 0
-            || self.0.len() > 1024
-            || self.0.try_reserve(2).is_err()
+            || self.areas.len() > 1024
+            || self.areas.try_reserve(2).is_err()
         {
             return false;
         }
-        // The protected stack is always the last mapping, including PE32.
-        let stack = self.0.last().map(|area| area.0);
-        let Some(index) = self.0.iter().position(|&(lo, hi, writable)| {
-            Some(lo) != stack && writable && lo <= start && end <= hi
+        // The map is sorted by address. PIE data lives above the stack,
+        // low fixed images below it. Only the loader identifies the stack.
+        let Some(index) = self.areas.iter().position(|&(lo, hi, writable)| {
+            lo != self.stack && writable && lo <= start && end <= hi
         }) else {
             return false;
         };
-        let (lo, hi, _) = self.0[index];
-        self.0[index] = (start, end, false);
+        let (lo, hi, _) = self.areas[index];
+        self.areas[index] = (start, end, false);
         if hi != end {
-            self.0.insert(index + 1, (end, hi, true));
+            self.areas.insert(index + 1, (end, hi, true));
         }
         if lo != start {
-            self.0.insert(index, (lo, start, true));
+            self.areas.insert(index, (lo, start, true));
         }
         true
     }
@@ -90,7 +93,7 @@ impl AddressSpace {
             return false;
         };
         let mut next = address;
-        for &(lo, hi, writable) in &self.0 {
+        for &(lo, hi, writable) in &self.areas {
             if next >= hi {
                 continue;
             }
@@ -117,7 +120,7 @@ impl Program<'_> {
         let stack = self.stack_base();
         areas.push((stack, stack + STACK_SIZE, true));
         areas.sort_unstable_by_key(|r| r.0);
-        AddressSpace(areas)
+        AddressSpace { areas, stack }
     }
 }
 
@@ -790,11 +793,44 @@ mod tests {
     }
 
     #[test]
+    fn relocation_above_the_stack_can_seal_but_never_turn_stack_pages_read_only() {
+        let mut p = Program::parse(include_bytes!("../../../../assets/test-kit/hello.orbimg")).unwrap();
+        // Exercise the fixed and relocated layouts through the real map
+        // builder. The last range by address belongs to the PIE here.
+        let data = crate::native::PIE_LOAD + 0x318b000;
+        p.regions.push(crate::native::Region {
+            address: data, length: 0x8c000, rights: 3, data: alloc::borrow::Cow::Borrowed(&[]),
+        });
+        let mut map = p.address_space();
+        assert!(map.seal(data, 0x8a000));
+        assert!(map.allows(data, 0x8c000, false));
+        assert!(!map.allows(data, 1, true));
+        assert!(map.allows(data + 0x8a000, 4096, true));
+        assert!(!map.seal(data, 4096));
+        assert!(!map.seal(STACK_BASE, 4096));
+        assert!(!map.seal(STACK_BASE + STACK_SIZE - 4096, 4096));
+        assert!(map.allows(STACK_BASE, STACK_SIZE as usize, true));
+    }
+
+    #[test]
+    fn pe32_stack_remains_writable_after_splitting_an_image_mapping() {
+        let stack = crate::native::ia32::STACK;
+        let mut map = AddressSpace {
+            areas: vec![(0x400000, 0x403000, true), (stack, stack + STACK_SIZE, true)],
+            stack,
+        };
+        assert!(map.seal(0x401000, 4096));
+        assert!(!map.seal(stack, 4096));
+        assert!(!map.seal(stack + 4096, 4096));
+        assert!(map.allows(stack, STACK_SIZE as usize, true));
+    }
+
+    #[test]
     fn read_only_relocation_pages_keep_neighboring_data_writable() {
-        let mut m = AddressSpace(alloc::vec![
-            (0x1000, 0x6000, true),
-            (STACK_BASE, STACK_BASE + STACK_SIZE, true)
-        ]);
+        let mut m = AddressSpace {
+            areas: vec![(0x1000, 0x6000, true), (STACK_BASE, STACK_BASE + STACK_SIZE, true)],
+            stack: STACK_BASE,
+        };
         assert!(!m.seal(0x1001, 0x1000));
         assert!(!m.seal(0x1000, u64::MAX));
         assert!(!m.seal(STACK_BASE, 4096));
@@ -809,7 +845,10 @@ mod tests {
 
     #[test]
     fn address_checks_cross_boundaries_but_never_holes_or_overflow() {
-        let map = AddressSpace(vec![(10, 20, true), (20, 30, false), (31, 40, true)]);
+        let map = AddressSpace {
+            areas: vec![(10, 20, true), (20, 30, false), (31, 40, true)],
+            stack: STACK_BASE,
+        };
         assert!(map.allows(10, 20, false));
         assert!(map.allows(10, 10, true));
         assert!(!map.allows(10, 11, true));
