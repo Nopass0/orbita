@@ -1,8 +1,9 @@
-//! Orbita desktop images for position-independent x86-64 code. The payload
+//! Orbita desktop images for x86-64 programs and command linkers. The payload
 //! retains its original page offsets and Linux auxiliary-table data. Mapping
 //! is described by Orbita records outside the mapped bytes. The kernel never
 //! infers placement or permissions from the application's runtime data.
 use super::{Image, PAGE, Segment, down, up};
+use crate::context::{FIXED_BASE, FIXED_END};
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
 
@@ -34,7 +35,7 @@ fn loader(bytes: &[u8]) -> Result<Option<String>, &'static str> {
 
 pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
     let h = file.get(..HEADER).ok_or(BAD)?;
-    if h[..8] != MAGIC || h[40..].iter().any(|b| *b != 0) || word(h, 36) != file.len() as u64 {
+    if h[..8] != MAGIC || h[44..].iter().any(|b| *b != 0) || word(h, 36) != file.len() as u64 {
         return Err(BAD);
     }
     let entry = word(h, 8);
@@ -44,12 +45,18 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
     let count = word(h, 24) as usize;
     let path = word(h, 28) as usize;
     let plan = word(h, 32) as usize;
-    if !(1..=512).contains(&count)
+    // Older v3 images always carry zero here. A fixed primary command
+    // stores absolute guest addresses throughout the plan. It can never
+    // supply a linker or a fixed dependency of its own.
+    let base = word(h, 40);
+    let limit = if base == 0 { LIMIT } else { FIXED_END };
+    if (base != 0 && (!(FIXED_BASE..FIXED_END).contains(&base) || !base.is_multiple_of(PAGE)))
+        || !(1..=512).contains(&count)
         || !(1..=512).contains(&phnum)
         || !(PAGE..=2 << 20).contains(&alignment)
         || !alignment.is_power_of_two()
-        || phdr < HEADER as u64
-        || entry < HEADER as u64
+        || phdr < base + HEADER as u64
+        || entry < base + HEADER as u64
         || path > 4095
         || plan < HEADER
         || !plan.is_multiple_of(8)
@@ -60,6 +67,9 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
     let start = plan.checked_add(count * REGION).ok_or(BAD)?;
     let table = file.get(plan..start).ok_or(BAD)?;
     let interpreter = loader(file.get(start..start + path).ok_or(BAD)?)?;
+    if base != 0 && interpreter.as_deref() != Some(super::command::INTERPRETER) {
+        return Err("fixed address requires a primary glibc command");
+    }
     let mut segments: Vec<Segment> = Vec::with_capacity(count);
     let (mut last, mut file_end) = (0, 0);
     let (mut code, mut startup) = (false, false);
@@ -71,14 +81,14 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
         let prot = word(row, 16) as u32;
         // Inputs are u32, sums below are u64. Reject page overlap too,
         // otherwise the last loader operation could change an older range.
-        if address + memory > LIMIT
+        if address + memory > limit
             || offset + data > plan as u64
             || memory == 0
             || data > memory
             || address % PAGE != offset % PAGE
             || !matches!(prot, 1 | 3 | 5)
             || down(address) < last
-            || segments.is_empty() && (address != 0 || offset != 0 || data < HEADER as u64)
+            || segments.is_empty() && (address != base || offset != 0 || data < HEADER as u64)
         {
             return Err(REGION_ERROR);
         }
@@ -98,7 +108,7 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
         return Err(BAD);
     }
     Ok(Image {
-        fixed: None,
+        fixed: (base != 0).then_some(base),
         segments,
         interpreter,
         entry,
@@ -121,8 +131,13 @@ fn push(out: &mut Vec<u8>, value: u64) -> Result<(), &'static str> {
 /// discard the destination. Source packages are never modified.
 #[cfg(not(target_os = "uefi"))]
 pub fn import_member(file: &mut [u8]) -> Result<(), &'static str> {
+    convert(file, false)
+}
+
+#[cfg(not(target_os = "uefi"))]
+pub(super) fn convert(file: &mut [u8], command: bool) -> Result<(), &'static str> {
     let mut image = Image::source(file)?;
-    if image.fixed.is_some() || file.len() as u64 > LIMIT {
+    if (!command && image.fixed.is_some()) || file.len() as u64 > LIMIT {
         return Err("expected a desktop PIE");
     }
     image.segments.sort_unstable_by_key(|s| s.address);
@@ -163,6 +178,7 @@ pub fn import_member(file: &mut [u8]) -> Result<(), &'static str> {
         path.len() as u64,
         plan as u64,
         file.len() as u64,
+        image.fixed.unwrap_or(0),
     ] {
         push(&mut header, word)?;
     }
@@ -171,8 +187,13 @@ pub fn import_member(file: &mut [u8]) -> Result<(), &'static str> {
     file[end..].fill(0);
     file[plan..plan + table.len()].copy_from_slice(&table);
     let converted = read(file)?;
-    if (image.entry, image.end, &image.interpreter)
-        != (converted.entry, converted.end, &converted.interpreter)
+    if (image.fixed, image.entry, image.end, &image.interpreter)
+        != (
+            converted.fixed,
+            converted.entry,
+            converted.end,
+            &converted.interpreter,
+        )
     {
         return Err(BAD);
     }

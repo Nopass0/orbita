@@ -1,4 +1,4 @@
-//! Build a private ORBIMG command from a glibc PIE. Never invoke ldd,
+//! Build a private ORBIMG command from a glibc executable. Never invoke ldd,
 //! execute an input, search the host PATH or follow an embedded runpath.
 //! All module data comes from the explicit sysroot.
 use crate::{native::bounded, ready, workspace_root};
@@ -18,10 +18,16 @@ fn malformed(e: object::read::Error) -> Error {
 
 /// Read only PT_DYNAMIC and the file-backed PT_LOAD containing its
 /// strings. Section headers are neither required nor authoritative.
-fn needed(source: &[u8]) -> io::Result<Vec<String>> {
+fn needed(source: &[u8], primary: bool) -> io::Result<Vec<String>> {
     let h = elf::FileHeader64::<Le>::parse(source).map_err(malformed)?;
-    if !h.is_little_endian() || h.e_machine(Le) != elf::EM_X86_64 || h.e_type(Le) != elf::ET_DYN {
-        return Err(Error::other("expected an x86-64 PIE or library"));
+    let kind = h.e_type(Le);
+    if !h.is_little_endian()
+        || h.e_machine(Le) != elf::EM_X86_64
+        || !(kind == elf::ET_DYN || (primary && kind == elf::ET_EXEC))
+    {
+        return Err(Error::other(
+            "expected an x86-64 program or relocatable library",
+        ));
     }
     let headers = h.program_headers(Le, source).map_err(malformed)?;
     if headers.len() > 512 {
@@ -132,7 +138,7 @@ fn find(root: &Path, name: &str) -> io::Result<PathBuf> {
 fn collect(root: &Path, program: &[u8], mut budget: usize) -> io::Result<Vec<(String, Vec<u8>)>> {
     let mut modules = BTreeMap::new();
     let mut pending = BTreeSet::new();
-    pending.extend(needed(program)?);
+    pending.extend(needed(program, true)?);
     while let Some(name) = pending.pop_first() {
         if name == LINKER || modules.contains_key(&name) {
             continue;
@@ -142,7 +148,7 @@ fn collect(root: &Path, program: &[u8], mut budget: usize) -> io::Result<Vec<(St
         }
         let source = bounded(&find(root, &name)?, budget as u64)?;
         budget -= source.len();
-        let children = needed(&source).map_err(|e| Error::other(format!("{name}: {e}")))?;
+        let children = needed(&source, false).map_err(|e| Error::other(format!("{name}: {e}")))?;
         modules.insert(name, source);
         pending.extend(
             children
@@ -232,7 +238,17 @@ mod tests {
     #[test]
     fn segments_resolve_needed_names_without_sections_or_execution() {
         let example = metadata(&["libc.so.6", "libstdc++.so.6"]);
-        assert_eq!(needed(&example).unwrap(), ["libc.so.6", "libstdc++.so.6"]);
+        assert_eq!(
+            needed(&example, true).unwrap(),
+            ["libc.so.6", "libstdc++.so.6"]
+        );
+        let mut absolute = example.clone();
+        absolute[16..18].copy_from_slice(&elf::ET_EXEC.0.to_le_bytes());
+        assert!(needed(&absolute, false).is_err());
+        assert_eq!(
+            needed(&absolute, true).unwrap(),
+            needed(&example, false).unwrap()
+        );
         for name in [
             "",
             "/tmp/file.so",
@@ -241,19 +257,19 @@ mod tests {
             "lib",
             "bad name.so",
         ] {
-            assert!(needed(&metadata(&[name])).is_err());
+            assert!(needed(&metadata(&[name]), true).is_err());
         }
         for (at, value) in [(18, 1), (64, 4), (120, 1), (256, 10), (272, 5), (320, 1)] {
             let mut bad = example.clone();
             bad[at] = value;
-            assert!(needed(&bad).is_err(), "offset {at}");
+            assert!(needed(&bad, true).is_err(), "offset {at}");
         }
         for pos in [264, 280, 296] {
             let mut bad = example.clone();
             bad[pos..pos + 8].fill(0xff);
-            assert!(needed(&bad).is_err());
+            assert!(needed(&bad, true).is_err());
         }
-        assert!(needed(&example[..1023]).is_err());
+        assert!(needed(&example[..1023], true).is_err());
     }
 
     #[test]

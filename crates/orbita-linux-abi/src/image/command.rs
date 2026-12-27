@@ -8,6 +8,14 @@ pub use orbita_abi::image::command::{
     Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, valid_name,
 };
 
+/// Only a validated primary command requesting absolute addresses can
+/// enable low mappings. The full command is still verified before loading.
+pub fn needs_fixed(source: &[u8]) -> Result<bool, &'static str> {
+    let dir = Directory::read(source).map_err(|_| "invalid ORBIMG command directory")?;
+    let program = desktop::read(&source[dir.program.bytes])?;
+    Ok(program.fixed.is_some())
+}
+
 /// Validate the complete program, its interpreter and each module before
 /// the first mapping. In particular this always checks the ORBIMG format,
 /// even on a build host that also knows how to import other formats.
@@ -56,7 +64,7 @@ pub fn import(
                 .filter(|n| *n <= MAX_BYTES)
                 .ok_or(BAD)
         })?;
-    super::import_member(&mut program)?;
+    desktop::convert(&mut program, true)?;
     super::import_member(&mut linker)?;
     let mut out = Vec::new();
     out.try_reserve_exact(total)
@@ -110,6 +118,58 @@ mod tests {
 
     fn fixture() -> Vec<u8> {
         import("hello", program(), image(None), modules()).unwrap()
+    }
+
+    fn absolute(base: u64) -> Vec<u8> {
+        let mut bytes = program();
+        bytes[16..18].copy_from_slice(&2u16.to_le_bytes());
+        bytes[24..32].copy_from_slice(&(base + 256).to_le_bytes());
+        bytes[80..88].copy_from_slice(&base.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn only_a_fixed_primary_uses_the_absolute_window_with_original_aux_addresses() {
+        let base = 0x400000;
+        assert!(!needs_fixed(&fixture()).unwrap());
+        let mut bytes = absolute(base);
+        assert!(super::super::import_member(&mut bytes).is_err());
+        let file = import("program", bytes, image(None), modules()).unwrap();
+        assert!(needs_fixed(&file).unwrap());
+        let dir = validate(&file).unwrap();
+        let data = &file[dir.program.bytes.clone()];
+        let program = desktop::read(data).unwrap();
+        let mut memory = crate::memory::Memory::default();
+        let loaded = program.load(data, &mut memory).unwrap();
+        assert_eq!(loaded.base, 0);
+        assert_eq!(loaded.phdr, base + 64);
+        assert_eq!(loaded.entry, base + 256);
+        assert_eq!(loaded.end, base + 8192);
+        assert_eq!(memory.read(base, 8).unwrap(), desktop::MAGIC);
+        assert!(memory.write(base + 256, &[0]).is_err());
+        assert!(memory.read(base - 1, 1).is_err());
+        assert!(memory.read(loaded.end, 1).is_err());
+        let start = dir.program.bytes.start;
+        for (at, v) in [
+            (40, 0u32),
+            (40, 4096),
+            (40, 0x400001),
+            (44, 1),
+            (8, 256),
+            (16, 64),
+            (512, 0x401000),
+            (524, 160 << 20),
+            (528, 7),
+        ] {
+            let mut bad = file.clone();
+            bad[start + at..start + at + 4].copy_from_slice(&v.to_le_bytes());
+            assert!(validate(&bad).is_err());
+            assert!(needs_fixed(&bad).is_err());
+        }
+        for address in [0, 0x100000, (160 << 20) - 4096, 160 << 20] {
+            assert!(import("program", absolute(address), image(None), modules()).is_err());
+        }
+        assert!(import("program", absolute(base), absolute(base), modules()).is_err());
     }
 
     #[test]
