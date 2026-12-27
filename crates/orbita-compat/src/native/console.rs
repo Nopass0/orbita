@@ -126,7 +126,7 @@ pub struct Console {
     output: Vec<u8>,
     errors: Vec<u8>,
     last_error: u32,
-    windows: Option<Box<super::win64::Services>>,
+    services: Option<Box<super::services::Services>>,
     wall: Option<(u64, u64)>,
 }
 
@@ -142,7 +142,7 @@ impl Console {
             output: Vec::new(),
             errors: Vec::new(),
             last_error: 0,
-            windows: None,
+            services: None,
             wall: None,
         }
     }
@@ -154,11 +154,11 @@ impl Console {
         stack: &super::Stack,
         task: Option<&crate::Task>,
     ) -> crate::Result<()> {
-        if self.platform != Platform::Windows || self.windows.is_some() {
+        if self.platform != Platform::Windows || self.services.is_some() {
             return Err(crate::Error::Service);
         }
         if task.is_some() || self.imports.iter().any(|call| call.extended()) {
-            self.windows = Some(Box::new(super::win64::Services::new(
+            self.services = Some(Box::new(super::services::Services::windows(
                 stack,
                 task,
                 &self.imports,
@@ -167,17 +167,27 @@ impl Console {
         Ok(())
     }
 
+    /// Bind an input pipe to the reviewed Linux ABI. This does not install
+    /// the writable scratch filesystem used by ordinary direct commands.
+    pub fn bind_linux(&mut self, task: &crate::Task) -> crate::Result<()> {
+        if self.platform != Platform::Linux || self.services.is_some() {
+            return Err(crate::Error::Service);
+        }
+        self.services = Some(Box::new(super::services::Services::pipes(task)?));
+        Ok(())
+    }
+
     /// Apply the reviewed-output UTF-8 and control-character policy. Zero
     /// instructions means the hardware executed the program without a counter.
     pub fn finish_reviewed(self, status: i32) -> crate::Result<crate::Output> {
-        self.windows.ok_or(crate::Error::Service)?.finish(status)
+        self.services.ok_or(crate::Error::Service)?.finish(status)
     }
 
     /// Take separate byte streams. Decoding after exit keeps UTF-8 working
     /// across writes and avoids inserting artificial newlines.
     pub fn into_streams(self) -> (Vec<u8>, Vec<u8>) {
-        if let Some(windows) = self.windows {
-            return windows.streams();
+        if let Some(services) = self.services {
+            return services.streams();
         }
         (self.output, self.errors)
     }
@@ -269,10 +279,14 @@ impl Console {
 
     /// Dispatch Linux x86-64 register arguments. Unrecognized calls return
     /// ENOSYS and can never fall through to an Orbita SDK operation.
-    pub fn linux(&mut self, host: &mut impl Host, nr: u64, [a, b, c, d, _, _]: [u64; 6]) -> Action {
+    pub fn linux(&mut self, host: &mut impl Host, nr: u64, args: [u64; 6]) -> Action {
         if self.platform != Platform::Linux {
             return Action::Exit(126);
         }
+        if let Some(services) = &mut self.services {
+            return services.linux(host, nr, args);
+        }
+        let [a, b, c, d, _, _] = args;
         let result = match nr {
             0 if a == 0 => 0, // No redirected input in a foreground console launch.
             0 => BAD_FD,
@@ -404,7 +418,7 @@ impl Console {
         if self.platform != Platform::Windows || rip != GATES + STRIDE * index + 10 {
             return Action::Exit(126);
         }
-        if let Some(windows) = &mut self.windows {
+        if let Some(windows) = &mut self.services {
             return windows.call(host, call, [a, b, c, d], rsp);
         }
         let value = match call {
@@ -541,7 +555,8 @@ mod tests {
         .unwrap()
         .with_input("note.txt", b"private".to_vec())
         .unwrap();
-        let executable = task.native_windows().unwrap();
+        let bytes = task.native_image().unwrap().unwrap();
+        let executable = super::super::image::read(&bytes).unwrap();
         let stack = executable.stack(b"reader.exe\0", b"", 0, 0, None).unwrap();
         let mut c = Console::new(&executable, 44, 1000, 1000);
         c.bind_windows(&stack, Some(&task)).unwrap();
@@ -591,7 +606,8 @@ mod tests {
         .unwrap()
         .with_stdin(b"bytes".to_vec())
         .unwrap();
-        let executable = task.native_windows().unwrap();
+        let bytes = task.native_image().unwrap().unwrap();
+        let executable = super::super::image::read(&bytes).unwrap();
         let mut c = Console::new(&executable, 44, 1000, 1000);
         let wrong = executable
             .stack(b"reader.exe\0extra\0", b"", 0, 0, None)
@@ -619,6 +635,72 @@ mod tests {
             Action::Exit(126)
         );
         assert_eq!(c.finish_reviewed(126), Err(crate::Error::Address));
+    }
+
+    #[test]
+    fn reviewed_linux_has_a_private_input_cursor_and_enforces_text_output() {
+        let task = crate::Task::new(
+            "gunzip",
+            include_bytes!("../../tests/examples/hello.elf").to_vec(),
+            &[],
+        )
+        .unwrap()
+        .with_stdin(b"bytes".to_vec())
+        .unwrap();
+        let data = task.native_image().unwrap().unwrap();
+        let p = super::super::image::read(&data).unwrap();
+        assert!(
+            p.regions()
+                .iter()
+                .all(|r| !r.data().starts_with(b"\x7fELF"))
+        );
+        let converted = crate::Task::new("gunzip.orbimg", data.clone().into_owned(), &[]).unwrap();
+        assert!(matches!(
+            converted.native_image(),
+            Some(Ok(alloc::borrow::Cow::Borrowed(_)))
+        ));
+        let mut h = Memory([0; 1024]);
+        for _ in 0..2 {
+            let mut c = Console::new(&p, 44, 1000, 1000);
+            c.bind_linux(&task).unwrap();
+            assert!(c.bind_linux(&task).is_err());
+            assert_eq!(c.linux(&mut h, 0, [0, 80, 2, 0, 0, 0]), Action::Resume(2));
+            assert_eq!(c.linux(&mut h, 0, [0, 82, 8, 0, 0, 0]), Action::Resume(3));
+            assert_eq!(c.linux(&mut h, 0, [0, 85, 5, 0, 0, 0]), Action::Resume(0));
+            assert_eq!(c.linux(&mut h, 1, [1, 80, 5, 0, 0, 0]), Action::Resume(5));
+            assert_eq!(c.linux(&mut h, 60, [42, 0, 0, 0, 0, 0]), Action::Exit(42));
+            assert_eq!(c.finish_reviewed(42).unwrap().stdout, "bytes");
+        }
+        let mut c = linux();
+        c.bind_linux(&task).unwrap();
+        assert_eq!(c.linux(&mut h, 1, [1, 0, 4, 0, 0, 0]), Action::Resume(4));
+        assert_eq!(c.finish_reviewed(0), Err(crate::Error::Output));
+    }
+
+    #[test]
+    fn reviewed_linux_cannot_use_an_sdk_number_or_an_unselected_path() {
+        let task = crate::Task::new(
+            "linux",
+            include_bytes!("../../tests/examples/hello.elf").to_vec(),
+            &[],
+        )
+        .unwrap();
+        let mut h = Memory([0; 1024]);
+        for nr in [2, 9, 11, 257, 0x4f52_00be] {
+            let mut c = linux();
+            c.bind_linux(&task).unwrap();
+            assert_eq!(c.linux(&mut h, nr, [0; 6]), Action::Exit(126));
+            assert_eq!(
+                c.finish_reviewed(126),
+                Err(crate::Error::LinuxService(
+                    nr.try_into().unwrap_or(u16::MAX)
+                ))
+            );
+        }
+        task.cancellation().cancel();
+        assert_eq!(linux().bind_linux(&task), Err(crate::Error::Cancelled));
+        let bad = crate::Task::new("bad", b"\x7fELF".to_vec(), &[]).unwrap();
+        assert!(matches!(bad.native_image(), Some(Err(_))));
     }
 
     #[test]

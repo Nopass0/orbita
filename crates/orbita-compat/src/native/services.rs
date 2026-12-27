@@ -1,0 +1,132 @@
+//! Reviewed console commands carry only the explicitly selected bytes.
+//! This path has no inherited environment, disk mount or network.
+use super::{Action, Error, Host, Result, Stack, WinCall, image};
+use crate::{
+    Output, Task,
+    memory::Memory,
+    platform::{self, Reply},
+};
+use alloc::{borrow::Cow, string::String, vec::Vec};
+
+impl Task {
+    /// Prepare an immutable console image. Already imported files are
+    /// borrowed directly. A recognized native image never falls back to
+    /// an interpreter on errors. Other formats retain their own policy.
+    pub fn native_image(&self) -> Option<Result<Cow<'_, [u8]>>> {
+        if self.window.is_some() {
+            return None;
+        }
+        if self.source.starts_with(b"ORBIMG") {
+            return Some(Ok(Cow::Borrowed(self.source.as_slice())));
+        }
+        if self.source.starts_with(b"\x7fELF") {
+            return Some(image::import(&self.source).map(Cow::Owned));
+        }
+        if !self.source.starts_with(b"MZ") {
+            return None;
+        }
+        match image::import(&self.source) {
+            Ok(bytes) => Some(Ok(Cow::Owned(bytes))),
+            Err(Error::Architecture | Error::Layout | Error::WindowRequired | Error::Import) => {
+                None
+            }
+            Err(error) => Some(Err(error)),
+        }
+    }
+
+    /// Literal program name followed by the user-approved arguments.
+    pub fn arguments(&self) -> &[String] {
+        &self.argv
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Services {
+    console: platform::Console,
+    error: Option<Error>,
+}
+
+impl Services {
+    pub(super) fn windows(stack: &Stack, task: Option<&Task>, imports: &[WinCall]) -> Result<Self> {
+        let mut services = Self::default();
+        let console = &mut services.console;
+        if let Some(task) = task {
+            task.signal.check()?;
+            console.stdin.clone_from(&task.stdin);
+            console.attach(task.selected.clone());
+        }
+        if let Some(params) = &stack.1 {
+            if task.is_some_and(|t| t.arguments() != params.argv) {
+                return Err(Error::Changed);
+            }
+            console.narrow = stack.pointer() + 40;
+            console.unicode = stack.pointer() + params.wide_offset;
+            console.prepare_argv(&params.argv);
+            if imports.contains(&WinCall::Module) {
+                console.prepare_module(&params.argv[0])?;
+            }
+        } else if imports.iter().any(|call| call.extended()) {
+            return Err(Error::Arguments);
+        }
+        Ok(services)
+    }
+
+    pub(super) fn call(
+        &mut self,
+        host: &mut impl Host,
+        call: WinCall,
+        args: [u64; 4],
+        rsp: u64,
+    ) -> Action {
+        let mut memory = Memory::stopped(host);
+        let result = self.console.windows(&mut memory, call.api(), args, rsp);
+        self.reply(result)
+    }
+
+    pub(super) fn pipes(task: &Task) -> Result<Self> {
+        task.signal.check()?;
+        if task.selected.is_some() || task.window.is_some() {
+            return Err(Error::Arguments);
+        }
+        let mut services = Self::default();
+        services.console.stdin.clone_from(&task.stdin);
+        Ok(services)
+    }
+
+    pub(super) fn linux(&mut self, host: &mut impl Host, nr: u64, args: [u64; 6]) -> Action {
+        // Anonymous mappings are handled by the kernel's page ledger.
+        // Never pass these operations through the Win64 heap adapter.
+        let result = if matches!(nr, 9 | 11) {
+            Err(Error::Service)
+        } else {
+            self.console.linux(&mut Memory::stopped(host), nr, args)
+        };
+        let result = match result {
+            Err(Error::Service) => Err(Error::LinuxService(nr.try_into().unwrap_or(u16::MAX))),
+            other => other,
+        };
+        self.reply(result)
+    }
+
+    fn reply(&mut self, result: Result<Reply>) -> Action {
+        match result {
+            Ok(Reply::Value(result)) => Action::Resume(result),
+            Ok(Reply::Exit(code)) => Action::Exit(code as i32),
+            Err(error) => {
+                self.error = Some(error);
+                Action::Exit(126)
+            }
+        }
+    }
+
+    pub(super) fn streams(self) -> (Vec<u8>, Vec<u8>) {
+        self.console.streams()
+    }
+
+    pub(super) fn finish(self, status: i32) -> Result<Output> {
+        if let Some(error) = self.error {
+            return Err(error);
+        }
+        self.console.finish(status as u32, 0)
+    }
+}

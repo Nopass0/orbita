@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check two local console programs on an isolated disposable Orbita disk.
 
-The files are built from tests/examples without foreign libraries. By default the guest
-interprets them as data. --native-linux exercises direct ring-3 syscalls.
+The files are built from tests/examples without foreign libraries. The default scenario
+checks native x86-64 launches and a separate x86-32 execution. --native-linux exercises direct ring-3 syscalls.
 --native-files also verifies the PE32+ entry and Linux argument vector.
 --import-files converts both inside Orbita and runs their ORBIMG versions.
 QEMU receives no network or external media.
@@ -109,8 +109,8 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
     require(b"PE32+" in report and b"signature unverified" in report
             and b"GetStdHandle" in report and b"Hello from" not in report,
             "unexpected PE inspection")
-    # Run a compound script inline. A standalone ">" can use a worker,
-    # whose first dispatch must happen only after the review below.
+    # Review and execution are distinct. Opening a card must not repeat
+    # either command or send an extra request to an interpreter worker.
     command("compat run hello.elf > linux; pwd")
     persisted("linux", b"Hello from Linux\n")
     command("compat run hello.exe > windows; pwd")
@@ -128,12 +128,15 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
     review = capture("review")
     require(difference(terminal, review, area) > 0.07, "review missing")
     marker = "compat offloaded to AP worker"
-    require(marker not in serial.read_text(errors="replace"),
-            "review dispatched a worker before confirmation")
+    log = serial.read_text(errors="replace")
+    require(marker not in log and log.count("native: Windows ring3") == 1
+            and log.count("native: Linux ring3") == 1, "unexpected run count before confirmation")
     approve()
     result = capture("result")
     require(difference(review, result, area) > 0.02, "program transcript missing")
-    require(marker in serial.read_text(errors="replace"), "worker was not dispatched")
+    log = serial.read_text(errors="replace")
+    require(marker not in log and log.count("native: Windows ring3") == 2,
+            "confirmation did not start a second native Win64 process")
     if not portrait:
         key("ctrl", "w")
         gui["wait_for_gui_cycles"](serial, 2)

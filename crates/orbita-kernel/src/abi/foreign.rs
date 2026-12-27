@@ -349,27 +349,45 @@ pub(super) fn dispatch() -> bool {
             let args = [
                 frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
             ];
-            let linux = process.linux.as_mut().expect("Linux ABI");
-            if matches!(frame.rax, 9..=12 | 28) {
-                process.memory.pages(frame.rax, args)
-            } else if let Some(next) =
-                linux.syscall(&mut process.memory, snapshot(frame), frame.rax, args)
-            {
-                process.peak_threads = process.peak_threads.max(linux.thread_count());
-                resume(process, next);
-                return true;
-            } else {
-                let action = process.console.linux(&mut process.memory, frame.rax, args);
-                if action == Action::Resume(-38i64 as u64) {
-                    if cfg!(feature = "test-kit") && process.unknown < 8 {
-                        orbita_platform::log_line_fmt(format_args!(
-                            "native: unsupported syscall nr={}",
-                            frame.rax
-                        ));
-                    }
-                    process.unknown = process.unknown.saturating_add(1);
+            if process.linux.is_none() {
+                // Reviewed commands have only their three private pipes and
+                // anonymous data. No descriptors, cwd, threads or SDK calls.
+                let [a, _, prot, flags, fd, offset] = args;
+                if frame.rax == 11
+                    || (frame.rax == 9
+                        && a == 0
+                        && prot == 3
+                        && flags == 0x22
+                        && matches!(fd, 0 | 0xffff_ffff | u64::MAX)
+                        && offset == 0)
+                {
+                    process.memory.pages(frame.rax, args)
+                } else {
+                    process.console.linux(&mut process.memory, frame.rax, args)
                 }
-                action
+            } else {
+                let linux = process.linux.as_mut().expect("Linux ABI");
+                if matches!(frame.rax, 9..=12 | 28) {
+                    process.memory.pages(frame.rax, args)
+                } else if let Some(next) =
+                    linux.syscall(&mut process.memory, snapshot(frame), frame.rax, args)
+                {
+                    process.peak_threads = process.peak_threads.max(linux.thread_count());
+                    resume(process, next);
+                    return true;
+                } else {
+                    let action = process.console.linux(&mut process.memory, frame.rax, args);
+                    if action == Action::Resume(-38i64 as u64) {
+                        if cfg!(feature = "test-kit") && process.unknown < 8 {
+                            orbita_platform::log_line_fmt(format_args!(
+                                "native: unsupported syscall nr={}",
+                                frame.rax
+                            ));
+                        }
+                        process.unknown = process.unknown.saturating_add(1);
+                    }
+                    action
+                }
             }
         }
         Platform::Windows => process.console.windows(
@@ -561,8 +579,15 @@ pub(crate) fn reviewed(
     task: &orbita_compat::Task,
 ) -> Option<Result<orbita_compat::Output, orbita_compat::Error>> {
     use orbita_compat::Error;
-    let program = task.native_windows()?;
+    let bytes = task.native_image()?;
     Some((|| {
+        let bytes = bytes?;
+        let program = native::image::read(&bytes)?;
+        if program.regions().iter().map(|r| r.length()).sum::<u64>()
+            > orbita_compat::MAX_IMAGE as u64
+        {
+            return Err(Error::Limit);
+        }
         let mut startup = Startup::new(
             task.name(),
             task.arguments().iter().skip(1).map(String::as_str),
@@ -610,8 +635,12 @@ fn execute(
         console
             .bind_windows(&stack, reviewed)
             .map_err(|_| "run: invalid Windows arguments")?;
+    } else if let Some(task) = reviewed {
+        console
+            .bind_linux(task)
+            .map_err(|_| "run: invalid reviewed input")?;
     }
-    let linux = if program.platform() == Platform::Linux {
+    let linux = if program.platform() == Platform::Linux && reviewed.is_none() {
         let name = startup
             .arguments
             .split(|b| *b == 0)

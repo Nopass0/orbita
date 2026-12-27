@@ -147,6 +147,11 @@ fn main() {
         }
         _ if action.starts_with("seed-sbase=")
             || action.starts_with("seed-gunzip=")
+            || action.starts_with("import-gunzip=")
+            || action.starts_with("import-xxd=")
+            || action.starts_with("import-w64=")
+            || action.starts_with("import-project=")
+            || action.starts_with("import-config=")
             || action.starts_with("seed-w64=")
             || action.starts_with("seed-launcher=")
             || action.starts_with("seed-wizard=")
@@ -157,6 +162,9 @@ fn main() {
             // Only the named fixtures on a fresh test disk. External programs
             // are copied as bytes. No host command runs on the input files.
             let (kind, dir) = action.split_once('=').unwrap();
+            let seed = kind.replacen("import-", "seed-", 1);
+            let convert = kind.starts_with("import-");
+            let kind = seed.as_str();
             let dir = std::path::Path::new(dir);
             assert!(dir.is_absolute() && dir.is_dir(), "expected the test input directory");
             let files: &[(&str, &[u8])] = if kind == "seed-sbase" {
@@ -192,7 +200,16 @@ fn main() {
                 let mut bytes = Vec::new();
                 File::open(input).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
                 assert!(bytes.len() <= 1_048_576 && bytes.starts_with(magic));
-                let target = format!("/home/user/{name}");
+                let target = if convert && (magic == b"MZ" || magic == b"\x7fELF") {
+                    bytes = orbita_compat::native::image::import(&bytes).unwrap();
+                    orbita_compat::native::image::read(&bytes).unwrap();
+                    assert!(fs.read_file(&mut image, &format!("/home/user/{name}")).is_none());
+                    let stem = name.trim_end_matches(".exe");
+                    println!("ORBIMG only {stem}.orbimg ({} B)", bytes.len());
+                    format!("/home/user/{stem}.orbimg")
+                } else {
+                    format!("/home/user/{name}")
+                };
                 assert!(fs.write_file(&mut image, &target, &bytes));
                 assert_eq!(fs.read_file(&mut image, &target).as_deref(), Some(bytes.as_slice()));
             }

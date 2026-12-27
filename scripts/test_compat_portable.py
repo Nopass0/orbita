@@ -43,6 +43,7 @@ class PortableFixture(unittest.TestCase):
             desktop.serial = Path(tmp) / "serial.log"
             desktop.serial.write_text("UEFI entry reached\n")
             desktop.no_worker()
-            desktop.serial.write_text("UEFI entry reached\ncompat offloaded to AP worker\n")
-            with self.assertRaises(RuntimeError):
-                desktop.no_worker()
+            for marker in ("compat offloaded to AP worker", "native: Linux ring3", "native: Windows ring3"):
+                desktop.serial.write_text(f"UEFI entry reached\n{marker}\n")
+                with self.assertRaises(RuntimeError):
+                    desktop.no_worker()

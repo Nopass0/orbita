@@ -2247,7 +2247,7 @@ mod file_command_tests {
             -> Option<Result<orbita_compat::Output, orbita_compat::Error>>
         {
             if !self.console { return None; }
-            task.native_windows()?;
+            task.native_image()?.ok()?;
             if self.fail { return Some(Err(orbita_compat::Error::Address)); }
             Some(Ok(orbita_compat::Output {
                 stdout: task.arguments().join("|"), stderr: String::new(),

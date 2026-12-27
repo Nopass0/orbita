@@ -32,3 +32,15 @@ class DirectLaunchTests(unittest.TestCase):
                     self.log + "compat offloaded to AP worker"):
             with self.assertRaises(RuntimeError):
                 check(bad, self.cases)
+
+    def test_import_changes_only_the_executable(self):
+        for profile in upstream["CASES"]:
+            commands = upstream["commands"]
+            raw, data = commands(profile, False), commands(profile, True)
+            self.assertEqual(len(raw), len(data))
+            for (name, old, status), (label, new, code) in zip(raw, data):
+                self.assertEqual((name, status), (label, code))
+                self.assertIn(".orbimg", new)
+                self.assertEqual(new.replace(".orbimg", "" if profile == "gunzip" else ".exe"), old)
+        with self.assertRaises(RuntimeError):
+            check(self.log, self.cases, "Linux")

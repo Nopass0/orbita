@@ -1,11 +1,9 @@
 //! The native Win64 gates and the reviewed console share one Win32 API.
 //! Only copying arguments and accessing the stopped address space differ.
-use super::{Action, Error, Host, Program, Result, Stack};
-use crate::{
-    Output, Task,
-    memory::{Memory, windows_line},
-    platform::{self, Api, Reply},
-};
+#[cfg(test)]
+use super::Stack;
+use super::{Error, Result};
+use crate::{memory::windows_line, platform::Api};
 use alloc::{string::String, vec::Vec};
 
 macro_rules! table {
@@ -25,7 +23,7 @@ macro_rules! table {
                     _ => Err(Error::Import),
                 }
             }
-            fn api(self) -> Api {
+            pub(super) fn api(self) -> Api {
                 match self { $(Self::$name => Api::$api,)+ }
             }
         }
@@ -66,25 +64,9 @@ impl WinCall {
     }
 }
 
-impl Task {
-    /// An executable that can be run by an isolated native console. A
-    /// rejected format does not authorize an attempt to map its bytes.
-    pub fn native_windows(&self) -> Option<Program<'_>> {
-        if self.window.is_some() || !self.source.starts_with(b"MZ") {
-            return None;
-        }
-        Program::parse(&self.source).ok()
-    }
-
-    /// Literal program name followed by the user-approved arguments.
-    pub fn arguments(&self) -> &[String] {
-        &self.argv
-    }
-}
-
 pub(super) struct Parameters {
-    argv: Vec<String>,
-    wide_offset: u64,
+    pub(super) argv: Vec<String>,
+    pub(super) wide_offset: u64,
 }
 
 impl Parameters {
@@ -126,67 +108,6 @@ impl Parameters {
         bytes.extend(line.encode_utf16().chain([0]).flat_map(u16::to_le_bytes));
         bytes.resize(start + (bytes.len() - start).next_multiple_of(16), 0);
         Ok(Some(Self { argv, wide_offset }))
-    }
-}
-
-#[derive(Default)]
-pub(super) struct Services {
-    console: platform::Console,
-    error: Option<Error>,
-}
-
-impl Services {
-    pub(super) fn new(stack: &Stack, task: Option<&Task>, imports: &[WinCall]) -> Result<Self> {
-        let mut services = Self::default();
-        let console = &mut services.console;
-        if let Some(task) = task {
-            task.signal.check()?;
-            console.stdin.clone_from(&task.stdin);
-            console.attach(task.selected.clone());
-        }
-        if let Some(params) = &stack.1 {
-            if task.is_some_and(|t| t.arguments() != params.argv) {
-                return Err(Error::Changed);
-            }
-            console.narrow = stack.pointer() + 40;
-            console.unicode = stack.pointer() + params.wide_offset;
-            console.prepare_argv(&params.argv);
-            if imports.contains(&WinCall::Module) {
-                console.prepare_module(&params.argv[0])?;
-            }
-        } else if imports.iter().any(|call| call.extended()) {
-            return Err(Error::Arguments);
-        }
-        Ok(services)
-    }
-
-    pub(super) fn call(
-        &mut self,
-        host: &mut impl Host,
-        call: WinCall,
-        args: [u64; 4],
-        rsp: u64,
-    ) -> Action {
-        let mut memory = Memory::stopped(host);
-        match self.console.windows(&mut memory, call.api(), args, rsp) {
-            Ok(Reply::Value(result)) => Action::Resume(result),
-            Ok(Reply::Exit(code)) => Action::Exit(code as i32),
-            Err(error) => {
-                self.error = Some(error);
-                Action::Exit(126)
-            }
-        }
-    }
-
-    pub(super) fn streams(self) -> (Vec<u8>, Vec<u8>) {
-        self.console.streams()
-    }
-
-    pub(super) fn finish(self, status: i32) -> Result<Output> {
-        if let Some(error) = self.error {
-            return Err(error);
-        }
-        self.console.finish(status as u32, 0)
     }
 }
 

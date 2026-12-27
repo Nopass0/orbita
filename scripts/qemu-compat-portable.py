@@ -49,7 +49,8 @@ class Desktop:
         gui["wait_for_gui_cycles"](self.serial, 2)
 
     def no_worker(self):
-        require(MARKER not in self.serial.read_text(errors="replace"),
+        log = self.serial.read_text(errors="replace")
+        require(not any(marker in log for marker in (MARKER, "native: Windows ring3", "native: Linux ring3")),
                 "a review, installation or restart launched a program")
 
     def type_text(self, text):
@@ -113,7 +114,9 @@ def restore(qmp, out, root, verifier, programs):
     touch(qmp, 1024, 755)
     result = ui.capture("version")
     require(changed(review, result, BODY) > 0.02, "no application result")
-    require(MARKER in ui.serial.read_text(errors="replace"), "expected interpreter worker")
+    log = ui.serial.read_text(errors="replace")
+    require(MARKER not in log and log.count("native: Linux ring3") == 1,
+            "expected one native Linux process")
     ui.close()
 
     for name, command, profile, key in (
@@ -125,6 +128,9 @@ def restore(qmp, out, root, verifier, programs):
         require(UPSTREAM["verify"](data, key, profile, True), "unexpected program output")
         print(name, data, flush=True)
 
+    log = ui.serial.read_text(errors="replace")
+    require(MARKER not in log and log.count("native: Linux ring3") == 2
+            and log.count("native: Windows ring3") == 1, "unexpected portable execution path")
     ui.command("cat inflated decoded")
     ui.capture("outputs")
     confirmation = ui.manage(PE, "remove")

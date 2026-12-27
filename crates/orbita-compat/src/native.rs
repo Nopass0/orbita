@@ -32,6 +32,7 @@ pub const GATES: u64 = BASE + (8 << 20);
 /// Size of each native API entry.
 pub const STRIDE: u64 = 16;
 
+mod services;
 mod win64;
 pub use win64::WinCall;
 

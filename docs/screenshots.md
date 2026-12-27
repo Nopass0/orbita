@@ -1,5 +1,16 @@
 # Галерея Orbita OS
 
+<a id="dec27-gunzip"></a>
+
+### Распаковка в Orbita без исходного файла Linux
+
+Тест `qemu-compat-upstream.py --deb … --compressed --import-files` записал
+на диск только `gunzip.orbimg` и `sample.gz`. Проверены все 64 байта
+после распаковки, версия, коды возврата и разные PID. QEMU q35 TCG,
+2 vCPU, 768 МиБ, GOP 1920×1080, программная отрисовка, масштаб 100%.
+
+![Данные из стандартного ввода распакованы утилитой Debian](media/orbita-dec27-gunzip.webp)
+
 <a id="dec27-win64"></a>
 
 ### Запуск оригинальной программы Win64

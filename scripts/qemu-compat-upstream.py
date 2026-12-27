@@ -3,7 +3,7 @@
 
 The utility must be supplied separately, and is treated as inert data on
 the host. Check the execution path in addition to the program's output.
-Approved PE32+ commands must execute directly on the CPU in Orbita ring 3.
+Approved x86-64 commands must execute directly on the CPU in Orbita ring 3.
 """
 import gzip
 import json
@@ -144,14 +144,23 @@ def verify(data, label, profile, compressed=False):
     return data == (TEXT * 4 if compressed else TEXT)
 
 
-def check_native(log, cases):
+def commands(profile, imported):
+    if not imported:
+        return CASES[profile]
+    program = "gunzip" if profile == "gunzip" else WINDOWS[profile][0]
+    target = program.removesuffix(".exe") + ".orbimg"
+    return tuple((label, line.replace(program, target, 1), code)
+                 for label, line, code in CASES[profile])
+
+
+def check_native(log, cases, platform="Windows"):
     if "compat offloaded to AP worker" in log:
         raise RuntimeError("unexpected interpreter fallback")
-    pattern = (r"^native: Windows ring3 pid=(\d+) calls=(\d+) exit=(-?\d+) load_ms=(\d+) "
+    pattern = (rf"^native: {platform} ring3 pid=(\d+) calls=(\d+) exit=(-?\d+) load_ms=(\d+) "
                r"run_ms=(\d+) peak_threads=1 unknown=0\r?$")
     records = [tuple(map(int, row)) for row in re.findall(pattern, log, re.M)]
     wanted = [code for _, _, code in cases for _ in range(2)]
-    if (log.count("native: Windows ring3") != len(wanted)
+    if (log.count(f"native: {platform} ring3") != len(wanted)
             or [row[2] for row in records] != wanted
             or len({row[0] for row in records}) != len(wanted)
             or any(not pid or not calls for pid, calls, *_ in records)):
@@ -159,7 +168,7 @@ def check_native(log, cases):
     return records
 
 
-def exercise(qmp, out, root, verifier, *, profile, compressed):
+def exercise(qmp, out, root, verifier, *, profile, compressed, imported=False):
     serial = root / "serial.log"
     prefix, result = RESULTS[profile]
     key, _, capture, persisted = actions(qmp, out, root, verifier, prefix)
@@ -180,7 +189,7 @@ def exercise(qmp, out, root, verifier, *, profile, compressed):
         gui["wait_for_gui_cycles"](serial, 2)
 
     errors = []
-    cases = CASES[profile]
+    cases = commands(profile, imported)
     for label, cmd, expected_code in cases:
         command(cmd + " > " + label)
         try:
@@ -203,13 +212,12 @@ def exercise(qmp, out, root, verifier, *, profile, compressed):
     command("cat " + " ".join(label for label, _, _ in cases))
     capture("output")
     log = serial.read_text(errors="replace")
-    if profile in WINDOWS:
-        try:
-            check_native(log, cases)
-        except RuntimeError as error:
-            errors.append(str(error))
-    elif "compat offloaded to AP worker" not in log:
-        errors.append("interactive program did not reach AP worker")
+    try:
+        records = check_native(log, cases, "Windows" if profile in WINDOWS else "Linux")
+        for pid, calls, status, load, elapsed in records:
+            print(f"ring3 pid={pid} calls={calls} exit={status} load_ms={load} run_ms={elapsed}")
+    except RuntimeError as error:
+        errors.append(str(error))
     if log.count("UEFI entry reached") != 1 or "PANIC:" in log or "Exception Type" in log:
         errors.append("guest boot failed")
     if errors:
@@ -225,6 +233,8 @@ if __name__ == "__main__":
     target.add_argument("--xxd", type=Path, help="xxd.exe from W64DevKit x64 2.12.1")
     target.add_argument("--pkg-config", type=Path, help="pkg-config.exe from W64DevKit x64 2.12.1")
     target.add_argument("--project", type=Path, help="pkg-config.exe with one explicitly selected .pc file")
+    parser.add_argument("--import-files", action="store_true",
+                        help="copy only a converted ORBIMG and the input data to the test disk")
     parser.add_argument("--compressed", action="store_true",
                         help="DEFLATE fixed Huffman sample for --deb in addition to version")
     args = parser.parse_args()
@@ -240,5 +250,7 @@ if __name__ == "__main__":
                           "project": args.project}
             profile, source = next((p, path) for p, path in candidates.items() if path)
             prepare_windows(source, work, profile)
-        run(args, lambda *ctx: exercise(*ctx, profile=profile, compressed=args.compressed),
-            cpus=2, seed=f"seed-{profile}={work}")
+        mode = "import" if args.import_files else "seed"
+        run(args, lambda *ctx: exercise(*ctx, profile=profile, compressed=args.compressed,
+                                        imported=args.import_files),
+            cpus=2, seed=f"{mode}-{profile}={work}")
