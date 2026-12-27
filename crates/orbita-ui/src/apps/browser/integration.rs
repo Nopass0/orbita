@@ -1,4 +1,5 @@
-//! Run the real browser and QuickJS against an in-memory HTTP(S) transport.
+//! Run the real browser against an in-memory HTTP(S) transport. A host
+//! test can explicitly supply the standalone V8 worker in a V8-only build.
 //! Network policy and UI tests use the production broker and AP queue paths.
 extern crate std;
 mod canvas_api;
@@ -44,9 +45,12 @@ const EXTERNAL_SCRIPT: &[u8] = br#"
         document.title=source+" "+m.default;
     });
 "#;
+// Lines 2 and 3 are consecutive top-level statements for step-over. The
+// callback runs later, and line 5 stops before its first network request.
 const JS: &str = r#"
+const selector = "form > button#run";
 document.addEventListener("DOMContentLoaded",async () => {
-    const el = document.querySelector("form > button#run");
+    const el = document.querySelector(selector);
     const station = await (await fetch("/temperature")).json();
     const sum = station.readings.reduce((a,b)=>a+b,0);
     document.title = 'Ready '+sum;
@@ -69,6 +73,9 @@ const HTML: &str = r#"<head><link rel=stylesheet href=/style.css><script defer s
 #[derive(Default)]
 struct Broker {
     v8: Option<Box<dyn crate::system::V8Port>>,
+    #[cfg(all(target_os = "linux", not(feature = "quickjs")))]
+    no_worker: bool,
+    script_origins: Vec<String>,
     socket_calls: Vec<String>,
     socket_events: alloc::collections::VecDeque<orbita_web::socket::Event>,
     socket_closed: bool,
@@ -105,9 +112,14 @@ impl Broker {
 }
 impl SystemPort for Broker {
     fn open_v8(&mut self, epoch: u64, url: &str, _max_source: usize) -> Option<Box<dyn crate::system::V8Port>> {
+        self.script_origins.push(url.into());
         if self.v8.is_some() {
             assert_ne!(epoch, 0);
             assert_eq!(url, BASE);
+        }
+        #[cfg(all(target_os = "linux", not(feature = "quickjs")))]
+        if !self.no_worker && self.v8.is_none() {
+            return v8_worker::local();
         }
         self.v8.take()
     }
@@ -2631,9 +2643,19 @@ fn ten_pages_resume_the_original_closures_without_replay_or_background_timers() 
     switch(&mut app, &mut ui, &mut sys, TabAction::Overview);
     settle(&mut app, &mut sys);
     assert_eq!(app.tabs[0].document.title, "tab 0 3 hidden");
+    assert!(app.tabs[2].session.asleep());
+    let sleeping = app.tabs.iter().filter(|t| t.session.asleep()).count();
     switch(&mut app, &mut ui, &mut sys, TabAction::Close(2));
     settle(&mut app, &mut sys);
     assert_eq!(app.tabs.len(), 9);
+    assert_eq!(
+        app.tabs.iter().filter(|t| t.session.asleep()).count(),
+        sleeping - 1
+    );
+    switch(&mut app, &mut ui, &mut sys, TabAction::Show(2));
+    settle(&mut app, &mut sys);
+    assert_eq!(app.tabs[2].document.title, "tab 3 2 visible/awake");
+    assert!(!app.tabs[2].session.asleep());
     assert_eq!(sys.requests, ["https://example.test/answer"]);
 }
 
@@ -3058,6 +3080,8 @@ fn opaque_documents_cannot_read_web_storage() {
     tab.history[0] = "/home/user/notes.html".into();
     drain(&mut tab, &mut sys);
     assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(sys.script_origins, [""]);
     assert_eq!(tab.document.title, "SecurityError/SecurityError");
     assert!(sys.requests.is_empty());
 }
@@ -4383,12 +4407,113 @@ fn abandoning_a_partial_page_snapshot_keeps_the_exact_document_and_wakes_once() 
     assert_eq!(tab.document.title, "hidden1");
     tab.session.cold = true;
     assert!(tab.poll(&mut sys));
-    assert!(!tab.session.asleep());
+    // Wasmi compression can be cancelled in progress. V8 already owns
+    // the heap in its process and parks in one turn without a snapshot.
+    if tab.session.inspector_engine() == "V8" {
+        assert!(tab.session.asleep());
+        let workers = sys.workers;
+        assert!(!tab.poll(&mut sys));
+        assert_eq!(sys.workers, workers);
+    } else {
+        assert!(!tab.session.asleep());
+    }
     tab.session.cold = false;
     tab.session.hidden = false;
     drain(&mut tab, &mut sys);
     assert_eq!(tab.document.title, "visible2");
     assert_eq!(tab.session.fault, None);
     assert!(!tab.session.asleep());
+    assert!(sys.requests.is_empty());
+}
+
+#[test]
+fn sleeping_v8_retries_a_full_slot_pool_and_closes_its_original_port() {
+    use alloc::sync::Arc;
+    use core::{
+        sync::atomic::{AtomicU32, Ordering},
+        task::Poll,
+    };
+
+    // Exercise native ownership in both builds, even without a host worker.
+    // A reply acknowledges one complete batch and leaves the DOM untouched.
+    struct Port {
+        sent: Arc<AtomicU32>,
+        reply: Option<Vec<u8>>,
+    }
+    impl crate::system::V8Port for Port {
+        fn inspector(&self) -> bool {
+            true
+        }
+        fn send(&mut self, frame: Vec<u8>) -> bool {
+            assert!(self.reply.is_none());
+            let sequence = self.sent.fetch_add(1, Ordering::Relaxed) + 1;
+            assert_eq!(frame[4..8], sequence.to_le_bytes());
+            assert_eq!(frame[8], 1);
+            // Hiding detaches the debugger. Its transport stays enabled,
+            // but neither waking nor parking may reattach it.
+            assert_eq!(frame[9], 0x81);
+            assert_eq!(frame[12], u8::from(sequence == 1));
+            let mut reply = frame[..8].to_vec();
+            reply.extend_from_slice(b"\0\0\0\0\0[null,[],[],null,false,null,null,0]");
+            self.reply = Some(reply);
+            true
+        }
+        fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
+            Poll::Ready(self.reply.take().ok_or(()))
+        }
+    }
+
+    let _slot = JS_SLOT.lock().unwrap();
+    let mut sys = Broker::default();
+    let open = |sys: &mut Broker| {
+        let sent = Arc::new(AtomicU32::new(0));
+        sys.v8 = Some(Box::new(Port {
+            sent: sent.clone(),
+            reply: None,
+        }));
+        let mut tab = start("<script>1</script>");
+        tab.session.recording = Some(script::Recording::reload(BASE, None, false));
+        drain(&mut tab, sys);
+        assert_eq!(tab.session.fault, None);
+        assert_eq!(sent.load(Ordering::Relaxed), 1);
+        (tab, sent)
+    };
+    let (mut tab, sent) = open(&mut sys);
+    tab.session.cold = true;
+    tab.session.hidden = true;
+    drain(&mut tab, &mut sys);
+    assert!(tab.session.asleep() && tab.session.recording.is_none());
+    assert_eq!(sent.load(Ordering::Relaxed), 2);
+
+    // All eight active slots are available while the original port sleeps.
+    let mut active: Vec<_> = (0..8).map(|_| open(&mut sys).0).collect();
+    tab.session.cold = false;
+    tab.session.hidden = false;
+    assert!(tab.poll(&mut sys));
+    assert!(tab.session.asleep() && tab.session.waiting_for_memory());
+    assert!(tab.session.timed());
+    drop(active.pop());
+    tab.session.now += 699;
+    assert!(!tab.poll(&mut sys));
+    assert_eq!(sent.load(Ordering::Relaxed), 2);
+    tab.session.now += 1;
+    drain(&mut tab, &mut sys);
+    assert!(!tab.session.asleep() && !tab.session.waiting_for_memory());
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(sent.load(Ordering::Relaxed), 3);
+
+    tab.session.cold = true;
+    tab.session.hidden = true;
+    drain(&mut tab, &mut sys);
+    assert!(tab.session.asleep());
+    active.push(open(&mut sys).0);
+    assert_eq!(Arc::strong_count(&sent), 2);
+    tab.cancel(&mut sys);
+    assert_eq!(Arc::strong_count(&sent), 1);
+    assert_eq!(sent.load(Ordering::Relaxed), 4);
+    // Closing a sleeper cannot free an active slot a second time.
+    let mut ninth = start("<script>1</script>");
+    drain(&mut ninth, &mut sys);
+    assert_eq!(ninth.session.fault, Some(script::Fault::Capacity));
     assert!(sys.requests.is_empty());
 }

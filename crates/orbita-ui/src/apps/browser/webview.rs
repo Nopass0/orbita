@@ -150,6 +150,18 @@ impl Port<'_> {
 }
 
 impl SystemPort for Port<'_> {
+    fn open_v8(
+        &mut self,
+        epoch: u64,
+        url: &str,
+        max_source: usize,
+    ) -> Option<Box<dyn crate::system::V8Port>> {
+        // The script process gets only the existing document channel. Each
+        // subsequent fetch still goes through this activity's restricted port.
+        self.check(url).ok()?;
+        self.sys.open_v8(epoch, url, max_source)
+    }
+
     fn http_browser(
         &mut self,
         url: &str,

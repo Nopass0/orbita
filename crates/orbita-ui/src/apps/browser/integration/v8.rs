@@ -112,6 +112,11 @@ fn v8_only_does_not_run_scripts_when_the_native_worker_is_missing_or_incompatibl
     let _gate = JS_SLOT.lock().unwrap();
     for (kind, has_classic) in [("", false), ("type=module", true)] {
         let mut sys = Broker::default();
+        // Explicitly test absence even when the suite supplies a worker.
+        #[cfg(target_os = "linux")]
+        {
+            sys.no_worker = true;
+        }
         if has_classic {
             sys.v8 = Some(Box::new(Classic));
         }

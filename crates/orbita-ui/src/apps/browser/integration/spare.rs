@@ -115,6 +115,7 @@ fn a_cached_import_never_inserts_an_idle_tick_on_the_spare() {
     sys.spare.enabled = true;
     frame(&mut tab, &mut sys, &mut ui, 390, None, false);
     let mut dispatched = 0;
+    let mut prefetched = false;
     for _ in 0..96 {
         let ran = sys.spare.queued.is_some();
         if ran {
@@ -127,9 +128,14 @@ fn a_cached_import_never_inserts_an_idle_tick_on_the_spare() {
             break;
         }
         if ran && !sys.requests.is_empty() && sys.routes.is_empty() {
-            assert!(sys.spare.queued.is_some(), "stalled after a cache hit");
+            // A V8 round trip owns the next turn until its reply arrives.
+            // A resolved module must still queue its continuation at once.
+            let queued = sys.spare.queued.is_some();
+            assert!(queued ^ tab.session.awaiting_v8(), "stalled after a cache hit");
+            prefetched |= queued;
         }
     }
+    assert!(prefetched);
     assert!(dispatched >= 2);
     assert_eq!(tab.session.fault, None);
     assert_eq!(tab.session.errors, 0);

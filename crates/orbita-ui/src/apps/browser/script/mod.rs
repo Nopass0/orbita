@@ -27,7 +27,7 @@ use super::{
 };
 use alloc::{boxed::Box, collections::VecDeque, format, string::String, vec::Vec};
 use core::task::Poll;
-use engine::{Batch, Engine, Lease, State};
+use engine::{Batch, Engine, Lease, SleepingV8, State};
 use orbita_abi::appearance::Language;
 
 const MAX_SCRIPTS: usize = 32;
@@ -42,6 +42,7 @@ pub(super) const CLASSIC_BYTES: usize = 5 * 1024 * 1024;
 const CLASSIC_TAGS: usize = 32;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
+const WAKE_RETRY_MS: u64 = 700;
 
 // Admission runs before the engine is selected. Publish these counters only
 // after the native worker has returned the entire initial batch.
@@ -309,6 +310,7 @@ pub(super) struct Session {
     park_tried: bool,
     #[cfg(feature = "quickjs")]
     parked: Option<Box<orbita_js::Parked>>,
+    sleeping_v8: Option<SleepingV8>,
     retry_at: Option<u64>,
     initial: bool,
     importing: bool,
@@ -362,12 +364,17 @@ impl Session {
         }
     }
 
-    /// No call is made into this page until its original store is restored.
+    /// No call is made into this page until its original realm is active.
     pub fn asleep(&self) -> bool {
         #[cfg(feature = "quickjs")]
-        return self.parked.is_some();
-        #[cfg(not(feature = "quickjs"))]
-        false
+        if self.parked.is_some() {
+            return true;
+        }
+        self.sleeping_v8.is_some()
+    }
+    #[cfg(test)]
+    pub(super) fn awaiting_v8(&self) -> bool {
+        self.waiting.is_some()
     }
     pub fn waiting_for_memory(&self) -> bool {
         self.retry_at.is_some()
@@ -540,7 +547,9 @@ impl Session {
                 && ["module", "importmap"].iter().any(|t| n.get("type").trim().eq_ignore_ascii_case(t))
         });
         let id = r.identity().document;
-        let port = if !url.is_empty() && id != 0 {
+        // Opaque documents use a fresh, isolated context too. Only the
+        // sanitized empty string reaches the broker, never a local path.
+        let port = if id != 0 {
             sys.open_v8(id, url, largest)
                 .filter(|port| !needs_modules || port.modules())
                 .filter(|port| self.recording.is_none() || port.inspector())
@@ -799,7 +808,6 @@ impl Session {
         // Send visibilitychange first. A frozen heap can still have timers,
         // fetch replies and native events pending. They remain in their
         // bounded queues and keep their ordering across the transfer.
-        #[cfg(feature = "quickjs")]
         let compact = self.hidden && self.cold;
         #[cfg(feature = "quickjs")]
         if !compact {
@@ -819,13 +827,21 @@ impl Session {
             };
             self.work = Some(self.waiting.take().ok_or(Fault::Engine)?.answer(reply));
         }
-        #[cfg(feature = "quickjs")]
         if self.work.is_none() {
+            if self.asleep() && (self.hidden || self.retry_at.is_some_and(|at| at > self.now)) {
+                return Ok(Poll::Ready(None));
+            }
+            if let Some(sleeping) = self.sleeping_v8.take() {
+                let Ok(lease) = Lease::acquire() else {
+                    self.sleeping_v8 = Some(sleeping);
+                    self.retry_at = Some(self.now.saturating_add(WAKE_RETRY_MS));
+                    return Ok(Poll::Pending);
+                };
+                self.ready = Some(sleeping.wake(lease));
+                self.retry_at = None;
+            }
+            #[cfg(feature = "quickjs")]
             if let Some(image) = self.parked.take() {
-                if self.hidden || self.retry_at.is_some_and(|at| at > self.now) {
-                    self.parked = Some(image);
-                    return Ok(Poll::Ready(None));
-                }
                 self.work = Some(Engine::wake(image));
             }
         }
@@ -851,9 +867,15 @@ impl Session {
                 }
                 self.start(sys, r, p)?;
             } else if !self.next(r, p)? {
+                if compact && self.native {
+                    // The hidden notification has completed. V8 waits for
+                    // its next message in the original private process.
+                    let ready = self.ready.take().ok_or(Fault::Engine)?;
+                    self.sleeping_v8 = Some(ready.sleep_v8()?);
+                    return Ok(Poll::Pending);
+                }
                 #[cfg(feature = "quickjs")]
                 if compact
-                    && !self.native
                     && !self.park_tried
                     && let Some(ready) = self.ready.take()
                 {
@@ -894,7 +916,7 @@ impl Session {
             #[cfg(feature = "quickjs")]
             State::Retry(image) => {
                 self.parked = Some(image);
-                self.retry_at = Some(self.now.saturating_add(700));
+                self.retry_at = Some(self.now.saturating_add(WAKE_RETRY_MS));
                 Ok(Poll::Pending)
             }
             State::Module(realm, name) => {

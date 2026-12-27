@@ -66,6 +66,7 @@ fn activity_js_alert_storage_and_fetch_use_only_the_consented_origin() {
     for storage in [true, false, true] {
         let (sys, alert) = run(true, storage);
         assert_eq!(sys.requests, [BASE, "https://example.test/answer"]);
+        assert_eq!(sys.script_origins, [BASE]);
         assert!(sys.clients.iter().all(|c| c.mobile && !c.allow_hints));
         let scope = sys.clients[0].transport_partition;
         assert_ne!(scope, 0);
@@ -82,6 +83,7 @@ fn activity_js_alert_storage_and_fetch_use_only_the_consented_origin() {
     }
     let (sys, alert) = run(false, true);
     assert_eq!(sys.requests, [BASE]);
+    assert!(sys.script_origins.is_empty());
     assert_eq!(alert, None);
 }
 

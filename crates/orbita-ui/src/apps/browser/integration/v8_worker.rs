@@ -1,7 +1,7 @@
 //! Trusted, fixed-document test of the complete transport. This is the
 //! optional Linux host harness; the kernel supplies an independent port.
 use super::*;
-use crate::system::{V8Port, V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
+use crate::system::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port};
 use core::task::Poll;
 use std::{
     env,
@@ -16,15 +16,50 @@ struct Port {
     child: Child,
     submit: SyncSender<Vec<u8>>,
     replies: Receiver<Vec<u8>>,
+    local: bool,
+    awaiting_reply: bool,
 }
 
 impl V8Port for Port {
+    fn modules(&self) -> bool {
+        self.local
+    }
+    fn inspector(&self) -> bool {
+        self.local
+    }
+    fn stack_stepping(&self) -> bool {
+        self.local
+    }
+    fn request_limit(&self) -> usize {
+        if self.local {
+            V8_REQUEST_LIMIT
+        } else {
+            2_621_440
+        }
+    }
     fn send(&mut self, bytes: Vec<u8>) -> bool {
-        !bytes.is_empty() && bytes.len() <= V8_REQUEST_LIMIT && self.submit.try_send(bytes).is_ok()
+        if self.awaiting_reply || bytes.is_empty() || bytes.len() > V8_REQUEST_LIMIT {
+            return false;
+        }
+        self.awaiting_reply = self.submit.try_send(bytes).is_ok();
+        self.awaiting_reply
     }
     fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
+        if self.local && self.awaiting_reply {
+            // Fixed-document integration tests advance a simulated clock at
+            // each poll. Wait for this single reply without advancing it.
+            self.awaiting_reply = false;
+            return Poll::Ready(
+                self.replies
+                    .recv_timeout(Duration::from_secs(8))
+                    .map_err(|_| ()),
+            );
+        }
         match self.replies.try_recv() {
-            Ok(data) => Poll::Ready(Ok(data)),
+            Ok(data) => {
+                self.awaiting_reply = false;
+                Poll::Ready(Ok(data))
+            }
             Err(TryRecvError::Disconnected) => Poll::Ready(Err(())),
             Err(TryRecvError::Empty) => Poll::Pending,
         }
@@ -43,7 +78,8 @@ fn start() -> Port {
         env::var_os("ORBITA_V8_TEST_ROOT").expect("missing trusted V8 tree"),
     );
     assert!(root.is_absolute() && root.join("home/v8").is_file());
-    let mut child = Command::new("bwrap")
+    let mut command = Command::new("bwrap");
+    command
         .args([
             "--unshare-all",
             "--new-session",
@@ -62,12 +98,29 @@ fn start() -> Port {
             "--library-path",
             "/lib/x86_64-linux-gnu",
             "/home/v8",
-        ])
+        ]);
+    connect(&mut command, false)
+}
+
+// Opt in only for developer-owned, fixed test pages. The explicit test
+// executable is the static SDK pipe build, never a downloaded page or a
+// guest image. The isolated test above still requires bubblewrap.
+#[cfg(not(feature = "quickjs"))]
+pub(super) fn local() -> Option<Box<dyn V8Port>> {
+    let binary = std::path::PathBuf::from(env::var_os("ORBITA_V8_TEST_PIPE")?);
+    assert!(binary.is_absolute() && binary.is_file());
+    let mut command = Command::new(binary);
+    command.env_clear().current_dir("/");
+    Some(Box::new(connect(&mut command, true)))
+}
+
+fn connect(command: &mut Command, local: bool) -> Port {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .expect("requires bubblewrap");
+        .expect("cannot start the selected test worker");
     let mut input = child.stdin.take().unwrap();
     let mut output = child.stdout.take().unwrap();
     let (submit, requests) = sync_channel::<Vec<u8>>(1);
@@ -95,6 +148,8 @@ fn start() -> Port {
         child,
         submit,
         replies,
+        local,
+        awaiting_reply: false,
     }
 }
 

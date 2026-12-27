@@ -15,7 +15,8 @@ use orbita_js::{Error, Packing, Parked, Parking, Realm};
 mod v8;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
-// Independent of the per-process memory and scheduler limits.
+// Admission for active realms. A sleeping V8 process still counts against
+// the kernel's independent process and memory limits.
 const MAX_LIVE: usize = 8;
 // A large initial DOM can span thousands of Wasmi slices. Amortize
 // handoffs only while an independent AP is idle. The deadline below
@@ -219,6 +220,21 @@ pub(super) struct Engine {
     batch: Batch,
 }
 
+// Only an idle document can enter this state. Keep the sole owner of the
+// port, sequence, import graph and inspector, but no execution lease. A
+// dropped tab closes the port even if it never regains a foreground slot.
+pub(super) struct SleepingV8(Box<v8::Remote>);
+
+impl SleepingV8 {
+    pub(super) fn wake(self, lease: Lease) -> Box<Engine> {
+        Box::new(Engine {
+            _lease: lease,
+            realm: Runtime::V8(self.0),
+            batch: Batch::default(),
+        })
+    }
+}
+
 pub(super) enum State {
     #[cfg(feature = "quickjs")]
     Active(Box<Engine>),
@@ -238,6 +254,18 @@ pub(super) enum State {
 }
 
 impl Engine {
+    pub(super) fn sleep_v8(self: Box<Self>) -> Result<SleepingV8, Fault> {
+        if !self.batch.queue.is_empty() {
+            return Err(Fault::Engine);
+        }
+        // Moving the remote out drops this engine's lease exactly once.
+        match self.realm {
+            Runtime::V8(remote) => Ok(SleepingV8(remote)),
+            #[cfg(feature = "quickjs")]
+            Runtime::Wasm(_) => Err(Fault::Engine),
+        }
+    }
+
     pub(super) fn can_step_call(&self, action: CallStep) -> bool {
         match &self.realm {
             #[cfg(feature = "quickjs")]
