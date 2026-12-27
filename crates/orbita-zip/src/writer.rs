@@ -148,6 +148,18 @@ mod tests {
     }
 
     #[test]
+    fn compressed_size_limit_includes_eocd_and_both_names() {
+        let mut writer = Writer::default();
+        let data = vec![3; MAX_ARCHIVE - (30 + 46 + 22 + 2)];
+        writer.file("x", &data).unwrap();
+        assert_eq!(writer.file("empty", b""), Err(Error::Limit));
+        let output = writer.finish().unwrap();
+        assert_eq!(output.len(), MAX_ARCHIVE);
+        let zip = Archive::open(&output).unwrap();
+        assert_eq!(zip.extract("x", data.len()).unwrap().unwrap(), data);
+    }
+
+    #[test]
     fn counts_include_the_directory_and_obey_reader_limits() {
         let mut writer = Writer::default();
         for i in 0..MAX_ENTRIES {
@@ -156,8 +168,10 @@ mod tests {
         assert_eq!(writer.file("excess", &[]), Err(Error::Limit));
         let data = writer.finish().unwrap();
         assert_eq!(Archive::open(&data).unwrap().names().count(), MAX_ENTRIES);
-        let mut writer = Writer::default();
-        writer.expanded = MAX_EXPANDED - 1;
+        let mut writer = Writer {
+            expanded: MAX_EXPANDED - 1,
+            ..Writer::default()
+        };
         assert_eq!(writer.file("two", b"ab"), Err(Error::Limit));
         writer.file("one", b"a").unwrap();
     }
