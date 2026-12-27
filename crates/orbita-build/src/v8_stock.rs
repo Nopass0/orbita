@@ -30,7 +30,7 @@ pub(super) fn stock(root: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn require_stock_protocols(bytes: &[u8]) -> io::Result<()> {
+pub(super) fn require_stock_protocols(bytes: &[u8]) -> io::Result<()> {
     use orbita_compat::native::{ScriptProtocols, image};
     if image::read(bytes)
         .ok()
@@ -40,7 +40,7 @@ fn require_stock_protocols(bytes: &[u8]) -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(
-            "rebuild V8 with modules, inspector and console support",
+            "rebuild V8 with modules, inspector, terminal and SDK client support",
         ))
     }
 }

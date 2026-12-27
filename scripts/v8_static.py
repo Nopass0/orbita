@@ -59,8 +59,10 @@ def headers(source, dest):
         raise ValueError("missing V8 header")
 
 
-def compile_worker(root, cache, download, fixtures, bootstrap, *, native=False):
+def compile_worker(root, cache, download, fixtures, bootstrap, *, native=False, test_pipe=False):
     """The lock pins the same temporal_capi as the matching v8 crate."""
+    if test_pipe and not native:
+        raise ValueError("the SDK client test requires the standalone worker")
     includes = root / "v8-headers"
     engine = root / "libv8.a"
     library(download(cache, *STATIC), engine)
@@ -73,6 +75,8 @@ def compile_worker(root, cache, download, fixtures, bootstrap, *, native=False):
     ], check=True)
     link = (["-DORBITA_NATIVE_V8", "-fPIE", "-static-pie"]
             if native else ["-fPIE", "-pie"])
+    if test_pipe:
+        link.append("-DORBITA_V8_TEST_PIPE")
     # The .cc extension selects C++ in both drivers. For static linking
     # keep the bundled runtime and omit the automatic -lstdc++.
     compiler = os.environ.get("ORBITA_V8_CC", "x86_64-linux-gnu-gcc") if native else "x86_64-linux-gnu-g++"

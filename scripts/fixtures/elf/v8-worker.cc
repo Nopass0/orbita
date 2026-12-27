@@ -9,6 +9,7 @@
 
 #ifdef ORBITA_NATIVE_V8
 #include "v8-console.h"
+#include "v8-client.h"
 // V8 already provides its own C++ runtime. The header-only containers
 // of the bridge use this one libstdc++ fatal path with -fno-exceptions.
 // Fail closed without linking a second, incompatible exception runtime.
@@ -275,7 +276,8 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
     if (!vm) return 2;
     int status = 0;
 #ifdef ORBITA_NATIVE_V8
-    if (argc > 1) status = orbita::console(vm, argc, argv);
+    if (argc == 2 && std::strcmp(argv[1], "--sdk-client") == 0) orbita::serve_client(vm);
+    else if (argc > 1) status = orbita::console(vm, argc, argv);
     else
 #endif
         orbita::serve(vm);

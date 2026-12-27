@@ -714,7 +714,12 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
             "orbita-ui-smoke-pkg.img"
         }
         Some(Smoke::Browser(path) | Smoke::V8(path) | Smoke::Desktop(path, _)) => {
-            let bytes = v8_probe::native(path).unwrap_or_else(|error| {
+            let bytes = v8_probe::native(path).and_then(|bytes| {
+                if !matches!(smoke, Some(Smoke::V8(_))) {
+                    v8_stock::require_stock_protocols(&bytes)?;
+                }
+                Ok(bytes)
+            }).unwrap_or_else(|error| {
                 eprintln!("invalid worker: {error}");
                 std::process::exit(2);
             });

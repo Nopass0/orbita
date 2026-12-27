@@ -31,9 +31,10 @@ class Modules {
     static Modules &get(Context) {
         return *static_cast<Modules *>(v8::Isolate::GetCurrent()->GetData(1));
     }
-    Maybe deny() {
-        vm->ThrowException(v8::Exception::TypeError(
-            v8::String::NewFromUtf8Literal(vm, "Module unavailable")));
+    Maybe deny(bool specifier = false) {
+        vm->ThrowException(v8::Exception::TypeError(specifier
+            ? v8::String::NewFromUtf8Literal(vm, "Unsupported module specifier")
+            : v8::String::NewFromUtf8Literal(vm, "Module unavailable")));
         return {};
     }
     Entry *entry(Module mod) {
@@ -66,14 +67,14 @@ class Modules {
         if (attributes->Length()) return deny();
         Bytes args, normalized;
         append(args, 0);
-        if (!utf8(vm, specifier, 2048, args)) return deny();
+        if (!utf8(vm, specifier, 2048, args)) return deny(true);
         const auto n = U32(args.size() - 4);
         for (unsigned i = 0; i != 4; ++i) args[i] = Byte(n >> (8 * i));
         Text key;
         if (!utf8(vm, base, 2048, args)
             || !link.call(kResolve, args, normalized) || normalized.empty()
             || normalized.size() > 2048 || !text(vm, normalized.data(), normalized.size(), key))
-            return deny();
+            return deny(true);
         Module existing;
         if (cached(key, existing)) return existing;
         // An empty fetch consumes the last resolved address. A response

@@ -11,10 +11,12 @@ pub struct ScriptProtocols {
     pub inspector: bool,
     /// Standalone script and expression input.
     pub console: bool,
+    /// Source-only browser SDK client using its own parser and loader.
+    pub client: bool,
 }
 
 impl ScriptProtocols {
-    /// Check the process kind before scanning all three 16-byte identifiers
+    /// Check the process kind before scanning all four 16-byte identifiers
     /// in a single pass. No name or unaligned byte match enables a protocol.
     pub fn inspect(program: &Program<'_>) -> Option<Self> {
         (program.platform() == Platform::Linux && program.imports().is_empty())
@@ -23,7 +25,7 @@ impl ScriptProtocols {
 
     /// Stock deliveries must include every protocol used by the desktop.
     pub fn complete(self) -> bool {
-        self.modules && self.inspector && self.console
+        self.modules && self.inspector && self.console && self.client
     }
 
     fn scan(regions: &[Region<'_>]) -> Self {
@@ -37,6 +39,7 @@ impl ScriptProtocols {
                     b"OBV1:ES-MODULES1" => protocols.modules = true,
                     b"OBV1:INSPECTOR01" => protocols.inspector = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
+                    b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
                 }
                 if protocols.complete() {
@@ -64,7 +67,7 @@ mod tests {
 
     #[test]
     fn only_aligned_read_only_identifiers_in_the_same_image_are_accepted() {
-        let all = b"OBV1:ES-MODULES1OBV1:CONSOLE-JS1OBV1:INSPECTOR01";
+        let all = b"OBV1:ES-MODULES1OBV1:CONSOLE-JS1OBV1:INSPECTOR01OBV1:WEB-CLIENT1";
         let scan = ScriptProtocols::scan;
         assert!(scan(&[segment(all, 1)]).complete());
         assert!(scan(&[segment(&all[..16], 1), segment(&all[16..], 1)]).complete());
@@ -75,6 +78,7 @@ mod tests {
         let old = scan(&[segment(&all[..16], 1), segment(&all[32..], 1)]);
         assert!(old.modules && old.inspector && !old.console && !old.complete());
         assert!(!scan(&[segment(&all[..47], 1)]).inspector);
+        assert!(!scan(&[segment(&all[..63], 1)]).client);
         assert!(!scan(&[segment(&all[..26], 1), segment(&all[26..], 1)]).console);
     }
 

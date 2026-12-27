@@ -1,5 +1,5 @@
 // Framing between a single document's V8 process and the Orbita broker.
-// A 32-bit LE size on fd 0/1 delimits each packet for the ELF adapter only.
+// Only test builds on the build host use a 32-bit size on fd 0/1.
 // No script, document or diagnostic text may be written to stderr.
 #pragma once
 #include <algorithm>
@@ -39,7 +39,7 @@ inline Bytes header(U32 sequence, Byte kind) {
     return data;
 }
 
-#ifdef ORBITA_NATIVE_V8
+#if defined(ORBITA_NATIVE_V8) && !defined(ORBITA_V8_TEST_PIPE)
 // The static worker sends one complete message per system call. These
 // operations live outside the Linux syscall table. A normal process has
 // no access to the endpoint even if it executes the same instructions.

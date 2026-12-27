@@ -112,10 +112,13 @@ inline void entropy(Args args) {
     append(in, U32(n));
     if (!channel(args).call(kEntropy, in, out) || out.size() != n) return;
     const auto first = view->ByteOffset();
-    const auto bytes = buf->GetBackingStore();
-    if (!bytes || !bytes->Data() || first > bytes->ByteLength() || n > bytes->ByteLength() - first)
-        return;
-    std::memcpy(static_cast<Byte *>(bytes->Data()) + first, out.data(), n);
+    // Keep the Local<ArrayBuffer> alive for this synchronous copy. Data()
+    // avoids transferring a shared_ptr across the library's C++ ABI.
+    const auto length = buf->ByteLength();
+    if (first > length || n > length - first) return;
+    auto *bytes = static_cast<Byte *>(buf->Data());
+    if (!bytes) return;
+    std::memcpy(bytes + first, out.data(), n);
     args.GetReturnValue().Set(0);
 }
 
