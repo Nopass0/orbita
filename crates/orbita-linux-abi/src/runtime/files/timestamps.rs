@@ -21,6 +21,11 @@ fn now() -> [u64; 2] {
 
 impl Machine<'_> {
     pub(in crate::runtime) fn changed(&mut self, key: &str, created: bool) {
+        if created {
+            self.changes.created(key, self.fs.dirs.contains(key));
+        } else {
+            self.changes.modified(key);
+        }
         let t = now();
         if let Some(times) = self.fs.times.get_mut(key) {
             if created {

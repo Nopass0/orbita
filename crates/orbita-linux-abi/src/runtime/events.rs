@@ -7,6 +7,8 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
 
+pub(super) mod inotify;
+
 pub(super) const IN: u32 = 1;
 pub(super) const OUT: u32 = 4;
 pub(super) const HUP: u32 = 16;
@@ -33,6 +35,7 @@ struct Counter {
 }
 #[derive(Clone)]
 enum Source {
+    Changes(Rc<RefCell<inotify::Queue>>),
     Process(Rc<super::process::pidfd::Handle>),
     Socket(super::sockets::Shared),
     Counter {
@@ -116,7 +119,9 @@ impl Source {
     // without first draining an eventfd. Keep generations on the shared
     // description so dup, fork and SCM_RIGHTS all notify the same watches.
     fn generation(&self) -> (u64, u64) {
-        if let Self::Counter { count, .. } = self {
+        if let Self::Changes(q) = self {
+            (q.borrow().epoch, 0)
+        } else if let Self::Counter { count, .. } = self {
             let count = count.borrow();
             (count.writes, count.reads)
         } else if let Self::Socket(s) = self {
@@ -144,6 +149,7 @@ impl Source {
                 }
             }
             Self::Queue(_) => 0,
+            Self::Changes(q) => q.borrow().ready(),
             Self::Process(handle) => handle.ready(),
             Self::Socket(s) => s.borrow_mut().ready(),
         }
@@ -186,6 +192,7 @@ impl Events {
     pub(super) fn local_endpoint(&self, fd: i32) -> Option<usize> {
         match self.0.get(&fd)? {
             Source::Pipe { _end, .. } => Some(Rc::as_ptr(_end) as usize),
+            Source::Changes(q) => Some(Rc::as_ptr(q) as usize),
             Source::Socket(s) if s.borrow().pair().is_some() || s.borrow().is_private_stream() => {
                 Some(Rc::as_ptr(s) as usize)
             }
@@ -221,6 +228,7 @@ impl Events {
             return result;
         }
         let size = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Changes(q) => q.borrow_mut().read(vm, p, n)?,
             Source::Counter { count, semaphore } => {
                 let mut count = count.borrow_mut();
                 if n < 8 {
@@ -459,6 +467,7 @@ impl Machine<'_> {
             Source::Process(_) => "pidfd",
             Source::Socket(_) => "socket",
             Source::Counter { .. } => "eventfd",
+            Source::Changes(_) => "inotify",
             Source::Pipe { .. } => "pipe",
             Source::Queue(_) => "eventpoll",
         };
@@ -508,6 +517,7 @@ impl Machine<'_> {
         match n {
             22 => self.pipe(a, 0),
             293 => self.pipe(a, b),
+            253..=255 | 294 => self.inotify(n, a, b, c),
             284 | 290 => {
                 let flags = if n == 290 { b } else { 0 };
                 if flags & !0x80801 != 0 {

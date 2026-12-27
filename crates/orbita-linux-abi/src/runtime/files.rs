@@ -122,6 +122,9 @@ impl Machine<'_> {
         let Some(desc) = self.fds.remove(&fd) else {
             return false;
         };
+        if desc.lock.is_some() && Rc::strong_count(&desc.offset) == 1 && desc.status() & 0x20_0000 == 0 {
+            self.changes.closed(&desc.current_path(), desc.directory.is_some(), desc.status() & 3 != 0);
+        }
         desc.release_pid(self.family.pid());
         drop(desc);
         self.locks.collect(&mut self.fs, false);
@@ -154,6 +157,17 @@ impl Machine<'_> {
             }
             result => result,
         }
+    }
+
+    pub(super) fn watch_path(&self, at: u64, nofollow: bool, only_dir: bool) -> Result<String> {
+        let path = self.key(CWD, &self.vm.string(at)?)?;
+        let key = if nofollow { self.unfollowed(&path)? } else { self.fs.resolve(&path)? };
+        if !self.fs.dirs.contains(&key) {
+            if !self.fs.files.contains_key(&key) && !self.fs.links.contains_key(&key) { return Err(2); }
+            if only_dir { return Err(20); }
+        }
+        self.check_owner(&key, 4)?;
+        Ok(key)
     }
 
     fn key(&self, fd: i32, name: &str) -> Result<String> {
@@ -305,7 +319,11 @@ impl Machine<'_> {
         if directory {
             desc.directory = Some(directory::Cursor::default());
         }
-        self.add(desc, 0)
+        let num = self.add(desc, 0)?;
+        if flags & 0x20_0000 == 0 {
+            self.changes.opened(&self.fds[&(num as i32)].path, directory);
+        }
+        Ok(num)
     }
 
     fn read(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
@@ -342,6 +360,9 @@ impl Machine<'_> {
         };
         if pos.is_none() {
             self.fd(n)?.offset.set(start.saturating_add(size))
+        }
+        if size != 0 && let Some(file) = self.fds.get(&n) {
+            self.changes.accessed(&file.current_path());
         }
         Ok(size as u64)
     }
@@ -459,7 +480,7 @@ impl Machine<'_> {
             (0o140777, 0)
         } else if name == "anon_inode:[pipe]" {
             (0o10600, 0)
-        } else if name == "anon_inode:[eventfd]" || name == "anon_inode:[eventpoll]" {
+        } else if name == "anon_inode:[eventfd]" || name == "anon_inode:[eventpoll]" || name == "anon_inode:[inotify]" {
             (0o600, 0)
         } else if self.fs.dirs.contains(&name) {
             (
@@ -749,6 +770,7 @@ impl Machine<'_> {
                 {
                     return Err(17);
                 }
+                self.changes.created(&key, true);
                 self.fs.modes.insert(key, self.family.mode(mode));
                 Ok(0)
             }
@@ -824,6 +846,7 @@ impl Machine<'_> {
                     return Err(17);
                 }
                 self.check_owner(store::parent(&link), 3)?;
+                self.changes.created(&link, false);
                 self.fs.links.insert(link, target);
                 Ok(0)
             }
@@ -841,6 +864,7 @@ impl Machine<'_> {
                 {
                     return Err(2);
                 }
+                self.changes.attributes(&key, self.fs.dirs.contains(&key));
                 self.fs.modes.insert(key, mode & 0o777);
                 Ok(0)
             }

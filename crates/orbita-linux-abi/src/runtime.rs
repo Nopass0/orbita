@@ -112,6 +112,7 @@ struct Machine<'a> {
     local: signals::Local,
     dispositions: [signals::Action; 64],
     events: events::Events,
+    changes: events::inotify::Registry,
     tid: u64,
     clear_tid: u64,
     limits: [(u64, u64); 16],
@@ -163,6 +164,7 @@ impl<'a> Machine<'a> {
             local: signals::Local::default(),
             dispositions: [signals::Action::default(); 64],
             events: events::Events::default(),
+            changes: events::inotify::Registry::default(),
             tid: 1,
             clear_tid: 0,
             limits: core::array::from_fn(|i| match i {
@@ -563,7 +565,7 @@ impl<'a> Machine<'a> {
             46 | 47 => self.message(a as i32, b, c, r.rax == 46),
             307 => self.send_many(a as i32, b, c as u32, d),
             41..=45 | 48..=55 | 288 => self.network(r.rax, args),
-            7 | 22 | 213 | 232 | 233 | 271 | 281 | 284 | 290 | 291 | 293 | 441 => {
+            7 | 22 | 213 | 232 | 233 | 253..=255 | 271 | 281 | 284 | 290 | 291 | 293 | 294 | 441 => {
                 self.event_syscall(r.rax, args)
             }
             318 => {

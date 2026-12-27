@@ -34,6 +34,7 @@ impl Machine<'_> {
     }
 
     pub(super) fn unlink_entry(&mut self, key: &str) {
+        self.changes.deleted(key, self.fs.dirs.contains(key));
         self.locks.collect(&mut self.fs, false);
         if let Some(hidden) = self.locks.retire(key) {
             self.move_entry(key, &hidden);
@@ -166,6 +167,7 @@ impl Machine<'_> {
         if exists {
             self.unlink_entry(&to);
         }
+        self.changes.moved(&from, &to, directory);
         self.move_entry(&from, &to);
         for (old, new) in moves {
             self.move_entry(&old, &new);
