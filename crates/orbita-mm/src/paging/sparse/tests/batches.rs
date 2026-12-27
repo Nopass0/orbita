@@ -22,6 +22,83 @@ impl FrameMemory for Observed {
 }
 
 #[test]
+fn planned_commit_checks_each_existing_table_once_across_boundaries() {
+    for edge in [BASE + LIMIT, BASE + (1 << 30), BASE + (1 << 39)] {
+        let start = edge - 2 * PAGE;
+        let mut ram = Ram(vec![[0; ENTRIES]; 13]);
+        let rw = Protection::isolated(3);
+        // Keep both leaf tables alive with a writable neighbour on each side.
+        let count = required(&ram, 0, start - PAGE, 6 * PAGE).unwrap();
+        let pool = frames(count as u64);
+        commit(&mut ram, 0, start - PAGE, 6 * PAGE, rw, &pool).unwrap();
+        let mut fresh = Vec::new();
+        assert_eq!(
+            unmap(&mut ram, 0, start, 4 * PAGE, |f| fresh.push(f)),
+            Some(4)
+        );
+        let mut m = Observed {
+            ram,
+            reads: Cell::new(0),
+            writes: 0,
+        };
+        let rx = Protection::isolated(5);
+        let plan = prepare_commit(&mut m, 0, start, 4 * PAGE, rx).unwrap();
+        assert_eq!(plan.frame_count(), fresh.len());
+        plan.commit(&fresh).unwrap();
+        // Three parents and one leaf table per run, plus each fresh frame.
+        assert_eq!(m.reads.get(), 2 * 4 + fresh.len());
+        for at in [start - PAGE, start + 4 * PAGE] {
+            assert!(writable(&m, 0, at, PAGE));
+            assert!(!executable(&m, 0, at));
+        }
+        for at in range(start, 4 * PAGE).unwrap() {
+            assert!(executable(&m, 0, at));
+            assert!(!writable(&m, 0, at, PAGE));
+        }
+    }
+}
+
+#[test]
+fn planned_commit_rejects_bad_permissions_and_frames_before_publication() {
+    let start = BASE + (1 << 39) - PAGE;
+    let mut m = Observed {
+        ram: Ram(vec![[0; ENTRIES]; 10]),
+        reads: Cell::new(0),
+        writes: 0,
+    };
+    for rights in [6, 7, 8] {
+        let prot = Protection::isolated(rights);
+        assert!(prepare_commit(&mut m, 0, start, 2 * PAGE, prot).is_none());
+    }
+    let rw = Protection::isolated(3);
+    for fresh in [frames(7), frames(9)] {
+        let plan = prepare_commit(&mut m, 0, start, 2 * PAGE, rw).unwrap();
+        assert_eq!(plan.frame_count(), 8);
+        assert!(plan.commit(&fresh).is_none());
+    }
+    for bad in [0, 8 * PAGE + 1, (8 * PAGE) | NO_EXEC, 10 * PAGE] {
+        let mut fresh = frames(8);
+        fresh[7] = bad;
+        let plan = prepare_commit(&mut m, 0, start, 2 * PAGE, rw).unwrap();
+        assert!(plan.commit(&fresh).is_none());
+    }
+    assert_eq!(m.writes, 0);
+    // Abandon an allocation, then occupy the last page in a new operation.
+    // A later plan must check the complete, current destination again.
+    {
+        let plan = prepare_commit(&mut m, 0, start, 2 * PAGE, rw).unwrap();
+        assert_eq!(plan.frame_count(), 8);
+    }
+    assert_eq!(m.writes, 0);
+    commit(&mut m, 0, start + PAGE, PAGE, rw, &frames(4)).unwrap();
+    m.writes = 0;
+    assert!(prepare_commit(&mut m, 0, start, 2 * PAGE, rw).is_none());
+    assert_eq!(m.writes, 0);
+    assert!(!accessible(&m, 0, start));
+    assert!(writable(&m, 0, start + PAGE, PAGE));
+}
+
+#[test]
 fn one_walk_per_table_even_across_a_pml4_boundary() {
     for (start, tables) in [
         (BASE, 3),

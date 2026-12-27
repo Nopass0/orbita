@@ -442,10 +442,9 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     }
     match req.a1 {
         COMMIT => {
-            let count = sparse::required(&mem, root, addr, len)?;
-            with_fresh_frames(count, |frames| {
-                sparse::commit(&mut mem, root, addr, len, access, frames)
-            })?;
+            let plan = sparse::prepare_commit(&mut mem, root, addr, len, access)?;
+            let count = plan.frame_count();
+            with_fresh_frames(count, |frames| plan.commit(frames))?;
             heap.sparse_frames += count;
             heap.root = root;
         }

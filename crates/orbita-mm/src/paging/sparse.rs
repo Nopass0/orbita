@@ -111,6 +111,73 @@ pub fn required(mem: &dyn FrameMemory, root: u64, start: u64, len: u64) -> Optio
     Some(count)
 }
 
+/// A checked interval in a stopped root. The exclusive borrow spans frame
+/// allocation and publication. Dropping the plan leaves the root unchanged.
+pub struct CommitPlan<'a> {
+    mem: &'a mut dyn FrameMemory,
+    root: u64,
+    start: u64,
+    len: u64,
+    leaf: u64,
+    count: usize,
+}
+
+/// Validate the permissions and all destination slots before allocating.
+/// The caller must keep the root stopped and exclusively owned until the
+/// plan is consumed and the affected translations have been invalidated.
+pub fn prepare_commit(
+    mem: &mut dyn FrameMemory,
+    root: u64,
+    start: u64,
+    len: u64,
+    prot: impl Into<Protection>,
+) -> Option<CommitPlan<'_>> {
+    let leaf = prot.into().flags()?;
+    let count = required(mem, root, start, len)?;
+    Some(CommitPlan {
+        mem,
+        root,
+        start,
+        len,
+        leaf,
+        count,
+    })
+}
+
+impl CommitPlan<'_> {
+    /// Exact number of fresh frames for data and missing tables.
+    pub fn frame_count(&self) -> usize {
+        self.count
+    }
+
+    /// Publish this mapping once. The caller supplies unique, zeroed,
+    /// writable frames. Check the entire allocation before the first edit.
+    pub fn commit(self, fresh: &[u64]) -> Option<()> {
+        if self.count != fresh.len()
+            || fresh
+                .iter()
+                .any(|&f| f == 0 || f & !ADDR_MASK != 0 || self.mem.frame(f).is_none())
+        {
+            return None;
+        }
+        let mut fresh = fresh.iter();
+        for (at, slots) in Runs::new(self.start, self.len)? {
+            let mut parent = self.root;
+            for shift in LEVELS {
+                let slot = &mut self.mem.frame_mut(parent)?[index(at, shift)];
+                if *slot == 0 {
+                    *slot = *fresh.next()? | TABLE;
+                }
+                parent = *slot & ADDR_MASK;
+            }
+            for entry in &mut self.mem.frame_mut(parent)?[slots] {
+                *entry = *fresh.next()? | self.leaf;
+            }
+        }
+        Some(())
+    }
+}
+
 /// Commit a range after allocating exactly `required` fresh, zeroed frames.
 /// A short allocation or conflict leaves the original mapping untouched.
 /// All supplied frames must be unique and writable by the backing memory.
@@ -122,29 +189,7 @@ pub fn commit(
     prot: impl Into<Protection>,
     fresh: &[u64],
 ) -> Option<()> {
-    let leaf = prot.into().flags()?;
-    if required(mem, root, start, len)? != fresh.len()
-        || fresh
-            .iter()
-            .any(|&f| f == 0 || f & !ADDR_MASK != 0 || mem.frame(f).is_none())
-    {
-        return None;
-    }
-    let mut fresh = fresh.iter();
-    for (at, slots) in Runs::new(start, len)? {
-        let mut parent = root;
-        for shift in LEVELS {
-            let slot = &mut mem.frame_mut(parent)?[index(at, shift)];
-            if *slot == 0 {
-                *slot = *fresh.next()? | TABLE;
-            }
-            parent = *slot & ADDR_MASK;
-        }
-        for entry in &mut mem.frame_mut(parent)?[slots] {
-            *entry = *fresh.next()? | leaf;
-        }
-    }
-    Some(())
+    prepare_commit(mem, root, start, len, prot)?.commit(fresh)
 }
 
 // A committed page needs the leaf table only. Keep the parent chain and
