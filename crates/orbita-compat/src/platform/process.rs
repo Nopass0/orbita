@@ -321,7 +321,7 @@ mod tests {
     use super::*;
     use crate::{image::Plan, memory::STACK_BASE};
 
-    fn memory() -> Memory {
+    fn memory() -> Memory<'static> {
         let pe = include_bytes!("../../tests/examples/hello.exe");
         Memory::new(&Plan::read(pe).unwrap()).unwrap()
     }

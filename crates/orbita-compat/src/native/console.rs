@@ -1,7 +1,7 @@
 //! Register-level services for a single foreground console process. There
 //! are no implicit file handles, network access or inherited privileges.
 use super::{GATES, Platform, Program, STACK_BASE, STACK_SIZE, STRIDE, WinCall};
-use alloc::{string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, vec::Vec};
 
 const OUTPUT_LIMIT: usize = 1 << 20;
 const STDOUT: u64 = 0x104;
@@ -13,7 +13,16 @@ const NOSYS: u64 = -38i64 as u64;
 
 /// Services implemented by the current process's kernel. A caller must
 /// validate the supplied address independently on every memory operation.
-pub trait Host {
+pub trait Host: Send {
+    /// Reserve zeroed non-executable private memory. A failed operation
+    /// ends this launch. Hosts without anonymous pages decline by default.
+    fn allocate(&mut self, _length: u64) -> Option<u64> {
+        None
+    }
+    /// Release a previous whole allocation of this process.
+    fn release(&mut self, _address: u64) -> bool {
+        false
+    }
     /// Borrow bytes from this suspended process, never kernel memory.
     fn read(&self, address: u64, length: usize) -> Option<&[u8]>;
     /// Write to a checked mutable mapping. A failed operation changes nothing.
@@ -46,7 +55,7 @@ impl AddressSpace {
         let Some(end) = start.checked_add(len) else {
             return false;
         };
-        if start % super::PAGE != 0
+        if !start.is_multiple_of(super::PAGE)
             || !len.is_multiple_of(super::PAGE)
             || len == 0
             || self.0.len() > 1024
@@ -117,6 +126,7 @@ pub struct Console {
     output: Vec<u8>,
     errors: Vec<u8>,
     last_error: u32,
+    windows: Option<Box<super::win64::Services>>,
     wall: Option<(u64, u64)>,
 }
 
@@ -132,13 +142,43 @@ impl Console {
             output: Vec::new(),
             errors: Vec::new(),
             last_error: 0,
+            windows: None,
             wall: None,
         }
+    }
+
+    /// Bind Win64 process parameters and, for reviewed commands, only the
+    /// immutable input selected by the user. Call before entering ring 3.
+    pub fn bind_windows(
+        &mut self,
+        stack: &super::Stack,
+        task: Option<&crate::Task>,
+    ) -> crate::Result<()> {
+        if self.platform != Platform::Windows || self.windows.is_some() {
+            return Err(crate::Error::Service);
+        }
+        if task.is_some() || self.imports.iter().any(|call| call.extended()) {
+            self.windows = Some(Box::new(super::win64::Services::new(
+                stack,
+                task,
+                &self.imports,
+            )?));
+        }
+        Ok(())
+    }
+
+    /// Apply the reviewed-output UTF-8 and control-character policy. Zero
+    /// instructions means the hardware executed the program without a counter.
+    pub fn finish_reviewed(self, status: i32) -> crate::Result<crate::Output> {
+        self.windows.ok_or(crate::Error::Service)?.finish(status)
     }
 
     /// Take separate byte streams. Decoding after exit keeps UTF-8 working
     /// across writes and avoids inserting artificial newlines.
     pub fn into_streams(self) -> (Vec<u8>, Vec<u8>) {
+        if let Some(windows) = self.windows {
+            return windows.streams();
+        }
         (self.output, self.errors)
     }
 
@@ -193,7 +233,7 @@ impl Console {
             return FAULT;
         };
         let mut written = 0;
-        for row in table.chunks_exact(16) {
+        for row in table.as_chunks::<16>().0.iter() {
             let at = u64::from_le_bytes(row[..8].try_into().unwrap());
             let len = u64::from_le_bytes(row[8..].try_into().unwrap());
             let n = self.write(host, fd, at, len);
@@ -242,7 +282,7 @@ impl Console {
             60 | 231 => return Action::Exit((a & 255) as i32),
             63 => {
                 let mut out = [0; 390];
-                for (field, word) in out.chunks_exact_mut(65).zip([
+                for (field, word) in out.as_chunks_mut::<65>().0.iter_mut().zip([
                     "Linux",
                     "orbita",
                     "6.1.0-orbita",
@@ -364,6 +404,9 @@ impl Console {
         if self.platform != Platform::Windows || rip != GATES + STRIDE * index + 10 {
             return Action::Exit(126);
         }
+        if let Some(windows) = &mut self.windows {
+            return windows.call(host, call, [a, b, c, d], rsp);
+        }
         let value = match call {
             WinCall::Exit => return Action::Exit(a as i32),
             WinCall::LastError => self.last_error as u64,
@@ -379,6 +422,7 @@ impl Console {
                     u64::MAX
                 }
             },
+            _ if call.extended() => return Action::Exit(126),
             _ if !matches!(a, STDOUT | STDERR) => return self.error(6),
             WinCall::Type => 2, // FILE_TYPE_CHAR
             WinCall::Mode => {
@@ -410,8 +454,10 @@ impl Console {
                 let utf8;
                 let data = if width == 2 {
                     let words = bytes
-                        .chunks_exact(2)
-                        .map(|p| u16::from_le_bytes([p[0], p[1]]));
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&p| u16::from_le_bytes(p));
                     utf8 = char::decode_utf16(words)
                         .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
                         .collect::<String>();
@@ -437,6 +483,7 @@ impl Console {
                 }
                 1
             }
+            _ => return Action::Exit(126),
         };
         Action::Resume(value)
     }
@@ -482,6 +529,96 @@ mod tests {
     fn windows() -> Console {
         let p = Program::parse(include_bytes!("../../tests/examples/hello.exe")).unwrap();
         Console::new(&p, 43, 1000, 1001)
+    }
+
+    #[test]
+    fn win64_only_the_selected_document_can_be_read_through_imports() {
+        let task = crate::Task::new(
+            "reader.exe",
+            include_bytes!("../../tests/examples/reader.exe").to_vec(),
+            &[],
+        )
+        .unwrap()
+        .with_input("note.txt", b"private".to_vec())
+        .unwrap();
+        let executable = task.native_windows().unwrap();
+        let stack = executable.stack(b"reader.exe\0", b"", 0, 0, None).unwrap();
+        let mut c = Console::new(&executable, 44, 1000, 1000);
+        c.bind_windows(&stack, Some(&task)).unwrap();
+        let mut h = Memory([0; 1024]);
+        let mut call = |h: &mut Memory, api, args| {
+            let i = executable.imports().iter().position(|&a| a == api).unwrap() as u64;
+            c.windows(h, i, GATES + i * STRIDE + 10, 0, args)
+        };
+        let open = [96, 0x80000000, 1, 0];
+        h.write(40, &3u64.to_le_bytes());
+        h.write(96, b"o\0t\0h\0e\0r\0\0\0");
+        assert_eq!(call(&mut h, WinCall::Open, open), Action::Resume(u64::MAX));
+        h.write(96, b"n\0o\0t\0e\0.\0t\0x\0t\0\0\0");
+        let Action::Resume(handle) = call(&mut h, WinCall::Open, open) else {
+            panic!()
+        };
+        assert_ne!(handle, u64::MAX);
+        h.write(40, &[0; 8]);
+        assert_eq!(
+            call(&mut h, WinCall::Read, [handle, 160, 12, 72]),
+            Action::Resume(1)
+        );
+        assert_eq!(h.read(72, 4).unwrap(), 7u32.to_le_bytes());
+        assert_eq!(h.read(160, 7).unwrap(), b"private");
+        assert_eq!(
+            call(&mut h, WinCall::Close, [handle, 0, 0, 0]),
+            Action::Resume(1)
+        );
+        assert_eq!(
+            call(&mut h, WinCall::Read, [handle, 160, 12, 72]),
+            Action::Resume(0)
+        );
+        assert_eq!(
+            call(&mut h, WinCall::Write, [1, 160, 7, 76]),
+            Action::Resume(1)
+        );
+        assert_eq!(c.finish_reviewed(5).unwrap().stdout, "private");
+    }
+
+    #[test]
+    fn win64_bad_read_buffer_traps_and_a_mismatched_review_cannot_start() {
+        let task = crate::Task::new(
+            "reader.exe",
+            include_bytes!("../../tests/examples/reader.exe").to_vec(),
+            &[],
+        )
+        .unwrap()
+        .with_stdin(b"bytes".to_vec())
+        .unwrap();
+        let executable = task.native_windows().unwrap();
+        let mut c = Console::new(&executable, 44, 1000, 1000);
+        let wrong = executable
+            .stack(b"reader.exe\0extra\0", b"", 0, 0, None)
+            .unwrap();
+        assert_eq!(
+            c.bind_windows(&wrong, Some(&task)),
+            Err(crate::Error::Changed)
+        );
+        let stack = executable.stack(b"reader.exe\0", b"", 0, 0, None).unwrap();
+        c.bind_windows(&stack, Some(&task)).unwrap();
+        let mut h = Memory([0; 1024]);
+        let i = executable
+            .imports()
+            .iter()
+            .position(|&a| a == WinCall::Read)
+            .unwrap() as u64;
+        assert_eq!(
+            c.windows(
+                &mut h,
+                i,
+                GATES + STRIDE * i + 10,
+                0,
+                [0x100, u64::MAX - 1, 4, 16]
+            ),
+            Action::Exit(126)
+        );
+        assert_eq!(c.finish_reviewed(126), Err(crate::Error::Address));
     }
 
     #[test]

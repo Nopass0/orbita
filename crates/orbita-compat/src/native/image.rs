@@ -15,17 +15,7 @@ const LIMIT: usize = 128;
 const FIXED: u32 = 1;
 const PIE: u32 = 2;
 const WIN: u32 = 3;
-const CALLS: &[WinCall] = &[
-    WinCall::Handle,
-    WinCall::Write,
-    WinCall::Console,
-    WinCall::WideConsole,
-    WinCall::Type,
-    WinCall::LastError,
-    WinCall::SetError,
-    WinCall::Mode,
-    WinCall::Exit,
-];
+const CALLS: &[WinCall] = WinCall::TABLE;
 
 fn word(bytes: &[u8], i: usize) -> u32 {
     u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
@@ -159,7 +149,7 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     let mut has_entry = false;
     let mut has_table = false;
     let mut regions = Vec::with_capacity(nr);
-    for desc in descriptors.chunks_exact(REGION) {
+    for desc in descriptors.as_chunks::<REGION>().0 {
         let address = base + u64::from(word(desc, 0));
         let initialized = u64::from(word(desc, 4));
         let length = u64::from(word(desc, 8));

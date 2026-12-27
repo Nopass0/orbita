@@ -24,7 +24,7 @@ fn dynamic(table: &[u8]) -> Result<()> {
         return Err(BAD);
     }
     let mut pie = false;
-    for row in table.chunks_exact(16) {
+    for row in table.as_chunks::<16>().0.iter() {
         let tag = u64::from_le_bytes(row[..8].try_into().unwrap());
         let value = u64::from_le_bytes(row[8..].try_into().unwrap());
         match tag {

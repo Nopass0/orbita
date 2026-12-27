@@ -473,6 +473,10 @@ impl Console {
             }
         }
     }
+    pub fn streams(self) -> (Vec<u8>, Vec<u8>) {
+        (self.stdout, self.stderr)
+    }
+
     pub fn finish(self, code: u32, instructions: u32) -> Result<Output> {
         fn convert(bytes: Vec<u8>) -> Result<String> {
             let text = String::from_utf8(bytes).map_err(|_| Error::Output)?;

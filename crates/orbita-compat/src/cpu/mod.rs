@@ -30,7 +30,7 @@ struct Cpu {
     flags: Flags,
     platform: Platform,
     imports: Vec<(u64, Api)>,
-    mem: Memory,
+    mem: Memory<'static>,
     console: Console,
     cache: cache::Cache,
     window: Option<alloc::boxed::Box<window::Window>>,

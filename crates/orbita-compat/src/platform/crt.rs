@@ -264,7 +264,7 @@ impl Console {
 mod tests {
     use super::*;
     use crate::{image::Plan, memory::STACK_BASE, platform::Api};
-    fn fixture() -> (Console, Memory) {
+    fn fixture() -> (Console, Memory<'static>) {
         let file = include_bytes!("../../tests/examples/hello.exe");
         let mut mem = Memory::new(&Plan::read(file).unwrap()).unwrap();
         let mut console = Console::default();

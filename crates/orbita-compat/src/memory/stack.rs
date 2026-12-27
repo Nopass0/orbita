@@ -82,7 +82,7 @@ mod tests {
     use super::*;
     use crate::{image::Plan, memory::Memory};
 
-    fn memory() -> Memory {
+    fn memory() -> Memory<'static> {
         Memory::new(&Plan::read(include_bytes!("../../tests/examples/hello.elf")).unwrap()).unwrap()
     }
 

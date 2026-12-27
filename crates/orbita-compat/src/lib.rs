@@ -9,8 +9,8 @@ mod cpu;
 mod dialog;
 pub use dialog::{DialogAnswer, DialogIcon, Message};
 mod image;
-pub mod native;
 mod memory;
+pub mod native;
 mod platform;
 mod shortcut;
 #[cfg(feature = "storage")]
@@ -310,7 +310,8 @@ pub struct Output {
     /// Reported platform exit code.
     pub code: u32,
     /// Interpreter steps consumed. A repeated instruction or a checked
-    /// byte fill may process up to 32 bytes in one step.
+    /// byte fill may process up to 32 bytes in one step. Zero denotes a
+    /// direct CPU launch without instruction counting.
     pub instructions: u32,
 }
 

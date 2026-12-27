@@ -9,7 +9,7 @@ pub const STACK_SIZE: u64 = 2 << 20;
 const TOP: u64 = STACK_BASE + STACK_SIZE;
 
 /// Only the initialized suffix needs copying to fresh zero-filled pages.
-pub struct Stack(Vec<u8>);
+pub struct Stack(Vec<u8>, pub(super) Option<super::win64::Parameters>);
 
 impl Stack {
     /// Stack pointer at the first user instruction.
@@ -21,10 +21,12 @@ impl Stack {
         &self.0
     }
 
-    pub(super) fn windows() -> Self {
+    pub(super) fn windows(arguments: &[u8], imports: &[super::WinCall]) -> Result<Self> {
         // Function entry after a call. Returning without ExitProcess
         // transfers to the unmapped null page and is a process fault.
-        Self(vec![0; 8 + 32])
+        let mut bytes = vec![0; 8 + 32];
+        let params = super::win64::Parameters::append(&mut bytes, arguments, imports)?;
+        Ok(Self(bytes, params))
     }
 
     pub(super) fn linux(
@@ -102,6 +104,6 @@ impl Stack {
         if let Some(random) = random {
             bytes.extend(random);
         }
-        Ok(Self(bytes))
+        Ok(Self(bytes, None))
     }
 }

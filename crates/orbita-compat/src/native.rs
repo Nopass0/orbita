@@ -3,13 +3,15 @@
 //! separately reserves private pages and uses the plan only in ring 3.
 //! The existing reviewed document and GUI actions keep their own policy.
 
-use super::{Error, Platform, Result, image::Plan, platform::Api};
+use super::{Error, Platform, Result, image::Plan};
 use alloc::{borrow::Cow, vec::Vec};
 use object::{
     pe,
     read::pe::{ImageNtHeaders, ImageOptionalHeader, PeFile64},
 };
 
+mod arena;
+pub use arena::WinHeap;
 mod console;
 pub mod image;
 mod pie;
@@ -30,45 +32,8 @@ pub const GATES: u64 = BASE + (8 << 20);
 /// Size of each native API entry.
 pub const STRIDE: u64 = 16;
 
-/// Imported Win64 operations. Numbers are private to the calling process.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum WinCall {
-    /// GetStdHandle.
-    Handle,
-    /// WriteFile.
-    Write,
-    /// WriteConsoleA.
-    Console,
-    /// WriteConsoleW.
-    WideConsole,
-    /// GetFileType.
-    Type,
-    /// GetLastError.
-    LastError,
-    /// SetLastError.
-    SetError,
-    /// GetConsoleMode.
-    Mode,
-    /// ExitProcess.
-    Exit,
-}
-
-impl WinCall {
-    fn from_import(api: Api) -> Result<Self> {
-        match api {
-            Api::GetStdHandle => Ok(Self::Handle),
-            Api::WriteFile => Ok(Self::Write),
-            Api::WriteConsoleA => Ok(Self::Console),
-            Api::WriteConsoleW => Ok(Self::WideConsole),
-            Api::GetFileType => Ok(Self::Type),
-            Api::GetLastError => Ok(Self::LastError),
-            Api::SetLastError => Ok(Self::SetError),
-            Api::ConsoleMode => Ok(Self::Mode),
-            Api::ExitProcess => Ok(Self::Exit),
-            _ => Err(Error::Import),
-        }
-    }
-}
+mod win64;
+pub use win64::WinCall;
 
 /// A range of initialized data followed by zeroes. The memory size is
 /// rounded up to whole pages only after checking adjacent sections.
@@ -282,7 +247,12 @@ impl<'a> Program<'a> {
     /// No instruction bytes or API numbers are taken from the source file.
     pub fn gates(&self) -> Vec<u8> {
         let mut bytes = alloc::vec![0xcc; self.imports.len() * STRIDE as usize];
-        for (index, slot) in bytes.chunks_exact_mut(STRIDE as usize).enumerate() {
+        for (index, slot) in bytes
+            .as_chunks_mut::<{ STRIDE as usize }>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             slot[..4].copy_from_slice(&[0x4c, 0x8b, 0xd1, 0xb8]); // mov r10,rcx; mov eax,imm32
             slot[4..8].copy_from_slice(&(index as u32).to_le_bytes());
             slot[8..11].copy_from_slice(&[0x0f, 0x05, 0xc3]); // syscall; ret
@@ -301,7 +271,7 @@ impl<'a> Program<'a> {
         random: Option<[u8; 16]>,
     ) -> Result<Stack> {
         if self.platform == Platform::Windows {
-            return Ok(Stack::windows());
+            return Stack::windows(arguments, &self.imports);
         }
         Stack::linux(self, arguments, environment, uid, gid, random)
     }
@@ -352,19 +322,18 @@ mod tests {
         );
         let gates = p.gates();
         assert_eq!(gates.len(), 48);
-        for (i, slot) in gates.chunks_exact(16).enumerate() {
+        for (i, slot) in gates.as_chunks::<16>().0.iter().enumerate() {
             assert_eq!(u32::from_le_bytes(slot[4..8].try_into().unwrap()), i as u32);
             assert_eq!(slot[8..11], [0x0f, 0x05, 0xc3]);
         }
         assert_eq!(p.regions()[1].data(), &WINDOWS[0x400..0x486]);
         for (i, word) in p.regions()[2].data()[0x78..0x90]
-            .chunks_exact(8)
+            .as_chunks::<8>()
+            .0
+            .iter()
             .enumerate()
         {
-            assert_eq!(
-                u64::from_le_bytes(word.try_into().unwrap()),
-                GATES + STRIDE * i as u64
-            );
+            assert_eq!(u64::from_le_bytes(*word), GATES + STRIDE * i as u64);
         }
         let s = p.stack(b"demo.exe\0", b"", 0, 0, None).unwrap();
         assert_eq!((s.pointer() % 16, s.data().len()), (8, 40));
@@ -375,7 +344,6 @@ mod tests {
         for input in [
             &include_bytes!("../tests/examples/hello32.exe")[..],
             &include_bytes!("../tests/examples/window.exe")[..],
-            &include_bytes!("../tests/examples/reader.exe")[..],
         ] {
             assert!(Program::parse(input).is_err());
         }

@@ -1,5 +1,5 @@
-//! Private virtual ranges stored as Rust vectors. Virtual addresses never
-//! refer to host memory. Writes cannot target code or read-only data.
+//! Virtual ranges backed by owned Rust vectors or one checked, stopped
+//! address space. Writes cannot target code or read-only data.
 mod sparse;
 mod stack;
 use super::{Error, Result, image::Plan};
@@ -55,14 +55,28 @@ impl Region {
     }
 }
 
-pub(super) struct Memory {
+pub(super) struct Memory<'a> {
+    // At a native Win64 gate the process is stopped and the kernel checks
+    // every loan. No user pointer or borrow can outlive that single call.
+    native: Option<&'a mut dyn crate::native::Host>,
     pub word: usize,
     regions: Vec<Region>,
     heap_next: u64,
     sparse: sparse::Sparse,
     stack: stack::Stack,
 }
-impl Memory {
+impl<'a> Memory<'a> {
+    pub fn stopped(host: &'a mut dyn crate::native::Host) -> Self {
+        Self {
+            native: Some(host),
+            word: 8,
+            regions: Vec::new(),
+            heap_next: HEAP_BASE,
+            sparse: sparse::Sparse::default(),
+            stack: stack::Stack::default(),
+        }
+    }
+
     pub fn new(plan: &Plan<'_>) -> Result<Self> {
         let mut regions = Vec::with_capacity(plan.regions.len());
         for r in &plan.regions {
@@ -70,6 +84,7 @@ impl Memory {
         }
         regions.sort_unstable_by_key(|r| r.base);
         let mut mem = Self {
+            native: None,
             word: plan.word,
             regions,
             heap_next: HEAP_BASE,
@@ -145,6 +160,9 @@ impl Memory {
     }
 
     pub fn virtual_free(&mut self, base: u64) -> bool {
+        if let Some(host) = self.native.as_mut() {
+            return host.release(base);
+        }
         let Ok(internal) = self.internal(base) else {
             return false;
         };
@@ -152,6 +170,9 @@ impl Memory {
     }
 
     pub fn virtual_alloc(&mut self, length: u64) -> Result<u64> {
+        if let Some(host) = self.native.as_mut() {
+            return host.allocate(length).ok_or(Error::Limit);
+        }
         let base = self.sparse.reserve(length)?;
         Ok(self.external(base))
     }
@@ -159,6 +180,9 @@ impl Memory {
     // Only zero-filled, private, non-executable storage. The cumulative
     // limit is independent of release order and bounds allocation churn.
     pub fn allocate(&mut self, length: u64) -> Result<u64> {
+        if let Some(host) = self.native.as_mut() {
+            return host.allocate(length).ok_or(Error::Limit);
+        }
         let base = self.heap_next;
         let size = length.checked_add(PAGE - 1).ok_or(Error::Limit)? & !(PAGE - 1);
         if size == 0 || size > STACK_BASE - base - self.sparse.committed() {
@@ -173,6 +197,9 @@ impl Memory {
     }
     // Never release a program segment, the stack or part of an allocation.
     pub fn release(&mut self, base: u64, length: u64) -> Result<()> {
+        if self.native.is_some() {
+            return Err(Invalid);
+        }
         let base = self.internal(base)?;
         if !(HEAP_BASE..STACK_BASE).contains(&base) {
             return Err(Invalid);
@@ -210,6 +237,12 @@ impl Memory {
     // Direct slices require resident bytes. Guest-directed reads use load
     // or console_bytes, which also honor implicit zeroes.
     pub fn read(&self, address: u64, n: usize) -> Result<&[u8]> {
+        if let Some(host) = self.native.as_ref() {
+            return host
+                .read(address, n)
+                .filter(|data| data.len() == n)
+                .ok_or(Invalid);
+        }
         let address = self.internal(address)?;
         if address >= STACK_BASE {
             return self.stack.resident(address, n);
@@ -220,6 +253,10 @@ impl Memory {
     // Integer and vector instructions never allocate on a read, even if a
     // value spans two sparse pages.
     pub fn load(&self, address: u64, dst: &mut [u8]) -> Result<()> {
+        if self.native.is_some() {
+            dst.copy_from_slice(self.read(address, dst.len())?);
+            return Ok(());
+        }
         let internal = self.internal(address)?;
         if internal >= STACK_BASE {
             self.stack.load(internal, dst)
@@ -235,8 +272,9 @@ impl Memory {
             return Err(Error::Limit);
         }
         let internal = self.internal(address)?;
-        if !(sparse::BASE..HEAP_BASE).contains(&internal)
-            && (internal < STACK_BASE || self.stack.contains(internal))
+        if self.native.is_some()
+            || !(sparse::BASE..HEAP_BASE).contains(&internal)
+                && (internal < STACK_BASE || self.stack.contains(internal))
         {
             return self.read(address, n).map(Cow::Borrowed);
         }
@@ -270,6 +308,9 @@ impl Memory {
     }
 
     pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<()> {
+        if let Some(host) = self.native.as_mut() {
+            return host.write(address, bytes).then_some(()).ok_or(Invalid);
+        }
         let address = self.internal(address)?;
         if address >= STACK_BASE {
             return self.stack.write(address, bytes);

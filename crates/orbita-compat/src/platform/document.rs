@@ -154,7 +154,7 @@ mod tests {
     const DATA: u64 = SP + 2048;
     const COUNT: u64 = SP + 128;
 
-    fn setup() -> (Console, Memory) {
+    fn setup() -> (Console, Memory<'static>) {
         let mut c = Console::default();
         c.attach(Some(Arc::new(Selected {
             name: "Отчёт.pc".into(),
