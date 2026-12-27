@@ -10,6 +10,8 @@ mod clone3;
 mod pi;
 mod robust;
 mod rseq;
+#[cfg(test)]
+mod timer;
 pub(super) use rseq::Registration;
 
 #[derive(Debug, Clone, Copy)]
@@ -110,6 +112,33 @@ impl Tasks {
     pub(super) fn exists(&self, tid: u64) -> bool {
         self.pending.iter().any(|t| t.tid == tid)
     }
+
+    // A parked process can be ruled out only when poll() would leave
+    // every wait untouched. Wakeups and interrupting signals clear wait
+    // synchronously. Only pipes and connected AF_UNIX pairs can be checked
+    // here. Other sockets may service I/O, and a pollfd table belongs to
+    // the inactive user root.
+    pub(super) fn blocked_at_tick(&self, now: Instant, events: &super::events::Events) -> bool {
+        !self.pending.is_empty()
+            && self.pending.iter().all(|t| match t.wait {
+                Some(Block::Sleep(deadline)) => deadline > now,
+                Some(Block::Futex { timeout, .. } | Block::Pi { timeout, .. }) => {
+                    timeout.is_none_or(|deadline| deadline > now)
+                }
+                Some(Block::LocalIo { fd, endpoint, mask }) => {
+                    let local = events.is_pipe(fd)
+                        || events
+                            .socket(fd)
+                            .is_some_and(|s| s.borrow().pair().is_some());
+                    local
+                        && events
+                            .local_ready(fd, endpoint)
+                            .is_some_and(|r| r & mask == 0)
+                }
+                _ => false,
+            })
+    }
+
     pub(super) fn signal_from_parent(&mut self, bit: u64, sender: u64) -> Result<()> {
         // Prefer a thread specifically waiting for this signal. Otherwise
         // use an unmasked thread, or keep the signal pending while masked.
@@ -474,9 +503,10 @@ impl Machine<'_> {
         r: &mut Registers,
         timer: bool,
     ) -> core::result::Result<(), String> {
-        let yield_now = core::mem::take(&mut self.tasks.reschedule) || timer;
-        let swap =
-            core::mem::take(&mut self.family.rotate) || (yield_now && self.family.count() != 0);
+        let requested = core::mem::take(&mut self.tasks.reschedule);
+        let yield_now = requested || timer;
+        let forced = core::mem::take(&mut self.family.rotate);
+        let mut swap = forced || (yield_now && self.family.count() != 0);
         let dead = self.exit.take().map(|code| {
             self.tasks.terminating_signal.take().unwrap_or((code & 255) << 8)
         });
@@ -487,6 +517,18 @@ impl Machine<'_> {
             if timer {
                 self.interrupt_rseq(r, false)
                     .map_err(|e| format!("invalid thread restart information errno={e}"))?;
+                // A full round trip through blocked private roots would
+                // select this process again. Still rotate its threads, and
+                // leave explicit switches and incomplete slices alone.
+                if swap
+                    && !forced
+                    && !requested
+                    && self.tasks.wait.is_none()
+                    && !self.should_pause()
+                    && self.family.others_blocked_at_tick(Instant::now())
+                {
+                    swap = false;
+                }
             }
             self.tasks.pending.push_back(Paused {
                 regs: *r,

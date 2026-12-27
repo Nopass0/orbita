@@ -127,6 +127,8 @@ pub(super) struct Family {
     pidfds: BTreeMap<u64, Rc<pidfd::Handle>>,
     next: u32,
     pub(super) rotate: bool,
+    #[cfg(test)]
+    pub(super) exchanges: usize,
 }
 
 impl Default for Family {
@@ -148,6 +150,8 @@ impl Default for Family {
             pidfds: BTreeMap::new(),
             next: 1,
             rotate: false,
+            #[cfg(test)]
+            exchanges: 0,
         }
     }
 }
@@ -268,6 +272,17 @@ impl Family {
     pub(super) fn count(&self) -> usize {
         self.queue.len()
     }
+
+    // Missing ownership means a shared vfork image. Keep the ordinary
+    // switch path for those peers and any outstanding child-TID store.
+    pub(super) fn others_blocked_at_tick(&self, now: super::Instant) -> bool {
+        self.queue.iter().all(|b| {
+            b.parked.is_some()
+                && b.identity.child_tid == 0
+                && b.tasks.blocked_at_tick(now, &b.events)
+        })
+    }
+
     pub(super) fn parked_memory(&self) -> impl Iterator<Item = &Memory> + Clone {
         self.queue
             .iter()
@@ -498,6 +513,10 @@ impl Machine<'_> {
             self.vm
                 .exchange(&mut parked.vm)
                 .map_err(|e| format!("switching address spaces errno={e}"))?;
+            #[cfg(test)]
+            {
+                self.family.exchanges += 1;
+            }
             mem::swap(&mut self.brk_min, &mut parked.brk_min);
             mem::swap(&mut self.brk_max, &mut parked.brk_max);
             mem::swap(&mut self.brk, &mut parked.brk);
