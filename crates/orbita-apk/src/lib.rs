@@ -36,7 +36,7 @@ pub use activity::{
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
 pub use headers::Diagnostic;
-pub use signature::Signature;
+pub use signature::{Preview, Signature};
 
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
@@ -340,6 +340,10 @@ impl Info {
 
     fn read_metadata(bytes: &[u8], visuals: bool) -> Result<Self> {
         let index = orbita_zip::Index::open(bytes)?;
+        Self::from_index(&index, visuals)
+    }
+
+    fn from_index(index: &orbita_zip::Index<'_>, visuals: bool) -> Result<Self> {
         let raw = index
             .metadata("AndroidManifest.xml")?
             .ok_or(Error::Manifest)?;
@@ -347,7 +351,7 @@ impl Info {
         if visuals && (label.is_some() || info.icon.is_some()) {
             // A malformed optional table must not hide the manifest or
             // change the executable-package validation path.
-            let _ = resources::preview(&index, &mut info, label);
+            let _ = resources::preview(index, &mut info, label);
         }
         info.diagnostics = headers::inspect(&info, index.names(), |name| index.header(name));
         Ok(info)
@@ -676,7 +680,9 @@ impl Package {
         match self.signature {
             Signature::V2(cert) => Ok(cert),
             Signature::Invalid => Err(Error::SignerInvalid),
-            Signature::NoV2 | Signature::Unsupported => Err(Error::SignerUnsupported),
+            Signature::NoV2 | Signature::Unsupported | Signature::RsaSize(_) => {
+                Err(Error::SignerUnsupported)
+            }
         }
     }
 

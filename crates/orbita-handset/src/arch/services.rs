@@ -349,8 +349,8 @@ impl SystemPort for Services {
     fn android_shortcut(&mut self, id: &str, tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
         self.local.android_shortcut(id, tag)
     }
-    fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
-        self.local.android_metadata(path)
+    fn android_preview(&mut self, path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
+        self.local.android_preview(path)
     }
     fn android_snapshot(&mut self, path: &str) -> Result<Arc<Vec<u8>>, orbita_apk::Error> {
         self.local.android_snapshot(path)

@@ -88,7 +88,8 @@ pub struct Header {
 pub struct Archive<'a>(BTreeMap<&'a str, Entry<'a>>);
 
 /// Checked ZIP32 boundaries for an outer package signature. All offsets
-/// refer to the exact slice passed to [Archive::open_with_layout].
+/// refer to the exact slice passed to [Archive::open_with_layout] or
+/// [Index::open_with_layout].
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     /// Exclusive end of the final local record, including its descriptor.
@@ -108,8 +109,15 @@ pub struct Index<'a> {
 impl<'a> Index<'a> {
     /// Validate the same names, offsets, bounds and headers as Archive.
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
-        let (archive, _) = Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024)?;
-        Ok(Self { archive })
+        Self::open_with_layout(bytes).map(|(index, _)| index)
+    }
+
+    /// Check the same local records and directory while preserving the original
+    /// offsets for outer package signature verification. Does not confer access
+    /// to Archive's extraction methods or raise the installation size limit.
+    pub fn open_with_layout(bytes: &'a [u8]) -> Result<(Self, Layout)> {
+        let (archive, layout) = Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024)?;
+        Ok((Self { archive }, layout))
     }
 
     /// Enumerate validated names without reading any member contents.
@@ -479,6 +487,18 @@ mod tests {
         };
         assert!(zip.header("bad").unwrap().prefix.is_none());
         assert_eq!(zip.header("small").unwrap().prefix, Some(Vec::new()));
+    }
+
+    #[test]
+    fn read_only_index_preserves_all_outer_signature_boundaries() {
+        let mut bytes = archive("AndroidManifest.xml");
+        let (_, expected) = Archive::open_with_layout(&bytes).unwrap();
+        let (_, got) = Index::open_with_layout(&bytes).unwrap();
+        assert_eq!(got.records_end, expected.records_end);
+        assert_eq!(got.central, expected.central);
+        assert_eq!(got.eocd, expected.eocd);
+        bytes.pop();
+        assert!(Index::open_with_layout(&bytes).is_err());
     }
 
     // A self-contained ZIP32 file with one stored, zero-length member.

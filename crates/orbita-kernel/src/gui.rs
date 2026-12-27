@@ -462,10 +462,10 @@ impl SystemPort for KernelPort {
         orbita_apk::storage::shortcut(unsafe { &*self.k.fs }, id, tag)
     }
 
-    fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+    fn android_preview(&mut self, path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
         // SAFETY: the GUI thread exclusively borrows its volume for this call.
-        // Only owned manifest data and a byte count are returned.
-        orbita_apk::storage::metadata(unsafe { &*self.k.fs }, path)
+        // Only the checked immutable snapshot leaves this call.
+        orbita_apk::storage::preview(unsafe { &*self.k.fs }, path)
     }
 
     fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {

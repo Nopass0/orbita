@@ -13,7 +13,7 @@ use rsa::{
     traits::PublicKeyParts,
 };
 use rustls_pki_types::CertificateDer;
-use sha2::{Digest, Sha256, Sha512, digest::Output};
+use sha2::{Digest, Sha256, Sha512};
 use webpki::EndEntityCert;
 
 /// Outcome for precisely one immutable APK, not a trust-store assertion.
@@ -26,6 +26,9 @@ pub enum Signature {
     NoV2,
     /// The signer set, scheme or algorithm is outside the supported subset.
     Unsupported,
+    /// The declared RSA key length is outside the installer's policy. This
+    /// is an unverified claim, never a signer identity or a verified APK.
+    RsaSize(usize),
     /// The signature, certificate, block or signed content was inconsistent.
     Invalid,
 }
@@ -85,11 +88,23 @@ impl<'a> Input<'a> {
     }
 }
 
+mod preview;
+mod rolling;
+pub use preview::Preview;
+
 pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {
-    inspect(bytes, zip).map(Signature::V2).unwrap_or_else(|e| e)
+    let mut check = match inspect(bytes, zip) {
+        Ok(check) => check,
+        Err(reason) => return reason,
+    };
+    loop {
+        if let Some(result) = check.step(bytes) {
+            return result;
+        }
+    }
 }
 
-fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
+fn inspect(bytes: &[u8], zip: Layout) -> Result<rolling::Check> {
     let prefix = bytes.get(..zip.central).ok_or(Invalid)?;
     if !prefix.ends_with(MAGIC) {
         return Err(Signature::NoV2);
@@ -195,17 +210,7 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<[u8; 32]> {
         verify_rsa(scheme, spki, signed, sig)?;
     }
     attributes(attrs, v3)?;
-    let matches = match scheme {
-        RSA_PSS_SHA256 | RSA_PKCS1_SHA256 | ECDSA_SHA256 => {
-            &content::<Sha256>(bytes, zip, start)?[..] == wanted
-        }
-        RSA_PSS_SHA512 | RSA_PKCS1_SHA512 => &content::<Sha512>(bytes, zip, start)?[..] == wanted,
-        _ => return Err(Unsupported),
-    };
-    if !matches {
-        return Err(Invalid);
-    }
-    Ok(Sha256::digest(leaf).into())
+    rolling::Check::new(bytes, zip, start, wanted, Sha256::digest(leaf).into())
 }
 
 // Android's 0x0201 algorithm is DER-encoded ECDSA over SHA-256.
@@ -230,8 +235,9 @@ fn verify_p256(spki: &[u8], signed: &[u8], sig: &[u8]) -> Result<()> {
 
 fn verify_rsa(scheme: u32, spki: &[u8], signed: &[u8], sig: &[u8]) -> Result<()> {
     let key = RsaPublicKey::from_public_key_der(spki).map_err(|_| Invalid)?;
-    if !(2048..=4096).contains(&key.n().bits()) {
-        return Err(Unsupported);
+    let bits = key.n().bits();
+    if !(2048..=4096).contains(&bits) {
+        return Err(Signature::RsaSize(bits));
     }
     if sig.len() != key.size() {
         return Err(Invalid);
@@ -285,7 +291,10 @@ fn attributes(raw: &[u8], v3: bool) -> Result<()> {
     Err(Unsupported)
 }
 
-fn content<D: Digest>(bytes: &[u8], zip: Layout, start: usize) -> Result<Output<D>> {
+// Independent, contiguous implementation for cross-checks against the
+// resumable verifier in tests. Production uses just one verifier.
+#[cfg(test)]
+fn content<D: Digest>(bytes: &[u8], zip: Layout, start: usize) -> Result<sha2::digest::Output<D>> {
     let mut eocd = Vec::from(bytes.get(zip.eocd..).ok_or(Invalid)?);
     let offset = u32::try_from(start).map_err(|_| Invalid)?;
     eocd.get_mut(16..20)

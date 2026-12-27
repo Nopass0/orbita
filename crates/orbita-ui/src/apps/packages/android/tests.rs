@@ -653,19 +653,51 @@ fn android_intent_back_and_save_keep_parent_scroll_and_cancel_stale_clicks() {
 }
 
 #[test]
+fn metadata_copies_only_the_complete_file_digest_on_a_focused_action() {
+    let mut d = setup();
+    let mut requests = Vec::new();
+    let mut cx = context(&mut d, &mut requests);
+    let mut app = Android::default();
+    let preview = cx.sys.android_preview(SOURCE).unwrap();
+    app.set(Page::Metadata {
+        preview: Box::new(preview),
+        logo: None,
+        source: SOURCE.into(),
+    });
+    cx.ui.now = 4.;
+    cx.ui.clipboard.set_text("unchanged").unwrap();
+    app.event(&mut cx, Event::CopyHash);
+    assert_eq!(cx.ui.clipboard.text(), "unchanged");
+    for _ in 0..10 {
+        app.poll(&mut cx);
+    }
+    cx.focused = false;
+    app.event(&mut cx, Event::CopyHash);
+    assert_eq!(cx.ui.clipboard.text(), "unchanged");
+    cx.focused = true;
+    app.event(&mut cx, Event::CopyHash);
+    assert_eq!(
+        cx.ui.clipboard.text(),
+        "cf896793d1556ac942e120f8c0eb6ad62950492814e37ebe49b70878fe0d19e3"
+    );
+    assert!(matches!(app.page, Page::Metadata { .. }));
+    assert!(cx.sys.android_catalog().unwrap().is_empty());
+}
+
+#[test]
 fn android_view_only_manifest_cannot_be_installed_removed_or_run() {
     let mut d = setup();
     let mut requests = Vec::new();
     let mut cx = context(&mut d, &mut requests);
     let mut app = Android::default();
-    let (mut info, size) = cx.sys.android_metadata(SOURCE).unwrap();
+    let mut preview = cx.sys.android_preview(SOURCE).unwrap();
+    let info = &mut preview.info;
     info.abis.push("arm64-v8a".into());
     info.components
         .push(("Service", "dev.orbita.test.Service".into()));
     app.set(Page::Metadata {
         logo: None,
-        info,
-        size,
+        preview: Box::new(preview),
         source: SOURCE.into(),
     });
     let area = Rect::new(0., 0., 480., 940.);

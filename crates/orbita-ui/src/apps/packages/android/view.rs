@@ -2,7 +2,14 @@
 //! coming from an APK is bounded plain text, never markup or a shell path.
 use super::*;
 
-pub(super) fn text_line(ui: &mut Ui, rect: Rect, font: &TextStyle, value: &str, color: Color, align: f32) {
+pub(super) fn text_line(
+    ui: &mut Ui,
+    rect: Rect,
+    font: &TextStyle,
+    value: &str,
+    color: Color,
+    align: f32,
+) {
     let text = ui.p.ellipsize(font, value, rect.w.max(1.));
     ui.p.text_in(rect, font, &text, color, align);
 }
@@ -451,11 +458,39 @@ pub(super) enum Sheet<'a> {
         deleting: bool,
     },
     Manifest {
-        info: &'a orbita_apk::Info,
+        preview: &'a orbita_apk::Preview,
         logo: Option<&'a icon_pack::Tile>,
-        size: usize,
         source: &'a str,
     },
+}
+
+pub(super) fn hex_bytes(hash: [u8; 32]) -> [u8; 64] {
+    const HEX: &[u8] = b"0123456789abcdef";
+    let mut digits = [0; 64];
+    for (pair, byte) in digits.chunks_exact_mut(2).zip(hash) {
+        pair[0] = HEX[usize::from(byte >> 4)];
+        pair[1] = HEX[usize::from(byte & 15)];
+    }
+    digits
+}
+
+fn draw_hash(
+    ui: &mut Ui,
+    row: &mut Rect,
+    content: Rect,
+    step: f32,
+    columns: usize,
+    hash: [u8; 32],
+    ink: Color,
+) {
+    let digits = hex_bytes(hash);
+    for line in digits.chunks(columns) {
+        if !row.intersect(&content).is_empty() {
+            let line = core::str::from_utf8(line).unwrap_or_default();
+            text_line(ui, *row, &text::MONO_SM, line, ink, 0.);
+        }
+        row.y += step;
+    }
 }
 
 pub(super) fn review(
@@ -470,9 +505,9 @@ pub(super) fn review(
     let l = cx.settings.language;
     use orbita_apk::Signature;
     let share_only = matches!(&sheet, Sheet::Package { package, .. } if package.share_only());
-    let (signature, previous) = match &sheet {
-        Sheet::Package { package, .. } => (Some(package.signature()), package.update_from()),
-        Sheet::Manifest { .. } => (None, None),
+    let (signature, previous, preview) = match &sheet {
+        Sheet::Package { package, .. } => (Some(package.signature()), package.update_from(), None),
+        Sheet::Manifest { preview, .. } => (preview.signature(), None, Some(*preview)),
     };
     let (info, size, installed, deleting, unsupported, source, logo, metadata) = match sheet {
         Sheet::Package {
@@ -492,13 +527,12 @@ pub(super) fn review(
             false,
         ),
         Sheet::Manifest {
-            info,
-            size,
+            preview,
             source,
             logo,
         } => (
-            info,
-            size,
+            &preview.info,
+            preview.size(),
             false,
             false,
             Some(Error::Limit),
@@ -524,7 +558,11 @@ pub(super) fn review(
         + signature_rows
         + usize::from(previous.is_some())
         + usize::from(s.facts.contains(3) && info.launcher_alias.is_some())
-        + usize::from(metadata)
+        + if metadata {
+            2 + 64usize.div_ceil(columns)
+        } else {
+            0
+        }
         + if unsupported.is_some() {
             1 + info.diagnostics.len()
                 + info.abis.len()
@@ -617,6 +655,10 @@ pub(super) fn review(
                             l.text("Нет подписи APK v2", "No APK v2 signature"),
                             t.danger,
                         ),
+                        Signature::RsaSize(_) => (
+                            l.text("Нужен RSA 2048–4096", "Requires RSA 2048–4096"),
+                            t.danger,
+                        ),
                         Signature::Unsupported => (
                             l.text("Неподдерживаемая подпись", "Unsupported signature"),
                             t.danger,
@@ -629,22 +671,52 @@ pub(super) fn review(
                     text_line(cx.ui, row, &text::LABEL_MD, label, ink, 0.);
                     row.y += s.fact;
                     if let Signature::V2(hash) = status {
-                        const HEX: &[u8] = b"0123456789abcdef";
-                        let mut digits = [0; 64];
-                        for (pair, byte) in digits.chunks_exact_mut(2).zip(hash) {
-                            pair[0] = HEX[usize::from(byte >> 4)];
-                            pair[1] = HEX[usize::from(byte & 15)];
-                        }
-                        for line in digits.chunks(columns) {
-                            if !row.intersect(&content).is_empty() {
-                                let line = core::str::from_utf8(line).unwrap_or_default();
-                                text_line(cx.ui, row, &text::MONO_SM, line, t.ink_muted, 0.);
-                            }
-                            row.y += s.fact;
-                        }
+                        draw_hash(cx.ui, &mut row, content, s.fact, columns, hash, t.ink_muted);
                     }
                 }
             }
+        }
+    }
+    let mut hash_clicked = false;
+    if let Some(preview) = preview {
+        let heading = l.text("SHA-256 файла", "File SHA-256");
+        if let Some(hash) = preview.file_sha256() {
+            let copy = Rect::new(row.right() - 42., row.y, 42., row.h);
+            let name = Rect {
+                w: row.w - copy.w,
+                ..row
+            };
+            text_line(cx.ui, name, &text::LABEL_MD, heading, t.ink, 0.);
+            if copy.y >= content.y && copy.bottom() <= content.bottom() {
+                hash_clicked = cx
+                    .ui
+                    .icon_button(
+                        id2(cx.id("apk-file-digest"), sequence),
+                        copy,
+                        Icon::ICopy,
+                        false,
+                    )
+                    .clicked;
+            }
+            row.y += s.fact;
+            draw_hash(cx.ui, &mut row, content, s.fact, columns, hash, t.ink_muted);
+        } else {
+            let percent = preview.percent();
+            let label = format!("{heading} · {percent}%");
+            text_line(cx.ui, row, &text::LABEL_MD, &label, t.accent_text, 0.);
+            row.y += s.fact;
+            let track = Rect::new(row.x, row.y + 6., row.w, 4.);
+            cx.ui
+                .p
+                .rect(track, 2., Paint::Solid(t.ink_muted.with_alpha(0.18)));
+            let fill = Rect {
+                w: row.w * percent as f32 / 100.,
+                ..track
+            };
+            if fill.w > 0. {
+                cx.ui.p.rect(fill, 2., Paint::Solid(t.accent));
+            }
+            row.y += s.fact * 64usize.div_ceil(columns) as f32;
         }
     }
     let mut permissions = 0;
@@ -675,7 +747,11 @@ pub(super) fn review(
                 ),
             ),
             3 => (
-                if share_only { "SEND · text/plain" } else { "Activity" },
+                if share_only {
+                    "SEND · text/plain"
+                } else {
+                    "Activity"
+                },
                 String::from(
                     info.launcher
                         .as_deref()
@@ -782,6 +858,7 @@ pub(super) fn review(
     }
     cx.ui.pop_clip();
 
+    let reason;
     let (label, sub, ink) = if deleting {
         (
             l.text("Удалить приложение?", "Remove application?"),
@@ -792,14 +869,26 @@ pub(super) fn review(
             t.danger,
         )
     } else if metadata {
-        (
-            l.text("Только просмотр", "View only"),
-            l.text(
-                "Код и подпись не проверены",
-                "Code and signature unverified",
+        let message = match signature {
+            Some(Signature::RsaSize(bits)) => {
+                let needs = l.text("требуется", "requires");
+                reason = format!("RSA {bits} · {needs} 2048–4096");
+                reason.as_str()
+            }
+            Some(Signature::V2(_)) => l.text(
+                "APK v2 подтверждена · код не запускался",
+                "APK v2 verified · code not run",
             ),
-            t.ink,
-        )
+            Some(Signature::Invalid) => {
+                l.text("Подпись APK v2 неверна", "Invalid APK v2 signature")
+            }
+            Some(Signature::Unsupported) => {
+                l.text("Подпись не поддерживается", "Unsupported signature")
+            }
+            Some(Signature::NoV2) => l.text("Нет подписи APK v2", "No APK v2 signature"),
+            None => l.text("Проверка подписи APK v2…", "Checking APK v2 signature…"),
+        };
+        (l.text("Только просмотр", "View only"), message, t.ink)
     } else if let Some(e) = unsupported {
         (
             l.text("Запуск недоступен", "Cannot run"),
@@ -815,7 +904,11 @@ pub(super) fn review(
     } else {
         (
             l.text("Подпись APK v2 верна", "Valid APK v2 signature"),
-            if info.permissions.iter().any(|s| s == "android.permission.INTERNET") {
+            if info
+                .permissions
+                .iter()
+                .any(|s| s == "android.permission.INTERNET")
+            {
                 l.text("Сайт только с разрешения", "Web access requires approval")
             } else {
                 l.text("Без доступа к файлам и сети", "No file or network access")
@@ -847,7 +940,7 @@ pub(super) fn review(
         controls.w
     };
     let mut x = controls.x;
-    let mut event = None;
+    let mut event = hash_clicked.then_some(Event::CopyHash);
     for action in s.review.iter() {
         match action {
             0 => {

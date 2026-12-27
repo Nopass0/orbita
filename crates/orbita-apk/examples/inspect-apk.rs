@@ -3,16 +3,33 @@
 use orbita_apk::{Info, Package};
 use std::{fs::File, io::Read, path::PathBuf};
 
+fn show_signature(signature: orbita_apk::Signature) {
+    match signature {
+        orbita_apk::Signature::V2(cert) => {
+            print!("APK v2 · Certificate SHA-256 ");
+            for byte in cert {
+                print!("{byte:02x}");
+            }
+            println!();
+        }
+        orbita_apk::Signature::RsaSize(bits) => {
+            println!("APK v2 · RSA {bits} bits outside the 2048–4096 policy, signer unverified")
+        }
+        other => println!("APK v2 · {other:?}"),
+    }
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--review | --android-api | --java-api | --lifecycle] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--checksum | --review | --android-api | --java-api | --lifecycle] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
+    let checksum = first == "--checksum";
     let manifest = first == "--manifest";
     let review = first == "--review";
     let java = first == "--java-api";
     let lifecycle = first == "--lifecycle";
     let api = java || lifecycle || first == "--android-api";
-    let path = PathBuf::from(if manifest || review || api {
+    let path = PathBuf::from(if manifest || review || api || checksum {
         args.next().ok_or(usage)?
     } else {
         first
@@ -81,21 +98,32 @@ fn main() -> Result<(), String> {
         }
         return Ok(());
     }
+    if checksum {
+        let mut card =
+            orbita_apk::Preview::new(std::sync::Arc::new(data)).map_err(|e| e.describe(false))?;
+        let mut slices = 1u32;
+        while !card.advance() {
+            slices += 1;
+        }
+        println!(
+            "Read only · {} · {} bytes · {slices} slices",
+            card.info.id,
+            card.size()
+        );
+        show_signature(card.signature().ok_or("missing verdict")?);
+        print!("File SHA-256 ");
+        for byte in card.file_sha256().ok_or("missing file digest")? {
+            print!("{byte:02x}");
+        }
+        println!();
+        return Ok(());
+    }
     if review {
         let package = Package::inspect(data).map_err(|e| e.describe(false))?;
         println!("Reviewer {} · {} bytes", package.info().id, package.size());
-        match package.signature() {
-            orbita_apk::Signature::V2(cert) => {
-                print!("APK v2 · Certificate SHA-256 ");
-                for byte in cert {
-                    print!("{byte:02x}");
-                }
-                println!();
-            }
-            other => println!("APK v2 · {other:?}"),
-        }
+        show_signature(package.signature());
         match package.installable() {
-            Ok(()) => println!("Compatible with this DEX interpreter. Not executed."),
+            Ok(()) => println!("Supported by the native DEX profile. No code executed."),
             Err(e) => println!("Installation unavailable · {}", e.describe(false)),
         }
         for row in &package.info().diagnostics {

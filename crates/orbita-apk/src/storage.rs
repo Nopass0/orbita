@@ -54,6 +54,14 @@ pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
     fs.file_version(path).map_err(|_| Error::Storage)
 }
 
+/// Pin just one regular, non-aliased file for incremental read-only review.
+/// The metadata size budget does not apply to installation or execution.
+pub fn preview(fs: &MemoryVolume, path: &str) -> Result<Preview> {
+    literal_limit(fs, path, orbita_zip::MAX_INDEX)?;
+    fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
+    Preview::new(fs.file_version(path).map_err(|_| Error::Storage)?)
+}
+
 /// Fallback for a file that exceeds the ordinary review limits. The
 /// borrowed bytes stay in this profile. Only manifest facts cross into UI.
 pub fn metadata(fs: &MemoryVolume, path: &str) -> Result<(Info, usize)> {

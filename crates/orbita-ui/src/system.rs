@@ -581,8 +581,8 @@ pub trait SystemPort {
     fn android_shortcut(&mut self, _id: &str, _tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
         Err(orbita_apk::Error::Storage)
     }
-    /// Read manifest metadata only, even if the file exceeds installer limits.
-    fn android_metadata(&mut self, _path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
+    /// Review one immutable snapshot without installation or executable permissions.
+    fn android_preview(&mut self, _path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
         Err(orbita_apk::Error::Limit)
     }
     /// Capture a bounded, immutable source after checking every path component.
@@ -940,8 +940,8 @@ mod shell_port {
         fn android_shortcut(&mut self, id: &str, tag: &str) -> Result<orbita_apk::Shortcut, orbita_apk::Error> {
             orbita_apk::storage::shortcut(&self.fs, id, tag)
         }
-        fn android_metadata(&mut self, path: &str) -> Result<(orbita_apk::Info, usize), orbita_apk::Error> {
-            orbita_apk::storage::metadata(&self.fs, path)
+        fn android_preview(&mut self, path: &str) -> Result<orbita_apk::Preview, orbita_apk::Error> {
+            orbita_apk::storage::preview(&self.fs, path)
         }
         fn android_snapshot(&mut self, path: &str) -> Result<alloc::sync::Arc<Vec<u8>>, orbita_apk::Error> {
             orbita_apk::storage::snapshot(&self.fs, path)

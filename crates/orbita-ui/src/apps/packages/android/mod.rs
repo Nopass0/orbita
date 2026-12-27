@@ -62,9 +62,8 @@ enum Page {
     TextShare(Box<text_share::Panel>),
     Loading(Job),
     Metadata {
-        info: orbita_apk::Info,
+        preview: Box<orbita_apk::Preview>,
         logo: Option<icon_pack::Tile>,
-        size: usize,
         source: String,
     },
     Review {
@@ -122,6 +121,7 @@ enum Event {
     ApplyConsole,
     AnswerConsole(orbita_compat::DialogAnswer),
     CopyConsole,
+    CopyHash,
     EditConsole,
     ShareText,
     Native,
@@ -348,6 +348,12 @@ impl Android {
     }
 
     fn poll(&mut self, cx: &mut AppCx) {
+        if let Page::Metadata { preview, .. } = &mut self.page {
+            if !preview.advance() {
+                cx.ui.anims.mark_active();
+            }
+            return;
+        }
         if let Page::Console(panel) = &mut self.page {
             if matches!(
                 panel,
@@ -381,16 +387,19 @@ impl Android {
             Err(Error::Limit)
                 if !job.remove && job.candidate.is_none() && job.sent_text.is_none() =>
             {
-                match cx.sys.android_metadata(&job.path) {
-                    Ok((mut info, size)) => Page::Metadata {
-                        logo: info
-                            .preview_png
-                            .take()
-                            .and_then(|png| icon_pack::android(&png, None)),
-                        info,
-                        size,
-                        source: job.path.clone(),
-                    },
+                match cx.sys.android_preview(&job.path) {
+                    Ok(mut review) => {
+                        cx.ui.anims.mark_active();
+                        Page::Metadata {
+                            logo: review
+                                .info
+                                .preview_png
+                                .take()
+                                .and_then(|png| icon_pack::android(&png, None)),
+                            preview: Box::new(review),
+                            source: job.path.clone(),
+                        }
+                    }
                     Err(e) => Page::Failed(e),
                 }
             }
@@ -704,7 +713,9 @@ impl Android {
                 if let Page::Console(compat::Panel::Review(program)) = &self.page
                     && program.change().is_some()
                 {
-                    self.set(Page::Console(compat::Panel::Confirm(program.without_input())));
+                    self.set(Page::Console(compat::Panel::Confirm(
+                        program.without_input(),
+                    )));
                     self.armed_at = cx.ui.now + 0.45;
                     cx.ui.focus = None;
                     cx.ui.hide_keyboard = true;
@@ -741,6 +752,20 @@ impl Android {
             Event::ShareText if cx.focused && cx.ui.now >= self.armed_at => {
                 if let Err(error) = self.send_selection(cx) {
                     self.set(Page::Failed(error))
+                }
+            }
+            Event::CopyHash if cx.focused && cx.ui.now >= self.armed_at => {
+                if let Page::Metadata { preview, .. } = &self.page
+                    && let Some(hash) = preview.file_sha256()
+                    && let Ok(text) = core::str::from_utf8(&view::hex_bytes(hash))
+                    && cx.ui.clipboard.set_text(text).is_ok()
+                {
+                    let l = cx.settings.language;
+                    cx.notify(Notice::new(
+                        l.text("SHA-256 файла скопирован", "File SHA-256 copied"),
+                        &preview.info.label,
+                        Status::Success,
+                    ));
                 }
             }
             Event::CopyConsole if cx.focused && cx.ui.now >= self.armed_at => {
@@ -905,17 +930,15 @@ impl Android {
         );
         let inner = match &mut self.page {
             Page::Metadata {
-                info,
-                size,
+                preview,
                 source,
                 logo,
             } => view::review(
                 cx,
                 main,
                 view::Sheet::Manifest {
-                    info,
+                    preview,
                     logo: logo.as_ref(),
-                    size: *size,
                     source,
                 },
                 &mut self.scroll,

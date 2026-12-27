@@ -192,3 +192,103 @@ fn android_apksig_ecdsa_p256_der_and_content_are_bound_to_the_same_file() {
         assert_eq!(verify(&other, zip), Invalid);
     }
 }
+
+#[test]
+#[ignore = "requires ORBITA_TELEGRAM_X_APK with the official 0.29.1.1817 release"]
+fn telegram_x_review_reports_the_rejected_key_size_without_installing() {
+    extern crate std;
+    let path = std::env::var_os("ORBITA_TELEGRAM_X_APK").expect("path to the published APK");
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(bytes.len(), 47_891_189);
+    assert_eq!(
+        fingerprint(Sha256::digest(&bytes).into()),
+        "28b0cf4008329355f271e4780cbabde30b41938d97df800f1cd0c62226c4f56c"
+    );
+    let (_, layout) = orbita_zip::Index::open_with_layout(&bytes).unwrap();
+    assert!(matches!(
+        Archive::open(&bytes),
+        Err(orbita_zip::Error::Limit)
+    ));
+    assert_eq!(verify(&bytes, layout), Signature::RsaSize(1024));
+    let source = alloc::sync::Arc::new(bytes);
+    let mut preview = Preview::new(source.clone()).unwrap();
+    assert_eq!(preview.info.id, "org.thunderdog.challegram");
+    assert_eq!(preview.signature(), Some(Signature::RsaSize(1024)));
+    for _ in 1..source.len().div_ceil(CHUNK / 4) {
+        assert!(!preview.advance());
+        assert_eq!(preview.file_sha256(), None);
+    }
+    assert!(preview.advance());
+    assert_eq!(
+        preview.file_sha256(),
+        Some(Sha256::digest(&source[..]).into())
+    );
+    assert_eq!(alloc::sync::Arc::strong_count(&source), 1);
+    assert_eq!(preview.signature(), Some(Signature::RsaSize(1024)));
+}
+
+#[test]
+fn signed_chunks_match_the_single_pass_at_slice_and_section_edges() {
+    fn check<D: Digest>(bytes: &[u8], zip: Layout, start: usize) {
+        let expected = content::<D>(bytes, zip, start).unwrap();
+        let mut reader = rolling::Check::new(bytes, zip, start, &expected, [0x33; 32]).unwrap();
+        let steps = [start, zip.eocd - zip.central, bytes.len() - zip.eocd]
+            .iter()
+            .map(|&len| len.div_ceil(CHUNK / 4))
+            .sum::<usize>();
+        for _ in 0..steps {
+            assert!(reader.step(bytes).is_none());
+        }
+        assert_eq!(reader.step(bytes), Some(Signature::V2([0x33; 32])));
+        let mut wrong = expected.to_vec();
+        wrong[0] ^= 1;
+        let mut reader = rolling::Check::new(bytes, zip, start, &wrong, [0x33; 32]).unwrap();
+        for _ in 0..steps {
+            assert!(reader.step(bytes).is_none());
+        }
+        assert_eq!(reader.step(bytes), Some(Signature::Invalid));
+    }
+
+    for start in [0, CHUNK / 4 - 1, CHUNK / 4, CHUNK + 1] {
+        let zip = Layout {
+            records_end: start,
+            central: start + 75,
+            eocd: start + CHUNK + 75,
+        };
+        let mut bytes = alloc::vec![0x42; zip.eocd + 40];
+        bytes[start] = 0x11;
+        bytes[zip.central] = 0xb1;
+        bytes[zip.eocd] = 0x7d;
+        check::<Sha256>(&bytes, zip, start);
+        check::<Sha512>(&bytes, zip, start);
+    }
+}
+
+#[test]
+fn preview_never_reports_an_unfinished_signer_and_releases_the_snapshot() {
+    use alloc::sync::Arc;
+    let bytes = Arc::new(LINKS.to_vec());
+    let mut preview = Preview::new(Arc::clone(&bytes)).unwrap();
+    assert_eq!(Arc::strong_count(&bytes), 2);
+    assert_eq!(preview.size(), LINKS.len());
+    assert_eq!(preview.percent(), 0);
+    assert_eq!(preview.signature(), None);
+    assert_eq!(preview.file_sha256(), None);
+    let mut steps = 0;
+    while !preview.advance() {
+        assert!(preview.percent() < 100);
+        assert!(preview.signature().is_none());
+        assert!(preview.file_sha256().is_none());
+        steps += 1;
+        assert!(steps <= 10);
+    }
+    assert!(steps >= 3);
+    assert_eq!(preview.signature(), Some(verify(LINKS, layout())));
+    assert_eq!(preview.file_sha256(), Some(Sha256::digest(LINKS).into()));
+    assert_eq!(preview.percent(), 100);
+    assert_eq!(Arc::strong_count(&bytes), 1);
+    assert!(preview.advance());
+    let early = Preview::new(Arc::clone(&bytes)).unwrap();
+    drop(early);
+    assert_eq!(Arc::strong_count(&bytes), 1);
+}

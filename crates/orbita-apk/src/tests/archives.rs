@@ -93,6 +93,7 @@ fn only_a_verified_compatible_package_is_delivered() {
     for (signature, reason) in [
         (Signature::Invalid, Error::SignerInvalid),
         (Signature::NoV2, Error::SignerUnsupported),
+        (Signature::RsaSize(1024), Error::SignerUnsupported),
     ] {
         pkg.signature = signature;
         assert_eq!(app.archive_result(&pkg), Err(reason));
