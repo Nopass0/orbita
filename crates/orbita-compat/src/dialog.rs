@@ -118,18 +118,25 @@ pub(super) fn wide(
     Err(Error::Limit)
 }
 
+// A native pause holds only owned kernel data. The erased type never
+// crosses the ABI and a mismatched continuation is rejected, not cast.
+enum Saved {
+    Interpreter(Box<Frame>),
+    Native(Box<dyn core::any::Any + Send>),
+}
+
 enum Phase {
     Fresh,
     Running,
-    Waiting(Message, Box<Frame>),
-    Ready(DialogAnswer, Box<Frame>),
+    Waiting(Message, Saved),
+    Ready(DialogAnswer, Saved),
     Resumed,
 }
 
 pub(super) struct Bridge(Mutex<Phase>);
 
 impl Bridge {
-    pub(super) fn start(&self) -> Result<Option<(DialogAnswer, Box<Frame>)>> {
+    fn begin(&self) -> Result<Option<(DialogAnswer, Saved)>> {
         let mut phase = self.0.lock();
         match *phase {
             Phase::Fresh => {
@@ -147,8 +154,15 @@ impl Bridge {
         }
     }
 
-    pub(super) fn suspend(&self, message: Message, frame: Frame) -> Result<()> {
-        let frame = Box::new(frame);
+    pub(super) fn start(&self) -> Result<Option<(DialogAnswer, Box<Frame>)>> {
+        match self.begin()? {
+            Some((answer, Saved::Interpreter(frame))) => Ok(Some((answer, frame))),
+            Some(_) => Err(Error::Service),
+            None => Ok(None),
+        }
+    }
+
+    fn park(&self, message: Message, frame: Saved) -> Result<()> {
         let mut phase = self.0.lock();
         if !matches!(*phase, Phase::Running)
             && !(message.form.is_some() && matches!(*phase, Phase::Resumed))
@@ -157,6 +171,10 @@ impl Bridge {
         }
         *phase = Phase::Waiting(message, frame);
         Ok(())
+    }
+
+    pub(super) fn suspend(&self, message: Message, frame: Frame) -> Result<()> {
+        self.park(message, Saved::Interpreter(Box::new(frame)))
     }
 }
 
@@ -175,6 +193,34 @@ impl Task {
         }
         self.window = Some(Arc::new(Bridge(Mutex::new(Phase::Fresh))));
         Ok(self)
+    }
+
+    /// Begin a native dialog or take a previously answered continuation.
+    /// The kernel chooses the opaque type. The UI can only supply the
+    /// answer authorized by the current question.
+    pub fn begin_dialog<T: Send + 'static>(&self) -> Result<Option<(DialogAnswer, Box<T>)>> {
+        self.signal.check()?;
+        match self.window.as_ref().ok_or(Error::WindowRequired)?.begin()? {
+            None => Ok(None),
+            Some((answer, Saved::Native(frame))) => Ok(Some((
+                answer,
+                frame.downcast().map_err(|_| Error::Service)?,
+            ))),
+            _ => Err(Error::Service),
+        }
+    }
+
+    /// Retain the suspended state until one explicit local choice. The
+    /// last task owner frees all data even if no button is ever pressed.
+    pub fn park_dialog<T: Send + 'static>(&self, message: Message, frame: Box<T>) -> Result<()> {
+        self.signal.check()?;
+        if message.form.is_some() {
+            return Err(Error::Service);
+        }
+        self.window
+            .as_ref()
+            .ok_or(Error::WindowRequired)?
+            .park(message, Saved::Native(frame))
     }
 
     /// Read the question after a worker reports [Error::AwaitingUser].
@@ -221,6 +267,67 @@ mod tests {
 
     fn reviewed() -> Task {
         Task::new("window.exe", EXE.to_vec(), &[]).unwrap()
+    }
+
+    #[test]
+    fn native_message_owns_a_single_typed_continuation_and_rejects_replay() {
+        let prompt = Message {
+            title: "Test".into(),
+            text: "Continue?".into(),
+            icon: DialogIcon::Question,
+            can_cancel: true,
+            form: None,
+        };
+        let task = reviewed();
+        assert!(task.native_window().is_none());
+        assert_eq!(task.begin_dialog::<u64>(), Err(Error::WindowRequired));
+        let bound = task.with_window().unwrap();
+        let image = bound.native_window().unwrap().unwrap();
+        assert!(image.imports().contains(&crate::native::WinCall::Message));
+        assert!(bound.native_image().is_none());
+        assert!(bound.begin_dialog::<u64>().unwrap().is_none());
+        assert_eq!(bound.begin_dialog::<u64>(), Err(Error::Service));
+        bound.park_dialog(prompt.clone(), Box::new(73_u64)).unwrap();
+        assert_eq!(bound.message(), Ok(prompt.clone()));
+        assert_eq!(
+            bound.answer(DialogAnswer::Command { turn: 0, id: 1 }),
+            Err(Error::Arguments)
+        );
+        bound.answer(DialogAnswer::Cancel).unwrap();
+        assert_eq!(bound.answer(DialogAnswer::Ok), Err(Error::Service));
+        assert_eq!(
+            bound.clone().begin_dialog::<u64>(),
+            Ok(Some((DialogAnswer::Cancel, Box::new(73))))
+        );
+        assert_eq!(
+            bound.park_dialog(prompt, Box::new(1_u64)),
+            Err(Error::Service)
+        );
+        assert_eq!(bound.begin_dialog::<u64>(), Err(Error::Service));
+    }
+
+    #[test]
+    fn native_dialog_rejects_a_mismatched_type_and_cancelled_owner() {
+        for cancel in [true, false] {
+            let task = reviewed().with_window().unwrap();
+            assert!(task.begin_dialog::<u32>().unwrap().is_none());
+            let prompt = Message {
+                title: "Title".into(),
+                text: "Body".into(),
+                icon: DialogIcon::Information,
+                can_cancel: false,
+                form: None,
+            };
+            task.park_dialog(prompt, Box::new(4_u32)).unwrap();
+            assert_eq!(task.answer(DialogAnswer::Cancel), Err(Error::Arguments));
+            task.answer(DialogAnswer::Ok).unwrap();
+            if cancel {
+                task.cancellation().cancel();
+                assert_eq!(task.begin_dialog::<u32>(), Err(Error::Cancelled));
+            } else {
+                assert_eq!(task.begin_dialog::<u64>(), Err(Error::Service));
+            }
+        }
     }
 
     #[test]

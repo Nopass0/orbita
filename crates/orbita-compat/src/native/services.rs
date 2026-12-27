@@ -9,6 +9,16 @@ use crate::{
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
 impl Task {
+    /// Validate a MessageBoxW invocation that already has an explicit local
+    /// window binding. File commands cannot enter this path.
+    pub fn native_window(&self) -> Option<Result<super::Program<'_>>> {
+        self.window.as_ref()?;
+        match super::Program::profile(&self.source, true) {
+            Err(Error::Architecture | Error::WindowRequired) => None,
+            result => Some(result),
+        }
+    }
+
     /// Prepare an immutable console image. Already imported files are
     /// borrowed directly. A recognized native image never falls back to
     /// an interpreter on errors. Other formats retain their own policy.
@@ -48,6 +58,9 @@ pub(super) struct Services {
 
 impl Services {
     pub(super) fn windows(stack: &Stack, task: Option<&Task>, imports: &[WinCall]) -> Result<Self> {
+        if imports.contains(&WinCall::Message) != task.is_some_and(|t| t.window.is_some()) {
+            return Err(Error::WindowRequired);
+        }
         let mut services = Self::default();
         let console = &mut services.console;
         if let Some(task) = task {
@@ -117,6 +130,14 @@ impl Services {
                 Action::Exit(126)
             }
         }
+    }
+
+    pub(super) fn question(&mut self) -> Option<crate::Message> {
+        if self.error != Some(Error::AwaitingUser) {
+            return None;
+        }
+        self.error = None;
+        self.console.message.take()
     }
 
     pub(super) fn streams(self) -> (Vec<u8>, Vec<u8>) {

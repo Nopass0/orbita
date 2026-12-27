@@ -3,11 +3,14 @@
 #[cfg(test)]
 use super::Stack;
 use super::{Error, Result};
-use crate::{memory::windows_line, platform::Api};
+use crate::{
+    memory::windows_line,
+    platform::{Api, ProcessCall},
+};
 use alloc::{string::String, vec::Vec};
 
 macro_rules! table {
-    ($($name:ident => $api:ident,)+) => {
+    ($($name:ident => $api:ident $(($kind:ident::$operation:ident))?,)+) => {
         /// Closed set of process-local imports. Append only. The index of
         /// each operation is part of the ORBIMG v2 format.
         #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -19,12 +22,12 @@ macro_rules! table {
             pub(super) const TABLE: &[Self] = &[$(Self::$name,)+];
             pub(super) fn from_import(api: Api) -> Result<Self> {
                 match api {
-                    $(Api::$api => Ok(Self::$name),)+
+                    $(Api::$api $(($kind::$operation))? => Ok(Self::$name),)+
                     _ => Err(Error::Import),
                 }
             }
             pub(super) fn api(self) -> Api {
-                match self { $(Self::$name => Api::$api,)+ }
+                match self { $(Self::$name => Api::$api $(($kind::$operation))?,)+ }
             }
         }
     };
@@ -56,6 +59,18 @@ table! {
     FindFirst => FindFirstFileW,
     FindNext => FindNextFileW,
     FindClose => FindClose,
+    SetVariable => Process(ProcessCall::SetVariable),
+    Expand => Process(ProcessCall::Expand),
+    FullPath => Process(ProcessCall::FullPath),
+    SetCurrent => Process(ProcessCall::SetCurrent),
+    WindowsDir => Process(ProcessCall::WindowsDir),
+    Version => Process(ProcessCall::Version),
+    ConsoleTitle => Process(ProcessCall::ConsoleTitle),
+    Release => Process(ProcessCall::Release),
+    Create => Process(ProcessCall::Create),
+    ExitCode => Process(ProcessCall::ExitCode),
+    Wait => Process(ProcessCall::Wait),
+    Message => MessageBoxW,
 }
 
 impl WinCall {

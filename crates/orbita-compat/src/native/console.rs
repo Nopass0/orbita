@@ -177,6 +177,12 @@ impl Console {
         Ok(())
     }
 
+    /// Take a single validated MessageBoxW request while the thread is
+    /// stopped at its own import gate. Its return value is supplied by the UI.
+    pub fn question(&mut self) -> Option<crate::Message> {
+        self.services.as_mut()?.question()
+    }
+
     /// Apply the reviewed-output UTF-8 and control-character policy. Zero
     /// instructions means the hardware executed the program without a counter.
     pub fn finish_reviewed(self, status: i32) -> crate::Result<crate::Output> {

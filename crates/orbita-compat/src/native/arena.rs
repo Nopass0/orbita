@@ -60,6 +60,11 @@ impl WinHeap {
         true
     }
 
+    /// Mapped ranges in address order for a suspended native application.
+    pub fn blocks(&self) -> impl Iterator<Item = Range<u64>> + '_ {
+        self.blocks.iter().cloned()
+    }
+
     /// May this blocked thread resume after the last operation?
     pub fn valid(&self) -> bool {
         !self.poisoned

@@ -3,6 +3,7 @@
 mod crt;
 mod document;
 mod process;
+pub(super) use process::Call as ProcessCall;
 mod unicode;
 mod win32;
 use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};

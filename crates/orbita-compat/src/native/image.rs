@@ -143,6 +143,10 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     for &name in names {
         imports.push(*CALLS.get(name as usize).ok_or(Error::Import)?);
     }
+    // A console image cannot request an interactive window capability.
+    if imports.contains(&WinCall::Message) {
+        return Err(Error::WindowRequired);
+    }
     if profile == WIN && !imports.contains(&WinCall::Exit) {
         return Err(Error::Import);
     }
@@ -271,6 +275,8 @@ mod tests {
         }
         let mut bytes = import(WIN64).unwrap();
         let pos = HEADER + word(&bytes, 16) as usize * REGION;
+        bytes[pos + 1] = WinCall::Message as u8;
+        assert!(matches!(read(&bytes), Err(Error::WindowRequired)));
         bytes[pos] = 255;
         assert!(matches!(read(&bytes), Err(Error::Import)));
         let mut bytes = import(LINUX).unwrap();

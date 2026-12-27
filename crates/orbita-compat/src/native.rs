@@ -32,6 +32,8 @@ pub const GATES: u64 = BASE + (8 << 20);
 /// Size of each native API entry.
 pub const STRIDE: u64 = 16;
 
+mod paused;
+pub use paused::SavedPages;
 mod services;
 mod win64;
 pub use win64::WinCall;
@@ -84,11 +86,15 @@ impl<'a> Program<'a> {
         if bytes.starts_with(b"\x7fELF") && bytes.get(16..18) == Some(&[3, 0]) {
             return pie::read(bytes);
         }
+        Self::profile(bytes, false)
+    }
+
+    fn profile(bytes: &'a [u8], dialog: bool) -> Result<Self> {
         let plan = Plan::read(bytes)?;
         if plan.word != 8 {
             return Err(Error::Architecture);
         }
-        if plan.dialog() {
+        if plan.dialog() != dialog || !plan.pages.is_empty() {
             return Err(Error::WindowRequired);
         }
         let win = plan.platform == Platform::Windows;
@@ -104,7 +110,8 @@ impl<'a> Program<'a> {
                     .characteristics
                     .get(object::LittleEndian)
                     .contains(pe::IMAGE_FILE_RELOCS_STRIPPED)
-                || opt.subsystem() != pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+                || !(opt.subsystem() == pe::IMAGE_SUBSYSTEM_WINDOWS_CUI
+                    || dialog && opt.subsystem() == pe::IMAGE_SUBSYSTEM_WINDOWS_GUI)
             {
                 return Err(Error::Layout);
             }
