@@ -18,7 +18,7 @@ import urllib.request
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "apps/elf/ports.lock"
+LOCK = ROOT / "tests/linux-packages/ports.lock"
 SERVO_FIXTURE = ROOT / "scripts/fixtures/servo"
 SERVO_PAGES = {
     "servo-page": "file:///home/servo.html",

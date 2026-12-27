@@ -12,8 +12,13 @@
 ниже описывают предыдущую реализацию. Флаг сборки `legacy-linux-tools`
 удалён. На новых сборках используйте [импорт команд и библиотек](linux-commands.md)
 и [прямой запуск Telegram Desktop](linux-desktop.md). Устаревший пакет
-на носителе не становится обработчиком команд. В исходниках остаются
-материалы для разбора исторических образов и тестов.
+на носителе не становится обработчиком команд. Исторические образы
+и каталог проверяются на хосте командой
+`cargo test --locked --manifest-path tests/linux-packages/Cargo.toml`.
+Точки входа приложения, загрузочного пробника и обработчика архивного
+движка удалены вместе с пакетами `--elf-smoke`, `--profile-fixture` и
+`--telegram-ready` команды `pack-all`. Аргумент `--telegram-ready`
+у `make-live-usb.py` относится к отдельному файлу для Live USB.
 
 В `crates/orbita-linux-abi` расположены проверки отображений, обработка
 вызовов и обмен с Wayland. Проверить их отдельно можно командой
@@ -184,7 +189,7 @@ ports install dash /home/mirror && elf --offline dash -ec 'n=21; echo "$((n*2))"
 
 `elf list` показывает размер сжатых архивов и число обнаруженных файлов
 в кэше. Наличие файла в кэше ещё не означает успешную верификацию.
-`elf install ИМЯ` загружает зависимости из [каталога](../apps/elf/ports.lock)
+`elf install ИМЯ` загружает зависимости из [каталога](../tests/linux-packages/ports.lock)
 по HTTPS, сверяет размер и SHA‑256 и помещает проверенные файлы в
 `/home/.ports`. Установка в каталог с другим содержимым останавливается
 при ошибке. Повторный запуск пропускает уже проверенные файлы.
@@ -262,7 +267,7 @@ elf example
 и [исходники TinyCC f6385c0](https://distfiles.alpinelinux.org/distfiles/v3.22/tcc-f6385c05308f715bdd2c06336801193a21d69b50.tar.gz).
 Для установки без сети передайте каталожные архивы через
 `ports build tcc /home/archives`. Пакет `elf` проверяет SHA-256 каждого файла.
-Рецепт в [bootstrap.rs](../apps/elf/src/bootstrap.rs) использует один общий
+Рецепт в [bootstrap.rs](../tests/linux-packages/src/bootstrap.rs) использует один общий
 исходный файл `tcc.c` и конфигурацию musl для x86-64. Для компоновки и
 запуска по-прежнему нужны заголовки, CRT и библиотеки из профиля `tcc`.
 
@@ -538,7 +543,7 @@ elf --offline --with dash --input example.sh /home/example.sh
 ключ `EB4C1BFD4F042F6DDDCCEC917721F63BD38B4796` и контрольные суммы
 индекса `main/binary-amd64/Packages.gz` и пакета. При установке
 проверяются размер 151 773 312 байт и SHA‑256 из
-[ports.lock](../apps/elf/ports.lock). Поддержка словаря LZMA2
+[ports.lock](../tests/linux-packages/ports.lock). Поддержка словаря LZMA2
 на 256 МиБ включена только для проверенного пакета `chrome`.
 Остальные архивы Debian сохраняют прежний предел памяти декодера
 в 64 МиБ. Общие ограничения на распакованные файлы сохраняются.
@@ -548,7 +553,7 @@ elf --offline --with dash --input example.sh /home/example.sh
 
 ```sh
 python scripts/elf-fixture.py chrome target/chrome.tgz --cache target/chrome-cache
-ORBITA_CHROME_CACHE="$PWD/target/chrome-cache" cargo test --locked --manifest-path apps/elf/Cargo.toml --lib unpack_original_chrome -- --ignored --nocapture
+ORBITA_CHROME_CACHE="$PWD/target/chrome-cache" cargo test --locked --manifest-path tests/linux-packages/Cargo.toml --lib unpack_original_chrome -- --ignored --nocapture
 ```
 
 Автоматическая проверка `chrome` в виртуальной машине требует
@@ -617,7 +622,7 @@ elf --offline telegram -quit
 
 ```sh
 python scripts/elf-fixture.py telegram-link target/telegram-link.tgz --cache target/telegram-cache
-ORBITA_TELEGRAM_CACHE="$PWD/target/telegram-cache" cargo test --release --locked --manifest-path apps/elf/Cargo.toml --lib unpack_original_telegram_without_executing_it -- --ignored
+ORBITA_TELEGRAM_CACHE="$PWD/target/telegram-cache" cargo test --release --locked --manifest-path tests/linux-packages/Cargo.toml --lib unpack_original_telegram_without_executing_it -- --ignored
 ```
 
 Для гостевой проверки подставьте `telegram-link` или `telegram-quit`
@@ -757,7 +762,7 @@ python scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-ready-
 и другие приложения сами обрабатывают нажатия на свою рамку.
 
 Сборщик сверяет размер и SHA-256 всех 67 исходных пакетов из
-`apps/elf/ports.lock`, затем последовательно разворачивает их
+`tests/linux-packages/ports.lock`, затем последовательно разворачивает их
 файловые данные. Сценарии установки пакетов не исполняются.
 `crates/orbita-linux-abi/profiles/telegram.lock` задаёт длину потока и SHA-256 таблицы,
 которая включает отпечаток упорядоченных входных пакетов и контрольные
@@ -950,7 +955,7 @@ cargo test --locked --manifest-path apps/elf/Cargo.toml --lib glib_gdbus_notify 
 `gdbus` из пакета `libglib2.0-bin` версии `2.84.4-3~deb13u5`
 использует девять библиотечных пакетов из того же набора Debian trixie,
 что и Telegram Desktop. Десять архивов занимают около 5,14 МиБ. Их размер
-и SHA‑256 зафиксированы в `apps/elf/ports.lock`.
+и SHA‑256 зафиксированы в `tests/linux-packages/ports.lock`.
 
 1. Откройте терминал через Ctrl+Alt+T. Установите пакет `pkg install elf`,
    если загрузчик ещё не установлен.
@@ -1504,7 +1509,7 @@ Cargo сообщил 17,70 с, полная проверка от запуска
 ## Подготовка Node.js из официального архива
 
 Профиль `node-source` содержит [исходники Node.js 22.24.0](https://nodejs.org/dist/v22.24.0/node-v22.24.0.tar.xz).
-Размер составляет 52 372 000 байт, SHA-256 в `apps/elf/ports.lock`
+Размер составляет 52 372 000 байт, SHA-256 в `tests/linux-packages/ports.lock`
 сверен с [опубликованной суммой](https://nodejs.org/dist/v22.24.0/SHASUMS256.txt).
 Установщик проверяет оба поля перед распаковкой, ограничивает память
 декодера XZ и читает tar потоком. Для заголовка `linux/auxvec.h`
@@ -1826,7 +1831,7 @@ Orbita не меняется. Проверка `memory-pie` сверяет пр�
 ## Компоненты из исходников
 
 Команды исполняют исходники зафиксированных ревизий из
-[`apps/elf/ports.lock`](../apps/elf/ports.lock) в пользовательском процессе
+[`tests/linux-packages/ports.lock`](../tests/linux-packages/ports.lock) в пользовательском процессе
 Orbita. В отдельном дереве собирателю доступны исходники, компилятор и
 зависимости. В ходе теста сеть отключена. Перед запуском проверяется
 получившийся ELF, после завершения — код выхода, число тестов и имя

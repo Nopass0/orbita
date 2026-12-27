@@ -342,7 +342,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "elf"
+name = "orbita-linux-fixtures"
 version = "0.1.0"
 dependencies = [
  "flate2",

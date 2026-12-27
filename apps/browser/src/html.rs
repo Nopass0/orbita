@@ -475,10 +475,7 @@ impl Document {
             self.gap(Role::Gap);
             self.push(Role::Paragraph, &description, "");
             self.gap(Role::Gap);
-            self.push(Role::Note, if cfg!(feature = "servo-abi") { lang.text(
-                "Описание взято из HTML. Для интерактивного просмотра выберите Servo в меню движка.",
-                "Showing the HTML description. Try Servo in the engine menu for an interactive view.",
-            ) } else { lang.text("Описание взято из HTML. Откройте диагностику по F12.", "Showing the HTML description. Press F12 to open diagnostics.") }, "");
+            self.push(Role::Note, lang.text("Описание взято из HTML. Откройте диагностику по F12.", "Showing the HTML description. Press F12 to open diagnostics."), "");
             return;
         }
         // A hidden placeholder can reserve a full screen or paint invisible
@@ -495,10 +492,7 @@ impl Document {
             self.push(Role::Note, if self.live.as_ref().is_some_and(Session::loading) {
                 lang.text("Загружаются скрипты страницы…", "Loading page scripts…")
             } else {
-                if cfg!(feature = "servo-abi") { lang.text(
-                    "На странице нет видимого содержимого. Можно выбрать Servo в меню движка или открыть диагностику по F12.",
-                    "No visible content. Try Servo in the engine menu or press F12 for diagnostics.",
-                ) } else { lang.text("На странице нет видимого содержимого. Откройте диагностику по F12.", "No visible content. Press F12 to open diagnostics.") }
+                lang.text("На странице нет видимого содержимого. Откройте диагностику по F12.", "No visible content. Press F12 to open diagnostics.")
             }, "");
             return;
         }
@@ -522,10 +516,7 @@ impl Document {
             );
             return;
         }
-        self.push(Role::Note, if cfg!(feature = "servo-abi") { lang.text(
-            "Показано описание из HTML. Содержимое страницы не отобразилось. Можно выбрать Servo в меню движка или открыть диагностику по F12.",
-            "Showing HTML metadata. The page did not render any content. Try Servo in the engine menu or press F12 for diagnostics.",
-        ) } else { lang.text("Показано описание из HTML. Содержимое страницы не отобразилось. Откройте диагностику по F12.", "Showing the HTML description. Press F12 to open diagnostics.") }, "");
+        self.push(Role::Note, lang.text("Показано описание из HTML. Содержимое страницы не отобразилось. Откройте диагностику по F12.", "Showing the HTML description. Press F12 to open diagnostics."), "");
     }
     /// Allocated buffer capacities plus a small allowance for each URL.
     pub(crate) fn cache_size(&self) -> usize {

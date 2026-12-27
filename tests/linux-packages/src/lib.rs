@@ -1,9 +1,7 @@
-//! User-mode x86-64 runtime for trusted position-independent ELF programs.
-//! The runtime translates guest syscalls to Orbita SDK requests, never running
-//! binary code on the host, inside the kernel, or in a different OS.
-use orbita_linux_abi::{runtime, store};
-#[cfg(test)]
-use orbita_linux_abi::{image, memory};
+//! Host-only regression tests for historical package inputs and the lock
+//! catalogue. There is no guest target, application binary or entry point.
+#![cfg(all(test, not(target_os = "orbita"), not(target_os = "uefi")))]
+use orbita_linux_abi::{image, memory, runtime, store};
 mod bootstrap;
 mod debian;
 mod download;
@@ -13,13 +11,6 @@ mod ports;
 mod project;
 mod sdk_build;
 mod upstream;
-#[cfg(any(feature = "v8-worker", test))]
-pub use runtime::v8::serve as serve_v8;
-use orbita_sdk::{
-    abi::{self, nr},
-    context::{self, Registers, Stop},
-};
-
 fn cli(args: &[String]) -> Result<i32, String> {
     let original = args;
     let mut args = args;
@@ -35,7 +26,7 @@ fn cli(args: &[String]) -> Result<i32, String> {
         match args {
             [] => {
                 println!(
-                    "elf list | install NAME [DIR] | build tcc [DIR] | --test | [OPTIONS] PROGRAM [ARGS]"
+                    "list | install NAME [DIR] | build tcc [DIR] | [OPTIONS] PROGRAM [ARGS]"
                 );
                 println!("Options: --window [--stats] --offline --trace --root FILE.tgz --with PROFILE --project DIR");
                 println!("Offline display from /pkg/telegram.tgz: bg elf --bundle telegram");
@@ -47,10 +38,6 @@ fn cli(args: &[String]) -> Result<i32, String> {
                 println!("Components: zed snippet, bun test_schedule, servo xpath");
                 println!("elf [--offline] native [--full] FILE.c|cc|cpp|cxx|rs -o NAME.orbexec");
                 println!("Local compiler tests: elf selftest tcc-built");
-                return Ok(0);
-            }
-            [cmd] if cmd == "--test" => {
-                probe()?;
                 return Ok(0);
             }
             [cmd] if cmd == "list" => {
@@ -226,81 +213,8 @@ fn cli_dispatches_orbita_shell_inside_the_overlay_without_an_executable_file() {
     assert_eq!(cli(&line.map(String::from)), Ok(0));
 }
 
-/// Validate real SYSCALL instruction trapping, timer preemption, switching
-/// the FS base and retaining vector registers across re-entry.
-fn probe() -> Result<(), String> {
-    const PROGRAM: &[u8] = &[
-        0x64, 0x48, 0x8b, 0x04, 0x25, 0, 0, 0, 0, // mov rax,fs:[0]
-        0x66, 0x48, 0x0f, 0x6e, 0xc0, // movq xmm0,rax
-        0x0f, 0x05, // syscall
-        0xb9, 0x00, 0x00, 0x00, 0x02, // mov ecx,33554432
-        0xff, 0xc9, 0x75, 0xfc, // dec ecx / jnz
-        0x66, 0x48, 0x0f, 0x7e, 0xc7, // movq rdi,xmm0
-        0x0f, 0x05, 0x0f, 0x0b, // syscall / ud2
-    ];
-    let start = abi::call(nr::HEAP_GROW, 16384, 0, 0, 0);
-    if start < context::LOW {
-        return Err("anonymous memory unavailable".into());
-    }
-    let mut r = Registers {
-        rip: start,
-        rsp: start + 16384,
-        fs_base: start + 4096,
-        ..Default::default()
-    };
-    // SAFETY: private, newly allocated and aligned, non-overlapping pages.
-    unsafe {
-        core::ptr::copy_nonoverlapping(PROGRAM.as_ptr(), start as *mut u8, PROGRAM.len());
-        (r.fs_base as *mut u64).write(0x5ac123);
-    }
-    let mut first = true;
-    let mut ticks = 0;
-    loop {
-        // SAFETY: only our own bounded probe instructions, no arbitrary input.
-        match unsafe { context::enter(&mut r) } {
-            Some(Stop::Timer) => {
-                ticks += 1;
-            }
-            Some(Stop::Syscall) if first && r.rax == 0x5ac123 => {
-                first = false;
-                r.rax = 0x8062
-            }
-            Some(Stop::Syscall) if !first && r.rax == 0x8062 && r.rdi == 0x5ac123 => break,
-            _ => {
-                return Err(format!(
-                    "context stopped at {:#x} ax={:#x} di={:#x}",
-                    r.rip, r.rax, r.rdi
-                ));
-            }
-        }
-    }
-    println!("elf: x86_64 syscall FS SSE OK ticks={ticks}");
-    Ok(())
-}
-
-/// Run the Orbita command line.
-pub fn main() {
-    match cli(&std::env::args().skip(1).collect::<Vec<_>>()) {
-        Ok(0) => {}
-        Ok(code) => std::process::exit(code),
-        Err(e) => {
-            eprintln!("elf: {e}");
-            std::process::exit(1)
-        }
-    }
-}
-
-/// Run the isolated boot probe from the dedicated test package.
-pub fn smoke() -> Result<(), String> {
-    probe()?;
-    let path = "/pkg/fixture.tgz";
-    if !std::path::Path::new(path).exists() {
-        println!("elf: probe only");
-        return Ok(());
-    }
-    let mut fs = store::Store::new();
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    fs.archive(std::io::BufReader::with_capacity(65536, file))?;
+/// Replay only preconstructed fixtures supplied by host unit tests.
+fn check_fixture(mut fs: store::Store) -> Result<(), String> {
     let script = fs.file("/test.args").map_err(|_| "missing test.args")?;
     let text = std::str::from_utf8(&script).map_err(|_| "invalid test.args")?;
     let fs_trace = fs.files.contains_key("/debug.trace");
@@ -364,4 +278,13 @@ pub fn smoke() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+
+#[test]
+fn historical_fixture_requires_a_script_and_valid_utf8() {
+    let mut files = store::Store::new();
+    assert_eq!(check_fixture(store::Store::new()).unwrap_err(), "missing test.args");
+    files.insert("/test.args", vec![255]);
+    assert_eq!(check_fixture(files).unwrap_err(), "invalid test.args");
 }

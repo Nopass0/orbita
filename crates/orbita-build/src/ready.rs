@@ -9,6 +9,7 @@ use std::{
     process::Stdio,
 };
 
+const PROFILE_LIMIT: u64 = 192 << 20;
 const LIMIT: u64 = (384 << 20) + (64 << 10);
 
 fn receive(reader: impl Read, expected: u64) -> io::Result<Vec<u8>> {
@@ -26,11 +27,11 @@ fn receive(reader: impl Read, expected: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn prepare(root: &Path, path: &Path, direct: bool) -> io::Result<Vec<u8>> {
-    let editor = direct.then(|| desktop::read_editor(root)).transpose()?;
+pub(super) fn prepare(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+    let editor = desktop::read_editor(root)?;
     let source = File::open(path)?;
     let meta = source.metadata()?;
-    if !meta.is_file() || !(10..=super::PROFILE_LIMIT).contains(&meta.len()) {
+    if !meta.is_file() || !(10..=PROFILE_LIMIT).contains(&meta.len()) {
         return Err(Error::other(
             "expected one desktop .tgz file within the profile limit",
         ));
@@ -55,16 +56,14 @@ pub(super) fn prepare(root: &Path, path: &Path, direct: bool) -> io::Result<Vec<
         return Err(Error::other("prepared profile rejected"));
     }
     let mut bytes = bytes?;
-    if let Some(editor) = editor {
-        desktop::convert(&mut bytes, &pin, &editor)?;
-    }
+    desktop::convert(&mut bytes, &pin, &editor)?;
     Ok(bytes)
 }
 
 /// Export the identical pinned volume used on the development disk to a
 /// new file. The Live builder stores it beside the boot program.
 pub(super) fn export(root: &Path, archive: &Path, output: &Path) -> io::Result<()> {
-    let bytes = prepare(root, archive, true)?;
+    let bytes = prepare(root, archive)?;
     let mut file = File::create_new(output)?;
     file.write_all(&bytes)?;
     file.sync_all()

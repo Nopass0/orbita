@@ -8,12 +8,7 @@ edition = "2024"
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
 
-[features]
-default = ["servo-abi"]
-servo-abi = ["dep:elf", "dep:serde_json"]
-
 [dependencies]
-elf = { path = "../elf", optional = true }
 orbita-sdk = { path = "../../crates/orbita-sdk" }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 brotli-decompressor = "6.4"
@@ -31,7 +26,6 @@ ego-tree = "0.11"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
 resvg = { version = "=0.49.0", default-features = false }
 base64 = "0.23"
-serde_json = { version = "1", optional = true }
 sha2 = "0.11"
 url = "2.5"
 getrandom = "0.4"
@@ -49,17 +43,6 @@ panic = "abort"
 opt-level = "z"
 codegen-units = 1
 lto = true
-
-# The in-guest Servo profile verifies and inflates over 100 MiB on its
-# first use. Optimize these loops without changing the app or sysroot profile.
-[profile.release.package.lzma-rust2]
-opt-level = 3
-
-[profile.release.package."miniz_oxide:0.9.1"]
-opt-level = 3
-
-[profile.release.package."sha2:0.10.9"]
-opt-level = 3
 
 # The page loader monomorphizes the tokenizers and tree sink in the
 # browser itself. Keep the size profile for unrelated dependencies.

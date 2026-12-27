@@ -50,7 +50,7 @@ fn a_script_shell_with_only_unlabelled_vectors_retains_images_and_its_real_descr
         "{:?}",
         b.document.page
     );
-    assert_eq!(text(&b.document.page).contains("Servo"), cfg!(feature = "servo-abi"));
+    assert!(!text(&b.document.page).contains("Servo"));
     assert!(b.document.page.runs.iter().any(|r| r.role == Role::Image));
     assert!(b.document.page.encode().is_some());
     let article = fixture(
@@ -72,9 +72,9 @@ fn a_blank_live_document_keeps_its_metadata_until_the_site_renders_content() {
     );
     assert!(b.document.live.is_some() && b.document.page.next_tick.is_some());
     assert!(text(&b.document.page).contains("Real description"));
-    assert_eq!(text(&b.document.page).contains("Servo"), cfg!(feature = "servo-abi"));
+    assert!(!text(&b.document.page).contains("Servo"));
     assert!(b.document.page.runs.iter().all(|run| run.target.is_empty()));
-    assert_eq!(b.preferred, Engine::Native);
+    assert_eq!(Engine::load(b.root.as_deref()), Engine::Native);
     let painted = page(&mut b, "viewport", "996,641,0,0");
     assert!(text(&painted).contains("Arrived"));
     assert!(!text(&painted).contains("Real description"));

@@ -17,8 +17,6 @@ mod policy;
 mod ports;
 mod preference;
 mod scripts;
-#[cfg(feature = "servo-abi")]
-mod servo;
 
 use html::{Document, Form};
 use orbita_sdk::{
@@ -159,9 +157,6 @@ type Entries = Vec<(String, String)>;
 
 struct Browser {
     document: Document,
-    #[cfg(feature = "servo-abi")]
-    servo: servo::Session,
-    preferred: Engine,
     cache: devtools::Cache,
     network: devtools::Network,
     lang: Language,
@@ -173,10 +168,10 @@ struct Browser {
 }
 
 // Unlike a normal link supplied by a site, a saved address was explicitly
-// selected by the user and may include the local engine selector.
+// selected by the user and can still carry an old engine prefix.
 fn saved_address(value: &str) -> Option<String> {
     if let Some(url) = preference::profile_address(value) {
-        Some(if cfg!(feature = "servo-abi") { format!("servo:{url}") } else { url.into() })
+        Some(url.into())
     } else {
         Url::parse(value).ok().filter(net::valid).map(Into::into)
     }
@@ -252,20 +247,12 @@ impl Browser {
     }
 
     fn new(root: Option<PathBuf>, lang: Language) -> Self {
-        let preferred = Engine::load(root.as_deref());
-        #[cfg(feature = "servo-abi")]
-        let mut servo = servo::Session::default();
-        #[cfg(feature = "servo-abi")]
-        servo.select(preferred);
         Self {
             history: read_list(root.as_ref(), HIST_FILE),
             bookmarks: read_list(root.as_ref(), BOOK_FILE),
             root,
             lang,
             document: Document::default(),
-            preferred,
-            #[cfg(feature = "servo-abi")]
-            servo,
             cache: devtools::Cache::default(),
             network: devtools::Network::for_language(lang),
             past: vec![],
@@ -418,32 +405,8 @@ impl Browser {
         let value = if value.is_empty() { HOME } else { value };
         let current = &self.document.page.url;
         let mut web = false;
-        #[cfg(feature = "servo-abi")]
-        if !value.starts_with("servo:") {
-            self.servo.leave();
-        }
         let next = match value {
             HOME | SAVED | HISTORY => self.local(value),
-            #[cfg(feature = "servo-abi")]
-            _ if value.starts_with("servo:") => {
-                self.document.live.take();
-                let result = self.servo.open(value, self.lang);
-                if self.servo.fixture && !self.servo.loading() {
-                    // Report delivery to the window, never the address or
-                    // input. A rendered frame can still be an error page.
-                    println!("browser: navigation delivered={}", result.is_ok());
-                }
-                match result {
-                    Ok(page) => {
-                        web = !self.servo.loading();
-                        page
-                    }
-                    Err(message) => {
-                        self.servo.leave();
-                        self.error(value, &message)
-                    }
-                }
-            }
             _ => match net::address(value) {
                 Some(url) => {
                     if value != current
@@ -595,8 +558,6 @@ impl Browser {
 
     fn handle(&mut self, event: &str, value: &str) -> String {
         if event == "devtools" {
-            #[cfg(feature = "servo-abi")]
-            self.servo.inspect(&mut self.document, value);
             return self
                 .network
                 .inspect(&self.document.inspector, value, self.lang)
@@ -615,9 +576,6 @@ impl Browser {
                     return "error\ninvalid browser engine".into();
                 };
                 if preferred.save(self.root.as_deref()) {
-                    self.preferred = preferred;
-                    #[cfg(feature = "servo-abi")]
-                    self.servo.select(preferred);
                     let current = self.document.page.url.as_str();
                     requested = preferred.reopen(current).unwrap_or_else(|| {
                         if matches!(current, HOME | HISTORY | SAVED) {
@@ -632,71 +590,21 @@ impl Browser {
                     ("status", "")
                 }
             }
-            "open" => match self.preferred.address(value) {
-                Some(address) => {
-                    requested = address;
-                    ("open", requested.as_str())
-                }
-                None => (event, value),
-            },
             _ => (event, value),
         };
-        #[cfg(feature = "servo-abi")]
-        if event == "open" && self.servo.measure(value) {
-            return "servo-measure".into();
-        }
-        #[cfg(feature = "servo-abi")]
-        let measured;
-        #[cfg(feature = "servo-abi")]
-        let (event, value) = if event == "servo-view" {
-            let Some(url) = self.servo.measured(value) else {
-                return "error\ninvalid Servo viewport".into();
-            };
-            measured = url;
-            ("open", measured.as_str())
-        } else {
-            (event, value)
-        };
-        #[cfg(feature = "servo-abi")]
-        let servo = matches!(self.document.page.runs.as_slice(), [run]
-            if run.role == Role::Image && run.target == "servo:live");
-        #[cfg(not(feature = "servo-abi"))]
-        let (servo, profile_loading) = (false, false);
-        #[cfg(feature = "servo-abi")]
-        let profile_loading = self.servo.loading();
         if event == "viewport" {
             let Some(size) = css::Viewport::decode(value) else {
                 return "error\ninvalid viewport".into();
             };
-            #[cfg(feature = "servo-abi")]
-            if servo {
-                match self.servo.resize(size, self.lang) {
-                    Ok(Some(doc)) => {
-                        let navigated = doc.page.url != self.document.page.url;
-                        self.show_document(doc, navigated, navigated);
-                    }
-                    Ok(None) => return "idle\n0".into(),
-                    Err(message) => {
-                        // Keep the last valid pixels on a refused resize.
-                        // A resize must never replay a navigation or form.
-                        self.document.inspector.log(&format!("error  {message}"));
-                        return "idle\n0".into();
-                    }
-                }
-            }
-            if !servo {
-                self.network.viewport = size;
-                if !self
-                    .document
-                    .resize(self.lang, &mut self.network, &mut self.cache)
-                {
-                    return format!("idle\n{}", self.document.page.next_tick.unwrap_or(0));
-                }
+            self.network.viewport = size;
+            if !self
+                .document
+                .resize(self.lang, &mut self.network, &mut self.cache)
+            {
+                return format!("idle\n{}", self.document.page.next_tick.unwrap_or(0));
             }
         }
         if event == "tick"
-            && !servo
-            && !profile_loading
             && !self
                 .document
                 .tick(self.lang, &mut self.network, &mut self.cache)
@@ -706,7 +614,7 @@ impl Browser {
         if self.root.is_some()
             && !matches!(
                 event,
-                "event" | "link" | "submit" | "tick" | "viewport" | "input" | "servo"
+                "event" | "link" | "submit" | "tick" | "viewport" | "input"
             )
         {
             self.bookmarks = read_list(self.root.as_ref(), BOOK_FILE);
@@ -716,45 +624,6 @@ impl Browser {
         }
         let current = self.document.page.url.clone();
         match event {
-            #[cfg(feature = "servo-abi")]
-            "tick" if self.servo.loading() => {
-                let result = self.servo.resume(self.lang);
-                if self.servo.fixture && !self.servo.loading() {
-                    println!("browser: navigation delivered={}", result.is_ok());
-                }
-                match result {
-                    Ok(None) => return format!("idle\n{}", servo::RESUME_MS),
-                    Ok(Some(doc)) => self.show_document(doc, false, true),
-                    Err(message) => {
-                        self.servo.leave();
-                        self.document = self.error(&current, &message);
-                    }
-                }
-            }
-            #[cfg(feature = "servo-abi")]
-            "servo" | "tick" if servo => {
-                let input = (event == "servo").then_some(value);
-                if input.is_none() && self.document.page.next_tick.is_none() {
-                    return "idle\n0".into();
-                }
-                match self.servo.update(input, self.lang) {
-                    None => {
-                        self.document.inspector.invalidate_dom();
-                        let next = self.servo.next_tick(input.is_some());
-                        self.document.page.next_tick = next;
-                        return format!("idle\n{}", next.unwrap_or(0));
-                    }
-                    Some(Ok(doc)) => {
-                        let navigated = doc.page.url != current;
-                        self.show_document(doc, navigated, navigated);
-                    }
-                    Some(Err(message)) => {
-                        self.servo.leave();
-                        self.document = self.error(&current, &message);
-                    }
-                }
-            }
-            "servo" => return "idle\n0".into(),
             "input" => {
                 if let Some((index, text)) = value.split_once('\n')
                     && let Ok(index) = index.parse::<usize>()
@@ -846,13 +715,6 @@ impl Browser {
                             }
                             _ => {
                                 let target = run.target.clone();
-                                #[cfg(feature = "servo-abi")]
-                                if matches!(current.as_str(), HOME | HISTORY | SAVED)
-                                    && let Some(url) = self.preferred.address(&target)
-                                    && self.servo.measure(&url)
-                                {
-                                    return "servo-measure".into();
-                                }
                                 self.navigate(&target, true);
                             }
                         }
@@ -867,13 +729,6 @@ impl Browser {
                     .and_then(|i| self.document.forms.get(i))
                     .and_then(|f| f.submit(data))
                 {
-                    #[cfg(feature = "servo-abi")]
-                    if current == HOME
-                        && let Some(target) = self.preferred.address(url.as_str())
-                        && self.servo.measure(&target)
-                    {
-                        return "servo-measure".into();
-                    }
                     self.navigate(url.as_str(), true);
                 } else {
                     self.document.page.status = self
@@ -999,9 +854,6 @@ fn main() {
             None => Engine::load(root),
             Some(value) => {
                 let Some(engine) = Engine::parse(&value).filter(|_| args.next().is_none()) else {
-                    #[cfg(feature = "servo-abi")]
-                    println!("browser --engine [native|servo|servo-media]");
-                    #[cfg(not(feature = "servo-abi"))]
                     println!("browser --engine native");
                     std::process::exit(2);
                 };
@@ -1078,44 +930,11 @@ fn main() {
     }
     let mut browser = Browser::new(Some("/home/user".into()), lang);
     browser.network.interactive = true;
-    let mut initial: Option<String> = None;
-    #[cfg(feature = "servo-abi")]
-    if matches!(
-        first.as_str(),
-        "--servo-fixture"
-            | "--servo-live-fixture"
-            | "--servo-live"
-            | "--servo-live-media"
-            | "--servo-live-media-fixture"
-    ) {
-        let value = format!("servo:{}", args.next().unwrap_or_default());
-        if servo::address(&value).is_none() || args.next().is_some() {
-            println!("browser {first} http://host/path");
-            std::process::exit(2);
-        }
-        browser.servo.fixture = first.ends_with("-fixture");
-        browser.preferred = if first.starts_with("--servo-live-media") {
-            Engine::Media
-        } else if first.starts_with("--servo-live") {
-            Engine::Servo
-        } else {
-            Engine::Native
-        };
-        browser.servo.select(browser.preferred);
-        initial = Some(value);
-    }
     workspace::run(|event, value| {
         if let Some(s) = appearance::snapshot() {
             browser.set_language(s.appearance.language);
         }
-        let reply = if event == "open"
-            && let Some(url) = initial.take()
-        {
-            browser.handle("open", &url)
-        } else {
-            browser.handle(event, value)
-        };
-        browser.preferred.reply(reply)
+        browser.handle(event, value)
     });
 }
 

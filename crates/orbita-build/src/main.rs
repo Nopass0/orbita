@@ -52,32 +52,6 @@ const APP_BASE: u64 = 0x1000_0000;
 const ORBEXEC_MAGIC: [u8; 8] = *b"ORBEXEC\0";
 const ORBEXEC_API_VERSION: u32 = 1;
 
-// Standalone profile packages keep the smaller bound. Only an explicit
-// boot test may bundle both a compiler and an entire upstream source tree.
-const PROFILE_LIMIT: u64 = 192 << 20;
-const PROBE_LIMIT: u64 = 336 << 20;
-
-fn read_elf_fixture(mut input: impl std::io::Read, size: u64, limit: u64) -> std::io::Result<Vec<u8>> {
-    use std::io::{Error, ErrorKind, Read};
-    let invalid = || Error::new(ErrorKind::InvalidData, "invalid ELF fixture");
-    if !(10..=limit).contains(&size) {
-        return Err(invalid());
-    }
-    let mut header = [0; 10];
-    input.read_exact(&mut header)?;
-    if !header.starts_with(&[0x1f, 0x8b, 8]) {
-        return Err(invalid());
-    }
-    let mut data = Vec::new();
-    data.try_reserve_exact(size as usize + 1).map_err(Error::other)?;
-    data.extend_from_slice(&header);
-    input.take(size - header.len() as u64 + 1).read_to_end(&mut data)?;
-    if data.len() as u64 != size {
-        return Err(invalid());
-    }
-    Ok(data)
-}
-
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
@@ -142,13 +116,9 @@ fn main() {
             };
             cmd_pack_all(Some(mode));
         }
-        Some("pack-all") if args.len() == 3 && matches!(args[1].as_str(), "--telegram-ready" | "--telegram-native") => {
-            cmd_pack_all(Some(Smoke::Telegram(Path::new(&args[2]), args[1] == "--telegram-native")));
+        Some("pack-all") if args.len() == 3 && args[1] == "--telegram-native" => {
+            cmd_pack_all(Some(Smoke::Telegram(Path::new(&args[2]))));
         }
-        Some("pack-all") if args.len() == 4 && args[1] == "--profile-fixture" => {
-            cmd_pack_all(Some(Smoke::Profile(&args[2], Path::new(&args[3]))));
-        }
-        Some("pack-all") if args.get(1).map(String::as_str) == Some("--elf-smoke") && args.len()<=3 => cmd_pack_all(Some(Smoke::Elf(args.get(2).map(Path::new)))),
         Some("pack-all") if args.get(1).map(String::as_str) == Some("--std-smoke") && args.len() == 2 => cmd_pack_all(Some(Smoke::RustStd)),
         Some("pack-all") if args.len() == 2 && args[1] == "--std-exclusive-smoke" => cmd_pack_all(Some(Smoke::RustStdExclusive)),
         Some("new-ui") if args.len() == 2 => new_ui(&args[1]),
@@ -175,7 +145,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--telegram-ready ARCHIVE.tgz|--telegram-native ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--v8-probe WORKER.orbimg|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--telegram-native ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -536,7 +506,25 @@ fn pack_std_profile(
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), V8(&'a Path), Browser(&'a Path), Desktop(&'a Path, &'a Path), Telegram(&'a Path, bool), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
+enum Smoke<'a> {
+    V8(&'a Path),
+    Browser(&'a Path),
+    Desktop(&'a Path, &'a Path),
+    Telegram(&'a Path),
+    Ui,
+    C,
+    Cpp,
+    Descriptors,
+    Mixed,
+    RustStd,
+    RustStdExclusive,
+    Terminal,
+    Smp,
+    Load,
+    Workspaces,
+    Layout,
+    ExitHandlers,
+}
 
 // Compact windows are fixtures launched by their exact package paths.
 // Never install the demos into a regular desktop or its I/O benchmark.
@@ -554,36 +542,6 @@ fn benchmark_image(smoke: Smoke<'_>) -> &'static str {
         Smoke::Smp => "orbita-smp-smoke-pkg.img",
         _ => unreachable!("not a cpu-probe profile"),
     }
-}
-
-fn profile_names(name: &str, lock: &str) -> Option<(String, String)> {
-    if name.is_empty() || name.len() > 32
-        || !name.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
-        || !lock.lines().filter(|line| !line.starts_with('#')).any(|line| {
-            line.split_whitespace().nth(1).is_some_and(|field| field.split(',').any(|p| p == name))
-        })
-    {
-        return None;
-    }
-    Some((format!("{name}.tgz"), format!("orbita-{name}-fixture-pkg.img")))
-}
-
-/// Check exactly the bytes that will be written to FAT. The guest must
-/// also verify its own catalog before using any of the bundled libraries.
-fn profile_archive(root: &Path, name: &str, path: &Path) -> std::io::Result<Vec<u8>> {
-    use std::{io::{Error, Write}, process::Stdio};
-    let input = fs::File::open(path)?;
-    let size = input.metadata()?.len();
-    let bytes = read_elf_fixture(input, size, PROFILE_LIMIT)?;
-    let mut validator = python_host::command().map_err(Error::other)?
-        .arg("-B").arg(root.join("scripts/elf_profile.py")).arg(name)
-        .stdin(Stdio::piped()).spawn()?;
-    let sent = validator.stdin.take().unwrap().write_all(&bytes);
-    if !validator.wait()?.success() {
-        return Err(Error::other("profile fixture rejected"));
-    }
-    sent?;
-    Ok(bytes)
 }
 
 /// Both C entry points run waitpid and wait against a non-autorun child.
@@ -606,12 +564,6 @@ fn port_image(kind: Smoke<'_>) -> (&'static str, &'static [&'static str]) {
         ]),
         _ => unreachable!("not a C/C++ port profile"),
     }
-}
-
-/// Keep the opt-in port runner and its browser hooks off ordinary desktops.
-/// The reduced tests for individual runtimes pack their own explicit lists.
-fn dynamic_desktop(smoke: Option<Smoke<'_>>) -> bool {
-    matches!(smoke, Some(Smoke::Profile(..)))
 }
 
 fn worker_option<'a>(flag: &str, path: &'a Path) -> Option<Smoke<'a>> {
@@ -638,21 +590,15 @@ fn desktop_options(args: &[String]) -> Option<Smoke<'_>> {
     is_native_worker(worker).then_some(Smoke::Desktop(worker, Path::new(telegram)))
 }
 
-fn telegram_bundle(root: &Path, path: &Path, direct: bool) -> (String, Vec<u8>) {
-    let bytes = ready::prepare(root, path, direct).unwrap_or_else(|error| {
+fn telegram_bundle(root: &Path, path: &Path) -> (String, Vec<u8>) {
+    let bytes = ready::prepare(root, path).unwrap_or_else(|error| {
         eprintln!("prepared desktop: {error}");
         std::process::exit(1);
     });
     ("telegram.ready".into(), bytes)
 }
 
-fn telegram_delivery(direct: bool) -> (&'static str, &'static [&'static str]) {
-    if direct {
-        ("orbita-telegram-native-pkg.img", &["terminal"])
-    } else {
-        ("orbita-telegram-ready-pkg.img", &["elf", "terminal"])
-    }
-}
+const TELEGRAM_APPS: &[&str] = &["terminal"];
 
 fn is_native_worker(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "orbimg")
@@ -690,12 +636,9 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
         }
     }
 
-    let native_worker = matches!(smoke, Some(Smoke::Browser(p) | Smoke::V8(p) | Smoke::Desktop(p, _))
-        if is_native_worker(p));
-    let dynamic = dynamic_desktop(smoke);
-    if !dynamic {
-        candidates.retain(|dir| dir != &apps.join("elf"));
-    }
+    let native_worker = matches!(smoke, Some(Smoke::Browser(_) | Smoke::V8(_) | Smoke::Desktop(..)));
+    // A previous checkout might still have the obsolete source directory.
+    candidates.retain(|dir| dir != &apps.join("elf"));
 
     let demos = root.join("examples/sdk-demos");
     for name in sdk_demos(smoke) {
@@ -707,31 +650,17 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
     candidates.sort();
     let mut packed = 0usize;
     let mut packed_files: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut profile_image = String::new();
-    if let Some(Smoke::Profile(name, path)) = smoke {
-        let lock = fs::read_to_string(root.join("apps/elf/ports.lock")).expect("read port catalog");
-        let Some((file_name, image_name)) = profile_names(name, &lock) else {
-            eprintln!("unknown profile fixture");
-            std::process::exit(2);
-        };
-        let data = profile_archive(&root, name, path).unwrap_or_else(|error| {
-            eprintln!("profile fixture {name}: {error}");
-            std::process::exit(1);
-        });
-        packed_files.push((file_name, data));
-        profile_image = image_name;
-    }
     // These reduced images exercise the GUI terminal on a fresh disk.
     if matches!(smoke, Some(Smoke::Smp | Smoke::Terminal | Smoke::Layout)) {
         pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
         packed += 1;
     }
-    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::V8(_) | Smoke::Telegram(..) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
+    if !matches!(smoke, Some(Smoke::V8(_) | Smoke::Telegram(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
         for dir in candidates {
             // Neither the workspace benchmark nor the individual demo
             // binaries should overwrite the installed stock package directory.
             let separate = matches!(smoke, Some(Smoke::Workspaces)) || dir.starts_with(&demos);
-            if !dynamic && dir == apps.join("browser") {
+            if dir == apps.join("browser") {
                 let output = (!custom && !separate && !native_worker).then_some("orbita-pkg");
                 pack_std_profile(&dir, "browser", false, output, &mut packed_files, true);
             } else {
@@ -743,16 +672,13 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
 
     let image_name = match smoke {
         None => "orbita-pkg.img",
-        Some(Smoke::Profile(..)) => profile_image.as_str(),
-        Some(Smoke::Telegram(path, direct)) => {
-            // Explicitly selected, no autostart or unrelated desktop bundles.
-            packed_files.push(telegram_bundle(&root, path, direct));
-            let (output, apps) = telegram_delivery(direct);
-            for &app in apps {
-                pack_std(&root.join("apps").join(app), app, false, None, &mut packed_files);
+        Some(Smoke::Telegram(path)) => {
+            packed_files.push(telegram_bundle(&root, path));
+            for &app in TELEGRAM_APPS {
+                pack_std(&apps.join(app), app, false, None, &mut packed_files);
                 packed += 1;
             }
-            output
+            "orbita-telegram-native-pkg.img"
         }
         Some(Smoke::Ui) => {
             pack_std(&root.join("sdk/ui-template"), "orbit-note", false, Some("orbita-pkg"), &mut packed_files);
@@ -775,7 +701,7 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
             packed_files.push(("v8-engine.orbimg".into(), bytes));
             packed += 1;
             if let Some(Smoke::Desktop(_, archive)) = smoke {
-                packed_files.push(telegram_bundle(&root, archive, true));
+                packed_files.push(telegram_bundle(&root, archive));
                 packed += 1;
                 "orbita-desktop-pkg.img"
             } else if probe {
@@ -783,18 +709,6 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
             } else {
                 "orbita-v8-browser-pkg.img"
             }
-        }
-        Some(Smoke::Elf(archive)) => {
-            pack_std(&root.join("apps/elf"), "elf-probe", true, None, &mut packed_files);
-            // Only this explicitly requested test image may auto-run a fixture.
-            if let Some(path) = archive {
-                let file = fs::File::open(path).expect("open trusted ELF fixture");
-                let size = file.metadata().expect("ELF fixture metadata").len();
-                let bytes = read_elf_fixture(file, size, PROBE_LIMIT).expect("expected a gzip fixture up to 336 MiB");
-                packed_files.push(("fixture.tgz".into(), bytes));
-            }
-            packed += 1;
-            "orbita-elf-smoke-pkg.img"
         }
         Some(Smoke::RustStd) => {
             for name in ["std-demo", "std-abort", "std-exit", "std-libraries"] {
@@ -900,20 +814,13 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
 }
 
 #[cfg(test)]
-mod elf_fixture_tests {
-    use super::{PROBE_LIMIT, PROFILE_LIMIT, profile_names, read_elf_fixture};
+mod delivery_tests {
+    use std::path::Path;
 
     #[test]
-    fn stock_desktop_excludes_the_port_runner_and_browser_hooks() {
-        use super::{Smoke::*, dynamic_desktop};
-        use std::path::Path;
+    fn v8_delivery_requires_a_direct_worker() {
         let worker = Path::new("v8-engine.orbimg");
         let archive = Path::new("worker.tgz");
-        for stock in [None, Some(Mixed), Some(Ui), Some(Workspaces), Some(Browser(worker))] {
-            assert!(!dynamic_desktop(stock));
-        }
-        assert!(dynamic_desktop(Some(Profile("servo", archive))));
-        assert!(!dynamic_desktop(Some(Browser(archive))));
         for flag in ["--v8-browser", "--v8-probe"] {
             assert!(super::worker_option(flag, worker).is_some());
             for old in [archive, Path::new("v8-engine.orbpkg"), Path::new("v8-engine")] {
@@ -924,8 +831,7 @@ mod elf_fixture_tests {
 
     #[test]
     fn desktop_requires_two_native_profiles_in_either_order() {
-        use super::{Smoke::Desktop, desktop_options, dynamic_desktop};
-        use std::path::Path;
+        use super::{Smoke::Desktop, desktop_options};
         for args in [
             ["--telegram-native", "app.tgz", "--v8-browser", "v8.orbimg"],
             ["--v8-browser", "v8.orbimg", "--telegram-native", "app.tgz"],
@@ -935,7 +841,6 @@ mod elf_fixture_tests {
             let Some(Desktop(worker, archive)) = mode else { panic!("native desktop") };
             assert_eq!(worker, Path::new("v8.orbimg"));
             assert_eq!(archive, Path::new("app.tgz"));
-            assert!(!dynamic_desktop(mode));
         }
         for args in [
             ["--v8-browser", "old.tgz", "--telegram-native", "app.tgz"],
@@ -948,11 +853,7 @@ mod elf_fixture_tests {
 
     #[test]
     fn native_profile_cannot_accidentally_ship_the_optional_client() {
-        let (direct, apps) = super::telegram_delivery(true);
-        assert_eq!(apps, ["terminal"]);
-        let (legacy, old) = super::telegram_delivery(false);
-        assert_ne!(direct, legacy);
-        assert_eq!(old, ["elf", "terminal"]);
+        assert_eq!(super::TELEGRAM_APPS, ["terminal"]);
     }
 
     #[test]
@@ -990,42 +891,5 @@ mod elf_fixture_tests {
         assert_eq!(benchmark_image(Workspaces), "orbita-workspace-smoke-pkg.img");
         assert_eq!(benchmark_image(Load), "orbita-load-smoke-pkg.img");
         assert_eq!(benchmark_image(Smp), "orbita-smp-smoke-pkg.img");
-    }
-
-    #[test]
-    fn test_profiles_use_catalog_groups_and_separate_safe_output_paths() {
-        let catalog = "# ignored debug\nlib-a servo,zed 4 hash url\nlib-b chromium 2 hash url";
-        for name in ["", "debug", "lib-a", "ed", "Servo", "../servo", "servo.tgz", "pkg", "none"] {
-            assert!(profile_names(name, catalog).is_none());
-        }
-        for name in ["servo", "zed", "chromium"] {
-            assert_eq!(profile_names(name, catalog), Some((
-                format!("{name}.tgz"), format!("orbita-{name}-fixture-pkg.img")
-            )));
-        }
-    }
-
-    #[test]
-    fn large_image_check_precedes_allocation_and_checks_actual_data() {
-        let header = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 0];
-        for limit in [PROFILE_LIMIT, PROBE_LIMIT] {
-            for size in [0, 10, 12, limit + 1, u64::MAX] {
-                assert!(read_elf_fixture(&header[..], size, limit).is_err());
-            }
-            assert!(read_elf_fixture(&[0; 11][..], 11, limit).is_err());
-            assert_eq!(read_elf_fixture(&header[..], 11, limit).unwrap(), header);
-        }
-    }
-
-    #[test]
-    fn only_probe_can_join_toolchain_and_source_and_read_is_bounded() {
-        use std::io::Cursor;
-        let mut bytes = Cursor::new([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-        let combined = 326_745_481;
-        assert!(combined <= PROBE_LIMIT);
-        assert!(read_elf_fixture(&mut bytes, combined, PROFILE_LIMIT).is_err());
-        assert_eq!(bytes.position(), 0);
-        assert!(read_elf_fixture(&mut bytes, 10, PROBE_LIMIT).is_err());
-        assert_eq!(bytes.position(), 11);
     }
 }
