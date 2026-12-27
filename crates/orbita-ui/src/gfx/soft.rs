@@ -26,6 +26,8 @@ use crate::geom::Rect;
 use crate::math;
 
 mod home;
+mod key;
+use key::inst_hash;
 mod layers;
 mod lens;
 mod media;
@@ -688,47 +690,6 @@ fn photo_generation(key: u64, photo: &super::PreviewDraw, origin: (i32, i32), id
         (w as u64) << 32 | u64::from(h as u32),
         (sw as u64) << 32 | (sh as u64) << 16 | u64::from(photo.radius),
     ].into_iter().fold(key ^ 0x8b19_3ea4_52f6_c2a7, |h, v| (h ^ v).wrapping_mul(0x0100_0000_01b3))
-}
-
-/// Строит ключ примитива для сравнения соседних кадров.
-/// Аргументы: `inst: &Instance` — поля инстанса, `segs: &[[f32; 4]]` —
-/// таблица отрезков. Возвращает `u64` FNV-1a по битам полей и всем отрезкам
-/// инстанса-пути. Это ключ для рендера, а не криптографический хеш.
-/// Пример: изменение девятого отрезка пути меняет ключ даже при том же габарите.
-fn inst_hash(inst: &Instance, segs: &[[f32; 4]]) -> u64 {
-    // FNV-1a по битам всех полей (+ геометрия пути, если есть).
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut segment_info = inst.seg;
-    // Paths are identified by their actual segments below. Inserting a path
-    // earlier in the frame merely relocates every later segment slice.
-    if inst.params[0] as u32 == Kind::Path as u32 {
-        segment_info[0] = 0.0;
-    }
-    let fields: [&[f32; 4]; 13] = [
-        &inst.rect, &inst.radii, &inst.color0, &inst.color1, &inst.color2, &inst.border, &inst.params,
-        &inst.grad0, &inst.grad1, &inst.clip, &inst.extra, &inst.uv, &segment_info,
-    ];
-    for f in fields {
-        for v in f {
-            h ^= v.to_bits() as u64;
-            h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    }
-    if inst.params[0] as u32 == Kind::Path as u32 {
-        let s = inst.seg[0] as usize;
-        let n = inst.seg[1] as usize;
-        // Все сегменты важны для damage tracking: несколько иконок имеют
-        // одинаковый внешний контур, но отличаются внутренними линиями.
-        // Усечение до первых восьми сегментов давало коллизию и оставляло
-        // на экране следы старой иконки после перерисовки.
-        for seg in segs.iter().skip(s).take(n) {
-            for v in seg {
-                h ^= v.to_bits() as u64;
-                h = h.wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-    }
-    h
 }
 
 /// Программный рендерер с отслеживанием повреждений.

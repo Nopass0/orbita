@@ -82,11 +82,22 @@ fn configure(m: &mut Machine<'_>, stream: &Local, decorate: bool) {
     send(stream, &[], 7, 6);
     let response = output(m, stream);
     let mut mode = None;
+    let mut extent = None;
     let mut serial = None;
     let mut at = 0;
     while let Some((mut r, used)) = Request::read(&response[at..]).unwrap() {
         if (r.id, r.opcode) == (16, 0) {
             mode = Some(r.word().unwrap());
+            r.done().unwrap();
+        } else if (r.id, r.opcode) == (9, 0) {
+            assert_eq!(extent, None);
+            extent = Some([r.word().unwrap(), r.word().unwrap()]);
+            if m.display.as_ref().unwrap().client_frame {
+                assert_eq!(r.word().unwrap(), 4);
+                assert_eq!(r.word().unwrap(), 4);
+            } else {
+                assert_eq!(r.word().unwrap(), 0);
+            }
             r.done().unwrap();
         } else if (r.id, r.opcode) == (8, 0) {
             let expected = if m.display.as_ref().unwrap().client_frame { 1 } else { 2 };
@@ -96,6 +107,8 @@ fn configure(m: &mut Machine<'_>, stream: &Local, decorate: bool) {
         }
         at += used;
     }
+    let client = m.display.as_ref().unwrap().client_frame;
+    assert_eq!(extent, Some(if client { [720, 504] } else { [960, 600] }));
     assert_eq!(serial, Some(1));
 }
 

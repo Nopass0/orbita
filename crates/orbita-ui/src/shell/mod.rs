@@ -381,7 +381,7 @@ impl Window {
     // The SDK layout and the first actual frame determine the aspect
     // ratio. Keep the title position, stay within the original cascade
     // slot and yield permanently to manual resizing.
-    fn fit_media_once(&mut self, title_height: f32) {
+    fn fit_media_once(&mut self, title_height: f32, scale: f32, work: Rect) {
         if !self.fit_media { return; }
         let App::Native(view) = &self.app else { return; };
         if !view.has_presented_media() { return; }
@@ -390,8 +390,14 @@ impl Window {
         let body = self.rect.h - title_height;
         if self.maximized || width == 0 || height == 0 || body <= 0. { return; }
         let ratio = width as f32 / height as f32;
-        self.rect.h = self.rect.h.min((title_height + math::round(self.rect.w / ratio)).max(240.));
-        self.rect.w = self.rect.w.min(math::round(body * ratio).max(360.));
+        // The first buffer can predate the client's size hints. Fitting
+        // below those limits would permanently resample every later
+        // frame, including a client that accepts the very next configure.
+        let [min_w, min_h, max_w, max_h] = self.size_range(scale, title_height, work);
+        let height = title_height + math::round(self.rect.w / ratio);
+        let width = math::round(body * ratio);
+        self.rect.h = self.rect.h.min(height.clamp(min_h, max_h));
+        self.rect.w = self.rect.w.min(width.clamp(min_w, max_w));
     }
 
     /// The process declares this policy separately from replaceable HTML/CSS.
@@ -1828,7 +1834,7 @@ impl Desktop {
         let wid = self.windows[idx].id;
         let own_frame = self.windows[idx].own_frame();
         let frame_bar = if own_frame { 0. } else { self.design.title_height };
-        self.windows[idx].fit_media_once(frame_bar);
+        self.windows[idx].fit_media_once(frame_bar, self.ui.p.scale, work);
         self.windows[idx].dock_source = None;
         let now = self.ui.now;
         let base = win_key(wid, 10);

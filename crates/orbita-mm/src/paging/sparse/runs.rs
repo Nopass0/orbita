@@ -1,7 +1,7 @@
 //! Walk a stopped private root once per touched page table. An extent
 //! of at most 2 MiB can touch two leaf tables, even if the two parts
 //! are in different PML4 slots. Never retain a reference across edits.
-use super::{ADDR_MASK, FrameMemory, HUGE, PAGE, PRESENT, PRIVATE, index, path, range};
+use super::{ADDR_MASK, FrameMemory, HUGE, PAGE, PRESENT, PRIVATE, committed_table, index, range};
 use core::ops::Range;
 
 #[derive(Clone)]
@@ -42,19 +42,16 @@ pub(super) fn valid(value: u64) -> bool {
     value & (PRIVATE | PRESENT | HUGE) == PRIVATE | PRESENT && value & ADDR_MASK != 0
 }
 
-pub(super) fn checked(
-    mem: &dyn FrameMemory,
+pub(super) fn checked<M: FrameMemory + ?Sized>(
+    mem: &M,
     root: u64,
     at: u64,
     slots: Range<usize>,
     mask: u64,
 ) -> Option<u64> {
-    let (frames, depth) = path(mem, root, at)?;
-    if depth != 3 {
-        return None;
-    }
-    mem.frame(frames[3])?[slots]
+    let pt = committed_table(mem, root, at)?;
+    mem.frame(pt)?[slots]
         .iter()
         .all(|&entry| valid(entry) && entry & mask == mask)
-        .then_some(frames[3])
+        .then_some(pt)
 }

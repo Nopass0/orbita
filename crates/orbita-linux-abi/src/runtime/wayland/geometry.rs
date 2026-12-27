@@ -111,9 +111,16 @@ impl Placement {
         }
     }
 
-    fn next(&mut self) -> Option<([u32; 2], bool)> {
-        let size = self.requested?;
-        let mut content = size.fit();
+    // Apply the same committed limits before the first buffer as on
+    // resize. A client may supply new limits after seeing this configure.
+    // The compact extent also fits the stock 504-row login surface.
+    pub(super) fn initial(&mut self, client_frame: bool) -> [u32; 2] {
+        let size = self.bounded(if client_frame { [720, 504] } else { [960, 600] });
+        self.configured = Some((size, false));
+        size
+    }
+
+    fn bounded(&self, mut content: [u32; 2]) -> [u32; 2] {
         let pad = self.padding;
         for i in 0..2 {
             let available = [1920u32, 1080][i] - pad[i];
@@ -126,6 +133,12 @@ impl Placement {
             let lower = self.state.min[i].max(1).min(bound);
             content[i] = content[i].clamp(lower, bound);
         }
+        content
+    }
+
+    fn next(&mut self) -> Option<([u32; 2], bool)> {
+        let size = self.requested?;
+        let content = self.bounded(size.fit());
         let configure = (content, size.maximized);
         if self.configured == Some(configure) {
             return None;
