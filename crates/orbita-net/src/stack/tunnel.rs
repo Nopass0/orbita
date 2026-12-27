@@ -17,6 +17,9 @@ use zeroize::Zeroizing;
 const MAX_WIRE: usize = 1472;
 const MAX_OUT: usize = 64;
 const DEFAULT_PORT: u16 = 51820;
+const MIN_INNER_MTU: u16 = 576;
+// Outer IPv4 + UDP + WireGuard transport header and authentication tag.
+const TUNNEL_OVERHEAD: u16 = 20 + 8 + 32;
 
 pub(super) struct Client {
     wire: Tunnel,
@@ -53,8 +56,8 @@ impl Client {
             return Err(Error::Clock);
         }
         let (mut plan, mut wg) = config.into_parts();
-        plan.mtu = plan.mtu.min(physical_mtu.saturating_sub(60));
-        if plan.mtu < 576 {
+        plan.mtu = plan.mtu.min(physical_mtu.saturating_sub(TUNNEL_OVERHEAD));
+        if plan.mtu < MIN_INNER_MTU {
             return Err(Error::Mtu);
         }
         wg.mtu = core::num::NonZeroU16::new(plan.mtu);
@@ -123,25 +126,11 @@ impl NetworkStack {
         if self.udp.iter().any(|s| s.open && s.local_port == port) {
             return Err(Error::InUse);
         }
-        if self
-            .interfaces
-            .iter()
-            .any(|i| i.address == plan.local.address || i.address == plan.endpoint.0)
-        {
-            return Err(Error::Address);
-        }
-        let (physical, next) = self.route_physical(plan.endpoint.0).ok_or(Error::Offline)?;
-        if physical.kind != InterfaceKind::Ethernet
-            || physical.address == Ipv4Address::ZERO
-            || next == Ipv4Address::ZERO
-            || next == plan.local.address
-        {
-            return Err(Error::Offline);
-        }
-        let client = Client::start(config, self.tcp_now, utc, physical.ipv4_mtu)?;
+        let path = self.tunnel_path(plan)?;
+        let client = Client::start(config, self.tcp_now, utc, path.mtu)?;
         self.vpn = Some(client);
         self.change_tunnel_routes();
-        self.flush_tunnel();
+        self.flush_tunnel(path);
         Ok(())
     }
 
@@ -156,9 +145,25 @@ impl NetworkStack {
         true
     }
 
+    // A DHCP update can precede the next timer tick. Report the usable
+    // route and packet limit even before the next send applies the change.
+    fn observed_tunnel(&self, c: &Client) -> (State, u16) {
+        if c.state == State::Blocked {
+            return (c.state, c.plan.mtu);
+        }
+        let Ok(path) = self.tunnel_path(&c.plan) else {
+            return (State::Waiting, c.plan.mtu);
+        };
+        let mtu = c.plan.mtu.min(path.mtu.saturating_sub(TUNNEL_OVERHEAD));
+        if mtu < MIN_INNER_MTU {
+            return (State::Blocked, c.plan.mtu);
+        }
+        (c.state, mtu)
+    }
+
     /// Cheap header indicator without cloning profile data or counters.
     pub fn vpn_state(&self) -> Option<State> {
-        self.vpn.as_ref().map(|c| c.state)
+        self.vpn.as_ref().map(|c| self.observed_tunnel(c).0)
     }
 
     /// Active default transport, without cloning any profile or resolver
@@ -169,11 +174,7 @@ impl NetworkStack {
         if let Some(client) = &self.vpn
             && client.plan.full_ipv4()
         {
-            return (client.state == State::Connected
-                && self.interfaces.iter().any(|i| {
-                    i.kind == InterfaceKind::Ethernet && i.up && i.address != Ipv4Address::ZERO
-                }))
-            .then_some(InterfaceKind::Tunnel);
+            return (self.vpn_state() == Some(State::Connected)).then_some(InterfaceKind::Tunnel);
         }
         self.interfaces
             .iter()
@@ -192,9 +193,12 @@ impl NetworkStack {
     /// Non-secret connection information for the current user.
     pub fn vpn_status(&self) -> Option<Status> {
         let c = self.vpn.as_ref()?;
+        let (state, mtu) = self.observed_tunnel(c);
+        let mut plan = c.plan.clone();
+        plan.mtu = mtu;
         Some(Status {
-            state: c.state,
-            plan: c.plan.clone(),
+            state,
+            plan,
             sent: c.sent,
             received: c.received,
             handshake_age_ms: c.handshake.map(|t| self.tcp_now.saturating_sub(t)),
@@ -257,6 +261,7 @@ impl NetworkStack {
             c.pending.clear();
             c.arp_after = 0;
             if c.state != State::Blocked {
+                self.network_changed |= c.state != State::Waiting;
                 c.state = State::Waiting;
                 c.retry = Some(self.tcp_now.saturating_add(6000));
             }
@@ -264,27 +269,14 @@ impl NetworkStack {
     }
 
     pub(super) fn vpn_tick(&mut self) {
-        let Some(peer) = self.vpn.as_ref().map(|c| c.plan.endpoint.0) else {
+        let Some(path) = self.prepare_tunnel() else {
             return;
         };
-        if self
-            .route_physical(peer)
-            .is_none_or(|(nic, _)| nic.address == Ipv4Address::ZERO)
-        {
-            if self
-                .vpn
-                .as_ref()
-                .is_some_and(|c| c.state != State::Waiting && c.state != State::Blocked)
-            {
-                self.suspend_tunnel();
-            }
-            return;
-        }
         let Some(client) = &mut self.vpn else { return };
         let before = client.state;
         client.tick(self.tcp_now);
         self.network_changed |= before != client.state;
-        self.flush_tunnel();
+        self.flush_tunnel(path);
     }
 
     /// Route an IP packet before Ethernet encapsulation. A protected
@@ -295,7 +287,7 @@ impl NetworkStack {
         dst: Ipv4Address,
         packet: &[u8],
     ) -> Option<bool> {
-        let client = self.vpn.as_mut()?;
+        let client = self.vpn.as_ref()?;
         let local = client.interface.address;
         if !client.plan.covers(dst) && src != local {
             return None;
@@ -303,8 +295,11 @@ impl NetworkStack {
         if src != local || !client.allowed(dst) {
             return Some(false);
         }
-        let ok = client.send(self.tcp_now, packet);
-        self.flush_tunnel();
+        let Some(path) = self.prepare_tunnel() else {
+            return Some(false);
+        };
+        let ok = self.vpn.as_mut().unwrap().send(self.tcp_now, packet);
+        self.flush_tunnel(path);
         Some(ok)
     }
 }

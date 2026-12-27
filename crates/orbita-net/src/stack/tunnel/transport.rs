@@ -1,34 +1,87 @@
 //! Physical delivery, path-MTU feedback and the final egress check.
-use super::super::{MAX_PENDING_TX, NetworkStack, StackEvent};
-use crate::ethernet::{EtherType, EthernetFrame};
+use super::super::{InterfaceKind, MAX_PENDING_TX, NetworkStack, StackEvent};
+use super::{MIN_INNER_MTU, TUNNEL_OVERHEAD};
+use crate::ethernet::{EtherType, EthernetFrame, MacAddress};
 use crate::ipv4::{Ipv4Address, Ipv4Header, internet_checksum, protocol};
 use crate::udp::UdpDatagram;
+use crate::vpn::{Error, Plan, State};
 use alloc::{vec, vec::Vec};
 use core::num::NonZeroU16;
 
+// A route is valid only for the current I/O operation. Never cache it
+// across a lease renewal, link change or polling cycle.
+pub(super) struct Underlay {
+    source: Ipv4Address,
+    mac: MacAddress,
+    next: Ipv4Address,
+    pub(super) mtu: u16,
+}
+
 impl NetworkStack {
+    pub(super) fn tunnel_path(&self, plan: &Plan) -> Result<Underlay, Error> {
+        if self
+            .interfaces
+            .iter()
+            .any(|i| i.address == plan.local.address || i.address == plan.endpoint.0)
+        {
+            return Err(Error::Address);
+        }
+        let (iface, next) = self.route_physical(plan.endpoint.0).ok_or(Error::Offline)?;
+        if iface.kind != InterfaceKind::Ethernet
+            || iface.address == Ipv4Address::ZERO
+            || next == Ipv4Address::ZERO
+            || next == plan.local.address
+        {
+            return Err(Error::Offline);
+        }
+        Ok(Underlay {
+            source: iface.address,
+            mac: iface.mac,
+            next,
+            mtu: iface.ipv4_mtu,
+        })
+    }
+
+    // Apply link reductions before accepting or counting a send. A timer
+    // or an incoming handshake can also drain queued inner datagrams.
+    pub(super) fn prepare_tunnel(&mut self) -> Option<Underlay> {
+        let c = self.vpn.as_ref()?;
+        if c.state == State::Blocked {
+            return None;
+        }
+        let Ok(path) = self.tunnel_path(&c.plan) else {
+            if c.state != State::Waiting {
+                self.suspend_tunnel();
+            }
+            return None;
+        };
+        if path.mtu < c.interface.ipv4_mtu + TUNNEL_OVERHEAD {
+            let c = self.vpn.as_mut().unwrap();
+            c.shrink(path.mtu);
+            self.network_changed = true;
+            if c.state == State::Blocked {
+                return None;
+            }
+        }
+        Some(path)
+    }
+
     // Never send packets to the tunnel endpoint through the tunnel itself.
     // Only protocol output reaches this path. Normal socket sends to the
     // exact same address or port still have to satisfy AllowedIPs.
-    pub(super) fn flush_tunnel(&mut self) {
+    pub(super) fn flush_tunnel(&mut self, path: Underlay) {
         let Some(c) = &self.vpn else { return };
         if c.out.is_empty() {
             return;
         }
         let endpoint = c.plan.endpoint;
         let port = c.port;
-        let Some((iface, next)) = self.route_physical(endpoint.0) else {
-            return;
-        };
-        let source = iface.address;
-        if source == Ipv4Address::ZERO
-            || source == c.interface.address
-            || next == c.interface.address
-        {
-            return;
-        }
-        let mac = iface.mac;
-        let mtu = iface.ipv4_mtu;
+        let Underlay {
+            source,
+            mac,
+            next,
+            mtu,
+        } = path;
         let Some(dst) = self.arp.lookup(next.0) else {
             if self.tcp_now >= c.arp_after {
                 self.vpn.as_mut().unwrap().arp_after = self.tcp_now.saturating_add(750);
@@ -155,11 +208,13 @@ impl NetworkStack {
                     && udp.source_port == crate::dhcp::SERVER_PORT
                     && udp.destination_port == crate::dhcp::CLIENT_PORT);
         }
-        if (h.source, udp.source_port) != c.plan.endpoint
-            || self
-                .route_physical(h.source)
-                .is_none_or(|(nic, _)| nic.address != h.destination)
-        {
+        if (h.source, udp.source_port) != c.plan.endpoint {
+            return true;
+        }
+        let Some(path) = self.prepare_tunnel() else {
+            return true;
+        };
+        if path.source != h.destination {
             return true;
         }
         let c = self.vpn.as_mut().unwrap();
@@ -169,7 +224,7 @@ impl NetworkStack {
             c.received = c.received.saturating_add(ip.len() as u64);
             self.receive_ipv4(&ip, events, false, true);
         }
-        self.flush_tunnel();
+        self.flush_tunnel(path);
         true
     }
 
@@ -195,9 +250,9 @@ impl NetworkStack {
             || mtu >= len
             || len > 1500
             || u16::from_be_bytes([ip[24], ip[25]]).checked_add(20) != Some(len)
-            || self
-                .route_physical(peer)
-                .is_none_or(|(i, _)| i.address != h.destination)
+            || !self
+                .tunnel_path(&c.plan)
+                .is_ok_and(|p| p.source == h.destination)
         {
             return;
         }
@@ -207,11 +262,11 @@ impl NetworkStack {
 
 impl super::Client {
     fn shrink(&mut self, outer: u16) {
-        let inner = outer.saturating_sub(60);
+        let inner = outer.saturating_sub(TUNNEL_OVERHEAD);
         if inner >= self.interface.ipv4_mtu {
             return;
         }
-        if inner < 576 {
+        if inner < MIN_INNER_MTU {
             self.block();
             return;
         }
