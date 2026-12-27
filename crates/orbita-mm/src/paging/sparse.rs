@@ -1,7 +1,7 @@
 //! Per-process sparse 4 KiB mappings. A runtime can reserve virtual address
 //! ranges without allocating any frames until a subrange is committed.
 //! Only the owner of a stopped root may modify or release its tables.
-use super::{ADDR_MASK, FrameMemory, HUGE, PAGE_SIZE, PRESENT, USER, WRITABLE};
+use super::{ADDR_MASK, FrameMemory, HUGE, NO_EXEC, PAGE_SIZE, PRESENT, USER, WRITABLE};
 
 mod aliases;
 pub use aliases::Aliases;
@@ -40,16 +40,39 @@ fn range(start: u64, len: u64) -> Option<core::iter::StepBy<core::ops::Range<u64
     (end <= END).then(|| (start..end).step_by(PAGE_SIZE))
 }
 
-fn flags(prot: u64) -> Option<u64> {
-    if prot > 7 {
-        return None;
+/// Leaf rights for a private user root. Existing callers that do not
+/// enable EFER.NXE can keep supplying their three ABI permission bits.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Protection {
+    rights: u64,
+    isolated: bool,
+}
+
+impl From<u64> for Protection {
+    fn from(rights: u64) -> Self {
+        Self { rights, isolated: false }
     }
-    Some(
-        PRESENT
-            | PRIVATE
-            | if prot != 0 { USER } else { 0 }
-            | if prot & 2 != 0 { WRITABLE } else { 0 },
-    )
+}
+
+impl Protection {
+    /// Require execute-disable and reject simultaneously writable and
+    /// executable leaves. The owner must enable EFER.NXE before entry.
+    pub fn isolated(rights: u64) -> Self {
+        Self { rights, isolated: true }
+    }
+
+    fn flags(self) -> Option<u64> {
+        let prot = self.rights;
+        if prot > 7 || (self.isolated && prot & 6 == 6) {
+            return None;
+        }
+        Some(
+            PRESENT | PRIVATE
+                | if prot != 0 { USER } else { 0 }
+                | if prot & 2 != 0 { WRITABLE } else { 0 }
+                | if self.isolated && prot & 4 == 0 { NO_EXEC } else { 0 },
+        )
+    }
 }
 
 fn path(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<([u64; 4], usize)> {
@@ -94,10 +117,10 @@ pub fn commit(
     root: u64,
     start: u64,
     len: u64,
-    prot: u64,
+    prot: impl Into<Protection>,
     fresh: &[u64],
 ) -> Option<()> {
-    let leaf = flags(prot)?;
+    let leaf = prot.into().flags()?;
     if required(mem, root, start, len)? != fresh.len()
         || fresh
             .iter()
@@ -135,10 +158,27 @@ pub fn accessible(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
     (BASE..END).contains(&at) && leaf(mem, root, at).is_some_and(|(_, v)| v & USER != 0)
 }
 
+/// Can this private leaf be used as an instruction pointer? Enforce
+/// W^X even when examining a root built with the older permission mode.
+pub fn executable(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
+    (BASE..END).contains(&at) && leaf(mem, root, at)
+        .is_some_and(|(_, flags)| flags & (USER | WRITABLE | NO_EXEC) == USER)
+}
+
+/// Check every leaf before copying a user buffer into supervisor memory.
+/// The caller keeps this root stopped throughout validation and copying.
+pub fn readable(mem: &dyn FrameMemory, root: u64, at: u64, len: u64) -> bool {
+    accessible_range(mem, root, at, len, USER)
+}
+
 /// Validate an exact output buffer in the current sparse area. Both
 /// endpoints may be unaligned, including a scalar spanning adjacent pages.
 /// The caller must prevent mapping changes until the copy completes.
 pub fn writable(mem: &dyn FrameMemory, root: u64, at: u64, len: u64) -> bool {
+    accessible_range(mem, root, at, len, USER | WRITABLE)
+}
+
+fn accessible_range(mem: &dyn FrameMemory, root: u64, at: u64, len: u64, mask: u64) -> bool {
     if len == 0 || len > LIMIT || at < BASE {
         return false;
     }
@@ -146,7 +186,7 @@ pub fn writable(mem: &dyn FrameMemory, root: u64, at: u64, len: u64) -> bool {
         return false;
     };
     (at & !(PAGE - 1)..end).step_by(PAGE as usize).all(|page| {
-        leaf(mem, root, page).is_some_and(|(_, flags)| flags & (USER | WRITABLE) == USER | WRITABLE)
+        leaf(mem, root, page).is_some_and(|(_, flags)| flags & mask == mask)
     })
 }
 
@@ -157,7 +197,7 @@ pub fn protect(
     root: u64,
     start: u64,
     len: u64,
-    prot: u64,
+    prot: impl Into<Protection>,
 ) -> Option<()> {
     protect_with_flush(mem, root, start, len, prot).map(drop)
 }
@@ -181,9 +221,9 @@ pub fn protect_with_flush(
     root: u64,
     start: u64,
     len: u64,
-    prot: u64,
+    prot: impl Into<Protection>,
 ) -> Option<ProtectionFlush> {
-    let bits = flags(prot)?;
+    let bits = prot.into().flags()?;
     let pages = range(start, len)?;
     if len <= PAGE * 2 {
         // JIT compilers repeatedly change these same permissions. Keep
@@ -274,7 +314,7 @@ pub fn duplicate(
         let data = *mem.frame(old & ADDR_MASK).expect("validated source data");
         *mem.frame_mut(new & ADDR_MASK).expect("private data") = data;
         mem.frame_mut(pt).expect("private leaf table")[index(at, 12)] =
-            (new & ADDR_MASK) | (old & (PRIVATE | PRESENT | USER | WRITABLE));
+            (new & ADDR_MASK) | (old & (PRIVATE | PRESENT | USER | WRITABLE | NO_EXEC));
     }
     Some(())
 }
@@ -856,6 +896,56 @@ mod tests {
             assert_eq!(protect_with_flush(&mut mem, 0, start, len, prot), None);
             assert_eq!(mem.0, before);
         }
+    }
+
+    #[test]
+    fn protected_data_stays_non_executable_after_copy_exchange_and_short_updates() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 12]);
+        let parked = 11 * PAGE;
+        let rights = Protection::isolated;
+        for invalid in [6, 7, 8, u64::MAX] {
+            let before = mem.0.clone();
+            assert!(commit(&mut mem, 0, BASE, PAGE, rights(invalid), &frames(4)).is_none());
+            assert_eq!(mem.0, before);
+        }
+        commit(&mut mem, 0, BASE, 2 * PAGE, rights(3), &frames(5)).unwrap();
+        assert!(writable(&mem, 0, BASE, 2 * PAGE));
+        assert!(!executable(&mem, 0, BASE));
+        protect(&mut mem, 0, BASE, 2 * PAGE, rights(1)).unwrap();
+        protect(&mut mem, 0, BASE, PAGE, rights(5)).unwrap();
+        assert!(!writable(&mem, 0, BASE, 2 * PAGE));
+        assert!(readable(&mem, 0, BASE + PAGE - 1, 2));
+        duplicate(&mut mem, 0, parked, BASE, 2 * PAGE, &frames(10)[5..]).unwrap();
+        exchange(&mut mem, 0, parked).unwrap();
+        assert!(executable(&mem, 0, BASE + PAGE - 1));
+        assert!(!executable(&mem, 0, BASE + PAGE));
+        let before = mem.0.clone();
+        assert!(protect(&mut mem, 0, BASE, 2 * PAGE, rights(7)).is_none());
+        assert_eq!(mem.0, before);
+        protect(&mut mem, 0, BASE, PAGE, rights(0)).unwrap();
+        assert!(!executable(&mem, 0, BASE));
+        assert!(!readable(&mem, 0, BASE + PAGE - 1, 2));
+        assert!(readable(&mem, 0, BASE + PAGE, PAGE));
+        for (start, len) in [(0, 1), (BASE, 0), (u64::MAX, 2), (END - 1, 2), (BASE, LIMIT + 1)] {
+            assert!(!readable(&mem, 0, start, len));
+        }
+    }
+
+    #[test]
+    fn long_protection_switches_all_leaves_together_without_leaking_execute() {
+        let mut mem = Ram(vec![[0; ENTRIES]; 8]);
+        let rights = Protection::isolated;
+        commit(&mut mem, 0, BASE, 3 * PAGE, rights(1), &frames(6)).unwrap();
+        for prot in [5, 3, 5, 1, 0] {
+            protect(&mut mem, 0, BASE, 3 * PAGE, rights(prot)).unwrap();
+            assert_eq!(readable(&mem, 0, BASE, 3 * PAGE), prot != 0);
+            assert_eq!(writable(&mem, 0, BASE, 3 * PAGE), prot == 3);
+            for at in [BASE, BASE + PAGE, BASE + 3 * PAGE - 1] {
+                assert_eq!(executable(&mem, 0, at), prot == 5);
+            }
+        }
+        assert!(!executable(&mem, 0, END));
+        assert!(!executable(&mem, 0, u64::MAX));
     }
 
     #[test]
