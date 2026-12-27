@@ -28,6 +28,9 @@ pub struct Exchange {
     state: State,
     deadline: Option<u64>,
     startup_until: Option<u64>,
+    inspect: bool,
+    pausing: bool,
+    parked_at: Option<u64>,
 }
 
 // The first batch can suspend for browser callbacks before the framework
@@ -42,6 +45,9 @@ impl Exchange {
             state: State::Idle,
             deadline: Some(now.saturating_add(BOOT_MS)),
             startup_until: Some(now.saturating_add(BOOT_MS)),
+            inspect: false,
+            pausing: false,
+            parked_at: None,
         }
     }
 
@@ -68,6 +74,15 @@ impl Exchange {
             self.close();
             return false;
         }
+        if let Some(parked) = self.parked_at.take()
+            && let Some(end) = &mut self.startup_until
+        {
+            *end = end.saturating_add(now.saturating_sub(parked));
+        }
+        self.pausing = false;
+        if packet.starts_with(b"OBV1") && packet.get(8) == Some(&1) {
+            self.inspect = packet.get(9).is_some_and(|byte| byte & 0x80 != 0);
+        }
         self.deadline = Some(self.startup_until.unwrap_or_else(|| now.saturating_add(STEP_MS)));
         self.state = State::Ready(packet);
         true
@@ -86,7 +101,14 @@ impl Exchange {
         }
         match &self.state {
             State::Idle | State::Reply(_) => {
-                self.deadline = self.startup_until;
+                // Only an actually parked read can suspend the cold budget.
+                // A reply followed by a spin still hits the short watchdog.
+                if self.pausing {
+                    self.parked_at.get_or_insert(now);
+                    self.deadline = None;
+                } else {
+                    self.deadline = self.startup_until;
+                }
                 Poll::Pending
             }
             State::Ready(packet) if packet.len() <= capacity => {
@@ -125,7 +147,8 @@ impl Exchange {
         // URL, CSS, entropy, canvas, resolution and import are intermediate
         // calls. A page may request any of them during its first script.
         // Never grant additional startup time for a later callback.
-        if !(bytes.starts_with(b"OBV1") && matches!(bytes.get(8), Some(16..=21))) {
+        self.pausing = self.inspect && bytes.starts_with(b"OBV1") && bytes.get(8) == Some(&22);
+        if !(bytes.starts_with(b"OBV1") && matches!(bytes.get(8), Some(16..=22))) {
             self.startup_until = None;
         }
         let spin = now.saturating_add(STEP_MS);
@@ -208,7 +231,7 @@ mod tests {
         let mut x = Exchange::new(0);
         let mut service = *b"OBV1\x01\0\0\0\x10";
         let mut now = 0;
-        for kind in 16..=21 {
+        for kind in 16..=22 {
             service[8] = kind;
             assert!(x.send(vec![1], now));
             assert!(x.request(1, now).is_ready());
@@ -235,6 +258,29 @@ mod tests {
         assert!(z.request(1, 2).is_pending());
         assert!(z.send(vec![1], 3));
         assert!(z.closed(3 + STEP_MS));
+    }
+
+    #[test]
+    fn only_a_parked_inspected_document_can_wait_for_a_user() {
+        let start = b"OBV1\x01\0\0\0\x01\x81";
+        let pause = b"OBV1\x01\0\0\0\x16";
+        let mut x = Exchange::new(0);
+        assert!(x.send(start.to_vec(), 5));
+        assert!(x.request(32, 6).is_ready());
+        assert!(x.reply(pause, 10));
+        assert!(x.request(32, 20).is_pending());
+        assert!(x.receive(30).is_ready());
+        assert!(!x.closed(BOOT_MS * 10));
+        assert!(x.send(vec![1], BOOT_MS * 10));
+        assert!(!x.closed(BOOT_MS * 11 - 21));
+        assert!(x.closed(BOOT_MS * 11 - 20));
+
+        let mut y = Exchange::new(0);
+        assert!(y.send(start.to_vec(), 0));
+        assert!(y.request(32, 0).is_ready());
+        assert!(y.reply(pause, 5));
+        assert!(y.receive(6).is_ready());
+        assert!(y.closed(5 + STEP_MS));
     }
 
     #[test]

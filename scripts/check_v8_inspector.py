@@ -27,8 +27,8 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def packet(kind, body):
-    return struct.pack("<I", len(body) + 9) + HEADER + bytes([kind]) + body
+def packet(kind, body, sequence=1):
+    return struct.pack("<I4sIB", len(body) + 9, b"OBV1", sequence, kind) + body
 
 
 def controls(flags=1, line=0):
@@ -100,6 +100,18 @@ def check(worker):
         require(last[0][0] == (5, "sum") and last[1]["object"] == "[object]"
                 and last[1]["label"] == '"Орбита"', "bad inert previews")
         print(f"mode={mode}  sum(19, 23)  breakpoint=2  step=3  total=42  debugger=5  PASS")
+    # Simulate the size boundary between the bootstrap and the first script.
+    hello = packet(1, bytes([128, 1, 0]) + controls(3) + step(3))
+    author = packet(1, bytes([128, 2, 0]) + controls() + step(5, "https://example.test/a")
+                    + step(0, "let first = 41;\nfirst += 1;", 1), 2)
+    resume = packet(150, b"\x01" + controls(), 2)
+    split = subprocess.run([worker], input=hello + author + resume, capture_output=True,
+                           timeout=15, check=True)
+    require(not split.stderr and split.stdout.startswith(packet(0, bytes(4)))
+            and split.stdout.endswith(packet(0, bytes(4), 2)), "split batch did not finish")
+    stop = split.stdout[17:-17]
+    require(len(stop) > 12 and stop[4:12] == b"OBV1\x02\0\0\0"
+            and decode(stop[12:])[0][0][0] == 1, "entry pause lost at packet boundary")
     result = execute(worker, batch(controls(3)), [controls(0)])
     require(len(result) == 2 and result[-1] == done, "detach did not suppress debugger statement")
     decode(result[0])

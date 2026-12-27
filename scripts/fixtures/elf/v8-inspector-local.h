@@ -169,7 +169,9 @@ public:
         }
         if ((!enabled && session) || !open()) return false;
         enabled = true;
-        next = (data[0] & 2) != 0;
+        // A transport split can put the first author script in a later
+        // batch than the bootstrap. Keep an unconsumed entry pause.
+        next = next || (data[0] & 2) != 0;
         bool same = marks.size() == data[1];
         for (Byte i = 0; same && i < data[1]; ++i) {
             const auto *p = data + 2 + i * 6;

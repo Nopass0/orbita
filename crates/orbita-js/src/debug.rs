@@ -1,6 +1,6 @@
 //! Optional statement breakpoints. The host chooses which source buffers
 //! to instrument. No control object or callback is exposed to page scripts.
-//! Calls into this module originate in QuickJS bytecode dispatch.
+//! Used by QuickJS probes and the private V8 document channel.
 
 use super::{Caller, Host, MESSAGE_BYTES, Realm};
 use alloc::{boxed::Box, sync::Arc};
@@ -38,6 +38,16 @@ impl Debugger {
     pub fn pause_next(&self) {
         self.next.store(true, Ordering::Release);
     }
+    /// Whether this document still has an attached debugger.
+    pub fn attached(&self) -> bool {
+        !self.detached.load(Ordering::Acquire)
+    }
+
+    /// Take a pending pause once when a worker is about to execute or step.
+    pub fn take_pause(&self) -> bool {
+        self.attached() && self.next.swap(false, Ordering::AcqRel)
+    }
+
     /// Drop a pending pause and permanently disable probes in this document.
     pub fn detach(&self) {
         self.detached.store(true, Ordering::Release);
