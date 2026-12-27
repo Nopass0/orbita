@@ -1078,7 +1078,9 @@ pub fn launcher(d: &mut Desktop) {
     let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
     let max_h = (screen.h-top-foot).max(176.);
     d.prepare_android_menu();
-    let telegram = d.sys.desktop_program("telegram") != crate::system::DesktopProgram::Missing;
+    use crate::system::DesktopProgram;
+    let registered = d.sys.desktop_program("telegram");
+    let telegram = registered != DesktopProgram::Missing;
     let visible = |arg: Option<&str>| telegram || arg != Some("telegram");
     let total = if workspace {
         d.design.shortcuts.iter().filter(|s| visible(s.action.arg)).count()
@@ -1117,8 +1119,6 @@ pub fn launcher(d: &mut Desktop) {
     let head = Rect::new(sr.x+8.,sr.bottom()+10.,(inner-104.).max(1.),40.);
     let title = if q.is_empty() { locale.get("launcher.title",language.text("Приложения","Applications")) }
         else { language.text("Результаты", "Results") };
-    let title = d.ui.p.ellipsize(&text::TITLE_MD,title,head.w);
-    d.ui.p.text_in(head,&text::TITLE_MD,&title,t.ink,0.);
     let switch = Rect::new(sr.right()-87.,head.y+2.,86.,36.);
     if d.ui.controls.liquid {
         let mut selected = requested as usize;
@@ -1166,6 +1166,40 @@ pub fn launcher(d: &mut Desktop) {
         }
     }
     d.android_menu.append(&mut entries, &mut shown, &q);
+    }
+    // A translated label or an APK called Telegram cannot opt in on behalf
+    // of another app. Only the single registered result has this action.
+    let mut online = false;
+    let mut caption = head;
+    if registered == DesktopProgram::Ready && q == "telegram" && shown == 1
+        && (if workspace {
+            let action = d.design.shortcuts[entries[0]].action;
+            (action.kind, action.arg) == (AppKind::Native, Some("telegram"))
+        } else {
+            LAUNCH.get(entries[0]).is_some_and(|e|
+                (e.kind, e.arg) == (AppKind::Native, Some("telegram")))
+        })
+        && head.w >= 196.
+    {
+        use crate::ui::{ButtonKind, ButtonSize};
+        let w = d.design.online_width.min(head.w);
+        let r = Rect::new(head.right()-w-8., head.y+2., w, 36.);
+        caption.w = (r.x - head.x - 12.).max(0.);
+        let button = d.ui.button(id("launcher-telegram-network"), r,
+            language.text("Открыть с сетью", "Open with network"),
+            ButtonKind::Neutral, ButtonSize::Md, Some(Icon::IGlobe));
+        if button.hovered {
+            d.ui.show_tooltip(language.text(
+                "На один запуск · исходящий TCP 80, 443, 5222",
+                "Once · outbound TCP 80, 443, 5222"), r);
+        }
+        online = button.clicked && !resp.clicked && d.launcher.open && k >= 0.99
+            && list == requested && visibility >= 0.99;
+        if online { launched = Some(entries[0]); }
+    }
+    if caption.w >= 60. {
+        let title = d.ui.p.ellipsize(&text::TITLE_MD,title,caption.w);
+        d.ui.p.text_in(caption,&text::TITLE_MD,&title,t.ink,0.);
     }
     let l = &mut d.launcher;
     if l.query != q {
@@ -1286,6 +1320,15 @@ pub fn launcher(d: &mut Desktop) {
             d.open_android_review(item);
             return;
         };
+        if online {
+            if (kind, arg) == (AppKind::Native, Some("telegram"))
+                && d.sys.desktop_program("telegram") == DesktopProgram::Ready
+            {
+                let result = d.sys.start_telegram_online(d.next_id);
+                d.attach_surface("telegram", result);
+            }
+            return;
+        }
         let package = match (kind,arg) {
             (AppKind::About,None) => Some("about"),
             (AppKind::Monitor,None) => Some("monitor"),

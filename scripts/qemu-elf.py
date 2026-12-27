@@ -388,8 +388,8 @@ def boot(args):
     native = getattr(args, "telegram_native", False)
     launcher = getattr(args, "telegram_launcher", False)
     tcp = getattr(args, "telegram_tcp", False)
-    if tcp and (not native or launcher or not getattr(args, "telegram_settings", False)):
-        raise ValueError("--telegram-tcp requires --telegram-native --telegram-settings without --telegram-launcher")
+    if tcp and (not native or not getattr(args, "telegram_settings", False)):
+        raise ValueError("--telegram-tcp requires --telegram-native --telegram-settings")
     if launcher and not native:
         raise ValueError("--telegram-launcher requires --telegram-native")
     direct = native or getattr(args, "telegram_direct", False)
@@ -410,6 +410,8 @@ def boot(args):
     record = getattr(args, "record_click", False)
     restore = getattr(args, "telegram_restore", False)
     cold = getattr(args, "require_cold", False)
+    if tcp and (restore or preview or record or repeat):
+        raise ValueError("--telegram-tcp needs a single session without restore or preview")
     if cold and (not (native and launcher and settings) or restore or preview or record or repeat):
         raise ValueError("--require-cold needs one fresh launcher run with Settings and no recording")
     if restore and not (native and launcher and settings and not record):
@@ -537,6 +539,7 @@ def boot(args):
                 raise ValueError(f"no confirmed TCP payload on isolated link: {received}, {sent}")
         if launcher:
             report["telegram_launcher"] = "launcher.ppm"
+            report["telegram_confirm"] = "network button release" if tcp else "enter"
         if restore:
             report["telegram_dock_restore"] = ["first-visible.ppm", "minimized.ppm", "restored.ppm"]
         if repeat:
@@ -567,7 +570,7 @@ def main():
     parser.add_argument("--telegram-tcp", action="store_true",
                         help="exercise native outgoing TCP with an isolated NIC and no external network")
     parser.add_argument("--telegram-launcher", action="store_true",
-                        help="open the registered offline Telegram from app search without a terminal")
+                        help="open registered Telegram from search, using the network button only with --telegram-tcp")
     parser.add_argument("--telegram-direct", action="store_true",
                         help="run bg telegram without installing the adapter on the prepared disk")
     parser.add_argument("--telegram-settings", action="store_true",

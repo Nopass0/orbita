@@ -733,7 +733,12 @@ impl Desktop {
     /// Open an installed, registered surface with a literal path. Reserve the
     /// window before its process publishes a view so close works during startup.
     fn open_surface(&mut self, package: &'static str, path: Option<&str>) -> u64 {
-        match self.sys.start_window(package, path, self.next_id) {
+        let result = self.sys.start_window(package, path, self.next_id);
+        self.attach_surface(package, result)
+    }
+
+    fn attach_surface(&mut self, package: &'static str, result: Option<Result<u32, String>>) -> u64 {
+        match result {
             Some(Ok(pid)) => {
                 let id = self.open_native_view(package, true);
                 self.windows.last_mut().unwrap().owner = Some(pid);

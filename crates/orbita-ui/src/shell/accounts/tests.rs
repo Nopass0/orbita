@@ -23,6 +23,8 @@ struct Medium {
     async_job: bool,
     jobs: u32,
     photo_offsets: Vec<usize>,
+    telegram: Option<crate::system::DesktopProgram>,
+    telegram_events: Vec<(u64, bool)>,
     terminal_events: Vec<(u64, bool)>,
     settings_events: Vec<(u64, &'static str)>,
     downloads: u64,
@@ -49,6 +51,24 @@ impl ThumbnailTicket<Answer> for Ticket {
 }
 
 impl SystemPort for Backend {
+    fn desktop_program(&self, name: &str) -> crate::system::DesktopProgram {
+        match (name, self.disk.borrow().telegram) {
+            ("telegram", Some(program)) => program,
+            _ => crate::system::DesktopProgram::Missing,
+        }
+    }
+
+    fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
+        if (name, arg) != ("telegram", None) { return None; }
+        self.disk.borrow_mut().telegram_events.push((reserved, false));
+        Some(Ok(310))
+    }
+
+    fn start_telegram_online(&mut self, reserved: u64) -> Option<Result<u32, String>> {
+        self.disk.borrow_mut().telegram_events.push((reserved, true));
+        Some(Ok(311))
+    }
+
     fn terminal_window(&mut self, id: u64, attached: bool) {
         self.disk.borrow_mut().terminal_events.push((id, attached));
     }
@@ -326,6 +346,81 @@ impl Rig {
         self.enter(secret);
         self.done();
     }
+}
+
+fn find_telegram_action(r: &mut Rig, query: &str) -> Option<Vec2> {
+    r.desktop.toggle_launcher();
+    r.tick();
+    r.wait(0.65);
+    r.input.text = query.into();
+    r.tick();
+    r.wait(0.65);
+    assert!(r.desktop.launcher.open);
+    assert_eq!(r.desktop.launcher.query, query.to_lowercase());
+    assert!(r.disk.borrow().telegram_events.is_empty());
+    let width = r.desktop.design.online_width;
+    let frame = r.desktop.ui.p.frame();
+    frame.instances.iter().find_map(|i| {
+        let [x, y, w, h] = i.rect;
+        ((width - w).abs() < 0.1 && (36. - h).abs() < 0.1)
+            .then_some(Vec2::new(x + w * 0.5, y + h * 0.5))
+    })
+}
+
+#[test]
+fn telegram_network_action_is_one_explicit_click_bound_to_the_new_window() {
+    use crate::system::DesktopProgram;
+    for list in [false, true] {
+        let mut r = Rig::new(false);
+        r.disk.borrow_mut().telegram = Some(DesktopProgram::Ready);
+        r.desktop.settings.list_launcher = list;
+        let button = find_telegram_action(&mut r, "TeleGram").unwrap();
+        let reserved = r.desktop.next_id;
+        r.input.mouse = Some(button);
+        r.input.buttons = MouseButtons(MouseButtons::LEFT);
+        r.tick();
+        assert_eq!(r.desktop.ui.active, Some(crate::ui::id("launcher-telegram-network")));
+        assert!(r.disk.borrow().telegram_events.is_empty());
+        r.input.buttons = MouseButtons(0);
+        r.tick();
+        assert!(!r.desktop.launcher.open);
+        assert_eq!(r.disk.borrow().telegram_events, [(reserved, true)]);
+        let window = r.desktop.windows.last().unwrap();
+        assert_eq!((window.id, window.owner), (reserved, Some(311)));
+        r.wait(0.65);
+        r.disk.borrow_mut().telegram_events.clear();
+        // Simulate exit before another launch. No state in the design or
+        // search history may turn a normal Enter into a new network grant.
+        find_telegram_action(&mut r, "telegram").unwrap();
+        r.key(Key::Enter);
+        assert_eq!(r.disk.borrow().telegram_events, [(reserved + 1, false)]);
+        assert_eq!(r.desktop.windows.last().unwrap().owner, Some(310));
+    }
+}
+
+#[test]
+fn telegram_network_action_rejects_stale_press_and_nonregistered_matches() {
+    use crate::system::DesktopProgram;
+    for (status, query) in [
+        (DesktopProgram::Ready, "teleg"),
+        (DesktopProgram::Missing, "telegram"),
+        (DesktopProgram::Running(310), "telegram"),
+        (DesktopProgram::Ready, "telegram --tcp"),
+    ] {
+        let mut r = Rig::new(false);
+        r.disk.borrow_mut().telegram = Some(status);
+        assert!(find_telegram_action(&mut r, query).is_none());
+    }
+    let mut r = Rig::new(false);
+    r.disk.borrow_mut().telegram = Some(DesktopProgram::Ready);
+    let button = find_telegram_action(&mut r, "telegram").unwrap();
+    r.input.mouse = Some(button);
+    r.input.buttons = MouseButtons(MouseButtons::LEFT);
+    r.tick();
+    r.disk.borrow_mut().telegram = Some(DesktopProgram::Running(311));
+    r.input.buttons = MouseButtons(0);
+    r.tick();
+    assert!(r.disk.borrow().telegram_events.is_empty());
 }
 
 #[test]

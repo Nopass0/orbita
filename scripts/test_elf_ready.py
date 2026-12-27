@@ -270,8 +270,18 @@ class Prepared(unittest.TestCase):
             collect(log + counters, True)
         with self.assertRaises(ValueError):
             collect(active, True, launcher=True, tcp=True)
-        launched = "desktop: launcher requested telegram\n" + log
+        request = "desktop: launcher requested telegram\n"
+        grant = "desktop: launcher granted telegram public TCP once\n"
+        launched = request + log
         self.assertEqual(collect(launched, True, True)["files"], 1019)
+        self.assertEqual(collect(request + grant + active, True, True, True)["tcp_stop"]["started"], 2)
+        for bad in (request + active, request + grant + grant + active, grant + request + active,
+                    request + active + grant, request + grant + active + "linux: Telegram mapped private root sdk=0 network=offline"):
+            with self.assertRaises(ValueError):
+                collect(bad, True, launcher=True, tcp=True)
+        for bad in (grant + launched, launched + grant):
+            with self.assertRaises(ValueError):
+                collect(bad, True, launcher=True)
         for bad in (log, launched + "desktop: load terminal pid=1",
                     launched + "desktop: builtin terminal opened window=1"):
             with self.assertRaises(ValueError):

@@ -128,6 +128,22 @@ impl ShellOutput for Collect {
 }
 
 impl KernelPort {
+    fn start_telegram(&mut self, reserved: u64, tcp: bool) -> Result<u32, String> {
+        #[cfg(feature = "test-kit")]
+        let request = between::now_ns();
+        // SAFETY: BSP-only desktop boundary, outside any mutable volume or shell borrow.
+        let fs = unsafe { &*self.k.fs };
+        let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+        raster::log_desktop(format_args!("desktop: launcher requested telegram"));
+        let pid = crate::abi::linux_window::start(fs, uid, Some(reserved), tcp)?;
+        if tcp {
+            raster::log_desktop(format_args!("desktop: launcher granted telegram public TCP once"));
+        }
+        #[cfg(feature = "test-kit")]
+        between::admitted("telegram", pid, request);
+        Ok(pid)
+    }
+
     fn execute_shell(&mut self, line: &str, preferences: Option<&mut orbita_ui::shell::Settings>) -> ExecOutput {
         let mut out = Collect { lines: Vec::new(), clear: false };
         // SAFETY: см. KernelRefs — однопоточно, ссылки только на время вызова.
@@ -288,19 +304,19 @@ impl SystemPort for KernelPort {
         crate::abi::linux_window::icon(name)
     }
 
+    fn start_telegram_online(&mut self, reserved: u64) -> Option<Result<u32, String>> {
+        Some(self.start_telegram(reserved, true))
+    }
+
     fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
+        if name == "telegram" && arg.is_none() {
+            return Some(self.start_telegram(reserved, false));
+        }
         // Take literal arguments to the loader. A path containing spaces or
         // shell punctuation must never be evaluated as a command line.
         #[cfg(feature = "test-kit")]
         let request = between::now_ns();
         let result = (|| {
-            if name == "telegram" && arg.is_none() {
-                // SAFETY: same BSP-only desktop boundary as the package path below.
-                let fs = unsafe { &*self.k.fs };
-                let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
-                raster::log_desktop(format_args!("desktop: launcher requested telegram"));
-                return crate::abi::linux_window::start(fs, uid, Some(reserved), false);
-            }
             if !matches!(name, "terminal" | "editor" | "explorer" | "preferences" | "browser"
                 | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video" | "paint" | "office") {
                 return Err(String::from("Unknown window package"));

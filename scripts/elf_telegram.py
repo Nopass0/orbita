@@ -304,13 +304,15 @@ def move(qmp, x, y):
     ])
 
 
-def click_edges(qmp, x, y, pause=time.sleep, hold=.9):
+def click_edges(qmp, x, y, pause=time.sleep, hold=.9, *, before_release=None):
     """Timestamp both QMP requests, without sleeping after button up."""
     move(qmp, x, y)
     pause(.35)
     press = time.monotonic_ns()
     qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=True))])
     pause(hold)
+    if before_release is not None:
+        before_release()
     release = time.monotonic_ns()
     qmp.call("input-send-event", events=[dict(type="btn", data=dict(button="left", down=False))])
     return press, release
@@ -625,8 +627,16 @@ def process_phases(log, mounted_ms, frame_ms):
 
 def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
     """Check the origin of the window independently of its pixels."""
-    if tcp and (launcher or not closed):
-        raise ValueError("TCP test requires a terminal and a clean close")
+    if tcp and (not closed or repeat):
+        raise ValueError("TCP test requires a single launch and a clean close")
+    grant = "desktop: launcher granted telegram public TCP once"
+    if log.count(grant) != int(tcp and launcher):
+        raise ValueError("missing, duplicate or unexpected launcher TCP grant")
+    if tcp and launcher and not (log.find("desktop: launcher requested telegram")
+                                 < log.find(grant) < log.find("linux: Telegram mapped private root")):
+        raise ValueError("misordered launcher TCP grant")
+    if log.count("linux: Telegram mapped private root sdk=0 network=") != 1:
+        raise ValueError("expected exactly one Telegram network decision")
     if keyboard and not closed:
         raise ValueError("keyboard proof requires a clean close")
     if not tcp and "linux: Telegram tcp " in log:
@@ -863,15 +873,15 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     direct = direct or native
     if (settings or record or preview) and profile != "telegram":
         raise ValueError("settings proof is only available for offline Telegram")
-    if tcp and (launcher or not native):
-        raise ValueError("TCP test requires the native terminal command")
+    if tcp and (not native or not settings or offset or restore or preview or record):
+        raise ValueError("TCP proof needs one native launch, Settings and clean shutdown")
     if offset and not (native and launcher and settings and offset > 0):
         raise ValueError("relaunch needs the native launcher and teardown checks")
     if restore and not (profile == "telegram" and native and launcher and settings
                         and not tcp and not record):
         raise ValueError("dock proof needs an offline native launcher and Settings test")
     cold = (profile == "telegram" and native and launcher and settings
-            and not (offset or tcp or restore or preview or record))
+            and not (offset or restore or preview or record))
     if require_cold and not (cold and medium is not None):
         raise ValueError("first transfer timing needs an instrumented cold boot")
     launch_command = desktop_command(profile, stats, direct, tcp)
@@ -951,10 +961,18 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                                                "usb: reading TELEGRAM.ORB", "linux: Telegram file check visible",
                                                "linux: Telegram mapped private root", "desktop: admitted telegram ")):
                 raise RuntimeError("Telegram activity before launcher confirmation")
-        if medium is not None:
-            medium["before_enter"] = read_counts(qmp, medium["device"])
-        launch = time.monotonic_ns()
-        key("ret")
+        def before_confirm():
+            if medium is not None:
+                medium["before_enter"] = read_counts(qmp, medium["device"])
+
+        if tcp:
+            # Centre of the explicit one-shot action at 1920x1080, stock grid.
+            # Compare sectors through button-down, then time from release.
+            _, launch = click_edges(qmp, 1140, 398, hold=.25, before_release=before_confirm)
+        else:
+            before_confirm()
+            launch = time.monotonic_ns()
+            key("ret")
     else:
         key("ctrl", "alt", "t")
         helper["wait_for"](serial, 90, lambda log: any(marker in log for marker in

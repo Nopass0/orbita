@@ -409,6 +409,11 @@ pub trait SystemPort {
     /// The reserved ID ties early exit and cancellation to the initiating window.
     fn start_window(&mut self, _name: &str, _arg: Option<&str>, _reserved: u64) -> Option<Result<u32, String>> { None }
 
+    /// Launch the registered Telegram once with outbound public TCP. Only
+    /// the dedicated user action may request this. No package argument,
+    /// saved preference or already running process inherits the permission.
+    fn start_telegram_online(&mut self, _reserved: u64) -> Option<Result<u32, String>> { None }
+
     /// Сведения о системе.
     fn info(&self) -> SysInfo;
     /// Return a connected or disconnected interface only if the platform reports one.
