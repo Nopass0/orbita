@@ -5,6 +5,9 @@ use crate::store::Store;
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 
+mod verification;
+pub use verification::Verification;
+
 const BLOCK: usize = 256 << 10;
 const HEADER: usize = 48;
 const LIMIT: usize = 384 << 20;
@@ -132,14 +135,18 @@ impl Telegram {
         if self.complete() {
             return Ok(true);
         }
-        let slot = HEADER + 32 * (self.checked / BLOCK);
-        let start = self.first + self.checked;
+        self.checked += self.check_at(self.checked)?;
+        Ok(self.complete())
+    }
+
+    fn check_at(&self, at: usize) -> Result<usize, &'static str> {
+        let slot = HEADER + 32 * (at / BLOCK);
+        let start = self.first + at;
         let end = (start + BLOCK).min(self.volume.len());
         if Sha256::digest(&self.volume[start..end])[..] != self.volume[slot..slot + 32] {
             return Err("profile data verification failed");
         }
-        self.checked += end - start;
-        Ok(self.complete())
+        Ok(end - start)
     }
 
     /// Percentage for a progress indicator. No block contents are exposed.

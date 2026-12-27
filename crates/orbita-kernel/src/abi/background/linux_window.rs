@@ -1,6 +1,7 @@
 //! Pinned desktop profiles. A single kernel job owns its process tree,
 //! private Wayland display, input mailbox and window. The application cannot
 //! select the source volume, access the Orbita ABI, or replace its identity.
+mod check;
 pub(super) mod network;
 
 use super::{
@@ -130,6 +131,7 @@ pub(crate) fn start(
         return Err("Telegram is already running".into());
     }
     let job = Session {
+        check: check::Check::start(&source),
         source,
         tcp,
         app: None,
@@ -207,6 +209,7 @@ fn show() -> Result<(), &'static str> {
 
 pub(super) struct Session {
     source: Telegram,
+    check: Option<check::Check>,
     tcp: bool,
     app: Option<Box<Desktop<'static>>>,
     fresh: bool,
@@ -333,8 +336,20 @@ impl Session {
             // The source is shared by Arc. Only one version, bound to the
             // original boot medium, can be reused after a complete check.
             while !self.source.complete() {
-                self.source.check_block()?;
-                let progress = self.source.percent() / 5;
+                let percent = if let Some(check) = self.check.as_mut() {
+                    let (worked, done) = check.poll()?;
+                    if let Some(verified) = done {
+                        self.source = verified;
+                    } else if !worked {
+                        self.wake = monotonic_ms().saturating_add(1);
+                        return Ok(None);
+                    }
+                    check.percent()
+                } else {
+                    self.source.check_block()?;
+                    self.source.percent()
+                };
+                let progress = percent / 5;
                 if progress > self.progress {
                     self.progress = progress;
                     let percent = progress * 5;
@@ -351,6 +366,7 @@ impl Session {
                     return Ok(None);
                 }
             }
+            self.check = None;
             *DELIVERY.lock() = Some(self.source.clone());
             let fs = self.source.mount()?;
             let (programs, libraries) = Telegram::inventory(&fs)?;
