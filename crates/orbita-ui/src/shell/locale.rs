@@ -33,6 +33,7 @@ const LABELS: &[(&str, &str)] = &[
     ("launcher.camera", "Camera"),
     ("launcher.contacts", "Contacts"),
     ("launcher.downloads", "Downloads"),
+    ("launcher.office", "Office"),
     ("launcher.paint", "Paint"),
     ("launcher.photos", "Media"),
     ("launcher.search", "Search apps"),

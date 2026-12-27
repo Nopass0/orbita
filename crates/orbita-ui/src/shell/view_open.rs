@@ -48,6 +48,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn file_associations_only_select_installed_editors_for_known_suffixes() {
+        for name in ["draft.DocX", "2026.XLSX", "slides.pptx", "items.CsV"] {
+            assert_eq!(AppKind::editing_package(name), Some("office"));
+        }
+        assert_eq!(AppKind::editing_package("sketch.OrbPaint"), Some("paint"));
+        for name in ["page.txt", "a.xlsm", "b.docm", "deck.pptx.exe", "/book.csv/private"] {
+            assert_eq!(AppKind::editing_package(name), None);
+        }
+    }
+
+    #[test]
     fn targets_preserve_arguments_and_share_explorer_associations() {
         let path = "/home/user/кошка '23.PNG";
         for target in ["file", "images"] {
@@ -64,6 +75,11 @@ mod tests {
             ("file", "/x.sh", AppKind::Editor),
             ("file", "/home/user/space & test.ORBPAINT", AppKind::Native),
             ("editor", "/home/user/test.orbpaint", AppKind::Editor),
+            ("file", "/home/user/new file.DocX", AppKind::Native),
+            ("file", "/home/user/Таблица.xlsx", AppKind::Native),
+            ("file", "/home/user/deck.PPTX", AppKind::Native),
+            ("file", "/home/user/import.csv", AppKind::Native),
+            ("editor", "/home/user/import.csv", AppKind::Editor),
             ("terminal", "/home/user", AppKind::Terminal),
             ("explorer", "/", AppKind::Files),
             ("settings", "language", AppKind::Settings),

@@ -287,7 +287,7 @@ impl SystemPort for KernelPort {
                 return crate::abi::linux_window::start(fs, uid, Some(reserved));
             }
             if !matches!(name, "terminal" | "editor" | "explorer" | "preferences" | "browser"
-                | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video" | "paint") {
+                | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video" | "paint" | "office") {
                 return Err(String::from("Unknown window package"));
             }
             let ext = if cfg!(feature = "live-usb") { "orbexec" } else { "orbpkg" };

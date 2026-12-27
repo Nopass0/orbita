@@ -888,6 +888,7 @@ impl LaunchEntry {
             Some("network") => "Network",
             Some("camera") => "Camera",
             Some("contacts") => "Contacts",
+            Some("office") => "Office",
             Some("paint") => "Paint",
             Some("telegram") => "Telegram",
             Some("desktop") => "Desktop",
@@ -902,6 +903,7 @@ impl LaunchEntry {
             Some("/home/user/Загрузки") => locale.get("launcher.downloads", base),
             Some("camera") => locale.get("launcher.camera", base),
             Some("contacts") => locale.get("launcher.contacts", base),
+            Some("office") => locale.get("launcher.office", base),
             Some("paint") => locale.get("launcher.paint", base),
             Some("telegram") => locale.get("launcher.telegram", base),
             Some(section) => locale.section(section, base),
@@ -910,7 +912,7 @@ impl LaunchEntry {
     }
 }
 
-pub(super) const LAUNCH: [LaunchEntry; 23 + cfg!(feature = "test-kit") as usize] = [
+pub(super) const LAUNCH: [LaunchEntry; 24 + cfg!(feature = "test-kit") as usize] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
@@ -933,6 +935,7 @@ pub(super) const LAUNCH: [LaunchEntry; 23 + cfg!(feature = "test-kit") as usize]
     LaunchEntry { title: "Камера", kind: AppKind::Photos, arg: Some("camera"), glyph: Icon::ICamera },
     LaunchEntry { title: "Контакты", kind: AppKind::Phone, arg: Some("contacts"), glyph: Icon::IUser },
     LaunchEntry { title: "Рисование", kind: AppKind::Native, arg: Some("paint"), glyph: Icon::IPalette },
+    LaunchEntry { title: "Офис", kind: AppKind::Native, arg: Some("office"), glyph: Icon::IFile },
     LaunchEntry { title: "Telegram", kind: AppKind::Native, arg: Some("telegram"), glyph: Icon::IPlane },
     #[cfg(feature = "test-kit")]
     LaunchEntry { title: "Устройства", kind: AppKind::Hardware, arg: None, glyph: Icon::ISpeed },

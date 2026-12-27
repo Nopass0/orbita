@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Exercise all Orbita Office editors on a disposable disk with real input."""
+import io
+import re
+import time
+from zipfile import ZipFile
+from xml.etree import ElementTree as XML
+
+from gui_fixture import actions, arguments, gui, run, touch
+
+
+def office_view(frame):
+    """Map the dark-theme toolbar to its source bitmap even after resizing."""
+    width, _, pixels = frame
+    for m in re.finditer(rb"(?:\x21\x2a\x3b){650,}", pixels):
+        if m.start() % 3:
+            continue
+        x, y = m.start() // 3 % width, m.start() // (3 * width)
+        scale = len(m[0]) / (3 * 1024)
+        if 0.6 <= scale <= 1.15:
+            return lambda a, b: (x + round(a * scale), y + round(b * scale))
+    raise RuntimeError("no Office toolbar in the window")
+
+
+def part(data, path):
+    with ZipFile(io.BytesIO(data)) as package:
+        if package.testzip():
+            raise ValueError("OOXML package checksum mismatch")
+        return XML.fromstring(package.read(path))
+
+
+def exercise(qmp, out, root, verifier):
+    serial = root / "serial.log"
+    key, _, capture, persisted = actions(qmp, out, root, verifier, "office")
+
+    def type_text(text):
+        for c in text:
+            if c.isupper():
+                key("shift", c.lower())
+            else:
+                key({" ": "spc", ".": "dot", "\n": "ret", "\t": "tab"}.get(c, c))
+
+    def mounted(name):
+        # The launcher reserves a closable window before the application
+        # publishes its first frame. Wait for the toolbar on the actual GOP.
+        until = time.monotonic() + 90
+        while True:
+            image = capture(name)
+            try:
+                return office_view(image)
+            except RuntimeError:
+                if time.monotonic() >= until:
+                    raise
+
+    def saved(name, *, export=False, expected=None):
+        key(*(("ctrl", "shift", "s") if export else ("ctrl", "s")))
+        gui["wait_for_gui_cycles"](serial, 3)
+        data = persisted(name, expected)
+        if not data:
+            raise ValueError("no saved data for " + name)
+        (out / name).write_bytes(data)
+        return data
+
+    gui["wait_ready"](serial, "software", 140)
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("meta_l")
+    gui["wait_for_gui_cycles"](serial, 1)
+    type_text("office")
+    capture("launcher")
+    key("ret")
+    xy = mounted("blank")
+
+    def click(x, y):
+        touch(qmp, *xy(x, y))
+        time.sleep(0.45)
+
+    def tool(n):
+        click(78 + 124*n, 92)
+
+    tool(0)
+    type_text("North Harbor\n")
+    key("ctrl", "b")
+    type_text("Daily report")
+    key("ctrl", "b")
+    type_text("\nMorning and evening departures")
+    key("ctrl", "z")
+    key("ctrl", "y")
+    doc = saved("Document-001.docx")
+    capture("document")
+    tree = part(doc, "word/document.xml")
+    content = ["".join(t.text or "" for t in p.findall(".//{*}t"))
+               for p in tree.findall(".//{*}p")]
+    if content != ["North Harbor", "Daily report", "Morning and evening departures"]:
+        raise ValueError(f"unexpected text after undo and redo {content!r}")
+    if tree.find(".//{*}b") is None or b"Title" not in XML.tostring(tree):
+        raise ValueError("missing title style or bold run")
+    saved("Document-001.txt", export=True, expected="\n".join(content).encode())
+
+    click(333, 32)
+    type_text("Morning\t18\n24\n")
+    tool(3)
+    capture("formula")
+    key("ret")
+    click(156, 262)
+    type_text("Evening\nTotal")
+    key("ret")
+    click(285, 297)
+    book = saved("Workbook-001.xlsx")
+    capture("workbook")
+    sheet = part(book, "xl/worksheets/sheet1.xml")
+    cell = sheet.find(".//{*}c[@r='B3']")
+    if (cell is None or cell.findtext("{*}f") != "SUM(B1:B2)"
+            or cell.findtext("{*}v") != "42"):
+        raise ValueError("formula or cached result missing from the workbook")
+    saved("Sheet-001.csv", export=True, expected=b"Morning,18\r\nEvening,24\r\nTotal,42\r\n")
+
+    click(450, 32)
+    type_text("North Harbor\nDaily report")
+    key("ctrl", "m")
+    tool(5)
+    type_text("42 departures\nMorning   18\nEvening   24")
+    deck = saved("Slides-001.pptx")
+    capture("slides")
+    for n, title, body in [(1, "North Harbor", "Daily report"),
+                           (2, "42 departures", "Evening   24")]:
+        tree = part(deck, f"ppt/slides/slide{n}.xml")
+        words = [t.text for t in tree.findall(".//{*}t")]
+        if title not in words or body not in words:
+            raise ValueError(f"wrong slide {n}: {words}")
+    tool(0)
+    tool(7)
+    for i, color in [(1, b"\x15\x57\xbe"), (2, b"\x13\x23\x39")]:
+        shot = capture(f"play-{i}")
+        x, y = xy(100, 430)
+        offset = 3 * (shot[0] * y + x)
+        if shot[2][offset:offset+3] != color:
+            raise RuntimeError(f"wrong presentation page {i}")
+        key("right" if i == 1 else "esc")
+    key("alt", "f4")
+    gui["wait_for_gui_cycles"](serial, 2)
+    key("ctrl", "shift", "n")
+    gui["wait_for_gui_cycles"](serial, 1)
+    key("ctrl", "f")
+    type_text("xlsx")
+    capture("explorer")
+    key("ret")
+    mounted("reopened")
+    saved("Sheet-002.csv", export=True, expected=b"Morning,18\r\nEvening,24\r\nTotal,42\r\n")
+    if serial.read_text(errors="replace").count("native window opened office") != 2:
+        raise RuntimeError("expected a fresh window from Files")
+    key("alt", "f4")
+    until = time.monotonic() + 60
+    while True:
+        codes = re.findall(r"desktop job office exit=(\d+)", serial.read_text(errors="replace"))
+        if codes == ["0", "0"]:
+            break
+        if any(c != "0" for c in codes) or time.monotonic() > until:
+            raise RuntimeError(f"expected two clean exits, got {codes}")
+        time.sleep(0.25)
+    print("OFFICE_EDITORS_PASS", flush=True)
+
+
+if __name__ == "__main__":
+    run(arguments(__doc__).parse_args(), exercise, memory_mib=1024, cpus=3)

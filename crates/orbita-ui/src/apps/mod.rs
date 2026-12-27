@@ -194,13 +194,26 @@ impl AppKind {
         }
     }
 
+    /// The fixed package for a supported editable document, never a path
+    /// taken from the file or an argument supplied by the file itself.
+    pub(crate) fn editing_package(path: &str) -> Option<&'static str> {
+        let (_, ext) = path.rsplit_once('.')?;
+        if ext.eq_ignore_ascii_case("orbpaint") {
+            Some("paint")
+        } else if ["docx", "xlsx", "pptx", "csv"].iter().any(|e| ext.eq_ignore_ascii_case(e)) {
+            Some("office")
+        } else {
+            None
+        }
+    }
+
     /// Local file associations never execute code implicitly.
     pub fn document(path: &str) -> Self {
         if explorer::image_path(path) { return Self::Photos; }
         match path.rsplit_once('.').map(|(_,ext)| ext) {
             Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "elf", "msi", "apk", "deb", "appimage", "rpm", "jar", "class"].iter()
                 .any(|s| ext.eq_ignore_ascii_case(s)) => Self::Packages,
-            Some(ext) if ext.eq_ignore_ascii_case("orbpaint") => Self::Native,
+            _ if Self::editing_package(path).is_some() => Self::Native,
             Some(ext) if video::extension(ext) => Self::Video,
             Some(ext) if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") => Self::Browser,
             _ => Self::Editor,

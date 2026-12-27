@@ -691,7 +691,13 @@ impl Desktop {
             _ => AppKind::Native,
         };
         let app = App::Native(Default::default());
-        let size = if interactive_frame { (740., 600.) } else { kind.default_size() };
+        // Keep the default Office text grid at 1:1 when the work area permits.
+        // attach_sized still clamps both dimensions on smaller displays.
+        let size = match (package, interactive_frame) {
+            ("office", true) => (1026., 692.),
+            (_, true) => (740., 600.),
+            _ => kind.default_size(),
+        };
         let id = self.attach_sized(kind, app, None, size);
         self.windows.last_mut().unwrap().package = Some(package.into());
         id
@@ -757,13 +763,14 @@ impl Desktop {
     /// Возвращает: номер окна.
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
         if kind == AppKind::Native && let Some(arg) = arg {
+            if arg == "office" { return self.open_surface("office", None); }
             if arg == "paint" { return self.open_surface("paint", None); }
             if arg == "telegram" {
                 return self.open_registered("telegram", self.sys.desktop_program("telegram"));
             }
             if arg.starts_with('/') && arg.len() <= 1024 && !arg.chars().any(char::is_control)
-                && AppKind::document(arg) == AppKind::Native {
-                return self.open_surface("paint", Some(arg));
+                && let Some(package) = AppKind::editing_package(arg) {
+                return self.open_surface(package, Some(arg));
             }
             return 0;
         }
