@@ -57,6 +57,7 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         enter,
         pages,
         commit_image,
+        map_program,
         read,
         write,
         clear,
@@ -185,6 +186,12 @@ fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> bool {
         && at.checked_add(len).is_some_and(|end| end <= sparse::END)
         && bytes.len() as u64 <= len
         && scheduler::commit_image(at, len, prot, bytes).is_some()
+}
+
+fn map_program(mapping: kernel::ProgramMapping, len: u64, prot: u32) -> bool {
+    stopped().is_some()
+        && smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+        && scheduler::map_program(mapping, len, prot).is_some()
 }
 
 /// Check the entire address range before changing even its first byte.

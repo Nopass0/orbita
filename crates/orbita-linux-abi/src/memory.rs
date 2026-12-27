@@ -48,6 +48,14 @@ struct Area {
 }
 
 impl Area {
+    fn program_pages(&self) -> bool {
+        self.backed
+            && matches!(self.prot, 1 | 5)
+            && !self.noexec
+            && !self.anonymous
+            && self.shared.is_none()
+    }
+
     // Nonzero x86 user mappings are readable. Writes (including a
     // read-modify-write) always require the current write bit.
     fn permits(&self, needed: u32) -> bool {
@@ -125,6 +133,21 @@ impl Memory {
         #[cfg(any(target_os = "orbita", target_os = "uefi"))]
         for area in self.areas.iter().filter(|a| a.backed) {
             let mut at = area.lo;
+            #[cfg(all(target_os = "uefi", not(feature = "tools")))]
+            if area.immutable && area.program_pages() {
+                // Both images retain the immutable marker, so either side
+                // must detach before a write. Drop discards the whole child
+                // slot if a later extent or a private copy fails.
+                while at < area.hi {
+                    let len = (area.hi - at).min(MAP_CHUNK - at % MAP_CHUNK);
+                    let mapping = crate::kernel::ProgramMapping::Fork { slot, at };
+                    if !context::map_program(mapping, len, area.prot) {
+                        return Err(ENOMEM);
+                    }
+                    at += len;
+                }
+                continue;
+            }
             while at < area.hi {
                 let len = (area.hi - at).min(MAP_CHUNK);
                 if !context::copy_range(slot, at, len) {

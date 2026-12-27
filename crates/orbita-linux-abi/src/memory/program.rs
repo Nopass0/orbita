@@ -25,14 +25,7 @@ impl Memory {
         self.areas[self.first(start)..]
             .iter()
             .take_while(|a| a.lo < end)
-            .all(|a| {
-                a.prot == prot
-                    && a.backed
-                    && !a.noexec
-                    && !a.anonymous
-                    && a.shared.is_none()
-                    && (!borrowed || a.immutable)
-            })
+            .all(|a| a.prot == prot && a.program_pages() && (!borrowed || a.immutable))
             .then_some(end)
     }
 
@@ -105,9 +98,8 @@ impl Memory {
         self.mark_program(start, end);
     }
 
-    /// Import into an uncommitted part of the new image. Commit only a
-    /// bounded chunk of temporary backing before aliasing it. On failure
-    /// the loader discards this whole not-yet-runnable executable.
+    /// Import into an uncommitted part of the new image. On failure the
+    /// loader discards this whole not-yet-runnable executable.
     pub(crate) fn import_program(
         &mut self,
         peer: &Self,
@@ -125,19 +117,80 @@ impl Memory {
             || self.areas[self.first(target)..]
                 .iter()
                 .take_while(|a| a.lo < end)
-                .any(|a| a.backed || a.shared.is_some() || a.anonymous || a.noexec)
+                .any(|a| {
+                    a.backed || a.prot != 0 || a.immutable || a.shared.is_some()
+                        || a.anonymous || a.noexec
+                })
         {
             return Err(EINVAL);
         }
         let mut copied = 0;
         while copied < len {
-            let n = (len - copied).min(MAP_CHUNK);
             let dst = target + copied;
-            self.protect(dst, n, prot)?;
-            self.mark_program(dst, dst + n);
-            self.alias(Some(peer), source + copied, dst, n)?;
+            #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+            let n = (len - copied).min(MAP_CHUNK - dst % MAP_CHUNK);
+            #[cfg(any(feature = "tools", target_os = "orbita"))]
+            let n = (len - copied).min(MAP_CHUNK);
+            #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+            self.import_program_chunk(peer, source + copied, dst, n, prot)?;
+            #[cfg(any(feature = "tools", target_os = "orbita"))]
+            {
+                self.protect(dst, n, prot)?;
+                self.mark_program(dst, dst + n);
+                self.alias(Some(peer), source + copied, dst, n)?;
+            }
             copied += n;
         }
+        Ok(())
+    }
+
+    #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+    fn import_program_chunk(
+        &mut self,
+        peer: &Self,
+        source: u64,
+        target: u64,
+        len: u64,
+        prot: u32,
+    ) -> Result<()> {
+        // A successful publication must always be visible to release()
+        // during image rollback, even if the next table cannot be created.
+        self.areas.try_reserve(2).map_err(|_| ENOMEM)?;
+        #[cfg(target_os = "uefi")]
+        {
+            let mapping = crate::kernel::ProgramMapping::Exec {
+                slot: peer.parked,
+                source,
+                target,
+            };
+            if !crate::context::map_program(mapping, len, prot) {
+                return Err(ENOMEM);
+            }
+        }
+        #[cfg(not(target_os = "uefi"))]
+        {
+            let pages = (len / PAGE) as usize;
+            #[cfg(test)]
+            if self.budget.is_some_and(|b| b < self.pages.len() + pages) {
+                return Err(ENOMEM);
+            }
+            if self.pages.range(target..target + len).next().is_some()
+                || peer.pages.range(source..source + len).count() != pages
+            {
+                return Err(EINVAL);
+            }
+            for (&at, page) in peer.pages.range(source..source + len) {
+                self.pages.insert(target + (at - source), page.clone());
+            }
+        }
+        let first = self.split(target);
+        let last = self.split(target + len);
+        for area in &mut self.areas[first..last] {
+            area.backed = true;
+            area.prot = prot;
+            area.immutable = true;
+        }
+        self.merge(first, last);
         Ok(())
     }
 
@@ -344,6 +397,70 @@ mod tests {
             .unwrap();
         assert_eq!(n, MAP_CHUNK + PAGE);
         assert_eq!(guest.read(image.base + MAP_CHUNK, 1).unwrap(), [0x45]);
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn direct_import_records_only_the_successful_prefix_on_table_shortage() {
+        let file = program(2 * PAGE);
+        let (parent, base) = load(&file);
+        let parked = parent.fork(1).unwrap();
+        let mut guest = Memory::default();
+        let dst = MAP_BASE + MAP_CHUNK - PAGE;
+        guest.map(dst - PAGE, 4 * PAGE, 0).unwrap();
+        // A temporary private commit would fail even on the first page.
+        guest.page_probe = Some(|op, _, _, _| op != crate::context::COMMIT);
+        guest.budget = Some(1);
+        assert_eq!(
+            guest.import_program(&parked, base, dst, 2 * PAGE, 5),
+            Err(ENOMEM)
+        );
+        assert!(guest.executable_at(dst));
+        assert!(guest.write(dst, b"x").is_err());
+        assert!(guest.areas[guest.first(dst)].immutable);
+        assert!(Rc::ptr_eq(&guest.pages[&dst], &parent.pages[&base]));
+        assert_eq!(Rc::strong_count(&parent.pages[&base]), 3);
+        for at in [dst - PAGE, dst + PAGE, dst + 2 * PAGE] {
+            assert!(!guest.areas[guest.first(at)].backed);
+            assert!(!guest.pages.contains_key(&at));
+        }
+        guest.release(dst, 2 * PAGE).unwrap();
+        assert!(guest.pages.is_empty());
+        assert_eq!(Rc::strong_count(&parent.pages[&base]), 2);
+        assert_eq!(Rc::strong_count(&parent.pages[&(base + PAGE)]), 2);
+        guest.map(dst, 2 * PAGE, 0).unwrap();
+        guest.budget = None;
+        guest.import_program(&parked, base, dst, 2 * PAGE, 5).unwrap();
+        assert_eq!(guest.eligible(dst, 2 * PAGE, 5, true), Some(dst + 2 * PAGE));
+        assert_eq!(guest.areas.len(), 3);
+    }
+
+    #[test]
+    fn fork_exchange_and_replacement_cannot_modify_a_siblings_program_pages() {
+        let file = program(3 * PAGE);
+        let (mut live, base) = load(&file);
+        let mut parked = live.fork(1).unwrap();
+        live.exchange(&mut parked).unwrap();
+        assert!(live.write(base, b"x").is_err());
+        live.protect(base, PAGE, 3).unwrap();
+        live.write(base, b"x").unwrap();
+        live.exchange(&mut parked).unwrap();
+        assert_eq!(live.read(base, 1).unwrap(), [0x7f]);
+        let middle = base + PAGE;
+        live.protect(middle, PAGE, 0).unwrap();
+        live.protect(middle, PAGE, 3).unwrap();
+        live.write(middle, b"y").unwrap();
+        let last = base + 2 * PAGE;
+        live.release(last, PAGE).unwrap();
+        live.map(last, PAGE, 3).unwrap();
+        live.write(last, b"z").unwrap();
+        live.exchange(&mut parked).unwrap();
+        assert_eq!(live.read(base, 1).unwrap(), b"x");
+        assert_eq!(live.read(middle, 1).unwrap(), [0x45]);
+        assert_eq!(live.read(last, 1).unwrap(), [0x45]);
+        assert_eq!(parked.program_source(&file, 0, PAGE, 5), Some(base));
+        assert_eq!(parked.program_source(&file, PAGE, PAGE, 5), None);
+        assert_eq!(parked.program_source(&file, 2 * PAGE, PAGE, 5), None);
     }
 
     #[test]

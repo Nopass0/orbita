@@ -36,6 +36,27 @@ pub struct Notices {
     pub close: fn(u32) -> Result<(), i64>,
 }
 
+/// Direction of an immutable image mapping within a stopped process family.
+/// Only the kernel loader can request this operation.
+pub enum ProgramMapping {
+    /// Inherit pages at the same address in a new child.
+    Fork {
+        /// Child's parked slot.
+        slot: u32,
+        /// Virtual address in both images.
+        at: u64,
+    },
+    /// Load pages of the same file into a fresh, possibly relocated image.
+    Exec {
+        /// Existing parked slot holding the previous or sibling image.
+        slot: u32,
+        /// Virtual address of the immutable source.
+        source: u64,
+        /// Vacant address in the active root.
+        target: u64,
+    },
+}
+
 /// System-owned operations. Callbacks take kernel buffers and untrusted
 /// integer addresses. The platform rechecks the full address range.
 pub struct Services {
@@ -47,6 +68,8 @@ pub struct Services {
     /// Commit one sparse image extent with its final rights. Copy the
     /// borrowed kernel bytes during this call and zero-fill the remainder.
     pub commit_image: fn(u64, u64, u32, &[u8]) -> bool,
+    /// Map one extent of an immutable image with matching read-only rights.
+    pub map_program: fn(ProgramMapping, u64, u32) -> bool,
     /// Copy from a readable guest interval.
     pub read: fn(u64, &mut [u8]) -> bool,
     /// Store into a writable guest interval.

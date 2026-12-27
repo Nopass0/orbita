@@ -4,6 +4,7 @@ use super::*;
 use crate::abi::CloneFrames;
 use alloc::sync::Arc;
 use orbita_arch_x86_64::cpu::read_cr3;
+use orbita_linux_abi::kernel::ProgramMapping;
 use orbita_mm::{
     PAGE_SIZE,
     paging::{FrameMemory, arena, fixed, sparse},
@@ -32,6 +33,20 @@ struct Parked {
     frames: usize,
     aliases: Arc<Mutex<sparse::Aliases>>,
     fixed: Option<fixed::Overlay>,
+}
+
+impl Parked {
+    fn empty(aliases: &Arc<Mutex<sparse::Aliases>>) -> Option<Self> {
+        if available_frames() == 0 {
+            return None;
+        }
+        Some(Self {
+            root: orbita_mm::allocate_persistent_frame()?.start.0,
+            frames: 0,
+            aliases: aliases.clone(),
+            fixed: None,
+        })
+    }
 }
 
 fn release_detached(
@@ -280,6 +295,59 @@ pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option
     Some(())
 }
 
+/// Map immutable pages directly into vacant sparse leaves. A fork may
+/// create a slot. An exec may only borrow from an existing family member.
+pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Option<()> {
+    let root = read_cr3();
+    if !matches!(prot, 1 | 5) || !owns_context(root) {
+        return None;
+    }
+    let (slot, source, target, fork) = match mapping {
+        ProgramMapping::Fork { slot, at } => (slot, at, at, true),
+        ProgramMapping::Exec { slot, source, target } => (slot, source, target, false),
+    };
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
+    if heap.root != root {
+        return None;
+    }
+    let slot = heap.parked.get_mut(slot.checked_sub(1)? as usize)?;
+    // Keep an empty root unpublished until the first mapping succeeds.
+    let mut pending = if fork && slot.is_none() {
+        Some(Parked::empty(&heap.aliases)?)
+    } else {
+        None
+    };
+    let parked = slot.as_mut().or(pending.as_mut())?;
+    if !Arc::ptr_eq(&heap.aliases, &parked.aliases) {
+        return None;
+    }
+    let (from, to, account) = if fork {
+        (root, parked.root, &mut parked.frames)
+    } else {
+        (parked.root, root, &mut heap.sparse_frames)
+    };
+    let mut mem = CloneFrames::new();
+    // releasable() subtracts redundant leaves across the whole family.
+    // Each root therefore counts both new tables and all its logical leaves.
+    let count = sparse::required(&mem, to, target, len)?;
+    let total = account.checked_add(count)?;
+    let tables = count.checked_sub(len as usize / PAGE_SIZE)?;
+    with_fresh_frames(tables, |fresh| {
+        heap.aliases.lock().map_program(
+            &mut mem, (from, source), (to, target), len, prot, fresh,
+        )
+    })?;
+    *account = total;
+    if pending.is_some() {
+        *slot = pending;
+    }
+    if !fork {
+        flush(root);
+    }
+    Some(())
+}
+
 fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     use orbita_abi::context::{
         ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PRIVATE_COPY, PROTECT, RELEASE,
@@ -353,14 +421,7 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
             return Some(());
         }
         if slot.is_none() {
-            if available_frames() == 0 { return None; }
-            let phys = orbita_mm::allocate_persistent_frame()?.start.0;
-            *slot = Some(Parked {
-                root: phys,
-                frames: 0,
-                aliases: heap.aliases.clone(),
-                fixed: None,
-            });
+            *slot = Some(Parked::empty(&heap.aliases)?);
         }
         heap.root = root;
         let parked = slot.as_mut()?;

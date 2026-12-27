@@ -1,6 +1,8 @@
 use super::*;
 use core::cell::Cell;
 
+mod program;
+
 struct Observed {
     ram: Ram,
     reads: Cell<usize>,

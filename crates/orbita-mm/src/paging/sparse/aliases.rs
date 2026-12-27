@@ -5,6 +5,8 @@ use super::{
     ADDR_MASK, FrameMemory, PAGE, Runs, USER, WRITABLE, committed_table, index, range, runs,
 };
 
+mod program;
+
 // Sparse physical groups avoid moving one vector entry per leaf on every
 // release. A large contiguous executable usually uses a few hundred banks.
 const BANK_PAGES: usize = 128;
@@ -299,6 +301,19 @@ impl Aliases {
             mem.frame_mut(batch[0].0)?;
         }
         self.reserve_banks(&plan)?;
+        self.publish(mem, &plan, new_extra, None);
+        Some(displaced)
+    }
+
+    // Replacements preserve the destination's rights. Vacant program
+    // leaves get the validated final protection on first publication.
+    fn publish(
+        &mut self,
+        mem: &mut dyn FrameMemory,
+        plan: &[(u64, usize, u64)],
+        new_extra: usize,
+        flags: Option<u64>,
+    ) {
         // No allocation or fallible validation remains after this point.
         let mut at = 0;
         for batch in plan.chunk_by(|a, b| a.0 == b.0) {
@@ -310,10 +325,9 @@ impl Aliases {
                 }
                 self.banks[at].counts[page] += 1;
                 self.banks[at].extra += 1;
-                entries[slot] = (entries[slot] & !ADDR_MASK) | frame;
+                entries[slot] = flags.unwrap_or(entries[slot] & !ADDR_MASK) | frame;
             }
         }
         self.extra = new_extra;
-        Some(displaced)
     }
 }

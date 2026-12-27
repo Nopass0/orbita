@@ -31,6 +31,9 @@ mod paging {
     pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> bool {
         services().is_some_and(|s| (s.commit_image)(at, len, prot, bytes))
     }
+    pub(crate) fn map_program(mapping: crate::kernel::ProgramMapping, len: u64, prot: u32) -> bool {
+        services().is_some_and(|s| (s.map_program)(mapping, len, prot))
+    }
     pub(crate) fn copy_range(slot: u32, at: u64, len: u64) -> bool {
         change(abi::COPY_RANGE, at, len, slot.into())
     }
