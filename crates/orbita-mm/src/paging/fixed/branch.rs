@@ -99,12 +99,12 @@ impl Overlay {
         start: u64,
         len: u64,
         frames: &[u64],
-        prot: u64,
+        prot: impl Into<Protection>,
         source: Option<&Self>,
     ) -> Option<()> {
+        let flags = prot.into().flags()?;
         let count = self.branch_count(start, len)?;
         if count != frames.len()
-            || prot > 7
             || source.is_some_and(|s| self.dir != s.dir || self.slots[0].1 == s.slots[0].1)
         {
             return None;
@@ -135,10 +135,10 @@ impl Overlay {
                 }
                 let data = *mem.frame(leaf & ADDR_MASK)?;
                 *mem.frame_mut(frame)? = data;
-                leaf & (USER | WRITABLE)
+                leaf & (USER | WRITABLE | NO_EXEC)
             } else {
                 mem.frame_mut(frame)?.fill(0);
-                (if prot != 0 { USER } else { 0 }) | (if prot & 2 != 0 { WRITABLE } else { 0 })
+                flags & (USER | WRITABLE | NO_EXEC)
             };
             ready.push((at, frame, bits));
         }

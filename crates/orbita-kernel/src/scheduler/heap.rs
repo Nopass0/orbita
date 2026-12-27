@@ -240,10 +240,15 @@ pub(crate) fn user_pages(req: orbita_abi::SyscallReq) -> Option<()> {
 }
 
 /// Only the BSP while running a desktop application with EFER.NXE enabled.
-/// This profile has no fixed identity overlay or SDK memory.
-pub(crate) fn isolated_pages(req: orbita_abi::SyscallReq) -> Option<()> {
-    if !matches!(req.a1, orbita_abi::context::EXCHANGE | orbita_abi::context::DISCARD)
+/// Only a non-relocatable command can request a private low overlay.
+pub(crate) fn isolated_pages(req: orbita_abi::SyscallReq, fixed_image: bool) -> Option<()> {
+    use orbita_abi::context::{COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PROTECT, RELEASE};
+    let fixed = fixed_image
+        && matches!(req.a1, COMMIT | PROTECT | RELEASE | COPY_RANGE)
+        && (fixed::BASE..fixed::END).contains(&req.a2);
+    if !matches!(req.a1, EXCHANGE | DISCARD)
         && !(sparse::BASE..sparse::END).contains(&req.a2)
+        && !fixed
     {
         return None;
     }
@@ -371,8 +376,8 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
                 && orbita_abi::context::FIXED_END == fixed::END
         );
         let op = match req.a1 {
-            COMMIT => fixed::Operation::Commit(prot),
-            PROTECT => fixed::Operation::Protect(prot),
+            COMMIT => fixed::Operation::Commit(access),
+            PROTECT => fixed::Operation::Protect(access),
             RELEASE if prot == 0 => fixed::Operation::Release,
             _ => return None,
         };
@@ -422,7 +427,7 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
         if map.is_branch() && req.a1 == COMMIT {
             let count = map.branch_count(addr, len)?;
             with_fresh_frames(count, |frames| {
-                map.populate(&mut mem, addr, len, frames, prot, None)
+                map.populate(&mut mem, addr, len, frames, access, None)
             })?;
         } else if map.is_branch() && req.a1 == RELEASE {
             let released = map.reclaim(&mut mem, addr, len)?;

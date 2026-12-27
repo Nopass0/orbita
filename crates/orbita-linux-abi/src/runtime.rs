@@ -451,6 +451,7 @@ impl<'a> Machine<'a> {
                 Ok(0)
             }
             26 => self.msync(a, b, c),
+            27 => self.vm.mincore(a, b, c),
             35 => self.nanosleep(a, false, false),
             230 if a <= 1 && b <= 1 => self.nanosleep(c, b != 0, a == 0),
             // This runtime has no Linux namespace support. Report an invalid

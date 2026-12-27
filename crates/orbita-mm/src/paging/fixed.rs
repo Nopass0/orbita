@@ -2,7 +2,8 @@
 //! Defer unissued usable RAM and replace firmware ACPI holes with separate
 //! backing pages in the borrower's root. Never expose or clear ACPI memory.
 use super::alloc::vec::Vec;
-use super::{ADDR_MASK, ENTRIES, FrameMemory, HUGE, PAGE_SIZE_2M, PRESENT, USER, WRITABLE};
+use super::sparse::Protection;
+use super::{ADDR_MASK, ENTRIES, FrameMemory, HUGE, NO_EXEC, PAGE_SIZE_2M, PRESENT, USER, WRITABLE};
 use crate::{
     MemoryRegion, MemoryRegionKind, PAGE_SIZE, PERSISTENT_FRAMES, PersistentFrameAllocator,
     PhysAddr,
@@ -167,7 +168,7 @@ fn directory(mem: &dyn FrameMemory, root: u64) -> Option<u64> {
 /// Never propagate a private low page table into a fresh user root.
 pub(super) fn inherited(index: usize, value: u64) -> u64 {
     if (FIRST..FIRST + TABLES).contains(&index) && value & (MAP | HUGE) == MAP {
-        index as u64 * SIZE | PRESENT | WRITABLE | HUGE
+        (index as u64 * SIZE) | PRESENT | WRITABLE | HUGE
     } else {
         value
     }
@@ -271,6 +272,11 @@ impl Overlay {
         len: u64,
         op: Operation,
     ) -> Option<()> {
+        // Validate W^X before clearing an identity page or changing any leaf.
+        let bits = match op {
+            Operation::Commit(prot) | Operation::Protect(prot) => prot.flags()?,
+            Operation::Release => PRESENT | WRITABLE,
+        };
         if self.independent && matches!(op, Operation::Commit(_)) {
             return None;
         }
@@ -300,18 +306,9 @@ impl Overlay {
         for at in range {
             let (f, i) = self.slot(at);
             let frame = mem.frame(f)?[i] & ADDR_MASK;
-            let bits = match op {
-                Operation::Release => PRESENT | WRITABLE,
-                Operation::Commit(prot) | Operation::Protect(prot) => {
-                    if matches!(op, Operation::Commit(_)) {
-                        mem.frame_mut(frame)?.fill(0)
-                    }
-                    PRESENT
-                        | PRIVATE
-                        | if prot != 0 { USER } else { 0 }
-                        | if prot & 2 != 0 { WRITABLE } else { 0 }
-                }
-            };
+            if matches!(op, Operation::Commit(_)) {
+                mem.frame_mut(frame)?.fill(0);
+            }
             mem.frame_mut(f)?[i] = frame | bits;
         }
         Some(())
@@ -322,31 +319,49 @@ impl Overlay {
 #[derive(Clone, Copy)]
 pub enum Operation {
     /// Commit fresh zeroed data with the specified user permissions.
-    Commit(u64),
+    Commit(Protection),
     /// Change a committed page's permissions only.
-    Protect(u64),
+    Protect(Protection),
     /// Revoke user access while keeping the physical lease.
     Release,
 }
 
-/// Check an instruction pointer against a committed lease, never an arbitrary
-/// supervisor identity mapping.
-pub fn accessible(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
+fn user_leaf(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<u64> {
     if !(BASE..END).contains(&at) {
-        return false;
+        return None;
     }
-    let Some(dir) = directory(mem, root).and_then(|f| mem.frame(f)) else {
-        return false;
-    };
+    let dir = mem.frame(directory(mem, root)?)?;
     let entry = dir[(at / SIZE) as usize];
     if entry & (MAP | HUGE) != MAP || entry & ADDR_MASK == 0 {
+        return None;
+    }
+    let table = mem.frame(entry & ADDR_MASK)?;
+    let leaf = table[at as usize / PAGE_SIZE % ENTRIES];
+    let needed = PRIVATE | USER | PRESENT;
+    (leaf & needed == needed && leaf & ADDR_MASK != 0).then_some(leaf)
+}
+
+/// Check for a committed user page, never a supervisor identity mapping.
+pub fn accessible(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
+    user_leaf(mem, root, at).is_some()
+}
+
+/// Check an isolated command's resume address against a read-only executable leaf.
+pub fn executable(mem: &dyn FrameMemory, root: u64, at: u64) -> bool {
+    user_leaf(mem, root, at).is_some_and(|entry| entry & (WRITABLE | NO_EXEC) == 0)
+}
+
+/// Check every leaf of an unaligned user buffer, including the last byte.
+/// Calls inspect at most one 2 MiB chunk at a time.
+pub fn permits(mem: &dyn FrameMemory, root: u64, at: u64, len: u64, write: bool) -> bool {
+    if at < BASE || len == 0 || len > SIZE {
         return false;
     }
-    let Some(table) = mem.frame(entry & ADDR_MASK) else {
-        return false;
-    };
-    let leaf = table[at as usize / PAGE_SIZE % ENTRIES];
-    leaf & (PRIVATE | USER | PRESENT) == (PRIVATE | USER | PRESENT) && leaf & ADDR_MASK != 0
+    let Some(end) = at.checked_add(len).filter(|n| *n <= END) else { return false };
+    let first = at & !(PAGE_SIZE as u64 - 1);
+    (first..end).step_by(PAGE_SIZE).all(|page| {
+        user_leaf(mem, root, page).is_some_and(|entry| !write || entry & WRITABLE != 0)
+    })
 }
 
 #[cfg(test)]
@@ -449,6 +464,64 @@ mod tests {
         }
     }
     #[test]
+    fn isolated_overlay_checks_complete_buffers_and_never_resumes_on_data() {
+        let mut ram = Ram(vec![[0; ENTRIES]; 516]);
+        ram.0[0][0] = 4096 | 7;
+        ram.0[1][0] = 8192 | 7;
+        for i in FIRST..FIRST + TABLES {
+            ram.0[2][i] = (i as u64 * SIZE) | PRESENT | WRITABLE | HUGE;
+        }
+        let frames = |start| (start..start + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect::<Vec<_>>();
+        let original = ram.0[2];
+        let isolate = Protection::isolated;
+        let parent = Overlay::build(&mut ram, 0, &frames(3), &[]).unwrap();
+        ram.0[512][0] = 128;
+        for rights in [6, 7, 8, u64::MAX] {
+            assert!(parent.set(&mut ram, BASE, 8192, Operation::Commit(isolate(rights))).is_none());
+        }
+        assert_eq!(ram.0[512][0], 128);
+        assert!(!permits(&ram, 0, BASE, 1, false));
+        parent.set(&mut ram, BASE, 8192, Operation::Commit(isolate(3))).unwrap();
+        assert_eq!(ram.0[512][0], 0);
+        assert!(!executable(&ram, 0, BASE));
+        assert!(permits(&ram, 0, BASE + 4095, 2, true));
+        assert!(!permits(&ram, 0, BASE + 8191, 2, false));
+        for (addr, len) in [(0, 1), (BASE - 1, 2), (END - 1, 2), (BASE, 0), (BASE, SIZE + 1), (u64::MAX, 1)] {
+            assert!(!permits(&ram, 0, addr, len, false));
+        }
+        parent.set(&mut ram, BASE, 4096, Operation::Protect(isolate(5))).unwrap();
+        parent.set(&mut ram, BASE + 4096, 4096, Operation::Protect(isolate(1))).unwrap();
+        assert!(executable(&ram, 0, BASE + 4095));
+        assert!(!executable(&ram, 0, BASE + 4096));
+        assert!(permits(&ram, 0, BASE, 8192, false));
+        assert!(!permits(&ram, 0, BASE + 4095, 2, true));
+        assert!(parent.set(&mut ram, BASE, 8192, Operation::Protect(isolate(7))).is_none());
+        assert!(executable(&ram, 0, BASE));
+        assert!(!executable(&ram, 0, BASE + 4096));
+
+        let mut child = Overlay::detached(&mut ram, 0, &frames(100), Some(&parent)).unwrap();
+        let data = [(301 * PAGE_SIZE) as u64, (302 * PAGE_SIZE) as u64];
+        child.populate(&mut ram, BASE, 8192, &data, isolate(0), Some(&parent)).unwrap();
+        child.show(&mut ram, true);
+        assert!(executable(&ram, 0, BASE));
+        assert!(!executable(&ram, 0, BASE + 4096));
+        assert_eq!(child.reclaim(&mut ram, BASE, 8192), Some(data.to_vec()));
+        assert!(!permits(&ram, 0, BASE, 1, false));
+        assert!(child.populate(&mut ram, BASE, 8192, &data, isolate(7), None).is_none());
+        child.populate(&mut ram, BASE, 8192, &data, isolate(3), None).unwrap();
+        assert!(permits(&ram, 0, BASE, 8192, true));
+        assert!(!executable(&ram, 0, BASE + 1));
+        child.set(&mut ram, BASE + 4096, 4096, Operation::Protect(isolate(0))).unwrap();
+        assert!(!permits(&ram, 0, BASE + 4095, 2, false));
+        parent.show(&mut ram, true);
+        assert!(executable(&ram, 0, BASE + 4095));
+        parent.show(&mut ram, false);
+        assert_eq!(ram.0[2], original);
+        assert!(!accessible(&ram, 0, BASE));
+        assert!(!executable(&ram, 0, BASE));
+    }
+
+    #[test]
     fn fixed_branches_copy_only_mapped_leaves_and_never_share_writable_backing() {
         let mut ram = Ram(vec![[0; ENTRIES]; 516]);
         ram.0[0][0] = 4096 | 7;
@@ -459,8 +532,8 @@ mod tests {
         let frames = |start| (start..start + TABLES).map(|i| (i * PAGE_SIZE) as u64).collect::<Vec<_>>();
         let original = ram.0[2];
         let parent = Overlay::build(&mut ram, 0, &frames(3), &[]).unwrap();
-        parent.set(&mut ram, BASE, 8192, Operation::Commit(3)).unwrap();
-        parent.set(&mut ram, BASE, 4096, Operation::Protect(1)).unwrap();
+        parent.set(&mut ram, BASE, 8192, Operation::Commit(3.into())).unwrap();
+        parent.set(&mut ram, BASE, 4096, Operation::Protect(1.into())).unwrap();
         ram.0[512][0] = 123;
         ram.0[513][0] = 234;
         let saved = ram.0[2];
@@ -471,7 +544,7 @@ mod tests {
         assert_eq!(child.branch_count(END - 4096, 8192), None);
         assert_eq!(child.branch_count(BASE, SIZE + 4096), None);
         assert_eq!(child.branch_count(BASE + 1, 4096), None);
-        assert!(child.set(&mut ram, BASE, 4096, Operation::Commit(3)).is_none());
+        assert!(child.set(&mut ram, BASE, 4096, Operation::Commit(3.into())).is_none());
         assert!(child.populate(&mut ram, BASE, 8192, &[data[0], BASE], 0, Some(&parent)).is_none());
         assert!(child.populate(&mut ram, BASE + 4096, 8192, &data, 0, Some(&parent)).is_none());
         assert_eq!(ram.0[100][0] & (USER | PRIVATE), 0);
@@ -523,7 +596,7 @@ mod tests {
         assert_eq!(ram.0[301], [0; ENTRIES]);
         assert_eq!(ram.0[302], [0; ENTRIES]);
         assert!(!accessible(&ram, 0, BASE));
-        next.set(&mut ram, BASE, 4096, Operation::Protect(5)).unwrap();
+        next.set(&mut ram, BASE, 4096, Operation::Protect(5.into())).unwrap();
         assert!(accessible(&ram, 0, BASE));
         assert_eq!(ram.0[512], [123; ENTRIES]);
         assert_eq!(ram.0[513], [456; ENTRIES]);
@@ -548,14 +621,14 @@ mod tests {
         let overlay = Overlay::build(&mut ram, 0, &frames, &[BASE]).unwrap();
         assert!(!accessible(&ram, 0, BASE));
         overlay
-            .set(&mut ram, BASE, 8192, Operation::Commit(3))
+            .set(&mut ram, BASE, 8192, Operation::Commit(3.into()))
             .unwrap();
         assert!(accessible(&ram, 0, BASE + 1));
         assert_eq!(ram.0[3][0] & ADDR_MASK, (shadow * PAGE_SIZE) as u64);
         assert_eq!(ram.0[shadow], [0; ENTRIES]);
         ram.0[shadow][0] = 78;
         overlay
-            .set(&mut ram, BASE, 4096, Operation::Protect(0))
+            .set(&mut ram, BASE, 4096, Operation::Protect(0.into()))
             .unwrap();
         assert!(!accessible(&ram, 0, BASE));
         assert_eq!(ram.0[shadow][0], 78);
@@ -586,7 +659,7 @@ mod tests {
         let overlay = Overlay::build(&mut ram, 0, &frames, &[]).unwrap();
         assert!(!accessible(&ram, 0, BASE));
         overlay
-            .set(&mut ram, BASE, 4096, Operation::Commit(3))
+            .set(&mut ram, BASE, 4096, Operation::Commit(3.into()))
             .unwrap();
         assert_eq!(ram.0[512][0], 0);
         ram.0[512][0] = 47;
@@ -594,16 +667,16 @@ mod tests {
         assert!(!accessible(&ram, 0, BASE + 4096));
         assert!(
             overlay
-                .set(&mut ram, BASE, 8192, Operation::Protect(0))
+                .set(&mut ram, BASE, 8192, Operation::Protect(0.into()))
                 .is_none()
         );
         assert!(
             overlay
-                .set(&mut ram, BASE, 4096, Operation::Commit(3))
+                .set(&mut ram, BASE, 4096, Operation::Commit(3.into()))
                 .is_none()
         );
         overlay
-            .set(&mut ram, BASE, 4096, Operation::Protect(0))
+            .set(&mut ram, BASE, 4096, Operation::Protect(0.into()))
             .unwrap();
         assert!(!accessible(&ram, 0, BASE));
         assert_eq!(ram.0[512][0], 47);
@@ -611,7 +684,7 @@ mod tests {
             .set(&mut ram, BASE, 4096, Operation::Release)
             .unwrap();
         overlay
-            .set(&mut ram, BASE, 4096, Operation::Commit(5))
+            .set(&mut ram, BASE, 4096, Operation::Commit(5.into()))
             .unwrap();
         assert_eq!(ram.0[512][0], 0);
         overlay.show(&mut ram, false);

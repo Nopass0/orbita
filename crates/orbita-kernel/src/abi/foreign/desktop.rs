@@ -13,12 +13,15 @@ use core::{
 use orbita_abi::{SyscallReq, context as abi, nr};
 use orbita_arch_x86_64::smp_ap;
 use orbita_linux_abi::kernel::{self, Notices, Services, Sound, Stop};
-use orbita_mm::paging::{PageTableMapper, Virt, sparse};
+use orbita_mm::paging::{PageTableMapper, Virt, fixed, sparse};
 use spin::Once;
 
 static OWNER: AtomicU64 = AtomicU64::new(0);
 static BSP: AtomicU32 = AtomicU32::new(u32::MAX);
 static RUNNING: AtomicBool = AtomicBool::new(false);
+// True only while the BSP owns a fixed primary foreground command.
+// Neither desktop jobs nor ordinary relocatable programs inherit this.
+static FIXED: AtomicBool = AtomicBool::new(false);
 static REASON: AtomicU64 = AtomicU64::new(0);
 static EPOCH: Once<(u64, u64)> = Once::new();
 
@@ -60,6 +63,12 @@ pub(in crate::abi) struct Slice {
 }
 
 impl Slice {
+    pub(super) fn command(root: u64, fixed_image: bool) -> Option<Self> {
+        let slice = Self::start(root, true)?;
+        FIXED.store(fixed_image, Ordering::Relaxed);
+        Some(slice)
+    }
+
     pub(in crate::abi) fn start(root: u64, fresh: bool) -> Option<Self> {
         if root == 0
             || !RING3_EXEC.load(Ordering::Relaxed)
@@ -102,8 +111,9 @@ impl Slice {
 impl Drop for Slice {
     fn drop(&mut self) {
         RUNNING.store(false, Ordering::Relaxed);
+        FIXED.store(false, Ordering::Relaxed);
         OWNER.store(0, Ordering::Release);
-        // SAFETY: no code from the private sparse window runs outside a
+        // SAFETY: no code from the private user windows runs outside a
         // slice. The next slice restores NXE before accessing any leaf.
         unsafe {
             msr::write(FS_BASE, self.fs);
@@ -131,14 +141,17 @@ pub(in crate::abi) fn network<T>(
 
 fn pages(op: u64, at: u64, len: u64, arg: u64) -> bool {
     stopped().is_some()
-        && scheduler::isolated_pages(SyscallReq {
-            nr: nr::USER_PAGES,
-            a1: op,
-            a2: at,
-            a3: len,
-            a4: arg,
-            ret: 0,
-        })
+        && scheduler::isolated_pages(
+            SyscallReq {
+                nr: nr::USER_PAGES,
+                a1: op,
+                a2: at,
+                a3: len,
+                a4: arg,
+                ret: 0,
+            },
+            FIXED.load(Ordering::Relaxed),
+        )
         .is_some()
 }
 
@@ -149,14 +162,17 @@ fn permits(at: u64, len: usize, writable: bool) -> bool {
     let Some(end) = at.checked_add(len as u64).filter(|n| *n <= sparse::END) else {
         return false;
     };
-    if len == 0 || at < sparse::BASE {
+    let fixed = FIXED.load(Ordering::Relaxed) && at >= fixed::BASE && end <= fixed::END;
+    if len == 0 || (at < sparse::BASE && !fixed) {
         return false;
     }
     let mem = CloneFrames::new();
     let mut start = at;
     while start < end {
         let n = (end - start).min(sparse::LIMIT);
-        let ok = if writable {
+        let ok = if fixed {
+            fixed::permits(&mem, root, start, n, writable)
+        } else if writable {
             sparse::writable(&mem, root, start, n)
         } else {
             sparse::readable(&mem, root, start, n)
@@ -210,9 +226,11 @@ pub(super) fn stop(reason: u64) -> bool {
 
 fn enter(regs: &mut abi::Registers, _: Option<abi::linux::Linux>) -> Option<Stop> {
     let root = stopped()?;
+    let mem = CloneFrames::new();
     if syscall::switch_pending()
         || !regs.sanitize()
-        || !sparse::executable(&CloneFrames::new(), root, regs.rip)
+        || !(sparse::executable(&mem, root, regs.rip)
+            || (FIXED.load(Ordering::Relaxed) && fixed::executable(&mem, root, regs.rip)))
         || !(sparse::BASE..=sparse::END).contains(&regs.rsp)
     {
         return None;

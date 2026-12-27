@@ -183,6 +183,39 @@ impl Memory {
         (cursor >= end).then_some(end).ok_or(EFAULT)
     }
 
+    /// Report residency from the active process's mapping metadata. A page
+    /// protected with PROT_NONE may still have physical backing. A reservation
+    /// without backing must never be faulted in by a query.
+    pub(super) fn mincore(&mut self, at: u64, len: u64, out: u64) -> Result<u64> {
+        if at % PAGE != 0 || self.parked != 0 {
+            return Err(EINVAL);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        let bytes = up(len).ok_or(ENOMEM)?;
+        let end = self.checked(at, bytes, 0).map_err(|_| ENOMEM)?;
+        self.writable(out, (bytes / PAGE) as usize)?;
+        // Validate both complete ranges before the first output byte. The
+        // destination can overlap the query, so never read process contents.
+        static ZERO: [u8; 4096] = [0; 4096];
+        static ONE: [u8; 4096] = [1; 4096];
+        let mut i = self.first(at);
+        let mut cursor = at;
+        while cursor < end {
+            let area = self.areas[i];
+            let bits = if area.backed { &ONE } else { &ZERO };
+            let stop = end.min(area.hi);
+            while cursor < stop {
+                let n = ((stop - cursor) / PAGE).min(bits.len() as u64);
+                self.write(out + (cursor - at) / PAGE, &bits[..n as usize])?;
+                cursor += n * PAGE;
+            }
+            i += 1;
+        }
+        Ok(0)
+    }
+
     fn split(&mut self, at: u64) -> usize {
         let i = self.first(at);
         if let Some(&area) = self.areas.get(i) {
@@ -706,6 +739,43 @@ mod tests {
             }
             canonical(&m);
         }
+    }
+
+    #[test]
+    fn mincore_reports_backing_across_protection_and_discard_without_committing() {
+        let mut m = Memory::default();
+        let base = m.allocate(4101 * PAGE, PAGE, 0).unwrap();
+        m.anonymous(base, 4101 * PAGE).unwrap();
+        let out = m.allocate(PAGE * 2, PAGE, 3).unwrap();
+        m.write(out, &[9; 4102]).unwrap();
+        m.protect(base + 4098 * PAGE, 3 * PAGE, 3).unwrap();
+        m.protect(base + 4098 * PAGE, 2 * PAGE, 0).unwrap();
+        m.discard(base + 4099 * PAGE, PAGE).unwrap();
+        let committed = m.pages.len();
+        assert_eq!(m.mincore(base, 4100 * PAGE + 1, out), Ok(0));
+        assert_eq!(m.read(out, 4098).unwrap(), vec![0; 4098]);
+        assert_eq!(m.read(out + 4098, 4).unwrap(), [1, 0, 1, 9]);
+        assert_eq!(m.pages.len(), committed);
+        assert_eq!(m.mincore(base + 4097 * PAGE, PAGE * 4, base + 4100 * PAGE), Ok(0));
+        assert_eq!(m.read(base + 4100 * PAGE, 4).unwrap(), [0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn mincore_checks_the_entire_range_and_output_before_writing() {
+        let mut m = Memory::default();
+        let base = m.allocate(3 * PAGE, PAGE, 3).unwrap();
+        let out = base + PAGE - 1;
+        m.write(out, &[7]).unwrap();
+        assert_eq!(m.mincore(0, 0, 0), Ok(0));
+        assert_eq!(m.mincore(1, 0, out), Err(EINVAL));
+        assert_eq!(m.mincore(0, PAGE, out), Err(ENOMEM));
+        assert_eq!(m.mincore(base, u64::MAX, out), Err(ENOMEM));
+        assert_eq!(m.mincore(base, PAGE * 2, u64::MAX), Err(EFAULT));
+        m.protect(base + PAGE, PAGE, 1).unwrap();
+        assert_eq!(m.mincore(base, PAGE + 1, out), Err(EFAULT));
+        m.release(base + PAGE, PAGE).unwrap();
+        assert_eq!(m.mincore(base, 3 * PAGE, out - 2), Err(ENOMEM));
+        assert_eq!(m.read(out - 2, 3).unwrap(), [0, 0, 7]);
     }
 
     #[test]

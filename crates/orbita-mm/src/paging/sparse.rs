@@ -61,7 +61,7 @@ impl Protection {
         Self { rights, isolated: true }
     }
 
-    fn flags(self) -> Option<u64> {
+    pub(super) fn flags(self) -> Option<u64> {
         let prot = self.rights;
         if prot > 7 || (self.isolated && prot & 6 == 6) {
             return None;

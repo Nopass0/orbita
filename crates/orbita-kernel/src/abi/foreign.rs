@@ -657,13 +657,14 @@ pub(crate) fn command(
     let root = foreground_root()?;
     let pid = startup.pid;
     let size = volume.len();
+    let fixed_image = orbita_linux_abi::image::command::needs_fixed(&volume)?;
     let began = super::monotonic_ms();
     let _startup = StartupGuard;
     let output = {
         // The scheduler reserves the root here. The first enter() replaces
         // these placeholders with the actual linker RIP and auxiliary stack.
         let _owner = Root::open(root, context::MAP_BASE, context::HIGH, startup)?;
-        let _slice = desktop::Slice::start(root, true).ok_or("run: private command root unavailable")?;
+        let _slice = desktop::Slice::command(root, fixed_image).ok_or("run: private command root unavailable")?;
         orbita_linux_abi::runtime::console::run(volume, args, stdin, FOREGROUND_MS)?
     };
     if cfg!(feature = "test-kit") {

@@ -30,6 +30,12 @@ CASES = {
     "bc": ("bc", " --version", 0, None, 0),
     "streams": ("dash", " -c 'echo bad >&2; echo good; exit 7'", 7, b"good\n", 4),
 }
+DEFAULT_CASES = list(CASES)
+# Extra fixed-address suite. Keep the original PIE-only disk usable.
+CASES.update({
+    "gawk": ("gawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
+    "gawkfile": ("gawk", " 'END {print NR}' /etc/os-release", 0, b"3\n", 0),
+})
 FIELDS = ("pid", "bytes", "status", "calls", "timers", "enosys", "stdout", "stderr", "elapsed_ms")
 ROW = re.compile(
     r"^native: ORBIMG command pid=(\d+) bytes=(\d+) sdk=0 network=offline exit=(-?\d+) "
@@ -60,6 +66,21 @@ def check(serial, completed, sizes):
     return rows
 
 
+def fixed_primary(header, name):
+    """Check that the program, not a string inside a library, requests the low window."""
+    raw_name = name.encode("ascii")
+    start = 24 + len(raw_name)
+    if (len(header) < start + 64 or int.from_bytes(header[16:20], "little") != len(raw_name)
+            or int.from_bytes(header[20:24], "little") < 64 or header[24:start] != raw_name
+            or header[start:start+8] != b"ORBIMG\x03\x01"):
+        raise ValueError(f"{name}: wrong primary program")
+    base = int.from_bytes(header[start+40:start+44], "little")
+    entry = int.from_bytes(header[start+8:start+12], "little")
+    if not (2 << 20 <= base <= entry < 160 << 20 and base % 4096 == 0):
+        raise ValueError(f"{name}: expected an absolute address")
+    return base
+
+
 def inspect(disk, selected):
     entries = subprocess.check_output(["mdir", "-b", "-i", disk, "::/pkg/"], text=True)
     names = {Path(p).name.lower() for p in entries.splitlines()}
@@ -72,13 +93,16 @@ def inspect(disk, selected):
             raise ValueError(f"missing {filename}")
         with subprocess.Popen(["mcopy", "-i", disk, f"::/pkg/{filename}", "-"],
                               stdout=subprocess.PIPE) as stream:
-            header = stream.stdout.read(16)
+            header = stream.stdout.read(128)
             size = len(header)
             while chunk := stream.stdout.read(65536):
                 size += len(chunk)
-            if (stream.wait() or len(header) != 16 or header[:8] != b"ORBIMG\x05\x01"
+            if (stream.wait() or len(header) != 128 or header[:8] != b"ORBIMG\x05\x01"
                     or int.from_bytes(header[8:12], "little") != size):
                 raise ValueError(f"expected a complete ORBIMG v5 at {filename}")
+            if command == "gawk":
+                base = fixed_primary(header, command)
+                print(f"{command}: fixed image at {base:#x}", flush=True)
             sizes[command] = size
     return sizes
 
@@ -121,7 +145,7 @@ def exercise(qmp, out, root, verifier, *, selected, sizes):
 
 if __name__ == "__main__":
     parser = arguments(__doc__)
-    parser.add_argument("--cases", choices=CASES, nargs="+", default=list(CASES))
+    parser.add_argument("--cases", choices=CASES, nargs="+", default=DEFAULT_CASES)
     options = parser.parse_args()
     sizes = inspect(options.pkg, options.cases)
     run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes),

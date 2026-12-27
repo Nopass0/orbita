@@ -39,6 +39,22 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(self.log, [self.runs[0], ("streams", bad)], self.sizes)
 
+    def test_fixed_command_requires_the_right_main_member_and_absolute_address(self):
+        import struct
+        header = bytearray(128)
+        struct.pack_into("<II4s8sI", header, 16, 4, 8000, b"gawk", b"ORBIMG\x03\x01", 0x407e70)
+        struct.pack_into("<I", header, 68, 0x400000)
+        fixed = probe["fixed_primary"]
+        self.assertEqual(fixed(header, "gawk"), 0x400000)
+        for pos, value in [(16, 1), (20, 0), (24, 0), (28, 0), (36, 0), (68, 0), (68, 0x400001),
+                           (68, 0x500000), (68, 0x100000), (36, 160 << 20)]:
+            bad = bytearray(header)
+            struct.pack_into("<I", bad, pos, value)
+            with self.assertRaises(ValueError):
+                fixed(bad, "gawk")
+        with self.assertRaises(ValueError):
+            fixed(header[:81], "gawk")
+
     def test_correct_length_alone_does_not_confirm_a_version(self):
         self.sizes["bc"] = self.sizes["hello"]
         log = "\n".join(self.log.splitlines()[:2]) + "\n"
