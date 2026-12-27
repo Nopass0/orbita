@@ -9,6 +9,7 @@ use crate::{
 use alloc::sync::Arc;
 
 const OUTPUT: usize = 1 << 20;
+const WINDOW_TAIL: usize = 2048;
 const ARG_BYTES: usize = 32 << 10;
 
 #[derive(Clone, Copy)]
@@ -22,10 +23,49 @@ pub(super) struct Capture {
     out: Vec<u8>,
     err: Vec<u8>,
     overflow: bool,
+    window: bool,
 }
 
 impl Capture {
+    pub(super) fn watch_window(machine: &mut Machine<'_>) {
+        machine.capture = Some(Self { window: true, ..Self::default() });
+        machine.fds.get_mut(&2).expect("initial stderr").channel = Some(Channel::Error);
+    }
+
+    pub(super) fn diagnostic(&self) -> Vec<String> {
+        if !self.window {
+            return Vec::new();
+        }
+        let text = String::from_utf8_lossy(&self.err);
+        let mut lines: Vec<_> = text
+            .lines()
+            .rev()
+            .map(|s| s.trim().chars()
+                .filter(|&c| !c.is_control() && !matches!(c,
+                    '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+                .take(240)
+                .collect::<String>())
+            .filter(|s| !s.is_empty())
+            .take(8)
+            .map(|s| format!("stderr  {s}"))
+            .collect();
+        lines.reverse();
+        lines
+    }
+
     pub(super) fn write(&mut self, channel: Channel, data: &[u8]) -> Result<u64, i32> {
+        if self.window {
+            // Diagnostics must not change a successful write into EFBIG.
+            if matches!(channel, Channel::Error) {
+                let tail = &data[data.len().saturating_sub(WINDOW_TAIL)..];
+                let excess = (self.err.len() + tail.len()).saturating_sub(WINDOW_TAIL);
+                self.err.drain(..excess);
+                if self.err.try_reserve_exact(tail.len()).is_ok() {
+                    self.err.extend_from_slice(tail);
+                }
+            }
+            return Ok(data.len() as u64);
+        }
         if data.len() > OUTPUT - self.out.len() - self.err.len() {
             self.overflow = true;
             return Err(27);
@@ -139,6 +179,43 @@ pub fn run(
 mod tests {
     use super::*;
     use crate::context::MAP_BASE;
+
+    #[test]
+    fn only_a_window_collects_a_bounded_printable_tail_without_backpressure() {
+        let mut c = Capture { window: true, ..Capture::default() };
+        c.write(Channel::Output, b"private output\n").unwrap();
+        assert!(c.diagnostic().is_empty());
+        let long = vec![b'x'; OUTPUT + 1];
+        assert_eq!(c.write(Channel::Error, &long), Ok(long.len() as u64));
+        assert_eq!(c.err.len(), WINDOW_TAIL);
+        assert!(c.out.is_empty());
+        c.write(Channel::Error, b"\nline\x1b\x00\t\r\n").unwrap();
+        c.write(Channel::Error, "message\u{202e}!\n".as_bytes()).unwrap();
+        let lines = c.diagnostic();
+        assert_eq!(lines[0].len(), 248);
+        assert_eq!(lines[1], "stderr  line");
+        assert_eq!(lines[2], "stderr  message!");
+        c.write(Channel::Error, b"1\n2\n3\n4\n5\n6\n7\n8\n9\n").unwrap();
+        assert_eq!(c.diagnostic().len(), 8);
+        assert_eq!(c.diagnostic()[0], "stderr  2");
+        assert_eq!(c.err.len(), WINDOW_TAIL);
+        let mut regular = Capture::default();
+        regular.write(Channel::Error, b"cli").unwrap();
+        assert!(regular.diagnostic().is_empty());
+    }
+
+    #[test]
+    fn window_diagnostic_follows_a_duplicate_of_the_original_stderr() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        Capture::watch_window(&mut m);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"missing font").unwrap();
+        let fd = m.files(32, [2, 0, 0, 0, 0, 0]).unwrap();
+        m.files(3, [2, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(1, [fd, p, 12, 0, 0, 0]), Ok(12));
+        assert_eq!(m.capture.unwrap().diagnostic(), ["stderr  missing font"]);
+    }
 
     #[test]
     fn redirected_input_has_pollable_shared_position_no_seek_and_no_host_handle() {

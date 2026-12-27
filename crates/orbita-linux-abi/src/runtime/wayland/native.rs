@@ -56,6 +56,14 @@ pub struct Statistics {
     pub notifications: u32,
     /// Connections to the private display.
     pub clients: u64,
+    /// Non-empty shared-memory buffers committed by clients.
+    pub commits: u64,
+    /// Total bytes of committed shared-memory buffers, including padding.
+    pub bytes: u64,
+    /// Commits replacing a frame before the application owner consumed it.
+    pub replaced: u64,
+    /// Commits that recycled storage instead of allocating a larger buffer.
+    pub reused: u64,
     /// Rejected Wayland messages.
     pub protocol_errors: u64,
     /// Latest protocol diagnostic, drawn from static reason strings.
@@ -88,7 +96,8 @@ impl Desktop<'static> {
         let args = crate::runtime::console::argv(path, arguments)?;
         let mut env = environment(&mut fs);
         env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
-        let machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
+        let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
+        crate::runtime::console::Capture::watch_window(&mut machine);
         Self::prepare(machine, &args, false, env, false)
     }
 
@@ -303,6 +312,12 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    /// Last printable lines from stderr of a generic window. For display
+    /// in this desktop session only, never on a serial or system-wide log.
+    pub fn diagnostic(&self) -> Vec<String> {
+        self.machine.capture.as_ref().map(|c| c.diagnostic()).unwrap_or_default()
+    }
+
     /// Snapshot of call and protocol totals for the kernel test log.
     pub fn statistics(&self) -> Statistics {
         let mut result = Statistics {
@@ -328,6 +343,10 @@ impl<'a> Desktop<'a> {
             .and_then(|d| d.frame.metrics.as_ref())
         {
             result.clients = m.connected;
+            result.commits = m.commits;
+            result.bytes = m.bytes;
+            result.replaced = m.replaced;
+            result.reused = m.reused;
             result.protocol_errors = m.errors;
             result.last_error = m.last;
         }

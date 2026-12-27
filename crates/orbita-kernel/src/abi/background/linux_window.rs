@@ -241,6 +241,9 @@ pub(super) struct Session {
     seconds: u64,
     started: u64,
     frames: u64,
+    turns: u64,
+    active_ms: u64,
+    copy_ms: u64,
     presses: u64,
     keys: u64,
     click_pending: bool,
@@ -271,6 +274,9 @@ impl Session {
             seconds: 0,
             started: monotonic_ms(),
             frames: 0,
+            turns: 0,
+            active_ms: 0,
+            copy_ms: 0,
             presses: 0,
             keys: 0,
             click_pending: false,
@@ -321,6 +327,13 @@ impl Session {
             stats.notifications,
             stats.last_error.unwrap_or("none"),
         ));
+        if cfg!(feature = "test-kit") && self.frames != 0 {
+            log_line_fmt(format_args!(
+                "linux: {label} frame costs {phase} turns={} active_ms={} copy_ms={} commits={} replaced={} reused={} bytes={}",
+                self.turns, self.active_ms, self.copy_ms,
+                stats.commits, stats.replaced, stats.reused, stats.bytes,
+            ));
+        }
         if cfg!(feature = "test-kit") && stats.local > 0 {
             log_line_fmt(format_args!("linux: {label} local {phase} calls={}", stats.local));
         }
@@ -368,6 +381,13 @@ impl Session {
             Ok(None) => None,
             result => {
                 self.report("stop");
+                if !matches!(result, Ok(Some(0))) && !self.telegram()
+                    && let Some(app) = &self.app
+                {
+                    // run_slice has exchanged the job's own output vector.
+                    // Never send client-controlled text to the serial log.
+                    super::STDOUT.lock().extend(app.diagnostic());
+                }
                 self.app.take();
                 match result {
                     Ok(code) => code,
@@ -487,7 +507,12 @@ impl Session {
             .and_then(CanvasInput::decode)
             .unwrap_or(CanvasInput::Frame(PointerInput::Idle));
         let app = self.app.as_mut().ok_or("missing application state")?;
+        let started = cfg!(feature = "test-kit").then(monotonic_ms);
         let step = app.advance_canvas(core::slice::from_ref(&event), 12)?;
+        if let Some(started) = started {
+            self.turns += 1;
+            self.active_ms += monotonic_ms().saturating_sub(started);
+        }
         self.keys += step.keys as u64;
         self.wake = if step.parked {
             now.saturating_add(2)
@@ -497,6 +522,7 @@ impl Session {
         self.presses += step.releases as u64;
         self.click_pending |= step.releases != 0;
         if let Some(frame) = step.frame {
+            let started = cfg!(feature = "test-kit").then(monotonic_ms);
             let (w, h) = frame.dimensions();
             let image = BitmapWallpaper::from_window_bgra(
                 w,
@@ -507,6 +533,9 @@ impl Session {
             )
             .ok_or("invalid frame data")?;
             app.recycle(frame);
+            if let Some(started) = started {
+                self.copy_ms += monotonic_ms().saturating_sub(started);
+            }
             if self.frames == 0 {
                 // Replace the launch scene and submit actual pixels together.
                 // No empty client surface can be displayed in between.
