@@ -1,0 +1,176 @@
+//! Self-contained x86-64 commands. Each input is converted once by the
+//! build host. The kernel accepts only v3 mapping plans and v4 modules.
+//! No privileged file is opened on behalf of the command at launch time.
+use super::{desktop, validate_library};
+#[cfg(all(not(feature = "tools"), not(target_os = "uefi")))]
+use crate::prelude::*;
+pub use orbita_abi::image::command::{
+    Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, valid_name,
+};
+
+/// Validate the complete program, its interpreter and each module before
+/// the first mapping. In particular this always checks the ORBIMG format,
+/// even on a build host that also knows how to import other formats.
+pub fn validate(source: &[u8]) -> Result<Directory<'_>, &'static str> {
+    let dir = Directory::read(source).map_err(|_| "invalid ORBIMG command directory")?;
+    let program = desktop::read(&source[dir.program.bytes.clone()])?;
+    if program.interpreter.as_deref() != Some(INTERPRETER) {
+        return Err("unsupported command interpreter");
+    }
+    let linker = desktop::read(&source[dir.linker.bytes.clone()])?;
+    if linker.interpreter.is_some() {
+        return Err("command linker requests another interpreter");
+    }
+    for module in dir.libraries() {
+        validate_library(&source[module.bytes])?;
+    }
+    Ok(dir)
+}
+
+/// Build the complete image without executing any source file. Inputs are
+/// private copies. The caller supplies the pinned Orbita linker and the
+/// dependency closure. Order of discovery never affects the result.
+#[cfg(not(target_os = "uefi"))]
+pub fn import(
+    name: &str,
+    mut program: Vec<u8>,
+    mut linker: Vec<u8>,
+    mut modules: Vec<(String, Vec<u8>)>,
+) -> Result<Vec<u8>, &'static str> {
+    const BAD: &str = "invalid command member";
+    if !valid_name(name) || name == LINKER || !(1..=MAX_FILES - 2).contains(&modules.len()) {
+        return Err(BAD);
+    }
+    modules.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    if modules.windows(2).any(|p| p[0].0 == p[1].0) {
+        return Err("duplicate command module");
+    }
+    let total = [(name, program.len()), (LINKER, linker.len())]
+        .into_iter()
+        .chain(modules.iter().map(|(n, b)| (n.as_str(), b.len())))
+        .try_fold(HEADER, |n, (key, size)| {
+            if !valid_name(key) || !(64..=MAX_BYTES).contains(&size) {
+                return Err(BAD);
+            }
+            n.checked_add(8 + key.len() + size)
+                .filter(|n| *n <= MAX_BYTES)
+                .ok_or(BAD)
+        })?;
+    super::import_member(&mut program)?;
+    super::import_member(&mut linker)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(total)
+        .map_err(|_| "command too large")?;
+    out.extend_from_slice(&MAGIC);
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(modules.len() as u32 + 2).to_le_bytes());
+    let mut add = |key: &str, data: &[u8]| {
+        out.extend_from_slice(&(key.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(key.as_bytes());
+        out.extend_from_slice(data);
+    };
+    add(name, &program);
+    add(LINKER, &linker);
+    for (key, mut library) in modules {
+        super::import_library(&mut library)?;
+        add(&key, &library);
+    }
+    validate(&out)?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::{library::tests::elf, tests::sample};
+
+    fn image(interpreter: Option<&str>) -> Vec<u8> {
+        let mut bytes = sample();
+        bytes.resize(640, 0);
+        if let Some(name) = interpreter {
+            bytes[24..26].copy_from_slice(&256u16.to_le_bytes());
+            bytes[56] = 2;
+            bytes[120..176].fill(0);
+            bytes[120] = 3;
+            bytes[128] = 200;
+            bytes[152] = (name.len() + 1) as u8;
+            bytes[200..200 + name.len()].copy_from_slice(name.as_bytes());
+        }
+        bytes
+    }
+
+    fn program() -> Vec<u8> {
+        image(Some(INTERPRETER))
+    }
+
+    fn modules() -> Vec<(String, Vec<u8>)> {
+        vec![("libm.so.6".into(), elf()), ("libc.so.6".into(), elf())]
+    }
+
+    fn fixture() -> Vec<u8> {
+        import("hello", program(), image(None), modules()).unwrap()
+    }
+
+    #[test]
+    fn one_canonical_version_with_no_source_headers() {
+        let file = fixture();
+        let mut reverse = modules();
+        reverse.reverse();
+        assert_eq!(
+            file,
+            import("hello", program(), image(None), reverse).unwrap()
+        );
+        let d = validate(&file).unwrap();
+        assert_eq!(d.program.name, "hello");
+        assert_eq!(d.libraries().next().unwrap().name, "libc.so.6");
+        assert!(!file.windows(4).any(|s| s == b"\x7fELF"));
+    }
+
+    #[test]
+    fn every_plan_is_validated_even_if_the_program_never_opens_that_library() {
+        let file = fixture();
+        let d = validate(&file).unwrap();
+        for index in [
+            d.program.bytes.start + 8,
+            d.linker.bytes.start + 8,
+            d.libraries().last().unwrap().bytes.start + 12,
+        ] {
+            let mut bad = file.clone();
+            bad[index..index + 4].fill(0);
+            assert!(Directory::read(&bad).is_ok());
+            assert!(validate(&bad).is_err());
+        }
+        assert!(import("hello", program(), program(), modules()).is_err());
+        assert!(import("hello", image(None), image(None), modules()).is_err());
+        assert!(import("hello", image(Some("/ld")), image(None), modules()).is_err());
+        assert!(import("hello", program(), image(None), Vec::new()).is_err());
+        let mut duplicate = modules();
+        duplicate[0].0 = duplicate[1].0.clone();
+        assert!(import("hello", program(), image(None), duplicate).is_err());
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn command_writes_cannot_change_a_second_invocation() {
+        use crate::store::{Store, edit};
+        use alloc::sync::Arc;
+        let version = Arc::new(fixture());
+        let (mut a, entry) = Store::from_command(version.clone()).unwrap();
+        let (b, _) = Store::from_command(version.clone()).unwrap();
+        assert_eq!(entry, "/usr/bin/hello");
+        assert!(a.command(&entry).is_none());
+        for key in [
+            &entry[..],
+            INTERPRETER,
+            "/usr/lib/x86_64-linux-gnu/libc.so.6",
+        ] {
+            let file = a.files.get_mut(key).unwrap();
+            assert_eq!(file.as_ptr(), b.files[key].as_ptr());
+            edit(file).unwrap()[0] = 0xff;
+            assert_eq!(b.files[key][0], b'O');
+            assert_ne!(file.as_ptr(), b.files[key].as_ptr());
+        }
+        assert!(validate(&version).is_ok());
+    }
+}

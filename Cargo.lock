@@ -2257,6 +2257,7 @@ version = "0.1.0"
 name = "orbita-build"
 version = "0.1.0"
 dependencies = [
+ "object 0.41.1",
  "orbita-compat",
  "orbita-fs",
  "orbita-linux-abi",

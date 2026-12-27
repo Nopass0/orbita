@@ -1,6 +1,7 @@
 //! Build just the optional offline desktop volume. Reject malformed input
 //! before reading its contents, and bound the preparation process output.
 mod desktop;
+pub(crate) use desktop::read_editor;
 use std::{
     fs::File,
     io::{self, Error, Read, Write},

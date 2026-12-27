@@ -1,10 +1,11 @@
 //! Desktop image mappings. The application owns its dynamic linking,
 //! relocations, TLS and constructors. Source imports are a build operation.
+pub mod command;
 mod desktop;
-#[cfg(not(target_os = "uefi"))]
 mod library;
 #[cfg(not(target_os = "uefi"))]
-pub use library::{import_library, validate_library};
+pub use library::import_library;
+pub use library::validate_library;
 #[cfg(not(target_os = "uefi"))]
 pub use desktop::import_member;
 #[cfg(not(feature = "tools"))]

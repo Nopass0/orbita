@@ -46,7 +46,7 @@ fn editor(input: impl Read, expected: &str) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn read_editor(root: &Path) -> io::Result<Vec<u8>> {
+pub(crate) fn read_editor(root: &Path) -> io::Result<Vec<u8>> {
     let path = root.join("target/orbita-rtld/ld-orbita.so");
     let file = std::fs::File::open(&path).map_err(|e| {
         Error::other(format!(

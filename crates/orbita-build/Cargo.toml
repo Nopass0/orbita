@@ -7,6 +7,7 @@ authors.workspace = true
 description = "Host-side Orbita application build & packaging tool"
 
 [dependencies]
+object = { version = "=0.41.1", default-features = false, features = ["read_core", "elf", "unaligned"] }
 orbita-compat = { path = "../orbita-compat" }
 orbita-fs = { path = "../orbita-fs" }
 orbita-linux-abi = { path = "../orbita-linux-abi" }

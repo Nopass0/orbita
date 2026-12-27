@@ -22,6 +22,11 @@ impl From<Vec<u8>> for Content {
 }
 
 impl Content {
+    pub(super) fn window(volume: Arc<Vec<u8>>, range: Range<usize>) -> Self {
+        debug_assert!(volume.get(range.clone()).is_some());
+        Self(Backing::Slice(volume, range))
+    }
+
     #[cfg(test)]
     pub(crate) fn capacity(&self) -> usize {
         match &self.0 {

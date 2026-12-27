@@ -5,6 +5,8 @@
 //! without padding, file offsets, relocations or linker metadata.
 //! The kernel validates the entire image before changing any mappings.
 
+pub mod command;
+
 use crate::{APP_BASE, APP_IMAGE_LIMIT, STD_IMAGE_LIMIT, is_std_heap};
 
 /// Version 1, architecture 1 (x86-64).

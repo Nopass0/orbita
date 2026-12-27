@@ -111,6 +111,28 @@ impl Store {
         s.insert("/etc/group", b"orbita:x:1000:\n".to_vec());
         s
     }
+    /// Map one complete v5 command. Name resolution never consults a
+    /// filesystem outside this process. Mutable files detach on first write.
+    #[cfg(not(feature = "tools"))]
+    pub fn from_command(
+        volume: alloc::sync::Arc<Vec<u8>>,
+    ) -> core::result::Result<(Self, String), &'static str> {
+        use crate::image::command::{INTERPRETER, validate};
+        let files = validate(&volume)?;
+        let mut fs = Self::new();
+        let executable = format!("/usr/bin/{}", files.program.name);
+        let mut attach = |path: &str, span| {
+            fs.install(path, Content::window(volume.clone(), span));
+            fs.modes.insert(path.into(), 0o555);
+        };
+        attach(&executable, files.program.bytes.clone());
+        attach(INTERPRETER, files.linker.bytes.clone());
+        for lib in files.libraries() {
+            attach(&format!("/usr/lib/x86_64-linux-gnu/{}", lib.name), lib.bytes);
+        }
+        Ok((fs, executable))
+    }
+
     /// Ensure a directory and every ancestor exist in this tree.
     pub fn mkdir_all(&mut self, mut dir: &str) {
         while self.dirs.insert(dir.into()) && dir != "/" {

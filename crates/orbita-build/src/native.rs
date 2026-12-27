@@ -34,7 +34,7 @@ fn split(package: &[u8]) -> Result<(&[u8], &[u8]), &'static str> {
     Ok((meta, data))
 }
 
-fn bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+pub(crate) fn bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
@@ -46,6 +46,14 @@ fn bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 /// Check the same image contract that the running kernel enforces.
 pub(crate) fn check(path: &Path) -> io::Result<()> {
     let bytes = bounded(path, MAX_INPUT + 4096)?;
+    if bytes.starts_with(&orbita_linux_abi::image::command::MAGIC) {
+        let d = orbita_linux_abi::image::command::validate(&bytes).map_err(io::Error::other)?;
+        println!(
+            "{}  ORBIMG v5 x86-64  {}  {} libraries  {} bytes",
+            path.display(), d.program.name, d.libraries().len(), bytes.len()
+        );
+        return Ok(());
+    }
     if bytes.starts_with(b"ORBIMG") {
         let plan = orbita_compat::native::image::read(&bytes)
             .map_err(|e| io::Error::other(format!("bad console image ({e:?})")))?;

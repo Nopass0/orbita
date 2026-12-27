@@ -1,0 +1,227 @@
+//! ORBIMG v5 describes a single x86-64 command with a private linker
+//! and libraries. This allocation-free pass checks the complete envelope.
+//! The kernel must still verify the mapping plan of each individual member.
+use super::{Error, word};
+use core::ops::Range;
+
+/// Version 5, architecture 1. Never executable as an SDK package.
+pub const MAGIC: [u8; 8] = *b"ORBIMG\x05\x01";
+/// Magic, total byte length and number of members, little endian.
+pub const HEADER: usize = 16;
+/// Maximum total file size. All member ranges must fit inside the image.
+pub const MAX_BYTES: usize = 512 << 20;
+/// Includes the main program and the application linker.
+pub const MAX_FILES: usize = 514;
+/// The only supported x86-64 glibc interpreter, supplied as an ORBIMG v3.
+pub const LINKER: &str = "ld-linux-x86-64.so.2";
+/// Interpreter name passed to the executable at startup.
+pub const INTERPRETER: &str = "/lib64/ld-linux-x86-64.so.2";
+
+/// A single basename, never a path. Restrict names before any filesystem
+/// lookup, including while resolving dependencies on the build host.
+pub fn valid_name(name: &str) -> bool {
+    (1..=255).contains(&name.len())
+        && !name.starts_with(['.', '-'])
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+}
+
+/// An immutable range relative to the start of the complete command.
+#[derive(Clone, Debug)]
+pub struct Member<'a> {
+    /// Basename, without any directory.
+    pub name: &'a str,
+    /// File contents including their ORBIMG v3 or v4 header.
+    pub bytes: Range<usize>,
+}
+
+/// Validated order, names, inner types and extents. All references are
+/// borrowed from a single buffer. No offset is provided by the caller.
+#[derive(Clone, Debug)]
+pub struct Directory<'a> {
+    /// The one command the user requested.
+    pub program: Member<'a>,
+    /// A v3 program that must not request another interpreter.
+    pub linker: Member<'a>,
+    modules: Cursor<'a>,
+    count: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Cursor<'a> {
+    tail: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Cursor<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], Error> {
+        let (part, rest) = self.tail.split_at_checked(n).ok_or(Error::Length)?;
+        self.tail = rest;
+        self.position += n;
+        Ok(part)
+    }
+
+    fn file(&mut self, magic: &[u8; 8]) -> Result<Member<'a>, Error> {
+        let header = self.take(8)?;
+        let name = core::str::from_utf8(self.take(word(header, 0) as usize)?)
+            .map_err(|_| Error::Format)?;
+        if !valid_name(name) {
+            return Err(Error::Format);
+        }
+        let start = self.position;
+        let bytes = self.take(word(header, 4) as usize)?;
+        if bytes.len() < 64 || !bytes.starts_with(magic) {
+            return Err(Error::Format);
+        }
+        Ok(Member {
+            name,
+            bytes: start..self.position,
+        })
+    }
+}
+
+const PROGRAM: &[u8; 8] = b"ORBIMG\x03\x01";
+const LIBRARY: &[u8; 8] = b"ORBIMG\x04\x01";
+
+impl<'a> Directory<'a> {
+    /// Validate every member, including those a particular invocation might
+    /// never open. Libraries are strictly ordered, with no aliases or paths.
+    pub fn read(data: &'a [u8]) -> Result<Self, Error> {
+        if !(HEADER..=MAX_BYTES).contains(&data.len()) || !data.starts_with(&MAGIC) {
+            return Err(Error::Format);
+        }
+        let count = word(data, 12) as usize;
+        if !(3..=MAX_FILES).contains(&count) || word(data, 8) as usize != data.len() {
+            return Err(Error::Length);
+        }
+        let mut cursor = Cursor {
+            tail: &data[HEADER..],
+            position: HEADER,
+        };
+        let program = cursor.file(PROGRAM)?;
+        let linker = cursor.file(PROGRAM)?;
+        if program.name == LINKER || linker.name != LINKER {
+            return Err(Error::Format);
+        }
+        let modules = cursor.clone();
+        let mut previous = "";
+        for _ in 2..count {
+            let item = cursor.file(LIBRARY)?;
+            if item.name <= previous || item.name == LINKER || !item.name.contains(".so") {
+                return Err(Error::Format);
+            }
+            previous = item.name;
+        }
+        if !cursor.tail.is_empty() {
+            return Err(Error::Length);
+        }
+        Ok(Self {
+            program,
+            linker,
+            modules,
+            count: count - 2,
+        })
+    }
+
+    /// The checked library directory in lexical order.
+    pub fn libraries(&self) -> impl ExactSizeIterator<Item = Member<'a>> {
+        let mut cursor = self.modules.clone();
+        (0..self.count).map(move |_| cursor.file(LIBRARY).expect("checked immutable directory"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::*;
+    use std::{vec, vec::Vec};
+
+    fn sample(names: &[&str]) -> Vec<u8> {
+        let mut v = Vec::from(MAGIC);
+        v.extend_from_slice(&0u32.to_le_bytes());
+        v.extend_from_slice(&(names.len() as u32).to_le_bytes());
+        for (i, s) in names.iter().enumerate() {
+            v.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            v.extend_from_slice(&64u32.to_le_bytes());
+            v.extend_from_slice(s.as_bytes());
+            v.extend_from_slice(if i < 2 { PROGRAM } else { LIBRARY });
+            v.extend_from_slice(&[0; 56]);
+        }
+        let n = v.len() as u32;
+        v[8..12].copy_from_slice(&n.to_le_bytes());
+        v
+    }
+
+    #[test]
+    fn complete_directory_supports_unaligned_program_and_modules() {
+        let v = sample(&["hello", LINKER, "libc.so.6", "libstdc++.so.6"]);
+        let d = Directory::read(&v).unwrap();
+        assert_eq!(d.program.name, "hello");
+        assert_eq!(d.program.bytes, 29..93);
+        assert_eq!(d.linker.name, LINKER);
+        assert_eq!(
+            d.libraries().map(|m| m.name).collect::<Vec<_>>(),
+            vec!["libc.so.6", "libstdc++.so.6"]
+        );
+        for entry in d.libraries() {
+            assert!(v[entry.bytes].starts_with(LIBRARY));
+        }
+    }
+
+    #[test]
+    fn rejects_truncated_member_overflows_inner_types_and_unclaimed_tail() {
+        let v = sample(&["hello", LINKER, "libc.so.6"]);
+        let d = Directory::read(&v).unwrap();
+        for n in 0..v.len() {
+            let mut short = v[..n].to_vec();
+            if n >= HEADER {
+                short[8..12].copy_from_slice(&(n as u32).to_le_bytes());
+            }
+            assert!(Directory::read(&short).is_err());
+        }
+        for index in [
+            6,
+            7,
+            8,
+            12,
+            16,
+            20,
+            d.program.bytes.start,
+            d.program.bytes.end,
+            d.linker.bytes.start,
+            d.libraries().next().unwrap().bytes.start,
+        ] {
+            let mut bad = v.clone();
+            bad[index] ^= 0xff;
+            assert!(Directory::read(&bad).is_err());
+        }
+        let mut tail = v;
+        tail.push(0);
+        let size = tail.len() as u32;
+        tail[8..12].copy_from_slice(&size.to_le_bytes());
+        assert!(Directory::read(&tail).is_err());
+    }
+
+    #[test]
+    fn rejects_ambiguous_names_and_library_shadowing() {
+        for name in [
+            "", "/", "../app", "a\\b", ".tmp", "-x", "hi\0x", "a:b", "a b", "a\nb",
+        ] {
+            assert!(!valid_name(name));
+            assert!(Directory::read(&sample(&[name, LINKER, "libc.so.6"])).is_err());
+        }
+        assert!(!valid_name(&"x".repeat(256)));
+        for names in [
+            &["a", LINKER][..],
+            &["a", "ld.so", "a.so"],
+            &[LINKER, LINKER, "a.so"],
+            &["a", LINKER, LINKER],
+            &["a", LINKER, "a.so", "a.so"],
+            &["a", LINKER, "b.so", "a.so"],
+            &["a", LINKER, "folder/test.so"],
+        ] {
+            assert!(Directory::read(&sample(names)).is_err());
+        }
+    }
+}
