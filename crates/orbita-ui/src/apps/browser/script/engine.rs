@@ -3,7 +3,7 @@
 use super::super::worker::Work;
 #[cfg(feature = "quickjs")]
 use super::super::worker::Execution;
-use super::{Change, Fault};
+use super::{CallStep, Change, Fault};
 use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, string::String};
 use core::sync::atomic::{AtomicUsize, Ordering};
 use orbita_js::{Mode, SEED_BYTES};
@@ -212,6 +212,18 @@ pub(super) enum State {
 }
 
 impl Engine {
+    pub(super) fn can_step_call(&self, action: CallStep) -> bool {
+        match &self.realm {
+            #[cfg(feature = "quickjs")]
+            Runtime::Wasm(_) => false,
+            Runtime::V8(remote) => remote.can_step_call(action),
+        }
+    }
+
+    pub(super) fn step_call(&mut self, action: CallStep) -> bool {
+        Self::remote(&mut self.realm).is_some_and(|remote| remote.step_call(action))
+    }
+
     pub(super) fn trace(&self) -> Option<&orbita_js::Trace> {
         match &self.realm {
             #[cfg(feature = "quickjs")]

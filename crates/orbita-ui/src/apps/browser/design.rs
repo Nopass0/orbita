@@ -9,7 +9,7 @@ pub(crate) struct Design {
     pub(super) phone: Order<8>,
     pub(super) menu: Order<18>,
     pub(super) inspector: Order<7>,
-    pub(super) debug: Order<7>,
+    pub(super) debug: Order<9>,
     pub(super) code_line: f32,
     pub(super) code_gutter: f32,
     pub(super) log: Order<4>,
@@ -379,7 +379,7 @@ mod tests {
                 .iter()
                 .eq([0, 1, 2, 3, 5, 6, 4])
         );
-        assert!(old.debug.iter().eq(0..7));
+        assert!(old.debug.iter().eq(0..9));
         assert_eq!(old.inspect_position, 0);
         assert!(old.log.iter().eq(0..4));
         assert_eq!(old.overview_preview, 1);
@@ -467,6 +467,12 @@ mod tests {
         let order =
             nav("<button data-action=\"run\"></button><button data-action=\"mark\"></button>");
         assert!(Design::parse(&order, CSS).unwrap().debug.iter().eq([3, 5]));
+        let old = HTML.replace("<button data-action=\"into\"></button>", "")
+            .replace("<button data-action=\"out\"></button>", "");
+        assert!(Design::parse(&old, CSS).unwrap().debug.iter().eq(0..7));
+        assert!(Design::parse(HTML, CSS).unwrap().debug.iter().eq(0..9));
+        let order = nav("<button data-action=\"out\"></button><button data-action=\"run\"></button><button data-action=\"into\"></button>");
+        assert!(Design::parse(&order, CSS).unwrap().debug.iter().eq([8, 3, 7]));
         for invalid in ["play", "execute", "launch", "copy"] {
             assert!(
                 Design::parse(

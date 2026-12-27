@@ -113,6 +113,12 @@ impl BrowserApp {
             })
     }
 
+    /// Reserve debugger chords only while a capable document is stopped.
+    pub(crate) fn stepping_calls(&self) -> bool {
+        self.tabs.get(self.active)
+            .is_some_and(|tab| tab.session.can_step_call(super::script::CallStep::Into))
+    }
+
     pub(crate) fn multiple_tabs(&self) -> bool {
         self.tabs.len() > 1
     }

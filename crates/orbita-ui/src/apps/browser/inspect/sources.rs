@@ -4,7 +4,7 @@ mod lines;
 mod trace;
 use super::*;
 use crate::apps::{
-    browser::{MAX_DOCUMENT, Media},
+    browser::{MAX_DOCUMENT, Media, script::CallStep},
     editor::syntax::Syntax,
 };
 use alloc::sync::Arc;
@@ -18,6 +18,8 @@ const RUN: usize = 3;
 const STEP: usize = 4;
 const MARK: usize = 5;
 const COPY: usize = 6;
+const INTO: usize = 7;
+const OUT: usize = 8;
 
 #[derive(Default)]
 pub(super) struct Sources {
@@ -162,6 +164,12 @@ impl Sources {
                 tab.session.resume_debugger(step);
                 self.stopped = None;
             }
+            INTO | OUT => {
+                let step = if what == INTO { CallStep::Into } else { CallStep::Out };
+                if tab.session.step_call(step) {
+                    self.stopped = None;
+                }
+            }
             MARK => {
                 if let Some(point) = self.program()
                     && let Some(rec) = &tab.session.recording
@@ -210,10 +218,13 @@ impl Sources {
         let marked = self.marked(tab);
         let ink = if !running { t.accent_text } else { t.ink_muted };
         let available = toolbar.inset_xy(5., 1.);
-        let items = d.debug.iter().len();
+        let depth = tab.session.can_step_call(CallStep::Into);
+        let caller = depth && tab.session.can_step_call(CallStep::Out);
+        let visible = |a: &usize| depth || !matches!(*a, INTO | OUT);
+        let items = d.debug.iter().filter(visible).count();
         let unit = (available.w / items.max(1) as f32).min(39.);
         let mut command = None;
-        for (pos, a) in d.debug.iter().enumerate() {
+        for (pos, a) in d.debug.iter().filter(visible).enumerate() {
             let (symbol, tip, enabled) = match a {
                 PREVIOUS => (
                     Icon::IChevL,
@@ -247,6 +258,16 @@ impl Sources {
                     Icon::IStepNext,
                     l.text("Следующая инструкция  Ctrl+F10", "Next statement  Ctrl+F10"),
                     !running,
+                ),
+                INTO => (
+                    Icon::IChevD,
+                    l.text("Войти в функцию  Ctrl+F11", "Step into  Ctrl+F11"),
+                    depth,
+                ),
+                OUT => (
+                    Icon::IChevU,
+                    l.text("Выйти из функции  Ctrl+Shift+F11", "Step out  Ctrl+Shift+F11"),
+                    caller,
                 ),
                 MARK => (
                     Icon::IFlag,
@@ -334,6 +355,10 @@ impl Sources {
                 Some(RUN)
             } else if input.pressed(Key::F(10)) && !running {
                 Some(STEP)
+            } else if caller && input.pressed_with(Key::F(11), |m| m.ctrl && m.shift && !m.alt && !m.logo) {
+                Some(OUT)
+            } else if depth && input.pressed_with(Key::F(11), |m| m.ctrl && !m.shift && !m.alt && !m.logo) {
+                Some(INTO)
             } else if input.pressed(Key::F(9)) {
                 Some(MARK)
             } else if input.ctrl('c') {

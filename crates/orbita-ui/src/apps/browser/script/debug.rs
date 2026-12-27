@@ -4,6 +4,12 @@ use super::{Engine, Session};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use orbita_js::{Debugger, Point};
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::apps::browser) enum CallStep {
+    Into,
+    Out,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(in crate::apps::browser) struct Program {
     pub url: String,
@@ -88,6 +94,22 @@ impl Session {
     pub fn paused_at(&self) -> Option<Point> {
         self.paused.as_ref().map(|(_, point, _)| *point)
     }
+    pub(in crate::apps::browser) fn can_step_call(&self, action: CallStep) -> bool {
+        self.recording.is_some()
+            && self.paused.as_ref().is_some_and(|(realm, _, _)| realm.can_step_call(action))
+    }
+
+    pub(in crate::apps::browser) fn step_call(&mut self, action: CallStep) -> bool {
+        if self.recording.is_some()
+            && let Some((realm, _, _)) = self.paused.as_mut()
+            && realm.step_call(action)
+        {
+            self.resume_debugger(false);
+            return true;
+        }
+        false
+    }
+
     pub fn resume_debugger(&mut self, step: bool) {
         if step && let Some(rec) = &self.recording {
             rec.controls.pause_next();

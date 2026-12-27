@@ -1,7 +1,7 @@
 //! Bounded transport for a single inspected document. Author data never
 //! becomes a protocol command. A packet can only identify a source that
 //! was already sent to this worker and can never supply an executable.
-use super::{ANSWER, Fault, PAUSE, header};
+use super::{ANSWER, CallStep, Fault, PAUSE, header};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::str;
 use orbita_js::{BUNDLE_BYTES, CallSite, Debugger, Local, Point, Trace};
@@ -10,6 +10,7 @@ pub(super) struct Inspector {
     controls: Arc<Debugger>,
     lines: Vec<u32>,
     paused: Option<Box<Trace>>,
+    call_step: Option<CallStep>,
 }
 
 impl Inspector {
@@ -18,6 +19,7 @@ impl Inspector {
             controls,
             lines: Vec::new(),
             paused: None,
+            call_step: None,
         }
     }
 
@@ -99,12 +101,37 @@ impl Inspector {
         Ok(Point { source, line })
     }
 
+    pub(super) fn can_step_call(&self, action: CallStep) -> bool {
+        self.call_step.is_none()
+            && self.controls.attached()
+            && self.trace().is_some_and(|trace| {
+                action == CallStep::Into || trace.frames.len() > 1
+            })
+    }
+
+    pub(super) fn step_call(&mut self, action: CallStep) -> bool {
+        if !self.can_step_call(action) {
+            return false;
+        }
+        self.call_step = Some(action);
+        true
+    }
+
     pub(super) fn resume(&mut self, sequence: u32) -> Option<Vec<u8>> {
         self.paused.take()?;
         let mut reply = Vec::new();
         header(&mut reply, sequence, ANSWER | PAUSE);
         reply.push(1);
-        reply.extend_from_slice(&self.options());
+        let mut options = self.options();
+        // This consumes only a command for the current stop. Detach always
+        // wins, including a tab being closed before the next worker slice.
+        if let Some(action) = self.call_step.take() && options[0] != 0 {
+            options[0] = match action {
+                CallStep::Into => 5,
+                CallStep::Out => 9,
+            };
+        }
+        reply.extend_from_slice(&options);
         Some(reply)
     }
 }
@@ -154,6 +181,30 @@ mod tests {
         let mut debugger = Inspector::new(Arc::new(Debugger::default()));
         debugger.register(1, "sum();\r\nend();").unwrap();
         debugger
+    }
+
+    #[test]
+    fn only_a_current_pause_accepts_one_depth_action_and_detach_wins() {
+        let mut d = example();
+        assert!(!d.step_call(CallStep::Into));
+        d.pause(PAUSED).unwrap();
+        assert!(!d.step_call(CallStep::Out));
+        assert!(d.step_call(CallStep::Into));
+        assert!(!d.step_call(CallStep::Into));
+        assert_eq!(&d.resume(3).unwrap()[10..], &[5, 0]);
+        assert!(d.resume(3).is_none());
+        let nested = b"\x01\0\x02\x02\0\0\0\x03sum\x01\0\0\0\x04main\0";
+        let point = d.pause(nested).unwrap();
+        assert!(d.step_call(CallStep::Out));
+        assert!(!d.step_call(CallStep::Into));
+        d.controls.set(point, true);
+        assert_eq!(&d.resume(4).unwrap()[10..], &[9, 1, 1, 0, 2, 0, 0, 0]);
+        d.pause(nested).unwrap();
+        assert_eq!(&d.resume(5).unwrap()[10..12], &[1, 1]);
+        d.pause(nested).unwrap();
+        assert!(d.step_call(CallStep::Into));
+        d.controls.detach();
+        assert_eq!(&d.resume(6).unwrap()[10..], &[0, 0]);
     }
 
     #[test]

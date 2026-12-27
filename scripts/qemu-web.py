@@ -514,8 +514,16 @@ def check_sources(key, server, command, capture, serial, base):
     gui["wait_for_gui_cycles"](serial, 4)
     require_area(capture("debug-entry"), (35, 80, 114), 4500)
     if getattr(server, "stack", False):
-        press("f8")
-        paused(2)
+        stepping = getattr(server, "stack_steps", False)
+        if stepping:
+            press("ctrl", "f11")
+            paused(2)
+            require_area(capture("debug-outer"), (35, 80, 114), 4500)
+            press("ctrl", "f11")
+            paused(3)
+        else:
+            press("f8")
+            paused(2)
         closed = capture("debug-call")
         press("f7")
         opened = capture("debug-stack")
@@ -525,6 +533,17 @@ def check_sources(key, server, command, capture, serial, base):
         if server.seen.count("/reading/6") != 1:
             raise RuntimeError("a debugger snapshot resumed JavaScript")
         press("esc")
+        if stepping:
+            press("ctrl", "shift", "f11")
+            paused(4)
+            press("f7")
+            back = capture("debug-step-out")
+            require_area(back, (35, 80, 114), 4500)
+            if sum(a != b for a, b in zip(back[2][::9], opened[2][::9])) < 1000:
+                raise RuntimeError("step out did not update the stack and locals")
+            if server.seen.count("/reading/6") != 1:
+                raise RuntimeError("step out continued beyond the caller")
+            press("esc")
         press("f8")
         wait_for(server, "/reading/6", serial, timeout=160, count=2)
         gui["wait_for_gui_cycles"](serial, 3)
@@ -932,7 +951,12 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
         check_sources(key, server, command, capture, serial, base)
         if server.inspect_v8:
             from web_v8 import inspector_evidence
-            inspector_evidence(serial.read_text(errors="replace"), 2 if server.stack else 4)
+            if server.stack_steps:
+                from web_v8 import depth_evidence
+                depth_evidence(serial.read_text(errors="replace"))
+                print("BROWSER_V8_STEP_PASS enter update, enter twice, return to update, resume")
+            else:
+                inspector_evidence(serial.read_text(errors="replace"), 2 if server.stack else 4)
             print("BROWSER_V8_INSPECTOR_PASS two native documents, ordered pauses and resumes")
         return
     if getattr(server, "toolbar", False):
@@ -1157,6 +1181,8 @@ def main():
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
+    parser.add_argument("--stack-steps", action="store_true",
+                        help="with --v8-inspector --stack, enter nested calls and step out")
     parser.add_argument("--v8-inspector", action="store_true",
                         help="require the direct V8 inspector with --sources or --stack")
     parser.add_argument("--v8-direct", action="store_true",
@@ -1175,6 +1201,8 @@ def main():
     args = parser.parse_args()
     if not args.verifier.is_file():
         parser.error("build gui_workflow_disk or provide --verifier")
+    if args.stack_steps and not (args.v8_inspector and args.stack):
+        parser.error("--stack-steps requires --v8-inspector --stack")
     if args.v8_inspector and not (args.sources or args.stack):
         parser.error("--v8-inspector requires --sources or --stack")
     if args.v8_tabs:
@@ -1221,11 +1249,13 @@ def main():
             }
         server.inspect_v8 = args.v8_inspector
         server.stack = args.stack
+        server.stack_steps = args.stack_steps
         server.debugger = args.sources or args.stack
         if server.debugger:
+            fixture = "stack-steps.js" if args.stack_steps else "stack.js" if args.stack else "gauge.js"
             server.sources = {
                 "/gauge": ("text/html", (TEST_SITE / "debugger.html").read_bytes()),
-                "/gauge.js": ("text/javascript", (TEST_SITE / ("stack.js" if args.stack else "gauge.js")).read_bytes()),
+                "/gauge.js": ("text/javascript", (TEST_SITE / fixture).read_bytes()),
                 "/reading/6": ("text/plain", b"received"),
             }
         server.v8 = args.v8 is not None

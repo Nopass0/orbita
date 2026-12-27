@@ -4,7 +4,7 @@ mod captions;
 mod console;
 pub(super) use console::COMMAND;
 mod debug;
-pub(super) use debug::Recording;
+pub(super) use debug::{CallStep, Recording};
 mod dynamic;
 mod engine;
 mod imports;

@@ -1747,6 +1747,9 @@ impl Desktop {
                     && !self.windows.iter().any(|w| self.focused==Some(w.id) && matches!(w.app,App::Terminal(_))) => {
                     self.open(AppKind::Files, None);
                 }
+                Key::F(11) if k.mods.ctrl && !k.mods.logo && !k.mods.alt
+                    && self.windows.iter().any(|w| self.focused == Some(w.id)
+                        && matches!(&w.app, App::Browser(b) if b.stepping_calls())) => return true,
                 Key::F(11) => {
                     if let Some(i)=self.focused_index(){
                         let w=&self.windows[i];

@@ -17,6 +17,9 @@ FAILED = "desktop: v8 worker stopped"
 INSPECTOR = "desktop: v8 local inspector available"
 PAUSE = "desktop: v8 inspector pause requested"
 CONTINUE = "desktop: v8 inspector continued"
+STEPPING = "desktop: v8 stack stepping available"
+INTO = "desktop: v8 inspector step into"
+OUT = "desktop: v8 inspector step out"
 PAGE = b"""<!doctype html><html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Orbita / V8</title></head>
@@ -235,6 +238,17 @@ def inspector_evidence(log, stops):
     events = [line.strip() for line in log.splitlines() if line.strip() in (PAUSE, CONTINUE)]
     if PAUSE in log[:second] or events != [PAUSE, CONTINUE] * stops:
         raise RuntimeError(f"unexpected V8 pause/resume sequence {events!r}")
+
+
+def depth_evidence(log):
+    """Match commands to their own pauses. Never log page data."""
+    inspector_evidence(log, 4)
+    events = [line.strip() for line in log.splitlines()
+              if line.strip() in (STEPPING, PAUSE, CONTINUE, INTO, OUT)]
+    expected = [STEPPING, PAUSE, INTO, CONTINUE, PAUSE, INTO, CONTINUE,
+                PAUSE, OUT, CONTINUE, PAUSE, CONTINUE]
+    if events != expected:
+        raise RuntimeError(f"unexpected V8 stack stepping order {events!r}")
 
 
 def wait_for_inspector(serial, count, timeout=100):

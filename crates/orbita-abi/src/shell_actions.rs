@@ -383,7 +383,9 @@ pub const BROWSER_INSPECT: [&str; 7] = [
 ];
 
 /// Debugger controls are private to a local, opt-in inspection session.
-pub const BROWSER_DEBUG: [&str; 7] = ["previous", "next", "restart", "run", "step", "mark", "copy"];
+pub const BROWSER_DEBUG: [&str; 9] = [
+    "previous", "next", "restart", "run", "step", "mark", "copy", "into", "out",
+];
 
 /// Local journal actions, always scoped to the active inspector and tab.
 pub const BROWSER_LOG: [&str; 4] = ["filter", "copy", "save", "clear"];
@@ -705,6 +707,8 @@ mod tests {
         assert!(allows("browser-inspect","network"));
         assert!(allows("browser-inspect","sources"));
         assert!(allows("browser-debug","step"));
+        assert!(allows("browser-debug","into"));
+        assert!(allows("browser-debug","out"));
         assert!(!allows("browser-debug","execute"));
         assert!(allows("browser-log","save"));
         assert!(!allows("browser-log","execute"));

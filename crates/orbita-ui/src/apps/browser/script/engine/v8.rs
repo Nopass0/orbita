@@ -4,7 +4,7 @@
 mod inspect;
 mod modules;
 
-use super::{Batch, Change, Engine, Fault, Mode, State};
+use super::{Batch, CallStep, Change, Engine, Fault, Mode, State};
 use crate::apps::browser::{css, resources::canvas, worker::Work};
 use crate::system::{SystemPort, V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
@@ -218,6 +218,16 @@ impl Remote {
     }
     pub(super) fn deliver(&mut self, url: String, text: String) -> Result<(), Fault> {
         self.modules.deliver(url, text)
+    }
+
+    pub(super) fn can_step_call(&self, action: CallStep) -> bool {
+        self.port.stack_stepping()
+            && self.inspector.as_ref().is_some_and(|d| d.can_step_call(action))
+    }
+
+    pub(super) fn step_call(&mut self, action: CallStep) -> bool {
+        self.port.stack_stepping()
+            && self.inspector.as_mut().is_some_and(|d| d.step_call(action))
     }
 
     pub(super) fn trace(&self) -> Option<&orbita_js::Trace> {

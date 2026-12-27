@@ -26,6 +26,19 @@ class V8Tab(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 inspector_evidence(malformed, 2)
 
+    def test_depth_actions_must_be_delivered_during_their_matching_stop(self):
+        from web_v8 import INSPECTOR, STEPPING, PAUSE, CONTINUE, INTO, OUT, depth_evidence
+        boot = "UEFI entry reached\n" + PINNED + " (direct ORBIMG)\n" + INSPECTOR + "\n"
+        doc = STARTED + "\ndesktop: v8 direct image entered\n" + COMMITTED + " (direct ORBIMG)\n"
+        events = [PAUSE, INTO, CONTINUE, PAUSE, INTO, CONTINUE, PAUSE, OUT, CONTINUE, PAUSE, CONTINUE]
+        log = boot + STEPPING + "\n" + doc * 2 + "\n".join(events) + "\n"
+        depth_evidence(log)
+        for malformed in (log.replace(STEPPING, ""), log.replace(OUT, ""), log + OUT,
+                          log.replace(INTO, OUT, 1), log.replace(OUT, INTO),
+                          log.replace(PAUSE + "\n" + INTO, INTO + "\n" + PAUSE, 1)):
+            with self.assertRaises(RuntimeError):
+                depth_evidence(malformed)
+
     def test_module_graph_evidence_needs_the_capability_and_exactly_one_load_per_url(self):
         page, entry, files = graph(b'/* Orbita  /  V8 */')
         self.assertIn(b'type="importmap"', page)
