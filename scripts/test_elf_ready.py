@@ -96,6 +96,22 @@ class Prepared(unittest.TestCase):
         self.assertEqual((pair["first_pid"], pair["second_pid"]), (8, 9))
         self.assertEqual((pair["mount_saved_ms"], pair["first_frame_saved_ms"]), (182, 230))
         self.assertEqual(module["native_measurements"](cold, True, True)["verification"]["offloaded"], 839)
+        idle = "linux: Telegram idle claimed=640 mode=parallel\n"
+        ready = "linux: Telegram idle blocks=62 mode=single\n"
+        def read(prefix):
+            return module["native_measurements"](cold.replace(totals, prefix), True, True)
+        self.assertEqual(read(idle + totals)["idle"], {"mode": "parallel", "claimed": 640})
+        self.assertEqual(read(ready)["idle"], {"mode": "single", "blocks": 62})
+        self.assertNotIn("idle", read(totals))
+        for bad in (idle, idle + idle + totals, idle + ready + totals,
+                    idle.replace("640", "840") + totals, idle.replace("claimed", "blocks") + totals,
+                    ready.replace("62", "0"), ready.replace("single", "other")):
+            with self.assertRaises(ValueError):
+                read(bad)
+        with self.assertRaises(ValueError):
+            measure(cold, log + ready)
+        with self.assertRaises(ValueError):
+            measure(cold + ready, log)
         for bad in (cold.replace("UEFI entry reached", ""), cold.replace("100%", "75%"),
                     cold + totals, cold.replace("main=515", "main=516"),
                     cold.replace("workers=3", "workers=0"), cold.replace("workers=3", "workers=x")):
@@ -108,6 +124,22 @@ class Prepared(unittest.TestCase):
                     log.replace("exit=0", "exit=1"), log.replace("network=offline", "network=tcp")):
             with self.assertRaises(ValueError):
                 measure(cold, bad)
+
+    def test_scheduler_stops_are_bounded_ordered_and_distinct_from_local_replies(self):
+        parse = runpy.run_path(str(ROOT / "elf_telegram.py"))["scheduled"]
+        prefix = "linux: Telegram scheduled first local=5 top="
+        top = [(202, 7), (0, 3), (9, 3)] + [(0, 0)] * 5
+        row = prefix + repr(top)
+        result = parse(row, "first", 18)
+        self.assertEqual((result["local"], result["stops"]), (5, 13))
+        self.assertEqual(result["top"][1], {"number": 0, "count": 3})
+        self.assertIsNone(parse(row, "stop", 18))
+        for bad in (row + "\\n" + row, row[:-1], row.replace("local=5", "local=6"),
+                    row.replace("202", "512"), row.replace("(9, 3)", "(0, 3)"),
+                    row.replace("(9, 3)", "(9, 4)"), row.replace("(0, 0)", "(4, 0)"),
+                    prefix + repr(top[1:]), prefix + repr([top[0], top[2], top[1], *top[3:]])):
+            with self.assertRaises(ValueError):
+                parse(bad, "first", 18)
 
     def test_native_measurements_require_the_kernel_window_and_matching_exit(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))

@@ -5,7 +5,9 @@ use crate::store::Store;
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 
+mod prefix;
 mod verification;
+pub use prefix::IdlePrefix;
 pub use verification::Verification;
 
 const BLOCK: usize = 256 << 10;
@@ -139,11 +141,15 @@ impl Telegram {
         Ok(self.complete())
     }
 
-    fn check_at(&self, at: usize) -> Result<usize, &'static str> {
+    fn matches_block(&self, at: usize, digest: &[u8]) -> bool {
         let slot = HEADER + 32 * (at / BLOCK);
+        digest == &self.volume[slot..slot + 32]
+    }
+
+    fn check_at(&self, at: usize) -> Result<usize, &'static str> {
         let start = self.first + at;
         let end = (start + BLOCK).min(self.volume.len());
-        if Sha256::digest(&self.volume[start..end])[..] != self.volume[slot..slot + 32] {
+        if !self.matches_block(at, &Sha256::digest(&self.volume[start..end])) {
             return Err("profile data verification failed");
         }
         Ok(end - start)

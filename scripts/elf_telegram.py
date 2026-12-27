@@ -391,6 +391,28 @@ def native_checks(tcp=False):
     return NATIVE_CHECKS
 
 
+def scheduled(log, phase, calls):
+    """Read the fixed-size scheduler histogram without storing syscall arguments."""
+    prefix = f"linux: Telegram scheduled {phase} "
+    rows = [line[len(prefix):] for line in log.splitlines() if line.startswith(prefix)]
+    if not rows:
+        return None  # Older firmware did not collect a ranking.
+    match = re.fullmatch(r"local=([0-9]{1,20}) top=(.{1,256})", rows[0])
+    if len(rows) != 1 or not match:
+        raise ValueError(f"invalid scheduler record for {phase}")
+    local = int(match[1])
+    raw = [(int(nr), int(count)) for nr, count in
+           re.findall(r"\(([0-9]{1,3}), ([0-9]{1,20})\)", match[2])]
+    top = [(nr, count) for nr, count in raw if count]
+    expected = sorted(top, key=lambda pair: (-pair[1], pair[0]))
+    if (len(raw) != 8 or repr(expected + [(0, 0)] * (8 - len(top))) != match[2]
+            or len(dict(top)) != len(top) or any(nr > 511 for nr, _ in top)
+            or local + sum(count for _, count in top) > calls):
+        raise ValueError(f"inconsistent scheduler totals for {phase}")
+    return dict(local=local, stops=calls-local,
+                top=[dict(number=nr, count=count) for nr, count in top])
+
+
 def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
     """Check the origin of the window independently of its pixels."""
     if tcp and (launcher or not closed):
@@ -401,7 +423,7 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         raise ValueError("unexpected network grant on an offline launch")
     if repeat and (not closed or not launcher or any(s in log for s in (
             "UEFI entry reached", NATIVE_CHECKS[0], "linux: Telegram verified ",
-            "linux: Telegram verification blocks="))):
+            "linux: Telegram verification blocks=", "linux: Telegram idle "))):
         raise ValueError("a warm launch must reuse the already verified boot volume")
     checks = native_checks(tcp)[1:] if repeat else native_checks(tcp)
     if any(key not in log for key in checks) or any(
@@ -428,6 +450,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if (row["enosys"] or row["protocol_errors"] or not row["calls"]
                 or not row["clients"] or row["elapsed_ms"] < int(loaded[2])):
             raise ValueError(f"incomplete Telegram {phase} snapshot: {row}")
+        if (counts := scheduled(log, phase, row["calls"])) is not None:
+            row["scheduled"] = counts
         return records[0].start(), row
 
     when, first = snapshot("first")
@@ -444,6 +468,22 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if not blocks or not workers or not main or main + other != blocks:
             raise ValueError("inconsistent parallel verification totals")
         result["verification"] = dict(blocks=blocks, main=main, offloaded=other, workers=workers)
+    if "linux: Telegram idle " in log:
+        rows = [line for line in log.splitlines() if line.startswith("linux: Telegram idle ")]
+        idle = re.fullmatch(r"linux: Telegram idle (blocks|claimed)=([0-9]{1,10}) mode=(single|parallel)",
+                            rows[0]) if len(rows) == 1 else None
+        if not idle or log.index(rows[0]) >= loaded.start():
+            raise ValueError("invalid or repeated idle verification record")
+        field, value, mode = idle.groups()
+        proof = result.get("verification")
+        if mode == "parallel":
+            if field != "claimed" or not proof or int(value) > proof["offloaded"]:
+                raise ValueError("unaccounted idle worker claims")
+        elif field != "blocks" or not int(value):
+            raise ValueError("invalid verified prefix")
+        # A claim never proves completion. Only a serial prefix may be
+        # converted to bytes known to have already passed verification.
+        result["idle"] = {"mode": mode, field: int(value)}
     if closed:
         stop, final = snapshot("stop")
         jobs = re.findall(r"^desktop job telegram exit=(-?\d+) ", log, re.M)
@@ -458,6 +498,10 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
             if keys != ["1"] or final["releases"] < 5:
                 raise ValueError("expected one delivered Escape and a second Settings visit")
             final["keys"] = 1
+        if ("scheduled" in first) != ("scheduled" in final) or (
+                "scheduled" in first and any(final["scheduled"][key] < first["scheduled"][key]
+                                           for key in ("local", "stops"))):
+            raise ValueError("inconsistent scheduler snapshots")
         result["stop"] = final
     if tcp:
         for phase in ("first", "stop"):

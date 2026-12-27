@@ -8,6 +8,9 @@ pub(super) struct Counters {
     pub(super) calls: u64,
     #[cfg(not(feature = "tools"))]
     pub(super) local: u64,
+    // Created only when explicitly requested by a test-kit window.
+    #[cfg(not(feature = "tools"))]
+    scheduled: Option<alloc::boxed::Box<[u64; 512]>>,
     pub(super) timers: u64,
     pub(super) deferred: u64,
     pub(super) unsupported: u64,
@@ -40,8 +43,36 @@ impl Counters {
         }
     }
 
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn count_scheduled(&mut self) {
+        self.scheduled
+            .get_or_insert_with(|| alloc::boxed::Box::new([0; 512]));
+    }
+
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn busiest(&self) -> [(u16, u64); 8] {
+        let mut top = [(0, 0); 8];
+        if let Some(totals) = &self.scheduled {
+            for (nr, &count) in totals.iter().enumerate() {
+                if count <= top[7].1 {
+                    continue;
+                }
+                let index = top.partition_point(|entry| entry.1 >= count);
+                top.copy_within(index..7, index + 1);
+                top[index] = (nr as u16, count);
+            }
+        }
+        top
+    }
+
     pub(super) fn trap(&mut self, n: u64) {
         self.calls += 1;
+        #[cfg(not(feature = "tools"))]
+        if n <= 511
+            && let Some(totals) = &mut self.scheduled
+        {
+            totals[n as usize] += 1;
+        }
         let category = match n {
             0..=8
             | 16..=23
@@ -184,4 +215,40 @@ fn aggregate_missing_calls_without_leaking_arguments_or_growing_the_table() {
     assert_eq!(metrics.missing[0], (0, 2));
     assert_eq!(metrics.missing[15], (15, 2));
     assert_eq!(metrics.missing.iter().map(|p| p.1).sum::<u64>(), 18);
+}
+
+#[cfg(all(test, not(feature = "tools")))]
+mod scheduled_tests {
+    use super::Counters;
+
+    #[test]
+    fn only_enabled_numbered_stops_enter_the_bounded_ranking() {
+        let mut c = Counters::default();
+        c.trap(0);
+        assert!(c.scheduled.is_none());
+        assert_eq!(c.busiest(), [(0, 0); 8]);
+        c.count_scheduled();
+        for n in (0..10).rev() {
+            c.trap(n);
+        }
+        assert_eq!(c.busiest(), core::array::from_fn(|i| (i as u16, 1)));
+        c.count_scheduled();
+        for n in [511, 0, 511, 9, 511, 512, u64::MAX] {
+            c.trap(n);
+        }
+        assert_eq!(
+            c.busiest(),
+            [
+                (511, 3),
+                (0, 2),
+                (9, 2),
+                (1, 1),
+                (2, 1),
+                (3, 1),
+                (4, 1),
+                (5, 1)
+            ]
+        );
+        assert_eq!(c.calls, 18);
+    }
 }

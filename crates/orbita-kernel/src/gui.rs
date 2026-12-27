@@ -2277,6 +2277,9 @@ pub(crate) fn run(
                     standby.poll(&desktop, dev, renderer, now());
                 }
                 crate::abi::warm_launch();
+                if !animating && !backlogged {
+                    crate::abi::linux_window::warm_profile();
+                }
             }
             if crate::vm::active() {
                 crate::vm::output(orbita_proto::vm::IDLE, 1);

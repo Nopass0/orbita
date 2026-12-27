@@ -62,6 +62,11 @@ pub(crate) fn install(heap_bytes: usize) -> bool {
     desktop::install(notices, sound, heap_bytes)
 }
 
+/// Spend at most one quiet poll on the optional pinned boot package.
+pub(crate) fn warm_profile() {
+    check::idle();
+}
+
 /// Pin the immutable FAT version. Network downloads or changes to the RAM
 /// filesystem can never create a new entry in this registry.
 pub(crate) fn pin(fs: &MemoryVolume) {
@@ -73,6 +78,7 @@ pub(crate) fn pin(fs: &MemoryVolume) {
         return;
     };
     *ART.lock() = source.launcher_icon().and_then(WindowIcon::parse);
+    check::prime(&source);
     *DELIVERY.lock() = Some(source);
     log_line("linux: Telegram desktop table pinned");
 }
@@ -258,8 +264,8 @@ pub(super) struct Session {
 unsafe impl Send for Session {}
 
 impl Session {
-    fn new(source: Source, tcp: bool) -> Self {
-        let check = match &source {
+    fn new(mut source: Source, tcp: bool) -> Self {
+        let check = match &mut source {
             Source::Telegram(profile) => check::Check::start(profile),
             Source::Window(..) => None,
         };
@@ -359,6 +365,13 @@ impl Session {
             }
         }
         if cfg!(feature = "test-kit") && matches!(phase, "first" | "stop") {
+            if self.telegram() {
+                log_line_fmt(format_args!(
+                    "linux: Telegram scheduled {phase} local={} top={:?}",
+                    stats.local,
+                    app.scheduled_calls(),
+                ));
+            }
             for (nr, count) in stats.missing {
                 if count != 0 {
                     log_line_fmt(format_args!(
@@ -485,12 +498,15 @@ impl Session {
                 self.elapsed()
             ));
             let argv = [COMMAND.into()];
-            let app = if self.tcp {
+            let mut app = if self.tcp {
                 let connect = orbita_linux_abi::kernel::tcp::stack::connect::<network::Network>;
                 Desktop::open_with_tcp(fs, &argv, true, connect)?
             } else {
                 Desktop::open(fs, &argv, true)?
             };
+            if cfg!(feature = "test-kit") {
+                app.count_scheduled_calls();
+            }
             self.app = Some(Box::new(app));
             log_line_fmt(format_args!(
                 "linux: Telegram mapped private root sdk=0 network={} elapsed_ms={}",

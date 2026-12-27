@@ -324,7 +324,28 @@ impl<'a> Desktop<'a> {
     /// Last printable lines from stderr of a generic window. For display
     /// in this desktop session only, never on a serial or system-wide log.
     pub fn diagnostic(&self) -> Vec<String> {
-        self.machine.capture.as_ref().map(|c| c.diagnostic()).unwrap_or_default()
+        self.machine
+            .capture
+            .as_ref()
+            .map(|c| c.diagnostic())
+            .unwrap_or_default()
+    }
+
+    /// Enable aggregate syscall-number counts on scheduler stops. No
+    /// timestamps, arguments, memory addresses or input values are recorded.
+    pub fn count_scheduled_calls(&mut self) {
+        if let Some(m) = &mut self.machine.metrics {
+            m.count_scheduled();
+        }
+    }
+
+    /// The eight most frequent numbered stops. Ties use ascending syscall
+    /// number. Zero counts are unused slots. Local replies do not stop.
+    pub fn scheduled_calls(&self) -> [(u16, u64); 8] {
+        self.machine
+            .metrics
+            .as_ref()
+            .map_or([(0, 0); 8], |m| m.busiest())
     }
 
     /// Snapshot of call and protocol totals for the kernel test log.
@@ -375,8 +396,17 @@ mod tests {
         assert!(root.dirs.contains(dir));
         assert!(root.dirs.contains("/usr/share/X11"));
         assert!(!other.dirs.contains(dir));
-        assert!(!root.files.keys().chain(root.links.keys()).any(|p| p.starts_with(dir)));
-        assert!(env.iter().any(|e| e == "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu"));
+        assert!(
+            !root
+                .files
+                .keys()
+                .chain(root.links.keys())
+                .any(|p| p.starts_with(dir))
+        );
+        assert!(
+            env.iter()
+                .any(|e| e == "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu")
+        );
     }
 
     #[test]
