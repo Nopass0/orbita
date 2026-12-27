@@ -522,15 +522,17 @@ fn desktop_frames_keep_their_texture_owner_and_first_pixel_dimensions() {
             d.open_native_view(name, client.interactive_frame());
             d.windows[index].app = crate::apps::App::Native(client);
             let mut last = None;
-            for step in 0..2 {
-                let pixels = alloc::vec![step; width * height * 3];
+            for step in 0u8..3 {
+                let mut pixels = alloc::vec![step.min(1); width * height * 3];
+                if step == 2 { pixels[width * 9 + 12] = 21; }
                 let image = Arc::new(BitmapWallpaper::from_rgb24(width as u64, height as u64, &pixels).unwrap());
                 let crate::apps::App::Native(view) = &mut d.windows[index].app else { unreachable!() };
                 assert!(view.present_frame(image.clone()));
-                let time = 2. + index as f64 + f64::from(step) / 2.;
+                let time = 2. + index as f64 + f64::from(step) / 3.;
                 let frame = d.frame(&crate::FrameInput { time, ..input.clone() });
                 let stream = frame.previews.iter().find(|p| p.stream.is_some() && Arc::ptr_eq(&p.image, &image)).unwrap();
                 assert_eq!(&stream.card[2..], &[width as i32, height as i32]);
+                assert_eq!(frame.window_change.is_some(), step == 2);
                 assert_eq!(stream.radius, 0);
                 if let Some((owner, seq)) = last {
                     assert_eq!(stream.stream, owner);

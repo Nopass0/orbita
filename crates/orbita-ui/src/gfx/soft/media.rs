@@ -4,6 +4,15 @@
 use super::{Frame, Rect};
 use crate::math;
 
+/// A surface can change independently of all draws above it or all
+/// draws below it. If both sides changed, conservatively replay it all.
+/// The caller has already checked that both keys occur only once.
+pub(super) fn same_layer(before: &[u64], old: u64, after: &[u64], new: u64) -> bool {
+    let Some(a) = before.iter().position(|&id| id == old) else { return false };
+    let Some(b) = after.iter().position(|&id| id == new) else { return false };
+    before[..a] == after[..b] || before[a + 1..] == after[b + 1..]
+}
+
 pub(super) fn patches(frame: &Frame, dirty: Rect) -> impl Iterator<Item = (Rect, Option<usize>)> {
     let mut pieces = [(dirty, None); 5];
     let mut len = 1;

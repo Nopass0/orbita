@@ -243,7 +243,7 @@ pub(super) fn draw_node(cx: &mut AppCx, n: &mut Node, r: Rect, focused: bool) ->
             // surface. Keep a stable owner across resize and frame swaps.
             // The software path can skip the covered background and VirGL
             // can reuse a source-sized slot when the viewport changes.
-            ui.p.media_frame(key, card, source.0, &source.1);
+            ui.p.window_frame(key, card, source.0, &source.1, n.change);
         } else if n.tag == "video" {
             ui.p.media_card(card, radius, fallback, source.clone());
         } else {

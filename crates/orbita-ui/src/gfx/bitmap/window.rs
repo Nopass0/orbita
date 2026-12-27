@@ -15,6 +15,32 @@ fn over_backing(pixel: &[u8]) -> u32 {
     u32::from_le_bytes([channel(b, 30), channel(g, 26), channel(r, 24), 255])
 }
 
+// Wayland often uses ARGB for an entirely opaque row. Read native
+// words only when the complete row is aligned and coincides with BGRA.
+// A cropped row can be unaligned, including inside the same image.
+#[cfg(target_endian = "little")]
+fn opaque_row(pixels: &mut Vec<u32>, bytes: &[u8]) -> bool {
+    // SAFETY: every u32 bit pattern is valid. The slice is immutable,
+    // initialized and lives no longer than bytes. The two tails are
+    // checked before using the aligned middle as a complete row.
+    let (left, row, right) = unsafe { bytes.align_to::<u32>() };
+    if !left.is_empty()
+        || !right.is_empty()
+        || row.len() < 16
+        || row[0] >> 24 != 255
+        || row[row.len() - 1] >> 24 != 255
+    {
+        return false;
+    }
+    // A bit of alpha is set in the reduction iff it was set in every
+    // pixel. This check is independent of the RGB channels and padding.
+    if row.iter().fold(u32::MAX, |mask, &pixel| mask & pixel) >> 24 != 255 {
+        return false;
+    }
+    pixels.extend_from_slice(row);
+    true
+}
+
 impl BitmapWallpaper {
     /// Copy the visible rows of a frozen BGRA or BGRX window directly to
     /// the compositor. The slice begins at the crop origin and ends with
@@ -40,7 +66,12 @@ impl BitmapWallpaper {
         let mut pixels = Vec::new();
         pixels.try_reserve_exact(count).ok()?;
         for bytes in data.chunks(stride) {
-            let source = bytes[..row].chunks_exact(4);
+            let visible = &bytes[..row];
+            #[cfg(target_endian = "little")]
+            if has_alpha && opaque_row(&mut pixels, visible) {
+                continue;
+            }
+            let source = visible.chunks_exact(4);
             if has_alpha {
                 pixels.extend(source.map(over_backing));
             } else {
@@ -94,6 +125,53 @@ mod tests {
         let old = BitmapWallpaper::from_window_rgb24(256, 256, &rgb).unwrap();
         let new = BitmapWallpaper::from_window_bgra(256, 256, 1024, true, &source).unwrap();
         assert_eq!(old.pixels, new.pixels);
+    }
+
+    #[test]
+    fn opaque_rows_match_mixed_rows_and_misaligned_crops_without_reading_padding() {
+        for w in [1usize, 3, 7, 16, 29, 64, 71, 720] {
+            for offset in 0..4 {
+                let stride = 4 * (w + 5);
+                let mut bytes = vec![0x11; offset + 2 * stride + w * 4];
+                let data = &mut bytes[offset..];
+                let mut expected = Vec::new();
+                for y in 0..3 {
+                    for x in 0..w {
+                        let at = y * stride + x * 4;
+                        let a = if y == 1 && x == w - 1 { 254 } else { 255 };
+                        let pixel = [x as u8, 177, y as u8, a];
+                        data[at..at + 4].copy_from_slice(&pixel);
+                        expected.push(over_backing(&pixel));
+                    }
+                }
+                let frame =
+                    BitmapWallpaper::from_window_bgra(w as u32, 3, stride, true, data).unwrap();
+                assert_eq!(&frame.pixels[..], &expected);
+                assert_eq!(frame.dimensions(), (w, 3));
+            }
+        }
+    }
+
+    #[cfg(target_endian = "little")]
+    #[test]
+    fn opaque_row_refuses_every_missing_alpha_bit_in_every_position() {
+        let bytes = [0xffu8; 4 * 33];
+        let offset = bytes.as_ptr().align_offset(core::mem::align_of::<u32>());
+        let mut pixels = vec![0x55667788];
+        assert!(opaque_row(&mut pixels, &bytes[offset..offset + 128]));
+        assert_eq!(pixels.len(), 33);
+        let mut source = [0xffu8; 4 * 33];
+        let offset = source.as_ptr().align_offset(core::mem::align_of::<u32>());
+        for x in 0..32 {
+            for bit in 0..8 {
+                let i = offset + 4 * x + 3;
+                source[i] ^= 1 << bit;
+                assert!(!opaque_row(&mut pixels, &source[offset..offset + 128]));
+                assert_eq!(pixels.len(), 33);
+                source[i] = 255;
+            }
+        }
+        assert_eq!(pixels[0], 0x55667788);
     }
 
     #[test]

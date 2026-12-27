@@ -611,6 +611,20 @@ impl Painter {
         self.frame.instances[pos].uv = [stable(drift.x), stable(drift.y), 0., 0.];
     }
 
+    /// Repaint hints are scoped to this native frame. A different
+    /// generation of the same stream cannot inherit its damage.
+    pub(crate) fn window_frame(&mut self, owner: u64, r: Rect, identity: usize,
+        image: &alloc::sync::Arc<super::bitmap::BitmapWallpaper>, change: Option<super::WindowChange>) {
+        let position = self.frame.instances.len();
+        self.media_frame(owner, r, identity, image);
+        if self.frame.previews.last().is_some_and(|p| p.position == position) {
+            self.frame.window_change = change.map(|mut delta| {
+                delta.slot = Some((position, owner));
+                delta
+            });
+        }
+    }
+
     /// Present a full-resolution media frame. Unlike a card this is one
     /// frame of a changing stream. Its extent preserves the source aspect.
     pub(crate) fn media_frame(&mut self, owner:u64, r:Rect, identity:usize,

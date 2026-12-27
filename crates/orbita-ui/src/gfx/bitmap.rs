@@ -660,7 +660,7 @@ fn corner_weight(x: usize, y: usize, width: usize, height: usize, radius: usize)
 }
 
 /// Converts a target pixel center to a clamped source pair plus fixed-point weight.
-fn sample_axis(p: usize, dest: usize, src: usize, scale: f32) -> (usize, usize, u32) {
+pub(super) fn sample_axis(p: usize, dest: usize, src: usize, scale: f32) -> (usize, usize, u32) {
     sample_position(p as f32, dest, src, scale)
 }
 

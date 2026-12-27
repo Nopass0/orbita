@@ -674,10 +674,14 @@ fn photo_bounds(inst: &Instance, photo: &super::PreviewDraw) -> Rect {
 // Content identities remain stable when a window translates. Streaming
 // surfaces publish a new generation for every presented video frame.
 fn photo_hash(key: u64, photo: &super::PreviewDraw, origin: (i32, i32)) -> u64 {
+    photo_generation(key, photo, origin, photo.identity)
+}
+
+fn photo_generation(key: u64, photo: &super::PreviewDraw, origin: (i32, i32), identity: usize) -> u64 {
     let [x, y, w, h] = photo.card;
     let (sw, sh) = photo.image.dimensions();
     [
-        photo.identity as u64,
+        identity as u64,
         photo.stream.unwrap_or(0),
         u64::from(photo.stream.is_some()),
         (x.wrapping_sub(origin.0) as u64) << 32 | u64::from(y.wrapping_sub(origin.1) as u32),
@@ -1137,6 +1141,7 @@ impl SoftRenderer {
         order.clear();
         order.reserve(frame.instances.len());
         self.covers.clear();
+        let mut replacement = None;
         let mut previews = frame.previews.iter().peekable();
         for (i, inst) in frame.instances.iter().enumerate() {
             if let Some((s, e)) = cached_batch {
@@ -1147,8 +1152,17 @@ impl SoftRenderer {
             let mut h = inst_hash(inst, &frame.segments);
             let bounds = if previews.peek().is_some_and(|photo| photo.position == i) {
                 let photo = previews.next().unwrap();
-                h = photo_hash(h, photo, (0, 0));
-                photo_bounds(inst, photo)
+                let base = h;
+                h = photo_hash(base, photo, (0, 0));
+                let area = photo_bounds(inst, photo);
+                if !self.force_full && inst.uv[..2] == [0., 0.]
+                    && let Some(delta) = frame.window_change
+                    && let Some(patch) = delta.project(photo)
+                {
+                    let before = photo_generation(base, photo, (0, 0), delta.previous);
+                    replacement = Some((before, h, patch.intersect(&area)));
+                }
+                area
             } else {
                 if layers::candidate(inst) {
                     // A preview's opaque fallback never proves coverage of its actual pixels.
@@ -1165,6 +1179,15 @@ impl SoftRenderer {
         if self.force_full {
             damage.push(screen);
         } else {
+            // Keep the true content keys in the scene and layer caches.
+            // A skipped frame, a new owner or transform, duplicate draw or
+            // reordered overlay must still invalidate the whole surface.
+            let replacement = replacement.filter(|(old, new, _)| {
+                self.prev.get(old).is_some_and(|entry| entry.0 == 1)
+                    && cur.get(new).is_some_and(|entry| entry.0 == 1)
+                    && !self.prev.contains_key(new) && !cur.contains_key(old)
+                    && media::same_layer(&self.prev_order, *old, &order, *new)
+            });
             // Merging into a bounded list depends on insertion order. Walk
             // paint order instead of the randomized hash buckets so identical
             // input produces the same damage budget on every worker.
@@ -1172,13 +1195,18 @@ impl SoftRenderer {
                 let (n, r) = &cur[h];
                 match self.prev.get(h) {
                     Some((pn, _)) if pn == n => {}
-                    _ => add_damage(&mut damage, *r),
+                    _ => {
+                        let area = replacement.filter(|(_, new, _)| new == h)
+                            .map_or(*r, |(_, _, pixels)| pixels);
+                        add_damage(&mut damage, area);
+                    }
                 }
             }
             for h in &self.prev_order {
                 let (n, r) = &self.prev[h];
                 match cur.get(h) {
                     Some((cn, _)) if cn == n => {}
+                    _ if replacement.is_some_and(|(old, _, _)| old == *h) => {}
                     _ => add_damage(&mut damage, *r),
                 }
             }

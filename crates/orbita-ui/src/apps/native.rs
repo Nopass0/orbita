@@ -95,6 +95,7 @@ struct Node {
     icon: Option<crate::icons::Icon>,
     fixed_width: Option<f32>,
     image: Option<Image>,
+    change: Option<crate::gfx::WindowChange>,
     contain: bool,
     height: f32,
     size: f32,
@@ -120,7 +121,7 @@ impl Node {
     fn new(id: &str, tag: &'static str, row: Option<u32>) -> Self {
         Self {
             id: id.into(), tag, label: String::new(), english: None, bound: false, required: false,
-            action: None, double_action: None, frame_input: false, shortcut: None, image: None, contain: false,
+            action: None, double_action: None, frame_input: false, shortcut: None, image: None, change: None, contain: false,
             menu: None, popup: false,
             alternate: None, copy_key: false, paste: false,
             meter: None,
@@ -423,9 +424,15 @@ impl NativeView {
         use core::sync::atomic::{AtomicUsize, Ordering};
         static GENERATION: AtomicUsize = AtomicUsize::new(1);
         let Some(node) = self.nodes.iter_mut().find(|n| n.tag == "video") else { return false };
+        let current = GENERATION.fetch_add(1, Ordering::Relaxed);
+        node.change = match &node.image {
+            Some((prior, old)) if node.frame_input && self.media_presented =>
+                crate::gfx::WindowChange::between(*prior, old, current, &image),
+            _ => None,
+        };
         self.media_presented = true;
         node.changed = node.image.is_none();
-        node.image = Some((GENERATION.fetch_add(1, Ordering::Relaxed), image));
+        node.image = Some((current, image));
         true
     }
 

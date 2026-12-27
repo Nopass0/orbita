@@ -22,6 +22,8 @@
 
 pub mod bands;
 pub mod bitmap;
+mod change;
+pub use change::WindowChange;
 pub mod dissolve;
 pub mod painter;
 pub mod soft;
@@ -148,6 +150,8 @@ pub struct Frame {
     /// Only the launcher may mark this boundary. Never include an application,
     /// a notification, an account or a lock surface.
     pub home_end: Option<usize>,
+    /// Optional exact source changes of the last native window update.
+    pub window_change: Option<WindowChange>,
     /// Ordered bitmap replacements for dynamic instances.
     pub previews: alloc::vec::Vec<PreviewDraw>,
     /// Все примитивы кадра в порядке отрисовки.
@@ -169,11 +173,12 @@ impl Clone for Frame {
     // across frames, including after a shorter display list or a closed menu.
     fn clone_from(&mut self, source: &Self) {
         let Self { width, height, clear, bitmap_background, previews, instances, batches, segments, foreground,
-            background_fraction, fresh_background, home_end } = source;
+            background_fraction, fresh_background, home_end, window_change } = source;
         self.foreground.clone_from(foreground);
         self.background_fraction = *background_fraction;
         self.fresh_background = *fresh_background;
         self.home_end = *home_end;
+        self.window_change = *window_change;
         self.width = *width;
         self.height = *height;
         self.clear = *clear;
@@ -200,6 +205,7 @@ impl Frame {
         self.background_fraction = None;
         self.fresh_background = false;
         self.home_end = None;
+        self.window_change = None;
         self.foreground = None;
         self.instances.clear();
         self.previews.clear();
