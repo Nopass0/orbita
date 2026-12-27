@@ -14,6 +14,7 @@ const TLS: u64 = 0x80000;
 const PARENT_TID: u64 = 0x100000;
 const CLEAR_TID: u64 = 0x200000;
 const CHILD_TID: u64 = 0x1000000;
+const CLEAR_SIGHAND: u64 = 1 << 32;
 const SHARED: u64 = VM | FS | FILES | SIGHAND | THREAD;
 const ACCEPT: u64 = SHARED | SYSVSEM | TLS | PARENT_TID | CLEAR_TID | CHILD_TID;
 
@@ -52,6 +53,7 @@ impl Machine<'_> {
             cgroup,
         ] = fields;
         if flags & 0x7e02_00ff != 0
+            || flags & (CLEAR_SIGHAND | SIGHAND) == CLEAR_SIGHAND | SIGHAND
             || signal > 64
             || (stack == 0) != (len == 0)
             || (count == 0) != (tids == 0)
@@ -59,7 +61,7 @@ impl Machine<'_> {
         {
             return Err(22);
         }
-        if count != 0 || cgroup != 0 || flags >> 32 != 0 {
+        if count != 0 || cgroup != 0 || (flags & !CLEAR_SIGHAND) >> 32 != 0 {
             return Err(38);
         }
         let top = stack.checked_add(len).ok_or(22)?;
@@ -84,7 +86,13 @@ impl Machine<'_> {
                 return Err(38);
             }
             let parent_output = if flags & PIDFD != 0 { pidfd } else { parent };
-            self.fork_process(r, [flags | signal, top, parent_output, child, tls, 0])
+            let clear_handlers = flags & CLEAR_SIGHAND != 0;
+            let flags = (flags & !CLEAR_SIGHAND) | signal;
+            self.spawn_process(
+                r,
+                [flags, top, parent_output, child, tls, 0],
+                clear_handlers,
+            )
         }
     }
 }

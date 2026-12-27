@@ -1,21 +1,25 @@
-//! Process groups within one runtime invocation. A parked process has no
-//! active register references. Its sparse page tables belong to the kernel.
+//! Process groups within one invocation. A parked process has no active
+//! register references. Sparse page tables belong to the kernel. A group
+//! created with CLONE_VM | CLONE_VFORK has a single address space until
+//! exec. Its members never hold concurrent references to that memory.
 //! Only the invoking thread is inherited by fork. Files and pipe endpoints
 //! are shared by open description, while FD_CLOEXEC is descriptor-local.
-#[cfg(not(feature = "tools"))]
-use crate::prelude::*;
 use super::{
     Machine, Memory, Registers, Result, events::Events, files::Descriptor, signals::Action,
     tasks::Tasks,
 };
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use crate::store::{self, Bytes, Store};
 use alloc::collections::{BTreeMap, VecDeque};
-use core::mem;
 use alloc::rc::Rc;
+use core::mem;
 
 pub(super) mod pidfd;
 mod priority;
 pub(super) mod scripts;
+#[cfg(test)]
+mod vfork;
 
 const EXEC_SLOT: u32 = crate::context::PARKED_SPACES as u32;
 const SIGCHLD: u64 = 17;
@@ -83,6 +87,9 @@ impl ProcFiles {
 }
 
 struct Identity {
+    // Equality is by pointer. A PID may outlive or detach from its old
+    // image, including a sibling exec while a vfork child is still alive.
+    space: Rc<()>,
     pid: u64,
     umask: u64,
     parent: u64,
@@ -93,17 +100,23 @@ struct Identity {
     proc: ProcFiles,
 }
 
+// Exactly one copy per inactive address space. A peer of the active
+// process has no parked memory. The program break follows the mappings.
+struct Parked {
+    vm: Memory,
+    brk_min: u64,
+    brk_max: u64,
+    brk: u64,
+}
+
 struct Branch {
     identity: Identity,
-    vm: Memory,
+    parked: Option<Parked>,
     fds: BTreeMap<i32, Descriptor>,
     events: Events,
     tasks: Tasks,
     actions: [Action; 64],
     cwd: String,
-    brk_min: u64,
-    brk_max: u64,
-    brk: u64,
     limits: [(u64, u64); 16],
 }
 
@@ -120,6 +133,7 @@ impl Default for Family {
     fn default() -> Self {
         Self {
             active: Identity {
+                space: Rc::new(()),
                 pid: 1,
                 umask: 0o022,
                 parent: 0,
@@ -158,7 +172,9 @@ impl Family {
     // through a descriptor inherited from the common parent.
     pub(super) fn direct_child(&mut self, pid: u64) -> Result<(&mut Tasks, &[Action; 64])> {
         let caller = self.pid();
-        let child = self.queue.iter_mut()
+        let child = self
+            .queue
+            .iter_mut()
             .find(|p| p.identity.pid == pid && p.identity.parent == caller)
             .ok_or(3)?;
         Ok((&mut child.tasks, &child.actions))
@@ -175,7 +191,7 @@ impl Family {
             .ok_or(3)
     }
 
-    /// Sessions and process groups exist only inside this ELF invocation.
+    /// Sessions and process groups exist only inside this invocation.
     /// A detached helper remains a child that the same parent can reap.
     pub(super) fn groups(&mut self, n: u64, pid: u64, group: u64) -> Result<u64> {
         match n {
@@ -253,13 +269,21 @@ impl Family {
         self.queue.len()
     }
     pub(super) fn parked_memory(&self) -> impl Iterator<Item = &Memory> + Clone {
-        self.queue.iter().map(|branch| &branch.vm)
+        self.queue
+            .iter()
+            .filter_map(|b| b.parked.as_ref().map(|p| &p.vm))
     }
 
     fn slot(&self) -> Result<u32> {
         (1..EXEC_SLOT)
-            .find(|slot| self.queue.iter().all(|b| b.vm.slot() != *slot))
+            .find(|slot| self.parked_memory().all(|vm| vm.slot() != *slot))
             .ok_or(11)
+    }
+
+    fn peer(&self, space: &Rc<()>) -> Option<usize> {
+        self.queue
+            .iter()
+            .position(|b| Rc::ptr_eq(&b.identity.space, space))
     }
 
     pub(super) fn collect(&mut self, vm: &mut Memory, req: Wait) -> Result<Option<u64>> {
@@ -314,10 +338,15 @@ impl Family {
 }
 
 impl Machine<'_> {
-    pub(super) fn fork_process(
+    pub(super) fn fork_process(&mut self, regs: &Registers, args: [u64; 6]) -> Result<u64> {
+        self.spawn_process(regs, args, false)
+    }
+
+    pub(super) fn spawn_process(
         &mut self,
         regs: &Registers,
         [flags, stack, ptid, ctid, _, _]: [u64; 6],
+        clear_handlers: bool,
     ) -> Result<u64> {
         if flags & PIDFD != 0 && flags & PARENT_TID != 0 {
             return Err(22);
@@ -340,8 +369,22 @@ impl Machine<'_> {
         if flags & (CHILD_TID | CLEAR_TID) != 0 {
             self.vm.writable(ctid, 4)?;
         }
-        let slot = self.family.slot()?;
-        let vm = self.vm.fork(slot)?;
+        // Preserve the process limit even when vfork needs no parked slot.
+        if self.family.count() >= (EXEC_SLOT - 1) as usize {
+            return Err(11);
+        }
+        let (space, parked) = if flags & VM != 0 {
+            (self.family.active.space.clone(), None)
+        } else {
+            let vm = self.vm.fork(self.family.slot()?)?;
+            let parked = Parked {
+                vm,
+                brk_min: self.brk_min,
+                brk_max: self.brk_max,
+                brk: self.brk,
+            };
+            (Rc::new(()), Some(parked))
+        };
         let id = self.family.id()?;
         let pid = u64::from(id);
         let mut child = *regs;
@@ -369,8 +412,14 @@ impl Machine<'_> {
         } else if flags & PIDFD != 0 {
             self.clone_pidfd(pid, ptid)?;
         }
+        let mut actions = self.dispositions;
+        if clear_handlers {
+            // CLONE_CLEAR_SIGHAND, like exec, keeps ignored dispositions.
+            actions.iter_mut().for_each(Action::after_exec);
+        }
         self.family.queue.push_front(Branch {
             identity: Identity {
+                space,
                 pid,
                 umask: self.family.active.umask,
                 parent: self.family.pid(),
@@ -380,15 +429,12 @@ impl Machine<'_> {
                 execed: false,
                 proc,
             },
-            vm,
+            parked,
             tasks,
             fds,
             events,
-            actions: self.dispositions,
+            actions,
             cwd: self.cwd.clone(),
-            brk_min: self.brk_min,
-            brk_max: self.brk_max,
-            brk: self.brk,
             limits: self.limits,
         });
         if flags & VFORK != 0 {
@@ -432,9 +478,35 @@ impl Machine<'_> {
     /// or have exited. Receives a ready-to-poll queue, never another stack.
     pub(super) fn switch_process(&mut self, dead: Option<i32>) -> core::result::Result<(), String> {
         let mut b = self.family.queue.pop_front().ok_or("process queue empty")?;
-        self.vm
-            .exchange(&mut b.vm)
-            .map_err(|e| format!("switching address spaces errno={e}"))?;
+        if !Rc::ptr_eq(&self.family.active.space, &b.identity.space) {
+            // The first queued member need not be the one that last parked
+            // this space. Consume the single owner before resuming a peer.
+            let mut parked = b
+                .parked
+                .take()
+                .or_else(|| {
+                    self.family
+                        .queue
+                        .iter_mut()
+                        .find(|peer| {
+                            peer.parked.is_some()
+                                && Rc::ptr_eq(&peer.identity.space, &b.identity.space)
+                        })
+                        .and_then(|peer| peer.parked.take())
+                })
+                .ok_or("lost parked address space")?;
+            self.vm
+                .exchange(&mut parked.vm)
+                .map_err(|e| format!("switching address spaces errno={e}"))?;
+            mem::swap(&mut self.brk_min, &mut parked.brk_min);
+            mem::swap(&mut self.brk_max, &mut parked.brk_max);
+            mem::swap(&mut self.brk, &mut parked.brk);
+            if dead.is_none() {
+                b.parked = Some(parked);
+            } else if let Some(i) = self.family.peer(&self.family.active.space) {
+                self.family.queue[i].parked = Some(parked);
+            }
+        }
         self.family.active.proc.save(&self.fs);
         mem::swap(&mut self.family.active, &mut b.identity);
         self.family.active.proc.install(&mut self.fs);
@@ -443,9 +515,6 @@ impl Machine<'_> {
         mem::swap(&mut self.tasks, &mut b.tasks);
         mem::swap(&mut self.dispositions, &mut b.actions);
         mem::swap(&mut self.cwd, &mut b.cwd);
-        mem::swap(&mut self.brk_min, &mut b.brk_min);
-        mem::swap(&mut self.brk_max, &mut b.brk_max);
-        mem::swap(&mut self.brk, &mut b.brk);
         mem::swap(&mut self.limits, &mut b.limits);
         if let Some(status) = dead {
             let id = b.identity.pid;
@@ -554,7 +623,15 @@ impl Machine<'_> {
         // failures can restore the entire calling image, including TLS.
         let image = self.fs.file(&path)?;
         super::Image::parse(&image).map_err(|_| 8)?;
-        let mut old = Memory::empty_slot(EXEC_SLOT)?;
+        // A shared old image must survive success. Give it a durable slot
+        // now, leaving EXEC_SLOT available for subsequent atomic loads.
+        let peer = self.family.peer(&self.family.active.space);
+        let slot = if peer.is_some() {
+            self.family.slot()?
+        } else {
+            EXEC_SLOT
+        };
+        let mut old = Memory::empty_slot(slot)?;
         self.vm.exchange(&mut old)?;
         let saved = (self.brk_min, self.brk_max, self.brk);
         let local = self.local.child();
@@ -572,6 +649,16 @@ impl Machine<'_> {
                 self.vm.exchange(&mut old)?;
                 return Err(8);
             }
+        }
+        if let Some(i) = peer {
+            let (brk_min, brk_max, brk) = saved;
+            self.family.queue[i].parked = Some(Parked {
+                vm: old,
+                brk_min,
+                brk_max,
+                brk,
+            });
+            self.family.active.space = Rc::new(());
         }
         self.tid = self.family.pid();
         self.clear_tid = 0;
@@ -806,7 +893,7 @@ mod tests {
     }
 
     #[test]
-    fn spawn_replaces_an_image_at_the_same_address_without_changing_the_parent() {
+    fn spawn_preserves_writes_before_exec_but_separates_the_new_image() {
         let mut s = Store::new();
         let low = 4u64 << 20;
         let mut file = sample();
@@ -841,13 +928,13 @@ mod tests {
         assert!(m.vm.put(r.rip, 0).is_err());
         m.rotate(&mut r, false).unwrap();
         assert_eq!((r.rax, m.family.pid()), (pid, 1));
-        assert_eq!(m.vm.word(low + 128), Ok(42));
+        assert_eq!(m.vm.word(low + 128), Ok(17));
         m.rotate(&mut r, true).unwrap();
         assert_eq!(m.vm.read(r.rip, 1), Ok(vec![0xcc]));
         m.exit = Some(0);
         m.rotate(&mut r, false).unwrap();
         assert_eq!(m.wait4([pid, p, 0, 0, 0, 0]), Ok(pid));
-        assert_eq!(m.vm.word(low + 128), Ok(42));
+        assert_eq!(m.vm.word(low + 128), Ok(17));
     }
 
     #[test]
