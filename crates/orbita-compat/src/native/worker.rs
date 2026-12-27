@@ -13,6 +13,8 @@ pub struct ScriptProtocols {
     pub stepping: bool,
     /// Optional, numeric exception counters for the initial browser batch.
     pub exception_kinds: bool,
+    /// Per-phase numeric timings for the first browser batch only.
+    pub timing: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -45,6 +47,7 @@ impl ScriptProtocols {
                     b"OBV1:INSPECTOR01" => protocols.inspector = true,
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
                     b"OBV1:EXCEPTIONS1" => protocols.exception_kinds = true,
+                    b"OBV1:TIMING__001" => protocols.timing = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
@@ -140,6 +143,14 @@ mod tests {
         };
         assert_eq!(scan(&[segment(old, 1), segment(marker, 1)]), current);
         assert_eq!(scan(&[segment(marker, 1), segment(old, 1)]), current);
+        let timing = b"OBV1:TIMING__001";
+        assert!(scan(&[segment(timing, 1)]).timing);
+        assert!(!scan(&[segment(timing, 3)]).timing);
+        assert!(!scan(&[segment(b"xOBV1:TIMING__001", 1)]).timing);
+        assert_eq!(
+            scan(&[segment(old, 1), segment(timing, 1)]),
+            ScriptProtocols { timing: true, ..baseline }
+        );
     }
 
     #[test]

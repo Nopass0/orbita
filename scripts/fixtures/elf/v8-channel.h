@@ -10,6 +10,10 @@
 #include <string>
 #include <vector>
 #include <unistd.h>
+#ifdef ORBITA_V8_STATIC
+#include <memory>
+#include "v8-timing.h"
+#endif
 
 namespace orbita {
 using Byte = std::uint8_t;
@@ -114,13 +118,23 @@ struct Channel {
     U32 seq = 0;
     U32 calls = 0;
     bool failed = false;
+#ifdef ORBITA_V8_STATIC
+    std::unique_ptr<Timing> timing;
+#endif
 
     bool call(Byte kind, const Bytes &args, Bytes &result) {
         if (failed || calls++ >= 256 || args.size() > kBody - kHeader) return false;
         Bytes request = header(seq, kind);
         request.insert(request.end(), args.begin(), args.end());
-        if (!transmit(request) || !receive(result, seq, kind | kServiceReply)
-            || result.size() < kHeader + 1 || result[kHeader] > 1) {
+#ifdef ORBITA_V8_STATIC
+        // Exclude the browser round trip, including pauses in the inspector.
+        if (timing) timing->pause();
+#endif
+        const bool ok = transmit(request) && receive(result, seq, kind | kServiceReply);
+#ifdef ORBITA_V8_STATIC
+        if (timing) timing->resume();
+#endif
+        if (!ok || result.size() < kHeader + 1 || result[kHeader] > 1) {
             failed = true;
             return false;
         }

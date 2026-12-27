@@ -49,10 +49,10 @@ struct Command {
 };
 
 bool commands(const Bytes &input, std::vector<Command> &steps) {
-    if (input.size() < 12 || (input[9] & 0x3e)) return false;
+    if (input.size() < 12 || (input[9] & 0x1e)) return false;
     const bool inspected = input[9] & 0x80;
 #ifndef ORBITA_V8_STATIC
-    if (input[9] & 0xc0) return false;
+    if (input[9] & 0xe0) return false;
 #endif
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
     if (count > 1024 || (!count && !(input[9] & 1))) return false;
@@ -90,6 +90,31 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
     }
     return offset == input.size();
 }
+
+#ifdef ORBITA_V8_STATIC
+Timing::Phase phase(Command step) {
+    switch (step.mode) {
+        case 0: return Timing::Script;
+        case 2: case 6: return Timing::Module;
+        case 3: return Timing::Bootstrap;
+        case 4:
+            if (step.length == 3 && !std::memcmp(step.data, "[2]", 3)) return Timing::Ready;
+            break;
+    }
+    return Timing::Message;
+}
+
+void append_timing(Bytes &response, const Timing &timing) {
+    // Both the DOM and exception counters take precedence. 0xff cannot
+    // terminate UTF-8 and is distinct from the exception trailer's NUL.
+    constexpr size_t length = 2 * Timing::Count * sizeof(U32) + 1;
+    static_assert(length == 57);
+    if (response.size() > kBody - length) return;
+    for (auto count : timing.calls) append(response, count);
+    for (auto us : timing.us) append(response, us);
+    response.push_back(0xff);
+}
+#endif
 
 class Page {
     v8::Isolate *vm;
@@ -222,6 +247,17 @@ public:
         link.calls = 0;
         Bytes input;
         if (!receive(input, link.seq, kBatch)) return false;
+#ifdef ORBITA_V8_STATIC
+        // The isolate already exists. Count only setup after the first
+        // request, never time spent waiting for the next fragment.
+        if (input.size() < 12) return false;
+        const bool timed = input[9] & kTiming;
+        if (timed && link.seq == 1) {
+            link.timing = std::make_unique<Timing>();
+            link.timing->begin(Timing::Setup);
+        }
+        if (timed != bool(link.timing)) return false;
+#endif
         std::vector<Command> steps;
         if (!commands(input, steps)) return false;
 #ifdef ORBITA_V8_STATIC
@@ -233,27 +269,42 @@ public:
         if (requested != bool(kinds)) return false;
         if ((input[9] & 0x80)
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
+        if (timed && link.seq == 1) link.timing->pause();
 #endif
         U32 errors = 0;
         for (const auto step : steps) {
+#ifdef ORBITA_V8_STATIC
+            if (timed) link.timing->begin(phase(step));
+#endif
             if (!run(step, errors)) {
                 if (!link.failed) transmit(header(link.seq, kInvalid));
                 return false;
             }
+#ifdef ORBITA_V8_STATIC
+            if (timed) link.timing->pause();
+#endif
         }
         Bytes response = header(link.seq, kDone);
         append(response, errors);
         if (input[9] & 1) {
             Value result;
+#ifdef ORBITA_V8_STATIC
+            if (timed) link.timing->begin(Timing::Flush);
+#endif
             if (bridge.IsEmpty() || !flush.Get(vm)->Call(ctx, bridge.Get(vm), 0, nullptr)
                 .ToLocal(&result) || !utf8(vm, result, kBody - response.size(), response)) {
                 if (!link.failed) transmit(header(link.seq, kCapacity));
                 return false;
             }
 #ifdef ORBITA_V8_STATIC
+            if (timed) link.timing->pause();
             if (kinds) {
                 kinds->finish(response);
                 kinds.reset();
+            }
+            if (timed) {
+                append_timing(response, *link.timing);
+                link.timing.reset();
             }
 #endif
         }

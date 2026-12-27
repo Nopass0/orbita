@@ -172,7 +172,7 @@ def check_exception_kinds(worker):
     expect(first + second + request(3, 65, []), expected)
     expect(request(1, 1, bootstrap + [(0, "throw 1")]) + url_reply, url_request + done(1, 1, dom))
     expect(request(1, 193, bootstrap) + url_reply, url_request + done(1, 0, dom + bytes(29)))
-    expect(request(1, 33, bootstrap), b"")
+    expect(request(1, 17, bootstrap), b"")
     # The counters cannot take space away from the DOM, even at the exact
     # byte immediately before the trailer fits in the original message limit.
     flat = (b'[[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""],'

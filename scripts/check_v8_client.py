@@ -110,5 +110,7 @@ if __name__ == "__main__":
         # extension. Pre-existing SDK workers need only the original wire API.
         from check_v8_inspector import check_exception_kinds
         from check_v8_modules import check as check_modules
+        from check_v8_timing import check as check_timing
         check_exception_kinds(args.worker.resolve())
         check_modules(args.worker.resolve())
+        check_timing(args.worker.resolve())

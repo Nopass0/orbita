@@ -79,6 +79,10 @@ impl V8Port for Browser {
     fn exception_kinds(&self) -> bool {
         self.2.exception_kinds
     }
+    #[cfg(feature = "web-online-trace")]
+    fn startup_timing(&self) -> bool {
+        self.2.timing
+    }
     fn request_limit(&self) -> usize {
         self.1
     }

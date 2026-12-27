@@ -30,6 +30,14 @@ impl V8Port for Port {
     fn stack_stepping(&self) -> bool {
         self.local
     }
+    #[cfg(feature = "web-timing")]
+    fn exception_kinds(&self) -> bool {
+        self.local
+    }
+    #[cfg(feature = "web-timing")]
+    fn startup_timing(&self) -> bool {
+        self.local
+    }
     fn request_limit(&self) -> usize {
         if self.local {
             V8_REQUEST_LIMIT

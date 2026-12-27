@@ -64,7 +64,7 @@ pub(in crate::apps::browser) struct ScriptCost {
     pub us: [u64; 8],
     pub(super) errors: super::ScriptErrors,
 }
-#[cfg(all(feature = "web-timing", feature = "quickjs"))]
+#[cfg(feature = "web-timing")]
 impl ScriptCost {
     fn begin(&self) -> u64 {
         self.clock.map_or(0, |clock| clock())

@@ -259,7 +259,12 @@ pub enum DebugUsb {
 pub const V8_REQUEST_LIMIT: usize = orbita_abi::nr::SCRIPT_REQUEST_LIMIT;
 /// Browser messages must fit the same response budget as the Wasm engine.
 pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
-// Only an instrumented browser recognizes the optional OBV1 startup flag.
+// Only an instrumented browser recognizes the optional OBV1 startup flags.
+pub(crate) const V8_STARTUP_TIMING: u8 = if cfg!(feature = "web-timing") {
+    0x20
+} else {
+    0
+};
 pub(crate) const V8_EXCEPTION_KINDS: u8 = if cfg!(feature = "web-timing") {
     0x40
 } else {
@@ -281,6 +286,10 @@ pub trait V8Port: Send {
     /// Older workers retain the original request flags and reply format.
     #[cfg(feature = "web-timing")]
     fn exception_kinds(&self) -> bool { false }
+    /// The worker can measure the first flush and omit time spent waiting
+    /// on the synchronous browser channel. No timestamps enter the page.
+    #[cfg(feature = "web-timing")]
+    fn startup_timing(&self) -> bool { false }
     /// Older workers accepted a 2 MiB source plus 512 KiB for framing.
     fn request_limit(&self) -> usize { 2_621_440 }
     /// Transfer one non-empty frame. There is at most one outstanding request.

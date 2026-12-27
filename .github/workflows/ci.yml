@@ -259,6 +259,11 @@ jobs:
           python3 -B scripts/check_v8_client.py --build target/v8-sdk-test
           ORBITA_V8_CLIENT="$PWD/target/v8-sdk-test" cargo test --locked \
             --manifest-path apps/browser/Cargo.toml --features v8-client -- --test-threads=2
+      - name: Run the built-in browser scenarios on real V8 without QuickJS
+        run: |
+          ORBITA_V8_TEST_PIPE="$PWD/target/v8-sdk-test" cargo test --locked --lib \
+            -p orbita-ui --no-default-features --features system,web-timing \
+            -- apps::browser:: --test-threads=2
       - uses: actions/upload-artifact@v4
         with:
           name: orbita-pkg-image

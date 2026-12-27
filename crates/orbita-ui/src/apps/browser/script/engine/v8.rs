@@ -5,6 +5,8 @@ mod inspect;
 #[cfg(feature = "web-timing")]
 mod kinds;
 mod modules;
+#[cfg(feature = "web-timing")]
+mod timing;
 
 use super::{Batch, CallStep, Change, Engine, Fault, Mode, State};
 use crate::apps::browser::{css, resources::canvas, worker::Work};
@@ -197,6 +199,8 @@ pub(super) struct Remote {
     port: Box<dyn V8Port>,
     #[cfg(feature = "web-timing")]
     exception_kinds: bool,
+    #[cfg(feature = "web-timing")]
+    timing: Option<timing::Plan>,
     sequence: u32,
     scripts: u32,
     calls: usize,
@@ -211,6 +215,8 @@ impl Remote {
         Self {
             #[cfg(feature = "web-timing")]
             exception_kinds: port.exception_kinds(),
+            #[cfg(feature = "web-timing")]
+            timing: None,
             port,
             sequence: 0,
             scripts: 0,
@@ -265,6 +271,10 @@ impl Remote {
         if self.sequence == 0 && supports_modules {
             self.modules.imports = core::mem::take(&mut batch.maps).compile();
         }
+        #[cfg(feature = "web-timing")]
+        if self.sequence == 0 && batch.cost.clock.is_some() && self.port.startup_timing() {
+            self.timing = Some(timing::Plan::initial(batch)?);
+        }
         self.sequence = self.sequence.checked_add(1).ok_or(Fault::Capacity)?;
         let (packet, scripts) = encode(
             self.sequence,
@@ -277,12 +287,15 @@ impl Remote {
         self.calls = 0;
         self.random = 0;
         #[cfg(feature = "web-timing")]
-        let packet = if self.exception_kinds {
+        let packet = {
             let mut data = packet;
-            data[HEADER] |= crate::system::V8_EXCEPTION_KINDS;
+            if self.exception_kinds {
+                data[HEADER] |= crate::system::V8_EXCEPTION_KINDS;
+            }
+            if self.timing.is_some() {
+                data[HEADER] |= crate::system::V8_STARTUP_TIMING;
+            }
             data
-        } else {
-            packet
         };
         self.send(packet)
     }
@@ -348,14 +361,25 @@ impl Remote {
                 }
                 let body = &data[4..];
                 #[cfg(feature = "web-timing")]
+                let body = if let Some(plan) = self.timing.take() {
+                    plan.extract(body, batch)?
+                } else {
+                    body
+                };
+                #[cfg(feature = "web-timing")]
                 let body = if core::mem::take(&mut self.exception_kinds) {
                     kinds::extract(body, batch)?
                 } else {
                     body
                 };
+                #[cfg(feature = "web-timing")]
+                let began = batch.cost.begin();
                 let mut change = Change::decode(str::from_utf8(body).map_err(|_| Fault::Message)?)?;
                 #[cfg(feature = "web-timing")]
                 {
+                    if batch.cost.calls[0] != 0 {
+                        batch.cost.end(7, began);
+                    }
                     batch.cost.errors.dom_errors = change.errors;
                     batch.cost.errors.v8_exceptions = batch.exceptions;
                     change.cost = batch.cost;

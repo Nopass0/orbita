@@ -36,6 +36,24 @@ fn each_fragment_and_service_spends_the_same_startup_deadline() {
 }
 
 #[test]
+fn timing_is_negotiated_separately_and_cannot_change_mid_batch() {
+    for flags in [0x20, 0x60] {
+        let mut start = START.to_vec();
+        let mut next = NEXT.to_vec();
+        start[9] = flags;
+        next[9] = flags;
+        let mut fragment = Fragment::first(&start);
+        assert_eq!(fragment.is_some(), cfg!(feature = "web-timing"));
+        if let Some(frame) = fragment.as_mut() {
+            assert!(frame.advance(&next));
+            let mut frame = Fragment::first(&start).unwrap();
+            next[9] ^= 0x20;
+            assert!(!frame.advance(&next));
+        }
+    }
+}
+
+#[test]
 fn exception_counts_neither_enable_pauses_nor_reset_the_cold_deadline() {
     let mut start = START.to_vec();
     start[9] = 0x40;
