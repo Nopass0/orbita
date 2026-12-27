@@ -85,6 +85,28 @@ impl UserSpaceLayout {
     }
 }
 
+// Bound scratch on the 16 KiB syscall stack and avoid holding a reference
+// to one table while borrowing another. Apply the filter before publication
+// so that no private source slot is ever visible in the new root.
+fn copy_filtered(
+    memory: &mut dyn FrameMemory,
+    src: u64,
+    dst: u64,
+    filter: impl Fn(usize, u64) -> u64,
+) -> Option<()> {
+    const WORDS: usize = 32;
+    const _: () = assert!(ENTRIES.is_multiple_of(WORDS));
+    let mut buffer = [0; WORDS];
+    for i in (0..ENTRIES).step_by(WORDS) {
+        let source = &memory.frame(src)?[i..i + WORDS];
+        for (j, out) in buffer.iter_mut().enumerate() {
+            *out = filter(i + j, source[j]);
+        }
+        memory.frame_mut(dst)?[i..i + WORDS].copy_from_slice(&buffer);
+    }
+    Some(())
+}
+
 fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u64, u64)> {
     let source_pdpt = memory.frame(source_pml4)?[0] & ADDR_MASK;
     if source_pdpt == 0 {
@@ -99,25 +121,19 @@ fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u6
     let new_pdpt = memory.alloc_frame()?;
     let new_pd = memory.alloc_frame()?;
 
-    // Copy entry by entry: the kernel syscall stack is only 16 KiB, so whole
-    // 4 KiB tables must never be held in locals. The caller owns any
-    // private arena. A fresh root must never alias that subtree, even
-    // temporarily while a fork or launch is being assembled.
-    for index in 0..ENTRIES {
-        let source = memory.frame(source_pml4)?[index];
-        let value = if index == arena::SLOT || sparse::private(index, source) { 0 } else { source };
-        memory.frame_mut(new_pml4)?[index] = value;
-    }
-    memory.frame_mut(new_pml4)?[0] = new_pdpt | PRESENT | WRITABLE | USER;
-    for index in 0..ENTRIES {
-        let value = memory.frame(source_pdpt)?[index];
-        memory.frame_mut(new_pdpt)?[index] = value;
-    }
-    memory.frame_mut(new_pdpt)?[0] = new_pd | PRESENT | WRITABLE | USER;
-    for index in 0..ENTRIES {
-        let value = memory.frame(source_pd)?[index];
-        memory.frame_mut(new_pd)?[index] = fixed::inherited(index,value);
-    }
+    copy_filtered(memory, source_pd, new_pd, fixed::inherited)?;
+    copy_filtered(memory, source_pdpt, new_pdpt, |index, entry| {
+        if index == 0 { new_pd | PRESENT | WRITABLE | USER } else { entry }
+    })?;
+    copy_filtered(memory, source_pml4, new_pml4, |index, entry| {
+        if index == 0 {
+            new_pdpt | PRESENT | WRITABLE | USER
+        } else if index == arena::SLOT || sparse::private(index, entry) {
+            0
+        } else {
+            entry
+        }
+    })?;
 
     Some((new_pml4, new_pd))
 }
@@ -210,6 +226,18 @@ fn private_layout(
         let region_end = region_start + PAGE_SIZE_2M;
         let copy_start = layout.base.max(region_start);
         let copy_end = end.min(region_end);
+        // Direct clients never request SDK frames. Both ends of the
+        // supervisor-only identity reservation are 2 MiB aligned. Borrow
+        // its table once, with no callback that could move the backing.
+        if access == 0 {
+            if copy_start != region_start || copy_end != region_end {
+                return None;
+            }
+            for (slot, entry) in memory.frame_mut(table)?.iter_mut().enumerate() {
+                *entry = (region_start + slot as u64 * PAGE_SIZE as u64) | PRESENT | WRITABLE;
+            }
+            continue;
+        }
         let mut virt = copy_start;
         while virt < copy_end {
             let frame = page(memory, virt)?;
@@ -546,6 +574,62 @@ mod tests {
         cow.release(&mut mem, child, |_| panic!("no data frames to reclaim"));
         assert_ne!(parent.translate(&mem, start).unwrap().1 & NO_EXEC, 0);
         assert_eq!(mapper.translate(&mem, start).unwrap().1 & NO_EXEC, 0);
+    }
+
+    #[test]
+    fn direct_sixteen_mib_reservation_batches_borrows_and_filters_inherited_roots() {
+        use core::cell::Cell;
+
+        struct Counted(RamFrames, Cell<usize>, usize);
+        impl FrameMemory for Counted {
+            fn alloc_frame(&mut self) -> Option<u64> {
+                self.0.alloc_frame()
+            }
+            fn frame(&self, address: u64) -> Option<&[u64; ENTRIES]> {
+                self.1.set(self.1.get() + 1);
+                self.0.frame(address)
+            }
+            fn frame_mut(&mut self, address: u64) -> Option<&mut [u64; ENTRIES]> {
+                self.2 += 1;
+                self.0.frame_mut(address)
+            }
+        }
+
+        let (mut mem, _, source) = cow_fixture(32);
+        let sparse_at = sparse::BASE;
+        let slot = (sparse_at >> 39) as usize;
+        let fresh = core::array::from_fn::<_, 4, _>(|_| mem.alloc_frame().unwrap());
+        sparse::commit(&mut mem, source, sparse_at, PAGE_SIZE as u64, 1, &fresh).unwrap();
+        mem.frame_mut(source).unwrap()[arena::SLOT] = fresh[0] | PRESENT | WRITABLE | USER;
+        for i in [31, 32, 63, 64, 510, 511] {
+            if i != slot && i != arena::SLOT {
+                mem.frame_mut(source).unwrap()[i] = (i as u64 * 4096) | PRESENT;
+            }
+        }
+        let original = *mem.frame(source).unwrap();
+        let before = mem.next;
+        let mut counted = Counted(mem, Cell::new(0), 0);
+        let layout = UserSpaceLayout { base: 0x1000_0000, size: 8 * PAGE_SIZE_2M };
+        let child = map_direct_user_space(&mut counted, source, layout).unwrap();
+        assert_eq!(counted.0.next - before, 11);
+        assert!(counted.1.get() <= 50);
+        assert!(counted.2 <= 64);
+        let mem = counted.0;
+        assert_eq!(mem.frame(source).unwrap(), &original);
+        let root = mem.frame(child).unwrap();
+        assert_eq!(root[slot], 0);
+        assert_eq!(root[arena::SLOT], 0);
+        for i in 1..ENTRIES {
+            if i != slot && i != arena::SLOT {
+                assert_eq!(root[i], original[i]);
+            }
+        }
+        let map = PageTableMapper::new(child);
+        for at in (layout.base..layout.base + layout.size).step_by(PAGE_SIZE) {
+            let (phys, flags) = map.translate(&mem, Virt(at)).unwrap();
+            assert_eq!(phys, Phys(at));
+            assert_eq!(flags & (PRESENT | USER | WRITABLE), PRESENT | WRITABLE);
+        }
     }
 
     #[test]
