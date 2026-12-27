@@ -52,6 +52,8 @@ jobs:
           python3 -B scripts/test_gui_smoke.py
           python3 -B scripts/test_qemu_paint.py
           bash -n scripts/qemu-ci-cpu.sh
+          bash -n scripts/qemu-canvas.sh
+          python3 -B scripts/test_qemu_ci_cpu.py
           bash -n scripts/qemu-telegram-cold.sh
       - name: Check direct desktop services, console commands and host tools
         run: |
@@ -311,7 +313,7 @@ jobs:
         timeout-minutes: 8
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf acl
           qemu-system-x86_64 --version
       - name: Pack Rust std packages
         run: cargo run --release --locked -p orbita-build -- pack-all --ui-smoke
@@ -328,13 +330,12 @@ jobs:
           done
           [ -n "$OVMF_CODE" ] || { echo "OVMF code firmware not found"; exit 1; }
           OVMF_VARS="${OVMF_VARS:-$OVMF_CODE}"
-          if [ -c /dev/kvm ] && [ ! -w /dev/kvm ]; then
-            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
-          fi
+          accel=$(bash scripts/qemu-ci-cpu.sh)
           QEMU=$(command -v qemu-system-x86_64)
           for app in calculator about monitor files settings images; do
             echo "::group::native UI: $app"
             RUSTFLAGS="-D warnings" cargo kernel --features "desktop-${app}-smoke"
+            bash scripts/qemu-ci-cpu.sh "$accel"
             bash scripts/qemu-native-ui-smoke.sh "$app" \
               target/x86_64-orbita-uefi/release/orbita-kernel.efi \
               target/orbita-ui-smoke-pkg.img "$QEMU" "$OVMF_CODE" "$OVMF_VARS" \
@@ -343,6 +344,7 @@ jobs:
           done
           RUSTFLAGS="-D warnings" cargo kernel --locked
           for scenario in media-ui workspaces; do
+            bash scripts/qemu-ci-cpu.sh "$accel"
             bash scripts/qemu-native-ui-smoke.sh "$scenario" \
               target/x86_64-orbita-uefi/release/orbita-kernel.efi \
               target/orbita-ui-smoke-pkg.img "$QEMU" "$OVMF_CODE" "$OVMF_VARS" \
@@ -363,13 +365,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
-          mkdir -p target/canvas-proof
-          accel=$(bash scripts/qemu-ci-cpu.sh)
-          echo "$accel" | tee target/canvas-proof/accelerator.txt
-          args=(--pkg target/orbita-ui-smoke-pkg.img --cpu-accelerator "$accel")
-          python3 -B scripts/qemu-paint.py "${args[@]}" --out target/canvas-proof/layers
-          python3 -B scripts/qemu-paint.py "${args[@]}" --shortcuts --out target/canvas-proof/shortcuts
-          python3 -B scripts/qemu-office.py "${args[@]}" --out target/canvas-proof/office
+          bash scripts/qemu-canvas.sh target/orbita-ui-smoke-pkg.img target/canvas-proof
       - name: Encode lossless desktop captures
         if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[canvas-smoke]')
         run: |
@@ -419,8 +415,7 @@ jobs:
           python3 -B scripts/elf-fixture.py telegram-window target/telegram-window.tgz
           target/release/orbita-build pack-all --telegram-native target/telegram-window.tgz
           RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit
-          accel=$(bash scripts/qemu-ci-cpu.sh)
-          ORBITA_QEMU_ACCEL="$accel" bash scripts/qemu-telegram-cold.sh \
+          ORBITA_QEMU_ACCEL=auto bash scripts/qemu-telegram-cold.sh \
             target/x86_64-orbita-uefi/release/orbita-kernel.efi \
             target/orbita-telegram-native-pkg.img /usr/share/OVMF/OVMF_CODE_4M.fd \
             /usr/share/OVMF/OVMF_VARS_4M.fd target/telegram-proof
@@ -505,7 +500,7 @@ jobs:
         timeout-minutes: 8
         run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 update
-          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25 install -y --no-install-recommends qemu-system-x86 ovmf acl
           qemu-system-x86_64 --version
       - name: Assemble ESP + disk + firmware
         run: |
@@ -535,12 +530,9 @@ jobs:
         with:
           name: orbita-std-smoke-image
           path: std-input
-      - name: Enable hardware virtualization for the std smoke
-        run: |
-          test -c /dev/kvm
-          if [ ! -w /dev/kvm ]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
       - name: Verify upstream Rust std and libraries in ring 3
         run: |
+          bash scripts/qemu-ci-cpu.sh kvm
           bash scripts/qemu-upstream-std-smoke.sh kernel/orbita-kernel.efi \
             std-input/orbita-std-smoke-pkg.img target/qemu-firmware/edk2-x86_64-code.fd \
             target/qemu-firmware/gui-vars.fd target/std-smoke-proof

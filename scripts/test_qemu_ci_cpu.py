@@ -1,0 +1,149 @@
+"""Run the CI launchers with a fake KVM node, ACL, guests and video tools."""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+
+# Bash loads this before each script, including the accelerator selector.
+# PATH contains only bash and mkdir. No real sudo, Python guest or QEMU can run.
+MOCKS = r"""
+test() {
+    if [[ ${2-} != /dev/kvm ]]; then builtin test "$@"; return; fi
+    local state
+    state=$(<state)
+    case "$1" in
+        -e) [[ "$state" != missing ]] ;;
+        -L) [[ "$state" == symlink ]] ;;
+        -c) [[ "$state" != missing && "$state" != invalid ]] ;;
+        -r|-w) [[ "$state" == ready || "$state" == blocked ]] ;;
+        *) return 2 ;;
+    esac
+}
+id() { [[ "$*" == -u ]] && echo 1234; }
+sudo() {
+    echo "sudo $*" >> events
+    echo "sudo diagnostic"
+    if [[ ${ACL_FAIL:-} == yes ]]; then return 1; fi
+    echo ready > state
+}
+python3() {
+    if [[ "$1" == -c ]]; then
+        echo open >> events
+        [[ $(<state) == ready ]]
+        return
+    fi
+    echo "$*" >> events
+    echo "${RESET:-denied}" > state
+    if [[ "$*" == *--record-click* ]]; then
+        while [[ "$1" != --output ]]; do shift; done
+        mkdir -p "$2/telegram-desktop-test"
+        for action in welcome settings dismiss close; do
+            echo mock > "$2/telegram-desktop-test/$action-click.mp4"
+        done
+    fi
+    return "${GUEST_EXIT:-0}"
+}
+qemu-system-x86_64() { exit 99; }
+ffmpeg() { :; }
+ffprobe() { :; }
+"""
+
+ACL = "sudo -n setfacl -m u:1234:rw /dev/kvm"
+CANVAS = ("qemu-canvas", "pkg", "proof")
+TELEGRAM = ("qemu-telegram-cold", "efi", "pkg", "code", "vars", "proof")
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires Bash")
+class GuestAccess(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        for name in ("bash", "mkdir"):
+            (self.root / name).symlink_to(shutil.which(name))
+        (self.root / "scripts").symlink_to(Path(__file__).resolve().parent)
+        for name in TELEGRAM[1:5]:
+            (self.root / name).touch()
+        (self.root / "mocks").write_text(MOCKS)
+
+    def launch(self, script, *args, state="ready", **env):
+        (self.root / "state").write_text(state)
+        log = self.root / "events"
+        log.write_text("")
+        result = subprocess.run(
+            ["bash", f"scripts/{script}.sh", *args], cwd=self.root, timeout=5,
+            capture_output=True, text=True,
+            env={"PATH": str(self.root), "BASH_ENV": str(self.root / "mocks"),
+                 "GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted", **env})
+        self.events = log.read_text().splitlines()
+        return result
+
+    def test_canvas_renews_acl_before_shortcuts_and_office(self):
+        result = self.launch(*CANVAS)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        paint = "-B scripts/qemu-paint.py --pkg pkg --cpu-accelerator kvm"
+        self.assertEqual(self.events, [
+            "open", f"{paint} --out proof/layers",
+            ACL, "open", f"{paint} --shortcuts --out proof/shortcuts",
+            ACL, "open", "-B scripts/qemu-office.py --pkg pkg --cpu-accelerator kvm --out proof/office"])
+        self.assertEqual((self.root / "proof/accelerator.txt").read_text(), "kvm\n")
+
+    def test_telegram_checks_both_boots_with_the_same_images(self):
+        result = self.launch(*TELEGRAM, state="denied", ORBITA_QEMU_ACCEL="auto")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        command = ("-B scripts/qemu-elf.py telegram-desktop efi pkg code vars --cpus 1 "
+                   "--memory 3072 --timeout 900 --telegram-native --telegram-launcher "
+                   "--telegram-settings --accel kvm --output proof/")
+        self.assertEqual(self.events, [
+            ACL, "open", command + "measure --require-cold",
+            ACL, "open", command + "interaction --record-click"])
+
+    def test_auto_pins_tcg_if_kvm_initially_absent(self):
+        result = self.launch(*TELEGRAM, state="missing", RESET="ready", ORBITA_QEMU_ACCEL="auto")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.events), 2)
+        for guest in self.events:
+            self.assertIn("--accel tcg", guest)
+
+    def test_telegram_defaults_to_requiring_hardware(self):
+        result = self.launch(*TELEGRAM, state="missing")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.events, [])
+        self.assertFalse((self.root / "proof").exists())
+
+    def test_accelerator_fallback_lists_are_rejected(self):
+        result = self.launch(*TELEGRAM, ORBITA_QEMU_ACCEL="kvm:tcg")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(self.events, [])
+        self.assertFalse((self.root / "proof").exists())
+
+    def test_lost_device_stops_the_series(self):
+        result = self.launch(*CANVAS, RESET="missing")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.events), 2)
+        self.assertIn("--out proof/layers", self.events[-1])
+
+    def test_access_failures_do_not_start_a_guest_or_select_tcg(self):
+        for state, extra, events in [
+                ("denied", {"GITHUB_ACTIONS": ""}, []),
+                ("denied", {"RUNNER_ENVIRONMENT": "self-hosted"}, []),
+                ("denied", {"ACL_FAIL": "yes"}, [ACL]),
+                ("blocked", {}, ["open"]), ("invalid", {}, []), ("symlink", {}, [])]:
+            with self.subTest(state=state, env=extra):
+                result = self.launch("qemu-ci-cpu", state=state, **extra)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.events, events)
+
+    def test_guest_failure_is_not_retried(self):
+        result = self.launch(*TELEGRAM, GUEST_EXIT="17")
+        self.assertEqual(result.returncode, 17)
+        self.assertEqual(len(self.events), 2)
+        self.assertIn("--require-cold", self.events[-1])
+
+
+if __name__ == "__main__":
+    unittest.main()

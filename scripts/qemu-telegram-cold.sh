@@ -8,18 +8,8 @@ fi
 for file in "$1" "$2" "$3" "$4"; do test -f "$file"; done
 for program in qemu-system-x86_64 ffmpeg ffprobe; do command -v "$program"; done
 accel=${ORBITA_QEMU_ACCEL:-kvm}
-case "$accel" in
-    kvm)
-        [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] ||
-            { echo "KVM is required for this measurement" >&2; exit 1; }
-        ;;
-    tcg) echo "Software emulation. Do not compare these timings to hardware." >&2 ;;
-    *) echo "Unsupported CPU accelerator: $accel" >&2; exit 2 ;;
-esac
-echo "Orbita offline proof, accelerator=$accel"
 proof="$5"
-mkdir -- "$proof"
-common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus 1 --memory 3072 --accel "$accel"
+common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus 1 --memory 3072
         --timeout 900 --telegram-native --telegram-launcher --telegram-settings)
 
 run_guest() {
@@ -27,7 +17,10 @@ run_guest() {
     shift
     local output="$proof/$name"
     local status=0
-    python3 -B scripts/qemu-elf.py "${common[@]}" --output "$output" "$@" || status=$?
+    accel=$(bash scripts/qemu-ci-cpu.sh "$accel")
+    if [[ "$name" == measure ]]; then mkdir -- "$proof"; fi
+    echo "Orbita offline proof $name, accelerator=$accel"
+    python3 -B scripts/qemu-elf.py "${common[@]}" --accel "$accel" --output "$output" "$@" || status=$?
     shopt -s nullglob
     for frame in "$output"/telegram-desktop-*/*.ppm; do
         ffmpeg -nostdin -loglevel error -n -i "$frame" -frames:v 1 "${frame%.ppm}.png"
