@@ -9,6 +9,8 @@ use Error::State as Bad;
 use alloc::vec::Vec;
 
 mod emit;
+#[cfg(test)]
+mod aarch64;
 
 #[cfg(target_os = "uefi")]
 mod platform {

@@ -98,8 +98,15 @@ syscall"
         run.stdout.len() / 24,
         run.status
     );
-    assert_eq!(run.stdout.len(), 24 * cases.len());
-    for (c, data) in cases.iter().zip(run.stdout.as_chunks::<24>().0) {
+    check_results(&cases, &run.stdout);
+}
+
+#[path = "aarch64_cpu.rs"]
+mod aarch64_cpu;
+
+fn check_results(cases: &[Case], output: &[u8]) {
+    assert_eq!(output.len(), 24 * cases.len());
+    for (c, data) in cases.iter().zip(output.as_chunks::<24>().0) {
         let word = |n: usize| u64::from_le_bytes(data[n * 8..][..8].try_into().unwrap());
         assert_eq!(word(0), c.request.into(), "{c:?}");
         assert_eq!(word(1), u64::from(128u32.wrapping_sub(c.cost)), "{c:?}");
@@ -111,6 +118,10 @@ syscall"
 
 #[test]
 fn arithmetic_and_float_conversions_on_x86() {
+    cpu(arithmetic_cases());
+}
+
+fn arithmetic_cases() -> Vec<Case> {
     let mut tests = Vec::new();
     for x in [i32::MIN, -257, -1, 0, 1, 129, i32::MAX] {
         tests.push(unary(Op::Neg(0, 0), x, x.wrapping_neg()));
@@ -179,11 +190,15 @@ fn arithmetic_and_float_conversions_on_x86() {
         c.initial[1] = bits(y);
         tests.push(c);
     }
-    cpu(tests);
+    tests
 }
 
 #[test]
 fn loops_aliases_signed_and_reference_comparisons_on_x86() {
+    cpu(comparison_cases());
+}
+
+fn comparison_cases() -> Vec<Case> {
     let mut tests = vec![
         Case {
             ops: vec![
@@ -282,5 +297,5 @@ fn loops_aliases_signed_and_reference_comparisons_on_x86() {
             });
         }
     }
-    cpu(tests);
+    tests
 }

@@ -1,0 +1,371 @@
+//! AArch64 code for a verified activity. X0 is a read/write slot page,
+//! X8 holds the remaining work, X9 the largest integer tag and X10 the
+//! terminal service number. All data accesses are unsigned scaled offsets
+//! from X0. No indirect jumps, literal pools, user stack or address operands.
+use super::{LIMIT, MAX_REGISTERS, Method, Site};
+use crate::{Error, Result, dex::Op};
+use Error::Dex as Bad;
+use alloc::vec::Vec;
+
+pub(super) const GATE_LEN: u32 = 16;
+pub(super) const TRAP_END: u32 = 12;
+const INVALID: u32 = 0;
+const EXHAUSTED: u32 = GATE_LEN;
+const SVC: u32 = 0xd400_09e1; // svc #0x4f
+const BRK: u32 = 0xd420_0000;
+
+fn word(code: &mut Vec<u8>, opcode: u32) {
+    code.extend_from_slice(&opcode.to_le_bytes());
+}
+
+fn constant(code: &mut Vec<u8>, register: u32, n: u32) {
+    // Use a fixed pair even for small numbers so every gate has a known PC.
+    word(code, 0x5280_0000 | ((n & 0xffff) << 5) | register);
+    word(code, 0x72a0_0000 | ((n >> 16) << 5) | register);
+}
+
+pub(super) fn gate(code: &mut Vec<u8>, service: u32) {
+    constant(code, 10, service);
+    word(code, SVC);
+    word(code, BRK);
+}
+
+fn jump(pos: usize, target: u32) -> u32 {
+    // B uses the address of the branch itself, in units of four bytes.
+    // Even the longest jump in a full image is well inside +/-128 MiB.
+    const {
+        assert!(LIMIT < 1 << 27);
+    }
+    0x1400_0000 | (((target as i32 - pos as i32) >> 2) as u32 & 0x03ff_ffff)
+}
+
+struct Assembler<'a> {
+    text: &'a mut Vec<u8>,
+    registers: u8,
+    jumps: Vec<(usize, u16)>,
+}
+
+pub(super) fn method(text: &mut Vec<u8>, m: &Method) -> Result<Vec<Site>> {
+    if text.len() < 2 * GATE_LEN as usize
+        || text.len() > LIMIT
+        || !text.len().is_multiple_of(4)
+        || usize::from(m.registers) > MAX_REGISTERS
+        || m.ops.is_empty()
+        || m.ops.len() > u16::MAX as usize
+    {
+        return Err(Bad);
+    }
+    let mut out = Assembler {
+        text,
+        registers: m.registers,
+        jumps: Vec::new(),
+    };
+    let mut sites = Vec::with_capacity(m.ops.len());
+    for (index, &op) in m.ops.iter().enumerate() {
+        let start = out.text.len() as u32;
+        // Every target starts here, including both sides of loops.
+        out.put(0x7100_0508); // subs w8, w8, #1
+        out.skip_if(2); // hs, no borrow
+        out.direct(EXHAUSTED);
+        let resume = out.instruction(op, index as u32 + 1)?;
+        sites.push(Site { start, resume });
+        if out.text.len() + 4 > LIMIT {
+            return Err(Error::Limit);
+        }
+    }
+    // A malformed fallthrough must not enter another method.
+    out.direct(INVALID);
+    for &(pos, index) in &out.jumps {
+        let target = sites.get(usize::from(index)).ok_or(Bad)?.start;
+        out.text[pos..pos + 4].copy_from_slice(&jump(pos, target).to_le_bytes());
+    }
+    Ok(sites)
+}
+
+impl Assembler<'_> {
+    fn put(&mut self, opcode: u32) {
+        word(self.text, opcode);
+    }
+
+    fn direct(&mut self, target: u32) {
+        self.put(jump(self.text.len(), target));
+    }
+
+    // B.cond has a shorter range than the image. Branch only over a
+    // single unconditional B so an input cannot truncate a displacement.
+    fn skip_if(&mut self, condition: u32) {
+        self.put(0x5400_0040 | condition);
+    }
+
+    fn branch(&mut self, target: u16) {
+        self.jumps.push((self.text.len(), target));
+        self.put(BRK);
+    }
+
+    fn slot(&self, reg: u8) -> Result<u32> {
+        if reg >= self.registers {
+            return Err(Bad);
+        }
+        Ok(u32::from(reg) << 10)
+    }
+
+    fn load(&mut self, src: u8, register: u32, integer: bool) -> Result<()> {
+        self.put(0xf940_0000 | self.slot(src)? | register); // ldr x1/x2, [x0, #8*src]
+        if integer {
+            self.put(0xeb09_001f | (register << 5)); // cmp x1/x2, x9
+            self.skip_if(9); // ls
+        } else {
+            self.put(0xb100_041f | (register << 5)); // cmn x1/x2, #1
+            self.skip_if(1); // ne, exclude the uninitialized slot
+        }
+        self.direct(INVALID);
+        Ok(())
+    }
+
+    fn store(&mut self, dst: u8) -> Result<()> {
+        self.put(0xf900_0001 | self.slot(dst)?); // str x1, [x0, #8*dst]
+        Ok(())
+    }
+
+    fn calculate(&mut self, operation: u8, literal: bool) -> Result<()> {
+        // W-register writes clear the upper half, preserving integer tags.
+        match operation {
+            0 => self.put(0x0b02_0021),            // add
+            1 if literal => self.put(0x4b01_0041), // rsub
+            1 => self.put(0x4b02_0021),            // sub
+            2 => self.put(0x1b02_7c21),            // mul
+            3 | 4 => {
+                self.put(0x7100_005f); // cmp w2, #0
+                self.skip_if(1); // ne
+                self.direct(INVALID);
+                // SDIV already wraps MIN / -1. MSUB computes x - quotient*y.
+                if operation == 3 {
+                    self.put(0x1ac2_0c21); // sdiv w1,w1,w2
+                } else {
+                    self.put(0x1ac2_0c23); // sdiv w3,w1,w2
+                    self.put(0x1b02_8461); // msub w1,w3,w2,w1
+                }
+            }
+            5 => self.put(0x0a02_0021),  // and
+            6 => self.put(0x2a02_0021),  // orr
+            7 => self.put(0x4a02_0021),  // eor
+            8 => self.put(0x1ac2_2021),  // lsl
+            9 => self.put(0x1ac2_2821),  // asr
+            10 => self.put(0x1ac2_2421), // lsr
+            22..=25 if !literal => {
+                self.put(0x1e27_0020); // fmov s0,w1
+                self.put(0x1e27_0041); // fmov s1,w2
+                self.put(
+                    [0x1e21_2800, 0x1e21_3800, 0x1e21_0800, 0x1e21_1800]
+                        [usize::from(operation - 22)],
+                );
+                self.put(0x1e26_0001); // fmov w1,s0
+            }
+            _ => return Err(Bad),
+        }
+        Ok(())
+    }
+
+    fn instruction(&mut self, op: Op, id: u32) -> Result<u32> {
+        match op {
+            Op::Nop => {}
+            Op::Move(dst, src) => {
+                self.load(src, 1, false)?;
+                self.store(dst)?;
+            }
+            Op::Const(dst, n) => {
+                constant(self.text, 1, n as u32);
+                self.store(dst)?;
+            }
+            Op::Neg(dst, src)
+            | Op::ToByte(dst, src)
+            | Op::ToFloat(dst, src)
+            | Op::FloatToInt(dst, src) => {
+                self.load(src, 1, true)?;
+                match op {
+                    Op::Neg(..) => self.put(0x4b01_03e1),    // neg
+                    Op::ToByte(..) => self.put(0x1300_1c21), // sxtb
+                    Op::ToFloat(..) => {
+                        self.put(0x1e22_0020); // scvtf s0,w1
+                        self.put(0x1e26_0001); // fmov w1,s0
+                    }
+                    _ => {
+                        // FCVTZS saturates at both endpoints and returns
+                        // zero for NaN with masked exceptions and FPCR = 0.
+                        self.put(0x1e27_0020); // fmov s0,w1
+                        self.put(0x1e38_0001); // fcvtzs w1,s0
+                    }
+                }
+                self.store(dst)?;
+            }
+            Op::Math {
+                operation,
+                dst,
+                left,
+                right,
+            } => {
+                self.load(left, 1, true)?;
+                self.load(right, 2, true)?;
+                self.calculate(operation, false)?;
+                self.store(dst)?;
+            }
+            Op::Literal {
+                operation,
+                dst,
+                left,
+                right,
+            } => {
+                self.load(left, 1, true)?;
+                constant(self.text, 2, right as u32);
+                self.calculate(operation, true)?;
+                self.store(dst)?;
+            }
+            Op::Goto(index) => self.branch(index),
+            Op::If {
+                condition,
+                left,
+                right,
+                target,
+            } => {
+                // Invert the DEX condition to skip the far branch.
+                let skip = *[1, 0, 10, 11, 13, 12]
+                    .get(usize::from(condition))
+                    .ok_or(Bad)?;
+                self.load(left, 1, condition >= 2)?;
+                if let Some(reg) = right {
+                    self.load(reg, 2, condition >= 2)?;
+                } else {
+                    self.put(0x2a1f_03e2); // mov w2, wzr
+                }
+                // Compare all 64 bits for reference and integer equality.
+                self.put(if condition < 2 {
+                    0xeb02_003f
+                } else {
+                    0x6b02_003f
+                });
+                self.skip_if(skip);
+                self.branch(target);
+            }
+            _ => {
+                let resume = self.text.len() as u32 + TRAP_END;
+                gate(self.text, id);
+                return Ok(resume);
+            }
+        }
+        Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn emit(ops: Vec<Op>) -> Result<(Vec<u8>, Vec<Site>)> {
+        let mut code = Vec::new();
+        gate(&mut code, 0);
+        gate(&mut code, u32::MAX);
+        let sites = method(
+            &mut code,
+            &Method {
+                registers: 3,
+                params: 0,
+                guard: None,
+                ops,
+            },
+        )?;
+        Ok((code, sites))
+    }
+
+    fn at(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(bytes[offset..offset + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn exact_svc_addresses_and_per_target_budget() {
+        let (code, sites) = emit(vec![Op::Nop, Op::Move(2, 1), Op::Return(Some(2))]).unwrap();
+        assert_eq!(sites[0].start, 32);
+        assert_eq!(sites[0].resume, 0);
+        assert_eq!(sites[1].resume, 0);
+        for s in &sites {
+            let at_start = s.start as usize;
+            assert_eq!(at(&code, at_start), 0x7100_0508);
+            assert_eq!(at(&code, at_start + 4), 0x5400_0042);
+            assert_eq!(at(&code, at_start + 8), jump(at_start + 8, EXHAUSTED));
+        }
+        let resume = sites[2].resume as usize;
+        assert_eq!(at(&code, resume - 12), 0x5280_006a);
+        assert_eq!(at(&code, resume - 8), 0x72a0_000a);
+        for end in [12, 28, resume] {
+            assert_eq!(at(&code, end - 4), SVC);
+            assert_eq!(at(&code, end), BRK);
+        }
+        assert_eq!(at(&code, code.len() - 4), jump(code.len() - 4, INVALID));
+        assert_eq!(at(&code, sites[1].start as usize + 12), 0xf940_0401);
+        assert_eq!(at(&code, sites[2].start as usize - 4), 0xf900_0801);
+    }
+
+    #[test]
+    fn rejects_bad_slots_terms_and_non_method_targets() {
+        for op in [
+            Op::Move(1, 3),
+            Op::Const(3, -1),
+            Op::Goto(1),
+            Op::Goto(u16::MAX),
+            Op::If {
+                condition: 6,
+                left: 0,
+                right: None,
+                target: 0,
+            },
+            Op::Math {
+                operation: 15,
+                dst: 1,
+                left: 0,
+                right: 2,
+            },
+            Op::Literal {
+                operation: 23,
+                dst: 0,
+                left: 0,
+                right: 1,
+            },
+        ] {
+            assert_eq!(emit(vec![op]).err(), Some(Bad));
+        }
+        assert!(emit(vec![]).is_err());
+        let oversized = vec![
+            Op::Math {
+                operation: 4,
+                dst: 1,
+                left: 0,
+                right: 2
+            };
+            65535
+        ];
+        assert_eq!(emit(oversized).err(), Some(Error::Limit));
+    }
+
+    #[test]
+    fn condition_can_reach_beyond_the_short_branch_range_in_both_directions() {
+        let mut ops = vec![Op::Const(0, 1); 50_000];
+        for (i, target) in [(0, 49_999), (49_999, 0)] {
+            ops[i] = Op::If {
+                condition: 0,
+                left: 1,
+                right: None,
+                target,
+            };
+        }
+        let (code, sites) = emit(ops).unwrap();
+        assert!(code.len() > 1 << 20);
+        for (i, target) in [(0, 49_999), (49_999, 0)] {
+            let pos = sites[i].start as usize + 40;
+            assert_eq!(at(&code, pos - 4), 0x5400_0041); // b.ne .+8
+            let opcode = at(&code, pos);
+            assert_eq!(opcode >> 26, 5);
+            let displacement = ((opcode << 6) as i32 >> 6) * 4;
+            assert_eq!(pos as i32 + displacement, sites[target].start as i32);
+        }
+    }
+}
