@@ -19,6 +19,7 @@ pub mod nearby;
 #[cfg(feature = "test-kit")]
 pub mod bluetooth;
 pub use file_snapshot::FileSnapshot;
+pub use orbita_web::network::MeasureProgress;
 pub(crate) use file_snapshot::ReadFault;
 
 use alloc::boxed::Box;
@@ -442,6 +443,14 @@ pub trait SystemPort {
     /// Queue one GET without blocking the frame loop.
     fn http_start(&mut self, _url: &str) -> Result<u64, String> {
         Err(String::from("HTTP unavailable"))
+    }
+    /// Start a user-selected, streaming speed test. No document is retained.
+    fn http_measure(&mut self, _url: &str) -> Result<u64, String> {
+        Err(String::from("Network measurement unavailable"))
+    }
+    /// Receive byte and time counters. Cancellation uses `http_cancel`.
+    fn http_measure_poll(&mut self, _ticket: u64) -> Result<MeasureProgress, String> {
+        Err(String::from("Network measurement unavailable"))
     }
     /// Fetch a document subresource. The port must enforce the origin on
     /// requests and redirects. Ports with only unrestricted GETs refuse it.

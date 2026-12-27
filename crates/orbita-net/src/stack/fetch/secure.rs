@@ -490,10 +490,10 @@ mod tests {
     // Return the number of fetch polls, polls with client data, largest
     // per-poll batch and total ciphertext received by the local peer.
     fn native_transfer(post: bool, window: usize) -> (usize, usize, usize, usize) {
-        transfer_profile(post, window, false)
+        transfer_profile(post, window, false, false)
     }
 
-    fn transfer_profile(post: bool, window: usize, hsts: bool) -> (usize, usize, usize, usize) {
+    fn transfer_profile(post: bool, window: usize, hsts: bool, measure: bool) -> (usize, usize, usize, usize) {
         use orbita_web::{BrowserClient, BrowserRequest};
         let mut profile = BrowserClient::default();
         profile.document = 13;
@@ -503,7 +503,9 @@ mod tests {
         net.set_fetch_clock(clock);
         let listener = net.tcp_listen(8443);
         let url = "https://localhost:8443/download";
-        let ticket = if post {
+        let ticket = if measure {
+            net.fetch_measure(url, None).unwrap()
+        } else if post {
             let payload = "X".repeat(orbita_web::POST_LIMIT);
             let form = orbita_web::Post::new("text/plain", payload).unwrap();
             net.fetch_post(url, url, None, form).unwrap()
@@ -542,16 +544,28 @@ mod tests {
         let mut largest = 0;
         let mut total = 0;
         for poll in 1..=256 {
+            if measure {
+                net.tcp_tick(poll as u64);
+            }
             if let FetchProgress::Complete {
                 status,
                 body,
+                measurement,
                 url: final_url,
                 ..
             } = net.fetch_poll(ticket).unwrap()
             {
                 assert!(sent);
                 assert_eq!(status, 200);
-                assert_eq!(body, b"file");
+                if measure {
+                    let sample = measurement.unwrap();
+                    assert_eq!(sample.bytes, 4);
+                    assert_eq!(sample.elapsed_ms, poll as u64);
+                    assert_eq!(body.capacity(), 0);
+                } else {
+                    assert!(measurement.is_none());
+                    assert_eq!(body, b"file");
+                }
                 assert_eq!(final_url, url);
                 assert_eq!(request, expected);
                 if hsts {
@@ -624,8 +638,13 @@ mod tests {
     }
 
     #[test]
+    fn native_https_measures_plain_payload_without_tls_or_http_headers() {
+        transfer_profile(false, 65535, false, true);
+    }
+
+    #[test]
     fn verified_tls_response_activates_hsts_before_the_next_socket() {
-        transfer_profile(false, 65535, true);
+        transfer_profile(false, 65535, true, false);
     }
 
     #[test]

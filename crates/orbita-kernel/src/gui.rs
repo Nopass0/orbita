@@ -816,6 +816,29 @@ impl SystemPort for KernelPort {
         net.fetch_start(url, dns).map_err(String::from)
     }
 
+    fn http_measure(&mut self, url: &str) -> Result<u64, String> {
+        // SAFETY: the same GUI loop owns the filesystem and network stack.
+        let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
+        net.fetch_measure(url, crate::hosts::fetch_dns(fs)).map_err(String::from)
+    }
+
+    fn http_measure_poll(&mut self, ticket: u64) -> Result<orbita_ui::system::MeasureProgress, String> {
+        // SAFETY: the GUI loop is the only consumer of this transfer ticket.
+        let result = unsafe { &mut *self.k.net }.fetch_measure_poll(ticket);
+        #[cfg(feature = "test-kit")]
+        match result {
+            Ok(orbita_ui::system::MeasureProgress::Complete(sample)) => {
+                if let Some(rate) = sample.mean_kbps() {
+                    orbita_std::println!("speedtest: ticket={ticket} bytes={} ms={} first_ms={} kbit_s={rate}",
+                        sample.bytes, sample.elapsed_ms, sample.first_body_ms);
+                }
+            }
+            Err(_) => orbita_std::println!("speedtest: failed ticket={ticket}"),
+            _ => {}
+        }
+        result.map_err(String::from)
+    }
+
     fn http_resource(&mut self, url: &str, document: &str) -> Result<u64, String> {
         // SAFETY: same single-owner network access as the navigation path.
         let (fs, net) = unsafe { (&mut *self.k.fs, &mut *self.k.net) };
@@ -904,7 +927,7 @@ impl SystemPort for KernelPort {
         }
         Ok(match result? {
             FetchProgress::Receiving { received, total } => HttpProgress::Receiving { received, total },
-            FetchProgress::Complete { url, status, content_type, wire_length, content_range, body } => {
+            FetchProgress::Complete { url, status, content_type, wire_length, content_range, body, .. } => {
                 HttpProgress::Complete { url, status, content_type, wire_length, content_range, body }
             }
         })

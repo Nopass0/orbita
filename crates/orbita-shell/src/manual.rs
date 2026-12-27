@@ -53,6 +53,7 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("netcfg", "Параметры сети", "Network settings"),
         ("ping IP", "Проверить связь", "Check reachability"),
         ("fetch start URL", "Начать загрузку", "Start download"),
+        ("fetch measure URL", "Измерить скорость", "Measure speed"),
         ("fetch poll", "Получено байт", "Bytes received"),
         ("fetch save FILE", "Сохранить новый файл", "Save as new file"),
         ("fetch cancel", "Отменить загрузку", "Cancel download"),
@@ -181,8 +182,8 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("layout help", "Раскладки", "Keyboard layouts"),
         ("locale help", "Языковые пакеты", "Language packs"),
         ("exit", "Закрыть вкладку", "Close tab"),
-        ("Ctrl+R", "Найти команду", "Search history"),
-        ("Ctrl+F", "Поиск в выводе", "Find in output"),
+        ("speedtest URL", "Скорость сети", "Network speed"),
+        ("Ctrl+R / Ctrl+F", "Искать в истории / выводе", "Find in history / output"),
     ]),
 ];
 
@@ -333,7 +334,7 @@ mod tests {
         }
         let r = page("FETCH", None, false, false).unwrap();
         assert!(r.rows.iter().all(|s| s.0.starts_with("fetch ")));
-        assert_eq!(r.rows.len(), 4);
+        assert_eq!(r.rows.len(), 5);
         assert!(
             page("? СЕТЬ", None, true, false)
                 .unwrap()

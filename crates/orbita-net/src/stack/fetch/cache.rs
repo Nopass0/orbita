@@ -76,6 +76,7 @@ impl Entry {
             content_type: self.content_type.clone(),
             wire_length: self.wire_length,
             content_range: None,
+            measurement: None,
             body: self.body.clone(),
         }
     }

@@ -217,6 +217,10 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
                 self.net_stack.shell_fetch_start(url, fetch_dns(fs))?;
                 Ok(String::from("HTTP download started"))
             }
+            FetchCommand::Measure(url) => {
+                self.net_stack.shell_fetch_measure(url, fetch_dns(fs))?;
+                Ok(String::from("HTTP measurement started"))
+            }
             FetchCommand::Cancel => {
                 if !self.net_stack.shell_fetch_clear() { return Err(String::from("no download")); }
                 Ok(String::from("HTTP download cleared"))
@@ -224,6 +228,14 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             FetchCommand::Poll | FetchCommand::Save(_) => {
                 let progress = self.net_stack.shell_fetch_status().ok_or("no download")??;
                 match (command, progress) {
+                    (FetchCommand::Save(_), FetchProgress::Complete { measurement: Some(_), .. }) => {
+                        Err(String::from("no file in a speed measurement"))
+                    }
+                    (_, FetchProgress::Complete { measurement: Some(sample), .. }) => {
+                        let rate = sample.mean_kbps().ok_or("sample too short to measure")?;
+                        Ok(format!("HTTP measured bytes={} ms={} first_ms={} kbit_s={rate}",
+                            sample.bytes, sample.elapsed_ms, sample.first_body_ms))
+                    }
                     (FetchCommand::Save(path), FetchProgress::Complete { status, body, .. }) => {
                         if !(200..300).contains(status) { return Err(format!("HTTP {status}")); }
                         if !matches!(fs.stat_path_nofollow(&path), Err(orbita_fs::FsError::NotFound)) {

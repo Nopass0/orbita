@@ -29,6 +29,13 @@ impl Transfer {
             _ if self.received == 0 => lang.text("Подключение…", "Connecting…").into(),
             _ => size(self.received, lang),
         };
+        if self.path.is_none() {
+            if let Some(rate) = self.rate {
+                label.push_str("   ·   ");
+                label.push_str(&Self::speed(rate, lang));
+            }
+            return label;
+        }
         if let Some(elapsed) = self
             .since
             .map(|start| now - start)
@@ -97,7 +104,7 @@ impl Session {
         } else {
             name
         };
-        let title = job.path.rsplit('/').next().unwrap_or("");
+        let title = job.title(lang);
         let clipped = cx.ui.p.ellipsize(&text::LABEL_13, title, name.w);
         cx.ui
             .p
@@ -148,7 +155,11 @@ impl Session {
             id2(key, 1),
             close.inset(3.),
             Icon::IClose,
-            lang.text("Отменить загрузку", "Cancel download"),
+            if job.path.is_some() {
+                lang.text("Отменить загрузку", "Cancel download")
+            } else {
+                lang.text("Отменить замер", "Cancel measurement")
+            },
         ) || shortcut
         {
             self.cancel_download(cx.sys);

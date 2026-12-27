@@ -217,3 +217,37 @@ fn protected_dns_then_an_http_get_on_the_selected_direct_path() {
     assert_eq!(body, b"read");
     assert!(client.vpn_routes(server_ip));
 }
+
+#[test]
+fn throughput_probe_uses_active_tunnel_and_excludes_all_outer_bytes() {
+    use orbita_web::network::MeasureProgress;
+
+    // The pair drains only ARP and tunnel UDP packets on the physical link.
+    let (mut client, mut peer) = pair();
+    let listener = peer.tcp_listen_at(B, 8080).unwrap();
+    let started = client.tcp_now;
+    let ticket = client
+        .fetch_measure("http://10.19.0.2:8080/sample", None)
+        .unwrap();
+    pump(&mut client, &mut peer);
+    let server = peer.tcp_accept(listener).unwrap();
+    assert_eq!(peer.tcp_peer(server).unwrap().0, A);
+    assert!(matches!(
+        client.fetch_measure_poll(ticket),
+        Ok(MeasureProgress::Receiving { .. })
+    ));
+    pump(&mut client, &mut peer);
+    let request = peer.tcp_take_rx(server);
+    assert!(request.starts_with(b"GET /sample HTTP/1.1\r\nHost: 10.19.0.2:8080\r\n"));
+    assert!(peer.tcp_send(server, b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\n\r\n"));
+    for _ in 0..8 {
+        assert!(peer.tcp_send(server, &[0x7d; 512]));
+        pump(&mut client, &mut peer);
+    }
+    let MeasureProgress::Complete(sample) = client.fetch_measure_poll(ticket).unwrap() else {
+        panic!("incomplete tunnel sample");
+    };
+    assert_eq!(sample.bytes, 4096);
+    assert_eq!(sample.elapsed_ms, client.tcp_now - started);
+    assert!(sample.mean_kbps().is_some());
+}

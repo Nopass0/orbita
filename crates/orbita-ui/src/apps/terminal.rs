@@ -304,10 +304,7 @@ impl Session {
     }
 
     fn record_prompt(&mut self, command: &str) {
-        let command = match command.split_whitespace().next() {
-            Some(word @ ("account" | "su" | "passwd" | "download")) => word,
-            _ => command,
-        };
+        let command = private_prompt(command).unwrap_or(command);
         // Keep named prompts inline so copying, wrapping, selection and
         // historical searches preserve the role at the moment of submission.
         let (text, tone) = if let Some(login) = self.principal.as_deref() {
@@ -347,7 +344,7 @@ impl Session {
         // Do not echo or retain accidental extra arguments in scrollback.
         // A download address can contain a signed query. Keep it out of
         // history, worker messages, notifications and the recorded prompt.
-        let secure = matches!(trimmed.split_whitespace().next(), Some("account" | "su" | "passwd" | "download"));
+        let secure = private_prompt(trimmed).is_some();
         self.sdk_find = None;
         #[cfg(feature = "system")]
         { self.guide = None; }
@@ -423,7 +420,11 @@ impl Session {
         if trimmed.is_empty() || self.program.is_some() {
             return;
         }
-        if trimmed.split_ascii_whitespace().next() == Some("download") {
+        if trimmed.split_whitespace().next() == Some("speedtest") {
+            self.start_measure(cx_sys, trimmed["speedtest".len()..].trim_start(), settings.language);
+            return;
+        }
+        if trimmed.split_whitespace().next() == Some("download") {
             self.start_download(cx_sys, trimmed["download".len()..].trim_start(), settings.language);
             return;
         }
@@ -893,6 +894,17 @@ impl Session {
         });
         self.trim_scrollback();
         self.follow = true;
+    }
+}
+
+// Only the command word is recorded for protected local commands.
+// This also covers a signed URL passed directly to the shell downloader.
+fn private_prompt(line: &str) -> Option<&str> {
+    let mut words = line.split_whitespace();
+    match words.next()? {
+        word @ ("account" | "su" | "passwd" | "download" | "speedtest") => Some(word),
+        "fetch" if matches!(words.next(), Some("measure" | "start")) => Some("fetch"),
+        _ => None,
     }
 }
 

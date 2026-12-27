@@ -13,6 +13,7 @@ mod resolve;
 mod persistent;
 mod parallel_dns;
 mod scope;
+mod measure;
 #[cfg(any(test, all(target_os = "uefi", feature = "https-egress-probe")))]
 mod proxy;
 #[cfg(all(target_os = "uefi", feature = "https-probe", feature = "https-egress-probe"))]
@@ -67,6 +68,8 @@ pub enum FetchProgress {
         wire_length: Option<usize>,
         /// Validated and CORS-exposed Content-Range, if any.
         content_range: Option<orbita_web::ContentRange>,
+        /// Timing is present only for a measurement, which has an empty body.
+        measurement: Option<orbita_web::network::TransferSample>,
         /// Body after transfer framing and content decompression.
         body: Vec<u8>,
     },
@@ -363,7 +366,7 @@ impl NetworkStack {
         let dns = self.effective_dns(dns);
         // A request queued before the DHCP ACK has no stable profile yet.
         // Do not use an empty key to share the result with a later lease.
-        let scope = if scope.group().is_some() && target.address.is_none()
+        let mut scope = if scope.group().is_some() && target.address.is_none()
             && dns.servers().next().is_none() && self.awaiting_boot_dns() {
             Scope::SameOrigin
         } else { scope };
@@ -414,6 +417,10 @@ impl NetworkStack {
         let connection = if group.is_some() { "keep-alive" } else { "close" };
         let mut decoder = Decoder::with_origin(scope.cors().cloned());
         decoder.range = scope.range();
+        if let Scope::Measure { first, .. } = &mut scope {
+            *first = None;
+            decoder.measure();
+        }
         if matches!(scope, Scope::Navigation) && post.is_none() && client.is_some() {
             decoder.browser_navigation(target.url.target());
         }
@@ -639,28 +646,37 @@ impl NetworkStack {
             .ok_or("Загрузка не найдена")?;
         let mut job = self.fetch.jobs.swap_remove(pos);
         #[cfg(feature = "web-timing")]
-        let waiting = job.decoder.body.is_empty() && matches!(job.endpoint, Endpoint::Tcp(_));
+        let waiting = job.decoder.received() == 0 && matches!(job.endpoint, Endpoint::Tcp(_));
         let advanced = self.advance(&mut job);
+        if let Scope::Measure { first, .. } = &mut job.scope
+            && job.decoder.received() != 0
+        {
+            first.get_or_insert(self.tcp_now);
+        }
         #[cfg(feature = "web-timing")]
         if let Some(observe) = self.fetch.observer
             && matches!(job.endpoint, Endpoint::Tcp(_))
             && advanced.is_ok()
         {
-            if waiting && !job.decoder.body.is_empty() {
-                observe(ticket, "first_body", job.decoder.body.len());
+            if waiting && job.decoder.received() != 0 {
+                observe(ticket, "first_body", job.decoder.received());
             }
             if matches!(advanced, Ok(true)) {
-                observe(ticket, "transfer", job.decoder.body.len());
+                observe(ticket, "transfer", job.decoder.received());
             }
         }
         match advanced {
             Ok(false) => {
+                // A background poll can cross an entire redirect. Never let
+                // an intermediate body increase the measured byte counter.
+                let redirect = matches!(job.scope, Scope::Measure { .. }) && job.decoder.location.is_some();
                 let progress = FetchProgress::Receiving {
                     received: match &job.endpoint {
                         Endpoint::Decoding(stream) => stream.wire_size(),
-                        _ => job.decoder.body.len(),
+                        _ if redirect => 0,
+                        _ => job.decoder.received(),
                     },
-                    total: job.decoder.total,
+                    total: if redirect { None } else { job.decoder.total },
                 };
                 self.fetch.jobs.push(job);
                 Ok(progress)
@@ -689,7 +705,9 @@ impl NetworkStack {
                         total: None,
                     });
                 }
-                if let Some(coding @ (Coding::Gzip | Coding::Deflate | Coding::Brotli)) = job.decoder.encoding.take()
+                let measurement = job.scope.measurement(job.decoder.received(), self.tcp_now);
+                if measurement.is_none()
+                    && let Some(coding @ (Coding::Gzip | Coding::Deflate | Coding::Brotli)) = job.decoder.encoding.take()
                 {
                     let raw = core::mem::take(&mut job.decoder.body);
                     let received = raw.len();
@@ -703,8 +721,8 @@ impl NetworkStack {
                     return Ok(FetchProgress::Receiving { received, total });
                 }
                 #[cfg(feature = "web-timing")]
-                if let Some(observe) = self.fetch.observer {
-                    observe(ticket, "decoded", job.decoder.body.len());
+                if let Some(observe) = self.fetch.observer && measurement.is_none() {
+                    observe(ticket, "decoded", job.decoder.received());
                 }
                 self.learn_hints(&job);
                 self.remember_asset(&job);
@@ -714,6 +732,7 @@ impl NetworkStack {
                     wire_length: job.decoder.total,
                     content_range: job.decoder.content_range,
                     content_type: job.decoder.content_type,
+                    measurement,
                     body: job.decoder.body,
                 })
             }
@@ -804,12 +823,29 @@ impl NetworkStack {
         url: &str,
         dns: impl Into<FetchDns>,
     ) -> Result<(), &'static str> {
+        self.shell_fetch_begin(url, dns.into(), false)
+    }
+
+    /// Use the shell slot for a streaming speed sample. No body can be saved.
+    pub fn shell_fetch_measure(
+        &mut self,
+        url: &str,
+        dns: impl Into<FetchDns>,
+    ) -> Result<(), &'static str> {
+        self.shell_fetch_begin(url, dns.into(), true)
+    }
+
+    fn shell_fetch_begin(&mut self, url: &str, dns: FetchDns, measure: bool) -> Result<(), &'static str> {
         // Preserve active work and completed files until saved or cancelled.
         // A terminal error has no payload and can be retried immediately.
         if matches!(self.fetch.shell, Some((_, Ok(_)))) {
             return Err("Уже есть загрузка. Выполните fetch save или fetch cancel");
         }
-        let ticket = self.fetch_start(url, dns)?;
+        let ticket = if measure {
+            self.fetch_measure(url, dns)?
+        } else {
+            self.fetch_start(url, dns)?
+        };
         self.fetch.shell = Some((
             ticket,
             Ok(FetchProgress::Receiving {
@@ -952,6 +988,29 @@ mod tests {
     }
 
     #[test]
+    fn shell_measurement_occupies_its_slot_until_cleared() {
+        let mut net = NetworkStack::new();
+        net.http_start(8080, false).unwrap();
+        let url = "http://localhost:8080/";
+        net.shell_fetch_measure(url, None).unwrap();
+        assert!(net.shell_fetch_start(url, None).is_err());
+        for _ in 0..10 {
+            net.tcp_pump();
+            net.tcp_tick(net.tcp_now + 50);
+        }
+        let Some(Ok(FetchProgress::Complete { body, measurement: Some(sample), .. })) = net.shell_fetch_status() else {
+            panic!()
+        };
+        assert_eq!(sample.bytes, b"Orbita OS\n".len());
+        assert!(sample.mean_kbps().is_some());
+        assert_eq!(body.capacity(), 0);
+        assert!(net.shell_fetch_measure(url, None).is_err());
+        assert!(net.shell_fetch_clear());
+        net.shell_fetch_start(url, None).unwrap();
+        assert!(net.shell_fetch_measure(url, None).is_err());
+    }
+
+    #[test]
     fn shell_can_retry_after_a_timeout_without_discarding_other_jobs() {
         let mut net = NetworkStack::new();
         let url = "http://localhost:8080/";
@@ -1001,7 +1060,7 @@ mod tests {
         }
     }
 
-    fn request(net: &mut NetworkStack, listener: usize, ticket: u64, path: &str) -> usize {
+    pub(super) fn request(net: &mut NetworkStack, listener: usize, ticket: u64, path: &str) -> usize {
         net.tcp_pump();
         let server = net.tcp_accept(listener).unwrap();
         assert!(matches!(

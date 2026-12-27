@@ -192,6 +192,8 @@ pub enum ManualRemoval {
 pub enum FetchCommand<'a> {
     /// Start a download of the supplied HTTP URL.
     Start(&'a str),
+    /// Measure a complete transfer, without retaining its body.
+    Measure(&'a str),
     /// Report progress without consuming the result.
     Poll,
     /// Save a completed 2xx response at an absolute path.
@@ -357,7 +359,15 @@ impl ShellRuntime {
         host: &mut dyn ShellHost,
         input: &str,
     ) {
-        if !matches!(input.split_whitespace().next(), Some("account" | "su" | "passwd")) {
+        // The global history is independent of the graphical tab history.
+        // Never repeat a directly supplied download URL in either one.
+        let mut words = input.split_whitespace();
+        let private = match words.next() {
+            Some("account" | "su" | "passwd" | "download" | "speedtest") => true,
+            Some("fetch") => matches!(words.next(), Some("measure" | "start")),
+            _ => false,
+        };
+        if !private {
             env.history.push(input.to_string());
         }
         match self.parser.parse_script(input) {
@@ -1689,11 +1699,12 @@ fn command_fetch(
 ) -> CommandResult {
     let action = match args {
         [cmd, url] if cmd == "start" && !url.is_empty() => FetchCommand::Start(url),
+        [cmd, url] if cmd == "measure" && !url.is_empty() => FetchCommand::Measure(url),
         [cmd, path] if cmd == "save" && !path.is_empty() => FetchCommand::Save(resolve_path(env.cwd(), path)),
         [] => FetchCommand::Poll,
         [cmd] if cmd == "poll" => FetchCommand::Poll,
         [cmd] if cmd == "cancel" => FetchCommand::Cancel,
-        _ => return CommandResult::err("fetch: usage fetch start <url> | poll | save <new-file> | cancel", None),
+        _ => return CommandResult::err("fetch: usage fetch start <url> | measure <url> | poll | save <new-file> | cancel", None),
     };
     match host.fetch(fs, action) {
         Ok(line) => CommandResult::ok(line, None),
@@ -2319,15 +2330,35 @@ mod file_command_tests {
     }
 
     #[test]
+    fn download_urls_do_not_enter_the_shared_shell_history() {
+        let runtime = ShellRuntime::new();
+        let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "test", "1M", "80x25", 1));
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        for line in [
+            "fetch start https://example.org/a?query=private",
+            " fetch   measure https://example.org/private",
+            "speedtest https://example.org/private",
+            "download https://example.org/private example",
+            "fetch poll",
+            "fetch cancel",
+        ] {
+            runtime.execute_line(&mut env, &mut fs, &mut CapturedOutput::default(), &mut host, line);
+        }
+        assert_eq!(env.history(), ["fetch poll", "fetch cancel"]);
+    }
+
+    #[test]
     fn fetch_has_no_public_ticket_argument_and_saves_relative_to_cwd() {
         let mut fs = volume();
         let mut host = ManualTestHost::default();
         let mut command = |s| run_with_host(&mut fs, &mut host, s);
         assert!(command("fetch start http://localhost:8080/").1.contains("http://localhost:8080/"));
+        assert!(command("fetch measure http://localhost:8080/").1.contains("Measure("));
         assert!(command("fetch poll").1.contains("Poll"));
         assert!(command("fetch save 'index 1.html'").1.contains("/work/index 1.html"));
         assert!(command("fetch cancel").1.contains("Cancel"));
-        for line in ["fetch poll 1", "fetch cancel 2", "fetch save", "fetch start", "fetch save 3 file"] {
+        for line in ["fetch measure", "fetch measure x y", "fetch poll 1", "fetch cancel 2", "fetch save", "fetch start", "fetch save 3 file"] {
             assert_ne!(command(line).0, 0, "{line}");
         }
     }

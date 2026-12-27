@@ -6,6 +6,7 @@ use crate::{
 };
 use alloc::{boxed::Box, rc::Rc};
 use core::cell::RefCell;
+use orbita_web::network::{MeasureProgress, TransferSample};
 
 #[derive(Default)]
 struct Trace {
@@ -18,6 +19,7 @@ struct Port {
     local: ShellPort,
     trace: Rc<RefCell<Trace>>,
     answer: Option<Result<HttpProgress, String>>,
+    measurement: Option<Result<MeasureProgress, String>>,
     full: bool,
 }
 impl Port {
@@ -26,6 +28,7 @@ impl Port {
             local: ShellPort::demo("test", "gpu"),
             trace: Default::default(),
             answer: None,
+            measurement: None,
             full: false,
         }
     }
@@ -81,6 +84,19 @@ impl SystemPort for Port {
         let mut log = self.trace.borrow_mut();
         log.starts.push(url.into());
         Ok(10 + log.starts.len() as u64)
+    }
+    fn http_measure(&mut self, url: &str) -> Result<u64, String> {
+        self.http_start(url)
+    }
+    fn http_measure_poll(&mut self, _: u64) -> Result<MeasureProgress, String> {
+        self.trace.borrow_mut().polls += 1;
+        self.measurement
+            .take()
+            .unwrap_or(Ok(MeasureProgress::Receiving {
+                received: 1024,
+                total: Some(12_000_000),
+                elapsed_ms: 128,
+            }))
     }
     fn http_poll(&mut self, _: u64) -> Result<HttpProgress, String> {
         self.trace.borrow_mut().polls += 1;
@@ -309,4 +325,85 @@ fn desktop_and_tab_close_or_ctrl_c_release_the_ticket_only_once() {
             assert!(t.transfers().next().is_none());
         }
     }
+}
+
+#[test]
+fn speedtest_keeps_private_urls_out_of_history_notices_and_downloads() {
+    let mut sys = Port::new();
+    let mut tab = session(&mut sys);
+    tab.run(
+        "speedtest https://example.org/data?token=private",
+        &mut sys,
+        &mut Default::default(),
+        &mut Vec::new(),
+    );
+    assert!(!tab.history.listing("").contains("private"));
+    assert!(sys.read_file(PATH).is_err());
+    tab.start_download(&mut sys, "cancel", LANG);
+    tab.start_measure(&mut sys, "https://example.org/2", LANG);
+    assert!(tab.advance_download(&mut sys, 7, 1., LANG).is_none());
+    assert_eq!(tab.download.as_ref().unwrap().rate, Some(64));
+    sys.measurement = Some(Ok(MeasureProgress::Complete(TransferSample {
+        bytes: 12_000_000,
+        elapsed_ms: 750,
+        first_body_ms: 30,
+    })));
+    let notice = tab.advance_download(&mut sys, 7, 500., LANG).unwrap();
+    assert_eq!(notice.status, Status::Success);
+    assert!(tab.lines.iter().any(|l| l.text == "128.000 Mbit/s"));
+    assert!(
+        tab.lines
+            .iter()
+            .any(|l| l.text == "12000000 bytes  ·  750 ms  ·  first data 30 ms")
+    );
+    assert!(!tab.lines.iter().any(|l| l.text.contains("private")));
+    assert!(tab.download.is_none());
+    let trace = sys.trace.borrow();
+    assert_eq!((trace.starts.len(), trace.polls, trace.writes), (1, 2, 0));
+    assert!(trace.cancels.is_empty());
+}
+
+#[test]
+fn failed_cancelled_and_unmeasurable_samples_produce_no_rates() {
+    let mut sys = Port::new();
+    let mut tab = session(&mut sys);
+    for invalid in [
+        "",
+        "ftp://e.org/x",
+        "https://example.org/ x",
+        "https://example.org/;ls",
+        "http://u:p@h/",
+    ] {
+        tab.start_measure(&mut sys, invalid, LANG);
+        assert!(tab.download.is_none());
+    }
+    let url = "https://example.org/test";
+    tab.start_measure(&mut sys, url, LANG);
+    tab.start_measure(&mut sys, "cancel", LANG);
+    assert_eq!(sys.trace.borrow().cancels, [11]);
+    for answer in [
+        Err("https://example.org/?private".into()),
+        Ok(MeasureProgress::Complete(TransferSample {
+            bytes: 4,
+            elapsed_ms: 0,
+            first_body_ms: 0,
+        })),
+        Ok(MeasureProgress::Receiving {
+            received: 9,
+            total: Some(5),
+            elapsed_ms: 1,
+        }),
+    ] {
+        tab.start_measure(&mut sys, url, LANG);
+        sys.measurement = Some(answer);
+        let notice = tab.advance_download(&mut sys, 7, 1., LANG).unwrap();
+        assert_eq!(notice.status, Status::Warning);
+    }
+    assert_eq!(sys.trace.borrow().cancels, [11, 14]);
+    assert!(
+        !tab.lines
+            .iter()
+            .any(|l| l.text.contains("private") || l.text.contains("Mbit/s"))
+    );
+    assert_eq!(sys.trace.borrow().writes, 0);
 }

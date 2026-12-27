@@ -183,6 +183,13 @@ impl SystemPort for Services {
             .fetch_start(url, dns)
             .map_err(String::from)
     }
+    fn http_measure(&mut self, url: &str) -> Result<u64, String> {
+        let (link, dns) = self.online_dns()?;
+        link.stack.fetch_measure(url, dns).map_err(String::from)
+    }
+    fn http_measure_poll(&mut self, id: u64) -> Result<orbita_ui::system::MeasureProgress, String> {
+        self.online()?.stack.fetch_measure_poll(id).map_err(String::from)
+    }
     fn http_resource(&mut self, url: &str, doc: &str) -> Result<u64, String> {
         let (link, dns) = self.online_dns()?;
         link.stack

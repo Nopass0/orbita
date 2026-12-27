@@ -43,6 +43,7 @@ pub(super) struct Decoder {
     pub(super) content_type: String,
     pub(super) total: Option<usize>,
     pub(super) body: Vec<u8>,
+    counted: Option<usize>,
     pub(super) encoding: Option<Coding>,
     pub(super) location: Option<String>,
     origin: Option<CorsOrigin>,
@@ -64,6 +65,15 @@ impl Decoder {
             origin,
             ..Self::default()
         }
+    }
+
+    /// Discard incoming bytes immediately after validating HTTP framing.
+    pub(super) fn measure(&mut self) {
+        self.counted = Some(0);
+    }
+
+    pub(super) fn received(&self) -> usize {
+        self.counted.unwrap_or_else(|| self.body.len())
     }
 
     /// Called only for a top-level browser GET, after redirect resolution.
@@ -135,6 +145,9 @@ impl Decoder {
     }
 
     fn body_end(&self, n: usize) -> Result<usize, &'static str> {
+        if let Some(bytes) = self.counted {
+            return bytes.checked_add(n).ok_or(INVALID);
+        }
         let (limit, error) = if self.apk == Apk::Framed {
             (APK_BODY, APK_LARGE)
         } else {
@@ -303,6 +316,14 @@ impl Decoder {
             self.apk = Apk::Framed;
             self.policy.deny();
         }
+        // EOF alone cannot distinguish a truncated measurement. Count
+        // encoded bytes only on a complete, explicitly framed response.
+        if self.counted.is_some()
+            && self.location.is_none()
+            && (self.status != 200 || !chunked && self.total.is_none())
+        {
+            return Err(INVALID);
+        }
         if let Some(length) = self.total {
             self.body_end(length)?;
         }
@@ -412,7 +433,7 @@ impl Decoder {
                 }
                 Framing::Fixed | Framing::UntilClose | Framing::Chunk(_) => {
                     let n = match self.framing {
-                        Framing::Fixed => input.len().min(self.total.unwrap() - self.body.len()),
+                        Framing::Fixed => input.len().min(self.total.unwrap() - self.received()),
                         Framing::Chunk(remaining) => input.len().min(remaining),
                         _ => input.len(),
                     };
@@ -420,7 +441,7 @@ impl Decoder {
                     if self.partial_length.is_some_and(|limit| end > limit) {
                         return Err(INVALID);
                     }
-                    if self.apk == Apk::Framed && end > BODY {
+                    if self.counted.is_none() && self.apk == Apk::Framed && end > BODY {
                         if self.body.len() <= BODY
                             && !self
                                 .body
@@ -443,10 +464,14 @@ impl Decoder {
                                 .map_err(|_| "Недостаточно памяти для APK")?;
                         }
                     }
-                    self.body.extend_from_slice(&input[..n]);
+                    if self.counted.is_some() {
+                        self.counted = Some(end);
+                    } else {
+                        self.body.extend_from_slice(&input[..n]);
+                    }
                     input = &input[n..];
                     match self.framing {
-                        Framing::Fixed if self.total == Some(self.body.len()) => {
+                        Framing::Fixed if self.total == Some(self.received()) => {
                             self.framing = Framing::Complete
                         }
                         Framing::Chunk(left) if n == left => self.framing = Framing::ChunkEnd,
@@ -465,7 +490,7 @@ impl Decoder {
         if self.framing == Framing::Complete
             && self
                 .partial_length
-                .is_some_and(|limit| self.body.len() != limit)
+                .is_some_and(|limit| self.received() != limit)
         {
             return Err(INVALID);
         }

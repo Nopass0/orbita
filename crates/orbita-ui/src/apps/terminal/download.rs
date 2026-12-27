@@ -4,6 +4,8 @@ use super::*;
 use crate::{apps::browser::DOWNLOADS, system::HttpProgress};
 use orbita_abi::appearance::Language;
 use orbita_web::Address;
+#[path = "download/measure.rs"]
+mod measure;
 #[cfg(all(test, feature = "system"))]
 #[path = "download/tests.rs"]
 mod tests;
@@ -15,11 +17,12 @@ const LIMIT: usize = orbita_apk::MAX_APK;
 pub(super) struct Transfer {
     ticket: u64,
     owner: u64,
-    path: String,
+    path: Option<String>,
     secure: bool,
     received: usize,
     total: Option<usize>,
     since: Option<f64>,
+    rate: Option<u128>,
 }
 
 /// The final URL and response headers never choose a local path.
@@ -86,16 +89,19 @@ impl Transfer {
         Ok(Self {
             ticket,
             owner,
-            path,
+            path: Some(path),
             secure: address.secure(),
             received: 0,
             total: None,
             since: None,
+            rate: None,
         })
     }
 
     fn progress(&mut self, received: usize, total: Option<usize>, now: f64) -> bool {
-        if received > LIMIT || total.is_some_and(|n| n > LIMIT || received > n) {
+        if total.is_some_and(|n| received > n)
+            || self.path.is_some() && (received > LIMIT || total.is_some_and(|n| n > LIMIT))
+        {
             return false;
         }
         // Each redirect reports a new zero-length, unknown-size hop.
@@ -150,8 +156,9 @@ impl Transfer {
             return Err(invalid.into());
         }
         let count = body.len();
-        available(sys, &self.path, lang)?;
-        sys.write_new(&self.path, body)?;
+        let path = self.path.as_deref().ok_or(invalid)?;
+        available(sys, path, lang)?;
+        sys.write_new(path, body)?;
         Ok(count)
     }
 }
@@ -164,7 +171,9 @@ impl Session {
         lang: Language,
     ) {
         if command == "cancel" {
-            if !self.cancel_download(sys) {
+            if self.download.as_ref().is_none_or(|job| job.path.is_none())
+                || !self.cancel_download(sys)
+            {
                 self.output(
                     lang.text("Нет активной загрузки", "No active download"),
                     Tone::Dim,
@@ -172,14 +181,8 @@ impl Session {
             }
             return;
         }
-        if self.download.is_some() {
-            self.output(
-                lang.text(
-                    "Загрузка уже идёт · download cancel",
-                    "Download running · download cancel",
-                ),
-                Tone::Warn,
-            );
+        if let Some(active) = &self.download {
+            self.output(active.busy(lang), Tone::Warn);
             return;
         }
         let Some(owner) = self.owner else {
@@ -188,7 +191,7 @@ impl Session {
         };
         match Transfer::begin(sys, owner, lang, command) {
             Ok(t) => {
-                let name = t.path.rsplit('/').next().unwrap_or("");
+                let name = t.title(lang);
                 self.output(
                     &format!("{}  ·  {name}", lang.text("Загрузка", "Downloading")),
                     Tone::Dim,
@@ -206,7 +209,14 @@ impl Session {
     pub(super) fn cancel_download(&mut self, sys: &mut dyn SystemPort) -> bool {
         if let Some(job) = self.download.take() {
             sys.http_cancel(job.ticket);
-            self.output("download  ·  ^C", Tone::Warn);
+            self.output(
+                if job.path.is_some() {
+                    "download  ·  ^C"
+                } else {
+                    "speedtest  ·  ^C"
+                },
+                Tone::Warn,
+            );
             self.trim_scrollback();
             return true;
         }
@@ -224,6 +234,9 @@ impl Session {
         if self.owner != Some(owner) || job.owner != owner {
             sys.http_cancel(job.ticket);
             return None;
+        }
+        if job.path.is_none() {
+            return self.advance_measure(sys, job, now, lang);
         }
         let result = match sys.http_poll(job.ticket) {
             Ok(HttpProgress::Receiving { received, total }) => {
@@ -243,13 +256,14 @@ impl Session {
         };
         let notice = match result {
             Ok(bytes) => {
-                let name = job.path.rsplit('/').next().unwrap_or("");
+                let path = job.path.as_deref()?;
+                let name = path.rsplit('/').next().unwrap_or("");
                 let detail = format!("{name}  ·  {bytes} {}", lang.text("байт", "bytes"));
                 self.output(
                     &format!(
                         "{}  ·  {}  ·  {bytes} {}",
                         lang.text("Сохранено", "Saved"),
-                        job.path,
+                        path,
                         lang.text("байт", "bytes")
                     ),
                     Tone::Ok,
@@ -259,7 +273,7 @@ impl Session {
                     &detail,
                     Status::Success,
                 )
-                .with_file(&job.path)
+                .with_file(path)
             }
             Err(error) => {
                 self.output(&format!("download  ·  {error}"), Tone::Error);
@@ -280,6 +294,7 @@ impl TerminalApp {
         self.sessions.iter().filter_map(|tab| {
             tab.download
                 .as_ref()
+                .filter(|job| job.path.is_some())
                 .map(|job| (job.ticket, job.received, job.total))
         })
     }

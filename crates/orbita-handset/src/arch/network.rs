@@ -150,6 +150,7 @@ impl Link {
                 wire_length,
                 content_range,
                 body,
+                ..
             } => {
                 log!("ARM64 HTTP status={status} bytes={}", body.len());
                 HttpProgress::Complete {

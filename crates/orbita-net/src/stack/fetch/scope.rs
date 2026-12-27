@@ -6,6 +6,7 @@ use orbita_web::{BrowserClient, BrowserRequest, ByteRange, CorsOrigin};
 #[derive(Debug)]
 pub(super) enum Scope {
     Navigation,
+    Measure { started: u64, first: Option<u64> },
     SameOrigin,
     // Opt in explicitly. This key comes only from the native document's
     // resource queue and is never supplied by JS or a response header.
@@ -38,7 +39,7 @@ impl Scope {
         }
     }
     pub(super) fn allows_redirect(&self, from: &Address, to: &Address) -> bool {
-        matches!(self, Self::Navigation) || from.same_origin(to)
+        matches!(self, Self::Navigation | Self::Measure { .. }) || from.same_origin(to)
     }
     pub(super) fn destination_ip(
         &self,
