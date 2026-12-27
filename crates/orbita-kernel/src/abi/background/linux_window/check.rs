@@ -3,7 +3,7 @@
 //! callback actually starts, so a busy AP cannot delay the main thread.
 use alloc::sync::{Arc, Weak};
 use orbita_arch_x86_64::smp_ap;
-use orbita_linux_abi::profile::{Telegram, Verification};
+use orbita_linux_abi::profile::{ReadVerification, Telegram, Verification};
 use orbita_platform::log_line_fmt;
 use spin::Mutex;
 
@@ -11,6 +11,37 @@ use spin::Mutex;
 // help a new session, but cannot apply a result to a different snapshot.
 // Dropping a cancelled session leaves no strong reference in this slot.
 static CURRENT: Mutex<Weak<Verification>> = Mutex::new(Weak::new());
+
+// The reader owns a bounded pool of complete immutable blocks. Each idle
+// worker claims a block only once it starts running. The kernel never pins
+// the volume or publishes a reference to the reader's growing Vec.
+static READING: Mutex<Weak<ReadVerification>> = Mutex::new(Weak::new());
+
+fn check_read() {
+    let task = READING.lock().upgrade();
+    if let Some(task) = task {
+        task.check_one();
+    }
+}
+
+pub(super) fn share(source: Weak<ReadVerification>) {
+    *READING.lock() = source;
+}
+
+pub(super) fn dispatch(pending: usize) {
+    if pending == 0 {
+        return;
+    }
+    let mut remaining = pending;
+    for id in 0..smp_ap::online_workers() as usize {
+        if smp_ap::submit_if_idle(id, check_read) {
+            remaining -= 1;
+            if remaining == 0 {
+                break;
+            }
+        }
+    }
+}
 
 fn help() {
     // Drop the lock before hashing so other cores can work independently.
@@ -28,13 +59,19 @@ pub(super) struct Check {
 }
 
 impl Check {
-    pub(super) fn start(source: &Telegram) -> Option<Self> {
+    pub(super) fn start(source: &Telegram, early: usize) -> Option<Self> {
         let workers = smp_ap::online_workers() as usize;
         if workers == 0 || source.complete() {
             return None;
         }
         let proof = Arc::new(Verification::new(source));
-        let total = proof.unclaimed();
+        let total = proof.unclaimed() + early;
+        #[cfg(feature = "test-kit")]
+        if early != 0 {
+            log_line_fmt(format_args!(
+                "linux: Telegram read verification prefix={} blocks={}", early, total
+            ));
+        }
         *CURRENT.lock() = Arc::downgrade(&proof);
         Some(Self {
             proof,

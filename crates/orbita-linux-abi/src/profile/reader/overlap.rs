@@ -1,0 +1,238 @@
+//! A reader may lend workers copies of complete blocks after pinning the
+//! table. The growing volume stays private to the reader. A short lock
+//! protects the slots, never a device request, a block copy or a digest.
+use super::{BLOCK, SECTOR, TelegramReader};
+use crate::profile::HEADER;
+use alloc::{
+    sync::{Arc, Weak},
+    vec::Vec,
+};
+use core::mem;
+use sha2::{Digest, Sha256};
+use spin::Mutex;
+
+const SLOTS: usize = 3;
+const FAILED: &str = "profile data verification failed";
+
+struct Block {
+    number: usize,
+    expected: [u8; 32],
+    bytes: Vec<u8>,
+}
+
+enum Slot {
+    Free(Vec<u8>),
+    Busy, // Exclusively held by the reader during a copy, or by a worker.
+    Ready(Block),
+    Done(Vec<u8>),
+}
+
+struct Queue {
+    // The front represents block 'verified'. Later successes stay in place
+    // until the front is done. All free slots form a suffix.
+    slots: Vec<Slot>,
+    verified: usize,
+    failed: bool,
+    sealed: bool,
+}
+
+/// Bounded, single-volume work for idle processors during sector reads.
+/// Workers cannot supply data or verification results to the reader.
+pub struct ReadVerification {
+    queue: Mutex<Queue>,
+}
+
+impl TelegramReader {
+    /// Opt in immediately after reading and authenticating the table with
+    /// [Self::with_block_reads]. Reserve at most three reusable 256 KiB
+    /// buffers. If unavailable, the ordinary post-read check still applies.
+    /// Queue the weak handle only. Upgrade it when the worker actually runs.
+    pub fn enable_overlap(&mut self, workers: usize) -> Option<Weak<ReadVerification>> {
+        self.enable_with(workers, || {
+            let mut bytes = Vec::new();
+            bytes.try_reserve_exact(BLOCK).ok()?;
+            Some(bytes)
+        })
+    }
+
+    fn enable_with(
+        &mut self,
+        workers: usize,
+        mut allocate: impl FnMut() -> Option<Vec<u8>>,
+    ) -> Option<Weak<ReadVerification>> {
+        if !self.block_reads
+            || self.first == 0
+            || self.stopped.is_some()
+            || self.overlap.is_some()
+            || self.offset != self.first.next_multiple_of(SECTOR)
+        {
+            return None;
+        }
+        // A final block (even if full) always remains for the normal check.
+        let count = workers.min(SLOTS).min((self.len - self.first - 1) / BLOCK);
+        if count == 0 {
+            return None;
+        }
+        let mut slots = Vec::new();
+        slots.try_reserve_exact(count).ok()?;
+        for _ in 0..count {
+            slots.push(Slot::Free(allocate()?));
+        }
+        let work = Arc::new(ReadVerification {
+            queue: Mutex::new(Queue {
+                slots,
+                verified: 0,
+                failed: false,
+                sealed: false,
+            }),
+        });
+        let weak = Arc::downgrade(&work);
+        self.overlap = Some(work);
+        Some(weak)
+    }
+
+    /// Scheduling hint only. Zero can include checks currently in progress.
+    pub fn pending_checks(&self) -> usize {
+        self.overlap.as_ref().map_or(0, |work| {
+            let queue = work.queue.lock();
+            if queue.failed {
+                return 0;
+            }
+            queue
+                .slots
+                .iter()
+                .filter(|s| matches!(s, Slot::Ready(_)))
+                .count()
+        })
+    }
+
+    /// Number of successfully checked consecutive blocks starting at byte
+    /// zero of the body. The result is frozen when the volume is returned.
+    pub fn verified_blocks(&self) -> usize {
+        self.overlap
+            .as_ref()
+            .map_or(self.sealed_blocks, |work| work.queue.lock().verified)
+    }
+
+    pub(super) fn cancel_overlap(&mut self) {
+        if let Some(work) = self.overlap.take() {
+            let _ = work.seal();
+        }
+    }
+}
+
+impl Drop for TelegramReader {
+    fn drop(&mut self) {
+        self.cancel_overlap();
+    }
+}
+
+impl ReadVerification {
+    pub(super) fn status(&self) -> Result<(), &'static str> {
+        if self.queue.lock().failed {
+            Err(FAILED)
+        } else {
+            Ok(())
+        }
+    }
+
+    // Only the reader produces work. If the pool is full, the next call
+    // resumes at the first missing block, never at the latest disk offset.
+    pub(super) fn offer(&self, file: &[u8], first: usize) -> Result<(), &'static str> {
+        let (number, mut bytes) = {
+            let mut queue = self.queue.lock();
+            if queue.failed {
+                return Err(FAILED);
+            }
+            let Some(i) = queue.slots.iter().position(|s| matches!(s, Slot::Free(_))) else {
+                return Ok(());
+            };
+            let number = queue.verified + i;
+            if first + (number + 1) * BLOCK > file.len() {
+                return Ok(());
+            }
+            let Slot::Free(bytes) = mem::replace(&mut queue.slots[i], Slot::Busy) else {
+                unreachable!()
+            };
+            (number, bytes)
+        };
+        // The last table sector already contained the start of block zero.
+        let start = first + number * BLOCK;
+        let slot = HEADER + number * 32;
+        let mut expected = [0; 32];
+        expected.copy_from_slice(&file[slot..slot + 32]);
+        bytes.clear();
+        bytes.extend_from_slice(&file[start..start + BLOCK]);
+
+        let mut queue = self.queue.lock();
+        if queue.failed {
+            return Err(FAILED);
+        }
+        // Earlier blocks may have finished during the copy. A busy slot
+        // cannot be retired until this worker publishes a successful check.
+        let i = number - queue.verified;
+        queue.slots[i] = Slot::Ready(Block {
+            number,
+            expected,
+            bytes,
+        });
+        Ok(())
+    }
+
+    fn claim(&self) -> Option<Block> {
+        let mut queue = self.queue.lock();
+        if queue.sealed || queue.failed {
+            return None;
+        }
+        let slot = queue
+            .slots
+            .iter_mut()
+            .find(|s| matches!(s, Slot::Ready(_)))?;
+        let Slot::Ready(block) = mem::replace(slot, Slot::Busy) else {
+            unreachable!()
+        };
+        Some(block)
+    }
+
+    fn verify(&self, block: Block) -> bool {
+        let valid = Sha256::digest(&block.bytes)[..] == block.expected;
+        let mut queue = self.queue.lock();
+        if queue.sealed || queue.failed {
+            return false;
+        }
+        if !valid {
+            queue.failed = true;
+            return false;
+        }
+        let i = block.number - queue.verified;
+        queue.slots[i] = Slot::Done(block.bytes);
+        while let Slot::Done(bytes) = &mut queue.slots[0] {
+            let bytes = mem::take(bytes);
+            queue.slots[0] = Slot::Free(bytes);
+            queue.slots.rotate_left(1);
+            queue.verified += 1;
+        }
+        true
+    }
+
+    /// Claim and hash at most one block. A false result means the worker
+    /// should return. The reader reports errors and decides when to seal.
+    pub fn check_one(&self) -> bool {
+        self.claim().is_some_and(|block| self.verify(block))
+    }
+
+    // Completion and sealing linearize under one lock. Any unfinished
+    // range, plus all ranges beyond it, will be checked on the final Arc.
+    pub(super) fn seal(&self) -> Result<usize, &'static str> {
+        let mut queue = self.queue.lock();
+        queue.sealed = true;
+        if queue.failed {
+            Err(FAILED)
+        } else {
+            Ok(queue.verified)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

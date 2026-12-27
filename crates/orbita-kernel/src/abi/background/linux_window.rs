@@ -243,7 +243,7 @@ unsafe impl Send for Session {}
 impl Session {
     fn new(source: Source, tcp: bool) -> Self {
         let check = match &source {
-            Source::Telegram(profile) => check::Check::start(profile),
+            Source::Telegram(profile) => check::Check::start(profile, 0),
             Source::Reading(_) | Source::Window(..) => None,
         };
         Self {
@@ -416,11 +416,18 @@ impl Session {
             }
             if first {
                 match &self.source {
-                    Source::Reading(_) => {
+                    Source::Reading(read) => {
+                        let fast_header = read.can_read_header();
                         let view = NativeView::reading_application("Telegram Desktop")
                             .ok_or("invalid launch resources")?;
                         port(|b| b.mount(view)).ok_or("cannot open Telegram read progress")?;
                         log_line("linux: Telegram progress visible");
+                        // The dedicated disk has no USB session writer. Confirm
+                        // its FAT chain and read only the table in this slice,
+                        // before the compositor paints the initial transition.
+                        if fast_header {
+                            self.read_medium(true)?;
+                        }
                         return Ok(None);
                     }
                     Source::Telegram(profile) => {
@@ -441,7 +448,7 @@ impl Session {
         if self.app.is_none() {
             let source = match &mut self.source {
                 Source::Reading(_) => {
-                    self.read_medium()?;
+                    self.read_medium(false)?;
                     return Ok(None);
                 }
                 Source::Window(program, args) => {

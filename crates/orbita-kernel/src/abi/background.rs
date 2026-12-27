@@ -257,8 +257,16 @@ fn prepare(
     let workspace_name = ["terminal", "editor", "explorer", "preferences", "browser"].into_iter().find(|s| *s == name);
     let argument = startup.arguments.split(|b| *b == 0).nth(1)
         .filter(|s| !s.is_empty()).and_then(|s| core::str::from_utf8(s).ok()).map(String::from);
-    // SAFETY: the AP owns its private port until collection.
-    unsafe { ap_user::install_service(service::dispatch) };
+    let local = linux.is_some() || smp_ap::online_workers() == 0;
+    #[cfg(feature = "v8-runtime")]
+    let local = local || name == "browser" || worker.is_some();
+    // A BSP-only job never migrates to an AP. Only the AP dispatcher needs
+    // a separate copy of the launch packet and its own file and view state.
+    let port = (!local).then(|| {
+        // SAFETY: the AP owns its private port until collection.
+        unsafe { ap_user::install_service(service::dispatch) };
+        Box::new(service::Port::new(&startup))
+    });
     let job = Box::new(Job {
         name: name.into(),
         root,
@@ -268,17 +276,10 @@ fn prepare(
         entry,
         slices: 0,
         worker: None,
-        port: Some(Box::new(service::Port::new(&startup))),
+        port,
         preemptions: 0,
         last: None,
-        local: linux.is_some() || smp_ap::online_workers() == 0
-            || (cfg!(feature = "v8-runtime") && name == "browser")
-            || {
-                #[cfg(feature = "v8-runtime")]
-                { worker.is_some() }
-                #[cfg(not(feature = "v8-runtime"))]
-                { false }
-            },
+        local,
         family: None,
         linux,
         startup: Some(startup),
@@ -609,7 +610,7 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
     let pid = job.bridge.as_ref().unwrap().owner;
     crate::drivers::pcm_clear(pid);
     let line = format!("{} exit={} slices={} pid={pid} ap_ticks={} ap_calls={}",
-        job.name, status, job.slices, job.preemptions, job.port.as_ref().unwrap().count);
+        job.name, status, job.slices, job.preemptions, job.port.as_ref().map_or(0, |p| p.count));
     orbita_platform::log_line_fmt(format_args!("desktop job {line}"));
     job.output.push(line.clone());
     *RESULT.lock() = Some(job.output.join("\n"));

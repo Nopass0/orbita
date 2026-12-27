@@ -2,11 +2,14 @@
 use super::{BLOCK, PIN, Telegram};
 use alloc::{sync::Arc, vec::Vec};
 
+mod overlap;
+pub use overlap::ReadVerification;
+
 const SECTOR: usize = 512;
 const CHUNK: usize = 64 << 10;
 
-/// Incrementally load one pinned Telegram volume. Only its header and block
-/// table are authenticated here. Body verification starts at byte zero.
+/// Incrementally load one pinned Telegram volume. Body verification begins
+/// at zero unless [Self::enable_overlap] has verified a contiguous prefix.
 #[derive(Default)]
 pub struct TelegramReader {
     bytes: Vec<u8>,
@@ -14,6 +17,8 @@ pub struct TelegramReader {
     len: usize,
     offset: usize,
     block_reads: bool,
+    overlap: Option<Arc<ReadVerification>>,
+    sealed_blocks: usize,
     stopped: Option<&'static str>,
 }
 
@@ -26,6 +31,8 @@ impl TelegramReader {
             len: 0,
             offset: 0,
             block_reads: false,
+            overlap: None,
+            sealed_blocks: 0,
             stopped: None,
         }
     }
@@ -33,7 +40,9 @@ impl TelegramReader {
     /// Read up to 256 KiB per body request on a transport that can combine
     /// those sectors. The first request still ends at the table's last sector.
     pub fn with_block_reads() -> Self {
-        Self { block_reads: true, ..Self::new() }
+        let mut reader = Self::new();
+        reader.block_reads = true;
+        reader
     }
 
     /// File bytes accepted so far, excluding any padding in the last sector.
@@ -63,6 +72,7 @@ impl TelegramReader {
             return Err(reason);
         }
         if let Err(reason) = self.read_chunk(pin, read) {
+            self.cancel_overlap();
             self.stopped = Some(reason);
             self.bytes = Vec::new();
             return Err(reason);
@@ -76,7 +86,7 @@ impl TelegramReader {
         Ok(Some(Telegram {
             volume: Arc::new(core::mem::take(&mut self.bytes)),
             first: self.first,
-            checked: 0,
+            checked: self.sealed_blocks * BLOCK,
         }))
     }
 
@@ -107,10 +117,23 @@ impl TelegramReader {
                 .try_reserve_exact(self.len.next_multiple_of(SECTOR) - prefix)
                 .map_err(|_| "profile memory")?;
         } else {
+            if let Some(work) = &self.overlap {
+                work.status()?;
+            }
             let limit = if self.block_reads { BLOCK } else { CHUNK };
             let end = (self.offset + limit).min(self.len.next_multiple_of(SECTOR));
             self.bytes.resize(end, 0);
             read(&mut self.bytes[self.offset..])?;
+            if let Some(work) = &self.overlap {
+                if end >= self.len {
+                    // Seal before publishing this allocation. Even a full
+                    // final block is left to the ordinary immutable check.
+                    self.sealed_blocks = work.seal()?;
+                    self.overlap = None;
+                } else {
+                    work.offer(&self.bytes, self.first)?;
+                }
+            }
         }
         Ok(())
     }

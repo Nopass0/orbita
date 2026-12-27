@@ -115,6 +115,10 @@ pub(super) struct Reading {
 }
 
 impl Reading {
+    pub(super) fn can_read_header(&self) -> bool {
+        self.medium.block_reads && self.reader.bytes_read() == 0
+    }
+
     fn locate(&mut self) -> Result<u64, &'static str> {
         if let Some(first) = self.first {
             return Ok(first);
@@ -135,7 +139,6 @@ impl Reading {
         // contiguous_extent has already bounded the last sector to u32.
         let lba = u32::try_from(first + self.reader.bytes_read() / 512)
             .map_err(|_| "invalid boot file offset")?;
-        #[cfg(feature = "test-kit")]
         let initial = self.reader.bytes_read() == 0;
         let result = self.reader.push(|chunk| {
             self.medium.disk.lock().read_sectors(lba, chunk)
@@ -147,6 +150,20 @@ impl Reading {
                 "linux: Telegram first sectors bytes={}", self.reader.bytes_read()
             ));
         }
+        if result.is_none() && self.medium.block_reads {
+            if initial {
+                // Both the pinned table and the entire destination have been
+                // reserved. Leave space for the normal launch and AHCI DMA.
+                let workers = orbita_arch_x86_64::smp_ap::online_workers() as usize;
+                if workers != 0 && crate::ALLOCATOR.stats().free_bytes >= (102 << 20)
+                    && let Some(source) = self.reader.enable_overlap(workers)
+                {
+                    check::share(source);
+                }
+            } else {
+                check::dispatch(self.reader.pending_checks());
+            }
+        }
         Ok(result)
     }
 }
@@ -154,7 +171,7 @@ impl Reading {
 impl Session {
     /// Called only from the same BSP turn that owns the application's bridge.
     /// Drop the partial allocation on close and yield to USB profile writes.
-    pub(super) fn read_medium(&mut self) -> Result<(), &'static str> {
+    pub(super) fn read_medium(&mut self, header_only: bool) -> Result<(), &'static str> {
         let Source::Reading(read) = &mut self.source else {
             return Err("missing application reader");
         };
@@ -166,6 +183,7 @@ impl Session {
             }
             if let Some(profile) = read.next()? {
                 let received = read.reader.bytes_read();
+                let early = read.reader.verified_blocks();
                 log_line_fmt(format_args!("linux: Telegram desktop table pinned bytes={} elapsed_ms={}",
                     received, self.elapsed()));
                 // Only this bounded, independently hashed PNG may be shown
@@ -174,9 +192,12 @@ impl Session {
                     .ok_or("invalid original Telegram icon")?;
                 *ART.lock() = Some(icon);
                 self.progress = 0;
-                self.check = check::Check::start(&profile);
+                self.check = check::Check::start(&profile, early);
                 preparing(&profile, self.tcp, self.seconds)?;
                 self.source = Source::Telegram(profile);
+                return Ok(());
+            }
+            if header_only {
                 return Ok(());
             }
             let progress = (read.reader.bytes_read() * 20 / read.len) as u8;

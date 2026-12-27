@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 
 mod reader;
 mod verification;
-pub use reader::TelegramReader;
+pub use reader::{ReadVerification, TelegramReader};
 pub use verification::Verification;
 
 const BLOCK: usize = 256 << 10;
