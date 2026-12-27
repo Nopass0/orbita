@@ -1,6 +1,6 @@
 //! Direct access to the Orbita stack. The kernel supplies a synchronous
 //! borrow valid only during the stopped process's scheduler slice.
-use super::{Ready, Result, Stream};
+use super::{Ready, Result, Setting, Stream};
 use alloc::boxed::Box;
 use core::{marker::PhantomData, net::SocketAddr};
 use orbita_net::{
@@ -159,6 +159,21 @@ impl<A: Access> Stream for Connection<A> {
 
     fn shutdown(&mut self, read: bool, write: bool) -> Result<()> {
         self.apply(|net, id| net.tcp_shutdown(id, read, write).then_some(()).ok_or(107))
+    }
+
+    fn configure(&mut self, setting: Setting) -> Result<()> {
+        self.apply(|net, id| {
+            let set = match setting {
+                Setting::SendLimit(bytes) => net.tcp_set_send_limit(id, bytes as usize),
+                Setting::ReceiveLimit(bytes) => net.tcp_receive_limit(id, bytes),
+                Setting::Keepalive {
+                    idle,
+                    interval,
+                    count,
+                } => net.tcp_keepalive(id, idle, interval, count),
+            };
+            set.then_some(()).ok_or(22)
+        })
     }
 
     fn nodelay(&mut self, value: bool) -> Result<()> {

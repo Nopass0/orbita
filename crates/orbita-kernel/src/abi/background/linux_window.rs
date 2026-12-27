@@ -258,6 +258,15 @@ impl Session {
                 ip.streams, ip.datagrams, ip.netlink, ip.interfaces, ip.connect,
                 ip.bind_errors, ip.option_errors, ip.open_error, ip.connect_error,
             ));
+            if phase == "stop" {
+                for item in ip.rejected.into_iter().filter(|o| o.count > 0) {
+                    let op = if item.setting { "set" } else { "get" };
+                    log_line_fmt(format_args!(
+                        "linux: Telegram {op}sockopt level={} name={} errno={} count={}",
+                        item.level, item.name, item.errno, item.count
+                    ));
+                }
+            }
         }
         if cfg!(feature = "test-kit") && matches!(phase, "first" | "stop") {
             for (nr, count) in stats.missing {

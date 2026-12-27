@@ -1,6 +1,6 @@
 //! A nonblocking stream from the process owner's TCP service. A blocking
 //! syscall parks only the calling task in the existing I/O wait queue.
-use super::{Endpoint, Result, Socket, SocketAddr};
+use super::{Endpoint, Result, Socket, SocketAddr, options::Options};
 use crate::{
     kernel::tcp::{Connect, Stream},
     prelude::*,
@@ -78,8 +78,8 @@ impl Client {
         self.stream.as_mut().ok_or(107)
     }
 
-    pub(super) fn nodelay(&mut self, enabled: bool) -> Result<()> {
-        self.stream.as_mut().ok_or(107)?.nodelay(enabled)
+    pub(super) fn options(&mut self, old: Options, next: Options) -> Result<()> {
+        next.apply(old, self.stream.as_deref_mut().ok_or(107)?)
     }
 
     pub(super) fn shutdown(&mut self, how: u64) -> Result<u64> {
@@ -114,6 +114,7 @@ impl Socket {
     pub(super) fn dial(
         &mut self,
         peer: SocketAddr,
+        destination: SocketAddr,
         connect: Connect,
         nonblocking: bool,
         tid: u64,
@@ -139,11 +140,9 @@ impl Socket {
         if !matches!(self.connected, Endpoint::New) {
             return Err(106);
         }
-        let (local, mut stream) = connect(peer)?;
-        if self.nodelay {
-            stream.nodelay(true)?;
-        }
-        self.local = local;
+        let (local, mut stream) = connect(destination)?;
+        self.options.apply(Options::default(), stream.as_mut())?;
+        self.local = self.local_address(local)?;
         let mut client = Client {
             stream: Some(stream),
             remote: peer,
@@ -375,5 +374,113 @@ mod tests {
         assert_eq!(m.vm.read(p + 64, 28).unwrap(), m.vm.read(p, 28).unwrap());
         assert_eq!(m.vm.read(p + 128, 4).unwrap(), b"IPv6");
         assert_eq!(m.network(45, [fd, p + 128, 4, 0, 0, 0]), Err(11));
+    }
+
+    #[test]
+    fn stream_options_are_applied_before_connect_and_shared_by_dup() {
+        let mut fs = Store::new();
+        let (mut m, p) = task(&mut fs);
+        let listener = NET.with_borrow_mut(|n| n.tcp_listen(8080));
+        let fd = m.network(41, [2, 0x801, 6, 0, 0, 0]).unwrap();
+        let duplicate = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        for (level, key, initial, reported) in [
+            (1, 7, 3000, 6000u32),
+            (1, 8, 0, 2304),
+            (1, 9, 1, 1),
+            (6, 4, 17, 17),
+            (6, 5, 3, 3),
+            (6, 6, 2, 2),
+            (6, 1, 1, 1),
+        ] {
+            m.vm.put(p + 48, initial).unwrap();
+            assert_eq!(m.network(54, [fd, level, key, p + 48, 4, 0]), Ok(0));
+            m.vm.put(p + 40, 4).unwrap();
+            assert_eq!(
+                m.network(55, [duplicate, level, key, p + 48, p + 40, 0]),
+                Ok(0)
+            );
+            assert_eq!(m.vm.read(p + 48, 4).unwrap(), reported.to_le_bytes());
+        }
+        // An invalid update leaves the last accepted value intact.
+        for (key, value) in [(4, 0), (5, 32768), (6, 128)] {
+            m.vm.put(p + 48, value).unwrap();
+            assert_eq!(m.network(54, [duplicate, 6, key, p + 48, 4, 0]), Err(22));
+        }
+        assert_eq!(m.network(42, [fd, p, 16, 0, 0, 0]), Err(115));
+        let server = NET.with_borrow_mut(|n| {
+            n.tcp_pump();
+            n.tcp_accept(listener).unwrap()
+        });
+        assert_eq!(m.network(55, [fd, 6, 6, p + 48, p + 40, 0]), Ok(0));
+        assert_eq!(m.vm.read(p + 48, 4).unwrap(), 2u32.to_le_bytes());
+        m.vm.put(p + 48, u32::MAX.into()).unwrap();
+        assert_eq!(m.network(54, [fd, 1, 7, p + 48, 4, 0]), Ok(0));
+        assert_eq!(m.network(55, [duplicate, 1, 7, p + 48, p + 40, 0]), Ok(0));
+        assert_eq!(m.vm.read(p + 48, 4).unwrap(), 65535u32.to_le_bytes());
+        m.vm.put(p + 48, 0).unwrap();
+        assert_eq!(m.network(54, [duplicate, 1, 9, p + 48, 4, 0]), Ok(0));
+        assert_eq!(m.network(54, [duplicate, 6, 1, p + 48, 4, 0]), Ok(0));
+        assert_eq!(m.network(54, [duplicate, 41, 26, p + 48, 4, 0]), Err(92));
+        let stats = &m.metrics.as_ref().unwrap().ip;
+        assert_eq!(stats.option_errors, 4);
+        assert!(stats.rejected[0].setting);
+        assert_eq!(stats.rejected[0].name, 4);
+        assert_eq!(stats.rejected[0].errno, 22);
+        // Warm up the sender so that the receive window, not congestion
+        // control, becomes the effective limit. The limit set before
+        // connect must affect the first data exchange.
+        NET.with_borrow_mut(|n| {
+            assert_eq!(n.tcp_send_space(server), 2048);
+            for _ in 0..4 {
+                assert!(n.tcp_send(server, &[0x78; 512]));
+            }
+            n.tcp_pump();
+            assert_eq!(n.tcp_send_space(server), 2304 - 2048);
+        });
+        // Re-announcing the receive window does not lose queued data.
+        m.vm.put(p + 48, 1500).unwrap();
+        assert_eq!(m.network(54, [duplicate, 1, 8, p + 48, 4, 0]), Ok(0));
+        NET.with_borrow_mut(|n| {
+            n.tcp_pump();
+            assert_eq!(n.tcp_send_space(server), 3000 - 2048);
+        });
+        assert_eq!(m.network(45, [fd, p + 128, 3000, 0, 0, 0]), Ok(2048));
+        assert_eq!(m.vm.read(p + 128, 2048).unwrap(), [0x78; 2048]);
+        NET.with_borrow_mut(|n| {
+            n.tcp_pump();
+            assert_eq!(n.tcp_send_space(server), 3000);
+        });
+    }
+
+    #[test]
+    fn ipv4_mapped_ipv6_uses_ipv4_policy_and_preserves_the_original_socket_family() {
+        let mut fs = Store::new();
+        let (mut m, p) = task(&mut fs);
+        let listener = NET.with_borrow_mut(|n| n.tcp_listen(8080));
+        let fd = m.network(41, [10, 0x801, 6, 0, 0, 0]).unwrap();
+        let mapped = core::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped().octets();
+        m.vm.write(p, &[10, 0, 0x1f, 0x90, 0, 0, 0, 0]).unwrap();
+        m.vm.write(p + 8, &mapped).unwrap();
+        m.vm.put(p + 40, 1).unwrap();
+        assert_eq!(m.network(54, [fd, 41, 26, p + 40, 4, 0]), Ok(0));
+        assert_eq!(m.network(42, [fd, p, 28, 0, 0, 0]), Err(101));
+        m.vm.put(p + 40, 0).unwrap();
+        assert_eq!(m.network(54, [fd, 41, 26, p + 40, 4, 0]), Ok(0));
+        // Mapped addresses cannot avoid the grant, including the port check.
+        m.vm.write(p + 2, &[0, 80]).unwrap();
+        assert_eq!(m.network(42, [fd, p, 28, 0, 0, 0]), Err(13));
+        m.vm.write(p + 2, &[0x1f, 0x90]).unwrap();
+        assert_eq!(m.network(42, [fd, p, 28, 0, 0, 0]), Err(115));
+        assert_eq!(m.network(54, [fd, 41, 26, p + 40, 4, 0]), Err(22));
+        NET.with_borrow_mut(|n| {
+            n.tcp_pump();
+            n.tcp_accept(listener).unwrap()
+        });
+        m.vm.put(p + 40, 28).unwrap();
+        assert_eq!(m.network(52, [fd, p + 64, p + 40, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.read(p + 64, 28).unwrap(), m.vm.read(p, 28).unwrap());
+        assert_eq!(m.network(51, [fd, p + 64, p + 40, 0, 0, 0]), Ok(0));
+        assert_eq!(m.vm.read(p + 64, 2).unwrap(), [10, 0]);
+        assert_eq!(m.vm.read(p + 72, 16).unwrap(), mapped);
     }
 }

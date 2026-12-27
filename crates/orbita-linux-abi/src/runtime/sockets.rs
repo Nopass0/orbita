@@ -6,6 +6,8 @@
 use crate::prelude::*;
 #[cfg(not(feature = "tools"))]
 mod client;
+#[cfg(not(feature = "tools"))]
+mod options;
 use super::{
     MAX_IO, Machine, Memory, Result,
     domain::{Address, Named},
@@ -146,7 +148,7 @@ pub(super) struct Socket {
     reuse: bool,
     receive_errors: bool,
     #[cfg(not(feature = "tools"))]
-    nodelay: bool,
+    options: options::Options,
     #[cfg(feature = "tools")]
     resolver: Resolver,
 }
@@ -261,7 +263,7 @@ impl Socket {
             reuse: false,
             receive_errors: false,
             #[cfg(not(feature = "tools"))]
-            nodelay: false,
+            options: options::Options::default(),
             #[cfg(feature = "tools")]
             resolver: Resolver::default(),
         })
@@ -622,7 +624,9 @@ impl Machine<'_> {
                             }
                         }
                         (49, Err(_)) => calls.bind_errors += 1,
-                        (54 | 55, Err(_)) => calls.option_errors += 1,
+                        (54 | 55, Err(code)) => {
+                            calls.rejected(n == 54, args[1] as u32, args[2] as u32, code);
+                        }
                         _ => {}
                     }
                 }
@@ -652,7 +656,7 @@ impl Machine<'_> {
                 reuse: false,
                 receive_errors: false,
                 #[cfg(not(feature = "tools"))]
-                nodelay: false,
+                options: options::Options::default(),
                 #[cfg(feature = "tools")]
                 resolver: Resolver::default(),
             };
@@ -686,9 +690,10 @@ impl Machine<'_> {
             #[cfg(not(feature = "tools"))]
             42 => {
                 let address = parse(&self.vm, b, c)?;
-                if !self.ip.destination(address) { return Err(13); }
+                let destination = s.destination(address)?;
+                if !self.ip.destination(destination) { return Err(13); }
                 let nonblocking = self.fds.get(&fd).is_some_and(|d| d.status() & 0x800 != 0);
-                s.dial(address, self.dial.ok_or(13)?, nonblocking, self.tid)
+                s.dial(address, destination, self.dial.ok_or(13)?, nonblocking, self.tid)
             }
             #[cfg(feature = "tools")]
             43 | 49 | 50 | 288 if self.ip != super::ip::Policy::Online => Err(13),
@@ -852,7 +857,8 @@ impl Machine<'_> {
                 if e < 4 {
                     return Err(22);
                 }
-                let enabled = integer(&self.vm, d)? != 0;
+                let value = integer(&self.vm, d)?;
+                let enabled = value != 0;
                 match (b, c) {
                     (1, 2) => s.reuse = enabled,
                     (0, 11) if s.udp && s.local.is_ipv4() => s.receive_errors = enabled,
@@ -862,12 +868,7 @@ impl Machine<'_> {
                     }
                     (1, 16) if s.named.is_some() => s.named.as_mut().unwrap().passcred = enabled,
                     #[cfg(not(feature = "tools"))]
-                    (6, 1) if s.named.is_none() && s.pair().is_none() => {
-                        if let Endpoint::Tcp(stream) = &mut s.connected {
-                            stream.nodelay(enabled)?;
-                        }
-                        s.nodelay = enabled;
-                    }
+                    _ if s.ip_stream() => s.set_ip_option(b, c, value)?,
                     // A control stream delivers each write immediately.
                     #[cfg(feature = "tools")]
                     (6, 1) if matches!(s.connected, Endpoint::Client(_)) => {}
@@ -916,8 +917,6 @@ impl Machine<'_> {
                             1
                         }
                     }
-                    #[cfg(not(feature = "tools"))]
-                    (6, 1) if s.named.is_none() && s.pair().is_none() => u32::from(s.nodelay),
                     (1, 4) => match &mut s.connected {
                         #[cfg(not(feature = "tools"))]
                         Endpoint::Tcp(stream) => stream.take_error(),
@@ -972,6 +971,8 @@ impl Machine<'_> {
                             10
                         }
                     }
+                    #[cfg(not(feature = "tools"))]
+                    _ if s.ip_stream() => s.ip_option(b, c)?,
                     _ => return Err(92),
                 };
                 let len = integer(&self.vm, e)?.min(4);
