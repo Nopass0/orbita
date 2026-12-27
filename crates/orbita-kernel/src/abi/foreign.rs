@@ -225,6 +225,13 @@ fn random(bytes: &mut [u8]) -> bool {
     }
 }
 
+#[cfg(feature = "v8-runtime")]
+enum Role {
+    Program,
+    Document(orbita_process::worker::WorkerBudget),
+    Script,
+}
+
 struct Process {
     root: u64,
     platform: Platform,
@@ -238,7 +245,7 @@ struct Process {
     exit: Option<i32>,
     question: Option<alloc::boxed::Box<(orbita_compat::Message, ResumeFrame)>>,
     #[cfg(feature = "v8-runtime")]
-    worker: Option<orbita_process::worker::WorkerBudget>,
+    role: Role,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -304,7 +311,7 @@ pub(crate) fn tick() -> bool {
     let mut slot = PROCESS.lock();
     let process = slot.as_mut().expect("active console");
     #[cfg(feature = "v8-runtime")]
-    if let Some(budget) = &mut process.worker {
+    if let Role::Document(budget) = &mut process.role {
         // Leave the periodic timer enabled. Short slices may continue in
         // this root without parking the process for an entire frame.
         if !budget.tick(super::monotonic_ms()) {
@@ -348,7 +355,7 @@ pub(super) fn dispatch(number: u64) -> bool {
     }
     process.calls += 1;
     #[cfg(feature = "v8-runtime")]
-    if process.worker.is_some() && resident::intercept(process, frame) {
+    if !matches!(process.role, Role::Program) && resident::intercept(process, frame) {
         return true;
     }
     let action = match process.platform {
@@ -568,21 +575,53 @@ fn install(
     Ok(frame)
 }
 
+/// The caller selects privileges explicitly. A missing file or task must
+/// never silently turn a normal program into a different kind of process.
+enum Origin<'a> {
+    Command { image: Arc<Vec<u8>>, home: &'a str },
+    Reviewed(&'a orbita_compat::Task),
+    #[cfg(feature = "v8-runtime")]
+    Script,
+}
+
 pub(crate) fn launch(
     image: native::image::ConsoleImage<'_>,
     startup: Startup,
     home: &str,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
-    let version = image.version();
+    let origin = Origin::Command { image: image.version(), home };
+    foreground(image, startup, origin, stdin)
+}
+
+/// A terminal script has just the three standard streams. Never mount a
+/// filesystem or issue a document capability to this foreground process.
+#[cfg(feature = "v8-runtime")]
+pub(super) fn javascript(
+    image: native::image::ConsoleImage<'_>,
+    startup: Startup,
+    input: Arc<Vec<u8>>,
+) -> Result<orbita_shell::ConsoleOutput, String> {
+    if image.program().platform() != Platform::Linux || !image.program().imports().is_empty() {
+        return Err("js: expected a standalone worker".into());
+    }
+    foreground(image, startup, Origin::Script, Some(input))
+}
+
+fn foreground(
+    image: native::image::ConsoleImage<'_>,
+    startup: Startup,
+    origin: Origin<'_>,
+    stdin: Option<Arc<Vec<u8>>>,
+) -> Result<orbita_shell::ConsoleOutput, String> {
     if cfg!(feature = "test-kit") {
         orbita_platform::log_line_fmt(format_args!(
             "native: ORBIMG console bytes={} regions={}",
-            version.len(),
+            image.version().len(),
             image.program().regions().len()
         ));
     }
-    let (status, console) = execute(image.program(), startup, Some(version), home, None, None, stdin)?
+    let (status, console) = execute(image.program(), startup, origin, None, stdin)?
         .ok_or("run: unexpected window interaction")?;
     let (stdout, stderr) = console.into_streams();
     if cfg!(feature = "test-kit") {
@@ -633,7 +672,7 @@ fn run_task(
     if let Some((_, state)) = &answer {
         startup.pid = state.pid;
     }
-    let (status, console) = execute(program, startup, None, "", Some(task), answer, None)
+    let (status, console) = execute(program, startup, Origin::Reviewed(task), answer, None)
         .map_err(|_| Error::Service)?
         .ok_or(Error::AwaitingUser)?;
     console.finish_reviewed(status)
@@ -701,9 +740,7 @@ pub(crate) fn command(
 fn execute(
     program: &Program<'_>,
     startup: Startup,
-    image: Option<Arc<Vec<u8>>>,
-    home: &str,
-    reviewed: Option<&orbita_compat::Task>,
+    origin: Origin<'_>,
     answer: Option<dialog::Answer>,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> Result<Option<(i32, Console)>, String> {
@@ -722,6 +759,15 @@ fn execute(
         )
         .map_err(|_| "run: invalid process arguments")?;
     let pid = startup.pid;
+    let reviewed = match &origin {
+        Origin::Reviewed(task) => Some(*task),
+        _ => None,
+    };
+    #[cfg(feature = "v8-runtime")]
+    let role = match origin {
+        Origin::Script => Role::Script,
+        Origin::Command { .. } | Origin::Reviewed(_) => Role::Program,
+    };
     let mut console = Console::new(program, pid, startup.uid, startup.gid);
     if let Some(input) = stdin {
         console.bind_stdin(input).map_err(|_| "run: invalid standard input")?;
@@ -742,12 +788,9 @@ fn execute(
             .next()
             .unwrap_or_default();
         let mut linux = Linux::new(pid, name, &startup.cwd);
-        linux.mount(
-            image.ok_or("run: missing snapshot")?,
-            home,
-            startup.uid,
-            startup.gid,
-        )?;
+        if let Origin::Command { image, home } = origin {
+            linux.mount(image, home, startup.uid, startup.gid)?;
+        }
         Some(linux)
     } else {
         None
@@ -778,7 +821,7 @@ fn execute(
                 exit: None,
                 question: None,
                 #[cfg(feature = "v8-runtime")]
-                worker: None,
+                role,
             },
             initial,
         )

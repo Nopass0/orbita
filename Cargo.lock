@@ -2540,6 +2540,7 @@ dependencies = [
  "orbita-fs",
  "orbita-jvm",
  "orbita-modules",
+ "sha2",
 ]
 
 [[package]]

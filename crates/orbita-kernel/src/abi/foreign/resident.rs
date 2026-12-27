@@ -10,14 +10,15 @@ const WRITE: u64 = 0x4f52_0000 | nr::SCRIPT_WRITE;
 /// The only extra calls are private complete-message operations. Cloning
 /// and file-backed access are unavailable in this single-threaded role.
 pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
-    let value = match frame.rax {
-        READ | WRITE => {
+    use orbita_process::worker::Channel;
+
+    let value = match (&process.role, frame.rax) {
+        (Role::Document(budget), READ | WRITE) => {
             let op = if frame.rax == READ {
                 nr::SCRIPT_READ
             } else {
                 nr::SCRIPT_WRITE
             };
-            let budget = process.worker.as_ref().expect("private worker");
             let Some(result) =
                 script::direct(op, frame.rdi, frame.rsi, &mut process.memory, budget)
             else {
@@ -27,39 +28,17 @@ pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
             };
             result
         }
-        // Keep this table explicit. A kernel ABI extension must never
-        // implicitly grant a worker access to files, networking or tasks.
-        9..=14
-        | 24
-        | 28
-        | 39
-        | 60
-        | 63
-        | 79
-        | 89
-        | 96
-        | 102
-        | 104
-        | 107
-        | 108
-        | 158
-        | 186
-        | 201
-        | 202
-        | 204
-        | 218
-        | 228
-        | 229
-        | 231
-        | 273
-        | 302
-        | 318
-        | 334 => {
-            return false;
+        (role, number) => {
+            let channel = match role {
+                Role::Script => Channel::Terminal,
+                Role::Document(_) => Channel::Document,
+                Role::Program => return false,
+            };
+            match channel.syscall(number, frame.rdi) {
+                Ok(()) => return false,
+                Err(errno) => errno as u64,
+            }
         }
-        2 | 4 | 21 | 257 | 262 | 267 | 269 | 332 => -2i64 as u64,
-        0 | 1 | 3 | 5 | 16 | 20 => -9i64 as u64,
-        _ => -38i64 as u64,
     };
     frame.rax = value;
     // SAFETY: dispatch validated the user frame and the syscall changed
@@ -116,7 +95,7 @@ impl Resident {
             deadline: 0,
             exit: None,
             question: None,
-            worker: Some(Default::default()),
+            role: Role::Document(Default::default()),
         });
         let entry = p.entry();
         drop(p);
@@ -182,7 +161,10 @@ impl Resident {
         let mut state = self.process.take()?;
         state.root = root;
         state.memory.root = root;
-        state.worker.as_mut()?.enter(super::super::monotonic_ms());
+        let Role::Document(budget) = &mut state.role else {
+            return None;
+        };
+        budget.enter(super::super::monotonic_ms());
         *PROCESS.lock() = Some(*state);
         ACTIVE.store(true, Ordering::Relaxed);
         syscall::request_switch(&frame);

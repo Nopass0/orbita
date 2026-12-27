@@ -11,6 +11,7 @@ type Channel = Arc<Mutex<Exchange>>;
 struct Runtime {
     modules: bool,
     inspector: bool,
+    console: bool,
     source_limit: usize,
     bundle: Arc<Vec<u8>>,
 }
@@ -30,26 +31,22 @@ pub(crate) fn pin(fs: &MemoryVolume) {
         let Ok(program) = orbita_compat::native::image::read(&image) else {
             return;
         };
-        if program.platform() != orbita_compat::Platform::Linux {
+        use orbita_compat::native::ScriptProtocols;
+        let Some(ScriptProtocols {
+            modules,
+            inspector,
+            console,
+        }) = ScriptProtocols::inspect(&program)
+        else {
             return;
-        }
-        // Format negotiation only. This immutable, aligned marker changes
-        // neither the process capabilities nor any origin checks.
-        let supports = |marker: &[u8; 16]| program.regions().iter().any(|region| {
-            region.rights() == 1
-                && region
-                    .data()
-                    .chunks_exact(16)
-                    .any(|chunk| chunk == marker)
-        });
-        let modules = supports(b"OBV1:ES-MODULES1");
-        let inspector = supports(b"OBV1:INSPECTOR01");
+        };
         drop(program);
         let mut pinned = RUNTIME.lock();
         if pinned.is_none() {
             *pinned = Some(Runtime {
                 modules,
                 inspector,
+                console,
                 bundle: image,
                 source_limit: 4 << 20,
             });
@@ -59,6 +56,9 @@ pub(crate) fn pin(fs: &MemoryVolume) {
             }
             if modules {
                 orbita_platform::log_line("desktop: v8 module protocol enabled");
+            }
+            if console {
+                orbita_platform::log_line("desktop: v8 terminal protocol enabled");
             }
         }
     }
@@ -142,12 +142,7 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     {
         return None;
     }
-    let mut startup = Startup::new(NAME, [], []).ok()?.with_identity(65534, 65534);
-    startup.capabilities = 0;
-    startup.effective_capabilities = 0;
-    startup.inheritable_capabilities = 0;
-    startup.bounding_capabilities = 0;
-    startup.ambient_capabilities = 0;
+    let startup = unprivileged([]).ok()?;
     let channel = Arc::new(Mutex::new(Exchange::new(monotonic_ms())));
     // A native worker owns a complete private root. Desktop job and
     // memory accounting therefore apply independently to every tab.
@@ -168,6 +163,49 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     .ok()?;
     orbita_platform::log_line("desktop: v8 worker started");
     Some(Box::new(Browser(channel, limit, modules, inspector)))
+}
+
+fn unprivileged<'a>(args: impl IntoIterator<Item = &'a str>) -> Result<Startup, &'static str> {
+    let mut startup = Startup::new("/pkg/v8-engine.orbimg", args, [])?.with_identity(65534, 65534);
+    startup.capabilities = 0;
+    startup.effective_capabilities = 0;
+    startup.inheritable_capabilities = 0;
+    startup.bounding_capabilities = 0;
+    startup.ambient_capabilities = 0;
+    Ok(startup)
+}
+
+/// A separate foreground process. No document channel or SDK capability
+/// is installed. A terminal script cannot select the executable by name.
+pub(crate) fn console(
+    expression: bool,
+    input: Arc<Vec<u8>>,
+) -> Result<orbita_shell::ConsoleOutput, String> {
+    let image = {
+        let pinned = RUNTIME.lock();
+        let runtime = pinned
+            .as_ref()
+            .filter(|worker| worker.console)
+            .ok_or("js: install a native V8 worker with terminal support")?;
+        runtime.bundle.clone()
+    };
+    let mode = if expression {
+        "--js-expression"
+    } else {
+        "--js-script"
+    };
+    let startup = unprivileged([mode])?;
+    if cfg!(feature = "test-kit") {
+        orbita_platform::log_line_fmt(format_args!(
+            "native: V8 terminal input_bytes={} expression={} sdk=0 network=offline",
+            input.len(),
+            expression
+        ));
+    }
+    orbita_compat::native::image::prepare(&image, |program| {
+        foreign::javascript(program, startup, input)
+    })
+    .map_err(|_| "js: invalid native V8 worker")?
 }
 
 pub(super) fn enter(active: bool) {
@@ -246,7 +284,8 @@ pub(in crate::abi) fn direct(
                     let (ticks, yields) = budget.counts();
                     orbita_platform::log_line_fmt(format_args!(
                         "desktop: v8 first reply pid={} elapsed_ms={} ticks={ticks} yields={yields}",
-                        b.owner, now.saturating_sub(b.started)
+                        b.owner,
+                        now.saturating_sub(b.started)
                     ));
                 }
                 engine.reported = true;

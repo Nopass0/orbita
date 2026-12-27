@@ -124,6 +124,16 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         })())
     }
 
+    #[cfg(feature = "v8-runtime")]
+    fn exec_javascript(&mut self, expression: bool, input: Arc<Vec<u8>>)
+        -> Result<orbita_shell::ConsoleOutput, String>
+    {
+        if self.background == Some(true) {
+            return Err("js: foreground execution required".into());
+        }
+        crate::abi::script::console(expression, input)
+    }
+
     fn exec_bundle(
         &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
         version: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,

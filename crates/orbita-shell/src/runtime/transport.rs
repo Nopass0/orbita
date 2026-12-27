@@ -171,9 +171,9 @@ pub(super) fn launch(
     CommandResult::err("use bg telegram [--tcp] with the native boot profile", None)
 }
 
-// A program can print arbitrary bytes. Only one bounded line of stderr is
-// used for the status bar. The standard output stays intact until display.
-fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> CommandResult {
+// Only one bounded line of stderr goes to the terminal or status bar.
+// The standard output stays intact until display.
+pub(super) fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> CommandResult {
     let output = match execution {
         Ok(value) => value,
         Err(why) => return result(false, path, Err(why)),
@@ -183,7 +183,7 @@ fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> CommandResul
         stdout,
         stderr,
     } = output;
-    let message = String::from_utf8_lossy(&stderr[..stderr.len().min(4096)])
+    let diagnostic = String::from_utf8_lossy(&stderr[..stderr.len().min(4096)])
         .lines()
         .find(|line| !line.trim().is_empty())
         .map(|line| {
@@ -192,18 +192,19 @@ fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> CommandResul
                 .take(256)
                 .collect::<String>()
         })
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            if status == 0 {
-                "ok".into()
-            } else {
-                format!("{path} exited with code {status}")
-            }
-        });
+        .filter(|s| !s.is_empty());
+    let message = diagnostic.clone().unwrap_or_else(|| {
+        if status == 0 {
+            "ok".into()
+        } else {
+            format!("{path} exited with code {status}")
+        }
+    });
     CommandResult {
         stdout,
         status: status.unsigned_abs(),
         status_text: Some(message),
+        diagnostic,
         clear_screen: false,
     }
 }
@@ -223,6 +224,7 @@ pub(super) fn result(
             } else {
                 format!("{program} exited with code {code}")
             }),
+            diagnostic: None,
             clear_screen: false,
         },
         other => run_result(background, program, other),

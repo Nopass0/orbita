@@ -4,6 +4,7 @@ pub use vpn::VpnCommand;
 mod android;
 mod compat;
 mod transport;
+mod javascript;
 pub use compat::{interactive_compat, interactive_compat_job};
 mod extensions;
 mod java;
@@ -34,6 +35,9 @@ pub trait ShellOutput {
             self.write_line(line);
         }
     }
+    /// A short, sanitized process diagnostic. Never merge it into stdout,
+    /// even if the command has been piped or redirected to a file.
+    fn diagnostic(&mut self, _message: &str) {}
     fn set_status(&mut self, status: &str);
     fn clear(&mut self);
 }
@@ -272,6 +276,15 @@ pub trait ShellHost {
         None
     }
 
+    /// Run one V8 terminal request in a private process. The immutable
+    /// buffer contains a library length, that library and the script.
+    /// The caller cannot select a different worker image or pass a handle.
+    fn exec_javascript(&mut self, _expression: bool, _input: Arc<Vec<u8>>)
+        -> Result<ConsoleOutput, String>
+    {
+        Err("js: native V8 console unavailable".into())
+    }
+
     /// Execute a foreground v5 command with its own immutable modules.
     /// The kernel validates every mapping against this exact version.
     /// Return the exit status, standard output and separate diagnostics.
@@ -460,6 +473,9 @@ impl ShellRuntime {
                 let final_stage = index == last_index;
                 let result = self.execute_command_at_depth(env, fs, host, command, stdin.take(), depth);
                 env.last_status = result.status;
+                if let Some(message) = result.diagnostic.as_deref() {
+                    output.diagnostic(message);
+                }
 
                 if let Err(message) = apply_redirections(env, fs, command, &result.stdout) {
                     output.write_line(&message);
@@ -595,6 +611,8 @@ impl ShellRuntime {
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
                 command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
+            "run" if matches!(&args[..], [app, flag, ..] if app == "browser" && flag == "--js") =>
+                javascript::run(env, fs, host, &args[2..], stdin),
             "run" => command_run(env, fs, host, &args, false, stdin),
             profile if transport::profile(profile) => {
                 let mut literal = Vec::with_capacity(args.len() + 1);
@@ -607,16 +625,15 @@ impl ShellRuntime {
                 launch.extend(args.iter().cloned());
                 command_run(env, fs, host, &launch, false, stdin)
             }
-            "js" | "ports" => {
-                let catalog = name.word == "ports";
-                let option = if catalog { "--ports" } else { "--js" };
-                let wait = catalog && args.first().is_some_and(|s| s == "--wait");
+            "js" => javascript::run(env, fs, host, &args, stdin),
+            "ports" => {
+                let wait = args.first().is_some_and(|s| s == "--wait");
                 // Network checks can take many seconds. The desktop may run
                 // them independently. Scripts can request a blocking result.
-                let background = catalog && !wait
+                let background = !wait
                     && matches!(args.first().map(String::as_str), Some("get" | "check" | "build" | "source"))
                     && host.background(true);
-                let mut launch = Vec::from([String::from("browser"), String::from(option)]);
+                let mut launch = Vec::from([String::from("browser"), String::from("--ports")]);
                 launch.extend(args.iter().skip(usize::from(wait)).cloned());
                 let mut result = command_run(env, fs, host, &launch, background, stdin);
                 if background {
@@ -700,6 +717,7 @@ struct CommandResult {
     stdout: Vec<u8>,
     status: u32,
     status_text: Option<String>,
+    diagnostic: Option<String>,
     clear_screen: bool,
 }
 
@@ -713,6 +731,7 @@ impl CommandResult {
             stdout,
             status: 0,
             status_text,
+            diagnostic: None,
             clear_screen: false,
         }
     }
@@ -722,6 +741,7 @@ impl CommandResult {
             stdout: message.as_bytes().to_vec(),
             status: 1,
             status_text,
+            diagnostic: None,
             clear_screen: false,
         }
     }
@@ -731,6 +751,7 @@ impl CommandResult {
             stdout: Vec::new(),
             status: 0,
             status_text: Some(String::from("cleared")),
+            diagnostic: None,
             clear_screen: true,
         }
     }
@@ -1228,6 +1249,7 @@ fn command_source(
                 } else {
                     String::from("ok")
                 }),
+                diagnostic: buffer.diagnostic,
                 clear_screen: buffer.clear,
             }
         }
@@ -1251,6 +1273,7 @@ fn command_test(
         stdout: Vec::new(),
         status: if ok { 0 } else { 1 },
         status_text: Some(String::from(if ok { "true" } else { "false" })),
+        diagnostic: None,
         clear_screen: false,
     }
 }
@@ -1721,6 +1744,7 @@ fn run_result(background: bool, stem: &str, result: Result<(i32, String), String
             stdout.push_str(&format!("{stem} exited with code {code}"));
             CommandResult {
                 stdout: stdout.into_bytes(), status: code.unsigned_abs(), status_text: Some(String::from("ok")),
+                diagnostic: None,
                 clear_screen: false,
             }
         }
@@ -1835,6 +1859,7 @@ struct CapturedOutput {
     text: String,
     clear: bool,
     failed: bool,
+    diagnostic: Option<String>,
 }
 
 impl ShellOutput for CapturedOutput {
@@ -1854,6 +1879,12 @@ impl ShellOutput for CapturedOutput {
         } else {
             emit_text(self, text);
         }
+    }
+
+    fn diagnostic(&mut self, message: &str) {
+        // Keep only one bounded diagnostic for a script. Substitution
+        // text and all pipeline input remain completely independent.
+        self.diagnostic = Some(message.into());
     }
 
     fn set_status(&mut self, status: &str) {
@@ -2349,6 +2380,24 @@ mod file_command_tests {
             let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };
             let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
             Some(Ok(ConsoleOutput { status, stdout, stderr: b"diagnostic".to_vec() }))
+        }
+        fn exec_javascript(&mut self, expression: bool, input: Arc<Vec<u8>>)
+            -> Result<ConsoleOutput, String>
+        {
+            assert!(!self.background);
+            if self.fail { return Err("unavailable".into()); }
+            let size = u32::from_le_bytes(input[..4].try_into().unwrap()) as usize;
+            if &input[4 + size..] == b"bad()" {
+                return Ok(ConsoleOutput {
+                    status: 1,
+                    stdout: Vec::new(),
+                    stderr: b"\nTypeError: bad\x1b()\nignored detail".to_vec(),
+                });
+            }
+            self.images.insert("lib".into(), input[4..4+size].to_vec());
+            self.images.insert("code".into(), input[4+size..].to_vec());
+            let stdout = if expression { b"expression\n".to_vec() } else { b"script\n".to_vec() };
+            Ok(ConsoleOutput { status: 0, stdout, stderr: Vec::new() })
         }
         fn exec_bundle(
             &mut self, _: &ShellEnvironment, path: &str,
@@ -2855,6 +2904,71 @@ mod file_command_tests {
     }
 
     #[test]
+    fn terminal_diagnostics_survive_redirects_without_becoming_pipeline_data() {
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        let runtime = ShellRuntime::new();
+        let mut env = ShellEnvironment::new(ShellSystemInfo::new("test", "test", "1M", "80x25", 1));
+        env.set_cwd("/work");
+        for line in ["js -e 'bad()' > result", "js -e 'bad()' | cat > result"] {
+            let mut out = CapturedOutput::default();
+            runtime.execute_line(&mut env, &mut fs, &mut out, &mut host, line);
+            assert_eq!(out.diagnostic.as_deref(), Some("TypeError: bad()"));
+            assert!(out.text.is_empty());
+            assert!(fs.read_file_path("/work/result").unwrap().is_empty());
+            assert_eq!(env.last_status(), u32::from(!line.contains('|')));
+        }
+    }
+
+    #[test]
+    fn js_passes_one_immutable_script_and_does_not_dispatch_sdk_apps() {
+        let mut fs = volume();
+        fs.create_dir_all("/apps").unwrap();
+        fs.create_file_path("/apps/browser.orbpkg", b"fixture").unwrap();
+        let mut host = ManualTestHost::default();
+        host.images.insert("browser".into(), b"fake".to_vec());
+        assert_eq!(run_with_host(&mut fs, &mut host, "js -e '6 * 7'").1.trim(), "expression");
+        assert_eq!(host.images["code"], b"6 * 7");
+        assert!(host.images["lib"].is_empty());
+        fs.replace_file_path("/work/test.js", b"print(0n)").unwrap();
+        for line in ["js test.js", "js - < test.js", "cat test.js | js", "run browser --js test.js"] {
+            host.images.remove("code");
+            assert_eq!(run_with_host(&mut fs, &mut host, line).1.trim(), "script", "{line}");
+            assert_eq!(host.images["code"], b"print(0n)");
+        }
+        host.images.remove("code");
+        for line in ["js", "js -", "js -e", "js -e a b", "js missing", "js --node-libs test.js"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, line).0, 0, "{line}");
+            assert!(!host.images.contains_key("code"));
+        }
+        host.fail = true;
+        assert_ne!(run_with_host(&mut fs, &mut host, "js -e 42").0, 0);
+    }
+
+    #[test]
+    fn js_node_libs_require_a_matching_digest_and_an_explicit_request() {
+        use sha2::{Digest, Sha256};
+        let mut fs = volume();
+        let mut host = ManualTestHost::default();
+        let libs = b"const answer = 42;";
+        let key = format!("{:x}", Sha256::digest(libs));
+        let dir = "/home/user/ports/node-libs";
+        fs.create_dir_all(dir).unwrap();
+        fs.replace_file_path(&format!("{dir}/active.txt"), key.as_bytes()).unwrap();
+        let path = format!("{dir}/{key}.js");
+        fs.replace_file_path(&path, libs).unwrap();
+        let cmd = "js --node-libs -e answer";
+        assert_eq!(run_with_host(&mut fs, &mut host, cmd).0, 0);
+        assert_eq!(host.images["lib"], libs);
+        assert_eq!(host.images["code"], b"answer");
+        assert_eq!(run_with_host(&mut fs, &mut host, "js -e 1").0, 0);
+        assert!(host.images["lib"].is_empty());
+        fs.replace_file_path(&path, b"wrong").unwrap();
+        assert_ne!(run_with_host(&mut fs, &mut host, cmd).0, 0);
+        assert_eq!(host.images["code"], b"1");
+    }
+
+    #[test]
     fn browser_tools_pass_literal_arguments_to_the_guest() {
         let mut fs = volume();
         fs.create_dir_all("/apps").unwrap();
@@ -2862,8 +2976,6 @@ mod file_command_tests {
         fs.create_file_path("/apps/cc.orbpkg", b"fixture").unwrap();
         let mut host = ManualTestHost::default();
         for (cmd, expected) in [
-            ("js -e '6 * 7'", "--js|-e|6 * 7"),
-            ("js --node-libs -e '6 * 7'", "--js|--node-libs|-e|6 * 7"),
             ("ports check servo", "--ports|check|servo"),
             ("ports source servo", "--ports|source|servo"),
             ("ports build node-libs", "--ports|build|node-libs"),

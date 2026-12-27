@@ -113,6 +113,9 @@ impl ShellOutput for Collect {
             self.lines.push(l.to_string());
         }
     }
+    fn diagnostic(&mut self, message: &str) {
+        self.lines.push(alloc::format!("stderr: {message}"));
+    }
     fn set_status(&mut self, _status: &str) {}
     fn clear(&mut self) {
         self.lines.clear();

@@ -6,10 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
-# Keep small offline disks usable without the external V8 worker.
-# --no-default-features --features v8-browser omits the QuickJS reactor.
-default = ["quickjs"]
-quickjs = ["orbita-ui/quickjs"]
+# A missing or invalid worker must not enable an in-kernel JavaScript VM.
+default = ["v8-browser"]
 # Explicit test image. No samples or inspector in the production desktop.
 test-kit = ["orbita-ui/test-kit", "orbita-hw/bluetooth-lab"]
 server = []
@@ -17,8 +15,7 @@ phone = ["usb-debug"]
 usb-debug = ["xhci-firmware-probe"]
 # Private one-document V8 integration test, with a pinned local fixture.
 v8-probe = ["test-kit", "v8-runtime"]
-# Explicit browser build. Ordinary pages use the pinned worker only when
-# the pinned ORBIMG worker supports the document.
+# Ordinary pages use a private V8 process from the pinned ORBIMG.
 v8-browser = ["v8-runtime"]
 v8-runtime = []
 web-online-trace = ["orbita-net/web-timing", "orbita-ui/web-timing"]
