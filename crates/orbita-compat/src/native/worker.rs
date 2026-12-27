@@ -35,6 +35,14 @@ impl ScriptProtocols {
         self.modules && self.inspector && self.console && self.client
     }
 
+    // Include every optional extension before stopping the read-only scan.
+    // A new protocol must be considered here even if it is not mandatory
+    // for boot. Link order may move its marker well past the baseline.
+    fn found_all(self) -> bool {
+        let Self { modules, inspector, stepping, exception_kinds, timing, console, client } = self;
+        modules && inspector && stepping && exception_kinds && timing && console && client
+    }
+
     fn scan(regions: &[Region<'_>]) -> Self {
         let mut protocols = Self::default();
         for region in regions.iter().filter(|r| r.rights() == 1) {
@@ -52,7 +60,7 @@ impl ScriptProtocols {
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
                 }
-                if protocols.complete() && protocols.stepping && protocols.exception_kinds {
+                if protocols.found_all() {
                     return protocols;
                 }
             }
@@ -145,6 +153,15 @@ mod tests {
         assert_eq!(scan(&[segment(marker, 1), segment(old, 1)]), current);
         let timing = b"OBV1:TIMING__001";
         assert!(scan(&[segment(timing, 1)]).timing);
+        let all = ScriptProtocols { timing: true, ..current };
+        assert_eq!(
+            scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1)]),
+            all
+        );
+        assert_eq!(
+            scan(&[segment(timing, 1), segment(marker, 1), segment(old, 1)]),
+            all
+        );
         assert!(!scan(&[segment(timing, 3)]).timing);
         assert!(!scan(&[segment(b"xOBV1:TIMING__001", 1)]).timing);
         assert_eq!(
