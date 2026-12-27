@@ -5,6 +5,7 @@ mod frame_ledger;
 mod heap;
 #[cfg(test)]
 mod heap_tests;
+mod initialized;
 pub mod paging;
 pub mod vm;
 
@@ -13,6 +14,7 @@ use core::ptr::{self, NonNull};
 use spin::Mutex;
 
 pub use boot_heap::{try_boot_heap, try_bundle_boot_heap, try_desktop_boot_heap, try_live_boot_heap};
+pub use initialized::allocate_initialized_batch;
 
 pub const PAGE_SIZE: usize = 4096;
 
@@ -209,15 +211,21 @@ impl PersistentFrameAllocator {
             .then_some(PageFrame { start: PhysAddr(address) })
     }
 
-    // Remove all free-list links before clearing a contiguous run. Fresh
-    // frames ascend, recycled frames are frequently in the reverse order.
-    fn allocate_batch(&mut self, output: &mut [u64]) -> usize {
+    // Both batch paths fully initialize the issued prefix before returning
+    // its frame addresses to the caller.
+    fn take_batch(&mut self, output: &mut [u64]) -> usize {
         let mut count = 0;
         for address in output.iter_mut() {
             let Some(frame) = self.take_frame() else { break };
             *address = frame.start.0;
             count += 1;
         }
+        count
+    }
+
+    // A zero fill can combine adjacent frames in either physical order.
+    fn allocate_batch(&mut self, output: &mut [u64]) -> usize {
+        let count = self.take_batch(output);
         let mut rest = &output[..count];
         while let Some(&first) = rest.first() {
             let (mut low, mut high) = (first, first);

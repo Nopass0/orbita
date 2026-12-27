@@ -150,8 +150,23 @@ impl CommitPlan<'_> {
         self.count
     }
 
-    /// Publish this mapping once. The caller supplies unique, zeroed,
-    /// writable frames. Check the entire allocation before the first edit.
+    /// For an interval within one leaf table, return the length of the
+    /// zeroed table prefix. All remaining frames supply leaf data in
+    /// virtual address order. Across a table boundary these frames can
+    /// be interleaved, so a caller with initialized data must split first.
+    pub fn data_frame_start(&self) -> Option<usize> {
+        let mut runs = Runs::new(self.start, self.len)?;
+        let (_, slots) = runs.next()?;
+        if runs.next().is_some() {
+            return None;
+        }
+        self.count.checked_sub(slots.len())
+    }
+
+    /// Publish this mapping once. All frames must be unique and writable.
+    /// Supply zeroed frames, except that leaf frames identified by
+    /// [Self::data_frame_start] may be fully initialized with page data.
+    /// Check the entire allocation before the first edit.
     pub fn commit(self, fresh: &[u64]) -> Option<()> {
         if self.count != fresh.len()
             || fresh

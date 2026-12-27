@@ -99,6 +99,47 @@ fn planned_commit_rejects_bad_permissions_and_frames_before_publication() {
 }
 
 #[test]
+fn data_prefix_protects_tables_and_preserves_virtual_order() {
+    let mut ram = Ram(vec![[0; ENTRIES]; 12]);
+    let pool = frames(11);
+    let at = BASE + LIMIT - 3 * PAGE;
+    let code = Protection::isolated(5);
+    // Initial base has three missing tables. The last two frames hold
+    // real bytes and must never be treated as page tables.
+    ram.frame_mut(pool[3]).unwrap().fill(42);
+    ram.frame_mut(pool[4]).unwrap().fill(43);
+    let p = prepare_commit(&mut ram, 0, at, 2 * PAGE, code).unwrap();
+    assert_eq!(p.data_frame_start(), Some(3));
+    assert_eq!(p.frame_count(), 5);
+    p.commit(&pool[..5]).unwrap();
+    for (i, addr) in [at, at + PAGE].into_iter().enumerate() {
+        let (_, v) = leaf(&ram, 0, addr).unwrap();
+        assert_eq!(v & ADDR_MASK, pool[3 + i]);
+        assert_eq!(ram.frame(v & ADDR_MASK).unwrap()[7], 42 + i as u64);
+        assert!(executable(&ram, 0, addr));
+        assert!(!writable(&ram, 0, addr, 1));
+    }
+
+    let last = at + 2 * PAGE;
+    let snapshot = ram.0.clone();
+    {
+        let p = prepare_commit(&mut ram, 0, last, 2 * PAGE, code).unwrap();
+        assert_eq!(p.data_frame_start(), None);
+    }
+    assert_eq!(ram.0, snapshot);
+    // The last page in this table needs no new tables. The first page in
+    // the next table must reserve one new PT before the initial data.
+    let p = prepare_commit(&mut ram, 0, last, PAGE, code).unwrap();
+    assert_eq!(p.data_frame_start(), Some(0));
+    p.commit(&pool[5..6]).unwrap();
+    let p = prepare_commit(&mut ram, 0, last + PAGE, PAGE, code).unwrap();
+    assert_eq!(p.data_frame_start(), Some(1));
+    p.commit(&pool[6..8]).unwrap();
+    assert_eq!(leaf(&ram, 0, last).unwrap().1 & ADDR_MASK, pool[5]);
+    assert_eq!(leaf(&ram, 0, last + PAGE).unwrap().1 & ADDR_MASK, pool[7]);
+}
+
+#[test]
 fn one_walk_per_table_even_across_a_pml4_boundary() {
     for (start, tables) in [
         (BASE, 3),

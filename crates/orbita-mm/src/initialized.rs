@@ -1,0 +1,136 @@
+//! Initialize private data frames before a mapping can publish them.
+use super::{PAGE_SIZE, PERSISTENT_FRAMES, PersistentFrameAllocator};
+use core::ptr;
+
+/// Allocate private frames in output order with a copy of `bytes` followed
+/// by zeros. An input larger than the requested capacity returns zero
+/// without allocating. On exhaustion only the returned prefix of `output`
+/// is written and owned by the caller, with the corresponding data prefix.
+pub fn allocate_initialized_batch(output: &mut [u64], bytes: &[u8]) -> usize {
+    PERSISTENT_FRAMES
+        .lock()
+        .as_mut()
+        .map_or(0, |pool| pool.allocate_initialized_batch(output, bytes))
+}
+
+impl PersistentFrameAllocator {
+    fn allocate_initialized_batch(&mut self, output: &mut [u64], mut bytes: &[u8]) -> usize {
+        if bytes.is_empty() {
+            return self.allocate_batch(output);
+        }
+        if bytes.len().div_ceil(PAGE_SIZE) > output.len() {
+            return 0;
+        }
+        let count = self.take_batch(output);
+        // Only ascending neighbours preserve the order of the input bytes.
+        for run in output[..count].chunk_by(|&a, &b| a.checked_add(PAGE_SIZE as u64) == Some(b)) {
+            let size = run.len() * PAGE_SIZE;
+            let copied = bytes.len().min(size);
+            let dst = run[0] as *mut u8;
+            // SAFETY: this contiguous run is identity mapped, newly owned
+            // and disjoint from the live input. Initialize every byte before
+            // releasing the pool lock or returning any page to the caller.
+            unsafe {
+                if copied != 0 {
+                    ptr::copy_nonoverlapping(bytes.as_ptr(), dst, copied);
+                }
+                if copied < size {
+                    ptr::write_bytes(dst.add(copied), 0, size - copied);
+                }
+            }
+            bytes = &bytes[copied..];
+        }
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MemoryRegion, MemoryRegionKind, PageFrame, PhysAddr};
+
+    #[repr(C, align(4096))]
+    struct Ram([u8; 6 * PAGE_SIZE]);
+
+    impl Ram {
+        fn region(&mut self, start: usize, pages: usize) -> MemoryRegion {
+            let at = self.0.as_mut_ptr() as u64 + (start * PAGE_SIZE) as u64;
+            MemoryRegion {
+                start: PhysAddr(at),
+                len_bytes: (pages * PAGE_SIZE) as u64,
+                kind: MemoryRegionKind::Usable,
+            }
+        }
+    }
+
+    #[test]
+    fn initialized_batches_preserve_order_across_holes_and_reversed_frames() {
+        let mut ram = Ram([0xa5; 6 * PAGE_SIZE]);
+        let base = ram.0.as_mut_ptr() as u64;
+        let regions = [ram.region(3, 2), ram.region(1, 1), ram.region(0, 1)];
+        let mut pool = PersistentFrameAllocator::new(&regions, 0, 0);
+        let mut input = [0; 3 * PAGE_SIZE + 17];
+        for (i, page) in input.chunks_mut(PAGE_SIZE).enumerate() {
+            page.fill(1 + i as u8);
+        }
+        let mut frames = [0; 4];
+        assert_eq!(pool.allocate_initialized_batch(&mut frames, &input), 4);
+        assert_eq!(frames, [3u64, 4, 1, 0].map(|i| base + i * PAGE_SIZE as u64));
+        let mut pages = ram.0.chunks_exact(PAGE_SIZE);
+        let tail = pages.next().unwrap();
+        assert_eq!(&tail[..17], &[4; 17]);
+        assert!(tail[17..].iter().all(|&b| b == 0));
+        for value in [3, 0xa5, 1, 2, 0xa5] {
+            assert_eq!(pages.next().unwrap(), &[value; PAGE_SIZE]);
+        }
+    }
+
+    #[test]
+    fn short_batches_return_only_the_owned_prefix_and_clear_recycled_tails() {
+        let mut ram = Ram([0xa5; 6 * PAGE_SIZE]);
+        let base = ram.0.as_mut_ptr() as u64;
+        let mut pool = PersistentFrameAllocator::new(&[ram.region(0, 3)], 0, 0);
+        let mut frames = [u64::MAX; 4];
+        let input = [0x69; 4 * PAGE_SIZE];
+        assert_eq!(pool.allocate_initialized_batch(&mut frames, &input), 3);
+        assert_eq!(frames[3], u64::MAX);
+        assert_eq!(&ram.0[..3 * PAGE_SIZE], &input[..3 * PAGE_SIZE]);
+        assert_eq!(pool.stats(), (0, 3));
+        assert_eq!(pool.available(), 0);
+        for &addr in &frames[..3] {
+            let f = PageFrame {
+                start: PhysAddr(addr),
+            };
+            assert!(pool.free_frame(f));
+            assert!(!pool.free_frame(f));
+        }
+        assert_eq!(pool.stats(), (3, 0));
+        assert_eq!(pool.allocate_initialized_batch(&mut frames, b"file"), 3);
+        assert_eq!(frames[3], u64::MAX);
+        // Recycled frames can span multiple ledger blocks in either order.
+        let first = (frames[0] - base) as usize;
+        assert!(ram.0[..first].iter().all(|&b| b == 0));
+        assert_eq!(&ram.0[first..first + 4], b"file");
+        assert!(ram.0[first + 4..3 * PAGE_SIZE].iter().all(|&b| b == 0));
+        assert!(ram.0[3 * PAGE_SIZE..].iter().all(|&b| b == 0xa5));
+        assert_eq!(pool.stats(), (0, 3));
+    }
+
+    #[test]
+    fn excess_input_never_allocates_and_empty_input_clears_the_batch() {
+        let mut ram = Ram([0xa5; 6 * PAGE_SIZE]);
+        let mut pool = PersistentFrameAllocator::new(&[ram.region(0, 2)], 0, 0);
+        let mut frames = [u64::MAX; 2];
+        let cursor = pool.cursor();
+        assert_eq!(pool.allocate_initialized_batch(&mut [], b"x"), 0);
+        let excess = [0; 2 * PAGE_SIZE + 1];
+        assert_eq!(pool.allocate_initialized_batch(&mut frames, &excess), 0);
+        assert_eq!(frames, [u64::MAX; 2]);
+        assert_eq!(pool.cursor(), cursor);
+        assert_eq!(pool.stats(), (0, 0));
+        assert!(ram.0.iter().all(|&b| b == 0xa5));
+        assert_eq!(pool.allocate_initialized_batch(&mut frames, &[]), 2);
+        assert!(ram.0[..2 * PAGE_SIZE].iter().all(|&b| b == 0));
+        assert!(ram.0[2 * PAGE_SIZE..].iter().all(|&b| b == 0xa5));
+    }
+}
