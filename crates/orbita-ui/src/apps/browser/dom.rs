@@ -71,22 +71,23 @@ impl Node {
     }
 
     pub fn script(&self) -> bool {
-        self.tag == "script"
-            && self.scope == 0
-            && matches!(
-                self.get("type")
-                    .trim()
-                    .split(';')
-                    .next()
-                    .unwrap_or("")
-                    .to_ascii_lowercase()
-                    .as_str(),
-                "" | "text/javascript"
-                    | "text/ecmascript"
-                    | "application/javascript"
-                    | "application/ecmascript"
-                    | "module"
-            )
+        if self.tag != "script" || self.scope != 0 {
+            return false;
+        }
+        // HTML compares the complete type attribute with a JavaScript
+        // MIME essence or the module keyword. Stripping parameters here
+        // would let an invalid module enter the classic evaluator.
+        let kind = self.get("type").trim();
+        kind.is_empty()
+            || [
+                "text/javascript",
+                "text/ecmascript",
+                "application/javascript",
+                "application/ecmascript",
+                "module",
+            ]
+            .iter()
+            .any(|value| kind.eq_ignore_ascii_case(value))
     }
 }
 
@@ -879,6 +880,25 @@ mod tests {
     fn inline_vector_title_stays_out_of_browser_chrome() {
         let doc = Tree::parse("<main><svg><title>Badge</title></svg></main>").unwrap();
         assert_eq!(doc.title(), "");
+    }
+
+    #[test]
+    fn script_type_requires_a_complete_keyword_or_mime_essence() {
+        let doc = Tree::parse(
+            "<script type=' MoDuLe '>a</script><script>b</script>\
+             <script type=' TEXT/JAVASCRIPT '>c</script>\
+             <script type='module;foo' src=bad.js></script>\
+             <script type='MODULE;foo'>d</script><script type=';foo'>e</script>\
+             <script type='text/javascript;charset=utf-8'>f</script>",
+        )
+        .unwrap();
+        let executable: Vec<_> = doc
+            .nodes
+            .iter()
+            .filter(|n| n.script())
+            .map(|n| n.text.as_str())
+            .collect();
+        assert_eq!(executable, ["a", "b", "c"]);
     }
 
     #[test]

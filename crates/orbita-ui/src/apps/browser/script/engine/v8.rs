@@ -509,6 +509,27 @@ mod tests {
     }
 
     #[test]
+    fn parser_classic_uses_one_source_step_and_keeps_its_inline_identity() {
+        use crate::apps::browser::script::{Recording, SCRIPT_BYTES};
+
+        let url = "https://example.test/page";
+        let mut batch = Batch::default();
+        let mut log = Recording::reload(url, None, false);
+        let body = format!("/*{}*/start()", " ".repeat(MESSAGE_BYTES));
+        batch.parser_classic(url.into(), body.clone(), Some(&mut log));
+        assert_eq!(batch.largest_source(), body.len());
+        assert_eq!(log.programs.len(), 1);
+        assert!(!log.programs[0].external && !log.programs[0].module);
+        assert_eq!(log.programs[0].url, url);
+        let (packet, scripts) = frame(1, &mut batch, V8_REQUEST_LIMIT).unwrap();
+        assert_eq!(scripts, 1);
+        assert!(packet.ends_with(body.as_bytes()));
+        assert!(batch.queue.is_empty());
+        batch.parser_classic(url.into(), "x".repeat(SCRIPT_BYTES + 1), None);
+        assert!(matches!(frame(2, &mut batch, V8_REQUEST_LIMIT), Err(Fault::Capacity)));
+    }
+
+    #[test]
     fn inline_and_external_modules_keep_their_distinct_identities() {
         let mut batch = Batch::default();
         for external in [true, false] {
@@ -572,10 +593,10 @@ mod tests {
         let url = "https://example.test/";
         let html = format!(
             "<script nomodule src='skip.js'></script><script> </script>\
-             <script src='missing.js'></script><script>{}</script>{}\
+             <script src='missing.js'></script><script type=module>{}</script>{}\
              <script src='empty.js'></script><script src='late-missing.js'></script>",
             "0".repeat(MESSAGE_BYTES + 1),
-            "<script>0</script>".repeat(MAX_SCRIPTS + 1),
+            "<script type=module>0</script>".repeat(MAX_SCRIPTS + 1),
         );
         let doc = Document::html(&html, false).unwrap();
         let empty = doc.tree.nodes.iter().find(|n| n.get("src") == "empty.js").unwrap();
@@ -594,9 +615,9 @@ mod tests {
         let mut batch = Batch::default();
         batch.boot();
         let (errors, count, _) = page.scripts(&mut resources, &mut batch, url, None);
-        // The first missing script uses an ordinary slot to dispatch error.
+        // Both missing scripts dispatch errors without taking a module slot.
         // The empty classic script still runs in a dedicated slot.
-        assert_eq!((errors, count), (3, MAX_SCRIPTS));
+        assert_eq!((errors, count), (2, MAX_SCRIPTS));
         let reply = packet(1, DONE, b"\x03\0\0\0[null,[],[],null,false,null,null,4]");
         let mut remote = Remote::new(Box::new(Replies([reply].into())));
         remote.submit(&mut batch).unwrap();
@@ -604,7 +625,7 @@ mod tests {
         let Action::Complete(change) = remote.handle(response, &mut batch).unwrap() else {
             panic!("expected initial publication");
         };
-        assert_eq!(errors + change.errors, 10);
+        assert_eq!(errors + change.errors, 9);
         let mut session = Session::default();
         session.initial_cost = change.cost;
         assert_eq!(session.initial_v8_errors(), None);
@@ -612,7 +633,10 @@ mod tests {
         session.initial = true;
         assert_eq!(session.initial_v8_errors(), None);
         session.initial = false;
-        assert_eq!(session.initial_v8_errors(), Some([2, 1, 2, MAX_SCRIPTS as u32, 4, 3]));
+        assert_eq!(
+            session.initial_v8_errors(),
+            Some([1, 1, 2, MAX_SCRIPTS as u32 + 1, 4, 3])
+        );
         session.fault = Some(Fault::Engine);
         assert_eq!(session.initial_v8_errors(), None);
     }

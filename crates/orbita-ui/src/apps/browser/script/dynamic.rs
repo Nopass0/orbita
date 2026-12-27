@@ -191,7 +191,8 @@ mod tests {
         session.configure(&initial, true);
         (session.errors, session.script_count, session.script_bytes) =
             page.scripts(&mut r, &mut Batch::default(), PAGE, None);
-        assert_eq!((session.errors, session.script_count), (0, 1));
+        // Both initial classics fit the dedicated slots.
+        assert_eq!((session.errors, session.script_count), (0, 0));
 
         let html =
             format!("{START}<script src='chunk.js'></script><script src='extra.js'></script>");
@@ -206,7 +207,7 @@ mod tests {
         r.respond_script(&mut doc, "text/javascript", 200, 1);
         assert_eq!((r.failures, r.scripts.len()), (0, 2));
         assert_eq!(sources(&mut session, &mut r, &doc), [chunk, 0]);
-        assert_eq!((session.errors, session.script_count), (1, 3));
+        assert_eq!((session.errors, session.script_count), (1, 2));
         assert!(r.scripts.is_empty());
     }
 

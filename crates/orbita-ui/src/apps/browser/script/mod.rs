@@ -1,5 +1,6 @@
 //! Script batches and event dispatch for one page. The realm can only
 //! exchange value messages. It has no SystemPort, native DOM pointers or UI.
+mod admission;
 mod captions;
 mod console;
 pub(super) use console::COMMAND;
@@ -35,9 +36,9 @@ const MAX_SCRIPTS: usize = 32;
 // tags or event handlers. Count refusals as well as successful requests.
 pub(super) const MAX_IMPORTS: usize = 64;
 pub(super) const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
-// Initial and late external classic scripts share this additional pool.
-// Extra tag slots apply only to the initial batch.
+// Initial and late external classic scripts share this additional byte pool.
 pub(super) const CLASSIC_BYTES: usize = 5 * 1024 * 1024;
+// Initial classic scripts share these slots, with downloaded sources first.
 const CLASSIC_TAGS: usize = 32;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
@@ -65,13 +66,19 @@ struct ScriptBytes {
 
 impl ScriptBytes {
     fn charge(&mut self, len: usize, external_classic: bool) -> bool {
-        let (limit, reserved) = if external_classic {
-            let remaining = CLASSIC_BYTES - self.classic;
-            (orbita_js::BUNDLE_BYTES, len.min(remaining))
+        (external_classic || len <= orbita_js::MESSAGE_BYTES)
+            && self.charge_source(len, external_classic)
+    }
+
+    // The parser can submit a complete inline classic source through the
+    // bundle transport. It still pays every byte from the ordinary pool.
+    fn charge_source(&mut self, len: usize, external_classic: bool) -> bool {
+        let reserved = if external_classic {
+            len.min(CLASSIC_BYTES - self.classic)
         } else {
-            (orbita_js::MESSAGE_BYTES, 0)
+            0
         };
-        if len > limit || len - reserved > SCRIPT_BYTES - self.ordinary {
+        if len > orbita_js::BUNDLE_BYTES || len - reserved > SCRIPT_BYTES - self.ordinary {
             return false;
         }
         self.classic += reserved;
@@ -278,74 +285,6 @@ impl Page<'_> {
             })
             .collect();
         ("geometry", rectangles, anchors, layers, order)
-    }
-    fn scripts(
-        &self,
-        r: &mut Resources,
-        batch: &mut Batch,
-        url: &str,
-        mut recording: Option<&mut Recording>,
-    ) -> (u32, usize, ScriptBytes) {
-        let mut bytes = ScriptBytes::default();
-        let (mut count, mut errors, mut slots) = (0, 0, CLASSIC_TAGS);
-        for n in self
-            .doc
-            .tree
-            .nodes
-            .iter()
-            .filter(|n| n.script() && !n.has("nomodule"))
-        {
-            let external = n.has("src");
-            if !external && n.text.trim().is_empty() {
-                continue;
-            }
-            let len = if external {
-                r.scripts.get(&n.key).map_or(0, |(_, v)| v.len())
-            } else {
-                n.text.len()
-            };
-            if len == 0 && !r.scripts.contains_key(&n.key) {
-                // A missing external body can trigger an error handler. It
-                // does not itself increment the execution error total.
-                #[cfg(feature = "web-timing")]
-                if external {
-                    batch.cost.errors.unavailable += 1;
-                }
-                if external && count < MAX_SCRIPTS {
-                    batch.script_error(n.key);
-                    count += 1;
-                }
-                continue;
-            }
-            let module = n.get("type").trim().eq_ignore_ascii_case("module");
-            let classic = external && !module;
-            let dedicated = classic && slots != 0;
-            let tag_limit = !dedicated && count >= MAX_SCRIPTS;
-            if tag_limit || !bytes.charge(len, classic) {
-                #[cfg(feature = "web-timing")]
-                if tag_limit {
-                    batch.cost.errors.tag_limit += 1;
-                } else {
-                    batch.cost.errors.byte_limit += 1;
-                }
-                errors += 1;
-                continue;
-            }
-            let (base, source) = if external {
-                r.scripts.remove(&n.key).unwrap_or_default()
-            } else {
-                (String::from(url), n.text.clone())
-            };
-            if dedicated {
-                slots -= 1;
-            } else {
-                count += 1;
-            }
-            batch.begin_script(n.key, module, external);
-            batch.script(base, source, module, external, recording.as_deref_mut());
-        }
-        r.scripts.clear();
-        (errors, count, bytes)
     }
 }
 

@@ -119,7 +119,7 @@ impl Batch {
         }
     }
 
-    #[cfg(all(test, feature = "quickjs"))]
+    #[cfg(test)]
     pub(super) fn initial_messages(&self) -> impl Iterator<Item = &str> {
         self.queue.iter().map(|step| step.code.as_ref())
     }
@@ -162,6 +162,31 @@ impl Batch {
         external: bool,
         recording: Option<&mut super::Recording>,
     ) {
+        let bundle = external && !module && body.len() > orbita_js::BUNDLE_THRESHOLD;
+        self.push_script(url, body, module, external, bundle, recording);
+    }
+
+    // Only the native parser has a complete inline source outside the DOM
+    // mailbox. Keep the inline identity for currentScript and the debugger.
+    pub(super) fn parser_classic(
+        &mut self,
+        url: String,
+        body: String,
+        recording: Option<&mut super::Recording>,
+    ) {
+        let bundle = body.len() > orbita_js::MESSAGE_BYTES && body.len() <= super::SCRIPT_BYTES;
+        self.push_script(url, body, false, false, bundle, recording);
+    }
+
+    fn push_script(
+        &mut self,
+        url: String,
+        body: String,
+        module: bool,
+        external: bool,
+        bundle: bool,
+        recording: Option<&mut super::Recording>,
+    ) {
         let source = recording.map_or(0, |rec| rec.add(&url, &body, module, external));
         self.queue.push_back(Step {
             code: url.into(),
@@ -173,7 +198,7 @@ impl Batch {
         });
         self.queue.push_back(Step {
             inline_module: module && !external,
-            bundle: external && !module && body.len() > orbita_js::BUNDLE_THRESHOLD,
+            bundle,
             code: body.into(),
             mode: if module { Mode::Module } else { Mode::Script },
             page: true,
