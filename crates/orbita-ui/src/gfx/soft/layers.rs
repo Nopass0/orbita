@@ -20,6 +20,29 @@ fn flat(inst: &Instance) -> bool {
         && inst.color0.iter().all(|v| (0.0..=1.0).contains(v))
 }
 
+// Both normal and refracted samples come from the separate blur texture.
+// In the lens body, tint is composited over an opaque sample. A constant
+// tint alpha makes that result opaque on every row. The rim explicitly
+// sets alpha to one. A nonnegative corner correction can only enlarge the
+// rounded rectangle used to prove coverage. Group fades still need dst.
+pub(super) fn opaque_backdrop(inst: &Instance) -> bool {
+    if inst.params[0] != Kind::Backdrop as u32 as f32
+        || inst.color0[3] != 1. || !inst.extra[1].is_finite()
+    {
+        return false;
+    }
+    if inst.params[2] <= 0. {
+        return true;
+    }
+    let alpha = inst.color1[3];
+    (0.0..=1.0).contains(&inst.params[2])
+        && (0.0..=0.34).contains(&inst.grad0[3])
+        && inst.radii == [inst.radii[0]; 4]
+        && (0.0..=1.0).contains(&alpha)
+        && inst.color2[3] == alpha
+        && alpha + (1. - alpha) == 1.
+}
+
 // Keep the candidate list small even when rendering paragraphs of text or
 // hundreds of buttons. A miss never changes the result.
 pub(super) fn candidate(inst: &Instance) -> bool {
@@ -27,8 +50,7 @@ pub(super) fn candidate(inst: &Instance) -> bool {
     w >= 96.
         && h >= 40.
         && inst.color0[3] == 1.
-        && (flat(inst)
-            || inst.params[0] == Kind::Backdrop as u32 as f32 && inst.params[2] <= 0. && inst.extra[1].is_finite())
+        && (flat(inst) || opaque_backdrop(inst))
 }
 
 pub(super) struct Cover {

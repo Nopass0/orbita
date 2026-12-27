@@ -2153,18 +2153,27 @@ fn draw_sampled_edges(
 }
 
 /// Find a large, fully opaque surface near the front of this damaged band.
-/// Only the proven flat interior overwrites earlier commands. A bitmap's
+/// Only the fully covered interior overwrites earlier commands. A bitmap's
 /// fallback rectangle cannot prove coverage of the actual clipped photo.
 fn opaque_cover(frame: &Frame, area: Rect, end: usize) -> Option<(usize, Rect)> {
     const MIN_AREA: f32 = 32_768.0;
     if area.w * area.h < MIN_AREA { return None; }
     frame.instances[..end].iter().enumerate().rev().find_map(|(i, inst)| {
-        if inst.params[0] != Kind::Rect as u32 as f32 || inst.grad0[0] != 0.0
-            || inst.color0[3] != 1.0 || inst.params[1] != 0.0 || inst.rect[2] * inst.rect[3] < MIN_AREA
+        let kind = inst.params[0];
+        if (kind != Kind::Rect as u32 as f32 && kind != Kind::Backdrop as u32 as f32)
+            || inst.color0[3] != 1.0 || inst.rect[2] * inst.rect[3] < MIN_AREA
         {
             return None;
         }
-        let core = flat_rect_core(inst, area)?;
+        let core = if kind == Kind::Rect as u32 as f32 && inst.grad0[0] == 0.0 && inst.params[1] == 0.0 {
+            flat_rect_core(inst, area)?
+        } else if layers::opaque_backdrop(inst) {
+            // Lens falloff and reflection use the shape's own coverage.
+            // Neither is a border or a subtractive rectangle highlight.
+            rounded_coverage_core(inst, area, 0.)?
+        } else {
+            return None;
+        };
         if core.w * core.h < MIN_AREA
             || frame.previews.iter().any(|photo| photo.position == i)
             || frame.batches.iter().any(|b| b.cache_key != 0 && (b.start..b.end).contains(&(i as u32)))
@@ -3609,6 +3618,81 @@ mod tests {
             renderer.render(frame, atlas, &mut output, 416);
             rasterize_range(frame, atlas, 0, frame.instances.len(), &mut oracle, 416, 260);
             assert!(output == oracle, "x={x} alpha={alpha}");
+        }
+    }
+
+    #[test]
+    fn glass_occlusion_matches_unpruned_shader_across_bands_clips_and_fades() {
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(480, 384);
+        let screen = Rect::new(0., 0., 480., 384.);
+        let small = Rect::new(201., 181., 38., 20.);
+        let stride = 487;
+        for (lens, alpha, scale, radius, clip, tint_alpha) in [
+            (true, 1., 1., 0., 0., 0.69),
+            (true, 1., 1.25, 22., 31., 0.69),
+            (true, 0.999, 1.25, 22., 31., 0.69),
+            (true, 0.43, 1., 24., 0., 0.69),
+            (true, 1., 1., 22., 15., 0.41),
+            (false, 1., 1., 22., 31., 0.69),
+            (false, 0.43, 1.25, 22., 31., 0.69),
+        ] {
+            p.begin_frame(480, 384, scale, Color::BLACK);
+            p.begin_cached(9);
+            p.rect(p.screen, 0., Paint::linear(57., Color::WHITE, Color::rgb_hex(0x415788)));
+            p.end_cached();
+            p.rect(p.screen.inset(7.), 9., Paint::Solid(Color::hex(0xee2409ba)));
+            p.push_opacity(alpha);
+            p.rect(p.screen, 0., Paint::Solid(Color::hex(0x03091765)));
+            p.push_clip(p.screen.inset(18.25), clip);
+            let panel = Rect::new(12.25, 21.75, p.screen.w - 39., p.screen.h - 35.);
+            let panel_index = p.instance_count();
+            if lens {
+                let top = Color::WHITE.with_alpha(0.69);
+                let bottom = Color::rgb_hex(0x252333).with_alpha(tint_alpha);
+                p.lens(panel, radius, [top, bottom], 0.86);
+            } else {
+                p.backdrop(panel, radius, 12., 1.18);
+            }
+            p.pop_clip();
+            p.pop_opacity();
+            p.rect(Rect::new(180., 144., 12., 28.), 4., Paint::Solid(Color::WHITE));
+            p.end_frame();
+            let (f, atlas) = (p.frame(), &p.fonts.atlas);
+            renderer.prepare_frame(f, atlas);
+            let opaque = alpha == 1. && tint_alpha == 0.69;
+            let cover = layers::find(f, &renderer.covers, small);
+            assert_eq!(cover.map(|c| c.first), opaque.then_some(panel_index));
+            assert!(layers::find(f, &renderer.covers, screen).is_none());
+            let mut expected = vec![0x12345678; stride * 384];
+            let mut actual = expected.clone();
+            // Replay every lower primitive, even directly under the panel.
+            for (dst, src) in expected.chunks_mut(stride).zip(renderer.cache.chunks(480)) {
+                dst[..480].copy_from_slice(src);
+            }
+            let sample = |x, y| sample_blur(&renderer.blur, renderer.blur_w, renderer.blur_h, x, y);
+            for inst in &f.instances[1..] {
+                let area = snap_out(inst_bounds(inst)).intersect(&screen);
+                draw_sampled(inst, &f.segments, atlas, area, &mut expected, stride.into(), &sample);
+            }
+            for (n, band) in actual.chunks_mut(stride * 192).enumerate() {
+                let first = n * 192;
+                let region = Rect::new(0., first as f32, 480., 192.);
+                let core = opaque_cover(f, region, f.instances.len());
+                assert_eq!(core.map(|(i, _)| i), opaque.then_some(panel_index));
+                let mut scratch = RasterScratch::default();
+                renderer.compose_rows(f, atlas, &[screen], first, band, stride, &mut scratch);
+                // Force the small, wholly covered repaint through the same seam.
+                let part = small.intersect(&region);
+                for y in part.y as usize..part.bottom() as usize {
+                    let row = (y - first) * stride;
+                    band[row + part.x as usize..row + part.right() as usize].fill(0);
+                }
+                renderer.compose_rows(f, atlas, &[small], first, band, stride, &mut scratch);
+            }
+            let diff = actual.iter().zip(&expected).position(|(a, b)| a != b);
+            assert_eq!(diff.map(|k| (k % stride, k / stride, actual[k], expected[k])), None,
+                "lens={lens} alpha={alpha} scale={scale} radius={radius} clip={clip} tint={tint_alpha}");
         }
     }
 
