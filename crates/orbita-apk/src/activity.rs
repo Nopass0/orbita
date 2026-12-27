@@ -1726,7 +1726,7 @@ impl State {
     }
 }
 
-fn arithmetic(op: u8, x: i32, y: i32) -> Result<i32> {
+pub(crate) fn arithmetic(op: u8, x: i32, y: i32) -> Result<i32> {
     Ok(match op {
         0 => x.wrapping_add(y),
         1 => x.wrapping_sub(y),

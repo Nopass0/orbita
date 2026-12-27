@@ -14,6 +14,8 @@ mod dex;
 pub use device::DeviceProfile;
 mod headers;
 mod manifest;
+#[cfg(test)]
+pub mod native;
 mod resources;
 mod signature;
 #[cfg(feature = "storage")]

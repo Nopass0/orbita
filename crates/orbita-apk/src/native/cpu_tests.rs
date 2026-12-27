@@ -1,0 +1,286 @@
+//! Run only constant test vectors, never package bytes, in a separate
+//! executable. Replace each recorded two-byte service site with RET / INT3
+//! so the host can read registers without executing an Orbita syscall.
+extern crate std;
+use super::*;
+use alloc::{format, string::String};
+use core::fmt::Write;
+use std::{
+    env, fs,
+    process::Command,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug)]
+struct Case {
+    ops: Vec<Op>,
+    initial: [u64; 2],
+    result: u64,
+    request: u32,
+    cost: u32,
+}
+
+fn bits(n: i32) -> u64 {
+    u64::from(n as u32)
+}
+
+fn unary(op: Op, initial: i32, result: i32) -> Case {
+    Case {
+        ops: vec![op, Op::Return(Some(0))],
+        initial: [bits(initial), 0],
+        result: bits(result),
+        request: 2,
+        cost: 2,
+    }
+}
+
+fn cpu(cases: Vec<Case>) {
+    std::println!("Running {} fixed x86-64 cases", cases.len());
+    let dir = env::temp_dir().join(format!(
+        "orbita-activity-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir(&dir).unwrap();
+    // Bound a bad back edge even when a test first fails in CI.
+    let mut src =
+        String::from(".text\n.globl _start\n_start:\nmov $37,%eax\nmov $4,%edi\nsyscall\n");
+    for (i, c) in cases.iter().enumerate() {
+        let mut image = Image::compile(&[body(c.ops.clone())]).unwrap();
+        let entry = image.methods[0][0].start;
+        for resume in image.methods[0]
+            .iter()
+            .map(|s| s.resume)
+            .chain([TRAP_END, EXHAUSTED + TRAP_END])
+            .filter(|&v| v != 0)
+        {
+            let raw = &mut image.code[(resume - 2) as usize..resume as usize];
+            assert_eq!(raw, &[0x0f, 0x05]);
+            raw.copy_from_slice(&[0xc3, 0xcc]);
+        }
+        writeln!(src, ".pushsection .text.test,\"ax\"\nimage{i}:").unwrap();
+        for byte in image.code {
+            writeln!(src, ".byte {byte}").unwrap();
+        }
+        writeln!(src,".popsection\n.pushsection .data\nresult{i}: .quad 0,0\nslots{i}: .quad {},{}\n.zero {}\n.popsection", c.initial[0], c.initial[1], 8*(MAX_REGISTERS-2)).unwrap();
+        writeln!(
+            src,
+            "lea slots{i}(%rip),%rdi
+mov $128,%r8d
+mov $-1,%r9d
+call image{i}+{entry}
+mov %rax,result{i}(%rip)
+mov %r8,result{i}+8(%rip)
+mov $1,%eax
+mov $1,%edi
+lea result{i}(%rip),%rsi
+mov $24,%edx
+syscall"
+        )
+        .unwrap();
+    }
+    src.push_str("mov $60,%eax\nxor %edi,%edi\nsyscall\n.section .note.GNU-stack,\"\",@progbits\n");
+    fs::write(dir.join("cases.s"), src).unwrap();
+    let cc = Command::new("cc")
+        .current_dir(&dir)
+        .args(["-static", "-nostdlib", "cases.s", "-o", "check"])
+        .status()
+        .unwrap();
+    assert!(cc.success());
+    let run = Command::new(dir.join("check")).output().unwrap();
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(
+        run.status.success(),
+        "stopped after {} cases: {:?}",
+        run.stdout.len() / 24,
+        run.status
+    );
+    assert_eq!(run.stdout.len(), 24 * cases.len());
+    for (c, data) in cases.iter().zip(run.stdout.as_chunks::<24>().0) {
+        let word = |n: usize| u64::from_le_bytes(data[n * 8..][..8].try_into().unwrap());
+        assert_eq!(word(0), c.request.into(), "{c:?}");
+        assert_eq!(word(1), u64::from(128u32.wrapping_sub(c.cost)), "{c:?}");
+        if c.request != 0 && c.request != u32::MAX {
+            assert_eq!(word(2), c.result, "{c:?}");
+        }
+    }
+}
+
+#[test]
+fn arithmetic_and_float_conversions_on_x86() {
+    let mut tests = Vec::new();
+    for x in [i32::MIN, -257, -1, 0, 1, 129, i32::MAX] {
+        tests.push(unary(Op::Neg(0, 0), x, x.wrapping_neg()));
+        tests.push(unary(Op::ToByte(0, 0), x, i32::from(x as i8)));
+        tests.push(unary(Op::ToFloat(0, 0), x, (x as f32).to_bits() as i32));
+        for y in [-33i32, -1, 0, 1, 7, 32] {
+            for op in 0..=10 {
+                for literal in [false, true] {
+                    let valid = y != 0 || !matches!(op, 3 | 4);
+                    let result = if op == 1 && literal {
+                        y.wrapping_sub(x)
+                    } else {
+                        crate::activity::arithmetic(op, x, y).unwrap_or_default()
+                    };
+                    let insn = if literal {
+                        Op::Literal {
+                            operation: op,
+                            dst: 0,
+                            left: 0,
+                            right: y,
+                        }
+                    } else {
+                        Op::Math {
+                            operation: op,
+                            dst: 0,
+                            left: 0,
+                            right: 1,
+                        }
+                    };
+                    tests.push(Case {
+                        ops: vec![insn, Op::Return(Some(0))],
+                        initial: [bits(x), bits(y)],
+                        result: bits(result),
+                        request: if valid { 2 } else { 0 },
+                        cost: if valid { 2 } else { 1 },
+                    });
+                }
+            }
+        }
+    }
+    for f in [
+        f32::NEG_INFINITY,
+        -2147483648.,
+        -6.75,
+        0.,
+        1.9,
+        2147483520.,
+        2147483648.,
+        f32::INFINITY,
+        f32::NAN,
+    ] {
+        tests.push(unary(Op::FloatToInt(0, 0), f.to_bits() as i32, f as i32));
+    }
+    for op in 22..=25 {
+        let (x, y) = (37.5f32.to_bits() as i32, (-2f32).to_bits() as i32);
+        let mut c = unary(
+            Op::Math {
+                operation: op,
+                dst: 0,
+                left: 0,
+                right: 1,
+            },
+            x,
+            crate::activity::arithmetic(op, x, y).unwrap(),
+        );
+        c.initial[1] = bits(y);
+        tests.push(c);
+    }
+    cpu(tests);
+}
+
+#[test]
+fn loops_aliases_signed_and_reference_comparisons_on_x86() {
+    let mut tests = vec![
+        Case {
+            ops: vec![
+                Op::Const(47, 3),
+                Op::Move(0, 47),
+                Op::Literal {
+                    operation: 0,
+                    dst: 0,
+                    left: 0,
+                    right: -1,
+                },
+                Op::If {
+                    condition: 4,
+                    left: 0,
+                    right: None,
+                    target: 2,
+                },
+                Op::Goto(6),
+                Op::Const(0, 8),
+                Op::Return(Some(0)),
+            ],
+            initial: [9, 9],
+            result: 0,
+            request: 7,
+            cost: 10,
+        },
+        Case {
+            ops: vec![Op::Goto(0)],
+            initial: [0, 0],
+            result: 0,
+            request: u32::MAX,
+            cost: 129,
+        },
+        Case {
+            ops: vec![Op::Nop],
+            initial: [0, 0],
+            result: 0,
+            request: 0,
+            cost: 1,
+        },
+        Case {
+            ops: vec![Op::Move(0, 1)],
+            initial: [0, u64::MAX],
+            result: 0,
+            request: 0,
+            cost: 1,
+        },
+        Case {
+            ops: vec![Op::Neg(0, 1)],
+            initial: [0, 1 << 32],
+            result: 0,
+            request: 0,
+            cost: 1,
+        },
+        Case {
+            ops: vec![Op::Move(0, 1), Op::Return(Some(0))],
+            initial: [0, 1 << 32],
+            result: 1 << 32,
+            request: 2,
+            cost: 2,
+        },
+    ];
+    for (x, y) in [
+        (0, 0),
+        (bits(-2), bits(1)),
+        (2, 1),
+        (1 << 32, 0),
+        (1 << 32, 1 << 32),
+        (0, u64::MAX),
+    ] {
+        for condition in 0..=5 {
+            let (a, b) = (x as i32, y as i32);
+            let take = [x == y, x != y, a < b, a >= b, a > b, a <= b][condition as usize];
+            let fault = y == u64::MAX || (condition >= 2 && x.max(y) > u32::MAX.into());
+            tests.push(Case {
+                ops: vec![
+                    Op::If {
+                        condition,
+                        left: 0,
+                        right: Some(1),
+                        target: 2,
+                    },
+                    Op::Const(0, 77),
+                    Op::Return(Some(0)),
+                ],
+                initial: [x, y],
+                result: if take { x } else { 77 },
+                request: if fault { 0 } else { 3 },
+                cost: if fault {
+                    1
+                } else if take {
+                    2
+                } else {
+                    3
+                },
+            });
+        }
+    }
+    cpu(tests);
+}

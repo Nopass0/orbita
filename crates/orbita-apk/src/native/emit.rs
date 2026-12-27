@@ -1,0 +1,234 @@
+//! RDI is immutable. Only [rdi + 8 * validated_register] can be read
+//! or written. No indirect jumps, stack operations or user-chosen opcodes.
+use super::{EXHAUSTED, INVALID, LIMIT, MAX_REGISTERS, Method, Site, TRAP_END};
+use crate::{Error, Result, dex::Op};
+use Error::Dex as Bad;
+use alloc::vec::Vec;
+
+// MOV EAX, service / SYSCALL / UD2. SYSCALL is terminal even for a
+// successful request. Only Orbita chooses a continuation on the next entry.
+pub(super) fn gate(code: &mut Vec<u8>, service: u32) {
+    code.push(0xb8);
+    code.extend_from_slice(&service.to_le_bytes());
+    code.extend_from_slice(&[0x0f, 0x05, 0x0f, 0x0b]);
+}
+
+struct Assembler<'a> {
+    text: &'a mut Vec<u8>,
+    registers: u8,
+    jumps: Vec<(usize, u16)>,
+}
+
+pub(super) fn method(text: &mut Vec<u8>, m: &Method) -> Result<Vec<Site>> {
+    if usize::from(m.registers) > MAX_REGISTERS
+        || m.ops.is_empty()
+        || m.ops.len() > u16::MAX as usize
+    {
+        return Err(Bad);
+    }
+    let mut out = Assembler {
+        text,
+        registers: m.registers,
+        jumps: Vec::new(),
+    };
+    let mut sites = Vec::with_capacity(m.ops.len());
+    for (index, &op) in m.ops.iter().enumerate() {
+        let start = out.text.len() as u32;
+        // SUB R8D,1 / JB exhausted. This charges all targets including
+        // backward jumps, moves, service requests and no-ops.
+        out.put(&[0x41, 0x83, 0xe8, 1, 0x0f, 0x82]);
+        out.relative(EXHAUSTED);
+        let resume = out.instruction(op, index as u32 + 1)?;
+        sites.push(Site { start, resume });
+        if out.text.len() + 5 > LIMIT {
+            return Err(Error::Limit);
+        }
+    }
+    // A malformed fallthrough must not enter the next method.
+    out.put(&[0xe9]);
+    out.relative(INVALID);
+    for &(pos, index) in &out.jumps {
+        let dst = sites.get(usize::from(index)).ok_or(Bad)?.start;
+        out.text[pos..pos + 4].copy_from_slice(&displacement(dst, pos));
+    }
+    Ok(sites)
+}
+
+fn displacement(dst: u32, pos: usize) -> [u8; 4] {
+    // All images are shorter than 4 MiB, and the branch uses next RIP.
+    (dst as i32 - (pos as i32 + 4)).to_le_bytes()
+}
+
+impl Assembler<'_> {
+    fn put(&mut self, bytes: &[u8]) {
+        self.text.extend_from_slice(bytes);
+    }
+
+    fn relative(&mut self, target: u32) {
+        self.put(&displacement(target, self.text.len()));
+    }
+
+    fn branch(&mut self, target: u16) {
+        self.jumps.push((self.text.len(), target));
+        self.put(&[0; 4]);
+    }
+
+    fn slot(&mut self, reg: u8) -> Result<()> {
+        if reg >= self.registers {
+            return Err(Bad);
+        }
+        self.put(&(8 * u32::from(reg)).to_le_bytes());
+        Ok(())
+    }
+
+    fn load(&mut self, reg: u8, second: bool, integer: bool) -> Result<()> {
+        // MOV RAX/RCX,[RDI+disp32]. Integer bits are unsigned in storage.
+        self.put(&[0x48, 0x8b, if second { 0x8f } else { 0x87 }]);
+        self.slot(reg)?;
+        if integer {
+            // CMP RAX/RCX,R9 / JA invalid
+            self.put(&[0x4c, 0x39, if second { 0xc9 } else { 0xc8 }, 0x0f, 0x87]);
+        } else {
+            // Uninitialized values cannot be copied or compared.
+            self.put(&[
+                0x48,
+                0x83,
+                if second { 0xf9 } else { 0xf8 },
+                0xff,
+                0x0f,
+                0x84,
+            ]);
+        }
+        self.relative(INVALID);
+        Ok(())
+    }
+
+    fn store(&mut self, dst: u8) -> Result<()> {
+        self.put(&[0x48, 0x89, 0x87]);
+        self.slot(dst)
+    }
+
+    fn calculate(&mut self, operation: u8, literal: bool) -> Result<()> {
+        match operation {
+            0 => self.put(&[0x01, 0xc8]),                  // add eax,ecx
+            1 if literal => self.put(&[0x91, 0x29, 0xc8]), // rsub
+            1 => self.put(&[0x29, 0xc8]),
+            2 => self.put(&[0x0f, 0xaf, 0xc1]),
+            3 | 4 => {
+                self.put(&[0x85, 0xc9, 0x0f, 0x84]); // test ecx,ecx / jz invalid
+                self.relative(INVALID);
+                // Signed 64-bit division also handles MIN / -1. Zero
+                // extend only the low 32 bits of quotient or remainder.
+                self.put(&[
+                    0x48, 0x63, 0xc0, 0x48, 0x63, 0xc9, 0x48, 0x99, 0x48, 0xf7, 0xf9,
+                ]);
+                self.put(&[0x89, if operation == 3 { 0xc0 } else { 0xd0 }]);
+            }
+            5 => self.put(&[0x21, 0xc8]),
+            6 => self.put(&[0x09, 0xc8]),
+            7 => self.put(&[0x31, 0xc8]),
+            8 => self.put(&[0xd3, 0xe0]),  // shl eax,cl
+            9 => self.put(&[0xd3, 0xf8]),  // sar eax,cl
+            10 => self.put(&[0xd3, 0xe8]), // shr eax,cl
+            22..=25 if !literal => {
+                let opcode = [0x58, 0x5c, 0x59, 0x5e][usize::from(operation - 22)];
+                self.put(&[0x66, 0x0f, 0x6e, 0xc0, 0x66, 0x0f, 0x6e, 0xc9]); // movd
+                self.put(&[0xf3, 0x0f, opcode, 0xc1, 0x66, 0x0f, 0x7e, 0xc0]);
+            }
+            _ => return Err(Bad),
+        }
+        Ok(())
+    }
+
+    fn instruction(&mut self, op: Op, id: u32) -> Result<u32> {
+        match op {
+            Op::Nop => {}
+            Op::Move(dst, src) => {
+                self.load(src, false, false)?;
+                self.store(dst)?;
+            }
+            Op::Const(dst, n) => {
+                self.put(&[0xb8]);
+                self.put(&n.to_le_bytes());
+                self.store(dst)?;
+            }
+            Op::Neg(dst, src)
+            | Op::ToByte(dst, src)
+            | Op::ToFloat(dst, src)
+            | Op::FloatToInt(dst, src) => {
+                self.load(src, false, true)?;
+                match op {
+                    Op::Neg(..) => self.put(&[0xf7, 0xd8]),
+                    Op::ToByte(..) => self.put(&[0x0f, 0xbe, 0xc0]),
+                    Op::ToFloat(..) => self.put(&[0xf3, 0x0f, 0x2a, 0xc0, 0x66, 0x0f, 0x7e, 0xc0]),
+                    _ => {
+                        // CVTTSS2SI saturates negative overflow at MIN.
+                        // Select MAX for x >= 2^31, zero for unordered.
+                        self.put(&[0x66, 0x0f, 0x6e, 0xc0, 0xf3, 0x0f, 0x2c, 0xc0]);
+                        self.put(&[0xb9, 0, 0, 0, 0x4f, 0x66, 0x0f, 0x6e, 0xc9]);
+                        self.put(&[
+                            0x0f, 0x2e, 0xc1, 0xb9, 0xff, 0xff, 0xff, 0x7f, 0x0f, 0x43, 0xc1,
+                        ]);
+                        self.put(&[0xb9, 0, 0, 0, 0, 0x0f, 0x4a, 0xc1]);
+                    }
+                }
+                self.store(dst)?;
+            }
+            Op::Math {
+                operation,
+                dst,
+                left,
+                right,
+            } => {
+                self.load(left, false, true)?;
+                self.load(right, true, true)?;
+                self.calculate(operation, false)?;
+                self.store(dst)?;
+            }
+            Op::Literal {
+                operation,
+                dst,
+                left,
+                right,
+            } => {
+                self.load(left, false, true)?;
+                self.put(&[0xb9]);
+                self.put(&right.to_le_bytes());
+                self.calculate(operation, true)?;
+                self.store(dst)?;
+            }
+            Op::Goto(index) => {
+                self.put(&[0xe9]);
+                self.branch(index);
+            }
+            Op::If {
+                condition,
+                left,
+                right,
+                target,
+            } => {
+                let code = [0x84, 0x85, 0x8c, 0x8d, 0x8f, 0x8e]
+                    .get(usize::from(condition))
+                    .copied()
+                    .ok_or(Bad)?;
+                self.load(left, false, condition >= 2)?;
+                if let Some(reg) = right {
+                    self.load(reg, true, condition >= 2)?;
+                } else {
+                    self.put(&[0x31, 0xc9]);
+                }
+                if condition < 2 {
+                    self.put(&[0x48]); // equality includes the complete opaque tag
+                }
+                self.put(&[0x39, 0xc8, 0x0f, code]);
+                self.branch(target);
+            }
+            _ => {
+                let resume = self.text.len() as u32 + TRAP_END;
+                gate(self.text, id);
+                return Ok(resume);
+            }
+        }
+        Ok(0)
+    }
+}
