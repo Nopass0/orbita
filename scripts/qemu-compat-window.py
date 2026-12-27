@@ -7,6 +7,7 @@ W64DevKit launcher in --launcher mode, or the verified NSIS GUI preview in
 """
 from hashlib import sha256
 from pathlib import Path
+import os
 import re
 import subprocess
 from tempfile import TemporaryDirectory
@@ -74,7 +75,8 @@ def recognize(frame, area):
     ppm = f"P6\n{x1 - x0} {y1 - y0}\n255\n".encode() + b"".join(rows)
     text = subprocess.check_output(
         ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "6"],
-        input=ppm, timeout=15).decode(errors="replace")
+        # Tiny crops do not warrant a parallel OCR pool alongside a TCG guest.
+        env={**os.environ, "OMP_THREAD_LIMIT": "1"}, input=ppm, timeout=15).decode(errors="replace")
     return " ".join(text.lower().split())
 
 
