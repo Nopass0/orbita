@@ -87,6 +87,11 @@ pub(super) struct Passed {
 }
 
 impl Passed {
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn keymap(lease: Rc<super::locks::Lease>) -> Self {
+        Self { descriptor: Descriptor::keymap(lease), source: None }
+    }
+
     /// Only a readable open file in this overlay may back a display pool.
     /// Keep its lease, not its process-local descriptor number or pathname.
     pub(super) fn into_display_file(self) -> Result<Descriptor> {

@@ -18,6 +18,14 @@ const FUTURE_WRITE: u64 = 16;
 const EXEC: u64 = 32;
 
 impl Descriptor {
+    #[cfg(not(feature = "tools"))]
+    pub(in crate::runtime) fn keymap(lease: Rc<crate::runtime::locks::Lease>) -> Self {
+        let mut d = Self::new("/memfd:orbita-xkb".into(), 0, 0);
+        d.lock = Some(lease);
+        d.memfd = Some(Rc::new(Cell::new(SEAL | SHRINK | GROW | WRITE | EXEC)));
+        d
+    }
+
     pub(super) fn seals(&self) -> u64 {
         self.memfd.as_ref().map_or(0, |flags| flags.get())
     }

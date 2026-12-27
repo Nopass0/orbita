@@ -19,6 +19,10 @@ pub use native::{Desktop, Statistics, Step};
 #[cfg(not(feature = "tools"))]
 pub use shm::WindowFrame;
 mod geometry;
+#[cfg(not(feature = "tools"))]
+mod keyboard;
+#[cfg(not(feature = "tools"))]
+mod keymap;
 mod objects;
 mod pointer;
 mod preview;
@@ -55,6 +59,8 @@ pub struct Frame {
 
 pub(super) struct Display {
     socket: Named,
+    #[cfg(not(feature = "tools"))]
+    keymap: Option<keyboard::Map>,
     clients: Vec<Client>,
     start: Instant,
     diagnostic: bool,
@@ -70,6 +76,8 @@ impl Display {
                 .service_listener("/run/user/1000/wayland-0", MAX_CLIENTS)
                 .map_err(|_| "Wayland socket in use")?,
             clients: Vec::new(),
+            #[cfg(not(feature = "tools"))]
+            keymap: None,
             start: Instant::now(),
             diagnostic: false,
             interactive: false,
@@ -89,6 +97,10 @@ impl Display {
                 }
                 let mut client = Client::new(stream);
                 client.interactive = self.interactive;
+                #[cfg(not(feature = "tools"))]
+                {
+                    client.keymap = self.keymap.clone();
+                }
                 client.client_frame = self.client_frame;
                 self.clients.push(client);
             }
@@ -162,6 +174,8 @@ enum Object {
     Output,
     Seat(u32),
     Pointer(pointer::Pointer),
+    #[cfg(not(feature = "tools"))]
+    Keyboard(keyboard::Keyboard),
     Shm,
     Pool(Pool),
     Buffer(Rc<Buffer>),
@@ -181,6 +195,9 @@ struct Client {
     bytes: Vec<u8>,
     rights: VecDeque<Passed>,
     output: Vec<u8>,
+    outgoing: VecDeque<(usize, Passed)>,
+    #[cfg(not(feature = "tools"))]
+    keymap: Option<keyboard::Map>,
     serial: u32,
     trace_budget: u32,
     interactive: bool,
@@ -197,6 +214,9 @@ impl Client {
             bytes: Vec::new(),
             rights: VecDeque::new(),
             output: Vec::new(),
+            outgoing: VecDeque::new(),
+            #[cfg(not(feature = "tools"))]
+            keymap: None,
             serial: 0,
             trace_budget: 128,
             interactive: false,
@@ -295,16 +315,38 @@ impl Client {
             self.rights.extend(rights);
             self.process(cx, frame, ms, trace)?;
         }
-        if !self.output.is_empty() {
-            match self.socket.enqueue(&self.output, Vec::new(), 1) {
-                Ok(n) => {
-                    self.output.drain(..n as usize);
-                }
-                Err(11) => {}
-                Err(_) => return Err("stream send failed"),
-            }
-        }
+        self.flush()?;
         Ok(self.socket.ready() & HUP == 0)
+    }
+
+    /// Keep each descriptor on the first byte of its own event. Short
+    /// writes after that byte must not duplicate the file, and EAGAIN
+    /// must keep the original file alive until the socket accepts it.
+    fn flush(&mut self) -> Result<()> {
+        for _ in 0..=MAX_RIGHTS {
+            if self.output.is_empty() {
+                break;
+            }
+            let mut attached = Vec::new();
+            if let Some((0, file)) = self.outgoing.front() {
+                attached.push(file.clone());
+            }
+            let index = attached.len();
+            let limit = self.outgoing.get(index).map_or(self.output.len(), |item| item.0);
+            let n = match self.socket.enqueue(&self.output[..limit], attached, 1) {
+                Ok(0) | Err(11 | 109) => break,
+                Ok(n) => n as usize,
+                Err(_) => return Err("stream send failed"),
+            };
+            if index != 0 {
+                self.outgoing.pop_front();
+            }
+            for (at, _) in &mut self.outgoing {
+                *at -= n;
+            }
+            self.output.drain(..n);
+        }
+        Ok(())
     }
 }
 

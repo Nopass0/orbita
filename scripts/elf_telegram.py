@@ -372,10 +372,12 @@ def native_checks(tcp=False):
     return NATIVE_CHECKS
 
 
-def native_measurements(log, closed, launcher=False, tcp=False):
+def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False):
     """Check the origin of the window independently of its pixels."""
     if tcp and (launcher or not closed):
         raise ValueError("TCP test requires a terminal and a clean close")
+    if keyboard and not closed:
+        raise ValueError("keyboard proof requires a clean close")
     if not tcp and "linux: Telegram tcp " in log:
         raise ValueError("unexpected network grant on an offline launch")
     if any(key not in log for key in native_checks(tcp)) or any(
@@ -418,6 +420,11 @@ def native_measurements(log, closed, launcher=False, tcp=False):
                 or any(final[key] < first[key] for key in
                        ("elapsed_ms", "calls", "timers", "releases"))):
             raise ValueError("inconsistent Telegram shutdown counters")
+        if keyboard:
+            keys = re.findall(r"^linux: Telegram keyboard stop strokes=(\d+)\r?$", log, re.M)
+            if keys != ["1"] or final["releases"] < 5:
+                raise ValueError("expected one delivered Escape and a second Settings visit")
+            final["keys"] = 1
         result["stop"] = final
     if tcp:
         for phase in ("first", "stop"):
@@ -440,7 +447,7 @@ def native_measurements(log, closed, launcher=False, tcp=False):
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
-            native=False, launcher=False, tcp=False):
+            native=False, launcher=False, tcp=False, keyboard=False):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -604,25 +611,44 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         outer = title[-1] if title else close_target(after, button)
         if not link or not outer:
             raise ValueError("missing distinct Settings and outer close controls")
-        press = (record_click(
-            qmp, capture, out, after, button, name="settings", target=link,
-            done=lambda f: transition(after, f, button) > .25
-        ) if record else click(qmp, *link))
-        complete = 0
-        for _ in range(20):
-            gui["wait_for_gui_cycles"](serial, 2)
-            panel = capture("settings")
-            current = client_buttons(panel) if client else close_target(panel, button)
-            if (not settings_target(panel, button, title) and transition(after, panel, button) > .12
-                    and current == (title or outer)):
-                complete += 1
-                if complete >= 2:
+        def open_panel(again=False):
+            press = (record_click(
+                qmp, capture, out, after, button, name="settings", target=link,
+                done=lambda f: transition(after, f, button) > .25
+            ) if record and not again else click(qmp, *link))
+            complete = 0
+            for _ in range(20):
+                gui["wait_for_gui_cycles"](serial, 2)
+                panel = capture("settings-reopened" if again else "settings")
+                current = client_buttons(panel) if client else close_target(panel, button)
+                if (not settings_target(panel, button, title) and transition(after, panel, button) > .12
+                        and current == (title or outer)):
+                    complete += 1
+                    if complete >= 2:
+                        break
+                else:
+                    complete = 0
+            else:
+                raise ValueError("Settings did not open")
+            note("reopen_to_panel" if again else "settings_to_panel", press)
+            return panel
+
+        panel = open_panel()
+        if keyboard:
+            if not client or not panel_close(panel, button, title):
+                raise ValueError("no focused Settings panel for keyboard proof")
+            press = time.monotonic_ns()
+            key("esc", hold=75)
+            for _ in range(24):
+                gui["wait_for_gui_cycles"](serial, 2)
+                escaped = capture("escaped")
+                if (client_buttons(escaped) == title and settings_target(escaped, button, title)
+                        and transition(after, escaped, button) < .04):
                     break
             else:
-                complete = 0
-        else:
-            raise ValueError("Settings did not open")
-        note("settings_to_panel", press)
+                raise ValueError("Escape did not dismiss Settings")
+            note("escape_to_login", press)
+            panel = open_panel(again=True)
         if client:
             dismiss = panel_close(panel, button, title)
             if not dismiss:

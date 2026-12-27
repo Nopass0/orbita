@@ -15,7 +15,7 @@ use crate::{
     time::{Duration, Instant},
 };
 use alloc::rc::Rc;
-use orbita_abi::window::{Command, FrameInput, WindowAction};
+use orbita_abi::window::{CanvasInput, Command, FrameInput, WindowAction};
 
 /// Result of a bounded scheduling slice. All dimensions use source pixels.
 #[derive(Default)]
@@ -30,6 +30,8 @@ pub struct Step {
     pub exit: Option<i32>,
     /// Number of pointer releases delivered during this slice.
     pub releases: usize,
+    /// Number of complete keyboard strokes delivered to the visible surface.
+    pub keys: usize,
     /// All threads are waiting for an event or deadline.
     pub parked: bool,
 }
@@ -114,6 +116,7 @@ impl<'a> Desktop<'a> {
     ) -> Result<Self, String> {
         env.push("QT_WAYLAND_DISABLE_WINDOWDECORATION=1".into());
         machine.start_display(&mut env)?;
+        machine.enable_display_keyboard()?;
         let display = machine.display.as_mut().ok_or("missing private display")?;
         display.interactive = true;
         display.client_frame = true;
@@ -208,12 +211,33 @@ impl<'a> Desktop<'a> {
     /// Deliver pending events, then run for at most 16 ms before returning
     /// control to the desktop. Blocked threads return early without sleeping.
     pub fn advance(&mut self, input: &[FrameInput], millis: u32) -> Result<Step, String> {
+        self.schedule(input.iter().copied().map(CanvasInput::Frame), millis)
+    }
+
+    /// Run one slice with opt-in text, editing commands and frame events.
+    /// No character is retained for a future surface or a closing client.
+    pub fn advance_canvas(&mut self, input: &[CanvasInput], millis: u32) -> Result<Step, String> {
+        self.schedule(input.iter().copied(), millis)
+    }
+
+    fn schedule(
+        &mut self,
+        input: impl Iterator<Item = CanvasInput>,
+        millis: u32,
+    ) -> Result<Step, String> {
         let mut result = Step::default();
         for event in input {
             if self.done.is_some() {
                 break;
             }
-            result.releases += usize::from(self.input(*event)?);
+            if let CanvasInput::Frame(frame) = event {
+                result.releases += usize::from(self.input(frame)?);
+            } else if self.closing.is_none()
+                && let Some(owner) = &self.shown
+            {
+                let display = self.machine.display.as_mut().ok_or("display closed")?;
+                result.keys += usize::from(display.keyboard(owner, event)?);
+            }
         }
         if self.closing.is_some_and(|end| Instant::now() >= end) {
             self.done = Some(0);
@@ -230,6 +254,9 @@ impl<'a> Desktop<'a> {
         let display = self.machine.display.as_mut().ok_or("display closed")?;
         result.frame = display.frame.take_window(&mut self.shown);
         if let Some(owner) = &self.shown {
+            if result.frame.is_some() {
+                display.focus_keys(owner)?;
+            }
             if let Some(update) = display.update(owner, self.resizing)? {
                 self.visibility = Visibility::Mapped;
                 self.resizing = None;

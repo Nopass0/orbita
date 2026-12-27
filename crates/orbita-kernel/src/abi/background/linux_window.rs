@@ -8,7 +8,7 @@ use super::{
     WindowIcon, foreign::desktop, launch, monotonic_ms,
 };
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
-use orbita_abi::window::Decorations;
+use orbita_abi::window::{CanvasInput, Decorations};
 use orbita_fs::MemoryVolume;
 use orbita_linux_abi::{
     kernel::{Notices, Sound},
@@ -140,6 +140,7 @@ pub(crate) fn start(
         started: monotonic_ms(),
         frames: 0,
         presses: 0,
+        keys: 0,
         click_pending: false,
         last_report: 0,
     };
@@ -195,6 +196,7 @@ fn show() -> Result<(), &'static str> {
         b.mount(view);
         b.extended_input = true;
         b.window_commands.push_back(WindowCommand::EnableInput);
+        b.window_commands.push_back(WindowCommand::EnableKeyboard);
         b.window_commands
             .push_back(WindowCommand::Decorations(Decorations::Client));
     })
@@ -214,6 +216,7 @@ pub(super) struct Session {
     started: u64,
     frames: u64,
     presses: u64,
+    keys: u64,
     click_pending: bool,
     last_report: u64,
 }
@@ -250,6 +253,9 @@ impl Session {
             stats.notifications,
             stats.last_error.unwrap_or("none"),
         ));
+        if cfg!(feature = "test-kit") && self.keys != 0 {
+            log_line_fmt(format_args!("linux: Telegram keyboard {phase} strokes={}", self.keys));
+        }
         if cfg!(feature = "test-kit") && self.tcp {
             network::report(phase);
             let ip = stats.ip;
@@ -382,10 +388,11 @@ impl Session {
             .lock()
             .as_mut()
             .and_then(|b| b.take_event(now))
-            .and_then(PointerInput::decode)
-            .unwrap_or(PointerInput::Idle);
+            .and_then(CanvasInput::decode)
+            .unwrap_or(CanvasInput::Frame(PointerInput::Idle));
         let app = self.app.as_mut().ok_or("missing application state")?;
-        let step = app.advance(core::slice::from_ref(&event), 12)?;
+        let step = app.advance_canvas(core::slice::from_ref(&event), 12)?;
+        self.keys += step.keys as u64;
         self.wake = if step.parked {
             now.saturating_add(2)
         } else {

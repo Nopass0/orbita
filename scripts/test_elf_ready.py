@@ -93,6 +93,15 @@ class Prepared(unittest.TestCase):
         log += "desktop job telegram exit=0 slices=320 pid=1\n"
         self.assertEqual(collect(log, True)["stop"]["calls"], 8945)
         self.assertEqual(collect(log, True)["files"], 1019)
+        keys = "linux: Telegram keyboard stop strokes=1\r\n"
+        reopened = log.replace("releases=4", "releases=5")
+        self.assertEqual(collect(reopened + keys, True, keyboard=True)["stop"]["keys"], 1)
+        for bad in (log + keys, reopened, reopened + keys + keys,
+                    reopened + keys.replace("strokes=1", "strokes=2")):
+            with self.assertRaises(ValueError):
+                collect(bad, True, keyboard=True)
+        with self.assertRaises(ValueError):
+            collect(log, False, keyboard=True)
         self.assertEqual(module["desktop_command"]("telegram", direct=True, tcp=True),
                          "bg telegram --tcp")
         with self.assertRaises(ValueError):

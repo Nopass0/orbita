@@ -123,6 +123,12 @@ impl Client {
             {
                 p.focus = Some(new.clone());
             }
+            #[cfg(not(feature = "tools"))]
+            if let Object::Keyboard(k) = object
+                && k.focus.as_ref().is_some_and(|o| Rc::ptr_eq(old, o))
+            {
+                k.focus = Some(new.clone());
+            }
         }
     }
 
@@ -137,6 +143,13 @@ impl Client {
             {
                 event(&mut self.output, pointer, 1, &[Word(serial), Word(id)])?;
                 p.focus = None;
+            }
+            #[cfg(not(feature = "tools"))]
+            if let Object::Keyboard(k) = object
+                && k.focus.as_ref().is_some_and(|o| Rc::ptr_eq(old, o))
+            {
+                event(&mut self.output, pointer, 2, &[Word(serial), Word(id)])?;
+                k.focus = None;
             }
         }
         Ok(())

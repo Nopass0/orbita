@@ -376,6 +376,9 @@ def boot(args):
     if preview and args.suite != "telegram-desktop":
         raise ValueError("--telegram-preview requires telegram-desktop")
     settings = getattr(args, "telegram_settings", False)
+    keyboard = getattr(args, "telegram_keyboard", False)
+    if keyboard and not (settings and native):
+        raise ValueError("--telegram-keyboard requires --telegram-native --telegram-settings")
     if settings and args.suite != "telegram-desktop":
         raise ValueError("--telegram-settings requires telegram-desktop")
     record = getattr(args, "record_click", False)
@@ -434,7 +437,7 @@ def boot(args):
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
-                                             native=native, launcher=launcher, tcp=tcp)
+                                             native=native, launcher=launcher, tcp=tcp, keyboard=keyboard)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -471,7 +474,9 @@ def boot(args):
     if native:
         report["telegram_native"] = True
         report["checks"] = desktop["native_checks"](tcp)
-        costs = desktop["native_measurements"](log, settings, launcher, tcp)
+        costs = desktop["native_measurements"](log, settings, launcher, tcp, keyboard)
+        if keyboard:
+            report["telegram_keyboard"] = "dismissed Settings with Escape, reopened with pointer"
         if tcp:
             report["telegram_tcp"] = "isolated Ethernet peer, no external forwarding"
             report["local_peer"] = received
@@ -512,6 +517,8 @@ def main():
                         help="run bg telegram without installing the adapter on the prepared disk")
     parser.add_argument("--telegram-settings", action="store_true",
                         help="also open Settings after the offline welcome and close the Orbita window")
+    parser.add_argument("--telegram-keyboard", action="store_true",
+                        help="dismiss Telegram Settings with Escape, then reopen and use its close button")
     parser.add_argument("--telegram-preview", action="store_true",
                         help="also capture hover over the active offline client in the dock")
     parser.add_argument("--record-click", action="store_true",

@@ -22,6 +22,8 @@ impl Object {
             Output => "wl_output",
             Seat(_) => "wl_seat",
             Pointer(_) => "wl_pointer",
+            #[cfg(not(feature = "tools"))]
+            Keyboard(_) => "wl_keyboard",
             Shm => "wl_shm",
             Pool(_) => "wl_shm_pool",
             Buffer(_) => "wl_buffer",
@@ -92,12 +94,10 @@ impl Client {
             }
             "wl_seat" => {
                 self.create(id, Seat(version))?;
-                event(
-                    &mut self.output,
-                    id,
-                    0,
-                    &[Word(u32::from(self.interactive))],
-                )?;
+                let capabilities = u32::from(self.interactive);
+                #[cfg(not(feature = "tools"))]
+                let capabilities = capabilities | (u32::from(self.interactive && self.keymap.is_some()) << 1);
+                event(&mut self.output, id, 0, &[Word(capabilities)])?;
                 if version >= 2 {
                     event(&mut self.output, id, 1, &[Text("orbita")])?;
                 }
@@ -146,6 +146,10 @@ impl Client {
                 let pointer = super::pointer::Pointer::new(*version, r.id);
                 self.create(r.word()?, Pointer(pointer))?;
             }
+            #[cfg(not(feature = "tools"))]
+            (Seat(version), 1) if self.interactive => self.get_keyboard(*version, r.word()?)?,
+            #[cfg(not(feature = "tools"))]
+            (Keyboard(keys), 0) if keys.version >= 3 => retain = false,
             (Pointer(pointer), _) => retain = pointer.request(&mut r, &self.objects)?,
             (Compositor, 0) => self.create(r.word()?, Surface(Default::default()))?,
             (Compositor, 1) => self.create(r.word()?, Region)?,
