@@ -247,6 +247,8 @@ pub(super) struct Session {
     seconds: u64,
     started: u64,
     frames: u64,
+    #[cfg(feature = "test-kit")]
+    last_surface: Option<(u32, u32)>,
     turns: u64,
     active_ms: u64,
     copy_ms: u64,
@@ -280,6 +282,8 @@ impl Session {
             seconds: 0,
             started: monotonic_ms(),
             frames: 0,
+            #[cfg(feature = "test-kit")]
+            last_surface: None,
             turns: 0,
             active_ms: 0,
             copy_ms: 0,
@@ -522,6 +526,12 @@ impl Session {
             .and_then(|b| b.take_event(now))
             .and_then(CanvasInput::decode)
             .unwrap_or(CanvasInput::Frame(PointerInput::Idle));
+        #[cfg(feature = "test-kit")]
+        if let CanvasInput::Frame(PointerInput::Resize { width, height, maximized }) = &event {
+            log_line_fmt(format_args!(
+                "linux: Wayland requested {width}x{height} maximized={maximized}"
+            ));
+        }
         let app = self.app.as_mut().ok_or("missing application state")?;
         let started = cfg!(feature = "test-kit").then(monotonic_ms);
         let step = app.advance_canvas(core::slice::from_ref(&event), 12)?;
@@ -540,6 +550,14 @@ impl Session {
         if let Some(frame) = step.frame {
             let started = cfg!(feature = "test-kit").then(monotonic_ms);
             let (w, h) = frame.dimensions();
+            #[cfg(feature = "test-kit")]
+            if self.last_surface != Some((w, h)) {
+                log_line_fmt(format_args!(
+                    "linux: Wayland content {w}x{h} stride={} frame={}",
+                    frame.stride(), self.frames + 1
+                ));
+                self.last_surface = Some((w, h));
+            }
             let image = BitmapWallpaper::from_window_bgra(
                 w,
                 h,
@@ -578,6 +596,12 @@ impl Session {
                 .into_iter()
                 .chain(step.action.map(WindowCommand::Action))
             {
+                #[cfg(feature = "test-kit")]
+                if let WindowCommand::Limits(w, h, x, y) = &command {
+                    log_line_fmt(format_args!(
+                        "linux: Wayland limits min={w}x{h} max={x}x{y}"
+                    ));
+                }
                 if command.encode().is_some() && b.window_commands.len() < 24 {
                     b.window_commands.push_back(command);
                 }
