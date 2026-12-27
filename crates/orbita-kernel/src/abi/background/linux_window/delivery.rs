@@ -14,6 +14,7 @@ struct Medium {
     disk: Disk,
     path: &'static str,
     busy: fn() -> bool,
+    block_reads: bool,
 }
 
 #[derive(Clone)]
@@ -29,10 +30,42 @@ static DELIVERY: Mutex<Option<Delivery>> = Mutex::new(None);
 pub(crate) fn register<D: SectorDevice + Send + 'static>(
     disk: D, path: &'static str, busy: fn() -> bool,
 ) {
+    bind(disk, path, busy, false);
+}
+
+/// Only the dedicated AHCI boot disk opts in to larger body reads. Other
+/// users of the same controller retain their normal request size.
+#[cfg(not(any(feature = "live-usb", feature = "installed")))]
+pub(crate) fn register_disk(disk: crate::disk::SystemDisk) {
+    struct BootDisk(orbita_hw::AhciDisk);
+
+    impl SectorDevice for BootDisk {
+        fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
+            self.0.read_sectors(u64::from(lba), 1, out)
+        }
+
+        fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+            self.0.read_batch(lba, out)
+        }
+
+        fn write_sector(&mut self, _: u32, _: &[u8; 512]) -> bool {
+            false
+        }
+    }
+
+    match disk {
+        crate::disk::SystemDisk::Ahci(port) => bind(BootDisk(port), PACKAGE, || false, true),
+        other => register(other, PACKAGE, || false),
+    }
+}
+
+fn bind<D: SectorDevice + Send + 'static>(
+    disk: D, path: &'static str, busy: fn() -> bool, block_reads: bool,
+) {
     let mut slot = DELIVERY.lock();
     if slot.is_none() {
         *slot = Some(Delivery::Disk(Medium {
-            disk: Arc::new(Mutex::new(Box::new(disk))), path, busy,
+            disk: Arc::new(Mutex::new(Box::new(disk))), path, busy, block_reads,
         }));
         log_line("linux: Telegram launch source registered");
     }
@@ -53,11 +86,19 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
         Delivery::Disk(medium) => medium,
     };
     let len = Telegram::volume_len()?;
-    if (crate::ALLOCATOR.stats().free_bytes as u64) < len.saturating_add(100 << 20) {
+    let spare = (crate::ALLOCATOR.stats().free_bytes as u64).saturating_sub(len);
+    if spare < (100 << 20) {
         return Err("insufficient heap for optional desktop volume");
     }
+    // Preserve the launch reserve even after adding a DMA window. The
+    // driver can fall back if fragmentation prevents the allocation.
+    let reader = if medium.block_reads && spare >= (101 << 20) {
+        TelegramReader::with_block_reads()
+    } else {
+        TelegramReader::new()
+    };
     Ok(Source::Reading(Reading {
-        medium, len, first: None, reader: TelegramReader::new(),
+        medium, len, first: None, reader,
     }))
 }
 

@@ -1,5 +1,5 @@
 //! Sector reads from a contiguous, length-checked boot file.
-use super::{PIN, Telegram};
+use super::{BLOCK, PIN, Telegram};
 use alloc::{sync::Arc, vec::Vec};
 
 const SECTOR: usize = 512;
@@ -13,6 +13,7 @@ pub struct TelegramReader {
     first: usize,
     len: usize,
     offset: usize,
+    block_reads: bool,
     stopped: Option<&'static str>,
 }
 
@@ -24,8 +25,15 @@ impl TelegramReader {
             first: 0,
             len: 0,
             offset: 0,
+            block_reads: false,
             stopped: None,
         }
+    }
+
+    /// Read up to 256 KiB per body request on a transport that can combine
+    /// those sectors. The first request still ends at the table's last sector.
+    pub fn with_block_reads() -> Self {
+        Self { block_reads: true, ..Self::new() }
     }
 
     /// File bytes accepted so far, excluding any padding in the last sector.
@@ -34,7 +42,8 @@ impl TelegramReader {
     }
 
     /// Fill one consecutive span at [Self::bytes_read], in whole 512-byte
-    /// sectors up to 64 KiB. The caller must fill the entire slice or fail.
+    /// sectors up to 64 KiB, or 256 KiB with [Self::with_block_reads].
+    /// The caller must fill the entire slice or fail.
     /// After an error or the final image, no further reads are issued.
     /// The returned image still requires [Telegram::check_block] or
     /// [super::Verification] before it can be mounted.
@@ -98,7 +107,8 @@ impl TelegramReader {
                 .try_reserve_exact(self.len.next_multiple_of(SECTOR) - prefix)
                 .map_err(|_| "profile memory")?;
         } else {
-            let end = (self.offset + CHUNK).min(self.len.next_multiple_of(SECTOR));
+            let limit = if self.block_reads { BLOCK } else { CHUNK };
+            let end = (self.offset + limit).min(self.len.next_multiple_of(SECTOR));
             self.bytes.resize(end, 0);
             read(&mut self.bytes[self.offset..])?;
         }
@@ -162,6 +172,42 @@ mod tests {
     }
 
     #[test]
+    fn block_reads_keep_the_table_separate_and_require_a_complete_body_check() {
+        let (mut file, pin) = sample();
+        for damaged in [false, true] {
+            if damaged {
+                *file.last_mut().unwrap() ^= 1;
+            }
+            let mut reader = TelegramReader::with_block_reads();
+            let mut offset = 0;
+            let mut image = None;
+            for expected in [SECTOR, BLOCK, SECTOR] {
+                assert!(image.is_none());
+                image = reader.push_pinned(&pin, |out| {
+                    assert_eq!(out.len(), expected);
+                    let take = expected.min(file.len() - offset);
+                    out[..take].copy_from_slice(&file[offset..offset + take]);
+                    out[take..].fill(0xa5);
+                    offset += take;
+                    Ok(())
+                }).unwrap();
+                assert_eq!(reader.bytes_read(), offset as u64);
+            }
+            let mut image = image.unwrap();
+            assert_eq!(image.volume.as_slice(), file);
+            assert_eq!(image.percent(), 0);
+            assert_eq!(image.check_block(), Ok(false));
+            assert!(!image.complete());
+            if damaged {
+                assert!(image.check_block().is_err());
+                assert!(!image.complete());
+            } else {
+                assert_eq!(image.check_block(), Ok(true));
+            }
+        }
+    }
+
+    #[test]
     fn body_is_unchecked_even_in_the_first_and_last_sector() {
         let (mut file, pin) = sample();
         for at in [HEADER + 64, file.len() - 1] {
@@ -217,8 +263,13 @@ mod tests {
     #[test]
     fn failed_io_drops_partial_data_and_cannot_be_retried() {
         let (file, pin) = sample();
-        for stop in [0, SECTOR, SECTOR + CHUNK] {
-            let mut reader = TelegramReader::new();
+        for (mut reader, stop) in [
+            (TelegramReader::new(), 0),
+            (TelegramReader::new(), SECTOR),
+            (TelegramReader::new(), SECTOR + CHUNK),
+            (TelegramReader::with_block_reads(), SECTOR),
+            (TelegramReader::with_block_reads(), SECTOR + BLOCK),
+        ] {
             while reader.bytes_read() < stop as u64 {
                 let offset = reader.bytes_read() as usize;
                 let result = reader.push_pinned(&pin, |out| {

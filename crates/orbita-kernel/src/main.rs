@@ -969,7 +969,7 @@ fn kernel_main(
         // subsequent storage enumeration cannot redirect a launch.
         #[cfg(not(any(feature = "live-usb", feature = "installed")))]
         if let Some(disk) = esp_disk {
-            abi::linux_window::register(disk, orbita_linux_abi::profile::PACKAGE, || false);
+            abi::linux_window::register_disk(disk);
         }
         #[cfg(any(feature = "live-usb", feature = "installed"))]
         abi::linux_window::register(embedded, orbita_linux_abi::profile::PACKAGE, || false);

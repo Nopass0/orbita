@@ -23,11 +23,52 @@ const TABLE_OFFSET: usize = FIS_OFFSET + 256;
 const TABLE_BYTES: usize = 512;
 const SECTOR_BYTES: usize = 512;
 const MAX_SECTORS: u16 = 128;
+const BATCH_BYTES: usize = 256 << 10;
+const PRD_BYTES: usize = 4 << 20;
 const DATA_OFFSET: usize = TABLE_OFFSET + TABLE_BYTES;
 const DMA_BYTES: usize = (DMA_ALIGNMENT - 1) + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES;
 
 fn aligned_dma_offset(base: usize) -> usize {
     base.wrapping_neg() & (DMA_ALIGNMENT - 1)
+}
+
+// Keep a single PRD inside a 4 MiB window, including on the fallback
+// buffer which need only be word-aligned. Reuse the larger side for every
+// command, copying its contents to the destination before the next request.
+fn batch_window(address: usize, capacity: usize) -> Option<(usize, usize)> {
+    if capacity > BATCH_BYTES || !address.is_multiple_of(2) || address.checked_add(capacity).is_none() {
+        return None;
+    }
+    let before = PRD_BYTES - address % PRD_BYTES;
+    let after = capacity.saturating_sub(before);
+    let (offset, usable) = if after > before {
+        (before, after)
+    } else {
+        (0, before.min(capacity))
+    };
+    let usable = usable / SECTOR_BYTES * SECTOR_BYTES;
+    (usable > 0).then_some((offset, usable))
+}
+
+fn batch_fits(lba: u32, bytes: usize, sectors: u64) -> bool {
+    bytes <= BATCH_BYTES && bytes.is_multiple_of(SECTOR_BYTES)
+        && (bytes == 0 || u64::from(lba) + (bytes / SECTOR_BYTES) as u64 <= sectors.min(1 << 32))
+}
+
+// Keep the command list, FIS area and normal 64 KiB buffer pinned in their
+// original allocation. A missing optional window falls back to ordinary reads.
+fn batch_memory(dma64: bool) -> Vec<u16> {
+    let mut memory = Vec::new();
+    let words = BATCH_BYTES / core::mem::size_of::<u16>();
+    if memory.try_reserve_exact(words).is_err() {
+        return memory;
+    }
+    let last = memory.as_ptr() as usize + BATCH_BYTES - 1;
+    if !dma64 && last > u32::MAX as usize {
+        return Vec::new();
+    }
+    memory.resize(words, 0);
+    memory
 }
 
 // --- HBA register offsets (bytes) ---
@@ -118,6 +159,8 @@ pub struct AhciDisk {
     /// Our command table + data buffer, kept alive here.
     #[allow(dead_code)]
     dma_memory: Vec<u8>,
+    dma64: bool,
+    batch: Option<Vec<u16>>,
     cmd_table: *mut u8,
     port_index: usize,
     sectors: u64,
@@ -273,6 +316,9 @@ impl AhciDisk {
             port_regs,
             cmd_list,
             dma_memory: dma,
+            // CAP.S64A determines whether the optional data PRD may use DBAU.
+            dma64: unsafe { hba.read_volatile() } & (1 << 31) != 0,
+            batch: None,
             cmd_table,
             port_index: port,
             sectors: 0,
@@ -352,6 +398,55 @@ impl AhciDisk {
             return false;
         }
         unsafe { core::ptr::copy_nonoverlapping(scratch as *const u8, buf.as_mut_ptr(), count as usize * SECTOR_BYTES) };
+        true
+    }
+
+    /// Read up to 256 KiB from a consecutive range of 512-byte sectors.
+    /// Only large requests allocate a separate DMA window. If that fails,
+    /// use normal requests. Never retry a failed or incomplete DMA command.
+    pub fn read_batch(&mut self, lba: u32, buf: &mut [u8]) -> bool {
+        if !batch_fits(lba, buf.len(), self.sectors) {
+            return false;
+        }
+        if buf.is_empty() {
+            return true;
+        }
+        let lba = u64::from(lba);
+        let normal = Self::READ_SECTORS * SECTOR_BYTES;
+        let mut base = self.data_buffer();
+        let mut capacity = normal;
+        if buf.len() > normal {
+            let dma64 = self.dma64;
+            let memory = self.batch.get_or_insert_with(|| batch_memory(dma64));
+            if !memory.is_empty() {
+                base = memory.as_mut_ptr().cast::<u8>();
+                capacity = BATCH_BYTES;
+            }
+        }
+        let Some((offset, usable)) = batch_window(base as usize, capacity) else {
+            return false;
+        };
+        // SAFETY: the returned span lies inside a pinned allocation owned by
+        // this disk. Neither allocation moves while issuing a DMA command.
+        let scratch = unsafe { base.add(offset) };
+        if !self.dma64 && scratch as usize + usable - 1 > u32::MAX as usize {
+            return false;
+        }
+        for (i, chunk) in buf.chunks_mut(usable).enumerate() {
+            let at = lba + (i * usable / SECTOR_BYTES) as u64;
+            let count = (chunk.len() / SECTOR_BYTES) as u16;
+            // SAFETY: the entire request is in range and this command is
+            // bounded by the current DMA window. Check slot 0's PRDBC before
+            // copying from a private buffer that cannot alias the caller.
+            unsafe {
+                if !self.execute(CMD_READ_DMA_EXT, at, count, scratch)
+                    || self.cmd_list.cast::<u32>().add(1).read_volatile() != chunk.len() as u32
+                {
+                    return false;
+                }
+                core::ptr::copy_nonoverlapping(scratch, chunk.as_mut_ptr(), chunk.len());
+            }
+        }
         true
     }
 
@@ -484,6 +579,42 @@ mod dma_layout_tests {
         assert!(is_qemu_disk(&words));
         words[46] = 1;
         assert!(!is_qemu_disk(&words));
+    }
+
+    #[test]
+    fn batch_requests_reject_partial_out_of_bounds_and_wrapped_ranges() {
+        assert!(batch_fits(u32::MAX, 0, 0));
+        assert!(batch_fits(1, BATCH_BYTES, 513));
+        assert!(!batch_fits(1, BATCH_BYTES, 512));
+        assert!(!batch_fits(0, BATCH_BYTES + SECTOR_BYTES, u64::MAX));
+        assert!(!batch_fits(0, BATCH_BYTES - 1, u64::MAX));
+        assert!(batch_fits(u32::MAX, SECTOR_BYTES, 1 << 32));
+        assert!(!batch_fits(u32::MAX, 2 * SECTOR_BYTES, u64::MAX));
+    }
+
+    #[test]
+    fn batch_prd_lengths_cover_the_request_without_crossing_a_boundary() {
+        assert_eq!(AhciDisk::READ_SECTORS, 128);
+        let normal = AhciDisk::READ_SECTORS * SECTOR_BYTES;
+        assert_eq!(batch_memory(true).len() * core::mem::size_of::<u16>(), BATCH_BYTES);
+        assert_eq!(batch_window(1, normal), None);
+        assert_eq!(batch_window(usize::MAX - 1, normal), None);
+        assert_eq!(batch_window(0, BATCH_BYTES + SECTOR_BYTES), None);
+        assert_eq!(batch_window(PRD_BYTES - 256, SECTOR_BYTES), None);
+        assert_eq!(batch_window(0, SECTOR_BYTES - 1), None);
+        for capacity in [normal, BATCH_BYTES] {
+            assert_eq!(batch_window(0, capacity), Some((0, capacity)));
+            for gap in (0..=capacity).step_by(2) {
+                let base = PRD_BYTES - gap;
+                let (offset, n) = batch_window(base, capacity).unwrap();
+                let addr = base + offset;
+                assert!(offset + n <= capacity);
+                assert!(n >= capacity / 2 && n.is_multiple_of(SECTOR_BYTES));
+                assert!(n / SECTOR_BYTES <= u16::MAX as usize);
+                assert_eq!(addr / PRD_BYTES, (addr + n - 1) / PRD_BYTES);
+                assert!(BATCH_BYTES.div_ceil(n) <= 2 * BATCH_BYTES / capacity);
+            }
+        }
     }
 
     #[test]
