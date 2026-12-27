@@ -342,6 +342,27 @@ python3 -B scripts/qemu-linux-commands.py --efi "$EFI" --pkg target/orbita-comma
 весь запуск команды, включая загрузку библиотек. Эта проверка измеряет
 нагрузку с частыми вызовами и не предсказывает время открытия окна.
 
+## Создание процесса через glibc
+
+Вызов `posix_spawn` должен вернуть `ENOENT` сразу при попытке открыть
+отсутствующий файл. Временный дочерний процесс при этом уже собран.
+Программа ниже дополнительно проверяет, что запись из `clone` с
+`CLONE_VFORK` видна родителю только с флагом `CLONE_VM`, а после
+успешного запуска через `/proc/self/exe` родитель сохраняет свои
+данные и получает код выхода 23 от нового образа.
+
+```sh
+gcc -std=c17 -O2 -Wall -Wextra -Werror -fPIE -pie \
+  scripts/fixtures/rtld/orb-spawn.c -o "$ROOT/usr/bin/orb-spawn"
+"$ROOT/usr/bin/orb-spawn"
+orbita-build import-linux "$ROOT" "$ROOT/usr/bin/orb-spawn" "$COMMANDS/orb-spawn.orbimg"
+```
+
+Соберите диск с `--commands "$COMMANDS"` и запустите
+`qemu-linux-commands.py` с `--short-names --cases spawn spawn`.
+Обе копии должны завершиться с кодом 0, без `ENOSYS`, и записать строку
+`spawn ENOENT reaped private shared exec verified` в отдельные файлы.
+
 ## Файловые таймеры
 
 `timerfd_create`, `timerfd_settime` и `timerfd_gettime` используют часы

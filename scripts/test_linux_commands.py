@@ -43,6 +43,20 @@ class DynamicCommands(unittest.TestCase):
             expected = f"run {name}" if name in ("cat", "ls", "uname") else name
             self.assertEqual(probe["executable"](name, True), expected)
 
+    def test_spawn_requires_a_reaped_child_and_no_unsupported_clone3(self):
+        message = b"spawn ENOENT reaped private shared exec verified\n"
+        log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
+            "stdout=14", f"stdout={len(message)}")
+        sizes = {"orb-spawn": 12345}
+        self.assertEqual(check(log, [("spawn", message)], sizes)[0]["case"], "spawn")
+        with self.assertRaises(ValueError):
+            check(log.replace("enosys=0", "enosys=1"), [("spawn", message)], sizes)
+        for wrong in (b"missing program returned 0, expected ENOENT\n",
+                      message.replace(b"shared", b"copied")):
+            with self.assertRaises(ValueError):
+                check(log.replace(f"stdout={len(message)}", f"stdout={len(wrong)}"),
+                      [("spawn", wrong)], sizes)
+
     def test_same_root_replies_must_belong_to_one_preempted_process(self):
         data = probe["CASES"]["calls"][3]
         log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
