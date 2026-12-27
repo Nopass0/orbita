@@ -7,6 +7,7 @@
 //! round-trip tested together — no vvfat quirks, deterministic layout,
 //! and the same mechanism works on real hardware (a second partition).
 
+use alloc::collections::BTreeSet;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -66,7 +67,10 @@ pub fn plan_pkg_image<'a>(files: &[PkgFile<'a>]) -> PackageImage<'a> {
     // FAT16 needs 4085..65524 data clusters. Increase the power-of-two
     // cluster size for large optional runtimes. Leave room below the FAT16
     // reserved cluster numbers, including the two special entries.
-    let directory_slots = files.iter().map(|f| directory_slots_for(f.name)).sum::<usize>() + 1;
+    let aliases = short_names(files);
+    // Two mandatory subdirectory links and one end-of-directory marker.
+    let directory_slots = files.iter().zip(&aliases)
+        .map(|(f, alias)| directory_slots_for(f.name, alias)).sum::<usize>() + 3;
     let mut sectors_per_cluster = 1usize;
     let (directory_clusters, data_clusters) = loop {
         let bytes = sectors_per_cluster * SECTOR;
@@ -106,8 +110,11 @@ pub fn plan_pkg_image<'a>(files: &[PkgFile<'a>]) -> PackageImage<'a> {
     boot[24..26].copy_from_slice(&63u16.to_le_bytes()); // sectors per track
     boot[26..28].copy_from_slice(&255u16.to_le_bytes()); // heads
     boot[32..36].copy_from_slice(&(total_sectors as u32).to_le_bytes());
-    boot[36..38].copy_from_slice(&0u16.to_le_bytes()); // FAT16: no FS-info sector
-    boot[38..40].copy_from_slice(&6u16.to_le_bytes()); // FAT16 boot sector copies
+    boot[36] = 0x80; // BIOS fixed disk
+    boot[38] = 0x29; // FAT16 extended boot signature
+    boot[39..43].copy_from_slice(b"ORBT");
+    boot[43..54].copy_from_slice(b"NO NAME    ");
+    boot[54..62].copy_from_slice(b"FAT16   ");
     boot[510..512].copy_from_slice(&[0x55, 0xAA]);
 
     // --- FAT tables ---------------------------------------------------------
@@ -146,7 +153,7 @@ pub fn plan_pkg_image<'a>(files: &[PkgFile<'a>]) -> PackageImage<'a> {
 
     // --- root directory: the `pkg` directory --------------------------------
     let root = &mut image[root_start as usize * SECTOR..(root_start + root_sectors as u64) as usize * SECTOR];
-    write_dir_entry(root, 0, "pkg", ATTR_DIRECTORY, 2, 0);
+    write_dir_entry(root, 0, "pkg", short_name("pkg"), ATTR_DIRECTORY, 2, 0);
 
     // --- pkg directory entries ----------------------------------------------
     // Write the directory in its contiguous chain, including a zero end
@@ -154,11 +161,19 @@ pub fn plan_pkg_image<'a>(files: &[PkgFile<'a>]) -> PackageImage<'a> {
     let pkg_dir_lba = data_start as usize; // cluster 2 -> first data sector
     {
         let pkg_dir = &mut image[pkg_dir_lba * SECTOR..(pkg_dir_lba + directory_clusters as usize * sectors_per_cluster) * SECTOR];
-        let mut dir_offset = 0usize;
-        for (name, chain, data) in &file_chains {
+        // The parent of /pkg is the fixed FAT16 root (cluster 0).
+        for (index, link) in [b".          ", b"..         "].into_iter().enumerate() {
+            let at = index * 32;
+            pkg_dir[at..at + 11].copy_from_slice(link);
+            pkg_dir[at + 11] = ATTR_DIRECTORY;
+            stamp(&mut pkg_dir[at..at + 32]);
+        }
+        pkg_dir[26..28].copy_from_slice(&2u16.to_le_bytes());
+        let mut dir_offset = 2usize;
+        for ((name, chain, data), alias) in file_chains.iter().zip(aliases) {
             let size = data.len() as u32;
             let first = chain.first().copied().unwrap_or(0);
-            let used = write_dir_entry(pkg_dir, dir_offset, name, ATTR_READ_ONLY, first, size);
+            let used = write_dir_entry(pkg_dir, dir_offset, name, alias, ATTR_READ_ONLY, first, size);
             dir_offset += used;
         }
         pkg_dir[dir_offset * 32] = DIR_END;
@@ -195,15 +210,16 @@ fn lfn_checksum(short: &[u8; 11]) -> u8 {
 }
 
 /// Number of directory slots consumed by a name, including its short entry.
-fn directory_slots_for(name: &str) -> usize {
-    let short = short_name(name);
-    1 + if short_is_mangled(name, &short) { name.encode_utf16().count().div_ceil(13) } else { 0 }
+fn directory_slots_for(name: &str, short: &[u8; 11]) -> usize {
+    1 + if short_is_mangled(name, short) { name.encode_utf16().count().div_ceil(13) } else { 0 }
 }
 
 /// Write one directory entry (LFN slots + 8.3 entry) at `slot_offset`
 /// entries into `dir`; returns how many 32-byte slots were used.
-fn write_dir_entry(dir: &mut [u8], slot_offset: usize, name: &str, attr: u8, first_cluster: u32, size: u32) -> usize {
-    let short = short_name(name);
+fn write_dir_entry(
+    dir: &mut [u8], slot_offset: usize, name: &str, short: [u8; 11],
+    attr: u8, first_cluster: u32, size: u32,
+) -> usize {
     let needs_lfn = short_is_mangled(name, &short);
     let mut slots_used = 1usize;
     let checksum = lfn_checksum(&short);
@@ -241,25 +257,71 @@ fn write_dir_entry(dir: &mut [u8], slot_offset: usize, name: &str, attr: u8, fir
     let base = (slot_offset + slots_used - 1) * 32;
     dir[base..base + 11].copy_from_slice(&short);
     dir[base + 11] = attr;
+    stamp(&mut dir[base..base + 32]);
     dir[base + 20..base + 22].copy_from_slice(&((first_cluster >> 16) as u16).to_le_bytes());
     dir[base + 26..base + 28].copy_from_slice(&(first_cluster as u16).to_le_bytes());
     dir[base + 28..base + 32].copy_from_slice(&size.to_le_bytes());
     slots_used
 }
 
-/// 8.3 uppercased name with padding.
+// Midnight at the FAT epoch. Keep the build reproducible without an
+// invalid month or day zero in the three short-entry date fields.
+fn stamp(entry: &mut [u8]) {
+    for at in [16, 18, 24] {
+        entry[at..at + 2].copy_from_slice(&0x21u16.to_le_bytes());
+    }
+}
+
+/// Keep literal 8.3 names available even if a longer name comes first.
+/// Use the final alias for both sizing and checksum of each LFN group.
+/// A directory of a FAT16 delivery image fits even with a six-digit tail.
+fn short_names(files: &[PkgFile<'_>]) -> Vec<[u8; 11]> {
+    fn literal(name: &str, short: &[u8; 11]) -> bool {
+        let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+        stem.eq_ignore_ascii_case(core::str::from_utf8(&short[..8]).unwrap().trim_end())
+            && ext.eq_ignore_ascii_case(core::str::from_utf8(&short[8..]).unwrap().trim_end())
+    }
+    let reserved: BTreeSet<_> = files.iter().filter_map(|file| {
+        let alias = short_name(file.name);
+        literal(file.name, &alias).then_some(alias)
+    }).collect();
+    let mut used = BTreeSet::new();
+    let mut next = 1u32;
+    files.iter().map(|file| {
+        let base = short_name(file.name);
+        if (!reserved.contains(&base) || literal(file.name, &base)) && used.insert(base) {
+            return base;
+        }
+        let length = base[..8].iter().position(|b| *b == b' ').unwrap_or(8);
+        loop {
+            let tail = alloc::format!("~{next}");
+            next += 1;
+            let keep = length.min(8 - tail.len());
+            let mut short = base;
+            short[keep..8].fill(b' ');
+            short[keep..keep + tail.len()].copy_from_slice(tail.as_bytes());
+            if !reserved.contains(&short) && used.insert(short) {
+                return short;
+            }
+        }
+    }).collect()
+}
+
+/// Build an ASCII candidate without allowing the stem to overwrite the extension.
 fn short_name(name: &str) -> [u8; 11] {
     let mut out = [b' '; 11];
-    let (stem, ext) = match name.split_once('.') {
-        Some((stem, ext)) => (stem, ext),
-        None => (name, ""),
-    };
-    for (slot, byte) in out.iter_mut().zip(stem.to_ascii_uppercase().as_bytes()) {
-        *slot = *byte;
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    let (base, suffix) = out.split_at_mut(8);
+    for (slots, part) in [(base, stem), (suffix, ext)] {
+        for (slot, byte) in slots.iter_mut().zip(part.bytes()) {
+            *slot = if byte.is_ascii_alphanumeric() || b"!#$%&'()-@^_`{}~".contains(&byte) {
+                byte.to_ascii_uppercase()
+            } else {
+                b'_'
+            };
+        }
     }
-    for (slot, byte) in out[8..].iter_mut().zip(ext.to_ascii_uppercase().as_bytes()) {
-        *slot = *byte;
-    }
+    if out[0] == b' ' { out[0] = b'_'; }
     out
 }
 
@@ -313,6 +375,26 @@ mod tests {
     }
 
     #[test]
+    fn extended_fat16_header_and_pkg_parent_links_are_well_formed() {
+        let bytes = build_pkg_image(&[]);
+        assert_eq!(bytes[38], 0x29);
+        assert_eq!(&bytes[43..62], b"NO NAME    FAT16   ");
+        let fat = u16::from_le_bytes(bytes[22..24].try_into().unwrap()) as usize;
+        let start = (1 + 2 * fat + (ROOT_ENTRIES * 32).div_ceil(SECTOR)) * SECTOR;
+        for (index, (name, cluster)) in [(".          ", 2), ("..         ", 0)].into_iter().enumerate() {
+            let entry = &bytes[start + index * 32..][..32];
+            assert_eq!(&entry[..11], name.as_bytes());
+            assert_eq!(entry[11], ATTR_DIRECTORY);
+            assert_eq!(&entry[24..26], &[0x21, 0]);
+            assert_eq!(u16::from_le_bytes(entry[26..28].try_into().unwrap()), cluster);
+        }
+        assert_eq!(bytes[start + 64], 0);
+        let mut ram = RamImage(bytes);
+        let mut fat = crate::fat::FatVolume::mount(&mut ram).unwrap();
+        assert!(fat.list_dir("/pkg").unwrap().is_empty());
+    }
+
+    #[test]
     fn pkg_image_round_trips_through_fat_reader() {
         let files = [
             PkgFile {
@@ -350,8 +432,11 @@ mod tests {
         let files: Vec<PkgFile<'_>> = names.iter().zip(&bytes)
             .map(|(name, data)| PkgFile { name, data }).collect();
         // At least one LFN group straddles the 16-slot cluster boundary.
-        assert!(files.windows(2).all(|f| directory_slots_for(f[0].name) == directory_slots_for(f[1].name)));
-        assert_ne!(16 % directory_slots_for(files[0].name), 0);
+        let aliases = short_names(&files);
+        let counts: Vec<_> = files.iter().zip(aliases)
+            .map(|(f, a)| directory_slots_for(f.name, &a)).collect();
+        assert!(counts.windows(2).all(|c| c[0] == c[1]));
+        assert_ne!(16 % counts[0], 0);
         let mut ram = RamImage(build_pkg_image(&files));
         let mut fat = crate::fat::FatVolume::mount(&mut ram).expect("mount");
         let listing = fat.list_dir("/pkg").unwrap();
@@ -359,6 +444,48 @@ mod tests {
         for (name, expected) in names.iter().zip(&bytes) {
             assert_eq!(fat.read_file(&alloc::format!("/pkg/{name}")).unwrap(), *expected, "{name}");
         }
+    }
+
+    #[test]
+    fn sdk_packages_commands_and_literal_aliases_coexist_in_either_order() {
+        let mut files = [
+            PkgFile { name: "hello.orbpkg", data: b"sdk" },
+            PkgFile { name: "hello.orbimg", data: b"command" },
+            PkgFile { name: "hello.orb", data: b"literal" },
+            PkgFile { name: "hello~1.orb", data: b"reserved" },
+            PkgFile { name: "hello+gui.1.orbimg", data: b"multi" },
+            PkgFile { name: "longfilename", data: b"no extension" },
+        ];
+        for _ in 0..2 {
+            let aliases = short_names(&files);
+            assert_eq!(aliases.iter().collect::<BTreeSet<_>>().len(), files.len());
+            for (file, short) in files.iter().zip(&aliases) {
+                match file.name {
+                    "hello.orb" => assert_eq!(short, b"HELLO   ORB"),
+                    "hello~1.orb" => assert_eq!(short, b"HELLO~1 ORB"),
+                    "hello+gui.1.orbimg" => assert_eq!(short, b"HELLO_GUORB"),
+                    "longfilename" => assert_eq!(short, b"LONGFILE   "),
+                    _ => assert!(short.starts_with(b"HELLO~")),
+                }
+            }
+            let image = build_pkg_image(&files);
+            assert_eq!(image, build_pkg_image(&files));
+            let mut ram = RamImage(image);
+            let mut fat = crate::fat::FatVolume::mount(&mut ram).unwrap();
+            for file in &files {
+                assert_eq!(fat.read_file(&alloc::format!("/pkg/{}", file.name)).unwrap(), file.data);
+            }
+            files.reverse();
+        }
+    }
+
+    #[test]
+    fn many_identical_prefixes_keep_the_extension_unique_and_legal() {
+        let names: Vec<_> = (0..256).map(|i| alloc::format!("long-name-{i}.orbimg")).collect();
+        let files: Vec<_> = names.iter().map(|name| PkgFile { name, data: &[] }).collect();
+        let aliases = short_names(&files);
+        assert!(aliases.iter().all(|short| &short[8..] == b"ORB"));
+        assert_eq!(aliases.into_iter().collect::<BTreeSet<_>>().len(), files.len());
     }
 
     #[test]

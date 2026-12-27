@@ -280,6 +280,11 @@ impl<'d> FatVolume<'d> {
             return Some((true, String::new(), 0, 0));
         }
         let is_dir = attr & ATTR_DIRECTORY != 0;
+        // The FAT links to this directory and its parent are structural.
+        // Never export them as packages or recurse into them.
+        if is_dir && (&raw[..11] == b".          " || &raw[..11] == b"..         ") {
+            return Some((true, String::new(), 0, 0));
+        }
         let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
         let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
         let cluster = if is_dir && cluster_lo == 0 {
