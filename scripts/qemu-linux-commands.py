@@ -34,6 +34,7 @@ DEFAULT_CASES = list(CASES)
 # Additional fixtures. Keep the original PIE-only disk usable.
 CASES.update({
     "chromium": ("chromium", " --version", 0, None, 0),
+    "wall": ("orb-wall", "", 0, b"32768 wall clock calls verified\n", 0),
     "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
     "spawn": ("orb-spawn", "", 0, b"spawn ENOENT reaped private shared exec verified\n", 0),
     "timer": ("orb-timer", "", 0, b"timerfd absolute periodic dup epoll poll verified\n", 0),
@@ -88,8 +89,9 @@ def check(serial, completed, sizes, require_local=False):
         seen.add(pid)
         row["local_calls"] = count
     for row in rows:
-        if row["case"] == "calls" and (row["calls"] < 65542 or not row["timers"]
-                or (require_local and row.get("local_calls", 0) < 62000)):
+        limits = {"calls": (65542, 62000), "wall": (32770, 31000)}.get(row["case"])
+        if limits and (row["calls"] < limits[0] or not row["timers"]
+                or (require_local and row.get("local_calls", 0) < limits[1])):
             raise ValueError(f"missing clock calls, timer preemption or direct replies: {row!r}")
     return rows
 
@@ -184,10 +186,10 @@ if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--cases", choices=CASES, nargs="+", default=DEFAULT_CASES)
     parser.add_argument("--short-names", action="store_true", help="Resolve delivered commands by name")
-    parser.add_argument("--require-local", action="store_true", help="Require the direct path for the calls fixture")
+    parser.add_argument("--require-local", action="store_true", help="Require direct replies for the calls and wall fixtures")
     options = parser.parse_args()
-    if options.require_local and "calls" not in options.cases:
-        parser.error("--require-local needs --cases calls")
+    if options.require_local and not {"calls", "wall"}.intersection(options.cases):
+        parser.error("--require-local needs --cases calls or wall")
     sizes = inspect(options.pkg, options.cases)
     run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes,
                                       short_names=options.short_names, require_local=options.require_local),

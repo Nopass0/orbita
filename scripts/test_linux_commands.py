@@ -73,6 +73,21 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(sample, fixture, sizes, True)
 
+    def test_wall_measures_direct_replies_and_requires_real_time_preemption(self):
+        data = probe["CASES"]["wall"][3]
+        log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
+            "calls=84", "calls=32831").replace("stdout=14", f"stdout={len(data)}")
+        fixture = [("wall", data)]
+        sizes = {"orb-wall": 12345}
+        local = "linux: command pid=8 local_calls=32257\r\n"
+        self.assertNotIn("local_calls", check(log, fixture, sizes)[0])
+        self.assertEqual(check(log + local, fixture, sizes, True)[0]["local_calls"], 32257)
+        for sample in [log, log + local.replace("32257", "30999"),
+                       log.replace("timers=2", "timers=0") + local,
+                       log.replace("32831", "32769") + local]:
+            with self.assertRaises(ValueError):
+                check(sample, fixture, sizes, True)
+
     def test_requires_matching_process_counters_and_independent_redirects(self):
         rows = check(self.log, self.runs, self.sizes)
         self.assertEqual([r["case"] for r in rows], ["hello", "streams"])

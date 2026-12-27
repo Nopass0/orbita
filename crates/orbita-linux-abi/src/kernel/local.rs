@@ -22,7 +22,10 @@ impl LocalCalls {
 
     /// Check the operation before copying a register frame.
     pub fn accepts(number: u64) -> bool {
-        matches!(number, 39 | 102 | 104 | 107 | 108 | 186 | 228 | 229)
+        matches!(
+            number,
+            39 | 96 | 102 | 104 | 107 | 108 | 186 | 201 | 228 | 229
+        )
     }
 
     /// Count successful returns only. A refusal goes to the ordinary handler.
@@ -37,18 +40,56 @@ impl LocalCalls {
         number: u64,
         args: [u64; 3],
         now: impl FnOnce() -> u64,
-        write: impl FnOnce(u64, &[u8; 16]) -> bool,
+        write: impl FnOnce(u64, &[u8]) -> bool,
+    ) -> Option<u64> {
+        self.with_wall(number, args, now, || (super::services()?.wall_ms)(), write)
+    }
+
+    fn with_wall(
+        &mut self,
+        number: u64,
+        args: [u64; 3],
+        now: impl FnOnce() -> u64,
+        wall: impl FnOnce() -> Option<u64>,
+        write: impl FnOnce(u64, &[u8]) -> bool,
     ) -> Option<u64> {
         if self.completed == LIMIT || !Self::accepts(number) {
             return None;
         }
-        let result = match self.labels.reply(number, args, now)? {
+        // Wall time comes from the same boot service as the slow path.
+        // Never consult CMOS or use monotonic time as a substitute here.
+        let [a, b, _] = args;
+        let reply = match number {
+            201 => {
+                let seconds = wall()? / 1_000;
+                if a != 0 && !write(a, &seconds.to_le_bytes()) {
+                    return None;
+                }
+                self.completed += 1;
+                return Some(seconds);
+            }
+            96 if b == 0 => {
+                let t = wall()?;
+                if !write(a, &pair(t / 1_000, t % 1_000 * 1_000)) {
+                    return None;
+                }
+                self.completed += 1;
+                return Some(0);
+            }
+            228 if matches!(a, 0 | 5) => {
+                let t = wall()?;
+                Reply::Time {
+                    at: b,
+                    seconds: t / 1_000,
+                    nanos: t % 1_000 * 1_000_000,
+                }
+            }
+            _ => self.labels.reply(number, args, now)?,
+        };
+        let result = match reply {
             Reply::Value(value) => value,
             Reply::Time { at, seconds, nanos } => {
-                let mut out = [0; 16];
-                out[..8].copy_from_slice(&seconds.to_le_bytes());
-                out[8..].copy_from_slice(&nanos.to_le_bytes());
-                if !write(at, &out) {
+                if !write(at, &pair(seconds, nanos)) {
                     return None;
                 }
                 0
@@ -58,6 +99,13 @@ impl LocalCalls {
         self.completed += 1;
         Some(result)
     }
+}
+
+fn pair(seconds: u64, fraction: u64) -> [u8; 16] {
+    let mut out = [0; 16];
+    out[..8].copy_from_slice(&seconds.to_le_bytes());
+    out[8..].copy_from_slice(&fraction.to_le_bytes());
+    out
 }
 
 #[cfg(test)]
@@ -129,10 +177,98 @@ mod tests {
     }
 
     #[test]
+    fn wall_seconds_use_one_sample_and_an_optional_unaligned_eight_byte_store() {
+        let mut batch = LocalCalls::new(Linux::new(1, 2, 0).unwrap());
+        let tick = || unreachable!();
+        let clock = || Some(4_567_890_123_456);
+        let mut m = Memory::default();
+        let data = m.allocate(2 * PAGE, PAGE, 3).unwrap();
+        let at = data + PAGE - 3;
+        let seconds = 4_567_890_123;
+        assert_eq!(
+            batch.with_wall(201, [0; 3], tick, clock, |_, _| unreachable!()),
+            Some(seconds)
+        );
+        m.write(at - 1, &[0xaa; 10]).unwrap();
+        m.protect(data + PAGE, PAGE, 1).unwrap();
+        assert_eq!(
+            batch.with_wall(201, [at, 0, 0], tick, clock, |p, v| m.write(p, v).is_ok()),
+            None
+        );
+        assert_eq!(m.read(at - 1, 10).unwrap(), [0xaa; 10]);
+        m.protect(data + PAGE, PAGE, 3).unwrap();
+        assert_eq!(
+            batch.with_wall(201, [at, 0, 0], tick, clock, |p, v| m.write(p, v).is_ok()),
+            Some(seconds)
+        );
+        assert_eq!(m.word(at).unwrap(), seconds);
+        assert_eq!(m.read(at - 1, 1).unwrap(), [0xaa]);
+        assert_eq!(m.read(at + 8, 1).unwrap(), [0xaa]);
+        assert_eq!(batch.completed(), 2);
+    }
+
+    #[test]
+    fn wall_time_distinguishes_units_falls_back_and_obeys_the_shared_budget() {
+        let mut batch = LocalCalls::new(Linux::new(1, 2, 0).unwrap());
+        let tick = || unreachable!();
+        for (number, args, fraction) in [
+            (96, [123, 0, 0], 456_000),
+            (228, [0, 123, 0], 456_000_000),
+            (228, [5, 123, 0], 456_000_000),
+        ] {
+            assert_eq!(
+                batch.with_wall(number, args, tick, || None, |_, _| unreachable!()),
+                None
+            );
+            assert_eq!(
+                batch.with_wall(
+                    number,
+                    args,
+                    tick,
+                    || Some(23456),
+                    |at, bytes| {
+                        assert_eq!(at, 123);
+                        assert_eq!(bytes.len(), 16);
+                        assert_eq!(u64::from_le_bytes(bytes[..8].try_into().unwrap()), 23);
+                        assert_eq!(u64::from_le_bytes(bytes[8..].try_into().unwrap()), fraction);
+                        true
+                    }
+                ),
+                Some(0)
+            );
+        }
+        assert_eq!(
+            batch.with_wall(
+                96,
+                [123, 345, 0],
+                tick,
+                || unreachable!(),
+                |_, _| unreachable!()
+            ),
+            None
+        );
+        assert_eq!(
+            batch.with_wall(201, [0; 3], tick, || None, |_, _| unreachable!()),
+            None
+        );
+        assert_eq!(batch.completed(), 3);
+        for _ in 3..LIMIT {
+            assert_eq!(
+                batch.with_wall(201, [0; 3], tick, || Some(999), |_, _| unreachable!()),
+                Some(0)
+            );
+        }
+        assert_eq!(
+            batch.with_wall(201, [0; 3], tick, || unreachable!(), |_, _| unreachable!()),
+            None
+        );
+    }
+
+    #[test]
     fn unrelated_calls_and_unknown_clocks_always_defer_without_touching_memory() {
         let mut batch = LocalCalls::new(Linux::new(1, 2, 100).unwrap());
         for n in 0..=512 {
-            if !matches!(n, 39 | 102 | 104 | 107 | 108 | 186 | 228 | 229) {
+            if !matches!(n, 39 | 96 | 102 | 104 | 107 | 108 | 186 | 201 | 228 | 229) {
                 assert_eq!(
                     batch.reply(n, [0; 3], || unreachable!(), |_, _| unreachable!()),
                     None
