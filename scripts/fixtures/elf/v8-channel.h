@@ -22,7 +22,7 @@ constexpr size_t kRequest = kBundle + kBody;
 constexpr size_t kHeader = 9;
 enum : Byte { kDone = 0, kBatch = 1, kInvalid = 2, kCapacity = 3,
               kUrl = 16, kCss = 17, kEntropy = 18, kCanvas = 19,
-              kResolve = 20, kLoad = 21, kServiceReply = 128 };
+              kResolve = 20, kLoad = 21, kPause = 22, kServiceReply = 128 };
 
 inline U32 number(const Byte *p) {
     return U32(p[0]) | (U32(p[1]) << 8) | (U32(p[2]) << 16) | (U32(p[3]) << 24);

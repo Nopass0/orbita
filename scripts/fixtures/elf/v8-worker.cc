@@ -42,18 +42,35 @@ struct Command {
     Byte mode;
     const Byte *data;
     U32 length;
+    unsigned source;
 };
 
 bool commands(const Bytes &input, std::vector<Command> &steps) {
-    if (input.size() < 12 || input[9] > 1) return false;
+    if (input.size() < 12 || (input[9] & 0x7e)) return false;
+    const bool inspected = input[9] & 0x80;
+#ifndef ORBITA_V8_STATIC
+    if (inspected) return false;
+#endif
     const auto count = unsigned(input[10]) | (unsigned(input[11]) << 8);
-    if (count > 1024 || (!count && !input[9])) return false;
+    if (count > 1024 || (!count && !(input[9] & 1))) return false;
     size_t offset = 12;
+    if (inspected) {
+        if (input.size() < 14 || input[13] > 16) return false;
+        offset = 14 + 6 * input[13];
+        if (offset > input.size()) return false;
+    }
     for (unsigned i = 0; i < count; ++i) {
         if (input.size() - offset < 5) return false;
         const Byte mode = input[offset];
         const auto length = number(input.data() + offset + 1);
         offset += 5;
+        unsigned source = 0;
+        if (inspected) {
+            if (input.size() - offset < 2) return false;
+            source = unsigned(input[offset]) | (unsigned(input[offset + 1]) << 8);
+            if (source && mode != 0 && mode != 2 && mode != 6) return false;
+            offset += 2;
+        }
         if (length > input.size() - offset) return false;
         switch (mode) {
             case 0: if (length > kBundle) return false; break;
@@ -65,7 +82,7 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
             case 5: if (length > 2048) return false; break;
             default: return false;
         }
-        steps.push_back({mode, input.data() + offset, length});
+        steps.push_back({mode, input.data() + offset, length, source});
         offset += length;
     }
     return offset == input.size();
@@ -79,6 +96,7 @@ class Page {
     v8::Global<v8::Function> dispatch, flush, finish;
 #ifdef ORBITA_V8_STATIC
     Modules modules;
+    Inspector inspector;
     v8::Global<v8::Function> parse;
 #endif
     v8::Global<v8::String> filename;
@@ -152,13 +170,17 @@ class Page {
             bool failed;
 #ifdef ORBITA_V8_STATIC
             if (step.mode == 2 || step.mode == 6) {
-                failed = !modules.evaluate(value, filename.Get(vm), step.mode == 6);
+                failed = !modules.evaluate(value, filename.Get(vm), step.mode == 6, inspector, step.source);
             } else
 #endif
             {
                 v8::Local<v8::Script> script;
-                failed = !v8::Script::Compile(ctx, value, &origin).ToLocal(&script)
-                    || script->Run(ctx).IsEmpty();
+                failed = !v8::Script::Compile(ctx, value, &origin).ToLocal(&script);
+#ifdef ORBITA_V8_STATIC
+                if (!failed && step.source && !inspector.bind(step.source,
+                        script->GetUnboundScript()->GetId())) return false;
+#endif
+                if (!failed) failed = script->Run(ctx).IsEmpty();
             }
             if (failed) {
                 if (!caught.CanContinue() || caught.HasTerminated()) return false;
@@ -175,7 +197,7 @@ class Page {
 public:
     Page(v8::Isolate *vm, Context ctx, Channel &link) : vm(vm), ctx(ctx), link(link)
 #ifdef ORBITA_V8_STATIC
-        , modules(vm, ctx, link)
+        , modules(vm, ctx, link), inspector(vm, ctx, link)
 #endif
     {}
     bool cycle() {
@@ -187,6 +209,10 @@ public:
         if (!receive(input, link.seq, kBatch)) return false;
         std::vector<Command> steps;
         if (!commands(input, steps)) return false;
+#ifdef ORBITA_V8_STATIC
+        if ((input[9] & 0x80)
+            && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
+#endif
         U32 errors = 0;
         for (const auto step : steps) {
             if (!run(step, errors)) {
@@ -196,7 +222,7 @@ public:
         }
         Bytes response = header(link.seq, kDone);
         append(response, errors);
-        if (input[9]) {
+        if (input[9] & 1) {
             Value result;
             if (bridge.IsEmpty() || !flush.Get(vm)->Call(ctx, bridge.Get(vm), 0, nullptr)
                 .ToLocal(&result) || !utf8(vm, result, kBody - response.size(), response)) {

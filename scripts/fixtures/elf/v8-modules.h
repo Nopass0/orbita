@@ -2,7 +2,7 @@
 // read a file, choose HTTP headers or access the network. The browser
 // owns the import map, resource policy, redirects and anonymous CORS.
 #pragma once
-#include "v8-values.h"
+#include "v8-inspector-local.h"
 
 namespace orbita {
 // Negotiation for older read-only boot disks. This marker grants no rights.
@@ -105,7 +105,7 @@ class Modules {
             self.deny();
         }
     }
-    bool start(Module mod, Promise &result) {
+    bool start(Module mod, Promise &result, Inspector *inspector = nullptr, unsigned ordinal = 0) {
         auto *row = entry(mod);
         if (!row) return false;
         if (!row->result.IsEmpty()) {
@@ -120,6 +120,7 @@ class Modules {
         }
         if (mod->GetStatus() != v8::Module::kInstantiated &&
             mod->GetStatus() != v8::Module::kEvaluated) return false;
+        if (inspector && ordinal && !inspector->bind(ordinal, mod->ScriptId())) return false;
         Value evaluated;
         if (!mod->Evaluate(ctx).ToLocal(&evaluated) || !evaluated->IsPromise()) return false;
         result = evaluated.As<v8::Promise>();
@@ -165,12 +166,12 @@ public:
         vm->SetHostImportModuleDynamicallyCallback(dynamic);
     }
     ~Modules() { vm->SetData(1, nullptr); }
-    bool evaluate(Text source, Text name, bool is_inline) {
+    bool evaluate(Text source, Text name, bool is_inline, Inspector &inspector, unsigned ordinal) {
         Module mod;
         if ((is_inline || !cached(name, mod))
             && !compile(source, name, name, !is_inline).ToLocal(&mod)) return false;
         Promise result;
-        if (!start(mod, result)) return false;
+        if (!start(mod, result, &inspector, ordinal)) return false;
         result->MarkAsHandled();
         vm->PerformMicrotaskCheckpoint();
         return result->State() != v8::Promise::kRejected;
