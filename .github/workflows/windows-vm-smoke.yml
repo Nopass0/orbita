@@ -41,7 +41,40 @@ permissions:
   contents: read
 
 jobs:
+  worker:
+    name: Build native V8 for the Windows smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      digest: ${{ steps.worker.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Compile the browser worker from this checkout
+        id: worker
+        shell: bash
+        env:
+          ORBITA_V8_CC: x86_64-linux-gnu-gcc-14
+        run: |
+          set -euo pipefail
+          python3 -B scripts/native_v8.py
+          shopt -s nullglob
+          images=(target/orbita-v8/*.orbimg)
+          test "${#images[@]}" -eq 1
+          cp "${images[0]}" target/v8-engine.orbimg
+          echo "digest=$(sha256sum target/v8-engine.orbimg | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-smoke-v8
+          path: target/v8-engine.orbimg
+          if-no-files-found: error
+          retention-days: 1
   reference-vm:
+    needs: worker
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -58,6 +91,21 @@ jobs:
           toolchain: nightly-2026-12-03
           components: rust-src
           targets: x86_64-unknown-none,x86_64-unknown-uefi
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: windows-smoke-v8
+          path: 'Orbita Windows smoke/target/worker'
+      - name: Verify the native worker before running the packager
+        env:
+          EXPECTED_SHA256: ${{ needs.worker.outputs.digest }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $image = (Get-Item -LiteralPath 'target/worker/v8-engine.orbimg' -ErrorAction Stop).FullName
+          $actual = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash
+          if ($env:EXPECTED_SHA256 -notmatch '^[a-f0-9]{64}$' -or $actual -ne $env:EXPECTED_SHA256) {
+            throw 'Unexpected V8 image in the Windows smoke test'
+          }
+          "ORBITA_V8_NATIVE=$image" >> $env:GITHUB_ENV
       - name: Install a SHA-512-pinned QEMU on the disposable runner
         id: qemu
         run: |
