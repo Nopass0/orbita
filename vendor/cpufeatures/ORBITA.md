@@ -1,0 +1,41 @@
+# CPU selection for SHA-256 in Orbita
+
+This is [RustCrypto cpufeatures 0.2.17](https://crates.io/crates/cpufeatures/0.2.17)
+under Apache-2.0 or MIT. The crates.io archive has SHA-256
+`59ed5838eebb26a2bb2e58f6d5b5316989ae9d08bab10e0e6d103e656d1b0280`.
+The original package manifest is in `Cargo.toml.orig`.
+
+Upstream disables CPUID dispatch on UEFI because the default target
+uses software floating point. Orbita's custom x86-64 target requires
+SSE2. Its interrupt and privilege transitions preserve XMM state.
+`src/x86.rs` permits just the four-feature probe that RustCrypto
+`sha2` 0.10.9 uses for its SHA-256 implementation. It checks CPUID
+availability of leaf 7 and all four features on the calling processor
+each time. This avoids reusing the boot processor's answer on an AP.
+Other probes retain the original compile-time policy. In particular
+this change does not enable AVX or YMM state. Stock soft-float UEFI,
+non-UEFI and non-x86-64 targets keep the upstream policy.
+`src/lib.rs` uses `u8::MAX` to avoid a deprecated call at macro sites.
+
+Both implementations, padding and digest comparisons come from the same
+RustCrypto dependency as before. The profile's pinned size, table digest,
+per-block checks and publication rule are unchanged.
+
+From the repository root, build a small test using the same target and
+boot its identical bytes under five CPU models with QEMU 10 and OVMF.
+
+```sh
+RUSTFLAGS='-D warnings' cargo build --locked --release \
+  --manifest-path scripts/fixtures/sha-dispatch/Cargo.toml \
+  --target targets/x86_64-orbita-uefi.json -Z json-target-spec \
+  -Z build-std=core,compiler_builtins -Z build-std-features=compiler-builtins-mem \
+  --target-dir target/sha-probe
+python3 scripts/qemu-sha-dispatch.py \
+  target/sha-probe/x86_64-orbita-uefi/release/orbita-sha-dispatch.efi \
+  "$ORBITA_VM_OVMF_CODE" "$ORBITA_VM_OVMF_VARS"
+```
+
+The test compares 12 fixed lengths (empty through 4 MiB) against
+Python's `hashlib` on each boot. It also checks that unrelated AVX2 and
+single-feature SHA requests remain disabled. Run the test again when
+updating either dependency or the firmware's saved register state.

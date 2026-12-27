@@ -41,11 +41,13 @@ members = [
     "tools/orbita-vm",
 ]
 resolver = "2"
-exclude = ["vendor/argon2", "vendor/fabric_av1", "vendor/fabric_vp8", "vendor/fabric_vp9"]
+exclude = ["vendor/argon2", "vendor/cpufeatures", "vendor/fabric_av1", "vendor/fabric_vp8", "vendor/fabric_vp9"]
 
 [patch.crates-io]
 # The upstream crate has no feature to disable its AVX2 dispatch on UEFI.
 argon2 = { path = "vendor/argon2" }
+# Only the SHA-256 probe on the custom XMM-preserving UEFI target.
+cpufeatures = { path = "vendor/cpufeatures" }
 
 [workspace.package]
 version = "0.1.0"
