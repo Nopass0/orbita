@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Exercise privately linked x86-64 commands through the Orbita desktop.
+
+Input: a boot package disk with /pkg/NAME.orbimg prepared by
+orbita-build import-linux. Every case runs as a new foreground process.
+The verifier reads actual shell-redirection bytes from a second, disposable
+disk. No TAP, forwarding, guest Linux system or account is required.
+"""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+from gui_fixture import actions, arguments, gui, run
+
+IDENTITY = b'NAME="Orbita OS"\nID=orbita\nPRETTY_NAME="Orbita OS"\n'
+# command, literal arguments, exit code, expected stdout, expected stderr
+CASES = {
+    "hello": ("hello", "", 0, b"Hello, world!\n", 0),
+    "dash": ("dash", " -c 'echo $((6*7))'", 0, b"42\n", 0),
+    "jq": ("jq", " -n '6*7'", 0, b"42\n", 0),
+    "cat": ("cat", " /etc/os-release", 0, IDENTITY, 0),
+    "uname": ("uname", " -r", 0, b"6.1.0-orbita\n", 0),
+    "printf": ("printf", " '%s' 'native output'", 0, b"native output", 0),
+    "mawk": ("mawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
+    "xxd": ("xxd", " -p -l 4 /etc/os-release", 0, b"4e414d45\n", 0),
+    "cut": ("cut", " -c 1-4 /etc/os-release", 0, b"NAME\nID=o\nPRET\n", 0),
+    "ls": ("ls", " -d /etc/os-release", 0, b"/etc/os-release\n", 0),
+    "date": ("date", " -u -d @0 +%s", 0, b"0\n", 0),
+    "bc": ("bc", " --version", 0, None, 0),
+    "streams": ("dash", " -c 'echo bad >&2; echo good; exit 7'", 7, b"good\n", 4),
+}
+FIELDS = ("pid", "bytes", "status", "calls", "timers", "enosys", "stdout", "stderr", "elapsed_ms")
+ROW = re.compile(
+    r"^native: ORBIMG command pid=(\d+) bytes=(\d+) sdk=0 network=offline exit=(-?\d+) "
+    r"calls=(\d+) timers=(\d+) enosys=(\d+) stdout=(\d+) stderr=(\d+) elapsed_ms=(\d+)\r?$", re.M)
+
+
+def check(serial, completed, sizes):
+    """Match output, process status and image size on each completed call."""
+    rows = [dict(zip(FIELDS, map(int, m.groups()))) for m in ROW.finditer(serial)]
+    if (serial.count("UEFI entry reached") != 1
+            or serial.count("native: ORBIMG command ") != len(completed)
+            or len(rows) != len(completed) or len({r["pid"] for r in rows}) != len(rows)
+            or any(token in serial for token in ("PANIC:", "Exception Type", "kernel fault",
+                "unowned frame", "/pkg/elf.orbpkg", "[app] elf:", "desktop: load elf ",
+                "native: ORBIMG console ", "app elf exited"))):
+        raise ValueError(f"unexpected boot, process path or record count: {rows!r}")
+    for (name, data), row in zip(completed, rows):
+        cmd, _, code, expected, err = CASES[name]
+        correct = data == expected
+        if name == "bc":
+            correct = (re.match(rb"bc \d+\.\d+", data) is not None
+                       and b"Free Software Foundation" in data)
+        if (not correct or row["status"] != code or not row["pid"] or not row["calls"]
+                or row["bytes"] != sizes[cmd] or row["stdout"] != len(data)
+                or row["stderr"] != err or row["enosys"]):
+            raise ValueError(f"{name}: result {data[:160]!r}, record {row!r}")
+        row["case"] = name
+    return rows
+
+
+def inspect(disk, selected):
+    entries = subprocess.check_output(["mdir", "-b", "-i", disk, "::/pkg/"], text=True)
+    names = {Path(p).name.lower() for p in entries.splitlines()}
+    if "elf.orbpkg" in names:
+        raise ValueError("the external executable handler is not permitted")
+    sizes = {}
+    for command in sorted({CASES[c][0] for c in selected}):
+        filename = f"{command}.orbimg"
+        if filename not in names:
+            raise ValueError(f"missing {filename}")
+        with subprocess.Popen(["mcopy", "-i", disk, f"::/pkg/{filename}", "-"],
+                              stdout=subprocess.PIPE) as stream:
+            header = stream.stdout.read(16)
+            size = len(header)
+            while chunk := stream.stdout.read(65536):
+                size += len(chunk)
+            if (stream.wait() or len(header) != 16 or header[:8] != b"ORBIMG\x05\x01"
+                    or int.from_bytes(header[8:12], "little") != size):
+                raise ValueError(f"expected a complete ORBIMG v5 at {filename}")
+            sizes[command] = size
+    return sizes
+
+
+def exercise(qmp, out, root, verifier, *, selected, sizes):
+    serial = root / "serial.log"
+    key, _, capture, persisted = actions(qmp, out, root, verifier, "command")
+
+    def send(*codes, hold):
+        more = {";": ("semicolon",), "'": ("apostrophe",), "$": ("shift", "4"),
+                "%": ("shift", "5"), "@": ("shift", "2"), "&": ("shift", "7"),
+                "{": ("shift", "bracket_left"), "}": ("shift", "bracket_right")}
+        if len(codes) == 1:
+            ch, = codes
+            codes = ("shift", ch.lower()) if ch.isupper() else more.get(ch, codes)
+        qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
+                 **{"hold-time": hold})
+
+    gui["wait_ready"](serial, "software", 300)
+    key("ctrl", "alt", "t")
+    capture("terminal")
+    completed = []
+    for i, label in enumerate(selected):
+        program, args, _, _, _ = CASES[label]
+        dest = f"result{i}"
+        command = f"/pkg/{program}.orbimg{args} > {dest}; cat {dest}"
+        print(f"running {label}: {command}", flush=True)
+        gui["type_console_text"](command, send)
+        key("ret")
+        gui["wait_for_gui_cycles"](serial, 1, timeout=100)
+        capture(label)
+        data = persisted(dest)
+        completed.append((label, data))
+        (out / f"{label}.txt").write_bytes(data)
+        rows = check(serial.read_text(errors="replace"), completed, sizes)
+        (out / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
+        print(rows[-1], flush=True)
+    print("ORBITA_LINUX_COMMANDS_PASS", len(completed), flush=True)
+
+
+if __name__ == "__main__":
+    parser = arguments(__doc__)
+    parser.add_argument("--cases", choices=CASES, nargs="+", default=list(CASES))
+    options = parser.parse_args()
+    sizes = inspect(options.pkg, options.cases)
+    run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes),
+        cpus=1, memory_mib=1536)

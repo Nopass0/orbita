@@ -2533,6 +2533,7 @@ dependencies = [
 name = "orbita-shell"
 version = "0.1.0"
 dependencies = [
+ "orbita-abi",
  "orbita-apk",
  "orbita-compat",
  "orbita-core",

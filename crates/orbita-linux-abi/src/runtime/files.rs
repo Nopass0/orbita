@@ -23,6 +23,8 @@ mod timestamps;
 #[derive(Clone)]
 pub(super) struct Descriptor {
     pub(super) path: String,
+    #[cfg(not(feature = "tools"))]
+    pub(super) channel: Option<super::console::Channel>,
     offset: Rc<Cell<usize>>,
     directory: Option<directory::Cursor>,
     audio: Option<Rc<RefCell<audio::Output>>>,
@@ -36,6 +38,8 @@ impl Descriptor {
     pub(super) fn new(path: String, offset: usize, flags: u64) -> Self {
         Self {
             path,
+            #[cfg(not(feature = "tools"))]
+            channel: None,
             offset: Rc::new(Cell::new(offset)),
             flags: Rc::new(Cell::new(flags & !CLOEXEC)),
             cloexec: flags & CLOEXEC != 0,
@@ -383,6 +387,13 @@ impl Machine<'_> {
             return self.events.write(n, data, self.family.pid() as u32);
         }
         if self.fd(n)?.console() && self.fd(n)?.status() & 3 != 0 {
+            #[cfg(not(feature = "tools"))]
+            if let Some(channel) = self.fd(n)?.channel {
+                if pos.is_some() {
+                    return Err(29);
+                }
+                return self.capture.as_mut().ok_or(9)?.write(channel, data);
+            }
             self.output.extend_from_slice(data);
             self.flush(false);
         } else {

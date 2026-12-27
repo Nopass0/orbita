@@ -11,6 +11,8 @@ use crate::{
 use crate::context::{self, Registers, Stop};
 use alloc::collections::BTreeMap;
 use crate::time::{Instant, SystemTime, UNIX_EPOCH};
+#[cfg(not(feature = "tools"))]
+pub mod console;
 mod domain;
 #[cfg(feature = "tools")]
 pub mod driver;
@@ -98,6 +100,8 @@ struct Machine<'a> {
     fds: BTreeMap<i32, Descriptor>,
     locks: locks::Registry,
     output: Vec<u8>,
+    #[cfg(not(feature = "tools"))]
+    capture: Option<console::Capture>,
     cwd: String,
     brk_min: u64,
     brk_max: u64,
@@ -142,6 +146,8 @@ impl<'a> Machine<'a> {
             #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
             script: None,
             output: Vec::new(),
+            #[cfg(not(feature = "tools"))]
+            capture: None,
             vm: Memory::default(),
             locks: locks::Registry::default(),
             fds: (0..=2)

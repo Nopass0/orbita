@@ -756,6 +756,7 @@ fn kernel_main(
 
     if let (Some(s), Some(fb)) = (&mut splash, &mut framebuffer) { s.advance(fb, 49); }
     let mut console = BootConsole::new();
+    let linux_services = abi::linux_window::install(heap_pages * PAGE_SIZE);
 
     let mut persistent_fs: Option<(OrbitaDiskFs, SystemDisk, String)> = None;
     #[cfg(feature = "live-usb")]
@@ -835,8 +836,8 @@ fn kernel_main(
                     let source = if LIVE_USB { "embedded live image" }
                         else if cfg!(feature = "installed") { "embedded system image" }
                         else { "esp" };
-                    if !headless {
-                        abi::linux_window::pin(&shell_fs, heap_pages * PAGE_SIZE);
+                    if !headless && linux_services {
+                        abi::linux_window::pin(&shell_fs);
                     }
                     #[cfg(feature = "v8-runtime")]
                     if !headless && (!LIVE_USB || shell_fs.file_version("/pkg/v8-engine.orbimg").is_ok()) {

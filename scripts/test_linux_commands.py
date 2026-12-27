@@ -1,0 +1,51 @@
+"""Verify the guest proof against duplicate events and ambiguous outputs."""
+from pathlib import Path
+import runpy
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).parent))
+probe = runpy.run_path(str(Path(__file__).with_name("qemu-linux-commands.py")))
+check = probe["check"]
+
+
+class DynamicCommands(unittest.TestCase):
+    def setUp(self):
+        self.log = ("Orbita OS: UEFI entry reached\n"
+                    "native: ORBIMG command pid=8 bytes=12345 sdk=0 network=offline exit=0 "
+                    "calls=84 timers=2 enosys=0 stdout=14 stderr=0 elapsed_ms=31\r\n"
+                    "native: ORBIMG command pid=9 bytes=33456 sdk=0 network=offline exit=7 "
+                    "calls=75 timers=1 enosys=0 stdout=5 stderr=4 elapsed_ms=52\r\n")
+        self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
+        self.sizes = {"hello": 12345, "dash": 33456}
+
+    def test_requires_matching_process_counters_and_independent_redirects(self):
+        rows = check(self.log, self.runs, self.sizes)
+        self.assertEqual([r["case"] for r in rows], ["hello", "streams"])
+        self.assertEqual(rows[1]["elapsed_ms"], 52)
+        for log in [
+            self.log + self.log, self.log + "native: ORBIMG command pid=",
+            self.log + "desktop: load elf pid=7", self.log + "native: ORBIMG console bytes=42",
+            self.log + "Exception Type", self.log + "unowned frame", self.log + "[app] elf:",
+            self.log.replace("pid=9", "pid=8"), self.log.replace("exit=7", "exit=0"),
+            self.log.replace("sdk=0", "sdk=1"), self.log.replace("network=offline", "network=tcp"),
+            self.log.replace("stdout=14", "stdout=15"), self.log.replace("stderr=4", "stderr=0"),
+            self.log.replace("calls=84", "calls=0"), self.log.replace("enosys=0", "enosys=1"),
+            self.log.replace("bytes=12345", "bytes=12346"),
+        ]:
+            with self.assertRaises(ValueError):
+                check(log, self.runs, self.sizes)
+        for bad in (b"bad\ngood\n", b"fake\n", b"good"):
+            with self.assertRaises(ValueError):
+                check(self.log, [self.runs[0], ("streams", bad)], self.sizes)
+
+    def test_correct_length_alone_does_not_confirm_a_version(self):
+        self.sizes["bc"] = self.sizes["hello"]
+        log = "\n".join(self.log.splitlines()[:2]) + "\n"
+        data = b"bc 1.07.1\nCopyright Free Software Foundation\n"
+        log = log.replace("stdout=14", f"stdout={len(data)}")
+        rows = check(log, [("bc", data)], self.sizes)
+        self.assertEqual(rows[0]["case"], "bc")
+        for bad in (data.replace(b"bc", b"xx"), data.replace(b"Free", b"Fake")):
+            with self.assertRaises(ValueError):
+                check(log, [("bc", bad)], self.sizes)

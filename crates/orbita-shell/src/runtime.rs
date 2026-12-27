@@ -259,6 +259,16 @@ pub trait ShellHost {
         None
     }
 
+    /// Execute a foreground v5 command with its own immutable modules.
+    /// The kernel validates every mapping against this exact version.
+    /// Return the exit status, standard output and separate diagnostics.
+    fn exec_bundle(
+        &mut self, _env: &ShellEnvironment, _path: &str,
+        _version: alloc::sync::Arc<Vec<u8>>, _args: &[String],
+    ) -> Result<(i32, String, String), String> {
+        Err("run: ORBIMG command execution unavailable".into())
+    }
+
     /// Open the pinned Telegram desktop as a background job. A TCP
     /// grant never becomes part of an argument vector.
     fn start_telegram(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _tcp: bool)
@@ -1674,8 +1684,10 @@ fn command_run(
             Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
+    let port = transport::profile(name);
     if name.contains('/') || name.ends_with(".elf") || name.ends_with(".orbimg")
         || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
+        || (!port && fs.file_version(&direct).is_ok_and(|bytes| bytes.starts_with(b"ORBIMG")))
     {
         if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background) {
             return result;
@@ -1705,7 +1717,6 @@ fn command_run(
     ];
     // A profile name must never pick up a file from the current directory.
     // Managed or staged native packages still take precedence over a port.
-    let port = transport::profile(name);
     for candidate in candidates.iter().skip(usize::from(port)) {
         if fs.resolve_regular_file(candidate).is_ok() {
             return run_result(background, &stem, host.exec_app(env, fs, candidate, &args[1..]));
@@ -2337,6 +2348,16 @@ mod file_command_tests {
             let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };
             Some(Ok((status, format!("{path}|{}", args.join("|")))))
         }
+        fn exec_bundle(
+            &mut self, _: &ShellEnvironment, path: &str,
+            version: alloc::sync::Arc<Vec<u8>>, args: &[String],
+        ) -> Result<(i32, String, String), String> {
+            assert!(self.console && !self.background);
+            let dir = orbita_abi::image::command::Directory::read(&version).unwrap();
+            assert_eq!(dir.program.name, "sample");
+            if self.fail { return Err("denied command".into()); }
+            Ok((27, format!("{path}|{}", args.join("|")), "warning only\n".into()))
+        }
         fn start_telegram(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, tcp: bool)
             -> Result<(i32, String), String>
         {
@@ -2552,6 +2573,45 @@ mod file_command_tests {
         }
         assert_eq!(run_with_host(&mut fs, &mut host, "prefs previews").1.trim(), "hide");
         assert_ne!(run(&mut fs, "prefs previews").0, 0);
+    }
+
+    #[test]
+    fn private_module_commands_preserve_arguments_output_and_no_fallback() {
+        use orbita_abi::image::command::{LINKER, MAGIC};
+        let mut bytes = Vec::from(MAGIC);
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&3u32.to_le_bytes());
+        for (name, kind) in [("sample", 3u8), (LINKER, 3), ("libc.so.6", 4)] {
+            bytes.extend_from_slice(&(name.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&64u32.to_le_bytes());
+            bytes.extend_from_slice(name.as_bytes());
+            bytes.extend_from_slice(b"ORBIMG");
+            bytes.extend_from_slice(&[kind, 1]);
+            bytes.extend_from_slice(&[0; 56]);
+        }
+        let size = bytes.len() as u32;
+        bytes[8..12].copy_from_slice(&size.to_le_bytes());
+        let mut fs = volume();
+        fs.create_file_path("/work/private", &bytes).unwrap();
+        let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        for call in ["run private 'arg one' two", "./private 'arg one' two"] {
+            let (code, text) = run_with_host(&mut fs, &mut host, call);
+            assert_eq!(code, 27, "{text}");
+            assert_eq!(text.trim_end(), "/work/private|arg one|two");
+        }
+        let _ = run_with_host(&mut fs, &mut host, "./private out > out.txt");
+        assert_eq!(fs.read_file_path("/work/out.txt").unwrap(), b"/work/private|out");
+        host.fail = true;
+        let (code, text) = run_with_host(&mut fs, &mut host, "./private");
+        assert_ne!(code, 0);
+        assert!(text.contains("denied command"), "{text}");
+        host.console = false;
+        assert_ne!(run_with_host(&mut fs, &mut host, "bg ./private").0, 0);
+        bytes.pop();
+        fs.replace_file_path("/work/private", &bytes).unwrap();
+        let (code, text) = run_with_host(&mut fs, &mut host, "./private");
+        assert_ne!(code, 0);
+        assert!(text.contains("invalid ORBIMG command directory"), "{text}");
     }
 
     #[test]

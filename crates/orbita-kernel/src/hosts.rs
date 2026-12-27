@@ -141,6 +141,21 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         })())
     }
 
+    fn exec_bundle(
+        &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
+        version: Arc<Vec<u8>>, args: &[String],
+    ) -> Result<(i32, String, String), String> {
+        if self.background == Some(true) {
+            return Err("run: dynamic commands require the foreground".into());
+        }
+        let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+        let mut startup = orbita_process::startup::Startup::new(
+            path, args.iter().map(String::as_str), [],
+        )?.with_identity(uid, uid);
+        startup.bounding_capabilities = 0;
+        crate::abi::foreign::command(version, startup, args)
+    }
+
     fn start_telegram(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         tcp: bool,

@@ -31,22 +31,9 @@ fn port<T>(f: impl FnOnce(&mut Bridge) -> T) -> Option<T> {
     Some(f(b))
 }
 
-/// Pin the immutable FAT version. Network downloads or changes to the RAM
-/// filesystem can never create a new entry in this registry.
-pub(crate) fn pin(fs: &MemoryVolume, heap_bytes: usize) {
-    // The historical comparison medium explicitly selects the SDK
-    // launcher. Never let a comparison accidentally measure this path.
-    #[cfg(feature = "legacy-linux-tools")]
-    if fs.metadata_literal_file("/pkg/elf.orbpkg").is_ok() {
-        return;
-    }
-    let Ok(data) = fs.file_version(PACKAGE) else {
-        return;
-    };
-    let Ok(source) = Telegram::new(data) else {
-        log_line("linux: invalid desktop profile table");
-        return;
-    };
+/// Register the process services even without a Telegram volume. A command
+/// has no window bridge and no per-job sound, notification or TCP grant.
+pub(crate) fn install(heap_bytes: usize) -> bool {
     let notices = Notices {
         post: |id, title, body| {
             port(|b| b.notifications.post(monotonic_ms(), id, title, body)).ok_or(-13)?
@@ -71,11 +58,28 @@ pub(crate) fn pin(fs: &MemoryVolume, heap_bytes: usize) {
             port(|b| crate::drivers::pcm_clear(b.owner));
         },
     };
-    if desktop::install(notices, sound, heap_bytes) {
-        *ART.lock() = source.launcher_icon().and_then(WindowIcon::parse);
-        *DELIVERY.lock() = Some(source);
-        log_line("linux: Telegram desktop table pinned");
+    desktop::install(notices, sound, heap_bytes)
+}
+
+/// Pin the immutable FAT version. Network downloads or changes to the RAM
+/// filesystem can never create a new entry in this registry.
+pub(crate) fn pin(fs: &MemoryVolume) {
+    // The historical comparison medium explicitly selects the SDK
+    // launcher. Never let a comparison accidentally measure this path.
+    #[cfg(feature = "legacy-linux-tools")]
+    if fs.metadata_literal_file("/pkg/elf.orbpkg").is_ok() {
+        return;
     }
+    let Ok(data) = fs.file_version(PACKAGE) else {
+        return;
+    };
+    let Ok(source) = Telegram::new(data) else {
+        log_line("linux: invalid desktop profile table");
+        return;
+    };
+    *ART.lock() = source.launcher_icon().and_then(WindowIcon::parse);
+    *DELIVERY.lock() = Some(source);
+    log_line("linux: Telegram desktop table pinned");
 }
 
 #[cfg(feature = "legacy-linux-tools")]

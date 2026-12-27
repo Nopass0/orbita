@@ -635,6 +635,51 @@ fn run_task(
     console.finish_reviewed(status)
 }
 
+fn foreground_root() -> Result<u64, String> {
+    if !user_timer::available() || super::monotonic_ms() == 0 || syscall::switch_pending() {
+        return Err(String::from("run: foreground preemption unavailable"));
+    }
+    if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
+        return Err(String::from("run: executable data protection unavailable"));
+    }
+    paging_setup::current_user_pml4().ok_or_else(|| "run: user address space unavailable".into())
+}
+
+/// Run an immutable command in the foreground root. The SDK reservation is
+/// hidden before exposing any program bytes. The parent never reads process
+/// memory after the sparse mapping guard has been released.
+pub(crate) fn command(
+    volume: Arc<Vec<u8>>,
+    startup: Startup,
+    args: &[String],
+) -> Result<(i32, String, String), String> {
+    let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
+    let root = foreground_root()?;
+    let pid = startup.pid;
+    let size = volume.len();
+    let began = super::monotonic_ms();
+    let _startup = StartupGuard;
+    let output = {
+        // The scheduler reserves the root here. The first enter() replaces
+        // these placeholders with the actual linker RIP and auxiliary stack.
+        let _owner = Root::open(root, context::MAP_BASE, context::HIGH, startup)?;
+        let _slice = desktop::Slice::start(root, true).ok_or("run: private command root unavailable")?;
+        orbita_linux_abi::runtime::console::run(volume, args, FOREGROUND_MS)?
+    };
+    if cfg!(feature = "test-kit") {
+        orbita_platform::log_line_fmt(format_args!(
+            "native: ORBIMG command pid={pid} bytes={size} sdk=0 network=offline exit={} calls={} timers={} enosys={} stdout={} stderr={} elapsed_ms={}",
+            output.status, output.calls, output.timers, output.enosys, output.stdout.len(),
+            output.stderr.len(), super::monotonic_ms().saturating_sub(began)
+        ));
+    }
+    Ok((
+        output.status,
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    ))
+}
+
 fn execute(
     program: &Program<'_>,
     startup: Startup,
@@ -644,13 +689,7 @@ fn execute(
     answer: Option<dialog::Answer>,
 ) -> Result<Option<(i32, Console)>, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
-    if !user_timer::available() || super::monotonic_ms() == 0 || syscall::switch_pending() {
-        return Err(String::from("run: foreground preemption unavailable"));
-    }
-    if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
-        return Err(String::from("run: executable data protection unavailable"));
-    }
-    let root = paging_setup::current_user_pml4().ok_or("run: user address space unavailable")?;
+    let root = foreground_root()?;
     let time = super::monotonic_ms();
     let mut seed = [0; 16];
     let random = random(&mut seed).then_some(seed);

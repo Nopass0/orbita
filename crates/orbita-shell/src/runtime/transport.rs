@@ -58,6 +58,27 @@ pub(super) fn path(
     background: bool,
 ) -> Option<CommandResult> {
     let data = fs.file_version(path).ok()?;
+    if data.starts_with(&orbita_abi::image::command::MAGIC) {
+        if background {
+            return Some(CommandResult::err("run: ORBIMG commands require the foreground", None));
+        }
+        if orbita_abi::image::command::Directory::read(&data).is_err() {
+            return Some(CommandResult::err("run: invalid ORBIMG command directory", None));
+        }
+        let execution = match host.exec_bundle(env, path, data, args) {
+            Err(why) => return Some(result(false, path, Err(why))),
+            Ok(execution) => execution,
+        };
+        let (status, stdout, stderr) = execution;
+        let mut outcome = result(false, path, Ok((status, stdout)));
+        if let Some(line) = stderr.lines().find(|line| !line.trim().is_empty()) {
+            let line: String = line.chars().filter(|c| !c.is_control()).take(256).collect();
+            if !line.is_empty() {
+                outcome.status_text = Some(line);
+            }
+        }
+        return Some(outcome);
+    }
     let windows = data.starts_with(b"MZ");
     let imported = data.starts_with(b"ORBIMG");
     if !imported && !windows && !data.starts_with(b"\x7fELF") {
