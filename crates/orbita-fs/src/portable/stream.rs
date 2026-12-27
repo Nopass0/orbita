@@ -153,8 +153,8 @@ impl<D: Device> SnapshotSource for Stream<'_, D> {
         // Exclude both partial boundaries, which can contain other files'
         // metadata. A failed checksum discards this provisional cache.
         let end = (start + length) / BLOCK;
-        for i in start.div_ceil(BLOCK)..end {
-            if let Some(block) = &mut self.cached[i] {
+        for (i, slot) in self.cached[..end].iter_mut().enumerate().skip(start.div_ceil(BLOCK)) {
+            if let Some(block) = slot {
                 block.body = Arc::downgrade(&body);
                 block.offset = i * BLOCK - start;
             }

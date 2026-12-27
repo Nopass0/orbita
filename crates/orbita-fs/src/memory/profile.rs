@@ -126,12 +126,11 @@ impl Profile {
     pub fn capture(fs: &MemoryVolume) -> Self {
         let mut stock = BTreeMap::new();
         for (&id, n) in &fs.nodes {
-            if let MemoryNodeData::File(b) = &n.data {
-                if b.len() >= 4096 {
-                    if let Ok(p) = fs.path_for_inode(id) {
-                        stock.insert(p, b.clone());
-                    }
-                }
+            if let MemoryNodeData::File(b) = &n.data
+                && b.len() >= 4096
+                && let Ok(p) = fs.path_for_inode(id)
+            {
+                stock.insert(p, b.clone());
             }
         }
         Self { stock }

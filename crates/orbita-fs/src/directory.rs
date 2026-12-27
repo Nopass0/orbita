@@ -43,6 +43,11 @@ pub trait DirectoryIndex {
     fn remove<'a>(&mut self, key: DirectoryKey<'a>) -> bool;
     fn len(&self) -> usize;
 
+    /// Whether there are no entries in the index.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Returns true when a name exists in the index.
     fn contains<'a>(&'a self, key: DirectoryKey<'a>) -> bool {
         self.lookup(key).is_some()

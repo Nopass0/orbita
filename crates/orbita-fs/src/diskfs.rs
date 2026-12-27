@@ -103,6 +103,21 @@ impl Inode {
     }
 }
 
+/// Check the full 32-bit LBA range before issuing the first request.
+/// Empty transfers are a no-op. Device-specific capacity is checked by
+/// the driver or by the bounded partition view.
+pub fn transfer_fits(lba: u32, bytes: usize) -> bool {
+    bytes.is_multiple_of(SECTOR)
+        && (bytes == 0 || bytes / SECTOR - 1 <= (u32::MAX - lba) as usize)
+}
+
+/// Inode identity and final name published together after data writes.
+struct Destination<'a> {
+    slot: usize,
+    parent: usize,
+    name: &'a str,
+}
+
 /// Block-sector device contract. Implemented by the AHCI disk in the
 /// kernel and by a RAM array in tests.
 pub trait SectorDevice {
@@ -112,19 +127,24 @@ pub trait SectorDevice {
     /// Write complete sectors, allowing DMA devices to combine consecutive blocks.
     /// An error can leave a written prefix. Only unpublished data uses this path.
     fn write_sectors(&mut self, lba: u32, data: &[u8]) -> bool {
-        if !data.len().is_multiple_of(SECTOR) { return false; }
-        for (i, sector) in data.chunks_exact(SECTOR).enumerate() {
-            let Some(block) = u32::try_from(i).ok().and_then(|n| lba.checked_add(n)) else { return false };
-            if !self.write_sector(block, sector.try_into().unwrap()) { return false; }
+        if !transfer_fits(lba, data.len()) {
+            return false;
+        }
+        for (i, sector) in data.as_chunks::<SECTOR>().0.iter().enumerate() {
+            if !self.write_sector(lba + i as u32, sector) {
+                return false;
+            }
         }
         true
     }
 
-    /// Читает подряд `out.len() / 512` секторов. Устройства с пакетным
-    /// вводом-выводом (AHCI) переопределяют — монтирование большого тома
-    /// идёт в разы быстрее.
+    /// Reject a partial sector or wrapped address before touching the buffer.
+    /// Drivers with a larger DMA window can override this fallback.
     fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
-        for (i, chunk) in out.chunks_exact_mut(SECTOR).enumerate() {
+        if !transfer_fits(lba, out.len()) {
+            return false;
+        }
+        for (i, chunk) in out.as_chunks_mut::<SECTOR>().0.iter_mut().enumerate() {
             let mut s = [0u8; SECTOR];
             if !self.read_sector(lba + i as u32, &mut s) {
                 return false;
@@ -502,7 +522,7 @@ impl OrbitaDiskFs {
             };
             index += n;
         }
-        self.commit_replacement(device, slot, parent, name, data.len(), &chain, &old_chain)
+        self.commit_replacement(device, Destination { slot, parent, name }, data.len(), &chain, &old_chain)
     }
 
     // Do not coalesce past a non-contiguous allocation or the caller's slice.
@@ -527,9 +547,10 @@ impl OrbitaDiskFs {
 
     /// Both paths publish only after every replacement data sector succeeded.
     fn commit_replacement<D: SectorDevice>(
-        &mut self, device: &mut D, slot: usize, parent: usize, name: &str,
+        &mut self, device: &mut D, target: Destination<'_>,
         size: usize, chain: &[u32], old_chain: &[u32],
     ) -> bool {
+        let Destination { slot, parent, name } = target;
         let previous = self.inodes[slot];
         let mut inode = Inode::empty();
         inode.valid = 1;
@@ -769,7 +790,7 @@ impl OrbitaDiskFs {
         if capacity == 0 {
             return 0;
         }
-        ((self.used_bytes() * 100_00) / capacity) as u32
+        ((self.used_bytes() * 10_000) / capacity) as u32
     }
 
     /// Allocates `count` free data sectors in next-fit order.
@@ -1004,6 +1025,37 @@ mod tests {
                 _ => false,
             }
         }
+    }
+
+    #[test]
+    fn multi_sector_io_preflights_the_whole_address_and_size() {
+        struct Count(usize);
+        impl SectorDevice for Count {
+            fn read_sector(&mut self, _: u32, out: &mut [u8; SECTOR]) -> bool {
+                self.0 += 1;
+                out.fill(1);
+                true
+            }
+            fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
+                self.0 += 1;
+                true
+            }
+        }
+        let mut io = Count(0);
+        let mut data = [42; 2 * SECTOR];
+        for (lba, len) in [(0, 1), (12, SECTOR + 1), (u32::MAX, 2 * SECTOR)] {
+            assert!(!io.read_sectors(lba, &mut data[..len]));
+            assert!(!io.write_sectors(lba, &data[..len]));
+        }
+        assert!(io.read_sectors(u32::MAX, &mut []));
+        assert!(io.write_sectors(u32::MAX, &[]));
+        assert_eq!(io.0, 0);
+        assert!(data.iter().all(|&b| b == 42));
+        assert!(io.read_sectors(u32::MAX - 1, &mut data));
+        assert_eq!(io.0, 2);
+        assert!(data.iter().all(|&b| b == 1));
+        assert!(io.write_sectors(u32::MAX, &data[..SECTOR]));
+        assert_eq!(io.0, 3);
     }
 
     #[test]

@@ -1357,11 +1357,7 @@ impl MemoryVolume {
             node.metadata.generation = node.metadata.generation.wrapping_add(1);
             node.metadata.size_bytes = data.len() as u64;
             let bytes = data.len() as u64;
-            node.metadata.blocks = if bytes == 0 {
-                0
-            } else {
-                (bytes + block_size.0 as u64 - 1) / block_size.0 as u64
-            };
+            node.metadata.blocks = if bytes == 0 { 0 } else { bytes.div_ceil(block_size.as_u64()) };
         }
     }
 
@@ -1724,10 +1720,10 @@ impl FilesystemVolume for MemoryVolume {
         let child_inode = self.lookup_child(parent_inode, name)?.ok_or(FsError::NotFound)?;
         self.session_access(child_inode, true)?;
         let child = self.node(child_inode)?;
-        if let MemoryNodeData::Directory(children) = &child.data {
-            if !children.is_empty() {
-                return Err(FsError::NotEmpty);
-            }
+        if let MemoryNodeData::Directory(children) = &child.data
+            && !children.is_empty()
+        {
+            return Err(FsError::NotEmpty);
         }
 
         let parent_node = self.node_mut(parent_inode)?;

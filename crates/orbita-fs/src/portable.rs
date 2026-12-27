@@ -48,7 +48,7 @@ pub fn valid_marker(b: &Sector) -> bool {
     &b[..16] == MARKER
         && b[16..32] != [0; 16]
         && (4 * 1024 * 1024..=2 * MAX_STATE as u32).contains(&n)
-        && n % (1024 * 1024) == 0
+        && n.is_multiple_of(1024 * 1024)
         && u32_at(b, 36) == !n
         && b[40..].iter().all(|&v| v == 0)
 }
@@ -149,8 +149,7 @@ impl<D: Device> Store<D> {
             .filter(|n| *n < total)
             .ok_or("USB FAT overflow")?;
         let count = (total - data) / spc;
-        if count < 65525
-            || count > 0x0fff_fff0
+        if !(65525..=0x0fff_fff0).contains(&count)
             || count + 2 > fat.saturating_mul(128)
             || root < 2
             || root >= count + 2
@@ -163,7 +162,7 @@ impl<D: Device> Store<D> {
         // arbitrary directory links on an external volume.
         for s in 0..spc {
             dev.read(base + (root - 2) * spc + s, &mut b)?;
-            for e in b.chunks_exact(32) {
+            for e in b.as_chunks::<32>().0 {
                 if &e[..11] == b"ORBITA  DAT" {
                     if found.is_some() || e[11] & 0x19 != 0 || u32_at(e, 28) != u32_at(&marker, 32)
                     {

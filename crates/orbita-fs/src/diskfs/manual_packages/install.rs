@@ -115,9 +115,11 @@ impl<D: SectorDevice> ManualPackageStore<'_, D> {
         };
         if !self.fs.commit_replacement(
             self.device,
-            slot,
-            job.parent,
-            &job.file,
+            crate::diskfs::Destination {
+                slot,
+                parent: job.parent,
+                name: &job.file,
+            },
             job.bytes.len(),
             &job.edit.chain,
             &job.edit.old,

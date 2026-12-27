@@ -390,7 +390,7 @@ impl<'d> FatVolume<'d> {
                 volume.read_dir_sectors(lba, sectors, &mut entries, &mut scan)
             })?;
         } else {
-            let sectors = (self.root_entries * 32 + SECTOR - 1) / SECTOR;
+            let sectors = (self.root_entries * 32).div_ceil(SECTOR);
             self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut entries, &mut scan)?;
         }
         for component in path.split('/').filter(|c| !c.is_empty()) {

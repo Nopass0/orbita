@@ -110,7 +110,7 @@ impl<D: SectorDevice> ManualPackageStore<'_, D> {
                 count = 1;
                 window = 1;
             }
-            for sector in buf[..count * SECTOR].chunks_exact(SECTOR) {
+            for sector in buf[..count * SECTOR].as_chunks::<SECTOR>().0 {
                 let take = BLOCK_PAYLOAD.min(length - out.len());
                 out.extend_from_slice(&sector[8..8 + take]);
                 let next = u32::try_from(u64::from_le_bytes(sector[..8].try_into().unwrap()))

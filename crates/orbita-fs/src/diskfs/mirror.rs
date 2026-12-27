@@ -446,7 +446,7 @@ impl Mirror {
                 .or_else(|| fs.inodes.iter().position(|i| i.valid == 0))
                 .ok_or(())?;
             let chain = core::mem::take(&mut job.edit.chain);
-            if !fs.commit_replacement(dev, index, parent, name, data.len(), &chain, &job.edit.old) {
+            if !fs.commit_replacement(dev, Destination { slot: index, parent, name }, data.len(), &chain, &job.edit.old) {
                 return Err(());
             }
             self.remember(fs, job.path.clone(), node, index);

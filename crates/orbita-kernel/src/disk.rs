@@ -293,7 +293,7 @@ impl orbita_fs::diskfs::SectorDevice for SystemDisk {
     }
 
     fn write_sectors(&mut self, lba: u32, data: &[u8]) -> bool {
-        if !data.len().is_multiple_of(512) { return false; }
+        if !orbita_fs::diskfs::transfer_fits(lba, data.len()) { return false; }
         match self {
             #[cfg(not(feature = "live-usb"))]
             Self::Ahci(inner) => data.chunks(8 * 512).enumerate().all(|(i, chunk)| {
@@ -311,7 +311,7 @@ impl orbita_fs::diskfs::SectorDevice for SystemDisk {
     /// Retain AHCI's bounded multi-sector path. The virtual disk uses its
     /// own 512-byte mailbox regardless of the host block size.
     fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
-        if !out.len().is_multiple_of(512) { return false; }
+        if !orbita_fs::diskfs::transfer_fits(lba, out.len()) { return false; }
         match self {
             #[cfg(not(feature = "live-usb"))]
             Self::Ahci(inner) => out.chunks_mut(AhciDisk::READ_SECTORS * 512).enumerate().all(|(i, chunk)| {

@@ -173,7 +173,7 @@ impl Layout {
             e[16..32].copy_from_slice(&self.partition_id((i + 1) as u8));
             put64(e, 32, area.first);
             put64(e, 40, area.first + area.count - 1);
-            for (out, c) in e[56..].chunks_exact_mut(2).zip(name.encode_utf16()) {
+            for (out, c) in e[56..].as_chunks_mut::<2>().0.iter_mut().zip(name.encode_utf16()) {
                 out.copy_from_slice(&c.to_le_bytes());
             }
         };
