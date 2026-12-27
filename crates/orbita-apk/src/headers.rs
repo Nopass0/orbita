@@ -32,11 +32,13 @@ enum Detail {
     Member(String, usize),
     Dex(u16, usize, usize),
     Version(u16),
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     Library(u8, u16, Match),
     Unreadable,
     Skipped(usize),
 }
 
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Match {
     Yes,
@@ -84,6 +86,7 @@ impl Diagnostic {
             Detail::Version(version) => {
                 format!("DEX {version:03} · {}", l("нет поддержки", "unsupported"))
             }
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             Detail::Library(bits, machine, abi) => {
                 let kind = match machine {
                     3 => "x86",
@@ -169,6 +172,7 @@ fn dex_header(bytes: &[u8], size: usize, totals: &mut [usize; 6]) -> Option<Deta
     Some(Detail::Dex(version, counts[5], counts[4]))
 }
 
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 fn library_header(bytes: &[u8], abi: &str) -> Option<Detail> {
     if !bytes.starts_with(b"\x7fELF")
         || bytes.get(5..7)? != [1, 1]
@@ -227,6 +231,12 @@ pub(super) fn inspect<'a>(
         if abi.is_none() && !is_dex(name) {
             continue;
         }
+        // Device builds already list the ABI directories in Info. Do not
+        // inflate or parse native library headers in a firmware review.
+        #[cfg(any(target_os = "uefi", target_os = "none"))]
+        if abi.is_some() {
+            continue;
+        }
         n += 1;
         if n > MAX_HEADERS {
             continue;
@@ -240,8 +250,9 @@ pub(super) fn inspect<'a>(
             member.declared,
         )));
         let summary = member.prefix.as_deref().and_then(|prefix| match abi {
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             Some(abi) => library_header(prefix, abi),
-            None => dex_header(prefix, member.declared, &mut totals),
+            _ => dex_header(prefix, member.declared, &mut totals),
         });
         members.push(Diagnostic(summary.unwrap_or(Detail::Unreadable)));
     }
