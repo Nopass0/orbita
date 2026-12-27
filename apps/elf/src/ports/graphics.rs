@@ -8,16 +8,8 @@ const CERTS: &str = "/etc/ssl/certs/ca-certificates.crt";
 // Sorted by package path, one LF after each PEM object. The source package
 // is also pinned in ports.lock. Never add arbitrary overlay files as roots.
 const CA_SHA256: &str = "e9c7b63ee2623386e9b0a3ee32f499d01a8ea23dc83b8383ddff9f8e749543b7";
-const FONT_CONFIG: &[u8] = br#"<?xml version="1.0"?>
-<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
-<fontconfig>
-  <dir>/usr/share/fonts</dir>
-  <cachedir>/tmp/fontconfig</cachedir>
-  <alias><family>sans-serif</family><prefer><family>DejaVu Sans</family></prefer></alias>
-  <alias><family>serif</family><prefer><family>DejaVu Serif</family></prefer></alias>
-  <alias><family>monospace</family><prefer><family>DejaVu Sans Mono</family></prefer></alias>
-</fontconfig>
-"#;
+const FONT_CONFIG: &[u8] =
+    include_bytes!("../../../../crates/orbita-linux-abi/profiles/fonts.conf");
 
 fn certificates(tree: &mut Store, digest: &str) -> Result<(), String> {
     let mut pem = Vec::new();

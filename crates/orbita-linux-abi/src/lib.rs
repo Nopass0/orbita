@@ -43,6 +43,8 @@ macro_rules! println {
     ($($arg:tt)*) => {{ let _ = core::format_args!($($arg)*); }};
 }
 
+#[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+pub mod profile;
 /// Executable layout checks and checked program mappings.
 pub mod image;
 /// Sparse process address space, including its inactive fork snapshots.

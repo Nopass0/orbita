@@ -12,6 +12,7 @@
 //! - `orbita-build pack-c <name> <source.c>` — cross-build one freestanding C app
 //! - `orbita-build pack-port <manifest.orbport>` — pack a declared source port
 //! - `orbita-build pack-all`       — pack every app under `apps/`
+//! - `orbita-build pack-all --telegram-native ARCHIVE.tgz` — offline desktop with a kernel-owned process
 //! - `orbita-build pack-all --v8-browser WORKER.orbimg|WORKER.tgz` — desktop apps with a private V8 worker
 //! - `orbita-build pack-all --v8-probe WORKER.orbimg|WORKER.tgz` — isolated browser and V8 delivery
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
@@ -103,8 +104,8 @@ fn main() {
         Some("pack-all") if args.len() == 3 && args[1] == "--v8-probe" => {
             cmd_pack_all(Some(Smoke::V8(Path::new(&args[2]))));
         }
-        Some("pack-all") if args.len() == 3 && args[1] == "--telegram-ready" => {
-            cmd_pack_all(Some(Smoke::Telegram(Path::new(&args[2]))));
+        Some("pack-all") if args.len() == 3 && matches!(args[1].as_str(), "--telegram-ready" | "--telegram-native") => {
+            cmd_pack_all(Some(Smoke::Telegram(Path::new(&args[2]), args[1] == "--telegram-native")));
         }
         Some("pack-all") if args.len() == 4 && args[1] == "--profile-fixture" => {
             cmd_pack_all(Some(Smoke::Profile(&args[2], Path::new(&args[3]))));
@@ -136,7 +137,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <verify FILE... | import FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|WORKER.tgz|--v8-browser WORKER.orbimg|WORKER.tgz|--telegram-ready ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <verify FILE... | import FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|WORKER.tgz|--v8-browser WORKER.orbimg|WORKER.tgz|--telegram-ready ARCHIVE.tgz|--telegram-native ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -497,7 +498,7 @@ fn pack_std_profile(
 
 /// Optional trusted fixture for a separate delivery image.
 #[derive(Clone, Copy)]
-enum Smoke<'a> { Elf(Option<&'a Path>), V8(&'a Path), Browser(&'a Path), Telegram(&'a Path), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
+enum Smoke<'a> { Elf(Option<&'a Path>), V8(&'a Path), Browser(&'a Path), Telegram(&'a Path, bool), Profile(&'a str, &'a Path), Ui, C, Cpp, Descriptors, Mixed, RustStd, RustStdExclusive, Terminal, Smp, Load, Workspaces, Layout, ExitHandlers }
 
 // Compact windows are fixtures launched by their exact package paths.
 // Never install the demos into a regular desktop or its I/O benchmark.
@@ -579,6 +580,14 @@ fn dynamic_desktop(smoke: Option<Smoke<'_>>) -> bool {
     }
 }
 
+fn telegram_delivery(direct: bool) -> (&'static str, &'static [&'static str]) {
+    if direct {
+        ("orbita-telegram-native-pkg.img", &["terminal"])
+    } else {
+        ("orbita-telegram-ready-pkg.img", &["elf", "terminal"])
+    }
+}
+
 fn is_native_worker(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext == "orbimg")
 }
@@ -646,7 +655,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         pack_std(&root.join("apps/terminal"), "terminal", false, None, &mut packed_files);
         packed += 1;
     }
-    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::V8(_) | Smoke::Telegram(_) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
+    if !matches!(smoke, Some(Smoke::Elf(_) | Smoke::V8(_) | Smoke::Telegram(..) | Smoke::Descriptors | Smoke::Terminal | Smoke::Smp | Smoke::Layout | Smoke::ExitHandlers | Smoke::RustStdExclusive)) {
         for dir in candidates {
             // Neither the workspace benchmark nor the individual demo
             // binaries should overwrite the installed stock package directory.
@@ -664,18 +673,19 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
     let image_name = match smoke {
         None => "orbita-pkg.img",
         Some(Smoke::Profile(..)) => profile_image.as_str(),
-        Some(Smoke::Telegram(path)) => {
+        Some(Smoke::Telegram(path, direct)) => {
             // Explicitly selected, no autostart or unrelated desktop bundles.
             let data = ready::prepare(&root, path).unwrap_or_else(|error| {
                 eprintln!("prepared desktop: {error}");
                 std::process::exit(1);
             });
             packed_files.push(("telegram.ready".into(), data));
-            for app in ["elf", "terminal"] {
+            let (output, apps) = telegram_delivery(direct);
+            for &app in apps {
                 pack_std(&root.join("apps").join(app), app, false, None, &mut packed_files);
                 packed += 1;
             }
-            "orbita-telegram-ready-pkg.img"
+            output
         }
         Some(Smoke::Ui) => {
             pack_std(&root.join("sdk/ui-template"), "orbit-note", false, Some("orbita-pkg"), &mut packed_files);
@@ -823,6 +833,15 @@ mod elf_fixture_tests {
         }
         assert!(dynamic_desktop(Some(Profile("servo", archive))));
         assert!(dynamic_desktop(Some(Browser(archive))));
+    }
+
+    #[test]
+    fn native_profile_cannot_accidentally_ship_the_optional_client() {
+        let (direct, apps) = super::telegram_delivery(true);
+        assert_eq!(apps, ["terminal"]);
+        let (legacy, old) = super::telegram_delivery(false);
+        assert_ne!(direct, legacy);
+        assert_eq!(old, ["elf", "terminal"]);
     }
 
     #[test]

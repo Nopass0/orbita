@@ -11,6 +11,7 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"
 
 [features]
 default = []
+desktop-profile = ["dep:sha2"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 
@@ -24,3 +25,8 @@ getrandom = { optional = true, version = "0.4" }
 
 [dev-dependencies]
 getrandom = "0.4"
+
+[target.'cfg(all(target_os = "uefi", not(target_feature = "sse2")))'.dependencies]
+sha2 = { optional = true, version = "0.10.9", default-features = false, features = ["force-soft"] }
+[target.'cfg(any(not(target_os = "uefi"), target_feature = "sse2"))'.dependencies]
+sha2 = { optional = true, version = "0.10.9", default-features = false }

@@ -10,7 +10,7 @@ import sys
 import tarfile
 
 HERE = Path(__file__).resolve().parent
-LOCK = HERE.parent / "apps/elf/telegram-ready.lock"
+LOCK = HERE.parent / "crates/orbita-linux-abi/profiles/telegram.lock"
 LIMIT = 384 << 20
 CHUNK = 256 << 10
 MAGIC = b"ORBRDY01"

@@ -40,7 +40,7 @@ def ready_timings(log, catalog):
     if not timing:
         raise ValueError("invalid prepared profile timing")
     count, size, micros = map(int, timing.groups())
-    pin = Path(__file__).resolve().parents[1] / "apps/elf/telegram-ready.lock"
+    pin = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles/telegram.lock"
     body = int(pin.read_text(encoding="ascii").split()[0])
     blocks = (body + 262143) // 262144
     if size != body + 48 + 32 * blocks or count != len(list(catalog(["telegram"]))):

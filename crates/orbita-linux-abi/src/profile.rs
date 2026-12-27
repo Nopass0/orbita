@@ -1,0 +1,221 @@
+//! Verified read-only desktop application profile. The catalog, original
+//! sizes and individual SHA-256 digests are authenticated by the table pin.
+//! One bounded block per call lets the desktop poll input while mounting.
+use crate::store::Store;
+use alloc::{format, string::String, sync::Arc, vec::Vec};
+use sha2::{Digest, Sha256};
+
+const BLOCK: usize = 256 << 10;
+const HEADER: usize = 48;
+const LIMIT: usize = 384 << 20;
+const PIN: &str = include_str!("../profiles/telegram.lock");
+const FONTS: &[u8] = include_bytes!("../profiles/fonts.conf");
+
+/// Absolute path of the pinned desktop binary in the private tree.
+pub const COMMAND: &str = "/Telegram/Telegram";
+/// The bundle is optional. Only this file on the original boot medium is used.
+pub const PACKAGE: &str = "/pkg/telegram.ready";
+
+/// Verification cursor over exactly one pinned, immutable file version.
+#[derive(Clone)]
+pub struct Telegram {
+    volume: Arc<Vec<u8>>,
+    first: usize,
+    checked: usize,
+}
+
+impl Telegram {
+    /// Authenticate the entire block table before believing an offset.
+    pub fn new(volume: Arc<Vec<u8>>) -> Result<Self, &'static str> {
+        Self::begin(volume, PIN)
+    }
+
+    fn begin(volume: Arc<Vec<u8>>, pin: &str) -> Result<Self, &'static str> {
+        let (size, digest) = pin.trim().split_once(' ').ok_or("invalid profile pin")?;
+        let size = size.parse::<usize>().map_err(|_| "invalid profile size")?;
+        if !(512..=LIMIT).contains(&size) || !size.is_multiple_of(512) {
+            return Err("unsupported profile size");
+        }
+        let first = HEADER + 32 * size.div_ceil(BLOCK);
+        if volume.len() != first + size
+            || volume[..8] != *b"ORBRDY01"
+            || volume[8..16] != (size as u64).to_le_bytes()
+            || format!("{:x}", Sha256::digest(&volume[..first])) != digest
+        {
+            return Err("profile table verification failed");
+        }
+        Ok(Self {
+            volume,
+            first,
+            checked: 0,
+        })
+    }
+
+    /// The caller can cache only this exact, fully checked allocation.
+    pub fn complete(&self) -> bool {
+        self.checked == self.volume.len() - self.first
+    }
+
+    /// Verify at most 256 KiB. A failed block remains the next block and
+    /// leaves the tree inaccessible. Repeated calls after success are safe.
+    pub fn check_block(&mut self) -> Result<bool, &'static str> {
+        if self.complete() {
+            return Ok(true);
+        }
+        let slot = HEADER + 32 * (self.checked / BLOCK);
+        let start = self.first + self.checked;
+        let end = (start + BLOCK).min(self.volume.len());
+        if Sha256::digest(&self.volume[start..end])[..] != self.volume[slot..slot + 32] {
+            return Err("profile data verification failed");
+        }
+        self.checked += end - start;
+        Ok(self.complete())
+    }
+
+    /// Percentage for a progress indicator. No block contents are exposed.
+    pub fn percent(&self) -> u8 {
+        ((self.checked as u64 * 100) / (self.volume.len() - self.first) as u64) as u8
+    }
+
+    /// Prepare a new private, copy-on-write tree after the final check.
+    pub fn mount(&self) -> Result<Store, String> {
+        if !self.complete() {
+            return Err("profile verification incomplete".into());
+        }
+        let mut fs = Store::new();
+        fs.snapshot(self.volume.clone(), self.first)?;
+        for (link, dest) in [("/lib64", "/usr/lib64"), ("/lib", "/usr/lib")] {
+            fs.links.insert(link.into(), dest.into());
+        }
+        for path in [
+            COMMAND,
+            "/lib64/ld-linux-x86-64.so.2",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ] {
+            if fs.file(path).is_err() {
+                return Err(format!("missing profile file {path}"));
+            }
+        }
+        fs.insert("/etc/fonts/fonts.conf", FONTS.to_vec());
+        fs.mkdir_all("/tmp/fontconfig");
+        Ok(fs)
+    }
+
+    /// Extract only the fixed Qt icon in the authenticated binary. Refuse
+    /// to label an overridden file, even inside a previously checked tree.
+    pub fn icon<'a>(&self, fs: &'a Store) -> Option<&'a [u8]> {
+        const PNG: &str = "44af9a76a532559ef8cb450b48096713be819103ab79a19d7e4abb9b32ff4cb7";
+        const START: usize = 208_220_205;
+        const LEN: usize = 21_447;
+        let exe = fs.files.get(COMMAND)?;
+        if !self.complete() || exe.len() != 279_234_536 || fs.resolve(COMMAND).ok()? != COMMAND {
+            return None;
+        }
+        // Offset inside the pinned concatenated tar filesystem. The
+        // standalone release archive has a different file ordering.
+        let origin = self.volume.get(self.first + 75_679_744..)?;
+        if exe.as_ptr() != origin.as_ptr() {
+            return None;
+        }
+        let png = exe.get(START..START + LEN)?;
+        (format!("{:x}", Sha256::digest(png)) == PNG).then_some(png)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::vec;
+
+    fn sample() -> (Vec<u8>, String) {
+        let data = vec![37; BLOCK + 512];
+        let mut bytes = b"ORBRDY01".to_vec();
+        bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&[0x97; 32]);
+        for block in data.chunks(BLOCK) {
+            bytes.extend_from_slice(&Sha256::digest(block));
+        }
+        let pin = format!("{} {:x}", data.len(), Sha256::digest(&bytes));
+        bytes.extend_from_slice(&data);
+        (bytes, pin)
+    }
+
+    #[test]
+    fn short_bad_or_changed_catalogs_are_rejected_before_body_reads() {
+        let (original, pin) = sample();
+        for index in [0, 8, 16, 47, HEADER, HEADER + 63] {
+            let mut data = original.clone();
+            data[index] ^= 0x11;
+            assert!(Telegram::begin(Arc::new(data), &pin).is_err());
+        }
+        for n in [0, 8, HEADER, original.len() - 1] {
+            assert!(Telegram::begin(Arc::new(original[..n].to_vec()), &pin).is_err());
+        }
+        assert!(Telegram::new(Arc::new(original)).is_err());
+    }
+
+    #[test]
+    fn final_partial_block_is_checked_before_a_tree_can_be_observed() {
+        let (mut original, pin) = sample();
+        let mut good = Telegram::begin(Arc::new(original.clone()), &pin).unwrap();
+        assert_eq!(good.percent(), 0);
+        assert_eq!(good.check_block(), Ok(false));
+        assert!(good.mount().is_err());
+        assert_eq!(good.check_block(), Ok(true));
+        assert_eq!(good.check_block(), Ok(true));
+        assert_eq!(good.percent(), 100);
+        *original.last_mut().unwrap() ^= 1;
+        let mut bad = Telegram::begin(Arc::new(original), &pin).unwrap();
+        assert_eq!(bad.check_block(), Ok(false));
+        assert!(bad.check_block().is_err());
+        assert!(bad.check_block().is_err());
+        assert!(!bad.complete());
+        assert!(bad.percent() < 100);
+        assert!(bad.mount().is_err());
+    }
+
+    #[test]
+    #[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
+    fn original_telegram_binary_and_libraries_are_views_of_the_verified_volume() {
+        let path = std::env::var_os("ORBITA_TELEGRAM_READY").unwrap();
+        let volume = Arc::new(std::fs::read(path).unwrap());
+        let mut image = Telegram::new(volume.clone()).unwrap();
+        let mut blocks = 1;
+        while !image.check_block().unwrap() {
+            blocks += 1;
+        }
+        let now = std::time::Instant::now();
+        let mut fs = image.mount().unwrap();
+        let indexed = now.elapsed();
+        let exe = fs.file(COMMAND).unwrap();
+        let layout = crate::image::Image::parse(&exe).unwrap();
+        let ld = fs.file(&layout.interpreter.unwrap()).unwrap();
+        crate::image::Image::parse(&ld).unwrap();
+        let range = volume.as_ptr_range();
+        let mut shared = 0;
+        for file in fs.files.values() {
+            if range.contains(&file.as_ptr()) {
+                shared += file.len();
+            }
+        }
+        std::println!(
+            "checked_blocks={blocks} entries={} index_ms={} shared_bytes={shared}",
+            fs.files.len(),
+            indexed.as_millis()
+        );
+        std::println!(
+            "program={} loader={} icon={:?}",
+            exe.len(),
+            ld.len(),
+            image.icon(&fs).map(<[u8]>::len)
+        );
+        assert!(range.contains(&exe.as_ptr()));
+        assert!(range.contains(&ld.as_ptr()));
+        assert!(shared > 300 << 20);
+        assert_eq!(image.icon(&fs).unwrap().len(), 21_447);
+        fs.insert(COMMAND, Vec::new());
+        assert!(image.icon(&fs).is_none());
+        assert_eq!(exe.len(), 279_234_536);
+    }
+}

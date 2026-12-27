@@ -32,7 +32,7 @@ pub(super) fn prepare(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
             "expected one desktop .tgz file within the profile limit",
         ));
     }
-    let pin = std::fs::read_to_string(root.join("apps/elf/telegram-ready.lock"))?;
+    let pin = std::fs::read_to_string(root.join("crates/orbita-linux-abi/profiles/telegram.lock"))?;
     let raw = pin
         .split_whitespace()
         .next()

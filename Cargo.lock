@@ -2399,6 +2399,7 @@ dependencies = [
  "orbita-abi",
  "orbita-sdk",
  "orbita-shell",
+ "sha2",
  "spin",
 ]
 

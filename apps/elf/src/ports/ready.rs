@@ -11,7 +11,7 @@ use std::{
 
 const CHUNK: usize = 256 << 10;
 const LIMIT: usize = 384 << 20;
-const PIN: &str = include_str!("../../telegram-ready.lock");
+const PIN: &str = include_str!("../../../../crates/orbita-linux-abi/profiles/telegram.lock");
 
 fn invalid() -> Error {
     Error::new(
