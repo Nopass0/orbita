@@ -209,7 +209,14 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 сборку x86-64. [Команда js](docs/browser-v8.md#терминал) запускает V8
 в собственном процессе и принимает выражение, файл или конвейер.
 
-![Вторая вкладка после собственного клика](docs/media/orbita-dec26-v8-second-clicked.webp)
+[Приложение Browser SDK](docs/browser-v8.md#приложение-browser-sdk)
+в Orbita тоже использует V8. Для каждого документа ядро открывает
+частный канал. [Проверка с React 18.3.1](docs/screenshots.md#dec27-v8-react)
+показывает два изменения счётчика с подтверждением от HTTP-сервера.
+
+| Две вкладки Vue | Окно React в приложении SDK |
+| --- | --- |
+| ![Вторая вкладка после собственного клика](docs/media/orbita-dec26-v8-second-clicked.webp) | ![После второго нажатия число изменилось на 22](docs/media/orbita-dec27-v8-react.webp) |
 
 [Оконные приложения Linux](docs/linux-commands.md#окна-wayland)
 запускаются через `bg --window`. Проверены анимация `weston-simple-shm`,

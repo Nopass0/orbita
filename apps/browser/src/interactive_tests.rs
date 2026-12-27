@@ -1515,7 +1515,7 @@ fn real_same_origin_external_sheet_script_and_json_fetch_reuse_fresh_assets() {
 
 #[test]
 #[ignore = "requires local React 18 UMD packages in ORBITA_REACT_UMD"]
-fn production_react_counter_click_runs_in_quickjs() {
+fn production_react_counter_updates_after_two_clicks() {
     let root = std::env::var_os("ORBITA_REACT_UMD")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("../../target/react-check/node_modules"));
@@ -1598,7 +1598,7 @@ fn page_script_errors_reach_console_but_later_scripts_share_the_same_globals() {
 }
 
 #[test]
-fn quickjs_es_modules_resolve_relative_imports_and_dynamic_imports_on_click() {
+fn es_modules_resolve_relative_imports_and_dynamic_imports_on_click() {
     let markup = r#"<p>pending</p><button>More</button>
         <script nomodule>document.querySelector('p').remove()</script>
         <script type="module" src="/assets/main.js"></script>"#;
@@ -1741,7 +1741,7 @@ fn viewport_reflows_existing_css_and_dispatches_media_change_without_script_rest
 }
 
 #[test]
-fn responsive_style_reflows_without_quickjs_or_script_permissions() {
+fn responsive_style_reflows_without_javascript_or_script_permissions() {
     let mut b = fixture(
         r#"<style>
       @media (max-width: 440px){a{display:none}}

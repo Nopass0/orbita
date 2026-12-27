@@ -8,7 +8,7 @@ use std::{
     process::Command,
 };
 
-fn source() -> String {
+pub(super) fn source() -> String {
     let mut output = String::new();
     for file in [
         "src/trusted.js",
@@ -39,8 +39,7 @@ fn source() -> String {
 }
 
 fn compile(out: &Path, cc: &Path, objects: &[PathBuf]) -> Option<Vec<u8>> {
-    // The compiler runs on the build host, including when targeting Orbita.
-    // Never run an executable produced with the guest's freestanding ABI.
+    // This cache is only used by the standalone C reference build.
     if (env::var("CARGO_CFG_TARGET_ENDIAN").unwrap() == "little") != cfg!(target_endian = "little")
     {
         return None;

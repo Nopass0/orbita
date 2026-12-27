@@ -167,7 +167,7 @@ impl Cache {
 
     /// Overlap adjacent, independent parser requests on separate connections.
     /// Execution, cache insertion, and inspector entries stay in source order.
-    /// No thread survives the turn or owns any part of the QuickJS realm.
+    /// No thread survives the turn or owns any part of the document realm.
     pub(crate) fn asset_pair(
         &mut self,
         kind: &'static str,

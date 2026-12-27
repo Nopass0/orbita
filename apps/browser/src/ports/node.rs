@@ -28,7 +28,7 @@ const SMOKE: &str = r#"(() => {
 
 fn verify(source: &str) -> io::Result<()> {
     if engine::execute(&[source], SMOKE).as_deref() != Some("ok") {
-        return Err(invalid("QuickJS compilation or module test failed"));
+        return Err(invalid("JavaScript compilation or module test failed"));
     }
     Ok(())
 }
@@ -111,7 +111,12 @@ pub(super) fn cli(project: &Project, compile: bool, revision: &str) -> bool {
     };
     match result {
         Ok(()) => {
-            println!("node-libs  path + querystring + punycode  QuickJS tests passed");
+            let engine = if cfg!(any(target_os = "orbita", feature = "v8-client")) {
+                "V8"
+            } else {
+                "QuickJS"
+            };
+            println!("node-libs  path + querystring + punycode  {engine} tests passed");
             true
         }
         Err(e) => {
@@ -166,7 +171,7 @@ mod tests {
             panic!("offline used network")
         })
         .unwrap_err();
-        assert!(error.to_string().contains("QuickJS"));
+        assert!(error.to_string().contains("JavaScript"));
         assert_eq!(fs::read_to_string(active).unwrap(), "../other.js");
         fs::remove_dir_all(dir).unwrap();
     }

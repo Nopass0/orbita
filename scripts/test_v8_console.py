@@ -6,6 +6,38 @@ import unittest
 console = runpy.run_path(str(Path(__file__).with_name("qemu-v8-console.py")))
 check = console["check"]
 cases = console["CASES"]
+client = runpy.run_path(str(Path(__file__).with_name("qemu-v8-client.py")))
+receipt = client["receipt"]
+MARKER = client["MARKER"]
+
+
+class Client(unittest.TestCase):
+    log = ("desktop: v8 sdk client=5 worker=6 transport=private\n"
+           "desktop: v8 direct image entered\n"
+           "desktop: v8 reply committed (direct ORBIMG)\n"
+           "desktop: v8 first reply pid=6 elapsed_ms=90 ticks=30 yields=7\n"
+           "[app] exit ring3 code=0\n")
+    status = b"browser exited with code 0"
+    expr = b"42\n\n" + status
+
+    def test_require_the_same_worker_for_entry_and_reply(self):
+        self.assertEqual(receipt(self.log, "expression", self.expr), dict(
+            case="expression", client=5, worker=6, first_reply_ms=90))
+        for log in (self.log.replace("pid=6", "pid=7"), self.log.replace("client=5", "client=6"),
+                    self.log.replace("code=0", "code=1"), self.log + self.log,
+                    self.log.replace("direct image", "other image"), self.log + "FAULT:",
+                    self.log.replace("committed", "discarded"), self.log + "V8 terminal"):
+            with self.assertRaises(ValueError):
+                receipt(log, "expression", self.expr)
+
+    def test_require_real_document_and_inspector_output(self):
+        page = b"HTTP 200 http://example.test\n" + MARKER + b"\n" + self.status
+        console = b"orbita:devtools/console\nlog  " + MARKER + b"\n" + self.status
+        for label, good, wrong in [("console", console, page), ("document", page, console)]:
+            receipt(self.log, label, good)
+            for bad in (wrong, good[:-1], good.replace(MARKER, b"pending"), self.expr):
+                with self.assertRaises(ValueError):
+                    receipt(self.log, label, bad)
 
 
 def record(pid, expr, out, status):

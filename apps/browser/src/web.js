@@ -1,5 +1,5 @@
 // Document-only web APIs. The Rust caller checks and performs every request,
-// only after QuickJS has returned a string. No OS callbacks enter the realm.
+// only after the engine has returned a string. No OS callbacks enter the realm.
 (() => {
   "use strict";
   const win=globalThis;

@@ -24,7 +24,7 @@ mod tests;
 pub(crate) const USER_AGENT: &str = "OrbitaBrowser/1.0";
 const MAX_BODY: usize = 1536 * 1024;
 const MAX_MP4: usize = 8 * 1024 * 1024;
-// A dynamically added script runs alone in a 6 MiB QuickJS input batch.
+// The transport allows 6 MiB minus wrappers. Each engine also caps input.
 // Reserve space for its request wrappers. Parser scripts, stylesheets
 // and module imports apply their own smaller limits before calling here.
 const MAX_ASSET: usize = 6 * 1024 * 1024 - 64 * 1024;

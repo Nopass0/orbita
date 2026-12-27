@@ -1,5 +1,5 @@
-//! Build the pinned JavaScript core for the actual application ABI. No
-//! network access, system QuickJS library or external bytecode compiler.
+//! The Orbita package contains only the DOM sources and the V8 client.
+//! Keep the standalone C reference engine available for build-host tests.
 #[path = "build/bootstrap.rs"]
 mod bootstrap;
 
@@ -55,6 +55,12 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let target = env::var("TARGET").unwrap();
     let guest = env::var("CARGO_CFG_TARGET_OS").unwrap() == "orbita";
+    if guest || env::var_os("CARGO_FEATURE_V8_CLIENT").is_some() {
+        // This target is a client. Only the trusted DOM source is needed,
+        // never the host test engine, C compiler or executable bytecode.
+        std::fs::write(out.join("browser-init.js"), bootstrap::source()).unwrap();
+        return;
+    }
     let msvc = target.ends_with("windows-msvc");
     let cc = compiler();
     let clang = cc
@@ -63,16 +69,12 @@ fn main() {
         .to_string_lossy()
         .to_lowercase()
         .contains("clang");
-    let sdk = Path::new("../../sdk/c/include");
     for var in ["ORBITA_CC", "CC", "AR"] {
         println!("cargo:rerun-if-env-changed={var}");
     }
     println!("cargo:rerun-if-changed=vendor/quickjs");
     println!("cargo:rerun-if-changed=src/engine.c");
     println!("cargo:rerun-if-changed=../../crates/orbita-js/engine/web_random.h");
-    if guest {
-        println!("cargo:rerun-if-changed={}", sdk.display());
-    }
     let archive = out.join(if msvc {
         "orbita_js.lib"
     } else {
@@ -99,24 +101,6 @@ fn main() {
             .args(["-Os", "-ffunction-sections", "-fdata-sections"])
             .arg("-I")
             .arg(&out);
-        if guest {
-            if clang {
-                cmd.arg("--target=x86_64-unknown-none-elf");
-            }
-            cmd.args([
-                "-m64",
-                "-march=x86-64",
-                "-mtune=generic",
-                "-mno-red-zone",
-                "-ffreestanding",
-                "-fno-stack-protector",
-                "-fno-pic",
-                "-fno-pie",
-                "-Dalloca=__builtin_alloca",
-                "-I",
-            ])
-            .arg(sdk);
-        }
         if msvc {
             cmd.args(MSVC_FLAGS);
         }

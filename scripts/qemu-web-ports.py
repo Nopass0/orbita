@@ -45,8 +45,8 @@ def exercise(qmp, serial, out, catalog, sources=False):
         assert command("ports verify all").count("verified 4 files") == 5
         qmp.call("screendump", filename=str((out / "sources.ppm").resolve()))
     mode = " --offline" if sources else ""
-    assert "QuickJS tests passed" in command("ports build node-libs" + mode, True)
-    assert "QuickJS tests passed" in command("ports test node-libs")
+    assert "V8 tests passed" in command("ports build node-libs" + mode, True)
+    assert "V8 tests passed" in command("ports test node-libs")
     result = command("""js --node-libs -e 'require("querystring").parse("ok=42").ok'""")
     assert "[app] 42" in result
     qmp.call("screendump", filename=str((out / "node-libs.ppm").resolve()))

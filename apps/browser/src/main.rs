@@ -5,6 +5,10 @@ orbita_sdk::register_getrandom!();
 
 mod css;
 mod devtools;
+#[cfg(not(any(target_os = "orbita", feature = "v8-client")))]
+mod engine;
+#[cfg(any(target_os = "orbita", feature = "v8-client"))]
+#[path = "engine/v8.rs"]
 mod engine;
 #[path = "../../images/src/formats.rs"]
 mod formats;

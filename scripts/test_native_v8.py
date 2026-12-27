@@ -2,11 +2,14 @@
 import os
 from pathlib import Path
 import runpy
+import struct
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
+import check_v8_client as client
+import check_v8_native as linked
 import native_v8 as v8
 
 
@@ -20,6 +23,30 @@ class NativeV8(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"ORBITA_V8_NATIVE": "", "ORBITA_V8_CACHE": ""}))
         self.enterContext(patch.object(v8.platform, "system", return_value="Linux"))
         self.enterContext(patch.object(v8.platform, "machine", return_value="x86_64"))
+
+    def test_linked_sdk_check_requires_the_client_inside_a_browser_payload(self):
+        def pack(data, meta=b"name=browser\nrequires=ring3\n"):
+            return (b"ORBEXEC\0" + struct.pack("<IIII", 1, 1, len(meta), len(data)) + meta + data)
+
+        payload = b"ORBIMG\x01\x01" + b"\0".join(linked.SDK_RUNTIME)
+        linked.inspect_sdk(pack(payload))
+        invalid = [b"", pack(payload)[:-1], pack(payload) + b"x",
+                   pack(payload[1:]), pack(payload, b"name=test\nrequires=ring3"),
+                   pack(payload, b"name=browser\nname=browser\nrequires=ring3\n"),
+                   pack(payload, b"name=browser\nrequires=ring0")]
+        invalid.extend(pack(payload.replace(marker, b"")) for marker in linked.SDK_RUNTIME)
+        invalid.extend(pack(payload + marker) for marker in linked.SDK_LEGACY)
+        for data in invalid:
+            with self.assertRaises(ValueError):
+                linked.inspect_sdk(data)
+
+    def test_test_transport_output_cannot_replace_a_package_or_existing_binary(self):
+        host = self.root / "host"
+        host.write_bytes(b"keep")
+        for path in [host, self.root / "v8-engine.ORBIMG", self.root / "browser.orbpkg"]:
+            with self.assertRaises(ValueError):
+                client.build(path, self.cache)
+        self.assertEqual(host.read_bytes(), b"keep")
 
     def test_browser_header_matches_the_standalone_worker_and_is_part_of_cache_key(self):
         fixture = runpy.run_path(str(v8.SCRIPTS / "v8-fixture.py"))

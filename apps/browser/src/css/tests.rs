@@ -122,7 +122,7 @@ fn unsupported_selectors_print_and_inert_documents_do_not_hide_content() {
 }
 
 #[test]
-fn quickjs_keeps_style_text_and_mutations_for_the_same_cascade() {
+fn scripts_keep_style_text_and_mutations_for_the_same_cascade() {
     assert_eq!(
         words(
             r#"

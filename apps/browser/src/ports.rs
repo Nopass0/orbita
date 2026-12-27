@@ -1,5 +1,5 @@
 //! Catalog probes and source snapshots are data only. An explicit node-libs
-//! build assembles CommonJS sources and tests them inside isolated QuickJS.
+//! build assembles CommonJS sources and tests them in a private script context.
 mod node;
 mod source;
 use super::net;

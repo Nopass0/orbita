@@ -1,4 +1,4 @@
-"""Post-link regression check for the V8-only kernel, independent of the disk.
+"""Post-link regression checks for the V8-only kernel and browser package.
 
 A diagnostic for known build artifacts, not authentication or a substitute
 for launching a page. Also run qemu-web.py with --v8-direct.
@@ -16,6 +16,28 @@ ARCHIVE = (b"/pkg/v8-engine.orbpkg", b"/pkg/v8.tgz")
 # runtime dispatch errors and the old command catalogue instead.
 LEGACY = (b"run: invalid Linux ABI adapter", b"run: unsupported Linux ABI adapter",
           b"Linux ABI adapter missing from boot media", b"elf [OPTIONS] FILE [ARGS]")
+SDK_RUNTIME = (b"error  V8 process unavailable or request failed", b"__orbitaRandom", b"OBV1")
+SDK_LEGACY = (b"invalid opcode (op=%d, pc=%d)", b"bytecode buffer overflow (op=%d, pc=%d)",
+              b"bytecode function expected", b"QuickJS tests passed",
+              b"QuickJS compilation or module test")
+
+
+def inspect_sdk(package):
+    """Detect stale SDK builds as well as a mismatched bundle name or target."""
+    if len(package) < 32 or package[:16] != b"ORBEXEC\0" + struct.pack("<II", 1, 1):
+        raise ValueError("expected an executable SDK package")
+    meta, payload = struct.unpack_from("<II", package, 16)
+    start = 24 + meta
+    if (meta > 4096 or start + payload != len(package)
+            or package[start:start + 8] != b"ORBIMG\x01\x01"):
+        raise ValueError("expected an Orbita x86-64 SDK image")
+    lines = package[24:start].splitlines()
+    if [v for v in lines if v.startswith(b"name=")] != [b"name=browser"] or b"requires=ring3" not in lines:
+        raise ValueError("expected the unprivileged browser package")
+    if any(package.find(marker, start) < 0 for marker in SDK_RUNTIME):
+        raise ValueError("missing browser SDK V8 client")
+    if any(package.find(marker, start) >= 0 for marker in SDK_LEGACY):
+        raise ValueError("stale browser SDK engine or diagnostic")
 
 
 def inspect(image, reactor):
@@ -45,6 +67,14 @@ def verify(path):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kernels", type=Path, nargs="+")
-    for kernel in parser.parse_args().kernels:
+    parser.add_argument("--sdk", type=Path, help="check the browser.orbpkg on the application disk")
+    parser.add_argument("kernels", type=Path, nargs="*")
+    opts = parser.parse_args()
+    if not opts.kernels and opts.sdk is None:
+        parser.error("provide a kernel or --sdk PACKAGE")
+    if opts.sdk is not None:
+        with opts.sdk.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as app:
+            inspect_sdk(app)
+            print(f"V8_NATIVE_SDK_PASS {opts.sdk.name} {len(app)} bytes, ring 3, V8 client")
+    for kernel in opts.kernels:
         verify(kernel)

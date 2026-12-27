@@ -90,7 +90,7 @@ impl Client {
         }
     }
 
-    /// Both HTTP and QuickJS receive the same bounded system preference.
+    /// Both HTTP and the document receive the same bounded system preference.
     pub(crate) fn languages(&self) -> [&'static str; 2] {
         [self.language.key(), self.language.text("en", "ru")]
     }
