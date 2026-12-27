@@ -395,6 +395,13 @@ impl KernelShellHost<'_> {
             return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None)
                 .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
+        #[cfg(feature = "v8-runtime")]
+        if ring3 && binary.name() == "browser"
+            && matches!(args.first().map(String::as_str), Some("--ports" | "--devtools" | "--dump" | "--js"))
+        {
+            let run = crate::abi::script::client::foreground(fs, net_info, binary.payload(), startup)?;
+            return Ok((run.code, run.stdout.join("\n")));
+        }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
         println!("Orbita OS: app {} exited with code {}", binary.name(), run.code);
         Ok((run.code, run.stdout.join("\n")))

@@ -2,6 +2,9 @@
 //! Input, scheduling and message handling still run on the desktop thread.
 //! Never postpone a timer interrupt, even during cold process startup.
 
+mod client;
+pub use client::Client;
+
 const MILLIS: u64 = 6;
 const TICKS: u8 = 8;
 

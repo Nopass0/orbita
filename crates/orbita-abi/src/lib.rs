@@ -796,6 +796,16 @@ pub mod nr {
     pub const SCRIPT_READY: u64 = 0x4f42_5638_0000_0001;
     /// Matched one reply to the outstanding request.
     pub const SCRIPT_ACK: u64 = 0x4f42_5638_0000_0002;
+
+    /// Begin a fresh, process-local JavaScript document. No worker image,
+    /// executable path or network capability is accepted from the client.
+    pub const REALM_OPEN: u64 = 194;
+    /// Send a complete bounded packet (handle, address, byte count, zero).
+    pub const REALM_SEND: u64 = 195;
+    /// Receive a complete reply. Retry after SCRIPT_READY on a parked read.
+    pub const REALM_RECV: u64 = 196;
+    /// Close this generation only. A stale handle cannot cancel a new page.
+    pub const REALM_CLOSE: u64 = 197;
     /// An opted-in interactive owner can present an RGB24 surface at Full HD.
     /// This is not a grant to submit browser replies or audio buffers.
     pub const fn window_frame_len(width: u64, height: u64) -> Option<usize> {

@@ -4,15 +4,14 @@ use super::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT};
 use alloc::vec::Vec;
 use core::task::Poll;
 
-/// Select before any page script runs. A busy or constrained system must
-/// keep its local engine instead of failing in a half-initialised document.
-/// The separate integration fixture can exercise smaller test machines.
+/// Check physical and heap reserves before allocating a private process.
+pub fn worker_capacity(frames: u64, heap_bytes: usize) -> bool {
+    frames >= (512 << 20) / 4096 && heap_bytes >= 48 << 20
+}
+
+/// Only a web document with enough capacity may start a regular page worker.
 pub fn browser_candidate(url: &str, frames: u64, heap_bytes: usize) -> bool {
-    // Reserve room for the guest image, temporary unpacking, page tables
-    // and allocations by the foreground compositor during a cold start.
-    frames >= (512 << 20) / 4096
-        && heap_bytes >= 48 << 20
-        && orbita_web::Address::parse(url).is_some()
+    worker_capacity(frames, heap_bytes) && orbita_web::Address::parse(url).is_some()
 }
 
 enum State {
@@ -91,6 +90,12 @@ impl Exchange {
     /// The caller may wake a parked read when data arrives or at shutdown.
     pub fn ready(&mut self, now: u64) -> bool {
         self.closed(now) || matches!(self.state, State::Ready(_))
+    }
+
+    /// Wake the owner only when the reply is complete or the channel has
+    /// closed. Looking for a wakeup must not consume any bytes.
+    pub fn readable(&mut self, now: u64) -> bool {
+        self.closed(now) || matches!(self.state, State::Reply(_))
     }
 
     /// Returns a request once. A pending result asks the scheduler to park.
@@ -175,6 +180,25 @@ impl Exchange {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn a_parked_sender_only_wakes_for_a_reply_cancellation_or_expiry() {
+        let mut channel = Exchange::new(0);
+        assert!(channel.send(vec![1], 1));
+        assert!(!channel.readable(2));
+        assert_eq!(channel.request(1, 3), Poll::Ready(Some(vec![1])));
+        assert!(!channel.readable(4));
+        assert!(channel.reply(&[5], 5));
+        assert!(channel.readable(6) && channel.readable(7));
+        assert_eq!(channel.receive(8), Poll::Ready(Some(vec![5])));
+        assert!(!channel.readable(9));
+        assert!(channel.send(vec![2], 10));
+        assert!(channel.readable(10 + STEP_MS));
+        assert_eq!(channel.receive(10 + STEP_MS), Poll::Ready(None));
+        let mut cancelled = Exchange::new(10);
+        cancelled.close();
+        assert!(cancelled.readable(11));
+    }
 
     #[test]
     fn browser_process_requires_a_web_origin_and_memory_headroom() {

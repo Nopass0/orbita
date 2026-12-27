@@ -1,5 +1,6 @@
 //! Browser-worker capabilities are issued at boot/launch, never by comparing
 //! the caller's name, URL argument, process environment or command line.
+pub(crate) mod client;
 use super::*;
 use core::task::Poll;
 use orbita_abi::nr;
@@ -12,6 +13,7 @@ struct Runtime {
     modules: bool,
     inspector: bool,
     console: bool,
+    client: bool,
     source_limit: usize,
     bundle: Arc<Vec<u8>>,
 }
@@ -36,6 +38,7 @@ pub(crate) fn pin(fs: &MemoryVolume) {
             modules,
             inspector,
             console,
+            client,
         }) = ScriptProtocols::inspect(&program)
         else {
             return;
@@ -47,6 +50,7 @@ pub(crate) fn pin(fs: &MemoryVolume) {
                 modules,
                 inspector,
                 console,
+                client,
                 bundle: image,
                 source_limit: 4 << 20,
             });
@@ -56,6 +60,9 @@ pub(crate) fn pin(fs: &MemoryVolume) {
             }
             if modules {
                 orbita_platform::log_line("desktop: v8 module protocol enabled");
+            }
+            if client {
+                orbita_platform::log_line("desktop: v8 sdk protocol enabled");
             }
             if console {
                 orbita_platform::log_line("desktop: v8 terminal protocol enabled");

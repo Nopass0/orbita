@@ -78,6 +78,10 @@ struct Bridge {
     owner: u32,
     #[cfg(feature = "v8-runtime")]
     script: Option<script::Worker>,
+    #[cfg(feature = "v8-runtime")]
+    client: script::client::Client,
+    #[cfg(feature = "v8-runtime")]
+    command: bool,
     started: u64,
     reserved: Option<u64>,
     window: Option<u64>,
@@ -168,6 +172,29 @@ fn launch(
     linux: Option<linux_window::Session>,
     #[cfg(feature = "v8-runtime")] worker: Option<script::Worker>,
 ) -> Result<u32, String> {
+    let _reservation = NATIVE_EXECUTIONS
+        .begin()
+        .map_err(|_| String::from("bg: native execution busy"))?;
+    let pid = startup.pid;
+    let job = prepare(name, net, payload, startup, reserved, linux,
+        #[cfg(feature = "v8-runtime")]
+        worker,
+    )?;
+    JOBS.lock().push_back(job);
+    Ok(pid)
+}
+
+// A private foreground client holds its own reservation. Neither it nor a
+// background job can construct a new root while a user frame is active.
+fn prepare(
+    name: &str,
+    net: String,
+    payload: &[u8],
+    startup: Startup,
+    reserved: Option<u64>,
+    linux: Option<linux_window::Session>,
+    #[cfg(feature = "v8-runtime")] worker: Option<script::Worker>,
+) -> Result<Box<Job>, String> {
     let started = monotonic_ms();
     let source = crate::paging_setup::current_user_pml4().ok_or("bg: ring 3 unavailable")?;
     if !user_timer::available() {
@@ -176,9 +203,6 @@ fn launch(
     if JOBS.lock().len() >= MAX_JOBS {
         return Err(String::from("bg: desktop job limit reached"));
     }
-    let _reservation = NATIVE_EXECUTIONS
-        .begin()
-        .map_err(|_| String::from("bg: native execution busy"))?;
     let layout = UserSpaceLayout {
         base: crate::paging_setup::APP_REGION_BASE,
         size: crate::paging_setup::APP_REGION_SIZE as u64,
@@ -272,6 +296,7 @@ fn launch(
         preemptions: 0,
         last: None,
         local: linux.is_some() || smp_ap::online_workers() == 0
+            || (cfg!(feature = "v8-runtime") && name == "browser")
             || {
                 #[cfg(feature = "v8-runtime")]
                 { worker.is_some() }
@@ -301,11 +326,10 @@ fn launch(
             ..Default::default()
         })),
     });
-    JOBS.lock().push_back(job);
     orbita_platform::log_line_fmt(format_args!(
         "desktop: load {name} pid={pid} mapping+image={}ms warm={warmed} sdk_pages={pages}", monotonic_ms().saturating_sub(started)
     ));
-    Ok(pid)
+    Ok(job)
 }
 
 impl Job {
@@ -317,6 +341,10 @@ impl Job {
         #[cfg(feature = "v8-runtime")]
         if let Some(engine) = &b.script {
             return b.parked.is_none() || engine.ready(now);
+        }
+        #[cfg(feature = "v8-runtime")]
+        if b.client.waiting() {
+            return script::client::readable(&b.client, now);
         }
         b.parked.is_none() || b.inbox.ready(now)
     }
@@ -337,7 +365,7 @@ impl Job {
         let b = self.bridge.as_mut().unwrap();
         if let Some(mut frame) = b.parked.take() {
             #[cfg(feature = "v8-runtime")]
-            if b.script.is_some() {
+            if b.script.is_some() || b.client.wake() {
                 frame.rax = orbita_abi::nr::SCRIPT_READY;
                 self.resume = Some(frame);
                 return;
@@ -394,7 +422,7 @@ impl Job {
         self.port = Some(port);
     }
 
-    fn run_slice(&mut self, fs: &mut MemoryVolume, now: u64, mut remote: Option<ap_user::Completion>) -> Option<i64> {
+    fn run_slice(&mut self, fs: &mut MemoryVolume, now: u64, mut remote: Option<ap_user::Completion>, abort: bool) -> Option<i64> {
         #[cfg(feature = "v8-runtime")]
         let engine = self.bridge.as_ref().unwrap().script.as_ref();
         #[cfg(feature = "v8-runtime")]
@@ -425,7 +453,7 @@ impl Job {
         crate::scheduler::desktop_slice(true);
         #[cfg(feature = "v8-runtime")]
         script::enter(restricted);
-        let code = if cancelled {
+        let code = if cancelled || abort {
             // Resume only the kernel-side scheduler state. No more user
             // instructions may run after cancellation, even on a parked read.
             self.resume = None;
@@ -577,7 +605,11 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
         job.local = true;
     }
     drop(jobs);
-    let Some(status) = job.run_slice(fs, now, remote) else {
+    let Some(status) = job.run_slice(fs, now, remote, false) else {
+        #[cfg(feature = "v8-runtime")]
+        if let Some(worker) = script::client::spawn(&mut job) {
+            JOBS.lock().push_back(worker);
+        }
         JOBS.lock().push_back(job);
         return None;
     };
@@ -688,6 +720,8 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
     let Some(b) = guard.as_mut().filter(|b| b.owner == live_pid()) else {
         return u64::MAX;
     };
+    #[cfg(feature = "v8-runtime")]
+    if b.command { return u64::MAX; }
     let browser_audio = nr::browser_audio_allowed(b.workspace, b.workspace_name, b.inbox.closed());
     match op {
         nr::WORKSPACE_SHOW if r.a1 | r.a2 | r.a3 | r.a4 == 0 && b.workspace_name.is_some()

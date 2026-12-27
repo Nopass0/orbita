@@ -1664,6 +1664,10 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         // Reserved syscall numbers from old SDK images cannot be used to
         // access a browser document or download the pinned executable.
         op::SCRIPT_READ | op::SCRIPT_WRITE | op::SCRIPT_BUNDLE => u64::MAX,
+        #[cfg(feature = "v8-runtime")]
+        op::REALM_OPEN | op::REALM_SEND | op::REALM_RECV | op::REALM_CLOSE => {
+            script::client::request(nr, req)
+        }
         op::CONTEXT_RUN => context::run(req),
         op::USER_PAGES if RING3_EXEC.load(Ordering::Relaxed) => {
             u64::from(crate::scheduler::user_pages(req).is_some())
