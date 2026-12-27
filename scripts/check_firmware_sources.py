@@ -56,7 +56,10 @@ def check_graph(tree, package):
 
 def graph(profile):
     package, target = TARGETS[profile]
-    command = ["cargo", "tree", "--locked", "-p", package, "--target", target,
+    # A runner may set CARGO_TERM_COLOR=always. Keep the duplicate marker
+    # machine-readable without relaxing the package or feature checks.
+    command = ["cargo", "tree", "--color", "never", "--locked", "-p", package,
+               "--target", target,
                "--edges", "normal", "--prefix", "none", "--format", "{p} [{f}]"]
     tree = subprocess.check_output(command, cwd=ROOT, text=True)
     check_graph(tree, package)

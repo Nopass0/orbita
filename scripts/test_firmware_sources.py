@@ -1,5 +1,6 @@
 """Normal dependency edges and link-time checks for the two kernel builds."""
 import unittest
+from unittest.mock import patch
 
 try:
     import check_firmware_sources as firmware
@@ -16,6 +17,17 @@ object v0.41.1 [coff,pe,read_core,unaligned] (*)
 
 
 class SourceBoundary(unittest.TestCase):
+    def test_graph_disables_cargo_colour_even_when_forced_by_ci(self):
+        for profile, (package, target) in firmware.TARGETS.items():
+            output = TREE.replace("orbita-kernel", package)
+            with self.subTest(profile=profile), patch.dict("os.environ", CARGO_TERM_COLOR="always"), \
+                    patch.object(firmware.subprocess, "check_output", return_value=output) as cargo:
+                firmware.graph(profile)
+                command = cargo.call_args.args[0]
+                self.assertEqual(command[command.index("--color") + 1], "never")
+                self.assertEqual(command[command.index("--target") + 1], target)
+                self.assertEqual(command[command.index("-p") + 1], package)
+
     def test_check_all_normal_edges_and_require_a_complete_graph(self):
         firmware.check_graph(TREE, "orbita-kernel")
         for invalid in ("", "tree output\n" + TREE,
