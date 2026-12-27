@@ -1,23 +1,29 @@
 //! Display scoped to a single Linux ELF runtime. AF_UNIX never crosses
 //! the loader boundary. This server has no host display or device handles.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{
     Machine,
     domain::{Named, Namespace},
     events::{HUP, IN, Passed},
     unix::Local,
 };
-use std::{
-    collections::{BTreeMap, VecDeque},
-    rc::Rc,
-    time::Instant,
-};
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::rc::Rc;
+use crate::time::Instant;
 
+#[cfg(not(feature = "tools"))]
+mod native;
+#[cfg(not(feature = "tools"))]
+pub use native::{Desktop, Statistics, Step};
 mod geometry;
 mod objects;
 mod pointer;
 mod preview;
+#[cfg(feature = "tools")]
 mod session;
 mod shm;
+#[cfg(feature = "tools")]
 pub use session::{WindowProfile, capture_telegram, window};
 mod surface;
 mod wire;
@@ -26,7 +32,7 @@ use shm::{Buffer, Pixels, Pool, Queue};
 use surface::Surface;
 use wire::{Arg::*, Request, event};
 
-type Result<T> = std::result::Result<T, &'static str>;
+type Result<T> = core::result::Result<T, &'static str>;
 const MAX_CLIENTS: usize = 4;
 const MAX_OBJECTS: usize = 512;
 const MAX_RIGHTS: usize = 32;
@@ -229,7 +235,7 @@ impl Client {
         ms: u32,
         trace: bool,
     ) -> Result<()> {
-        let input = std::mem::take(&mut self.bytes);
+        let input = core::mem::take(&mut self.bytes);
         let mut at = 0;
         while let Some((r, n)) = Request::read(&input[at..])? {
             let id = r.id;

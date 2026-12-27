@@ -1,5 +1,7 @@
 //! Checked ELF64 program headers. Load segments only. The interpreter
 //! handles dynamic linking, relocations, TLS and constructors itself.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use crate::memory::{Memory, PAGE, down, up};
 use crate::store::Bytes;
 
@@ -121,7 +123,7 @@ impl Image {
                     return Err("invalid interpreter");
                 }
                 interpreter = Some(
-                    std::ffi::CStr::from_bytes_with_nul(slice)
+                    core::ffi::CStr::from_bytes_with_nul(slice)
                         .ok()
                         .and_then(|v| v.to_str().ok())
                         .ok_or("bad interpreter path")?
@@ -168,7 +170,7 @@ impl Image {
         }
         let fixed = if is_fixed {
             let base = down(segments.iter().map(|s| s.address).min().unwrap());
-            if base < orbita_sdk::context::FIXED_BASE || end > orbita_sdk::context::FIXED_END {
+            if base < crate::context::FIXED_BASE || end > crate::context::FIXED_END {
                 return Err("image outside the fixed address window");
             }
             Some(base)

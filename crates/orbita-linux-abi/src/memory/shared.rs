@@ -86,7 +86,7 @@ impl Memory {
     /// On failure the caller discards the entire fresh mapping.
     #[cfg(test)]
     fn share(&mut self, at: u64, len: u64, inode: u64, offset: u64, writable: bool) -> Result<()> {
-        self.share_with(at, len, inode, offset, writable, std::iter::empty())
+        self.share_with(at, len, inode, offset, writable, core::iter::empty())
     }
 
     pub(crate) fn share_with<'p>(
@@ -207,25 +207,25 @@ impl Memory {
         let mut copied = 0;
         while copied < length {
             let len = (length - copied).min(MAP_CHUNK);
-            #[cfg(target_os = "orbita")]
+            #[cfg(any(target_os = "orbita", target_os = "uefi"))]
             // SAFETY: this operation runs while every ELF thread is stopped.
             // Both addresses are checked committed guest pages, disjoint
             // from native allocations, and no Rust borrow enters them.
             if !unsafe {
                 if let Some(other) = peer {
-                    orbita_sdk::context::alias_from(
+                    crate::context::alias_from(
                         other.parked,
                         source + copied,
                         target + copied,
                         len,
                     )
                 } else {
-                    orbita_sdk::context::alias_range(0, source + copied, target + copied, len)
+                    crate::context::alias_range(0, source + copied, target + copied, len)
                 }
             } {
                 return Err(ENOMEM);
             }
-            #[cfg(not(target_os = "orbita"))]
+            #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
             for i in (copied..copied + len).step_by(PAGE as usize) {
                 let original = peer
                     .unwrap_or(self)

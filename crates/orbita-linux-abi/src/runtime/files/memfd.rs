@@ -1,8 +1,11 @@
 //! Anonymous, non-executable files in the ELF family's private overlay.
 //! Names are visible only to readlink. The backing key cannot be reached
 //! through a guest pathname. Dup, fork and SCM_RIGHTS share the seal state.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{CLOEXEC, Descriptor, Machine, Result};
-use std::{cell::Cell, rc::Rc};
+use core::cell::Cell;
+use alloc::rc::Rc;
 
 const MFD_CLOEXEC: u64 = 1;
 const ALLOW_SEALING: u64 = 2;

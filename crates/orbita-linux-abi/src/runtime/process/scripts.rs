@@ -1,7 +1,9 @@
 //! Resolve script interpreters entirely inside an ELF program's private tree.
 //! Neither the host shell nor an Orbita shell parses the line after "#!".
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{MAX_ARG_BYTES, MAX_ARGUMENTS, Result, Store, store};
-use std::borrow::Cow;
+use alloc::borrow::Cow;
 
 const HEADER_LIMIT: usize = 256;
 const MAX_SCRIPTS: usize = 4;
@@ -16,7 +18,7 @@ fn interpreter(bytes: &[u8]) -> Result<Option<(&str, Option<&str>)>> {
         None if bytes.len() < HEADER_LIMIT => bytes.len(),
         None => return Err(8),
     };
-    let line = std::str::from_utf8(&head[2..end])
+    let line = core::str::from_utf8(&head[2..end])
         .map_err(|_| 8)?
         .trim_end_matches('\r')
         .trim_matches([' ', '\t']);

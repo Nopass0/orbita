@@ -13,7 +13,9 @@ pub(super) struct Counters {
     tasks: u64,
     clock: u64,
     other: u64,
+    #[cfg(feature = "tools")]
     pub(super) presented: u64,
+    #[cfg(feature = "tools")]
     pub(super) rgb: u64,
 }
 
@@ -33,6 +35,7 @@ impl Counters {
         *category += 1;
     }
 
+    #[cfg(feature = "tools")]
     pub(super) fn report(
         &self,
         phase: &str,
@@ -81,13 +84,21 @@ impl Counters {
 
 #[derive(Default)]
 pub(super) struct Frames {
+    #[cfg(feature = "tools")]
     pub(super) motion: u64,
+    #[cfg(feature = "tools")]
     pub(super) presses: u64,
+    #[cfg(feature = "tools")]
     pub(super) releases: u64,
+    #[cfg(feature = "tools")]
     pub(super) delivered: u64,
+    #[cfg(feature = "tools")]
     pub(super) minimized: u64,
+    #[cfg(feature = "tools")]
     pub(super) maximized: u64,
+    #[cfg(feature = "tools")]
     pub(super) restored: u64,
+    #[cfg(feature = "tools")]
     pub(super) unmapped: u64,
     pub(super) connected: u64,
     pub(super) requests: u64,

@@ -1,4 +1,6 @@
 //! SysV process startup stack with inline strings, random bytes and auxv.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use crate::{
     image::Loaded,
     memory::{Memory, PAGE, Result},
@@ -33,7 +35,7 @@ pub fn prepare(
     vm.protect(low, SIZE, 3)?;
     let mut sp = low + SIZE;
     let mut entropy = [0u8; 16];
-    getrandom::fill(&mut entropy).map_err(|_| 5)?;
+    crate::entropy(&mut entropy).map_err(|_| 5)?;
     let random = push(vm, low, &mut sp, &entropy)?;
     let platform = push(vm, low, &mut sp, b"x86_64\0")?;
     let mut words = vec![args.len() as u64];
@@ -47,7 +49,7 @@ pub fn prepare(
         }
         words.push(0);
     }
-    let capabilities = std::arch::x86_64::__cpuid(1).edx as u64;
+    let capabilities = core::arch::x86_64::__cpuid(1).edx as u64;
     let file = words[1];
     let mut aux = Vec::new();
     for (key, value) in [

@@ -1,7 +1,10 @@
 //! Guest thread scheduling. A thread owns its FS base, stack, integer and
 //! vector registers. Timer stops also rotate runnable threads in CPU loops.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
-use std::{collections::VecDeque, time::Duration};
+use alloc::collections::VecDeque;
+use crate::time::Duration;
 
 mod pi;
 
@@ -73,7 +76,7 @@ impl Tasks {
     }
 
     pub(super) fn take_io_retry(&mut self) -> bool {
-        std::mem::take(&mut self.retry_io)
+        core::mem::take(&mut self.retry_io)
     }
 
     pub(super) fn forked(
@@ -146,7 +149,7 @@ impl Tasks {
         events: &mut super::events::Events,
         vm: &mut super::Memory,
         family: &mut super::process::Family,
-        fds: &std::collections::BTreeMap<i32, super::Descriptor>,
+        fds: &alloc::collections::BTreeMap<i32, super::Descriptor>,
     ) -> Option<usize> {
         let mut first = None;
         for (i, t) in self.pending.iter_mut().enumerate() {
@@ -169,7 +172,7 @@ impl Tasks {
                     let result = fds
                         .get(&fd)
                         .and_then(|d| d.lock.as_ref())
-                        .filter(|lock| std::rc::Rc::as_ptr(lock) as usize == id)
+                        .filter(|lock| alloc::rc::Rc::as_ptr(lock) as usize == id)
                         .ok_or(9)
                         .and_then(|lock| lock.retry(request));
                     if result != Err(11) {
@@ -457,10 +460,10 @@ impl Machine<'_> {
         &mut self,
         r: &mut Registers,
         timer: bool,
-    ) -> std::result::Result<(), String> {
-        let yield_now = std::mem::take(&mut self.tasks.reschedule) || timer;
+    ) -> core::result::Result<(), String> {
+        let yield_now = core::mem::take(&mut self.tasks.reschedule) || timer;
         let swap =
-            std::mem::take(&mut self.family.rotate) || (yield_now && self.family.count() != 0);
+            core::mem::take(&mut self.family.rotate) || (yield_now && self.family.count() != 0);
         let dead = self.exit.take().map(|code| {
             self.tasks.terminating_signal.take().unwrap_or((code & 255) << 8)
         });
@@ -471,7 +474,7 @@ impl Machine<'_> {
             self.tasks.pending.push_back(Paused {
                 regs: *r,
                 tid: self.tid,
-                local: std::mem::take(&mut self.local),
+                local: core::mem::take(&mut self.local),
                 clear_tid: self.clear_tid,
                 wait: self.tasks.wait.take(),
             });
@@ -485,7 +488,7 @@ impl Machine<'_> {
     // A cooperative browser slice may end with every thread parked in a
     // syscall. Keep its wait record in the queue. Re-entering stale CPU
     // registers at this point would skip the pending operation.
-    pub(super) fn poll_runnable(&mut self, r: &mut Registers) -> std::result::Result<(), String> {
+    pub(super) fn poll_runnable(&mut self, r: &mut Registers) -> core::result::Result<(), String> {
         self.scheduler_parked = false;
         let mut checked = 0;
         loop {
@@ -517,8 +520,16 @@ impl Machine<'_> {
                 // Scan every process before idling. A peer may be needed
                 // to produce an event or a pipe write for our last thread.
                 if checked >= self.family.count() {
-                    std::thread::sleep(Duration::from_millis(1));
-                    checked = 0;
+                    #[cfg(feature = "tools")]
+                    {
+                        std::thread::sleep(Duration::from_millis(1));
+                        checked = 0;
+                    }
+                    #[cfg(not(feature = "tools"))]
+                    {
+                        self.scheduler_parked = true;
+                        return Ok(());
+                    }
                 } else {
                     checked += 1;
                 }
@@ -558,7 +569,13 @@ impl Machine<'_> {
                 .saturating_duration_since(now)
                 .min(Duration::from_millis(8));
             if !wait.is_zero() {
-                std::thread::sleep(wait)
+                #[cfg(feature = "tools")]
+                std::thread::sleep(wait);
+                #[cfg(not(feature = "tools"))]
+                {
+                    self.scheduler_parked = true;
+                    return Ok(());
+                }
             }
         }
     }

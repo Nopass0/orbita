@@ -1,8 +1,10 @@
 //! One pool holds an open-file lease received over this client's Unix stream.
 //! Buffer IDs own the lease independently of the lifetime of the pool ID.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Frame, Result};
 use crate::runtime::{Descriptor, Memory, Store, events::Passed, locks::Registry};
-use std::rc::Rc;
+use alloc::rc::Rc;
 
 const MAX_POOL: u32 = 32 << 20;
 const MAX_FRAME: usize = 8 << 20;
@@ -117,7 +119,7 @@ pub(super) struct Queue {
 impl Queue {
     pub(super) fn commit(&mut self, source: &Buffer, cx: &mut Pixels<'_>) -> Result<&mut Snapshot> {
         let reused = self.spare.capacity() >= source.len as usize;
-        let next = source.snapshot(cx, std::mem::take(&mut self.spare))?;
+        let next = source.snapshot(cx, core::mem::take(&mut self.spare))?;
         if let Some(stats) = &mut self.metrics {
             stats.commits += 1;
             stats.bytes += u64::from(source.len);

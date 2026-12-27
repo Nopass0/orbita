@@ -107,6 +107,10 @@ jobs:
           toolchain: nightly-2026-12-03
           targets: x86_64-unknown-uefi
           components: rust-src
+      - name: Check standalone Linux ABI without std or an SDK
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked -p orbita-linux-abi --target x86_64-unknown-uefi
       - name: Build kernel (release, warnings denied)
         env:
           RUSTFLAGS: -D warnings

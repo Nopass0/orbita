@@ -1236,8 +1236,10 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "getrandom 0.4.4",
+ "orbita-abi",
  "orbita-sdk",
  "orbita-shell",
+ "spin",
 ]
 
 [[package]]
@@ -1953,6 +1955,15 @@ name = "smallvec"
 version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
+
+[[package]]
+name = "spin"
+version = "0.9.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3763264f6b73151db08c50ff20d7d8a0b8796e021cdea7ceedad07b80155fa0e"
+dependencies = [
+ "lock_api",
+]
 
 [[package]]
 name = "spki"

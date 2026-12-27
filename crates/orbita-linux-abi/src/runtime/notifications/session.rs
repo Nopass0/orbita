@@ -1,5 +1,7 @@
 //! One private client and the notification service. This endpoint does not
 //! forward calls to other processes, activate services or expose a system bus.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{
     Error, Result,
     notice::{self, Center, Notices},
@@ -51,7 +53,7 @@ impl Session {
         if self.input.len() + data.len() > wire::MAX_WIRE + 8192 {
             return Err(());
         }
-        let mut input = std::mem::take(&mut self.input);
+        let mut input = core::mem::take(&mut self.input);
         input.extend(data);
         let mut at = 0;
         let mut frames = 0;
@@ -191,7 +193,7 @@ impl Session {
         m: &Message<'_>,
         guid: &str,
         out: &mut Writer,
-    ) -> std::result::Result<&'static str, Error> {
+    ) -> core::result::Result<&'static str, Error> {
         if !matches!(m.interface, "" | BUS) {
             return Err(Error::Unknown);
         }
@@ -266,7 +268,7 @@ impl Session {
         center: &mut impl Center,
         out: &mut Writer,
         closed: &mut Option<u32>,
-    ) -> std::result::Result<&'static str, Error> {
+    ) -> core::result::Result<&'static str, Error> {
         if m.signature.is_empty() && !m.body.is_empty() {
             return Err(Error::Invalid);
         }
@@ -309,7 +311,7 @@ impl Session {
     }
 }
 
-fn one_string(bytes: &[u8]) -> std::result::Result<&str, Error> {
+fn one_string(bytes: &[u8]) -> core::result::Result<&str, Error> {
     let mut r = Reader::new(bytes);
     let value = r.string().map_err(|_| Error::Invalid)?;
     r.done().then_some(value).ok_or(Error::Invalid)

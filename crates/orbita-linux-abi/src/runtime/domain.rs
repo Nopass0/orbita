@@ -1,13 +1,13 @@
 //! Filesystem and abstract AF_UNIX names belong to a single ELF family.
 //! Only the listener owns its pending connections. Dropping its last
 //! descriptor closes the queue, while a filesystem name lives until unlink.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Memory, Result, events::IN, unix::Local};
 use crate::store::{self, Store};
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, VecDeque},
-    rc::{Rc, Weak},
-};
+use core::cell::RefCell;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::rc::{Rc, Weak};
 
 const MAX_PENDING: usize = 128;
 const MAX_NAMES: usize = 4096;
@@ -50,7 +50,7 @@ impl Address {
             .skip(2)
             .find_map(|(i, b)| (*b == 0).then_some(i))
             .unwrap_or(raw.len());
-        let name = std::str::from_utf8(&raw[2..end]).map_err(|_| 22)?;
+        let name = core::str::from_utf8(&raw[2..end]).map_err(|_| 22)?;
         let path = store::path(cwd, name)?;
         let resolved = if bind {
             // Binding replaces neither a symlink nor its destination.

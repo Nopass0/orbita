@@ -1,14 +1,14 @@
 //! Linux x86-64 file descriptors backed by the process overlay.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{
     MAX_IO, Machine, Result,
     locks::{Record, Request},
 };
 use crate::store::{self, Bytes};
-use std::{
-    borrow::Cow,
-    cell::{Cell, RefCell},
-    rc::Rc,
-};
+use alloc::borrow::Cow;
+use core::cell::{Cell, RefCell};
+use alloc::rc::Rc;
 
 mod audio;
 mod directory;
@@ -326,7 +326,7 @@ impl Machine<'_> {
             "/dev/zero" | "/dev/urandom" | "/dev/random" => {
                 let mut buf = vec![0; want];
                 if f.path != "/dev/zero" {
-                    getrandom::fill(&mut buf).map_err(|_| 5)?
+                    crate::entropy(&mut buf).map_err(|_| 5)?
                 }
                 self.vm.write(at, &buf)?;
                 want
@@ -984,7 +984,7 @@ mod tests {
         let mut fs = Store::new();
         let mut m = Machine::new(&mut fs, false);
         let p = m.vm.allocate(4096, 4096, 3).unwrap() + 4092;
-        let fd = m.network(41, [2, 0x80001, 0, 0, 0, 0]).unwrap();
+        let fd = m.network(41, [1, 0x80001, 0, 0, 0, 0]).unwrap();
         let alias = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
         m.vm.write(p, &(-1i32).to_le_bytes()).unwrap();
         assert_eq!(m.files(16, [fd, 0x5421, p + 1, 0, 0, 0]), Err(14));

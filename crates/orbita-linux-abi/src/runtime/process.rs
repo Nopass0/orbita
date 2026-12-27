@@ -2,22 +2,22 @@
 //! active register references. Its sparse page tables belong to the kernel.
 //! Only the invoking thread is inherited by fork. Files and pipe endpoints
 //! are shared by open description, while FD_CLOEXEC is descriptor-local.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{
     Machine, Memory, Registers, Result, events::Events, files::Descriptor, signals::Action,
     tasks::Tasks,
 };
 use crate::store::{self, Bytes, Store};
-use std::{
-    collections::{BTreeMap, VecDeque},
-    mem,
-    rc::Rc,
-};
+use alloc::collections::{BTreeMap, VecDeque};
+use core::mem;
+use alloc::rc::Rc;
 
 pub(super) mod pidfd;
 mod priority;
 pub(super) mod scripts;
 
-const EXEC_SLOT: u32 = orbita_sdk::context::PARKED_SPACES as u32;
+const EXEC_SLOT: u32 = crate::context::PARKED_SPACES as u32;
 const SIGCHLD: u64 = 17;
 const WNOHANG: u64 = 1;
 const MAX_ARGUMENTS: usize = 4096;
@@ -237,7 +237,7 @@ impl Family {
     }
 
     pub(super) fn set_umask(&mut self, mask: u64) -> u64 {
-        std::mem::replace(&mut self.active.umask, mask & 0o777)
+        core::mem::replace(&mut self.active.umask, mask & 0o777)
     }
 
     pub(super) fn id(&mut self) -> Result<u32> {
@@ -426,7 +426,7 @@ impl Machine<'_> {
 
     /// The executing thread must already be saved into its process queue
     /// or have exited. Receives a ready-to-poll queue, never another stack.
-    pub(super) fn switch_process(&mut self, dead: Option<i32>) -> std::result::Result<(), String> {
+    pub(super) fn switch_process(&mut self, dead: Option<i32>) -> core::result::Result<(), String> {
         let mut b = self.family.queue.pop_front().ok_or("process queue empty")?;
         self.vm
             .exchange(&mut b.vm)
@@ -540,7 +540,7 @@ impl Machine<'_> {
                     return Ok(0);
                 }
                 super::files::native::Launch::Image(key, words, vars) => {
-                    (key, std::borrow::Cow::Owned(words), vars)
+                    (key, alloc::borrow::Cow::Owned(words), vars)
                 }
             }
         } else {

@@ -1,13 +1,13 @@
 //! Advisory flock state shared by open descriptions in a private ELF tree.
 //! Closing one fd leaves the lock alive through duplicates, a fork or a
 //! pending SCM_RIGHTS transfer. The last reference releases it automatically.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::Result;
 use crate::store::Store;
-use std::{
-    cell::{Cell, RefCell},
-    collections::BTreeMap,
-    rc::{Rc, Weak},
-};
+use core::cell::{Cell, RefCell};
+use alloc::collections::BTreeMap;
+use alloc::rc::{Rc, Weak};
 
 mod records;
 pub(super) use records::Record;

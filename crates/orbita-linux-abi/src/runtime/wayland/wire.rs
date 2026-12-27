@@ -1,5 +1,7 @@
 //! The private display and clients use the little-endian x86-64 Wayland ABI.
 //! The stream may split a header, a string, or a group of requests.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::Result;
 
 pub(super) struct Request<'a> {
@@ -40,7 +42,7 @@ impl<'a> Request<'a> {
             return Err("invalid Wayland string terminator");
         }
         self.tail = &self.tail[len.next_multiple_of(4)..];
-        std::str::from_utf8(bytes).map_err(|_| "invalid Wayland string")
+        core::str::from_utf8(bytes).map_err(|_| "invalid Wayland string")
     }
 
     pub fn done(&self) -> Result<()> {

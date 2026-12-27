@@ -14,14 +14,14 @@ struct TestCenter {
 }
 
 impl Center for TestCenter {
-    fn post(&mut self, replaces: u32, title: &str, body: &str) -> std::result::Result<u32, i64> {
+    fn post(&mut self, replaces: u32, title: &str, body: &str) -> core::result::Result<u32, i64> {
         if self.deny {
             return Err(-5);
         }
         self.posted.push((replaces, title.into(), body.into()));
         Ok(71)
     }
-    fn close(&mut self, id: u32) -> std::result::Result<(), i64> {
+    fn close(&mut self, id: u32) -> core::result::Result<(), i64> {
         if self.deny {
             return Err(-5);
         }
@@ -273,7 +273,7 @@ fn stream_carries_hello_and_notifications_without_shared_descriptors() {
     assert_eq!(client.pump(GUID, &mut center), Err(()));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "tools"))]
 #[path = "interop.rs"]
 mod interop;
 
@@ -293,7 +293,7 @@ fn portal_call(
     let mut center = TestCenter::default();
     handle(client, &mut center, &out.finish(sig, args));
     assert!(center.posted.is_empty() && center.closed.is_empty());
-    std::mem::take(&mut client.output)
+    core::mem::take(&mut client.output)
 }
 
 #[test]

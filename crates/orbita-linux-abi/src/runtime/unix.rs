@@ -1,15 +1,15 @@
 //! AF_UNIX socket pairs for local IPC in one ELF process family.
 //! The two directions have independent backpressure and shutdown state.
 //! Queues own data, never the guest's raw pointers or the peer endpoint.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{
     Machine, Memory, Result,
     events::{ERR, HUP, IN, OUT, Passed},
 };
-use std::{
-    cell::RefCell,
-    collections::{BTreeSet, VecDeque},
-    rc::{Rc, Weak},
-};
+use core::cell::RefCell;
+use alloc::collections::{BTreeSet, VecDeque};
+use alloc::rc::{Rc, Weak};
 
 /// Capacity in bytes of each independent direction of a local socket pair.
 pub(super) const MAX_QUEUED: usize = 256 * 1024;
@@ -226,7 +226,7 @@ impl Local {
                 result.rights = if peek {
                     packet.rights.clone()
                 } else {
-                    std::mem::take(&mut packet.rights)
+                    core::mem::take(&mut packet.rights)
                 };
             }
             let part = &packet.bytes;
@@ -535,6 +535,7 @@ mod tests {
     use super::*;
     use crate::store::Store;
 
+    #[cfg(feature = "tools")]
     #[test]
     fn batched_udp_queries_update_lengths_and_stop_at_the_first_bad_message() {
         let mut fs = Store::new();

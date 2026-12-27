@@ -1,6 +1,8 @@
 //! Atomic path operations within a single in-memory ELF invocation.
 //! Resolve both parents, validate the entire move, then change the keys.
 //! The payloads stay in their original Rc buffers during a directory rename.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{CWD, Machine, Result, store};
 
 fn reroot(path: &mut String, from: &str, to: &str) {

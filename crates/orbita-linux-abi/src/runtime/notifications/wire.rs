@@ -1,5 +1,7 @@
 //! Bounded D-Bus v1 little-endian wire format for the x86-64 guest.
 //! No forwarding of descriptors, peer-supplied sender names or blobs.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::Result;
 
 pub(super) const MAX_WIRE: usize = 512 << 10;
@@ -124,7 +126,7 @@ impl<'a> Reader<'a> {
         if self.take(1)? != [0] || data.contains(&0) {
             return Err(());
         }
-        std::str::from_utf8(data).map_err(|_| ())
+        core::str::from_utf8(data).map_err(|_| ())
     }
     pub(super) fn signature(&mut self) -> Result<&'a str> {
         let n = usize::from(self.take(1)?[0]);

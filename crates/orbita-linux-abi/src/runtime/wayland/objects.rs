@@ -2,7 +2,7 @@
 //! implemented versions. Only a foreground frame view exposes pointer input.
 use super::Object::*;
 use super::{Client, Object, Pixels, Queue, Request, Result, Text, Word, event, shm};
-use std::rc::Rc;
+use alloc::rc::Rc;
 
 const GLOBALS: &[(&str, u32)] = &[
     ("wl_compositor", 4),

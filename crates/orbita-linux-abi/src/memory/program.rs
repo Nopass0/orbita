@@ -1,9 +1,11 @@
 //! Private pages of the active ELF image. A read-only page can only be
 //! borrowed from a stopped sibling running the same unchanged file object.
 //! The loader detaches it before making it writable or inaccessible.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{EINVAL, ENOMEM, MAP_BASE, MAP_CHUNK, Memory, PAGE, Result, extent};
 use crate::store::Bytes;
-use std::rc::{Rc, Weak};
+use alloc::rc::{Rc, Weak};
 
 #[derive(Clone)]
 pub(super) struct Program {
@@ -87,11 +89,11 @@ impl Memory {
         } else {
             // Imported pages were already checked when the source was
             // loaded. Probe only a fresh, uniquely owned, read-only page.
-            #[cfg(target_os = "orbita")]
+            #[cfg(any(target_os = "orbita", target_os = "uefi"))]
             if !self.areas[self.first(start)].immutable
                 // SAFETY: the just-loaded executable has not started and
                 // the loader holds no references to its sparse mappings.
-                && !unsafe { orbita_sdk::context::private_copy(start, PAGE) }
+                && !unsafe { crate::context::private_copy(start, PAGE) }
             {
                 return;
             }
@@ -140,20 +142,20 @@ impl Memory {
     }
 
     pub(super) fn private_program(&mut self, start: u64, end: u64) -> Result<()> {
-        #[cfg(target_os = "orbita")]
+        #[cfg(any(target_os = "orbita", target_os = "uefi"))]
         {
             let mut at = start;
             while at < end {
                 let size = (end - at).min(MAP_CHUNK);
                 // SAFETY: every leaf is still read-only. The guest is
                 // stopped and no references into the image are live.
-                if !unsafe { orbita_sdk::context::private_copy(at, size) } {
+                if !unsafe { crate::context::private_copy(at, size) } {
                     return Err(ENOMEM);
                 }
                 at += size;
             }
         }
-        #[cfg(not(target_os = "orbita"))]
+        #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
         {
             let mut plan = Vec::new();
             for (&at, page) in self.pages.range(start..end) {
@@ -166,7 +168,7 @@ impl Memory {
                         return Err(ENOMEM);
                     }
                     plan.try_reserve(1).map_err(|_| ENOMEM)?;
-                    plan.push((at, Rc::new(std::cell::RefCell::new(page.borrow().clone()))));
+                    plan.push((at, Rc::new(core::cell::RefCell::new(page.borrow().clone()))));
                 }
             }
             for (at, fresh) in plan {
@@ -195,7 +197,7 @@ mod tests {
         let mut vm = Memory::default();
         let (image, n) = Image::parse(file)
             .unwrap()
-            .load_program(file, &mut vm, std::iter::empty())
+            .load_program(file, &mut vm, core::iter::empty())
             .unwrap();
         assert_eq!(n, 0);
         (vm, image.base)
@@ -246,7 +248,7 @@ mod tests {
         let parked = active.fork(1).unwrap();
         assert!(Rc::ptr_eq(&active.pages[&base], &parked.pages[&base]));
         assert_eq!(
-            active.share_with(base, PAGE, 7, 0, true, std::iter::empty()),
+            active.share_with(base, PAGE, 7, 0, true, core::iter::empty()),
             Err(EINVAL)
         );
         active.protect(base + PAGE, PAGE, 0).unwrap();

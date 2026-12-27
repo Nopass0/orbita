@@ -1,8 +1,11 @@
 //! Process descriptors refer only to this loader's process family. The event
 //! is shared by aliases, but the right to wait always belongs to the parent.
+#[cfg(all(test, not(feature = "tools")))]
+use crate::prelude::*;
 use super::{Machine, Report, Result, Target, WNOHANG, Wait};
 use crate::runtime::events::{HUP, IN};
-use std::{cell::Cell, rc::Rc};
+use core::cell::Cell;
+use alloc::rc::Rc;
 
 const NONBLOCK: u64 = 0x800;
 const WEXITED: u64 = 4;

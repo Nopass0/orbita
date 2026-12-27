@@ -1,10 +1,15 @@
 //! Output-only Linux OSS subset for Servo's GStreamer osssink. Only the
 //! active browser workspace has a PCM queue. The virtual node is never
 //! inserted into the ELF file overlay, even on a failed O_CREAT.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Descriptor, Machine, Rc, RefCell, Result};
 use crate::memory::Memory;
+#[cfg(feature = "tools")]
 use orbita_sdk::view::media;
-use std::sync::atomic::{AtomicUsize, Ordering};
+#[cfg(not(feature = "tools"))]
+use crate::kernel::media;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 pub(super) const PATH: &str = "/dev/dsp";
 const PLUGIN: &str = "/usr/lib/orbita/gstreamer-1.0/libgstossaudio.so";
@@ -14,7 +19,7 @@ const S16_LE: i32 = 0x10;
 static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
 
 fn pending() -> Result<usize> {
-    if cfg!(target_os = "orbita") {
+    if cfg!(any(target_os = "orbita", target_os = "uefi")) {
         media::browser_audio_pending()
             .filter(|n| *n <= QUEUE_FRAMES)
             .ok_or(13)
@@ -85,7 +90,7 @@ impl Output {
     }
 
     fn clear(&mut self) {
-        if self.started && cfg!(target_os = "orbita") {
+        if self.started && cfg!(any(target_os = "orbita", target_os = "uefi")) {
             media::audio_clear();
         }
         self.started = false;

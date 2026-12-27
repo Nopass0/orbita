@@ -1,8 +1,10 @@
 //! A visible top-level is configured before it can attach a pixel buffer.
 //! Only surfaces with an acknowledged xdg-shell role publish frames.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Buffer, Client, Object, Pixels, Queue, Request, Result, Word, event};
-use orbita_sdk::view::WindowAction;
-use std::rc::Rc;
+use orbita_abi::window::WindowAction;
+use alloc::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct Surface {
@@ -75,7 +77,7 @@ impl Client {
                 // before a request can publish a frame or release a buffer.
                 r.done()?;
                 s.placement.apply()?;
-                if std::mem::take(&mut s.detach) {
+                if core::mem::take(&mut s.detach) {
                     if let Some(old) = s.owner.take() {
                         self.unfocus(r.id, &old)?;
                     }

@@ -1,0 +1,301 @@
+//! Run a Linux desktop process in short slices on its own user root.
+//! All state remains in the scheduler. A frame crosses into Orbita UI as
+//! checked RGB bytes, never as a reference into a live guest mapping.
+use super::{
+    Frame, Machine,
+    geometry::{Constraints, Size, Visibility},
+    pointer::Input,
+    preview::PreviewClose,
+};
+use crate::{
+    context::Registers,
+    prelude::*,
+    runtime::{Root, environment, notifications},
+    store::Store,
+    time::{Duration, Instant},
+};
+use alloc::rc::Rc;
+use orbita_abi::window::{Command, FrameInput, WindowAction};
+
+/// Result of a bounded scheduling slice. All dimensions use source pixels.
+#[derive(Default)]
+pub struct Step {
+    /// Latest committed pixels. The surface identity stays in the process.
+    pub frame: Option<Frame>,
+    /// Updated window constraints if the active surface changed them.
+    pub commands: Vec<Command>,
+    /// One authenticated request from the currently displayed surface.
+    pub action: Option<WindowAction>,
+    /// Exit status, including a normal dismissal of the preview.
+    pub exit: Option<i32>,
+    /// Number of pointer releases delivered during this slice.
+    pub releases: usize,
+    /// All threads are waiting for an event or deadline.
+    pub parked: bool,
+}
+
+/// Cumulative counts for diagnostics. No user text or input is retained.
+#[derive(Clone, Copy, Default)]
+pub struct Statistics {
+    /// SYSCALL stops serviced in the kernel.
+    pub syscalls: u64,
+    /// Timer stops.
+    pub timers: u64,
+    /// Calls that returned ENOSYS.
+    pub unsupported: u64,
+    /// Notifications accepted by the owning job.
+    pub notifications: u32,
+    /// Connections to the private display.
+    pub clients: u64,
+    /// Rejected Wayland messages.
+    pub protocol_errors: u64,
+    /// Latest protocol diagnostic, drawn from static reason strings.
+    pub last_error: Option<&'static str>,
+}
+
+/// A private offline Wayland application. The owning kernel job serializes
+/// entry, input and destruction with its page tables bound on the same CPU.
+pub struct Desktop<'a> {
+    machine: Machine<'a>,
+    regs: Registers,
+    shown: Option<Rc<(u32, u32)>>,
+    visibility: Visibility,
+    closing: Option<Instant>,
+    preview: Option<PreviewClose>,
+    resizing: Option<Size>,
+    applied: Option<Constraints>,
+    done: Option<i32>,
+}
+
+impl Desktop<'static> {
+    /// Prepare a command in the supplied private tree. `preview` reserves
+    /// close-button handling for the read-only Telegram bundle.
+    pub fn open(mut root: Store, args: &[String], preview: bool) -> Result<Self, String> {
+        let env = environment(&mut root);
+        let machine = Machine::with_root(Root::Owned(Box::new(root)), false);
+        Self::prepare(machine, args, preview, env)
+    }
+}
+
+impl<'a> Desktop<'a> {
+    /// Borrow an existing private tree for the duration of a command.
+    /// No guest mapping survives the end of the session.
+    pub fn attach(root: &'a mut Store, args: &[String]) -> Result<Self, String> {
+        let env = environment(root);
+        Self::prepare(Machine::new(root, false), args, false, env)
+    }
+
+    fn prepare(
+        mut machine: Machine<'a>,
+        args: &[String],
+        preview: bool,
+        mut env: Vec<String>,
+    ) -> Result<Self, String> {
+        env.push("QT_WAYLAND_DISABLE_WINDOWDECORATION=1".into());
+        machine.start_display(&mut env)?;
+        let display = machine.display.as_mut().ok_or("missing private display")?;
+        display.interactive = true;
+        display.client_frame = true;
+        display.frame.metrics = Some(Box::default());
+        machine.metrics = Some(Box::default());
+        machine.notices =
+            notifications::Bus::start(&mut machine.domain, &machine.fs, &mut env).map(Box::new);
+        if let Some(bus) = &mut machine.notices {
+            bus.client_frame = true;
+        }
+        let regs = machine.load(args, &env)?;
+        let done = machine.exit;
+        Ok(Self {
+            machine,
+            regs,
+            shown: None,
+            visibility: Visibility::default(),
+            closing: None,
+            preview: preview.then(PreviewClose::default),
+            resizing: None,
+            applied: None,
+            done,
+        })
+    }
+
+    fn input(&mut self, event: FrameInput) -> Result<bool, &'static str> {
+        if self.closing.is_some() {
+            return Ok(false);
+        }
+        let display = self.machine.display.as_mut().ok_or("display closed")?;
+        let (x, y, kind) = match event {
+            FrameInput::Idle => return Ok(false),
+            FrameInput::Closed => {
+                if let Some(owner) = &self.shown
+                    && display.close(owner)?
+                {
+                    self.closing = Some(Instant::now() + Duration::from_millis(900));
+                } else {
+                    self.done = Some(0);
+                }
+                return Ok(false);
+            }
+            FrameInput::Resize {
+                width,
+                height,
+                maximized,
+            } => {
+                if let Some(preview) = &mut self.preview {
+                    preview.cancel();
+                }
+                self.resizing = Some(Size {
+                    width,
+                    height,
+                    maximized,
+                });
+                return Ok(false);
+            }
+            FrameInput::Press { x, y } => (x, y, Input::Press),
+            FrameInput::Release { x, y } => (x, y, Input::Release),
+            FrameInput::Move { x, y } => (x, y, Input::Move),
+        };
+        let Some(owner) = &self.shown else {
+            return Ok(false);
+        };
+        let delivered = display.pointer(owner, x, y, kind)?;
+        if let Some(preview) = &mut self.preview {
+            if !delivered {
+                preview.cancel();
+            } else if preview.released(owner, x, y, kind) && display.close(owner)? {
+                self.closing = Some(Instant::now() + Duration::from_millis(900));
+            }
+        }
+        Ok(delivered && kind == Input::Release)
+    }
+
+    /// Deliver a completed click from a device without separate press and
+    /// release events. Reject clicks without a current, live surface.
+    pub fn click(&mut self, x: u16, y: u16) -> Result<bool, &'static str> {
+        if self.done.is_some() || self.closing.is_some() {
+            return Ok(false);
+        }
+        let Some(target) = &self.shown else {
+            return Ok(false);
+        };
+        self.machine
+            .display
+            .as_mut()
+            .ok_or("display closed")?
+            .click(target, x, y)
+    }
+
+    /// Deliver pending events, then run for at most 16 ms before returning
+    /// control to the desktop. Blocked threads return early without sleeping.
+    pub fn advance(&mut self, input: &[FrameInput], millis: u32) -> Result<Step, String> {
+        let mut result = Step::default();
+        for event in input {
+            if self.done.is_some() {
+                break;
+            }
+            result.releases += usize::from(self.input(*event)?);
+        }
+        if self.closing.is_some_and(|end| Instant::now() >= end) {
+            self.done = Some(0);
+        }
+        if self.done.is_some() || millis == 0 {
+            result.exit = self.done;
+            return Ok(result);
+        }
+        self.machine.service_display();
+        self.machine.slice_deadline =
+            Some(Instant::now() + Duration::from_millis(u64::from(millis.min(16))));
+        self.done = self.machine.resume(&mut self.regs)?;
+        result.parked = self.machine.scheduler_parked;
+        let display = self.machine.display.as_mut().ok_or("display closed")?;
+        if let Some(mut frame) = display.frame.take() {
+            self.shown = frame.owner.take();
+            result.frame = Some(frame);
+        }
+        if let Some(owner) = &self.shown {
+            if let Some(update) = display.update(owner, self.resizing)? {
+                self.visibility = Visibility::Mapped;
+                self.resizing = None;
+                if self.applied != Some(update.constraints) {
+                    let Constraints {
+                        limits: [w, h, a, b],
+                        caption: [bar, l, r],
+                    } = update.constraints;
+                    result.commands.push(Command::Limits(w, h, a, b));
+                    result.commands.push(Command::Titlebar(bar, l, r));
+                    self.applied = Some(update.constraints);
+                }
+                result.action = update.command;
+            } else if self.visibility.last_window_closed(display, Instant::now()) {
+                self.done = Some(0);
+            }
+        }
+        result.exit = self.done;
+        Ok(result)
+    }
+
+    /// Reuse a returned RGB allocation after the compositor has copied it.
+    pub fn recycle(&mut self, rgb: Vec<u8>) {
+        if let Some(display) = &mut self.machine.display {
+            display.frame.recycle(rgb);
+        }
+    }
+
+    /// Snapshot of call and protocol totals for the kernel test log.
+    pub fn statistics(&self) -> Statistics {
+        let mut result = Statistics {
+            notifications: self
+                .machine
+                .notices
+                .as_ref()
+                .map_or(0, |bus| bus.accepted()),
+            ..Statistics::default()
+        };
+        if let Some(m) = &self.machine.metrics {
+            result.syscalls = m.calls;
+            result.timers = m.timers;
+            result.unsupported = m.unsupported;
+        }
+        if let Some(m) = self
+            .machine
+            .display
+            .as_ref()
+            .and_then(|d| d.frame.metrics.as_ref())
+        {
+            result.clients = m.connected;
+            result.protocol_errors = m.errors;
+            result.last_error = m.last;
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn no_raw_process_entry_or_network_on_an_invalid_bundle() {
+        let fs = Store::new();
+        assert!(Desktop::open(fs, &["/missing".into()], false).is_err());
+        let mut fs = Store::new();
+        fs.insert("/run/user/1000/wayland-0", Vec::new());
+        assert_eq!(
+            Desktop::open(fs, &["/bin/true".into()], false)
+                .err()
+                .as_deref(),
+            Some("Wayland socket in use")
+        );
+    }
+
+    #[test]
+    fn an_exited_native_command_cannot_resume_again_from_a_ui_event() {
+        let mut desktop = Desktop::open(Store::new(), &["/bin/true".into()], true).unwrap();
+        let event = FrameInput::Release { x: 1, y: 1 };
+        for time in [0, 10, u32::MAX] {
+            let step = desktop.advance(&[event], time).unwrap();
+            assert!(step.frame.is_none());
+            assert_eq!(step.exit, Some(0));
+            assert_eq!(step.releases, 0);
+        }
+        assert_eq!(desktop.statistics().syscalls, 0);
+    }
+}

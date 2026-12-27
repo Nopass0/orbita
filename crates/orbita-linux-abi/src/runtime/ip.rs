@@ -1,28 +1,37 @@
 //! Connection policy for the lifetime of a single ELF machine.
 //! Children and execve use the same machine and cannot widen this policy.
 //! This restricts the ELF socket adapter, not arbitrary native machine code.
-use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use core::net::SocketAddr;
+#[cfg(feature = "tools")]
+use core::net::{Ipv4Addr, SocketAddrV4};
 
+#[cfg(feature = "tools")]
 const FIXTURE_ORIGIN: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(10, 0, 2, 2), 18166));
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Policy {
+    #[cfg(feature = "tools")]
     Online,
     Offline,
+    #[cfg(feature = "tools")]
     ChromiumFixture,
 }
 
 impl Policy {
     pub(super) fn socket(self, domain: u64, kind: u64, protocol: u64) -> bool {
+        #[cfg(not(feature = "tools"))]
+        let _ = (kind, protocol);
         if domain == 1 {
             // Private AF_UNIX sockets and descriptor passing are scoped to
             // this machine. Their names never leave the guest.
             return true;
         }
         match self {
+            #[cfg(feature = "tools")]
             Self::Online => true,
             Self::Offline => false,
+            #[cfg(feature = "tools")]
             Self::ChromiumFixture => {
                 domain == 2 && kind & !0x80800 == 1 && matches!(protocol, 0 | 6)
             }
@@ -30,15 +39,19 @@ impl Policy {
     }
 
     pub(super) fn destination(self, address: SocketAddr) -> bool {
+        #[cfg(not(feature = "tools"))]
+        let _ = address;
         match self {
+            #[cfg(feature = "tools")]
             Self::Online => true,
             Self::Offline => false,
+            #[cfg(feature = "tools")]
             Self::ChromiumFixture => address == FIXTURE_ORIGIN,
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "tools"))]
 mod tests {
     use super::*;
     use crate::{runtime::Machine, store::Store};

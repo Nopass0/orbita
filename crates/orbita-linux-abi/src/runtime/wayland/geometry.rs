@@ -1,8 +1,8 @@
 //! xdg_toplevel and FrameView share one logical pixel grid at scale 1.
 //! Requests can only affect the surface whose pixels the shell just displayed.
 use super::{Client, Display, Object, Result, Word, event};
-use orbita_sdk::view::WindowAction;
-use std::rc::Rc;
+use orbita_abi::window::WindowAction;
+use alloc::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Size {
@@ -143,14 +143,14 @@ pub(super) enum Visibility {
     #[default]
     Initial,
     Mapped,
-    Withdrawn(std::time::Instant),
+    Withdrawn(crate::time::Instant),
 }
 
 impl Visibility {
     pub(super) fn last_window_closed(
         &mut self,
         display: &Display,
-        now: std::time::Instant,
+        now: crate::time::Instant,
     ) -> bool {
         if matches!(self, Self::Initial) {
             return false;
@@ -165,7 +165,7 @@ impl Visibility {
             return false;
         }
         if let Self::Withdrawn(at) = self {
-            now.saturating_duration_since(*at) >= std::time::Duration::from_secs(2)
+            now.saturating_duration_since(*at) >= crate::time::Duration::from_secs(2)
         } else {
             *self = Self::Withdrawn(now);
             false

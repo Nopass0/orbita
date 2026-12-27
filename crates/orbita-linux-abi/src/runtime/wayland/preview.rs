@@ -3,7 +3,7 @@
 //! consumes the request to keep a tray process alive. Other clients, including
 //! installed Telegram, retain their own lifecycle and unmodified input.
 use super::pointer::Input;
-use std::rc::Rc;
+use alloc::rc::Rc;
 
 #[derive(Default)]
 pub(super) struct PreviewClose {

@@ -453,7 +453,7 @@ fn presentation_reuses_capacity_and_preserves_a_pending_frame_on_read_failure() 
 #[test]
 #[ignore = "manual comparison of immediate versus deferred conversion"]
 fn conversion_cost_per_presentation() {
-    use std::hint::black_box;
+    use core::hint::black_box;
     let mut fs = Store::new();
     let (mut m, _, p) = connected(&mut fs);
     const W: u32 = 978;
@@ -503,7 +503,7 @@ fn conversion_cost_per_presentation() {
         for batch in &mut batches {
             batch.sort_unstable();
         }
-        eprintln!(
+        std::eprintln!(
             "978x618 commits={depth} trials=20 immediate_median_ns={} deferred_median_ns={}",
             batches[0][10], batches[1][10]
         );

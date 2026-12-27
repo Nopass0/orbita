@@ -1,9 +1,11 @@
 //! Sparse guest mappings. Reservations have no physical cost. Commit at
 //! most 2 MiB at a time and roll back an incomplete multi-chunk allocation.
 //! Host tests use ordinary owned bytes, never a host virtual-memory syscall.
-#[cfg(target_os = "orbita")]
-use orbita_sdk::context;
-use orbita_sdk::context::{
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
+#[cfg(any(target_os = "orbita", target_os = "uefi"))]
+use crate::context;
+use crate::context::{
     COMMIT, FIXED_BASE, FIXED_END, HIGH, MAP_BASE, MAP_CHUNK, PROTECT, RELEASE,
 };
 
@@ -18,7 +20,7 @@ pub fn up(v: u64) -> Option<u64> {
     v.checked_add(PAGE - 1).map(down)
 }
 /// A Linux ABI result carrying a positive errno on failure.
-pub type Result<T> = std::result::Result<T, i32>;
+pub type Result<T> = core::result::Result<T, i32>;
 const EINVAL: i32 = 22;
 const EFAULT: i32 = 14;
 const ENOMEM: i32 = 12;
@@ -26,8 +28,8 @@ const ENOMEM: i32 = 12;
 mod program;
 mod shared;
 
-#[cfg(not(target_os = "orbita"))]
-type HostPage = std::rc::Rc<std::cell::RefCell<Box<[u8; 4096]>>>;
+#[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
+type HostPage = alloc::rc::Rc<core::cell::RefCell<Box<[u8; 4096]>>>;
 
 #[derive(Clone, Copy, Debug)]
 struct Area {
@@ -64,8 +66,8 @@ pub struct Memory {
     // Every byte from MAP_BASE + PAGE up to this hint is occupied.
     // Keep the first hole even when a large or aligned request skips it.
     prefix_end: u64,
-    #[cfg(not(target_os = "orbita"))]
-    pages: std::collections::BTreeMap<u64, HostPage>,
+    #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
+    pages: alloc::collections::BTreeMap<u64, HostPage>,
     #[cfg(test)]
     budget: Option<usize>,
 }
@@ -86,7 +88,7 @@ impl Memory {
 
     /// Create an empty parked address space for a validated nonzero slot.
     pub fn empty_slot(slot: u32) -> Result<Self> {
-        if !(1..=orbita_sdk::context::PARKED_SPACES as u32).contains(&slot) {
+        if !(1..=crate::context::PARKED_SPACES as u32).contains(&slot) {
             return Err(EINVAL);
         }
         let mut space = Self::default();
@@ -102,7 +104,7 @@ impl Memory {
         child.areas = self.areas.clone();
         child.program = self.program.clone();
         child.prefix_end = self.prefix_end;
-        #[cfg(target_os = "orbita")]
+        #[cfg(any(target_os = "orbita", target_os = "uefi"))]
         for area in self.areas.iter().filter(|a| a.backed) {
             let mut at = area.lo;
             while at < area.hi {
@@ -120,14 +122,14 @@ impl Memory {
                 at += len;
             }
         }
-        #[cfg(not(target_os = "orbita"))]
+        #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
         {
             for (&at, bytes) in &self.pages {
                 let area = self.areas[self.first(at)];
                 let page = if area.shared.is_some() || area.immutable {
                     bytes.clone()
                 } else {
-                    std::rc::Rc::new(std::cell::RefCell::new(bytes.borrow().clone()))
+                    alloc::rc::Rc::new(core::cell::RefCell::new(bytes.borrow().clone()))
                 };
                 child.pages.insert(at, page);
             }
@@ -141,13 +143,13 @@ impl Memory {
         if self.parked != 0 || slot == 0 {
             return Err(95);
         }
-        #[cfg(target_os = "orbita")]
+        #[cfg(any(target_os = "orbita", target_os = "uefi"))]
         // SAFETY: sparse addresses are integers outside copy_in/out. Both
         // guests have stopped, and all Rust allocations are in the ABI heap.
         if !unsafe { context::exchange(slot) } {
             return Err(ENOMEM);
         }
-        std::mem::swap(self, other);
+        core::mem::swap(self, other);
         self.parked = 0;
         other.parked = slot;
         Ok(())
@@ -214,10 +216,10 @@ impl Memory {
         let mut cursor = lo;
         while cursor < hi {
             let n = (hi - cursor).min(MAP_CHUNK);
-            #[cfg(target_os = "orbita")]
+            #[cfg(any(target_os = "orbita", target_os = "uefi"))]
             // SAFETY: bounded, page-aligned, checked against our own VMAs.
             let ok = unsafe { context::pages(op, cursor, n, prot) };
-            #[cfg(not(target_os = "orbita"))]
+            #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
             let ok = self.simulate(op, cursor, n, prot);
             if !ok {
                 if op == COMMIT && cursor != lo {
@@ -229,7 +231,7 @@ impl Memory {
         }
         Ok(())
     }
-    #[cfg(not(target_os = "orbita"))]
+    #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
     fn simulate(&mut self, op: u64, start: u64, n: u64, _prot: u32) -> bool {
         #[cfg(test)]
         if op == COMMIT
@@ -242,7 +244,7 @@ impl Memory {
         for at in (start..start + n).step_by(4096) {
             match op {
                 COMMIT => {
-                    let page = std::rc::Rc::new(std::cell::RefCell::new(Box::new([0; 4096])));
+                    let page = alloc::rc::Rc::new(core::cell::RefCell::new(Box::new([0; 4096])));
                     assert!(self.pages.insert(at, page).is_none());
                 }
                 RELEASE => {
@@ -391,13 +393,15 @@ impl Memory {
                 self.areas[i].backed = false;
                 continue;
             }
+            #[cfg(target_os = "uefi")]
+            if !context::clear(a.lo, (a.hi - a.lo) as usize) { return Err(EFAULT); }
             #[cfg(target_os = "orbita")]
             // SAFETY: the range is a committed, writable, private guest
             // mapping. All of its guest threads are stopped during this call.
             unsafe {
                 core::ptr::write_bytes(a.lo as *mut u8, 0, (a.hi - a.lo) as usize);
             }
-            #[cfg(not(target_os = "orbita"))]
+            #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
             for (_, bytes) in self.pages.range_mut(a.lo..a.hi) {
                 bytes.borrow_mut().fill(0);
             }
@@ -496,13 +500,15 @@ impl Memory {
             return Ok(());
         }
         self.readable(at, out.len())?;
+        #[cfg(target_os = "uefi")]
+        if !context::read(at, out) { return Err(EFAULT); }
         #[cfg(target_os = "orbita")]
         // SAFETY: all pages are committed and readable and disjoint from
         // Rust allocations. The guest is stopped while servicing this call.
         unsafe {
             core::ptr::copy_nonoverlapping(at as *const u8, out.as_mut_ptr(), out.len())
         };
-        #[cfg(not(target_os = "orbita"))]
+        #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
         {
             let mut n = 0;
             while n < out.len() {
@@ -530,12 +536,14 @@ impl Memory {
             return Ok(());
         }
         self.writable(at, bytes.len())?;
+        #[cfg(target_os = "uefi")]
+        if !context::write(at, bytes) { return Err(EFAULT); }
         #[cfg(target_os = "orbita")]
         // SAFETY: destination lies in committed writable guest pages only.
         unsafe {
             core::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len())
         };
-        #[cfg(not(target_os = "orbita"))]
+        #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
         {
             let mut n = 0;
             while n < bytes.len() {
@@ -592,7 +600,7 @@ impl Memory {
 impl Drop for Memory {
     fn drop(&mut self) {
         if self.parked != 0 {
-            #[cfg(target_os = "orbita")]
+            #[cfg(any(target_os = "orbita", target_os = "uefi"))]
             let _ = context::discard(self.parked);
             return;
         }

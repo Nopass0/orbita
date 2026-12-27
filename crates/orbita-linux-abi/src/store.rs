@@ -1,11 +1,16 @@
 //! Guest filesystem overlay. Archives are read only into the process's
 //! memory. No archive entry is ever unpacked into the Orbita system tree.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use crate::memory::Result;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    io::Read,
-    rc::Rc,
-};
+use alloc::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "tools")]
+use std::io::Read;
+use alloc::rc::Rc;
+
+mod input;
+pub use input::Source;
+use input::Limited;
 
 const MAX_EXPANDED: u64 = 768 << 20;
 const MAX_ENTRIES: usize = 65536;
@@ -115,7 +120,7 @@ impl Store {
                 .match_indices('/')
                 .map(|p| p.0)
                 .skip(1)
-                .chain(std::iter::once(key.len()))
+                .chain(core::iter::once(key.len()))
             {
                 let prefix = &key[..end];
                 if let Some(link) = self.links.get(prefix) {
@@ -173,17 +178,19 @@ impl Store {
             .cloned()
             .ok_or(if self.dirs.contains(&key) { 21 } else { 2 })
     }
+    #[cfg(feature = "tools")]
     /// Import a bounded gzip stream containing a tar filesystem.
-    pub fn archive(&mut self, input: impl Read) -> std::result::Result<(), String> {
+    pub fn archive(&mut self, input: impl Read) -> core::result::Result<(), String> {
         let decoder = flate2::read::MultiGzDecoder::new(input);
         self.tar(decoder)
     }
 
     /// Read a tar filesystem without extracting entries into the host.
-    pub fn tar(&mut self, input: impl Read) -> std::result::Result<(), String> {
+    pub fn tar(&mut self, input: impl Source) -> core::result::Result<(), String> {
         self.tar_tree(input, None)
     }
 
+    #[cfg(feature = "tools")]
     /// The caller verifies the exact pinned archive before selecting this
     /// path. Accept the big upstream test corpora on the wire, never in RAM.
     pub fn sources(
@@ -191,24 +198,24 @@ impl Store {
         input: impl Read,
         root: &str,
         omit: &str,
-    ) -> std::result::Result<(), String> {
+    ) -> core::result::Result<(), String> {
         self.tar_tree(flate2::read::MultiGzDecoder::new(input), Some((root, omit)))
     }
 
     fn tar_tree(
         &mut self,
-        input: impl Read,
+        input: impl Source,
         source: Option<(&str, &str)>,
-    ) -> std::result::Result<(), String> {
-        fn field(bytes: &[u8]) -> std::result::Result<&str, String> {
-            std::str::from_utf8(bytes.split(|&c| c == 0).next().unwrap())
+    ) -> core::result::Result<(), String> {
+        fn field(bytes: &[u8]) -> core::result::Result<&str, String> {
+            core::str::from_utf8(bytes.split(|&c| c == 0).next().unwrap())
                 .map_err(|_| "archive name is not UTF-8".into())
         }
-        fn number(bytes: &[u8]) -> std::result::Result<u64, String> {
+        fn number(bytes: &[u8]) -> core::result::Result<u64, String> {
             u64::from_str_radix(field(bytes)?.trim(), 8)
                 .map_err(|_| "invalid tar size or checksum".into())
         }
-        fn read(r: &mut impl Read, out: &mut [u8]) -> std::result::Result<(), String> {
+        fn read(r: &mut Limited<impl Source>, out: &mut [u8]) -> core::result::Result<(), String> {
             r.read_exact(out).map_err(|e| format!("short archive: {e}"))
         }
         let (limit, count) = if source.is_some() {
@@ -216,7 +223,7 @@ impl Store {
         } else {
             (MAX_EXPANDED, MAX_ENTRIES)
         };
-        let mut input = input.take(limit + 1);
+        let mut input = Limited::new(input, limit + 1);
         let mut entries = 0;
         let mut retained = 0;
         let mut resident = 0_u64;
@@ -225,7 +232,7 @@ impl Store {
         let mut long_name = None;
         let mut long_link = None;
         loop {
-            if input.read(&mut hdr[..1]).map_err(|e| e.to_string())? == 0 {
+            if input.read(&mut hdr[..1])? == 0 {
                 break;
             }
             read(&mut input, &mut hdr[1..])?;
@@ -251,7 +258,7 @@ impl Store {
                 return Err("bad tar checksum".into());
             }
             let size = number(&hdr[124..136])?;
-            if size > input.limit() || size > 512 << 20 {
+            if size > input.remaining || size > 512 << 20 {
                 return Err("oversized tar entry".into());
             }
             let kind = hdr[156];
@@ -355,7 +362,7 @@ impl Store {
         if source.is_some() && retained == 0 {
             return Err("missing source tree".into());
         }
-        if input.limit() == 0 || entries == 0 || long_name.is_some() || long_link.is_some() {
+        if input.remaining == 0 || entries == 0 || long_name.is_some() || long_link.is_some() {
             return Err("incomplete or oversized archive".into());
         }
         Ok(())

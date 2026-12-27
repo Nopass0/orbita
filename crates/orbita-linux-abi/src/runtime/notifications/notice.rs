@@ -2,7 +2,11 @@
 //! notification protocol. The guest never chooses Orbita's source identity,
 //! icon, urgency or actions. Binary image hints are bounded and skipped.
 use super::{Error, Result, wire::Reader};
-use std::collections::VecDeque;
+use alloc::collections::VecDeque;
+#[cfg(feature = "tools")]
+use orbita_sdk::notification;
+#[cfg(not(feature = "tools"))]
+use crate::kernel::notification;
 
 pub(super) const NAME: &str = "org.freedesktop.Notifications";
 pub(super) const PATH: &str = "/org/freedesktop/Notifications";
@@ -24,8 +28,8 @@ pub(super) const INTROSPECT: &str = r#"<node>
 </interface></node>"#;
 
 pub(super) trait Center {
-    fn post(&mut self, replaces: u32, title: &str, body: &str) -> std::result::Result<u32, i64>;
-    fn close(&mut self, id: u32) -> std::result::Result<(), i64>;
+    fn post(&mut self, replaces: u32, title: &str, body: &str) -> core::result::Result<u32, i64>;
+    fn close(&mut self, id: u32) -> core::result::Result<(), i64>;
 }
 
 #[derive(Default)]
@@ -33,13 +37,13 @@ pub(super) struct Orbita {
     pub(super) accepted: u32,
 }
 impl Center for Orbita {
-    fn post(&mut self, replaces: u32, title: &str, body: &str) -> std::result::Result<u32, i64> {
-        let id = orbita_sdk::notification::post(replaces, title, body)?;
+    fn post(&mut self, replaces: u32, title: &str, body: &str) -> core::result::Result<u32, i64> {
+        let id = notification::post(replaces, title, body)?;
         self.accepted = self.accepted.saturating_add(1);
         Ok(id)
     }
-    fn close(&mut self, id: u32) -> std::result::Result<(), i64> {
-        orbita_sdk::notification::close(id)
+    fn close(&mut self, id: u32) -> core::result::Result<(), i64> {
+        notification::close(id)
     }
 }
 
@@ -136,7 +140,7 @@ impl Notices {
         &mut self,
         body: &[u8],
         center: &mut impl Center,
-    ) -> std::result::Result<u32, Error> {
+    ) -> core::result::Result<u32, Error> {
         let msg = parse(body).map_err(|_| Error::Invalid)?;
         if msg.replaces != 0 && !self.0.contains(&msg.replaces) {
             return Err(Error::Denied);
@@ -159,7 +163,7 @@ impl Notices {
         &mut self,
         id: u32,
         center: &mut impl Center,
-    ) -> std::result::Result<(), Error> {
+    ) -> core::result::Result<(), Error> {
         if id == 0 || !self.0.contains(&id) {
             return Err(Error::Denied);
         }

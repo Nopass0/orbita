@@ -1,6 +1,8 @@
 //! POSIX byte-range locks in the ELF family. They are owned by a process,
 //! independent of BSD flock. A successful replacement splits only ranges
 //! held by that process. The exclusive upper bound can represent EOF.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Lease, Result};
 const EOF: u64 = 1 << 63;
 const LIMIT: usize = 1024;

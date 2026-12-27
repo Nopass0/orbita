@@ -1,5 +1,7 @@
 //! Linux close_range(2) operates only on this guest's descriptor table.
 //! Iterate the open entries even when glibc supplies UINT_MAX as the end.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Machine, Result};
 
 const UNSHARE: u32 = 2;

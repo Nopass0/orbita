@@ -1,7 +1,9 @@
 //! Write shared file spans to the ELF process tree's private overlay.
 //! No path here is interpreted as an Orbita or host filesystem path.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Machine, PAGE, Result};
-use std::rc::Rc;
+use alloc::rc::Rc;
 
 impl Machine<'_> {
     pub(super) fn msync(&mut self, at: u64, len: u64, flags: u64) -> Result<u64> {

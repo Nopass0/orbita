@@ -1,35 +1,38 @@
 //! Linux x86-64 execution. Local calls may return directly from the kernel.
 //! Remaining user stops carry registers for the process-specific operations.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use crate::{
     image::Image,
     memory::{Memory, PAGE, Result, up},
     stack,
     store::Store,
 };
-use orbita_sdk::context::{self, Registers, Stop};
-use std::{
-    collections::BTreeMap,
-    time::{Instant, SystemTime, UNIX_EPOCH},
-};
+use crate::context::{self, Registers, Stop};
+use alloc::collections::BTreeMap;
+use crate::time::{Instant, SystemTime, UNIX_EPOCH};
 mod domain;
+#[cfg(feature = "tools")]
 pub mod driver;
 mod events;
 mod files;
 mod ip;
 mod locks;
+#[cfg(feature = "tools")]
 pub mod notification_demo;
 mod notifications;
 mod metrics;
-#[cfg(any(test, target_os = "orbita"))]
+#[cfg(all(feature = "tools", any(test, target_os = "orbita")))]
 mod outbound;
 mod process;
+#[cfg(feature = "tools")]
 mod resolver;
 mod signals;
 mod sockets;
 mod system;
 mod tasks;
 mod unix;
-#[cfg(any(feature = "v8-worker", test))]
+#[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
 pub mod v8;
 pub mod wayland;
 mod writeback;
@@ -44,7 +47,7 @@ enum Root<'a> {
     Borrowed(&'a mut Store),
     Owned(Box<Store>),
 }
-impl std::ops::Deref for Root<'_> {
+impl core::ops::Deref for Root<'_> {
     type Target = Store;
     fn deref(&self) -> &Store {
         match self {
@@ -53,7 +56,7 @@ impl std::ops::Deref for Root<'_> {
         }
     }
 }
-impl std::ops::DerefMut for Root<'_> {
+impl core::ops::DerefMut for Root<'_> {
     fn deref_mut(&mut self) -> &mut Store {
         match self {
             Self::Borrowed(s) => s,
@@ -64,31 +67,30 @@ impl std::ops::DerefMut for Root<'_> {
 
 // Sparse ELF mappings belong to the calling Orbita process. Never let
 // another engine overwrite a paused browser's mappings.
-static ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-struct Permit;
-impl Permit {
-    fn enter() -> std::result::Result<Self, String> {
-        if ACTIVE.swap(true, std::sync::atomic::Ordering::Acquire) {
-            return Err("another ELF engine is active in this process".into());
-        }
-        Ok(Self)
-    }
+#[cfg(feature = "tools")]
+struct Permit {
+    _guard: spin::MutexGuard<'static, ()>,
 }
-impl Drop for Permit {
-    fn drop(&mut self) {
-        ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+
+#[cfg(feature = "tools")]
+impl Permit {
+    fn enter() -> core::result::Result<Self, String> {
+        static ACTIVE: spin::Mutex<()> = spin::Mutex::new(());
+        let guard = ACTIVE.try_lock().ok_or("another ELF engine is active in this process")?;
+        Ok(Self { _guard: guard })
     }
 }
 
 struct Machine<'a> {
     fs: Root<'a>,
+    #[cfg(feature = "tools")]
     driver: Option<driver::Bridge>,
     domain: domain::Namespace,
     display: Option<Box<wayland::Display>>,
     notices: Option<Box<notifications::Bus>>,
     metrics: Option<Box<metrics::Counters>>,
     ip: ip::Policy,
-    #[cfg(any(feature = "v8-worker", test))]
+    #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
     script: Option<Box<v8::Channel>>,
     vm: Memory,
     fds: BTreeMap<i32, Descriptor>,
@@ -122,13 +124,17 @@ impl<'a> Machine<'a> {
     fn with_root(fs: Root<'a>, trace: bool) -> Self {
         Self {
             fs,
+            #[cfg(feature = "tools")]
             driver: None,
             domain: domain::Namespace::default(),
             display: None,
             notices: None,
             metrics: None,
+            #[cfg(feature = "tools")]
             ip: ip::Policy::Online,
-            #[cfg(any(feature = "v8-worker", test))]
+            #[cfg(not(feature = "tools"))]
+            ip: ip::Policy::Offline,
+            #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
             script: None,
             output: Vec::new(),
             vm: Memory::default(),
@@ -143,7 +149,9 @@ impl<'a> Machine<'a> {
             start: Instant::now(),
             #[cfg(target_os = "orbita")]
             clock_origin: Some(orbita_sdk::sys::time::now_ms()),
-            #[cfg(not(target_os = "orbita"))]
+            #[cfg(target_os = "uefi")]
+            clock_origin: crate::kernel::services().map(|s| (s.now_ms)()),
+            #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
             clock_origin: None,
             expires: None,
             slice_deadline: None,
@@ -157,7 +165,7 @@ impl<'a> Machine<'a> {
             events: events::Events::default(),
             tid: 1,
             clear_tid: 0,
-            limits: std::array::from_fn(|i| match i {
+            limits: core::array::from_fn(|i| match i {
                 3 => (stack::SIZE, stack::SIZE),
                 4 => (0, 0),
                 6 => (128, 128),
@@ -168,7 +176,7 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn load(&mut self, args: &[String], env: &[String]) -> std::result::Result<Registers, String> {
+    fn load(&mut self, args: &[String], env: &[String]) -> core::result::Result<Registers, String> {
         let path = args.first().ok_or("missing command")?;
         let (path, args) = process::scripts::resolve(&self.fs, &self.cwd, path, args, env)
             .map_err(|e| format!("cannot open {path} or its script interpreter errno={e}"))?;
@@ -192,7 +200,7 @@ impl<'a> Machine<'a> {
         args: &[String],
         env: &[String],
         previous: Option<&Memory>,
-    ) -> std::result::Result<Registers, String> {
+    ) -> core::result::Result<Registers, String> {
         self.local
             .set_name(path.rsplit('/').next().unwrap_or(path).as_bytes());
         let file = self
@@ -403,9 +411,9 @@ impl<'a> Machine<'a> {
         Ok(0)
     }
     fn syscall(&mut self, r: &mut Registers, args: [u64; 6]) -> Result<u64> {
-        #[cfg(any(feature = "v8-worker", test))]
+        #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
         if let Some(channel) = &mut self.script
-            && let std::ops::ControlFlow::Break(result) = channel.intercept(&mut self.vm, r.rax, args)
+            && let core::ops::ControlFlow::Break(result) = channel.intercept(&mut self.vm, r.rax, args)
         {
             return result;
         }
@@ -556,7 +564,7 @@ impl<'a> Machine<'a> {
             }
             318 => {
                 let mut bytes = vec![0; b.min(65536) as usize];
-                getrandom::fill(&mut bytes).map_err(|_| 5)?;
+                crate::entropy(&mut bytes).map_err(|_| 5)?;
                 self.vm.write(a, &bytes)?;
                 Ok(bytes.len() as u64)
             }
@@ -564,7 +572,8 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn run(&mut self, mut regs: Registers) -> std::result::Result<i32, String> {
+    #[cfg(any(test, feature = "tools"))]
+    fn run(&mut self, mut regs: Registers) -> core::result::Result<i32, String> {
         if let Some(status) = self.exit {
             self.flush(true);
             return Ok(status);
@@ -574,16 +583,27 @@ impl<'a> Machine<'a> {
     }
 
     fn should_pause(&self) -> bool {
-        self.driver.as_ref().is_some_and(driver::Bridge::completed)
-            || self
-                .slice_deadline
+        #[cfg(feature = "tools")]
+        if self.driver.as_ref().is_some_and(driver::Bridge::completed) {
+            return true;
+        }
+        self.slice_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
     }
 
-    fn resume(&mut self, regs: &mut Registers) -> std::result::Result<Option<i32>, String> {
+    fn resume(&mut self, regs: &mut Registers) -> core::result::Result<Option<i32>, String> {
         let mut previous = None;
         let mut repeats = 0u64;
+        #[cfg(not(feature = "tools"))]
+        let mut remaining = 4096u32;
         loop {
+            #[cfg(not(feature = "tools"))]
+            {
+                if remaining == 0 {
+                    return Ok(None);
+                }
+                remaining -= 1;
+            }
             if self.should_pause() {
                 return Ok(None);
             }
@@ -592,6 +612,10 @@ impl<'a> Machine<'a> {
             }
             if self.scheduler_parked {
                 self.poll_runnable(regs)?;
+                #[cfg(not(feature = "tools"))]
+                if self.scheduler_parked {
+                    return Ok(None);
+                }
                 continue;
             }
             if !self.tasks.take_io_retry() {
@@ -697,6 +721,7 @@ impl<'a> Machine<'a> {
 fn environment(fs: &mut Store) -> Vec<String> {
     fs.mkdir_all("/run/user/1000");
     system::install(fs);
+    #[cfg(feature = "tools")]
     if fs.file("/etc/resolv.conf").is_err() {
         fs.insert("/etc/resolv.conf", resolver::CONFIG.to_vec());
     }
@@ -744,36 +769,45 @@ fn environment(fs: &mut Store) -> Vec<String> {
             ]);
         }
     }
-    let mut env = env.into_iter().map(String::from).collect();
-    crate::toolchain::environment(fs, &mut env);
+    let env = env.into_iter().map(String::from).collect();
+    #[cfg(feature = "tools")]
+    let env = {
+        let mut env = env;
+        crate::toolchain::environment(fs, &mut env);
+        env
+    };
     env
 }
 
+#[cfg(feature = "tools")]
 /// Run one command tree to completion with the default network policy.
-pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<i32, String> {
+pub fn run(fs: &mut Store, args: &[String], trace: bool) -> core::result::Result<i32, String> {
     run_until(fs, args, trace, None)
 }
 
+#[cfg(feature = "tools")]
 /// Run a command tree with an optional monotonic deadline.
 pub fn run_until(
     fs: &mut Store,
     args: &[String],
     trace: bool,
     expires: Option<Instant>,
-) -> std::result::Result<i32, String> {
+) -> core::result::Result<i32, String> {
     execute(fs, args, trace, expires, ip::Policy::Online, None)
 }
 
+#[cfg(feature = "tools")]
 /// Disable IP sockets for the entire ELF family, including after exec.
 /// This is a diagnostic policy for the syscall adapter, not a sandbox.
 pub fn run_offline(
     fs: &mut Store,
     args: &[String],
     trace: bool,
-) -> std::result::Result<i32, String> {
+) -> core::result::Result<i32, String> {
     execute(fs, args, trace, None, ip::Policy::Offline, None)
 }
 
+#[cfg(feature = "tools")]
 /// Run a boot-time Chromium check with either no IP sockets or just one
 /// fixed TCP destination. An exec or a redirect cannot change the policy.
 pub fn run_chromium_fixture(
@@ -781,16 +815,17 @@ pub fn run_chromium_fixture(
     args: &[String],
     trace: bool,
     http: bool,
-) -> std::result::Result<i32, String> {
+) -> core::result::Result<i32, String> {
     let policy = if http {
         ip::Policy::ChromiumFixture
     } else {
         ip::Policy::Offline
     };
-    let limit = Instant::now() + std::time::Duration::from_secs(180);
+    let limit = Instant::now() + crate::time::Duration::from_secs(180);
     execute(fs, args, trace, Some(limit), policy, None)
 }
 
+#[cfg(feature = "tools")]
 /// Run a local compiler test with fd 1 pointing at a fresh overlay file.
 /// Keep stderr separate so diagnostics cannot satisfy a stdout expectation.
 pub fn run_test(
@@ -798,11 +833,12 @@ pub fn run_test(
     args: &[String],
     trace: bool,
     stdout: &str,
-) -> std::result::Result<i32, String> {
-    let limit = Instant::now() + std::time::Duration::from_secs(30);
+) -> core::result::Result<i32, String> {
+    let limit = Instant::now() + crate::time::Duration::from_secs(30);
     execute(fs, args, trace, Some(limit), ip::Policy::Offline, Some(stdout))
 }
 
+#[cfg(feature = "tools")]
 fn execute(
     fs: &mut Store,
     args: &[String],
@@ -810,7 +846,7 @@ fn execute(
     expires: Option<Instant>,
     ip: ip::Policy,
     stdout: Option<&str>,
-) -> std::result::Result<i32, String> {
+) -> core::result::Result<i32, String> {
     let _permit = Permit::enter()?;
     let mut env = environment(fs);
     if ip == ip::Policy::Offline {

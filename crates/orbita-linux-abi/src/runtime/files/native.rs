@@ -2,10 +2,12 @@
 //! Parse with Orbita's terminal grammar. All paths refer to the current
 //! private Store, all output uses the calling process's open descriptors.
 //! There is no host command, executable archive or network fallback.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Descriptor, Machine, Result, store};
 use crate::runtime::process::scripts;
 use orbita_shell::{CommandArg, Connector, ParseError, RedirectKind, ShellParser};
-use std::rc::Rc;
+use alloc::rc::Rc;
 
 const MAX_SCRIPT: usize = 256 << 10;
 const MAX_DEPTH: usize = 12;
@@ -199,7 +201,7 @@ impl Machine<'_> {
             shell.args = tail;
             let key = store::path(&self.cwd, source)?;
             file = self.fs.file(&key)?;
-            std::str::from_utf8(&file).map_err(|_| 8)?
+            core::str::from_utf8(&file).map_err(|_| 8)?
         };
         if script.len() > MAX_SCRIPT {
             return Err(7);

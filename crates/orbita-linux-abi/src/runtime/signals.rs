@@ -1,6 +1,8 @@
 //! Linux x86-64 user signals for the current runtime. Dispositions are
 //! process-wide. Masks, names, signal stacks and pending signals follow a
 //! thread across timer rotations. No host or unrelated process is addressed.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Machine, Memory, Registers, Result};
 
 const KILL: u64 = 9;
@@ -252,7 +254,7 @@ impl Machine<'_> {
                 {
                     return Ok(sig);
                 }
-                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                if deadline.is_some_and(|d| crate::time::Instant::now() >= d) {
                     return Err(11);
                 }
                 self.wait_signal(mask, b, deadline);
@@ -291,7 +293,7 @@ impl Machine<'_> {
                 for (i, byte) in name[..15].iter_mut().enumerate() {
                     vm.copy_out(
                         b.checked_add(i as u64).ok_or(14)?,
-                        std::slice::from_mut(byte),
+                        core::slice::from_mut(byte),
                     )?;
                     if *byte == 0 {
                         break;

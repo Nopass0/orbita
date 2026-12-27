@@ -1,6 +1,6 @@
 use super::*;
 use geometry::Size;
-use orbita_sdk::view::WindowAction;
+use orbita_abi::window::WindowAction;
 use pointer::Input;
 
 fn native<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, Rc<(u32, u32)>) {
@@ -307,7 +307,7 @@ fn missing_negative_and_stale_geometry_show_the_whole_buffer() {
 #[test]
 fn only_a_persistent_unmap_of_the_last_presented_window_ends_the_view() {
     use geometry::Visibility;
-    use std::time::{Duration, Instant};
+    use crate::time::{Duration, Instant};
 
     let mut fs = Store::new();
     let (mut m, stream, owner) = native(&mut fs);

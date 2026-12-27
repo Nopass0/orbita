@@ -1,11 +1,11 @@
 //! Descriptor-backed wakeups for libuv and other user-mode event loops.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Instant, Machine, Memory, Result, files::Descriptor};
-use std::{
-    cell::RefCell,
-    collections::{BTreeMap, VecDeque},
-    rc::{Rc, Weak},
-    time::Duration,
-};
+use core::cell::RefCell;
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::rc::{Rc, Weak};
+use crate::time::Duration;
 
 pub(super) const IN: u32 = 1;
 pub(super) const OUT: u32 = 4;

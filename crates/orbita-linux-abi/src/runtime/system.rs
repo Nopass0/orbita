@@ -1,7 +1,9 @@
 //! Report Orbita's actual memory and uptime to ELF tools. CPUID and uname
 //! describe the executable ABI. The OS name identifies its real provider.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Machine, Result, Store};
-use orbita_sdk::sys::os::Ram;
+use orbita_abi::system::Ram;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Memory {
@@ -12,7 +14,9 @@ struct Memory {
 fn summary() -> String {
     #[cfg(target_os = "orbita")]
     return orbita_sdk::sys::os::info();
-    #[cfg(not(target_os = "orbita"))]
+    #[cfg(not(feature = "tools"))]
+    return crate::kernel::services().map(|s| (s.memory_info)()).unwrap_or_default();
+    #[cfg(all(feature = "tools", not(target_os = "orbita")))]
     String::new()
 }
 
@@ -73,7 +77,10 @@ pub(super) fn install(fs: &mut Store) {
 impl Machine<'_> {
     pub(super) fn sysinfo(&mut self, address: u64) -> Result<u64> {
         let memory = Memory::parse(&summary()).ok_or(38)?;
+        #[cfg(feature = "tools")]
         let seconds = orbita_sdk::sys::time::now_ms() / 1000;
+        #[cfg(not(feature = "tools"))]
+        let seconds = (crate::kernel::services().ok_or(38)?.now_ms)() / 1000;
         self.vm.write(
             address,
             &memory.system(seconds, self.family.process_count()),

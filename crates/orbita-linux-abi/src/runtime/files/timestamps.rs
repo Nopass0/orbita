@@ -2,8 +2,10 @@
 //! Untouched extracted inputs share the epoch. Only guest modifications need
 //! an entry, so installing a source archive does not require one clock read
 //! or one extra path allocation per header.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{CWD, Machine, Result};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::time::{SystemTime, UNIX_EPOCH};
 
 const NOFOLLOW: u64 = 0x100;
 const EMPTY_PATH: u64 = 0x1000;

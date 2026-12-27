@@ -84,7 +84,7 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
-    use orbita_sdk::context::Registers;
+    use crate::context::Registers;
 
     fn query(m: &mut Machine<'_>, call: u64, a: u64, b: u64, c: u64) -> Result<u64> {
         let mut regs = Registers {

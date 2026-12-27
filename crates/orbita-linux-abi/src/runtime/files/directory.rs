@@ -1,8 +1,11 @@
 //! Linux dirent64 records. Walk only the requested subtree and retain
 //! the enumeration across short reads, including dup/fork aliases. A rewind
 //! starts a new snapshot so the caller can see directory changes.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{MAX_IO, Machine, Result, store};
-use std::{cell::RefCell, rc::Rc};
+use core::cell::RefCell;
+use alloc::rc::Rc;
 
 struct Item {
     name: String,

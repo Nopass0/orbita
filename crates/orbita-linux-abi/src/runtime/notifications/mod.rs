@@ -1,5 +1,7 @@
 //! Per-window D-Bus notification endpoint inside the existing private
 //! AF_UNIX namespace. It never opens a host bus, path or network socket.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{
     domain::{Named, Namespace},
     events::{HUP, IN},
@@ -16,7 +18,7 @@ mod wire;
 #[cfg(test)]
 mod tests;
 
-type Result<T> = std::result::Result<T, ()>;
+type Result<T> = core::result::Result<T, ()>;
 
 #[derive(Debug, PartialEq)]
 enum Error {
@@ -67,7 +69,7 @@ impl Bus {
             return None;
         }
         let mut id = [0; 16];
-        getrandom::fill(&mut id).ok()?;
+        crate::entropy(&mut id).ok()?;
         let guid = format!("{:032x}", u128::from_le_bytes(id));
         let listener = ns.service_listener(PATH, CLIENTS).ok()?;
         env.push(format!("DBUS_SESSION_BUS_ADDRESS=unix:path={PATH}"));

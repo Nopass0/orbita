@@ -1,8 +1,12 @@
 //! Input from the focused SDK frame view. Object
 //! numbers are local to each connection and may be recycled. Keep the
 //! identity of the mapped surface extent that produced the presented frame.
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
 use super::{Client, Display, Object, Request, Result, Word, event};
-use std::{collections::BTreeMap, rc::Rc, time::Instant};
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
+use crate::time::Instant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Input {
