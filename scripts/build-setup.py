@@ -7,6 +7,7 @@ The UEFI loader verifies both payloads against the digests embedded at build tim
 import argparse
 import hashlib
 import os
+import runpy
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+check_v8 = runpy.run_path(str(ROOT / "scripts/check_v8_native.py"))["verify"]
 TARGET = "x86_64-orbita-uefi"
 IMAGE = "Orbita-Setup-x86_64.img"
 DIST = "Orbita-Setup"
@@ -39,11 +41,14 @@ def build(cache, trace=False, test_kit=False, v8_native=None):
         ("installed", "SYSTEM.EFI", "ORBITA_SETUP_SYSTEM"),
     ]:
         features = mode + (",test-kit" if test_kit else "") + (",v8-browser" if v8_native else "")
-        command("cargo", "kernel", "--locked", "--features", features, "--target-dir", cache, env=env)
+        engine = ["--no-default-features"] if v8_native else []
+        command("cargo", "kernel", "--locked", *engine, "--features", features, "--target-dir", cache, env=env)
         # Atomic replacement also keeps a stale local symlink out of the copy path.
         with TemporaryDirectory(dir=cache) as tmp:
             saved = Path(tmp) / name
             shutil.copyfile(efi / "orbita-kernel.efi", saved)
+            if v8_native:
+                check_v8(saved)
             saved.replace(cache / name)
         env[var] = str(cache / name)
     command("cargo", "build", "--release", "--locked", "-p", "orbita-setup",

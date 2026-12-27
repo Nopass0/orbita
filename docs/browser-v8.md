@@ -17,8 +17,23 @@
 cargo build --locked --release -p orbita-build
 python3 -B scripts/v8-fixture.py --native-15 --import-using target/release/orbita-build target/v8-engine.orbimg
 target/release/orbita-build pack-all --v8-browser target/v8-engine.orbimg
-cargo kernel --locked --features test-kit,v8-browser
+cargo kernel --locked --no-default-features --features test-kit,v8-browser
+python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
 ```
+
+Опция `--no-default-features` убирает из системного браузера QuickJS и
+его механизм сохранения памяти Wasm. Ядро принимает только
+`/pkg/v8-engine.orbimg`. Если рабочий процесс недоступен, вкладка сообщает
+об ошибке движка. Скрипт не передаётся другому движку. Системные модули
+Orbita используют Wasmi независимо от браузера. Обычная сборка без V8,
+для которой не нужен внешний пакет, пока сохраняет функцию `quickjs`.
+
+Для Live USB и установщика параметр `--v8-native target/v8-engine.orbimg`
+выбирает эту конфигурацию автоматически. Оба сборщика проверяют EFI после
+компоновки. Проверка отсекает известный сжатый реактор и пути загрузки
+старого архива. Для проверки реального исполнения в госте запустите
+сценарии ниже. При упаковке, как и для других тестовых образов, код
+движка и его исходное происхождение проверяйте до запуска сборщика.
 
 [Сборщик](../scripts/v8_static.py) сверяет SHA-256 исходных заголовков,
 архива V8 и распакованной библиотеки. Мост написан на C++ и компонуется
@@ -59,7 +74,7 @@ flowchart LR
 
 ```sh
 cargo build --release --locked -p orbita-build --example gui_workflow_disk
-python3 -B scripts/qemu-web.py --v8 target/vue.global.js --v8-browser --v8-tabs \
+python3 -B scripts/qemu-web.py --v8 target/vue.global.js --v8-browser --v8-direct --v8-tabs \
   --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
   --pkg target/orbita-v8-browser-pkg.img --out target/qemu-v8-tabs
 ```

@@ -39,6 +39,12 @@ jobs:
           toolchain: nightly-2026-12-03
       - name: Run host tests
         run: cargo test --workspace --exclude orbita-kernel
+      - name: Check the browser protocol without the built-in JS reactor
+        run: |
+          cargo test --locked -p orbita-js --no-default-features
+          cargo check --locked -p orbita-ui --no-default-features --features system,web-timing
+          cargo test --locked -p orbita-ui --no-default-features --features system v8
+          python3 scripts/test_web_v8.py
       - name: Check Linux ABI and its optional desktop client
         run: |
           cargo test --locked -p orbita-linux-abi --features desktop-profile

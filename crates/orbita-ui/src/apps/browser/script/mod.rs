@@ -14,7 +14,7 @@ mod message;
 mod picture;
 mod storage;
 pub(super) use storage::Stores;
-#[cfg(test)]
+#[cfg(all(test, feature = "quickjs"))]
 mod tests;
 
 use super::{
@@ -325,7 +325,9 @@ pub(super) struct Session {
     pub hidden: bool,
     was_hidden: bool,
     pub cold: bool,
+    #[cfg(feature = "quickjs")]
     park_tried: bool,
+    #[cfg(feature = "quickjs")]
     parked: Option<Box<orbita_js::Parked>>,
     retry_at: Option<u64>,
     initial: bool,
@@ -382,7 +384,10 @@ impl Session {
 
     /// No call is made into this page until its original store is restored.
     pub fn asleep(&self) -> bool {
-        self.parked.is_some()
+        #[cfg(feature = "quickjs")]
+        return self.parked.is_some();
+        #[cfg(not(feature = "quickjs"))]
+        false
     }
     pub fn waiting_for_memory(&self) -> bool {
         self.retry_at.is_some()
@@ -528,20 +533,25 @@ impl Session {
         batch.setup("[2]");
         // Select once per document before exposing any page data. A failed
         // or cancelled process is never retried in another engine.
-        let largest = batch.largest_source();
+        // An event handler or console on a script-free document also
+        // needs a V8 context. The nonzero minimum requests this capability.
+        let largest = batch.largest_source().max(1);
         let needs_modules = p.doc.tree.nodes.iter().any(|n| {
             n.tag == "script"
                 && ["module", "importmap"].iter().any(|t| n.get("type").trim().eq_ignore_ascii_case(t))
         });
         let id = r.identity().document;
-        let port = if largest > 0 && !url.is_empty() && id != 0 {
+        let port = if !url.is_empty() && id != 0 {
             sys.open_v8(id, url, largest)
                 .filter(|port| !needs_modules || port.modules())
                 .filter(|port| self.recording.is_none() || port.inspector())
         } else {
             None
         };
-        self.native = port.is_some();
+        self.native = port.is_some() || !cfg!(feature = "quickjs");
+        if self.native && port.is_none() {
+            return Err(Fault::Engine);
+        }
         self.work = Some(Engine::launch(
             lease,
             seed,
@@ -791,7 +801,9 @@ impl Session {
         // Send visibilitychange first. A frozen heap can still have timers,
         // fetch replies and native events pending. They remain in their
         // bounded queues and keep their ordering across the transfer.
+        #[cfg(feature = "quickjs")]
         let compact = self.hidden && self.cold;
+        #[cfg(feature = "quickjs")]
         if !compact {
             self.park_tried = false;
         }
@@ -809,6 +821,7 @@ impl Session {
             };
             self.work = Some(self.waiting.take().ok_or(Fault::Engine)?.answer(reply));
         }
+        #[cfg(feature = "quickjs")]
         if self.work.is_none() {
             if let Some(image) = self.parked.take() {
                 if self.hidden || self.retry_at.is_some_and(|at| at > self.now) {
@@ -816,7 +829,10 @@ impl Session {
                     return Ok(Poll::Ready(None));
                 }
                 self.work = Some(Engine::wake(image));
-            } else if self.importing {
+            }
+        }
+        if self.work.is_none() {
+            if self.importing {
                 let Some(answer) = r.imported.take() else {
                     return Ok(Poll::Pending);
                 };
@@ -837,6 +853,7 @@ impl Session {
                 }
                 self.start(sys, r, p)?;
             } else if !self.next(r, p)? {
+                #[cfg(feature = "quickjs")]
                 if compact
                     && !self.native
                     && !self.park_tried
@@ -844,7 +861,8 @@ impl Session {
                 {
                     self.park_tried = true;
                     self.work = Some(ready.park());
-                } else {
+                }
+                if self.work.is_none() {
                     return Ok(Poll::Ready(None));
                 }
             }
@@ -855,6 +873,7 @@ impl Session {
         };
         self.work = None;
         match outcome.map_err(|_| Fault::Engine)? {
+            #[cfg(feature = "quickjs")]
             State::Packing(lease, part) => {
                 if compact {
                     self.work = Some(Engine::advance(lease, part));
@@ -863,15 +882,18 @@ impl Session {
                 }
                 Ok(Poll::Pending)
             }
+            #[cfg(feature = "quickjs")]
             State::Resident(realm) => {
                 self.ready = Some(realm);
                 self.retry_at = None;
                 Ok(Poll::Pending)
             }
+            #[cfg(feature = "quickjs")]
             State::Stored(image) => {
                 self.parked = Some(image);
                 Ok(Poll::Pending)
             }
+            #[cfg(feature = "quickjs")]
             State::Retry(image) => {
                 self.parked = Some(image);
                 self.retry_at = Some(self.now.saturating_add(700));
@@ -908,6 +930,7 @@ impl Session {
                 self.waiting = Some(realm);
                 Ok(Poll::Pending)
             }
+            #[cfg(feature = "quickjs")]
             State::Active(realm) => {
                 #[cfg(feature = "web-timing")]
                 if self.initial {

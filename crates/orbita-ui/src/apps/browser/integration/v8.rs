@@ -94,3 +94,35 @@ fn render_v8_guest() {
         previous = target;
     }
 }
+
+#[cfg(not(feature = "quickjs"))]
+#[test]
+fn v8_only_does_not_run_scripts_when_the_native_worker_is_missing_or_incompatible() {
+    struct Classic;
+    impl crate::system::V8Port for Classic {
+        fn send(&mut self, _: Vec<u8>) -> bool {
+            panic!("must negotiate module support before sending any bytes");
+        }
+
+        fn receive(&mut self) -> core::task::Poll<Result<Vec<u8>, ()>> {
+            panic!("missing transport");
+        }
+    }
+
+    let _gate = JS_SLOT.lock().unwrap();
+    for (kind, has_classic) in [("", false), ("type=module", true)] {
+        let mut sys = Broker::default();
+        if has_classic {
+            sys.v8 = Some(Box::new(Classic));
+        }
+        let mut tab = start(&alloc::format!(
+            "<title>Static</title><script {kind}>document.title='wrong';fetch('/wrong')</script>"
+        ));
+        tab.prefs.scripts = true;
+        drain(&mut tab, &mut sys);
+        assert!(sys.v8.is_none());
+        assert_eq!(tab.session.fault, Some(script::Fault::Engine));
+        assert_eq!(tab.document.title, "Static");
+        assert!(sys.requests.is_empty());
+    }
+}

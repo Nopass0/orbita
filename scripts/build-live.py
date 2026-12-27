@@ -10,6 +10,7 @@ import tempfile
 from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
+check_v8 = runpy.run_path(str(ROOT / "scripts/check_v8_native.py"))["verify"]
 live = runpy.run_path(str(ROOT / "scripts/make-live-usb.py"))
 
 
@@ -88,12 +89,16 @@ def main():
             prepared = Path(td) / "TELEGRAM.ORB"
             subprocess.run([*packer, "prepare-telegram", args.telegram_native, prepared], check=True)
             telegram = live["read_telegram"](prepared)
-    subprocess.run(["cargo", "kernel", "--locked", "--features", features,
+    engine = ["--no-default-features"] if args.v8_native else []
+    subprocess.run(["cargo", "kernel", "--locked", *engine, "--features", features,
                     "--target-dir", cache], check=True, env=env)
     name = "Orbita-Live-Test" if args.test_kit else "Orbita-Live"
     if telegram is not None:
         name += "-Telegram"
-    publish(ROOT / cache / "x86_64-orbita-uefi/release/orbita-kernel.efi", ROOT / "dist" / name,
+    loader = ROOT / cache / "x86_64-orbita-uefi/release/orbita-kernel.efi"
+    if args.v8_native:
+        check_v8(loader)
+    publish(loader, ROOT / "dist" / name,
             args.profile_mib, test_kit=args.test_kit, telegram=telegram)
 
 

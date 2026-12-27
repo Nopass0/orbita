@@ -4,7 +4,7 @@
 mod inspect;
 mod modules;
 
-use super::{Batch, Change, Engine, Fault, Mode, Runtime, State};
+use super::{Batch, Change, Engine, Fault, Mode, State};
 use crate::apps::browser::{css, resources::canvas, worker::Work};
 use crate::system::{SystemPort, V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port};
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
@@ -566,7 +566,7 @@ mod tests {
 
 impl Engine {
     pub(super) fn request(mut self: Box<Self>) -> State {
-        let Runtime::V8(remote) = &mut self.realm else {
+        let Some(remote) = Self::remote(&mut self.realm) else {
             return State::Failed(Fault::Engine);
         };
         match remote.submit(&mut self.batch) {
@@ -578,7 +578,7 @@ impl Engine {
         &mut self,
         sys: &mut dyn SystemPort,
     ) -> Result<Option<Incoming>, Fault> {
-        let Runtime::V8(remote) = &mut self.realm else {
+        let Some(remote) = Self::remote(&mut self.realm) else {
             return Err(Fault::Engine);
         };
         remote.poll(sys)
@@ -588,7 +588,7 @@ impl Engine {
         input: Incoming,
     ) -> Work<State> {
         Work::script(move |_| {
-            let Runtime::V8(remote) = &mut self.realm else {
+            let Some(remote) = Self::remote(&mut self.realm) else {
                 return State::Failed(Fault::Engine);
             };
             match remote.handle(input, &mut self.batch) {

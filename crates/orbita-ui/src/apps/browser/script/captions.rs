@@ -144,7 +144,9 @@ mod tests {
     use super::*;
     use crate::apps::video::CaptionTrack;
     use alloc::{format, sync::Arc};
+    #[cfg(feature = "quickjs")]
     use core::task::Poll;
+    #[cfg(feature = "quickjs")]
     use orbita_js::{Mode, Realm};
 
     fn page() -> Document {
@@ -160,6 +162,7 @@ mod tests {
             cues: Some(Arc::new(CaptionTrack::web(raw.as_bytes()).unwrap())),
         }
     }
+    #[cfg(feature = "quickjs")]
     fn send(q: &mut Realm, mode: Mode, code: &str) -> String {
         let mut next = q.start(code, mode, 123000);
         loop {
@@ -170,6 +173,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "quickjs")]
     #[test]
     fn selected_track_exposes_overlaps_selection_and_dynamic_track_events() {
         let doc = page();

@@ -1,26 +1,32 @@
 //! The page runs on a worker CPU if available. A worker returns its realm
 //! between quanta. On single CPU systems this is one fuel slice per redraw.
-use super::super::worker::{Execution, Work};
+use super::super::worker::Work;
+#[cfg(feature = "quickjs")]
+use super::super::worker::Execution;
 use super::{Change, Fault};
 use alloc::{borrow::Cow, boxed::Box, collections::VecDeque, string::String};
-use core::{
-    sync::atomic::{AtomicUsize, Ordering},
-    task::Poll,
-};
-use orbita_js::{Error, Mode, Packing, Parked, Parking, Realm, SEED_BYTES};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use orbita_js::{Mode, SEED_BYTES};
+#[cfg(feature = "quickjs")]
+use core::task::Poll;
+#[cfg(feature = "quickjs")]
+use orbita_js::{Error, Packing, Parked, Parking, Realm};
 
 mod v8;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
-// Each Wasmi store separately reserves its buffer against a shared 48 MiB budget.
+// Independent of the per-process memory and scheduler limits.
 const MAX_LIVE: usize = 8;
 // A large initial DOM can span thousands of Wasmi slices. Amortize
 // handoffs only while an independent AP is idle. The deadline below
 // counts individual slices, never quanta.
+#[cfg(feature = "quickjs")]
 const WORKER_SLICES: u16 = 8;
+#[cfg(feature = "quickjs")]
 const SPARE_SLICES: u16 = 48;
 // A quarter-sized Wasmi slice keeps foreground quanta short. Preserve
 // the aggregate batch limit. The startup extension remains per node.
+#[cfg(feature = "quickjs")]
 const MAX_BATCH: u16 = 4_096;
 
 pub(super) struct Lease;
@@ -56,7 +62,7 @@ pub(in crate::apps::browser) struct ScriptCost {
     pub calls: [u32; 8],
     pub us: [u64; 8],
 }
-#[cfg(feature = "web-timing")]
+#[cfg(all(feature = "web-timing", feature = "quickjs"))]
 impl ScriptCost {
     fn begin(&self) -> u64 {
         self.clock.map_or(0, |clock| clock())
@@ -76,13 +82,18 @@ pub(super) struct Batch {
     pub maps: super::imports::Maps,
     queue: VecDeque<Step>,
     pub(super) initial_nodes: u16,
+    #[cfg(feature = "quickjs")]
     slices: u16,
+    #[cfg(feature = "quickjs")]
     compiler_slices: u32,
+    #[cfg(feature = "quickjs")]
     import_slices: u16,
     exceptions: u32,
+    #[cfg(feature = "quickjs")]
     messages: alloc::vec::Vec<String>,
 }
 impl Batch {
+    #[cfg(feature = "quickjs")]
     fn instantiate(&mut self, seed: [u8; SEED_BYTES]) -> Result<Realm, Error> {
         #[cfg(feature = "web-timing")]
         let started = self.cost.begin();
@@ -96,6 +107,7 @@ impl Batch {
     // busy UI or a file/image decoder must never inherit the larger burst.
     // A long script on an idle dedicated CPU can run up to six ordinary
     // quanta, including the microtasks and encoded DOM of dynamic pages.
+    #[cfg(feature = "quickjs")]
     fn quantum(&self, worker: Execution) -> u16 {
         match worker {
             Execution::Ui => 1,
@@ -106,7 +118,7 @@ impl Batch {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "quickjs"))]
     pub(super) fn initial_messages(&self) -> impl Iterator<Item = &str> {
         self.queue.iter().map(|step| step.code.as_ref())
     }
@@ -121,13 +133,14 @@ impl Batch {
             source: 0,
         });
     }
-    // Count author steps rather than the quota counter. The first
-    // external classic scripts are charged to a separate reserve.
+    // Only author code counts against the negotiated source limit.
     pub(super) fn largest_source(&self) -> usize {
-        self.queue.iter()
+        self.queue
+            .iter()
             .filter(|step| step.page && matches!(step.mode, Mode::Script | Mode::Module))
             .map(|step| step.code.len())
-            .max().unwrap_or(0)
+            .max()
+            .unwrap_or(0)
     }
 
     pub fn boot(&mut self) {
@@ -169,6 +182,7 @@ impl Batch {
 }
 
 enum Runtime {
+    #[cfg(feature = "quickjs")]
     Wasm(Box<Realm>),
     V8(Box<v8::Remote>),
 }
@@ -180,12 +194,17 @@ pub(super) struct Engine {
 }
 
 pub(super) enum State {
+    #[cfg(feature = "quickjs")]
     Active(Box<Engine>),
     Waiting(Box<Engine>),
     Statement(Box<Engine>, orbita_js::Point),
+    #[cfg(feature = "quickjs")]
     Packing(Lease, Box<Packing>),
+    #[cfg(feature = "quickjs")]
     Stored(Box<Parked>),
+    #[cfg(feature = "quickjs")]
     Retry(Box<Parked>),
+    #[cfg(feature = "quickjs")]
     Resident(Box<Engine>),
     Module(Box<Engine>, String),
     Complete(Box<Engine>, Change),
@@ -195,11 +214,13 @@ pub(super) enum State {
 impl Engine {
     pub(super) fn trace(&self) -> Option<&orbita_js::Trace> {
         match &self.realm {
+            #[cfg(feature = "quickjs")]
             Runtime::Wasm(realm) => realm.trace(),
             Runtime::V8(remote) => remote.trace(),
         }
     }
 
+    #[cfg(feature = "quickjs")]
     fn idle(lease: Lease, realm: Realm) -> State {
         State::Resident(Box::new(Self {
             _lease: lease,
@@ -207,6 +228,7 @@ impl Engine {
             batch: Batch::default(),
         }))
     }
+    #[cfg(feature = "quickjs")]
     fn packed(lease: Lease, progress: Parking) -> State {
         match progress {
             Parking::Complete(image) => State::Stored(image),
@@ -214,6 +236,7 @@ impl Engine {
             Parking::Unchanged(live) => Self::idle(lease, *live),
         }
     }
+    #[cfg(feature = "quickjs")]
     pub fn park(self: Box<Self>) -> Work<State> {
         debug_assert!(self.batch.queue.is_empty());
         Work::new(move |worker| {
@@ -228,9 +251,11 @@ impl Engine {
             Self::packed(_lease, realm.park(if worker { 8 } else { 1 }))
         })
     }
+    #[cfg(feature = "quickjs")]
     pub fn advance(lease: Lease, part: Box<Packing>) -> Work<State> {
         Work::new(move |worker| Self::packed(lease, part.advance(if worker { 8 } else { 1 })))
     }
+    #[cfg(feature = "quickjs")]
     pub fn wake(image: Box<Parked>) -> Work<State> {
         Work::new(move |_| {
             let Ok(lease) = Lease::acquire() else {
@@ -242,6 +267,7 @@ impl Engine {
             }
         })
     }
+    #[cfg(feature = "quickjs")]
     pub fn interrupted(lease: Lease, part: Box<Packing>) -> Box<Self> {
         Box::new(Self {
             _lease: lease,
@@ -249,14 +275,14 @@ impl Engine {
             batch: Batch::default(),
         })
     }
-    #[cfg(feature = "web-timing")]
+    #[cfg(all(feature = "web-timing", feature = "quickjs"))]
     pub(super) fn cost(&self) -> ScriptCost {
         self.batch.cost
     }
     pub fn launch(
         lease: Lease,
         seed: [u8; SEED_BYTES],
-        mut batch: Batch,
+        batch: Batch,
         epoch: u64,
         port: Option<Box<dyn crate::system::V8Port>>,
     ) -> Work<State> {
@@ -270,6 +296,17 @@ impl Engine {
                 .request()
             });
         }
+        #[cfg(not(feature = "quickjs"))]
+        {
+            let _ = (seed, epoch);
+            Work::script(|_| State::Failed(Fault::Engine))
+        }
+        #[cfg(feature = "quickjs")]
+        Self::local(lease, seed, batch, epoch)
+    }
+
+    #[cfg(feature = "quickjs")]
+    fn local(lease: Lease, seed: [u8; SEED_BYTES], mut batch: Batch, epoch: u64) -> Work<State> {
         Work::script(move |worker| match batch.instantiate(seed) {
             Ok(realm) => Box::new(Self {
                 _lease: lease,
@@ -288,23 +325,40 @@ impl Engine {
         })
     }
     pub fn deliver(&mut self, url: String, text: String) -> Result<(), Fault> {
-        let realm = match &mut self.realm {
-            Runtime::V8(remote) => return remote.deliver(url, text),
-            Runtime::Wasm(realm) => realm,
-        };
-        realm.supply_module(url, text).map_err(|_| Fault::Message)?;
-        // At most one bounded extension per batch. Never add an entire
-        // graph again when resuming one of its dependencies.
-        self.batch.import_slices = self.batch.import_slices.max(realm.import_slices());
-        Ok(())
+        match &mut self.realm {
+            Runtime::V8(remote) => remote.deliver(url, text),
+            #[cfg(feature = "quickjs")]
+            Runtime::Wasm(realm) => {
+                realm.supply_module(url, text).map_err(|_| Fault::Message)?;
+                // Never grant the entire graph again on each import.
+                self.batch.import_slices = self.batch.import_slices.max(realm.import_slices());
+                Ok(())
+            }
+        }
     }
+
+    fn remote(realm: &mut Runtime) -> Option<&mut v8::Remote> {
+        match realm {
+            Runtime::V8(remote) => Some(remote),
+            #[cfg(feature = "quickjs")]
+            Runtime::Wasm(_) => None,
+        }
+    }
+
     pub fn submit(mut self: Box<Self>, batch: Batch, epoch: u64) -> Work<State> {
         self.batch = batch;
         self.resume(epoch)
     }
     pub fn resume(self: Box<Self>, epoch: u64) -> Work<State> {
-        Work::script(move |worker| self.run(worker, epoch))
+        #[cfg(feature = "quickjs")]
+        return Work::script(move |worker| self.run(worker, epoch));
+        #[cfg(not(feature = "quickjs"))]
+        {
+            let _ = epoch;
+            Work::script(move |_| self.request())
+        }
     }
+    #[cfg(feature = "quickjs")]
     fn run(mut self: Box<Self>, worker: Execution, epoch: u64) -> State {
         let Runtime::Wasm(realm) = &mut self.realm else {
             return self.request();
@@ -409,6 +463,7 @@ impl Engine {
 }
 
 #[test]
+#[cfg(feature = "quickjs")]
 fn only_a_spare_cpu_amortises_long_script_dispatch() {
     let mut batch = Batch::default();
     assert_eq!(batch.quantum(Execution::Spare), WORKER_SLICES);

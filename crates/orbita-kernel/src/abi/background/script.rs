@@ -66,6 +66,14 @@ pub(crate) fn pin(fs: &MemoryVolume) {
         }
         return;
     }
+    #[cfg(feature = "quickjs")]
+    pin_archive(fs);
+}
+
+// Only the optional dual-engine builds support the old SDK archive.
+// A missing, corrupt or incompatible native image must fail closed.
+#[cfg(feature = "quickjs")]
+fn pin_archive(fs: &MemoryVolume) {
     let Ok(package) = fs.file_version("/pkg/v8-engine.orbpkg") else {
         return;
     };

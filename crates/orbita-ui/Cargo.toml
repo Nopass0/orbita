@@ -7,7 +7,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
-default = ["system"]
+default = ["system", "quickjs"]
+quickjs = ["orbita-js/reactor"]
 # Guest-only timing probes. No per-frame work in ordinary builds.
 web-timing = []
 # Hardware inspector and test shortcuts for the disposable USB image only.
@@ -37,7 +38,7 @@ fabric_vp8 = { path = "../../vendor/fabric_vp8", version = "=0.1.3" }
 fabric_vp9 = { path = "../../vendor/fabric_vp9", version = "=0.1.3" }
 orbita-web = { path = "../orbita-web" }
 orbita-zip = { path = "../orbita-zip" }
-orbita-js = { path = "../orbita-js" }
+orbita-js = { path = "../orbita-js", default-features = false }
 encoding_rs = { version = "=0.8.35", default-features = false, features = ["alloc"] }
 base64ct = { version = "1.8", default-features = false, features = ["alloc"] }
 html-escape = { version = "=0.3.1", default-features = false }

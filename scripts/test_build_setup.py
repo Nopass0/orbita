@@ -95,6 +95,7 @@ class TestBuild(unittest.TestCase):
             def compile_step(*args, **kwargs):
                 builds.append(tuple(map(str, args)))
                 if "kernel" in args:
+                    self.assertEqual("--no-default-features" in args, standalone)
                     self.assertEqual(Path(kwargs["env"]["ORBITA_LIVE_PACKAGES"]).name,
                                      "orbita-v8-browser-pkg.img" if standalone else "orbita-pkg.img")
                     payload.write_bytes(args[args.index("--features") + 1].encode())
@@ -104,8 +105,10 @@ class TestBuild(unittest.TestCase):
                     self.assertEqual(Path(env["ORBITA_SETUP_SYSTEM"]).read_bytes(), b"installed" + suffix)
                     self.assertIn("wizard,trace" if trace else "wizard", args)
 
-            with patch.object(setup, "command", compile_step):
+            with patch.object(setup, "command", compile_step), patch.object(setup, "check_v8") as audit:
                 host, loader, demo, installed = setup.build(cache, trace, test_kit, native if standalone else None)
+            self.assertEqual([c.args[0].name for c in audit.call_args_list],
+                             ["DEMO.EFI", "SYSTEM.EFI"] if standalone else [])
             expected = ("--v8-browser", str(native)) if standalone else ()
             self.assertEqual(builds[0][builds[0].index("pack-all") + 1:], expected)
             self.assertEqual(len(builds), 5)
