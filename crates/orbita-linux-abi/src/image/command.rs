@@ -35,6 +35,44 @@ pub fn validate(source: &[u8]) -> Result<Directory<'_>, &'static str> {
     Ok(dir)
 }
 
+/// A complete position-independent v5 window image. The admission decision
+/// is bound to the exact immutable file. No application profile or service
+/// grant is selected by the name inside the file.
+#[cfg(not(feature = "tools"))]
+pub struct WindowProgram {
+    image: alloc::sync::Arc<alloc::vec::Vec<u8>>,
+    name: alloc::string::String,
+}
+
+#[cfg(not(feature = "tools"))]
+impl WindowProgram {
+    /// Validate every module before allocating the process. Background
+    /// windows own only sparse mappings above the low address window.
+    pub fn new(image: alloc::sync::Arc<alloc::vec::Vec<u8>>) -> Result<Self, &'static str> {
+        let dir = validate(&image)?;
+        let name = dir.program.name;
+        if !delivery_name(name) || name.eq_ignore_ascii_case("telegram") {
+            return Err("reserved window image name");
+        }
+        if desktop::read(&image[dir.program.bytes])?.fixed.is_some() {
+            return Err("a Wayland window needs a position-independent program");
+        }
+        Ok(Self {
+            name: name.into(),
+            image,
+        })
+    }
+
+    /// ASCII basename of the program inside the validated image.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub(crate) fn image(&self) -> alloc::sync::Arc<alloc::vec::Vec<u8>> {
+        self.image.clone()
+    }
+}
+
 /// Build the complete image without executing any source file. Inputs are
 /// private copies. The caller supplies the pinned Orbita linker and the
 /// dependency closure. Order of discovery never affects the result.
@@ -126,6 +164,29 @@ mod tests {
         bytes[24..32].copy_from_slice(&(base + 256).to_le_bytes());
         bytes[80..88].copy_from_slice(&base.to_le_bytes());
         bytes
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn window_needs_a_full_relocatable_image_without_a_reserved_identity() {
+        use alloc::sync::Arc;
+        let mut source = Arc::new(fixture());
+        let approved = WindowProgram::new(source.clone()).unwrap();
+        Arc::make_mut(&mut source).fill(0);
+        assert_eq!(approved.name(), "hello");
+        assert!(validate(&approved.image()).is_ok());
+        assert!(WindowProgram::new(source).is_err());
+        for name in ["elf", "V8-ENGINE", "telegram", "Telegram"] {
+            let item = import(name, program(), image(None), modules()).unwrap();
+            assert!(WindowProgram::new(Arc::new(item)).is_err());
+        }
+        let fixed = import("program", absolute(0x400000), image(None), modules()).unwrap();
+        assert!(WindowProgram::new(Arc::new(fixed)).is_err());
+        let mut bad = fixture();
+        let lib = validate(&bad).unwrap().libraries().last().unwrap().bytes;
+        bad[lib.start] = 0;
+        assert!(WindowProgram::new(Arc::new(bad)).is_err());
+        assert!(WindowProgram::new(Arc::new(program())).is_err());
     }
 
     #[test]

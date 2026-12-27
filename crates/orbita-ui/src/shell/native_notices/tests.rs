@@ -7,24 +7,13 @@ fn window(d: &mut Desktop, owner: u32, name: &str) -> u64 {
 }
 
 #[test]
-fn port_name_comes_from_bundle_and_exact_startup() {
-    for argv in [
-        b"elf\0--bundle\0telegram\0" as &[u8],
-        b"elf\0--offline\0telegram\0",
-        b"elf\0telegram\0",
-    ] {
-        assert_eq!(Channel::launch(true, "elf", argv), Channel::Telegram);
-        assert_eq!(Channel::launch(false, "elf", argv), Channel::Orbita);
-        assert_eq!(Channel::launch(true, "other", argv), Channel::Orbita);
-    }
-    for argv in [
-        b"elf\0--bundle\0telegram\0\0" as &[u8],
-        b"elf\0telegram\0--root\0",
-        b"elf\0",
-        b"elf\0--root\0telegram\0",
-        b"elf\0telegram",
-    ] {
-        assert_eq!(Channel::launch(true, "elf", argv), Channel::Linux);
+fn generic_windows_cannot_supply_a_registered_badge() {
+    assert_eq!(Channel::default(), Channel::Orbita);
+    for name in ["elf", "telegram", "Telegram", "terminal"] {
+        assert_eq!(Channel::Linux.title(name, "Hello"), "Linux · Hello");
+        assert_eq!(Channel::Telegram.title(name, "Hello"), "Telegram · Hello");
+        assert_ne!(Channel::Linux.bit(), Channel::Telegram.bit());
+        assert_ne!(Channel::default().bit(), Channel::Telegram.bit());
     }
 }
 

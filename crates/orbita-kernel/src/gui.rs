@@ -301,7 +301,7 @@ impl SystemPort for KernelPort {
             let launch = orbita_process::startup::Startup::new(name, arg.into_iter(),
                 env.vars().iter().map(|(k,v)| (k.as_str(),v.as_str())))?;
             let net = unsafe { (&*self.k.net).summary() };
-            crate::abi::start_background(name, net, binary.payload(), launch, Some(reserved), true)
+            crate::abi::start_background(name, net, binary.payload(), launch, Some(reserved))
         })())
     }
 

@@ -162,7 +162,6 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
         bundle.as_slice(),
         startup,
         None,
-        false,
         None,
         Some(worker),
     )

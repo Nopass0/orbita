@@ -30,6 +30,42 @@ pub(super) fn delivered(fs: &MemoryVolume, name: &str) -> Option<String> {
     Some(path)
 }
 
+/// A short name must match the embedded program. Explicit paths can use
+/// other file names, but never symlinks, raw input formats or SDK bundles.
+pub(super) fn window(
+    env: &ShellEnvironment,
+    fs: &MemoryVolume,
+    host: &mut dyn ShellHost,
+    args: &[String],
+) -> CommandResult {
+    use orbita_abi::image::command;
+    let Some((name, args)) = args.split_first() else {
+        return CommandResult::err("bg --window NAME [ARGS]", None);
+    };
+    let explicit = name.contains('/') || name.ends_with(".orbimg");
+    let path = if explicit {
+        super::resolve_path(env.cwd(), name)
+    } else if command::delivery_name(name) && !profile(name) {
+        format!("/pkg/{name}.orbimg")
+    } else {
+        return CommandResult::err("bg: invalid window name", None);
+    };
+    let file = fs.metadata_literal_file(&path).and_then(|_| fs.file_version(&path));
+    let Ok(data) = file else {
+        return CommandResult::err("bg: window image not found", None);
+    };
+    let Ok(dir) = command::Directory::read(&data) else {
+        return CommandResult::err("bg: expected a Wayland ORBIMG v5", None);
+    };
+    let program = dir.program.name;
+    if (!explicit && program != name) || !command::delivery_name(program)
+        || program.eq_ignore_ascii_case("telegram")
+    {
+        return CommandResult::err("bg: reserved or mismatched window name", None);
+    }
+    result(true, name, host.start_window(env, data, args))
+}
+
 // Source-file classification only. The importer validates all program
 // headers and the kernel accepts the resulting ORBIMG console plan.
 fn amd64(file: &[u8]) -> bool {

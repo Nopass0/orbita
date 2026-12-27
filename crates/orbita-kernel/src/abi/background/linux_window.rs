@@ -1,4 +1,4 @@
-//! Pinned desktop profiles. A single kernel job owns its process tree,
+//! Private graphical processes. A single kernel job owns its process tree,
 //! private Wayland display, input mailbox and window. The application cannot
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
@@ -12,6 +12,7 @@ use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use orbita_abi::window::{CanvasInput, Decorations};
 use orbita_fs::MemoryVolume;
 use orbita_linux_abi::{
+    image::command::WindowProgram,
     kernel::{Notices, Sound},
     profile::{COMMAND, PACKAGE, Telegram},
     runtime::wayland::Desktop,
@@ -98,7 +99,7 @@ pub(crate) fn status(name: &str, fs: &MemoryVolume) -> DesktopProgram {
     }
     JOBS.lock()
         .iter()
-        .find(|job| job.linux.is_some())
+        .find(|job| job.linux.as_ref().is_some_and(Session::telegram))
         .and_then(|job| job.bridge.as_ref())
         .map_or(DesktopProgram::Ready, |b| DesktopProgram::Running(b.owner))
 }
@@ -120,32 +121,40 @@ pub(crate) fn start(
     if !source.matches(&data) {
         return Err("desktop profile changed after boot".into());
     }
-    if JOBS.lock().iter().any(|j| j.linux.is_some()) {
+    if JOBS.lock().iter().any(|j| j.linux.as_ref().is_some_and(Session::telegram)) {
         return Err("Telegram is already running".into());
     }
-    let job = Session {
-        check: check::Check::start(&source),
-        source,
-        tcp,
-        app: None,
-        fresh: true,
-        wake: 0,
-        progress: 0,
-        seconds: 0,
-        started: monotonic_ms(),
-        frames: 0,
-        presses: 0,
-        keys: 0,
-        click_pending: false,
-        last_report: 0,
-    };
+    let job = Session::new(Source::Telegram(source), tcp);
     launch(
         NAME,
         String::new(),
         &[],
         startup,
         reserved,
-        true,
+        Some(job),
+        #[cfg(feature = "v8-runtime")]
+        None,
+    )
+}
+
+/// Launch an independent, offline Wayland program. A fixed job identifier
+/// prevents images named like workspaces from claiming their UI actions.
+pub(crate) fn start_window(
+    version: Arc<Vec<u8>>,
+    args: &[String],
+    uid: u32,
+) -> Result<u32, String> {
+    let program = WindowProgram::new(version)?;
+    let mut startup = Startup::new("wayland", args.iter().map(String::as_str), [])?
+        .with_identity(uid, uid);
+    startup.bounding_capabilities = 0;
+    let job = Session::new(Source::Window(program, args.to_vec()), false);
+    launch(
+        "wayland",
+        String::new(),
+        &[],
+        startup,
+        None,
         Some(job),
         #[cfg(feature = "v8-runtime")]
         None,
@@ -171,11 +180,22 @@ fn preparing(source: &Telegram, tcp: bool) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn show() -> Result<(), &'static str> {
+fn show(source: &Source) -> Result<(), &'static str> {
     // Use the same versioned frame layout and validation as package views.
     let mut packet = Vec::from(*b"OV02\x02");
+    let title;
+    let caption = match source {
+        Source::Telegram(_) => "Telegram Desktop · Linux",
+        Source::Window(program, _) => {
+            // WindowProgram admits only an ASCII basename. The native
+            // title field holds at most 96 UTF-8 bytes.
+            let name = program.name();
+            title = alloc::format!("{} · Wayland", &name[..name.len().min(84)]);
+            &title
+        }
+    };
     for text in [
-        "Telegram Desktop · Linux",
+        caption,
         include_str!("../../../../orbita-linux-abi/ui/display.html"),
         include_str!("../../../../orbita-linux-abi/ui/display.css"),
     ] {
@@ -192,16 +212,26 @@ fn show() -> Result<(), &'static str> {
         b.extended_input = true;
         b.window_commands.push_back(WindowCommand::EnableInput);
         b.window_commands.push_back(WindowCommand::EnableKeyboard);
-        b.window_commands
-            .push_back(WindowCommand::Decorations(Decorations::Client));
+        if matches!(source, Source::Telegram(_)) {
+            b.window_commands
+                .push_back(WindowCommand::Decorations(Decorations::Client));
+        }
     })
-    .ok_or("cannot open Telegram window")?;
-    log_line("linux: Wayland client decorations negotiated");
+    .ok_or("cannot open Wayland window")?;
+    log_line(match source {
+        Source::Telegram(_) => "linux: Wayland client decorations negotiated",
+        Source::Window(..) => "linux: Wayland desktop decorations negotiated",
+    });
     Ok(())
 }
 
+enum Source {
+    Telegram(Telegram),
+    Window(WindowProgram, Vec<String>),
+}
+
 pub(super) struct Session {
-    source: Telegram,
+    source: Source,
     check: Option<check::Check>,
     tcp: bool,
     app: Option<Box<Desktop<'static>>>,
@@ -225,6 +255,47 @@ pub(super) struct Session {
 unsafe impl Send for Session {}
 
 impl Session {
+    fn new(source: Source, tcp: bool) -> Self {
+        let check = match &source {
+            Source::Telegram(profile) => check::Check::start(profile),
+            Source::Window(..) => None,
+        };
+        Self {
+            source,
+            check,
+            tcp,
+            app: None,
+            fresh: true,
+            wake: 0,
+            progress: 0,
+            seconds: 0,
+            started: monotonic_ms(),
+            frames: 0,
+            presses: 0,
+            keys: 0,
+            click_pending: false,
+            last_report: 0,
+        }
+    }
+
+    fn telegram(&self) -> bool {
+        matches!(self.source, Source::Telegram(_))
+    }
+
+    pub(super) fn channel(&self) -> Channel {
+        match self.source {
+            Source::Telegram(_) => Channel::Telegram,
+            Source::Window(..) => Channel::Linux,
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self.source {
+            Source::Telegram(_) => "Telegram",
+            Source::Window(..) => "Wayland",
+        }
+    }
+
     pub(super) fn ready(&self, now: u64) -> bool {
         now >= self.wake
     }
@@ -236,8 +307,9 @@ impl Session {
     fn report(&self, phase: &str) {
         let Some(app) = &self.app else { return };
         let stats = app.statistics();
+        let label = self.label();
         log_line_fmt(format_args!(
-            "linux: Telegram {phase} elapsed_ms={} calls={} timers={} enosys={} clients={} protocol_errors={} frames={} releases={} notices={} last={}",
+            "linux: {label} {phase} elapsed_ms={} calls={} timers={} enosys={} clients={} protocol_errors={} frames={} releases={} notices={} last={}",
             self.elapsed(),
             stats.syscalls,
             stats.timers,
@@ -250,10 +322,10 @@ impl Session {
             stats.last_error.unwrap_or("none"),
         ));
         if cfg!(feature = "test-kit") && stats.local > 0 {
-            log_line_fmt(format_args!("linux: Telegram local {phase} calls={}", stats.local));
+            log_line_fmt(format_args!("linux: {label} local {phase} calls={}", stats.local));
         }
         if cfg!(feature = "test-kit") && self.keys != 0 {
-            log_line_fmt(format_args!("linux: Telegram keyboard {phase} strokes={}", self.keys));
+            log_line_fmt(format_args!("linux: {label} keyboard {phase} strokes={}", self.keys));
         }
         if cfg!(feature = "test-kit") && self.tcp {
             network::report(phase);
@@ -277,7 +349,7 @@ impl Session {
             for (nr, count) in stats.missing {
                 if count != 0 {
                     log_line_fmt(format_args!(
-                        "linux: Telegram {phase} missing nr={nr} calls={count}"
+                        "linux: {label} {phase} missing nr={nr} calls={count}"
                     ));
                 }
             }
@@ -300,7 +372,7 @@ impl Session {
                 match result {
                     Ok(code) => code,
                     Err(why) => {
-                        log_line_fmt(format_args!("linux: Telegram stopped: {why}"));
+                        log_line_fmt(format_args!("linux: {} stopped: {why}", self.label()));
                         Some(139)
                     }
                 }
@@ -313,37 +385,49 @@ impl Session {
             // A close on the ordinary title bar must not reopen a window
             // when the first client buffer eventually arrives.
             if port(|_| ()).is_none() {
-                log_line("linux: Telegram launch cancelled");
+                log_line_fmt(format_args!("linux: {} launch cancelled", self.label()));
                 return Ok(Some(0));
             }
-            if first {
-                preparing(&self.source, self.tcp)?;
+            if first && let Source::Telegram(profile) = &self.source {
+                preparing(profile, self.tcp)?;
                 return Ok(None);
             }
             let seconds = self.elapsed() / 1000;
-            if seconds != self.seconds {
+            if self.telegram() && seconds != self.seconds {
                 self.seconds = seconds;
                 let label = alloc::format!("{:02}:{:02}", seconds / 60, seconds % 60);
                 port(|b| b.labels.set("elapsed", &label));
             }
         }
         if self.app.is_none() {
+            let source = match &mut self.source {
+                Source::Window(program, args) => {
+                    let app = Desktop::open_command(program, args)?;
+                    self.app = Some(Box::new(app));
+                    log_line_fmt(format_args!(
+                        "linux: Wayland mapped private root sdk=0 network=offline name={} elapsed_ms={}",
+                        program.name(), monotonic_ms().saturating_sub(self.started)
+                    ));
+                    return Ok(None);
+                }
+                Source::Telegram(source) => source,
+            };
             let began = monotonic_ms();
             // The source is shared by Arc. Only one version, bound to the
             // original boot medium, can be reused after a complete check.
-            while !self.source.complete() {
+            while !source.complete() {
                 let percent = if let Some(check) = self.check.as_mut() {
                     let (worked, done) = check.poll()?;
                     if let Some(verified) = done {
-                        self.source = verified;
+                        *source = verified;
                     } else if !worked {
                         self.wake = monotonic_ms().saturating_add(1);
                         return Ok(None);
                     }
                     check.percent()
                 } else {
-                    self.source.check_block()?;
-                    self.source.percent()
+                    source.check_block()?;
+                    source.percent()
                 };
                 let progress = percent / 5;
                 if progress > self.progress {
@@ -363,8 +447,8 @@ impl Session {
                 }
             }
             self.check = None;
-            *DELIVERY.lock() = Some(self.source.clone());
-            let fs = self.source.mount()?;
+            *DELIVERY.lock() = Some(source.clone());
+            let fs = source.mount()?;
             let (programs, libraries) = Telegram::inventory(&fs)?;
             if (programs, libraries) != (4, 384) {
                 return Err("incomplete desktop image set".into());
@@ -372,7 +456,7 @@ impl Session {
             log_line_fmt(format_args!(
                 "linux: ORBIMG programs={programs} libraries={libraries} source_files=0"
             ));
-            self.source
+            source
                 .icon(&fs)
                 .ok_or("invalid original Telegram icon")?;
             log_line_fmt(format_args!(
@@ -426,7 +510,7 @@ impl Session {
             if self.frames == 0 {
                 // Replace the launch scene and submit actual pixels together.
                 // No empty client surface can be displayed in between.
-                show()?;
+                show(&self.source)?;
             }
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
                 self.frames += 1;

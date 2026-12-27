@@ -17,26 +17,13 @@ pub enum Channel {
     /// Installed packages, including user-provided ones.
     #[default]
     Orbita,
-    /// Stock Linux compatibility host.
+    /// A private Wayland window on a validated v5 image.
     Linux,
-    /// The registered Telegram port selected at launch.
+    /// The registered Telegram profile selected by the kernel.
     Telegram,
 }
 
 impl Channel {
-    /// Only the bundled loader and an exact fixed invocation may supply
-    /// the Telegram badge. A downloaded package called 'elf' is still Orbita.
-    pub fn launch(bundled: bool, package: &str, argv: &[u8]) -> Self {
-        if !bundled || package != "elf" {
-            return Self::Orbita;
-        }
-        match argv {
-            b"elf\0--bundle\0telegram\0" | b"elf\0--offline\0telegram\0" | b"elf\0telegram\0" => {
-                Self::Telegram
-            }
-            _ => Self::Linux,
-        }
-    }
     fn title(self, name: &str, summary: &str) -> String {
         match self {
             Self::Telegram => format!("Telegram · {summary}"),

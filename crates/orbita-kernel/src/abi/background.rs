@@ -152,9 +152,8 @@ pub(crate) fn start_background(
     payload: &[u8],
     startup: Startup,
     reserved: Option<u64>,
-    bundled: bool,
 ) -> Result<u32, String> {
-    launch(name, net, payload, startup, reserved, bundled, None,
+    launch(name, net, payload, startup, reserved, None,
         #[cfg(feature = "v8-runtime")]
         None,
     )
@@ -166,7 +165,6 @@ fn launch(
     payload: &[u8],
     startup: Startup,
     reserved: Option<u64>,
-    bundled: bool,
     linux: Option<linux_window::Session>,
     #[cfg(feature = "v8-runtime")] worker: Option<script::Worker>,
 ) -> Result<u32, String> {
@@ -253,8 +251,9 @@ fn launch(
     // the temporary rollback list, never the pages it describes.
     drop(data);
     let pid = startup.pid;
-    let channel = if linux.is_some() { Channel::Telegram }
-        else { Channel::launch(bundled, name, &startup.arguments) };
+    // Only the kernel-selected, pinned session can display Telegram's badge.
+    // In particular no SDK package name, path or argv can claim a profile.
+    let channel = linux.as_ref().map_or(Channel::Orbita, linux_window::Session::channel);
     let workspace_name = ["terminal", "editor", "explorer", "preferences", "browser"].into_iter().find(|s| *s == name);
     let argument = startup.arguments.split(|b| *b == 0).nth(1)
         .filter(|s| !s.is_empty()).and_then(|s| core::str::from_utf8(s).ok()).map(String::from);

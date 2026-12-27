@@ -1,5 +1,18 @@
 # Галерея Orbita OS
 
+<a id="dec27-wayland-shm"></a>
+
+### Клиент Wayland из Debian
+
+[Окно weston-simple-shm](linux-commands.md#окна-wayland) в Orbita, QEMU q35
+TCG x86-64 с 1 vCPU и 1536 МиБ. GOP 1920×1080, программная отрисовка,
+масштаб 100 %, без сетевой карты. Запуск из терминала
+`bg --window weston-simple-shm`. Исходные пиксели клиента 960×600,
+рамку рисует рабочий стол. Тест сравнил две пары кадров и дождался
+завершения двух отдельных процессов после Alt+F4.
+
+![Программа Debian рисует цветные кольца в окне Orbita](media/orbita-dec27-wayland-shm.webp)
+
 <a id="dec27-telegram-keyboard"></a>
 
 ### Клавиатура в Telegram Desktop

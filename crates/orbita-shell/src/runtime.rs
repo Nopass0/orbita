@@ -282,6 +282,14 @@ pub trait ShellHost {
         Err("run: ORBIMG command execution unavailable".into())
     }
 
+    /// Queue a private, offline Wayland window. The version is the exact
+    /// v5 file selected by the user. It never grants desktop profile rights.
+    fn start_window(
+        &mut self, _env: &ShellEnvironment, _version: Arc<Vec<u8>>, _args: &[String],
+    ) -> Result<(i32, String), String> {
+        Err("bg: Wayland window service unavailable".into())
+    }
+
     /// Open the pinned Telegram desktop as a background job. A TCP
     /// grant never becomes part of an argument vector.
     fn start_telegram(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _tcp: bool)
@@ -1627,6 +1635,14 @@ fn command_run(
     let Some(name) = args.first() else {
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
     };
+    // A graphical launch never falls back to the manual package of the
+    // same name or passes arguments to the registered Telegram profile.
+    if name == "--window" {
+        if !background || stdin.is_some() {
+            return CommandResult::err("use bg --window NAME [ARGS] without stdin", None);
+        }
+        return transport::window(env, fs, host, &args[1..]);
+    }
     // A grant can target only the pinned desktop. Resolve it before
     // manual packages, path aliases and old /apps entries of the same name.
     if name == "telegram" && args[1..].iter().any(|a| a == "--tcp") {
@@ -2345,6 +2361,14 @@ mod file_command_tests {
             let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
             Ok(ConsoleOutput { status: 27, stdout, stderr: b"warning only\n".to_vec() })
         }
+        fn start_window(
+            &mut self, _: &ShellEnvironment, version: Arc<Vec<u8>>, args: &[String],
+        ) -> Result<(i32, String), String> {
+            assert!(self.background);
+            let dir = orbita_abi::image::command::Directory::read(&version).unwrap();
+            if self.fail { return Err("denied window".into()); }
+            Ok((0, format!("window|{}|{}", dir.program.name, args.join("|"))))
+        }
         fn start_telegram(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, tcp: bool)
             -> Result<(i32, String), String>
         {
@@ -2556,8 +2580,7 @@ mod file_command_tests {
         assert_ne!(run(&mut fs, "prefs previews").0, 0);
     }
 
-    #[test]
-    fn private_module_commands_preserve_arguments_output_and_no_fallback() {
+    fn sample_directory() -> Vec<u8> {
         use orbita_abi::image::command::{LINKER, MAGIC};
         let mut bytes = Vec::from(MAGIC);
         bytes.extend_from_slice(&0u32.to_le_bytes());
@@ -2572,6 +2595,46 @@ mod file_command_tests {
         }
         let size = bytes.len() as u32;
         bytes[8..12].copy_from_slice(&size.to_le_bytes());
+        bytes
+    }
+
+    #[test]
+    fn window_only_accepts_named_or_explicit_v5_files_without_inheriting_grants() {
+        let bytes = sample_directory();
+        let mut fs = volume();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/sample.orbimg", &bytes).unwrap();
+        fs.create_file_path("/pkg/other.orbimg", &bytes).unwrap();
+        fs.create_file_path("/pkg/telegram.ready", b"fixture").unwrap();
+        fs.create_file_path("/work/local.orbimg", &bytes).unwrap();
+        fs.create_file_path("/work/damaged", &bytes[..bytes.len()-1]).unwrap();
+        fs.create_symlink_path("/work/jump", "/pkg/sample.orbimg").unwrap();
+        fs.create_file_path("/work/win.exe",
+            include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
+        let mut host = ManualTestHost::default();
+        host.images.insert("sample".into(), b"manual".to_vec());
+        for cmd in ["bg --window sample 'a b' --tcp", "bg --window ./local.orbimg 'a b' --tcp"] {
+            let (code, text) = run_with_host(&mut fs, &mut host, cmd);
+            assert_eq!(code, 0, "{cmd}: {text}");
+            assert_eq!(text, "window|sample|a b|--tcp");
+            assert!(!host.background);
+        }
+        for cmd in ["bg --window", "run --window sample", "bg --window telegram",
+                    "bg --window other", "bg --window ./damaged", "bg --window ./jump",
+                    "bg --window ./win.exe", "bg --window sample < damaged",
+                    "bg --window /pkg/telegram.ready", "bg --window missing"] {
+            let (code, text) = run_with_host(&mut fs, &mut host, cmd);
+            assert_ne!(code, 0, "{cmd}: {text}");
+            assert!(!text.contains("manual") && !text.contains("pinned|") && !host.background);
+        }
+        host.fail = true;
+        assert!(run_with_host(&mut fs, &mut host, "bg --window sample").1.contains("denied window"));
+        assert!(!host.background);
+    }
+
+    #[test]
+    fn private_module_commands_preserve_arguments_output_and_no_fallback() {
+        let mut bytes = sample_directory();
         let mut fs = volume();
         fs.create_file_path("/work/private", &bytes).unwrap();
         fs.create_dir_all("/pkg").unwrap();

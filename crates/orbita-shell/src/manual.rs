@@ -152,6 +152,7 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("./FILE [ARGS]", "Запустить образ x86-64", "Run x86-64 image"),
         ("compat import FILE OUT", "Импорт в ORBIMG", "Import into ORBIMG"),
         ("which NAME", "Путь к команде из /pkg", "Locate a command in /pkg"),
+        ("bg --window NAME", "Окно Wayland из ORBIMG", "Open a Wayland image"),
         ("bg telegram", "Открыть Telegram", "Open Telegram Desktop"),
         ("bg telegram --tcp", "С исходящим TCP", "Allow outbound TCP"),
         ("which telegram", "Проверить установку", "Check installation"),

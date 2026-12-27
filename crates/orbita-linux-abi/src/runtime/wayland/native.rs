@@ -77,12 +77,27 @@ pub struct Desktop<'a> {
 }
 
 impl Desktop<'static> {
+    /// Open an offline v5 program in its own Wayland display. The display
+    /// uses Orbita decorations. Arguments cannot add environment variables,
+    /// grant network access or enable the Telegram preview protocol.
+    pub fn open_command(
+        program: &crate::image::command::WindowProgram,
+        arguments: &[String],
+    ) -> Result<Self, String> {
+        let (mut fs, path) = Store::from_command(program.image())?;
+        let args = crate::runtime::console::argv(path, arguments)?;
+        let mut env = environment(&mut fs);
+        env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
+        let machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
+        Self::prepare(machine, &args, false, env, false)
+    }
+
     /// Prepare a command in the supplied private tree. `preview` reserves
     /// close-button handling for the read-only Telegram bundle.
     pub fn open(mut root: Store, args: &[String], preview: bool) -> Result<Self, String> {
         let env = environment(&mut root);
         let machine = Machine::with_root(Root::Owned(Box::new(root)), false);
-        Self::prepare(machine, args, preview, env)
+        Self::prepare(machine, args, preview, env, true)
     }
 
     /// Prepare a command with an explicit outbound TCP service. The service
@@ -98,7 +113,7 @@ impl Desktop<'static> {
         let mut machine = Machine::with_root(Root::Owned(Box::new(root)), false);
         machine.dial = Some(dial);
         machine.ip = crate::runtime::ip::Policy::Client;
-        Self::prepare(machine, args, preview, env)
+        Self::prepare(machine, args, preview, env, true)
     }
 }
 
@@ -107,7 +122,7 @@ impl<'a> Desktop<'a> {
     /// No guest mapping survives the end of the session.
     pub fn attach(root: &'a mut Store, args: &[String]) -> Result<Self, String> {
         let env = environment(root);
-        Self::prepare(Machine::new(root, false), args, false, env)
+        Self::prepare(Machine::new(root, false), args, false, env, true)
     }
 
     fn prepare(
@@ -115,19 +130,20 @@ impl<'a> Desktop<'a> {
         args: &[String],
         preview: bool,
         mut env: Vec<String>,
+        client_frame: bool,
     ) -> Result<Self, String> {
         env.push("QT_WAYLAND_DISABLE_WINDOWDECORATION=1".into());
         machine.start_display(&mut env)?;
         machine.enable_display_keyboard()?;
         let display = machine.display.as_mut().ok_or("missing private display")?;
         display.interactive = true;
-        display.client_frame = true;
+        display.client_frame = client_frame;
         display.frame.metrics = Some(Box::default());
         machine.metrics = Some(Box::default());
         machine.notices =
             notifications::Bus::start(&mut machine.domain, &machine.fs, &mut env).map(Box::new);
         if let Some(bus) = &mut machine.notices {
-            bus.client_frame = true;
+            bus.client_frame = client_frame;
         }
         let regs = machine.load(args, &env)?;
         let done = machine.exit;

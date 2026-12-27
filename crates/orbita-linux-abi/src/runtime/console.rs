@@ -69,7 +69,7 @@ fn capture(machine: &mut Machine<'_>, input: Option<Arc<Vec<u8>>>) {
     machine.metrics = Some(Box::<metrics::Counters>::default());
 }
 
-fn argv(path: String, args: &[String]) -> Result<Vec<String>, &'static str> {
+pub(super) fn argv(path: String, args: &[String]) -> Result<Vec<String>, &'static str> {
     let mut total = 0usize;
     for arg in core::iter::once(&path).chain(args) {
         if arg.contains('\0') || arg.len() >= ARG_BYTES - total {

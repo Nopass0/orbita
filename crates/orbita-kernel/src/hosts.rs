@@ -139,6 +139,17 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         crate::abi::foreign::command(version, startup, args, stdin)
     }
 
+    fn start_window(
+        &mut self, env: &orbita_shell::ShellEnvironment, version: Arc<Vec<u8>>, args: &[String],
+    ) -> Result<(i32, String), String> {
+        if self.background != Some(true) {
+            return Err("Wayland requires a desktop background job".into());
+        }
+        let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+        crate::abi::linux_window::start_window(version, args, uid)
+            .map(|pid| (0, format!("wayland started pid={pid}")))
+    }
+
     fn start_telegram(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
         tcp: bool,
@@ -371,7 +382,7 @@ impl KernelShellHost<'_> {
             }
         }
         if self.background == Some(true) {
-            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, false)
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None)
                 .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
