@@ -1,0 +1,144 @@
+//! Classify an already timed entry using the stop reported by the kernel.
+//! Sampling uses the interrupted timer PC only. The bounded history ends
+//! with the monitor and never forms part of the public profile.
+use super::Monitor;
+use crate::{
+    context::Stop,
+    memory::{down, up},
+};
+use alloc::boxed::Box;
+
+/// One group of successful user entries before the first accepted surface.
+/// The three time fields partition this group's share of the inclusive
+/// entry time. They do not measure the cost of the local calls themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EntryStats {
+    /// Entries without a completed local reply.
+    pub zero: u64,
+    /// Elapsed microseconds for those entries.
+    pub zero_us: u64,
+    /// Entries with one to 63 completed replies.
+    pub partial: u64,
+    /// Elapsed microseconds for entries with a partial batch.
+    pub partial_us: u64,
+    /// Entries with the full 64 local replies.
+    pub full: u64,
+    /// Elapsed microseconds for entries with a full batch.
+    pub full_us: u64,
+    /// Total completed local replies across all entries in this group.
+    pub local: u64,
+    /// Timer samples with a preceding sample of that thread still available.
+    pub compared: u64,
+    /// Comparisons in which both interrupted PCs were on the same 4 KiB page.
+    pub same: u64,
+}
+
+impl EntryStats {
+    fn add(&mut self, completed: u16, elapsed: u64) {
+        let (count, time) = match completed {
+            0 => (&mut self.zero, &mut self.zero_us),
+            1..=63 => (&mut self.partial, &mut self.partial_us),
+            _ => (&mut self.full, &mut self.full_us),
+        };
+        *count = count.saturating_add(1);
+        *time = time.saturating_add(elapsed);
+        self.local = self.local.saturating_add(u64::from(completed));
+    }
+}
+
+const SLOTS: usize = 64;
+
+#[derive(Clone, Copy)]
+struct Sample {
+    pid: u64,
+    tid: u64,
+    page: u64,
+}
+
+pub(super) struct Tracker {
+    // Consumed once after launch_time! returns the stop. No extra clock read.
+    pub(super) elapsed: Option<u64>,
+    samples: Box<[Option<Sample>; SLOTS]>,
+}
+
+impl Default for Tracker {
+    fn default() -> Self {
+        Self {
+            elapsed: None,
+            samples: Box::new([None; SLOTS]),
+        }
+    }
+}
+
+impl Tracker {
+    pub(super) fn clear_samples(&mut self) {
+        self.samples.fill(None);
+    }
+
+    fn invalidate(&mut self, pid: u64, base: u64, bytes: u64) {
+        let Some(end) = up(bytes).and_then(|len| base.checked_add(len)) else {
+            self.clear_samples();
+            return;
+        };
+        for sample in self.samples.iter_mut() {
+            if sample.is_some_and(|s| s.pid == pid && (base..end).contains(&s.page)) {
+                *sample = None;
+            }
+        }
+    }
+
+    // Only successful changes reach here. mremap's third argument is the
+    // new size. A change to one mapping preserves the other comparisons.
+    pub(super) fn mapping(&mut self, pid: u64, n: u64, at: u64, len: u64, arg: u64, value: u64) {
+        match n {
+            9 => self.invalidate(pid, value, len),
+            10 | 11 => self.invalidate(pid, at, len),
+            25 => {
+                self.invalidate(pid, at, len);
+                self.invalidate(pid, value, arg);
+            }
+            _ => {}
+        }
+    }
+}
+
+impl Monitor {
+    #[inline]
+    pub(in super::super) fn entry(
+        &mut self,
+        pid: u64,
+        tid: u64,
+        stop: Stop,
+        completed: u16,
+        pc: u64,
+    ) {
+        let Some(p) = &mut self.active else { return };
+        let Some(elapsed) = p.entries.elapsed.take() else {
+            return;
+        };
+        let cause = usize::from(stop == Stop::Syscall);
+        let role = match (pid, tid) {
+            (1, 1) => 0,
+            (1, _) => 1,
+            _ => 2,
+        };
+        let row = &mut p.report.entries[cause][role];
+        row.add(completed, elapsed);
+        if stop == Stop::Timer {
+            let current = Sample {
+                pid,
+                tid,
+                page: down(pc),
+            };
+            // A collision evicts an old sample. Never compare across threads.
+            let slot = &mut p.entries.samples[tid as usize % SLOTS];
+            if let Some(old) = slot.replace(current)
+                && old.pid == pid
+                && old.tid == tid
+            {
+                row.compared = row.compared.saturating_add(1);
+                row.same = row.same.saturating_add(u64::from(old.page == current.page));
+            }
+        }
+    }
+}

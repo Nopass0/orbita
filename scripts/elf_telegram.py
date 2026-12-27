@@ -542,6 +542,50 @@ def launch_intervals(log):
     return intervals
 
 
+def enter_profile(log, timers, scheduled_row, runtime):
+    """Reconcile execution stops without retaining thread IDs or addresses."""
+    tag = "linux: Telegram enter "
+    if tag not in log:
+        return None
+    samples = log.find("linux: Telegram timer samples first ")
+    stop = log.find("linux: Telegram stop elapsed_ms=")
+    if (runtime is None or scheduled_row is None or samples < 0 or log.count(tag) != 6
+            or samples >= log.index(tag) or (stop != -1 and stop <= log.rindex(tag))):
+        raise ValueError("incomplete or misplaced execution breakdown")
+    names = ("zero", "zero_us", "partial", "partial_us", "full", "full_us",
+             "local", "compared", "same")
+    fields = " ".join(name + r"=(0|[1-9][0-9]{0,19})" for name in names)
+    lines = iter(line for line in log.splitlines() if line.startswith(tag))
+    groups = {}
+    elapsed = local = 0
+    for reason, expected in (("timer", timers), ("syscall", scheduled_row["stops"])):
+        count = 0
+        groups[reason] = {}
+        for role in ("main", "worker", "child"):
+            pattern = f"{tag}first {reason} {role} {fields}"
+            match = re.fullmatch(pattern, next(lines, ""))
+            if not match:
+                raise ValueError("invalid or out-of-order execution breakdown")
+            row = dict(zip(names, map(int, match.groups())))
+            stops = row["zero"] + row["partial"] + row["full"]
+            tail = row["local"] - 64 * row["full"]
+            if (any(n >= 1 << 64 for n in row.values())
+                    or any(row[k] == 0 and row[k + "_us"] for k in ("zero", "partial", "full"))
+                    or not row["partial"] <= tail <= 63 * row["partial"]
+                    or not row["same"] <= row["compared"] <= stops
+                    or (reason == "syscall" and row["compared"])):
+                raise ValueError("inconsistent thread counters")
+            groups[reason][role] = row
+            elapsed += row["zero_us"] + row["partial_us"] + row["full_us"]
+            count += stops
+            local += row["local"]
+        if count != expected:
+            raise ValueError("inconsistent execution stop count")
+    if elapsed != runtime["enter"] or local != scheduled_row["local"]:
+        raise ValueError("execution breakdown differs from runtime totals")
+    return groups
+
+
 def runtime_profile(log, intervals, when, timers):
     """Read the optional test-kit profile of the first accepted surface."""
     tags = tuple("linux: Telegram " + name for name in ("runtime", "dispatch", "timer samples"))
@@ -688,6 +732,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         result["native_launch_us"] = intervals
     if (profile := runtime_profile(log, intervals, when, first["timers"])) is not None:
         result["runtime_us"] = profile
+    if (entries := enter_profile(log, first["timers"], first.get("scheduled"), profile)) is not None:
+        result["runtime_us"]["by_stop"] = entries
     if (gaps := desktop_intervals(log, intervals)) is not None:
         result["desktop_gaps_us"] = gaps
     if (frames := draw_intervals(log, gaps)) is not None:

@@ -65,6 +65,15 @@ impl Launch {
             "linux: Telegram timer samples first client={} linker={} libc={} qt={} text={} wayland={} other={}",
             p.client, p.linker, p.libc, p.qt, p.text, p.wayland, p.other
         ));
+        for (cause, group) in ["timer", "syscall"].into_iter().zip(&p.entries) {
+            for (role, row) in ["main", "worker", "child"].into_iter().zip(group) {
+                log_line_fmt(format_args!(
+                    "linux: Telegram enter first {cause} {role} zero={} zero_us={} partial={} partial_us={} full={} full_us={} local={} compared={} same={}",
+                    row.zero, row.zero_us, row.partial, row.partial_us, row.full, row.full_us,
+                    row.local, row.compared, row.same
+                ));
+            }
+        }
     }
 
     pub(in crate::abi::background) fn yielded(&mut self) {

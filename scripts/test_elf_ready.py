@@ -205,6 +205,44 @@ class Prepared(unittest.TestCase):
             with self.subTest(top=bad), self.assertRaises(ValueError):
                 collect(report.replace(repr(top), repr(bad)), False)
 
+    def test_enter_breakdown_requires_matching_timers_replies_and_complete_roles(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        read = module["enter_profile"]
+        prefix = "linux: Telegram timer samples first client=4\r\n"
+        rows = []
+        for reason in ("timer", "syscall"):
+            for role in ("main", "worker", "child"):
+                timer = reason == "timer"
+                zero = int(timer and role != "child")
+                partial = int(not timer and role == "child")
+                full = int(timer and role == "main")
+                rows.append(f"linux: Telegram enter first {reason} {role} zero={zero} "
+                            f"zero_us={zero * 10} partial={partial} partial_us={partial * 8} "
+                            f"full={full} full_us={full * 20} local={full * 64 + partial * 5} "
+                            f"compared={full} same={full}\r\n")
+        report = prefix + "".join(rows)
+        counts = dict(local=69, stops=1)
+        runtime = dict(enter=48)
+        self.assertIsNone(read(prefix, 3, counts, runtime))
+        parsed = read(report, 3, counts, runtime)
+        self.assertEqual(parsed["timer"]["main"]["same"], 1)
+        self.assertEqual(parsed["syscall"]["child"]["partial_us"], 8)
+        for bad in (report[:-len(rows[-1])], report + rows[0], "".join(rows) + prefix,
+                    prefix + "".join(rows[::-1]), report.replace("timer main", "timer worker"),
+                    report.replace("local=5", "local=64"), report.replace("local=64", "local=63"),
+                    report.replace("zero_us=0", "zero_us=1"), report.replace("same=1", "same=2"),
+                    report.replace("compared=0", "compared=1"), report.replace("zero=1", "zero=01"),
+                    report.replace("partial=1", "partial=18446744073709551616"),
+                    report.replace("full=0", "full=0 pc=128")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                read(bad, 3, counts, runtime)
+        for timers, stops, times in ((2, counts, runtime), (3, None, runtime),
+                                     (3, dict(counts, stops=0), runtime),
+                                     (3, dict(counts, local=68), runtime),
+                                     (3, counts, None), (3, counts, dict(enter=49))):
+            with self.assertRaises(ValueError):
+                read(report, timers, stops, times)
+
     def test_native_measurements_require_the_kernel_window_and_matching_exit(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         collect = module["native_measurements"]

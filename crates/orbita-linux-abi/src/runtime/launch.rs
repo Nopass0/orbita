@@ -6,12 +6,18 @@ use crate::memory::up;
 use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
+mod entry;
+pub use entry::EntryStats;
+
 /// Elapsed microseconds and timer sample counts from mapping to the first
 /// accepted window. The desktop's own work between turns is excluded.
 #[derive(Default)]
 pub struct LaunchProfile {
     /// Full entry service, including register checks, traps and local replies.
     pub enter: u64,
+    /// Breakdown of `enter` by stop (timer, syscall), then by thread
+    /// (primary leader, primary worker, any descendant). No IDs are retained.
+    pub entries: [[EntryStats; 3]; 2],
     /// Linux syscall handlers, including retries of deferred operations.
     pub dispatch: u64,
     /// Wayland service and the notification pump, outside syscall handlers.
@@ -149,6 +155,7 @@ impl Code {
 struct Active {
     now: fn() -> u64,
     totals: Box<[u64; 512]>,
+    entries: entry::Tracker,
     code: Code,
     report: LaunchProfile,
 }
@@ -166,6 +173,7 @@ impl Monitor {
         self.interpreter = interpreter;
         if let Some(p) = &mut self.active {
             // Successful exec replaces the whole active address space.
+            p.entries.clear_samples();
             p.code.spans.clear();
             p.code.insert(self.primary.clone(), Kind::Client);
             p.code.insert(self.interpreter.clone(), Kind::Linker);
@@ -185,6 +193,7 @@ impl Monitor {
         self.active = Some(Box::new(Active {
             now,
             totals: Box::new([0; 512]),
+            entries: entry::Tracker::default(),
             code,
             report: LaunchProfile::default(),
         }));
@@ -206,8 +215,16 @@ impl Monitor {
         let Some(p) = &mut self.active else { return };
         let elapsed = (p.now)().saturating_sub(started);
         let total = match part {
-            Part::Enter => &mut p.report.enter,
+            Part::Enter => {
+                p.entries.elapsed = Some(elapsed);
+                &mut p.report.enter
+            }
             Part::Dispatch(n) => {
+                // This covers exec in descendants as well. A failed
+                // attempt may drop comparisons but cannot add stale ones.
+                if matches!(n, 59 | 322) {
+                    p.entries.clear_samples();
+                }
                 if n <= 511 {
                     let slot = &mut p.totals[n as usize];
                     *slot = slot.saturating_add(elapsed);
@@ -250,6 +267,7 @@ impl Monitor {
         fds: &BTreeMap<i32, Descriptor>,
     ) {
         let Some(p) = &mut self.active else { return };
+        p.entries.mapping(pid, n, at, len, prot, value);
         if pid != 1 {
             return;
         }

@@ -30,7 +30,7 @@ macro_rules! launch_time {
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 mod launch;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
-pub use launch::LaunchProfile;
+pub use launch::{EntryStats, LaunchProfile};
 #[cfg(not(feature = "tools"))]
 pub mod console;
 mod domain;
@@ -767,6 +767,8 @@ impl<'a> Machine<'a> {
                 });
                 #[cfg(not(feature = "tools"))]
                 let reason = reason.map(|(stop, completed)| {
+                    #[cfg(feature = "launch-profile")]
+                    self.launch.entry(self.family.pid(), self.tid, stop, completed, regs.rip);
                     if completed != 0 && let Some(stats) = &mut self.metrics {
                         stats.calls += u64::from(completed);
                         stats.local += u64::from(completed);
