@@ -9,13 +9,26 @@ use std::io::Read;
 use alloc::rc::Rc;
 
 mod input;
+#[cfg(not(feature = "tools"))]
+mod snapshot;
+#[cfg(not(feature = "tools"))]
+pub(crate) use snapshot::edit;
+#[cfg(not(feature = "tools"))]
+pub use snapshot::Content;
+#[cfg(feature = "tools")]
+/// A private file owned by the command-line client.
+pub type Content = Vec<u8>;
+#[cfg(feature = "tools")]
+pub(crate) fn edit(bytes: &mut Bytes) -> Result<&mut Vec<u8>> {
+    Ok(Rc::make_mut(bytes))
+}
 pub use input::Source;
 use input::Limited;
 
 const MAX_EXPANDED: u64 = 768 << 20;
 const MAX_ENTRIES: usize = 65536;
 /// Shared storage for file contents. Writers use copy-on-write.
-pub type Bytes = Rc<Vec<u8>>;
+pub type Bytes = Rc<Content>;
 
 /// Normalize a guest path relative to its working directory, stopping at the root.
 pub fn path(base: &str, name: &str) -> Result<String> {
@@ -104,6 +117,9 @@ impl Store {
     }
     /// Install file contents and create any missing parent directories.
     pub fn insert(&mut self, key: &str, data: Vec<u8>) {
+        self.install(key, data.into());
+    }
+    fn install(&mut self, key: &str, data: Content) {
         self.mkdir_all(parent(key));
         self.links.remove(key);
         if !self.files.contains_key(key) {
@@ -183,6 +199,17 @@ impl Store {
     pub fn archive(&mut self, input: impl Read) -> core::result::Result<(), String> {
         let decoder = flate2::read::MultiGzDecoder::new(input);
         self.tar(decoder)
+    }
+
+    #[cfg(not(feature = "tools"))]
+    /// Index a verified read-only tar image starting at an exact byte offset.
+    /// No part of the underlying allocation can be mutated through the index.
+    pub fn snapshot(
+        &mut self,
+        volume: alloc::sync::Arc<Vec<u8>>,
+        position: usize,
+    ) -> core::result::Result<(), String> {
+        self.tar(snapshot::Snapshot { volume, position })
     }
 
     /// Read a tar filesystem without extracting entries into the host.
@@ -303,12 +330,7 @@ impl Store {
                 }
                 Some(key)
             };
-            let mut bytes = Vec::new();
-            bytes
-                .try_reserve_exact(size as usize)
-                .map_err(|_| "not enough memory to unpack")?;
-            bytes.resize(size as usize, 0);
-            read(&mut input, &mut bytes)?;
+            let bytes = input.entry(size as usize)?;
             read(&mut input, &mut [0; 512][..pad])?;
             match kind {
                 b'L' => {
@@ -344,7 +366,7 @@ impl Store {
                 continue;
             }
             match kind {
-                0 | b'0' => self.insert(&key, bytes),
+                0 | b'0' => self.install(&key, bytes),
                 b'5' => self.mkdir_all(&key),
                 b'1' | b'2' => {
                     self.mkdir_all(parent(&key));
@@ -384,6 +406,48 @@ mod tests {
         tar.extend(hdr);
         tar.extend(data);
         tar.resize(tar.len().next_multiple_of(512), 0);
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn mounted_entries_share_verified_bytes_until_the_first_private_write() {
+        use alloc::sync::Arc;
+        let mut tar = Vec::new();
+        add(&mut tar, "test/first", b"alpha");
+        add(&mut tar, "test/second", b"beta");
+        let mut volume = vec![1; 71];
+        volume.extend_from_slice(&tar);
+        let volume = Arc::new(volume);
+        let mut tree = Store::new();
+        tree.snapshot(volume.clone(), 71).unwrap();
+        let old = tree.file("/test/first").unwrap();
+        let original = &volume[71+512..71+517];
+        assert_eq!(old.as_ptr(), original.as_ptr());
+        let peer = tree.clone();
+        let file = tree.files.get_mut("/test/first").unwrap();
+        edit(file).unwrap()[0] = b'A';
+        let private = file.as_ptr();
+        edit(file).unwrap()[1] = b'L';
+        assert_eq!(private, file.as_ptr());
+        assert_ne!(private, original.as_ptr());
+        assert_eq!(file.as_slice(), b"ALpha");
+        assert_eq!(original, b"alpha");
+        assert_eq!(peer.file("/test/first").unwrap().as_slice(), original);
+        assert_eq!(tree.file("/test/second").unwrap().as_ptr(), volume[71+1536..].as_ptr());
+        assert!(Store::new().snapshot(volume, usize::MAX).is_err());
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn a_short_volume_cannot_publish_the_unfinished_record() {
+        use alloc::sync::Arc;
+        let mut tar = Vec::new();
+        add(&mut tar, "short", b"content");
+        for end in [0, 512, 518, 519, 1023] {
+            let mut fs = Store::new();
+            assert!(fs.snapshot(Arc::new(tar[..end].to_vec()), 0).is_err());
+            assert!(fs.file("/short").is_err());
+        }
     }
 
     #[test]
@@ -442,7 +506,7 @@ mod tests {
         let mut s = Store::new();
         s.insert("/lib/file", vec![3]);
         s.links.insert("/usr/lib64".into(), "../../../lib".into());
-        assert_eq!(*s.file("/usr/lib64/file").unwrap(), vec![3]);
+        assert_eq!(s.file("/usr/lib64/file").unwrap().as_slice(), &[3]);
         s.links.insert("/loop".into(), "/loop".into());
         assert_eq!(s.file("/loop"), Err(40));
         assert_eq!(path("/usr/bin", "../../etc/./group").unwrap(), "/etc/group");

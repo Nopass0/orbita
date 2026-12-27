@@ -1,7 +1,7 @@
 //! Private pages of the active ELF image. A read-only page can only be
 //! borrowed from a stopped sibling running the same unchanged file object.
 //! The loader detaches it before making it writable or inaccessible.
-#[cfg(not(feature = "tools"))]
+#[cfg(all(not(feature = "tools"), not(target_os = "uefi")))]
 use crate::prelude::*;
 use super::{EINVAL, ENOMEM, MAP_BASE, MAP_CHUNK, Memory, PAGE, Result, extent};
 use crate::store::Bytes;
@@ -9,9 +9,9 @@ use alloc::rc::{Rc, Weak};
 
 #[derive(Clone)]
 pub(super) struct Program {
-    // Store uses Rc::make_mut for writes. Weak identity expires on replace
+    // Store uses checked copy-on-write for writes. Weak identity expires on replace
     // or modification without pinning the content of a previous executable.
-    image: Weak<Vec<u8>>,
+    image: Weak<crate::store::Content>,
     base: u64,
 }
 
@@ -190,7 +190,7 @@ mod tests {
         for at in [96, 104] {
             data[at..at + 8].copy_from_slice(&size.to_le_bytes());
         }
-        Rc::new(data)
+        Rc::new(data.into())
     }
 
     fn load(file: &Bytes) -> (Memory, u64) {
@@ -289,7 +289,7 @@ mod tests {
         let mut file = program(3 * PAGE);
         let (mut active, base) = load(&file);
         let parked = active.fork(1).unwrap();
-        let clone = Rc::new((*file).clone());
+        let clone = Rc::new(file.to_vec().into());
         assert_eq!(active.program_source(&file, 0, PAGE, 5), None);
         assert_eq!(parked.program_source(&file, 0, PAGE, 5), Some(base));
         assert_eq!(parked.program_source(&clone, 0, PAGE, 5), None);
@@ -309,7 +309,7 @@ mod tests {
         active.map(base + PAGE, PAGE, 5).unwrap();
         let remapped = active.fork(3).unwrap();
         assert_eq!(remapped.program_source(&file, 0, 3 * PAGE, 5), None);
-        Rc::make_mut(&mut file)[128] = 0x84;
+        crate::store::edit(&mut file).unwrap()[128] = 0x84;
         assert_eq!(parked.program_source(&file, 0, PAGE, 5), None);
         let mut isolated = Memory::default();
         let (image, n) = Image::parse(&file)
@@ -350,7 +350,7 @@ mod tests {
     fn writable_and_bss_segments_never_acquire_aliases() {
         for (flags, memsz) in [(7u8, PAGE), (5, PAGE * 2)] {
             let mut file = program(PAGE);
-            let data = Rc::make_mut(&mut file);
+            let data = crate::store::edit(&mut file).unwrap();
             data[68] = flags;
             data[104..112].copy_from_slice(&memsz.to_le_bytes());
             let (active, base) = load(&file);

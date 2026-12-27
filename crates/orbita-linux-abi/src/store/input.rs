@@ -1,5 +1,6 @@
 //! Bound all reads, including skipped content, before allocating file data.
-use alloc::string::String;
+use super::Content;
+use alloc::{string::String, vec::Vec};
 
 /// A sequential source for importing a confined filesystem. For example,
 /// the kernel can supply a reader that checks each block before use.
@@ -7,6 +8,13 @@ pub trait Source {
     /// Return the number of bytes initialized, or zero at end of input.
     /// A failed integrity check must never yield a partial success.
     fn consume(&mut self, dst: &mut [u8]) -> Result<usize, String>;
+
+    #[cfg(not(feature = "tools"))]
+    /// Optionally consume exactly one complete entry as a shared slice.
+    /// Returning None must leave the cursor untouched.
+    fn view(&mut self, _length: usize) -> Result<Option<Content>, String> {
+        Ok(None)
+    }
 }
 
 #[cfg(feature = "tools")]
@@ -52,6 +60,25 @@ impl<R: Source> Limited<R> {
         }
         self.remaining -= count as u64;
         Ok(count)
+    }
+    pub fn entry(&mut self, size: usize) -> Result<Content, String> {
+        if size as u64 > self.remaining {
+            return Err("oversized entry".into());
+        }
+        #[cfg(not(feature = "tools"))]
+        if let Some(view) = self.inner.view(size)? {
+            if view.len() != size {
+                return Err("unexpected entry length".into());
+            }
+            self.remaining -= size as u64;
+            return Ok(view);
+        }
+        let mut data = Vec::new();
+        data.try_reserve_exact(size)
+            .map_err(|_| "not enough memory to unpack")?;
+        data.resize(size, 0);
+        self.read_exact(&mut data)?;
+        Ok(data.into())
     }
     pub fn read_exact(&mut self, mut dst: &mut [u8]) -> Result<(), String> {
         while !dst.is_empty() {

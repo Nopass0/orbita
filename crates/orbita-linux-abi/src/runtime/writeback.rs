@@ -3,7 +3,7 @@
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
 use super::{Machine, PAGE, Result};
-use alloc::rc::Rc;
+
 
 impl Machine<'_> {
     pub(super) fn msync(&mut self, at: u64, len: u64, flags: u64) -> Result<u64> {
@@ -41,7 +41,7 @@ impl Machine<'_> {
                 self.vm.copy_out(addr + i as u64, &mut scratch)?;
                 let range = start + i..start + i + count;
                 if bytes[range.clone()] != scratch {
-                    Rc::make_mut(bytes)[range].copy_from_slice(&scratch);
+                    crate::store::edit(bytes)?[range].copy_from_slice(&scratch);
                     dirty = true;
                 }
             }

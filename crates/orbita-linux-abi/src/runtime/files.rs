@@ -383,7 +383,7 @@ impl Machine<'_> {
                 if end > bytes.len() && !f.resize_allowed(bytes.len(), end) {
                     return Err(1);
                 }
-                let bytes = Rc::make_mut(bytes);
+                let bytes = store::edit(bytes)?;
                 if bytes.len() < end {
                     bytes.try_reserve(end - bytes.len()).map_err(|_| 12)?;
                     bytes.resize(end, 0);
@@ -648,7 +648,7 @@ impl Machine<'_> {
                 if end <= file.len() {
                     return Ok(0);
                 }
-                let bytes = Rc::make_mut(file);
+                let bytes = store::edit(file)?;
                 bytes.try_reserve_exact(end - bytes.len()).map_err(|_| 12)?;
                 if b & KEEP_SIZE == 0 {
                     bytes.resize(end, 0);
@@ -684,7 +684,7 @@ impl Machine<'_> {
                         return Err(1);
                     }
                 }
-                let bytes = Rc::make_mut(self.fs.files.get_mut(&key).ok_or(2)?);
+                let bytes = store::edit(self.fs.files.get_mut(&key).ok_or(2)?)?;
                 if size > bytes.len() {
                     bytes.try_reserve(size - bytes.len()).map_err(|_| 12)?;
                 }

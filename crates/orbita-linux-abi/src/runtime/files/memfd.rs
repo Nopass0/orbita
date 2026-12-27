@@ -54,7 +54,7 @@ impl Machine<'_> {
         let fd = self.add(desc, 0);
         if fd.is_ok() {
             self.fs.modes.insert(key.clone(), 0o600);
-            self.fs.files.insert(key, Rc::new(Vec::new()));
+            self.fs.files.insert(key, Rc::new(Vec::new().into()));
         } else {
             self.locks.collect(&mut self.fs, false);
         }
