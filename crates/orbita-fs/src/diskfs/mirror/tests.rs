@@ -455,3 +455,27 @@ fn read_ahead_obeys_fragmentation_and_ignores_unrelated_errors() {
         assert!(io.reads.contains(&(middle, 1)));
     }
 }
+
+#[test]
+fn restored_file_is_an_independent_version_across_a_second_save() {
+    let (mut disk, mut fs, _) = setup();
+    let path = "/home/version";
+    let bytes = vec![0x31; 133 * BLOCK_PAYLOAD + 7];
+    assert!(fs.write_file(&mut disk, path, &bytes));
+    let mut cold = OrbitaDiskFs::mount(&mut disk).unwrap();
+    let mut memory = ram();
+    assert_eq!(
+        cold.restore_mirror(&mut disk, &mut memory, ROOTS, include).failed,
+        0
+    );
+    let snapshot = memory.file_version(path).unwrap();
+    assert_eq!(snapshot.as_slice(), bytes.as_slice());
+    assert!(alloc::sync::Arc::ptr_eq(
+        &snapshot,
+        &memory.file_version(path).unwrap()
+    ));
+    memory.replace_file_path(path, b"saved").unwrap();
+    assert_eq!(cold.flush_mirror(&mut disk, &memory).failed, 0);
+    assert_eq!(cold.read_file(&mut disk, path).unwrap(), b"saved");
+    assert_eq!(snapshot.as_slice(), bytes.as_slice());
+}

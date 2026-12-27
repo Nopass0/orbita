@@ -147,7 +147,9 @@ impl OrbitaDiskFs {
                         Err(FsError::NotFound) => true,
                         _ => false,
                     };
-                    if !writable_entry || ram.replace_file_path(&path, &bytes).is_err() {
+                    // Move the validated chain directly into the RAM version.
+                    // Copying it here doubled peak payload memory during boot.
+                    if !writable_entry || ram.install_version(&path, bytes.into()).is_err() {
                         result.failed += 1;
                         continue;
                     }
