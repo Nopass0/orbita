@@ -7,11 +7,20 @@ if [[ $# != 5 ]]; then
 fi
 for file in "$1" "$2" "$3" "$4"; do test -f "$file"; done
 for program in qemu-system-x86_64 ffmpeg ffprobe; do command -v "$program"; done
-[[ -c /dev/kvm && -w /dev/kvm ]] || { echo "KVM is required for this measurement" >&2; exit 1; }
+accel=${ORBITA_QEMU_ACCEL:-kvm}
+case "$accel" in
+    kvm)
+        [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]] ||
+            { echo "KVM is required for this measurement" >&2; exit 1; }
+        ;;
+    tcg) echo "Software emulation. Do not compare these timings to hardware." >&2 ;;
+    *) echo "Unsupported CPU accelerator: $accel" >&2; exit 2 ;;
+esac
+echo "Orbita offline proof, accelerator=$accel"
 proof="$5"
 mkdir -- "$proof"
-common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus 1 --memory 3072 --accel kvm
-        --timeout 600 --telegram-native --telegram-launcher --telegram-settings)
+common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus 1 --memory 3072 --accel "$accel"
+        --timeout 900 --telegram-native --telegram-launcher --telegram-settings)
 
 run_guest() {
     local name="$1" frame
