@@ -76,7 +76,9 @@ impl Bitmap {
                 continue;
             }
             if let Some(row) = self.row(y) {
-                for pixel in row[usize::from(left) * 3..usize::from(right) * 3].chunks_exact_mut(3)
+                for pixel in row[usize::from(left) * 3..usize::from(right) * 3]
+                    .as_chunks_mut::<3>()
+                    .0
                 {
                     pixel.copy_from_slice(&color);
                 }
@@ -149,8 +151,36 @@ impl Font {
         })
     }
 
+    /// Advance in source pixels using the same scale as drawing. Measuring
+    /// does not rasterize off-screen glyphs or evict the visible mask cache.
+    pub fn advance(&self, size: u16, c: char) -> f32 {
+        if let Some(mask) = self.cache.get(&(size.clamp(8, 96), c)) {
+            return mask.advance;
+        }
+        let scaled = self.face.as_scaled(f32::from(size.clamp(8, 96)));
+        scaled.h_advance(scaled.glyph_id(c))
+    }
+
+    /// Width in source pixels of a single label, up to the drawing limit.
+    pub fn measure(&self, size: u16, text: &str) -> f32 {
+        text.chars().take(512).map(|c| self.advance(size, c)).sum()
+    }
+
     /// Draw one text line using the resolved font size, alignment and color.
     pub fn draw(&mut self, frame: &mut Bitmap, style: Style, text: &str) {
+        self.draw_run(frame, style, text, false, false);
+    }
+
+    /// Draw one formatted run. Slant and underline share the regular
+    /// advances so the same positions work for selection and hit testing.
+    pub fn draw_run(
+        &mut self,
+        frame: &mut Bitmap,
+        style: Style,
+        text: &str,
+        slant: bool,
+        underline: bool,
+    ) {
         if !style.visible {
             return;
         }
@@ -158,13 +188,10 @@ impl Font {
         let r = style.rect;
         let mut pen = f32::from(r.x);
         if style.center {
-            let width: f32 = text
-                .chars()
-                .take(512)
-                .map(|c| self.mask(size, c).advance)
-                .sum();
+            let width = self.measure(size, text);
             pen += ((f32::from(r.w) - width) / 2.).max(0.);
         }
+        let start = pen.round() as u16;
         let top = i32::from(r.y) + (i32::from(r.h) - i32::from(size)) / 2;
         for c in text.chars().take(512) {
             if pen >= f32::from(r.right()) {
@@ -176,14 +203,33 @@ impl Font {
                 if y < i32::from(r.y) || y >= i32::from(r.bottom()) {
                     continue;
                 }
+                let shift = if slant {
+                    (top + i32::from(size) * 4 / 5 - y) / 5
+                } else {
+                    0
+                };
+                let left = pen.round() as i32 + m.left + shift;
                 for (dx, &a) in line.iter().enumerate() {
-                    let x = pen.round() as i32 + m.left + dx as i32;
+                    let x = left + dx as i32;
                     if x >= i32::from(r.x) && x < i32::from(r.right()) {
                         frame.blend(x as u16, y as u16, style.color, a);
                     }
                 }
             }
             pen += m.advance;
+        }
+        if underline && r.h != 0 {
+            let y = (top + i32::from(size) * 9 / 10).clamp(
+                i32::from(r.y),
+                i32::from(r.bottom().saturating_sub(1)).max(i32::from(r.y)),
+            ) as u16;
+            let end = (pen.round() as u16).min(r.right());
+            let h = (size / 18).max(1).min(r.bottom().saturating_sub(y));
+            frame.fill(
+                Rect::new(start, y, end.saturating_sub(start), h),
+                0,
+                style.color,
+            );
         }
     }
 }
@@ -204,6 +250,39 @@ mod tests {
         assert!(b.row(8).is_none());
         assert!(Bitmap::new(u16::MAX, 1).is_none());
     }
+    #[test]
+    fn metrics_keep_masks_cold_and_decorated_runs_stay_clipped() {
+        let mut b = Bitmap::new(95, 40).unwrap();
+        let mut font = Font::new(
+            include_bytes!("../../../assets/fonts/Onest-Variable.ttf"),
+            500,
+        )
+        .unwrap();
+        let expected = font.measure(24, "Мир");
+        assert!(expected > 20. && font.cache.is_empty());
+        assert_eq!(font.advance(0, 'А'), font.advance(8, 'А'));
+        let style = Style {
+            color: [255; 3],
+            font: 24,
+            rect: Rect::new(12, 5, 39, 26),
+            ..Default::default()
+        };
+        font.draw_run(&mut b, style, "Мир 123", true, true);
+        assert_eq!(font.measure(24, "Мир"), expected);
+        let mut maximum = 0;
+        for (y, row) in b.bytes().as_chunks::<{ 95 * 3 }>().0.iter().enumerate() {
+            let mut used = 0;
+            for (x, pixel) in row.as_chunks::<3>().0.iter().enumerate() {
+                if pixel[0] > 0 {
+                    assert!(style.rect.hit(x as u16, y as u16));
+                    used += 1;
+                }
+            }
+            maximum = maximum.max(used);
+        }
+        assert_eq!(maximum, 39);
+    }
+
     #[test]
     fn cyrillic_clips_and_reuses_the_same_masks() {
         let mut b = Bitmap::new(180, 32).unwrap();
@@ -228,7 +307,9 @@ mod tests {
         assert!(before.iter().any(|&v| v > 160));
         assert!(
             before
-                .chunks_exact(180 * 3)
+                .as_chunks::<{ 180 * 3 }>()
+                .0
+                .iter()
                 .all(|row| row[105 * 3..].iter().all(|&b| b == 0))
         );
     }
