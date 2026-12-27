@@ -333,6 +333,25 @@ def wait_for_appearance_redraw(path, offset, resolution, timeout=65):
     raise TimeoutError(f"appearance: Language opened without a large repaint (pixels_max={peak})")
 
 
+def settled_appearance(serial, terminal, capture, timeout=40):
+    """Keep the first transition separate from a legible, stationary panel."""
+    end = time.monotonic() + timeout
+    previous = None
+    while (remaining := end - time.monotonic()) > 0:
+        # Sampling two identical scanouts in quick succession can capture a
+        # single stalled fade frame under TCG. Require distinct guest reports.
+        wait_for_gui_cycles(serial, count=1, timeout=remaining)
+        shot = capture("appearance-settings-en")
+        delta = sample_diff(terminal, shot)
+        if delta < .08:
+            previous = None
+            continue
+        if previous is not None and sample_diff(previous, shot) <= .005:
+            return delta
+        previous = shot
+    raise TimeoutError("appearance: Settings did not settle on a visible panel")
+
+
 def appearance_flow(args, capture, send, observe):
     """Read changed preferences from a normal native app, then show the new settings pane."""
     def wait_line(text, *, after=None):
@@ -391,8 +410,10 @@ def appearance_flow(args, capture, send, observe):
     except (AssertionError, TimeoutError):
         capture("appearance-settings-en")
         raise
-    delta, _ = observe(terminal, lambda d: d >= .02, "appearance-settings-en", timeout=30)
+    delta, _ = observe(terminal, lambda d: d >= .02, "appearance-opening-en", timeout=30)
     print(f"Appearance settings visual transition {delta:.4f} after {time.monotonic() - entered:.3f}s from Enter")
+    final = settled_appearance(args.serial, terminal, capture)
+    print(f"Appearance settings settled {final:.4f} after {time.monotonic() - entered:.3f}s from Enter")
     return True
 
 

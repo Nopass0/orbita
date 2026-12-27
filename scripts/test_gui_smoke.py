@@ -38,6 +38,7 @@ class GuiSmokeTests(unittest.TestCase):
         send.side_effect = lambda name, **_: actions.append(name)
         with mock.patch.object(gui_smoke.time, "sleep"), \
                 mock.patch.object(gui_smoke, "wait_for_appearance_redraw") as redraw, \
+                mock.patch.object(gui_smoke, "settled_appearance", return_value=.3) as settled, \
                 mock.patch.object(gui_smoke, "wait_for_gui_cycles",
                                   side_effect=lambda *a, **k: actions.append("frame")):
             self.assertTrue(gui_smoke.appearance_flow(args, capture, send, observe))
@@ -49,10 +50,33 @@ class GuiSmokeTests(unittest.TestCase):
         self.assertEqual(actions[-len(tail):], tail)
         before, predicate, name = observe.call_args.args
         self.assertIs(before, capture.return_value)
-        self.assertEqual(name, "appearance-settings-en")
+        self.assertEqual(name, "appearance-opening-en")
+        settled.assert_called_once_with(args.serial, capture.return_value, capture)
         self.assertEqual(observe.call_args.kwargs["timeout"], 30)
         self.assertFalse(predicate(.019))
         self.assertTrue(predicate(.02))
+
+    def test_settings_screenshot_must_be_stable_across_guest_reports(self):
+        terminal, faint, moving, stable = [object() for _ in range(4)]
+        changes = {faint: .0271, moving: .21, stable: .29}
+
+        def delta(a, b):
+            if a is terminal:
+                return changes[b]
+            return 0 if a is b else .10
+
+        capture = mock.Mock(side_effect=[faint, faint, moving, stable, faint, stable, stable])
+        with mock.patch.object(gui_smoke, "sample_diff", side_effect=delta), \
+                mock.patch.object(gui_smoke, "wait_for_gui_cycles") as cycle:
+            self.assertEqual(gui_smoke.settled_appearance(None, terminal, capture), .29)
+        self.assertEqual(cycle.call_count, 7)
+        self.assertEqual(capture.call_args_list, [mock.call("appearance-settings-en")] * 7)
+
+    def test_settings_screenshot_cannot_succeed_on_terminal_or_timeout(self):
+        with mock.patch.object(gui_smoke.time, "monotonic", side_effect=[0, 0, 1, 21]), \
+                mock.patch.object(gui_smoke, "sample_diff", return_value=0.), \
+                mock.patch.object(gui_smoke, "wait_for_gui_cycles"), self.assertRaises(TimeoutError):
+            gui_smoke.settled_appearance(None, None, mock.Mock(), timeout=20)
 
     def test_appearance_waits_for_a_fresh_language_window_and_repaint(self):
         serial = mock.Mock()
