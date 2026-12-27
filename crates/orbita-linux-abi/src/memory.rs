@@ -63,6 +63,9 @@ pub struct Memory {
     parked: u32,
     program: Option<program::Program>,
     areas: Vec<Area>,
+    // Only search hints, never mappings, pointers, or protection bits.
+    // Threads revisiting a poll table often access the same few pages.
+    recent: [core::sync::atomic::AtomicUsize; 8],
     // Every byte from MAP_BASE + PAGE up to this hint is occupied.
     // Keep the first hole even when a large or aligned request skips it.
     prefix_end: u64,
@@ -164,13 +167,29 @@ impl Memory {
             a.lo <= at && a.backed && !a.noexec && a.prot & 6 == 4)
     }
 
+    #[inline]
+    fn first_for_copy(&self, at: u64) -> usize {
+        use core::sync::atomic::Ordering::Relaxed;
+        let hint = &self.recent[(((at >> 12) ^ (at >> 21)) & 7) as usize];
+        let index = hint.load(Relaxed);
+        // A split, merge, unmap or replacement can leave any stale index.
+        // Disjoint, sorted ranges prove that a live containing range is
+        // exactly the lower bound. Gaps always need the full search.
+        if self.areas.get(index).is_some_and(|a| a.lo <= at && at < a.hi) {
+            return index;
+        }
+        let current = self.first(at);
+        hint.store(current, Relaxed);
+        current
+    }
+
     fn checked(&self, at: u64, len: u64, needed: u32) -> Result<u64> {
         let end = at.checked_add(len).ok_or(EFAULT)?;
         if end > HIGH || at < FIXED_BASE || (at < MAP_BASE && end > FIXED_END) {
             return Err(EFAULT);
         }
         let mut cursor = at;
-        for a in &self.areas[self.first(at)..] {
+        for a in &self.areas[self.first_for_copy(at)..] {
             if cursor >= end {
                 break;
             }
@@ -660,6 +679,56 @@ mod tests {
             assert!(pair[0].hi <= pair[1].lo);
             assert!(!pair[0].adjacent(pair[1]));
         }
+    }
+
+    #[test]
+    fn recent_copies_revalidate_after_protection_release_reuse_and_exchange() {
+        let mut m = Memory::default();
+        let base = MAP_BASE + 16 * PAGE;
+        let at = base + PAGE;
+        m.map(base, 4 * PAGE, 3).unwrap();
+        m.put(at, 41).unwrap();
+        let mut old = m.fork(1).unwrap();
+        m.protect(at, PAGE, 1).unwrap();
+        assert_eq!(m.word(at), Ok(41));
+        assert_eq!(m.put(at, 9), Err(EFAULT));
+        assert_eq!(m.writable(at - 1, 2), Err(EFAULT));
+        m.protect(at, PAGE, 0).unwrap();
+        assert_eq!(m.word(at), Err(EFAULT));
+        m.release(at, PAGE).unwrap();
+        assert_eq!(m.word(at), Err(EFAULT));
+        m.map(FIXED_BASE, PAGE, 3).unwrap();
+        m.map(at, PAGE, 3).unwrap();
+        m.put(at, 92).unwrap();
+        m.exchange(&mut old).unwrap();
+        assert_eq!(m.word(at), Ok(41));
+        assert_eq!(m.word(FIXED_BASE), Err(EFAULT));
+        m.exchange(&mut old).unwrap();
+        assert_eq!(m.word(at), Ok(92));
+        assert_eq!(m.word(FIXED_BASE), Ok(0));
+        canonical(&m);
+    }
+
+    #[test]
+    fn stale_hints_are_equivalent_to_search_at_boundaries_holes_and_collisions() {
+        let mut m = Memory::default();
+        for i in 1..=48 {
+            m.map(MAP_BASE + (i * 8) * PAGE, PAGE * 2, 0).unwrap();
+        }
+        for stale in [0, 7, 47, 48, usize::MAX] {
+            for i in 0..=48 {
+                let edge = MAP_BASE + (i * 8) * PAGE;
+                for at in [edge - 1, edge, edge + 1, edge + 2 * PAGE - 1, edge + 2 * PAGE] {
+                    for hint in &m.recent {
+                        hint.store(stale, core::sync::atomic::Ordering::Relaxed);
+                    }
+                    assert_eq!(m.first_for_copy(at), m.first(at));
+                    assert_eq!(m.first_for_copy(at), m.first(at));
+                }
+            }
+        }
+        assert_eq!(m.writable(u64::MAX - 3, 5), Err(EFAULT));
+        assert_eq!(m.readable(MAP_BASE + 8 * PAGE, 1), Err(EFAULT));
     }
 
     #[test]
