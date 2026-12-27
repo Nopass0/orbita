@@ -2,7 +2,9 @@
 //! The format is internal to the EFI build. It is not accepted as an
 //! untrusted ZIP archive or as an installation package. LBAs always refer
 //! to the original, uncompressed 512-byte sectors.
-use alloc::{vec, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
+mod shared;
+pub use shared::pack_shared;
 
 const MAGIC: &[u8; 8] = b"ORBVOL01";
 const SECTOR: usize = 512;
@@ -38,13 +40,14 @@ pub fn pack(image: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-/// A cache of two independent blocks. The FAT and directory hot block
-/// survives alternating reads of metadata and file extents.
+/// Read-only cache with two fixed blocks for ordinary packages or up to
+/// six shared blocks on a volume with repeated library content.
 pub struct Volume<'a> {
     encoded: &'a [u8],
     bytes: usize,
     first: Vec<u8>,
     recent: Option<(usize, Vec<u8>)>,
+    shared: Option<Box<shared::View<'a>>>,
 }
 
 fn word(input: &[u8], start: usize) -> Option<usize> {
@@ -55,6 +58,12 @@ impl<'a> Volume<'a> {
     /// Validate the complete, monotonic index without allocating data pages.
     /// Each payload has a zlib integrity check on its first read.
     pub fn open(encoded: &'a [u8]) -> Option<Self> {
+        if encoded.starts_with(shared::MAGIC) {
+            return Some(Self {
+                encoded, bytes: word(encoded, 12)?, first: Vec::new(), recent: None,
+                shared: Some(Box::new(shared::View::open(encoded)?)),
+            });
+        }
         if !encoded.starts_with(MAGIC) {
             return None;
         }
@@ -83,6 +92,7 @@ impl<'a> Volume<'a> {
             bytes,
             first: Vec::new(),
             recent: None,
+            shared: None,
         })
     }
 
@@ -106,6 +116,9 @@ impl<'a> Volume<'a> {
         let at = (lba as usize).checked_mul(SECTOR)?;
         if at >= self.bytes {
             return None;
+        }
+        if let Some(shared) = &mut self.shared {
+            return shared.sector(at);
         }
         let index = at / BLOCK;
         let data = if index == 0 {

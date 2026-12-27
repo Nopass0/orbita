@@ -54,6 +54,35 @@ fn compile_compositor(out: &std::path::Path, path: &str, name: &str) {
     fs::write(out.join(name), bytes).expect("write composition shader");
 }
 
+// FAT file data begins on a sector boundary. Only complete v5 envelopes
+// supply hints; boundaries are never used as evidence of executability.
+// Splitting before each member record aligns identical modules despite
+// different executable sizes, library order and FAT cluster padding.
+fn command_boundaries(bytes: &[u8]) -> Vec<usize> {
+    use orbita_abi::image::command::{Directory, MAGIC};
+    let mut hints = Vec::new();
+    let mut past = 0;
+    for (i, sector) in bytes.chunks_exact(512).enumerate() {
+        let start = i * 512;
+        if start < past || !sector.starts_with(&MAGIC) {
+            continue;
+        }
+        let size = u32::from_le_bytes(sector[8..12].try_into().unwrap()) as usize;
+        let Some(end) = start.checked_add(size).filter(|n| *n <= bytes.len()) else { continue };
+        let Ok(dir) = Directory::read(&bytes[start..end]) else { continue };
+        past = end;
+        hints.push(start + dir.program.bytes.end);
+        hints.push(start + dir.linker.bytes.end);
+        hints.extend(dir.libraries().map(|member| start + member.bytes.end));
+        if hints.len() > 8000 {
+            // Fixed blocks remain available for arbitrary local packages.
+            return Vec::new();
+        }
+    }
+    hints.retain(|n| *n < bytes.len());
+    hints
+}
+
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("uefi")
         && env::var_os("CARGO_FEATURE_LIVE_USB").is_none()
@@ -98,7 +127,9 @@ fn main() {
     // trying to mount its contents as a plain FAT volume.
     println!("cargo:rustc-env=ORBITA_EMBEDDED_COMPRESSED={}", u8::from(compress));
     let bytes = if compress {
-        let encoded = orbita_zip::volume::pack(&bytes).expect("encode immutable delivery");
+        let hints = command_boundaries(&bytes);
+        let encoded = orbita_zip::volume::pack_shared(&bytes, &hints)
+            .expect("encode immutable delivery");
         // Verify exactly the path the guest will take, including tail blocks.
         let mut disk = orbita_zip::volume::Volume::open(&encoded).expect("validate delivery index");
         for (i, sector) in bytes.chunks_exact(512).enumerate() {
