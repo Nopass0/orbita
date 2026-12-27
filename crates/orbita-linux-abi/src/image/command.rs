@@ -6,7 +6,7 @@ use super::{desktop, validate_library};
 use crate::prelude::*;
 pub use orbita_abi::image::command::{
     Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, MAX_RESOURCE_BYTES,
-    MAX_RESOURCES, delivery_name, resource_data, resource_path, valid_name,
+    MAX_RESOURCES, delivery_name, resource_data, resource_path, resource_path_for, valid_name,
 };
 
 /// Only a validated primary command requesting absolute addresses can
@@ -120,7 +120,7 @@ pub fn import_with_resources(
         return Err("too many command resources");
     }
     let data_size = resources.iter().try_fold(0usize, |n, (key, bytes)| {
-        if !resource_path(key) || !resource_data(bytes) {
+        if !resource_path_for(name, key) || !resource_data(bytes) {
             return Err("invalid command resource");
         }
         n.checked_add(8 + key.len() + bytes.len())
@@ -357,6 +357,41 @@ mod tests {
         assert_eq!(a.files[name].as_ptr(), version[range].as_ptr());
         edit(a.files.get_mut(name).unwrap()).unwrap()[0] = 0xff;
         assert_eq!(&b.files[name][..], b"PNG");
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn app_directory_supplies_siblings_and_keeps_the_command_on_path() {
+        use crate::store::Store;
+        use alloc::sync::Arc;
+        let compile =
+            |files| import_with_resources("hello", program(), image(None), modules(), files);
+        for path in ["/opt/other/file", "/opt/hello/hello", "/opt/hello/hello/conf"] {
+            assert!(compile(vec![(path.into(), b"x".to_vec())]).is_err());
+        }
+        let icon = "/opt/hello/locales/en-US.pak";
+        let data = "/opt/hello/icudtl.dat";
+        let version = Arc::new(
+            compile(vec![
+                (icon.into(), b"messages".to_vec()),
+                (data.into(), b"table".to_vec()),
+                ("/usr/share/hello/name".into(), b"hello".to_vec()),
+            ])
+            .unwrap(),
+        );
+        let (fs, entry) = Store::from_command(version.clone()).unwrap();
+        assert_eq!(entry, "/opt/hello/hello");
+        assert_eq!(fs.resolve("/usr/bin/hello").unwrap(), entry);
+        assert!(fs.dirs.contains("/opt/hello/locales"));
+        assert_eq!(fs.modes[entry.as_str()], 0o555);
+        assert!(!fs.files.contains_key("/usr/bin/hello"));
+        assert_eq!(&fs.files[icon][..], b"messages");
+        assert_eq!(&fs.files[data][..], b"table");
+        assert_eq!(&fs.files["/usr/share/hello/name"][..], b"hello");
+        for file in validate(&version).unwrap().resources() {
+            assert_eq!(fs.modes[file.name], 0o444);
+            assert_eq!(fs.files[file.name].as_ptr(), version[file.bytes].as_ptr());
+        }
     }
 
     #[cfg(not(feature = "tools"))]

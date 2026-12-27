@@ -82,7 +82,13 @@ orbita-build verify "$COMMANDS/weston-clickdot.orbimg"
 ```
 
 Сборщик читает каталог `$ROOT/usr/share/weston` и его подкаталоги.
-Другой допустимый корень для файлов настроек шрифтов — `/etc/fonts/`.
+Для настроек шрифтов допустим корень `/etc/fonts/`. Данные рядом с
+программой задаются путями `/opt/ИМЯ/ФАЙЛ`. ИМЯ должно совпадать с именем
+главного файла. Путь `/opt/ИМЯ/ИМЯ` зарезервирован, в том числе как
+возможное начало пути к другому файлу. В этом режиме программа открывается
+из собственного каталога. Путь `/usr/bin/ИМЯ` внутри процесса указывает на
+тот же файл. Программа видит каталог с ресурсами через `/proc/self/exe`.
+Если таких данных нет, путь остаётся `/usr/bin/ИМЯ`.
 Имена задаются абсолютными путями внутри образа, до 512 байт, не более
 32 компонентов под выбранным корнем. Для каждой записи используются те же
 длины имени и содержимого. Файлы располагаются после библиотек в порядке
@@ -523,3 +529,28 @@ python3 scripts/qemu-chromium-window.py --efi "$EFI" --pkg "$PKG" \
 156 завершился до первого кадра. Категория `icu_data`, код выхода 139,
 0 клиентов Wayland. Проверка не отключает защиту браузера и не принимает
 успешный вывод версии за работающее окно.
+
+Повторная проверка с `chromium-common` той же версии использует только
+семь файлов данных. Ни один дополнительный исполняемый файл или системный
+обработчик сбоев этим способом не импортируется.
+
+```sh
+cd "$ROOT"
+mkdir -p opt/chromium/locales
+for name in icudtl.dat resources.pak chrome_100_percent.pak chrome_200_percent.pak \
+            v8_context_snapshot.bin snapshot_blob.bin locales/en-US.pak
+do
+  install -m 0644 "usr/lib/chromium/$name" "opt/chromium/$name"
+done
+cd -
+orbita-build import-linux "$ROOT" "$ROOT/usr/lib/chromium/chromium" \
+  "$COMMANDS/chromium.orbimg" --resources \
+  /opt/chromium/icudtl.dat /opt/chromium/resources.pak \
+  /opt/chromium/chrome_100_percent.pak /opt/chromium/chrome_200_percent.pak \
+  /opt/chromium/v8_context_snapshot.bin /opt/chromium/snapshot_blob.bin \
+  /opt/chromium/locales
+```
+
+Полученный образ вмещает 100 библиотек, 7 ресурсов и занимает
+415 463 245 байт. Контроль версии прошёл. В тесте окна следующая
+ошибка относится к Crashpad, приложение завершилось до первого кадра.

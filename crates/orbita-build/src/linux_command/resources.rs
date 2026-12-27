@@ -4,9 +4,14 @@ use super::{Error, Path, bounded, command, io};
 use std::collections::BTreeMap;
 use std::fs;
 
-pub(super) fn collect(root: &Path, paths: &[String]) -> io::Result<Vec<(String, Vec<u8>)>> {
+pub(super) fn collect(
+    root: &Path,
+    program: &str,
+    paths: &[String],
+) -> io::Result<Vec<(String, Vec<u8>)>> {
     let mut import = Import {
         root,
+        program,
         files: BTreeMap::new(),
         remaining: command::MAX_RESOURCE_BYTES,
         entries: command::MAX_RESOURCES * 2,
@@ -23,6 +28,7 @@ pub(super) fn collect(root: &Path, paths: &[String]) -> io::Result<Vec<(String, 
 
 struct Import<'a> {
     root: &'a Path,
+    program: &'a str,
     files: BTreeMap<String, Vec<u8>>,
     remaining: usize,
     entries: usize,
@@ -30,9 +36,10 @@ struct Import<'a> {
 
 impl Import<'_> {
     fn add(&mut self, guest: &str) -> io::Result<()> {
-        if self.entries == 0 || !command::resource_path(guest) {
+        if self.entries == 0 || !command::resource_path_for(self.program, guest) {
             return Err(Error::other(format!(
-                "{guest}: expected a bounded data path in /usr/share or /etc/fonts"
+                "{guest}: expected data below /usr/share, /etc/fonts or /opt/{}",
+                self.program
             )));
         }
         self.entries -= 1;
@@ -104,7 +111,14 @@ mod tests {
         fs::write(dir.join("app/icon.png"), b"icon").unwrap();
         fs::write(dir.join("close.png"), b"x").unwrap();
         fs::write(root.join("usr/share/hidden"), b"unrelated").unwrap();
-        let read = |s: &str| collect(&root, &[s.into()]);
+        let read = |s: &str| collect(&root, "demo", &[s.into()]);
+        let locales = root.join("opt/demo/locales");
+        fs::create_dir_all(&locales).unwrap();
+        fs::write(locales.join("en.pak"), b"locale").unwrap();
+        assert_eq!(read("/opt/demo/locales").unwrap()[0].1, b"locale");
+        assert!(collect(&root, "other", &["/opt/demo/locales".into()]).is_err());
+        fs::write(root.join("opt/demo/demo"), b"text").unwrap();
+        assert!(read("/opt/demo/demo").is_err());
         assert_eq!(
             read("/usr/share/icons").unwrap(),
             [
@@ -116,6 +130,7 @@ mod tests {
         assert!(
             collect(
                 &root,
+                "demo",
                 &["/usr/share/icons".into(), "/usr/share/icons/app".into()]
             )
             .is_err()

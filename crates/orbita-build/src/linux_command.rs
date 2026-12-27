@@ -177,7 +177,7 @@ pub(super) fn prepare(root: &Path, file: &Path, output: &Path, data: &[String]) 
     let program = bounded(file, (MAX_BYTES - linker.len()) as u64)?;
     let modules = collect(&root, &program, MAX_BYTES - linker.len() - program.len())?;
     let count = modules.len();
-    let files = resources::collect(&root, data)?;
+    let files = resources::collect(&root, name, data)?;
     let resources = files.len();
     let image = command::import_with_resources(name, program, linker, modules, files)
         .map_err(Error::other)?;

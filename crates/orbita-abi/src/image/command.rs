@@ -42,6 +42,26 @@ pub fn resource_path(name: &str) -> bool {
     else {
         return false;
     };
+    valid_resource_components(name, relative)
+}
+
+/// Data specific to a command can also live next to its executable in
+/// /opt/NAME. Neither the executable nor a descendant of it can be data.
+/// Other packages' directories are outside this command's private tree.
+pub fn resource_path_for(program: &str, name: &str) -> bool {
+    if let Some(path) = name.strip_prefix("/opt/") {
+        let Some((owner, relative)) = path.split_once('/') else {
+            return false;
+        };
+        return owner == program
+            && valid_name(program)
+            && relative.split('/').next() != Some(program)
+            && valid_resource_components(name, relative);
+    }
+    resource_path(name)
+}
+
+fn valid_resource_components(name: &str, relative: &str) -> bool {
     name.len() <= 512
         && relative.split('/').count() <= 32
         && relative.split('/').all(|part| {
@@ -184,7 +204,7 @@ impl<'a> Directory<'a> {
             let (item, bytes) = cursor.record()?;
             // Component order keeps descendants contiguous. A file cannot
             // also be the parent directory of any later entry.
-            if !resource_path(item.name)
+            if !resource_path_for(program.name, item.name)
                 || !resource_data(bytes)
                 || !item.name.split('/').cmp(previous.split('/')).is_gt()
                 || (!previous.is_empty()
@@ -283,6 +303,39 @@ mod tests {
             let mut mismatch = v.clone();
             mismatch[14..16].copy_from_slice(&count.to_le_bytes());
             assert!(Directory::read(&mismatch).is_err());
+        }
+    }
+
+    #[test]
+    fn app_directory_is_bound_to_the_executable_and_cannot_replace_it() {
+        for name in [
+            "/opt/test/icudtl.dat",
+            "/opt/test/locales/en-US.pak",
+            "/opt/test/test-extra/icon.png",
+            "/opt/test/images/test",
+        ] {
+            assert!(
+                Directory::read(&with_data(&[(name, b"data")])).is_ok(),
+                "{name}"
+            );
+            assert!(Directory::read(&with_data(&[(name, b"ORBIMG")])).is_err());
+        }
+        for name in [
+            "/opt/test",
+            "/opt/test/",
+            "/opt/test/test",
+            "/opt/test/test/asset",
+            "/opt/tests/asset",
+            "/opt/test/../other/asset",
+            "/opt/test//asset",
+            "/opt/test/a/./asset",
+            "/opt/test/locales\\icon",
+            "/opt/user/test/x",
+        ] {
+            assert!(
+                Directory::read(&with_data(&[(name, b"data")])).is_err(),
+                "{name}"
+            );
         }
     }
 

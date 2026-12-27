@@ -120,7 +120,18 @@ impl Store {
         use crate::image::command::{INTERPRETER, validate};
         let files = validate(&volume)?;
         let mut fs = Self::new();
-        let executable = format!("/usr/bin/{}", files.program.name);
+        let name = files.program.name;
+        let on_path = format!("/usr/bin/{name}");
+        // Directory::read restricts every /opt entry to this program's
+        // directory and reserves the actual executable and its descendants.
+        // Applications resolving assets via /proc/self/exe see that directory.
+        let executable = if files.resources().any(|r| r.name.starts_with("/opt/")) {
+            let path = format!("/opt/{name}/{name}");
+            fs.links.insert(on_path, path.clone());
+            path
+        } else {
+            on_path
+        };
         let mut attach = |path: &str, span| {
             fs.install(path, Content::window(volume.clone(), span));
             fs.modes.insert(path.into(), 0o555);
