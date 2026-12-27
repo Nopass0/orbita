@@ -114,7 +114,13 @@ struct Machine<'a> {
     clock_origin: Option<u64>,
     expires: Option<Instant>,
     slice_deadline: Option<Instant>,
+    // The next entry must select saved registers from the queue. A slice
+    // can end before we have checked whether a thread is runnable.
     scheduler_parked: bool,
+    // Set only after a full, unsuccessful scan during this resume call.
+    // This belongs to the whole machine, including all fork branches.
+    #[cfg(not(feature = "tools"))]
+    waiting_for_events: bool,
     trace: bool,
     exit: Option<i32>,
     family: process::Family,
@@ -172,6 +178,8 @@ impl<'a> Machine<'a> {
             expires: None,
             slice_deadline: None,
             scheduler_parked: false,
+            #[cfg(not(feature = "tools"))]
+            waiting_for_events: false,
             trace,
             exit: None,
             family: process::Family::default(),
@@ -662,6 +670,12 @@ impl<'a> Machine<'a> {
     fn resume(&mut self, regs: &mut Registers) -> core::result::Result<Option<i32>, String> {
         let mut previous = None;
         let mut repeats = 0u64;
+        // A new turn may have delivered input, I/O or a timeout. Keep the
+        // saved-register guard until poll_runnable selects a live thread.
+        #[cfg(not(feature = "tools"))]
+        {
+            self.waiting_for_events = false;
+        }
         #[cfg(not(feature = "tools"))]
         let mut remaining = 4096u32;
         loop {
@@ -679,6 +693,12 @@ impl<'a> Machine<'a> {
                 return Err(EXECUTION_TIMEOUT.into());
             }
             if self.scheduler_parked {
+                // rotate() already scanned the entire family before
+                // parking. Do not repeat that scan in the same turn.
+                #[cfg(not(feature = "tools"))]
+                if self.waiting_for_events {
+                    return Ok(None);
+                }
                 self.poll_runnable(regs)?;
                 #[cfg(not(feature = "tools"))]
                 if self.scheduler_parked {

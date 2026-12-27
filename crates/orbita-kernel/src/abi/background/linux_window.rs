@@ -552,6 +552,8 @@ impl Session {
             self.active_ms += monotonic_ms().saturating_sub(started);
         }
         self.keys += step.keys as u64;
+        // A full wait scan may back off. Charge elapsed work against that
+        // delay and let Job::ready wake immediately on input or close.
         self.wake = if step.parked {
             now.saturating_add(2)
         } else {

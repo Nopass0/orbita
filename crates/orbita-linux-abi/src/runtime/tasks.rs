@@ -502,6 +502,12 @@ impl Machine<'_> {
         self.poll_runnable(r)
     }
 
+    #[cfg(not(feature = "tools"))]
+    fn park_waiters(&mut self) {
+        self.scheduler_parked = true;
+        self.waiting_for_events = true;
+    }
+
     // A cooperative browser slice may end with every thread parked in a
     // syscall. Keep its wait record in the queue. Re-entering stale CPU
     // registers at this point would skip the pending operation.
@@ -510,6 +516,8 @@ impl Machine<'_> {
         let mut checked = 0;
         loop {
             if self.should_pause() {
+                // The selection is incomplete. A runnable task may already
+                // be queued, so no idle delay is justified.
                 self.scheduler_parked = true;
                 return Ok(());
             }
@@ -544,7 +552,7 @@ impl Machine<'_> {
                     }
                     #[cfg(not(feature = "tools"))]
                     {
-                        self.scheduler_parked = true;
+                        self.park_waiters();
                         return Ok(());
                     }
                 } else {
@@ -592,7 +600,7 @@ impl Machine<'_> {
                 std::thread::sleep(wait);
                 #[cfg(not(feature = "tools"))]
                 {
-                    self.scheduler_parked = true;
+                    self.park_waiters();
                     return Ok(());
                 }
             }
@@ -690,6 +698,72 @@ mod tests {
         assert!(!m.scheduler_parked);
         assert!(m.tasks.pending.is_empty());
     }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn expired_timer_slice_preserves_runnable_order_without_an_idle_delay() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let mut r = Registers::default();
+        let id = m.thread(&r, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap();
+        r.rax = id;
+        m.slice_deadline = Some(Instant::now());
+        m.rotate(&mut r, true).unwrap();
+        assert!(m.scheduler_parked);
+        assert!(!m.waiting_for_events);
+        assert_eq!(m.resume(&mut r), Ok(None));
+        assert_eq!(m.tasks.pending.len(), 2);
+
+        m.slice_deadline = None;
+        m.poll_runnable(&mut r).unwrap();
+        assert_eq!((m.tid, r.rax), (id, 0));
+        m.rotate(&mut r, true).unwrap();
+        assert_eq!((m.tid, r.rax), (1, id));
+        assert!(!m.scheduler_parked);
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn blocked_fork_family_is_scanned_once_per_resume_and_can_retry_io() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.event_syscall(22, [p, 0, 0, 0, 0, 0]).unwrap();
+        let pipe = m.vm.word(p).unwrap();
+        let mut r = Registers::default();
+        let child = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+        m.wait_signal(1 << 9, 0, None);
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.family.pid(), child);
+
+        // Retry an empty pipe read without entering ring 3. Each failed
+        // sweep visits exactly two processes and leaves the other active.
+        r.rax = 0;
+        r.rdi = pipe & u64::from(u32::MAX);
+        r.rsi = p + 16;
+        r.rdx = 1;
+        m.tasks.retry_io = true;
+        for expected in [1, child, 1] {
+            assert_eq!(m.resume(&mut r), Ok(None));
+            assert!(m.scheduler_parked && m.waiting_for_events);
+            assert_eq!(m.family.pid(), expected);
+        }
+        m.expires = Some(Instant::now());
+        assert_eq!(m.resume(&mut r), Err(super::super::EXECUTION_TIMEOUT.into()));
+        assert!(m.scheduler_parked && !m.waiting_for_events);
+
+        m.expires = None;
+        assert_eq!(m.events.write((pipe >> 32) as i32, b"x", 1), Ok(1));
+        m.poll_runnable(&mut r).unwrap();
+        assert_eq!(m.family.pid(), child);
+        assert!(!m.scheduler_parked);
+        assert!(m.tasks.take_io_retry());
+        assert!(!m.tasks.take_io_retry());
+        assert_eq!(m.events.read(&mut m.vm, r.rdi as i32, r.rsi, 1), Ok(1));
+        assert_eq!(m.vm.read(p + 16, 1).unwrap(), b"x");
+    }
+
     #[test]
     fn clone_rotates_tls_waits_for_value_and_clears_tid() {
         let mut fs = Store::new();

@@ -32,7 +32,8 @@ pub struct Step {
     pub releases: usize,
     /// Number of complete keyboard strokes delivered to the visible surface.
     pub keys: usize,
-    /// All threads are waiting for an event or deadline.
+    /// A complete scan found all threads waiting for an event or deadline.
+    /// Exhausting the slice alone never requests an idle delay.
     pub parked: bool,
 }
 
@@ -286,7 +287,7 @@ impl<'a> Desktop<'a> {
         self.machine.slice_deadline =
             Some(Instant::now() + Duration::from_millis(u64::from(millis.min(16))));
         self.done = self.machine.resume(&mut self.regs)?;
-        result.parked = self.machine.scheduler_parked;
+        result.parked = self.machine.waiting_for_events;
         let display = self.machine.display.as_mut().ok_or("display closed")?;
         result.frame = display.frame.take_window(&mut self.shown);
         if let Some(owner) = &self.shown {
@@ -421,6 +422,38 @@ mod tests {
                 .as_deref(),
             Some("Wayland socket in use")
         );
+    }
+
+    #[test]
+    fn native_wait_rechecks_on_each_turn_and_close_bypasses_the_idle_delay() {
+        let mut root = Store::new();
+        let mut machine = Machine::new(&mut root, false);
+        assert!(!machine.scheduler_parked && !machine.waiting_for_events);
+        machine.start_display(&mut Vec::new()).unwrap();
+        let mut regs = Registers::default();
+        machine.wait_signal(1 << 9, 0, None);
+        machine.slice_deadline = Some(Instant::now());
+        machine.rotate(&mut regs, false).unwrap();
+        assert!(machine.scheduler_parked && !machine.waiting_for_events);
+        let mut desktop = Desktop {
+            machine,
+            regs,
+            shown: None,
+            visibility: Visibility::default(),
+            closing: None,
+            preview: None,
+            resizing: None,
+            applied: None,
+            done: None,
+        };
+        assert!(desktop.advance(&[], 16).unwrap().parked);
+        assert!(!desktop.advance(&[], 0).unwrap().parked);
+        let stop = desktop.advance(&[FrameInput::Closed], 16).unwrap();
+        assert_eq!(stop.exit, Some(0));
+        assert!(!stop.parked);
+        drop(desktop);
+        let next = Machine::new(&mut root, false);
+        assert!(!next.scheduler_parked && !next.waiting_for_events);
     }
 
     #[test]
