@@ -1,5 +1,5 @@
-//! Display scoped to a single Linux ELF runtime. AF_UNIX never crosses
-//! the loader boundary. This server has no host display or device handles.
+//! Private display for a single application tree. Local sockets remain
+//! inside the process family. No host display or device handles are used.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
 use super::{
@@ -16,6 +16,8 @@ use crate::time::Instant;
 mod native;
 #[cfg(not(feature = "tools"))]
 pub use native::{Desktop, Statistics, Step};
+#[cfg(not(feature = "tools"))]
+pub use shm::WindowFrame;
 mod geometry;
 mod objects;
 mod pointer;
@@ -38,7 +40,8 @@ const MAX_OBJECTS: usize = 512;
 const MAX_RIGHTS: usize = 32;
 const MAX_STREAM: usize = 128 << 10;
 
-/// A committed display buffer decoded for presentation by Orbita.
+/// A packed RGB display buffer for the command-line tools.
+#[cfg(any(test, feature = "tools"))]
 pub struct Frame {
     /// Tightly packed RGB pixels in row-major order.
     pub rgb: Vec<u8>,

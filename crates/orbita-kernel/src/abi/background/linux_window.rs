@@ -2,8 +2,8 @@
 //! private Wayland display, input mailbox and window. The application cannot
 //! select the source volume, access the Orbita ABI, or replace its identity.
 use super::{
-    BRIDGE, Bridge, Channel, JOBS, NativeView, PointerInput, WindowCommand, WindowIcon, copy_frame,
-    foreign::desktop, frame_len, launch, monotonic_ms,
+    BRIDGE, BitmapWallpaper, Bridge, Channel, JOBS, NativeView, PointerInput, WindowCommand,
+    WindowIcon, foreign::desktop, launch, monotonic_ms,
 };
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use orbita_abi::window::Decorations;
@@ -283,12 +283,16 @@ impl Session {
         self.presses += step.releases as u64;
         self.click_pending |= step.releases != 0;
         if let Some(frame) = step.frame {
-            let (w, h) = (frame.width as u64, frame.height as u64);
-            if frame_len(false, true, w, h) != Some(frame.rgb.len()) {
-                return Err("invalid desktop frame length".into());
-            }
-            let image = copy_frame(false, true, w, h, &frame.rgb).ok_or("invalid frame data")?;
-            app.recycle(frame.rgb);
+            let (w, h) = frame.dimensions();
+            let image = BitmapWallpaper::from_window_bgra(
+                w,
+                h,
+                frame.stride(),
+                frame.has_alpha(),
+                frame.rows(),
+            )
+            .ok_or("invalid frame data")?;
+            app.recycle(frame);
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
                 self.frames += 1;
                 if self.frames == 1 {

@@ -1,8 +1,8 @@
 //! Run a Linux desktop process in short slices on its own user root.
 //! All state remains in the scheduler. A frame crosses into Orbita UI as
-//! checked RGB bytes, never as a reference into a live guest mapping.
+//! checked BGRA rows, never as a reference into a live guest mapping.
 use super::{
-    Frame, Machine,
+    Machine, WindowFrame,
     geometry::{Constraints, Size, Visibility},
     pointer::Input,
     preview::PreviewClose,
@@ -21,7 +21,7 @@ use orbita_abi::window::{Command, FrameInput, WindowAction};
 #[derive(Default)]
 pub struct Step {
     /// Latest committed pixels. The surface identity stays in the process.
-    pub frame: Option<Frame>,
+    pub frame: Option<WindowFrame>,
     /// Updated window constraints if the active surface changed them.
     pub commands: Vec<Command>,
     /// One authenticated request from the currently displayed surface.
@@ -210,10 +210,7 @@ impl<'a> Desktop<'a> {
         self.done = self.machine.resume(&mut self.regs)?;
         result.parked = self.machine.scheduler_parked;
         let display = self.machine.display.as_mut().ok_or("display closed")?;
-        if let Some(mut frame) = display.frame.take() {
-            self.shown = frame.owner.take();
-            result.frame = Some(frame);
-        }
+        result.frame = display.frame.take_window(&mut self.shown);
         if let Some(owner) = &self.shown {
             if let Some(update) = display.update(owner, self.resizing)? {
                 self.visibility = Visibility::Mapped;
@@ -236,10 +233,10 @@ impl<'a> Desktop<'a> {
         Ok(result)
     }
 
-    /// Reuse a returned RGB allocation after the compositor has copied it.
-    pub fn recycle(&mut self, rgb: Vec<u8>) {
+    /// Reuse a returned snapshot after its visible rows have been copied.
+    pub fn recycle(&mut self, frame: WindowFrame) {
         if let Some(display) = &mut self.machine.display {
-            display.frame.recycle(rgb);
+            display.frame.recycle(frame.storage());
         }
     }
 

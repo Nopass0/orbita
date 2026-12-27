@@ -2,7 +2,9 @@
 //! Buffer IDs own the lease independently of the lifetime of the pool ID.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
-use super::{Frame, Result};
+#[cfg(any(test, feature = "tools"))]
+use super::Frame;
+use super::Result;
 use crate::runtime::{Descriptor, Memory, Store, events::Passed, locks::Registry};
 use alloc::rc::Rc;
 
@@ -106,7 +108,7 @@ pub(super) struct Buffer {
     format: u32,
 }
 
-/// Every committed buffer is copied while the ELF client is suspended.
+/// Every committed buffer is copied while the client is suspended.
 /// The previous implementation also kept only the latest frame per GUI
 /// slice. Defer RGB conversion until that frame will actually be shown.
 #[derive(Default)]
@@ -131,6 +133,13 @@ impl Queue {
         }
         self.pending.as_mut().ok_or("missing Wayland snapshot")
     }
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn take_window(&mut self, shown: &mut Option<Rc<(u32, u32)>>) -> Option<WindowFrame> {
+        let mut frame = self.pending.take()?;
+        *shown = frame.owner.take();
+        Some(WindowFrame(frame))
+    }
+    #[cfg(any(test, feature = "tools"))]
     pub(super) fn take(&mut self) -> Option<Frame> {
         self.pending.take().map(Snapshot::finish)
     }
@@ -153,6 +162,40 @@ pub(super) struct Snapshot {
     pub(super) height: u32,
     stride: u32,
     format: u32,
+}
+
+/// A frozen wl_shm commit in the application's original four-byte layout.
+/// No references to the guest mapping survive a buffer release.
+#[cfg(not(feature = "tools"))]
+pub struct WindowFrame(Snapshot);
+
+#[cfg(not(feature = "tools"))]
+impl WindowFrame {
+    /// Width and height after applying xdg window geometry.
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.0.width, self.0.height)
+    }
+
+    /// Byte distance between adjacent visible rows, including any padding.
+    pub fn stride(&self) -> usize {
+        self.0.stride as usize
+    }
+
+    /// True for premultiplied ARGB8888. XRGB8888 ignores the high byte.
+    pub fn has_alpha(&self) -> bool {
+        self.0.format == 0
+    }
+
+    /// A cropped row view. Only the first width * 4 bytes in each row are pixels.
+    pub fn rows(&self) -> &[u8] {
+        let end = self.0.start + (self.0.height as usize - 1) * self.stride()
+            + self.0.width as usize * 4;
+        &self.0.raw[self.0.start..end]
+    }
+
+    pub(super) fn storage(self) -> Vec<u8> {
+        self.0.raw
+    }
 }
 
 impl Buffer {
@@ -201,6 +244,7 @@ impl Snapshot {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "tools"))]
     fn finish(self) -> Frame {
         let mut raw = self.raw;
         // wl_shm ARGB8888 is premultiplied, XRGB8888 has no alpha.
@@ -256,4 +300,33 @@ fn cropping_uses_explicit_origin_and_original_stride_before_in_place_conversion(
     let result = data.finish();
     assert_eq!((result.width, result.height), (2, 2));
     assert_eq!(result.rgb, [20, 10, 1, 20, 10, 2, 20, 10, 3, 20, 10, 4]);
+}
+
+#[cfg(all(test, not(feature = "tools")))]
+#[test]
+fn native_window_shares_only_the_visible_span_and_returns_storage() {
+    let id = Rc::new((8, 11));
+    let mut snapshot = Snapshot {
+        raw: (0..72).collect(),
+        owner: Some(id.clone()),
+        width: 5,
+        height: 3,
+        start: 0,
+        stride: 24,
+        format: 0,
+    };
+    let address = snapshot.raw.as_ptr();
+    snapshot.viewport([1, 1, 2, 2]).unwrap();
+    let mut queue = Queue { pending: Some(snapshot), ..Queue::default() };
+    let mut shown = None;
+    let frame = queue.take_window(&mut shown).unwrap();
+    assert!(Rc::ptr_eq(&id, shown.as_ref().unwrap()));
+    assert_eq!(frame.dimensions(), (2, 2));
+    assert_eq!(frame.stride(), 24);
+    assert!(frame.has_alpha());
+    assert_eq!(frame.rows(), (28..60).collect::<Vec<_>>());
+    assert!(queue.take_window(&mut shown).is_none());
+    assert!(Rc::ptr_eq(&id, shown.as_ref().unwrap()));
+    queue.recycle(frame.storage());
+    assert_eq!(queue.spare.as_ptr(), address);
 }

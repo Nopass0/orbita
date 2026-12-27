@@ -14,6 +14,7 @@ mod spans;
 pub mod photos;
 pub mod svg;
 mod scale;
+mod window;
 
 /// Bound the physical destination independently of decoded media dimensions.
 /// A 1920-pixel frame can cover a 3440-pixel display without a larger bitmap.
