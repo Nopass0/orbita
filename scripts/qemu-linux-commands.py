@@ -107,7 +107,14 @@ def inspect(disk, selected):
     return sizes
 
 
-def exercise(qmp, out, root, verifier, *, selected, sizes):
+def executable(program, short_names):
+    """Avoid builtins and preserve the SDK hello route of `run hello`."""
+    if short_names:
+        return f"run {program}" if program in ("uname", "cat", "ls") else program
+    return f"/pkg/{program}.orbimg"
+
+
+def exercise(qmp, out, root, verifier, *, selected, sizes, short_names):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "command")
 
@@ -128,7 +135,7 @@ def exercise(qmp, out, root, verifier, *, selected, sizes):
     for i, label in enumerate(selected):
         program, args, _, _, _ = CASES[label]
         dest = f"result{i}"
-        command = f"/pkg/{program}.orbimg{args} > {dest}; cat {dest}"
+        command = f"{executable(program, short_names)}{args} > {dest}; cat {dest}"
         print(f"running {label}: {command}", flush=True)
         gui["type_console_text"](command, send)
         key("ret")
@@ -146,7 +153,9 @@ def exercise(qmp, out, root, verifier, *, selected, sizes):
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--cases", choices=CASES, nargs="+", default=DEFAULT_CASES)
+    parser.add_argument("--short-names", action="store_true", help="Resolve delivered commands by name")
     options = parser.parse_args()
     sizes = inspect(options.pkg, options.cases)
-    run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes),
+    run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes,
+                                      short_names=options.short_names),
         cpus=1, memory_mib=1536)

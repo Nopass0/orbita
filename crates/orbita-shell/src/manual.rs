@@ -141,51 +141,28 @@ const GROUPS: &[(Labels, &[Item])] = &[
         ("toolchains", "Инструменты", "Toolchains"),
         ("cc FILE.c [-o OUT]", "Собрать программу", "Compile a program"),
         ("js [--node-libs] FILE.js", "JavaScript", "JavaScript"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("elf [OPTIONS] FILE [ARGS]", "Загрузчик ELF", "ELF loader"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("node / bun / qjs / tcc", "Среды выполнения", "Runtimes"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("servo / chromium / chrome / zed", "Внешние программы", "External programs"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("gcc / g++ / make / ninja", "Инструменты сборки", "Build tools"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("python3 / rustc / cargo", "После установки", "Requires installation"),
     ]),
     (("Порты", "Ports"), &[
         ("ports list / check / get", "Каталог портов", "Ports catalogue"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("ports runtimes", "Среды выполнения", "Installed runtimes"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("ports install NAME [DIR]", "Установить", "Install"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("ports run NAME [ARGS]", "Запустить", "Run"),
         ("ports source NAME [COMMIT]", "Исходный код", "Source code"),
         ("ports verify NAME", "Проверить", "Verify"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("ports native FILE -o OUT", "Собрать для Orbita", "Build for Orbita"),
         ("ports build / test NAME", "Собрать или проверить", "Build or test"),
     ]),
     (("Программы Linux", "Linux applications"), &[
         ("./FILE [ARGS]", "Запустить образ x86-64", "Run x86-64 image"),
         ("compat import FILE OUT", "Импорт в ORBIMG", "Import into ORBIMG"),
+        ("which NAME", "Путь к команде из /pkg", "Locate a command in /pkg"),
         ("bg telegram", "Открыть Telegram", "Open Telegram Desktop"),
         ("bg telegram --tcp", "С исходящим TCP", "Allow outbound TCP"),
         ("which telegram", "Проверить установку", "Check installation"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("dash / gdbus", "Командные утилиты", "Command-line tools"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("servo-media", "Профиль Servo", "Servo media profile"),
-        #[cfg(feature = "legacy-linux-tools")]
-        ("steam-installer", "Профиль установщика", "Installer profile"),
     ]),
     (("Сценарии", "Scripts"), &[
         ("env", "Окружение", "Environment"),
         ("set / export KEY=VALUE", "Переменная", "Set a variable"),
         ("sh / bash FILE", "Выполнить файл", "Run a script"),
-        ("source FILE", "Выполнить сценарий", "Source a script"),
+        ("source FILE / . FILE", "Выполнить сценарий", "Source a script"),
         ("true / false", "Статус команды", "Exit status"),
-        ("test EXPR", "Проверить условие", "Test expression"),
+        ("test EXPR / [ EXPR ]", "Проверить условие", "Test expression"),
         ("echo $NAME", "Значение переменной", "Variable value"),
         ("cat < IN >> OUT", "Дописать из файла", "Append from input"),
     ]),

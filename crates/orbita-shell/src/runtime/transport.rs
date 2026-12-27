@@ -6,34 +6,28 @@ use super::{
 };
 
 pub(super) fn profile(name: &str) -> bool {
-    if name == "telegram" {
-        return true;
+    name == "telegram"
+}
+
+/// Short names resolve to regular delivery files only. A matching source
+/// file, script, alias or differently named command must never trigger an
+/// implicit import or shell evaluation. The launch still checks all pages.
+pub(super) fn delivered(fs: &MemoryVolume, name: &str) -> Option<String> {
+    use orbita_abi::image::command;
+    if profile(name) || !command::delivery_name(name) {
+        return None;
     }
-    #[cfg(not(feature = "legacy-linux-tools"))]
-    return false;
-    #[cfg(feature = "legacy-linux-tools")]
-    matches!(
-        name,
-        "node"
-            | "bun"
-            | "tcc"
-            | "qjs"
-            | "chromium"
-            | "chrome"
-            | "servo"
-            | "zed"
-            | "gcc"
-            | "g++"
-            | "make"
-            | "ninja"
-            | "python3"
-            | "rustc"
-            | "cargo"
-            | "dash"
-            | "gdbus"
-            | "servo-media"
-            | "steam-installer"
-    )
+    let path = format!("/pkg/{name}.orbimg");
+    fs.metadata_literal_file(&path).ok()?;
+    let data = fs.file_version(&path).ok()?;
+    if data.starts_with(&command::MAGIC) {
+        if command::Directory::read(&data).ok()?.program.name != name {
+            return None;
+        }
+    } else {
+        orbita_compat::native::image::read(&data).ok()?;
+    }
+    Some(path)
 }
 
 // Source-file classification only. The importer validates all program
@@ -59,12 +53,21 @@ pub(super) fn path(
     let data = fs.file_version(path).ok()?;
     if data.starts_with(&orbita_abi::image::command::MAGIC) {
         if background {
-            return Some(CommandResult::err("run: ORBIMG commands require the foreground", None));
+            return Some(CommandResult::err(
+                "run: ORBIMG commands require the foreground",
+                None,
+            ));
         }
         if orbita_abi::image::command::Directory::read(&data).is_err() {
-            return Some(CommandResult::err("run: invalid ORBIMG command directory", None));
+            return Some(CommandResult::err(
+                "run: invalid ORBIMG command directory",
+                None,
+            ));
         }
-        return Some(streams(path, host.exec_bundle(env, path, data, args, stdin)));
+        return Some(streams(
+            path,
+            host.exec_bundle(env, path, data, args, stdin),
+        ));
     }
     let windows = data.starts_with(b"MZ");
     let imported = data.starts_with(b"ORBIMG");
@@ -96,12 +99,6 @@ pub(super) fn path(
             None,
         ));
     }
-    #[cfg(feature = "legacy-linux-tools")]
-    {
-        drop(data);
-        Some(launch(env, fs, host, path, args, background))
-    }
-    #[cfg(not(feature = "legacy-linux-tools"))]
     Some(CommandResult::err(
         if background {
             "run: console images require a foreground command"
@@ -135,14 +132,6 @@ pub(super) fn launch(
         }
         return result(true, program, host.start_telegram(env, fs, tcp));
     }
-    #[cfg(feature = "legacy-linux-tools")]
-    {
-        let mut argv = Vec::with_capacity(args.len() + 1);
-        argv.push(String::from(program));
-        argv.extend_from_slice(args);
-        result(background, program, host.exec_linux(env, fs, &argv))
-    }
-    #[cfg(not(feature = "legacy-linux-tools"))]
     CommandResult::err("use bg telegram [--tcp] with the native boot profile", None)
 }
 
@@ -153,13 +142,28 @@ fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> CommandResul
         Ok(value) => value,
         Err(why) => return result(false, path, Err(why)),
     };
-    let ConsoleOutput { status, stdout, stderr } = output;
+    let ConsoleOutput {
+        status,
+        stdout,
+        stderr,
+    } = output;
     let message = String::from_utf8_lossy(&stderr[..stderr.len().min(4096)])
         .lines()
         .find(|line| !line.trim().is_empty())
-        .map(|line| line.chars().filter(|c| !c.is_control()).take(256).collect::<String>())
+        .map(|line| {
+            line.chars()
+                .filter(|c| !c.is_control())
+                .take(256)
+                .collect::<String>()
+        })
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| if status == 0 { "ok".into() } else { format!("{path} exited with code {status}") });
+        .unwrap_or_else(|| {
+            if status == 0 {
+                "ok".into()
+            } else {
+                format!("{path} exited with code {status}")
+            }
+        });
     CommandResult {
         stdout,
         status: status.unsigned_abs(),
@@ -193,50 +197,15 @@ fn prepared(fs: &MemoryVolume) -> bool {
     fs.metadata_literal_file("/pkg/telegram.ready").is_ok()
 }
 
-/// Report a port only if all of its pinned artifacts exist at the sizes
-/// recorded by the installer. The loader still verifies SHA-256 at start.
+/// Report whether the desktop volume is present. The kernel checks the
+/// pinned source and the SHA-256 table independently before execution.
 pub(super) fn installed(fs: &MemoryVolume, name: &str) -> Option<String> {
     if name == "telegram" && prepared(fs) {
         return Some(String::from(
             "telegram: Linux x86-64 · /pkg/telegram.ready (offline by default, bg telegram --tcp for public TCP)",
         ));
     }
-    #[cfg(feature = "legacy-linux-tools")]
-    return installed_tool(fs, name);
-    #[cfg(not(feature = "legacy-linux-tools"))]
     None
-}
-
-#[cfg(feature = "legacy-linux-tools")]
-fn installed_tool(fs: &MemoryVolume, name: &str) -> Option<String> {
-    let group = match name {
-        "make" | "g++" | "ninja" => "gcc",
-        "cargo" => "rustc",
-        other => other,
-    };
-    let mut found = false;
-    for row in include_str!("../../../../apps/elf/ports.lock").lines() {
-        if row.is_empty() || row.starts_with('#') {
-            continue;
-        }
-        let mut cols = row.split_whitespace();
-        let id = cols.next()?;
-        if !cols
-            .next()?
-            .split(',')
-            .any(|p| p == group || (group == "servo-media" && p == "servo"))
-        {
-            continue;
-        }
-        let size = cols.next()?.parse::<u64>().ok()?;
-        let hash = cols.next()?.get(..16)?;
-        let path = format!("/home/.ports/{id}-{hash}");
-        if fs.metadata_literal_file(&path).ok()?.size_bytes != size {
-            return None;
-        }
-        found = true;
-    }
-    found.then(|| format!("{name}: Linux x86-64 · /home/.ports"))
 }
 
 #[cfg(test)]

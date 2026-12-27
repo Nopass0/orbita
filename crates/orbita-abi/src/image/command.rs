@@ -27,6 +27,17 @@ pub fn valid_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
 }
 
+/// A short console name that fits the delivery filesystem with its
+/// `.orbimg` suffix. The browser worker and retired loader are reserved.
+pub fn delivery_name(name: &str) -> bool {
+    valid_name(name)
+        && name.len() + ".orbimg".len() <= 255
+        && !name.ends_with('.')
+        && !["v8-engine", "elf"]
+            .iter()
+            .any(|key| name.eq_ignore_ascii_case(key))
+}
+
 /// An immutable range relative to the start of the complete command.
 #[derive(Clone, Debug)]
 pub struct Member<'a> {
@@ -151,6 +162,28 @@ mod tests {
         let n = v.len() as u32;
         v[8..12].copy_from_slice(&n.to_le_bytes());
         v
+    }
+
+    #[test]
+    fn short_names_cannot_escape_delivery_or_claim_a_private_worker() {
+        for name in [
+            "",
+            "/",
+            "../app",
+            "ELf",
+            "v8-EnGine",
+            ".sh",
+            "x.",
+            "a b",
+            "a\0b",
+        ] {
+            assert!(!delivery_name(name));
+        }
+        for name in ["g++", "xxd-win", "build.1", "a_b"] {
+            assert!(delivery_name(name));
+        }
+        assert!(delivery_name(&"x".repeat(248)));
+        assert!(!delivery_name(&"x".repeat(249)));
     }
 
     #[test]

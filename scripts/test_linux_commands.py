@@ -19,6 +19,12 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_short_name_does_not_accidentally_execute_shell_cat_or_sdk_hello(self):
+        for name in ("cat", "ls", "uname", "gawk", "hello", "jq"):
+            self.assertEqual(probe["executable"](name, False), f"/pkg/{name}.orbimg")
+            expected = f"run {name}" if name in ("cat", "ls", "uname") else name
+            self.assertEqual(probe["executable"](name, True), expected)
+
     def test_requires_matching_process_counters_and_independent_redirects(self):
         rows = check(self.log, self.runs, self.sizes)
         self.assertEqual([r["case"] for r in rows], ["hello", "streams"])

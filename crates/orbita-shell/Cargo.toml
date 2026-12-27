@@ -7,7 +7,6 @@ authors.workspace = true
 
 [features]
 default = ["runtime"]
-legacy-linux-tools = ["runtime"]
 runtime = ["dep:orbita-abi", "dep:orbita-modules", "dep:orbita-core", "dep:orbita-fs", "dep:orbita-apk", "dep:orbita-jvm", "dep:orbita-compat"]
 
 [dependencies]

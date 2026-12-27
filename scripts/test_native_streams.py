@@ -19,6 +19,14 @@ class StreamProof(unittest.TestCase):
         self.sizes = {"cat": 12345, "xxd-win": 5678}
         self.done = [("mixed", probe["UPPER"])]
 
+    def test_short_names_keep_two_different_cat_paths_and_both_windows_names(self):
+        forms = {name: probe["short_command"](line) for name, (line, _, _) in probe["CASES"].items()}
+        self.assertEqual(forms["exact"], "cat hex | xxd-win -r -p | run cat")
+        self.assertEqual(forms["mixed"], "run cat < bytes | xxd-win -p -u")
+        self.assertEqual(forms["make"], "make2compdb --version")
+        self.assertEqual(forms["config"], "pkg-config --modversion pkg-config")
+        self.assertFalse(any(".orbimg" in line for line in forms.values()))
+
     def test_requires_native_pid_platform_status_size_and_closed_streams_in_order(self):
         check = probe["check"]
         rows = check(self.log, self.done, self.sizes)

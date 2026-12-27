@@ -8,24 +8,6 @@ use orbita_process::{ProcessEngine, ProcessHost};
 use orbita_shell::{ManualRemoval, ShellRuntime};
 use orbita_std::{format, println, String, Vec};
 
-// Preserve the original delivery version even if /pkg is later edited.
-// Use it both for notification identity and direct ABI dispatch. It
-// never grants privileges and is never obtained from an application path.
-#[cfg(feature = "legacy-linux-tools")]
-static DELIVERY_LOADER: spin::Mutex<Option<Arc<Vec<u8>>>> = spin::Mutex::new(None);
-
-#[cfg(feature = "legacy-linux-tools")]
-pub(crate) fn pin_delivery_loader(image: Arc<Vec<u8>>) {
-    DELIVERY_LOADER.lock().get_or_insert(image);
-}
-
-#[cfg(feature = "legacy-linux-tools")]
-fn stock_loader(name: &str, bytes: &Arc<Vec<u8>>) -> bool {
-    if name != "elf" { return false; }
-    let reference = DELIVERY_LOADER.lock().clone();
-    reference.is_some_and(|original| Arc::ptr_eq(&original, bytes) || original == *bytes)
-}
-
 /// Snapshot manual IPv4 and IPv6 servers once per download. A nonempty
 /// profile stays exclusive across redirects and connection reuse.
 pub(crate) fn fetch_dns(fs: &mut orbita_fs::MemoryVolume) -> orbita_net::resolver::FetchDns {
@@ -113,7 +95,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             .map_err(|_| format!("run: cannot read {path}"))?;
         let binary = orbita_process::OrbExec::parse_version(&bytes)
             .map_err(|_| format!("run: {path} is not a valid ORBEXEC binary"))?;
-        self.launch(fs, &binary, &bytes, false, env, args)
+        self.launch(fs, &binary, false, env, args)
     }
 
     fn exec_reviewed(&mut self, task: &orbita_compat::Task)
@@ -164,29 +146,8 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         if self.background != Some(true) {
             return Err(String::from("Telegram needs a desktop background job"));
         }
-        #[cfg(feature = "legacy-linux-tools")]
-        if !tcp && !crate::abi::linux_window::available() {
-            return self.exec_linux(env, fs, &["--bundle".into(), "telegram".into()]);
-        }
         crate::abi::linux_window::start(fs, env.login_uid().unwrap_or(1000), None, tcp)
             .map(|pid| (0, format!("telegram started pid={pid}")))
-    }
-
-    #[cfg(feature = "legacy-linux-tools")]
-    fn exec_linux(
-        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume,
-        args: &[String],
-    ) -> Result<(i32, String), String> {
-        let image = DELIVERY_LOADER.lock().clone()
-            .ok_or_else(|| String::from("run: Linux ABI adapter missing from boot media"))?;
-        let binary = orbita_process::OrbExec::parse_version(&image)
-            .map_err(|_| String::from("run: invalid Linux ABI adapter"))?;
-        if binary.name() != "elf" || binary.requires_root() || binary.payload().is_empty() {
-            return Err(String::from("run: unsupported Linux ABI adapter"));
-        }
-        // Enforce ring 3 even for an unsigned-in live session. No lookup of
-        // /apps/elf or the manual package registry is involved here.
-        self.launch(fs, &binary, &image, true, env, args)
     }
 
     fn manual_packages(&mut self) -> Option<Vec<String>> {
@@ -224,7 +185,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         let Some(bytes) = store.load_for_launch(name).map_err(|err| format!("run: manual package {err:?}"))?
             else { return Ok(None) };
         let binary = Self::parse_manual(name, &bytes).map_err(|err| format!("run: {err}"))?;
-        self.launch(fs, &binary, &bytes, true, env, args).map(Some)
+        self.launch(fs, &binary, true, env, args).map(Some)
     }
 
     fn process_rows(&mut self) -> Vec<(u32, String, String)> {
@@ -376,7 +337,7 @@ impl KernelShellHost<'_> {
     /// Launch through the existing native loader, requiring ring 3 for disk packages.
     fn launch(
         &mut self, fs: &mut orbita_fs::MemoryVolume, binary: &orbita_process::OrbExec,
-        _image: &Arc<Vec<u8>>, manual: bool,
+        manual: bool,
         env: &orbita_shell::ShellEnvironment, args: &[String],
     ) -> Result<(i32, String), String> {
         if crate::vm::active() && !crate::paging_setup::app_region_is_user() {
@@ -409,24 +370,13 @@ impl KernelShellHost<'_> {
                 startup.bounding_capabilities = 0;
             }
         }
-        #[cfg(feature = "legacy-linux-tools")]
-        let comparison = stock_loader(binary.name(), _image);
-        #[cfg(not(feature = "legacy-linux-tools"))]
-        let comparison = false;
         if self.background == Some(true) {
-            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, comparison)
+            return crate::abi::start_background(binary.name(), net_info, binary.payload(), startup, None, false)
                 .map(|pid| (0, format!("{} started pid={pid}", binary.name())));
         }
         let run = crate::abi::exec_native(fs, net_info, binary.payload(), ring3, startup)?;
-        // The ABI adapter writes a byte stream. Its write boundaries need
-        // not correspond to lines and must not introduce extra newlines.
-        let output = if comparison {
-            run.stdout.concat()
-        } else {
-            run.stdout.join("\n")
-        };
         println!("Orbita OS: app {} exited with code {}", binary.name(), run.code);
-        Ok((run.code, output))
+        Ok((run.code, run.stdout.join("\n")))
     }
 
     /// One bounded ping attempt: ARP-resolve the target if needed, send an

@@ -290,13 +290,6 @@ pub trait ShellHost {
         Err("Telegram desktop profile unavailable".into())
     }
 
-    /// Developer comparison only. Normal kernels do not have this hook.
-    #[cfg(feature = "legacy-linux-tools")]
-    fn exec_linux(&mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _args: &[String])
-        -> Result<(i32, String), String>
-    {
-        Err(String::from("run: Linux ABI unavailable in this image"))
-    }
     /// Select asynchronous launches for one command when the desktop owns a pump.
     fn background(&mut self, _enabled: bool) -> bool { false }
     /// Current native job or the most recently collected result.
@@ -595,29 +588,11 @@ impl ShellRuntime {
                 command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
             "run" => command_run(env, fs, host, &args, false, stdin),
-            #[cfg(feature = "legacy-linux-tools")]
-            "elf" => {
-                let mut launch = Vec::from([String::from("elf")]);
-                launch.extend(args.iter().cloned());
-                command_run(env, fs, host, &launch, false, stdin)
-            }
             profile if transport::profile(profile) => {
                 let mut literal = Vec::with_capacity(args.len() + 1);
                 literal.push(name.word.clone());
                 literal.extend(args);
                 command_run(env, fs, host, &literal, false, stdin)
-            }
-            #[cfg(feature = "legacy-linux-tools")]
-            "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes" | "native"))
-                || matches!(args.as_slice(),[cmd, project, ..] if cmd=="build" && matches!(project.as_str(), "tcc" | "node" | "zed" | "bun" | "servo")) => {
-                let mut launch = Vec::with_capacity(args.len());
-                match args[0].as_str() {
-                    "install" | "build" | "native" => launch.push(args[0].clone()),
-                    "runtimes" => launch.push(String::from("list")),
-                    _ => {}
-                }
-                launch.extend(args.iter().skip(1).cloned());
-                transport::result(false, "ports", host.exec_linux(env, fs, &launch))
             }
             "cc" => {
                 let mut launch = Vec::from([String::from("cc")]);
@@ -690,6 +665,9 @@ impl ShellRuntime {
                     } else {
                         command_source(self, env, fs, host, &[path])
                     }
+                } else if let Some(path) = transport::delivered(fs, other) {
+                    transport::path(env, fs, host, &path, &args, false, stdin)
+                        .unwrap_or_else(|| CommandResult::err("invalid delivery command", None))
                 } else {
                     CommandResult::err(
                         &format!("unknown command: {other}"),
@@ -1340,11 +1318,7 @@ fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
             if let Some(location) = transport::installed(fs, arg) {
                 out.push(location);
             } else {
-                if arg == "telegram" {
-                    out.push(String::from("telegram: not installed (missing native boot profile)"));
-                } else {
-                    out.push(format!("{arg}: not installed (ports install {arg})"));
-                }
+                out.push(String::from("telegram: not installed (missing native boot profile)"));
                 missing = true;
             }
             continue;
@@ -1354,6 +1328,10 @@ fn command_which(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String])
             continue;
         }
 
+        if let Some(path) = transport::delivered(fs, arg) {
+            out.push(path);
+            continue;
+        }
         let wrapper = format!("/usr/bin/{}", arg);
         if fs.resolve_regular_file(wrapper.as_str()).is_ok() {
             out.push(wrapper);
@@ -1392,48 +1370,8 @@ pub fn builtin_command_names() -> &'static [&'static str] {
         "rm", "mv", "cp", "df", "echo", "history", "uname", "meminfo", "gpuinfo", "vmgpu", "apps",
         "services", "svcrun", "events", "desktop", "prefs", "launch", "toolchains", "netcfg", "ifconfig", "vpn", "ping",
         "pkg", "apt", "apt-get", "apk", "pacman", "dnf", "run", "bg", "jobs", "usb", "server", "fetch", "ps", "which", "type", "motd", "js", "ports", "cc", "telegram",
-        #[cfg(feature = "legacy-linux-tools")]
-        "elf",
-        #[cfg(feature = "legacy-linux-tools")]
-        "node",
-        #[cfg(feature = "legacy-linux-tools")]
-        "bun",
-        #[cfg(feature = "legacy-linux-tools")]
-        "tcc",
-        #[cfg(feature = "legacy-linux-tools")]
-        "qjs",
-        #[cfg(feature = "legacy-linux-tools")]
-        "chromium",
-        #[cfg(feature = "legacy-linux-tools")]
-        "chrome",
-        #[cfg(feature = "legacy-linux-tools")]
-        "servo",
-        #[cfg(feature = "legacy-linux-tools")]
-        "zed",
-        #[cfg(feature = "legacy-linux-tools")]
-        "gcc",
-        #[cfg(feature = "legacy-linux-tools")]
-        "g++",
-        #[cfg(feature = "legacy-linux-tools")]
-        "make",
-        #[cfg(feature = "legacy-linux-tools")]
-        "ninja",
-        #[cfg(feature = "legacy-linux-tools")]
-        "python3",
-        #[cfg(feature = "legacy-linux-tools")]
-        "rustc",
-        #[cfg(feature = "legacy-linux-tools")]
-        "cargo",
-        #[cfg(feature = "legacy-linux-tools")]
-        "dash",
-        #[cfg(feature = "legacy-linux-tools")]
-        "gdbus",
-        #[cfg(feature = "legacy-linux-tools")]
-        "servo-media",
-        #[cfg(feature = "legacy-linux-tools")]
-        "steam-installer",
         "env", "set", "export", "true", "false", "grep", "wc", "head", "tail", "source", "sh",
-        "bash",
+        "bash", "test", "[", ".",
     ]
 }
 
@@ -1705,10 +1643,10 @@ fn command_run(
             Err(message) => return run_result(background, &stem, Err(message)),
         }
     }
-    let port = transport::profile(name);
+    let desktop = transport::profile(name);
     if name.contains('/') || name.ends_with(".elf") || name.ends_with(".orbimg")
         || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
-        || (!port && fs.file_version(&direct).is_ok_and(|bytes| bytes.starts_with(b"ORBIMG")))
+        || (!desktop && fs.file_version(&direct).is_ok_and(|bytes| bytes.starts_with(b"ORBIMG")))
     {
         if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background, stdin.clone()) {
             return result;
@@ -1737,14 +1675,19 @@ fn command_run(
         format!("/bin/{}.orbexec", stem),
     ];
     // A profile name must never pick up a file from the current directory.
-    // Managed or staged native packages still take precedence over a port.
-    for candidate in candidates.iter().skip(usize::from(port)) {
+    // Managed or staged native packages still take precedence over a desktop profile.
+    for candidate in candidates.iter().skip(usize::from(desktop)) {
         if fs.resolve_regular_file(candidate).is_ok() {
             return run_result(background, &stem, host.exec_app(env, fs, candidate, &args[1..]));
         }
     }
-    if port {
+    if desktop {
         return transport::launch(env, fs, host, name, &args[1..], background);
+    }
+    if let Some(path) = transport::delivered(fs, name)
+        && let Some(result) = transport::path(env, fs, host, &path, &args[1..], background, stdin)
+    {
+        return result;
     }
     CommandResult::err(
         &format!("run: application `{stem}` not found (pkg install it first)"),
@@ -2408,12 +2351,6 @@ mod file_command_tests {
             assert!(self.background);
             Ok((0, format!("pinned|telegram|tcp={tcp}")))
         }
-        #[cfg(feature = "legacy-linux-tools")]
-        fn exec_linux(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, args: &[String])
-            -> Result<(i32, String), String>
-        {
-            Ok((0, args.join("|")))
-        }
         fn exec_app(&mut self, _: &mut ShellEnvironment, fs: &mut MemoryVolume, path: &str, args: &[String])
             -> Result<(i32, String), String>
         {
@@ -2637,7 +2574,17 @@ mod file_command_tests {
         bytes[8..12].copy_from_slice(&size.to_le_bytes());
         let mut fs = volume();
         fs.create_file_path("/work/private", &bytes).unwrap();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_file_path("/pkg/sample.orbimg", &bytes).unwrap();
+        fs.create_file_path("/pkg/other.orbimg", &bytes).unwrap();
         let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        assert_eq!(run(&mut fs, "which sample").1, "/pkg/sample.orbimg");
+        assert_ne!(run(&mut fs, "type other").0, 0);
+        for call in ["sample 'arg one' two", "run sample 'arg one' two"] {
+            let (code, text) = run_with_host(&mut fs, &mut host, call);
+            assert_eq!(code, 27, "{text}");
+            assert_eq!(text, "/pkg/sample.orbimg|arg one|two");
+        }
         for call in ["run private 'arg one' two", "./private 'arg one' two"] {
             let (code, text) = run_with_host(&mut fs, &mut host, call);
             assert_eq!(code, 27, "{text}");
@@ -2756,11 +2703,10 @@ mod file_command_tests {
         let (status, out) = run_with_host(&mut fs, &mut host, "./tool");
         assert_ne!(status, 0);
         assert!(out.contains("private memory unavailable"));
-        // The direct call failed after admission. The secondary host would
-        // succeed if the shell retried, which must never happen.
+        // Removing the direct service must leave no fallback handler.
         host.console = false;
         let reply = run_with_host(&mut fs, &mut host, "./tool");
-        assert_eq!(reply.0 == 0, cfg!(feature = "legacy-linux-tools"));
+        assert_ne!(reply.0, 0);
     }
 
     #[test]
@@ -2779,7 +2725,38 @@ mod file_command_tests {
         assert!(run_with_host(&mut fs, &mut host, "which telegram").1.contains("offline"));
     }
 
-    #[cfg(not(feature = "legacy-linux-tools"))]
+    #[test]
+    fn short_commands_require_literal_images_and_preserve_builtin_and_manual_routes() {
+        let mut fs = volume();
+        fs.create_dir_all("/pkg").unwrap();
+        let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
+        let exe = include_bytes!("../../orbita-compat/tests/examples/hello.exe");
+        let binary = orbita_compat::native::image::import(exe).unwrap();
+        for name in ["xxd-win", "elf", "V8-engine", "telegram", "cat", "named", "test"] {
+            fs.create_file_path(&format!("/pkg/{name}.orbimg"), &binary).unwrap();
+        }
+        fs.create_file_path("/pkg/source-file.orbimg", exe).unwrap();
+        fs.create_file_path("/pkg/text.orbimg", b"echo injected").unwrap();
+        fs.create_file_path("/work/xxd-win", b"echo injected").unwrap();
+        fs.create_symlink_path("/pkg/alias.orbimg", "/pkg/xxd-win.orbimg").unwrap();
+        assert_eq!(run(&mut fs, "which xxd-win").1, "/pkg/xxd-win.orbimg");
+        assert_eq!(run(&mut fs, "type cat").1, "cat: builtin");
+        assert_eq!(run(&mut fs, "which test").1, "test: builtin");
+        assert_eq!(run_with_host(&mut fs, &mut host, "test 1 = 1").0, 0);
+        assert_eq!(run_with_host(&mut fs, &mut host, "xxd-win 'a b'").1, "/pkg/xxd-win.orbimg|a b");
+        assert_eq!(run_with_host(&mut fs, &mut host, "echo test | xxd-win > out").0, 27);
+        assert_eq!(fs.read_file_path("/work/out").unwrap(), b"test");
+        host.images.insert("named".into(), b"manual".to_vec());
+        assert_eq!(run_with_host(&mut fs, &mut host, "run named").1, "manual\nnamed exited with code 0");
+        assert_eq!(run_with_host(&mut fs, &mut host, "run cat").1, "/pkg/cat.orbimg|");
+        for bad in ["which elf", "elf x", "V8-engine", "alias", "source-file", "text", "which source-file",
+                    "bg cat", "bg telegram --tcp"] {
+            let (code, text) = run_with_host(&mut fs, &mut host, bad);
+            assert_ne!(code, 0, "{bad}: {text}");
+            assert!(!text.contains("injected") && !host.background);
+        }
+    }
+
     #[test]
     fn old_delivery_media_cannot_enable_implicit_execution() {
         let mut fs = volume();
@@ -2799,37 +2776,6 @@ mod file_command_tests {
         }
     }
 
-    #[cfg(feature = "legacy-linux-tools")]
-    #[test]
-    fn route_port_and_explicit_elfs_without_the_elf_app_or_shell_evaluation() {
-        let mut fs = volume();
-        let mut host = ManualTestHost::default();
-        let image = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
-        fs.create_file_path("/work/hello tool", image).unwrap();
-        fs.create_file_path("/work/not-a-script", b"\x7fELFecho should-never-be-parsed").unwrap();
-        for (line, expected) in [
-            ("'./hello tool' 'x y' '-n'", "/work/hello tool|x y|-n"),
-            ("run './hello tool' 'hi there'", "/work/hello tool|hi there"),
-            ("bg '/work/hello tool' arg", "/work/hello tool|arg"),
-            ("bun --version", "bun|--version"),
-            ("bg bun --version", "bun|--version"),
-            ("bg telegram", "telegram"),
-        ] {
-            let (code, output) = run_with_host(&mut fs, &mut host, line);
-            assert_eq!(code, 0, "{line} {output}");
-            assert_eq!(output.lines().next(), Some(expected), "{line}");
-            assert!(!host.background);
-        }
-        assert!(run_with_host(&mut fs, &mut host, "./not-a-script").1.contains("unsupported ELF"));
-        assert!(run_with_host(&mut fs, &mut host, "which bun").1.contains("not installed"));
-        assert_ne!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").0, 0);
-        assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram -quit").1, "telegram|-quit");
-        assert_eq!(run_with_host(&mut fs, &mut host, "bun --version > version").0, 0);
-        assert_eq!(fs.read_file_path("/work/version").unwrap(), b"bun|--version");
-        fs.create_file_path("/work/bun", image).unwrap();
-        assert_eq!(run_with_host(&mut fs, &mut host, "bg bun").1, "bun");
-    }
-
     #[test]
     fn a_manual_package_cannot_replace_the_pinned_tcp_target() {
         let mut fs = volume();
@@ -2843,55 +2789,6 @@ mod file_command_tests {
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram --tcp").1,
             "pinned|telegram|tcp=true");
         assert_eq!(run_with_host(&mut fs, &mut host, "bg telegram").1, "manual");
-    }
-
-    #[cfg(feature = "legacy-linux-tools")]
-    #[test]
-    fn native_runtime_aliases_preserve_argument_boundaries() {
-        let mut fs = volume();
-        fs.create_dir_all("/apps").unwrap();
-        fs.create_file_path("/apps/elf.orbpkg", b"fixture").unwrap();
-        let mut host = ManualTestHost::default();
-        for (cmd, expected) in [
-            ("node -e 'console.log(6 * 7)'", "node|-e|console.log(6 * 7)"),
-            ("elf --input hello.c tcc -run hello.c", "--input|hello.c|tcc|-run|hello.c"),
-            ("ports install qjs", "install|qjs"),
-            ("ports runtimes", "list"),
-            ("ports build tcc", "build|tcc"),
-            ("ports build tcc /home/src", "build|tcc|/home/src"),
-            ("ports build node --base /home/mirror", "build|node|--base|/home/mirror"),
-            ("ports build node --configure", "build|node|--configure"),
-            ("ports build node", "build|node"),
-            ("ports native proof.rs -o app.orbexec", "native|proof.rs|-o|app.orbexec"),
-            ("ports native --full 'my test.cc' -o demo.orbexec", "native|--full|my test.cc|-o|demo.orbexec"),
-            ("ports build zed snippet", "build|zed|snippet"),
-            ("ports build bun test_schedule", "build|bun|test_schedule"),
-            ("ports build servo xpath /home/source", "build|servo|xpath|/home/source"),
-            ("ports run node-built -v", "node-built|-v"),
-            ("ports run tcc-built -version", "tcc-built|-version"),
-            ("ports run qjs -e 'two words'", "qjs|-e|two words"),
-            ("bun --version", "bun|--version"),
-            ("servo --version", "servo|--version"),
-            ("zed --version", "zed|--version"),
-            ("ports install zed", "install|zed"),
-            ("gcc --version", "gcc|--version"),
-            ("g++ --version", "g++|--version"),
-            ("make -v", "make|-v"),
-            ("ninja --version", "ninja|--version"),
-            ("python3 -V", "python3|-V"),
-            ("rustc -V", "rustc|-V"),
-            ("cargo --version", "cargo|--version"),
-            ("chromium --version", "chromium|--version"),
-            ("chrome --version", "chrome|--version"),
-            ("ports install chrome", "install|chrome"),
-            ("ports run chrome --version", "chrome|--version"),
-            ("ports install servo /home/mirror", "install|servo|/home/mirror"),
-        ] {
-            let (code, output) = run_with_host(&mut fs, &mut host, cmd);
-            assert_eq!(code, 0, "{cmd}: {output}");
-            assert_eq!(output.lines().next(), Some(expected));
-            assert!(!host.background);
-        }
     }
 
     #[test]

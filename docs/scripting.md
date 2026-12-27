@@ -221,7 +221,6 @@ files=$(ls /etc | wc)       # пайп внутри подстановки
 | `run <имя> [аргументы]` | запустить приложение и дождаться его завершения (ring 3, syscall ABI v2) |
 | `bg <имя> [аргументы]` | запустить приложение фоновой задачей рабочего стола с нативным окном |
 | `js -e '6 * 7'`, `js /home/user/example.js` | вычислить выражение JavaScript или выполнить файл и вывести строки `print` и `console.log` |
-| Только в сборке `legacy-linux-tools` — `elf install servo`, затем `bg browser servo:http://example.org/` | установить графический профиль и запросить [снимок страницы в Servo](browser-servo.md) |
 | `ports list`, `ports check [имя]`, `ports get имя` | вывести доступные проекты, проверить версии или загрузить исходные материалы |
 | `ports source имя [коммит]`, `ports verify имя` | получить версию набора исходников и проверить файлы на диске |
 | `ports build node-libs [--offline]`, `ports test node-libs` | собрать и проверить библиотеки path, querystring и punycode для QuickJS |
@@ -821,47 +820,29 @@ fetch cancel
 Для готового PNG передайте путь к картинке. [Сохранение](paint.md)
 создаёт новый файл, существующие рисунки остаются без изменений.
 
-## ELF и установка инструментов x86‑64
+## Консольные программы x86-64
 
-В обычной поставке доступен [импорт в ORBIMG](compat.md#импорт-в-orbimg).
-Сценарии ниже требуют [тестового образа с динамическим загрузчиком](elf-runtime.md). Команды
-`node`, `bun`, `tcc`, `qjs`, `servo`, `chromium`, `zed`, `gcc`, `g++`,
-`make`, `ninja`, `python3`, `rustc` и `cargo` передают аргументы
-приложению `elf` из такого образа. Они используют проверенные двоичные пакеты.
+Для этих примеров на загрузочном диске нужны соответствующие команды
+[в формате ORBIMG](linux-commands.md). Можно использовать полный путь
+или короткое имя. Для совпадения со встроенной командой оболочки
+передайте имя через `run` или укажите полный путь.
 
 ```sh
-ports runtimes
-ports install qjs && qjs -e 'console.log(6 * 7)'
-ports install node && node --version
-ports install tcc && elf --input main.c tcc -run main.c
-ports build tcc && ports run tcc-built -version
-elf selftest tcc-built
-elf --offline --input main.c tcc-built -run main.c
-ports install bun && bun -e 'console.log(Bun.version, 6 * 7)'
-ports install servo /home/mirror && servo --version
-ports install chromium /home/mirror && chromium --version
-ports install zed /home/mirror && zed --version
-ports install python3 && python3 -c 'print(6 * 7)'
-ports install gcc && gcc --version && g++ --version && make --version && ninja --version
-ports install rustc && rustc --version && cargo --version
-elf --offline --input main.c --export proof gcc -static main.c -o proof
-elf --offline proof
+which jq
+jq -n '6*7'
+gawk 'BEGIN {print 6*7}'
+echo 00ff4180001782 | xxd-win -r -p | xxd -p > hex
+run cat /etc/os-release
+/pkg/hello.orbimg
 ```
 
-`elf selftest tcc-built` запускает девять тестов из уже установленных
-исходников и сверяет stdout с файлами `.expect`. При первом несовпадении
-команда завершается ошибкой. Диагностический режим `elf --offline`
-запрещает IPv4 и IPv6 сокеты в адаптере ELF, сохраняя локальные пары
-сокетов. Права и память загрузчика по-прежнему доступны программе.
-
-`ports run ИМЯ аргументы` и `elf ИМЯ аргументы` запускают один и тот же
-профиль. Для офлайн-установки укажите каталог с файлами из `ports.lock`
-после имени профиля. `ports build tcc [каталог]` собирает TinyCC из
-зафиксированных исходников, проверяет полученную программу и сохраняет
-её в `/home/.ports/tcc-built`. `ports build node-libs`, `ports source`
-и `ports get` используют пакет браузера. Тест переключения контекстов
-запускается через `elf --test`. Ошибка загрузки возвращает 1,
-после запуска программы передаётся её код завершения.
+Команда `cat` читает файлы рабочего стола, а `/pkg/cat.orbimg`
+открывает файлы собственного процесса. Для передачи документа
+используйте перенаправление `< файл`. Код выхода, стандартный поток
+и текст ошибки возвращаются раздельно. Фоновый запуск этих команд
+недоступен. Для [подготовленного Telegram Desktop](linux-desktop.md)
+используйте `bg telegram`. Ключ `--tcp` разрешает сетевой доступ только
+для данного запуска проверенного настольного профиля.
 
 ## Смена оформления с клавиатуры
 
@@ -922,96 +903,10 @@ prefs theme light
 Переключатель микрофона сохраняет политику. Само появление переключателя
 не означает, что драйвер захвата звука доступен в этой сборке.
 
-### Локальные проекты и программы ELF
-
-Импортируйте каталог с `Cargo.toml`, исходниками, `build.rs` и зависимостями
-по относительным путям в одно временное дерево. В примере имя пакета
-и двоичного файла — `demo`. Для `--export-from` выберите новое имя.
-
-```sh
-ports install rustc
-elf --offline --project /home/user/demo --export-from target/debug/demo /home/user/demo.elf cargo build --offline
-elf --offline --with rustc /home/user/demo.elf
-elf --offline --input-as /home/user/main.rs src/main.rs --export demo-rs rustc src/main.rs -o demo-rs
-elf --offline --with rustc demo-rs
-elf --offline --with gcc --with python3 --project /home/user/cproject make
-ports install zed
-elf --offline --with zed /zed.app/libexec/zed-editor --system-specs
-```
-
-`--with` объединяет инструменты, общие архивы загружаются один раз.
-Смешивание зависимостей Debian glibc и Alpine musl в одном дереве
-отклоняется. `--input-as` и `--export-from` используют относительное
-имя в каталоге `/home` этого дерева. Для простых имён достаточно
-`--input` и `--export`. [Проверка сборки и границы поддержки](elf-runtime.md#сборка-проекта-в-гостевой-ос-через-cargo).
-
-### Исходники Node.js
-
-```sh
-ports install gcc
-ports install python3
-ports install node-source
-elf --offline --with gcc --with node-source python3 -B /node-v22.24.0/configure.py --ninja --without-npm --without-corepack --without-node-snapshot --without-node-code-cache --with-intl=none
-```
-
-Команда запускает подготовку сборки в памяти. После завершения процесса
-его временное дерево удаляется. Для проверки графа той же сборки есть
-[единый сценарий `node-configure`](elf-runtime.md#подготовка-nodejs-из-официального-архива).
-
-В терминале доступны команды с готовыми параметрами сборки.
-
-```sh
-ports build node --configure
-ports build node --base
-elf --offline build node --base
-ports build node --base /home/mirror
-```
-
-Режим `--base` компилирует и проверяет четыре библиотеки из исходников.
-Для продолжительного запуска в фоне используйте `bg elf build node --base`
-и `jobs`. Без флага этапа команда `ports build node` запрашивает сборку
-всего исполняемого файла. Этот вариант ещё не прошёл полный тест. Только
-после успешной проверки доступна команда `ports run node-built -v`.
-[Команды, зависимости и результаты](elf-runtime.md#команды-сборки-orbita).
-
-### Движок браузера для следующих запусков
-
-```sh
-run browser --engine
-run browser --engine native
-elf install servo
-run browser --engine servo
-bg browser --servo-live https://example.org/
-elf install servo-media
-run browser --engine servo-media
-bg browser --servo-live-media https://example.org/
-```
-
-Первая команда читает текущий выбор. Обозначение `native` включает
-собственный движок пакета SDK, `servo` и `servo-media` выбирают отдельные профили
-Servo через адаптер ELF. Параметры `--servo-live` и `--servo-live-media`
-меняют режим одного окна. [Проверка работы и ограничения](browser-servo.md).
-
-## Сборка отдельных компонентов из исходников
-
-```sh
-ports build zed snippet
-ports build bun test_schedule
-ports build servo xpath
-elf --offline build zed snippet
-```
-
-Аргумент после компонента задаёт каталог с локальными архивами.
-Обычная команда загружает недостающие входы каталога и проверяет SHA-256.
-`--offline` берёт ранее установленные пакеты в `/home/.ports`.
-Сборка, запуск тестового файла и проверка вывода происходят внутри гостя.
-Успех команды относится только к названному компоненту. Отдельно
-[описаны зависимости и критерии проверки](elf-runtime.md#компоненты-из-исходников).
-
 ## Компилятор приложений Orbita
 
-`ports native [--full] FILE -o NAME.orbexec` собирает один исходник
-с расширением `.c`, `.cc`, `.cpp`, `.cxx` или `.rs`. Для локального
-кэша доступна команда `elf --offline native FILE -o NAME.orbexec`.
-Команда `run NAME.orbexec` запускает результат отдельным процессом.
-[Примеры, требования и ограничения](native-compiler.md#приложение-orbita-из-одного-исходного-файла).
+`cc FILE.c -o NAME` передаёт исходный файл компилятору Orbita.
+Поддерживаемые возможности зависят от установленного пакета `cc`.
+Для подготовки приложений вне системы используйте [SDK](abi-and-apps.md).
+Встроенной команды `elf` и перехода к внешнему обработчику при ошибке
+запуска больше нет.

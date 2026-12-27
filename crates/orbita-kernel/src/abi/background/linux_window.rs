@@ -64,12 +64,6 @@ pub(crate) fn install(heap_bytes: usize) -> bool {
 /// Pin the immutable FAT version. Network downloads or changes to the RAM
 /// filesystem can never create a new entry in this registry.
 pub(crate) fn pin(fs: &MemoryVolume) {
-    // The historical comparison medium explicitly selects the SDK
-    // launcher. Never let a comparison accidentally measure this path.
-    #[cfg(feature = "legacy-linux-tools")]
-    if fs.metadata_literal_file("/pkg/elf.orbpkg").is_ok() {
-        return;
-    }
     let Ok(data) = fs.file_version(PACKAGE) else {
         return;
     };
@@ -80,11 +74,6 @@ pub(crate) fn pin(fs: &MemoryVolume) {
     *ART.lock() = source.launcher_icon().and_then(WindowIcon::parse);
     *DELIVERY.lock() = Some(source);
     log_line("linux: Telegram desktop table pinned");
-}
-
-#[cfg(feature = "legacy-linux-tools")]
-pub(crate) fn available() -> bool {
-    DELIVERY.lock().is_some()
 }
 
 pub(crate) fn icon(name: &str) -> Option<WindowIcon> {

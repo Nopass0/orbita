@@ -106,7 +106,13 @@ def inspect(disk):
     return sizes
 
 
-def exercise(qmp, out, root, verifier, *, sizes):
+def short_command(line):
+    """Preserve the shell's cat builtin while explicitly selecting Debian cat."""
+    return re.sub(r"/pkg/([a-z0-9-]+)\.orbimg\b",
+                  lambda m: "run cat" if m[1] == "cat" else m[1], line)
+
+
+def exercise(qmp, out, root, verifier, *, sizes, short_names):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "pipe")
 
@@ -124,6 +130,8 @@ def exercise(qmp, out, root, verifier, *, sizes):
     capture("terminal")
     completed = []
     for label, (line, expected, _) in CASES.items():
+        if short_names:
+            line = short_command(line)
         cmd = f"{line} > {label}"
         if expected not in (RAW, ARCHIVE):
             cmd += f"; cat {label}"
@@ -142,6 +150,9 @@ def exercise(qmp, out, root, verifier, *, sizes):
 
 
 if __name__ == "__main__":
-    options = arguments(__doc__).parse_args()
+    parser = arguments(__doc__)
+    parser.add_argument("--short-names", action="store_true", help="Resolve delivered commands by name")
+    options = parser.parse_args()
     sizes = inspect(options.pkg)
-    run(options, lambda *ctx: exercise(*ctx, sizes=sizes), cpus=1, memory_mib=1536)
+    run(options, lambda *ctx: exercise(*ctx, sizes=sizes, short_names=options.short_names),
+        cpus=1, memory_mib=1536)

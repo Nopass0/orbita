@@ -5,7 +5,7 @@ use super::{desktop, validate_library};
 #[cfg(all(not(feature = "tools"), not(target_os = "uefi")))]
 use crate::prelude::*;
 pub use orbita_abi::image::command::{
-    Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, valid_name,
+    Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, delivery_name, valid_name,
 };
 
 /// Only a validated primary command requesting absolute addresses can

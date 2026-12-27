@@ -10,9 +10,6 @@ authors.workspace = true
 # --no-default-features --features v8-browser omits the QuickJS reactor.
 default = ["quickjs"]
 quickjs = ["orbita-ui/quickjs"]
-# Development comparison images only. No user-space Linux package is
-# pinned or invoked on a normal boot, even on an older delivery disk.
-legacy-linux-tools = ["orbita-shell/legacy-linux-tools"]
 # Explicit test image. No samples or inspector in the production desktop.
 test-kit = ["orbita-ui/test-kit", "orbita-hw/bluetooth-lab"]
 server = []

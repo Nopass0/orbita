@@ -45,9 +45,10 @@ jobs:
           cargo check --locked -p orbita-ui --no-default-features --features system,web-timing
           cargo test --locked -p orbita-ui --no-default-features --features system v8
           python3 scripts/test_web_v8.py
-      - name: Check Linux ABI and its optional desktop client
+      - name: Check direct desktop services, console commands and host tools
         run: |
-          cargo test --locked -p orbita-shell --features legacy-linux-tools
+          cargo test --locked -p orbita-shell
+          python3 -B -m unittest scripts.test_linux_commands scripts.test_native_streams scripts.test_live_telegram
           cargo test --locked -p orbita-linux-abi --features desktop-profile,desktop-network
           cargo test --locked -p orbita-linux-abi --features v8-worker
           cargo test --locked --manifest-path apps/elf/Cargo.toml --features v8-worker

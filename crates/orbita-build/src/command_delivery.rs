@@ -46,13 +46,7 @@ fn basename(name: &str) -> io::Result<&str> {
     let stem = name
         .strip_suffix(".orbimg")
         .ok_or_else(|| io::Error::other("expected only .orbimg files"))?;
-    if name.len() > 255
-        || !command::valid_name(stem)
-        || stem.ends_with('.')
-        || ["v8-engine", "elf"]
-            .iter()
-            .any(|key| stem.eq_ignore_ascii_case(key))
-    {
+    if !command::delivery_name(stem) {
         return Err(io::Error::other("invalid or reserved command name"));
     }
     Ok(stem)

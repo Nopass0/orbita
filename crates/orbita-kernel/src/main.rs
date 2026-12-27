@@ -800,7 +800,6 @@ fn kernel_main(
                         let target = alloc::format!("/pkg/{}", entry.name);
                         // An old comparison disk must not opt a normal
                         // kernel into a second process-launch mechanism.
-                        #[cfg(not(feature = "legacy-linux-tools"))]
                         if target.eq_ignore_ascii_case("/pkg/elf.orbpkg") {
                             continue;
                         }
@@ -820,12 +819,8 @@ fn kernel_main(
                         // Keep a single immutable allocation from FAT to the
                         // installed app. Independent inodes detach on write.
                         let bytes = alloc::sync::Arc::new(bytes);
-                        match shell_fs.install_version(&target, bytes.clone()) {
+                        match shell_fs.install_version(&target, bytes) {
                             Ok(()) => {
-                                #[cfg(feature = "legacy-linux-tools")]
-                                if target == "/pkg/elf.orbpkg" {
-                                    hosts::pin_delivery_loader(bytes);
-                                }
                                 staged += 1;
                             }
                             Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
@@ -880,7 +875,7 @@ fn kernel_main(
                             } else {
                                 alloc::format!("/apps/{}", entry.name)
                             };
-                            if shell_fs.install_version(&target, bytes.clone()).is_err() {
+                            if shell_fs.install_version(&target, bytes).is_err() {
                                 println!("Orbita OS: package staging failed {target}");
                                 continue;
                             }
