@@ -20,6 +20,7 @@ def run(*args):
 
 EXAMPLES = {
     "counter": ("Counter", "CounterActivity"),
+    "inherited": ("Steps", "StepActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
@@ -77,6 +78,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
         classes = [source / f"{name}.java"]
+        if example == "inherited":
+            classes.append(source / "BaseActivity.java")
         if example == "application":
             classes.extend((source / "JournalApplication.java", source / "NextActivity.java"))
         if example == "envelope":
@@ -120,7 +123,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         run(*compiler, "-proc:none", "-source", "8", "-target", "8", "-Xlint:-options", "-g:none",
             "-classpath", tools / "android.jar", "-d", root, *classes)
         classes_dir = root / "dev/orbita" / source.name
-        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application"}
+        dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "inherited"}
                        else [classes_dir / f"{name}.class"])
         secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
         # Both APKs share the very same sources and Android resources as
@@ -183,6 +186,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tools", type=Path, required=True, help="directory of Android SDK tools")
     samples = parser.add_mutually_exclusive_group()
+    samples.add_argument("--inherited", action="store_const", dest="example", const="inherited",
+                         help="compile Steps with a private Activity superclass")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",
                          help="compile Integer with Android XML resources")
     samples.add_argument("--words", action="store_const", dest="example", const="words",

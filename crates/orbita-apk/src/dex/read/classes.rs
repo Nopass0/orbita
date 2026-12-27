@@ -7,6 +7,7 @@ use alloc::collections::BTreeSet;
 pub(super) const MAX_CLASSES: usize = 32;
 
 pub(super) struct Symbols {
+    pub lineage: inheritance::Lineage,
     pub owner: usize,
     pub application: Option<usize>,
     pub client: Option<usize>,
@@ -173,7 +174,12 @@ pub(super) fn read(
     let package = activity.rsplit_once('/').map_or("", |(p, _)| p);
     let resources = format!("L{}/R", application_id.replace('.', "/"));
     let mut owners = BTreeSet::new();
+    let declared: BTreeSet<String> = activities
+        .iter()
+        .map(|n| format!("L{};", n.replace('.', "/")))
+        .collect();
     let mut symbols = Symbols {
+        lineage: inheritance::Lineage::read(d, types, &activity, &declared)?,
         owner: usize::MAX,
         application: None,
         client: None,
@@ -183,10 +189,6 @@ pub(super) fn read(
         screens: BTreeMap::new(),
         field_owners: Vec::new(),
     };
-    let declared: BTreeSet<String> = activities
-        .iter()
-        .map(|n| format!("L{};", n.replace('.', "/")))
-        .collect();
     let mut fields = Vec::new();
     for at in d.section(80, 8, MAX_FIELDS)? {
         let owner = d.u16(at)?;
@@ -204,6 +206,12 @@ pub(super) fn read(
         let parent = class(d.word(def + 8)?)?;
         let entry = name == activity;
         let screen = entry || declared.contains(name);
+        let base = symbols.lineage.is_base(owner);
+        if base
+            && (d.word(def + 4)? & 0x10 != 0 || d.word(def + 12)? != 0 || d.word(def + 28)? != 0)
+        {
+            return Err(Error::Framework);
+        }
         if !owners.insert(name) || d.word(def + 4)? & 0x600 != 0 {
             return Err(Bad);
         }
@@ -234,7 +242,7 @@ pub(super) fn read(
             if symbols.screens.len() >= 8 {
                 return Err(Error::Limit);
             }
-            if !matches!(parent, ACTIVITY | LIST_ACTIVITY) {
+            if !matches!(parent, ACTIVITY | LIST_ACTIVITY) && !symbols.lineage.contains(owner) {
                 return Err(Error::Framework);
             }
             symbols.screens.insert(
@@ -256,7 +264,7 @@ pub(super) fn read(
             {
                 return Err(Error::Framework);
             }
-        } else if !client && parent != "Ljava/lang/Object;" {
+        } else if !client && !base && parent != "Ljava/lang/Object;" {
             return Err(Error::Framework);
         }
         let application = symbols.application == Some(owner);
@@ -301,7 +309,14 @@ pub(super) fn read(
             }
         }
         let mut at = d.word(def + 24)?;
-        if at == 0 && !application && !screen && !client && !listener && d.word(def + 28)? == 0 {
+        if at == 0
+            && !application
+            && !screen
+            && !base
+            && !client
+            && !listener
+            && d.word(def + 28)? == 0
+        {
             continue;
         }
         d.data(at, 1)?;
@@ -319,10 +334,12 @@ pub(super) fn read(
             || direct > 128
             || virtuals > 128
             || (!screen
+                && !base
                 && !client
                 && !listener
                 && !application
                 && (instances != 0 || virtuals != 0))
+            || (base && (statics != 0 || instances != 0 || direct != 1 || virtuals != 1))
             || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 1))
             || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))
@@ -431,11 +448,19 @@ pub(super) fn read(
                     || (listener
                         && (access & 8 != 0
                             || !matches!(string(method.name)?, "onClick" | "<init>")))
+                    || (base && access & 0x10 != 0)
+                    || (base
+                        && if direct_method {
+                            !matches!(access & 15, 0 | 1 | 4) || string(method.name)? != "<init>"
+                        } else {
+                            !matches!(access & 15, 1 | 4) || string(method.name)? != "onCreate"
+                        })
                     || (application
                         && (access & 15 != 1
                             || string(method.name)?
                                 != if direct_method { "<init>" } else { "onCreate" }))
                     || (!screen
+                        && !base
                         && !application
                         && !client
                         && !listener

@@ -810,3 +810,21 @@ fn app_context_reads_its_signed_package_identity_and_localized_resources() {
         assert_eq!(activity.views()[0].text, text);
     }
 }
+
+#[test]
+fn inherited_activity_runs_parent_before_child_and_keeps_the_same_receiver() {
+    const APK: &[u8] = include_bytes!("../tests/inherited/Steps.apk");
+    let package = Package::inspect(APK.to_vec()).unwrap();
+    assert!(matches!(package.signature(), Signature::V2(_)));
+    assert_eq!(package.installable(), Ok(()));
+    let mut app = package.launch().unwrap();
+    assert_eq!(app.depth(), 1);
+    assert_eq!(app.title(), "Reading log");
+    assert_eq!(app.views()[0].text, "Pages read today");
+    assert_eq!(app.views()[1].text, "0");
+    assert_eq!(app.views()[2].text, "Finished a page");
+    app.click(2).unwrap();
+    app.click(2).unwrap();
+    assert_eq!(app.views()[1].text, "2");
+    assert_eq!(app.title(), "Reading log");
+}

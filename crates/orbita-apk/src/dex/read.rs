@@ -6,6 +6,7 @@ mod arrays;
 pub use api::AndroidApi;
 pub(crate) use application::Application;
 mod classes;
+mod inheritance;
 pub(super) mod io;
 mod link;
 use super::*;
@@ -404,6 +405,7 @@ impl<'a> Tables<'a> {
         let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let classes::Symbols {
+            lineage,
             owner,
             application,
             client,
@@ -463,7 +465,7 @@ impl<'a> Tables<'a> {
                 }
                 targets.push(Target::framework(
                     class(m.class)?,
-                    screens.contains_key(&m.class),
+                    screens.contains_key(&m.class) || lineage.is_base(m.class),
                     name,
                     proto,
                 )?);
@@ -721,6 +723,7 @@ impl<'a> Tables<'a> {
             {
                 return Err(Error::Version);
             }
+            lineage.validate(self, method_base, i, code, registers, &ops)?;
             app.validate(i, registers, &ops)?;
             bases.relocate(&mut ops);
             if let Call::ListenerInit(id) = targets[i].call {

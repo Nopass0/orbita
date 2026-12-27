@@ -230,6 +230,35 @@ android remove dev.orbita.counter
 Разрешены только зарегистрированные действия. При ошибке сохраняется
 предыдущий вариант. Сам APK не выбирает разметку системного окна.
 
+## Наследование Activity
+
+В [Steps](../crates/orbita-apk/tests/inherited/) окно получает заголовок
+`Reading log` в классе `BaseActivity`. Его потомок `StepActivity` создаёт
+кнопку и обновляет число прочитанных страниц. При установке Orbita связывает
+методы с их реализациями. При открытии оба класса работают с одним объектом
+Activity и одним стеком экранов.
+
+```mermaid
+flowchart TD
+  M[Экраны из манифеста] --> T[Таблица классов одного DEX]
+  T --> V{Цепочка ведёт к android.app.Activity?}
+  V -->|Нет| X[Остановить установку]
+  V -->|Да| B{Сигнатуры, получатель и первый вызов верны?}
+  B -->|Нет| X
+  B -->|Да| L[Связать прямые вызовы при подготовке]
+  L -->|Открыть| C[Конструкторы и onCreate на одном экране]
+  C --> A[Обработчик кнопки дочернего класса]
+```
+
+Разрешено до четырёх промежуточных классов в Java-пакете экрана.
+Для них допустимы только конструктор без аргументов и `onCreate(Bundle)`.
+Нельзя объявлять родителя как отдельный экран, добавлять в него поля или
+интерфейсы, вызывать его методы из постороннего обработчика или пропускать
+звено цепочки. В конструкторе первым идёт `invoke-direct`, в `onCreate`
+первым идёт `invoke-super`. Проверяются также варианты `/range`, точный
+индекс метода, `this` и исходный `Bundle`. Разрешение имен во время нажатия
+кнопки не требуется.
+
 ## Границы совместимости
 
 | Часть | Реализованные возможности и пределы |
@@ -412,6 +441,9 @@ python3 -B scripts/qemu-arm-apps.py --image "$ARM_IMAGE" \
 sha256sum "$SDK"/{aapt2,r8,android,apksig}.jar
 unzip -p "$SDK/aapt2.jar" aapt2 > "$SDK/aapt2"
 chmod 755 "$SDK/aapt2"
+python3 scripts/build-android-example.py --tools "$SDK" --inherited --out target/Steps.apk
+python3 scripts/build-android-example.py --tools "$SDK" --inherited \
+  --verify-only --out crates/orbita-apk/tests/inherited/Steps.apk
 python3 scripts/build-android-example.py --tools "$SDK" --out target/Counter.apk
 python3 scripts/build-android-example.py --tools "$SDK" \
   --out crates/orbita-apk/tests/counter/Counter.apk --verify-only
