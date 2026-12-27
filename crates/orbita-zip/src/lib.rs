@@ -5,6 +5,11 @@
 
 extern crate alloc;
 pub mod volume;
+#[cfg(any(test, feature = "write"))]
+mod writer;
+#[cfg(any(test, feature = "write"))]
+pub use writer::Writer;
+
 use Error::Archive as Bad;
 
 /// Hard upper bound for any borrowed ZIP32 archive.
@@ -13,7 +18,21 @@ pub const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 /// Larger on-disk archives may be indexed for metadata only.
 /// Index never exposes the general-purpose Archive extraction interface.
 pub const MAX_INDEX: usize = 64 * 1024 * 1024;
+const MAX_EXPANDED: usize = 24 * 1024 * 1024;
+const MAX_ENTRIES: usize = 2048;
+const NAME_BYTES: usize = 240;
 const METADATA: usize = 256 * 1024;
+
+fn valid_name(name: &str) -> bool {
+    (1..=NAME_BYTES).contains(&name.len())
+        && !name.contains(['\\', ':'])
+        && !name.chars().any(char::is_control)
+        && name
+            .strip_suffix('/')
+            .unwrap_or(name)
+            .split('/')
+            .all(|s| !matches!(s, "" | "." | ".."))
+}
 
 /// Bounded archive processing failures.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,7 +190,7 @@ impl<'a> Archive<'a> {
 
     /// Return the same validated archive and its checked ZIP boundaries.
     pub fn open_with_layout(bytes: &'a [u8]) -> Result<(Self, Layout)> {
-        Self::checked(bytes, MAX_ARCHIVE, 24 * 1024 * 1024)
+        Self::checked(bytes, MAX_ARCHIVE, MAX_EXPANDED)
     }
 
     fn checked(bytes: &'a [u8], file_limit: usize, total_limit: usize) -> Result<(Self, Layout)> {
@@ -184,7 +203,7 @@ impl<'a> Archive<'a> {
             .find(|&n| &bytes[n..n + 4] == b"PK\x05\x06" && short(bytes, n + 20) == Ok(last - n))
             .ok_or(Bad)?;
         let count = short(bytes, end + 10)?;
-        if count > 2048 {
+        if count > MAX_ENTRIES {
             return Err(Error::Limit);
         }
         let mut pos = long(bytes, end + 16)?;
@@ -212,7 +231,7 @@ impl<'a> Archive<'a> {
             let size = long(entry, 24)?;
             let n = short(entry, 28)?;
             let kind = (long(entry, 38)? >> 16) & 0xf000;
-            if !(1..=240).contains(&n)
+            if !(1..=NAME_BYTES).contains(&n)
                 || flags & !0x80e != 0
                 || !matches!(method, 0 | 8)
                 || !matches!(kind, 0 | 0x8000 | 0x4000)
@@ -225,15 +244,7 @@ impl<'a> Archive<'a> {
                 return Err(Error::Limit);
             }
             let name = core::str::from_utf8(entry.get(46..46 + n).ok_or(Bad)?).map_err(|_| Bad)?;
-            if name.contains(['\\', ':'])
-                || name.chars().any(char::is_control)
-                || name
-                    .strip_suffix('/')
-                    .unwrap_or(name)
-                    .split('/')
-                    .any(|s| matches!(s, "" | "." | ".."))
-                || name.ends_with('/') && size != 0
-            {
+            if !valid_name(name) || name.ends_with('/') && size != 0 {
                 return Err(Bad);
             }
             pos += 46 + n + short(entry, 30)? + short(entry, 32)?;

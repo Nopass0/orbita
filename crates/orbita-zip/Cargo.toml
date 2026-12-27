@@ -1,10 +1,13 @@
 [package]
 name = "orbita-zip"
-description = "Bounded read-only ZIP32 archives for Orbita APK and JAR readers"
+description = "Bounded ZIP32 archives for Orbita applications and documents"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
+
+[features]
+write = []
 
 [dependencies]
 crc32fast = { version = "1.5", default-features = false }
