@@ -17,20 +17,27 @@ MIB = 1 << 20
 TELEGRAM_MARKER = b"usb: reading TELEGRAM.ORB from boot volume"
 TELEGRAM_PIN = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles/telegram-desktop.lock"
 MAX_DESKTOP = 385 * MIB
+STANDARD_LOADER = 56 * MIB
+MAX_LOADER = 64 * MIB
 
 
 class Layout:
     """Prepared FAT32 volume. Larger profiles use larger clusters to keep boot reads bounded."""
 
-    def __init__(self, profile_mib, *, ram_only=False, desktop_bytes=0):
+    def __init__(self, profile_mib, *, ram_only=False, desktop_bytes=0, loader_bytes=0):
         if type(profile_mib) is not int or (profile_mib != 0 if ram_only else not 4 <= profile_mib <= 1024):
             raise ValueError("RAM-only requires zero profile MiB" if ram_only else
                              "profile size must be an integer from 4 to 1024 MiB for both banks")
         if type(desktop_bytes) is not int or not 0 <= desktop_bytes <= MAX_DESKTOP:
             raise ValueError("invalid desktop application size")
+        if type(loader_bytes) is not int or not 0 <= loader_bytes <= MAX_LOADER:
+            raise ValueError("invalid Live loader size")
+        # Keep older disk geometry byte-for-byte, including the 128 MiB profile.
+        # Large builds get the same 8 MiB metadata and cluster padding margin.
+        self.loader_capacity = STANDARD_LOADER if loader_bytes <= STANDARD_LOADER else MAX_LOADER
         self.profile_bytes = profile_mib * MIB
         extra_mib = (desktop_bytes + MIB - 1) // MIB
-        total_mib = profile_mib + extra_mib
+        total_mib = profile_mib + extra_mib + (self.loader_capacity - STANDARD_LOADER) // MIB
         self.spc = 1 << max(0, (total_mib - 1).bit_length() - 7)
         self.cluster_bytes = self.spc * S
         self.esp_sectors = 131072 + total_mib * (MIB // S)
@@ -51,7 +58,6 @@ EOC = 0x0FFFFFFF
 ESP_GUID = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 LIVE_MARKER = b"Orbita OS: live USB (internal storage disabled; verified USB profile only)"
 RAM_ONLY_MARKER = b"Orbita OS: live USB (internal storage disabled; USB profile disabled; RAM-only session)"
-MAX_LOADER = 56 * 1024 * 1024
 README = b"Orbita OS Live\r\nx86-64 UEFI only. Keep ORBITA.DAT in place for persistent sessions.\r\n"
 RAM_ONLY_README = b"Orbita OS Live RAM-only\r\nx86-64 UEFI only. Files and settings are lost on reboot.\r\n"
 
@@ -143,7 +149,7 @@ def write_image(stream, loader, profile_mib=DEFAULT_PROFILE_MIB, *, ram_only=Fal
         raise ValueError("live-telegram EFI and TELEGRAM.ORB must be selected together")
     desktop_id = verify_telegram(telegram) if telegram is not None else None
     size = len(telegram) if telegram is not None else 0
-    volume = Layout(profile_mib, ram_only=ram_only, desktop_bytes=size)
+    volume = Layout(profile_mib, ram_only=ram_only, desktop_bytes=size, loader_bytes=len(loader))
     readme = RAM_ONLY_README if ram_only else README
     image_hash = hashlib.sha256(loader).hexdigest()
     identity = (f"{image_hash}:ram-only" if ram_only else
@@ -236,7 +242,7 @@ def main():
     if args.output.suffix != ".img":
         parser.error("output must be a new .img file")
     if not args.efi.is_file() or args.efi.stat().st_size > MAX_LOADER:
-        parser.error("EFI must be a regular file no larger than 56 MiB")
+        parser.error("EFI must be a regular file no larger than 64 MiB")
     loader = args.efi.read_bytes()
     verify_loader(loader, ram_only=args.ram_only)
     telegram = read_telegram(args.telegram_ready) if args.telegram_ready else None

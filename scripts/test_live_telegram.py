@@ -119,15 +119,30 @@ class TelegramUsb(unittest.TestCase):
                     self.assertEqual(profile + volume.profile_bytes//volume.cluster_bytes, first)
                     self.assertEqual(next_cluster(first-2), first-1)
 
+    def test_fixture_reads_actual_profile_extent_between_large_efi_and_telegram(self):
+        fixture = runpy.run_path(str(Path(__file__).with_name("live-profile-fixture.py")))
+        loader = self.loader(False)
+        loader += bytes(live.STANDARD_LOADER + 1 - len(loader))
+        with tempfile.TemporaryDirectory() as tmp:
+            disk = Path(tmp) / "stick.img"
+            with disk.open("wb") as stream:
+                live.write_image(stream, loader, 128, telegram=self.volume)
+            first, length, _ = fixture["profile_extent"](disk)
+            self.assertEqual(length, 128 * live.MIB)
+            with disk.open("rb") as stream:
+                stream.seek(first + length)
+                self.assertEqual(stream.read(len(self.volume)), self.volume)
+
     def test_room_for_boot_profile_and_largest_application(self):
         for size in (0, 4, 32, 127, 128, 255, 512, 1024):
             for extra in (1, 354961776, live.MAX_DESKTOP):
-                v = live.Layout(size, ram_only=size == 0, desktop_bytes=extra)
-                self.assertGreaterEqual(v.clusters, 65525)
-                self.assertGreaterEqual(v.fat_sectors * 128, v.clusters + 2)
-                self.assertGreaterEqual((v.clusters-4) * v.cluster_bytes,
-                                        v.profile_bytes + live.MAX_LOADER + extra + v.cluster_bytes)
-                self.assertEqual(v.profile_bytes % v.cluster_bytes, 0)
+                for cap in (live.STANDARD_LOADER, live.MAX_LOADER):
+                    v = live.Layout(size, ram_only=not size, desktop_bytes=extra, loader_bytes=cap)
+                    self.assertGreaterEqual(v.clusters, 65525)
+                    self.assertGreaterEqual(v.fat_sectors * 128, v.clusters + 2)
+                    self.assertGreaterEqual((v.clusters-4) * v.cluster_bytes,
+                                            v.profile_bytes + cap + extra + v.cluster_bytes)
+                    self.assertEqual(v.profile_bytes % v.cluster_bytes, 0)
         for invalid in (-1, True, 1.5, live.MAX_DESKTOP + 1):
             with self.assertRaises(ValueError):
                 live.Layout(4, desktop_bytes=invalid)

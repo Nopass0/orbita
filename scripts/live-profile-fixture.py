@@ -21,20 +21,36 @@ def profile_extent(path):
     with path.open("rb") as source:
         source.seek(start * SECTOR)
         vbr = source.read(SECTOR)
-        esp = int.from_bytes(vbr[32:36], "little")
-        volume = tool["Layout"]((esp - 131072) // 2048)
-        if (vbr[13] != volume.spc or esp != volume.esp_sectors or
-                path.stat().st_size != volume.disk_sectors * SECTOR or
-                int.from_bytes(vbr[36:40], "little") != volume.fat_sectors):
+        if (len(vbr) != SECTOR or vbr[13] not in (1, 2, 4, 8, 16)
+                or struct.unpack_from("<H", vbr, 11)[0] != SECTOR
+                or struct.unpack_from("<HB", vbr, 14) != (tool["RESERVED"], 2)
+                or struct.unpack_from("<I", vbr, 44)[0] != 2):
+            raise ValueError("unexpected Live filesystem geometry")
+        esp, fat = struct.unpack_from("<II", vbr, 32)
+        data = (start + tool["RESERVED"] + 2 * fat) * SECTOR
+        end = (start + esp) * SECTOR
+        if data >= end or path.stat().st_size != end + 2048 * SECTOR:
             raise ValueError("fixture requires an unmodified Orbita GPT layout")
-        data = (start + volume.data) * SECTOR
+
+        # A larger EFI and a separate application can both grow the ESP.
+        # Infer each size from its own entry, then reproduce all extents.
         source.seek(data + 96)
-        record = source.read(32)
-        cluster = int.from_bytes(record[20:22], "little") << 16 | int.from_bytes(record[26:28], "little")
-        first = data + (cluster - 2) * volume.cluster_bytes
-        length = int.from_bytes(record[28:32], "little")
-        if (record[:11] != b"ORBITA  DAT" or first < data or length != volume.profile_bytes or
-                first + length > (start + esp) * SECTOR):
+        record, desktop = source.read(32), source.read(32)
+        source.seek(data + 2 * vbr[13] * SECTOR + 64)
+        loader = source.read(32)
+        length, extra, size = (int.from_bytes(r[28:32], "little")
+                               for r in (record, desktop, loader))
+        volume = tool["Layout"](length // MIB, desktop_bytes=extra, loader_bytes=size)
+        if (vbr[13] != volume.spc or esp != volume.esp_sectors or fat != volume.fat_sectors
+                or length != volume.profile_bytes or size < 256):
+            raise ValueError("fixture requires an unmodified Orbita GPT layout")
+        unit = volume.cluster_bytes
+        cluster = 6 + (size + unit - 1) // unit
+        first = data + (cluster - 2) * unit
+        entry = tool["fat_entry"]
+        expected = entry(b"TELEGRAMORB", 0x21, cluster + length // unit, extra) if extra else bytes(32)
+        if (loader != entry(b"BOOTX64 EFI", 32, 6, size) or desktop != expected or
+                record != entry(b"ORBITA  DAT", 32, cluster, length) or first + length + extra > end):
             raise ValueError("fixture requires a bounded ORBITA.DAT")
         source.seek(first)
         marker = source.read(SECTOR)

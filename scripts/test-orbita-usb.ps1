@@ -62,7 +62,11 @@ foreach ($mib in @(4,128,129,256,1024)) {
     $bytes = New-OrbitaProfileHeader ($mib * 1MB) $guid
     if ([BitConverter]::ToUInt32($bytes,32) -ne $mib * 1MB) { throw 'Profile header size' }
 }
-if ((Resolve-OrbitaProfileBytes 3GB 32MB) -ne 256MB -or
+$refused = $false
+try { Resolve-OrbitaProfileBytes 3GB (64MB + 1) | Out-Null } catch { $refused = $true }
+if (!$refused) { throw 'Oversized loader accepted' }
+if ((Resolve-OrbitaProfileBytes 3GB 64MB) -ne 256MB -or
+    (Resolve-OrbitaProfileBytes 3GB 32MB) -ne 256MB -or
     (Resolve-OrbitaProfileBytes 136MB 32MB) -ne 96MB -or
     (Resolve-OrbitaProfileBytes 3GB 32MB 1024) -ne 1024MB) {
     throw 'Profile capacity selection'
@@ -72,4 +76,4 @@ foreach ($requested in @(3,97,1025)) {
     try { Resolve-OrbitaProfileBytes 136MB 32MB $requested | Out-Null } catch { $refused = $true }
     if (!$refused) { throw "Invalid requested size accepted $requested" }
 }
-Write-Host '10 profile header and 6 sizing checks passed.'
+Write-Host '10 profile header and 8 sizing checks passed.'

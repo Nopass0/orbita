@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 
 function Test-OrbitaLiveLoader {
     param([byte[]]$Bytes, [string]$Hash)
-    if ($Bytes.Length -lt 256 -or $Bytes.Length -gt 56MB -or $Bytes[0] -ne 77 -or $Bytes[1] -ne 90) {
+    if ($Bytes.Length -lt 256 -or $Bytes.Length -gt 64MB -or $Bytes[0] -ne 77 -or $Bytes[1] -ne 90) {
         throw 'Повреждённый образ EFI.'
     }
     $pos = [BitConverter]::ToUInt32($Bytes, 60)
@@ -38,7 +38,7 @@ function Test-OrbitaLiveLoader {
 # size is exact. Automatic sizing can use less space on a small stick.
 function Resolve-OrbitaProfileBytes {
     param([long]$AvailableBytes, [long]$LoaderBytes, [int]$RequestedMiB = 0)
-    if ($AvailableBytes -lt 1 -or $LoaderBytes -lt 1 -or $LoaderBytes -gt 56MB -or
+    if ($AvailableBytes -lt 1 -or $LoaderBytes -lt 1 -or $LoaderBytes -gt 64MB -or
         ($RequestedMiB -ne 0 -and ($RequestedMiB -lt 4 -or $RequestedMiB -gt 1024))) {
         throw 'Некорректные параметры размера профиля.'
     }

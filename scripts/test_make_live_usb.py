@@ -139,7 +139,7 @@ class LiveImageTests(unittest.TestCase):
             self.assertEqual(v.profile_bytes, mib * 1024 * 1024)
             self.assertGreaterEqual(v.clusters, 65525)
             self.assertGreaterEqual(v.fat_sectors * 128, v.clusters + 2)
-            self.assertGreaterEqual((v.clusters - 4) * v.cluster_bytes, v.profile_bytes + live.MAX_LOADER)
+            self.assertGreaterEqual((v.clusters - 4) * v.cluster_bytes, v.profile_bytes + v.loader_capacity)
             self.assertEqual(v.profile_bytes % v.cluster_bytes, 0)
             # Filesystem checks for a 1 GiB profile read as many profile
             # FAT entries as for an existing 128 MiB installation.
@@ -149,6 +149,59 @@ class LiveImageTests(unittest.TestCase):
         for size in (0, 3, 4.5, 1025):
             with self.assertRaises(ValueError):
                 live.Layout(size)
+
+    def test_larger_efi_expands_the_esp_only_above_the_old_limit(self):
+        for size in (0, 4, 120, 121, 127, 128, 129, 248, 249, 256, 511, 1017, 1024):
+            with self.subTest(mib=size):
+                def layout(n):
+                    return live.Layout(size, ram_only=not size, loader_bytes=n)
+                old = layout(live.STANDARD_LOADER)
+                self.assertEqual(vars(layout(0)), vars(old))
+                v = layout(live.MAX_LOADER)
+                self.assertEqual(vars(layout(live.STANDARD_LOADER + 1)), vars(v))
+                self.assertEqual((v.disk_sectors - old.disk_sectors) * live.S, 8 * live.MIB)
+                self.assertEqual(v.profile_bytes, size * live.MIB)
+                self.assertGreaterEqual(v.clusters, 65525)
+                self.assertGreaterEqual(v.fat_sectors * 128, v.clusters + 2)
+                self.assertGreaterEqual((v.clusters - 4) * v.cluster_bytes,
+                                        v.profile_bytes + live.MAX_LOADER)
+                self.assertEqual(v.profile_bytes % v.cluster_bytes, 0)
+                self.assertLessEqual(v.profile_bytes // v.cluster_bytes, 262144)
+        for size in (-1, True, 4.5, live.MAX_LOADER + 1):
+            with self.assertRaises(ValueError):
+                live.Layout(128, loader_bytes=size)
+
+    def test_full_size_efi_and_profile_have_disjoint_chains(self):
+        fixture = runpy.run_path(str(Path(__file__).with_name("live-profile-fixture.py")))
+        source = sample_efi()
+        source.extend(bytes(live.MAX_LOADER - len(source)))
+        source[-4:] = b"tail"
+        v = live.Layout(128, loader_bytes=len(source))
+        data = (live.ESP_START + v.data) * live.S
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / "stick.img"
+            with image.open("wb") as stream:
+                live.write_image(stream, source, 128)
+            first, length, _ = fixture["profile_extent"](image)
+            self.assertEqual(first, data + 4 * v.cluster_bytes + len(source))
+            self.assertEqual(length, v.profile_bytes)
+            with image.open("r+b") as stream:
+                stream.seek(first - 4)
+                self.assertEqual(stream.read(20), b"tailORBITA-PERSIST-1")
+                stream.seek((live.ESP_START + live.RESERVED) * live.S +
+                            4 * (5 + len(source) // v.cluster_bytes))
+                self.assertEqual(struct.unpack("<I", stream.read(4))[0], live.EOC)
+                for pos in (data + 96 + 26, data + 96 + 28,
+                            data + 2 * v.cluster_bytes + 64 + 31):
+                    stream.seek(pos)
+                    original = stream.read(1)
+                    stream.seek(pos)
+                    stream.write(bytes([original[0] ^ 1]))
+                    stream.flush()
+                    with self.assertRaises(ValueError):
+                        fixture["profile_extent"](image)
+                    stream.seek(pos)
+                    stream.write(original)
 
     def test_legacy_128_mib_layout(self):
         source = sample_efi()
