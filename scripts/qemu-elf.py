@@ -360,7 +360,10 @@ def guest_process(cmd, tcp, priority):
 def cold_observations(timings, costs, medium):
     """Report the guest request separately from the observed client and its response."""
     import math
-    milestones = ("load", "open", "first_read", "first_transfer", "volume", "mapped", "frame",
+    early = medium and medium.get("header_before_open") is True
+    opening = (("first_read", "first_transfer", "open") if early else
+               ("open", "first_read", "first_transfer"))
+    milestones = ("load", *opening, "volume", "mapped", "frame",
                   "visible", "stable_controls", "input_repaint", "login")
     samples = [timings.get("launch_to_" + key) for key in milestones]
     if (not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in samples)

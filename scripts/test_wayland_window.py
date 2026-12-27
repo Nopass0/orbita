@@ -57,6 +57,15 @@ class WindowChecks(unittest.TestCase):
                .replace("releases=0", "releases=2").replace("desktop job", message + "desktop job"))
         row, = check(log, 1, probe["CLICK"])
         self.assertEqual(row["render"]["reused"], 21)
+        suffix = "copied_bytes=43705200 partial_commits=13"
+        measured = log.replace("bytes=59834368", f"bytes=59834368 {suffix}")
+        actual, = check(measured, 1, probe["CLICK"])
+        self.assertEqual(actual["render"]["partial_commits"], 13)
+        for bad in ["copied_bytes=43705200", "copied_bytes=0 partial_commits=0",
+                    "copied_bytes=59834369 partial_commits=0", "copied_bytes=59834368 partial_commits=1",
+                    "copied_bytes=43705200 partial_commits=22", "copied_bytes=43705200 partial_commits=0"]:
+            with self.assertRaises(ValueError):
+                check(measured.replace(suffix, bad), 1, probe["CLICK"])
         with self.assertRaises(ValueError):
             check(log, 1)
         for before, after in [("releases=2", "releases=1"), ("commits=22", "commits=2"),

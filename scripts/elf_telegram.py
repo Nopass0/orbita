@@ -353,6 +353,28 @@ def first_picture(capture, name, ready, deadline):
     raise TimeoutError(f"no verified {name} frame")
 
 
+def visual_samples(count, cold, deadline, wait_cycles):
+    """Cold checks sample the framebuffer independently of GUI statistics.
+
+    Never count an observation after the shared deadline. Keep the existing
+    pacing and frame budget for recordings, dock restores and legacy tests.
+    """
+    if not cold:
+        for i in range(count):
+            wait_cycles()
+            yield i
+        return
+    expires = min(deadline, time.monotonic() + 120)
+    i = 0
+    while time.monotonic() < expires:
+        if i:
+            time.sleep(.075)
+            if time.monotonic() >= expires:
+                return
+        yield i
+        i += 1
+
+
 def record_click(qmp, capture, out, before, button, *, name="welcome", target=None, done=None):
     """Use only actual guest pixels. Hold the most recent frame through delays."""
     fps, cap = 10, 18
@@ -512,6 +534,31 @@ def launch_intervals(log):
     return intervals
 
 
+def surface_costs(log, phase, frames):
+    """Count traffic from shared client memory independently of GOP scanout."""
+    tag = "linux: Telegram frame costs " + phase + " "
+    if tag not in log:
+        return None
+    samples = list(re.finditer(
+        "^" + re.escape(tag) + r"turns=(\d+) active_ms=(\d+) copy_ms=(\d+) "
+        r"commits=(\d+) replaced=(\d+) reused=(\d+) bytes=(\d+)"
+        r"(?: copied_bytes=(\d+) partial_commits=(\d+))?\r?$", log, re.M))
+    if len(samples) != 1 or log.count(tag) != 1:
+        raise ValueError("ambiguous surface counters")
+    keys = ("turns", "active_ms", "copy_ms", "commits", "replaced", "reused", "bytes",
+            "copied_bytes", "partial_commits")
+    row = {k: int(v) for k, v in zip(keys, samples[0].groups()) if v is not None}
+    if (row["commits"] < frames or row["replaced"] > row["commits"]
+            or row["reused"] > row["commits"] or not row["bytes"]):
+        raise ValueError("invalid surface counters")
+    if "copied_bytes" in row:
+        if (not 0 < row["copied_bytes"] <= row["bytes"]
+                or row["partial_commits"] >= row["commits"]
+                or bool(row["partial_commits"]) != (row["copied_bytes"] < row["bytes"])):
+            raise ValueError("invalid partial surface copy")
+    return row
+
+
 def process_phases(log, mounted_ms, frame_ms):
     """Split guest times from session creation through the first real surface."""
     volume = list(re.finditer(
@@ -573,6 +620,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
             raise ValueError(f"incomplete Telegram {phase} snapshot: {row}")
         if (counts := scheduled(log, phase, row["calls"])) is not None:
             row["scheduled"] = counts
+        if (cost := surface_costs(log, phase, row["frames"])) is not None:
+            row["surface"] = cost
         return records[0].start(), row
 
     when, first = snapshot("first")
@@ -597,6 +646,18 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if not blocks or not workers or not main or main + other != blocks:
             raise ValueError("inconsistent parallel verification totals")
         result["verification"] = dict(blocks=blocks, main=main, offloaded=other, workers=workers)
+    prefix_tag = "linux: Telegram read verification "
+    if prefix_tag in log:
+        matches = list(re.finditer("^" + prefix_tag + r"prefix=(\d+) blocks=(\d+)\r?$", log, re.M))
+        finish = log.find("linux: Telegram verification blocks=")
+        if (len(matches) != 1 or log.count(prefix_tag) != 1 or "verification" not in result
+                or not matches[0].end() < finish < loaded.start()):
+            raise ValueError("invalid ordering of verification during disk read")
+        early, count = map(int, matches[0].groups())
+        proof = result["verification"]
+        if count != proof["blocks"] or not 0 < early <= proof["offloaded"]:
+            raise ValueError("inconsistent read verification prefix")
+        proof["during_read"] = early
     if any(token in log for token in ("linux: Telegram idle ", "linux: Telegram prepared in dock",
                                         "linux: Telegram left standby")):
         raise ValueError("the launch must not use background preparation")
@@ -691,6 +752,15 @@ def read_counts(qmp, device):
     return rows[0]["rd_bytes"]
 
 
+def opening_events(log, transfer):
+    """The first disk read may precede the attachment of the system window."""
+    marks = {"open": "desktop: native window opened telegram pid=",
+             "first_read": "linux: Telegram package read "}
+    if transfer:
+        marks["first_transfer"] = "linux: Telegram first sectors bytes="
+    return [name for pos, name in sorted((log.find(s), k) for k, s in marks.items()) if pos >= 0]
+
+
 def on_demand(log, medium):
     """Require one complete on-demand read between kernel admission and mapping."""
     device = medium["device"]
@@ -723,6 +793,12 @@ def on_demand(log, medium):
                 or not positions[4] < pos < positions[5]):
             raise ValueError("unexpected first application read")
         medium["first_bytes"] = int(received[0])
+        events = opening_events(log, True)
+        if "open" in events:
+            if events == ["first_read", "first_transfer", "open"]:
+                medium["header_before_open"] = True
+            elif events != ["open", "first_read", "first_transfer"]:
+                raise ValueError("window opened inside the initial synchronous transfer")
     before = medium["before_enter"]
     delta = medium["after_read"] - before
     # Allow FAT metadata but never enough slack for a second copy.
@@ -847,16 +923,28 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         launch = command(launch_command)
     wait(f"desktop: load {program} pid=", 180)
     note("launch_to_load", launch)
-    opened = wait(f"desktop: native window opened {program} pid=", timeout)
-    note("launch_to_open", launch)
-    if medium is not None:
-        wait("linux: Telegram package read ", timeout)
-        # The historical first_read mark precedes device I/O. A successful
-        # header transfer is confirmed only by the next test-kit record.
-        note("launch_to_first_read", launch)
-        if require_cold:
-            wait("linux: Telegram first sectors bytes=", min(timeout, 120))
-            note("launch_to_first_transfer", launch)
+    if medium is None:
+        opened = wait(f"desktop: native window opened {program} pid=", timeout)
+        note("launch_to_open", launch)
+    else:
+        # Poll both markers together so neither timestamp is charged with
+        # waiting for the other. Marks first observed in one poll share time.
+        observed = set()
+
+        def opened_and_read(text):
+            segment = text[offset:]
+            if "desktop job telegram exit=" in segment or "kernel fault" in segment:
+                raise ValueError("client stopped during initial disk read")
+            seen = time.monotonic_ns()
+            for mark in opening_events(segment, require_cold):
+                if mark not in observed:
+                    observed.add(mark)
+                    note("launch_to_" + mark, launch, seen)
+            return len(observed) == 2 + int(require_cold)
+
+        opened = helper["wait_for"](serial, min(until - time.monotonic(), timeout),
+                                    opened_and_read, "system window and first disk request",
+                                    interval=.01 if cold else .20)[offset:]
         capture("reading")
         wait("linux: Telegram desktop table pinned bytes=", timeout)
         note("launch_to_volume", launch)
@@ -981,10 +1069,12 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 min(until, time.monotonic() + 120))
             note("release_to_login", release, seen)
             note("launch_to_login", launch, seen)
+    def samples(count):
+        return visual_samples(count, cold, until, lambda: gui["wait_for_gui_cycles"](serial, 2))
+
     complete = 0
     controls = None
-    for _ in range(40):
-        gui["wait_for_gui_cycles"](serial, 2)
+    for _ in samples(40):
         after = capture("after-click")
         change = transition(before, after, button)
         if change >= .15 and past_header(after, button):
@@ -1016,7 +1106,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         link, outer, title = controls
 
         def open_panel(again=False):
-            if restore:
+            if restore or (cold and client):
                 press = timed_click(
                     link, "reopened" if again else "settings",
                     lambda f: client_buttons(f) == title and transition(after, f, button) > .12
@@ -1028,8 +1118,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             else:
                 press = click(qmp, *link)
             complete = 0
-            for _ in range(20):
-                gui["wait_for_gui_cycles"](serial, 2)
+            for _ in samples(20):
                 panel = capture("settings-reopened" if again else "settings")
                 current = client_buttons(panel) if client else close_target(panel, button)
                 if (not settings_target(panel, button, title) and transition(after, panel, button) > .12
@@ -1050,8 +1139,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 raise ValueError("no focused Settings panel for keyboard proof")
             press = time.monotonic_ns()
             key("esc", hold=75)
-            for _ in range(24):
-                gui["wait_for_gui_cycles"](serial, 2)
+            for _ in samples(24):
                 escaped = capture("escaped")
                 if (client_buttons(escaped) == title and settings_target(escaped, button, title)
                         and transition(after, escaped, button) < .04):
@@ -1064,7 +1152,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             dismiss = panel_close(panel, button, title)
             if not dismiss:
                 raise ValueError("could not identify the Settings card close glyph")
-            if restore:
+            if restore or cold:
                 press = timed_click(
                     dismiss, "returned",
                     lambda f: client_buttons(f) == title and settings_target(f, button, title)
@@ -1075,8 +1163,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                     done=lambda f: transition(after, f, button) < .04)
             else:
                 press = click(qmp, *dismiss)
-            for _ in range(15):
-                gui["wait_for_gui_cycles"](serial, 2)
+            for _ in samples(15):
                 returned = capture("returned")
                 if (client_buttons(returned) == title
                         and settings_target(returned, button, title)
@@ -1085,7 +1172,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             else:
                 raise ValueError("Settings did not close")
             note("dismiss_to_login", press)
-        if restore:
+        if restore or (cold and client):
             press = timed_click(
                 outer, "closed",
                 lambda f: not client_buttons(f) and transition(after, f, button) > .70
@@ -1096,8 +1183,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 done=lambda f: transition(after, f, button) > .70)
         else:
             press = click(qmp, *outer)
-        for _ in range(12):
-            gui["wait_for_gui_cycles"](serial, 2)
+        for _ in samples(12):
             closed = capture("closed")
             current = client_buttons(closed) if client else close_target(closed, button)
             if (not current and transition(after, closed, button) > .70

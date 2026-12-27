@@ -92,6 +92,15 @@ class Prepared(unittest.TestCase):
         cold = ("UEFI entry reached\n" + module["NATIVE_CHECKS"][0] + "\n" + totals
                 + "linux: Telegram verified 100%\n" + log.replace("pid=9", "pid=8")
                 .replace("mount_ms=123", "mount_ms=305").replace("elapsed_ms=1390", "elapsed_ms=1620"))
+        prefix = "linux: Telegram read verification prefix=181 blocks=1354\n"
+        early = cold.replace(totals, prefix + totals)
+        collect = module["native_measurements"]
+        self.assertEqual(collect(early, True, True)["verification"]["during_read"], 181)
+        for bad in (early.replace("prefix=181", "prefix=840"), early.replace("prefix=181", "prefix=0"),
+                    early.replace("blocks=1354", "blocks=1353", 1), early.replace(totals, ""),
+                    early.replace(prefix, prefix * 2), cold + prefix):
+            with self.assertRaises(ValueError):
+                collect(bad, True, True)
         pair = measure(cold, log)
         self.assertEqual((pair["first_pid"], pair["second_pid"]), (8, 9))
         self.assertEqual((pair["mount_saved_ms"], pair["first_frame_saved_ms"]), (182, 230))
@@ -236,6 +245,37 @@ class Prepared(unittest.TestCase):
 
 
 class DesktopLatency(unittest.TestCase):
+    def test_cold_sampling_obeys_the_deadline_without_waiting_for_stats(self):
+        from unittest.mock import patch
+        sample = runpy.run_path(str(ROOT / "elf_telegram.py"))["visual_samples"]
+        waits = []
+        def wait_cycles():
+            waits.append(2)
+
+        with patch("time.monotonic", side_effect=[2, 2, 2.1, 2.2, 2.3, 3]), \
+                patch("time.sleep") as pause:
+            self.assertEqual(list(sample(1, True, 3, wait_cycles)), [0, 1])
+            self.assertEqual(pause.call_count, 2)
+            self.assertEqual(waits, [])
+        with patch("time.monotonic", side_effect=[1, 121]):
+            self.assertEqual(list(sample(1, True, 1000, wait_cycles)), [])
+        self.assertEqual(list(sample(3, False, 4, wait_cycles)), [0, 1, 2])
+        self.assertEqual(waits, [2, 2, 2])
+
+    def test_surface_copy_counts_distinguish_accepted_and_transferred_bytes(self):
+        cost = runpy.run_path(str(ROOT / "elf_telegram.py"))["surface_costs"]
+        base = ("linux: Telegram frame costs stop turns=101 active_ms=56 copy_ms=23 "
+                "commits=22 replaced=0 reused=21 bytes=59834368")
+        self.assertIsNone(cost(base, "first", 1))
+        self.assertNotIn("copied_bytes", cost(base, "stop", 22))
+        sample = base + " copied_bytes=43705200 partial_commits=13\r\n"
+        self.assertEqual(cost(sample, "stop", 22)["copied_bytes"], 43705200)
+        for invalid in [sample + sample, sample.replace("43705200", "0"),
+                        sample.replace("13", "22"), sample.replace("13", "0"),
+                        sample.replace("43705200", "59834369"), sample.replace("commits=22", "commits=1")]:
+            with self.assertRaises(ValueError):
+                cost(invalid, "stop", 22)
+
     def test_release_timestamp_excludes_hold_and_settling_wait(self):
         from unittest.mock import patch
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
@@ -397,6 +437,11 @@ class ColdDelivery(unittest.TestCase):
         medium = {"first_bytes": 43520, "read_bytes": 355050496}
         self.assertEqual(measure(times, costs, medium), dict(
             admission_ns=12000, visible_ms=8, stable_controls_ms=9, responded_ms=10, login_ms=11))
+        early = times | {"launch_to_open": 4.5}
+        with self.assertRaises(ValueError):
+            measure(early, costs, medium)
+        self.assertEqual(measure(early, costs, medium | {"header_before_open": True}),
+                         measure(times, costs, medium))
         for bad in (2, 6, float("nan")):
             with self.assertRaises(ValueError):
                 measure(times | {"launch_to_first_transfer": bad}, costs, medium)
@@ -412,6 +457,17 @@ class ColdDelivery(unittest.TestCase):
         for key in costs:
             with self.assertRaises(ValueError):
                 measure(times, {k: v for k, v in costs.items() if k != key}, medium)
+
+    def test_first_header_is_measured_in_serial_order_in_one_or_several_polls(self):
+        observe = runpy.run_path(str(ROOT / "elf_telegram.py"))["opening_events"]
+        read = "linux: Telegram package read path=/pkg/telegram.ready\n"
+        done = "linux: Telegram first sectors bytes=43520\n"
+        opened = "desktop: native window opened telegram pid=1\n"
+        self.assertEqual(observe("", True), [])
+        self.assertEqual(observe(read, True), ["first_read"])
+        self.assertEqual(observe(read + done + opened, True), ["first_read", "first_transfer", "open"])
+        self.assertEqual(observe(opened + read + done, True), ["open", "first_read", "first_transfer"])
+        self.assertEqual(observe(read + done + opened, False), ["first_read", "open"])
 
     def test_exact_sector_counts_and_read_after_launcher_only(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))

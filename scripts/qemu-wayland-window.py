@@ -23,9 +23,10 @@ ROW = re.compile(r"^linux: Wayland stop elapsed_ms=(\d+) calls=(\d+) timers=(\d+
                  r"clients=(\d+) protocol_errors=(\d+) frames=(\d+) releases=(\d+) notices=\d+ last=none\r?$", re.M)
 
 
-COST_FIELDS = ("turns", "active_ms", "copy_ms", "commits", "replaced", "reused", "bytes")
+COST_FIELDS = ("turns", "active_ms", "copy_ms", "commits", "replaced", "reused", "bytes", "copied_bytes", "partial_commits")
 COSTS = re.compile(r"^linux: Wayland frame costs stop turns=(\d+) active_ms=(\d+) copy_ms=(\d+) "
-                   r"commits=(\d+) replaced=(\d+) reused=(\d+) bytes=(\d+)\r?$", re.M)
+                   r"commits=(\d+) replaced=(\d+) reused=(\d+) bytes=(\d+)"
+                   r"(?: copied_bytes=(\d+) partial_commits=(\d+))?\r?$", re.M)
 
 
 def check(log, count, program=NAME):
@@ -35,7 +36,8 @@ def check(log, count, program=NAME):
     exits = re.findall(r"^desktop job wayland exit=0 slices=\d+ pid=(\d+) ", log, re.M)
     frames = re.findall(r"^linux: Wayland view presented (\d+)x(\d+) elapsed_ms=(\d+)\r?$", log, re.M)
     rows = [dict(zip(FIELDS, map(int, m.groups()))) for m in ROW.finditer(log)]
-    costs = [dict(zip(COST_FIELDS, map(int, m.groups()))) for m in COSTS.finditer(log)]
+    costs = [{k: int(v) for k, v in zip(COST_FIELDS, m.groups()) if v is not None}
+             for m in COSTS.finditer(log)]
     mapped = MAPPED.replace(NAME, program)
     if (count < 1 or any(bad in log for bad in BAD) or log.count("UEFI entry reached") != 1
             or program not in SIZES or log.count(mapped) != count
@@ -56,6 +58,11 @@ def check(log, count, program=NAME):
         if (not cost["turns"] or cost["commits"] < row["frames"] or cost["reused"] > row["frames"]
                 or cost["replaced"] > cost["commits"] or cost["bytes"] < 4 * row["width"] * row["height"]):
             raise ValueError(f"invalid window frame counters: {cost}")
+        if "copied_bytes" in cost:
+            if (not 0 < cost["copied_bytes"] <= cost["bytes"]
+                    or cost["partial_commits"] >= cost["commits"]
+                    or bool(cost["partial_commits"]) != (cost["copied_bytes"] < cost["bytes"])):
+                raise ValueError(f"invalid window damage counters: {cost}")
         row["render"] = cost
     return rows
 
