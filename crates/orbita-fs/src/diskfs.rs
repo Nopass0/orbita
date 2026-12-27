@@ -16,6 +16,7 @@
 
 pub mod manual_packages;
 mod edit;
+mod read;
 pub mod mirror;
 
 use alloc::string::String;
@@ -442,27 +443,10 @@ impl OrbitaDiskFs {
         if inode.size as usize > limit {
             return Err(ReadFileError::TooLarge);
         }
-        let mut out = Vec::new();
-        let mut remaining = inode.size as usize;
-        let mut block = inode.first_block;
-        let mut sector = [0u8; SECTOR];
-        if remaining.div_ceil(BLOCK_PAYLOAD) > (self.total_blocks - self.data_start_block) as usize {
-            return Err(ReadFileError::Incomplete);
-        }
-        out.try_reserve_exact(remaining).map_err(|_| ReadFileError::TooLarge)?;
-        while block != 0 && remaining > 0 {
-            if block < self.data_start_block || block >= self.total_blocks
-                || bit_set(&self.bitmap, block as usize) || !device.read_sector(block, &mut sector) {
-                return Err(ReadFileError::Incomplete);
-            }
-            let next = u32::try_from(u64::from_le_bytes(sector[..8].try_into().unwrap()))
-                .map_err(|_| ReadFileError::Incomplete)?;
-            let take = remaining.min(BLOCK_PAYLOAD);
-            out.extend_from_slice(&sector[8..8 + take]);
-            remaining -= take;
-            block = next;
-        }
-        if remaining == 0 && block == 0 { Ok(out) } else { Err(ReadFileError::Incomplete) }
+        self.read_chain(device, inode).map_err(|error| match error {
+            read::ChainError::Allocation => ReadFileError::TooLarge,
+            read::ChainError::Invalid | read::ChainError::Storage => ReadFileError::Incomplete,
+        })
     }
 
     /// Writes a file (creating or replacing; parent directories are

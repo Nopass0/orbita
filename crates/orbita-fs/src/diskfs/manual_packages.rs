@@ -4,7 +4,7 @@
 //! and the guest's temporary `/apps` staging. Callers must supply a trusted
 //! system volume and validate an ORBEXEC image before executing it.
 
-use super::{BLOCK_PAYLOAD, INODE_KIND_FILE, Inode, OrbitaDiskFs, SECTOR, SectorDevice};
+use super::{INODE_KIND_FILE, Inode, OrbitaDiskFs, SectorDevice};
 use alloc::{format, string::String, vec::Vec};
 
 /// Managed directory on the persistent system volume, not a package search path.
@@ -169,6 +169,7 @@ mod tests {
     }
     use super::*;
     use alloc::vec;
+    use crate::diskfs::{BLOCK_PAYLOAD, SECTOR};
 
     struct Scratch {
         data: Vec<[u8; SECTOR]>,

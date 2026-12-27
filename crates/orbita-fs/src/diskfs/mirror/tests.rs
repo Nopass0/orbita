@@ -353,3 +353,105 @@ fn accounts_background_sync_uses_physical_homes_and_survives_a_remount() {
         assert_eq!(restored.stat_path("/home/user/note").unwrap().uid, uid);
     }
 }
+
+struct Requests<'a> {
+    disk: &'a mut Disk,
+    reads: Vec<(u32, usize)>,
+}
+
+impl SectorDevice for Requests<'_> {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        self.reads.push((lba, 1));
+        self.disk.read_sector(lba, out)
+    }
+
+    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        self.reads.push((lba, out.len() / SECTOR));
+        self.disk.read_sectors(lba, out)
+    }
+
+    fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
+        panic!("workspace restore must not write")
+    }
+}
+
+#[test]
+fn cold_workspace_batches_then_checks_each_successor_and_short_tail() {
+    let (mut disk, mut fs, _) = setup();
+    let data: Vec<_> = (0..130 * BLOCK_PAYLOAD - 3).map(|i| i as u8).collect();
+    assert!(fs.write_file(&mut disk, "/home/large", &data));
+    let mut cold = OrbitaDiskFs::mount(&mut disk).unwrap();
+    let first = cold.find_inode("/home/large").unwrap().first_block;
+    let mut io = Requests {
+        disk: &mut disk,
+        reads: vec![],
+    };
+    let mut memory = ram();
+    assert_eq!(
+        cold.restore_mirror(&mut io, &mut memory, ROOTS, include)
+            .failed,
+        0
+    );
+    assert_eq!(memory.read_file_path("/home/large").unwrap(), data);
+    // One other file, /home/old, uses a single sector.
+    io.reads.retain(|&(_, count)| count > 1);
+    assert_eq!(io.reads, [(first, 64), (first + 64, 64), (first + 128, 2)]);
+}
+
+#[test]
+fn failed_middle_sector_never_publishes_or_truncates_a_file() {
+    let (mut disk, mut fs, _) = setup();
+    let bytes = vec![37; 130 * BLOCK_PAYLOAD - 1];
+    let file = "/home/data";
+    assert!(fs.write_file(&mut disk, file, &bytes));
+    let mut cold = OrbitaDiskFs::mount(&mut disk).unwrap();
+    let first = cold.find_inode(file).unwrap().first_block;
+    disk.fail_read = Some(first + 78);
+    let mut io = Requests {
+        disk: &mut disk,
+        reads: vec![],
+    };
+    let mut memory = ram();
+    assert_eq!(
+        cold.restore_mirror(&mut io, &mut memory, ROOTS, include)
+            .failed,
+        1
+    );
+    assert_eq!(memory.read_file_path(file), Err(FsError::NotFound));
+    assert!(io.reads.contains(&(first + 64, 64)));
+    assert!(io.reads.contains(&(first + 78, 1)));
+    io.disk.fail_read = None;
+    assert_eq!(cold.flush_mirror(io.disk, &memory).failed, 0);
+    assert_eq!(cold.read_file(io.disk, file).unwrap(), bytes);
+}
+
+#[test]
+fn read_ahead_obeys_fragmentation_and_ignores_unrelated_errors() {
+    let (mut disk, mut fs, _) = setup();
+    let file = "/home/split";
+    let bytes: Vec<_> = (0..3 * BLOCK_PAYLOAD).map(|i| i as u8).collect();
+    assert!(fs.write_file(&mut disk, file, &bytes));
+    assert!(fs.write_file(&mut disk, "/home/other", b"private"));
+    let first = fs.find_inode(file).unwrap().first_block;
+    // Swap physical locations of another file and the middle sector.
+    let other = fs.resolve_index("/home/other").unwrap();
+    let middle = fs.inodes[other].first_block;
+    assert_eq!(middle, first + 3);
+    fs.inodes[other].first_block = first + 1;
+    disk.blocks.swap((first + 1) as usize, middle as usize);
+    disk.blocks[first as usize][..8].copy_from_slice(&u64::from(middle).to_le_bytes());
+    assert_eq!(fs.read_file(&mut disk, "/home/other").unwrap(), b"private");
+    for failure in [None, Some(first + 1)] {
+        disk.fail_read = failure;
+        let mut io = Requests {
+            disk: &mut disk,
+            reads: vec![],
+        };
+        assert_eq!(
+            fs.read_file_checked(&mut io, file, bytes.len()),
+            Ok(bytes.clone())
+        );
+        assert_eq!(io.reads[0], (first, 3));
+        assert!(io.reads.contains(&(middle, 1)));
+    }
+}
