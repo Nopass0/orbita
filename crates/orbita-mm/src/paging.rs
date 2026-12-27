@@ -161,6 +161,34 @@ pub fn map_private_user_space(
     memory: &mut dyn FrameMemory,
     source_pml4: u64,
     layout: UserSpaceLayout,
+    page: impl FnMut(&mut dyn FrameMemory, u64) -> Option<u64>,
+) -> Option<u64> {
+    private_layout(memory, source_pml4, layout, USER, page)
+}
+
+/// Build a root for programs that run entirely outside the SDK reservation.
+/// Only page-table frames are allocated. The identity leaves of the reserved
+/// window remain supervisor-only from creation until the inactive root is
+/// released by the scheduler. No APP frame belongs to the persistent pool.
+/// The caller must pass the firmware-reserved SDK layout, never user input.
+pub fn map_direct_user_space(
+    memory: &mut dyn FrameMemory,
+    source_pml4: u64,
+    layout: UserSpaceLayout,
+) -> Option<u64> {
+    if layout.base == 0 || !layout.size.is_multiple_of(PAGE_SIZE_2M)
+        || layout.base.checked_add(layout.size)? > 1 << 30
+    {
+        return None;
+    }
+    private_layout(memory, source_pml4, layout, 0, |_, address| Some(address))
+}
+
+fn private_layout(
+    memory: &mut dyn FrameMemory,
+    source_pml4: u64,
+    layout: UserSpaceLayout,
+    access: u64,
     mut page: impl FnMut(&mut dyn FrameMemory, u64) -> Option<u64>,
 ) -> Option<u64> {
     if !layout.is_valid() {
@@ -190,7 +218,7 @@ pub fn map_private_user_space(
             }
             let table_entry = ((virt - region_start) / PAGE_SIZE as u64) as usize;
             memory.frame_mut(table)?[table_entry] =
-                frame | PRESENT | WRITABLE | USER;
+                frame | PRESENT | WRITABLE | access;
             virt += PAGE_SIZE as u64;
         }
     }
@@ -253,21 +281,22 @@ impl PageTableMapper {
     }
 
     /// Remove user access from a reservation while keeping the supervisor
-    /// translation available. Only present user 4 KiB leaves are eligible.
+    /// translation available. Already hidden identity leaves of a direct
+    /// root are accepted. Missing and large pages are never eligible.
     /// The caller owns a stopped root and must invalidate stale translations.
     pub fn hide_user_pages(&self, mem: &mut dyn FrameMemory, start: Virt, len: u64) -> Option<()> {
-        self.restrict_leaves(mem, start, len, |flags| flags & !USER)
+        self.restrict_leaves(mem, start, len, true, |flags| flags & !USER)
     }
 
     /// Enforce non-executable user data after applying the final write
     /// protection. The owner must enable EFER.NXE before using these pages
     /// and invalidate stale translations before resuming the process.
     pub fn deny_execute(&self, mem: &mut dyn FrameMemory, start: Virt, len: u64) -> Option<()> {
-        self.restrict_leaves(mem, start, len, |flags| flags | NO_EXEC)
+        self.restrict_leaves(mem, start, len, false, |flags| flags | NO_EXEC)
     }
 
     fn restrict_leaves(
-        &self, mem: &mut dyn FrameMemory, start: Virt, len: u64, change: fn(u64) -> u64,
+        &self, mem: &mut dyn FrameMemory, start: Virt, len: u64, hidden: bool, change: fn(u64) -> u64,
     ) -> Option<()> {
         let end = start.0.checked_add(len)?;
         if len == 0 || (start.0 | len) & (PAGE_SIZE as u64 - 1) != 0 || end > 1 << 47 {
@@ -289,7 +318,7 @@ impl PageTableMapper {
         for at in pages.clone() {
             let va = Virt(at);
             let leaf = mem.frame(table(mem, va)?)?[index_at(va, 3)];
-            if leaf & (PRESENT | USER) != PRESENT | USER {
+            if leaf & PRESENT == 0 || (leaf & USER == 0 && !(hidden && leaf & ADDR_MASK == at)) {
                 return None;
             }
         }
@@ -494,6 +523,44 @@ mod tests {
         assert!(mapper.deny_execute(&mut mem, Virt(start), page).is_none());
         cow.release(&mut mem, root, |_| panic!());
         assert_ne!(flags(&mem, start) & USER, 0);
+    }
+
+    #[test]
+    fn direct_roots_allocate_only_tables_and_never_own_the_sdk_window() {
+        let (mut mem, mut cow, source) = cow_fixture(12);
+        let layout = UserSpaceLayout { base: 0x1000_0000, size: PAGE_SIZE_2M };
+        let before = mem.next;
+        let child = map_direct_user_space(&mut mem, source, layout).unwrap();
+        assert_eq!(mem.next - before, 4);
+        let mapper = PageTableMapper::new(child);
+        let parent = PageTableMapper::new(source);
+        let start = Virt(layout.base);
+        mapper.hide_user_pages(&mut mem, start, layout.size).unwrap();
+        assert!(mapper.deny_execute(&mut mem, start, layout.size).is_none());
+        for at in (layout.base..layout.base + layout.size).step_by(PAGE_SIZE) {
+            let (phys, flags) = mapper.translate(&mem, Virt(at)).unwrap();
+            assert_eq!(phys, Phys(at));
+            assert_eq!(flags & (PRESENT | USER | WRITABLE), PRESENT | WRITABLE);
+            assert_ne!(parent.translate(&mem, Virt(at)).unwrap().1 & USER, 0);
+        }
+        cow.release(&mut mem, child, |_| panic!("no data frames to reclaim"));
+        assert_ne!(parent.translate(&mem, start).unwrap().1 & NO_EXEC, 0);
+        assert_eq!(mapper.translate(&mem, start).unwrap().1 & NO_EXEC, 0);
+    }
+
+    #[test]
+    fn direct_reservation_rejects_partial_or_out_of_range_tables_before_allocation() {
+        let (mut mem, _, source) = cow_fixture(12);
+        let before = mem.next;
+        for (base, size) in [(0, PAGE_SIZE_2M), (PAGE_SIZE_2M, PAGE_SIZE as u64),
+                             (1 << 30, PAGE_SIZE_2M), (u64::MAX, PAGE_SIZE_2M)] {
+            assert!(map_direct_user_space(&mut mem, source, UserSpaceLayout { base, size }).is_none());
+        }
+        assert_eq!(before, mem.next);
+        let (mut small, _, source) = cow_fixture(7);
+        let layout = UserSpaceLayout { base: 0x1000_0000, size: PAGE_SIZE_2M };
+        assert!(map_direct_user_space(&mut small, source, layout).is_none());
+        assert_ne!(PageTableMapper::new(source).translate(&small, Virt(layout.base)).unwrap().1 & USER, 0);
     }
 
     #[test]

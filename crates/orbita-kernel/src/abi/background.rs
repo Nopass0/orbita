@@ -11,7 +11,7 @@ pub(crate) mod linux_window;
 #[cfg(feature = "v8-runtime")]
 pub(crate) mod script;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
-use orbita_mm::paging::{UserSpaceLayout, map_private_user_space};
+use orbita_mm::paging::{UserSpaceLayout, map_direct_user_space, map_private_user_space};
 use orbita_ui::{
     apps::{App, native::NativeView},
     shell::{Desktop, native_notices::{Outbox, Channel}},
@@ -185,7 +185,7 @@ fn launch(
         base: crate::paging_setup::APP_REGION_BASE,
         size: crate::paging_setup::APP_REGION_SIZE as u64,
     };
-    let pages = layout.size / orbita_mm::PAGE_SIZE as u64;
+    let reservation = layout.size / orbita_mm::PAGE_SIZE as u64;
     #[cfg(feature = "v8-runtime")]
     let resident = match worker.as_ref().filter(|w| w.direct) {
         Some(w) => Some(w.resident(&startup).ok_or("bg: invalid native worker")?),
@@ -198,9 +198,12 @@ fn launch(
     // A profile has no user-mode loader to install. The actual entry is
     // selected after the complete volume and program mappings are checked.
     let direct_entry = direct_entry.or_else(|| linux.as_ref().map(|_| orbita_abi::context::MAP_BASE));
+    // Both the V8 worker and a private desktop app install their own
+    // mappings. Give them private tables, but no SDK data pages.
+    let pages = if direct_entry.is_some() { 0 } else { reservation };
     let mut cache = LAUNCH_CACHE.lock();
     let warmed = cache.len().min(pages as usize);
-    if crate::scheduler::available_frames() + (warmed as u64) < pages + 3 + pages.div_ceil(512) {
+    if crate::scheduler::available_frames() + (warmed as u64) < pages + 3 + reservation.div_ceil(512) {
         return Err(String::from("bg: insufficient physical memory"));
     }
     let mut tables = CloneFrames::new();
@@ -209,7 +212,9 @@ fn launch(
     let from = cache.len() - warmed;
     data.frames.extend(cache.drain(from..));
     drop(cache);
-    WARM.store(false, Ordering::Relaxed);
+    if warmed != 0 {
+        WARM.store(false, Ordering::Relaxed);
+    }
     data.frames.resize(pages as usize, 0);
     let mut allocated = warmed;
     for chunk in data.frames[warmed..].chunks_mut(64) {
@@ -219,8 +224,12 @@ fn launch(
     }
     data.frames.truncate(allocated);
     let mut leaves = data.frames.iter().copied();
-    let Some(root) = map_private_user_space(&mut tables, source, layout, |_, _| leaves.next())
-    else {
+    let built = if direct_entry.is_some() {
+        map_direct_user_space(&mut tables, source, layout)
+    } else {
+        map_private_user_space(&mut tables, source, layout, |_, _| leaves.next())
+    };
+    let Some(root) = built else {
         data.release();
         tables.release();
         return Err(String::from("bg: address space allocation failed"));
@@ -295,7 +304,7 @@ fn launch(
     });
     JOBS.lock().push_back(job);
     orbita_platform::log_line_fmt(format_args!(
-        "desktop: load {name} pid={pid} mapping+image={}ms warm={warmed}", monotonic_ms().saturating_sub(started)
+        "desktop: load {name} pid={pid} mapping+image={}ms warm={warmed} sdk_pages={pages}", monotonic_ms().saturating_sub(started)
     ));
     Ok(pid)
 }
