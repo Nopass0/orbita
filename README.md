@@ -17,6 +17,12 @@
 [Состояние libc, libm и Rust std](#libc-libm-и-rust-std) ·
 [Дорожная карта](docs/roadmap.md) · [История изменений](CHANGELOG.md)
 
+[Orbita Office](docs/office.md) открывает и сохраняет документы DOCX,
+таблицы XLSX с локальными формулами и презентации PPTX.
+[Снимки трёх редакторов](docs/screenshots.md#dec27-office)
+
+<img src="docs/media/orbita-dec27-office-slides.webp" width="640" alt="Редактор слайдов Orbita Office">
+
 [Orbita Paint](docs/paint.md) входит в набор приложений рабочего стола.
 [Рисование и сохранение двух слоёв в Orbita](docs/screenshots.md#dec26-paint)
 проверены в QEMU. Открыть новый холст можно командой `bg paint`.

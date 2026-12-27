@@ -211,7 +211,7 @@ def build(manifest, name, output, *, native_browser=False):
             command.insert(command.index("--"), "--no-default-features")
         if name == "v8-engine" and manifest == (ROOT / "apps/elf/Cargo.toml").resolve():
             command.insert(command.index("--"), "--features=v8-worker")
-        if name in ("video", "browser", "explorer", "images", "paint"):
+        if name in ("video", "browser", "explorer", "images", "paint", "office"):
             command.insert(command.index("-Clink-arg=-T" + str(PORT / "app.ld")),
                            "-Clink-arg=--defsym=__orb_large_heap=1")
         # JSON events identify the artifact for this invocation even when other

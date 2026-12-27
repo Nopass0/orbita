@@ -86,11 +86,47 @@ def check_slides(path):
         require(slide.slide_layout.slide_master is not None, "lost layout")
 
 
+def check_guest(folder):
+    """Independently reopen the exact bytes saved by scripts/qemu-office.py."""
+    document = docx.Document(folder / "Document-001.docx")
+    paragraphs = document.paragraphs
+    require([p.text for p in paragraphs] == ["North Harbor", "Daily report",
+                                              "Morning and evening departures"],
+            "guest DOCX paragraph mismatch")
+    require(paragraphs[0].style.name == "Title", "guest DOCX title style missing")
+    require(paragraphs[1].runs[0].bold, "guest DOCX emphasis missing")
+    print("GUEST_DOCX_PASS 3 paragraphs, Title, bold run")
+    path = folder / "Workbook-001.xlsx"
+    values = load_workbook(path, data_only=True).active
+    require(list(values.values) == [("Morning", 18), ("Evening", 24), ("Total", 42)],
+            "wrong guest XLSX values")
+    formula = load_workbook(path).active["B3"].value
+    require(formula == "=SUM(B1:B2)", "guest XLSX formula missing")
+    print(f"GUEST_XLSX_PASS B3 {formula} -> {values['B3'].value}")
+    deck = Presentation(folder / "Slides-001.pptx")
+    require(len(deck.slides) == 2, "wrong guest PPTX slide count")
+    for slide, wanted in zip(deck.slides, [["North Harbor", "Daily report"],
+                                           ["42 departures", "Morning   18\nEvening   24"]],
+                             strict=True):
+        texts = [s.text for s in slide.shapes if s.has_text_frame and s.text]
+        require(texts == wanted, f"guest slide changed {texts!r}")
+        require(slide.slide_layout.slide_master is not None, "lost guest slide master")
+    print("GUEST_PPTX_PASS 2 slides, 2 layouts checked")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exchange", type=Path, required=True)
-    parser.add_argument("--out", type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--guest", type=Path, help="directory produced by qemu-office.py")
+    mode.add_argument("--exchange", type=Path)
+    parser.add_argument("--out", type=Path)
     args = parser.parse_args()
+    if args.guest:
+        if args.out:
+            parser.error("--guest reads an existing directory")
+        return check_guest(args.guest)
+    if not args.out:
+        parser.error("--exchange requires --out")
     args.out.mkdir(parents=True, exist_ok=False)
     sample_files(args.out)
     for ext, verify in (("docx", check_text), ("xlsx", check_table), ("pptx", check_slides)):

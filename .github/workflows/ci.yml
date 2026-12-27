@@ -153,7 +153,7 @@ jobs:
           cargo test --manifest-path sdk/office/Cargo.toml --locked
           cargo clippy --manifest-path sdk/office/Cargo.toml --locked --all-targets -- -D warnings
           cargo test --manifest-path apps/browser/Cargo.toml --no-default-features --locked
-          for app in images paint video terminal editor explorer preferences browser cc elf; do
+          for app in images paint office video terminal editor explorer preferences browser cc elf; do
             cargo test --manifest-path "apps/$app/Cargo.toml" --locked
           done
       - name: Check port package fixtures
@@ -224,6 +224,7 @@ jobs:
         run: |
           cargo run --release --locked -p orbita-build -- pack-all
           grep -Fxq 'paint.orbpkg' target/orbita-pkg.list
+          grep -Fxq 'office.orbpkg' target/orbita-pkg.list
           if grep -Fxq 'elf.orbpkg' target/orbita-pkg.list; then exit 1; fi
           target/release/orbita-build verify target/orbita-pkg/*.orbpkg
       - uses: actions/upload-artifact@v4

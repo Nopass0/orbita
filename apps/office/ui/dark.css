@@ -1,0 +1,23 @@
+:root { background: #171f2e; color: #eef4ff; }
+button { background: #283447; color: #e4ecfc; }
+label { color: #f0f3ff; }
+#head { background: #212a3b; }
+#tabs { background: #151f30; }
+.tab { background: #151f30; }
+.minor { background: #212a3b; }
+#export { background: #34425a; }
+#save { color: #ffffff; }
+#tools { background: #222e42; }
+.tool { background: #34425a; }
+#foot { background: #212a3b; }
+#status { color: #c1ccdf; }
+#blue { background: #87aeff; }
+#green { background: #61dfbd; }
+#plum { background: #c8a9ff; }
+#active { background: #30425d; }
+#hover { background: #3e4e6a; }
+#edge { background: #39485e; }
+#muted { background: #abbcd8; }
+#surface { background: #222f43; }
+#highlight { background: #304c73; }
+#warning { background: #ff9a9c; }
