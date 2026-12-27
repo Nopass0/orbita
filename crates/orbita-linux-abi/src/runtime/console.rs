@@ -59,7 +59,8 @@ pub struct Output {
     pub timers: u64,
 }
 
-fn capture(machine: &mut Machine<'_>) {
+fn capture(machine: &mut Machine<'_>, input: Option<Arc<Vec<u8>>>) {
+    machine.fds.get_mut(&0).expect("initial stdin").input = input;
     machine.capture = Some(Capture::default());
     machine.fds.get_mut(&1).expect("initial stdout").channel = Some(Channel::Output);
     machine.fds.get_mut(&2).expect("initial stderr").channel = Some(Channel::Error);
@@ -86,7 +87,9 @@ fn argv(path: String, args: &[String]) -> Result<Vec<String>, &'static str> {
 /// Execute a verified v5 image. The caller must own a private, preemptible
 /// address space for the whole call and set a finite foreground budget.
 /// The application sees only standard, kernel-selected environment entries.
-pub fn run(volume: Arc<Vec<u8>>, args: &[String], budget_ms: u64) -> Result<Output, String> {
+pub fn run(
+    volume: Arc<Vec<u8>>, args: &[String], input: Option<Arc<Vec<u8>>>, budget_ms: u64,
+) -> Result<Output, String> {
     if budget_ms == 0 || budget_ms > 60_000 {
         return Err("invalid foreground time limit".into());
     }
@@ -96,7 +99,7 @@ pub fn run(volume: Arc<Vec<u8>>, args: &[String], budget_ms: u64) -> Result<Outp
     let mut env = environment(&mut fs);
     env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
     let mut machine = Machine::new(&mut fs, false);
-    capture(&mut machine);
+    capture(&mut machine, input);
     machine.expires = Some(until);
     let mut regs = machine.load(&args, &env)?;
     let status = loop {
@@ -135,10 +138,30 @@ mod tests {
     use crate::context::MAP_BASE;
 
     #[test]
+    fn redirected_input_has_pollable_shared_position_no_seek_and_no_host_handle() {
+        use super::super::events::{HUP, IN};
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        capture(&mut m, Some(Arc::new(vec![0, 0xff, b'c'])));
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        assert_eq!(m.fds[&0].poll_file() & (IN | HUP), IN | HUP);
+        let fd = m.files(32, [0; 6]).unwrap();
+        assert_eq!(m.files(0, [0, p, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(m.files(0, [fd, 0, 2, 0, 0, 0]), Err(14));
+        assert_eq!(m.files(8, [fd, 0, 0, 0, 0, 0]), Err(29));
+        assert_eq!(m.files(17, [fd, p, 1, 0, 0, 0]), Err(29));
+        assert_eq!(m.files(3, [0; 6]), Ok(0));
+        assert_eq!(m.files(0, [fd, p + 1, 128, 0, 0, 0]), Ok(2));
+        assert_eq!(m.vm.read(p, 3).unwrap(), [0, 0xff, b'c']);
+        assert_eq!(m.fds[&(fd as i32)].poll_file(), HUP);
+        assert_eq!(m.files(0, [fd, 0, 128, 0, 0, 0]), Ok(0));
+    }
+
+    #[test]
     fn streams_are_binary_independent_and_survive_dup2_and_close() {
         let mut fs = Store::new();
         let mut m = Machine::new(&mut fs, false);
-        capture(&mut m);
+        capture(&mut m, None);
         assert!(m.display.is_none() && m.notices.is_none() && m.dial.is_none());
         let p = MAP_BASE;
         m.vm.map(p, 4096, 3).unwrap();

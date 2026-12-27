@@ -567,7 +567,8 @@ pub(crate) fn launch(
     image: native::image::ConsoleImage<'_>,
     startup: Startup,
     home: &str,
-) -> Result<(i32, String), String> {
+    stdin: Option<Arc<Vec<u8>>>,
+) -> Result<orbita_shell::ConsoleOutput, String> {
     let version = image.version();
     if cfg!(feature = "test-kit") {
         orbita_platform::log_line_fmt(format_args!(
@@ -576,17 +577,15 @@ pub(crate) fn launch(
             image.program().regions().len()
         ));
     }
-    let (status, console) = execute(image.program(), startup, Some(version), home, None, None)?
+    let (status, console) = execute(image.program(), startup, Some(version), home, None, None, stdin)?
         .ok_or("run: unexpected window interaction")?;
     let (stdout, stderr) = console.into_streams();
-    if !stderr.is_empty() {
-        // Keep diagnostics out of redirected standard output.
+    if cfg!(feature = "test-kit") {
         orbita_platform::log_line_fmt(format_args!(
-            "native stderr: {}",
-            String::from_utf8_lossy(&stderr)
+            "native: ORBIMG streams stdout={} stderr={}", stdout.len(), stderr.len()
         ));
     }
-    Ok((status, String::from_utf8_lossy(&stdout).into_owned()))
+    Ok(orbita_shell::ConsoleOutput { status, stdout, stderr })
 }
 
 /// An approved snapshot uses the same native ring-3 entry as a file command.
@@ -629,7 +628,7 @@ fn run_task(
     if let Some((_, state)) = &answer {
         startup.pid = state.pid;
     }
-    let (status, console) = execute(program, startup, None, "", Some(task), answer)
+    let (status, console) = execute(program, startup, None, "", Some(task), answer, None)
         .map_err(|_| Error::Service)?
         .ok_or(Error::AwaitingUser)?;
     console.finish_reviewed(status)
@@ -652,7 +651,8 @@ pub(crate) fn command(
     volume: Arc<Vec<u8>>,
     startup: Startup,
     args: &[String],
-) -> Result<(i32, String, String), String> {
+    stdin: Option<Arc<Vec<u8>>>,
+) -> Result<orbita_shell::ConsoleOutput, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
     let pid = startup.pid;
@@ -664,7 +664,7 @@ pub(crate) fn command(
         // these placeholders with the actual linker RIP and auxiliary stack.
         let _owner = Root::open(root, context::MAP_BASE, context::HIGH, startup)?;
         let _slice = desktop::Slice::start(root, true).ok_or("run: private command root unavailable")?;
-        orbita_linux_abi::runtime::console::run(volume, args, FOREGROUND_MS)?
+        orbita_linux_abi::runtime::console::run(volume, args, stdin, FOREGROUND_MS)?
     };
     if cfg!(feature = "test-kit") {
         orbita_platform::log_line_fmt(format_args!(
@@ -680,11 +680,11 @@ pub(crate) fn command(
             }
         }
     }
-    Ok((
-        output.status,
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    ))
+    Ok(orbita_shell::ConsoleOutput {
+        status: output.status,
+        stdout: output.stdout,
+        stderr: output.stderr,
+    })
 }
 
 fn execute(
@@ -694,6 +694,7 @@ fn execute(
     home: &str,
     reviewed: Option<&orbita_compat::Task>,
     answer: Option<dialog::Answer>,
+    stdin: Option<Arc<Vec<u8>>>,
 ) -> Result<Option<(i32, Console)>, String> {
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
@@ -711,6 +712,9 @@ fn execute(
         .map_err(|_| "run: invalid process arguments")?;
     let pid = startup.pid;
     let mut console = Console::new(program, pid, startup.uid, startup.gid);
+    if let Some(input) = stdin {
+        console.bind_stdin(input).map_err(|_| "run: invalid standard input")?;
+    }
     if program.platform() == Platform::Windows {
         console
             .bind_windows(&stack, reviewed)

@@ -1,7 +1,7 @@
 //! Register-level services for a single foreground console process. There
 //! are no implicit file handles, network access or inherited privileges.
 use super::{GATES, Platform, Program, STACK_BASE, STACK_SIZE, STRIDE, WinCall};
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 
 const OUTPUT_LIMIT: usize = 1 << 20;
 const STDOUT: u64 = 0x104;
@@ -123,6 +123,7 @@ pub struct Console {
     pid: u32,
     uid: u32,
     gid: u32,
+    input: Option<(Arc<Vec<u8>>, usize)>,
     output: Vec<u8>,
     errors: Vec<u8>,
     last_error: u32,
@@ -139,12 +140,24 @@ impl Console {
             pid,
             uid,
             gid,
+            input: None,
             output: Vec::new(),
             errors: Vec::new(),
             last_error: 0,
             services: None,
             wall: None,
         }
+    }
+
+    /// Pin exactly the bytes redirected by the shell. No filesystem handle
+    /// crosses the launch boundary. For Windows call this before binding
+    /// process parameters. Reviewed tasks already have a separate input.
+    pub fn bind_stdin(&mut self, input: Arc<Vec<u8>>) -> crate::Result<()> {
+        if self.services.is_some() || self.input.is_some() {
+            return Err(crate::Error::Service);
+        }
+        self.input = Some((input, 0));
+        Ok(())
     }
 
     /// Bind Win64 process parameters and, for reviewed commands, only the
@@ -154,7 +167,7 @@ impl Console {
         stack: &super::Stack,
         task: Option<&crate::Task>,
     ) -> crate::Result<()> {
-        if self.platform != Platform::Windows || self.services.is_some() {
+        if self.platform != Platform::Windows || self.services.is_some() || (task.is_some() && self.input.is_some()) {
             return Err(crate::Error::Service);
         }
         if task.is_some() || self.imports.iter().any(|call| call.extended()) {
@@ -162,6 +175,7 @@ impl Console {
                 stack,
                 task,
                 &self.imports,
+                self.input.take().map(|(bytes, _)| bytes),
             )?));
         }
         Ok(())
@@ -170,7 +184,7 @@ impl Console {
     /// Bind an input pipe to the reviewed Linux ABI. This does not install
     /// the writable scratch filesystem used by ordinary direct commands.
     pub fn bind_linux(&mut self, task: &crate::Task) -> crate::Result<()> {
-        if self.platform != Platform::Linux || self.services.is_some() {
+        if self.platform != Platform::Linux || self.services.is_some() || self.input.is_some() {
             return Err(crate::Error::Service);
         }
         self.services = Some(Box::new(super::services::Services::pipes(task)?));
@@ -294,7 +308,18 @@ impl Console {
         }
         let [a, b, c, d, _, _] = args;
         let result = match nr {
-            0 if a == 0 => 0, // No redirected input in a foreground console launch.
+            0 if a == 0 => {
+                let Some((bytes, offset)) = &mut self.input else {
+                    return Action::Resume(0);
+                };
+                let rest = &bytes[*offset..];
+                let count = rest.len().min(c as usize).min(OUTPUT_LIMIT);
+                if count > 0 && !host.write(b, &rest[..count]) {
+                    return Action::Resume(FAULT);
+                }
+                *offset += count;
+                count as u64
+            }
             0 => BAD_FD,
             1 => self.write(host, a, b, c),
             20 => self.writev(host, a, b, c),
@@ -549,6 +574,41 @@ mod tests {
     fn windows() -> Console {
         let p = Program::parse(include_bytes!("../../tests/examples/hello.exe")).unwrap();
         Console::new(&p, 43, 1000, 1001)
+    }
+
+    #[test]
+    fn direct_linux_input_is_binary_and_failed_reads_do_not_advance_it() {
+        let bytes = Arc::new(vec![b'a', 0xff, 0, b'b']);
+        let mut h = Memory([0; 1024]);
+        for _ in 0..2 {
+            let mut c = linux();
+            c.bind_stdin(bytes.clone()).unwrap();
+            assert!(c.bind_stdin(Arc::new(vec![])).is_err());
+            assert_eq!(c.linux(&mut h, 0, [0, 100, 1, 0, 0, 0]), Action::Resume(1));
+            assert_eq!(c.linux(&mut h, 0, [0, 1024, 4, 0, 0, 0]), Action::Resume(FAULT));
+            assert_eq!(c.linux(&mut h, 0, [0, 101, u64::MAX, 0, 0, 0]), Action::Resume(3));
+            assert_eq!(c.linux(&mut h, 0, [0, u64::MAX, 1, 0, 0, 0]), Action::Resume(0));
+            assert_eq!(&h.0[100..104], bytes.as_slice());
+        }
+    }
+
+    #[test]
+    fn direct_windows_readfile_uses_only_the_pinned_binary_stream() {
+        let program = Program::parse(include_bytes!("../../tests/examples/reader.exe")).unwrap();
+        let stack = program.stack(b"reader.exe\0", b"", 0, 0, None).unwrap();
+        let mut c = Console::new(&program, 44, 1000, 1000);
+        let input = Arc::new(vec![0, 0xff, 4]);
+        c.bind_stdin(input.clone()).unwrap();
+        c.bind_windows(&stack, None).unwrap();
+        assert!(c.bind_stdin(Arc::new(vec![])).is_err());
+        let mut h = Memory([0; 1024]);
+        let i = program.imports().iter().position(|&a| a == WinCall::Read).unwrap() as u64;
+        for expected in [3u32, 0] {
+            assert_eq!(c.windows(&mut h, i, GATES + i * STRIDE + 10, 0, [0x100, 128, 9, 64]),
+                Action::Resume(1));
+            assert_eq!(&h.0[64..68], &expected.to_le_bytes());
+        }
+        assert_eq!(&h.0[128..131], input.as_slice());
     }
 
     #[test]

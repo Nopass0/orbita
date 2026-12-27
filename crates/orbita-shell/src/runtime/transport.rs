@@ -1,11 +1,9 @@
 //! Resolve x86-64 console executables without shell re-tokenisation, staging
 //! their bytes in the terminal or looking up another application by name.
 use super::{
-    CommandResult, MemoryVolume, ShellEnvironment, ShellHost, String, format, run_result,
+    Arc, CommandResult, ConsoleOutput, MemoryVolume, ShellEnvironment, ShellHost, String, Vec,
+    format, run_result,
 };
-
-#[cfg(feature = "legacy-linux-tools")]
-use super::Vec;
 
 pub(super) fn profile(name: &str) -> bool {
     if name == "telegram" {
@@ -56,6 +54,7 @@ pub(super) fn path(
     path: &str,
     args: &[String],
     background: bool,
+    stdin: Option<Arc<Vec<u8>>>,
 ) -> Option<CommandResult> {
     let data = fs.file_version(path).ok()?;
     if data.starts_with(&orbita_abi::image::command::MAGIC) {
@@ -65,19 +64,7 @@ pub(super) fn path(
         if orbita_abi::image::command::Directory::read(&data).is_err() {
             return Some(CommandResult::err("run: invalid ORBIMG command directory", None));
         }
-        let execution = match host.exec_bundle(env, path, data, args) {
-            Err(why) => return Some(result(false, path, Err(why))),
-            Ok(execution) => execution,
-        };
-        let (status, stdout, stderr) = execution;
-        let mut outcome = result(false, path, Ok((status, stdout)));
-        if let Some(line) = stderr.lines().find(|line| !line.trim().is_empty()) {
-            let line: String = line.chars().filter(|c| !c.is_control()).take(256).collect();
-            if !line.is_empty() {
-                outcome.status_text = Some(line);
-            }
-        }
-        return Some(outcome);
+        return Some(streams(path, host.exec_bundle(env, path, data, args, stdin)));
     }
     let windows = data.starts_with(b"MZ");
     let imported = data.starts_with(b"ORBIMG");
@@ -92,10 +79,10 @@ pub(super) fn path(
     }
     if !background
         && let Ok(Some(execution)) = orbita_compat::native::image::prepare(&data, |image| {
-            host.exec_console(env, path, image, args)
+            host.exec_console(env, path, image, args, stdin)
         })
     {
-        return Some(result(false, path, execution));
+        return Some(streams(path, execution));
     }
     if imported {
         return Some(CommandResult::err(
@@ -159,6 +146,28 @@ pub(super) fn launch(
     CommandResult::err("use bg telegram [--tcp] with the native boot profile", None)
 }
 
+// A program can print arbitrary bytes. Only one bounded line of stderr is
+// used for the status bar. The standard output stays intact until display.
+fn streams(path: &str, execution: Result<ConsoleOutput, String>) -> CommandResult {
+    let output = match execution {
+        Ok(value) => value,
+        Err(why) => return result(false, path, Err(why)),
+    };
+    let ConsoleOutput { status, stdout, stderr } = output;
+    let message = String::from_utf8_lossy(&stderr[..stderr.len().min(4096)])
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .map(|line| line.chars().filter(|c| !c.is_control()).take(256).collect::<String>())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| if status == 0 { "ok".into() } else { format!("{path} exited with code {status}") });
+    CommandResult {
+        stdout,
+        status: status.unsigned_abs(),
+        status_text: Some(message),
+        clear_screen: false,
+    }
+}
+
 /// Keep process diagnostics out of pipes, substitutions and redirected data.
 pub(super) fn result(
     background: bool,
@@ -167,7 +176,7 @@ pub(super) fn result(
 ) -> CommandResult {
     match execution {
         Ok((code, stdout)) if !background => CommandResult {
-            stdout,
+            stdout: stdout.into_bytes(),
             status: code.unsigned_abs(),
             status_text: Some(if code == 0 {
                 String::from("ok")
@@ -241,7 +250,7 @@ mod tests {
             "sample",
             Ok((23, String::from("Hello from Linux\n"))),
         );
-        assert_eq!(run.stdout, "Hello from Linux\n");
+        assert_eq!(run.stdout, b"Hello from Linux\n");
         assert_eq!(run.status, 23);
         assert!(run.status_text.unwrap().ends_with("23"));
         assert!(

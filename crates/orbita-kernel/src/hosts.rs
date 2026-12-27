@@ -125,7 +125,8 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     fn exec_console(
         &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
         image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
-    ) -> Option<Result<(i32, String), String>> {
+        stdin: Option<Arc<Vec<u8>>>,
+    ) -> Option<Result<orbita_shell::ConsoleOutput, String>> {
         Some((|| {
             let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
             let mut startup = orbita_process::startup::Startup::new(
@@ -137,14 +138,14 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             startup.cwd = env.cwd().as_bytes().to_vec();
             let home = env.vars().get("HOME").map(String::as_str)
                 .filter(|home| home.starts_with('/')).unwrap_or("/home/user");
-            crate::abi::foreign::launch(image, startup, home)
+            crate::abi::foreign::launch(image, startup, home, stdin)
         })())
     }
 
     fn exec_bundle(
         &mut self, env: &orbita_shell::ShellEnvironment, path: &str,
-        version: Arc<Vec<u8>>, args: &[String],
-    ) -> Result<(i32, String, String), String> {
+        version: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
+    ) -> Result<orbita_shell::ConsoleOutput, String> {
         if self.background == Some(true) {
             return Err("run: dynamic commands require the foreground".into());
         }
@@ -153,7 +154,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             path, args.iter().map(String::as_str), [],
         )?.with_identity(uid, uid);
         startup.bounding_capabilities = 0;
-        crate::abi::foreign::command(version, startup, args)
+        crate::abi::foreign::command(version, startup, args, stdin)
     }
 
     fn start_telegram(

@@ -12,6 +12,7 @@ mod actions;
 
 use alloc::collections::BTreeMap;
 use alloc::format;
+use alloc::sync::Arc;
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -220,6 +221,17 @@ pub enum ServerCommand {
     Publish(String),
 }
 
+/// A single completed foreground program. Bytes are decoded only at the
+/// terminal or by a text-only builtin. Diagnostics never enter a pipeline.
+pub struct ConsoleOutput {
+    /// Process exit code.
+    pub status: i32,
+    /// Original bytes sent to descriptor 1.
+    pub stdout: Vec<u8>,
+    /// Original bytes sent to descriptor 2.
+    pub stderr: Vec<u8>,
+}
+
 /// Kernel-side services the shell can invoke.
 ///
 /// Implemented by the kernel terminal host: native application execution
@@ -255,7 +267,8 @@ pub trait ShellHost {
     fn exec_console(
         &mut self, _env: &ShellEnvironment, _path: &str,
         _image: orbita_compat::native::image::ConsoleImage<'_>, _args: &[String],
-    ) -> Option<Result<(i32, String), String>> {
+        _stdin: Option<Arc<Vec<u8>>>,
+    ) -> Option<Result<ConsoleOutput, String>> {
         None
     }
 
@@ -264,8 +277,8 @@ pub trait ShellHost {
     /// Return the exit status, standard output and separate diagnostics.
     fn exec_bundle(
         &mut self, _env: &ShellEnvironment, _path: &str,
-        _version: alloc::sync::Arc<Vec<u8>>, _args: &[String],
-    ) -> Result<(i32, String, String), String> {
+        _version: Arc<Vec<u8>>, _args: &[String], _stdin: Option<Arc<Vec<u8>>>,
+    ) -> Result<ConsoleOutput, String> {
         Err("run: ORBIMG command execution unavailable".into())
     }
 
@@ -440,11 +453,11 @@ impl ShellRuntime {
                 crate::command::Connector::Or if env.last_status == 0 => continue,
                 _ => {}
             }
-            let mut stdin = String::new();
+            let mut stdin = None;
             let last_index = pipeline.commands.len().saturating_sub(1);
             for (index, command) in pipeline.commands.iter().enumerate() {
                 let final_stage = index == last_index;
-                let result = self.execute_command_at_depth(env, fs, host, command, &stdin, depth);
+                let result = self.execute_command_at_depth(env, fs, host, command, stdin.take(), depth);
                 env.last_status = result.status;
 
                 if let Err(message) = apply_redirections(env, fs, command, &result.stdout) {
@@ -458,17 +471,20 @@ impl ShellRuntime {
                     if result.clear_screen {
                         output.clear();
                     }
+                    let text = String::from_utf8_lossy(&result.stdout);
                     match command.name.as_ref().map(|name| name.word.as_str()) {
                         Some("cat" | "compat" | "sh" | "source" | "bash" | ".") => {
-                            output.write_stream(&result.stdout);
+                            output.write_stream(&text);
                         }
                         Some("echo") if result.stdout.is_empty() => output.write_line(""),
-                        _ => emit_text(output, &result.stdout),
+                        _ => emit_text(output, &text),
                     }
                     output.set_status(result.status_text.as_deref().unwrap_or("ok"));
                 }
 
-                stdin = result.stdout;
+                if !final_stage && !has_stdout_redirect(command) {
+                    stdin = Some(Arc::new(result.stdout));
+                }
             }
         }
     }
@@ -481,7 +497,7 @@ impl ShellRuntime {
         fs: &mut MemoryVolume,
         host: &mut dyn ShellHost,
         command: &SimpleCommand,
-        pipeline_input: &str,
+        pipeline_input: Option<Arc<Vec<u8>>>,
         depth: u32,
     ) -> CommandResult {
         let mut scoped = env.vars.clone();
@@ -509,9 +525,11 @@ impl ShellRuntime {
             args.push(expand_arg_with_substitution(self, env, fs, host, arg, &scoped, depth));
         }
 
+        let input = stdin.as_deref().map_or(&[][..], Vec::as_slice);
+        let text = || String::from_utf8_lossy(input);
         let result = match name.word.as_str() {
             "help" => help_text(&args),
-            "table" => command_table(env, fs, &args, &stdin),
+            "table" => command_table(env, fs, &args, &text()),
             "android" => android::command(env, fs, &args),
             "compat" => compat::command(env, fs, &args, host),
             "java" => java::command(env, fs, &args),
@@ -533,11 +551,11 @@ impl ShellRuntime {
             "cd" => command_cd(env, fs, args.first().map(String::as_str).unwrap_or("/")),
             "ls" => command_ls(env, fs, args.first().map(String::as_str).unwrap_or(".")),
             "lsroot" => command_ls(env, fs, "/"),
-            "cat" => command_cat(env, fs, &args, &stdin),
+            "cat" => command_cat(env, fs, &args, input),
             "touch" => command_touch(env, fs, &args),
             "mkdir" => command_mkdir(env, fs, &args),
-            "write" => command_write(env, fs, &args, &stdin, false),
-            "append" => command_write(env, fs, &args, &stdin, true),
+            "write" => command_write(env, fs, &args, input, false),
+            "append" => command_write(env, fs, &args, input, true),
             "rm" => command_rm(env, fs, &args),
             "mv" => command_mv(env, fs, &args),
             "cp" => command_cp(env, fs, &args),
@@ -576,18 +594,18 @@ impl ShellRuntime {
             "pkg" | "apt" | "apt-get" | "apk" | "pacman" | "dnf" => {
                 command_package_manager(fs, host, name.word.as_str(), &args, env.can_administer())
             }
-            "run" => command_run(env, fs, host, &args, false),
+            "run" => command_run(env, fs, host, &args, false, stdin),
             #[cfg(feature = "legacy-linux-tools")]
             "elf" => {
                 let mut launch = Vec::from([String::from("elf")]);
                 launch.extend(args.iter().cloned());
-                command_run(env, fs, host, &launch, false)
+                command_run(env, fs, host, &launch, false, stdin)
             }
             profile if transport::profile(profile) => {
                 let mut literal = Vec::with_capacity(args.len() + 1);
                 literal.push(name.word.clone());
                 literal.extend(args);
-                command_run(env, fs, host, &literal, false)
+                command_run(env, fs, host, &literal, false, stdin)
             }
             #[cfg(feature = "legacy-linux-tools")]
             "ports" if matches!(args.first().map(String::as_str), Some("install" | "run" | "runtimes" | "native"))
@@ -604,7 +622,7 @@ impl ShellRuntime {
             "cc" => {
                 let mut launch = Vec::from([String::from("cc")]);
                 launch.extend(args.iter().cloned());
-                command_run(env, fs, host, &launch, false)
+                command_run(env, fs, host, &launch, false, stdin)
             }
             "js" | "ports" => {
                 let catalog = name.word == "ports";
@@ -617,10 +635,10 @@ impl ShellRuntime {
                     && host.background(true);
                 let mut launch = Vec::from([String::from("browser"), String::from(option)]);
                 launch.extend(args.iter().skip(usize::from(wait)).cloned());
-                let mut result = command_run(env, fs, host, &launch, background);
+                let mut result = command_run(env, fs, host, &launch, background, stdin);
                 if background {
                     host.background(false);
-                    if result.status == 0 { result.stdout.push_str("\nports: jobs"); }
+                    if result.status == 0 { result.stdout.extend_from_slice(b"\nports: jobs"); }
                 }
                 result
             }
@@ -640,21 +658,21 @@ impl ShellRuntime {
                 if !host.background(true) {
                     return CommandResult::err("bg: desktop unavailable", None);
                 }
-                let result = command_run(env, fs, host, &args, true);
+                let result = command_run(env, fs, host, &args, true, stdin);
                 host.background(false);
                 result
             }
             "ps" => command_ps(host),
             "which" | "type" => command_which(env, fs, &args),
-            "motd" => command_cat(env, fs, &[String::from("/etc/motd")], ""),
+            "motd" => command_cat(env, fs, &[String::from("/etc/motd")], b""),
             "env" => command_env(env),
             "set" | "export" => command_export(env, &args),
             "true" => CommandResult::ok(String::new(), Some(String::from("ok"))),
             "false" => CommandResult::err("false", Some(String::from("false"))),
-            "grep" => command_grep(&args, &stdin),
-            "wc" => command_wc(&stdin),
-            "head" => command_head(&args, &stdin),
-            "tail" => command_tail(&args, &stdin),
+            "grep" => command_grep(&args, &text()),
+            "wc" => command_wc(&text()),
+            "head" => command_head(&args, &text()),
+            "tail" => command_tail(&args, &text()),
             "test" => command_test(env, fs, &args),
             "[" => {
                 // `[ expr ]` — drop the closing bracket, keep the test.
@@ -667,7 +685,7 @@ impl ShellRuntime {
             "source" | "." | "sh" | "bash" => command_source(self, env, fs, host, &args),
             other => {
                 if let Some(path) = script_by_path(env, fs, other) {
-                    if let Some(result) = transport::path(env, fs, host, &path, &args, false) {
+                    if let Some(result) = transport::path(env, fs, host, &path, &args, false, stdin) {
                         result
                     } else {
                         command_source(self, env, fs, host, &[path])
@@ -693,7 +711,7 @@ impl Default for ShellRuntime {
 }
 
 struct CommandResult {
-    stdout: String,
+    stdout: Vec<u8>,
     status: u32,
     status_text: Option<String>,
     clear_screen: bool,
@@ -701,6 +719,10 @@ struct CommandResult {
 
 impl CommandResult {
     fn ok(stdout: String, status_text: Option<String>) -> Self {
+        Self::bytes(stdout.into_bytes(), status_text)
+    }
+
+    fn bytes(stdout: Vec<u8>, status_text: Option<String>) -> Self {
         Self {
             stdout,
             status: 0,
@@ -711,7 +733,7 @@ impl CommandResult {
 
     fn err(message: &str, status_text: Option<String>) -> Self {
         Self {
-            stdout: message.to_string(),
+            stdout: message.as_bytes().to_vec(),
             status: 1,
             status_text,
             clear_screen: false,
@@ -720,7 +742,7 @@ impl CommandResult {
 
     fn clear() -> Self {
         Self {
-            stdout: String::new(),
+            stdout: Vec::new(),
             status: 0,
             status_text: Some(String::from("cleared")),
             clear_screen: true,
@@ -823,30 +845,31 @@ fn command_ls(env: &ShellEnvironment, fs: &mut MemoryVolume, target: &str) -> Co
     }
 }
 
-/// Concatenates text operands without changing their newline boundaries.
-fn command_cat(env: &ShellEnvironment, fs: &mut MemoryVolume, args: &[String], stdin: &str) -> CommandResult {
+/// Concatenate operands without decoding, adding separators or changing newlines.
+fn command_cat(env: &ShellEnvironment, fs: &MemoryVolume, args: &[String], stdin: &[u8]) -> CommandResult {
     if args.is_empty() {
-        return CommandResult::ok(stdin.to_string(), Some(String::from("ok")));
+        return CommandResult::bytes(stdin.to_vec(), Some(String::from("ok")));
     }
-
-    let mut out = String::new();
+    let mut out = Vec::new();
     for path in args {
-        if path == "-" {
-            out.push_str(stdin);
-            continue;
+        let version;
+        let bytes = if path == "-" {
+            stdin
+        } else {
+            version = match fs.file_version(&resolve_path(env.cwd(), path)) {
+                Ok(data) => data,
+                Err(err) => return CommandResult::err(
+                    &format!("cat: {:?}: {:?}", path, err), Some(String::from("cat failed")),
+                ),
+            };
+            version.as_slice()
+        };
+        if out.try_reserve(bytes.len()).is_err() {
+            return CommandResult::err("cat: out of memory", Some(String::from("cat failed")));
         }
-        let resolved = resolve_path(env.cwd(), path);
-        match fs.read_file_path(&resolved) {
-            Ok(bytes) => out.push_str(&String::from_utf8_lossy(&bytes)),
-            Err(err) => {
-                return CommandResult::err(
-                    &format!("cat: {:?}: {:?}", path, err),
-                    Some(String::from("cat failed")),
-                );
-            }
-        }
+        out.extend_from_slice(bytes);
     }
-    CommandResult::ok(out, Some(String::from("ok")))
+    CommandResult::bytes(out, Some(String::from("ok")))
 }
 
 /// Creates missing files without truncating or reading existing contents.
@@ -915,7 +938,7 @@ fn command_write(
     env: &ShellEnvironment,
     fs: &mut MemoryVolume,
     args: &[String],
-    stdin: &str,
+    stdin: &[u8],
     append: bool,
 ) -> CommandResult {
     let Some(path) = args.first() else {
@@ -929,16 +952,13 @@ fn command_write(
     };
 
     let resolved = resolve_path(env.cwd(), path);
-    let text = if args.len() > 1 {
-        args[1..].join(" ")
-    } else {
-        stdin.to_string()
-    };
+    let text = (args.len() > 1).then(|| args[1..].join(" "));
+    let bytes = text.as_ref().map_or(stdin, |value| value.as_bytes());
 
     if append {
-        return match fs.append_file_path(&resolved, text.as_bytes(), false) {
+        return match fs.append_file_path(&resolved, bytes, false) {
             Ok(()) => CommandResult::ok(
-                format!("appended {} bytes to {}", text.len(), resolved),
+                format!("appended {} bytes to {}", bytes.len(), resolved),
                 Some(String::from("ok")),
             ),
             Err(err) => CommandResult::err(
@@ -948,9 +968,9 @@ fn command_write(
         };
     }
 
-    match fs.replace_file_path(&resolved, text.as_bytes()) {
+    match fs.replace_file_path(&resolved, bytes) {
         Ok(()) => CommandResult::ok(
-            format!("wrote {} bytes to {}", text.len(), resolved),
+            format!("wrote {} bytes to {}", bytes.len(), resolved),
             Some(String::from("ok")),
         ),
         Err(err) => CommandResult::err(
@@ -1215,7 +1235,7 @@ fn command_source(
             };
             let status = crate::interp::run_script(runtime, env, fs, &mut buffer, host, &script, 0);
             CommandResult {
-                stdout: buffer.text,
+                stdout: buffer.text.into_bytes(),
                 status,
                 status_text: Some(if buffer.failed || status != 0 {
                     String::from("script failed")
@@ -1242,7 +1262,7 @@ fn command_test(
 ) -> CommandResult {
     let ok = eval_test(env, fs, args);
     CommandResult {
-        stdout: String::new(),
+        stdout: Vec::new(),
         status: if ok { 0 } else { 1 },
         status_text: Some(String::from(if ok { "true" } else { "false" })),
         clear_screen: false,
@@ -1664,6 +1684,7 @@ fn command_run(
     host: &mut dyn ShellHost,
     args: &[String],
     background: bool,
+    stdin: Option<Arc<Vec<u8>>>,
 ) -> CommandResult {
     let Some(name) = args.first() else {
         return CommandResult::err("run: usage run <app> [args]", Some(String::from("run failed")));
@@ -1689,7 +1710,7 @@ fn command_run(
         || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
         || (!port && fs.file_version(&direct).is_ok_and(|bytes| bytes.starts_with(b"ORBIMG")))
     {
-        if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background) {
+        if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background, stdin.clone()) {
             return result;
         }
     }
@@ -1707,7 +1728,7 @@ fn command_run(
         let mut launch = Vec::from([String::from(package)]);
         launch.extend(page.map(String::from));
         launch.extend(args[1..].iter().cloned());
-        return command_run(env, fs, host, &launch, background);
+        return command_run(env, fs, host, &launch, background, stdin);
     }
     let candidates = [
         direct,
@@ -1740,7 +1761,7 @@ fn run_result(background: bool, stem: &str, result: Result<(i32, String), String
             }
             stdout.push_str(&format!("{stem} exited with code {code}"));
             CommandResult {
-                stdout, status: code.unsigned_abs(), status_text: Some(String::from("ok")),
+                stdout: stdout.into_bytes(), status: code.unsigned_abs(), status_text: Some(String::from("ok")),
                 clear_screen: false,
             }
         }
@@ -1897,18 +1918,18 @@ fn apply_redirections(
     env: &ShellEnvironment,
     fs: &mut MemoryVolume,
     command: &SimpleCommand,
-    stdout: &str,
+    stdout: &[u8],
 ) -> Result<(), String> {
     for redirect in &command.redirects {
         let path = resolve_path(env.cwd(), &expand_argument(env, &redirect.target));
         match redirect.kind {
             RedirectKind::Input => {}
             RedirectKind::Output => {
-                fs.replace_file_path(&path, stdout.as_bytes())
+                fs.replace_file_path(&path, stdout)
                     .map_err(|err| format!("redirect > {:?}: {:?}", path, err))?;
             }
             RedirectKind::Append => {
-                fs.append_file_path(&path, stdout.as_bytes(), true)
+                fs.append_file_path(&path, stdout, true)
                     .map_err(|err| format!("redirect >> {:?}: {:?}", path, err))?;
             }
         }
@@ -1920,16 +1941,15 @@ fn read_stdin(
     env: &ShellEnvironment,
     fs: &mut MemoryVolume,
     command: &SimpleCommand,
-    pipeline_input: &str,
-) -> Result<String, String> {
-    let mut input = pipeline_input.to_string();
+    mut input: Option<Arc<Vec<u8>>>,
+) -> Result<Option<Arc<Vec<u8>>>, String> {
     for redirect in &command.redirects {
         if redirect.kind == RedirectKind::Input {
             let path = resolve_path(env.cwd(), &expand_argument(env, &redirect.target));
             let bytes = fs
-                .read_file_path(&path)
+                .file_version(&path)
                 .map_err(|err| format!("redirect < {:?}: {:?}", path, err))?;
-            input = String::from_utf8_lossy(&bytes).to_string();
+            input = Some(bytes);
         }
     }
     Ok(input)
@@ -2251,6 +2271,27 @@ mod file_command_tests {
     }
 
     #[test]
+    fn write_and_append_keep_non_text_stdin_until_overridden_by_an_argument() {
+        let mut fs = volume();
+        fs.replace_file_path("/work/b", b"\0\xffA").unwrap();
+        for line in ["cat b | write x", "append x < b", "cat b | append x tail", "cat b >> x"] {
+            assert_eq!(run(&mut fs, line).0, 0, "{line}");
+        }
+        assert_eq!(fs.read_file_path("/work/x").unwrap(), b"\0\xffA\0\xffAtail\0\xffA");
+    }
+
+    #[test]
+    fn only_a_matching_hex_dump_enables_the_next_program() {
+        let mut fs = volume();
+        for (dump, matched) in [("00ff4180001782", true), ("00ff4180001783", false), ("ff4180001782", false)] {
+            fs.replace_file_path("/work/hex", format!("{dump}\n").as_bytes()).unwrap();
+            let (code, text) = run(&mut fs, "cat hex; test $(cat hex) = 00ff4180001782 && echo success");
+            assert_eq!(text.contains("success"), matched, "{text}");
+            assert_eq!(code == 0, matched, "{text}");
+        }
+    }
+
+    #[test]
     fn manual_and_table_survive_the_actual_shell_and_file_pipeline() {
         let mut fs = volume();
         assert!(run(&mut fs, "help 2").1.contains("Files and folders"));
@@ -2337,7 +2378,8 @@ mod file_command_tests {
         fn exec_console(
             &mut self, _: &ShellEnvironment, path: &str,
             image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],
-        ) -> Option<Result<(i32, String), String>> {
+            stdin: Option<Arc<Vec<u8>>>,
+        ) -> Option<Result<ConsoleOutput, String>> {
             if !self.console { return None; }
             let program = image.program();
             let version = image.version();
@@ -2346,17 +2388,19 @@ mod file_command_tests {
             assert!(!self.background);
             if self.fail { return Some(Err("run: private memory unavailable".into())); }
             let status = if program.platform() == orbita_compat::Platform::Linux { 23 } else { 27 };
-            Some(Ok((status, format!("{path}|{}", args.join("|")))))
+            let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
+            Some(Ok(ConsoleOutput { status, stdout, stderr: b"diagnostic".to_vec() }))
         }
         fn exec_bundle(
             &mut self, _: &ShellEnvironment, path: &str,
-            version: alloc::sync::Arc<Vec<u8>>, args: &[String],
-        ) -> Result<(i32, String, String), String> {
+            version: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
+        ) -> Result<ConsoleOutput, String> {
             assert!(self.console && !self.background);
             let dir = orbita_abi::image::command::Directory::read(&version).unwrap();
             assert_eq!(dir.program.name, "sample");
             if self.fail { return Err("denied command".into()); }
-            Ok((27, format!("{path}|{}", args.join("|")), "warning only\n".into()))
+            let stdout = stdin.map_or_else(|| format!("{path}|{}", args.join("|")).into_bytes(), |v| v.as_ref().clone());
+            Ok(ConsoleOutput { status: 27, stdout, stderr: b"warning only\n".to_vec() })
         }
         fn start_telegram(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, tcp: bool)
             -> Result<(i32, String), String>
@@ -2528,7 +2572,7 @@ mod file_command_tests {
         let (code, _) = run_with_host(&mut volume(), &mut NoopShellHost, "bg hello");
         assert_ne!(code, 0);
         let result = run_result(true, "hello", Ok((0, String::from("started"))));
-        assert_eq!(result.stdout, "started");
+        assert_eq!(result.stdout, b"started");
         assert_eq!(run_with_host(&mut volume(), &mut NoopShellHost, "jobs").0, 0);
         assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb sync").0, 0);
         assert_ne!(run_with_host(&mut volume(), &mut NoopShellHost, "usb eject").0, 0);
@@ -2601,6 +2645,20 @@ mod file_command_tests {
         }
         let _ = run_with_host(&mut fs, &mut host, "./private out > out.txt");
         assert_eq!(fs.read_file_path("/work/out.txt").unwrap(), b"/work/private|out");
+        let binary = b"\0A\xffB\xe2\x83\n";
+        fs.create_file_path("/work/binary", binary).unwrap();
+        fs.create_file_path("/work/win.exe",
+            include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
+        for pipeline in ["cat binary | ./private | run ./win.exe > exact",
+                         "run private < binary | ./win.exe | cat > exact",
+                         "cat binary | ./private < binary > exact"] {
+            let _ = run_with_host(&mut fs, &mut host, pipeline);
+            assert_eq!(fs.read_file_path("/work/exact").unwrap(), binary, "{pipeline}");
+            fs.remove_path("/work/exact").unwrap();
+        }
+        let _ = run_with_host(&mut fs, &mut host, "cat binary > first | cat > second");
+        assert_eq!(fs.read_file_path("/work/first").unwrap(), binary);
+        assert!(fs.read_file_path("/work/second").unwrap().is_empty());
         host.fail = true;
         let (code, text) = run_with_host(&mut fs, &mut host, "./private");
         assert_ne!(code, 0);

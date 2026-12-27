@@ -6,7 +6,7 @@ use crate::{
     memory::Memory,
     platform::{self, Reply},
 };
-use alloc::{borrow::Cow, string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, sync::Arc, vec::Vec};
 
 impl Task {
     /// Validate a MessageBoxW invocation that already has an explicit local
@@ -57,7 +57,9 @@ pub(super) struct Services {
 }
 
 impl Services {
-    pub(super) fn windows(stack: &Stack, task: Option<&Task>, imports: &[WinCall]) -> Result<Self> {
+    pub(super) fn windows(
+        stack: &Stack, task: Option<&Task>, imports: &[WinCall], input: Option<Arc<Vec<u8>>>,
+    ) -> Result<Self> {
         if imports.contains(&WinCall::Message) != task.is_some_and(|t| t.window.is_some()) {
             return Err(Error::WindowRequired);
         }
@@ -67,6 +69,8 @@ impl Services {
             task.signal.check()?;
             console.stdin.clone_from(&task.stdin);
             console.attach(task.selected.clone());
+        } else {
+            console.stdin = input;
         }
         if let Some(params) = &stack.1 {
             if task.is_some_and(|t| t.arguments() != params.argv) {

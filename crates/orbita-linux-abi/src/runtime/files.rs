@@ -25,6 +25,8 @@ pub(super) struct Descriptor {
     pub(super) path: String,
     #[cfg(not(feature = "tools"))]
     pub(super) channel: Option<super::console::Channel>,
+    #[cfg(not(feature = "tools"))]
+    pub(super) input: Option<alloc::sync::Arc<Vec<u8>>>,
     offset: Rc<Cell<usize>>,
     directory: Option<directory::Cursor>,
     audio: Option<Rc<RefCell<audio::Output>>>,
@@ -40,6 +42,8 @@ impl Descriptor {
             path,
             #[cfg(not(feature = "tools"))]
             channel: None,
+            #[cfg(not(feature = "tools"))]
+            input: None,
             offset: Rc::new(Cell::new(offset)),
             flags: Rc::new(Cell::new(flags & !CLOEXEC)),
             cloexec: flags & CLOEXEC != 0,
@@ -78,6 +82,10 @@ impl Descriptor {
                 Ok(false) => 0,
                 Err(_) => ERR,
             };
+        }
+        #[cfg(not(feature = "tools"))]
+        if let Some(input) = &self.input {
+            return HUP | if self.offset.get() < input.len() { IN | RDNORM } else { 0 };
         }
         if self.console() {
             return if self.status() & 3 == 0 { HUP } else { OUT | WRNORM };
@@ -338,6 +346,24 @@ impl Machine<'_> {
                 .events
                 .read(&mut self.vm, n, at, want.min(MAX_IO as u64) as usize);
         }
+        #[cfg(not(feature = "tools"))]
+        if let Some(bytes) = &self.fd(n)?.input {
+            if pos.is_some() {
+                return Err(29);
+            }
+            // Clones share a cursor, including across dup2 and fork. Do
+            // not consume input if copying to the user mapping fails.
+            let offset = self.fd(n)?.offset.clone();
+            let start = offset.get();
+            let bytes = bytes.clone();
+            let rest = bytes.get(start..).unwrap_or_default();
+            let count = rest.len().min(want as usize).min(MAX_IO);
+            if count > 0 {
+                self.vm.write(at, &rest[..count])?;
+                offset.set(start + count);
+            }
+            return Ok(count as u64);
+        }
         if self.fd(n)?.console() && self.fd(n)?.status() & 3 == 0 {
             return Ok(0);
         }
@@ -595,6 +621,9 @@ impl Machine<'_> {
                 self.stat(&key, b, true)
             }
             8 => {
+                if self.fd(fd)?.console() || self.events.is_pipe(fd) {
+                    return Err(29);
+                }
                 let origin = match c {
                     0 => 0,
                     1 => self.fd(fd)?.offset.get(),
