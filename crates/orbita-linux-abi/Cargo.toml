@@ -1,0 +1,21 @@
+[package]
+name = "orbita-linux-abi"
+description = "x86-64 Linux system calls, process memory and display protocols for Orbita"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
+
+[features]
+default = ["tools"]
+tools = []
+v8-worker = ["tools"]
+
+[dependencies]
+orbita-sdk = { path = "../orbita-sdk" }
+orbita-shell = { path = "../orbita-shell", default-features = false }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+getrandom = "0.4"

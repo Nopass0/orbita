@@ -10,7 +10,7 @@ edition = "2024"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"))'] }
 
 [features]
-v8-worker = []
+v8-worker = ["orbita-linux-abi/v8-worker"]
 
 [[bin]]
 name = "v8-engine"
@@ -26,8 +26,10 @@ rustls-rustcrypto = "=0.1.0-pre.0"
 webpki-roots = "1"
 sha2 = "0.10"
 orbita-sdk = { path = "../../crates/orbita-sdk" }
-# Use the same command grammar as the native terminal for build recipes.
-orbita-shell = { path = "../../crates/orbita-shell", default-features = false }
+orbita-linux-abi = { path = "../../crates/orbita-linux-abi", features = ["tools"] }
+
+[dev-dependencies]
+orbita-linux-abi = { path = "../../crates/orbita-linux-abi", features = ["v8-worker"] }
 
 [profile.release]
 panic = "abort"

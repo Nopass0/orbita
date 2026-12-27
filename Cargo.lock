@@ -2391,6 +2391,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "orbita-linux-abi"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "getrandom 0.4.4",
+ "orbita-sdk",
+ "orbita-shell",
+]
+
+[[package]]
 name = "orbita-mm"
 version = "0.1.0"
 dependencies = [

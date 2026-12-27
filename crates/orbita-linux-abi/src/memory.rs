@@ -7,13 +7,17 @@ use orbita_sdk::context::{
     COMMIT, FIXED_BASE, FIXED_END, HIGH, MAP_BASE, MAP_CHUNK, PROTECT, RELEASE,
 };
 
+/// Size in bytes of a page in the process address space.
 pub const PAGE: u64 = 4096;
+/// Round an address down to the containing page.
 pub const fn down(v: u64) -> u64 {
     v & !(PAGE - 1)
 }
+/// Round a length up to a page, returning None on overflow.
 pub fn up(v: u64) -> Option<u64> {
     v.checked_add(PAGE - 1).map(down)
 }
+/// A Linux ABI result carrying a positive errno on failure.
 pub type Result<T> = std::result::Result<T, i32>;
 const EINVAL: i32 = 22;
 const EFAULT: i32 = 14;
@@ -50,6 +54,7 @@ impl Area {
 }
 
 #[derive(Default)]
+/// Ordered virtual mappings of one active or parked process.
 pub struct Memory {
     // Zero denotes the active sparse window. Inactive spaces own a slot:
     // their drop path must never issue unmap against the current addresses.
@@ -79,7 +84,8 @@ impl Memory {
         self.parked
     }
 
-    pub(super) fn empty_slot(slot: u32) -> Result<Self> {
+    /// Create an empty parked address space for a validated nonzero slot.
+    pub fn empty_slot(slot: u32) -> Result<Self> {
         if !(1..=orbita_sdk::context::PARKED_SPACES as u32).contains(&slot) {
             return Err(EINVAL);
         }
@@ -129,7 +135,8 @@ impl Memory {
         Ok(child)
     }
 
-    pub(super) fn exchange(&mut self, other: &mut Self) -> Result<()> {
+    /// Swap the active space and a parked one, including their mapping metadata.
+    pub fn exchange(&mut self, other: &mut Self) -> Result<()> {
         let slot = other.parked;
         if self.parked != 0 || slot == 0 {
             return Err(95);
@@ -248,6 +255,7 @@ impl Memory {
         true
     }
 
+    /// Map an unused interval at a fixed page address, reserving inaccessible pages lazily.
     pub fn map(&mut self, at: u64, len: u64, prot: u32) -> Result<u64> {
         let end = extent(at, len)?;
         let index = self.first(at);
@@ -291,6 +299,7 @@ impl Memory {
         Ok(())
     }
 
+    /// Find and map an aligned unused interval with the requested permissions.
     pub fn allocate(&mut self, len: u64, align: u64, prot: u32) -> Result<u64> {
         if !align.is_power_of_two() || align < PAGE || align > HIGH - MAP_BASE {
             return Err(EINVAL);
@@ -319,6 +328,7 @@ impl Memory {
         }
         self.map(cursor, len, prot)
     }
+    /// Release the backed pages and reservations in an address range.
     pub fn release(&mut self, at: u64, len: u64) -> Result<()> {
         let end = extent(at, len)?;
         let first = self.split(at);
@@ -395,6 +405,7 @@ impl Memory {
         self.merge(first, last);
         Ok(())
     }
+    /// Change permissions on a fully mapped interval.
     pub fn protect(&mut self, at: u64, len: u64, prot: u32) -> Result<()> {
         if prot > 7 {
             return Err(EINVAL);
@@ -465,18 +476,21 @@ impl Memory {
         Ok(())
     }
 
+    /// Check read access across the complete range.
     pub fn readable(&self, at: u64, len: usize) -> Result<()> {
         if len != 0 {
             self.checked(at, len as u64, 1)?;
         }
         Ok(())
     }
+    /// Check write access across the complete range.
     pub fn writable(&self, at: u64, len: usize) -> Result<()> {
         if len != 0 {
             self.checked(at, len as u64, 2)?;
         }
         Ok(())
     }
+    /// Copy checked process bytes into an existing buffer.
     pub fn copy_out(&self, at: u64, out: &mut [u8]) -> Result<()> {
         if out.is_empty() {
             return Ok(());
@@ -501,6 +515,7 @@ impl Memory {
         }
         Ok(())
     }
+    /// Return a copy of the requested process bytes.
     pub fn read(&self, at: u64, len: usize) -> Result<Vec<u8>> {
         self.readable(at, len)?;
         let mut bytes = Vec::new();
@@ -509,6 +524,7 @@ impl Memory {
         self.copy_out(at, &mut bytes)?;
         Ok(bytes)
     }
+    /// Copy a buffer into a fully writable process interval.
     pub fn write(&mut self, at: u64, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
             return Ok(());
@@ -533,14 +549,17 @@ impl Memory {
         }
         Ok(())
     }
+    /// Read a little-endian 64-bit word, allowing unaligned access.
     pub fn word(&self, at: u64) -> Result<u64> {
         let mut b = [0; 8];
         self.copy_out(at, &mut b)?;
         Ok(u64::from_le_bytes(b))
     }
+    /// Store a little-endian 64-bit word, allowing unaligned access.
     pub fn put(&mut self, at: u64, val: u64) -> Result<()> {
         self.write(at, &val.to_le_bytes())
     }
+    /// Read a NUL-terminated UTF-8 path within the Linux path limit.
     pub fn string(&self, at: u64) -> Result<String> {
         self.read_c_string(at, 4096, 36)
     }

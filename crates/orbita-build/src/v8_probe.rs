@@ -8,8 +8,8 @@ use std::{
 };
 
 const CHECK: &str = include_str!("../../../scripts/check-v8-worker.py");
-const MEMBERS: &str = include_str!("../../../apps/elf/src/runtime/v8/server.paths");
-const STATIC: &str = include_str!("../../../apps/elf/src/runtime/v8/server-15.paths");
+const MEMBERS: &str = include_str!("../../../crates/orbita-linux-abi/src/runtime/v8/server.paths");
+const STATIC: &str = include_str!("../../../crates/orbita-linux-abi/src/runtime/v8/server-15.paths");
 
 /// Reject files which change size while reading. Pass the same bytes to the
 /// archive validator and the FAT planner, so there is no reopen in between.

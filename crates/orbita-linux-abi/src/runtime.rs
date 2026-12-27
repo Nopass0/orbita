@@ -12,12 +12,12 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 mod domain;
-pub(super) mod driver;
+pub mod driver;
 mod events;
 mod files;
 mod ip;
 mod locks;
-pub(crate) mod notification_demo;
+pub mod notification_demo;
 mod notifications;
 mod metrics;
 #[cfg(any(test, target_os = "orbita"))]
@@ -30,8 +30,8 @@ mod system;
 mod tasks;
 mod unix;
 #[cfg(any(feature = "v8-worker", test))]
-pub(crate) mod v8;
-pub(crate) mod wayland;
+pub mod v8;
+pub mod wayland;
 mod writeback;
 use files::Descriptor;
 
@@ -749,11 +749,13 @@ fn environment(fs: &mut Store) -> Vec<String> {
     env
 }
 
+/// Run one command tree to completion with the default network policy.
 pub fn run(fs: &mut Store, args: &[String], trace: bool) -> std::result::Result<i32, String> {
     run_until(fs, args, trace, None)
 }
 
-pub(super) fn run_until(
+/// Run a command tree with an optional monotonic deadline.
+pub fn run_until(
     fs: &mut Store,
     args: &[String],
     trace: bool,
@@ -764,7 +766,7 @@ pub(super) fn run_until(
 
 /// Disable IP sockets for the entire ELF family, including after exec.
 /// This is a diagnostic policy for the syscall adapter, not a sandbox.
-pub(super) fn run_offline(
+pub fn run_offline(
     fs: &mut Store,
     args: &[String],
     trace: bool,
@@ -774,7 +776,7 @@ pub(super) fn run_offline(
 
 /// Run a boot-time Chromium check with either no IP sockets or just one
 /// fixed TCP destination. An exec or a redirect cannot change the policy.
-pub(super) fn run_chromium_fixture(
+pub fn run_chromium_fixture(
     fs: &mut Store,
     args: &[String],
     trace: bool,
@@ -791,7 +793,7 @@ pub(super) fn run_chromium_fixture(
 
 /// Run a local compiler test with fd 1 pointing at a fresh overlay file.
 /// Keep stderr separate so diagnostics cannot satisfy a stdout expectation.
-pub(super) fn run_test(
+pub fn run_test(
     fs: &mut Store,
     args: &[String],
     trace: bool,

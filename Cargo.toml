@@ -18,6 +18,7 @@ members = [
     "crates/orbita-handset",
     "crates/orbita-js",
     "crates/orbita-kernel",
+    "crates/orbita-linux-abi",
     "crates/orbita-mm",
     "crates/orbita-mobile",
     "crates/orbita-net",

@@ -31,9 +31,11 @@ impl Segment {
 }
 
 #[derive(Debug)]
+/// Validated load ranges and startup state for an x86-64 executable.
 pub struct Image {
     fixed: Option<u64>,
     segments: Vec<Segment>,
+    /// Absolute path of the requested dynamic loader, when present.
     pub interpreter: Option<String>,
     entry: u64,
     phdr: u64,
@@ -42,11 +44,17 @@ pub struct Image {
     end: u64,
 }
 
+/// Addresses published to the program and its interpreter.
 pub struct Loaded {
+    /// Relocation bias. Fixed images have a zero bias.
     pub base: u64,
+    /// First instruction in the program.
     pub entry: u64,
+    /// End of the program mapping, rounded up to a page boundary.
     pub end: u64,
+    /// Mapped program header table used to build AT_PHDR.
     pub phdr: u64,
+    /// Number of program headers published in AT_PHNUM.
     pub phnum: u64,
 }
 
@@ -59,6 +67,7 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'stati
 }
 
 impl Image {
+    /// Check the entry, segment bounds, alignment and interpreter name before allocating.
     pub fn parse(file: &[u8]) -> Result<Self, &'static str> {
         let hdr = file.get(..64).ok_or("missing ELF header")?;
         if &hdr[..7] != b"\x7fELF\x02\x01\x01"
@@ -177,6 +186,7 @@ impl Image {
             end: up(end).unwrap(),
         })
     }
+    /// Populate a fresh mapping from the same bytes supplied to [Self::parse].
     pub fn load(&self, file: &[u8], vm: &mut Memory) -> Result<Loaded, &'static str> {
         let base = if let Some(start) = self.fixed {
             vm.map(start, self.end - start, 3)
@@ -191,7 +201,7 @@ impl Image {
 
     /// Load the primary program, optionally reusing immutable pages of
     /// the same file in stopped siblings. Return the actual reused bytes.
-    pub(crate) fn load_program<'p>(
+    pub fn load_program<'p>(
         &self,
         file: &Bytes,
         vm: &mut Memory,

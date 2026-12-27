@@ -11,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(crate) const PORT: u16 = 7000;
+/// Private WebDriver endpoint inside the process tree.
+pub const PORT: u16 = 7000;
 const MAX_INPUT: usize = 256 << 10;
 const MAX_OUTPUT: usize = 8 << 20;
 
@@ -274,7 +275,8 @@ fn replaces_page(method: &str, path: &str) -> bool {
     }
 }
 
-pub(crate) struct Driver {
+/// Live Servo session with a single outstanding WebDriver request.
+pub struct Driver {
     vm: Machine<'static>,
     regs: Registers,
     bridge: Bridge,
@@ -284,7 +286,8 @@ pub(crate) struct Driver {
 }
 
 impl Driver {
-    pub(crate) fn advance(&mut self, milliseconds: u32) -> Result<(), String> {
+    /// Run the event loop for at most the specified time between requests.
+    pub fn advance(&mut self, milliseconds: u32) -> Result<(), String> {
         if milliseconds == 0 {
             return Ok(());
         }
@@ -299,7 +302,8 @@ impl Driver {
         Ok(())
     }
 
-    pub(crate) fn new(mut fs: Store, args: &[String], trace: bool) -> Result<Self, String> {
+    /// Start the engine with its own file tree and communication bridge.
+    pub fn new(mut fs: Store, args: &[String], trace: bool) -> Result<Self, String> {
         let permit = super::Permit::enter()?;
         let env = environment(&mut fs);
         let mut vm = Machine::with_root(Root::Owned(Box::new(fs)), trace);
@@ -315,7 +319,8 @@ impl Driver {
         })
     }
 
-    pub(crate) fn request(
+    /// Submit one WebDriver command and return the status and response body.
+    pub fn request(
         &mut self,
         method: &str,
         path: &str,

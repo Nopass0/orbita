@@ -18,7 +18,7 @@ mod pointer;
 mod preview;
 mod session;
 mod shm;
-pub(crate) use session::{capture_telegram, window};
+pub use session::{WindowProfile, capture_telegram, window};
 mod surface;
 mod wire;
 
@@ -32,11 +32,16 @@ const MAX_OBJECTS: usize = 512;
 const MAX_RIGHTS: usize = 32;
 const MAX_STREAM: usize = 128 << 10;
 
-pub(crate) struct Frame {
-    pub(crate) rgb: Vec<u8>,
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) owner: Option<Rc<(u32, u32)>>,
+/// A committed display buffer decoded for presentation by Orbita.
+pub struct Frame {
+    /// Tightly packed RGB pixels in row-major order.
+    pub rgb: Vec<u8>,
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Lifetime and identity of the source surface, if still available.
+    pub owner: Option<Rc<(u32, u32)>>,
 }
 
 pub(super) struct Display {

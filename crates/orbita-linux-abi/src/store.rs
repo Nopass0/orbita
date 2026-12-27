@@ -9,8 +9,10 @@ use std::{
 
 const MAX_EXPANDED: u64 = 768 << 20;
 const MAX_ENTRIES: usize = 65536;
+/// Shared storage for file contents. Writers use copy-on-write.
 pub type Bytes = Rc<Vec<u8>>;
 
+/// Normalize a guest path relative to its working directory, stopping at the root.
 pub fn path(base: &str, name: &str) -> Result<String> {
     if name.is_empty() {
         return Err(2);
@@ -35,6 +37,7 @@ pub fn path(base: &str, name: &str) -> Result<String> {
     }
     Ok(result)
 }
+/// Return the parent of an absolute path, keeping the root its own parent.
 pub fn parent(p: &str) -> &str {
     p.rsplit_once('/')
         .map(|v| v.0)
@@ -43,17 +46,24 @@ pub fn parent(p: &str) -> &str {
 }
 
 #[derive(Clone, Default)]
+/// Private filesystem for a command tree including its descendants.
 pub struct Store {
+    /// File contents indexed by canonical guest path.
     pub files: BTreeMap<String, Bytes>,
+    /// Link targets as written, relative or absolute.
     pub links: BTreeMap<String, String>,
+    /// Known directories including the root.
     pub dirs: BTreeSet<String>,
     // Explicit owner/group/other permission bits for the private overlay.
     // Never import privilege bits from an archive or change the host mode.
-    pub(crate) modes: BTreeMap<String, u64>,
+    /// Explicit owner, group and other permission bits.
+    pub modes: BTreeMap<String, u64>,
     // Sparse Linux stat timespec pairs for atime, mtime and ctime.
-    pub(crate) times: BTreeMap<String, [[u64; 2]; 3]>,
+    /// Access, modification and change time pairs in seconds and nanoseconds.
+    pub times: BTreeMap<String, [[u64; 2]; 3]>,
 }
 impl Store {
+    /// Create the initial directory layout for a process.
     pub fn new() -> Self {
         let mut s = Self::default();
         for dir in [
@@ -81,11 +91,13 @@ impl Store {
         s.insert("/etc/group", b"orbita:x:1000:\n".to_vec());
         s
     }
+    /// Ensure a directory and every ancestor exist in this tree.
     pub fn mkdir_all(&mut self, mut dir: &str) {
         while self.dirs.insert(dir.into()) && dir != "/" {
             dir = parent(dir)
         }
     }
+    /// Install file contents and create any missing parent directories.
     pub fn insert(&mut self, key: &str, data: Vec<u8>) {
         self.mkdir_all(parent(key));
         self.links.remove(key);
@@ -94,6 +106,7 @@ impl Store {
         }
         self.files.insert(key.into(), Rc::new(data));
     }
+    /// Follow symbolic links within the tree with a bounded traversal.
     pub fn resolve(&self, key: &str) -> Result<String> {
         let mut key = key.to_owned();
         for _ in 0..40 {
@@ -121,7 +134,8 @@ impl Store {
     }
     // Virtual executable names backed by Orbita's command interpreter.
     // A real file, directory or symbolic link always takes precedence.
-    pub(crate) fn command<'a>(&self, key: &'a str) -> Option<&'a str> {
+    /// Resolve a built-in command when no explicit filesystem entry masks it.
+    pub fn command<'a>(&self, key: &'a str) -> Option<&'a str> {
         let name = key
             .strip_prefix("/bin/")
             .or_else(|| key.strip_prefix("/usr/bin/"))?;
@@ -151,6 +165,7 @@ impl Store {
         Some(name)
     }
 
+    /// Resolve a path and borrow the shared contents of a regular file.
     pub fn file(&self, key: &str) -> Result<Bytes> {
         let key = self.resolve(key)?;
         self.files
@@ -158,18 +173,20 @@ impl Store {
             .cloned()
             .ok_or(if self.dirs.contains(&key) { 21 } else { 2 })
     }
+    /// Import a bounded gzip stream containing a tar filesystem.
     pub fn archive(&mut self, input: impl Read) -> std::result::Result<(), String> {
         let decoder = flate2::read::MultiGzDecoder::new(input);
         self.tar(decoder)
     }
 
-    pub(super) fn tar(&mut self, input: impl Read) -> std::result::Result<(), String> {
+    /// Read a tar filesystem without extracting entries into the host.
+    pub fn tar(&mut self, input: impl Read) -> std::result::Result<(), String> {
         self.tar_tree(input, None)
     }
 
     /// The caller verifies the exact pinned archive before selecting this
     /// path. Accept the big upstream test corpora on the wire, never in RAM.
-    pub(super) fn sources(
+    pub fn sources(
         &mut self,
         input: impl Read,
         root: &str,

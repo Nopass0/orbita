@@ -49,6 +49,16 @@ pub(crate) fn profile(name: &str) -> Option<&'static App> {
     }
 }
 
+impl orbita_linux_abi::runtime::wayland::WindowProfile for App {
+    fn title(&self) -> &str {
+        self.title
+    }
+
+    fn png<'a>(&self, fs: &'a Store, program: &str) -> Option<&'a [u8]> {
+        self.png(fs, program)
+    }
+}
+
 impl App {
     fn package(&self) -> Option<Artifact> {
         packages(self.name).find(|p| p.id == self.icon.package && p.sha == self.icon.sha)

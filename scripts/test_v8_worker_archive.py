@@ -8,8 +8,8 @@ import unittest
 import zlib
 
 BASE = Path(__file__).resolve().parents[1]
-MEMBERS = (BASE / "apps/elf/src/runtime/v8/server.paths").read_text().splitlines()
-STATIC = (BASE / "apps/elf/src/runtime/v8/server-15.paths").read_text().splitlines()
+MEMBERS = (BASE / "crates/orbita-linux-abi/src/runtime/v8/server.paths").read_text().splitlines()
+STATIC = (BASE / "crates/orbita-linux-abi/src/runtime/v8/server-15.paths").read_text().splitlines()
 read_worker = runpy.run_path(str(BASE / "scripts/check-v8-worker.py"))["read_worker"]
 
 

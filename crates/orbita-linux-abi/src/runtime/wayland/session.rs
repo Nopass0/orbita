@@ -143,7 +143,8 @@ fn report(vm: &Machine<'_>, phase: &str) {
     }
 }
 
-pub(crate) fn capture_telegram(fs: &mut Store, trace: bool) -> Result<Frame, String> {
+/// Collect the first visible Telegram window from a prepared offline tree.
+pub fn capture_telegram(fs: &mut Store, trace: bool) -> Result<Frame, String> {
     // A boot diagnostic with one program, no network and no user profile.
     // A successful return certifies presentation, not application exit.
     let mut snapshot = None;
@@ -171,16 +172,25 @@ pub(crate) fn capture_telegram(fs: &mut Store, trace: bool) -> Result<Frame, Str
         .ok_or_else(|| format!("Telegram exited with status {status} before presenting a frame"))
 }
 
-pub(crate) fn window(
+/// Trusted window metadata supplied by the packaged profile.
+pub trait WindowProfile {
+    /// Display name chosen independently of process output.
+    fn title(&self) -> &str;
+    /// Return the verified asset embedded by the upstream author.
+    fn png<'a>(&self, fs: &'a Store, program: &str) -> Option<&'a [u8]>;
+}
+
+/// Run an interactive window for one prepared application tree.
+pub fn window<P: WindowProfile>(
     fs: &mut Store,
     args: &[String],
     trace: bool,
     offline: bool,
     stats: bool,
-    app: Option<&crate::ports::icons::App>,
+    app: Option<&P>,
     bundled_preview: bool,
 ) -> Result<i32, String> {
-    let title = app.map_or("Wayland · Linux", |app| app.title);
+    let title = app.map_or("Wayland · Linux", WindowProfile::title);
     let view = FrameView::show(
         title,
         include_str!("../../../ui/display.html"),

@@ -53,7 +53,8 @@ fn send(fs: &mut Store) -> Result<bool, String> {
     Ok(status == 0 && accepted == 1)
 }
 
-pub(crate) fn show(fs: &mut Store) -> Result<i32, String> {
+/// Run the desktop notification exercise in the supplied private tree.
+pub fn show(fs: &mut Store) -> Result<i32, String> {
     let view = View::show(
         "GDBus · Linux",
         include_str!("../../ui/notify.html"),

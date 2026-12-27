@@ -1,20 +1,17 @@
 //! User-mode x86-64 runtime for trusted position-independent ELF programs.
 //! The runtime translates guest syscalls to Orbita SDK requests, never running
 //! binary code on the host, inside the kernel, or in a different OS.
+use orbita_linux_abi::{runtime, store};
+#[cfg(test)]
+use orbita_linux_abi::{image, memory};
 mod bootstrap;
 mod debian;
 mod download;
 pub mod graphics;
-mod image;
-mod memory;
 mod node_build;
 mod ports;
 mod project;
-mod runtime;
 mod sdk_build;
-mod stack;
-mod store;
-mod toolchain;
 mod upstream;
 #[cfg(any(feature = "v8-worker", test))]
 pub use runtime::v8::serve as serve_v8;
