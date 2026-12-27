@@ -16,6 +16,7 @@ extern crate alloc;
 mod gradient;
 
 use alloc::sync::Arc;
+#[cfg(test)]
 use alloc::vec;
 use alloc::vec::Vec;
 use hashbrown::HashMap;
@@ -1051,15 +1052,7 @@ impl SoftRenderer {
                 // frosted-glass blur remain valid across theme changes.
                 if (clear_changed && frame.bitmap_background.is_none())
                     || b.cache_key != self.cache_key || self.cache.len() != (self.width * self.height) as usize {
-                    if self.can_dissolve(frame)
-                        && let Some(next) = Self::prepare_background(frame, atlas)
-                    {
-                        self.accept_background(next, frame);
-                    } else {
-                        self.wall_fade.discard();
-                        self.blur_fade.discard();
-                        self.build_cache(frame, atlas, b.start as usize, b.end as usize);
-                    }
+                    self.replace_background(frame, atlas, b.start as usize, b.end as usize, Self::prepare_background);
                     if retain_bands {
                         // Workers have their own scratch. Do not pin a
                         // full-screen stroke grid in the idle renderer.
@@ -1452,12 +1445,42 @@ impl SoftRenderer {
     /// инстансов. Возвращает `()`; перезаписывает фон и его размытое представление.
     /// Пример: при смене ключа обоев `render` вызывает этот метод для нового пакета.
     fn build_cache(&mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize) {
-        self.paint_background(frame, atlas, start, end);
-        self.build_blur();
+        let painted = self.paint_background(frame, atlas, start, end).is_some();
+        if self.raster.stroke.capacity() > STROKE_SCRATCH_LIMIT {
+            self.raster.stroke = Vec::new();
+        }
+        if painted {
+            self.build_blur();
+        } else {
+            // Neither old contents nor their glass samples may survive a
+            // session change. compose_prefix uses the clear colour instead.
+            surface_for_rebuild(&mut self.cache).clear();
+            self.clear_blur();
+        }
     }
 
-    fn paint_background(&mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize) {
+    fn replace_background(
+        &mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize,
+        prepare: impl FnOnce(&Frame, &Atlas) -> Option<Self>,
+    ) {
+        // A screen-sized home snapshot cannot match the new wallpaper.
+        // Release it before asking for another contiguous surface.
+        self.home = None;
+        if self.can_dissolve(frame) && let Some(next) = prepare(frame, atlas) {
+            self.accept_background(next, frame);
+        } else {
+            // The extra transition surface is optional. Reuse the displayed
+            // image in place if its full-size replacement would not fit.
+            self.wall_fade.discard();
+            self.blur_fade.discard();
+            self.build_cache(frame, atlas, start, end);
+        }
+    }
+
+    fn paint_background(&mut self, frame: &Frame, atlas: &Atlas, start: usize, end: usize) -> Option<()> {
         let (w, h) = (self.width, self.height);
+        let len = w.checked_mul(h)? as usize;
+        if len == 0 { return None; }
         if start == end
             && let Some(image) = &frame.bitmap_background
             && let Some(native) = image.native_surface(w, h)
@@ -1465,13 +1488,14 @@ impl SoftRenderer {
             // No static overlay or crop to paint. Keep the image immutable
             // even if a subsequent wallpaper uses this renderer again.
             self.cache = native;
-            return;
+            return Some(());
         }
         let clear = pack(Px::premul(frame.clear));
-        let len = (w * h) as usize;
         let cache = surface_for_rebuild(&mut self.cache);
         if cache.len() != len {
-            *cache = vec![clear; len];
+            cache.clear();
+            cache.try_reserve_exact(len).ok()?;
+            cache.resize(len, clear);
         } else if frame.bitmap_background.is_none() {
             cache.fill(clear);
         }
@@ -1484,9 +1508,21 @@ impl SoftRenderer {
             let b = inst_bounds(inst).intersect(&full);
             if !b.is_empty() {
                 let b = snap_out(b);
+                if inst.params[0] == Kind::Path as u32 as f32 {
+                    // Avoid an infallible full-screen distance grid while
+                    // constructing an optional procedural background.
+                    let cells = if inst.uv[3] <= 0.5 {
+                        (b.w as usize).checked_mul(b.h as usize)?
+                    } else {
+                        (b.w as usize).checked_mul(3)?.checked_add(1)?
+                    };
+                    let grid = &mut self.raster.stroke;
+                    grid.try_reserve_exact(cells.saturating_sub(grid.len())).ok()?;
+                }
                 draw_instance(inst, &frame.segments, atlas, b, cache, (w as usize).into(), &none, &mut self.raster.stroke);
             }
         }
+        Some(())
     }
 
     fn can_dissolve(&self, frame: &Frame) -> bool {
@@ -1546,7 +1582,7 @@ impl SoftRenderer {
         cache.resize(len, 0);
         // Let every stroked path reuse one grid during this one-off render.
         next.raster.stroke.try_reserve_exact(len).ok()?;
-        next.paint_background(frame, &painter.fonts.atlas, batch.start as usize, batch.end as usize);
+        next.paint_background(frame, &painter.fonts.atlas, batch.start as usize, batch.end as usize)?;
         next.cache_key = batch.cache_key;
         next.previous_clear = Some(pack(Px::premul(frame.clear)));
         drop(painter);
@@ -1605,8 +1641,9 @@ impl SoftRenderer {
     pub fn prepare_background(frame: &Frame, atlas: &Atlas) -> Option<Self> {
         let batch = frame.batches.iter().find(|b| b.cache_key != 0)?;
         let mut next = Self::new(frame.width, frame.height);
-        next.build_cache(frame,atlas,batch.start as usize,batch.end as usize);
+        next.paint_background(frame, atlas, batch.start as usize, batch.end as usize)?;
         next.raster.stroke = Vec::new();
+        next.try_build_blur()?;
         next.cache_key = batch.cache_key;
         next.previous_clear = Some(pack(Px::premul(frame.clear)));
         next.force_full = true;
@@ -1627,8 +1664,18 @@ impl SoftRenderer {
         self.force_full = true;
     }
 
+    fn clear_blur(&mut self) {
+        surface_for_rebuild(&mut self.blur).clear();
+        self.blur_w = 0;
+        self.blur_h = 0;
+        self.background_generation = layers::next_generation();
+    }
+
     fn build_blur(&mut self) {
-        self.try_build_blur().expect("wallpaper blur");
+        if self.try_build_blur().is_none() {
+            // Glass has a solid fallback. Never sample the previous wallpaper.
+            self.clear_blur();
+        }
     }
 
     fn try_build_blur(&mut self) -> Option<()> {
@@ -3454,6 +3501,57 @@ mod tests {
             STROKE_SCRATCH_LIMIT + 1);
         assert_eq!(scratch.len(), 96);
         assert_eq!(scratch.as_ptr(), ptr);
+    }
+
+    #[test]
+    fn failed_dissolve_reuses_live_pixels_without_leaving_a_stale_goal() {
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(64, 32);
+        renderer.seed_static_cache(1, vec![0xff112233; 64 * 32]);
+        let old = (renderer.cache.as_ptr(), renderer.blur.as_ptr());
+        let generation = renderer.background_generation;
+        renderer.raster.stroke.reserve(STROKE_SCRATCH_LIMIT + 1);
+        renderer.wall_fade.begin(vec![0xff0000ff; 64 * 32]);
+        renderer.blur_fade.begin(vec![0xff0000ff; 16 * 8]);
+        p.begin_frame(64, 32, 1., Color::BLACK);
+        p.background_motion(false, Some(0));
+        p.begin_cached(2);
+        p.rect(p.screen, 0., Paint::Solid(Color::rgb_hex(0x825c3a)));
+        p.end_cached();
+        p.end_frame();
+        let frame = p.frame();
+        let batch = frame.batches.iter().find(|b| b.cache_key == 2).unwrap();
+        let mut attempted = false;
+        renderer.replace_background(frame, &p.fonts.atlas, batch.start as usize, batch.end as usize, |_, _| {
+            attempted = true;
+            None
+        });
+        assert!(attempted && !renderer.wall_fade.active() && !renderer.blur_fade.active());
+        assert_eq!(renderer.raster.stroke.capacity(), 0);
+        assert_eq!(old, (renderer.cache.as_ptr(), renderer.blur.as_ptr()));
+        assert_ne!(generation, renderer.background_generation);
+        assert!(renderer.cache.iter().chain(renderer.blur.iter()).all(|&pixel| pixel == 0xff825c3a));
+    }
+
+    #[test]
+    fn invalid_optional_surface_never_retains_another_sessions_wallpaper_or_blur() {
+        let mut p = Painter::new();
+        p.begin_frame(64, 32, 1., Color::BLACK);
+        p.begin_cached(7);
+        p.rect(p.screen, 0., Paint::Solid(Color::WHITE));
+        p.end_cached();
+        p.end_frame();
+        let mut frame = p.frame().clone();
+        let mut renderer = SoftRenderer::prepare_background(&frame, &p.fonts.atlas).unwrap();
+        let shared = (renderer.cache.clone(), renderer.blur.clone());
+        frame.width = u32::MAX;
+        assert!(SoftRenderer::prepare_background(&frame, &p.fonts.atlas).is_none());
+        renderer.width = frame.width;
+        renderer.build_cache(&frame, &p.fonts.atlas, 0, 0);
+        assert!(renderer.cache.is_empty() && renderer.blur.is_empty());
+        assert_eq!((renderer.blur_w, renderer.blur_h), (0, 0));
+        assert_eq!((shared.0.len(), shared.1.len()), (64 * 32, 16 * 8));
+        assert!(shared.0.iter().chain(shared.1.iter()).all(|&pixel| pixel == 0xffffffff));
     }
 
     #[test]

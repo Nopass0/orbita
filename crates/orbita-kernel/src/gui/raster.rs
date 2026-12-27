@@ -61,6 +61,9 @@ enum Background {
     Warmup(Alternate),
     Preview(SavedScene, ThemePreview),
     Building,
+    // Optional full-size surface or blur could not be allocated. Let the
+    // foreground renderer reuse its cache once for this selection.
+    InPlace(u32),
     Ready(SavedScene),
 }
 static BACKGROUND: Mutex<Background> = Mutex::new(Background::Idle);
@@ -114,6 +117,12 @@ impl Alternate {
 
 fn build_background() {
     let job = core::mem::replace(&mut *BACKGROUND.lock(), Background::Building);
+    let fallback = match &job {
+        Background::Selected(key, _) | Background::Image(_, _, key, _) => Background::InPlace(*key),
+        Background::Queued(frame, _) => frame.batches.iter().find(|b| b.cache_key != 0)
+            .map_or(Background::Idle, |b| Background::InPlace(b.cache_key)),
+        _ => Background::Idle,
+    };
     let next = match job {
         Background::Selected(key, input) => input.compose_requested(
             smp_ap::online_workers() as usize, || crate::ALLOCATOR.stats().free_bytes,
@@ -130,7 +139,7 @@ fn build_background() {
         }
         _ => unreachable!(),
     };
-    *BACKGROUND.lock() = next.map_or(Background::Idle, Background::Ready);
+    *BACKGROUND.lock() = next.map_or(fallback, Background::Ready);
     REDRAW.store(true, Ordering::Release);
 }
 
@@ -204,6 +213,15 @@ fn background(work: &mut Work) {
         return;
     }
     let mut slot = BACKGROUND.lock();
+    if let Background::InPlace(key) = *slot {
+        *slot = Background::Idle;
+        if desired == key {
+            // Keep the new key and clear colour. Do not retry the same
+            // allocation each frame, or blend from an obsolete wallpaper.
+            work.frame.background_fraction = None;
+            return;
+        }
+    }
     if let Background::Ready(next) = &mut *slot {
         if next.exchange_with_budget(desired, &mut work.renderer, &mut work.bands,
             |band| &mut band.get_mut().pixels, || crate::ALLOCATOR.stats().free_bytes)

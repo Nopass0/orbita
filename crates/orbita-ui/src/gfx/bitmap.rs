@@ -1,4 +1,4 @@
-//! Bounded RGB PNG decoder for static desktop wallpapers.
+//! Bounded JPEG and PNG decoding for static desktop wallpapers.
 //!
 //! Supports opaque 8-bit truecolor PNGs without interlacing. The compressed
 //! bytes, inflated scanlines and pixel surface all have explicit bounds.
@@ -185,19 +185,34 @@ impl BitmapWallpaper {
 
     pub(crate) fn picture(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_PNG_BYTES { return None; }
-        let source = if bytes.starts_with(&[255, 216]) {
-            use zune_core::{bytestream::ZCursor, options::DecoderOptions, colorspace::ColorSpace};
-            let options = DecoderOptions::default().set_max_width(1920).set_max_height(1080)
-                .jpeg_set_out_colorspace(ColorSpace::RGB);
-            let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
-            let rgb = decoder.decode().ok()?;
-            let info = decoder.info()?;
-            let (width,height) = (info.width as usize, info.height as usize);
-            if width == 0 || height == 0 || rgb.len() != width * height * 3 { return None; }
-            let pixels = rgb.chunks_exact(3).map(|p| u32::from_be_bytes([255,p[0],p[1],p[2]])).collect();
-            Self {width,height,pixels:Arc::new(pixels),opaque:true}
-        } else { Self::decode(bytes, true, false).ok()? };
-        Some(source)
+        if bytes.starts_with(&[255, 216]) {
+            return Self::decode_jpeg(bytes, Vec::try_reserve_exact);
+        }
+        Self::decode(bytes, true, false).ok()
+    }
+
+    // Both full-image allocations can fail on a fragmented desktop heap.
+    // Keep RGB output for every JPEG color model supported by the decoder.
+    fn decode_jpeg(
+        bytes: &[u8],
+        reserve: impl FnOnce(&mut Vec<u8>, usize) -> Result<(), alloc::collections::TryReserveError>,
+    ) -> Option<Self> {
+        use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+        let options = DecoderOptions::default()
+            .set_max_width(MAX_WIDTH)
+            .set_max_height(MAX_HEIGHT)
+            .jpeg_set_out_colorspace(ColorSpace::RGB);
+        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+        decoder.decode_headers().ok()?;
+        let (width, height) = decoder.dimensions()?;
+        let len = width.checked_mul(height)?.checked_mul(3)?;
+        if len == 0 || decoder.output_buffer_size()? != len { return None; }
+        let mut rgb = Vec::new();
+        reserve(&mut rgb, len).ok()?;
+        rgb.resize(len, 0);
+        decoder.decode_into(&mut rgb).ok()?;
+        drop(decoder);
+        Self::copy_rgb24(width as u64, height as u64, &rgb)
     }
 
     /// Decode a bounded explorer preview without retaining the source image.
@@ -888,6 +903,55 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn jpeg_wallpapers_match_rgb_decode_pixel_for_pixel() {
+        use crate::shell::Wallpaper;
+        use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+
+        for preset in [Wallpaper::TideDay, Wallpaper::LumenDay] {
+            let bytes = preset.source().unwrap();
+            let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::RGB);
+            let mut reference = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);
+            let rgb = reference.decode().unwrap();
+            let image = BitmapWallpaper::picture(bytes).unwrap();
+            assert_eq!(image.dimensions(), reference.dimensions().unwrap());
+            assert!(image.is_opaque());
+            assert_eq!(image.pixels.len(), image.width * image.height);
+            assert_eq!(rgb.len(), image.pixels.len() * 3);
+            assert!(image.pixels.iter().zip(rgb.chunks_exact(3)).all(|(&pixel, p)| {
+                pixel.to_be_bytes() == [255, p[0], p[1], p[2]]
+            }), "{preset:?}");
+        }
+    }
+
+    #[test]
+    fn jpeg_returns_none_when_the_full_rgb_buffer_cannot_be_reserved() {
+        let bytes = crate::shell::Wallpaper::LumenDay.source().unwrap();
+        let mut requested = 0;
+        let image = BitmapWallpaper::decode_jpeg(bytes, |rgb, len| {
+            requested = len;
+            // Fail the reservation deterministically without exhausting the host.
+            rgb.try_reserve_exact(usize::MAX)
+        });
+        assert_eq!(requested, 1920 * 1080 * 3);
+        assert!(image.is_none());
+    }
+
+    #[test]
+    fn jpeg_rejects_broken_or_oversized_headers_before_allocating_pixels() {
+        let mut bytes = crate::shell::Wallpaper::TideDay.source().unwrap().to_vec();
+        let sof = bytes.windows(2).position(|w| w == [0xff, 0xc0]).unwrap();
+        let reject = |input: &[u8]| {
+            assert!(BitmapWallpaper::decode_jpeg(input, |_, _| panic!("unexpected RGB allocation")).is_none());
+        };
+        reject(&bytes[..sof + 6]);
+        for (width, height) in [(0u16, 1u16), (1, 0), (1921, 1), (1, 1081)] {
+            bytes[sof + 5..sof + 7].copy_from_slice(&height.to_be_bytes());
+            bytes[sof + 7..sof + 9].copy_from_slice(&width.to_be_bytes());
+            reject(&bytes);
+        }
+    }
 
     fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
         png.extend_from_slice(&(data.len() as u32).to_be_bytes());
