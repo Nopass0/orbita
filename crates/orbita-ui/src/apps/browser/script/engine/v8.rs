@@ -42,7 +42,7 @@ fn word(data: &[u8], offset: usize) -> Option<u32> {
 
 #[cfg(test)]
 fn frame(sequence: u32, batch: &mut Batch, limit: usize) -> Result<(Vec<u8>, u32), Fault> {
-    encode(sequence, batch, limit, None)
+    encode(sequence, batch, limit, None, None)
 }
 
 fn encode(
@@ -50,6 +50,7 @@ fn encode(
     batch: &mut Batch,
     limit: usize,
     mut inspector: Option<&mut inspect::Inspector>,
+    mut modules: Option<&mut modules::Modules>,
 ) -> Result<(Vec<u8>, u32), Fault> {
     let options = inspector.as_ref().map(|debug| debug.options());
     let prefix = if options.is_some() { 7 } else { 5 };
@@ -87,6 +88,13 @@ fn encode(
         data.extend_from_slice(&opts);
     }
     for step in batch.queue.drain(..count) {
+        // A late script can introduce a new referrer. Only register bases
+        // included in this frame, even when a batch spans several frames.
+        if matches!(step.mode, Mode::Base)
+            && let Some(graph) = modules.as_deref_mut()
+        {
+            graph.base(&step.code);
+        }
         data.push(if step.inline_module {
             INLINE_MODULE
         } else {
@@ -247,17 +255,17 @@ impl Remote {
         if let Some(reply) = self.modules.reply(self.sequence) {
             return self.send(reply);
         }
-        if self.sequence == 0 && self.port.modules() {
+        let supports_modules = self.port.modules();
+        if self.sequence == 0 && supports_modules {
             self.modules.imports = core::mem::take(&mut batch.maps).compile();
-            for step in &batch.queue {
-                if matches!(step.mode, Mode::Base) {
-                    self.modules.base(&step.code);
-                }
-            }
         }
         self.sequence = self.sequence.checked_add(1).ok_or(Fault::Capacity)?;
         let (packet, scripts) = encode(
-            self.sequence, batch, self.port.request_limit(), self.inspector.as_mut(),
+            self.sequence,
+            batch,
+            self.port.request_limit(),
+            self.inspector.as_mut(),
+            supports_modules.then_some(&mut self.modules),
         )?;
         self.scripts = scripts;
         self.calls = 0;
@@ -378,6 +386,9 @@ mod tests {
     #[derive(Default)]
     struct Replies(VecDeque<Vec<u8>>);
     impl V8Port for Replies {
+        fn modules(&self) -> bool {
+            true
+        }
         fn send(&mut self, _: Vec<u8>) -> bool {
             true
         }
@@ -405,17 +416,17 @@ mod tests {
         batch.boot();
         batch.script("u".into(), "x".into(), false, true, None);
         batch.queue.back_mut().unwrap().source = 1;
-        let (bytes, count) = encode(1, &mut batch, 31, Some(&mut debug)).unwrap();
+        let (bytes, count) = encode(1, &mut batch, 31, Some(&mut debug), None).unwrap();
         assert_eq!(count, 0);
         assert_eq!(&bytes[9..14], &[128, 2, 0, 3, 0]);
         assert_eq!(&bytes[14..21], &[3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(&bytes[21..], &[5, 1, 0, 0, 0, 0, 0, b'u']);
-        let (bytes, count) = encode(2, &mut batch, 31, Some(&mut debug)).unwrap();
+        let (bytes, count) = encode(2, &mut batch, 31, Some(&mut debug), None).unwrap();
         assert_eq!(count, 1);
         assert_eq!(&bytes[9..], &[129, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, b'x']);
         let mut plain = Batch::default();
         plain.boot();
-        let (bytes, _) = encode(1, &mut plain, 17, None).unwrap();
+        let (bytes, _) = encode(1, &mut plain, 17, None, None).unwrap();
         assert_eq!(&bytes[9..], &[1, 1, 0, 3, 0, 0, 0, 0]);
     }
 
@@ -538,14 +549,97 @@ mod tests {
         }
     }
 
+    fn resolution(name: &str, base: &str) -> Vec<u8> {
+        let mut body = (name.len() as u32).to_le_bytes().to_vec();
+        body.extend_from_slice(name.as_bytes());
+        body.extend_from_slice(base.as_bytes());
+        body
+    }
+
+    #[test]
+    fn late_scripts_resolve_imports_from_their_own_registered_url() {
+        use crate::apps::browser::Document;
+
+        let doc = Document::html(
+            r#"<script type=importmap>{"imports":{"lib":"./lib.js"}}</script>"#,
+            false,
+        )
+        .unwrap();
+        let base = "https://example.test/chunks/late.js";
+        let child = "https://example.test/chunks/child.js";
+        let relative = resolution("./child.js", base);
+        for module in [false, true] {
+            let replies = [
+                packet(1, DONE, b"\0\0\0\0[null,[],[],null,false,null,null,0]"),
+                packet(2, RESOLVE, &relative),
+                packet(2, LOAD, &[]),
+            ];
+            let mut remote = Remote::new(Box::new(Replies(replies.into())));
+            let mut batch = Batch::default();
+            batch.maps.collect(&doc.tree, "https://example.test/");
+            batch.boot();
+            remote.submit(&mut batch).unwrap();
+            let done = remote.poll(&mut NullSystem).unwrap().unwrap();
+            assert!(matches!(
+                remote.handle(done, &mut batch),
+                Ok(Action::Complete(_))
+            ));
+            assert!(remote.modules.normalize(&relative).is_none());
+
+            let source = if module {
+                "import './child.js'"
+            } else {
+                "import('./child.js')"
+            };
+            batch.script(base.into(), source.into(), module, true, None);
+            remote.submit(&mut batch).unwrap();
+            let unknown = resolution("./child.js", "https://example.test/chunks/other.js");
+            assert!(remote.modules.normalize(&unknown).is_none());
+            assert_eq!(
+                remote.modules.normalize(&resolution("lib", base)).unwrap(),
+                b"https://example.test/lib.js"
+            );
+            let resolve = remote.poll(&mut NullSystem).unwrap().unwrap();
+            assert!(matches!(
+                remote.handle(resolve, &mut batch),
+                Ok(Action::Waiting)
+            ));
+            let load = remote.poll(&mut NullSystem).unwrap().unwrap();
+            assert!(matches!(
+                remote.handle(load, &mut batch),
+                Ok(Action::Module(name)) if name == child
+            ));
+            assert_eq!(
+                remote.deliver("https://other.test/child.js".into(), String::new()),
+                Err(Fault::Message)
+            );
+            remote.deliver(child.into(), "export {}".into()).unwrap();
+            remote.submit(&mut batch).unwrap();
+            assert_eq!(remote.sequence, 2);
+        }
+    }
+
+    #[test]
+    fn queued_bases_become_referrers_only_in_their_own_frame() {
+        let mut batch = Batch::default();
+        let base = "https://example.test/sub/app.mjs";
+        let request = resolution("./lib.mjs", base);
+        let mut modules = modules::Modules::default();
+        batch.boot();
+        batch.script(base.into(), "export {}".into(), true, true, None);
+        encode(1, &mut batch, 17, None, Some(&mut modules)).unwrap();
+        assert!(modules.normalize(&request).is_none());
+        encode(2, &mut batch, 17 + base.len(), None, Some(&mut modules)).unwrap();
+        assert_eq!(
+            modules.normalize(&request).unwrap(),
+            b"https://example.test/sub/lib.mjs"
+        );
+        assert_eq!(batch.queue.len(), 1);
+    }
+
     #[test]
     fn host_resolution_is_pure_and_respects_web_address_rules() {
-        let input = |name: &str, base: &str| {
-            let mut body = (name.len() as u32).to_le_bytes().to_vec();
-            body.extend_from_slice(name.as_bytes());
-            body.extend_from_slice(base.as_bytes());
-            url(&body)
-        };
+        let input = |name: &str, base: &str| url(&resolution(name, base));
         assert_eq!(
             input("../title", "https://example.test/path/leaf").unwrap(),
             b"https://example.test/title"

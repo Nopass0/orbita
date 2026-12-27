@@ -33,7 +33,7 @@ const MAX_SCRIPTS: usize = 32;
 // A bundle may split one entry point into many small ES modules. Imported
 // modules share the byte and network budgets, but do not consume new script
 // tags or event handlers. Count refusals as well as successful requests.
-const MAX_IMPORTS: usize = 64;
+pub(super) const MAX_IMPORTS: usize = 64;
 pub(super) const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 // Only a successful external classic script can use this additional pool.
 // Inline text, ES module graphs, messages and dynamic work retain their caps.

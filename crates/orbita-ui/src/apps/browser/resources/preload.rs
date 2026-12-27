@@ -122,9 +122,14 @@ impl Resources {
     }
 
     fn reserve_module(&mut self, speculative: bool) -> bool {
+        if self.used >= super::TOTAL {
+            return false;
+        }
         if self.reserved_imports < IMPORT_RESERVE {
             self.reserved_imports += 1;
-        } else if self.attempts < REQUESTS - if speculative { SPARE } else { 0 } {
+        } else if !speculative {
+            return self.admit_late(Role::Import);
+        } else if self.attempts < REQUESTS - SPARE {
             self.attempts += 1;
         } else {
             return false;

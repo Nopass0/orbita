@@ -13,6 +13,31 @@ fn page(html: &str, prefs: Preferences) -> (Resources, Document) {
 }
 
 #[test]
+fn only_an_active_script_can_displace_a_module_hint() {
+    let (mut r, mut d) = page(
+        r#"<link rel=modulepreload href=one.mjs>
+           <link rel=modulepreload href=two.mjs>
+           <script nomodule src=./one.mjs></script>
+           <script type=module src=./two.mjs></script>"#,
+        Preferences::default(),
+    );
+    assert_eq!((r.attempts, r.reserved_imports, r.queue.len()), (1, 1, 2));
+    let entry = r.queue.pop_front().unwrap();
+    assert_eq!(entry.role, Role::Script);
+    assert!(!entry.classic(&d));
+    assert!(entry.url.ends_with("/two.mjs"));
+    assert!(!r.blocking());
+    let hint = r.queue.pop_front().unwrap();
+    assert!(r.preloads.pending(&hint));
+    assert_eq!(hint.url, A);
+    r.receive(&mut d, hint, 200, A.into(), "text/javascript", b"export {}".to_vec());
+    assert!(r.scripts.is_empty());
+    r.module(BASE, "./one.mjs");
+    assert_eq!(r.imported.take(), Some(Some((A.into(), "export {}".into()))));
+    assert!(!r.busy());
+}
+
+#[test]
 fn hints_neither_execute_nor_reply_to_the_wrong_import() {
     let (mut r, mut d) = page(
         r#"<link rel=modulepreload href=one.mjs>

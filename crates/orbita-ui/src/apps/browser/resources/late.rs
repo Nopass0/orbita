@@ -1,0 +1,68 @@
+//! A live script can need another chunk and an API reply after the parser
+//! used the last ordinary ticket. Charge each admitted request once for the
+//! lifetime of the document, even on cancellation or transport failure.
+use super::super::script::MAX_IMPORTS;
+use super::{REQUESTS, Resources, Role, TOTAL};
+
+// One full batch of fetches and a separate allowance for late script tags.
+// Neither can spend the other one's tickets or the ES module reserve.
+const FETCHES: usize = 16;
+const SCRIPTS: usize = 16;
+
+#[derive(Default)]
+pub(super) struct Allowance {
+    fetches: usize,
+    scripts: usize,
+}
+
+impl Resources {
+    /// Only call after URL, policy, duplicate and integrity metadata checks.
+    /// Parser hints never enter this path. An actual import can extend the
+    /// 40 reserved tickets up to the evaluator's 64-import ceiling.
+    pub(super) fn admit_late(&mut self, role: Role) -> bool {
+        if self.cancelled || self.used >= TOTAL {
+            return false;
+        }
+        let (spent, limit) = match role {
+            Role::Fetch => (&mut self.late.fetches, FETCHES),
+            Role::Script => (&mut self.late.scripts, SCRIPTS),
+            Role::Import => (&mut self.reserved_imports, MAX_IMPORTS),
+            _ => return false,
+        };
+        if self.attempts < REQUESTS {
+            self.attempts += 1;
+            return true;
+        }
+        if *spent >= limit {
+            return false;
+        }
+        // A forged series of batches cannot pile more requests and inline
+        // replies onto a full fetch queue. Deferred bodies have their own
+        // reader, document and process memory limits.
+        if role == Role::Fetch
+            && self.replies.len()
+                + self
+                    .queue
+                    .iter()
+                    .chain(self.loading.iter().map(|l| &l.request))
+                    .filter(|r| r.role == Role::Fetch)
+                    .count()
+                >= FETCHES
+        {
+            return false;
+        }
+        *spent += 1;
+        true
+    }
+
+    #[cfg(any(test, feature = "web-timing"))]
+    pub(in crate::apps::browser) fn admission_counts(&self) -> (usize, usize) {
+        (
+            self.attempts + self.late.fetches + self.late.scripts,
+            self.reserved_imports,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests;

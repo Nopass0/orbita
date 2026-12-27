@@ -9,6 +9,7 @@ pub(super) use captions::CaptionReply;
 #[cfg(feature = "web-timing")]
 mod diagnostics;
 mod integrity;
+mod late;
 mod links;
 mod live;
 mod origin;
@@ -375,6 +376,7 @@ pub(super) struct Resources {
     classic_bytes: usize,
     attempts: usize,
     reserved_imports: usize,
+    late: late::Allowance,
     vector_jobs: usize,
     scanned: bool,
     viewport: Option<Viewport>,
@@ -445,7 +447,7 @@ fn candidate<'a>(
     inline: &'a BTreeMap<u32, String>,
 ) -> Option<(Role, &'a str)> {
     let n = &t.nodes[i];
-    let role = match n.tag.as_str() {
+    match n.tag.as_str() {
         "link"
             if p.css
                 && n.css_enabled()
@@ -453,16 +455,14 @@ fn candidate<'a>(
                     .split_ascii_whitespace()
                     .any(|s| s.eq_ignore_ascii_case("stylesheet")) =>
         {
-            return Some((Role::Sheet, n.attr("href")?));
+            Some((Role::Sheet, n.attr("href")?))
         }
-        "script" if p.scripts && initial && n.script() => Role::Script,
-        "img" if p.images => return Some((Role::Image, pictures::url(t, i, view)?)),
-        "svg" if p.images => return Some((Role::Image, inline.get(&n.key)?)),
-        "video" | "audio" if p.images => return Some((Role::Movie, sources::url(t, i, view)?)),
-        _ => return None,
-    };
-    let url = n.attr("src")?;
-    (!url.is_empty()).then_some((role, url))
+        "script" if p.scripts && initial => Some((Role::Script, scripts::external_source(n)?)),
+        "img" if p.images => Some((Role::Image, pictures::url(t, i, view)?)),
+        "svg" if p.images => Some((Role::Image, inline.get(&n.key)?)),
+        "video" | "audio" if p.images => Some((Role::Movie, sources::url(t, i, view)?)),
+        _ => None,
+    }
 }
 
 impl Resources {
@@ -877,11 +877,6 @@ impl Resources {
         }
         self.scan_captions(doc, page, prefs);
         self.queue.make_contiguous().sort_by_key(|q| q.role);
-    }
-
-    #[cfg(feature = "web-timing")]
-    pub(super) fn admission_counts(&self) -> (usize, usize) {
-        (self.attempts, self.reserved_imports)
     }
 
     pub fn busy(&self) -> bool {

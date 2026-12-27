@@ -2,7 +2,7 @@
 //! stay outside the VM until a reader asks for a bounded chunk. One reader
 //! cannot drain a navigation, another document's response or any OS file.
 use super::super::script::Fetch;
-use super::{Destination, REQUESTS, Request, Resources, Role, SystemPort, TOTAL};
+use super::{Destination, Request, Resources, Role, SystemPort, TOTAL};
 use alloc::{
     string::{String, ToString},
     vec::Vec,
@@ -243,7 +243,6 @@ impl Resources {
             return;
         }
         if !self.cancelled
-            && self.attempts < REQUESTS
             && (body.is_none() || range.is_none() && !cors)
             && let Some(Destination { url, anonymous }) = Destination::resolve(
                 page,
@@ -251,8 +250,8 @@ impl Resources {
                 Role::Fetch,
                 self.external && cors && body.is_none(),
             )
+            && self.admit_late(Role::Fetch)
         {
-            self.attempts += 1;
             self.queue.push_back(Request {
                 anonymous,
                 range,
