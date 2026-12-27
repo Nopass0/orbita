@@ -156,18 +156,17 @@ impl Tab {
             return false;
         }
         let input = &ui.input;
-        let shift = input.mods.shift;
-        if input.pressed(Key::F(12)) || (shift && input.ctrl('i')) {
+        if input.pressed(Key::F(12)) || input.ctrl_shift('i') {
             self.inspect_toggle(ui, scope, None);
-        } else if shift && input.ctrl('c') {
+        } else if input.ctrl_shift('c') {
             self.inspect_toggle(ui, scope, Some(ELEMENTS));
-        } else if shift && (input.ctrl('j') || input.ctrl('k')) {
+        } else if input.ctrl_shift('j') || input.ctrl_shift('k') {
             self.inspect_toggle(ui, scope, Some(CONSOLE));
-        } else if shift && input.ctrl('y') {
+        } else if input.ctrl_shift('y') {
             self.inspect_toggle(ui, scope, Some(SOURCES));
-        } else if shift && input.ctrl('m') && ui.views.browser.inspector.contains(STORAGE) {
+        } else if input.ctrl_shift('m') && ui.views.browser.inspector.contains(STORAGE) {
             self.inspect_toggle(ui, scope, Some(STORAGE));
-        } else if shift && input.ctrl('e') {
+        } else if input.ctrl_shift('e') {
             self.inspect_toggle(ui, scope, Some(NETWORK));
         } else if let Some(tools) = self.inspector.as_mut() {
             let key = tool(scope, self.slot);
@@ -175,8 +174,7 @@ impl Tab {
             if tools.panel == STYLES
                 && !tools.pick
                 && ui.focus.is_none()
-                && shift
-                && ui.input.ctrl('g')
+                && ui.input.ctrl_shift('g')
                 && tools.grid.toggle(ui)
             {
                 ui.keys_taken = true;
@@ -203,7 +201,7 @@ impl Tab {
                 }
             } else if owns {
                 return ui.focus != Some(journal::table(key, tools.panel))
-                    || !input.mods.ctrl
+                    || !input.keys.iter().any(|e| e.down && e.mods.ctrl && !e.mods.alt)
                     || input.ctrl('c');
             }
         }

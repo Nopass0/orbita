@@ -745,9 +745,11 @@ impl BrowserApp {
             let input = &cx.ui.input;
             let which = if self.overview && input.pressed(Key::Escape) {
                 Some(TabAction::Overview)
-            } else if input.mods.ctrl && !input.mods.alt {
+            } else {
+                // A slow frame can collect both Ctrl down and Ctrl up.
+                // Match only the modifiers recorded on this key-down.
                 input.keys.iter().find_map(|event| {
-                    if !event.down {
+                    if !event.down || !event.mods.ctrl || event.mods.alt {
                         None
                     } else {
                         match event.key {
@@ -768,8 +770,6 @@ impl BrowserApp {
                         }
                     }
                 })
-            } else {
-                None
             };
             if let Some(cmd) = which {
                 self.action(cx, cmd);
@@ -1272,6 +1272,15 @@ mod tests {
 
     #[test]
     fn keyboard_new_switch_close_cancels_one_of_two_transfers() {
+        keyboard_sequence(false);
+    }
+
+    #[test]
+    fn fast_tab_chords_survive_control_and_shift_released_in_the_same_frame() {
+        keyboard_sequence(true);
+    }
+
+    fn keyboard_sequence(released: bool) {
         let mut sys = system();
         let mut app = BrowserApp::new(Some("http://10.0.2.2/"), &mut sys);
         let mut ui = Ui::new();
@@ -1288,7 +1297,7 @@ mod tests {
                     width: 900,
                     height: 620,
                     scale: 1.,
-                    mods,
+                    mods: if released { Modifiers::default() } else { mods },
                     keys: vec![KeyEvent {
                         key,
                         down: true,

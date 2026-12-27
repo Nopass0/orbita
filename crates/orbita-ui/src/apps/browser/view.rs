@@ -149,7 +149,7 @@ impl Tab {
             if input.ctrl('j') {
                 panel = Panel::Downloads;
             }
-            if input.ctrl('o') && input.mods.shift {
+            if input.ctrl_shift('o') {
                 panel = Panel::Bookmarks;
             }
             search_toggle = input.ctrl('f');
@@ -325,7 +325,7 @@ impl Tab {
                 true,
             ) || (keyboard && ui.focus == Some(search) && ui.input.pressed(Key::Enter))
             {
-                advance = Some(!ui.input.mods.shift);
+                advance = Some(!ui.input.pressed_with(Key::Enter, |m| m.shift));
             }
             if icon(
                 ui,

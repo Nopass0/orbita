@@ -13,7 +13,8 @@ fn press(t: &mut Tab, sys: &mut Broker, ui: &mut Ui, width: u32, key: Key, chord
         width,
         height: 750,
         scale: 1.,
-        mods,
+        // Simulate a quick chord between repaints.
+        mods: Modifiers::default(),
         keys: vec![
             KeyEvent {
                 key,

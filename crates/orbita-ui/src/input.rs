@@ -162,8 +162,43 @@ impl FrameInput {
         self.keys.iter().any(|k| k.down && k.key == key)
     }
 
+    /// Match modifiers at key-down even when a whole chord is pressed
+    /// and released between successive frames.
+    pub(crate) fn pressed_with(&self, key: Key, test: impl Fn(Modifiers) -> bool) -> bool {
+        self.keys.iter().any(|k| k.down && k.key == key && test(k.mods))
+    }
+
+    /// Ctrl+Shift on this key. AltGr must not trigger inspector actions.
+    pub(crate) fn ctrl_shift(&self, ch: char) -> bool {
+        self.pressed_with(Key::Char(ch), |m| m.ctrl && m.shift && !m.alt)
+    }
+
     /// Было ли нажато сочетание с Ctrl.
     pub fn ctrl(&self, ch: char) -> bool {
-        self.keys.iter().any(|k| k.down && k.mods.ctrl && k.key == Key::Char(ch))
+        self.pressed_with(Key::Char(ch), |m| m.ctrl)
     }
+}
+
+#[cfg(test)]
+#[test]
+fn shortcuts_never_combine_modifiers_from_separate_events() {
+    let chord = Modifiers { ctrl: true, shift: true, ..Default::default() };
+    let mut input = FrameInput { mods: chord, ..Default::default() };
+    let mut event = KeyEvent { key: Key::Char('j'), down: true, mods: Modifiers::default() };
+    for (down, ctrl, shift, alt) in [
+        (true, false, false, false),
+        (true, true, false, false),
+        (true, false, true, false),
+        (true, true, true, true),
+        (false, true, true, false),
+    ] {
+        event.down = down;
+        event.mods = Modifiers { ctrl, shift, alt, ..Default::default() };
+        input.keys.push(event);
+        assert!(!input.ctrl_shift('j'));
+    }
+    input.mods = Modifiers::default();
+    input.keys.push(KeyEvent { key: Key::Char('j'), down: true, mods: chord });
+    assert!(input.ctrl_shift('j'));
+    assert!(!input.ctrl_shift('i'));
 }

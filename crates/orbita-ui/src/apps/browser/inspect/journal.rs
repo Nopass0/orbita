@@ -260,7 +260,7 @@ impl Inspector {
         } else if ui.input.ctrl('f') && actions.contains(FILTER) {
             self.enter = false;
             log.focus(ui, scope, panel);
-        } else if ui.input.ctrl('s') && ui.input.mods.shift && actions.contains(SAVE) {
+        } else if ui.input.ctrl_shift('s') && actions.contains(SAVE) {
             self.export = Some(panel);
         } else {
             return false;

@@ -338,9 +338,9 @@ impl Sources {
                 Some(MARK)
             } else if input.ctrl('c') {
                 Some(COPY)
-            } else if input.mods.ctrl && input.pressed(Key::Left) {
+            } else if input.pressed_with(Key::Left, |m| m.ctrl && !m.alt) {
                 Some(PREVIOUS)
-            } else if input.mods.ctrl && input.pressed(Key::Right) {
+            } else if input.pressed_with(Key::Right, |m| m.ctrl && !m.alt) {
                 Some(NEXT)
             } else {
                 None
