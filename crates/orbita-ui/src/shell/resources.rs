@@ -29,12 +29,12 @@ const STOCK: &[(&str, &str, &str)] = &[
         include_str!("../../../../assets/ui/app-start/reading.html"),
         include_str!("../../../../assets/ui/app-start/reading.css"),
     ),
+    design!("app-start", "../../../../assets/ui/app-start"),
     (
         "app-wait",
         include_str!("../../../../assets/ui/app-start/waiting.html"),
         include_str!("../../../../assets/ui/app-start/waiting.css"),
     ),
-    design!("app-start", "../../../../assets/ui/app-start"),
     design!("calculator", "../../../../apps/calculator/ui"),
     design!("images", "../../../../apps/images/ui"),
     design!("video", "../../../../apps/video/ui"),
@@ -59,8 +59,8 @@ impl Window {
     pub fn publish(&mut self, view: NativeView, fs: &mut MemoryVolume) {
         self.design_watch = match self.package.as_deref() {
             Some("telegram") if view.has_label("loaded") => Design::new("app-read"),
-            Some("telegram") if view.has_label("verified") => Design::new("app-wait"),
             Some("telegram") if view.has_label("checked") => Design::new("app-start"),
+            Some("telegram") if view.has_label("verified") => Design::new("app-wait"),
             Some("images") if view.has_label("photo") => Design::new("images-error"),
             Some(name @ ("calculator" | "images" | "video")) => {
                 Design::new(name)
@@ -135,6 +135,40 @@ impl Desktop {
 mod tests {
     use super::*;
     use orbita_fs::{BlockSize, FsCapabilities, VolumeId};
+
+    #[test]
+    fn application_wait_view_has_separate_live_resources_from_file_checks() {
+        let mut fs = MemoryVolume::new(
+            VolumeId(1), BlockSize(512), 2048,
+            FsCapabilities { block_size: BlockSize(512), features: &[] },
+        );
+        install(&mut fs).unwrap();
+        let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
+        let id = desktop.open_native_view("telegram", true);
+        let window = desktop.windows.iter_mut().find(|w| w.id == id).unwrap();
+        let icon = crate::view_updates::WindowIcon::parse(
+            include_bytes!("../../../../assets/icons/tide/ui/browser.png")
+        ).unwrap();
+        window.publish(NativeView::reading_application("Client").unwrap(), &mut fs);
+        assert_eq!(window.refresh(&fs), Some(true));
+        fs.create_dir_all("/home/user/ui/apps/app-read").unwrap();
+        let style = "/home/user/ui/apps/app-read/style.css";
+        fs.replace_file_path(style, b"#loaded { height: 24px; }").unwrap();
+        assert_eq!(window.refresh(&fs), Some(true));
+        window.publish(NativeView::starting_application("Client", &icon).unwrap(), &mut fs);
+        assert_eq!(window.refresh(&fs), Some(true));
+        window.publish(NativeView::waiting_for_window("Client", &icon).unwrap(), &mut fs);
+        assert_eq!(window.refresh(&fs), Some(true));
+        fs.create_dir_all("/home/user/ui/apps/app-start").unwrap();
+        fs.replace_file_path("/home/user/ui/apps/app-start/style.css", b"#checked { height: 24px; }").unwrap();
+        assert_eq!(window.refresh(&fs), None);
+        fs.create_dir_all("/home/user/ui/apps/app-wait").unwrap();
+        let path = "/home/user/ui/apps/app-wait/style.css";
+        fs.replace_file_path(path, b"#checked { height: 24px; }").unwrap();
+        assert_eq!(window.refresh(&fs), Some(false));
+        fs.replace_file_path(path, b"#verified { height: 24px; }").unwrap();
+        assert_eq!(window.refresh(&fs), Some(true));
+    }
 
     #[test]
     fn running_editor_and_shell_keep_the_last_valid_design() {

@@ -1273,6 +1273,10 @@ pub fn launcher(d: &mut Desktop) {
     if let Some(item) = launched.filter(|_| d.launcher.open) {
         d.launcher.open = false;
         d.ui.focus = None;
+        // Retarget now, with the same timestamp as window creation/reveal.
+        // On a slow frame the next layout may already be past both transitions.
+        // Waiting for that layout to start the fade costs a full extra frame.
+        d.ui.anim(id("launcher"), 0., duration, Ease::Out);
         let (kind,arg) = if workspace {
             let action=d.design.shortcuts[item].action;
             (action.kind,action.arg)
@@ -1605,6 +1609,36 @@ pub fn cursor(d: &mut Desktop) {
 mod action_tests {
     use super::*;
     use crate::{FrameInput,system::DemoSystem};
+
+    #[test]
+    fn launcher_starts_closing_on_the_same_event_as_a_normal_launch() {
+        for animations in [false, true] {
+            let mut d = Desktop::new(DemoSystem::boxed());
+            d.settings.look.animations = animations;
+            let mut f = FrameInput {
+                width: 1280, height: 900, scale: 1., time: 1., ..Default::default()
+            };
+            d.frame_without_cursor(&f);
+            d.toggle_launcher();
+            f.time += 0.4;
+            d.frame_without_cursor(&f);
+            f.time += 0.6;
+            f.text = "terminal".into();
+            d.frame_without_cursor(&f);
+            f.time += 0.6;
+            f.text.clear();
+            f.keys.push(crate::input::KeyEvent {
+                key: Key::Enter, down: true, mods: Default::default(),
+            });
+            d.frame_without_cursor(&f);
+            assert!(!d.launcher.open);
+            let overlay = id("launcher");
+            let during = d.ui.anims.get(overlay, f.time + 0.04).unwrap();
+            assert!(during < 1.);
+            assert_eq!(during > 0., animations);
+            assert_eq!(d.ui.anims.get(overlay, f.time + 1.), Some(0.));
+        }
+    }
 
     #[test]
     fn only_a_registered_process_may_reuse_the_telegram_entry() {

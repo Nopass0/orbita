@@ -1197,4 +1197,11 @@ fn verified_application_waits_for_the_client_without_a_percentage() {
     assert!(!view.accepts_frame() && !view.interactive_frame());
     view.text("elapsed", "01:47".into());
     assert!(view.nodes.iter().any(|n| n.id == "elapsed" && n.label == "01:47"));
+    for id in ["verified", "status", "duration"] {
+        let label = view.nodes.iter().find(|n| n.id == id).unwrap();
+        assert!(!label.label.is_empty());
+        assert!(label.english.as_ref().is_some_and(|s| !s.is_empty()));
+    }
+    assert!(Arc::ptr_eq(&view.resources.images[0].1.1, &icon.0.1));
+    assert!(NativeView::waiting_for_window("Bad\nTitle", &icon).is_none());
 }
