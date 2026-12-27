@@ -96,10 +96,20 @@ def arguments(description):
     parser.add_argument("--pkg", type=Path, default=Path("target/orbita-pkg.img"))
     parser.add_argument("--verifier", type=Path, default=Path("target/release/examples/gui_workflow_disk"))
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--cpu-accelerator", choices=("tcg", "kvm"), default="tcg")
     parser.add_argument("--qemu", default=os.getenv("QEMU_BIN", "qemu-system-x86_64"))
     parser.add_argument("--code", type=Path, default=os.getenv("ORBITA_VM_OVMF_CODE", "/usr/share/OVMF/OVMF_CODE_4M.fd"))
     parser.add_argument("--vars", type=Path, default=os.getenv("ORBITA_VM_OVMF_VARS", "/usr/share/OVMF/OVMF_VARS_4M.fd"))
     return parser
+
+
+def cpu_args(accel):
+    """Keep the original software target unless the test explicitly requests KVM."""
+    if accel == "tcg":
+        return ["-accel", "tcg", "-cpu", "qemu64"]
+    if accel == "kvm":
+        return ["-accel", "kvm", "-cpu", "host"]
+    raise ValueError("unsupported CPU accelerator")
 
 
 def graphics_qemu_args(graphics, *, windows=None):
@@ -190,7 +200,7 @@ def run(args, exercise, *, seed=None, devices=(), network=False, graphics=None, 
         else:
             command += ["-machine", "q35", "-vga", "std", "-display", "none"]
         command += [
-            "-accel", "tcg", "-cpu", "qemu64", "-smp", str(cpus), "-m", str(ram),
+            *cpu_args(getattr(args, "cpu_accelerator", "tcg")), "-smp", str(cpus), "-m", str(ram),
             "-drive", "file=disk.img,format=raw,if=none,id=orbitadisk",
             "-device", "ich9-ahci,id=orbita_ahci", "-device", "ide-hd,drive=orbitadisk,bus=orbita_ahci.0",
             "-drive", "file=packages.img,format=raw,if=none,id=pkg",

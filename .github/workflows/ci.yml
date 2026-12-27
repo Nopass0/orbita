@@ -50,6 +50,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_wayland_window.py'
           python3 -B -m unittest discover -s scripts -p 'test_elf_ready.py'
           python3 -B scripts/test_gui_smoke.py
+          python3 -B scripts/test_qemu_paint.py
           bash -n scripts/qemu-telegram-cold.sh
       - name: Check direct desktop services, console commands and host tools
         run: |
@@ -354,6 +355,40 @@ jobs:
             target/native-ui-*/serial.log
             target/native-ui-*/*-result.json
             target/native-ui-*/*.ppm
+
+      - name: Exercise Paint layers, canvas shortcuts and Office files on fresh KVM guests
+        if: github.event_name == 'push' && contains(github.event.head_commit.message, '[canvas-smoke]')
+        timeout-minutes: 18
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          args=(--pkg target/orbita-ui-smoke-pkg.img --cpu-accelerator kvm)
+          python3 -B scripts/qemu-paint.py "${args[@]}" --out target/canvas-proof/layers
+          python3 -B scripts/qemu-paint.py "${args[@]}" --shortcuts --out target/canvas-proof/shortcuts
+          python3 -B scripts/qemu-office.py "${args[@]}" --out target/canvas-proof/office
+      - name: Encode lossless desktop captures
+        if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[canvas-smoke]')
+        run: |
+          command -v ffmpeg || sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
+          shopt -s nullglob
+          for frame in target/canvas-proof/*/*.ppm; do
+            ffmpeg -nostdin -loglevel error -n -i "$frame" -frames:v 1 "${frame%.ppm}.png"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push' && contains(github.event.head_commit.message, '[canvas-smoke]')
+        with:
+          name: canvas-proof
+          retention-days: 7
+          path: |
+            target/canvas-proof/*/serial.log
+            target/canvas-proof/*/*.png
+            target/canvas-proof/*/Drawing-001.orbpaint
+            target/canvas-proof/office/*.docx
+            target/canvas-proof/office/*.xlsx
+            target/canvas-proof/office/*.pptx
+            target/canvas-proof/office/*.csv
+            target/canvas-proof/office/*.txt
+            target/canvas-proof/*/failure.ppm
 
       - name: Check an offline Telegram cold launch on hardware-accelerated x86
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[telegram-smoke]')

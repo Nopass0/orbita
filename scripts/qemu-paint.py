@@ -36,6 +36,42 @@ def drawing_origin(frame):
     raise RuntimeError("no board in the frame")
 
 
+def palette_visible(frame):
+    """Ignore the launcher's temporary surface and the previous application."""
+    width, height, rgb = frame
+    if width < 8 or height < 1 or len(rgb) != 3 * width * height:
+        return False
+    for tint in ("233554", "8764de", "3758d7", "ffbd2c"):
+        strip = bytes.fromhex(tint) * 8
+        offset = rgb.find(strip)
+        while offset >= 0 and (offset % 3 or (offset // 3) % width > width - 8):
+            offset = rgb.find(strip, offset + 1)
+        if offset < 0:
+            return False
+    return True
+
+
+def mounted(serial, count, capture, name, timeout=90):
+    """Wait for a new process to publish its window and draw its swatches."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        log = serial.read_text(errors="replace")
+        if any(fatal in log for fatal in ("PANIC:", "Exception Type", "kernel fault")):
+            raise RuntimeError("guest stopped while opening Paint")
+        owners = re.findall(r"^desktop: native window opened paint pid=(\d+)\b", log, re.M)
+        if len(owners) > count or len(set(owners)) != len(owners):
+            raise RuntimeError("unexpected number or identity of Paint windows")
+        if log.count("desktop job paint exit=") >= count:
+            raise RuntimeError("Paint exited before opening a window")
+        if len(owners) == count:
+            frame = capture(name)
+            if palette_visible(frame):
+                return frame
+        else:
+            time.sleep(.1)
+    raise TimeoutError(f"Paint window {count} did not present a palette")
+
+
 def exercise(qmp, out, root, verifier):
     serial = root / "serial.log"
     key, command, capture, persisted = actions(qmp, out, root, verifier, "paint")
@@ -44,7 +80,7 @@ def exercise(qmp, out, root, verifier):
     key("ctrl", "alt", "t")
     gui["wait_for_gui_cycles"](serial, 1)
     command("bg paint")
-    blank = capture("blank")
+    blank = mounted(serial, 1, capture, "blank")
     ox, oy, scale = drawing_origin(blank)
 
     def xy(x, y):
@@ -146,7 +182,7 @@ def exercise(qmp, out, root, verifier):
         key(*{" ": ("spc",), "-": ("minus",), "D": ("shift", "d"),
               "/": ("slash",), ".": ("dot",)}.get(c, (c,)))
     key("ret")
-    reopened = capture("reopened")
+    reopened = mounted(serial, 2, capture, "reopened")
     check(reopened, 325, 365, "8764de")
     check(reopened, 325, 155, "ffbd2c")
     if serial.read_text(errors="replace").count("native window opened paint") != 2:
@@ -166,7 +202,7 @@ def shortcuts(qmp, out, root, verifier):
         key(c)
     capture("launcher")
     key("ret")
-    ox, oy, scale = drawing_origin(capture("new"))
+    ox, oy, scale = drawing_origin(mounted(serial, 1, capture, "new"))
 
     def pixel(image):
         i = 3 * ((oy + round(100*scale))*1920 + ox + round(150*scale))
@@ -200,7 +236,7 @@ def shortcuts(qmp, out, root, verifier):
         key(c)
     capture("explorer")
     key("ret")
-    if pixel(capture("from-files")) != "3758d7":
+    if pixel(mounted(serial, 2, capture, "from-files")) != "3758d7":
         raise RuntimeError("Explorer did not reopen the selected drawing")
     if serial.read_text(errors="replace").count("native window opened paint") != 2:
         raise RuntimeError("expected a fresh window from Files")
