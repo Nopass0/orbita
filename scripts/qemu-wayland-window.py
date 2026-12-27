@@ -30,7 +30,7 @@ COSTS = re.compile(r"^linux: Wayland frame costs stop turns=(\d+) active_ms=(\d+
 
 def check(log, count, program=NAME):
     """Match actual process IDs, private root, frame delivery and clean shutdown."""
-    starts = re.findall(r"^desktop: load wayland pid=(\d+) mapping\+image=\d+ms warm=0 sdk_pages=0\r?$", log, re.M)
+    starts = re.findall(r"^desktop: load wayland pid=(\d+) mapping\+image=\d+ms sdk_pages=0\r?$", log, re.M)
     mounts = re.findall(r"^desktop: native window opened wayland pid=(\d+) ", log, re.M)
     exits = re.findall(r"^desktop job wayland exit=0 slices=\d+ pid=(\d+) ", log, re.M)
     frames = re.findall(r"^linux: Wayland view presented (\d+)x(\d+) elapsed_ms=(\d+)\r?$", log, re.M)

@@ -1,5 +1,8 @@
 //! The only writable attachment available to Live. Never scan SATA/NVMe or
 //! open an arbitrary FAT volume when the firmware identity is unavailable.
+#[cfg(feature = "live-telegram")]
+pub(crate) mod source;
+
 use crate::usb;
 use core::sync::atomic::{AtomicBool, Ordering};
 use orbita_fs::{
@@ -42,45 +45,49 @@ pub(crate) fn identify() {
     }
 }
 
-fn boot_device() -> Result<Identity> {
+// Boot-time only. The optional application also works on write-protected
+// media. Only the persistent profile needs a writable filesystem and marker.
+fn boot_partition(writable: bool) -> Result<(BootDevice, uefi::boot::OpenProtocolParams)> {
     use uefi::boot::{self, OpenProtocolAttributes as Attr, OpenProtocolParams};
-    use uefi::proto::{
-        device_path::DevicePath,
-        loaded_image::LoadedImage,
-        media::{
-            block::BlockIO,
-            file::{File, FileAttribute, FileMode},
-            fs::SimpleFileSystem,
-        },
-    };
+    use uefi::proto::{device_path::DevicePath, loaded_image::LoadedImage, media::block::BlockIO};
     let agent = boot::image_handle();
     let image = boot::open_protocol_exclusive::<LoadedImage>(agent).map_err(|_| "loaded image")?;
     let handle = image.device().ok_or("no boot device")?;
-    let params = || OpenProtocolParams {
+    let params = OpenProtocolParams {
         handle,
         agent,
         controller: None,
     };
     // SAFETY: boot-time BSP only, references used synchronously. GetProtocol
     // leaves the firmware FAT driver attached to the logical partition.
-    let dp = unsafe { boot::open_protocol::<DevicePath>(params(), Attr::GetProtocol) }
+    let dp = unsafe { boot::open_protocol::<DevicePath>(params, Attr::GetProtocol) }
         .map_err(|_| "no boot path")?;
     let path = dp.as_bytes();
     let boot = BootDevice::parse(path).ok_or("not a direct USB EFI partition")?;
     // SAFETY: read-only block metadata on the same verified device handle.
-    let io = unsafe { boot::open_protocol::<BlockIO>(params(), Attr::GetProtocol) }
+    let io = unsafe { boot::open_protocol::<BlockIO>(params, Attr::GetProtocol) }
         .map_err(|_| "no partition IO")?;
     let m = io.media();
     if !m.is_media_present()
         || !m.is_logical_partition()
-        || m.is_read_only()
+        || (writable && m.is_read_only())
         || m.block_size() != 512
         || m.last_block() != u64::from(boot.sectors) - 1
     {
         return Err("read-only or unsupported boot volume");
     }
+    Ok((boot, params))
+}
+
+fn boot_device() -> Result<Identity> {
+    use uefi::boot::{self, OpenProtocolAttributes as Attr};
+    use uefi::proto::media::{
+        file::{File, FileAttribute, FileMode},
+        fs::SimpleFileSystem,
+    };
+    let (boot, params) = boot_partition(true)?;
     // SAFETY: the application is the only caller while opening this file.
-    let mut fs = unsafe { boot::open_protocol::<SimpleFileSystem>(params(), Attr::GetProtocol) }
+    let mut fs = unsafe { boot::open_protocol::<SimpleFileSystem>(params, Attr::GetProtocol) }
         .map_err(|_| "no boot filesystem")?;
     let mut root = fs.open_volume().map_err(|_| "cannot open boot volume")?;
     let mut file = root
@@ -114,22 +121,72 @@ impl Bulk for Endpoints {
         usb::poll_status(self.0, b)
     }
 }
-struct Stick(Disk<Endpoints>);
+struct Stick(
+    #[cfg(not(feature = "live-telegram"))] Disk<Endpoints>,
+    #[cfg(feature = "live-telegram")] &'static Mutex<Disk<Endpoints>>,
+);
+
+impl Stick {
+    fn open(boot: BootDevice) -> Result<Self> {
+        // Never guess between two storage devices, even if both are Orbita clones.
+        if usb::disks() != 1 {
+            return Err("ambiguous USB storage");
+        }
+        // Resolve every firmware bridge from the root. The final slot and
+        // function alone can identify an endpoint on an unrelated PCI bus.
+        let controller = boot
+            .controller(orbita_hw::read_config_u32)
+            .ok_or("unverified PCI path")?;
+        let (actual, port, interface) = usb::location(0).ok_or("no direct USB storage")?;
+        if !boot.matches_storage(controller, actual, port, interface) {
+            return Err("boot USB path mismatch");
+        }
+        println!(
+            "usb: opening boot disk root_port={} interface={} bridges={} bdf={:02x}:{:02x}.{}",
+            port,
+            interface,
+            boot.bridge_count(),
+            controller.bus,
+            controller.device,
+            controller.function
+        );
+        #[cfg(not(feature = "live-telegram"))]
+        let disk = Disk::open(Endpoints(0))?;
+        #[cfg(feature = "live-telegram")]
+        let disk = source::attach(boot)?;
+        Ok(Self(disk))
+    }
+
+    #[cfg(not(feature = "live-telegram"))]
+    fn disk(&mut self) -> &mut Disk<Endpoints> {
+        &mut self.0
+    }
+
+    #[cfg(feature = "live-telegram")]
+    fn disk(&mut self) -> spin::MutexGuard<'_, Disk<Endpoints>> {
+        self.0.lock()
+    }
+}
+
 impl Device for Stick {
     fn sectors(&self) -> u32 {
-        self.0.capacity()
+        #[cfg(not(feature = "live-telegram"))]
+        let disk = &self.0;
+        #[cfg(feature = "live-telegram")]
+        let disk = self.0.lock();
+        disk.capacity()
     }
     fn read(&mut self, lba: u32, dst: &mut [u8]) -> Result<()> {
-        self.0.read(lba, dst)
+        self.disk().read(lba, dst)
     }
     fn write(&mut self, lba: u32, src: &[u8]) -> Result<()> {
-        self.0.start_write(lba, src)
+        self.disk().start_write(lba, src)
     }
     fn flush(&mut self) -> Result<()> {
-        self.0.start_flush()
+        self.disk().start_flush()
     }
     fn poll_complete(&mut self) -> Result<bool> {
-        self.0.poll_complete()
+        self.disk().poll_complete()
     }
 }
 
@@ -182,31 +239,7 @@ impl Session {
             return Err("strict RAM-only build");
         }
         let id = ID.lock().take().ok_or("missing firmware identity")?;
-        // Never guess between two storage devices, even if both are Orbita clones.
-        if usb::disks() != 1 {
-            return Err("ambiguous USB storage");
-        }
-        // Resolve every firmware bridge from the root. Comparing only the
-        // final slot and function can select a similarly numbered endpoint
-        // on an unrelated PCI bus.
-        let controller = id
-            .boot
-            .controller(orbita_hw::read_config_u32)
-            .ok_or("unverified PCI path")?;
-        let (actual, port, interface) = usb::location(0).ok_or("no direct USB storage")?;
-        if !id.boot.matches_storage(controller, actual, port, interface) {
-            return Err("boot USB path mismatch");
-        }
-        println!(
-            "usb: opening boot disk root_port={} interface={} bridges={} bdf={:02x}:{:02x}.{}",
-            port,
-            interface,
-            id.boot.bridge_count(),
-            controller.bus,
-            controller.device,
-            controller.function
-        );
-        let disk = Stick(Disk::open(Endpoints(0))?);
+        let disk = Stick::open(id.boot)?;
         let mut store = Store::mount(disk, id.boot.first, id.boot.sectors, id.header)?;
         let profile = Profile::capture(fs);
         let mut bytes = 0;
@@ -377,8 +410,15 @@ impl Session {
             return;
         }
         settings.wallpaper = desktop.committed_wallpaper();
-        match session.save(fs, settings, now) {
+        let outcome = session.save(fs, settings, now);
+        // Both readers and save() run on the BSP. Preserve exclusive access
+        // across GUI turns until the entire commit, including its CSW, ends.
+        #[cfg(feature = "live-telegram")]
+        source::saving(session.store.busy() || session.pending.is_some());
+        match outcome {
             Ok(true) if EJECT.swap(false, Ordering::AcqRel) => {
+                #[cfg(feature = "live-telegram")]
+                source::retire();
                 WRITABLE.store(false, Ordering::Release);
                 state(format!(
                     "ejected generation={} RAM only",
@@ -419,6 +459,8 @@ impl Session {
                 ));
             }
             Err(e) => {
+                #[cfg(feature = "live-telegram")]
+                source::retire();
                 WRITABLE.store(false, Ordering::Release);
                 state(format!(
                     "USB save failed: {e}. RAM only. Unverified changes remain unsaved"

@@ -452,6 +452,66 @@ def scheduled(log, phase, calls):
                 top=[dict(number=nr, count=count) for nr, count in top])
 
 
+def desktop_intervals(log, intervals):
+    """Where the desktop spent time between scheduling turns, if reported."""
+    prefix = "linux: Telegram gaps "
+    lines = [line for line in log.splitlines() if line.startswith(prefix)]
+    if not lines:
+        return None
+    keys = ("polls", "draw", "service", "network", "disk", "display", "keyboard",
+            "pointer", "poll", "bridge", "changes", "layout", "idle")
+    pattern = prefix + "us " + " ".join(key + r"=(\d+)" for key in keys)
+    match = re.fullmatch(pattern, lines[0])
+    if not intervals or len(lines) != 1 or not match:
+        raise ValueError("invalid or duplicate Telegram desktop intervals")
+    row = dict(zip(keys, map(int, match.groups())))
+    if (row["polls"] < intervals["turns"]
+            or sum(row[key] for key in keys[1:]) != intervals["outside"]):
+        raise ValueError("inconsistent Telegram desktop intervals")
+    return row
+
+
+def draw_intervals(log, gaps):
+    """Count clean builds separately from updates submitted by the desktop."""
+    prefix = "linux: Telegram draw "
+    lines = [line for line in log.splitlines() if line.startswith(prefix)]
+    if not lines:
+        return None
+    keys = ("submitted", "build", "render", "clean", "clean_build", "clean_render", "quiet")
+    pattern = prefix + "us " + " ".join(key + r"=(\d+)" for key in keys)
+    match = re.fullmatch(pattern, lines[0])
+    if not gaps or len(lines) != 1 or not match:
+        raise ValueError("invalid or duplicate Telegram frame statistics")
+    row = dict(zip(keys, map(int, match.groups())))
+    if (row["quiet"] > row["submitted"] + row["clean"]
+            or not row["submitted"] and (row["build"] or row["render"])
+            or not row["clean"] and (row["clean_build"] or row["clean_render"])):
+        raise ValueError("inconsistent Telegram frame statistics")
+    return row
+
+
+def launch_intervals(log):
+    """Time spent running, entering and leaving the client after mapping."""
+    prefix = "linux: Telegram launch "
+    lines = [line for line in log.splitlines()
+             if line.startswith(prefix) and line != prefix + "source registered"]
+    if not lines:
+        return None  # Older firmware and non-instrumented builds.
+    match = re.fullmatch(
+        prefix + r"us=(\d+) turns=(\d+) outside=(\d+) enter=(\d+) inside=(\d+) "
+                 r"leave=(\d+) max_gap=(\d+)", lines[0])
+    if len(lines) != 1 or not match:
+        raise ValueError("invalid or duplicate Telegram launch intervals")
+    intervals = dict(zip(("total", "turns", "outside", "enter", "inside", "leave", "max_gap"),
+                         map(int, match.groups())))
+    total = sum(intervals[key] for key in ("outside", "enter", "inside", "leave"))
+    if (not intervals["turns"] or not total or intervals["total"] != total
+            or intervals["max_gap"] > intervals["outside"]
+            or intervals["max_gap"] * intervals["turns"] < intervals["outside"]):
+        raise ValueError("inconsistent Telegram launch intervals")
+    return intervals
+
+
 def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
     """Check the origin of the window independently of its pixels."""
     if tcp and (launcher or not closed):
@@ -462,7 +522,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         raise ValueError("unexpected network grant on an offline launch")
     if repeat and (not closed or not launcher or any(s in log for s in (
             "UEFI entry reached", NATIVE_CHECKS[0], "linux: Telegram verified ",
-            "linux: Telegram verification blocks=", "linux: Telegram idle "))):
+            "linux: Telegram verification blocks=", "linux: Telegram idle ",
+            "linux: Telegram package read "))):
         raise ValueError("a warm launch must reuse the already verified boot volume")
     checks = native_checks(tcp)[1:] if repeat else native_checks(tcp)
     if any(key not in log for key in checks) or any(
@@ -498,6 +559,12 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         raise ValueError("inconsistent Telegram first frame")
     result = dict(first, files=int(loaded[1]), mount_ms=int(loaded[2]))
     result["first_frame_ms"] = result.pop("elapsed_ms")
+    if (intervals := launch_intervals(log)) is not None:
+        result["native_launch_us"] = intervals
+    if (gaps := desktop_intervals(log, intervals)) is not None:
+        result["desktop_gaps_us"] = gaps
+    if (frames := draw_intervals(log, gaps)) is not None:
+        result["desktop_draw_us"] = frames
     proofs = re.findall(r"^linux: Telegram verification blocks=(\d+) main=(\d+) "
                         r"offloaded=(\d+) workers=(\d+)\r?$", log, re.M)
     if "linux: Telegram verification blocks=" in log:
@@ -507,22 +574,19 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if not blocks or not workers or not main or main + other != blocks:
             raise ValueError("inconsistent parallel verification totals")
         result["verification"] = dict(blocks=blocks, main=main, offloaded=other, workers=workers)
-    if "linux: Telegram idle " in log:
-        rows = [line for line in log.splitlines() if line.startswith("linux: Telegram idle ")]
-        idle = re.fullmatch(r"linux: Telegram idle (blocks|claimed)=([0-9]{1,10}) mode=(single|parallel)",
-                            rows[0]) if len(rows) == 1 else None
-        if not idle or log.index(rows[0]) >= loaded.start():
-            raise ValueError("invalid or repeated idle verification record")
-        field, value, mode = idle.groups()
-        proof = result.get("verification")
-        if mode == "parallel":
-            if field != "claimed" or not proof or int(value) > proof["offloaded"]:
-                raise ValueError("unaccounted idle worker claims")
-        elif field != "blocks" or not int(value):
-            raise ValueError("invalid verified prefix")
-        # A claim never proves completion. Only a serial prefix may be
-        # converted to bytes known to have already passed verification.
-        result["idle"] = {"mode": mode, field: int(value)}
+    if any(token in log for token in ("linux: Telegram idle ", "linux: Telegram prepared in dock",
+                                        "linux: Telegram left standby")):
+        raise ValueError("the launch must not use background preparation")
+    if "desktop: admitted telegram " in log:
+        times = re.findall(r"^desktop: admitted telegram pid=(\d+) request_ns=(\d+) input_ns=(\d+)\r?$",
+                           log, re.M)
+        if len(times) != 1 or log.count("desktop: admitted telegram ") != 1:
+            raise ValueError("invalid or duplicate admission timestamp")
+        job, request, trigger = map(int, times[0])
+        if (not launcher or not request or (trigger and trigger < request)
+                or re.findall(r"^desktop: load telegram pid=(\d+)", log, re.M) != [str(job)]):
+            raise ValueError("admission timestamp for the wrong window")
+        result["admission_ns"] = dict(request=request, input=trigger or None)
     if closed:
         stop, final = snapshot("stop")
         jobs = re.findall(r"^desktop job telegram exit=(-?\d+) ", log, re.M)
@@ -596,9 +660,59 @@ def relaunch_measurements(initial, again, *, keyboard=False):
                 first_frame_saved_ms=first["first_frame_ms"] - second["first_frame_ms"])
 
 
+def read_counts(qmp, device):
+    """Cumulative backend I/O, independent of the guest's serial messages."""
+    rows = [r["stats"] for r in qmp.call("query-blockstats") if r.get("device") == device]
+    if len(rows) != 1 or rows[0]["wr_bytes"] or rows[0]["wr_operations"]:
+        raise ValueError(f"missing, ambiguous or modified application medium {device}")
+    return rows[0]["rd_bytes"]
+
+
+def on_demand(log, medium):
+    """Require one complete on-demand read between kernel admission and mapping."""
+    device = medium["device"]
+    path = {"live": "/TELEGRAM.ORB", "p": "/pkg/telegram.ready"}[device]
+    pin = Path(__file__).resolve().parents[1] / "crates/orbita-linux-abi/profiles/telegram-desktop.lock"
+    body = int(pin.read_text().split()[0])
+    length = body + 48 + ((body + 262143) // 262144) * 32
+    expected = ((length + 511) // 512) * 512
+    markers = (
+        "linux: Telegram launch source registered",
+        "desktop: launcher requested telegram", "desktop: load telegram pid=",
+        "linux: Telegram progress visible",
+        f"linux: Telegram package read path={path} bytes={length}",
+        f"linux: Telegram desktop table pinned bytes={length} elapsed_ms=",
+        "linux: Telegram file check visible", "linux: Telegram verified 100%",
+        "linux: Telegram mapped private root",
+    )
+    positions = [log.find(key) for key in markers]
+    if (positions != sorted(positions) or any(log.count(key) != 1 for key in markers)
+            or log.count("linux: Telegram package read ") != 1
+            or log.count("linux: Telegram desktop table pinned") != 1
+            or "usb: reading TELEGRAM.ORB" in log):
+        raise ValueError("invalid cold-read sequence or early application activity")
+    # Non-instrumented firmware omits the first successful transfer record.
+    if "linux: Telegram first sectors " in log:
+        received = re.findall(r"^linux: Telegram first sectors bytes=(\d+)\r?$", log, re.M)
+        pos = log.index("linux: Telegram first sectors ")
+        if (len(received) != 1 or log.count("linux: Telegram first sectors ") != 1
+                or int(received[0]) != ((length - body + 511) // 512) * 512
+                or not positions[4] < pos < positions[5]):
+            raise ValueError("unexpected first application read")
+        medium["first_bytes"] = int(received[0])
+    before = medium["before_enter"]
+    delta = medium["after_read"] - before
+    # Allow FAT metadata but never enough slack for a second copy.
+    if (not 0 <= before < expected or before != medium["before_menu"]
+            or not expected <= delta < expected + (8 << 20)):
+        raise ValueError(f"unexpected backend read counts for launch: {medium}")
+    medium.update(read_bytes=delta, file_bytes=length, metadata_bytes=delta - expected)
+    print(f"ON_DEMAND_READ_PASS device={device} before={before} delta={delta} file={length}", flush=True)
+
+
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
-            native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False):
+            native=False, launcher=False, tcp=False, keyboard=False, offset=0, restore=False, medium=None):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -611,6 +725,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     if restore and not (profile == "telegram" and native and launcher and settings
                         and not tcp and not record):
         raise ValueError("dock proof needs an offline native launcher and Settings test")
+    cold = (profile == "telegram" and native and launcher and settings
+            and not (offset or tcp or restore or preview or record))
     launch_command = desktop_command(profile, stats, direct, tcp)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
@@ -625,7 +741,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 raise ValueError(f"{program} exited before completing desktop proof")
             return marker in log
 
-        return helper["wait_for"](serial, min(until - time.monotonic(), max_s), reached, marker)[offset:]
+        return helper["wait_for"](serial, min(until - time.monotonic(), max_s), reached, marker,
+                                  interval=.01 if cold else .20)[offset:]
 
     def key(*names, hold=145):
         qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in names],
@@ -672,11 +789,23 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     if launcher:
         if not native:
             raise ValueError("unregistered desktop launcher")
+        if medium is not None:
+            medium["before_menu"] = read_counts(qmp, medium["device"])
         key("meta_l")
         gui["wait_for_gui_cycles"](serial, 2)
         gui["type_console_text"]("telegram", key)
         gui["wait_for_gui_cycles"](serial, 2)
         capture("launcher")
+        if not offset:
+            prior = serial.read_text(errors="replace")
+            if any(mark in prior for mark in ("desktop: load telegram pid=", "linux: Telegram idle ",
+                                               "linux: Telegram verified ", "linux: Telegram prepared in dock",
+                                               "linux: Telegram package read ", "linux: Telegram desktop table pinned",
+                                               "usb: reading TELEGRAM.ORB", "linux: Telegram file check visible",
+                                               "linux: Telegram mapped private root", "desktop: admitted telegram ")):
+                raise RuntimeError("Telegram activity before launcher confirmation")
+        if medium is not None:
+            medium["before_enter"] = read_counts(qmp, medium["device"])
         launch = time.monotonic_ns()
         key("ret")
     else:
@@ -694,16 +823,28 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     note("launch_to_load", launch)
     opened = wait(f"desktop: native window opened {program} pid=", timeout)
     note("launch_to_open", launch)
-    if native and "linux: Telegram progress visible" in opened:
-        # Keep the older two-file reference images comparable. On recent
-        # kernels capture both the verification phase and the wait for the
-        # first real client surface. Neither is counted as a client frame.
-        gui["wait_for_gui_cycles"](serial, 1)
+    if medium is not None:
+        wait("linux: Telegram package read ", timeout)
+        note("launch_to_first_read", launch)
+        capture("reading")
+        wait("linux: Telegram desktop table pinned bytes=", timeout)
+        note("launch_to_volume", launch)
+        medium["after_read"] = read_counts(qmp, medium["device"])
+    if native and ("linux: Telegram progress visible" in opened or medium is not None):
+        # Verification and waiting are system surfaces. Neither counts as
+        # a frame from Telegram.
+        # Status screenshots are evidence only. Do not wait for a periodic
+        # multi-second statistics line before looking for actual client output.
+        if not cold:
+            gui["wait_for_gui_cycles"](serial, 1)
         capture("preparing")
         mapped = wait("linux: Telegram mapped private root", timeout)
         note("launch_to_mapped", launch)
+        if medium is not None:
+            on_demand(mapped, medium)
         if "linux: Wayland view presented " not in mapped:
-            gui["wait_for_gui_cycles"](serial, 1)
+            if not cold:
+                gui["wait_for_gui_cycles"](serial, 1)
             capture("opening")
     if profile == "gdbus":
         wait("[app] elf: gdbus ready", 60)
@@ -731,8 +872,11 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         # Shell placement and the client's first configure can arrive on
         # different frames. Use only a repeated, freshly calibrated target.
         previous = None
-        for _ in range(8):
-            gui["wait_for_gui_cycles"](serial, 1)
+        for _ in range(80 if cold else 8):
+            if cold:
+                time.sleep(.05)
+            else:
+                gui["wait_for_gui_cycles"](serial, 1)
             frame = capture("welcome")
             candidate = welcome_button(frame)
             buttons = client_buttons(frame) if client else None
@@ -741,10 +885,12 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             previous = (candidate, buttons)
         raise ValueError("no stable Start Messaging button and title controls")
 
-    if restore:
+    if restore or cold:
         _, observed = first_picture(capture, "first-visible", welcome_button, min(until, time.monotonic() + 90))
         note("launch_to_visible", launch, observed)
     before, button, title = settled()
+    if cold:
+        note("launch_to_stable_controls", launch)
     if restore:
         owner = same_window(log)
         target = dock_indicator(before)
@@ -795,6 +941,15 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         observed = time.monotonic_ns()
         note("press_to_repaint", press, observed)
         note("release_to_repaint", release, observed)
+        if cold:
+            note("launch_to_input_repaint", launch, observed)
+            _, seen = first_picture(
+                capture, "first-login",
+                lambda frame: (transition(before, frame, button) >= .15 and past_header(frame, button)
+                               and not welcome_button(frame) and login_controls(frame, button, title)),
+                min(until, time.monotonic() + 120))
+            note("release_to_login", release, seen)
+            note("launch_to_login", launch, seen)
     complete = 0
     controls = None
     for _ in range(40):

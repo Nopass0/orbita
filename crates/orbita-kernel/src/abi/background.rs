@@ -20,28 +20,6 @@ use orbita_ui::{
 
 const MAX_JOBS: usize = 16;
 
-// Only the BSP feeds the cache, between frames, with no scheduler active.
-// Never allocate against another family's outstanding COW reservations.
-static LAUNCH_CACHE: Mutex<Vec<u64>> = Mutex::new(Vec::new());
-static WARM: AtomicBool = AtomicBool::new(false);
-
-/// Prepare at most 64 KiB per idle iteration and two private roots in total.
-/// Leave two further roots free for forks and foreground commands.
-pub(crate) fn warm_launch() {
-    if WARM.load(Ordering::Relaxed) { return; }
-    const PAGES: usize = crate::paging_setup::APP_REGION_PAGES;
-    let mut cache = LAUNCH_CACHE.lock();
-    let n = (2 * PAGES - cache.len()).min(16);
-    if crate::scheduler::available_frames() < (2 * PAGES + n + 32) as u64
-        || cache.try_reserve(n).is_err() {
-        WARM.store(true, Ordering::Relaxed);
-        return;
-    }
-    let mut pages = [0; 16];
-    let filled = orbita_mm::allocate_persistent_batch(&mut pages[..n]);
-    cache.extend_from_slice(&pages[..filled]);
-    WARM.store(cache.len() == 2 * PAGES || filled != n, Ordering::Relaxed);
-}
 static JOBS: Mutex<VecDeque<Box<Job>>> = Mutex::new(VecDeque::new());
 static RESULT: Mutex<Option<String>> = Mutex::new(None);
 static BRIDGE: Mutex<Option<Box<Bridge>>> = Mutex::new(None);
@@ -223,23 +201,15 @@ fn prepare(
     // Both the V8 worker and a private desktop app install their own
     // mappings. Give them private tables, but no SDK data pages.
     let pages = if direct_entry.is_some() { 0 } else { reservation };
-    let mut cache = LAUNCH_CACHE.lock();
-    let warmed = cache.len().min(pages as usize);
-    if crate::scheduler::available_frames() + (warmed as u64) < pages + 3 + reservation.div_ceil(512) {
+    if crate::scheduler::available_frames() < pages + 3 + reservation.div_ceil(512) {
         return Err(String::from("bg: insufficient physical memory"));
     }
     let mut tables = CloneFrames::new();
     let mut data = CloneFrames::new();
     data.frames.try_reserve_exact(pages as usize).map_err(|_| "bg: allocation failed")?;
-    let from = cache.len() - warmed;
-    data.frames.extend(cache.drain(from..));
-    drop(cache);
-    if warmed != 0 {
-        WARM.store(false, Ordering::Relaxed);
-    }
     data.frames.resize(pages as usize, 0);
-    let mut allocated = warmed;
-    for chunk in data.frames[warmed..].chunks_mut(64) {
+    let mut allocated = 0;
+    for chunk in data.frames.chunks_mut(64) {
         let n = orbita_mm::allocate_persistent_batch(chunk);
         allocated += n;
         if n != chunk.len() { break; }
@@ -327,7 +297,7 @@ fn prepare(
         })),
     });
     orbita_platform::log_line_fmt(format_args!(
-        "desktop: load {name} pid={pid} mapping+image={}ms warm={warmed} sdk_pages={pages}", monotonic_ms().saturating_sub(started)
+        "desktop: load {name} pid={pid} mapping+image={}ms sdk_pages={pages}", monotonic_ms().saturating_sub(started)
     ));
     Ok(job)
 }
@@ -429,6 +399,8 @@ impl Job {
         let (restricted, cancelled) = (engine.is_some(), engine.is_some_and(|s| s.closed(now)));
         #[cfg(not(feature = "v8-runtime"))]
         let cancelled = false;
+        #[cfg(feature = "test-kit")]
+        if let Some(linux) = self.linux.as_mut() { linux.launch.admitted(); }
         self.wake(now);
         debug_assert!(self.worker.is_none());
         self.exchange_abi();
@@ -460,7 +432,10 @@ impl Job {
             REPORTED_EXIT.store(125, Ordering::Relaxed);
             0
         } else if let Some(linux) = self.linux.as_mut() {
-            if let Some(status) = linux.run(self.root) {
+            let stopped = linux.run(self.root);
+            #[cfg(feature = "test-kit")]
+            linux.launch.yielded();
+            if let Some(status) = stopped {
                 REPORTED_EXIT.store(status, Ordering::Relaxed);
                 self.linux = None;
             }
@@ -517,6 +492,8 @@ impl Job {
         if self.resume.is_some() || parked || self.linux.is_some() {
             self.family = Some(crate::scheduler::park_family());
             self.exchange_abi();
+            #[cfg(feature = "test-kit")]
+            if let Some(linux) = self.linux.as_mut() { linux.end_turn(); }
             return None;
         }
         crate::scheduler::end_root();
@@ -620,7 +597,6 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
         // download/exit notification on navigation.
         orbita_platform::log_line_fmt(format_args!("desktop: v8 worker stopped exit={status}"));
         job.tables.release();
-        WARM.store(false, Ordering::Relaxed);
         return None;
     }
     let window = bridge.window.or(bridge.reserved);
@@ -632,7 +608,6 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
     job.output.push(line.clone());
     *RESULT.lock() = Some(job.output.join("\n"));
     job.tables.release();
-    WARM.store(false, Ordering::Relaxed);
     Some((line, window, status))
 }
 

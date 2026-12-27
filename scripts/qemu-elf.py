@@ -440,12 +440,13 @@ def boot(args):
             if args.suite in ("telegram-desktop", "gdbus-desktop"):
                 desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
                 try:
+                    medium = {"device": "p"} if native and launcher else None
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
                                              native=native, launcher=launcher, tcp=tcp, keyboard=keyboard,
-                                             restore=restore)
+                                             restore=restore, medium=medium)
                     if repeat:
                         # Keep QEMU and all disks alive. Only events after the
                         # first teardown can count for the second process.
@@ -493,6 +494,8 @@ def boot(args):
             report["telegram_click_recording"] = "welcome-click.mp4"
     if native:
         report["telegram_native"] = True
+        if medium is not None:
+            report["launch_medium"] = medium
         report["checks"] = desktop["native_checks"](tcp)
         costs = desktop["native_measurements"](log, settings, launcher, tcp, keyboard)
         if keyboard:

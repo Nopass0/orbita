@@ -198,14 +198,8 @@ fn main() -> Status {
     #[cfg(feature = "live-usb")]
     live::session::identify();
     #[cfg(feature = "live-telegram")]
-    {
-        // SAFETY: this exclusive LOADER_DATA region is already reserved.
-        // This build initializes the heap only here, before reading the
-        // optional file. Firmware allocations still use boot services.
-        unsafe { ALLOCATOR.init(heap_ptr, heap_pages * PAGE_SIZE) };
-        if framebuffer.is_some() {
-            live::desktop::read(uefi_boot::image_handle(), heap_pages * PAGE_SIZE);
-        }
+    if framebuffer.is_some() {
+        live::session::source::identify();
     }
     #[cfg(all(feature = "xhci-firmware-probe", not(feature = "live-usb")))]
     let xhci_observation = xhci_firmware::probe_qemu_xhci();
@@ -233,7 +227,6 @@ fn main() -> Status {
         let _ = boot_info.push_memory_region(region);
     }
 
-    #[cfg(not(feature = "live-telegram"))]
     unsafe {
         ALLOCATOR.init(heap_ptr, heap_pages * PAGE_SIZE);
     }
@@ -784,6 +777,7 @@ fn kernel_main(
     let mut embedded = live::EmbeddedPackages::new();
     #[cfg(any(feature = "live-usb", feature = "installed"))]
     let package_device = Some(&mut embedded as &mut dyn orbita_fs::diskfs::SectorDevice);
+    let mut desktop_package = false;
     if let Some(esp) = package_device {
         match orbita_fs::fat::FatVolume::mount(esp) {
             Ok(mut fat) => {
@@ -803,10 +797,15 @@ fn kernel_main(
                         if target.eq_ignore_ascii_case("/pkg/elf.orbpkg") {
                             continue;
                         }
-                        if target == orbita_linux_abi::profile::PACKAGE
-                            && crate::ALLOCATOR.stats().free_bytes < (entry.size as usize).saturating_add(100 << 20)
-                        {
-                            platform::log_line("linux: insufficient heap for optional desktop volume");
+                        // Directory metadata suffices to offer an installed
+                        // application. Never stage its payload or start a job
+                        // just because the user reached the desktop.
+                        if target.eq_ignore_ascii_case(orbita_linux_abi::profile::PACKAGE) {
+                            desktop_package = !headless && linux_services
+                                && crate::ALLOCATOR.stats().free_bytes >= (entry.size as usize).saturating_add(100 << 20);
+                            if !desktop_package && !headless {
+                                platform::log_line("linux: insufficient heap for optional desktop volume");
+                            }
                             continue;
                         }
                         let bytes = match fat.read_file(&target) {
@@ -826,14 +825,9 @@ fn kernel_main(
                             Err(e) => println!("Orbita OS: package import failed {target}: {e:?}"),
                         }
                     }
-                    #[cfg(feature = "live-telegram")]
-                    live::desktop::stage(&mut shell_fs);
                     let source = if LIVE_USB { "embedded live image" }
                         else if cfg!(feature = "installed") { "embedded system image" }
                         else { "esp" };
-                    if !headless && linux_services {
-                        abi::linux_window::pin(&shell_fs);
-                    }
                     #[cfg(feature = "v8-runtime")]
                     if !headless && (!LIVE_USB || shell_fs.file_version("/pkg/v8-engine.orbimg").is_ok()) {
                         abi::script::pin(&shell_fs);
@@ -969,6 +963,16 @@ fn kernel_main(
                 }
             }
         }
+    }
+    if desktop_package {
+        // The FatVolume borrow is over. Keep the very same device, so
+        // subsequent storage enumeration cannot redirect a launch.
+        #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+        if let Some(disk) = esp_disk {
+            abi::linux_window::register(disk, orbita_linux_abi::profile::PACKAGE, || false);
+        }
+        #[cfg(any(feature = "live-usb", feature = "installed"))]
+        abi::linux_window::register(embedded, orbita_linux_abi::profile::PACKAGE, || false);
     }
     if !LIVE_USB {
         println!("Orbita OS: init persistent disk");
@@ -1117,6 +1121,10 @@ fn kernel_main(
         } else {
             println!("usb: xHCI skipped (kernel MMIO mappings unavailable)");
         }
+    }
+    #[cfg(feature = "live-telegram")]
+    if !desktop_package && !headless {
+        live::desktop::register(heap_pages * PAGE_SIZE, switched && linux_services);
     }
     if _apps_reserved {
         if !LIVE_USB {
@@ -1748,5 +1756,3 @@ fn on_timer_irq(_: u8) {
 fn on_keyboard_irq(_: u8) {
     KEYBOARD_IRQ_COUNT.fetch_add(1, Ordering::Relaxed);
 }
-
-

@@ -10,7 +10,7 @@ check = probe["check"]
 
 
 def session(pid):
-    return (f"desktop: load wayland pid={pid} mapping+image=3ms warm=0 sdk_pages=0\r\n"
+    return (f"desktop: load wayland pid={pid} mapping+image=3ms sdk_pages=0\r\n"
             f"{probe['MAPPED']}82\r\n"
             "linux: Wayland desktop decorations negotiated\r\n"
             "linux: Wayland view presented 960x600 elapsed_ms=208\r\n"

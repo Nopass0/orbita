@@ -1161,3 +1161,40 @@ fn application_start_shows_real_progress_without_frame_or_shell_actions() {
     let uploaded = &view.resources.images[0].1.1;
     assert!(Arc::ptr_eq(uploaded, &icon.0.1));
 }
+
+#[test]
+fn application_reading_uses_system_art_and_never_advertises_verification() {
+    let mut view = NativeView::reading_application("A & B").unwrap();
+    assert!(!view.interactive_frame() && !view.accepts_frame());
+    assert!(!view.has_label("checked") && !view.has_label("verified"));
+    assert!(view.nodes.iter().all(|n| n.action.is_none() && n.double_action.is_none()));
+    for id in ["loaded", "percent", "elapsed", "caption"] {
+        assert!(view.has_label(id));
+    }
+    for id in ["status", "caption", "duration"] {
+        let n = view.nodes.iter().find(|n| n.id == id).unwrap();
+        assert!(!n.label.is_empty() && n.english.as_ref().is_some_and(|s| !s.is_empty()));
+    }
+    view.text("loaded", "450".into());
+    assert!(view.nodes.iter().any(|n| n.id == "loaded" && n.label == "450"));
+    assert!(NativeView::reading_application("Bad\nTitle").is_none());
+}
+
+#[test]
+fn verified_application_waits_for_the_client_without_a_percentage() {
+    let icon = crate::view_updates::WindowIcon::parse(
+        include_bytes!("../../../../../assets/icons/tide/ui/packages.png"),
+    ).unwrap();
+    let mut view = NativeView::waiting_for_window("Client", &icon).unwrap();
+    assert!(view.is_static_wait());
+    for name in ["product", "status", "verified", "duration", "elapsed"] {
+        assert!(view.has_label(name));
+    }
+    for name in ["percent", "loaded", "checked"] {
+        assert!(!view.has_label(name));
+    }
+    assert!(view.nodes.iter().all(|n| n.action.is_none() && n.double_action.is_none()));
+    assert!(!view.accepts_frame() && !view.interactive_frame());
+    view.text("elapsed", "01:47".into());
+    assert!(view.nodes.iter().any(|n| n.id == "elapsed" && n.label == "01:47"));
+}

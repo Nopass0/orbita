@@ -48,6 +48,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_native_v8.py'
           python3 -B -m unittest discover -s scripts -p 'test_v8_console.py'
           python3 -B -m unittest discover -s scripts -p 'test_wayland_window.py'
+          python3 -B -m unittest discover -s scripts -p 'test_elf_ready.py'
       - name: Check direct desktop services, console commands and host tools
         run: |
           cargo test --locked -p orbita-shell
@@ -638,6 +639,10 @@ jobs:
           python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
           python3 -B -c "import runpy, pathlib; runpy.run_path('scripts/build-live.py')['publish'](pathlib.Path('target/x86_64-orbita-uefi/release/orbita-kernel.efi'), pathlib.Path('live-output'))"
           (cd live-output && sha256sum -c SHA256SUMS)
+          # Compile both the optional USB transport and the test-kit meters.
+          # The published image above must stay independent of any client data.
+          ORBITA_LIVE_PACKAGES="$PWD/live-input/orbita-pkg.img" cargo check --release --locked \
+            -p orbita-kernel --target x86_64-unknown-uefi --features live-telegram,test-kit
       - name: Install QEMU + OVMF
         timeout-minutes: 8
         run: |

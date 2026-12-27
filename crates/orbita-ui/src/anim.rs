@@ -356,6 +356,12 @@ impl Anims {
         core::mem::replace(&mut self.active, false)
     }
 
+    // Work can arrive between the compositor taking the last frame's flag
+    // and its next poll. Inspect it without consuming the request.
+    pub(crate) fn active(&self) -> bool {
+        self.active
+    }
+
     /// Отмечает, что в кадре идёт анимация, которой нет в хранилище
     /// (пружины, мигание курсора).
     pub fn mark_active(&mut self) {
@@ -465,6 +471,13 @@ impl FramePacer {
 
     /// Choose the active animation cadence without throttling input or idle sleep.
     pub fn due_at(&mut self, now: f64, input: bool, animating: bool, hz: u8) -> bool {
+        self.due_at_with_idle(now, input, animating, hz, false)
+    }
+
+    /// A static launch screen may refresh once a second to keep the clock
+    /// moving. Recheck `slow_idle` on every poll. Input, recent interaction,
+    /// animation and [invalidation](Self::invalidate) keep their usual timing.
+    pub fn due_at_with_idle(&mut self, now: f64, input: bool, animating: bool, hz: u8, slow_idle: bool) -> bool {
         // A VM resume, clock-source switch, or a malformed host timestamp can
         // briefly move the reported time backwards or produce NaN. Treat the
         // pacer's clock as monotonic so an invalid sample cannot extend an
@@ -475,7 +488,13 @@ impl FramePacer {
             _ => 0.0,
         };
         if input { self.active_until = now + 0.3; }
-        let period = if animating || now < self.active_until { 1.0 / f64::from(hz.clamp(30, 120)) } else { 0.125 };
+        let period = if animating || now < self.active_until {
+            1.0 / f64::from(hz.clamp(30, 120))
+        } else if slow_idle {
+            1.0
+        } else {
+            0.125
+        };
         if !input && let Some(last) = self.last && now >= last {
             if now - last < period { return false; }
             // Preserve the cadence after a slightly late wakeup. Once a
@@ -493,6 +512,36 @@ impl FramePacer {
 #[cfg(test)]
 mod pacing_tests {
     use super::FramePacer;
+
+    #[test]
+    fn static_wait_keeps_a_one_second_clock_and_exits_without_a_latched_deadline() {
+        let mut p = FramePacer::default();
+        assert!(p.due_at_with_idle(1., false, false, 60, true));
+        for i in 1..8 {
+            assert!(!p.due_at_with_idle(1. + f64::from(i) / 8., false, false, 60, true));
+        }
+        assert!(!p.due_at_with_idle(f64::NAN, false, false, 60, true));
+        assert!(!p.due_at_with_idle(0., false, false, 60, true));
+        assert!(p.due_at_with_idle(2., false, false, 60, true));
+        assert!(!p.due_at_with_idle(2.125, false, false, 60, true));
+        assert!(p.due_at_with_idle(2.125, false, false, 60, false));
+        assert!(p.due_at(2.25, false, false, 60));
+    }
+
+    #[test]
+    fn static_wait_yields_to_damage_motion_and_recent_input() {
+        let mut p = FramePacer::default();
+        assert!(p.due_at_with_idle(1., false, false, 60, true));
+        p.invalidate();
+        assert!(p.due_at_with_idle(1.001, false, false, 60, true));
+        assert!(p.quiet(1.001));
+        assert!(!p.due_at_with_idle(1.021, false, true, 30, true));
+        assert!(p.due_at_with_idle(1.021, false, true, 60, true));
+        assert!(p.due_at_with_idle(1.022, true, false, 60, true));
+        assert!(p.due_at_with_idle(1.042, false, false, 60, true));
+        assert!(!p.due_at_with_idle(1.4, false, false, 60, true));
+        assert!(p.due_at_with_idle(1.401, true, false, 60, true));
+    }
 
     #[test]
     fn configured_rate_limits_motion_but_never_delays_input() {
@@ -517,6 +566,23 @@ mod pacing_tests {
         assert!(p.quiet(1.31));
         assert!(!p.due(1.4, false, false));
         assert!(p.due(1.44, false, false));
+    }
+
+    #[test]
+    fn progress_labels_update_immediately_without_restarting_input_cadence() {
+        let mut clock = FramePacer::default();
+        assert!(clock.due_at(0.0, true, false, 60));
+        for second in 1..=4 {
+            let at = f64::from(second);
+            clock.invalidate();
+            assert!(clock.due_at(at, false, false, 60));
+            assert!(clock.quiet(at));
+            assert!(!clock.due_at(at + 0.02, false, false, 60));
+            assert!(clock.due_at(at + 0.125, false, false, 60));
+        }
+        assert!(clock.due_at(4.126, true, false, 60));
+        assert!(!clock.quiet(4.14));
+        assert!(clock.due_at(4.146, false, false, 60));
     }
 
     #[test]

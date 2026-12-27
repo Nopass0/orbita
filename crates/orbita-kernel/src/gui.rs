@@ -21,6 +21,10 @@
 extern crate alloc;
 
 mod native;
+#[cfg(feature = "test-kit")]
+pub(crate) mod between;
+#[cfg(feature = "test-kit")]
+use between::{charge, Part};
 mod vulkan;
 use orbita_virgl::renderer::compute::Outcome;
 use vulkan::Renderer;
@@ -281,7 +285,9 @@ impl SystemPort for KernelPort {
     fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
         // Take literal arguments to the loader. A path containing spaces or
         // shell punctuation must never be evaluated as a command line.
-        Some((|| {
+        #[cfg(feature = "test-kit")]
+        let request = between::now_ns();
+        let result = (|| {
             if name == "telegram" && arg.is_none() {
                 // SAFETY: same BSP-only desktop boundary as the package path below.
                 let fs = unsafe { &*self.k.fs };
@@ -305,7 +311,12 @@ impl SystemPort for KernelPort {
                 env.vars().iter().map(|(k,v)| (k.as_str(),v.as_str())))?;
             let net = unsafe { (&*self.k.net).summary() };
             crate::abi::start_background(name, net, binary.payload(), launch, Some(reserved))
-        })())
+        })();
+        #[cfg(feature = "test-kit")]
+        if let Ok(pid) = &result {
+            between::admitted(name, *pid, request);
+        }
+        Some(result)
     }
 
     fn info(&self) -> SysInfo {
@@ -1865,6 +1876,8 @@ pub(crate) fn run(
 
     let mut retire_gpu = false;
     loop {
+        #[cfg(feature = "test-kit")]
+        charge(Part::Draw);
         if gpu.as_ref().is_some_and(|(dev, _)| retire_gpu || dev.gpu.timed_out()) {
             // A timed out control ring must never receive another submission.
             // Keep the original atlas for any outstanding host read if reset
@@ -1926,6 +1939,8 @@ pub(crate) fn run(
                 }
             }
         }
+        #[cfg(feature = "test-kit")]
+        charge(Part::Service);
         let download_ready = service_network(
             &k,
             &mut dhcp_started,
@@ -1934,6 +1949,8 @@ pub(crate) fn run(
             &mut dhcp6_logged,
         );
 
+        #[cfg(feature = "test-kit")]
+        charge(Part::Network);
         // AP rendering uses its own immutable scene. Only the event loop
         // touches the RAM namespace and the mounted disk between input polls.
         if !cfg!(feature = "live-usb") && now() >= next_writeback {
@@ -1970,6 +1987,8 @@ pub(crate) fn run(
         }
 
         // Окно QEMU сменило размер — подстраиваем разрешение (любой экран).
+        #[cfg(feature = "test-kit")]
+        charge(Part::Disk);
         if now() - last_display_check > 0.25 {
             last_display_check = now();
             if let Some((dev, r)) = gpu.as_mut() {
@@ -2027,6 +2046,8 @@ pub(crate) fn run(
         // Do not infer HiDPI from a wide multi-head canvas. Each
         // software scanout applies its own saved scale after composition.
         let scale = if outputs.as_ref().is_some_and(|h| !h.direct_gop()) { 1.0 } else { ui_scale(width, height) };
+        #[cfg(feature = "test-kit")]
+        charge(Part::Display);
         let mut input = FrameInput { width, height, scale, time: now(), ..Default::default() };
         let layout_shortcut = desktop.settings.layout_shortcut;
         #[cfg(feature = "screenshot-notice-open-pilot")]
@@ -2086,6 +2107,8 @@ pub(crate) fn run(
             }
             _ => {}
         }
+        #[cfg(feature = "test-kit")]
+        charge(Part::Keyboard);
         input.mods = keys.mods.logical();
         if let Some((position, buttons)) = vm_pointer {
             input.mouse = Some(position);
@@ -2183,9 +2206,13 @@ pub(crate) fn run(
             }
             continue;
         }
+        #[cfg(feature = "test-kit")]
+        charge(Part::Pointer);
         // No desktop borrow survives across the native quantum.
         // The first layout establishes the physical viewport. Mounting a
         // fast native view before that would position it for 1280x800.
+        #[cfg(feature = "test-kit")]
+        charge(Part::Poll);
         let completed = if pointer.is_some() {
             let starting_frame = pipeline.as_ref().is_some_and(|p| p.starting_frame(now()));
             unsafe { crate::abi::poll_background(&mut *k.fs, starting_frame) }
@@ -2202,9 +2229,13 @@ pub(crate) fn run(
         // Only revisions and per-file generations are compared for a stable design.
         let design_changed = desktop.refresh_designs(&mut shell_design, unsafe { &*k.fs });
         // Keep block transfers moving while the renderer skips idle frames.
+        #[cfg(feature = "test-kit")]
+        charge(Part::Bridge);
         // SAFETY: neither the ABI nor the design loader retains a volume borrow.
         #[cfg(feature = "live-usb")]
         crate::live::session::Session::poll(&mut usb_session, unsafe { &*k.fs }, &mut desktop, now());
+        #[cfg(feature = "test-kit")]
+        charge(Part::Changes);
         let state = (input.mouse, input.buttons.0, width, height);
         let installed = desktop.service_install();
         let user_input = pointer.is_some_and(|(mouse, buttons, _, _)| {
@@ -2227,9 +2258,22 @@ pub(crate) fn run(
             continue;
         }
         let deferred = drag_batch.take();
-        let changed = dirty || pointer != Some(state) || user_input || deferred.is_some();
+        let pointer_changed = pointer != Some(state);
+        let changed = dirty || pointer_changed || user_input || deferred.is_some();
         pointer = Some(state);
-        if !pacer.due_at(now(), changed, animating || link_clock.dirty, desktop.settings.animation_hz) {
+        // Client label changes must draw immediately but are not user
+        // activity. Do not start another interaction tail on every tick.
+        let interaction = pointer_changed || user_input || deferred.is_some();
+        if dirty {
+            pacer.invalidate();
+        }
+        let slow_idle = !changed && input.buttons.0 == 0 && !animating
+            && !link_clock.dirty && desktop.quiet_wait();
+        #[cfg(feature = "test-kit")]
+        charge(Part::Layout);
+        if !pacer.due_at_with_idle(
+            now(), interaction, animating || link_clock.dirty, desktop.settings.animation_hz, slow_idle,
+        ) {
             if let Some(pipeline) = &mut pipeline {
                 pipeline.flush_pending(&mut desktop.ui.p);
             }
@@ -2240,16 +2284,14 @@ pub(crate) fn run(
                 if !animating && let Some((dev, renderer)) = gpu.as_mut() {
                     standby.poll(&desktop, dev, renderer, now());
                 }
-                crate::abi::warm_launch();
-                if !animating && !backlogged {
-                    crate::abi::linux_window::warm_profile();
-                }
             }
             if crate::vm::active() {
                 crate::vm::output(orbita_proto::vm::IDLE, 1);
             } else {
                 core::hint::spin_loop();
             }
+            #[cfg(feature = "test-kit")]
+            charge(Part::Idle);
             continue;
         }
         if let Some((line, _, _)) = completed.filter(|(_, id, status)| id.is_none() || *status != 0) {
@@ -2272,7 +2314,11 @@ pub(crate) fn run(
             desktop.intro_start = Some(input.time);
         }
         let protected = desktop.sign_in_active();
+        #[cfg(feature = "test-kit")]
+        between::input(frame_input);
         desktop.frame(&input);
+        #[cfg(feature = "test-kit")]
+        between::input(None);
         link_clock.presented(&mut desktop, input.time);
         if protected || desktop.sign_in_active() { input.clear_sign_in_input(); }
         // The full Settings workspace may accept a selection while the
@@ -2435,6 +2481,8 @@ pub(crate) fn run(
             crate::vm::output(orbita_proto::vm::PRESENT, 1);
         }
         let t2 = now();
+        #[cfg(feature = "test-kit")]
+        between::frame(updated, slow_idle, t0, t1, t2);
         if pipeline.is_none() && updated { timings.presented(stamp, t2); }
         let committed_wallpaper = desktop.committed_wallpaper();
         // The actual first composed preset is the baseline, not a reason to

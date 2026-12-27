@@ -24,6 +24,16 @@ const STOCK: &[(&str, &str, &str)] = &[
     design!("editor", "../../../../assets/ui/editor"),
     design!("explorer", "../../../../assets/ui/explorer"),
     design!("settings-panel", "../../../../assets/ui/settings"),
+    (
+        "app-read",
+        include_str!("../../../../assets/ui/app-start/reading.html"),
+        include_str!("../../../../assets/ui/app-start/reading.css"),
+    ),
+    (
+        "app-wait",
+        include_str!("../../../../assets/ui/app-start/waiting.html"),
+        include_str!("../../../../assets/ui/app-start/waiting.css"),
+    ),
     design!("app-start", "../../../../assets/ui/app-start"),
     design!("calculator", "../../../../apps/calculator/ui"),
     design!("images", "../../../../apps/images/ui"),
@@ -48,6 +58,8 @@ impl Window {
     /// when VIEW_SHOW replaces a view, including switches to an error screen.
     pub fn publish(&mut self, view: NativeView, fs: &mut MemoryVolume) {
         self.design_watch = match self.package.as_deref() {
+            Some("telegram") if view.has_label("loaded") => Design::new("app-read"),
+            Some("telegram") if view.has_label("verified") => Design::new("app-wait"),
             Some("telegram") if view.has_label("checked") => Design::new("app-start"),
             Some("images") if view.has_label("photo") => Design::new("images-error"),
             Some(name @ ("calculator" | "images" | "video")) => {

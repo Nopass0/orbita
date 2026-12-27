@@ -1,0 +1,242 @@
+//! Sector reads from a contiguous, length-checked boot file.
+use super::{PIN, Telegram};
+use alloc::{sync::Arc, vec::Vec};
+
+const SECTOR: usize = 512;
+const CHUNK: usize = 64 << 10;
+
+/// Incrementally load one pinned Telegram volume. Only its header and block
+/// table are authenticated here. Body verification starts at byte zero.
+#[derive(Default)]
+pub struct TelegramReader {
+    bytes: Vec<u8>,
+    first: usize,
+    len: usize,
+    offset: usize,
+    stopped: Option<&'static str>,
+}
+
+impl TelegramReader {
+    /// Create an empty reader without allocating or touching the device.
+    pub const fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            first: 0,
+            len: 0,
+            offset: 0,
+            stopped: None,
+        }
+    }
+
+    /// File bytes accepted so far, excluding any padding in the last sector.
+    pub fn bytes_read(&self) -> u64 {
+        self.offset as u64
+    }
+
+    /// Fill one consecutive span at [Self::bytes_read], in whole 512-byte
+    /// sectors up to 64 KiB. The caller must fill the entire slice or fail.
+    /// After an error or the final image, no further reads are issued.
+    /// The returned image still requires [Telegram::check_block] or
+    /// [super::Verification] before it can be mounted.
+    pub fn push(
+        &mut self,
+        read: impl FnMut(&mut [u8]) -> Result<(), &'static str>,
+    ) -> Result<Option<Telegram>, &'static str> {
+        self.push_pinned(PIN, read)
+    }
+
+    fn push_pinned(
+        &mut self,
+        pin: &str,
+        read: impl FnMut(&mut [u8]) -> Result<(), &'static str>,
+    ) -> Result<Option<Telegram>, &'static str> {
+        if let Some(reason) = self.stopped {
+            return Err(reason);
+        }
+        if let Err(reason) = self.read_chunk(pin, read) {
+            self.stopped = Some(reason);
+            self.bytes = Vec::new();
+            return Err(reason);
+        }
+        self.offset = self.bytes.len().min(self.len);
+        if self.offset < self.len {
+            return Ok(None);
+        }
+        self.stopped = Some("profile already read");
+        self.bytes.truncate(self.len);
+        Ok(Some(Telegram {
+            volume: Arc::new(core::mem::take(&mut self.bytes)),
+            first: self.first,
+            checked: 0,
+        }))
+    }
+
+    fn read_chunk(
+        &mut self,
+        pin: &str,
+        mut read: impl FnMut(&mut [u8]) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        if self.offset == 0 {
+            let (size, first, digest) = Telegram::layout(pin)?;
+            let prefix = first.next_multiple_of(SECTOR);
+            if prefix > CHUNK {
+                return Err("unsupported profile table size");
+            }
+            self.bytes
+                .try_reserve_exact(prefix)
+                .map_err(|_| "profile memory")?;
+            self.bytes.resize(prefix, 0);
+            read(&mut self.bytes)?;
+            if !Telegram::header(&self.bytes[..first], size, digest) {
+                return Err("profile table verification failed");
+            }
+            self.first = first;
+            self.len = first + size;
+            // The final table sector also contains unchecked payload.
+            // Keep those bytes and reserve the rest without zeroing it yet.
+            self.bytes
+                .try_reserve_exact(self.len.next_multiple_of(SECTOR) - prefix)
+                .map_err(|_| "profile memory")?;
+        } else {
+            let end = (self.offset + CHUNK).min(self.len.next_multiple_of(SECTOR));
+            self.bytes.resize(end, 0);
+            read(&mut self.bytes[self.offset..])?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{HEADER, Verification, tests::sample};
+
+    fn load(file: &[u8], pin: &str) -> Telegram {
+        let mut reader = TelegramReader::new();
+        assert_eq!(reader.bytes.capacity(), 0);
+        assert_eq!(reader.bytes_read(), 0);
+        let mut allocation = core::ptr::null();
+        let mut offset = 0;
+        loop {
+            let mut count = 0;
+            let image = reader
+                .push_pinned(pin, |out| {
+                    assert_eq!(count, 0);
+                    count = out.len();
+                    assert!((SECTOR..=CHUNK).contains(&count));
+                    assert!(count.is_multiple_of(SECTOR));
+                    let take = count.min(file.len() - offset);
+                    out[..take].copy_from_slice(&file[offset..offset + take]);
+                    out[take..].fill(0xa5);
+                    Ok(())
+                })
+                .unwrap();
+            assert_ne!(count, 0);
+            if offset == 0 {
+                assert_eq!(count, SECTOR);
+                allocation = reader.bytes.as_ptr();
+            }
+            offset += count;
+            assert_eq!(reader.bytes_read(), offset.min(file.len()) as u64);
+            if let Some(image) = image {
+                assert_eq!(offset, file.len().next_multiple_of(SECTOR));
+                assert_eq!(image.volume.as_ptr(), allocation);
+                assert_eq!(image.volume.as_slice(), file);
+                assert!(reader.push(|_| panic!("read past EOF")).is_err());
+                return image;
+            }
+            assert!(offset < file.len());
+        }
+    }
+
+    #[test]
+    fn one_read_per_step_preserves_the_allocation_and_trims_padding() {
+        let (file, pin) = sample();
+        let image = load(&file, &pin);
+        assert_eq!(image.percent(), 0);
+        assert!(image.mount().is_err());
+        let work = Verification::new(&image);
+        assert_eq!(work.unclaimed(), 2);
+        while work.check_one() {}
+        assert!(work.finish().unwrap().unwrap().matches(&image.volume));
+    }
+
+    #[test]
+    fn body_is_unchecked_even_in_the_first_and_last_sector() {
+        let (mut file, pin) = sample();
+        for at in [HEADER + 64, file.len() - 1] {
+            file[at] ^= 1;
+            let image = load(&file, &pin);
+            let work = Verification::new(&image);
+            assert_eq!(work.percent(), 0);
+            while work.check_one() {}
+            assert!(work.finish().is_err());
+            assert!(image.mount().is_err());
+            file[at] ^= 1;
+        }
+    }
+
+    #[test]
+    fn bad_boot_table_never_reserves_the_body() {
+        let mut reader = TelegramReader::new();
+        let (size, first, _) = Telegram::layout(PIN).unwrap();
+        assert_eq!(Telegram::volume_len(), Ok((first + size) as u64));
+        let result = reader.read_chunk(PIN, |out| {
+            assert_eq!(out.len(), first.next_multiple_of(SECTOR));
+            out[..8].copy_from_slice(b"ORBRDY01");
+            out[8..16].copy_from_slice(&(size as u64).to_le_bytes());
+            Ok(())
+        });
+        assert_eq!(result, Err("profile table verification failed"));
+        // Inspect before push discards the failed buffer.
+        assert!(reader.bytes.capacity() <= CHUNK);
+    }
+
+    #[test]
+    fn invalid_table_stops_at_its_sector_boundary() {
+        let (mut file, pin) = sample();
+        for at in [0, 8, 16, HEADER, HEADER + 63] {
+            file[at] ^= 1;
+            let mut reader = TelegramReader::new();
+            let result = reader.push_pinned(&pin, |out| {
+                assert_eq!(out.len(), SECTOR);
+                out.copy_from_slice(&file[..SECTOR]);
+                Ok(())
+            });
+            let error = Some("profile table verification failed");
+            assert_eq!(result.err(), error);
+            assert_eq!(
+                reader.push(|_| panic!("retried invalid table")).err(),
+                error
+            );
+            assert_eq!(reader.bytes.capacity(), 0);
+            file[at] ^= 1;
+        }
+    }
+
+    #[test]
+    fn failed_io_drops_partial_data_and_cannot_be_retried() {
+        let (file, pin) = sample();
+        for stop in [0, SECTOR, SECTOR + CHUNK] {
+            let mut reader = TelegramReader::new();
+            while reader.bytes_read() < stop as u64 {
+                let offset = reader.bytes_read() as usize;
+                let result = reader.push_pinned(&pin, |out| {
+                    out.copy_from_slice(&file[offset..offset + out.len()]);
+                    Ok(())
+                });
+                assert!(result.unwrap().is_none());
+            }
+            let failed = reader
+                .push_pinned(&pin, |out| {
+                    out[0] = 0xff;
+                    Err("device error")
+                })
+                .err();
+            assert_eq!(failed, Some("device error"));
+            assert_eq!(reader.bytes_read(), stop as u64);
+            assert_eq!(reader.bytes.capacity(), 0);
+            assert_eq!(reader.push(|_| panic!("retried IO")).err(), failed);
+        }
+    }
+}

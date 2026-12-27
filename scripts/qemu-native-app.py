@@ -68,7 +68,7 @@ def check_panic(log):
         raise RuntimeError("guest stopped with a panic/fault")
 
 
-def wait_for(path, timeout, predicate, description):
+def wait_for(path, timeout, predicate, description, *, interval=.20):
     """Poll the serial log until predicate(log) is truthy; fail fast on panic."""
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -76,7 +76,7 @@ def wait_for(path, timeout, predicate, description):
         check_panic(log)
         if predicate(log):
             return log
-        time.sleep(0.20)
+        time.sleep(interval)
     raise TimeoutError(f"timed out waiting for {description}")
 
 

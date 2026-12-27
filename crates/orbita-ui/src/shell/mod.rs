@@ -81,6 +81,7 @@ pub mod sound;
 pub mod native_notices;
 #[cfg(feature = "system")]
 pub mod resources;
+mod quiet_wait;
 mod design;
 mod icon_style;
 pub use icon_style::IconStyle;

@@ -4264,4 +4264,4 @@ pub(crate) use background::linux_window;
 pub(crate) use background::script;
 pub(crate) mod context;
 pub(crate) mod foreign;
-pub(crate) use background::{account_switch_allowed, clear_job_result, start_background, poll_background, job_status, sync_windows, mount_workspace, warm_launch};
+pub(crate) use background::{account_switch_allowed, clear_job_result, start_background, poll_background, job_status, sync_windows, mount_workspace};

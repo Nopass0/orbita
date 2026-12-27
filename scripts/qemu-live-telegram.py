@@ -36,13 +36,17 @@ def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False):
     required = [LIVE["LIVE_MARKER"].decode("ascii"), "bundle(s) from embedded live image"]
     if expect_v8:
         required += ["desktop: v8 runtime pinned (direct ORBIMG)", "desktop: v8 module protocol enabled"]
+    if any(key in text for key in ("linux: Telegram desktop table pinned",
+                                   "usb: reading TELEGRAM.ORB", "linux: Telegram package read ")):
+        raise ValueError("the boot path loaded the optional application")
+    registered = ["usb: Telegram boot partition registered for on-demand reads",
+                  "linux: Telegram launch source registered"]
     if low_memory:
         required.append("usb: Telegram skipped (requires a 640 MiB heap)")
-        if "linux: Telegram desktop table pinned" in text or "usb: reading TELEGRAM.ORB" in text:
-            raise ValueError("the low-memory path accessed the optional profile")
+        if any(key in text for key in registered):
+            raise ValueError("the low-memory path offered the optional profile")
     else:
-        required += ["usb: reading TELEGRAM.ORB from boot volume", "usb: Telegram boot file pinned bytes=",
-                     "usb: Telegram staged from boot volume", "linux: Telegram desktop table pinned"]
+        required += registered
     for marker in required:
         if marker not in text:
             raise ValueError(f"missing boot marker: {marker}")
@@ -51,8 +55,9 @@ def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False):
     q.call("screendump", filename=str(out / "desktop.ppm"))
     result = {"low_memory": low_memory, "v8_required": expect_v8, "timings_ms": {}}
     if not low_memory:
+        result["launch_medium"] = {"device": "live"}
         text = APP["desktop"](q, out, log, VM, timeout, timings=result["timings_ms"],
-                              native=True, launcher=True, preview=True, settings=True)
+                              native=True, launcher=True, settings=True, medium=result["launch_medium"])
         result["guest"] = APP["native_measurements"](text, True, True)
     else:
         def key(*codes, hold=145):

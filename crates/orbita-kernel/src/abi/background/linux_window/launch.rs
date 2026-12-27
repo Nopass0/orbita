@@ -1,0 +1,81 @@
+//! Test-kit accounting up to the first real surface. Intervals use the
+//! same calibrated clock, and each boundary ends one interval and starts
+//! the next. No user addresses, frame bytes or client strings are logged.
+use orbita_platform::log_line_fmt;
+use crate::gui::between;
+
+#[derive(Default)]
+pub(in crate::abi::background) struct Launch {
+    started: u64,
+    last: u64,
+    max_gap: u64,
+    turns: u64,
+    outside: u64,
+    enter: u64,
+    inside: u64,
+    leave: u64,
+}
+
+fn now() -> u64 {
+    (crate::gui::now_s() * 1_000_000.) as u64
+}
+
+impl Launch {
+    // At the end of the registration turn, before returning to the desktop.
+    pub(in crate::abi::background) fn begin(&mut self) {
+        self.started = now();
+        self.last = self.started;
+        between::begin(self.last);
+    }
+
+    fn interval(&mut self) -> u64 {
+        let next = now();
+        let delta = next.saturating_sub(self.last);
+        self.last = next;
+        delta
+    }
+
+    pub(in crate::abi::background) fn admitted(&mut self) {
+        if self.started == 0 { return; }
+        let gap = self.interval();
+        between::pause(self.last);
+        self.outside += gap;
+        self.max_gap = self.max_gap.max(gap);
+        self.turns += 1;
+    }
+
+    pub(in crate::abi::background) fn entered(&mut self) {
+        if self.started != 0 { self.enter += self.interval(); }
+    }
+
+    pub(in crate::abi::background) fn yielded(&mut self) {
+        if self.started != 0 { self.inside += self.interval(); }
+    }
+
+    pub(in crate::abi::background) fn returned(&mut self) {
+        if self.started != 0 {
+            self.leave += self.interval();
+            between::resume(self.last);
+        }
+    }
+
+    pub(in crate::abi::background) fn first(&mut self) {
+        if self.started == 0 { return; }
+        self.yielded();
+        let elapsed = self.last.saturating_sub(self.started);
+        self.started = 0;
+        between::finish();
+        log_line_fmt(format_args!(
+            "linux: Telegram launch us={elapsed} turns={} outside={} enter={} inside={} leave={} max_gap={}",
+            self.turns, self.outside, self.enter, self.inside, self.leave, self.max_gap
+        ));
+    }
+}
+
+impl Drop for Launch {
+    fn drop(&mut self) {
+        if self.started != 0 {
+            between::pause(self.last);
+        }
+    }
+}

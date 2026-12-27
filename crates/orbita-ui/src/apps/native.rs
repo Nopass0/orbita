@@ -56,6 +56,7 @@ impl Resources {
 pub struct NativeView {
     pub(crate) fixed_size: bool,
     media_presented: bool,
+    static_wait: bool,
     /// Caption for the window manager.
     pub title: String,
     resources: Resources,
@@ -186,16 +187,51 @@ impl NativeView {
         Some(())
     }
 
+    /// The package is still on the medium. Use the system package mark
+    /// until the application provides its own independently checked art.
+    pub fn reading_application(title: &str) -> Option<Self> {
+        let icon = crate::view_updates::WindowIcon::parse(
+            include_bytes!("../../../../assets/icons/tide/ui/packages.png"),
+        )?;
+        Self::launch_scene(title, &icon,
+            include_str!("../../../../assets/ui/app-start/reading.html"),
+            include_str!("../../../../assets/ui/app-start/reading.css"))
+    }
+
     /// Read-only launch scene. Reuse an independently verified window icon,
     /// including its premultiplied alpha, without a second decode. The
     /// application name stays a label and never becomes markup.
     pub fn starting_application(title: &str, icon: &crate::view_updates::WindowIcon) -> Option<Self> {
+        Self::launch_scene(title, icon,
+            include_str!("../../../../assets/ui/app-start/layout.html"),
+            include_str!("../../../../assets/ui/app-start/style.css"))
+    }
+
+    /// The package is verified and mapped. Show a read-only wait state
+    /// without a percentage until the process publishes its own window.
+    pub fn waiting_for_window(title: &str, icon: &crate::view_updates::WindowIcon) -> Option<Self> {
+        let mut view = Self::launch_scene(title, icon,
+            include_str!("../../../../assets/ui/app-start/waiting.html"),
+            include_str!("../../../../assets/ui/app-start/waiting.css"))?;
+        // Check the bundled design once. SDK packets with matching labels,
+        // titles or even identical markup never opt into slower idle frames.
+        view.static_wait = view.nodes.iter().all(|n| {
+            matches!(n.tag, "img" | "h1" | "p") && n.action.is_none() && n.double_action.is_none()
+        });
+        Some(view)
+    }
+
+    pub(crate) fn is_static_wait(&self) -> bool {
+        self.static_wait
+    }
+
+    fn launch_scene(title: &str, icon: &crate::view_updates::WindowIcon, layout: &str, css: &str) -> Option<Self> {
         if title.is_empty() || title.len() > 96 || title.chars().any(char::is_control) {
             return None;
         }
         let resources = Resources {
-            layout: include_str!("../../../../assets/ui/app-start/layout.html").into(),
-            css: include_str!("../../../../assets/ui/app-start/style.css").into(),
+            layout: layout.into(),
+            css: css.into(),
             images: alloc::vec![("logo".into(), icon.0.clone())],
             ..Resources::default()
         };
@@ -262,6 +298,9 @@ impl NativeView {
     // Keep a hidden binding for future updates. Workspace panels and SDK
     // design replacements still enforce the complete package contract.
     fn change_design(&mut self, layout: &str, css: &str, local: bool) -> bool {
+        // A fresh file generation can contain the very same stock pair.
+        // Only a still-unmodified wait view may skip rebuilding its nodes.
+        if self.static_wait && self.original_design() == (layout, css) { return true; }
         let Some((mut nodes, root)) = design::parse(layout, css, &self.resources) else { return false };
         if nodes.iter().filter(|n| n.paste).any(|n| !self.resources.paste_keys.iter()
             .any(|(id, action, key)| *id == n.id && *action == n.action && *key == n.shortcut)) {
@@ -308,6 +347,9 @@ impl NativeView {
         }
         if self.nodes.first().is_some_and(|n| n.frame_input)
             && Self::enable_frame_input(&mut nodes, &root).is_none() { return false; }
+        // A live layout can introduce e.g. a media surface. Keep rejected
+        // edits atomic and fall back to normal pacing on a successful swap.
+        self.static_wait = false;
         self.nodes = nodes;
         self.context.invalidate();
         self.root = root;

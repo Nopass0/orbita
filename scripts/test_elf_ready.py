@@ -96,22 +96,22 @@ class Prepared(unittest.TestCase):
         self.assertEqual((pair["first_pid"], pair["second_pid"]), (8, 9))
         self.assertEqual((pair["mount_saved_ms"], pair["first_frame_saved_ms"]), (182, 230))
         self.assertEqual(module["native_measurements"](cold, True, True)["verification"]["offloaded"], 839)
-        idle = "linux: Telegram idle claimed=640 mode=parallel\n"
         ready = "linux: Telegram idle blocks=62 mode=single\n"
-        def read(prefix):
-            return module["native_measurements"](cold.replace(totals, prefix), True, True)
-        self.assertEqual(read(idle + totals)["idle"], {"mode": "parallel", "claimed": 640})
-        self.assertEqual(read(ready)["idle"], {"mode": "single", "blocks": 62})
-        self.assertNotIn("idle", read(totals))
-        for bad in (idle, idle + idle + totals, idle + ready + totals,
-                    idle.replace("640", "840") + totals, idle.replace("claimed", "blocks") + totals,
-                    ready.replace("62", "0"), ready.replace("single", "other")):
+        for marker in (ready, "linux: Telegram idle claimed=640 mode=parallel\n",
+                       "linux: Telegram prepared in dock\n", "linux: Telegram left standby\n"):
             with self.assertRaises(ValueError):
-                read(bad)
-        with self.assertRaises(ValueError):
-            measure(cold, log + ready)
-        with self.assertRaises(ValueError):
-            measure(cold + ready, log)
+                measure(cold + marker, log)
+            with self.assertRaises(ValueError):
+                measure(cold, log + marker)
+        admitted = "desktop: admitted telegram pid=8 request_ns=2300 input_ns=30001\r\n"
+        def collect(extra):
+            return module["native_measurements"](cold + extra, True, True)
+        self.assertEqual(collect(admitted)["admission_ns"], dict(request=2300, input=30001))
+        self.assertIsNone(collect(admitted.replace("30001", "0"))["admission_ns"]["input"])
+        for bad in (admitted * 2, admitted.replace("pid=8", "pid=1"), admitted.replace("30001", "7"),
+                    admitted.replace("2300", "0"), admitted.replace("2300", "n")):
+            with self.assertRaises(ValueError):
+                collect(bad)
         for bad in (cold.replace("UEFI entry reached", ""), cold.replace("100%", "75%"),
                     cold + totals, cold.replace("main=515", "main=516"),
                     cold.replace("workers=3", "workers=0"), cold.replace("workers=3", "workers=x")):
@@ -149,6 +149,34 @@ class Prepared(unittest.TestCase):
         log += ("\nlinux: Telegram first elapsed_ms=1390 calls=1579 timers=20 enosys=0 "
                 "clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none\n")
         self.assertEqual(collect(log, False)["calls"], 1579)
+        self.assertNotIn("native_launch_us", collect(log, False))
+        times = ("linux: Telegram launch us=1110 turns=5 outside=60 enter=10 inside=1000 "
+                 "leave=40 max_gap=30\r\n")
+        log = "linux: Telegram launch source registered\r\n" + log
+        self.assertNotIn("native_launch_us", collect(log, False))
+        measured = collect(log + times, False)["native_launch_us"]
+        self.assertEqual(measured, dict(total=1110, turns=5, outside=60, enter=10,
+                                         inside=1000, leave=40, max_gap=30))
+        gaps = ("linux: Telegram gaps us polls=6 draw=19 service=1 network=1 disk=1 display=2 "
+                "keyboard=6 pointer=5 poll=9 bridge=7 changes=1 layout=4 idle=4\r\n")
+        self.assertEqual(collect(log + times + gaps, False)["desktop_gaps_us"]["draw"], 19)
+        frames = ("linux: Telegram draw us submitted=2 build=4 render=7 "
+                  "clean=1 clean_build=1 clean_render=2 quiet=3\r\n")
+        values = collect(log + times + frames + gaps, False)["desktop_draw_us"]
+        self.assertEqual((values["clean"], values["quiet"]), (1, 3))
+        for bad in (frames, gaps + frames * 2, gaps + frames.replace("quiet=3", "quiet=4"),
+                    gaps + frames.replace("clean=1", "clean=0"), gaps + frames[:-5]):
+            with self.assertRaises(ValueError):
+                collect(log + times + bad, False)
+        for bad in (gaps, times + gaps * 2, times + gaps.replace("draw=19", "draw=20"),
+                    times + gaps.replace("polls=6", "polls=4"), times + gaps[:-5]):
+            with self.assertRaises(ValueError):
+                collect(log + bad, False)
+        for bad in (times * 2, times[:-6], times.replace("1110", "1111"),
+                    times.replace("gap=30", "gap=61"), times.replace("gap=30", "gap=9"),
+                    times.replace("turns=5", "turns=0"), times.replace("enter=10", "enter=-1")):
+            with self.assertRaises(ValueError):
+                collect(log + bad, False)
         with self.assertRaises(ValueError):
             collect(log, True)
         log += ("linux: Telegram stop elapsed_ms=5200 calls=8945 timers=50 enosys=0 "
@@ -338,3 +366,66 @@ class DesktopLink(unittest.TestCase):
                     self.assertEqual(int.from_bytes(stream.read(4), "big"), 54)
                     self.assertEqual(stream.read(54)[47], 18)
             self.assertEqual(received, {"syn": 1, "established": 0, "data": 0})
+
+
+class ColdDelivery(unittest.TestCase):
+    def test_exact_sector_counts_and_read_after_launcher_only(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        verify = module["on_demand"]
+        length = 354961776
+        sectors = (length + 511) // 512
+        for device, path in (("live", "/TELEGRAM.ORB"), ("p", "/pkg/telegram.ready")):
+            read = f"linux: Telegram package read path={path} bytes={length}"
+            log = "\r\n".join([
+                "linux: Telegram launch source registered",
+                "desktop: launcher requested telegram", "desktop: load telegram pid=7",
+                "linux: Telegram progress visible", read,
+                f"linux: Telegram desktop table pinned bytes={length} elapsed_ms=1200",
+                "linux: Telegram file check visible", "linux: Telegram verified 100%",
+                "linux: Telegram mapped private root sdk=0 network=offline",
+            ])
+            stats = dict(device=device, before_menu=8192, before_enter=8192,
+                         after_read=8192 + sectors * 512 + 3072)
+            verify(log, stats)
+            self.assertEqual(stats["metadata_bytes"], 3072)
+            self.assertEqual(stats["file_bytes"], length)
+            sector_line = "linux: Telegram first sectors bytes=43520"
+            good = log.replace(read, read + "\r\n" + sector_line)
+            observed = stats.copy()
+            verify(good, observed)
+            self.assertEqual(observed["first_bytes"], 43520)
+            for bad in (sector_line + "\n" + log, log + "\n" + sector_line,
+                        good.replace("=43520", "=43376"), good.replace("=43520", "=0"),
+                        good + "\n" + sector_line):
+                with self.assertRaises(ValueError):
+                    verify(bad, stats.copy())
+            for updates in (dict(before_enter=9216), dict(after_read=8192+512*(sectors-1)),
+                            dict(after_read=8192+2*sectors*512),
+                            dict(before_enter=length+1024, before_menu=length+1024,
+                                 after_read=length+1024+sectors*512)):
+                with self.assertRaises(ValueError):
+                    verify(log, stats | updates)
+            for invalid in (read + "\n" + log, read + "\n" + log.replace(read, ""),
+                            "usb: reading TELEGRAM.ORB\n" + log,
+                            log.replace(path, "/download"), log.replace("100%", "95%"),
+                            log.replace("telegram pid=", "unrelated pid="),
+                            log.replace("application", "").replace("progress visible", "broken")):
+                with self.assertRaises(ValueError):
+                    verify(invalid, stats)
+
+    def test_no_writes_or_ambiguous_devices(self):
+        read = runpy.run_path(str(ROOT / "elf_telegram.py"))["read_counts"]
+
+        class Monitor:
+            def call(self, cmd):
+                assert cmd == "query-blockstats"
+                return rows
+
+        counters = dict(rd_bytes=1024, wr_bytes=0, wr_operations=0)
+        row = dict(device="live", stats=counters)
+        rows = [row]
+        self.assertEqual(read(Monitor(), "live"), 1024)
+        for rows in ([], [row, row], [dict(row, stats=dict(counters, wr_bytes=512))],
+                     [dict(row, stats=dict(counters, wr_operations=1))]):
+            with self.assertRaises(ValueError):
+                read(Monitor(), "live")

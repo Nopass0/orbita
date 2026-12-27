@@ -5,9 +5,9 @@ use crate::store::Store;
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 
-mod prefix;
+mod reader;
 mod verification;
-pub use prefix::IdlePrefix;
+pub use reader::TelegramReader;
 pub use verification::Verification;
 
 const BLOCK: usize = 256 << 10;
@@ -44,6 +44,12 @@ impl Telegram {
             && net.remote_address(remote.ip())
     }
 
+    /// Exact size of the pinned file, including its table but excluding
+    /// sector padding. Check it against the directory before reading sectors.
+    pub fn volume_len() -> Result<u64, &'static str> {
+        let (size, first, _) = Self::layout(PIN)?;
+        Ok((first + size) as u64)
+    }
 
     /// Authenticate the entire block table before believing an offset.
     pub fn new(volume: Arc<Vec<u8>>) -> Result<Self, &'static str> {
@@ -63,50 +69,6 @@ impl Telegram {
         table.starts_with(b"ORBRDY01")
             && table.get(8..16) == Some((size as u64).to_le_bytes().as_slice())
             && format!("{:x}", Sha256::digest(table)) == digest
-    }
-
-    /// Copy the optional file from the boot volume into a single owned
-    /// allocation. The pin determines every length. A short read is fine,
-    /// EOF or trailing bytes are errors. The caller must still check every
-    /// body block with [Self::check_block] before mounting it.
-    pub fn read_boot_volume(
-        read: impl FnMut(&mut [u8]) -> Result<usize, &'static str>,
-    ) -> Result<Arc<Vec<u8>>, &'static str> {
-        Self::read_pinned(PIN, read)
-    }
-
-    fn read_pinned(
-        pin: &str,
-        mut read: impl FnMut(&mut [u8]) -> Result<usize, &'static str>,
-    ) -> Result<Arc<Vec<u8>>, &'static str> {
-        let (size, first, digest) = Self::layout(pin)?;
-        let mut bytes = Vec::new();
-        // Authenticate the small header before reserving the body. The
-        // firmware handle is released before returning to the desktop.
-        for end in [first, first + size] {
-            let mut cursor = bytes.len();
-            bytes
-                .try_reserve_exact(end - cursor)
-                .map_err(|_| "profile memory")?;
-            while cursor < end {
-                let limit = (cursor + (1 << 20)).min(end);
-                bytes.resize(limit, 0);
-                while cursor < limit {
-                    let count = read(&mut bytes[cursor..limit])?;
-                    if count == 0 || count > limit - cursor {
-                        return Err("invalid profile read length");
-                    }
-                    cursor += count;
-                }
-            }
-            if end == first && !Self::header(&bytes, size, digest) {
-                return Err("profile table verification failed");
-            }
-        }
-        if read(&mut [0])? != 0 {
-            return Err("unexpected profile data");
-        }
-        Ok(Arc::new(bytes))
     }
 
     fn begin(volume: Arc<Vec<u8>>, pin: &str) -> Result<Self, &'static str> {
@@ -141,15 +103,11 @@ impl Telegram {
         Ok(self.complete())
     }
 
-    fn matches_block(&self, at: usize, digest: &[u8]) -> bool {
-        let slot = HEADER + 32 * (at / BLOCK);
-        digest == &self.volume[slot..slot + 32]
-    }
-
     fn check_at(&self, at: usize) -> Result<usize, &'static str> {
+        let slot = HEADER + 32 * (at / BLOCK);
         let start = self.first + at;
         let end = (start + BLOCK).min(self.volume.len());
-        if !self.matches_block(at, &Sha256::digest(&self.volume[start..end])) {
+        if Sha256::digest(&self.volume[start..end])[..] != self.volume[slot..slot + 32] {
             return Err("profile data verification failed");
         }
         Ok(end - start)
@@ -254,7 +212,7 @@ mod tests {
 
     use alloc::vec;
 
-    fn sample() -> (Vec<u8>, String) {
+    pub(super) fn sample() -> (Vec<u8>, String) {
         let data = vec![37; BLOCK + 512];
         let mut bytes = b"ORBRDY01".to_vec();
         bytes.extend_from_slice(&(data.len() as u64).to_le_bytes());
@@ -265,55 +223,6 @@ mod tests {
         let pin = format!("{} {:x}", data.len(), Sha256::digest(&bytes));
         bytes.extend_from_slice(&data);
         (bytes, pin)
-    }
-
-    fn stream(pin: &str, data: &[u8], max: usize) -> Result<Arc<Vec<u8>>, &'static str> {
-        let mut cursor = 0;
-        Telegram::read_pinned(pin, |out| {
-            let count = out.len().min(max).min(data.len() - cursor);
-            out[..count].copy_from_slice(&data[cursor..cursor + count]);
-            cursor += count;
-            Ok(count)
-        })
-    }
-
-    #[test]
-    fn firmware_short_reads_retain_the_original_pinned_data() {
-        let (bytes, pin) = sample();
-        for max in [7, 255, 512, 1 << 20] {
-            let data = stream(&pin, &bytes, max).unwrap();
-            assert_eq!(data.as_slice(), bytes);
-            let mut profile = Telegram::begin(data, &pin).unwrap();
-            assert!(!profile.complete());
-            assert_eq!(profile.check_block(), Ok(false));
-            assert_eq!(profile.check_block(), Ok(true));
-        }
-    }
-
-    #[test]
-    fn boot_read_rejects_eof_suffix_io_error_and_invalid_counts() {
-        let (mut bytes, pin) = sample();
-        for len in [0, 1, HEADER, HEADER + 63, HEADER + 64, bytes.len() - 1] {
-            assert!(stream(&pin, &bytes[..len], 233).is_err());
-        }
-        bytes.push(0);
-        assert!(stream(&pin, &bytes, 1024).is_err());
-        assert_eq!(Telegram::read_pinned(&pin, |_| Err("IO")), Err("IO"));
-        assert!(Telegram::read_pinned(&pin, |out| Ok(out.len() + 1)).is_err());
-    }
-
-    #[test]
-    fn invalid_boot_table_never_reads_the_large_body() {
-        let (mut bytes, pin) = sample();
-        bytes[16] ^= 1;
-        let mut count = 0;
-        let result = Telegram::read_pinned(&pin, |out| {
-            count += out.len();
-            out.copy_from_slice(&bytes[..out.len()]);
-            Ok(out.len())
-        });
-        assert!(result.is_err());
-        assert_eq!(count, HEADER + 64);
     }
 
     #[test]
@@ -378,9 +287,32 @@ mod tests {
     #[test]
     #[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
     fn original_telegram_binary_and_libraries_are_views_of_the_verified_volume() {
+        use std::io::Read;
+
         let path = std::env::var_os("ORBITA_TELEGRAM_READY").unwrap();
-        let volume = Arc::new(std::fs::read(path).unwrap());
-        let mut image = Telegram::new(volume.clone()).unwrap();
+        let mut file = std::fs::File::open(path).unwrap();
+        let len = file.metadata().unwrap().len();
+        assert_eq!(Telegram::volume_len(), Ok(len));
+        let mut reader = TelegramReader::new();
+        let mut reads = 0;
+        let mut image = loop {
+            let left = (len - reader.bytes_read()) as usize;
+            let next = reader.push(|out| {
+                reads += 1;
+                assert!(out.len().is_multiple_of(512) && (512..=65_536).contains(&out.len()));
+                let count = left.min(out.len());
+                file.read_exact(&mut out[..count]).unwrap();
+                out[count..].fill(0xa5);
+                Ok(())
+            });
+            if let Some(image) = next.unwrap() {
+                break image;
+            }
+        };
+        assert_eq!(reader.bytes_read(), len);
+        std::println!("desktop volume_bytes={len} reads={reads}");
+        let volume = image.volume.clone();
+        assert!(Telegram::new(volume.clone()).unwrap().matches(&volume));
         assert!(!image.complete());
         assert_eq!(image.launcher_icon().map(<[u8]>::len), Some(21_447));
         let mut blocks = 1;
