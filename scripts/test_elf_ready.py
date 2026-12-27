@@ -369,6 +369,28 @@ class DesktopLink(unittest.TestCase):
 
 
 class ColdDelivery(unittest.TestCase):
+    def test_instrumented_launch_needs_visible_output_input_and_exit_in_order(self):
+        measure = runpy.run_path(str(ROOT / "qemu-elf.py"))["cold_observations"]
+        keys = ("load", "open", "first_read", "volume", "mapped", "frame",
+                "visible", "stable_controls", "input_repaint", "login")
+        times = {"launch_to_" + key: i for i, key in enumerate(keys, 1)}
+        costs = {"admission_ns": {"request": 12000}, "stop": {"frames": 12}}
+        medium = {"first_bytes": 43520, "read_bytes": 355050496}
+        self.assertEqual(measure(times, costs, medium), dict(
+            admission_ns=12000, visible_ms=7, stable_controls_ms=8, responded_ms=9, login_ms=10))
+        for bad in (None, float("nan"), float("inf"), False, 0, 3, 10):
+            with self.assertRaises(ValueError):
+                measure(times | {"launch_to_visible": bad}, costs, medium)
+        for key in times:
+            with self.assertRaises(ValueError):
+                measure({k: t for k, t in times.items() if k != key}, costs, medium)
+        for partial in ({}, {"first_bytes": 43520}, {"read_bytes": 355050496}):
+            with self.assertRaises(ValueError):
+                measure(times, costs, partial)
+        for key in costs:
+            with self.assertRaises(ValueError):
+                measure(times, {k: v for k, v in costs.items() if k != key}, medium)
+
     def test_exact_sector_counts_and_read_after_launcher_only(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         verify = module["on_demand"]

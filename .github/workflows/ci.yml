@@ -50,6 +50,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_wayland_window.py'
           python3 -B -m unittest discover -s scripts -p 'test_elf_ready.py'
           python3 -B scripts/test_gui_smoke.py
+          bash -n scripts/qemu-telegram-cold.sh
       - name: Check direct desktop services, console commands and host tools
         run: |
           cargo test --locked -p orbita-shell
@@ -291,10 +292,14 @@ jobs:
         run: cargo doc --no-deps --workspace --exclude orbita-kernel
 
   native-ui-smoke:
+    permissions:
+      contents: read
     name: Native UI QEMU smoke (Rust std packages)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-03
@@ -349,6 +354,48 @@ jobs:
             target/native-ui-*/serial.log
             target/native-ui-*/*-result.json
             target/native-ui-*/*.ppm
+
+      - name: Check an offline Telegram cold launch on hardware-accelerated x86
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[telegram-smoke]')
+        timeout-minutes: 45
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm && test -w /dev/kvm || exit 1
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends ffmpeg
+          # Only the host link editor is built with the pinned Debian toolchain.
+          # The guest boots Orbita firmware, with no network or other OS.
+          mkdir -p target/orbita-rtld
+          docker run --rm --workdir /orbita \
+            -v "$PWD/scripts:/orbita/scripts:ro" \
+            -v "$PWD/crates/orbita-linux-abi/profiles:/orbita/crates/orbita-linux-abi/profiles:ro" \
+            -v "$PWD/target/orbita-rtld:/orbita/target/orbita-rtld" \
+            debian:13-slim bash -euc '
+              apt-get -o Acquire::Retries=2 update
+              apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+                python3 build-essential linux-libc-dev dpkg-dev bison gawk xz-utils ca-certificates
+              gcc -dumpfullversion
+              ld --version | head -n1
+              python3 -B scripts/build-orbita-rtld.py
+            '
+          python3 -B scripts/elf-fixture.py telegram-window target/telegram-window.tgz
+          target/release/orbita-build pack-all --telegram-native target/telegram-window.tgz
+          RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit
+          bash scripts/qemu-telegram-cold.sh \
+            target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+            target/orbita-telegram-native-pkg.img /usr/share/OVMF/OVMF_CODE_4M.fd \
+            /usr/share/OVMF/OVMF_VARS_4M.fd target/telegram-proof
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[telegram-smoke]')
+        with:
+          name: telegram-offline-proof
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            target/telegram-proof/*/telegram-desktop-*/result.json
+            target/telegram-proof/*/telegram-desktop-*/serial.log
+            target/telegram-proof/*/telegram-desktop-*/*.png
+            target/telegram-proof/*/telegram-desktop-*/*-click.mp4
+            target/telegram-proof/*/telegram-desktop-*/failure.ppm
 
   qemu-profiles:
     name: QEMU server, phone and portable bundle

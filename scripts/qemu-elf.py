@@ -357,6 +357,26 @@ def guest_process(cmd, tcp, priority):
             yield proc, totals
 
 
+def cold_observations(timings, costs, medium):
+    """Report the guest request separately from the observed client and its response."""
+    import math
+    milestones = ("load", "open", "first_read", "volume", "mapped", "frame",
+                  "visible", "stable_controls", "input_repaint", "login")
+    samples = [timings.get("launch_to_" + key) for key in milestones]
+    if (not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in samples)
+            or samples != sorted(samples)):
+        raise ValueError(f"missing or out-of-order cold launch observations: {samples}")
+    admission = costs.get("admission_ns", {}).get("request")
+    if (not medium or not medium.get("first_bytes") or not medium.get("read_bytes")
+            or type(admission) is not int or admission < 1 or not costs.get("stop")):
+        raise ValueError("an instrumented cold run requires disk, request and shutdown evidence")
+    return dict(admission_ns=admission,
+                visible_ms=timings["launch_to_visible"],
+                stable_controls_ms=timings["launch_to_stable_controls"],
+                responded_ms=timings["launch_to_input_repaint"],
+                login_ms=timings["launch_to_login"])
+
+
 def boot(args):
     timings = {}
     stats = getattr(args, "elf_stats", False)
@@ -386,6 +406,9 @@ def boot(args):
         raise ValueError("--telegram-settings requires telegram-desktop")
     record = getattr(args, "record_click", False)
     restore = getattr(args, "telegram_restore", False)
+    cold = getattr(args, "require_cold", False)
+    if cold and (not (native and launcher and settings) or restore or preview or record or repeat):
+        raise ValueError("--require-cold needs one fresh launcher run with Settings and no recording")
     if restore and not (native and launcher and settings and not record):
         raise ValueError("--telegram-restore needs --telegram-native --telegram-launcher "
                          "--telegram-settings without --record-click")
@@ -411,7 +434,7 @@ def boot(args):
     create_orbitafs(out / "scratch.img", 64)
     serial = out / "serial.log"
     cmd = [args.qemu, "-machine", "q35", "-m", str(args.memory), "-smp", str(args.cpus),
-           "-cpu", "max", "-accel", args.accel, "-display", "none", "-no-reboot",
+           "-cpu", "host" if args.accel == "kvm" else "max", "-accel", args.accel, "-display", "none", "-no-reboot",
            "-serial", f"file:{serial}", "-qmp", "stdio", "-device", "virtio-tablet-pci",
            *network_devices(args.suite, tcp),
            "-drive", f"format=raw,if=none,id=d,file={out/'scratch.img'}",
@@ -498,6 +521,8 @@ def boot(args):
             report["launch_medium"] = medium
         report["checks"] = desktop["native_checks"](tcp)
         costs = desktop["native_measurements"](log, settings, launcher, tcp, keyboard)
+        if cold:
+            report["cold_launch"] = cold_observations(timings, costs, medium)
         if keyboard:
             report["telegram_keyboard"] = "dismissed Settings with Escape, reopened with pointer"
         if tcp:
@@ -552,6 +577,8 @@ def main():
                         help="dismiss Telegram Settings with Escape, then reopen and use its close button")
     parser.add_argument("--telegram-preview", action="store_true",
                         help="also capture hover over the active offline client in the dock")
+    parser.add_argument("--require-cold", action="store_true",
+                        help="require test-kit sector counts, admission, client, input and clean exit")
     parser.add_argument("--record-click", action="store_true",
                         help="record the offline Telegram click with ffmpeg, without audio")
     boot(parser.parse_args())
