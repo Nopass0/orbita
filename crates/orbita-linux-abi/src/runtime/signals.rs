@@ -60,6 +60,7 @@ impl Alt {
 pub(super) struct Local {
     pub(super) name: [u8; 16],
     pub(super) robust_head: u64,
+    pub(super) rseq: Option<super::tasks::Registration>,
     mask: u64,
     pending: u64,
     // At most one entry per pending standard signal. The first sender
@@ -375,6 +376,7 @@ impl Machine<'_> {
                 self.terminate_signal(sig);
                 return Ok(());
             }
+            self.interrupt_rseq(r, true)?;
             let alt = self.local.alt;
             let switch = act.flags & ONSTACK != 0 && alt.size > 0 && !alt.contains(r.rsp);
             let top = if switch {

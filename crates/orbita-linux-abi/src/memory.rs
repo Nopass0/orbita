@@ -159,6 +159,11 @@ impl Memory {
         self.areas.partition_point(|a| a.hi <= at)
     }
 
+    pub(crate) fn executable_at(&self, at: u64) -> bool {
+        self.areas.get(self.first(at)).is_some_and(|a|
+            a.lo <= at && a.backed && !a.noexec && a.prot & 6 == 4)
+    }
+
     fn checked(&self, at: u64, len: u64, needed: u32) -> Result<u64> {
         let end = at.checked_add(len).ok_or(EFAULT)?;
         if end > HIGH || at < FIXED_BASE || (at < MAP_BASE && end > FIXED_END) {

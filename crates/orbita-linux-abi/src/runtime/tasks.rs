@@ -6,8 +6,11 @@ use super::{Instant, Machine, Registers, Result, SystemTime, UNIX_EPOCH};
 use alloc::collections::VecDeque;
 use crate::time::Duration;
 
+mod clone3;
 mod pi;
 mod robust;
+mod rseq;
+pub(super) use rseq::Registration;
 
 #[derive(Debug, Clone, Copy)]
 enum Block {
@@ -472,6 +475,10 @@ impl Machine<'_> {
         if dead.is_none() && self.tasks.exiting.take().is_none() {
             if !swap && self.tasks.wait.is_none() && (!yield_now || self.tasks.pending.is_empty()) {
                 return Ok(());
+            }
+            if timer {
+                self.interrupt_rseq(r, false)
+                    .map_err(|e| format!("invalid thread restart information errno={e}"))?;
             }
             self.tasks.pending.push_back(Paused {
                 regs: *r,

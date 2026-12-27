@@ -455,6 +455,8 @@ impl<'a> Machine<'a> {
             61 => self.wait4(args),
             247 => self.waitid(args),
             434 => self.pidfd_open(a, b),
+            435 => self.clone3(r, a, b),
+            334 => self.rseq(a, b as u32 as u64, c as u32 as u64, d as u32),
             60 => {
                 self.exit_thread((a & 255) as i32);
                 Ok(0)

@@ -351,9 +351,13 @@ impl Machine<'_> {
         }
         let mut proc = ProcFiles::default();
         proc.save(&self.fs);
+        let mut local = self.local.forked();
+        if flags & VM == 0 {
+            local.rseq = self.local.rseq;
+        }
         let tasks = Tasks::forked(
             child,
-            self.local.forked(),
+            local,
             pid,
             if flags & CLEAR_TID != 0 { ctid } else { 0 },
         );

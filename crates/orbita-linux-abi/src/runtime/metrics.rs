@@ -68,6 +68,7 @@ impl Counters {
             | 247
             | 273
             | 274
+            | 334
             | 435 => &mut self.tasks,
             35 | 96 | 201 | 228..=230 => &mut self.clock,
             _ => &mut self.other,
