@@ -16,6 +16,8 @@ use alloc::vec::Vec;
 
 use crate::diskfs::SectorDevice;
 
+mod extent;
+
 const SECTOR: usize = 512;
 const ATTR_LFN: u8 = 0x0F;
 const ATTR_DIRECTORY: u8 = 0x10;
@@ -87,7 +89,8 @@ pub struct FatVolume<'d> {
 /// Read one 512-byte sector through the [`SectorDevice`] contract.
 fn read_sector_of(device: &mut dyn SectorDevice, lba: u64, out: &mut [u8]) -> Result<(), FatError> {
     let mut sector = [0u8; SECTOR];
-    if !device.read_sector(lba as u32, &mut sector) {
+    let lba = u32::try_from(lba).map_err(|_| FatError::BadClusterChain)?;
+    if !device.read_sector(lba, &mut sector) {
         return Err(FatError::Io);
     }
     out[..SECTOR].copy_from_slice(&sector);
@@ -157,6 +160,17 @@ impl<'d> FatVolume<'d> {
             return Err(FatError::UnsupportedGeometry);
         }
 
+        // When FAT32 mirroring is disabled the other copies may be stale.
+        let fat_start_lba = if kind == FatKind::Fat32 && boot[40] & 0x80 != 0 {
+            let active = u64::from(boot[40] & 0x0f);
+            if active >= fat_copies {
+                return Err(FatError::UnsupportedGeometry);
+            }
+            fat_start_lba + active * fat_sectors
+        } else {
+            fat_start_lba
+        };
+
         Ok(Self {
             device,
             kind,
@@ -185,13 +199,22 @@ impl<'d> FatVolume<'d> {
         self.data_start_lba + (cluster as u64 - 2) * self.sectors_per_cluster
     }
 
+    fn is_data_cluster(&self, cluster: u32) -> bool {
+        let reserved = match self.kind {
+            FatKind::Fat12 => 0xff0,
+            FatKind::Fat16 => 0xfff0,
+            FatKind::Fat32 => 0x0fff_fff0,
+        };
+        cluster >= 2 && cluster < reserved && cluster - 2 < self.total_clusters
+    }
+
     fn next_cluster(&mut self, cluster: u32) -> Result<Option<u32>, FatError> {
         let (fat_offset, entry_bytes): (u64, usize) = match self.kind {
             FatKind::Fat12 => ((cluster as u64 * 3) / 2, 2),
             FatKind::Fat16 => (cluster as u64 * 2, 2),
             FatKind::Fat32 => (cluster as u64 * 4, 4),
         };
-        if cluster < 2 || cluster - 2 >= self.total_clusters {
+        if !self.is_data_cluster(cluster) {
             return Err(FatError::BadClusterChain);
         }
         let sector = self.fat_start_lba + fat_offset / SECTOR as u64;
@@ -249,16 +272,23 @@ impl<'d> FatVolume<'d> {
         mut f: impl FnMut(&mut Self, u64, u64) -> Result<(), FatError>,
     ) -> Result<(), FatError> {
         let mut cluster = first;
+        // Checkpoint at powers of two to detect short directory cycles
+        // without walking the entire volume or retaining a visited set.
+        let mut checkpoint = first;
         let mut hops = 0;
         loop {
-            if cluster < 2 || cluster - 2 >= self.total_clusters || hops >= self.total_clusters {
+            if !self.is_data_cluster(cluster) || hops >= self.total_clusters {
                 return Err(FatError::BadClusterChain);
             }
             f(self, self.cluster_lba(cluster), self.sectors_per_cluster)?;
             hops += 1;
             match self.next_cluster(cluster)? {
+                Some(next) if next == checkpoint => return Err(FatError::BadClusterChain),
                 Some(next) => cluster = next,
                 None => return Ok(()),
+            }
+            if hops.is_power_of_two() {
+                checkpoint = cluster;
             }
         }
     }
@@ -287,11 +317,7 @@ impl<'d> FatVolume<'d> {
         }
         let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
         let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
-        let cluster = if is_dir && cluster_lo == 0 {
-            0
-        } else {
-            (cluster_hi << 16) | cluster_lo
-        };
+        let cluster = (cluster_hi << 16) | cluster_lo;
         let size = u32::from_le_bytes(raw[28..32].try_into().unwrap());
         // A short entry may be the only spelling of the name on disk.
         // DIR_NTRes records lowercase flags independently for the base
@@ -339,7 +365,7 @@ impl<'d> FatVolume<'d> {
     }
 
     fn read_dir_sectors(
-        &mut self, lba: u64, sectors: u64, entries: &mut Vec<FatDirEntry>, scan: &mut DirectoryScan,
+        &mut self, lba: u64, sectors: u64, visit: &mut impl FnMut(FatDirEntry), scan: &mut DirectoryScan,
     ) -> Result<(), FatError> {
         if scan.finished {
             return Ok(());
@@ -369,7 +395,7 @@ impl<'d> FatVolume<'d> {
                     };
                     scan.lfn.clear();
                     scan.overflow = false;
-                    entries.push(FatDirEntry {
+                    visit(FatDirEntry {
                         name,
                         is_dir: raw[11] & ATTR_DIRECTORY != 0,
                         size,
@@ -385,19 +411,26 @@ impl<'d> FatVolume<'d> {
         Ok(())
     }
 
+    // Stream one directory so a lookup need only retain the matching entry.
+    // None selects the root, whose location depends on the FAT flavor.
+    fn visit_directory(
+        &mut self, cluster: Option<u32>, mut visit: impl FnMut(FatDirEntry),
+    ) -> Result<(), FatError> {
+        let mut scan = DirectoryScan::default();
+        if cluster.is_some() || self.kind == FatKind::Fat32 {
+            self.for_each_cluster(cluster.unwrap_or(self.root_cluster), |volume, lba, sectors| {
+                volume.read_dir_sectors(lba, sectors, &mut visit, &mut scan)
+            })
+        } else {
+            let sectors = (self.root_entries * 32).div_ceil(SECTOR);
+            self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut visit, &mut scan)
+        }
+    }
+
     /// List a directory by absolute path (`/`-separated; `/` is the root).
     pub fn list_dir(&mut self, path: &str) -> Result<Vec<FatDirEntry>, FatError> {
         let mut entries = Vec::new();
-        let mut scan = DirectoryScan::default();
-        if self.kind == FatKind::Fat32 {
-            let root = self.root_cluster;
-            self.for_each_cluster(root, |volume, lba, sectors| {
-                volume.read_dir_sectors(lba, sectors, &mut entries, &mut scan)
-            })?;
-        } else {
-            let sectors = (self.root_entries * 32).div_ceil(SECTOR);
-            self.read_dir_sectors(self.root_dir_lba, sectors as u64, &mut entries, &mut scan)?;
-        }
+        self.visit_directory(None, |entry| entries.push(entry))?;
         for component in path.split('/').filter(|c| !c.is_empty()) {
             let target = component.to_ascii_lowercase();
             let Some(found) = entries
@@ -408,13 +441,10 @@ impl<'d> FatVolume<'d> {
             };
             let cluster = found.first_cluster;
             entries.clear();
-            scan = DirectoryScan::default();
             if cluster == 0 {
                 return Ok(entries);
             }
-            self.for_each_cluster(cluster, |volume, lba, sectors| {
-                volume.read_dir_sectors(lba, sectors, &mut entries, &mut scan)
-            })?;
+            self.visit_directory(Some(cluster), |entry| entries.push(entry))?;
         }
         Ok(entries)
     }

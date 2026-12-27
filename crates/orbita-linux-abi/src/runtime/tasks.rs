@@ -357,13 +357,19 @@ impl Machine<'_> {
         Ok(id as u64)
     }
 
-    pub(super) fn deadline(&self, at: u64, absolute: bool, realtime: bool) -> Result<Instant> {
-        let secs = self.vm.word(at)?;
-        let nanos = self.vm.word(at + 8)?;
+    pub(super) fn timespec(&self, at: u64) -> Result<Duration> {
+        let mut bytes = [0; 16];
+        self.vm.copy_out(at, &mut bytes)?;
+        let secs = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let nanos = u64::from_le_bytes(bytes[8..].try_into().unwrap());
         if secs > i64::MAX as u64 || nanos >= 1_000_000_000 {
             return Err(22);
         }
-        let d = Duration::new(secs, nanos as u32);
+        Ok(Duration::new(secs, nanos as u32))
+    }
+
+    pub(super) fn deadline(&self, at: u64, absolute: bool, realtime: bool) -> Result<Instant> {
+        let d = self.timespec(at)?;
         let now = Instant::now();
         let d = if !absolute {
             d
@@ -606,7 +612,10 @@ impl Machine<'_> {
         self.tasks.wait = Some(Block::FileLock { fd, id, request });
     }
     pub(super) fn wait_events(&mut self, wait: super::events::Waiting) {
-        self.tasks.wait = Some(Block::Events(wait));
+        // A finite timeout can expire while collecting descriptor readiness.
+        if wait.deadline.is_none_or(|deadline| deadline > Instant::now()) {
+            self.tasks.wait = Some(Block::Events(wait));
+        }
     }
     pub(super) fn yield_thread(&mut self) {
         self.tasks.reschedule = true;
@@ -617,6 +626,48 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn poll_waits_only_for_infinite_and_unexpired_timeouts() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let epoll = [ep, p, 1, 0, 0, 0];
+        for (n, mut args, index) in [
+            (7, [0; 6], 2),
+            (271, [0; 6], 2),
+            (232, epoll, 3),
+            (281, epoll, 3),
+            (441, epoll, 3),
+        ] {
+            let timespec = matches!(n, 271 | 441);
+            // Millisecond timeouts use only the signed low 32 bits.
+            args[index] = if timespec { 0 } else { u64::from(u32::MAX) };
+            assert_eq!(m.event_syscall(n, args), Ok(0));
+            let Some(Block::Events(wait)) = m.tasks.wait.take() else {
+                panic!("infinite timeout must block");
+            };
+            assert!(wait.deadline.is_none());
+
+            args[index] = if timespec { p } else { 1 << 32 };
+            m.vm.write(p, &[0; 16]).unwrap();
+            assert_eq!(m.event_syscall(n, args), Ok(0));
+            assert!(m.tasks.wait.is_none(), "zero timeout parked syscall {n}");
+
+            args[index] = if timespec { p } else { 60_000 };
+            m.vm.put(p + 8, 999_999_999).unwrap();
+            assert_eq!(m.event_syscall(n, args), Ok(0));
+            let Some(Block::Events(mut wait)) = m.tasks.wait.take() else {
+                panic!("positive timeout must block");
+            };
+            assert!(wait.deadline.is_some());
+            // Simulate a deadline reached during descriptor collection.
+            wait.deadline = Some(Instant::now());
+            m.wait_events(wait);
+            assert!(m.tasks.wait.is_none());
+        }
+    }
 
     #[test]
     fn sliced_execution_keeps_a_blocked_thread_parked_until_ready() {

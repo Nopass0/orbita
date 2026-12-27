@@ -545,6 +545,38 @@ impl Machine<'_> {
             }
         }
     }
+    fn poll_events(
+        &mut self,
+        ep: i32,
+        address: u64,
+        count: u64,
+        timeout: u64,
+        timespec: bool,
+    ) -> Result<u64> {
+        let duration = if timespec {
+            (timeout != 0).then(|| self.timespec(timeout)).transpose()?
+        } else {
+            (timeout as i32 >= 0).then(|| Duration::from_millis(u64::from(timeout as u32)))
+        };
+        let mut request = Waiting {
+            ep,
+            address,
+            count: count as usize,
+            deadline: None,
+        };
+        if let Some(duration) = duration {
+            if duration.is_zero() {
+                return self.events.collect(&mut self.vm, &self.fds, request);
+            }
+            request.deadline = Some(Instant::now().checked_add(duration).ok_or(22)?);
+        }
+        let ready = self.events.collect(&mut self.vm, &self.fds, request)?;
+        if ready == 0 {
+            self.wait_events(request);
+        }
+        Ok(ready)
+    }
+
     pub(super) fn event_syscall(&mut self, n: u64, [a, b, c, d, _, _]: [u64; 6]) -> Result<u64> {
         match n {
             22 => self.pipe(a, 0),
@@ -578,29 +610,7 @@ impl Machine<'_> {
                 if b > self.limits[7].0 {
                     return Err(22);
                 }
-                let now = Instant::now();
-                let deadline = if n == 271 {
-                    if c == 0 {
-                        None
-                    } else {
-                        Some(self.deadline(c, false, false)?)
-                    }
-                } else if c as i32 >= 0 {
-                    Some(now + Duration::from_millis(u64::from(c as u32)))
-                } else {
-                    None
-                };
-                let request = Waiting {
-                    ep: -1,
-                    address: a,
-                    count: b as usize,
-                    deadline,
-                };
-                let count = self.events.collect(&mut self.vm, &self.fds, request)?;
-                if count == 0 && deadline.is_none_or(|v| v > now) {
-                    self.wait_events(request);
-                }
-                Ok(count)
+                self.poll_events(-1, a, b, c, n == 271)
             }
             232 | 281 | 441 => {
                 if a as i32 == -1 {
@@ -609,29 +619,7 @@ impl Machine<'_> {
                 if c == 0 || c > i32::MAX as u64 / 12 {
                     return Err(22);
                 }
-                let now = Instant::now();
-                let deadline = if n == 441 {
-                    if d == 0 {
-                        None
-                    } else {
-                        Some(self.deadline(d, false, false)?)
-                    }
-                } else if (d as i32) < 0 {
-                    None
-                } else {
-                    Some(now + Duration::from_millis(u64::from(d as u32)))
-                };
-                let req = Waiting {
-                    ep: a as i32,
-                    address: b,
-                    count: c as usize,
-                    deadline,
-                };
-                let count = self.events.collect(&mut self.vm, &self.fds, req)?;
-                if count == 0 && deadline.is_none_or(|d| d > now) {
-                    self.wait_events(req)
-                }
-                Ok(count)
+                self.poll_events(a as i32, b, c, d, n == 441)
             }
             _ => Err(38),
         }
@@ -642,6 +630,35 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn poll_timespec_checks_both_full_words_before_collecting() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(8192, 4096, 3).unwrap();
+        let next = p + 4096;
+        let timeout = next - 15;
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let poll = [p, 1, timeout, 0, 0, 0];
+        let epoll = [ep, p, 1, timeout, 0, 0];
+        m.vm.put(p, u64::MAX).unwrap(); // Ignored fd, stale revents.
+        for (secs, nanos) in [(1 << 63, 0), (0, 1_000_000_000), (0, 1 << 32)] {
+            m.vm.put(timeout, secs).unwrap();
+            m.vm.put(timeout + 8, nanos).unwrap();
+            assert_eq!(m.event_syscall(271, poll), Err(22));
+            assert_eq!(m.event_syscall(441, epoll), Err(22));
+        }
+        m.vm.write(timeout, &[0; 16]).unwrap();
+        m.vm.protect(next, 4096, 0).unwrap();
+        assert_eq!(m.event_syscall(271, poll), Err(14));
+        assert_eq!(m.event_syscall(441, epoll), Err(14));
+        assert_eq!(m.vm.word(p), Ok(u64::MAX));
+        m.vm.protect(next, 4096, 1).unwrap();
+        assert_eq!(m.event_syscall(271, poll), Ok(0));
+        assert_eq!(m.vm.word(p), Ok(u64::MAX >> 16));
+        assert_eq!(m.event_syscall(441, epoll), Ok(0));
+    }
+
     #[test]
     fn epoll_delivers_user_data_and_rearms_edges_after_read() {
         let mut fs = Store::new();
