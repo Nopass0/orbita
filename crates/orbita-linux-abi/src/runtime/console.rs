@@ -53,6 +53,8 @@ pub struct Output {
     pub calls: u64,
     /// Unsupported system calls observed across all threads.
     pub enosys: u64,
+    /// Bounded histogram of unimplemented public numbers. No arguments.
+    pub missing: [(u16, u64); 16],
     /// Times the CPU interrupted the command.
     pub timers: u64,
 }
@@ -122,6 +124,7 @@ pub fn run(volume: Arc<Vec<u8>>, args: &[String], budget_ms: u64) -> Result<Outp
         stderr: data.err,
         calls: counts.calls,
         enosys: counts.unsupported,
+        missing: counts.missing,
         timers: counts.timers,
     })
 }

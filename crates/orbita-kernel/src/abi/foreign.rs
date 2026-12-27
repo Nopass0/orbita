@@ -672,6 +672,13 @@ pub(crate) fn command(
             output.status, output.calls, output.timers, output.enosys, output.stdout.len(),
             output.stderr.len(), super::monotonic_ms().saturating_sub(began)
         ));
+        for (number, count) in output.missing {
+            if count > 0 {
+                orbita_platform::log_line_fmt(format_args!(
+                    "native: command unsupported pid={pid} syscall={number} count={count}"
+                ));
+            }
+        }
     }
     Ok((
         output.status,

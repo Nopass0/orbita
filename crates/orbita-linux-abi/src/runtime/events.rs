@@ -167,6 +167,9 @@ impl Events {
         }
     }
 
+    pub(super) fn is_pipe(&self, n: i32) -> bool {
+        matches!(self.0.get(&n), Some(Source::Pipe { .. }))
+    }
     pub(super) fn has(&self, n: i32) -> bool {
         self.0.contains_key(&n)
     }

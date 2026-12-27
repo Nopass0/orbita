@@ -545,6 +545,23 @@ impl Machine<'_> {
         }
         Ok(b)
     }
+    // The pinned package slices and private writes are already resident.
+    // These are cache hints only: even DONTNEED must not discard file bytes
+    // or change the shared seek position. A zero length covers the tail.
+    fn advise(&self, fd: i32, len: u64, hint: u32) -> Result<u64> {
+        let file = self.fd(fd)?;
+        if file.status() & 0x20_0000 != 0 {
+            return Err(9); // O_PATH
+        }
+        if self.events.is_pipe(fd) {
+            return Err(29); // ESPIPE
+        }
+        if (len as i64) < 0 || hint > 5 {
+            return Err(22);
+        }
+        Ok(0)
+    }
+
     pub(super) fn files(&mut self, n: u64, [a, b, c, d, e, _]: [u64; 6]) -> Result<u64> {
         let fd = a as i32;
         #[cfg(not(feature = "tools"))]
@@ -930,6 +947,7 @@ impl Machine<'_> {
             }
             132 | 235 | 261 | 280 => self.set_times(n, a, b, c, d),
             217 => self.dirents(fd, b, c),
+            221 => self.advise(fd, c, d as u32),
             257 => self.open(fd, b, c, d),
             262 => {
                 let key = self.key(fd, &self.vm.string(b)?)?;
@@ -944,6 +962,46 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn fadvise_preserves_resident_bytes_and_the_shared_offset() {
+        let mut fs = Store::new();
+        fs.insert("/data", b"unchanged".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/data\0").unwrap();
+        let fd = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
+        let dup = m.files(32, [fd, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(8, [dup, 2, 0, 0, 0, 0]), Ok(2));
+        for mode in 0..=5 {
+            for len in [0, 4, i64::MAX as u64] {
+                assert_eq!(m.files(221, [fd, 3, len, mode, 0, 0]), Ok(0));
+            }
+        }
+        assert_eq!(m.files(8, [dup, 0, 1, 0, 0, 0]), Ok(2));
+        assert_eq!(m.files(0, [dup, p, 16, 0, 0, 0]), Ok(7));
+        assert_eq!(m.vm.read(p, 7).unwrap(), b"changed");
+    }
+
+    #[test]
+    fn fadvise_distinguishes_pipes_bad_descriptors_and_bad_hints() {
+        let mut fs = Store::new();
+        fs.insert("/data", b"x".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/data\0").unwrap();
+        let path = m.files(2, [p, 0x20_0000, 0, 0, 0, 0]).unwrap();
+        let fd = m.files(2, [p, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(m.files(221, [999, 0, 0, 2, 0, 0]), Err(9));
+        assert_eq!(m.files(221, [path, 0, 0, 2, 0, 0]), Err(9));
+        assert_eq!(m.files(221, [fd, 0, u64::MAX, 2, 0, 0]), Err(22));
+        assert_eq!(m.files(221, [fd, 0, 0, 6, 0, 0]), Err(22));
+        m.event_syscall(22, [p, 0, 0, 0, 0, 0]).unwrap();
+        let ends = m.vm.word(p).unwrap();
+        for end in [ends & 0xffff_ffff, ends >> 32] {
+            assert_eq!(m.files(221, [end, 0, 0, 2, 0, 0]), Err(29));
+        }
+    }
 
     #[test]
     fn canonicalize_cli_bundle_distinguishes_existing_directories_and_dangling_links() {
