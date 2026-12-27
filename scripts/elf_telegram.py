@@ -170,6 +170,25 @@ def client_buttons(frame):
     return rows[0] if len(rows) == 1 else None
 
 
+def login_controls(frame, button, title):
+    """Recalibrate after the transition, never click a guessed coordinate.
+
+    During a first configure the welcome surface can still be resampled
+    by a few pixels. Require the complete, unique title row in the new
+    frame before using *its* controls and independently verify Settings.
+    """
+    current = None
+    if title is not None:
+        current = client_buttons(frame)
+        if (not current or len(title) != 3 or len(current) != 3
+                or any(abs(x-u) > 3 or abs(y-v) > 3
+                       for (x,y),(u,v) in zip(title, current))):
+            return None
+    link = settings_target(frame, button, current)
+    outer = current[-1] if current else close_target(frame, button)
+    return (link, outer, current) if link and outer else None
+
+
 def settings_target(frame, button, title=None):
     # Only the short blue Settings label in the upper-right of the login page.
     # Do not inspect or click the header, login prompt, QR area or phone link.
@@ -647,6 +666,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     if not record:
         note("press_to_repaint", press)
     complete = 0
+    controls = None
     for _ in range(40):
         gui["wait_for_gui_cycles"](serial, 2)
         after = capture("after-click")
@@ -654,10 +674,20 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         if change >= .15 and past_header(after, button):
             complete += 1
             if complete >= 3 and not welcome_button(after):
-                break
+                if not settings:
+                    break
+                calibrated = login_controls(after, button, title)
+                if calibrated and calibrated == controls:
+                    break
+                controls = calibrated
+            else:
+                controls = None
         else:
             complete = 0
+            controls = None
     else:
+        if settings and complete >= 3:
+            raise ValueError("missing stable Settings and outer close controls")
         raise ValueError("welcome animation did not finish after the first click")
     if (log.count("UEFI entry reached") != int(not offset)
             or log.count(f"desktop: load {program} pid=") != 1
@@ -665,10 +695,10 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         raise ValueError("inconsistent standalone desktop proof")
     print(f"Welcome button at {x},{y}, changed fraction {change:.3f}", flush=True)
     if settings:
-        link = settings_target(after, button, title)
-        outer = title[-1] if title else close_target(after, button)
-        if not link or not outer:
+        if not controls:
             raise ValueError("missing distinct Settings and outer close controls")
+        link, outer, title = controls
+
         def open_panel(again=False):
             press = (record_click(
                 qmp, capture, out, after, button, name="settings", target=link,

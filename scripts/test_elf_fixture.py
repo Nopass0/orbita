@@ -249,6 +249,24 @@ class PortableFixture(unittest.TestCase):
         cross(1090,324)
         self.assertIsNone(locate(screen,button,title))
 
+    def test_login_requires_both_controls_and_a_nearby_complete_title(self):
+        locate = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))["login_controls"]
+        before = ((1177, 211), (1214, 212), (1251, 211))
+        actual = ((1179, 211), (1215, 211), (1251, 211))
+        link = (1211, 250)
+        button = (901, 628, 303)
+        frame = object()
+        with patch.dict(locate.__globals__, client_buttons=lambda f: actual,
+                        settings_target=lambda f, b, t: link if t == actual else None):
+            self.assertEqual(locate(frame, button, before), (link, actual[-1], actual))
+            self.assertIsNone(locate(frame, button, before[:-1]))
+            self.assertIsNone(locate(frame, button, ((1175, 211), *before[1:])))
+            self.assertIsNone(locate(frame, button, (*before[:2], (1251, 215))))
+            with patch.dict(locate.__globals__, settings_target=lambda *a: None):
+                self.assertIsNone(locate(frame, button, before))
+            with patch.dict(locate.__globals__, client_buttons=lambda f: None):
+                self.assertIsNone(locate(frame, button, before))
+
     def test_client_frame_requires_minimize_maximize_and_the_close_glyph(self):
         locate = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))["client_buttons"]
         screen = (1920, 1080, bytearray([255])*(1920*1080*3))
