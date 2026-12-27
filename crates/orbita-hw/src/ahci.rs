@@ -32,12 +32,14 @@ fn aligned_dma_offset(base: usize) -> usize {
     base.wrapping_neg() & (DMA_ALIGNMENT - 1)
 }
 
-// Keep a single PRD inside a 4 MiB window, including on the fallback
-// buffer which need only be word-aligned. Reuse the larger side for every
-// command, consuming its contents before the next request.
+// The optional buffer can use two PRDs in one command. Keep the existing
+// single-PRD fallback on the larger side of a 4 MiB boundary.
 fn batch_window(address: usize, capacity: usize) -> Option<(usize, usize)> {
     if capacity > BATCH_BYTES || !address.is_multiple_of(2) || address.checked_add(capacity).is_none() {
         return None;
+    }
+    if capacity == BATCH_BYTES {
+        return Some((0, capacity));
     }
     let before = PRD_BYTES - address % PRD_BYTES;
     let after = capacity.saturating_sub(before);
@@ -50,13 +52,24 @@ fn batch_window(address: usize, capacity: usize) -> Option<(usize, usize)> {
     (usable > 0).then_some((offset, usable))
 }
 
+// Only the optional batch window admits transfers larger than 64 KiB.
+// A PRD may end between sectors, but must contain whole 16-bit words.
+// At most one boundary can fall inside a batch.
+fn first_prd_bytes(address: usize, bytes: usize) -> usize {
+    if bytes > MAX_SECTORS as usize * SECTOR_BYTES {
+        bytes.min(PRD_BYTES - address % PRD_BYTES)
+    } else {
+        bytes
+    }
+}
+
 fn batch_fits(lba: u32, bytes: usize, sectors: u64) -> bool {
     bytes <= BATCH_BYTES && bytes.is_multiple_of(SECTOR_BYTES)
         && (bytes == 0 || u64::from(lba) + (bytes / SECTOR_BYTES) as u64 <= sectors.min(1 << 32))
 }
 
-// A batch can use several commands if the optional window was unavailable
-// or crossed a PRD boundary. The caller has validated both lengths.
+// A batch can use several commands if the optional window was unavailable.
+// The caller has validated both lengths.
 fn batch_commands(
     lba: u32,
     bytes: usize,
@@ -543,16 +556,28 @@ impl AhciDisk {
             // DW3 = [sector count, count exp, reserved, control].
             fis.add(3).write_volatile(count as u32);
 
-            // PRDT entry at 0x80.
+            // The existing command table has room for both PRDs. Keep the
+            // sector count and PRDBC checks for the entire transfer.
             let prdt = self.cmd_table.add(0x80) as *mut u32;
+            let bytes = count as usize * SECTOR_BYTES;
+            let first = first_prd_bytes(buffer as usize, bytes);
             prdt.add(0).write_volatile(buffer as u32);
             prdt.add(1).write_volatile((buffer as u64 >> 32) as u32);
-            prdt.add(3).write_volatile(count as u32 * 512 - 1);
+            prdt.add(3).write_volatile(first as u32 - 1);
+            let entries = if first < bytes {
+                let next = buffer.add(first);
+                prdt.add(4).write_volatile(next as u32);
+                prdt.add(5).write_volatile((next as u64 >> 32) as u32);
+                prdt.add(7).write_volatile((bytes - first) as u32 - 1);
+                2
+            } else {
+                1
+            };
 
             // --- Command header slot 0. ---
             let header = self.cmd_list as *mut u32;
             let write_bit = if command == CMD_WRITE_DMA_EXT { 1 << 6 } else { 0 };
-            header.write_volatile(5 | (1 << 16) | write_bit);
+            header.write_volatile(5 | (entries << 16) | write_bit);
             header.add(1).write_volatile(0);
             header.add(2).write_volatile(self.cmd_table as u32);
             header.add(3).write_volatile((self.cmd_table as u64 >> 32) as u32);
@@ -789,26 +814,115 @@ mod dma_layout_tests {
     }
 
     #[test]
-    fn batch_prd_lengths_cover_the_request_without_crossing_a_boundary() {
+    fn fallback_still_uses_one_bounded_prd_under_memory_pressure() {
         assert_eq!(AhciDisk::READ_SECTORS, 128);
         let normal = AhciDisk::READ_SECTORS * SECTOR_BYTES;
-        assert_eq!(batch_memory(true).len() * core::mem::size_of::<u16>(), BATCH_BYTES);
         assert_eq!(batch_window(1, normal), None);
         assert_eq!(batch_window(usize::MAX - 1, normal), None);
         assert_eq!(batch_window(0, BATCH_BYTES + SECTOR_BYTES), None);
         assert_eq!(batch_window(PRD_BYTES - 256, SECTOR_BYTES), None);
         assert_eq!(batch_window(0, SECTOR_BYTES - 1), None);
-        for capacity in [normal, BATCH_BYTES] {
-            assert_eq!(batch_window(0, capacity), Some((0, capacity)));
-            for gap in (0..=capacity).step_by(2) {
-                let base = PRD_BYTES - gap;
-                let (offset, n) = batch_window(base, capacity).unwrap();
-                let addr = base + offset;
-                assert!(offset + n <= capacity);
-                assert!(n >= capacity / 2 && n.is_multiple_of(SECTOR_BYTES));
-                assert!(n / SECTOR_BYTES <= u16::MAX as usize);
-                assert_eq!(addr / PRD_BYTES, (addr + n - 1) / PRD_BYTES);
-                assert!(BATCH_BYTES.div_ceil(n) <= 2 * BATCH_BYTES / capacity);
+        assert_eq!(batch_window(0, normal), Some((0, normal)));
+        for gap in (0..=normal).step_by(2) {
+            let base = PRD_BYTES - gap;
+            let (offset, n) = batch_window(base, normal).unwrap();
+            let addr = base + offset;
+            assert!(offset + n <= normal);
+            assert!(n >= normal / 2 && n.is_multiple_of(SECTOR_BYTES));
+            assert_eq!(first_prd_bytes(addr, n), n);
+            assert_eq!(addr / PRD_BYTES, (addr + n - 1) / PRD_BYTES);
+            assert!(BATCH_BYTES.div_ceil(n) <= 2 * BATCH_BYTES / normal);
+        }
+    }
+
+    #[test]
+    fn optional_window_is_reused_and_only_full_transfers_are_delivered() {
+        let mut registers = [0; 32];
+        let mut disk = memory_disk(&mut registers);
+        disk.batch = None;
+        let port = disk.port_regs;
+        let header = disk.cmd_list.cast::<u32>();
+        let mut window = None;
+        for transferred in [BATCH_BYTES, BATCH_BYTES, BATCH_BYTES - 2] {
+            let mut received = 0;
+            let result = disk.stream_batch(7, BATCH_BYTES, &mut || {
+                // SAFETY: simulate the total byte count reported for slot 0.
+                unsafe {
+                    header.add(1).write_volatile(transferred as u32);
+                    port.add(REG_PXIS_OFF / 4).write_volatile(1);
+                }
+            }, &mut |chunk| {
+                assert_eq!(chunk.len(), BATCH_BYTES);
+                received += 1;
+                true
+            });
+            let memory = disk.batch.as_ref().unwrap();
+            assert_eq!(memory.len() * core::mem::size_of::<u16>(), BATCH_BYTES);
+            assert_eq!(*window.get_or_insert(memory.as_ptr()), memory.as_ptr());
+            assert_eq!(result, transferred == BATCH_BYTES);
+            assert_eq!(received, usize::from(result));
+        }
+    }
+
+    #[test]
+    fn every_word_aligned_batch_keeps_the_full_window_for_one_command() {
+        assert_eq!(batch_window(1, BATCH_BYTES), None);
+        assert_eq!(batch_window(usize::MAX - 1, BATCH_BYTES), None);
+        for gap in (0..=BATCH_BYTES + 2).step_by(2) {
+            let base = PRD_BYTES - gap;
+            assert_eq!(batch_window(base, BATCH_BYTES), Some((0, BATCH_BYTES)));
+            for bytes in [BATCH_BYTES, BATCH_BYTES - SECTOR_BYTES] {
+                let first = first_prd_bytes(base, bytes);
+                assert!(first > 0 && first <= bytes && first.is_multiple_of(2));
+                assert_eq!(base / PRD_BYTES, (base + first - 1) / PRD_BYTES);
+                if first < bytes {
+                    assert_eq!(base + first, PRD_BYTES);
+                    assert!((bytes - first).is_multiple_of(2));
+                    assert_eq!((base + first) / PRD_BYTES, (base + bytes - 1) / PRD_BYTES);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_command_encodes_both_prds_and_clears_the_second_on_reuse() {
+        let mut registers = [0; 32];
+        let mut disk = memory_disk(&mut registers);
+        let port = disk.port_regs;
+        let table = disk.cmd_table.cast::<u32>();
+        let header = disk.cmd_list.cast::<u32>();
+        // Force a boundary at a known offset in a host allocation. The disk
+        // itself still reserves just BATCH_BYTES for an optional window.
+        let mut memory = vec![0u16; (PRD_BYTES + 2 * BATCH_BYTES) / 2];
+        let base = memory.as_mut_ptr().cast::<u8>();
+        let boundary = (base as usize + BATCH_BYTES).next_multiple_of(PRD_BYTES);
+        for gap in [2, BATCH_BYTES - 2, BATCH_BYTES, 256, 0] {
+            let entries: u32 = if gap == 0 || gap == BATCH_BYTES { 1 } else { 2 };
+            let first = if entries == 1 { BATCH_BYTES } else { gap };
+            let count = (BATCH_BYTES / SECTOR_BYTES) as u16;
+            // SAFETY: the aligned boundary has BATCH_BYTES of live storage
+            // on each side. The mock port never performs a real transfer.
+            unsafe {
+                let data = base.add(boundary - base as usize - gap);
+                let mut complete = || {
+                    assert_eq!(header.read_volatile(), 5 | (entries << 16));
+                    assert_eq!(table.add(3).read_volatile(), u32::from(count));
+                    let prd = table.add(0x80 / 4);
+                    assert_eq!(prd.read_volatile(), data as u32);
+                    assert_eq!(prd.add(1).read_volatile(), (data as u64 >> 32) as u32);
+                    assert_eq!(prd.add(3).read_volatile(), first as u32 - 1);
+                    if entries == 2 {
+                        assert_eq!(prd.add(4).read_volatile(), boundary as u32);
+                        assert_eq!(prd.add(5).read_volatile(), (boundary as u64 >> 32) as u32);
+                        assert_eq!(prd.add(6).read_volatile(), 0);
+                        assert_eq!(prd.add(7).read_volatile(), (BATCH_BYTES - first) as u32 - 1);
+                    } else {
+                        assert!((4..8).all(|i| prd.add(i).read_volatile() == 0));
+                    }
+                    header.add(1).write_volatile(BATCH_BYTES as u32);
+                    port.add(REG_PXIS_OFF / 4).write_volatile(1);
+                };
+                assert!(disk.execute_with_work(CMD_READ_DMA_EXT, 7, count, data, Some(&mut complete)));
             }
         }
     }
