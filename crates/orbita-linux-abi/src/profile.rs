@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 const BLOCK: usize = 256 << 10;
 const HEADER: usize = 48;
 const LIMIT: usize = 384 << 20;
-const PIN: &str = include_str!("../profiles/telegram.lock");
+const PIN: &str = include_str!("../profiles/telegram-desktop.lock");
 const FONTS: &[u8] = include_bytes!("../profiles/fonts.conf");
 
 /// Absolute path of the pinned desktop binary in the private tree.
@@ -205,6 +205,17 @@ mod tests {
         let mut fs = image.mount().unwrap();
         let indexed = now.elapsed();
         let exe = fs.file(COMMAND).unwrap();
+        for name in [
+            COMMAND,
+            "/Telegram/Updater",
+            "/Telegram/TelegramHelpers/TelegramWidgetHelper",
+            "/lib64/ld-linux-x86-64.so.2",
+        ] {
+            let code = fs.file(name).unwrap();
+            assert!(code.starts_with(b"ORBIMG\x03\x01"));
+            crate::image::Image::parse(&code).unwrap();
+            std::println!("ORBIMG version=3 path={name} bytes={}", code.len());
+        }
         let layout = crate::image::Image::parse(&exe).unwrap();
         let ld = fs.file(&layout.interpreter.unwrap()).unwrap();
         crate::image::Image::parse(&ld).unwrap();

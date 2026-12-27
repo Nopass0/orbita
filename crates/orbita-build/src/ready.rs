@@ -1,5 +1,6 @@
 //! Build just the optional offline desktop volume. Reject malformed input
 //! before reading its contents, and bound the preparation process output.
+mod desktop;
 use std::{
     fs::File,
     io::{self, Error, Read},
@@ -24,7 +25,7 @@ fn receive(reader: impl Read, expected: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-pub(super) fn prepare(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
+pub(super) fn prepare(root: &Path, path: &Path, direct: bool) -> io::Result<Vec<u8>> {
     let source = File::open(path)?;
     let meta = source.metadata()?;
     if !meta.is_file() || !(10..=super::PROFILE_LIMIT).contains(&meta.len()) {
@@ -51,7 +52,11 @@ pub(super) fn prepare(root: &Path, path: &Path) -> io::Result<Vec<u8>> {
     if !child.wait()?.success() {
         return Err(Error::other("prepared profile rejected"));
     }
-    bytes
+    let mut bytes = bytes?;
+    if direct {
+        desktop::convert(&mut bytes, &pin)?;
+    }
+    Ok(bytes)
 }
 
 #[cfg(test)]

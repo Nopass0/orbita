@@ -675,7 +675,7 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
         Some(Smoke::Profile(..)) => profile_image.as_str(),
         Some(Smoke::Telegram(path, direct)) => {
             // Explicitly selected, no autostart or unrelated desktop bundles.
-            let data = ready::prepare(&root, path).unwrap_or_else(|error| {
+            let data = ready::prepare(&root, path, direct).unwrap_or_else(|error| {
                 eprintln!("prepared desktop: {error}");
                 std::process::exit(1);
             });

@@ -1,5 +1,8 @@
-//! Checked ELF64 program headers. Load segments only. The interpreter
-//! handles dynamic linking, relocations, TLS and constructors itself.
+//! Desktop image mappings. The application owns its dynamic linking,
+//! relocations, TLS and constructors. Source imports are a build operation.
+mod desktop;
+#[cfg(not(target_os = "uefi"))]
+pub use desktop::import_member;
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
 use crate::memory::{Memory, PAGE, down, up};
@@ -60,6 +63,7 @@ pub struct Loaded {
     pub phnum: u64,
 }
 
+#[cfg(not(target_os = "uefi"))]
 fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'static str> {
     bytes
         .get(offset..)
@@ -71,6 +75,15 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'stati
 impl Image {
     /// Check the entry, segment bounds, alignment and interpreter name before allocating.
     pub fn parse(file: &[u8]) -> Result<Self, &'static str> {
+        #[cfg(not(target_os = "uefi"))]
+        if !file.starts_with(b"ORBIMG") {
+            return Self::source(file);
+        }
+        desktop::read(file)
+    }
+
+    #[cfg(not(target_os = "uefi"))]
+    fn source(file: &[u8]) -> Result<Self, &'static str> {
         let hdr = file.get(..64).ok_or("missing ELF header")?;
         if &hdr[..7] != b"\x7fELF\x02\x01\x01"
             || u16::from_le_bytes(field(hdr, 18)?) != 62
@@ -284,6 +297,10 @@ impl Image {
                 .ok_or("segment changed")?;
             vm.write(base + down(p.address) + skip, bytes)
                 .map_err(|_| "segment copy failed")?;
+        }
+        if file.starts_with(&desktop::MAGIC) && imported.first().copied().unwrap_or(0) == 0 {
+            vm.write(base + 32, &desktop::startup_table(self))
+                .map_err(|_| "desktop startup table unavailable")?;
         }
         for p in &self.segments {
             let prot = p.protection();

@@ -1,0 +1,301 @@
+//! Orbita desktop images for position-independent x86-64 code. The payload
+//! retains its original page offsets and Linux auxiliary-table data. Mapping
+//! is described by Orbita records outside the mapped bytes. The kernel never
+//! infers placement or permissions from the application's runtime data.
+use super::{Image, PAGE, Segment, down, up};
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
+
+pub(super) const MAGIC: [u8; 8] = *b"ORBIMG\x03\x01";
+const HEADER: usize = 64;
+const REGION: usize = 20;
+const LIMIT: u64 = 0x8000_0000;
+const BAD: &str = "invalid Orbita desktop image";
+const REGION_ERROR: &str = "invalid Orbita desktop region";
+
+fn word(row: &[u8], at: usize) -> u64 {
+    u32::from_le_bytes(row[at..at + 4].try_into().unwrap()).into()
+}
+
+fn loader(bytes: &[u8]) -> Result<Option<String>, &'static str> {
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    let path = core::str::from_utf8(bytes).map_err(|_| BAD)?;
+    if bytes.len() > 4095
+        || !path.starts_with('/')
+        || path.contains('\0')
+        || path[1..].split('/').any(|s| matches!(s, "" | "." | ".."))
+    {
+        return Err("invalid desktop loader name");
+    }
+    Ok(Some(path.into()))
+}
+
+// At runtime glibc discovers its own program table from the mapping
+// base (the main program receives AT_PHDR instead). Replace only the
+// on-disk directory pointer and reserved bytes with its offset and sizes.
+// No source header, section table or ELF identity is mapped.
+pub(super) fn startup_table(image: &Image) -> [u8; 32] {
+    let mut bytes = [0; 32];
+    bytes[..8].copy_from_slice(&image.phdr.to_le_bytes());
+    bytes[20..22].copy_from_slice(&(HEADER as u16).to_le_bytes());
+    bytes[22..24].copy_from_slice(&56u16.to_le_bytes());
+    bytes[24..26].copy_from_slice(&image.phnum.to_le_bytes());
+    bytes
+}
+
+pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
+    let h = file.get(..HEADER).ok_or(BAD)?;
+    if h[..8] != MAGIC || h[40..].iter().any(|b| *b != 0) || word(h, 36) != file.len() as u64 {
+        return Err(BAD);
+    }
+    let entry = word(h, 8);
+    let alignment = word(h, 12);
+    let phdr = word(h, 16);
+    let phnum = word(h, 20);
+    let count = word(h, 24) as usize;
+    let path = word(h, 28) as usize;
+    let plan = word(h, 32) as usize;
+    if !(1..=512).contains(&count)
+        || !(1..=512).contains(&phnum)
+        || !(PAGE..=2 << 20).contains(&alignment)
+        || !alignment.is_power_of_two()
+        || phdr < HEADER as u64
+        || entry < HEADER as u64
+        || path > 4095
+        || plan < HEADER
+        || !plan.is_multiple_of(8)
+        || file.len() as u64 > LIMIT
+    {
+        return Err(BAD);
+    }
+    let start = plan.checked_add(count * REGION).ok_or(BAD)?;
+    let table = file.get(plan..start).ok_or(BAD)?;
+    let interpreter = loader(file.get(start..start + path).ok_or(BAD)?)?;
+    let mut segments: Vec<Segment> = Vec::with_capacity(count);
+    let (mut last, mut file_end) = (0, 0);
+    let (mut code, mut startup) = (false, false);
+    for row in table.chunks_exact(REGION) {
+        let address = word(row, 0);
+        let offset = word(row, 4);
+        let data = word(row, 8);
+        let memory = word(row, 12);
+        let prot = word(row, 16) as u32;
+        // Inputs are u32, sums below are u64. Reject page overlap too,
+        // otherwise the last loader operation could change an older range.
+        if address + memory > LIMIT
+            || offset + data > plan as u64
+            || memory == 0
+            || data > memory
+            || address % PAGE != offset % PAGE
+            || !matches!(prot, 1 | 3 | 5)
+            || down(address) < last
+            || segments.is_empty() && (address != 0 || offset != 0 || data < HEADER as u64)
+        {
+            return Err(REGION_ERROR);
+        }
+        code |= prot == 5 && address <= entry && entry < address + data;
+        startup |= address <= phdr && phdr + 56 * phnum <= address + data;
+        file_end = file_end.max(offset + data);
+        last = up(address + memory).ok_or(REGION_ERROR)?;
+        segments.push(Segment {
+            address,
+            offset: offset as usize,
+            file: data as usize,
+            memory,
+            flags: (prot & 2) | ((prot & 1) << 2) | ((prot & 4) >> 2),
+        });
+    }
+    if !code || !startup || file_end.next_multiple_of(8) != plan as u64 {
+        return Err(BAD);
+    }
+    Ok(Image {
+        fixed: None,
+        segments,
+        interpreter,
+        entry,
+        phdr,
+        phnum: phnum as u16,
+        alignment,
+        end: last,
+    })
+}
+
+#[cfg(not(target_os = "uefi"))]
+fn push(out: &mut Vec<u8>, value: u64) -> Result<(), &'static str> {
+    out.extend_from_slice(&u32::try_from(value).map_err(|_| BAD)?.to_le_bytes());
+    Ok(())
+}
+
+/// Import a pinned PIE in place into an existing tar member. Unmapped
+/// section and symbol data become space for the mapping plan. Keeping the
+/// extent avoids a second copy of the complete desktop volume. On error
+/// discard the destination. Source packages are never modified.
+#[cfg(not(target_os = "uefi"))]
+pub fn import_member(file: &mut [u8]) -> Result<(), &'static str> {
+    let mut image = Image::source(file)?;
+    if image.fixed.is_some() || file.len() as u64 > LIMIT {
+        return Err("expected a desktop PIE");
+    }
+    image.segments.sort_unstable_by_key(|s| s.address);
+    let end = image
+        .segments
+        .iter()
+        .map(|s| s.offset + s.file)
+        .max()
+        .ok_or(BAD)?;
+    let plan = end.next_multiple_of(8);
+    let path = image.interpreter.as_deref().unwrap_or("").as_bytes();
+    let mut table = Vec::with_capacity(image.segments.len() * REGION + path.len());
+    for r in &image.segments {
+        if r.flags > 7 {
+            return Err(REGION_ERROR);
+        }
+        for word in [
+            r.address,
+            r.offset as u64,
+            r.file as u64,
+            r.memory,
+            r.protection() as u64,
+        ] {
+            push(&mut table, word)?;
+        }
+    }
+    table.extend_from_slice(path);
+    if end < HEADER || plan + table.len() > file.len() {
+        return Err("desktop member has no room for its mapping plan");
+    }
+    let mut header = Vec::from(MAGIC);
+    for word in [
+        image.entry,
+        image.alignment,
+        image.phdr,
+        u64::from(image.phnum),
+        image.segments.len() as u64,
+        path.len() as u64,
+        plan as u64,
+        file.len() as u64,
+    ] {
+        push(&mut header, word)?;
+    }
+    header.resize(HEADER, 0);
+    file[..HEADER].copy_from_slice(&header);
+    file[end..].fill(0);
+    file[plan..plan + table.len()].copy_from_slice(&table);
+    let converted = read(file)?;
+    if (image.entry, image.end, &image.interpreter)
+        != (converted.entry, converted.end, &converted.interpreter)
+    {
+        return Err(BAD);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::memory::Memory;
+
+    fn sample() -> Vec<u8> {
+        let mut bytes = super::super::tests::sample();
+        bytes.resize(640, 0x33);
+        bytes
+    }
+
+    fn set(file: &mut [u8], at: usize, n: u32) {
+        file[at..at + 4].copy_from_slice(&n.to_le_bytes());
+    }
+
+    #[test]
+    fn in_place_conversion_removes_source_header_and_unmapped_section_bytes() {
+        let mut bytes = sample();
+        let startup = bytes[64..512].to_vec();
+        import_member(&mut bytes).unwrap();
+        assert_eq!(&bytes[..8], &MAGIC);
+        assert!(bytes[532..].iter().all(|b| *b == 0));
+        assert_eq!(bytes[64..512], startup);
+        assert!(Image::source(&bytes).is_err());
+        let img = Image::parse(&bytes).unwrap();
+        let mut memory = Memory::default();
+        let loaded = img.load(&bytes, &mut memory).unwrap();
+        assert_eq!(loaded.phdr, loaded.base + 64);
+        assert_eq!(memory.read(loaded.entry, 1).unwrap(), [0xcc]);
+        assert_eq!(memory.word(loaded.base + 8184), Ok(0));
+        assert!(memory.write(loaded.entry, &[1]).is_err());
+        assert_eq!(memory.read(loaded.base, 8).unwrap(), MAGIC);
+        assert_eq!(memory.word(loaded.base + 32), Ok(loaded.phdr - loaded.base));
+        assert_eq!(
+            memory.read(loaded.base + 52, 6).unwrap(),
+            [64, 0, 56, 0, 1, 0]
+        );
+        // The serialized plan remains unchanged for subsequent launches.
+        assert_eq!(word(&bytes, 32), 512);
+    }
+
+    #[test]
+    fn descriptor_lengths_addresses_permissions_and_entry_are_validated_afresh() {
+        let mut file = sample();
+        import_member(&mut file).unwrap();
+        for n in 0..file.len() {
+            assert!(read(&file[..n]).is_err());
+        }
+        for (at, val) in [
+            (0, 0),
+            (8, 63),
+            (8, 512),
+            (12, 513),
+            (16, 500),
+            (20, 513),
+            (24, 0),
+            (28, 1),
+            (32, 520),
+            (36, 0),
+            (40, 1),
+            (512, 4096),
+            (516, 1),
+            (520, 513),
+            (524, 0),
+            (524, u32::MAX),
+            (528, 7),
+            (528, 1),
+        ] {
+            let mut bad = file.clone();
+            set(&mut bad, at, val);
+            assert!(read(&bad).is_err(), "offset={at} value={val}");
+        }
+        assert!(import_member(&mut sample()[..512]).is_err());
+    }
+
+    #[test]
+    fn loader_path_is_independent_of_application_bytes_and_cannot_escape() {
+        let mut file = sample();
+        set(&mut file, 24, 256);
+        file[56] = 2;
+        file[120..176].fill(0);
+        set(&mut file, 120, 3);
+        set(&mut file, 128, 200);
+        set(&mut file, 152, 8);
+        file[200..208].copy_from_slice(b"/lib/ld\0");
+        import_member(&mut file).unwrap();
+        file[200..208].fill(0);
+        assert_eq!(read(&file).unwrap().interpreter.as_deref(), Some("/lib/ld"));
+        for bad in [b"../evil", b"/../bin", b"/lib/\0x", b"/lib/./", b"/lib//x"] {
+            file[532..539].copy_from_slice(bad);
+            assert!(read(&file).is_err());
+        }
+    }
+
+    #[test]
+    fn two_regions_may_not_share_a_page_even_when_their_bytes_are_disjoint() {
+        let mut file = sample();
+        import_member(&mut file).unwrap();
+        set(&mut file, 24, 2);
+        set(&mut file, 520, 256);
+        set(&mut file, 524, 256);
+        for (i, n) in [256, 256, 256, 256, 3].into_iter().enumerate() {
+            set(&mut file, 532 + 4 * i, n);
+        }
+        assert_eq!(read(&file).unwrap_err(), REGION_ERROR);
+    }
+}

@@ -2259,7 +2259,9 @@ version = "0.1.0"
 dependencies = [
  "orbita-compat",
  "orbita-fs",
+ "orbita-linux-abi",
  "orbita-sdk",
+ "sha2",
 ]
 
 [[package]]
