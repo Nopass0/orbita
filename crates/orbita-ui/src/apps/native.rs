@@ -389,6 +389,16 @@ impl NativeView {
     /// Deliver one complete input operation to this window's mailbox.
     pub fn take_client_event(&mut self) -> Option<WindowEvent> { self.events.pop_front() }
 
+    /// Hand off a pending action. Only opted-in canvases can supply a
+    /// consecutive run of already translated keyboard text.
+    pub fn poll_events(&mut self, mailbox: &mut crate::view_updates::Mailbox, input: Option<f64>) {
+        if self.interactive_frame() {
+            mailbox.poll_canvas(input, &mut self.events);
+        } else {
+            mailbox.poll_client(input, || self.take_client_event());
+        }
+    }
+
     /// Coalesce hover and size changes. A captured path carries actual stroke
     /// geometry, so keep its intermediate points until the bounded queue fills.
     /// Always leave room for the corresponding button release.

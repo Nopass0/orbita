@@ -185,6 +185,43 @@ fn canvas_keys_require_owner_opt_in_and_unclaimed_focus() {
 }
 
 #[test]
+fn slow_frame_keeps_layout_text_before_after_enter_and_before_save() {
+    use crate::input::{layout_shortcut::{KeyboardLayout, LayoutShortcut},
+                       session_layouts::SessionLayouts, set1::KeyDecoder};
+    use orbita_abi::window::{CanvasInput, CanvasKey};
+    let (mut d, id) = window();
+    let mut keys = KeyDecoder::new();
+    let mut input = crate::FrameInput::default();
+    let mut external = SessionLayouts::default();
+    let mut layout = KeyboardLayout::Russian;
+    // Shift+F, Enter, space, D, Ctrl+S. The last modifier is still held.
+    for sc in [0x2a, 0x21, 0xa1, 0xaa, 0x1c, 0x9c, 0x39, 0xb9, 0x20, 0xa0, 0x1d, 0x1f] {
+        keys.feed(sc, &mut input.keys, &mut input.text, &mut layout, &mut external,
+                  LayoutShortcut::default());
+    }
+    input.mods = keys.mods.logical();
+    assert!(input.mods.ctrl);
+    assert_eq!(input.text, "А в");
+    d.ui = Ui::new();
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    assert!(d.window_command(id, 142, Command::EnableKeyboard));
+    d.ui.begin(&input);
+    d.windows[0].configure_client(&mut d.ui, Rect::new(0., 0., 320., 200.), true, false);
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    for expected in [
+        CanvasInput::Text('А'),
+        CanvasInput::Key { key: CanvasKey::Enter, ctrl: false, shift: false },
+        CanvasInput::Text(' '),
+        CanvasInput::Text('в'),
+        CanvasInput::Key { key: CanvasKey::Letter('s'), ctrl: true, shift: false },
+    ] {
+        assert_eq!(v.take_action().and_then(CanvasInput::decode), Some(expected));
+    }
+    assert!(v.take_action().is_none());
+    d.ui.end();
+}
+
+#[test]
 fn paste_uses_the_focused_keypress_snapshot_even_when_the_job_is_delayed() {
     use crate::{Key, KeyEvent, Modifiers, view_updates::{Mailbox, PasteError}};
     let (mut d, id) = window();
@@ -218,8 +255,8 @@ fn paste_uses_the_focused_keypress_snapshot_even_when_the_job_is_delayed() {
     assert!(v.take_action().is_none());
     d.ui.end();
 }
-#[test]
 
+#[test]
 fn first_buffer_must_not_undo_the_clients_minimum_before_configure() {
     let (mut d, id) = window();
     d.settings.look.animations = false;
@@ -271,4 +308,99 @@ fn first_fit_scales_client_width_limits_and_preserves_a_small_screen() {
     w.rect = Rect::new(0., 0., 310., 180.);
     w.fit_media_once(30., 1., w.rect);
     assert_eq!(w.rect, Rect::new(0., 0., 310., 180.));
+}
+
+#[test]
+fn desktop_shortcuts_never_replay_text_or_paste_across_window_owners() {
+    use crate::input::{
+        layout_shortcut::{KeyboardLayout, LayoutShortcut},
+        set1::KeyDecoder,
+    };
+    use crate::view_updates::Mailbox;
+    use orbita_abi::window::{CanvasInput, CanvasKey};
+
+    const TYPE_F: &[u8] = &[0x1e, 0x9e]; // ф
+    const TYPE_YA: &[u8] = &[0x2c, 0xac]; // я
+    const PASTE: &[u8] = &[0x1d, 0x2f, 0xaf, 0x9d];
+    const SWITCH: &[u8] = &[0x38, 0x0f, 0x8f, 0xb8];
+    const CTRL_W: &[u8] = &[0x1d, 0x11, 0x91, 0x9d];
+    const ALT_F4: &[u8] = &[0x38, 0x3e, 0xbe, 0xb8];
+    const SUPER: &[u8] = &[0xe0, 0x5b, 0xe0, 0xdb];
+
+    fn frame(d: &mut Desktop, groups: &[&[u8]]) {
+        let mut input = crate::FrameInput {
+            width: 1280, height: 800, scale: 1., time: d.ui.now + 1., ..Default::default()
+        };
+        let mut decoder = KeyDecoder::new();
+        for &sc in groups.iter().copied().flatten() {
+            decoder.feed(
+                sc, &mut input.keys, &mut input.text, &mut d.settings.keyboard_layout,
+                &mut d.session_keyboard_layout, LayoutShortcut::default(),
+            );
+        }
+        input.mods = decoder.mods.logical();
+        d.frame(&input);
+    }
+
+    fn keyboard(d: &mut Desktop) -> Vec<(u32, CanvasInput, Option<alloc::string::String>)> {
+        let mut received = Vec::new();
+        for w in &mut d.windows {
+            let App::Native(v) = &mut w.app else { panic!() };
+            let mut mailbox = Mailbox::default();
+            while let Some(event) = v.take_client_event() {
+                mailbox.poll_client(None, || Some(event));
+                let input = CanvasInput::decode(mailbox.take(1).unwrap()).unwrap();
+                if !matches!(input, CanvasInput::Frame(_)) {
+                    received.push((w.owner.unwrap(), input, mailbox.take_paste(64).ok()));
+                }
+            }
+        }
+        received
+    }
+
+    for shortcut in [SWITCH, CTRL_W, ALT_F4] {
+        let (mut d, b) = window();
+        d.settings.look.animations = false;
+        d.settings.keyboard_layout = KeyboardLayout::Russian;
+        let a = d.open_native_view("elf", true);
+        let w = d.windows.last_mut().unwrap();
+        w.owner = Some(143);
+        w.app = window().0.windows.pop().unwrap().app;
+        for (id, owner) in [(a, 143), (b, 142)] {
+            assert!(d.window_command(id, owner, Command::EnableInput));
+            assert!(d.window_command(id, owner, Command::EnableKeyboard));
+        }
+        d.ui.clipboard.set_text("Секрет").unwrap();
+        if shortcut == SWITCH {
+            // Returning to A must not give it the input typed while B had focus.
+            frame(&mut d, &[SWITCH, TYPE_F, PASTE, SWITCH]);
+            assert_eq!(d.focused, Some(a));
+            assert_eq!(keyboard(&mut d), vec![]);
+        }
+        frame(&mut d, &[TYPE_F, PASTE, shortcut, TYPE_YA]);
+        assert_eq!(d.focused, Some(b));
+        assert_eq!(keyboard(&mut d), vec![]);
+
+        // An ordinary frame still delivers the layout text and paste in order.
+        frame(&mut d, &[TYPE_F, PASTE, TYPE_YA]);
+        let paste = CanvasInput::Key { key: CanvasKey::Letter('v'), ctrl: true, shift: false };
+        assert_eq!(keyboard(&mut d), vec![
+            (142, CanvasInput::Text('ф'), None),
+            (142, paste, Some("Секрет".into())),
+            (142, CanvasInput::Text('я'), None),
+        ]);
+        if shortcut == SWITCH {
+            frame(&mut d, &[SUPER, TYPE_F]);
+            assert!(d.launcher.open);
+            assert_eq!(d.launcher.search.text, "ф");
+            assert_eq!(keyboard(&mut d), vec![]);
+        } else {
+            // Alt+Tab with only one window left never changes the recipient.
+            frame(&mut d, &[TYPE_F, SWITCH, TYPE_YA]);
+            assert_eq!(keyboard(&mut d), vec![
+                (142, CanvasInput::Text('ф'), None),
+                (142, CanvasInput::Text('я'), None),
+            ]);
+        }
+    }
 }

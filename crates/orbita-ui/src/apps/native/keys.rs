@@ -17,15 +17,32 @@ impl NativeView {
                 self.events.push_back(encoded);
             }
         };
-        // Input method text has already passed through the active layout.
-        // On this platform it arrives separately from physical special keys.
-        if !(input.mods.alt || input.mods.logo || input.mods.ctrl) {
-            for c in input.text.chars().take(31) {
+        // A slow frame can contain e.g. "a", Enter, "b" and Ctrl+S.
+        // Set 1 emits a translated scalar per printable key-down, while
+        // input methods can supply independent chunks. Never reconstruct
+        // characters from shortcut keys or apply end-of-frame modifiers
+        // to an earlier physical key-down.
+        let printable = |event: &crate::KeyEvent| {
+            event.down
+                && !(event.mods.alt || event.mods.logo || event.mods.ctrl)
+                && matches!(event.key, Key::Char(_) | Key::Space)
+        };
+        let mut text = input.text.chars();
+        let paired = !input.text.is_empty()
+            && input.keys.iter().filter(|k| printable(k)).count() == text.clone().count();
+        if !paired && !(input.mods.alt || input.mods.logo || input.mods.ctrl) {
+            for c in text.by_ref().take(31) {
                 push(CanvasInput::Text(c));
             }
         }
         for event in &input.keys {
             if !event.down || event.mods.alt || event.mods.logo {
+                continue;
+            }
+            if paired && printable(event) {
+                if let Some(c) = text.next() {
+                    push(CanvasInput::Text(c));
+                }
                 continue;
             }
             let key = match event.key {

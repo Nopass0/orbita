@@ -1,5 +1,6 @@
 //! Validated updates and wakeups exchanged with a single SDK window.
 mod clipboard;
+mod typing;
 pub use clipboard::{PasteError, WindowEvent};
 use clipboard::Access;
 use alloc::{string::String, sync::Arc, vec::Vec};
@@ -127,6 +128,7 @@ impl Labels {
 #[derive(Default)]
 pub struct Mailbox {
     event: Option<u64>,
+    typed: alloc::collections::VecDeque<char>,
     deadline: Option<u64>,
     queued_input: Option<f64>,
     delivered_input: Option<f64>,
@@ -166,6 +168,7 @@ impl Mailbox {
     pub fn poll_timed(&mut self, open: bool, input: Option<f64>, action: impl FnOnce() -> Option<u64>) {
         if !open {
             self.event = Some(u64::MAX);
+            self.typed.clear();
             self.queued_input = None;
             self.delivered_input = None;
             self.queued_access = Access::None;
@@ -178,7 +181,7 @@ impl Mailbox {
     /// Enqueue one focused client action without overwriting an older event.
     /// A snapshot stays paired with its key through the parked wait.
     pub fn poll_client(&mut self, input: Option<f64>, action: impl FnOnce() -> Option<WindowEvent>) {
-        if self.event.is_none() && let Some(next) = action() {
+        if self.event.is_none() && self.typed.is_empty() && let Some(next) = action() {
             self.event = Some(next.word);
             self.queued_input = input;
             self.queued_access = next.access;
@@ -192,7 +195,8 @@ impl Mailbox {
 
     /// Whether a parked request has a result.
     pub fn ready(&self, now: u64) -> bool {
-        self.event.is_some() || self.deadline.is_some_and(|deadline| now >= deadline)
+        self.event.is_some() || !self.typed.is_empty()
+            || self.deadline.is_some_and(|deadline| now >= deadline)
     }
 
     /// Return a syscall result, consuming an action or expired timeout.
@@ -203,6 +207,9 @@ impl Mailbox {
         self.deadline = None;
         if self.closed() {
             return self.event;
+        }
+        if self.event.is_none() && let Some(word) = self.take_text() {
+            return Some(word);
         }
         self.delivered_access = core::mem::take(&mut self.queued_access);
         self.delivered_input = self.queued_input.take();

@@ -1047,7 +1047,7 @@ pub(crate) fn sync_windows(
             view.text(key, label);
             updated = true;
         }
-        b.inbox.poll_client(input, || view.take_client_event());
+        view.poll_events(&mut b.inbox, input);
         if let Some(text) = b.copy.take() {
             let _ = desktop.ui.clipboard.set_text(&text);
             #[cfg(feature = "desktop-calculator-smoke")]

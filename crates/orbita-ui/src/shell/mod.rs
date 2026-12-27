@@ -56,6 +56,7 @@ mod app_share;
 pub mod timezone;
 mod dock;
 mod client_window;
+mod quiet_wait;
 pub(crate) mod skin;
 pub(crate) mod skin_views;
 pub use skin_views::APP_RESOURCES;
@@ -81,7 +82,6 @@ pub mod sound;
 pub mod native_notices;
 #[cfg(feature = "system")]
 pub mod resources;
-mod quiet_wait;
 mod design;
 mod icon_style;
 pub use icon_style::IconStyle;
@@ -1703,10 +1703,12 @@ impl Desktop {
         // A focus change must not replay the same shortcut on the newly
         // focused app (e.g. Ctrl+W used to close two windows at once).
         let mut keys = core::mem::take(&mut self.ui.input.keys);
+        let mut focus_changed = false;
         keys.retain(|k| {
             if !k.down {
                 return true;
             }
+            let before = self.focused;
             let tabbed_app = self.windows.iter().any(|w| {
                 Some(w.id) == self.focused && (matches!(w.app, App::Editor(_) | App::Terminal(_))
                     || matches!(&w.app, App::Browser(b) if b.multiple_tabs()))
@@ -1779,8 +1781,16 @@ impl Desktop {
                 }
                 _ => return true,
             }
+            focus_changed |= self.focused != before;
             false
         });
+        if focus_changed {
+            // Text has no timestamps tying it to individual key presses.
+            // Never replay a mixed batch (including paste) on the final
+            // window, even if a second shortcut switched back to it.
+            keys.clear();
+            self.ui.input.text.clear();
+        }
         self.ui.input.keys = keys;
     }
 
