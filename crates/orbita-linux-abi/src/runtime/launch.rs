@@ -1,0 +1,276 @@
+//! Test-kit only. Time disjoint operations while the desktop owns this
+//! process. The timer already provides the interrupted user PC. Classify
+//! it immediately, retaining only counts in the report.
+use super::{BTreeMap, Descriptor, metrics::Counters};
+use crate::memory::up;
+use alloc::{boxed::Box, vec::Vec};
+use core::ops::Range;
+
+/// Elapsed microseconds and timer sample counts from mapping to the first
+/// accepted window. The desktop's own work between turns is excluded.
+#[derive(Default)]
+pub struct LaunchProfile {
+    /// Full entry service, including register checks, traps and local replies.
+    pub enter: u64,
+    /// Linux syscall handlers, including retries of deferred operations.
+    pub dispatch: u64,
+    /// Wayland service and the notification pump, outside syscall handlers.
+    pub service: u64,
+    /// Scheduler work following a timer stop, including wait scans.
+    pub rotate_timer: u64,
+    /// Scheduler work following a syscall or process exit, including wait scans.
+    pub rotate_syscall: u64,
+    /// Rechecking a parked queue at the start of a turn. Excludes idle time.
+    pub parked: u64,
+    /// Up to eight (syscall number, summed dispatch microseconds) pairs.
+    /// Numbers outside 0..=511 are excluded. Zero durations are unused slots.
+    pub top: [(u16, u64); 8],
+    /// Timer samples in the main program, including statically linked code.
+    pub client: u64,
+    /// Samples in the image interpreter.
+    pub linker: u64,
+    /// Samples in dynamically mapped libc.
+    pub libc: u64,
+    /// Samples in dynamically mapped Qt libraries.
+    pub qt: u64,
+    /// Samples in dynamically mapped font and text layout libraries.
+    pub text: u64,
+    /// Samples in dynamically mapped Wayland and keyboard libraries.
+    pub wayland: u64,
+    /// Remaining samples, including child processes and unclassified code.
+    pub other: u64,
+}
+
+pub(super) enum Part {
+    Enter,
+    Dispatch(u64),
+    Service,
+    RotateTimer,
+    RotateSyscall,
+    Parked,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Client,
+    Linker,
+    Libc,
+    Qt,
+    Text,
+    Wayland,
+    Other,
+}
+
+impl Kind {
+    // A diagnostic hint only. Never use a basename to grant access, check
+    // identity or execute code. Do not copy the path into the profile.
+    fn library(path: &str) -> Self {
+        let name = path.rsplit('/').next().unwrap_or_default();
+        if name.starts_with("libc.so.") {
+            Self::Libc
+        } else if name.starts_with("libQt") {
+            Self::Qt
+        } else if [
+            "libfontconfig",
+            "libfreetype",
+            "libharfbuzz",
+            "libpango",
+            "libfribidi",
+        ]
+        .iter()
+        .any(|&prefix| name.starts_with(prefix))
+        {
+            Self::Text
+        } else if name.starts_with("libwayland-") || name.starts_with("libxkbcommon") {
+            Self::Wayland
+        } else {
+            Self::Other
+        }
+    }
+}
+
+// Sorted, disjoint ranges for the original process only. The loader and
+// program are known before profiling starts. Changes to a mapping can
+// invalidate a hint but never affect the process's actual memory metadata.
+const MAX_SPANS: usize = 512;
+
+struct Code {
+    spans: Vec<(Range<u64>, Kind)>,
+    recent: usize,
+}
+
+#[cfg(test)]
+mod tests;
+
+impl Code {
+    fn sample(&mut self, pc: u64) -> Kind {
+        if let Some((span, kind)) = self.spans.get(self.recent)
+            && span.contains(&pc)
+        {
+            return *kind;
+        }
+        self.recent = self.spans.partition_point(|(span, _)| span.end <= pc);
+        self.spans
+            .get(self.recent)
+            .filter(|(span, _)| span.start <= pc)
+            .map_or(Kind::Other, |(_, kind)| *kind)
+    }
+
+    fn insert(&mut self, span: Range<u64>, kind: Kind) {
+        if !span.is_empty() && kind != Kind::Other && self.spans.len() < MAX_SPANS {
+            let i = self
+                .spans
+                .partition_point(|(old, _)| old.start < span.start);
+            self.spans.insert(i, (span, kind));
+        }
+    }
+
+    fn replace(&mut self, at: u64, len: u64, kind: Kind) {
+        let Some(end) = up(len).and_then(|n| at.checked_add(n)) else {
+            return;
+        };
+        if at >= end {
+            return;
+        }
+        let first = self.spans.partition_point(|(s, _)| s.end <= at);
+        let last = self.spans.partition_point(|(s, _)| s.start < end);
+        if first < last {
+            let (left, a) = self.spans[first].clone();
+            let (right, b) = self.spans[last - 1].clone();
+            self.spans.drain(first..last);
+            self.insert(left.start..at, a);
+            self.insert(end..right.end, b);
+        }
+        // Overflow drops a hint. Future samples there count as "other".
+        self.insert(at..end, kind);
+    }
+}
+
+struct Active {
+    now: fn() -> u64,
+    totals: Box<[u64; 512]>,
+    code: Code,
+    report: LaunchProfile,
+}
+
+#[derive(Default)]
+pub(super) struct Monitor {
+    primary: Range<u64>,
+    interpreter: Range<u64>,
+    active: Option<Box<Active>>,
+}
+
+impl Monitor {
+    pub(super) fn loaded(&mut self, primary: Range<u64>, interpreter: Range<u64>) {
+        self.primary = primary;
+        self.interpreter = interpreter;
+        if let Some(p) = &mut self.active {
+            // Successful exec replaces the whole active address space.
+            p.code.spans.clear();
+            p.code.insert(self.primary.clone(), Kind::Client);
+            p.code.insert(self.interpreter.clone(), Kind::Linker);
+        }
+    }
+
+    pub(super) fn begin(&mut self, now: fn() -> u64) {
+        if self.active.is_some() {
+            return;
+        }
+        let mut code = Code {
+            spans: Vec::with_capacity(MAX_SPANS),
+            recent: 0,
+        };
+        code.insert(self.primary.clone(), Kind::Client);
+        code.insert(self.interpreter.clone(), Kind::Linker);
+        self.active = Some(Box::new(Active {
+            now,
+            totals: Box::new([0; 512]),
+            code,
+            report: LaunchProfile::default(),
+        }));
+    }
+
+    pub(super) fn finish(&mut self) -> Option<LaunchProfile> {
+        let mut p = self.active.take()?;
+        p.report.top = Counters::ranking(&p.totals);
+        Some(p.report)
+    }
+
+    #[inline]
+    pub(super) fn start(&self) -> Option<u64> {
+        self.active.as_ref().map(|p| (p.now)())
+    }
+
+    #[inline]
+    pub(super) fn record(&mut self, started: u64, part: Part) {
+        let Some(p) = &mut self.active else { return };
+        let elapsed = (p.now)().saturating_sub(started);
+        let total = match part {
+            Part::Enter => &mut p.report.enter,
+            Part::Dispatch(n) => {
+                if n <= 511 {
+                    let slot = &mut p.totals[n as usize];
+                    *slot = slot.saturating_add(elapsed);
+                }
+                &mut p.report.dispatch
+            }
+            Part::Service => &mut p.report.service,
+            Part::RotateTimer => &mut p.report.rotate_timer,
+            Part::RotateSyscall => &mut p.report.rotate_syscall,
+            Part::Parked => &mut p.report.parked,
+        };
+        *total = total.saturating_add(elapsed);
+    }
+
+    pub(super) fn timer(&mut self, pid: u64, pc: u64) {
+        let Some(p) = &mut self.active else { return };
+        let kind = if pid == 1 {
+            p.code.sample(pc)
+        } else {
+            Kind::Other
+        };
+        let total = match kind {
+            Kind::Client => &mut p.report.client,
+            Kind::Linker => &mut p.report.linker,
+            Kind::Libc => &mut p.report.libc,
+            Kind::Qt => &mut p.report.qt,
+            Kind::Text => &mut p.report.text,
+            Kind::Wayland => &mut p.report.wayland,
+            Kind::Other => &mut p.report.other,
+        };
+        *total += 1;
+    }
+
+    pub(super) fn mapping(
+        &mut self,
+        pid: u64,
+        n: u64,
+        [at, len, prot, flags, fd, _]: [u64; 6],
+        value: u64,
+        fds: &BTreeMap<i32, Descriptor>,
+    ) {
+        let Some(p) = &mut self.active else { return };
+        if pid != 1 {
+            return;
+        }
+        match n {
+            9 => {
+                let kind = if flags & 32 == 0 && prot & 2 == 0 {
+                    fds.get(&(fd as i32))
+                        .map_or(Kind::Other, |d| Kind::library(&d.path))
+                } else {
+                    Kind::Other
+                };
+                p.code.replace(value, len, kind);
+            }
+            // A write grant invalidates provenance even if RX is restored.
+            10 if prot & 2 != 0 => p.code.replace(at, len, Kind::Other),
+            11 => p.code.replace(at, len, Kind::Other),
+            25 => {
+                p.code.replace(at, len, Kind::Other);
+                p.code.replace(value, prot, Kind::Other); // mremap's new size
+            }
+            _ => {}
+        }
+    }
+}

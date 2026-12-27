@@ -287,7 +287,7 @@ impl<'a> Desktop<'a> {
             result.exit = self.done;
             return Ok(result);
         }
-        self.machine.service_display();
+        launch_time!(self.machine, Service, self.machine.service_display());
         self.machine.slice_deadline =
             Some(Instant::now() + Duration::from_millis(u64::from(millis.min(16))));
         self.done = self.machine.resume(&mut self.regs)?;
@@ -343,6 +343,21 @@ impl<'a> Desktop<'a> {
         if let Some(m) = &mut self.machine.metrics {
             m.count_scheduled();
         }
+    }
+
+    /// Begin timing a newly mapped application with a calibrated microsecond
+    /// clock. This also enables the independent scheduler stop histogram.
+    #[cfg(feature = "launch-profile")]
+    pub fn profile_launch(&mut self, now_us: fn() -> u64) {
+        self.count_scheduled_calls();
+        self.machine.launch.begin(now_us);
+    }
+
+    /// Stop measuring at the first accepted surface. Subsequent application
+    /// turns keep counting calls but neither read the clock nor sample PCs.
+    #[cfg(feature = "launch-profile")]
+    pub fn finish_launch_profile(&mut self) -> Option<crate::runtime::LaunchProfile> {
+        self.machine.launch.finish()
     }
 
     /// The eight most frequent numbered stops. Ties use ascending syscall
@@ -462,6 +477,26 @@ mod tests {
         drop(desktop);
         let next = Machine::new(&mut root, false);
         assert!(!next.scheduler_parked && !next.waiting_for_events);
+    }
+
+    #[cfg(feature = "launch-profile")]
+    #[test]
+    fn launch_profile_stops_reading_the_clock_but_keeps_counting_calls() {
+        use core::sync::atomic::{AtomicU64, Ordering};
+        static CLOCK: AtomicU64 = AtomicU64::new(0);
+        let mut d = Desktop::open(Store::new(), &["/bin/true".into()], false).unwrap();
+        assert!(d.finish_launch_profile().is_none());
+        d.profile_launch(|| CLOCK.fetch_add(7, Ordering::Relaxed));
+        d.machine.metrics.as_mut().unwrap().trap(202);
+        launch_time!(d.machine, Service, d.machine.service_display());
+        let first = d.finish_launch_profile().unwrap();
+        assert_eq!((first.service, first.dispatch, first.enter), (7, 0, 0));
+        assert_eq!(d.scheduled_calls()[0], (202, 1));
+        d.machine.metrics.as_mut().unwrap().trap(202);
+        launch_time!(d.machine, Service, d.machine.service_display());
+        assert_eq!(CLOCK.load(Ordering::Relaxed), 14);
+        assert!(d.finish_launch_profile().is_none());
+        assert_eq!(d.scheduled_calls()[0], (202, 2));
     }
 
     #[test]

@@ -452,6 +452,19 @@ def native_checks(tcp=False):
     return NATIVE_CHECKS
 
 
+def syscall_ranking(raw, limit):
+    """Validate the eight slots emitted by Counters::ranking for counts or time."""
+    pairs = [(int(nr), int(value)) for nr, value in
+             re.findall(r"\(([0-9]{1,3}), ([0-9]{1,20})\)", raw)]
+    top = [(nr, value) for nr, value in pairs if value]
+    expected = sorted(top, key=lambda pair: (-pair[1], pair[0]))
+    if (len(pairs) != 8 or repr(expected + [(0, 0)] * (8 - len(top))) != raw
+            or len(dict(top)) != len(top) or any(nr > 511 for nr, _ in top)
+            or sum(value for _, value in top) > limit):
+        raise ValueError("inconsistent syscall ranking")
+    return top
+
+
 def scheduled(log, phase, calls):
     """Read the fixed-size scheduler histogram without storing syscall arguments."""
     prefix = f"linux: Telegram scheduled {phase} "
@@ -462,14 +475,7 @@ def scheduled(log, phase, calls):
     if len(rows) != 1 or not match:
         raise ValueError(f"invalid scheduler record for {phase}")
     local = int(match[1])
-    raw = [(int(nr), int(count)) for nr, count in
-           re.findall(r"\(([0-9]{1,3}), ([0-9]{1,20})\)", match[2])]
-    top = [(nr, count) for nr, count in raw if count]
-    expected = sorted(top, key=lambda pair: (-pair[1], pair[0]))
-    if (len(raw) != 8 or repr(expected + [(0, 0)] * (8 - len(top))) != match[2]
-            or len(dict(top)) != len(top) or any(nr > 511 for nr, _ in top)
-            or local + sum(count for _, count in top) > calls):
-        raise ValueError(f"inconsistent scheduler totals for {phase}")
+    top = syscall_ranking(match[2], calls - local)
     return dict(local=local, stops=calls-local,
                 top=[dict(number=nr, count=count) for nr, count in top])
 
@@ -532,6 +538,43 @@ def launch_intervals(log):
             or intervals["max_gap"] * intervals["turns"] < intervals["outside"]):
         raise ValueError("inconsistent Telegram launch intervals")
     return intervals
+
+
+def runtime_profile(log, intervals, when, timers):
+    """Read the optional test-kit profile of the first accepted surface."""
+    tags = tuple("linux: Telegram " + name for name in ("runtime", "dispatch", "timer samples"))
+    if not any(tag in log for tag in tags):
+        return None
+    if intervals is None or any(log.count(tag) != 1 for tag in tags):
+        raise ValueError("missing or duplicate Telegram runtime measurements")
+    start, ranking, end = map(log.index, tags)
+    stop = log.find("linux: Telegram stop elapsed_ms=")
+    if not when < start < ranking < end or (stop != -1 and end > stop):
+        raise ValueError("misplaced Telegram first-frame profile")
+
+    def counters(label, keys):
+        fields = " ".join(key + r"=(0|[1-9][0-9]{0,19})" for key in keys)
+        match = re.search("^" + label + " " + fields + r"\r?$", log, re.M)
+        if not match:
+            raise ValueError(f"invalid counters for {label}")
+        values = dict(zip(keys, map(int, match.groups())))
+        if any(value >= 1 << 64 for value in values.values()):
+            raise ValueError(f"overflow in {label}")
+        return values
+
+    parts = ("enter", "dispatch", "service", "rotate_timer", "rotate_syscall", "parked")
+    times = counters(tags[0] + " us first", (*parts, "local_reply"))
+    top = re.search("^" + tags[1] + r" us first top=([^\r\n]{1,256})\r?$", log, re.M)
+    samples = counters(tags[2] + " first",
+                       ("client", "linker", "libc", "qt", "text", "wayland", "other"))
+    # Local replies are timed within enter. Copying the surface and other
+    # work inside a desktop turn are outside these six measured intervals.
+    if (not top or times["local_reply"] > times["enter"]
+            or sum(times[key] for key in parts) > intervals["inside"]
+            or sum(samples.values()) != timers):
+        raise ValueError("inconsistent Telegram runtime profile")
+    ranked = syscall_ranking(top[1], times["dispatch"])
+    return dict(times, top=[dict(number=nr, us=us) for nr, us in ranked], timer_samples=samples)
 
 
 def surface_costs(log, phase, frames):
@@ -633,6 +676,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         result["phases_ms"] = phases
     if (intervals := launch_intervals(log)) is not None:
         result["native_launch_us"] = intervals
+    if (profile := runtime_profile(log, intervals, when, first["timers"])) is not None:
+        result["runtime_us"] = profile
     if (gaps := desktop_intervals(log, intervals)) is not None:
         result["desktop_gaps_us"] = gaps
     if (frames := draw_intervals(log, gaps)) is not None:

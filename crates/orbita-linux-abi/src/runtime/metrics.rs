@@ -51,16 +51,19 @@ impl Counters {
 
     #[cfg(not(feature = "tools"))]
     pub(super) fn busiest(&self) -> [(u16, u64); 8] {
+        self.scheduled.as_deref().map_or([(0, 0); 8], Self::ranking)
+    }
+
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn ranking(totals: &[u64; 512]) -> [(u16, u64); 8] {
         let mut top = [(0, 0); 8];
-        if let Some(totals) = &self.scheduled {
-            for (nr, &count) in totals.iter().enumerate() {
-                if count <= top[7].1 {
-                    continue;
-                }
-                let index = top.partition_point(|entry| entry.1 >= count);
-                top.copy_within(index..7, index + 1);
-                top[index] = (nr as u16, count);
+        for (nr, &count) in totals.iter().enumerate() {
+            if count <= top[7].1 {
+                continue;
             }
+            let index = top.partition_point(|entry| entry.1 >= count);
+            top.copy_within(index..7, index + 1);
+            top[index] = (nr as u16, count);
         }
         top
     }

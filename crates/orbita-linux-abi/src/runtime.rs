@@ -11,6 +11,26 @@ use crate::{
 use crate::context::{self, Registers, Stop};
 use alloc::collections::BTreeMap;
 use crate::time::{Instant, SystemTime, UNIX_EPOCH};
+
+// Keep the measurement boundaries next to the operations, with no clock
+// reads or profiling state in normal firmware or in the SDK adapter.
+macro_rules! launch_time {
+    ($machine:expr, $part:ident $(($nr:expr))?, $body:expr) => {{
+        #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+        let started = $machine.launch.start();
+        let value = $body;
+        #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+        if let Some(started) = started {
+            $machine.launch.record(started, crate::runtime::launch::Part::$part $(($nr))?);
+        }
+        value
+    }};
+}
+
+#[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+mod launch;
+#[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+pub use launch::LaunchProfile;
 #[cfg(not(feature = "tools"))]
 pub mod console;
 mod domain;
@@ -95,6 +115,8 @@ struct Machine<'a> {
     display: Option<Box<wayland::Display>>,
     notices: Option<Box<notifications::Bus>>,
     metrics: Option<Box<metrics::Counters>>,
+    #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+    launch: launch::Monitor,
     ip: ip::Policy,
     #[cfg(not(feature = "tools"))]
     dial: Option<crate::kernel::tcp::Connect>,
@@ -148,6 +170,8 @@ impl<'a> Machine<'a> {
             display: None,
             notices: None,
             metrics: None,
+            #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+            launch: launch::Monitor::default(),
             #[cfg(feature = "tools")]
             ip: ip::Policy::Online,
             #[cfg(not(feature = "tools"))]
@@ -250,6 +274,8 @@ impl<'a> Machine<'a> {
         self.vm
             .map(exe.end, self.brk_max - exe.end, 0)
             .map_err(|_| "brk reservation")?;
+        #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+        let mut ld_end = 0;
         let (ld, rip) = if let Some(name) = image.interpreter {
             let loader = self
                 .fs
@@ -260,6 +286,10 @@ impl<'a> Machine<'a> {
                 return Err("nested interpreter".into());
             }
             let loaded = interpreter.load(&loader, &mut self.vm)?;
+            #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+            {
+                ld_end = loaded.end;
+            }
             (loaded.base, loaded.entry)
         } else {
             (0, exe.entry)
@@ -273,6 +303,10 @@ impl<'a> Machine<'a> {
         let mut cmdline = args.join("\0").into_bytes();
         cmdline.push(0);
         self.fs.insert("/proc/self/cmdline", cmdline);
+        #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+        if self.family.pid() == 1 {
+            self.launch.loaded(exe.base..exe.end, ld..ld_end);
+        }
         if self.trace {
             println!(
                 "elf: {path} base={:#x} ld={ld:#x} rip={rip:#x} sp={rsp:#x}",
@@ -699,7 +733,7 @@ impl<'a> Machine<'a> {
                 if self.waiting_for_events {
                     return Ok(None);
                 }
-                self.poll_runnable(regs)?;
+                launch_time!(self, Parked, self.poll_runnable(regs))?;
                 #[cfg(not(feature = "tools"))]
                 if self.scheduler_parked {
                     return Ok(None);
@@ -714,7 +748,7 @@ impl<'a> Machine<'a> {
                     if self.family.pid() == 1 {
                         return Ok(Some(code));
                     }
-                    self.rotate(regs, false)?;
+                    launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
                     continue;
                 }
                 // A fresh label set per thread and per quantum. A full
@@ -725,12 +759,12 @@ impl<'a> Machine<'a> {
                     .and_then(|start| context::Linux::new(self.family.pid(), self.tid, start));
                 // SAFETY: only approved programs in our private sparse area.
                 // No Rust borrows of guest buffers remain live across entry.
-                let reason = unsafe {
+                let reason = launch_time!(self, Enter, unsafe {
                     match local {
                         Some(labels) => context::enter_linux(regs, labels),
                         None => context::enter(regs),
                     }
-                };
+                });
                 #[cfg(not(feature = "tools"))]
                 let reason = reason.map(|(stop, completed)| {
                     if completed != 0 && let Some(stats) = &mut self.metrics {
@@ -744,7 +778,9 @@ impl<'a> Machine<'a> {
                         if let Some(stats) = &mut self.metrics {
                             stats.timers += 1;
                         }
-                        self.rotate(regs, true)?;
+                        #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+                        self.launch.timer(self.family.pid(), regs.rip);
+                        launch_time!(self, RotateTimer, self.rotate(regs, true))?;
                         continue;
                     }
                     Some(Stop::Syscall) => {
@@ -762,23 +798,29 @@ impl<'a> Machine<'a> {
             }
             let args = [regs.rdi, regs.rsi, regs.rdx, regs.r10, regs.r8, regs.r9];
             let n = regs.rax;
-            let result = self.syscall(regs, args);
+            let result = launch_time!(self, Dispatch(n), self.syscall(regs, args));
+            #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+            if matches!(n, 9 | 10 | 11 | 25) && let Ok(value) = result {
+                self.launch.mapping(self.family.pid(), n, args, value, &self.fds);
+            }
             if result == Err(38) && let Some(stats) = &mut self.metrics {
                 stats.unimplemented(n);
             }
             if (self.display.is_some() || self.notices.is_some())
                 && matches!(n, 0 | 1 | 3 | 7 | 19 | 20 | 42..=48 | 232 | 271 | 281 | 299 | 307)
             {
-                self.service_display();
-                if let Some(bus) = &mut self.notices {
-                    bus.pump();
-                }
+                launch_time!(self, Service, {
+                    self.service_display();
+                    if let Some(bus) = &mut self.notices {
+                        bus.pump();
+                    }
+                });
             }
             if result == Err(11) && self.defer_local_io(n, args) {
                 if let Some(stats) = &mut self.metrics {
                     stats.deferred += 1;
                 }
-                self.rotate(regs, false)?;
+                launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
                 continue;
             }
             if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
@@ -807,11 +849,11 @@ impl<'a> Machine<'a> {
                 if self.family.pid() == 1 {
                     return Ok(Some(code));
                 }
-                self.rotate(regs, false)?;
+                launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
                 continue;
             }
             regs.rax = result.unwrap_or_else(|errno| (-i64::from(errno)) as u64);
-            self.rotate(regs, false)?;
+            launch_time!(self, RotateSyscall, self.rotate(regs, false))?;
         }
     }
 }

@@ -307,7 +307,7 @@ impl Session {
         monotonic_ms().saturating_sub(self.started)
     }
 
-    fn report(&self, phase: &str) {
+    fn report(&mut self, phase: &str) {
         let Some(app) = &self.app else { return };
         let stats = app.statistics();
         let label = self.label();
@@ -371,6 +371,12 @@ impl Session {
                     ));
                 }
             }
+        }
+        #[cfg(feature = "test-kit")]
+        if phase == "first"
+            && let Some(profile) = self.app.as_mut().and_then(|app| app.finish_launch_profile())
+        {
+            self.launch.report(profile);
         }
     }
 
@@ -516,15 +522,12 @@ impl Session {
                 self.elapsed()
             ));
             let argv = [COMMAND.into()];
-            let mut app = if self.tcp {
+            let app = if self.tcp {
                 let connect = orbita_linux_abi::kernel::tcp::stack::connect::<network::Network>;
                 Desktop::open_with_tcp(fs, &argv, true, connect)?
             } else {
                 Desktop::open(fs, &argv, true)?
             };
-            if cfg!(feature = "test-kit") {
-                app.count_scheduled_calls();
-            }
             // The profile is trusted. Keep the same closeable window while
             // the client creates its own Wayland surface.
             let mark = icon(NAME).ok_or("missing registered icon")?;
@@ -535,6 +538,10 @@ impl Session {
             port(|b| b.mount(view)).ok_or("Telegram window closed")?;
             log_line("linux: Telegram waiting for first window");
             self.app = Some(Box::new(app));
+            #[cfg(feature = "test-kit")]
+            if let Some(app) = &mut self.app {
+                app.profile_launch(desktop::now_us);
+            }
             log_line_fmt(format_args!(
                 "linux: Telegram mapped private root sdk=0 network={} elapsed_ms={}",
                 if self.tcp { "tcp" } else { "offline" },
@@ -557,6 +564,9 @@ impl Session {
         }
         let app = self.app.as_mut().ok_or("missing application state")?;
         let started = cfg!(feature = "test-kit").then(monotonic_ms);
+        #[cfg(feature = "test-kit")]
+        let step = self.launch.run(|| app.advance_canvas(core::slice::from_ref(&event), 12))?;
+        #[cfg(not(feature = "test-kit"))]
         let step = app.advance_canvas(core::slice::from_ref(&event), 12)?;
         if let Some(started) = started {
             self.turns += 1;

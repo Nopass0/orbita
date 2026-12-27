@@ -150,6 +150,51 @@ class Prepared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse(bad, "first", 18)
 
+    def test_first_frame_profile_reconciles_runtime_dispatch_and_timer_samples(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        collect = module["native_measurements"]
+        log = "\n".join(module["NATIVE_CHECKS"]).replace(
+            "verified profile=telegram ", "verified profile=telegram files=1019 mount_ms=305") + "\n"
+        launch = ("linux: Telegram launch us=1110 turns=5 outside=60 enter=10 inside=1000 "
+                  "leave=40 max_gap=30\r\n")
+        first = ("linux: Telegram first elapsed_ms=1390 calls=1579 timers=20 enosys=0 "
+                 "clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none\r\n")
+        times = ("linux: Telegram runtime us first enter=800 dispatch=100 service=50 "
+                 "rotate_timer=30 rotate_syscall=15 parked=5 local_reply=95\r\n")
+        top = [(511, 60), (0, 20), (9, 20)] + [(0, 0)] * 5
+        ranking = f"linux: Telegram dispatch us first top={top}\r\n"
+        samples = ("linux: Telegram timer samples first client=11 linker=1 libc=2 "
+                   "qt=0 text=3 wayland=1 other=2\r\n")
+        report = log + launch + first + times + ranking + samples
+        self.assertNotIn("runtime_us", collect(log + first, False))
+        self.assertNotIn("runtime_us", collect(log + launch + first, False))
+        # Enter already contains local replies. The six disjoint parts fit exactly.
+        self.assertEqual(collect(report, False)["runtime_us"], dict(
+            enter=800, dispatch=100, service=50, rotate_timer=30, rotate_syscall=15,
+            parked=5, local_reply=95,
+            top=[dict(number=511, us=60), dict(number=0, us=20), dict(number=9, us=20)],
+            timer_samples=dict(client=11, linker=1, libc=2, qt=0, text=3, wayland=1, other=2)))
+        # The top eight need not account for every microsecond of dispatch.
+        full = [(nr, 10) for nr in range(8)]
+        measured = collect(report.replace(repr(top), repr(full)).replace("\r\n", "\n"), False)
+        self.assertEqual(len(measured["runtime_us"]["top"]), 8)
+        for line in (launch, times, ranking, samples):
+            for replacement in ("", line * 2, line[:-5] + "\n"):
+                with self.subTest(line=line, replacement=replacement), self.assertRaises(ValueError):
+                    collect(report.replace(line, replacement), False)
+        for old, new in ((first + times, times + first), (times + ranking, ranking + times),
+                         ("us first", "us stop"), ("parked=5", "parked=6"),
+                         ("local_reply=95", "local_reply=801"), ("service=50", "service=-1"),
+                         ("libc=2", "libc=1"), ("other=2", "other=3"),
+                         ("qt=0", "qt=0 extra=1"), ("top=", "top= "),
+                         ("(511, 60)", "(511, 61)"), ("(511, 60)", "(512, 60)"),
+                         ("(9, 20)", "(0, 20)"), ("(0, 0)", "(4, 0)")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                collect(report.replace(old, new), False)
+        for bad in (top[:-1], top + [(0, 0)], top[::-1], [top[0], top[2], top[1], *top[3:]]):
+            with self.subTest(top=bad), self.assertRaises(ValueError):
+                collect(report.replace(repr(top), repr(bad)), False)
+
     def test_native_measurements_require_the_kernel_window_and_matching_exit(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         collect = module["native_measurements"]

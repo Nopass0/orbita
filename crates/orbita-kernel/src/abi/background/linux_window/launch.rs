@@ -3,6 +3,7 @@
 //! the next. No user addresses, frame bytes or client strings are logged.
 use orbita_platform::log_line_fmt;
 use crate::gui::between;
+use super::desktop::{measure_replies, now_us as now};
 
 #[derive(Default)]
 pub(in crate::abi::background) struct Launch {
@@ -14,10 +15,7 @@ pub(in crate::abi::background) struct Launch {
     enter: u64,
     inside: u64,
     leave: u64,
-}
-
-fn now() -> u64 {
-    (crate::gui::now_s() * 1_000_000.) as u64
+    local_reply: u64,
 }
 
 impl Launch {
@@ -46,6 +44,27 @@ impl Launch {
 
     pub(in crate::abi::background) fn entered(&mut self) {
         if self.started != 0 { self.enter += self.interval(); }
+    }
+
+    pub(super) fn run<T>(&mut self, step: impl FnOnce() -> T) -> T {
+        if self.started == 0 { return step(); }
+        let (value, local) = measure_replies(step);
+        self.local_reply = self.local_reply.saturating_add(local);
+        value
+    }
+
+    pub(super) fn report(&self, p: orbita_linux_abi::runtime::LaunchProfile) {
+        // local_reply is a subset of enter. Common trap assembly and
+        // same-root register restoration remain in the inclusive total.
+        log_line_fmt(format_args!(
+            "linux: Telegram runtime us first enter={} dispatch={} service={} rotate_timer={} rotate_syscall={} parked={} local_reply={}",
+            p.enter, p.dispatch, p.service, p.rotate_timer, p.rotate_syscall, p.parked, self.local_reply
+        ));
+        log_line_fmt(format_args!("linux: Telegram dispatch us first top={:?}", p.top));
+        log_line_fmt(format_args!(
+            "linux: Telegram timer samples first client={} linker={} libc={} qt={} text={} wayland={} other={}",
+            p.client, p.linker, p.libc, p.qt, p.text, p.wayland, p.other
+        ));
     }
 
     pub(in crate::abi::background) fn yielded(&mut self) {

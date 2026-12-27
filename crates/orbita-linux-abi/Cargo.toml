@@ -13,6 +13,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"
 default = []
 desktop-profile = ["dep:sha2"]
 desktop-network = ["dep:orbita-net"]
+# Bounded, opt-in measurements on kernel-owned desktop processes.
+launch-profile = []
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 

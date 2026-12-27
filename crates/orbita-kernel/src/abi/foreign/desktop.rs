@@ -28,6 +28,23 @@ static REASON: AtomicU64 = AtomicU64::new(0);
 static LOCAL: spin::Mutex<Option<LocalCalls>> = spin::Mutex::new(None);
 static EPOCH: Once<(u64, u64)> = Once::new();
 
+// Only the BSP services desktop traps. Bound the total to a single turn so
+// a foreground command or another window cannot contribute to this launch.
+#[cfg(feature = "test-kit")]
+static REPLY_US: AtomicU64 = AtomicU64::new(u64::MAX);
+
+#[cfg(feature = "test-kit")]
+pub(in crate::abi) fn now_us() -> u64 {
+    (crate::gui::now_s() * 1_000_000.) as u64
+}
+
+#[cfg(feature = "test-kit")]
+pub(in crate::abi) fn measure_replies<T>(run: impl FnOnce() -> T) -> (T, u64) {
+    REPLY_US.store(0, Ordering::Relaxed);
+    let value = run();
+    (value, REPLY_US.swap(u64::MAX, Ordering::Relaxed))
+}
+
 pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize) -> bool {
     if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
         return false;
@@ -234,8 +251,19 @@ pub(super) fn syscall(number: u64) -> bool {
     if !RUNNING.load(Ordering::Relaxed) {
         return false;
     }
-    if LocalCalls::accepts(number) && local_reply(number).is_some() {
-        return true;
+    if LocalCalls::accepts(number) {
+        #[cfg(feature = "test-kit")]
+        let total = REPLY_US.load(Ordering::Relaxed);
+        #[cfg(feature = "test-kit")]
+        let started = (total != u64::MAX).then(now_us);
+        if local_reply(number).is_some() {
+            #[cfg(feature = "test-kit")]
+            if let Some(started) = started {
+                let elapsed = now_us().saturating_sub(started);
+                REPLY_US.store(total.saturating_add(elapsed), Ordering::Relaxed);
+            }
+            return true;
+        }
     }
     stop(abi::SYSCALL)
 }
