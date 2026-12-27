@@ -405,7 +405,14 @@ impl Machine<'_> {
             }
             return output.borrow_mut().write(&self.vm, at, want);
         }
-        let data = self.vm.read(at, want.min(MAX_IO as u64) as usize)?;
+        let len = want.min(MAX_IO as u64) as usize;
+        // Avoid allocating a Vec for eventfd counters and short pipe writes.
+        let mut buf = [0; 16];
+        if let Some(data) = buf.get_mut(..len) {
+            self.vm.copy_out(at, data)?;
+            return self.write_bytes(n, data, pos);
+        }
+        let data = self.vm.read(at, len)?;
         self.write_bytes(n, &data, pos)
     }
     fn write_bytes(&mut self, n: i32, data: &[u8], pos: Option<usize>) -> Result<u64> {
@@ -992,6 +999,50 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::store::Store;
+
+    #[test]
+    fn short_writes_check_the_whole_buffer_before_changing_file_or_offset() {
+        let mut fs = Store::new();
+        fs.insert("/data", b"seed".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(8192, 4096, 3).unwrap();
+        m.vm.write(p, b"/data\0").unwrap();
+        let fd = m.files(2, [p, 2, 0, 0, 0, 0]).unwrap();
+        let src = p + 4096 - 5;
+        m.vm.write(src, b"abcdefghijklmnopq").unwrap();
+        m.vm.protect(p + 4096, 4096, 0).unwrap();
+        assert_eq!(m.files(1, [fd, u64::MAX, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(1, [fd, src, 16, 0, 0, 0]), Err(14));
+        assert_eq!(m.files(18, [fd, src, 8, 2, 0, 0]), Err(14));
+        assert_eq!(&**m.fs.file("/data").unwrap(), b"seed");
+        assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(0));
+
+        m.vm.protect(p + 4096, 4096, 1).unwrap();
+        assert_eq!(m.files(1, [fd, src, 16, 0, 0, 0]), Ok(16));
+        assert_eq!(m.files(18, [fd, src + 16, 1, 1, 0, 0]), Ok(1));
+        assert_eq!(m.files(8, [fd, 0, 1, 0, 0, 0]), Ok(16));
+        assert_eq!(m.files(1, [fd, src, 17, 0, 0, 0]), Ok(17));
+        assert_eq!(
+            &**m.fs.file("/data").unwrap(),
+            b"aqcdefghijklmnopabcdefghijklmnopq"
+        );
+    }
+
+    #[test]
+    fn eventfd_writes_check_exact_lengths_at_the_end_of_a_page() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap() + 4096 - 8;
+        let fd = m.event_syscall(290, [0; 6]).unwrap();
+        m.vm.put(p, 42).unwrap();
+        assert_eq!(m.files(1, [fd, u64::MAX, 0, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(1, [fd, p, 7, 0, 0, 0]), Err(22));
+        assert_eq!(m.files(1, [fd, p, 9, 0, 0, 0]), Err(14));
+        assert_eq!(m.files(0, [fd, p, 8, 0, 0, 0]), Err(11));
+        assert_eq!(m.files(1, [fd, p, 8, 0, 0, 0]), Ok(8));
+        assert_eq!(m.files(0, [fd, p, 8, 0, 0, 0]), Ok(8));
+        assert_eq!(m.vm.word(p), Ok(42));
+    }
 
     #[test]
     fn fadvise_preserves_resident_bytes_and_the_shared_offset() {

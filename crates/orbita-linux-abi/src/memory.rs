@@ -553,10 +553,18 @@ impl Memory {
     }
     /// Copy checked process bytes into an existing buffer.
     pub fn copy_out(&self, at: u64, out: &mut [u8]) -> Result<()> {
+        self.copy_out_checked(at, out, false)
+    }
+    /// Read a buffer that must also be writable, even if no bytes change.
+    /// Subsequent writes still check their own destinations.
+    pub(crate) fn copy_out_for_update(&self, at: u64, out: &mut [u8]) -> Result<()> {
+        self.copy_out_checked(at, out, true)
+    }
+    fn copy_out_checked(&self, at: u64, out: &mut [u8], writable: bool) -> Result<()> {
         if out.is_empty() {
             return Ok(());
         }
-        self.readable(at, out.len())?;
+        self.checked(at, out.len() as u64, if writable { 3 } else { 1 })?;
         #[cfg(target_os = "uefi")]
         if !context::read(at, out) { return Err(EFAULT); }
         #[cfg(target_os = "orbita")]
@@ -679,6 +687,25 @@ mod tests {
             assert!(pair[0].hi <= pair[1].lo);
             assert!(!pair[0].adjacent(pair[1]));
         }
+    }
+
+    #[test]
+    fn copy_for_update_matches_both_access_checks_before_copying() {
+        let mut m = Memory::default();
+        let base = m.allocate(2 * PAGE, PAGE, 3).unwrap();
+        let at = base + PAGE - 1;
+        m.write(at, &[42, 17]).unwrap();
+        for prot in 0..=7 {
+            m.protect(base + PAGE, PAGE, prot).unwrap();
+            let expected = m.writable(at, 2).and_then(|_| m.readable(at, 2));
+            let mut out = [9, 9];
+            assert_eq!(m.copy_out_for_update(at, &mut out), expected);
+            assert_eq!(out, if expected.is_ok() { [42, 17] } else { [9, 9] });
+        }
+        m.release(base + PAGE, PAGE).unwrap();
+        assert_eq!(m.copy_out_for_update(at, &mut [0; 2]), Err(EFAULT));
+        assert_eq!(m.copy_out_for_update(u64::MAX, &mut [0]), Err(EFAULT));
+        assert_eq!(m.copy_out_for_update(u64::MAX, &mut []), Ok(()));
     }
 
     #[test]

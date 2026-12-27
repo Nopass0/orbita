@@ -374,18 +374,19 @@ impl Events {
         if wait.ep == -1 {
             let mut count = 0;
             let size = wait.count.checked_mul(8).ok_or(22)?;
-            vm.writable(wait.address, size)?;
-            vm.readable(wait.address, size)?;
-            // The process is stopped for this poll only. Read a bounded
-            // batch through the checked user-copy path instead of walking
-            // its page tables twice for every quiet descriptor. Read the
-            // table again on each wake, including fd reuse and stale flags.
             let mut rows = [0; 32 * 8];
+            // A single batch checks the entire table while copying it.
+            // For larger tables validate even the tail before writing any
+            // revents. Repeat both validation and copying on every wake.
+            if size > rows.len() {
+                vm.writable(wait.address, size)?;
+                vm.readable(wait.address, size)?;
+            }
             let mut offset = 0;
             while offset < size {
                 let base = wait.address + offset as u64;
                 let batch = (size - offset).min(rows.len());
-                vm.copy_out(base, &mut rows[..batch])?;
+                vm.copy_out_for_update(base, &mut rows[..batch])?;
                 for (i, row) in rows[..batch].chunks_exact(8).enumerate() {
                     let slot = u64::from_le_bytes(row.try_into().unwrap());
                     let fd = slot as i32;
@@ -399,8 +400,7 @@ impl Events {
                         fds.get(&fd).map_or(NVAL, Descriptor::poll_file)
                     } & (interest | HUP | ERR | NVAL);
                     // Never write back the input fields. Unchanged revents
-                    // already have the required value. The whole table was
-                    // checked for write permission before the first batch.
+                    // already have the required value.
                     if (slot >> 48) as u32 != flags {
                         vm.write(base + 8 * i as u64 + 6, &(flags as u16).to_le_bytes())?;
                     }
@@ -721,6 +721,36 @@ mod tests {
         }
         assert_eq!(m.vm.read(p - 1, 1).unwrap(), [19]);
         assert_eq!(m.vm.read(p + 65 * 8, 1).unwrap(), [27]);
+    }
+
+    #[test]
+    fn single_batch_poll_rechecks_permissions_and_inputs_on_wake() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let next = m.vm.allocate(8192, 4096, 3).unwrap() + 4096;
+        let p = next - 32 * 8 + 1; // The last revents spans two pages.
+        let disabled = u64::from(u32::MAX);
+        for i in 0..32 {
+            m.vm.put(p + i * 8, disabled).unwrap();
+        }
+        let mut regs = super::super::Registers::default();
+        let poll = [p, 32, 60_000, 0, 0, 0];
+        assert_eq!(m.event_syscall(7, poll), Ok(0));
+        m.vm.protect(next, 4096, 1).unwrap();
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(regs.rax as i64, -14);
+        m.vm.put(p, u64::MAX).unwrap();
+        assert_eq!(m.event_syscall(7, poll), Err(14));
+        assert_eq!(m.vm.word(p), Ok(u64::MAX));
+
+        m.vm.protect(next, 4096, 3).unwrap();
+        assert_eq!(m.event_syscall(7, poll), Ok(0));
+        assert_eq!(m.vm.word(p), Ok(disabled | (0xffff << 32)));
+        let last = p + 31 * 8;
+        m.vm.put(last, 999).unwrap();
+        m.rotate(&mut regs, false).unwrap();
+        assert_eq!(regs.rax, 1);
+        assert_eq!(m.vm.word(last), Ok(999 | (u64::from(NVAL) << 48)));
     }
 
     #[test]

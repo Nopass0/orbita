@@ -12,12 +12,15 @@ fn connected<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, u64) {
     assert!(env.iter().any(|x| x == "WAYLAND_DISPLAY=wayland-0"));
     assert!(m.start_display(&mut env).is_err());
     let p = m.vm.allocate(4096, 4096, 3).unwrap();
-    let name = b"\x01\0/run/user/1000/wayland-0\0";
-    m.vm.write(p, name).unwrap();
-    let address = Address::read(&m.vm, &m.fs, "/home", p, name.len() as u64, false).unwrap();
-    let mut socket = Named::new(1).unwrap();
-    let stream = socket.connect(&m.domain, address, m.family.pid()).unwrap();
+    let stream = connect(&mut m, p).unwrap();
     (m, stream, p)
+}
+
+fn connect(m: &mut Machine<'_>, p: u64) -> crate::runtime::Result<Local> {
+    let name = b"\x01\0/run/user/1000/wayland-0\0";
+    m.vm.write(p, name)?;
+    let address = Address::read(&m.vm, &m.fs, "/home", p, name.len() as u64, false)?;
+    Named::new(1)?.connect(&m.domain, address, m.family.pid())
 }
 
 fn output(m: &mut Machine<'_>, stream: &Local) -> Vec<u8> {
@@ -40,6 +43,56 @@ fn send(stream: &Local, fields: &[wire::Arg<'_>], object: u32, opcode: u16) {
     let mut bytes = Vec::new();
     event(&mut bytes, object, opcode, fields).unwrap();
     assert_eq!(stream.enqueue(&bytes, vec![], 1), Ok(bytes.len() as u64));
+}
+
+#[test]
+fn quiet_clients_reserve_slots_until_disconnect() {
+    let mut fs = Store::new();
+    let (mut m, first, p) = connected(&mut fs);
+    m.display.as_mut().unwrap().frame.metrics = Some(Box::default());
+    m.service_display();
+    let mut peers = vec![first];
+    for _ in 1..MAX_CLIENTS {
+        peers.push(connect(&mut m, p).unwrap());
+    }
+    // Queued handshakes reserve slots even before the next service turn.
+    assert_eq!(connect(&mut m, p).err(), Some(111));
+    m.service_display();
+    m.service_display();
+    assert_eq!(connect(&mut m, p).err(), Some(111));
+    drop(peers.pop());
+    m.service_display();
+    let replacement = connect(&mut m, p).unwrap();
+    send(&replacement, &[Word(2)], 1, 0);
+    assert!(!output(&mut m, &replacement).is_empty());
+    let display = m.display.as_ref().unwrap();
+    assert_eq!(display.clients.len(), MAX_CLIENTS);
+    let stats = display.frame.metrics.as_ref().unwrap();
+    assert_eq!(stats.connected, MAX_CLIENTS as u64 + 1);
+    assert_eq!((stats.requests, stats.errors), (1, 0));
+}
+
+#[test]
+fn blocked_sync_reply_resumes_without_another_request() {
+    use crate::runtime::unix::MAX_QUEUED;
+
+    let mut fs = Store::new();
+    let (mut m, stream, _) = connected(&mut fs);
+    m.service_display();
+    let client = &m.display.as_ref().unwrap().clients[0];
+    let mut full = vec![0; MAX_QUEUED];
+    assert_eq!(
+        client.socket.enqueue(&full, vec![], 1),
+        Ok(MAX_QUEUED as u64)
+    );
+    send(&stream, &[Word(2)], 1, 0);
+    m.service_display();
+    assert_eq!(stream.recv(&mut full, false), Ok(MAX_QUEUED));
+    let mut reply = Vec::new();
+    event(&mut reply, 2, 0, &[Word(1)]).unwrap();
+    event(&mut reply, 1, 1, &[Word(2)]).unwrap();
+    assert_eq!(output(&mut m, &stream), reply);
+    assert!(output(&mut m, &stream).is_empty());
 }
 
 fn begin(m: &mut Machine<'_>, stream: &Local) {

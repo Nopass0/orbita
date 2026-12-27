@@ -86,7 +86,7 @@ impl Display {
         })
     }
 
-    fn pump(&mut self, cx: &mut Pixels<'_>, trace: bool) {
+    fn accept_clients(&mut self, trace: bool) {
         while let Ok((_, stream)) = self.socket.accept(|_| Ok(())) {
             if self.clients.len() < MAX_CLIENTS {
                 if let Some(stats) = &mut self.frame.metrics {
@@ -105,9 +105,23 @@ impl Display {
                 self.clients.push(client);
             }
         }
-        let ms = self.start.elapsed().as_millis() as u32;
-        self.clients
-            .retain_mut(|client| match client.pump(cx, &mut self.frame, ms, trace) {
+    }
+
+    fn pump(&mut self, cx: &mut Pixels<'_>, trace: bool) {
+        let previous = self.clients.len();
+        if self.socket.ready() & IN != 0 {
+            self.accept_clients(trace);
+        }
+        // Share one timestamp across the turn, without reading the clock on
+        // unrelated guest I/O. A blocked reply can outlive its request.
+        let mut timestamp = None;
+        self.clients.retain_mut(|client| {
+            let ready = client.socket.ready();
+            if ready & (IN | HUP) == 0 && client.output.is_empty() {
+                return true;
+            }
+            let ms = *timestamp.get_or_insert_with(|| self.start.elapsed().as_millis() as u32);
+            match client.pump(cx, &mut self.frame, ms, trace, ready) {
                 Ok(open) => open,
                 Err(why) => {
                     if let Some(stats) = &mut self.frame.metrics {
@@ -119,9 +133,12 @@ impl Display {
                     }
                     false
                 }
-            });
-        self.socket
-            .set_service_slots(MAX_CLIENTS - self.clients.len());
+            }
+        });
+        if self.clients.len() != previous {
+            self.socket
+                .set_service_slots(MAX_CLIENTS - self.clients.len());
+        }
     }
 }
 
@@ -294,11 +311,12 @@ impl Client {
         frame: &mut Queue,
         ms: u32,
         trace: bool,
+        mut ready: u32,
     ) -> Result<bool> {
         // A bounded amount of work between guest turns. Leave partial packets
         // and response backpressure in the private socket until the next call.
         for _ in 0..8 {
-            if self.socket.ready() & IN == 0 {
+            if ready & IN == 0 {
                 break;
             }
             let mut scratch = [0; 8192];
@@ -314,9 +332,10 @@ impl Client {
             self.bytes.extend_from_slice(&scratch[..n]);
             self.rights.extend(rights);
             self.process(cx, frame, ms, trace)?;
+            ready = self.socket.ready();
         }
         self.flush()?;
-        Ok(self.socket.ready() & HUP == 0)
+        Ok(ready & HUP == 0)
     }
 
     /// Keep each descriptor on the first byte of its own event. Short
