@@ -78,20 +78,87 @@ function structuredClone(value,options) {
     return data;
 }
 
+const defineMessageFields=Object.defineProperties, messageString=String;
+const messageField=value=>({__proto__:null,value,enumerable:true});
 class MessageEvent extends Event {
     constructor(type,init={}) {
         super(type,init);
-        this.data="data" in init?init.data:null;
-        this.origin=string(init.origin??"");
-        this.lastEventId=string(init.lastEventId??"");
-        this.source=init.source??null;
-        this.ports=Object.freeze(Array.from(init.ports??[]));
+        // Own, read-only properties also bypass setters on an author-modified
+        // prototype. No field of the payload is copied onto the event itself.
+        defineMessageFields(this,{
+            data:messageField("data" in init?init.data:null),
+            origin:messageField(messageString(init.origin??"")),
+            lastEventId:messageField(messageString(init.lastEventId??"")),
+            source:messageField(init.source??null),
+            ports:messageField(Object.freeze(Array.from(init.ports??[])))
+        });
     }
 }
 const portToken=Symbol(),portState=new WeakMap(),readyPorts=new Set();
+// The window participates in the same round robin, but is never a MessagePort.
+// In particular, borrowing close() cannot disable this document's inbox.
+const windowInbox={queue:[],enabled:true,closed:false,pending:0};
+const messageState=port=>port===win?windowInbox:portState.get(port);
 function checkPortCapacity(port) {
     if(readyPorts.size>=64 && !readyPorts.has(port))
         throw new DOMException("Message task limit","QuotaExceededError");
+}
+function enqueueMessage(port,value,options) {
+    const state=messageState(port);
+    if(state.queue.length+state.pending>=32)
+        throw new DOMException("Message queue full","QuotaExceededError");
+    if(state.enabled) checkPortCapacity(port);
+    // An enumerable getter may post another message or close the port.
+    state.pending++;
+    let data;
+    try { data=structuredClone(value,options); }
+    finally { state.pending--; }
+    if(state.closed) return;
+    if(state.enabled) checkPortCapacity(port);
+    state.queue.push(data);
+    if(state.enabled) readyPorts.add(port);
+}
+let windowMessageOrigin;
+const messageParts=RegExp.prototype.exec.bind(/^https?:\/\/[^/?#]+/);
+const otherMessageScheme=RegExp.prototype.exec.bind(/^(?!https?:)[a-z][a-z0-9+.-]*:/i);
+const dispatchWindowMessage=win.dispatchEvent;
+function matchesWindowOrigin(target) {
+    if(target==="/" || target==="*") return true;
+    if(target===windowMessageOrigin && target!=="null") return true;
+    // Use the closed-over native parser with no base. URL.prototype and
+    // the public location and origin properties are mutable page objects.
+    let parts;
+    try {
+        // A valid WS or application URL is a mismatch. Two opaque origins
+        // do not compare equal just because both serialize as "null".
+        if(otherMessageScheme(target)) {
+            new URL(target);
+            return false;
+        }
+        parts=messageParts(parseURL(target,""));
+    }
+    catch { throw new DOMException("Invalid target origin","SyntaxError"); }
+    return !!parts && parts[0]===windowMessageOrigin;
+}
+function postMessage(value,target="/",transfer) {
+    if(this!=null && this!==win) throw TypeError("Illegal invocation");
+    if(!arguments.length) throw TypeError("A message is required");
+    if(arguments.length<3 && (typeof target==="object" || typeof target==="function")) {
+        const options=target;
+        target=options?.targetOrigin;
+        transfer=options?.transfer;
+    }
+    const matches=matchesWindowOrigin(target===undefined?"/":`${target}`);
+    // Window transfer lists have no receiving endpoint here. Never detach
+    // buffers or silently drop a port, including on an origin mismatch.
+    if(transfer!==undefined) {
+        if(typeof transfer!=="object" && typeof transfer!=="function")
+            throw TypeError("Expected a transfer list");
+        for(const item of transfer)
+            throw new DOMException("Window transfers are unsupported","DataCloneError");
+    }
+    if(matches) enqueueMessage(win,value);
+    else structuredClone(value); // Serialization errors are synchronous even for a dropped post.
 }
 class MessagePort extends EventTarget {
     constructor(token) {
@@ -108,20 +175,7 @@ class MessagePort extends EventTarget {
     postMessage(value,options) {
         if(!arguments.length) throw TypeError("A message is required");
         const port=portState.get(this).peer;
-        if(!port) return;
-        const state=portState.get(port);
-        if(state.queue.length+state.pending>=32)
-            throw new DOMException("Message queue full","QuotaExceededError");
-        if(state.enabled) checkPortCapacity(port);
-        // An enumerable getter may post another message or close the port.
-        state.pending++;
-        let data;
-        try { data=structuredClone(value,Array.isArray(options)?{transfer:options}:options); }
-        finally { state.pending--; }
-        if(state.closed) return;
-        if(state.enabled) checkPortCapacity(port);
-        state.queue.push(data);
-        if(state.enabled) readyPorts.add(port);
+        if(port) enqueueMessage(port,value,Array.isArray(options)?{transfer:options}:options);
     }
     start() {
         const state=portState.get(this);
@@ -154,8 +208,11 @@ class MessageChannel {
 function deliverPortMessage() {
     const port=readyPorts.values().next().value;
     readyPorts.delete(port);
-    const state=portState.get(port),data=state.queue.shift();
+    const state=messageState(port),data=state.queue.shift();
     if(state.queue.length) readyPorts.add(port);
-    port.dispatchEvent(new MessageEvent("message",{data}));
+    if(port===win) dispatchWindowMessage(new MessageEvent("message",{
+        __proto__:null,data,origin:windowMessageOrigin,source:win
+    }));
+    else port.dispatchEvent(new MessageEvent("message",{data}));
 }
-Object.assign(win,{MessageEvent,MessagePort,MessageChannel,structuredClone});
+Object.assign(win,{MessageEvent,MessagePort,MessageChannel,structuredClone,postMessage,onmessage:null});

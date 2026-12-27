@@ -150,7 +150,22 @@ fn isolated_v8_tab() {
         await Promise.resolve();
         document.title=localStorage.getItem("greeting");
     });
-    document.title="Ready";
+    // Require a second OBV1 turn. The first valid post must arrive after
+    // the script's microtask checkpoint with the send-time snapshot.
+    let checkpoint=false;
+    const message={title:"Ready"};
+    window.addEventListener("message",event=>{
+        if(!checkpoint || !(event instanceof MessageEvent) || event.source!==window ||
+           event.target!==self || event.origin!=="https://example.test" ||
+           event.data.title!=="Ready" || event.ports.length) throw Error();
+        document.title=event.data.title;
+    },{once:true});
+    try { postMessage(view,"*",[view.buffer]); throw Error(); }
+    catch(e) { if(e.name!=="DataCloneError" || view.byteLength!==24) throw e; }
+    self.postMessage("wrong","https://example.test:444");
+    top.postMessage(message,{targetOrigin:"HTTPS://EXAMPLE.TEST:443/other"});
+    message.title="changed";
+    Promise.resolve().then(()=>{checkpoint=true});
     </script>"#
             .as_bytes()
             .to_vec(),

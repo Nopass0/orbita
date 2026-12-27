@@ -70,10 +70,33 @@ def graph(counter):
     return page, app + counter.replace(b"Orbita  /  V8", b"V8  /  ES Modules"), (top, seed, last)
 
 
-def sources(path, route=ROUTE, large=False, modules=False):
+def message_source(code):
+    """Both acknowledgments require async same-origin delivery of a clone."""
+    receipt = b'fetch("/v8/" + value);'
+    if code.count(receipt) != 1:
+        raise ValueError("unexpected counter acknowledgment")
+    return code.replace(receipt, b"""
+        const packet = { value };
+        let ready = false;
+        window.addEventListener("message", function(e) {
+            if (ready && e instanceof MessageEvent && e.source === window &&
+                e.origin === "http://10.0.2.2:18167" && e.data !== packet &&
+                e.data.value === value && e.ports.length === 0)
+                fetch("/v8/" + value);
+        }, { once: true });
+        self.postMessage({ value: "wrong port" }, "http://10.0.2.2:18168");
+        top.postMessage(packet, { targetOrigin: document.URL + "#ack" });
+        packet.value = "changed";
+        Promise.resolve().then(() => { ready = true; });
+    """)
+
+
+def sources(path, route=ROUTE, large=False, modules=False, messages=False):
     builder = runpy.run_path(str(Path(__file__).with_name("v8-fixture.py")))
     # Only the pinned local UMD script and the reviewed component are served.
     code = builder["dom_sources"](path)
+    if messages:
+        code["counter"] = message_source(code["counter"])
     if large:
         code["counter"] = large_source(code["counter"])
     page, extra = PAGE, {}
@@ -138,6 +161,8 @@ def check(tap, server, command, capture, serial, base, wait_for, center, area):
     if server.v8_modules:
         print("BROWSER_V8_MODULES_PASS import map, cycle, import.meta, dynamic import, await, denial",
               flush=True)
+    if getattr(server, "v8_messages", False):
+        print("BROWSER_V8_MESSAGES_PASS same-window clone, origin port, microtasks", flush=True)
     mounted, scripts, clicked = timings(server.v8_times, gesture, route)
     print(f"BROWSER_V8_MS request_to_mount={mounted:.3f} "
           f"last_script_request_to_mount={scripts:.3f} "

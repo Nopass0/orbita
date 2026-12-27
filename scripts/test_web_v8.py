@@ -4,11 +4,25 @@ import runpy
 from types import SimpleNamespace
 import unittest
 
-from web_v8 import MODULE_PATHS, MODULES_PINNED, graph
+from web_v8 import MODULE_PATHS, MODULES_PINNED, graph, message_source
 from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STARTED, direct_evidence, evidence, large_source, timings
 
 
 class V8Tab(unittest.TestCase):
+    def test_only_the_async_message_receiver_can_acknowledge_either_render(self):
+        receipt = b'fetch("/v8/" + value);'
+        code = message_source(b"begin(); " + receipt + b" end();")
+        self.assertTrue(code.startswith(b"begin();") and code.endswith(b"end();"))
+        self.assertEqual(code.count(receipt), 1)
+        self.assertLess(code.index(b'addEventListener("message"'), code.index(receipt))
+        self.assertLess(code.index(receipt), code.index(b"once: true"))
+        self.assertLess(code.index(b":18168"), code.index(b"top.postMessage"))
+        self.assertLess(code.index(b"top.postMessage"), code.index(b"packet.value = "))
+        self.assertLess(code.index(b"packet.value = "), code.index(b"ready = true"))
+        for bad in (b"", receipt + receipt):
+            with self.assertRaises(ValueError):
+                message_source(bad)
+
     def test_inspector_requires_paired_stops_on_the_second_native_document(self):
         from web_v8 import INSPECTOR, PAUSE, CONTINUE, inspector_evidence
         boot = "UEFI entry reached\n" + PINNED + " (direct ORBIMG)\n" + INSPECTOR + "\n"

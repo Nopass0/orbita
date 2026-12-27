@@ -42,6 +42,7 @@ class HashChangeEvent extends Event {
 function address(href) {
     let current=URL.parse(href), state=null, length=1, index=0;
     const origin=current?.origin;
+    windowMessageOrigin??=origin || "null";
     activeFragment=current?.hash.slice(1)||"";
     const here=()=>current?.href ?? "about:blank";
     const limit=()=>{throw new DOMException("History limit","QuotaExceededError");};
