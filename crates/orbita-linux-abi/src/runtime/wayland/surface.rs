@@ -13,6 +13,8 @@ pub(super) struct Surface {
     pub(super) placement: super::geometry::Placement,
     decoration: Option<u32>,
     pending: Option<(u32, Rc<Buffer>)>,
+    #[cfg(not(feature = "tools"))]
+    damage: super::shm::Damage,
     callbacks: Vec<u32>,
     pub(super) configure: Option<u32>,
     pub(super) ready: bool,
@@ -47,6 +49,10 @@ impl Client {
             1 => {
                 let buffer = r.word()?;
                 let _offset = (r.word()?, r.word()?);
+                #[cfg(not(feature = "tools"))]
+                {
+                    s.damage.shifted |= _offset != (0, 0);
+                }
                 s.detach = buffer == 0;
                 s.pending = if buffer == 0 {
                     None
@@ -58,8 +64,9 @@ impl Client {
                 };
             }
             2 | 9 => {
-                // Whole-frame presentation also covers partial damage.
                 let _damage = [r.word()?, r.word()?, r.word()?, r.word()?];
+                #[cfg(not(feature = "tools"))]
+                s.damage.add(opcode, _damage);
             }
             3 => {
                 let id = r.word()?;
@@ -77,6 +84,14 @@ impl Client {
                 // before a request can publish a frame or release a buffer.
                 r.done()?;
                 s.placement.apply()?;
+                #[cfg(not(feature = "tools"))]
+                let damage = core::mem::take(&mut s.damage);
+                #[cfg(not(feature = "tools"))]
+                if s.pending.is_none() && damage.requested() {
+                    // This damage belongs to the current commit alone.
+                    // A later attach cannot reconstruct it from its own hint.
+                    frame.invalidate_damage();
+                }
                 if core::mem::take(&mut s.detach) {
                     if let Some(old) = s.owner.take() {
                         self.unfocus(r.id, &old)?;
@@ -114,10 +129,23 @@ impl Client {
                         if !s.ready {
                             return Err("buffer attached before initial configure");
                         }
+                        let (w, h) = handle.dimensions();
+                        let crop = if self.client_frame {
+                            s.placement.viewport(w, h)
+                        } else {
+                            None
+                        };
+                        #[cfg(not(feature = "tools"))]
+                        if self.client_frame && crop.is_none() && s.placement.has_explicit_geometry() {
+                            // An invalid crop also falls back to the full buffer.
+                            frame.invalidate_damage();
+                        }
+                        #[cfg(not(feature = "tools"))]
+                        let image =
+                            frame.commit_window(&handle, cx, s.owner.as_ref(), crop, damage)?;
+                        #[cfg(feature = "tools")]
                         let image = frame.commit(&handle, cx)?;
-                        if self.client_frame
-                            && let Some(bounds) = s.placement.viewport(image.width, image.height)
-                        {
+                        if let Some(bounds) = crop {
                             image.viewport(bounds)?;
                         }
                         let extent = (image.width, image.height);
@@ -150,6 +178,8 @@ impl Client {
                     self.callback(id, ms)?;
                 }
             }
+            // Partial snapshots rely on this exact 1:1 mapping. Other
+            // transforms and scales remain unsupported by the compositor.
             7 if r.word()? == 0 => {}
             8 if r.word()? == 1 => {}
             _ => return Err("unsupported surface request"),

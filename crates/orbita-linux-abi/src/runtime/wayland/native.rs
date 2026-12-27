@@ -61,6 +61,10 @@ pub struct Statistics {
     pub commits: u64,
     /// Total bytes of committed shared-memory buffers, including padding.
     pub bytes: u64,
+    /// Bytes read from client mappings for all successful snapshots.
+    pub copied_bytes: u64,
+    /// Snapshots that reused pixels from the last accepted window frame.
+    pub partial_commits: u64,
     /// Commits replacing a frame before the application owner consumed it.
     pub replaced: u64,
     /// Commits that recycled storage instead of allocating a larger buffer.
@@ -315,10 +319,11 @@ impl<'a> Desktop<'a> {
         Ok(result)
     }
 
-    /// Reuse a returned snapshot after its visible rows have been copied.
+    /// Return a snapshot only after the window accepted its visible rows.
+    /// Drop rejected frames so they cannot become a damage reference.
     pub fn recycle(&mut self, frame: WindowFrame) {
         if let Some(display) = &mut self.machine.display {
-            display.frame.recycle(frame.storage());
+            display.frame.recycle_window(frame);
         }
     }
 
@@ -366,6 +371,9 @@ impl<'a> Desktop<'a> {
             result.timers = m.timers;
             result.unsupported = m.unsupported;
             result.missing = m.missing;
+        }
+        if let Some(display) = &self.machine.display {
+            (result.copied_bytes, result.partial_commits) = display.frame.copy_totals();
         }
         if let Some(m) = self
             .machine

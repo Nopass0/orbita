@@ -3,6 +3,8 @@ use crate::runtime::{Store, domain::Address};
 
 mod native;
 #[cfg(not(feature = "tools"))]
+mod damage;
+#[cfg(not(feature = "tools"))]
 mod keyboard;
 
 fn connected<'a>(fs: &'a mut Store) -> (Machine<'a>, Local, u64) {

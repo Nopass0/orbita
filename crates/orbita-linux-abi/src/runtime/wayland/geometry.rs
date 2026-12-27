@@ -77,6 +77,11 @@ impl Placement {
         Ok(())
     }
 
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn has_explicit_geometry(&self) -> bool {
+        self.state.content.is_some()
+    }
+
     pub fn viewport(&mut self, width: u32, height: u32) -> Option<[u32; 4]> {
         // The complete xdg window, including its title and buttons, already
         // has a desktop shadow. Qt's exterior translucent pixels do not fit

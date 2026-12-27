@@ -326,9 +326,10 @@ impl Session {
         ));
         if cfg!(feature = "test-kit") && self.frames != 0 {
             log_line_fmt(format_args!(
-                "linux: {label} frame costs {phase} turns={} active_ms={} copy_ms={} commits={} replaced={} reused={} bytes={}",
+                "linux: {label} frame costs {phase} turns={} active_ms={} copy_ms={} commits={} replaced={} reused={} bytes={} copied_bytes={} partial_commits={}",
                 self.turns, self.active_ms, self.copy_ms,
                 stats.commits, stats.replaced, stats.reused, stats.bytes,
+                stats.copied_bytes, stats.partial_commits,
             ));
         }
         if cfg!(feature = "test-kit") && stats.local > 0 {
@@ -590,7 +591,6 @@ impl Session {
                 frame.rows(),
             )
             .ok_or("invalid frame data")?;
-            app.recycle(frame);
             if let Some(started) = started {
                 self.copy_ms += monotonic_ms().saturating_sub(started);
             }
@@ -600,6 +600,8 @@ impl Session {
                 show(&self.source)?;
             }
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
+                // Only an accepted snapshot can seed a later partial update.
+                app.recycle(frame);
                 self.frames += 1;
                 if self.frames == 1 {
                     log_line_fmt(format_args!(

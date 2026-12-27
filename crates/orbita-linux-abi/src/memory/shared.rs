@@ -19,16 +19,26 @@ pub(super) struct Shared {
 impl Memory {
     /// A Wayland client gives the compositor a readable open description.
     /// Copy only the requested bytes of that inode, from already committed
-    /// and readable shared mappings in the active ELF address space. The
+    /// and readable shared mappings in the active process address space. The
     /// guest cannot use an address in a protocol message as a pointer.
     pub(crate) fn read_shared_range(
-        &self, inode: u64, offset: u64, mut out: &mut [u8],
+        &self, inode: u64, offset: u64, out: &mut [u8],
     ) -> Result<()> {
-        if inode == 0 || offset.checked_add(out.len() as u64).is_none() {
+        self.read_shared_slice(inode, offset, out.len(), 0, out)
+    }
+
+    /// Validate every mapping in a shared buffer even when a compositor
+    /// already owns unchanged pixels before and after the requested slice.
+    pub(crate) fn read_shared_slice(
+        &self, inode: u64, offset: u64, len: usize, first: usize, out: &mut [u8],
+    ) -> Result<()> {
+        if inode == 0 || offset.checked_add(len as u64).is_none() {
             return Err(EINVAL);
         }
-        let mut next = offset;
-        while !out.is_empty() {
+        let last = first.checked_add(out.len()).filter(|&n| n <= len).ok_or(EINVAL)?;
+        let mut pos = 0;
+        while pos < len {
+            let next = offset + pos as u64;
             let (address, n) = self.areas.iter().find_map(|a| {
                 let shared = a.shared?;
                 if shared.inode != inode || !a.backed || a.prot & shared.ceiling & 1 == 0 {
@@ -38,11 +48,14 @@ impl Memory {
                 let delta = next.checked_sub(start)?;
                 if delta >= a.hi - a.lo { return None; }
                 let address = a.lo + delta;
-                Some((address, (a.hi - address).min(out.len() as u64) as usize))
+                Some((address, (a.hi - address).min((len - pos) as u64) as usize))
             }).ok_or(14)?;
-            self.copy_out(address, &mut out[..n])?;
-            next += n as u64;
-            out = &mut out[n..];
+            let start = pos.max(first);
+            let end = (pos + n).min(last);
+            if start < end {
+                self.copy_out(address + (start - pos) as u64, &mut out[start - first..end - first])?;
+            }
+            pos += n;
         }
         Ok(())
     }
@@ -244,6 +257,29 @@ impl Memory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_slice_crosses_splits_but_rejects_unreadable_unchanged_pages_and_overflow() {
+        let mut m = Memory::default();
+        let at = m.allocate(3 * PAGE, PAGE, 3).unwrap();
+        m.share(at, 3 * PAGE, 7, PAGE, true).unwrap();
+        m.write(at + PAGE - 1, &[7, 8, 9]).unwrap();
+        m.protect(at + PAGE, PAGE, 1).unwrap();
+        let mut bytes = [0; 3];
+        let len = (3 * PAGE - 8) as usize;
+        let first = (PAGE - 5) as usize;
+        m.read_shared_slice(7, PAGE + 4, len, first, &mut bytes).unwrap();
+        assert_eq!(bytes, [7, 8, 9]);
+        for (start, pos) in [(u64::MAX, 0), (PAGE, usize::MAX), (PAGE, len - 2)] {
+            assert_eq!(m.read_shared_slice(7, start, len, pos, &mut bytes), Err(EINVAL));
+        }
+        m.protect(at + 2 * PAGE, PAGE, 0).unwrap();
+        assert_eq!(m.read_shared_slice(7, PAGE + 4, len, first, &mut bytes), Err(14));
+        m.protect(at + 2 * PAGE, PAGE, 1).unwrap();
+        m.release(at, PAGE).unwrap();
+        assert_eq!(m.read_shared_slice(7, PAGE + 4, len, first + 2, &mut bytes), Err(14));
+    }
+
     #[test]
     fn overlapping_offsets_share_bytes_without_sharing_rights_or_lifetime() {
         let mut m = Memory::default();

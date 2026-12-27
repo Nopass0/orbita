@@ -8,6 +8,11 @@ use super::Result;
 use crate::runtime::{Descriptor, Memory, Store, events::Passed, locks::Registry};
 use alloc::rc::Rc;
 
+#[cfg(not(feature = "tools"))]
+mod damage;
+#[cfg(not(feature = "tools"))]
+pub(super) use damage::Damage;
+
 const MAX_POOL: u32 = 32 << 20;
 const MAX_FRAME: usize = 8 << 20;
 
@@ -108,20 +113,34 @@ pub(super) struct Buffer {
     format: u32,
 }
 
-/// Every committed buffer is copied while the client is suspended.
-/// The previous implementation also kept only the latest frame per GUI
-/// slice. Defer RGB conversion until that frame will actually be shown.
+/// Freeze each commit while the client is suspended. Only the last
+/// complete snapshot in a GUI slice needs conversion for presentation.
 #[derive(Default)]
 pub(super) struct Queue {
     pending: Option<Snapshot>,
     spare: Vec<u8>,
+    #[cfg(not(feature = "tools"))]
+    history: damage::History,
     pub(super) metrics: Option<Box<crate::runtime::metrics::Frames>>,
 }
 
 impl Queue {
+    #[cfg(any(test, feature = "tools"))]
     pub(super) fn commit(&mut self, source: &Buffer, cx: &mut Pixels<'_>) -> Result<&mut Snapshot> {
+        #[cfg(not(feature = "tools"))]
+        self.invalidate_damage();
+        self.capture(source, cx, 0..source.len as usize)?;
+        self.pending.as_mut().ok_or("missing Wayland snapshot")
+    }
+
+    fn capture(
+        &mut self,
+        source: &Buffer,
+        cx: &mut Pixels<'_>,
+        span: core::ops::Range<usize>,
+    ) -> Result<()> {
         let reused = self.spare.capacity() >= source.len as usize;
-        let next = source.snapshot(cx, core::mem::take(&mut self.spare))?;
+        let next = source.snapshot(cx, core::mem::take(&mut self.spare), span)?;
         if let Some(stats) = &mut self.metrics {
             stats.commits += 1;
             stats.bytes += u64::from(source.len);
@@ -131,19 +150,22 @@ impl Queue {
         if let Some(old) = self.pending.replace(next) {
             self.spare = old.raw;
         }
-        self.pending.as_mut().ok_or("missing Wayland snapshot")
+        Ok(())
     }
     #[cfg(not(feature = "tools"))]
     pub(super) fn take_window(&mut self, shown: &mut Option<Rc<(u32, u32)>>) -> Option<WindowFrame> {
-        let mut frame = self.pending.take()?;
-        *shown = frame.owner.take();
-        Some(WindowFrame(frame))
+        let frame = self.pending.take()?;
+        *shown = frame.owner.clone();
+        Some(WindowFrame(frame, self.history.issued.clone()))
     }
     #[cfg(any(test, feature = "tools"))]
     pub(super) fn take(&mut self) -> Option<Frame> {
         self.pending.take().map(Snapshot::finish)
     }
+    #[cfg(any(test, feature = "tools"))]
     pub(super) fn recycle(&mut self, storage: Vec<u8>) {
+        #[cfg(not(feature = "tools"))]
+        self.invalidate_damage();
         if storage.capacity() <= MAX_FRAME && storage.capacity() >= self.spare.capacity() {
             self.spare = storage;
         }
@@ -167,7 +189,7 @@ pub(super) struct Snapshot {
 /// A frozen wl_shm commit in the application's original four-byte layout.
 /// No references to the guest mapping survive a buffer release.
 #[cfg(not(feature = "tools"))]
-pub struct WindowFrame(Snapshot);
+pub struct WindowFrame(Snapshot, Option<Rc<damage::Layout>>);
 
 #[cfg(not(feature = "tools"))]
 impl WindowFrame {
@@ -192,29 +214,42 @@ impl WindowFrame {
             + self.0.width as usize * 4;
         &self.0.raw[self.0.start..end]
     }
-
-    pub(super) fn storage(self) -> Vec<u8> {
-        self.0.raw
-    }
 }
 
 impl Buffer {
-    #[cfg(test)]
-    pub fn sample(&self, cx: &mut Pixels<'_>) -> Result<Frame> {
-        Ok(self.snapshot(cx, Vec::new())?.finish())
+    pub(super) fn dimensions(&self) -> (u32, u32) {
+        (self.w, self.h)
     }
 
-    fn snapshot(&self, cx: &mut Pixels<'_>, mut raw: Vec<u8>) -> Result<Snapshot> {
+    #[cfg(test)]
+    pub fn sample(&self, cx: &mut Pixels<'_>) -> Result<Frame> {
+        Ok(self.snapshot(cx, Vec::new(), 0..self.len as usize)?.finish())
+    }
+
+    fn snapshot(
+        &self,
+        cx: &mut Pixels<'_>,
+        mut raw: Vec<u8>,
+        span: core::ops::Range<usize>,
+    ) -> Result<Snapshot> {
         if !self.file.contains((self.offset + self.len) as usize, cx) {
             return Err("shared buffer no longer backed");
         }
         let need = self.len as usize;
-        raw.try_reserve_exact(need.saturating_sub(raw.len()))
-            .map_err(|_| "shared buffer allocation")?;
-        raw.resize(need, 0);
-        cx.memory
-            .read_shared_range(self.file.inode, self.offset as u64, &mut raw)
-            .map_err(|_| "buffer has no readable shared mapping")?;
+        let read = if span == (0..need) {
+            raw.try_reserve_exact(need.saturating_sub(raw.len()))
+                .map_err(|_| "shared buffer allocation")?;
+            raw.resize(need, 0);
+            cx.memory.read_shared_range(self.file.inode, self.offset as u64, &mut raw)
+        } else {
+            if raw.len() != need || span.is_empty() || span.end > need {
+                return Err("invalid damage span");
+            }
+            cx.memory.read_shared_slice(
+                self.file.inode, self.offset as u64, need, span.start, &mut raw[span],
+            )
+        };
+        read.map_err(|_| "buffer has no readable shared mapping")?;
         Ok(Snapshot {
             raw,
             start: 0,
@@ -327,6 +362,6 @@ fn native_window_shares_only_the_visible_span_and_returns_storage() {
     assert_eq!(frame.rows(), (28..60).collect::<Vec<_>>());
     assert!(queue.take_window(&mut shown).is_none());
     assert!(Rc::ptr_eq(&id, shown.as_ref().unwrap()));
-    queue.recycle(frame.storage());
+    queue.recycle(frame.0.raw);
     assert_eq!(queue.spare.as_ptr(), address);
 }
