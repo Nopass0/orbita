@@ -1,5 +1,22 @@
 # Галерея Orbita OS
 
+<a id="dec27-arm-camera"></a>
+
+### Разрешение на камеру в Android-приложении на ARM64
+
+[«Открытка»](apk-camera.md#снимок-из-apk-в-arm64) на QEMU virt с двумя
+Cortex‑A72 и 384 МиБ памяти. VirtIO GPU, 480×1040, штатный масштаб.
+До согласия приложение не получает кадры. После съёмки оно видит
+только подтверждённое изображение 192×108 из тестового потока.
+
+| Запрос права | Ответ на отказ |
+|---|---|
+| ![Запрос камеры](media/orbita-dec27-camera-arm-permission.webp) | ![Приложение после отказа](media/orbita-dec27-camera-arm-denied.webp) |
+
+| Проверка перед отправкой | Изображение в Activity |
+|---|---|
+| ![Подтверждение](media/orbita-dec27-camera-arm-confirm.webp) | ![Принятый снимок](media/orbita-dec27-camera-arm-result.webp) |
+
 <a id="dec27-arm-release"></a>
 
 ### Два опубликованных APK на ARM64

@@ -1,14 +1,17 @@
 """The APK GUI tests must prove a protected, metered AArch64 execution path."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
+import os
 from pathlib import Path
 import runpy
 import sys
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 try:
     apps = runpy.run_path(str(Path(__file__).with_name("qemu-arm-apps.py")))
+    release = runpy.run_path(str(Path(__file__).with_name("qemu-apk-release.py")))
 finally:
     sys.path.pop(0)
 
@@ -54,6 +57,27 @@ class ArmAppsTests(unittest.TestCase):
                             for part in EVENT.split())
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 check(READY, EVENT, line, EVENT)
+
+
+class PhoneArguments(unittest.TestCase):
+    def parse(self, *args):
+        with patch.object(sys, "argv", ["camera", "--out", "target/test", *args]), \
+                patch.dict(os.environ, {"QEMU_BIN": "pc", "QEMU_ARM_BIN": "arm"}):
+            return release["parse"](release["phone_arguments"]("camera"))
+
+    def test_guest_architecture(self):
+        for flags, machine, cpus in (([], "pc", None), (["--arm"], "arm", 1),
+                                     (["--arm", "--cpus", "4", "--qemu", "local"], "local", 4)):
+            with self.subTest(flags=flags):
+                args = self.parse(*flags)
+                self.assertEqual((args.qemu, args.cpus), (machine, cpus))
+
+    def test_bad_arguments(self):
+        for flags in (["--cpus", "2"], ["--arm", "--cpus", "0"], ["--arm", "--ram", "0"],
+                      ["--download"], ["--verify-only"]):
+            with self.subTest(flags=flags), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exc:
+                self.parse(*flags)
+            self.assertEqual(exc.exception.code, 2)
 
 
 if __name__ == "__main__":

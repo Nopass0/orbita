@@ -14,7 +14,9 @@ import threading
 
 from PIL import Image, ImageChops, ImageStat
 
+import arm_fixture
 import gui_fixture
+from orbita_disk import create
 
 HERE = Path(__file__).resolve().parent
 web = runpy.run_path(str(HERE / "qemu-apk-web.py"))
@@ -84,7 +86,7 @@ def verify_image(frame, expected):
     require(error < 9., "displayed photo did not match the sensor input")
 
 
-def exercise(phone, site, source, read, expect, key, line):
+def exercise(phone, site, source, read, expect, key, line, *, arm=False):
     downloaded = web["download"](phone, site, read, expect, key, line, False)
     reviewed = phone.frame("review", lambda f: fraction(f, downloaded, android["SHEET"]) > 0.07
                            and primary(f, action))
@@ -92,6 +94,8 @@ def exercise(phone, site, source, read, expect, key, line):
     tap(phone, 340, 944, 2)
     expect(saved, site.body)
     installed = phone.frame("installed", lambda f: fraction(f, reviewed, android["SHEET"], 35) > 0.022)
+    if arm:
+        arm_fixture.check_native(phone.log.read_text(errors="replace"), review_only=True)
     tap(phone, 340, 944, 4)
     opened = phone.frame("app", lambda f: not primary(f, action)
                          and fraction(f, installed, app_area, 25) > 0.08)
@@ -105,6 +109,7 @@ def exercise(phone, site, source, read, expect, key, line):
     require(not source.requests, "camera activated after denial")
     tap(phone, 236, app_button(denied), 3)
     retry = phone.frame("retry", lambda f: primary(f, bottom))
+    require(not source.requests, "camera activated while asking again")
     tap(phone, 350, confirm_y(retry), 3)
     source.wait(3, phone.log)
     phone.settle(4)
@@ -123,6 +128,14 @@ def exercise(phone, site, source, read, expect, key, line):
     require(read(saved) == read(web["source"]) == site.body, "app changed")
     require(site.requests == [site.endpoint], "unexpected network requests")
     log = phone.log.read_text(errors="replace")
+    if arm:
+        require(log.count("Orbita Phone ARM64 EL1") == 1, "unexpected ARM64 reset")
+        require("ARM64 camera connected=true" in log, "no ARM64 camera device")
+        for marker in ("ARM64 panic", "ARM64 fault", "disk error", "incomplete", "flushed=false"):
+            require(marker not in log, "unexpected ARM64 guest error")
+        arm_fixture.check_native(log)
+        print(f"ARM64_APK_CAMERA_PASS ({count} camera requests)", flush=True)
+        return
     require("virtual camera connected=true" in log and "photo offloaded to AP worker" in log,
             "missing emulated camera or worker")
     android["check_log"](phone)
@@ -153,11 +166,25 @@ def run(args):
         sensor.start()
         host.start()
         try:
-            gui_fixture.run(args, guest, network=True, portrait=True, cpus=2, devices=(
-                "-device", "virtio-serial-pci,id=handset,max_ports=4",
+            controller = "virtio-serial-device" if args.arm else "virtio-serial-pci"
+            devices = (
+                "-device", f"{controller},id=handset,max_ports=4",
                 "-chardev", f"socket,id=cam,path={path},server=off",
                 "-device", "virtserialport,bus=handset.0,nr=3,name=org.orbita.camera.v1,chardev=cam",
-            ))
+            )
+            if args.arm:
+                root = Path(folder)
+                create(root / "phone.img", 32)
+                with arm_fixture.arm["boot"](args, root, "apk-camera", site, devices) as base:
+                    handset = arm_fixture.Guest(args, root, base)
+                    base.wait_for("ARM64 DHCP bound")
+                    base.wait_for("ARM64 camera connected=true")
+                    handset.phone.settle()
+                    exercise(handset.phone, site, source, handset.read,
+                             lambda name, data: handset.expect(name, lambda got: got == data),
+                             handset.key, handset.line, arm=True)
+            else:
+                gui_fixture.run(args, guest, network=True, portrait=True, cpus=2, devices=devices)
         finally:
             site.shutdown()
             sensor.join(timeout=3)
@@ -165,4 +192,4 @@ def run(args):
 
 
 if __name__ == "__main__":
-    run(gui_fixture.arguments(__doc__).parse_args())
+    run(web["release"]["parse"](web["release"]["phone_arguments"](__doc__)))

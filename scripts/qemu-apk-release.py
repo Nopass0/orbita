@@ -135,16 +135,21 @@ def check(args, folder, apk, *, name="release", runner=exercise, source=SOURCE, 
         print(f"X86_64_APK_{name.upper()}_PASS")
 
 
-def arguments(description):
+def phone_arguments(description):
     parser = gui_fixture.arguments(description)
-    parser.add_argument("--download", action="store_true", help="fetch only missing input files")
-    parser.add_argument("--verify-only", action="store_true", help="verify inputs without booting")
     parser.add_argument("--arm", action="store_true", help="use the ARM64 EL1 guest")
     parser.add_argument("--image", type=Path, default=Path("target/orbita-phone-arm64.Image"))
     parser.add_argument("--ram", type=int, choices=(384, 512, 768, 1024), default=384)
     parser.add_argument("--cpus", type=int, choices=range(1, 5), default=None,
                         help="ARM64 vCPUs. Defaults to one for ARM and two for x86-64")
     parser.set_defaults(qemu=None)
+    return parser
+
+
+def arguments(description):
+    parser = phone_arguments(description)
+    parser.add_argument("--download", action="store_true", help="fetch only missing input files")
+    parser.add_argument("--verify-only", action="store_true", help="verify inputs without booting")
     return parser
 
 
