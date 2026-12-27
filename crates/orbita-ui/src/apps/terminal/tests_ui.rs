@@ -262,7 +262,7 @@ fn java_ctrl_c_cancels_the_originating_tab_before_worker_dispatch() {
 fn compat_two_interactive_formats_and_program_exit_status() {
     let mut d = desktop();
     for (name, bytes, expected, status) in [
-        ("hello.elf", &include_bytes!("../../../../orbita-compat/tests/examples/hello.elf")[..], "Hello from Linux", "23"),
+        ("hello.orbimg", &include_bytes!("../../../../../assets/test-kit/hello.orbimg")[..], "Hello from Linux", "23"),
         ("hello.exe", &include_bytes!("../../../../orbita-compat/tests/examples/hello.exe")[..], "Hello from Windows", "27"),
     ] {
         d.sys.write_file(&format!("/home/user/{name}"), bytes).unwrap();

@@ -2,7 +2,7 @@
 //! build host. The kernel accepts only v3 mapping plans and v4 modules.
 //! No privileged file is opened on behalf of the command at launch time.
 use super::{desktop, validate_library};
-#[cfg(all(not(feature = "tools"), not(target_os = "uefi")))]
+#[cfg(all(not(feature = "tools"), not(any(target_os = "uefi", target_os = "none"))))]
 use crate::prelude::*;
 pub use orbita_abi::image::command::{
     Directory, HEADER, INTERPRETER, LINKER, MAGIC, MAX_BYTES, MAX_FILES, MAX_RESOURCE_BYTES,
@@ -77,7 +77,7 @@ impl WindowProgram {
 /// Build the complete image without executing any source file. Inputs are
 /// private copies. The caller supplies the pinned Orbita linker and the
 /// dependency closure. Order of discovery never affects the result.
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub fn import(
     name: &str,
     program: Vec<u8>,
@@ -89,7 +89,7 @@ pub fn import(
 
 /// Build a command and attach data files to its private directory tree.
 /// Only the program, linker and library records receive mapping plans.
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub fn import_with_resources(
     name: &str,
     mut program: Vec<u8>,

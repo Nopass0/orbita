@@ -159,8 +159,8 @@ fn main() {
             || action.starts_with("seed-project=")
             || action.starts_with("seed-config=")
             || action.starts_with("seed-xxd=") => {
-            // Only the named fixtures on a fresh test disk. External programs
-            // are copied as bytes. No host command runs on the input files.
+            // Linux sources never reach the test disk. The host converts
+            // them before boot. No input program executes on the host.
             let (kind, dir) = action.split_once('=').unwrap();
             let seed = kind.replacen("import-", "seed-", 1);
             let convert = kind.starts_with("import-");
@@ -200,11 +200,11 @@ fn main() {
                 let mut bytes = Vec::new();
                 File::open(input).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
                 assert!(bytes.len() <= 1_048_576 && bytes.starts_with(magic));
-                let target = if convert && (magic == b"MZ" || magic == b"\x7fELF") {
+                let target = if magic == b"\x7fELF" || convert && magic == b"MZ" {
                     bytes = orbita_compat::native::image::import(&bytes).unwrap();
                     orbita_compat::native::image::read(&bytes).unwrap();
                     assert!(fs.read_file(&mut image, &format!("/home/user/{name}")).is_none());
-                    let stem = name.trim_end_matches(".exe");
+                    let stem = name.trim_end_matches(".exe").trim_end_matches(".elf");
                     println!("ORBIMG only {stem}.orbimg ({} B)", bytes.len());
                     format!("/home/user/{stem}.orbimg")
                 } else {
@@ -215,7 +215,7 @@ fn main() {
             }
             image.0.sync_all().unwrap();
         }
-        "seed-java" | "seed-compat" | "seed-window" => {
+        "seed-java" | "seed-compat" | "seed-compat-reject" | "seed-window" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -225,9 +225,20 @@ fn main() {
                     ("/home/user/window.exe", &include_bytes!("../../orbita-compat/tests/examples/window.exe")[..]),
                     ("/home/user/window32.exe", &include_bytes!("../../orbita-compat/tests/examples/window32.exe")[..]),
                 ]
+            } else if action == "seed-compat-reject" {
+                // Negative test only: old files must remain inert even after
+                // renaming. These source bytes never enter deployment media.
+                let raw = &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..];
+                &[
+                    ("/home/user/old", raw),
+                    ("/home/user/renamed.orbimg", raw),
+                    ("/home/user/hello.orbimg", &include_bytes!("../../../assets/test-kit/hello.orbimg")[..]),
+                    ("/home/user/hello.exe", &include_bytes!("../../orbita-compat/tests/examples/hello.exe")[..]),
+                    ("/home/user/hello32.exe", &include_bytes!("../../orbita-compat/tests/examples/hello32.exe")[..]),
+                ]
             } else if action == "seed-compat" {
                 &[
-                    ("/home/user/hello.elf", &include_bytes!("../../orbita-compat/tests/examples/hello.elf")[..]),
+                    ("/home/user/hello.orbimg", &include_bytes!("../../../assets/test-kit/hello.orbimg")[..]),
                     ("/home/user/hello.exe", &include_bytes!("../../orbita-compat/tests/examples/hello.exe")[..]),
                     ("/home/user/hello32.exe", &include_bytes!("../../orbita-compat/tests/examples/hello32.exe")[..]),
                 ]

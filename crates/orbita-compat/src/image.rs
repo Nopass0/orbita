@@ -4,9 +4,8 @@ use super::{Error, Info, MAX_FILE, MAX_IMAGE, Platform, Result, memory::IMAGE_EN
 use Error::{Format as Bad, Layout as Invalid};
 use alloc::vec::Vec;
 use object::{
-    LittleEndian as LE, elf, pe,
+    LittleEndian as LE, pe,
     read::{
-        elf::FileHeader,
         pe::{ImageNtHeaders, ImageOptionalHeader, Import, PeFile, PeFile32, PeFile64},
     },
 };
@@ -40,12 +39,11 @@ impl<'a> Plan<'a> {
         if bytes.len() > MAX_FILE {
             return Err(Error::Limit);
         }
-        let plan = if bytes.starts_with(b"\x7fELF") {
-            Self::linux(bytes)?
-        } else if bytes.starts_with(b"MZ") {
-            Self::windows(bytes)?
-        } else {
-            return Err(Bad);
+        let plan = match bytes {
+            [b'M', b'Z', ..] => Self::windows(bytes)?,
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
+            [0x7f, b'E', b'L', b'F', ..] => Self::linux(bytes)?,
+            _ => return Err(Bad),
         };
         if !plan
             .regions
@@ -138,7 +136,29 @@ impl<'a> Plan<'a> {
         Ok(())
     }
 
+    // Hosted reference tests exercise the exact imported Linux image used
+    // by the shell and UI fixtures. No reference CPU is built for firmware.
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
+    pub(crate) fn reference(program: &'a crate::native::Program<'_>) -> Result<Self> {
+        if program.platform() != Platform::Linux {
+            return Err(Error::Architecture);
+        }
+        let mut plan = Self::new(program.platform(), program.entry());
+        for region in program.regions() {
+            plan.add(
+                region.address(),
+                region.length(),
+                region.data(),
+                region.rights() & 2 != 0,
+                region.rights() & 4 != 0,
+            )?;
+        }
+        Ok(plan)
+    }
+
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     fn linux(bytes: &'a [u8]) -> Result<Self> {
+        use object::{elf, read::elf::FileHeader};
         if bytes.len() < 64 {
             return Err(Bad);
         }

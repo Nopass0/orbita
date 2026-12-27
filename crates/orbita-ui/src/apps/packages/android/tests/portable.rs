@@ -3,7 +3,7 @@ use super::*;
 use crate::MouseButtons;
 
 const WIN: &[u8] = include_bytes!("../../../../../../orbita-compat/tests/examples/hello.exe");
-const LINUX: &[u8] = include_bytes!("../../../../../../orbita-compat/tests/examples/hello.elf");
+const LINUX: &[u8] = include_bytes!("../../../../../../../assets/test-kit/hello.orbimg");
 const DOWNLOAD: &str = "/home/user/Загрузки/hello.exe";
 const INSTALLED: &str = "/home/user/Portable/hello.exe";
 
@@ -89,7 +89,7 @@ fn a_changed_source_cannot_be_saved_from_a_pending_review() {
 
 #[test]
 fn profile_management_controls_work_on_both_narrow_and_wide_screens() {
-    for (width, file, bytes) in [(320, "/home/user/program.elf", LINUX), (640, DOWNLOAD, WIN)] {
+    for (width, file, bytes) in [(320, "/home/user/program.orbimg", LINUX), (640, DOWNLOAD, WIN)] {
         let mut d = setup();
         let mut requests = Vec::new();
         let mut cx = context(&mut d, &mut requests);

@@ -3,7 +3,7 @@
 //! kernel applies its own address limits and builds import gates from IDs.
 //! Never pass an imported image to the privileged ORBEXEC v1 installer.
 use super::{
-    BASE, END, Error, GATES, LOW, PAGE, Platform, Program, Region, Result, STRIDE, WinCall, pie,
+    BASE, END, Error, GATES, LOW, PAGE, Platform, Program, Region, Result, STRIDE, WinCall, PIE_LOAD, PIE_SPAN,
 };
 use alloc::{borrow::Cow, sync::Arc, vec::Vec};
 
@@ -33,7 +33,7 @@ fn add(bytes: &mut Vec<u8>, value: u64) -> Result<()> {
 fn bounds(profile: u32) -> Result<(u64, u64, u64)> {
     match profile {
         FIXED => Ok((0, LOW, END)),
-        PIE => Ok((pie::LOAD, pie::LOAD, pie::LOAD + pie::SPAN)),
+        PIE => Ok((PIE_LOAD, PIE_LOAD, PIE_LOAD + PIE_SPAN)),
         WIN => Ok((BASE, BASE, GATES)),
         _ => Err(Error::Architecture),
     }
@@ -67,16 +67,18 @@ impl<'a> ConsoleImage<'a> {
     }
 }
 
-/// Admit an existing ORBIMG by reference or import a source file once.
+/// Admit an existing ORBIMG by reference or import a PE file once.
 /// No user instruction runs before the complete output has been checked.
 /// A failed admission never calls the launcher, even on partial imports.
 pub fn prepare<T>(source: &Arc<Vec<u8>>, run: impl FnOnce(ConsoleImage<'_>) -> T) -> Result<T> {
     let converted;
     let version = if source.starts_with(b"ORBIMG") {
         source
-    } else {
+    } else if source.starts_with(b"MZ") {
         converted = Arc::new(encode(source)?);
         &converted
+    } else {
+        return Err(Error::Format);
     };
     let program = read(version)?;
     Ok(run(ConsoleImage { version, program }))
@@ -89,7 +91,7 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
     let program = Program::parse(bytes)?;
     let profile = match program.platform {
         Platform::Windows => WIN,
-        Platform::Linux if program.entry >= pie::LOAD => PIE,
+        Platform::Linux if program.entry >= PIE_LOAD => PIE,
         Platform::Linux => FIXED,
     };
     let (base, _, _) = bounds(profile)?;
@@ -134,6 +136,7 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
         out.push(CALLS.iter().position(|c| c == call).ok_or(Error::Import)? as u8);
     }
     for r in &program.regions {
+        #[cfg(not(any(target_os = "uefi", target_os = "none")))]
         if profile != WIN && r.data.as_ptr() == bytes.as_ptr() && !r.data.is_empty() {
             // The input header can be mapped along with read-only data.
             // Remove it without shifting ABI tables or instruction addresses.
@@ -145,9 +148,9 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
             }
             out.resize(out.len() + keep, 0);
             out.extend_from_slice(&r.data[keep..]);
-        } else {
-            out.extend_from_slice(&r.data);
+            continue;
         }
+        out.extend_from_slice(&r.data);
     }
     Ok(out)
 }
@@ -252,11 +255,12 @@ mod tests {
     #[test]
     fn kernel_entry_always_borrows_a_matching_checked_orbimg_version() {
         for input in [LINUX, WIN64] {
-            let source = Arc::new(input.to_vec());
+            let linux = input == LINUX;
+            let source = Arc::new(if linux { import(input).unwrap() } else { input.to_vec() });
             let saved = prepare(&source, |image| {
                 let ready = image.version();
                 assert!(ready.starts_with(&MAGIC));
-                assert!(!Arc::ptr_eq(&ready, &source));
+                assert_eq!(Arc::ptr_eq(&ready, &source), linux);
                 assert_eq!(image.program().entry(), read(&ready).unwrap().entry());
                 for region in image.program().regions() {
                     let bytes = region.data.as_ref();
@@ -265,7 +269,7 @@ mod tests {
                 ready
             })
             .unwrap();
-            assert_eq!(source.as_slice(), input);
+            assert_eq!(source.as_slice(), if linux { saved.as_slice() } else { input });
             assert_eq!(saved.as_slice(), import(input).unwrap());
             prepare(&saved, |image| {
                 assert!(Arc::ptr_eq(&image.version(), &saved));
@@ -283,6 +287,7 @@ mod tests {
             b"ORBIMG".to_vec(),
             b"MZ".to_vec(),
             LINUX[..32].to_vec(),
+            LINUX.to_vec(),
         ] {
             let data = Arc::new(bytes);
             assert!(prepare(&data, |_| panic!("invalid image reached launch")).is_err());

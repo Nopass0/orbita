@@ -28,11 +28,8 @@ impl Task {
         if self.source.starts_with(b"ORBIMG") {
             return Some(Ok(Cow::Borrowed(self.source.as_slice())));
         }
-        if self.source.starts_with(b"\x7fELF") {
-            return Some(image::import(&self.source).map(Cow::Owned));
-        }
         if !self.source.starts_with(b"MZ") {
-            return None;
+            return Some(Err(Error::Format));
         }
         match image::import(&self.source) {
             Ok(bytes) => Some(Ok(Cow::Owned(bytes))),

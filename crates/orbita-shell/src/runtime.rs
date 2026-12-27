@@ -1683,9 +1683,11 @@ fn command_run(
         }
     }
     let desktop = transport::profile(name);
-    if name.contains('/') || name.ends_with(".elf") || name.ends_with(".orbimg")
+    if name.contains('/') || name.ends_with(".orbimg")
         || name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe"))
-        || (!desktop && fs.file_version(&direct).is_ok_and(|bytes| bytes.starts_with(b"ORBIMG")))
+        || (!desktop && fs.file_version(&direct).is_ok_and(|bytes| {
+            bytes.starts_with(b"ORBIMG") || bytes.starts_with(b"\x7fELF")
+        }))
     {
         if let Some(result) = transport::path(env, fs, host, &direct, &args[1..], background, stdin.clone()) {
             return result;
@@ -2781,7 +2783,7 @@ mod file_command_tests {
     fn direct_console_files_keep_argv_status_and_byte_redirection_without_retry() {
         let mut fs = volume();
         let mut host = ManualTestHost { console: true, ..ManualTestHost::default() };
-        fs.create_file_path("/work/tool", include_bytes!("../../orbita-compat/tests/examples/hello.elf")).unwrap();
+        fs.create_file_path("/work/tool", include_bytes!("../../../assets/test-kit/hello.orbimg")).unwrap();
         fs.create_file_path("/work/test.EXE", include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
         fs.create_file_path("/work/alias", include_bytes!("../../orbita-compat/tests/examples/hello.exe")).unwrap();
         fs.create_file_path("/work/broken", b"MZecho bad").unwrap();
@@ -2797,7 +2799,11 @@ mod file_command_tests {
         }
         for (src, dst, status) in [("/work/tool", "cached", 23), ("/work/alias", "win", 27)] {
             let input = fs.file_version(src).unwrap();
-            let image = orbita_compat::native::image::import(&input).unwrap();
+            let image = if input.starts_with(b"ORBIMG") {
+                input.as_ref().clone()
+            } else {
+                orbita_compat::native::image::import(&input).unwrap()
+            };
             fs.create_file_path(&format!("/work/{dst}"), &image).unwrap();
             let (code, out) = run_with_host(&mut fs, &mut host, &format!("./{dst} ok"));
             assert_eq!(code, status, "{out}");
@@ -2810,6 +2816,14 @@ mod file_command_tests {
             let (status, out) = run_with_host(&mut fs, &mut host, bad);
             assert_ne!(status, 0, "{bad}");
             assert!(out.contains("Windows"), "{bad}: {out}");
+        }
+        // A working native service must never see a renamed source file.
+        for name in ["source", "renamed.exe", "renamed.orbimg"] {
+            let raw = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+            fs.create_file_path(&format!("/work/{name}"), raw).unwrap();
+            let (code, out) = run_with_host(&mut fs, &mut host, &format!("./{name}"));
+            assert_eq!(code, 1, "{name}");
+            assert!(out.contains("prepare a Linux ORBIMG"), "{out}");
         }
         host.fail = true;
         let (status, out) = run_with_host(&mut fs, &mut host, "./tool");

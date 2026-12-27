@@ -3,7 +3,7 @@ use super::*;
 use crate::MouseButtons;
 use compat::{InputAction, Panel};
 
-const LINUX: &[u8] = include_bytes!("../../../../../../orbita-compat/tests/examples/hello.elf");
+const LINUX: &[u8] = include_bytes!("../../../../../../../assets/test-kit/hello.orbimg");
 const WINDOWS: &[u8] = include_bytes!("../../../../../../orbita-compat/tests/examples/hello.exe");
 const DIALOG: &[u8] = include_bytes!("../../../../../../orbita-compat/tests/examples/window.exe");
 const SOURCE_FILE: &str = "/home/user/utility.exe";

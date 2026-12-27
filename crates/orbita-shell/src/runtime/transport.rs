@@ -66,17 +66,6 @@ pub(super) fn window(
     result(true, name, host.start_window(env, data, args))
 }
 
-// Source-file classification only. The importer validates all program
-// headers and the kernel accepts the resulting ORBIMG console plan.
-fn amd64(file: &[u8]) -> bool {
-    file.len() >= 64
-        && file.starts_with(b"\x7fELF\x02\x01\x01")
-        && matches!(file[7], 0 | 3)
-        && matches!(&file[16..24], [2 | 3, 0, 62, 0, 1, 0, 0, 0])
-        && file[52..56] == [64, 0, 56, 0]
-        && file[56..58] != [0, 0]
-}
-
 pub(super) fn path(
     env: &ShellEnvironment,
     fs: &mut MemoryVolume,
@@ -105,16 +94,17 @@ pub(super) fn path(
             host.exec_bundle(env, path, data, args, stdin),
         ));
     }
-    let windows = data.starts_with(b"MZ");
-    let imported = data.starts_with(b"ORBIMG");
-    if !imported && !windows && !data.starts_with(b"\x7fELF") {
-        return None;
-    }
-    if !imported && !windows && !amd64(&data) {
+    // A legacy source must not fall through to a generic package handler
+    // under any basename. Only the build host parses its file headers.
+    if data.starts_with(b"\x7fELF") {
         return Some(CommandResult::err(
-            "run: unsupported ELF image (expected x86-64)",
+            "run: prepare a Linux ORBIMG on the build host",
             None,
         ));
+    }
+    let imported = data.starts_with(b"ORBIMG");
+    if !imported && !data.starts_with(b"MZ") {
+        return None;
     }
     if !background
         && let Ok(Some(execution)) = orbita_compat::native::image::prepare(&data, |image| {
@@ -129,18 +119,8 @@ pub(super) fn path(
             None,
         ));
     }
-    if windows {
-        return Some(CommandResult::err(
-            "run: expected a supported foreground Windows x64 console program (see compat inspect)",
-            None,
-        ));
-    }
     Some(CommandResult::err(
-        if background {
-            "run: console images require a foreground command"
-        } else {
-            "run: unsupported Linux console image or native entry unavailable (see compat inspect)"
-        },
+        "run: expected a supported foreground Windows x64 console program (see compat inspect)",
         None,
     ))
 }
@@ -265,19 +245,5 @@ mod tests {
                 .stdout
                 .is_empty()
         );
-    }
-
-    #[test]
-    fn file_classification_uses_the_image_not_its_suffix() {
-        let sample = include_bytes!("../../../orbita-compat/tests/examples/hello.elf");
-        assert!(amd64(sample));
-        for len in 0..64 {
-            assert!(!amd64(&sample[..len]));
-        }
-        for (offset, value) in [(4, 1), (5, 2), (7, 9), (16, 1), (18, 183), (54, 0)] {
-            let mut header = sample[..64].to_vec();
-            header[offset] = value;
-            assert!(!amd64(&header));
-        }
     }
 }

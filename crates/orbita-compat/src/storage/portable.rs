@@ -1,6 +1,6 @@
 //! Personal portable programs. Policy and receipts remain on the foreground
 //! thread. A guest can neither request an installation nor choose its name.
-use crate::{Destination, Error, MAX_FILE, Platform, Portable, Result, Review};
+use crate::{Destination, Error, MAX_FILE, Portable, Result, Review};
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use orbita_fs::{FsError, MemoryVolume};
 
@@ -9,21 +9,13 @@ pub use crate::PORTABLE_DIR as DIRECTORY;
 /// Maximum total size of installed files, counting copies at full size.
 pub const MAX_TOTAL: usize = 8 * 1024 * 1024;
 
-fn destination(name: &str, info: &crate::Info, installed: bool) -> Option<String> {
+fn destination(name: &str, info: &crate::Info) -> Option<String> {
     if !crate::input_name(name) {
         return None;
     }
-    let linux_source = !info.orbimg && info.platform == Platform::Linux;
-    let suffix = if info.orbimg || linux_source { "orbimg" } else { "exe" };
+    let suffix = if info.orbimg { "orbimg" } else { "exe" };
     let file = match name.rsplit_once('.') {
-        // Retain a removal action for copies installed by older systems.
-        Some((_, ext)) if linux_source && installed && ext.eq_ignore_ascii_case("elf") => {
-            String::from(name)
-        }
-        Some((stem, ext)) if linux_source && ext.eq_ignore_ascii_case("elf") => {
-            format!("{stem}.{suffix}")
-        }
-        Some((_, ext)) if !linux_source && ext.eq_ignore_ascii_case(suffix) => String::from(name),
+        Some((_, ext)) if ext.eq_ignore_ascii_case(suffix) => String::from(name),
         None => format!("{name}.{suffix}"),
         _ => return None,
     };
@@ -38,7 +30,7 @@ fn destination(name: &str, info: &crate::Info, installed: bool) -> Option<String
 pub fn review(fs: &MemoryVolume, path: &str) -> Result<Review> {
     let mut review = Review::inspect(super::snapshot(fs, path, &[])?)?;
     let installed = path.strip_prefix(DIRECTORY).is_some_and(|rest| rest.starts_with('/'));
-    if let Some(target) = destination(review.task.name(), &review.info, installed)
+    if let Some(target) = destination(review.task.name(), &review.info)
         && fs.metadata_literal_file(path).is_ok()
         && (path == target || !installed)
     {
@@ -95,7 +87,6 @@ pub fn catalog(fs: &MemoryVolume) -> Result<Vec<String>> {
         };
         match name.rsplit_once('.') {
             Some((_, ext)) if ext.eq_ignore_ascii_case("exe") => bytes.starts_with(b"MZ"),
-            Some((_, ext)) if ext.eq_ignore_ascii_case("elf") => bytes.starts_with(b"\x7fELF"),
             Some((_, ext)) if ext.eq_ignore_ascii_case("orbimg") => {
                 bytes == crate::native::image::MAGIC
             }
@@ -129,15 +120,8 @@ pub fn apply(fs: &mut MemoryVolume, change: &Portable) -> Result<()> {
     if names.iter().any(|entry| entry.eq_ignore_ascii_case(name)) {
         return Err(Error::Installed);
     }
-    // Pin the original for approval, but only install the checked private
-    // mapping plan. Failed conversion must not create even the directory.
-    let bytes = if change.bytes.starts_with(b"\x7fELF") {
-        let image = crate::native::image::import(&change.bytes)?;
-        crate::native::inspect_image(&image)?;
-        Arc::new(image)
-    } else {
-        Arc::clone(&change.bytes)
-    };
+    // The pinned, reviewed version is already in its final format.
+    let bytes = Arc::clone(&change.bytes);
     if bytes.len() > MAX_FILE || names.len() >= MAX_INSTALLED
         || total.saturating_add(bytes.len() as u64) > MAX_TOTAL as u64
     {

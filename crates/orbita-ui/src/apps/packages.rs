@@ -515,7 +515,8 @@ mod tests {
         let app = Packages::new(Some("/home/user/unknown.orbpkg"), sys.as_mut());
         assert!(app.error.is_some() && app.review.is_none());
         assert_eq!(AppKind::document("A.EXE"), AppKind::Packages);
-        assert_eq!(AppKind::document("A.ELF"), AppKind::Packages);
+        assert_eq!(AppKind::document("A.OrbImg"), AppKind::Packages);
+        assert_ne!(AppKind::document("A.ELF"), AppKind::Packages);
         assert_eq!(AppKind::document("a.bin"), AppKind::Packages);
         assert_eq!(AppKind::document("a.avi"), AppKind::Video);
         assert_eq!(AppKind::document("home.HTML"), AppKind::Browser);

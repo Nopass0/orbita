@@ -1,7 +1,9 @@
 use super::*;
+use crate::Platform;
 use orbita_fs::{BlockSize, FsCapabilities, VolumeId};
 
-const LINUX: &[u8] = include_bytes!("../../../tests/examples/hello.elf");
+const LINUX: &[u8] = include_bytes!("../../../../../assets/test-kit/hello.orbimg");
+const RAW: &[u8] = include_bytes!("../../../tests/examples/hello.elf");
 const WINDOWS: &[u8] = include_bytes!("../../../tests/examples/hello.exe");
 const SOURCE: &str = "/home/user/hello.exe";
 const COPY: &str = "/home/user/Portable/hello.exe";
@@ -52,7 +54,7 @@ fn two_native_copies_have_independent_paths_and_no_implicit_execution() {
     assert_eq!(native.info.mapped, 3 * 4096);
     let image = native.task.native_image().unwrap().unwrap();
     assert!(matches!(image, alloc::borrow::Cow::Borrowed(_)));
-    assert_eq!(&*image, crate::native::image::import(LINUX).unwrap());
+    assert_eq!(&*image, crate::native::image::import(RAW).unwrap());
     assert!(!image.windows(4).any(|s| s == b"\x7fELF"));
     let remove = pe.portable.unwrap();
     assert!(remove.removing());
@@ -65,7 +67,7 @@ fn two_native_copies_have_independent_paths_and_no_implicit_execution() {
 #[test]
 fn imported_programs_are_pinned_to_the_review_and_never_overwrite_another_file() {
     let mut fs = volume();
-    let path = "/home/user/example.elf";
+    let path = "/home/user/example.orbimg";
     fs.create_file_path(path, LINUX).unwrap();
     let stale = change(&fs, path);
     assert_eq!(stale.target(), "/home/user/Portable/example.orbimg");
@@ -88,22 +90,23 @@ fn imported_programs_are_pinned_to_the_review_and_never_overwrite_another_file()
 }
 
 #[test]
-fn old_installations_can_be_removed_without_renaming_or_reinstalling() {
+fn old_sources_remain_on_disk_and_cannot_enter_review_or_the_catalog() {
     let mut fs = volume();
     fs.create_dir_all(DIRECTORY).unwrap();
-    let old = "/home/user/Portable/hello.elf";
-    fs.create_file_path(old, LINUX).unwrap();
-    assert_eq!(catalog(&fs).unwrap(), ["hello.elf"]);
-    let removal = change(&fs, old);
-    assert!(removal.removing());
-    assert_eq!(removal.target(), old);
-    apply(&mut fs, &removal).unwrap();
-    assert!(catalog(&fs).unwrap().is_empty());
+    for file in ["hello.elf", "renamed.exe", "renamed.orbimg", "bare"] {
+        let path = format!("{DIRECTORY}/{file}");
+        fs.create_file_path(&path, RAW).unwrap();
+        assert!(matches!(review(&fs, &path), Err(Error::Format)));
+        assert!(catalog(&fs).unwrap().is_empty());
+        assert_eq!(fs.read_file_path(&path).unwrap(), RAW);
+    }
+    assert!(!crate::candidate("hello.ElF"));
+    assert!(crate::candidate("hello.OrBiMg"));
 }
 
 #[test]
 fn checked_images_retain_their_abi_and_version_and_only_console_files_can_be_installed() {
-    for (input, platform) in [(LINUX, Platform::Linux), (WINDOWS, Platform::Windows)] {
+    for (input, platform) in [(RAW, Platform::Linux), (WINDOWS, Platform::Windows)] {
         let mut fs = volume();
         let data = crate::native::image::import(input).unwrap();
         let path = "/home/user/cmd.orbimg";
@@ -128,14 +131,14 @@ fn checked_images_retain_their_abi_and_version_and_only_console_files_can_be_ins
 #[test]
 fn review_counts_zero_fill_and_the_complete_installed_basename() {
     let mut fs = volume();
-    let mut image = crate::native::image::import(LINUX).unwrap();
+    let mut image = crate::native::image::import(RAW).unwrap();
     let path = "/home/user/limit.orbimg";
     let last = 32 + 2 * 16;
     image[last + 8..last + 12].copy_from_slice(&(crate::MAX_IMAGE as u32).to_le_bytes());
     assert!(crate::native::image::read(&image).is_ok());
     fs.create_file_path(path, &image).unwrap();
     assert!(matches!(review(&fs, path), Err(Error::Limit)));
-    let too_long = format!("/home/user/{}.elf", "x".repeat(122));
+    let too_long = format!("/home/user/{}", "x".repeat(122));
     fs.create_file_path(&too_long, LINUX).unwrap();
     assert!(review(&fs, &too_long).unwrap().portable.is_none());
 }

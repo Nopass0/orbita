@@ -1,4 +1,4 @@
-//! Pin a literal profile-local ELF or PE without handing the interpreter
+//! Pin a literal profile-local ORBIMG or PE without handing the program
 //! any filesystem, process, output-redirection or privilege capability.
 mod portable;
 pub use portable::{DIRECTORY, MAX_INSTALLED, MAX_TOTAL, apply, catalog, review};
@@ -16,6 +16,11 @@ pub fn snapshot(fs: &MemoryVolume, path: &str, args: &[String]) -> Result<Task> 
     let data = fs.file_version(path).map_err(|_| Error::Storage)?;
     if data.len() != size {
         return Err(Error::Changed);
+    }
+    // This is a guest-facing admission point, even when exercised by host
+    // tests. File names never select a source importer.
+    if !data.starts_with(b"ORBIMG") && !data.starts_with(b"MZ") {
+        return Err(Error::Format);
     }
     Task::from_snapshot(
         path.rsplit('/').next().ok_or(Error::Storage)?,

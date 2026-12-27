@@ -82,17 +82,20 @@ class Desktop:
         return confirmation
 
 
-def native_copy(ui):
+def native_copy(ui, path=NATIVE):
     """Match the exact imported executable and its ABI, including after cold boot."""
-    data = ui.persisted(NATIVE)
+    data = ui.persisted(path)
     require(data.startswith(b"ORBIMG\x02\x01") and len(data) == 29612
             and sha256(data).hexdigest() == GUNZIP_IMAGE,
             "personal copy differs from the independently imported program")
+    return data
 
 
 def install(qmp, out, root, verifier, programs):
     ui = Desktop(qmp, out, root, verifier, "install")
-    for filename, target, label in (("gunzip", NATIVE, "linux"), ("xxd.exe", PE, "windows")):
+    programs["gunzip.orbimg"] = native_copy(ui, "gunzip.orbimg")
+    absent(root, verifier, "gunzip")
+    for filename, target, label in (("gunzip.orbimg", NATIVE, "linux"), ("xxd.exe", PE, "windows")):
         original = programs[filename]
         ui.persisted(filename, original)
         confirmation = ui.manage(filename, label)
@@ -171,7 +174,8 @@ def restore(qmp, out, root, verifier, programs):
     absent(root, verifier, NATIVE, wait=True)
     absent(root, verifier, "Portable/gunzip.elf")
     ui.persisted("xxd.exe", programs["xxd.exe"])
-    ui.persisted("gunzip", programs["gunzip"])
+    ui.persisted("gunzip.orbimg", programs["gunzip.orbimg"])
+    absent(root, verifier, "gunzip")
     WINDOW["verify_guest"](ui.serial)
     print("PORTABLE_REBOOT_RUN_REMOVE_PASS", flush=True)
 
@@ -179,7 +183,7 @@ def restore(qmp, out, root, verifier, programs):
 def prepare(work, deb, xxd):
     UPSTREAM["prepare_debian"](deb, work, True)
     UPSTREAM["prepare_windows"](xxd, work, "xxd")
-    return {name: (work / name).read_bytes() for name in ("gunzip", "xxd.exe")}
+    return {"xxd.exe": (work / "xxd.exe").read_bytes()}
 
 
 def main():

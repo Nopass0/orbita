@@ -554,7 +554,7 @@ pub trait SystemPort {
     fn compat_apply(&mut self, _change: &orbita_compat::Portable) -> Result<(), orbita_compat::Error> {
         Err(orbita_compat::Error::Storage)
     }
-    /// Capture a local ELF or EXE for interactive review. No code runs.
+    /// Capture a local ORBIMG or EXE for interactive review. No code runs.
     fn compat_snapshot(&mut self, _path: &str) -> Result<orbita_compat::Task, orbita_compat::Error> {
         Err(orbita_compat::Error::Storage)
     }

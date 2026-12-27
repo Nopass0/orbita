@@ -536,7 +536,13 @@ pub(super) fn run(task: Task, budget: u32) -> Result<Output> {
         }
         (cpu, used, budget.min(limit))
     } else {
-        let plan = Plan::read(&task.source)?;
+        let image;
+        let plan = if task.source.starts_with(b"ORBIMG") {
+            image = crate::native::image::read(&task.source)?;
+            Plan::reference(&image)?
+        } else {
+            Plan::read(&task.source)?
+        };
         signal.check()?;
         if plan.dialog() && bridge.is_none() {
             return Err(Error::WindowRequired);

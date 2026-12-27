@@ -43,7 +43,7 @@ def exercise(qmp, out, root, verifier):
         gui["wait_for_gui_cycles"](serial, 1)
 
     errors = []
-    for label, ext, newline in [("linux", "elf", b"\n"), ("windows", "exe", b"\r\n")]:
+    for label, ext, newline in [("linux", "orbimg", b"\n"), ("windows", "exe", b"\r\n")]:
         program = f"compat run echo.{ext}"
         command(f"{program} {label} console > {label}")
         data = persisted(label)

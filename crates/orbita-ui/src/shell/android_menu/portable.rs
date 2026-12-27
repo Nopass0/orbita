@@ -64,8 +64,7 @@ pub(super) fn read(sys: &mut dyn SystemPort, path: &str, stamp: Stamp) -> Option
     let name = program.task.name();
     let platform = program.info.platform;
     let words = match platform {
-        Platform::Linux if program.info.orbimg => "linux orbimg линукс",
-        Platform::Linux => "linux elf64 линукс",
+        Platform::Linux => "linux orbimg линукс",
         Platform::Windows if program.info.orbimg => "windows win orbimg виндовс",
         Platform::Windows if program.info.bits == 32 => "windows win pe32 виндовс",
         Platform::Windows => "windows win pe32+ виндовс",
@@ -103,7 +102,7 @@ mod tests {
     use super::*;
     use crate::system::DemoSystem;
 
-    const LINUX: &[u8] = include_bytes!("../../../../orbita-compat/tests/examples/hello.elf");
+    const LINUX: &[u8] = include_bytes!("../../../../../assets/test-kit/hello.orbimg");
     const WINDOWS: &[u8] = include_bytes!("../../../../orbita-compat/tests/examples/hello.exe");
     const FIRST: usize = chrome::LAUNCH.len();
 
@@ -123,22 +122,29 @@ mod tests {
     }
 
     #[test]
-    fn format_search_distinguishes_an_import_from_a_legacy_file_with_the_same_title() {
+    fn format_search_skips_legacy_binaries_without_removing_them() {
         let mut d = Desktop::new(DemoSystem::boxed());
         let installed = add(&mut d, "/home/user/hello", LINUX);
-        d.sys.write_file(&installed.replace(".orbimg", ".elf"), LINUX).unwrap();
-        assert!(d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
-        assert_eq!(results(&mut d, "hello.elf"), [FIRST]);
+        let legacy = installed.replace(".orbimg", ".elf");
+        assert!(installed.ends_with("/hello.orbimg"));
+        let original = include_bytes!("../../../../orbita-compat/tests/examples/hello.elf");
+        d.sys.write_file(&legacy, original).unwrap();
+        // Only the converted entry reaches the menu. A single refresh
+        // resolves it, with no second file or icon job left to schedule.
         assert!(!d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
-        assert_eq!(results(&mut d, "elf64"), [FIRST]);
-        assert_eq!(results(&mut d, "hello.orbimg"), [FIRST + 1]);
-        assert_eq!(results(&mut d, "linux"), [FIRST, FIRST + 1]);
+        assert_eq!(results(&mut d, ""), [FIRST]);
+        assert!(results(&mut d, "hello.elf").is_empty());
+        assert!(!d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
+        assert!(results(&mut d, "elf64").is_empty());
+        assert_eq!(d.sys.read_file(&legacy).unwrap(), original.as_slice());
+        assert_eq!(results(&mut d, "hello.orbimg"), [FIRST]);
+        assert_eq!(results(&mut d, "linux"), [FIRST]);
     }
 
     #[test]
     fn one_review_per_refresh_and_stable_keys_until_the_selected_file_changes() {
         let mut d = Desktop::new(DemoSystem::boxed());
-        let linux = add(&mut d, "/home/user/alpha.elf", LINUX);
+        let linux = add(&mut d, "/home/user/alpha.orbimg", LINUX);
         assert!(linux.ends_with("/alpha.orbimg"));
         let windows = add(&mut d, "/home/user/hello.exe", WINDOWS);
         assert!(d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));

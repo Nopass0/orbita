@@ -211,7 +211,7 @@ impl AppKind {
     pub fn document(path: &str) -> Self {
         if explorer::image_path(path) { return Self::Photos; }
         match path.rsplit_once('.').map(|(_,ext)| ext) {
-            Some(ext) if ["orbpkg", "orbexec", "bin", "exe", "elf", "msi", "apk", "deb", "appimage", "rpm", "jar", "class"].iter()
+            Some(ext) if ["orbpkg", "orbexec", "orbimg", "bin", "exe", "msi", "apk", "deb", "appimage", "rpm", "jar", "class"].iter()
                 .any(|s| ext.eq_ignore_ascii_case(s)) => Self::Packages,
             _ if Self::editing_package(path).is_some() => Self::Native,
             Some(ext) if video::extension(ext) => Self::Video,

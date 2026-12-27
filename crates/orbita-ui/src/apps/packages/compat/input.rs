@@ -261,7 +261,7 @@ impl Panel {
 fn file_input_delivers_only_the_chosen_bytes_and_checks_both_versions() {
     use crate::system::DemoSystem;
     let mut sys = DemoSystem::boxed();
-    let source = "/home/user/selected.elf";
+    let source = "/home/user/selected.orbimg";
     let path = "/home/user/test.bin";
     sys.write_file(source, b"original").unwrap();
     let stamp = sys.share_snapshot(source);

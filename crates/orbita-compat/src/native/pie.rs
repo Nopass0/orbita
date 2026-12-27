@@ -1,12 +1,10 @@
 //! Self-relocating executables. The kernel maps the requested load segments
 //! exactly once. The program's own startup code handles TLS and relocations.
 //! A binary that needs an interpreter or any shared object is ineligible.
-use super::{BASE, Error, PAGE, Platform, Program, Region, Result};
+use super::{Error, PAGE, PIE_LOAD as LOAD, PIE_SPAN as SPAN, Platform, Program, Region, Result};
 use alloc::{borrow::Cow, vec::Vec};
 use object::{LittleEndian as LE, elf, read::elf::FileHeader};
 
-pub(super) const LOAD: u64 = BASE + (1 << 30);
-pub(super) const SPAN: u64 = 512 << 20;
 const HEADER: u64 = 56;
 const BAD: Error = Error::Layout;
 

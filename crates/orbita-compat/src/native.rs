@@ -17,7 +17,11 @@ mod ia32;
 pub use arena::WinHeap;
 mod console;
 pub mod image;
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 mod pie;
+// The ORBIMG v2 layout remains the same on both sides of the importer.
+const PIE_LOAD: u64 = BASE + (1 << 30);
+const PIE_SPAN: u64 = 512 << 20;
 pub use console::{Action, AddressSpace, Console, Host};
 mod stack;
 pub use stack::{STACK_BASE, STACK_SIZE, Stack};
@@ -116,12 +120,14 @@ pub(super) fn inspect_image(bytes: &[u8]) -> Result<crate::Info> {
 }
 
 impl<'a> Program<'a> {
-    /// Read an ORBIMG console file or import Linux x86-64 or PE32+ input.
+    /// Read an ORBIMG console file or import PE32+ input. Linux source
+    /// parsing exists only in host tools.
     /// Require non-overlapping, independently protectable page ranges.
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
         if bytes.starts_with(b"ORBIMG") {
             return image::read(bytes);
         }
+        #[cfg(not(any(target_os = "uefi", target_os = "none")))]
         if bytes.starts_with(b"\x7fELF") && bytes.get(16..18) == Some(&[3, 0]) {
             return pie::read(bytes);
         }
@@ -181,6 +187,7 @@ impl<'a> Program<'a> {
             phdr: None,
         };
         // AT_PHDR must be the actual mapped address, including any file offset.
+        #[cfg(not(any(target_os = "uefi", target_os = "none")))]
         let table = if win {
             None
         } else {
@@ -196,6 +203,7 @@ impl<'a> Program<'a> {
             if win && prefix != 0 || address + length > limit {
                 return Err(Error::Layout);
             }
+            #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             if let Some((offset, count)) = table {
                 // Both slices originate from Plan::read in this same input.
                 let start = (s.data.as_ptr() as usize)

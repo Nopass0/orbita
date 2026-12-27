@@ -134,7 +134,7 @@ impl Info {
 /// Supported executable formats and application interfaces.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Platform {
-    /// Static ELF64 executable, Linux x86-64 command-line conventions.
+    /// Linux x86-64 command-line conventions.
     Linux,
     /// PE32 or PE32+ Windows executable, console or restricted GUI subsystem.
     Windows,
@@ -143,7 +143,7 @@ impl Platform {
     /// Short, application-independent label to display on the review sheet.
     pub fn title(self) -> &'static str {
         match self {
-            Self::Linux => "Linux · ELF64",
+            Self::Linux => "Linux · x86-64",
             Self::Windows => "Windows · PE32+",
         }
     }
@@ -238,8 +238,8 @@ impl Error {
                 "Check the file name and arguments",
             ),
             Self::Format => (
-                "Нужен консольный ORBIMG, ELF64, PE32 или PE32+",
-                "Expected a console ORBIMG, ELF64, PE32 or PE32+ executable",
+                "Нужен консольный ORBIMG, PE32 или PE32+",
+                "Expected a console ORBIMG, PE32 or PE32+ executable",
             ),
             #[cfg(all(target_os = "none", target_arch = "aarch64"))]
             Self::Architecture => (
@@ -252,8 +252,8 @@ impl Error {
                 "Requires Windows x86/x64 or Linux x86-64",
             ),
             Self::Dynamic => (
-                "Нужен статический ELF без загрузчика и TLS",
-                "Requires static ELF without a loader or TLS",
+                "Требуется импорт статической программы без загрузчика и TLS",
+                "Import a static executable without a loader or TLS",
             ),
             Self::Subsystem => (
                 "Эта подсистема Windows не поддерживается",
@@ -514,7 +514,7 @@ impl Task {
 pub fn candidate(path: &str) -> bool {
     path.rsplit_once('.')
         .is_some_and(|(_, ext)| {
-            ["exe", "elf", "orbimg"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+            ["exe", "orbimg"].iter().any(|e| ext.eq_ignore_ascii_case(e))
         })
 }
 

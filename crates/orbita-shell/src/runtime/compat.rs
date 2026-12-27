@@ -95,6 +95,12 @@ pub(super) fn command(
             let Ok(bytes) = fs.file_version(&src) else {
                 return CommandResult::err("compat import: cannot read the program", None);
             };
+            if !bytes.starts_with(b"MZ") {
+                return CommandResult::err(
+                    "compat import: use PE32+ input or prepare a Linux ORBIMG on the build host",
+                    None,
+                );
+            }
             let output = match orbita_compat::native::image::import(&bytes) {
                 Ok(data) => data,
                 Err(_) => {
@@ -203,7 +209,7 @@ mod tests {
         fs.create_dir_all(env.cwd()).unwrap();
         fs.replace_file_path(
             "/home/user/hello",
-            include_bytes!("../../../orbita-compat/tests/examples/hello.elf"),
+            include_bytes!("../../../../assets/test-kit/hello.orbimg"),
         )
         .unwrap();
         fs.replace_file_path(
@@ -222,8 +228,8 @@ mod tests {
     #[test]
     fn import_keeps_original_and_never_replaces_files_or_follows_aliased_destinations() {
         let (mut env, mut fs) = setup();
-        let original = fs.file_version("/home/user/hello").unwrap();
-        let (status, out) = run(&mut env, &mut fs, "compat import hello app.orbimg");
+        let original = fs.file_version("/home/user/hello.exe").unwrap();
+        let (status, out) = run(&mut env, &mut fs, "compat import hello.exe app.orbimg");
         assert_eq!(status, 0, "{out}");
         assert!(out.contains("ORBIMG"));
         let image = fs.file_version("/home/user/app.orbimg").unwrap();
@@ -231,32 +237,48 @@ mod tests {
             orbita_compat::native::image::read(&image)
                 .unwrap()
                 .platform(),
-            orbita_compat::Platform::Linux
+            orbita_compat::Platform::Windows
         );
         assert!(
             run(&mut env, &mut fs, "compat inspect app.orbimg")
                 .1
-                .contains("Linux ABI")
+                .contains("Windows ABI")
         );
         fs.create_dir_all("/outside").unwrap();
         fs.create_symlink_path("/home/user/alias", "/outside")
             .unwrap();
-        fs.create_symlink_path("/home/user/shortcut", "/home/user/hello")
+        fs.create_symlink_path("/home/user/shortcut", "/home/user/hello.exe")
             .unwrap();
         for bad in [
             "compat import shortcut other.orbimg",
             "compat import hello.exe app.orbimg",
-            "compat import hello hello",
-            "compat import hello /outside/app",
-            "compat import hello alias/app",
+            "compat import hello.exe hello.exe",
+            "compat import hello.exe /outside/app",
+            "compat import hello.exe alias/app",
             "compat import app.orbimg copy",
             "compat import hello",
         ] {
             assert_ne!(run(&mut env, &mut fs, bad).0, 0, "{bad}");
         }
         assert!(fs.stat_path("/outside/app").is_err());
-        assert_eq!(fs.file_version("/home/user/hello").unwrap(), original);
+        assert_eq!(fs.file_version("/home/user/hello.exe").unwrap(), original);
         assert_eq!(fs.file_version("/home/user/app.orbimg").unwrap(), image);
+    }
+
+    #[test]
+    fn source_linux_input_cannot_run_or_be_converted_by_a_shell_command() {
+        let (mut env, mut fs) = setup();
+        let raw = include_bytes!("../../../orbita-compat/tests/examples/hello.elf");
+        fs.create_file_path("/home/user/source", raw).unwrap();
+        for line in [
+            "compat import source copy.orbimg",
+            "compat inspect source",
+            "compat run source",
+        ] {
+            assert_eq!(run(&mut env, &mut fs, line).0, 1, "{line}");
+        }
+        assert!(fs.stat_path("/home/user/copy.orbimg").is_err());
+        assert_eq!(fs.read_file_path("/home/user/source").unwrap(), raw);
     }
 
     #[test]

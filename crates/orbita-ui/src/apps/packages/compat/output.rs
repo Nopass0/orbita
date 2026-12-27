@@ -325,7 +325,7 @@ mod tests {
             code: 0,
             instructions: 4,
         };
-        let mut text = Transcript::new("demo".into(), "ELF64", output, None);
+        let mut text = Transcript::new("demo".into(), "ORBIMG", output, None);
         text.reflow(3);
         assert_eq!(text.rows.len(), 4);
         let r = &text.rows[1];

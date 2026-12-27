@@ -3,10 +3,10 @@
 pub mod command;
 mod desktop;
 mod library;
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub use library::import_library;
 pub use library::validate_library;
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub use desktop::import_member;
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
@@ -68,7 +68,7 @@ pub struct Loaded {
     pub phnum: u64,
 }
 
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'static str> {
     bytes
         .get(offset..)
@@ -80,14 +80,14 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'stati
 impl Image {
     /// Check the entry, segment bounds, alignment and interpreter name before allocating.
     pub fn parse(file: &[u8]) -> Result<Self, &'static str> {
-        #[cfg(not(target_os = "uefi"))]
+        #[cfg(not(any(target_os = "uefi", target_os = "none")))]
         if !file.starts_with(b"ORBIMG") {
             return Self::source(file);
         }
         desktop::read(file)
     }
 
-    #[cfg(not(target_os = "uefi"))]
+    #[cfg(not(any(target_os = "uefi", target_os = "none")))]
     fn source(file: &[u8]) -> Result<Self, &'static str> {
         let hdr = file.get(..64).ok_or("missing ELF header")?;
         if &hdr[..7] != b"\x7fELF\x02\x01\x01"

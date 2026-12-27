@@ -89,7 +89,7 @@ def terminal(guest, suite):
     else:
         # x86 files remain inspectable on ARM. Never silently interpret
         # them or publish a redirected file on an incompatible processor.
-        for ext, label in (("elf", "linux"), ("exe", "windows")):
+        for ext, label in (("orbimg", "linux"), ("exe", "windows")):
             path = "/home/user/hello." + ext
             before = guest.read(path)
             require(before, "missing architecture guard input")
@@ -99,6 +99,8 @@ def terminal(guest, suite):
             require(guest.read("/home/user/" + label) is None, "foreign code wrote output")
             require(guest.read(path) == before, "input changed during launch")
         p.frame("compat-rejected")
+        command("compat inspect hello.orbimg > abi")
+        guest.expect("/home/user/abi", lambda data: b"ORBIMG" in data and b"Linux ABI" in data)
         command("compat inspect hello.exe > review")
         guest.expect("/home/user/review", lambda data: b"PE32+" in data and b"KERNEL32" in data)
         command("cat review")

@@ -147,7 +147,8 @@ fn reject_truncated_input_and_nonliteral_arguments() {
     assert!(Task::new("../test", LINUX.to_vec(), &[]).is_err());
     assert!(Task::new("hello", LINUX.to_vec(), &[String::from("a").repeat(513)]).is_err());
     assert!(candidate("Downloads/Test.EXE"));
-    assert!(candidate("Downloads/Test.Elf"));
+    assert!(!candidate("Downloads/Test.Elf"));
+    assert!(candidate("Downloads/Test.OrbImg"));
     assert!(!candidate("Downloads/Test.exe.log"));
 }
 
@@ -218,7 +219,7 @@ fn review_requires_a_regular_file_without_symlinks_in_its_home_path() {
         },
     );
     fs.create_dir_all("/home/user/bin").unwrap();
-    fs.replace_file_path("/home/user/bin/greeting", LINUX)
+    fs.replace_file_path("/home/user/bin/greeting", &native::image::import(LINUX).unwrap())
         .unwrap();
     fs.create_symlink_path("/home/user/link", "/home/user/bin")
         .unwrap();

@@ -4,12 +4,14 @@
 The files are built from tests/examples without foreign libraries. The default scenario
 checks native Linux, Win64 and Win32 launches. --native-linux exercises direct ring-3 syscalls.
 --native-files also verifies the PE32+ entry and Linux argument vector.
---import-files converts both inside Orbita and runs their ORBIMG versions.
+--import-files imports PE32+ in Orbita and runs both ORBIMG versions.
+--reject-sources first checks that two pre-migration files remain inert.
 QEMU receives no network or external media.
 """
 from pathlib import Path
 import runpy
 import re
+import subprocess
 
 from gui_fixture import actions, arguments, changed, gui, run, touch
 
@@ -19,14 +21,16 @@ def require(value, detail):
         raise RuntimeError(detail)
 
 
-def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, imported=False, require_image=False):
+def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, imported=False, require_image=False,
+             reject_sources=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "compat")
 
     def command(line):
         def send(*codes, hold):
-            if codes == (";",):
-                codes = ("semicolon",)
+            if len(codes) == 1:
+                codes = {";": ("semicolon",), "$": ("shift", "4"),
+                         "?": ("shift", "slash")}.get(codes[0], codes)
             qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
                      **{"hold-time": hold})
         gui["type_console_text"](line, send)
@@ -55,17 +59,40 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
         approve = lambda: touch(qmp, 1024, 755)
 
     start = capture("terminal")
+    if reject_sources:
+        raw = (Path(__file__).resolve().parents[1] /
+               "crates/orbita-compat/tests/examples/hello.elf").read_bytes()
+        for name in ("old", "renamed.orbimg"):
+            persisted(name, raw)
+        for label, line in (("path", "./old"), ("alias", "bg ./renamed.orbimg"),
+                            ("review", "compat run old"), ("convert", "compat import old copy.orbimg")):
+            command(line)
+            command("echo $? > status" + label)
+            require(persisted("status" + label).strip() == b"1", f"source accepted by {label}")
+        capture("refused")
+        request = subprocess.run([verifier, "read", root / "disk.img", "/home/user/copy.orbimg"],
+                                 capture_output=True, timeout=5)
+        require(request.returncode == 3, "conversion wrote a file or could not verify absence")
+        for name in ("old", "renamed.orbimg"):
+            persisted(name, raw)
+        boot = serial.read_text(errors="replace")
+        require(not any(marker in boot for marker in ("native: Linux ring3", "native: Windows ring3",
+                    "native: ORBIMG console", "compat offloaded", "desktop: load elf")),
+                "unconverted input reached an execution service")
+        print("ORBITA_SOURCE_REJECTION_PASS", flush=True)
+    linux, windows = "hello.orbimg", "hello.exe"
+    source = persisted(linux)
+    require(source == (Path(__file__).resolve().parents[1] / "assets/test-kit" / linux).read_bytes()
+            and source.startswith(b"ORBIMG\x02\x01") and b"\x7fELF" not in source,
+            "wrong Linux fixture or unconverted source")
     if direct:
-        linux, windows = "hello.elf", "hello.exe"
         if imported:
-            for src, dst in [(linux, "lin.orbimg"), (windows, "win.orbimg")]:
-                command(f"compat import {src} {dst}; pwd")
-                image = persisted(dst)
-                require(image[:8] == b"ORBIMG\x02\x01", "expected native x64 console image")
-                if src == linux:
-                    require(b"\x7fELF" not in image, "source ELF header survived import")
-                (out / dst).write_bytes(image)
-            linux, windows = "lin.orbimg", "win.orbimg"
+            command(f"compat import {windows} win.orbimg; pwd")
+            image = persisted("win.orbimg")
+            require(image.startswith(b"ORBIMG\x02\x01"), "expected native x64 console image")
+            (out / "lin.orbimg").write_bytes(source)
+            (out / "win.orbimg").write_bytes(image)
+            windows = "win.orbimg"
             capture("imported")
         command(f"./{linux} > direct; pwd")
         persisted("direct", b"Hello from Linux\n")
@@ -119,7 +146,7 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
             "unexpected PE inspection")
     # Review and execution are distinct. Opening a card must not repeat
     # either command or send an extra request to an interpreter worker.
-    command("compat run hello.elf > linux; pwd")
+    command("compat run hello.orbimg > linux; pwd")
     persisted("linux", b"Hello from Linux\n")
     command("compat run hello.exe > windows; pwd")
     persisted("windows", b"Hello from Windows\r\n")
@@ -150,7 +177,7 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
     if not portrait:
         key("ctrl", "w")
         gui["wait_for_gui_cycles"](serial, 2)
-        command("compat run hello.elf")
+        command("compat run hello.orbimg")
         command("compat run hello.exe")
         command("compat run hello32.exe")
         done = capture("interactive")
@@ -164,7 +191,7 @@ def exercise(qmp, out, root, verifier, *, portrait, direct=False, win64=False, i
     for pid, calls in direct32:
         require(int(calls) >= 3 and f"native: Windows ring3 pid={pid} calls={calls} exit=27 " in log,
                 "Win32 did not complete through the native dispatcher")
-    print("COMPAT_ELF_PE_CONSOLE_PASS", flush=True)
+    print("COMPAT_ORBIMG_PE_CONSOLE_PASS", flush=True)
 
 
 if __name__ == "__main__":
@@ -175,7 +202,9 @@ if __name__ == "__main__":
     parser.add_argument("--native-files", action="store_true",
                         help="run Linux and Windows x64 files directly in ring 3")
     parser.add_argument("--import-files", action="store_true",
-                        help="import Linux and Windows consoles inside the guest, then run them")
+                        help="use the prepared Linux file and import PE32+ in the guest")
+    parser.add_argument("--reject-sources", action="store_true",
+                        help="also test explicitly seeded old Linux files before a valid launch")
     parser.add_argument("--require-image", action="store_true",
                         help="require test-kit ORBIMG admission records for every launch")
     args = parser.parse_args()
@@ -183,5 +212,6 @@ if __name__ == "__main__":
         parser.error("--require-image requires a direct launch test")
     both = args.native_files or args.import_files
     run(args, lambda *ctx: exercise(*ctx, portrait=args.phone, direct=args.native_linux or both,
-                                     win64=both, imported=args.import_files, require_image=args.require_image),
-        cpus=2, portrait=args.phone, seed="seed-compat")
+                                     win64=both, imported=args.import_files, require_image=args.require_image,
+                                     reject_sources=args.reject_sources),
+        cpus=2, portrait=args.phone, seed="seed-compat-reject" if args.reject_sources else "seed-compat")

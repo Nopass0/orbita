@@ -119,7 +119,7 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
     })
 }
 
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 fn push(out: &mut Vec<u8>, value: u64) -> Result<(), &'static str> {
     out.extend_from_slice(&u32::try_from(value).map_err(|_| BAD)?.to_le_bytes());
     Ok(())
@@ -129,12 +129,12 @@ fn push(out: &mut Vec<u8>, value: u64) -> Result<(), &'static str> {
 /// section and symbol data become space for the mapping plan. Keeping the
 /// extent avoids a second copy of the complete desktop volume. On error
 /// discard the destination. Source packages are never modified.
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub fn import_member(file: &mut [u8]) -> Result<(), &'static str> {
     convert(file, false)
 }
 
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub(super) fn convert(file: &mut [u8], command: bool) -> Result<(), &'static str> {
     let mut image = Image::source(file)?;
     if (!command && image.fixed.is_some()) || file.len() as u64 > LIMIT {

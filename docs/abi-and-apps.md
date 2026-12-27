@@ -251,8 +251,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    Input[Статический Linux x64 или консольный PE32+] --> Convert[Однократный импорт]
-    Convert --> Check[Проверка адресов и прав, привязка импорта]
+    Linux[Статический Linux x64] --> Host[Импорт на хосте]
+    Win[Консольный PE32+] --> Host
+    Win --> Local[Импорт в Orbita]
+    Host & Local --> Check[Проверка адресов и прав, привязка импорта]
     Check --> Native[Файл ORBIMG v2]
     Native --> Load[Проверка заголовка и всех регионов]
     Load -->|Частные страницы| Process[Ядро Orbita, ring 3]

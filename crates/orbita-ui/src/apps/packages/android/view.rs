@@ -271,8 +271,8 @@ pub(super) fn list(
             &text::BODY_MD,
             if pc {
                 l.text(
-                    "Откройте файл EXE, ELF, JAR или CLASS",
-                    "Open an EXE, ELF, JAR or CLASS file",
+                    "Откройте файл EXE, ORBIMG, JAR или CLASS",
+                    "Open an EXE, ORBIMG, JAR or CLASS file",
                 )
             } else {
                 l.text("Откройте файл APK в Проводнике", "Open an APK in Files")

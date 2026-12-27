@@ -1,9 +1,9 @@
 //! ORBIMG 4. A library contains loadable pages and typed records for the
 //! application linker. Unlike a program it can have no entry point. The
 //! kernel never enters any of these objects as an executable.
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 use super::field;
-#[cfg(all(not(feature = "tools"), not(target_os = "uefi")))]
+#[cfg(all(not(feature = "tools"), not(any(target_os = "uefi", target_os = "none"))))]
 use crate::prelude::*;
 
 const ID: &[u8; 8] = b"ORBIMG\x04\x01";
@@ -130,7 +130,7 @@ pub fn validate_library(file: &[u8]) -> Result<(), &'static str> {
 /// mapping offsets and payload remain fixed. The disk header, source table,
 /// and trailing section directory are removed. A failed parse changes no
 /// byte. Source support is not compiled for the UEFI target.
-#[cfg(not(target_os = "uefi"))]
+#[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub fn import_library(file: &mut [u8]) -> Result<(), &'static str> {
     let h = file.get(..HEADER).ok_or(BAD)?;
     if !h.starts_with(b"\x7fELF\x02\x01\x01")

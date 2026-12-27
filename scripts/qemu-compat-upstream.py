@@ -34,8 +34,8 @@ WINDOWS = {
     "project": ("pkg-config.exe", 46232, CONFIG),
 }
 CASES = {
-    "gunzip": (("version", "compat run gunzip -V", 0),
-               ("text", "compat run --stdin sample.gz gunzip -c", 0)),
+    "gunzip": (("version", "compat run gunzip.orbimg -V", 0),
+               ("text", "compat run --stdin sample.gz gunzip.orbimg -c", 0)),
     "w64": (("version", "compat run make2compdb.exe --version", 0),
             ("text", "compat run --stdin build.txt make2compdb.exe", 0)),
     "xxd": (("columns", "compat run --stdin sample.bin xxd.exe -p -u -c 8", 0),
@@ -145,9 +145,9 @@ def verify(data, label, profile, compressed=False):
 
 
 def commands(profile, imported):
-    if not imported:
+    if not imported or profile == "gunzip":
         return CASES[profile]
-    program = "gunzip" if profile == "gunzip" else WINDOWS[profile][0]
+    program = WINDOWS[profile][0]
     target = program.removesuffix(".exe") + ".orbimg"
     return tuple((label, line.replace(program, target, 1), code)
                  for label, line, code in CASES[profile])

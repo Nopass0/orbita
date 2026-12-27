@@ -241,7 +241,7 @@ fn compat_review_runs_only_an_explicitly_confirmed_immutable_snapshot() {
     let mut cx = context(&mut d, &mut requests);
     let source = "/home/user/Загрузки/hello.exe";
     let exe = include_bytes!("../../../../../orbita-compat/tests/examples/hello.exe");
-    let elf = include_bytes!("../../../../../orbita-compat/tests/examples/hello.elf");
+    let linux = include_bytes!("../../../../../../assets/test-kit/hello.orbimg");
     cx.sys.write_file(source, exe).unwrap();
     let mut app = Android::default();
     app.event(&mut cx, Event::PcList);
@@ -250,7 +250,7 @@ fn compat_review_runs_only_an_explicitly_confirmed_immutable_snapshot() {
     app.poll(&mut cx);
     app.event(&mut cx, Event::RunConsole);
     assert!(matches!(app.page, Page::Console(compat::Panel::Review(_))));
-    cx.sys.write_file(source, elf).unwrap();
+    cx.sys.write_file(source, linux).unwrap();
     cx.ui.now += 1.;
     app.event(&mut cx, Event::RunConsole);
     assert!(matches!(app.page, Page::Console(compat::Panel::Running(_))));
@@ -283,7 +283,7 @@ fn compat_open_is_only_a_review_and_reuses_the_same_pending_window() {
     d.sys
         .write_file(
             source,
-            include_bytes!("../../../../../orbita-compat/tests/examples/hello.elf"),
+            include_bytes!("../../../../../../assets/test-kit/hello.orbimg"),
         )
         .unwrap();
     assert_eq!(d.sys.exec("compat open /home/user/hello").status, 0);
@@ -452,8 +452,8 @@ fn compat_literal_fields_rerun_the_snapshot_only_after_fresh_confirmation() {
             "Items 7 = 1043\n",
         ),
         (
-            "/home/user/demo.elf",
-            &include_bytes!("../../../../../orbita-compat/tests/examples/hello.elf")[..],
+            "/home/user/demo.orbimg",
+            &include_bytes!("../../../../../../assets/test-kit/hello.orbimg")[..],
             "' words > fake'",
             "Hello from Linux words > fake\n",
         ),

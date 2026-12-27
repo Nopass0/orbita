@@ -41,6 +41,10 @@ class DirectLaunchTests(unittest.TestCase):
             for (name, old, status), (label, new, code) in zip(raw, data):
                 self.assertEqual((name, status), (label, code))
                 self.assertIn(".orbimg", new)
-                self.assertEqual(new.replace(".orbimg", "" if profile == "gunzip" else ".exe"), old)
+                if profile == "gunzip":
+                    self.assertEqual(new, old)
+                    self.assertEqual(new.split().count("gunzip.orbimg"), 1)
+                else:
+                    self.assertEqual(new.replace(".orbimg", ".exe"), old)
         with self.assertRaises(RuntimeError):
             check(self.log, self.cases, "Linux")

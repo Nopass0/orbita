@@ -727,7 +727,7 @@ mod tests {
     fn reviewed_linux_has_a_private_input_cursor_and_enforces_text_output() {
         let task = crate::Task::new(
             "gunzip",
-            include_bytes!("../../tests/examples/hello.elf").to_vec(),
+            include_bytes!("../../../../assets/test-kit/hello.orbimg").to_vec(),
             &[],
         )
         .unwrap()
@@ -767,7 +767,7 @@ mod tests {
     fn reviewed_linux_cannot_use_an_sdk_number_or_an_unselected_path() {
         let task = crate::Task::new(
             "linux",
-            include_bytes!("../../tests/examples/hello.elf").to_vec(),
+            include_bytes!("../../../../assets/test-kit/hello.orbimg").to_vec(),
             &[],
         )
         .unwrap();
