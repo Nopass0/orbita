@@ -301,10 +301,13 @@ def type_console_text(value, send, after_key=None):
 
 def appearance_flow(args, capture, send, observe):
     """Read changed preferences from a normal native app, then show the new settings pane."""
-    def wait_line(text):
+    def wait_line(text, *, after=None):
         deadline = time.monotonic() + 35
         while time.monotonic() < deadline:
-            if text in args.serial.read_text(errors="replace"):
+            log = args.serial.read_text(errors="replace")
+            if after is not None:
+                log = log.partition(after)[2]
+            if text in log:
                 return
             time.sleep(.3)
         raise TimeoutError(f"appearance: missing {text}")
@@ -332,11 +335,18 @@ def appearance_flow(args, capture, send, observe):
     wait_line("appearance theme=light lang=en revision=2")
     command("pkg install sysinfo", "install")
     command("run sysinfo", "native", fence_each_key=True)
-    wait_line("[app] appearance SDK: theme=light lang=en revision=2")
+    current = "[app] appearance SDK: theme=light lang=en revision=2"
+    wait_line(current)
+    # This first print precedes the app-local preference checks and I/O.
+    # An autorun instance on this same boot already printed the override line.
+    wait_line("[app] appearance SDK override: independent, inherited and reset correctly",
+              after=current)
     wait_line("Orbita OS: appearance saved")
+    wait_for_gui_cycles(args.serial, count=1)
     terminal = capture("appearance-terminal")
-    command("open settings language", "settings")
-    observe(terminal, lambda d: d >= .02, "appearance-settings-en", timeout=30)
+    command("open settings language", "settings", fence_each_key=True)
+    delta, elapsed = observe(terminal, lambda d: d >= .02, "appearance-settings-en", timeout=30)
+    print(f"Appearance settings visual transition {delta:.4f} after {elapsed:.3f}s")
     return True
 
 

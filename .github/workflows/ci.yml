@@ -49,6 +49,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_v8_console.py'
           python3 -B -m unittest discover -s scripts -p 'test_wayland_window.py'
           python3 -B -m unittest discover -s scripts -p 'test_elf_ready.py'
+          python3 -B scripts/test_gui_smoke.py
       - name: Check direct desktop services, console commands and host tools
         run: |
           cargo test --locked -p orbita-shell
@@ -612,6 +613,9 @@ jobs:
             target/appearance-proof/first.log
             target/appearance-proof/second.log
             target/appearance-proof/first/result.json
+            target/appearance-proof/first/appearance-terminal.ppm
+            target/appearance-proof/first/appearance-input-settings.ppm
+            target/appearance-proof/first/appearance-command-settings.ppm
             target/appearance-proof/first/appearance-settings-en.ppm
 
   live-usb:

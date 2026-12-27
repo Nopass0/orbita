@@ -17,6 +17,35 @@ spec.loader.exec_module(gui_smoke)
 
 
 class GuiSmokeTests(unittest.TestCase):
+    def test_appearance_waits_for_current_probe_and_spaces_the_settings_command(self):
+        initial = "[app] appearance SDK: theme=dark lang=ru revision=0"
+        override = "[app] appearance SDK override: independent, inherited and reset correctly"
+        current = "[app] appearance SDK: theme=light lang=en revision=2"
+        log = "\n".join((initial, override, "appearance theme=light lang=ru revision=1",
+                         "appearance theme=light lang=en revision=2",
+                         "Orbita OS: appearance saved", current))
+        args = mock.Mock()
+        # The old override is insufficient. Supply the later one on the next poll.
+        args.serial.read_text.side_effect = [log] * 5 + [log + "\n" + override] * 2
+        capture, send = mock.Mock(), mock.Mock()
+        observe = mock.Mock(return_value=(.42, 1.0))
+        actions = []
+        send.side_effect = lambda name, **_: actions.append(name)
+        with mock.patch.object(gui_smoke.time, "sleep"), \
+                mock.patch.object(gui_smoke, "wait_for_gui_cycles",
+                                  side_effect=lambda *a, **k: actions.append("frame")):
+            self.assertTrue(gui_smoke.appearance_flow(args, capture, send, observe))
+        self.assertEqual(args.serial.read_text.call_count, 7)
+        tail = [part for key in "open settings language"
+                for part in ("spc" if key == " " else key, "frame")]
+        tail += ["frame", "ret", "frame"]
+        self.assertEqual(actions[-len(tail):], tail)
+        before, predicate, name = observe.call_args.args
+        self.assertIs(before, capture.return_value)
+        self.assertEqual(name, "appearance-settings-en")
+        self.assertFalse(predicate(.019))
+        self.assertTrue(predicate(.02))
+
     def test_qmp_writes_one_json_command_per_line_and_skips_events(self):
         reader = io.BytesIO(b'{"QMP":{}}\r\n{"id":1,"return":{}}\r\n'
                             b'{"event":"RESUME"}\n{"id":2,"return":{"running":true}}\n')

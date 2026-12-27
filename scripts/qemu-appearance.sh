@@ -26,7 +26,8 @@ base=(-machine q35 -accel tcg -cpu qemu64 -m 512 -smp 2 -display none -nic none 
       -drive "if=pflash,format=raw,readonly=on,file=$code"
       -drive "format=raw,file=fat:rw:$out/esp")
 cp "$vars" "$out/vars-first.fd"
-timeout 310 python3 "$scripts/gui-smoke.py" --serial "$out/first.log" --output "$out/first" \
+# The final 22 characters are paced by guest frames, including spaces.
+timeout 420 python3 "$scripts/gui-smoke.py" --serial "$out/first.log" --output "$out/first" \
     --capture-terminal --appearance-session --qemu "${qemu[@]}" "${base[@]}" \
     -drive "if=pflash,format=raw,file=$out/vars-first.fd" -serial "file:$out/first.log"
 cp "$vars" "$out/vars-second.fd"
