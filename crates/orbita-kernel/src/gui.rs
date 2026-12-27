@@ -750,6 +750,15 @@ impl SystemPort for KernelPort {
     }
 
     #[cfg(feature = "web-online-trace")]
+    fn web_script_errors(&self, document: u64, counts: [u32; 6]) {
+        let [tag_limit, byte_limit, unavailable, submitted, dom_errors, v8_exceptions] = counts;
+        orbita_std::println!(
+            "web-online: js-errors {} {} {} {} {} {} {}",
+            document, tag_limit, byte_limit, unavailable, submitted, dom_errors, v8_exceptions
+        );
+    }
+
+    #[cfg(feature = "web-online-trace")]
     fn web_scripts(&self, document: u64, finished: bool, errors: u32) {
         let us = (now_s() * 1_000_000.) as u64;
         let status = if finished { "published" } else { "failed" };

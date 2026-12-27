@@ -42,6 +42,19 @@ const CLASSIC_TAGS: usize = 32;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
 
+// Admission runs before the engine is selected. Publish these counters only
+// after the native worker has returned the entire initial batch.
+#[cfg(feature = "web-timing")]
+#[derive(Clone, Copy, Default)]
+struct ScriptErrors {
+    tag_limit: u32,
+    byte_limit: u32,
+    unavailable: u32,
+    submitted: u32,
+    dom_errors: u32,
+    v8_exceptions: u32,
+}
+
 // Resources accounts for received bodies. Execution also needs to account
 // for inline code and imports, and must not renew the reserve between batches.
 #[derive(Default)]
@@ -292,6 +305,12 @@ impl Page<'_> {
                 n.text.len()
             };
             if len == 0 && !r.scripts.contains_key(&n.key) {
+                // A missing external body can trigger an error handler. It
+                // does not itself increment the execution error total.
+                #[cfg(feature = "web-timing")]
+                if external {
+                    batch.cost.errors.unavailable += 1;
+                }
                 if external && count < MAX_SCRIPTS {
                     batch.script_error(n.key);
                     count += 1;
@@ -301,7 +320,14 @@ impl Page<'_> {
             let module = n.get("type").trim().eq_ignore_ascii_case("module");
             let classic = external && !module;
             let dedicated = classic && slots != 0;
-            if (!dedicated && count >= MAX_SCRIPTS) || !bytes.charge(len, classic) {
+            let tag_limit = !dedicated && count >= MAX_SCRIPTS;
+            if tag_limit || !bytes.charge(len, classic) {
+                #[cfg(feature = "web-timing")]
+                if tag_limit {
+                    batch.cost.errors.tag_limit += 1;
+                } else {
+                    batch.cost.errors.byte_limit += 1;
+                }
                 errors += 1;
                 continue;
             }
@@ -438,6 +464,19 @@ impl Session {
     #[cfg(feature = "web-timing")]
     pub(super) fn import_attempts(&self) -> usize {
         self.import_count
+    }
+
+    #[cfg(feature = "web-timing")]
+    pub(super) fn initial_v8_errors(&self) -> Option<[u32; 6]> {
+        let e = self.initial_cost.errors;
+        (self.native && !self.initial && self.fault.is_none()).then_some([
+            e.tag_limit,
+            e.byte_limit,
+            e.unavailable,
+            e.submitted,
+            e.dom_errors,
+            e.v8_exceptions,
+        ])
     }
 
     pub fn starting(&self) -> bool {

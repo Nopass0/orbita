@@ -318,6 +318,12 @@ impl Remote {
                 if errors > self.scripts {
                     return Err(Fault::Message);
                 }
+                // Count each author step once at its matching DONE. Browser
+                // callbacks and continued imports can share that sequence.
+                #[cfg(feature = "web-timing")]
+                {
+                    batch.cost.errors.submitted += self.scripts;
+                }
                 batch.exceptions = batch.exceptions.saturating_add(errors);
                 if !batch.queue.is_empty() {
                     if data.len() != 4 {
@@ -328,16 +334,18 @@ impl Remote {
                 }
                 let mut change =
                     Change::decode(str::from_utf8(&data[4..]).map_err(|_| Fault::Message)?)?;
+                #[cfg(feature = "web-timing")]
+                {
+                    batch.cost.errors.dom_errors = change.errors;
+                    batch.cost.errors.v8_exceptions = batch.exceptions;
+                    change.cost = batch.cost;
+                }
                 change.errors = change.errors.saturating_add(batch.exceptions);
                 change.canvases = core::mem::take(&mut self.surfaces)
                     .frames
                     .into_iter()
                     .filter_map(canvas::convert)
                     .collect();
-                #[cfg(feature = "web-timing")]
-                {
-                    change.cost = batch.cost;
-                }
                 *batch = Batch::default();
                 return Ok(Action::Complete(Box::new(change)));
             }
@@ -554,6 +562,100 @@ mod tests {
         body.extend_from_slice(name.as_bytes());
         body.extend_from_slice(base.as_bytes());
         body
+    }
+
+    #[cfg(feature = "web-timing")]
+    #[test]
+    fn initial_v8_errors_distinguish_admission_from_missing_external_bodies() {
+        use crate::apps::browser::script::{Document, MAX_SCRIPTS, Page, Resources, Session};
+
+        let url = "https://example.test/";
+        let html = format!(
+            "<script nomodule src='skip.js'></script><script> </script>\
+             <script src='missing.js'></script><script>{}</script>{}\
+             <script src='empty.js'></script><script src='late-missing.js'></script>",
+            "0".repeat(MESSAGE_BYTES + 1),
+            "<script>0</script>".repeat(MAX_SCRIPTS + 1),
+        );
+        let doc = Document::html(&html, false).unwrap();
+        let empty = doc.tree.nodes.iter().find(|n| n.get("src") == "empty.js").unwrap();
+        let mut resources = Resources::default();
+        resources.scripts.insert(empty.key, (url.into(), String::new()));
+        let page = Page {
+            stores: &mut Default::default(),
+            doc: &doc,
+            layout: &Default::default(),
+            url,
+            lang: Default::default(),
+            region: "US",
+            scroll: 0.,
+            zoom: 100,
+        };
+        let mut batch = Batch::default();
+        batch.boot();
+        let (errors, count, _) = page.scripts(&mut resources, &mut batch, url, None);
+        // The first missing script uses an ordinary slot to dispatch error.
+        // The empty classic script still runs in a dedicated slot.
+        assert_eq!((errors, count), (3, MAX_SCRIPTS));
+        let reply = packet(1, DONE, b"\x03\0\0\0[null,[],[],null,false,null,null,4]");
+        let mut remote = Remote::new(Box::new(Replies([reply].into())));
+        remote.submit(&mut batch).unwrap();
+        let response = remote.poll(&mut NullSystem).unwrap().unwrap();
+        let Action::Complete(change) = remote.handle(response, &mut batch).unwrap() else {
+            panic!("expected initial publication");
+        };
+        assert_eq!(errors + change.errors, 10);
+        let mut session = Session::default();
+        session.initial_cost = change.cost;
+        assert_eq!(session.initial_v8_errors(), None);
+        session.native = true;
+        session.initial = true;
+        assert_eq!(session.initial_v8_errors(), None);
+        session.initial = false;
+        assert_eq!(session.initial_v8_errors(), Some([2, 1, 2, MAX_SCRIPTS as u32, 4, 3]));
+        session.fault = Some(Fault::Engine);
+        assert_eq!(session.initial_v8_errors(), None);
+    }
+
+    #[cfg(feature = "web-timing")]
+    #[test]
+    fn v8_error_counts_span_fragments_without_counting_callbacks_or_later_batches() {
+        let url = "https://example.test/";
+        let mut batch = Batch::default();
+        batch.boot();
+        batch.script(url.into(), "a".into(), false, false, None);
+        // Force a packet boundary without allocating a large script.
+        for _ in batch.queue.len()..MAX_STEPS {
+            batch.setup("[2]");
+        }
+        batch.script(url.into(), "b".into(), true, false, None);
+        batch.script(url.into(), "c".into(), false, true, None);
+        let replies = [
+            packet(1, URL, &resolution("asset", url)),
+            packet(1, DONE, &1u32.to_le_bytes()),
+            packet(2, DONE, b"\x01\0\0\0[null,[],[],null,false,null,null,5]"),
+            packet(3, DONE, b"\0\0\0\0[null,[],[],null,false,null,null,0]"),
+        ];
+        let mut remote = Remote::new(Box::new(Replies(replies.into())));
+        remote.submit(&mut batch).unwrap();
+        for _ in 0..2 {
+            let response = remote.poll(&mut NullSystem).unwrap().unwrap();
+            assert!(matches!(remote.handle(response, &mut batch), Ok(Action::Waiting)));
+        }
+        let response = remote.poll(&mut NullSystem).unwrap().unwrap();
+        let Action::Complete(change) = remote.handle(response, &mut batch).unwrap() else {
+            panic!("expected final fragment");
+        };
+        let e = change.cost.errors;
+        assert_eq!((e.submitted, e.dom_errors, e.v8_exceptions, change.errors), (3, 5, 2, 7));
+        batch.setup("[2]");
+        remote.submit(&mut batch).unwrap();
+        let response = remote.poll(&mut NullSystem).unwrap().unwrap();
+        let Action::Complete(change) = remote.handle(response, &mut batch).unwrap() else {
+            panic!("expected later batch");
+        };
+        let e = change.cost.errors;
+        assert_eq!((e.submitted, e.dom_errors, e.v8_exceptions, change.errors), (0, 0, 0, 0));
     }
 
     #[test]

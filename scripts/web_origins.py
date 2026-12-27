@@ -74,6 +74,37 @@ ASSETS = re.compile(r"web-online: assets (\d+)((?: \d+){16})(?=\r?$)", re.M)
 V8_MEMORY = re.compile(r"web-online: v8 memory ([0-9]{1,20}) ([0-9]{1,20}) ([01])")
 V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
 V8_STARTUP = [STARTED, "desktop: v8 direct image entered", COMMITTED + " (direct ORBIMG)"]
+JS_ERRORS = re.compile(r"web-online: js-errors ([0-9]{1,20})((?: [0-9]{1,10}){6})")
+JS_FIELDS = ("tag_limit", "byte_limit", "unavailable", "submitted", "dom_errors", "v8_exceptions")
+
+
+def script_breakdown(log, script):
+    """Match one numeric diagnostic to the initial publication of this document."""
+    if script["status"] != "published":
+        return None
+    document = script["document"]
+    counts = None
+    for line in log.splitlines():
+        if match := JS_ERRORS.fullmatch(line):
+            if int(match[1]) != document:
+                continue
+            if counts is not None:
+                return None
+            values = [int(n) for n in match[2].split()]
+            if any(n > 0xffff_ffff for n in values):
+                return None
+            counts = dict(zip(JS_FIELDS, values, strict=True))
+        elif (event := SCRIPT.fullmatch(line)) and int(event[2]) == document:
+            if not counts or event[3] != "published" or int(event[4]) != script["errors"]:
+                return None
+            # A missing fetch has its own error callback. It is not by
+            # itself an exception or an admission failure.
+            total = sum(counts[k] for k in ("tag_limit", "byte_limit", "dom_errors", "v8_exceptions"))
+            if (counts["v8_exceptions"] <= counts["submitted"]
+                    and min(total, 0xffff_ffff) == script["errors"]):
+                return counts
+            return None
+    return None
 
 
 def worker_sample(log):
@@ -123,11 +154,20 @@ def diagnostics(log, navigation=None):
     result["body_overlap"] = overlap(completed, "first_body_us")
     result["videos"] = view["videos"][:8]
     if view["scripts"]:
-        result["script_sample"] = view["scripts"][-1]
+        script = view["scripts"][-1]
+        result["script_sample"] = script
+        if counts := script_breakdown(log, script):
+            result["script_breakdown"] = counts
     if groups := response_counts(calls):
         result["responses"] = groups
-    if profiles := script_profiles(log):
-        result["script_cost"] = profiles[-1]
+    # Only instrumented engines provide phase clocks. An empty profile
+    # from a V8 worker is not evidence that script execution took zero time.
+    for cost in reversed(script_profiles(log)):
+        if view["scripts"] and cost["document"] != view["scripts"][-1]["document"]:
+            continue
+        if any(phase["calls"] for phase in cost["phases"].values()):
+            result["script_cost"] = cost
+        break
     if rows:
         for row in reversed(rows):
             if row["state"] == "document" and row["document"] == rows[-1]["document"]:

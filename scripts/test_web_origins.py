@@ -216,6 +216,35 @@ class OriginTests(TestCase):
         self.assertEqual(report["script_cost"]["phases"]["ready"]["calls"], 3)
         self.assertEqual(report["errors"], 1)
 
+    def test_published_v8_errors_separate_admission_from_execution_and_missing_fetches(self):
+        old = "web-online: js-errors 1 1 0 0 2 0 0\nweb-online: scripts 1 1 published 1\n"
+        line = "web-online: js-errors 2 1 3 2 40 4 5\r\n"
+        sample = diagnostics(old + START + RESPONSE + WORKER + line +
+                             PUBLICATION.replace("published 0", "published 13"), 8)
+        self.assertEqual(sample["script_breakdown"], dict(
+            tag_limit=1, byte_limit=3, unavailable=2, submitted=40, dom_errors=4, v8_exceptions=5))
+        self.assertEqual(settlement({"result": "html"}, sample), "published_with_errors")
+        self.assertNotIn("script_breakdown", diagnostics(START + line + RESPONSE + PUBLICATION, 8))
+        clean = diagnostics("web-online: js-errors 2 0 0 1 0 0 0\n" + PUBLICATION)
+        self.assertEqual(clean["script_breakdown"]["unavailable"], 1)
+
+    def test_breakdown_is_never_guessed_or_copied_from_another_document(self):
+        line = "web-online: js-errors 2 1 3 2 40 4 5\n"
+        end = PUBLICATION.replace("published 0", "published 13")
+        for log in (line + PUBLICATION, end + line, line + line + end,
+                    line + end.replace("published", "failed"),
+                    line.replace(" 40 ", " 4 ") + end, line.replace(" 40 ", " 4294967296 ") + end,
+                    line.replace("errors 2", "errors 3") + end, line.rstrip() + " private\n" + end):
+            report = diagnostics(log)
+            self.assertNotIn("script_breakdown", report)
+            self.assertNotIn("private", repr(report))
+
+    def test_v8_empty_or_stale_phase_array_is_not_a_zero_cost_measurement(self):
+        zero = "web-online: js-cost 2" + " 0" * 16 + "\n"
+        other = "web-online: js-cost 3" + " 1" * 16 + "\n"
+        self.assertNotIn("script_cost", diagnostics(WORKER + PUBLICATION + other + zero))
+        self.assertNotIn("script_cost", diagnostics(WORKER + PUBLICATION + other))
+
     def test_large_bodies_distinguish_current_and_legacy_script_limits(self):
         sizes = [524288, 2097152, 2097153, 4194304, 4194305]
         log = "".join(f"web-online: done {i} 200 {size} private.test text/javascript\n"

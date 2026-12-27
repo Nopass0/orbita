@@ -306,6 +306,10 @@ pub trait SystemPort {
     /// Worker calls and elapsed guest time by fixed phases. No URLs or JS.
     #[cfg(feature = "web-timing")]
     fn web_script_cost(&self, _document: u64, _calls: [u32; 8], _us: [u64; 8]) {}
+    /// Completed initial V8 batch. Counts of tag and byte limit refusals,
+    /// missing external bodies, submitted scripts, DOM errors and V8 exceptions.
+    #[cfg(feature = "web-timing")]
+    fn web_script_errors(&self, _document: u64, _counts: [u32; 6]) {}
     /// End of the first script batch in an explicitly instrumented guest.
     /// No page-selected text, URLs or error details enter this channel.
     #[cfg(feature = "web-timing")]

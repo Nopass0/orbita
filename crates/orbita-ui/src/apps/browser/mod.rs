@@ -699,6 +699,9 @@ impl Tab {
         let polled = self.session.poll(sys, &mut self.resources, page);
         #[cfg(feature = "web-timing")]
         if starting && !self.session.starting() && self.session.paused_at().is_none() {
+            if let Some(counts) = self.session.initial_v8_errors() {
+                sys.web_script_errors(self.epoch, counts);
+            }
             sys.web_scripts(
                 self.epoch,
                 self.session.fault.is_none(),
