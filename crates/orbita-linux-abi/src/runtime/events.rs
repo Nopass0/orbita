@@ -376,24 +376,39 @@ impl Events {
             let size = wait.count.checked_mul(8).ok_or(22)?;
             vm.writable(wait.address, size)?;
             vm.readable(wait.address, size)?;
-            for i in 0..wait.count {
-                let p = wait.address + 8 * i as u64;
-                let slot = vm.word(p)?;
-                let fd = slot as i32;
-                let interest = (slot >> 32) as u16 as u32;
-                // Descriptor numbers can be closed and reused, including
-                // 0..=2. Only consult this process's current open files.
-                let flags = if fd < 0 {
-                    0
-                } else if let Some(source) = self.0.get(&fd) {
-                    source.ready()
-                } else {
-                    fds.get(&fd).map_or(NVAL, Descriptor::poll_file)
-                } & (interest | HUP | ERR | NVAL);
-                vm.write(p + 6, &(flags as u16).to_le_bytes())?;
-                if flags != 0 {
-                    count += 1;
+            // The process is stopped for this poll only. Read a bounded
+            // batch through the checked user-copy path instead of walking
+            // its page tables twice for every quiet descriptor. Read the
+            // table again on each wake, including fd reuse and stale flags.
+            let mut rows = [0; 32 * 8];
+            let mut offset = 0;
+            while offset < size {
+                let base = wait.address + offset as u64;
+                let batch = (size - offset).min(rows.len());
+                vm.copy_out(base, &mut rows[..batch])?;
+                for (i, row) in rows[..batch].chunks_exact(8).enumerate() {
+                    let slot = u64::from_le_bytes(row.try_into().unwrap());
+                    let fd = slot as i32;
+                    let interest = (slot >> 32) as u16 as u32;
+                    // 0..=2 can be closed and reused like any other fd.
+                    let flags = if fd < 0 {
+                        0
+                    } else if let Some(source) = self.0.get(&fd) {
+                        source.ready()
+                    } else {
+                        fds.get(&fd).map_or(NVAL, Descriptor::poll_file)
+                    } & (interest | HUP | ERR | NVAL);
+                    // Never write back the input fields. Unchanged revents
+                    // already have the required value. The whole table was
+                    // checked for write permission before the first batch.
+                    if (slot >> 48) as u32 != flags {
+                        vm.write(base + 8 * i as u64 + 6, &(flags as u16).to_le_bytes())?;
+                    }
+                    if flags != 0 {
+                        count += 1;
+                    }
                 }
+                offset += batch;
             }
             return Ok(count);
         }
@@ -646,6 +661,73 @@ mod tests {
             assert_eq!(m.vm.word(p + 48), Ok(i));
         }
     }
+    #[test]
+    fn poll_rechecks_unaligned_tables_across_batches_without_rewriting_inputs() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let base = m.vm.allocate(8192, 4096, 3).unwrap();
+        let p = base + 4096 - 31 * 8 - 7;
+        let fd = m.event_syscall(290, [0; 6]).unwrap();
+        let word = |n: u64| n | (u64::from(IN) << 32);
+        let disabled = word(u64::from(u32::MAX));
+        for i in 0..65 {
+            let input = match i {
+                31 | 32 => word(fd),
+                64 => word(999),
+                _ => disabled,
+            };
+            m.vm.put(p + i * 8, input | (0xffff << 48)).unwrap();
+        }
+        m.vm.write(p - 1, &[19]).unwrap();
+        m.vm.write(p + 65 * 8, &[27]).unwrap();
+        let poll = [p, 65, 0, 0, 0, 0];
+        assert_eq!(m.event_syscall(7, poll), Ok(1));
+        for i in 0..65 {
+            let expected = match i {
+                31 | 32 => word(fd),
+                64 => word(999) | (u64::from(NVAL) << 48),
+                _ => disabled,
+            };
+            assert_eq!(m.vm.word(p + i * 8), Ok(expected));
+        }
+        m.vm.put(p + 64 * 8, disabled).unwrap();
+        assert_eq!(m.event_syscall(7, poll), Ok(0));
+        assert_eq!(m.events.write(fd as i32, &1u64.to_le_bytes(), 1), Ok(8));
+        assert_eq!(m.event_syscall(7, poll), Ok(2));
+        for i in [31, 32] {
+            assert_eq!(m.vm.word(p + 8 * i), Ok(word(fd) | (u64::from(IN) << 48)));
+        }
+        assert!(m.close_fd(fd as i32));
+        assert_eq!(m.event_syscall(7, poll), Ok(2));
+        for i in [31, 32] {
+            assert_eq!(m.vm.word(p + 8 * i), Ok(word(fd) | (u64::from(NVAL) << 48)));
+        }
+        assert_eq!(m.vm.read(p - 1, 1).unwrap(), [19]);
+        assert_eq!(m.vm.read(p + 65 * 8, 1).unwrap(), [27]);
+    }
+
+    #[test]
+    fn quiet_poll_still_checks_the_last_page_before_writing_any_revents() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let base = m.vm.allocate(8192, 4096, 3).unwrap();
+        let p = base + 4096 - 32 * 8;
+        let disabled = u64::from(u32::MAX);
+        for i in 0..33 {
+            m.vm.put(p + i * 8, disabled).unwrap();
+        }
+        let poll = [p, 33, 0, 0, 0, 0];
+        m.vm.protect(base + 4096, 4096, 1).unwrap();
+        assert_eq!(m.event_syscall(7, poll), Err(14));
+        m.vm.put(p, u64::MAX).unwrap();
+        assert_eq!(m.event_syscall(7, poll), Err(14));
+        assert_eq!(m.vm.word(p), Ok(u64::MAX));
+        m.vm.protect(base + 4096, 4096, 0).unwrap();
+        assert_eq!(m.event_syscall(7, poll), Err(14));
+        assert_eq!(m.vm.word(p), Ok(u64::MAX));
+        assert_eq!(m.event_syscall(7, [u64::MAX, 0, 0, 0, 0, 0]), Ok(0));
+    }
+
     #[test]
     fn poll_uses_open_descriptions_including_reused_standard_numbers() {
         let mut fs = Store::new();
