@@ -58,6 +58,19 @@ class V8Tab(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 direct_evidence(log, 2)
 
+    def test_worker_timer_counts_belong_to_distinct_documents(self):
+        boot = "UEFI entry reached\n" + PINNED + " (direct ORBIMG)\n"
+        doc = STARTED + "\ndesktop: v8 direct image entered\n" + COMMITTED + " (direct ORBIMG)\n"
+        a = "desktop: v8 first reply pid=5 elapsed_ms=233 ticks=18 yields=4\r\n"
+        b = "desktop: v8 first reply pid=6 elapsed_ms=0 ticks=0 yields=0\n"
+        direct_evidence(boot + doc + a + doc + b, 2)
+        for log in (doc + a + doc, doc + doc + a + b, doc + a + doc + a,
+                    doc + a + doc + b + b, doc + a + doc + b.replace("pid=6", "pid=0"),
+                    doc + a + doc + b.replace("yields=0", "yields=1"),
+                    doc + a + doc + b.replace("ticks=0", "ticks=bad")):
+            with self.assertRaises(RuntimeError):
+                direct_evidence(boot + log, 2)
+
     def test_stop_ends_polling_before_the_page_timeout(self):
         wait_for = runpy.run_path(str(Path(__file__).with_name("qemu-web.py")))["wait_for"]
         server = SimpleNamespace(seen=[ROUTE], v8=True)

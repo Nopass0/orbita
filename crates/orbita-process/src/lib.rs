@@ -43,6 +43,7 @@ pub mod startup;
 pub mod exec;
 pub mod format;
 pub mod native_lifetime;
+pub mod worker;
 pub mod process_model;
 
 pub use exec::{ExitStatus, FdChannel, FdTable, Pid, Privileges, Process, ProcessEngine, ProcessHost, ProcessState, SpawnError};

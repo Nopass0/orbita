@@ -187,6 +187,7 @@ pub(in crate::abi) fn direct(
     address: u64,
     len: u64,
     memory: &mut impl orbita_compat::native::Host,
+    budget: &orbita_process::worker::WorkerBudget,
 ) -> Option<u64> {
     let rejected = Some(u64::MAX);
     if !EXECUTING.load(Ordering::Relaxed)
@@ -241,6 +242,13 @@ pub(in crate::abi) fn direct(
             }
             if !engine.reported {
                 orbita_platform::log_line("desktop: v8 reply committed (direct ORBIMG)");
+                if cfg!(feature = "test-kit") {
+                    let (ticks, yields) = budget.counts();
+                    orbita_platform::log_line_fmt(format_args!(
+                        "desktop: v8 first reply pid={} elapsed_ms={} ticks={ticks} yields={yields}",
+                        b.owner, now.saturating_sub(b.started)
+                    ));
+                }
                 engine.reported = true;
             }
             Some(nr::SCRIPT_ACK)

@@ -1,5 +1,6 @@
 """Local-only visual check of the system browser, the V8 process and Vue."""
 from pathlib import Path
+import re
 import runpy
 import time
 
@@ -151,6 +152,11 @@ def direct_evidence(log, documents):
             or log.count(COMMITTED + " (direct ORBIMG)") != documents or FAILED in log
             or "native: unsupported syscall" in log):
         raise RuntimeError("expected independent native V8 documents")
+    # Production kernels omit timing counters. A test kernel emitting the
+    # first such record must account for every document, including a reload.
+    receipt = "desktop: v8 first reply"
+    timed = receipt in log
+    pids = set()
     marker = 0
     for _ in range(documents):
         for text in (STARTED, direct, COMMITTED + " (direct ORBIMG)"):
@@ -158,6 +164,22 @@ def direct_evidence(log, documents):
             if marker == -1:
                 raise RuntimeError("worker started or committed out of order")
             marker += len(text)
+        if timed:
+            pos = log.find(receipt, marker)
+            next_start = log.find(STARTED, marker)
+            if pos < 0 or 0 <= next_start < pos:
+                raise RuntimeError("missing first V8 reply counters for this document")
+            record = re.fullmatch(receipt + r" pid=(\d+) elapsed_ms=(\d+) ticks=(\d+) yields=(\d+)",
+                                  log[pos:].splitlines()[0])
+            if not record:
+                raise RuntimeError("malformed V8 reply counters")
+            pid, elapsed, ticks, yields = map(int, record.groups())
+            if not pid or pid in pids or yields > ticks:
+                raise RuntimeError("inconsistent V8 process or scheduler counters")
+            pids.add(pid)
+            marker = pos + len(record[0])
+    if timed and log.count(receipt) != documents:
+        raise RuntimeError("unexpected extra V8 reply counters")
 
 
 def second_tab(key, settle, tap, server, command, capture, serial, base, wait_for, center, area):

@@ -238,7 +238,7 @@ struct Process {
     exit: Option<i32>,
     question: Option<alloc::boxed::Box<(orbita_compat::Message, ResumeFrame)>>,
     #[cfg(feature = "v8-runtime")]
-    worker: bool,
+    worker: Option<orbita_process::worker::WorkerBudget>,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -304,7 +304,12 @@ pub(crate) fn tick() -> bool {
     let mut slot = PROCESS.lock();
     let process = slot.as_mut().expect("active console");
     #[cfg(feature = "v8-runtime")]
-    if process.worker {
+    if let Some(budget) = &mut process.worker {
+        // Leave the periodic timer enabled. Short slices may continue in
+        // this root without parking the process for an entire frame.
+        if !budget.tick(super::monotonic_ms()) {
+            return true;
+        }
         // The BSP desktop scheduler collects the complete register frame.
         // No root or userspace pointer is shared across documents.
         syscall::request_switch(&syscall::captured_frame());
@@ -343,7 +348,7 @@ pub(super) fn dispatch(number: u64) -> bool {
     }
     process.calls += 1;
     #[cfg(feature = "v8-runtime")]
-    if process.worker && resident::intercept(process, frame) {
+    if process.worker.is_some() && resident::intercept(process, frame) {
         return true;
     }
     let action = match process.platform {
@@ -773,7 +778,7 @@ fn execute(
                 exit: None,
                 question: None,
                 #[cfg(feature = "v8-runtime")]
-                worker: false,
+                worker: None,
             },
             initial,
         )

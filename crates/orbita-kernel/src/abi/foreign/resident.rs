@@ -17,7 +17,10 @@ pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
             } else {
                 nr::SCRIPT_WRITE
             };
-            let Some(result) = script::direct(op, frame.rdi, frame.rsi, &mut process.memory) else {
+            let budget = process.worker.as_ref().expect("private worker");
+            let Some(result) =
+                script::direct(op, frame.rdi, frame.rsi, &mut process.memory, budget)
+            else {
                 // A pending read has parked this caller. A resumed caller
                 // repeats the call with a new checked destination.
                 return true;
@@ -113,7 +116,7 @@ impl Resident {
             deadline: 0,
             exit: None,
             question: None,
-            worker: true,
+            worker: Some(Default::default()),
         });
         let entry = p.entry();
         drop(p);
@@ -179,6 +182,7 @@ impl Resident {
         let mut state = self.process.take()?;
         state.root = root;
         state.memory.root = root;
+        state.worker.as_mut()?.enter(super::super::monotonic_ms());
         *PROCESS.lock() = Some(*state);
         ACTIVE.store(true, Ordering::Relaxed);
         syscall::request_switch(&frame);
