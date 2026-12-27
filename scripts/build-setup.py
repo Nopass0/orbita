@@ -14,6 +14,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
+try:
+    import check_firmware_sources as firmware
+except ModuleNotFoundError:
+    from scripts import check_firmware_sources as firmware
+
+
 ROOT = Path(__file__).resolve().parents[1]
 check_v8 = runpy.run_path(str(ROOT / "scripts/check_v8_native.py"))["verify"]
 select_v8 = runpy.run_path(str(ROOT / "scripts/native_v8.py"))["select"]
@@ -83,6 +89,7 @@ def publish(builder, loader, demo, installed, folder, *, test_kit=False):
             if not source.is_file() or source.is_symlink():
                 raise ValueError(f"not a regular setup payload: {source}")
             shutil.copyfile(source, work / name)
+            firmware.verify(work / name)
         # The Rust builder checks the loader's manifest, creates a *new*
         # file, then reads the files and partition structures back.
         command(builder, "image", *(work / name for name in FIRMWARE), work / IMAGE)

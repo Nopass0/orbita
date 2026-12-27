@@ -4,6 +4,7 @@
 import argparse
 from hashlib import sha256
 from io import BytesIO
+import mmap
 import os
 from pathlib import Path
 import shutil
@@ -11,8 +12,10 @@ import struct
 from zipfile import BadZipFile, ZIP_DEFLATED, ZipFile, ZipInfo
 
 try:
+    import check_firmware_sources as firmware
     from orbita_camera import load as camera_frames
 except ModuleNotFoundError:
+    from scripts import check_firmware_sources as firmware
     from scripts.orbita_camera import load as camera_frames
 
 
@@ -47,6 +50,8 @@ def check_source(path, name):
             if (pe[:6] != b"PE\0\0\x64\x86" or pe[24:26] != b"\x0b\x02"
                     or pe[92:94] != b"\x0a\0"):
                 raise ValueError(f"Expected an x86-64 UEFI application: {path}")
+            with mmap.mmap(src.fileno(), 0, access=mmap.ACCESS_READ) as data:
+                firmware.inspect(data)
         elif name == PACKAGES:
             if head[510:] != b"\x55\xaa" or head[11:13] != b"\0\x02":
                 raise ValueError(f"Invalid package volume boot sector: {path}")

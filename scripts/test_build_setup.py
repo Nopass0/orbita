@@ -31,6 +31,20 @@ class TestBuild(unittest.TestCase):
         with output.open("xb") as fp:
             fp.write(b"".join(path.read_bytes() for path in (boot, demo, system)))
 
+    def test_reject_stale_components_without_replacing_the_install_media(self):
+        ready = self.folder / setup.IMAGE
+        ready.write_bytes(b"previous image")
+        for path in self.files:
+            saved = path.read_bytes()
+            with self.subTest(name=path.name), patch.object(setup, "command") as command:
+                path.write_bytes(saved + b"orbita-compat/src/native/pie.rs")
+                with self.assertRaisesRegex(ValueError, "Linux source importer"):
+                    setup.publish("unused", *self.files, self.folder)
+                command.assert_not_called()
+                self.assertEqual(ready.read_bytes(), b"previous image")
+                self.assertFalse((self.folder.parent / "Orbita-Setup.zip").exists())
+                path.write_bytes(saved)
+
     def test_only_declared_inputs_and_checksums_are_published(self):
         (self.folder / "stale.txt").write_bytes(b"private")
         with patch.object(setup, "command", self.image):

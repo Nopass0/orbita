@@ -9,6 +9,11 @@ import uuid
 import zlib
 from pathlib import Path
 
+try:
+    import check_firmware_sources as firmware
+except ModuleNotFoundError:
+    from scripts import check_firmware_sources as firmware
+
 S = 512
 ESP_START = 2048
 DEFAULT_PROFILE_MIB = 256
@@ -77,6 +82,7 @@ def verify_loader(data, *, ram_only=False):
     subsystem = struct.unpack_from("<H", data, pe + 24 + 68)[0]
     if (machine, optional, subsystem) != (0x8664, 0x020B, 10):
         raise ValueError("only x86-64 PE32+ EFI applications are supported")
+    firmware.inspect(data)
 
 
 def gpt(entries, current, backup, table_lba, disk_guid, disk_sectors=DISK_SECTORS):

@@ -7,8 +7,9 @@ from zipfile import BadZipFile
 
 try:
     import orbita_arm
+    import check_firmware_sources
 except ModuleNotFoundError:
-    from scripts import orbita_arm
+    from scripts import orbita_arm, check_firmware_sources
 
 
 HERE = Path(__file__).resolve().parent
@@ -18,8 +19,10 @@ common = runpy.run_path(str(HERE / "package-uefi.py"))
 
 def assemble(output, kernel):
     """Use an explicit manifest. No saved volumes, firmware, debug logs or host paths."""
+    image = orbita_arm.image(kernel)
+    check_firmware_sources.verify(image)
     return common["write_archive"](output, {
-        IMAGE: orbita_arm.image(kernel),
+        IMAGE: image,
         "run.py": HERE / "orbita_arm.py",
         "orbita_disk.py": HERE / "orbita_disk.py",
         "orbita_devices.py": HERE / "orbita_devices.py",

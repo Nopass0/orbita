@@ -8,6 +8,11 @@ import mmap
 from pathlib import Path
 import struct
 
+try:
+    import check_firmware_sources as firmware
+except ModuleNotFoundError:
+    from scripts import check_firmware_sources as firmware
+
 ROOT = Path(__file__).resolve().parents[1]
 REACTOR = ROOT / "crates/orbita-js/engine/engine.wasm.zlib"
 DIRECT = b"/pkg/v8-engine.orbimg"
@@ -16,9 +21,7 @@ ARCHIVE = (b"/pkg/v8-engine.orbpkg", b"/pkg/v8.tgz")
 # runtime dispatch errors and the old command catalogue instead.
 LEGACY = (b"run: invalid Linux ABI adapter", b"run: unsupported Linux ABI adapter",
           b"Linux ABI adapter missing from boot media", b"elf [OPTIONS] FILE [ARGS]")
-# The x86 decoder and its execution loop belong only to hosted tests.
-# Check both Cargo's selected dependencies in CI and known strings here.
-DECODER = (b"iced-x86", b"iced_x86", b"orbita-compat/src/cpu/", b"orbita-compat\\src\\cpu\\")
+DECODER = firmware.DECODER
 SDK_RUNTIME = (b"error  V8 process unavailable or request failed", b"__orbitaRandom", b"OBV1")
 SDK_LEGACY = (b"invalid opcode (op=%d, pc=%d)", b"bytecode buffer overflow (op=%d, pc=%d)",
               b"bytecode function expected", b"QuickJS tests passed",
@@ -59,8 +62,7 @@ def inspect(image, reactor):
         raise ValueError("legacy V8 archive path in the native kernel")
     if any(image.find(marker) >= 0 for marker in LEGACY):
         raise ValueError("legacy Linux tools in the native kernel")
-    if any(image.find(marker) >= 0 for marker in DECODER):
-        raise ValueError("hosted x86 decoder in the native kernel")
+    firmware.inspect(image)
 
 
 def verify(path):

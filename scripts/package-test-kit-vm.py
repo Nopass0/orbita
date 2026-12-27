@@ -15,6 +15,7 @@ import subprocess
 import sys
 import zipfile
 
+import check_firmware_sources as firmware
 from vm_distribution_notices import add_notices
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,6 +45,7 @@ def kernel(path):
         raise ValueError("a network probe is not a distributable desktop")
     if pe_subsystem(data) != 10 or not all(item in data for item in required):
         raise ValueError("expected a desktop test-kit EFI with the Orbita VM direct entry")
+    firmware.inspect(data)
     return data
 
 

@@ -63,6 +63,8 @@ jobs:
           python3 scripts/test_build_setup.py
           python3 scripts/test_package_uefi.py
           python3 scripts/test_arm_bundle.py
+          python3 -B scripts/test_firmware_sources.py
+          python3 -B scripts/test_package_test_kit_vm.py
           python3 scripts/test_orbita_audio.py
           python3 scripts/test_orbita_camera.py
           python3 scripts/test_orbita_sensors.py
@@ -82,7 +84,9 @@ jobs:
       - name: Build the freestanding AArch64 Image
         env:
           RUSTFLAGS: -D warnings
-        run: cargo run --locked -p orbita-vm -- build-handset
+        run: |
+          cargo run --locked -p orbita-vm -- build-handset
+          python3 -B scripts/check_firmware_sources.py --graph phone target/orbita-phone-arm64.Image
       - name: Check serial, display, input, memory, disk and the local HTTP fixture
         run: |
           sudo apt-get update
@@ -123,14 +127,8 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --locked -p orbita-linux-abi --features desktop-profile,desktop-network --target x86_64-unknown-uefi
-      - name: Keep the hosted instruction decoder out of Orbita
-        run: |
-          cargo tree --locked -p orbita-kernel --target x86_64-unknown-uefi --edges normal --prefix none > target/firmware-tree.txt
-          grep -q '^orbita-compat ' target/firmware-tree.txt
-          if grep -q '^iced-x86 ' target/firmware-tree.txt; then
-            echo "Hosted CPU decoder linked into the firmware graph" >&2
-            exit 1
-          fi
+      - name: Keep source import and hosted CPU decoding off the target
+        run: python3 -B scripts/check_firmware_sources.py --graph desktop
       - name: Build kernel (release, warnings denied)
         env:
           RUSTFLAGS: -D warnings

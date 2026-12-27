@@ -28,6 +28,10 @@ class PackagingTests(unittest.TestCase):
             image.extend(b"test-kit ready")
             path.write_bytes(image)
             self.assertEqual(KIT["kernel"](path), image)
+            for marker in (b"iced-x86", b"run: unsupported ELF image"):
+                path.write_bytes(image + marker)
+                with self.assertRaisesRegex(ValueError, "hosted x86 decoder|Linux source importer"):
+                    KIT["kernel"](path)
             path.write_bytes(image.replace(b"hello.orbimg", b"hello.elf"))
             with self.assertRaises(ValueError):
                 KIT["kernel"](path)

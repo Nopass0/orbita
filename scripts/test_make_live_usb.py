@@ -29,6 +29,13 @@ def sample_efi():
 
 
 class BuildProfile(unittest.TestCase):
+    def test_raw_live_image_rejects_stale_loaders_before_writing(self):
+        for marker in (b"iced-x86", b"classic link output too large"):
+            with self.subTest(marker=marker), tempfile.TemporaryFile() as output:
+                with self.assertRaisesRegex(ValueError, "hosted x86 decoder|Linux source importer"):
+                    live.write_image(output, sample_efi() + marker)
+                self.assertEqual(output.seek(0, 2), 0)
+
     def test_native_efi_rejects_another_architecture_missing_worker_and_fallbacks(self):
         checker = runpy.run_path(str(Path(__file__).with_name("check_v8_native.py")))
         reactor = b"reactor-fixture"
@@ -38,6 +45,9 @@ class BuildProfile(unittest.TestCase):
         inspect(good + b"/pkg/elf.orbpkg", reactor)
         for marker in checker["DECODER"]:
             with self.assertRaisesRegex(ValueError, "hosted x86 decoder"):
+                inspect(good + marker, reactor)
+        for marker in checker["firmware"].IMPORTER:
+            with self.assertRaisesRegex(ValueError, "Linux source importer"):
                 inspect(good + marker, reactor)
         for marker in checker["LEGACY"]:
             with self.assertRaisesRegex(ValueError, "legacy Linux tools"):

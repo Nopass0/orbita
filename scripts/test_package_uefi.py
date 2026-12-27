@@ -38,6 +38,16 @@ class BundleTests(unittest.TestCase):
         self.packages = root / "apps.img"
         self.packages.write_bytes(volume)
 
+    def test_stale_firmware_kept_out_of_all_three_profiles(self):
+        for profile, path in self.profiles.items():
+            saved = path.read_bytes()
+            with self.subTest(profile=profile):
+                path.write_bytes(saved + b"expected a static x86-64 ELF program")
+                with self.assertRaisesRegex(ValueError, "Linux source importer"):
+                    bundle.assemble(self.output, self.profiles, self.packages)
+                self.assertFalse(self.output.exists())
+                path.write_bytes(saved)
+
     def test_exact_portable_contents_and_reproducible_checksum(self):
         checksum = bundle.assemble(self.output, self.profiles, self.packages)
         self.assertEqual(checksum, hashlib.sha256(self.output.read_bytes()).hexdigest())

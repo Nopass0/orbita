@@ -7,6 +7,8 @@ on:
     paths:
       - '.github/workflows/windows-test-kit.yml'
       - 'scripts/package-test-kit-vm.py'
+      - 'scripts/check_firmware_sources.py'
+      - 'scripts/test_package_test_kit_vm.py'
       - 'scripts/test-kit-vm.cmd'
       - 'scripts/vm_distribution_notices.py'
 

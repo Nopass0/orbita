@@ -50,6 +50,14 @@ class Bundle(unittest.TestCase):
             assemble(self.out, self.img)
         self.assertEqual(hashlib.sha256(self.out.read_bytes()).hexdigest(), checksum)
 
+    def test_rejects_host_code_before_creating_an_archive(self):
+        blob = self.img.read_bytes()
+        for marker in [b"orbita-compat/src/native/pie.rs", b"iced-x86"]:
+            self.img.write_bytes(blob + marker)
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                package["assemble"](self.out, self.img)
+            self.assertFalse(self.out.exists())
+
     def test_rejects_damaged_and_unrelated_images(self):
         blob = self.img.read_bytes()
         for offset, value in [(8, 0), (16, 1), (16, 200 * arm.MIB), (24, 9), (56, 0)]:
