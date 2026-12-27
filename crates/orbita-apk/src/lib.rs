@@ -305,9 +305,19 @@ pub struct Info {
 }
 
 impl Info {
-    fn receives_text(&self) -> bool {
-        self.text_receiver.is_some()
-            && (self.launcher.is_none() || self.launcher == self.text_receiver)
+    /// Activity selected by this profile's manifest rules. A plain-text
+    /// SEND receiver can be the only entry, without a home-screen launcher.
+    /// This does not check the code or authorize execution.
+    pub fn entry_activity(&self) -> Option<&str> {
+        self.launcher.as_deref().or(self.text_receiver.as_deref())
+    }
+
+    /// The selected entry if it has an eligible plain-text SEND filter.
+    /// A receiver on another Activity is outside the single-entry profile.
+    /// Actual dispatch still requires package checks and user approval.
+    pub fn text_entry(&self) -> Option<&str> {
+        self.entry_activity()
+            .filter(|&class| self.text_receiver.as_deref() == Some(class))
     }
 
     /// Version used for update ordering. The displayed version name has
@@ -438,11 +448,7 @@ impl Info {
         if !valid_id(&self.id) {
             return Err(Error::Framework);
         }
-        let class = self
-            .launcher
-            .as_deref()
-            .or(self.text_receiver.as_deref())
-            .ok_or(Error::Launcher)?;
+        let class = self.entry_activity().ok_or(Error::Launcher)?;
         let mut remaining = DEX_LIMIT;
         let mut files = Vec::with_capacity(names.len());
         for &name in names {
@@ -524,7 +530,7 @@ impl Shortcut {
         let (mut info, label) = Info::read(&archive)?;
         if !valid_id(id)
             || id != info.id
-            || (info.launcher.is_none() && info.text_receiver.is_none())
+            || info.entry_activity().is_none()
             || info.dex_names(&archive).is_err()
             || !info.abis.is_empty()
         {
@@ -542,7 +548,7 @@ impl Shortcut {
             png = image;
         }
         Ok(Self {
-            accepts_text: info.receives_text(),
+            accepts_text: info.text_entry().is_some(),
             id: info.id,
             version: info.version,
             version_code: info.version_code,
@@ -740,7 +746,7 @@ impl Package {
     /// The source application and package card must both ask the user.
     /// SEND never gains access to private preferences or installed-app lists.
     pub fn accepts_text(&self) -> bool {
-        self.info.receives_text()
+        self.info.text_entry().is_some()
             && self
                 .program
                 .as_ref()

@@ -6,9 +6,10 @@ const ROWS: usize = 16;
 const PREFIX: usize = 12;
 
 impl AndroidApi {
-    /// Identify the declared Application and launcher Activity methods
-    /// and a short straight-line prefix in each body. A known signature is
-    /// only a resolver match. APK admission, callbacks and JNI are separate.
+    /// Identify the declared Application and selected Activity methods,
+    /// including a launcherless plain-text SEND receiver. Show only a short
+    /// straight-line prefix. A known signature is only a resolver match.
+    /// APK admission, callbacks and JNI are separate.
     pub fn lifecycle(bytes: &[u8]) -> Result<Vec<String>> {
         let info = crate::Info::metadata(bytes)?;
         let index = orbita_zip::Index::open(bytes)?;
@@ -16,8 +17,8 @@ impl AndroidApi {
         if let Some((_, app)) = info.components.iter().find(|(k, _)| *k == "Application") {
             entries.push(Entry::new("Application", app));
         }
-        if let Some(launcher) = info.launcher {
-            entries.push(Entry::new("Activity", &launcher));
+        if let Some(class) = info.entry_activity() {
+            entries.push(Entry::new("Activity", class));
         }
         if entries.is_empty() {
             return Err(Error::Launcher);
@@ -52,6 +53,14 @@ impl AndroidApi {
                 entry
                     .lines
                     .push(format!("{} {} not defined in DEX", entry.kind, entry.owner));
+            }
+            if entry.kind == "Activity" && info.text_entry().is_some() {
+                let actions = if info.launcher.is_some() {
+                    "  entry MAIN + SEND text/plain"
+                } else {
+                    "  entry SEND text/plain"
+                };
+                entry.lines.insert(1, String::from(actions));
             }
             result.extend(entry.lines);
         }

@@ -163,6 +163,9 @@ fn main() -> Result<(), String> {
     if let Some(alias) = info.launcher_alias.as_deref() {
         println!("Launcher alias {alias}");
     }
+    if let Some(receiver) = info.text_entry() {
+        println!("SEND text/plain {receiver}");
+    }
     for row in &info.diagnostics {
         println!("{}", row.text(false));
     }

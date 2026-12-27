@@ -33,6 +33,24 @@ fn context<'a>(d: &'a mut Desktop, requests: &'a mut Vec<Request>) -> AppCx<'a> 
 }
 
 #[test]
+fn android_review_describes_the_manifest_entry_even_in_preview_mode() {
+    for (apk, expected) in [
+        (COUNTER, ("Activity", "CounterActivity")),
+        (
+            include_bytes!("../../../../../orbita-apk/tests/echo/Echo.apk").as_slice(),
+            ("SEND · text/plain", "EchoActivity"),
+        ),
+        (
+            include_bytes!("../../../../../orbita-apk/tests/relay/Relay.apk").as_slice(),
+            ("MAIN + SEND", "NoteActivity"),
+        ),
+    ] {
+        let info = orbita_apk::Info::metadata(apk).unwrap();
+        assert_eq!(view::activity_fact(&info), expected);
+    }
+}
+
+#[test]
 fn android_install_never_runs_and_double_click_does_not_accept_next_action() {
     let mut d = setup();
     let mut requests = Vec::new();

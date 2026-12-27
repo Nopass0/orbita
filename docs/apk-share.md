@@ -51,6 +51,29 @@
 системного буфера из DEX нет. Произвольные MIME-типы, вложения и фоновые
 службы в этот сценарий не входят.
 
+### Как проверить получателя без запуска
+
+В терминале Orbita выполните `android inspect CopyText.apk`. У CopyText
+строка `activity -` означает отсутствие ярлыка запуска. Строка
+`SEND text/plain io.github.AbdurazaaqMohammed.copy.MainActivity` указывает
+класс, который может принять обычный текст. Карточка APK показывает
+`SEND · text/plain` для такого получателя и `MAIN + SEND`, если текст
+принимает сам стартовый экран, как в Relay. Отдельная Activity при наличии
+другой стартовой Activity не входит в этот профиль.
+
+На компьютере разработчика те же сведения можно получить у локального
+файла. Второй вызов ищет конструктор и `onCreate(Bundle)` выбранного
+класса во всех DEX. Если у Activity две роли, её методы выводятся один раз.
+
+```sh
+cargo run --locked -p orbita-apk --example inspect-apk -- CopyText.apk
+cargo run --locked -p orbita-apk --example inspect-apk -- --lifecycle CopyText.apk
+```
+
+Для фильтров `text/*` и `text/plain` отчёт указывает доступный в Orbita
+тип `text/plain`. Проверка не отправляет строку, не выполняет DEX и
+не подтверждает пригодность пакета для установки.
+
 ### Интерактивное получение текста
 
 [Личные заметки](../crates/orbita-apk/tests/relay/Relay.apk) показывают

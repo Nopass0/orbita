@@ -165,8 +165,21 @@ fn text_share_needs_one_enabled_exported_default_filter_without_uri_constraints(
         c.leave("intent-filter", 3);
         c.leave("activity", 2);
         assert_eq!(c.info.text_receiver.is_some(), variant == "ok", "{variant}");
+        assert_eq!(c.info.text_entry().is_some(), variant == "ok", "{variant}");
+        assert_eq!(c.info.entry_activity(), c.info.text_entry());
         assert_eq!(c.info.launcher, None);
     }
+}
+
+#[test]
+fn a_separate_send_activity_is_not_the_selected_entry() {
+    let info = Info {
+        launcher: Some(String::from("dev.local.Main")),
+        text_receiver: Some(String::from("dev.local.Receive")),
+        ..Info::default()
+    };
+    assert_eq!(info.entry_activity(), Some("dev.local.Main"));
+    assert_eq!(info.text_entry(), None);
 }
 
 #[test]

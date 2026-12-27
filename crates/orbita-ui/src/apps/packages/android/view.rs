@@ -464,6 +464,21 @@ pub(super) enum Sheet<'a> {
     },
 }
 
+// Manifest facts apply to both a metadata-only preview and a package review.
+// The button below still uses the reviewed Package's own dispatch checks.
+pub(super) fn activity_fact(info: &orbita_apk::Info) -> (&'static str, &str) {
+    let role = match (info.launcher.is_some(), info.text_entry().is_some()) {
+        (false, true) => "SEND · text/plain",
+        (true, true) => "MAIN + SEND",
+        _ => "Activity",
+    };
+    let class = info
+        .entry_activity()
+        .and_then(|v| v.rsplit('.').next())
+        .unwrap_or("—");
+    (role, class)
+}
+
 pub(super) fn hex_bytes(hash: [u8; 32]) -> [u8; 64] {
     const HEX: &[u8] = b"0123456789abcdef";
     let mut digits = [0; 64];
@@ -746,20 +761,10 @@ pub(super) fn review(
                     }
                 ),
             ),
-            3 => (
-                if share_only {
-                    "SEND · text/plain"
-                } else {
-                    "Activity"
-                },
-                String::from(
-                    info.launcher
-                        .as_deref()
-                        .or(info.text_receiver.as_deref())
-                        .and_then(|v| v.rsplit('.').next())
-                        .unwrap_or("—"),
-                ),
-            ),
+            3 => {
+                let (role, class) = activity_fact(info);
+                (role, String::from(class))
+            }
             _ => {
                 permissions = count;
                 (

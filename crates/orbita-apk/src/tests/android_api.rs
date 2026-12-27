@@ -87,3 +87,55 @@ fn entry_method_report_checks_all_dex_files_without_launching_the_apk() {
     let modified = zip(&[("AndroidManifest.xml", &manifest), ("classes.dex", &dex)]);
     assert_eq!(AndroidApi::lifecycle(&modified), Err(Error::Integrity));
 }
+
+#[test]
+fn entry_method_report_identifies_send_and_shared_launchers_once() {
+    for (apk, class, actions) in [
+        (
+            include_bytes!("../../tests/echo/Echo.apk").as_slice(),
+            "dev/orbita/echo/EchoActivity",
+            "  entry SEND text/plain",
+        ),
+        (
+            include_bytes!("../../tests/relay/Relay.apk").as_slice(),
+            "dev/orbita/relay/NoteActivity",
+            "  entry MAIN + SEND text/plain",
+        ),
+    ] {
+        let report = AndroidApi::lifecycle(apk).unwrap();
+        assert!(report[0].starts_with(&format!("Activity L{class}; extends ")));
+        assert_eq!(report[1], actions);
+        assert_eq!(
+            report.iter().filter(|s| s.starts_with("Activity ")).count(),
+            1
+        );
+        assert!(report.iter().any(|s| s.starts_with("  <init>()V code@")));
+        assert!(
+            report
+                .iter()
+                .any(|s| s.starts_with("  onCreate(Landroid/os/Bundle;)V code@"))
+        );
+    }
+}
+
+#[test]
+fn send_only_entry_can_live_in_a_second_dex_but_cannot_be_duplicated() {
+    let apk = Archive::open(include_bytes!("../../tests/echo/Echo.apk")).unwrap();
+    let part = |name| apk.extract(name, 65536).unwrap().unwrap();
+    let manifest = part("AndroidManifest.xml");
+    let receiver = part("classes.dex");
+    let report = |first: &[u8]| {
+        AndroidApi::lifecycle(&zip(&[
+            ("AndroidManifest.xml", &manifest),
+            ("classes.dex", first),
+            ("classes2.dex", &receiver),
+        ]))
+    };
+    let (_, mut other) = parts();
+    let rows = report(&other).unwrap();
+    assert!(rows[0].contains("Ldev/orbita/echo/EchoActivity;"));
+    assert!(rows[0].ends_with("(DEX 2)"));
+    assert_eq!(report(&receiver), Err(Error::Multidex));
+    *other.last_mut().unwrap() ^= 1;
+    assert_eq!(report(&other), Err(Error::Integrity));
+}

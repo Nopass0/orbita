@@ -77,6 +77,9 @@ pub(super) fn command(
             if let Some(alias) = info.launcher_alias.as_deref() {
                 lines.push(format!("launcher alias {alias}"));
             }
+            if let Some(receiver) = info.text_entry() {
+                lines.push(format!("SEND text/plain {receiver}"));
+            }
             if info.custom_application {
                 lines.push(String::from(
                     "custom Application requires Android framework",
@@ -143,6 +146,26 @@ mod tests {
         assert_eq!(s, 0);
         assert!(text.contains("dev.orbita.counter 1.0") && text.contains("signature unverified"));
         assert!(text.contains("unverified header previews") && text.contains("classes.dex"));
+        assert!(!text.contains("SEND text/plain"));
+        for (apk, launcher, receiver) in [
+            (
+                include_bytes!("../../../orbita-apk/tests/echo/Echo.apk").as_slice(),
+                "-",
+                "dev.orbita.echo.EchoActivity",
+            ),
+            (
+                include_bytes!("../../../orbita-apk/tests/relay/Relay.apk").as_slice(),
+                "dev.orbita.relay.NoteActivity",
+                "dev.orbita.relay.NoteActivity",
+            ),
+        ] {
+            fs.replace_file_path("/home/user/Share.apk", apk).unwrap();
+            let (status, text) = run(&mut env, &mut fs, "android inspect Share.apk");
+            assert_eq!(status, 0);
+            assert!(text.contains(&format!("activity {launcher}\n")));
+            assert!(text.contains(&format!("SEND text/plain {receiver}\n")));
+            assert!(env.take_ui_action().is_none());
+        }
         fs.replace_file_path(
             "/home/user/Words.apk",
             include_bytes!("../../../orbita-apk/tests/words/Words.apk"),
