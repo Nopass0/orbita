@@ -13,6 +13,19 @@ with patch.object(sys, "path", [str(HERE), *sys.path]):
 
 
 class PortableFixture(unittest.TestCase):
+    def test_personal_copy_requires_the_entire_imported_console_plan(self):
+        class Disk:
+            def persisted(self, path):
+                self.path = path
+                return self.data
+
+        disk = Disk()
+        for header in (b"\x7fELF", b"ORBIMG\x01\x01", b"ORBIMG\x02\x01"):
+            disk.data = header.ljust(29612, b"\0")
+            with self.assertRaises(RuntimeError):
+                portable["native_copy"](disk)
+            self.assertEqual(disk.path, "Portable/gunzip.orbimg")
+
     def test_only_an_explicit_missing_file_is_accepted(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

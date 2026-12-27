@@ -36,7 +36,7 @@ def kernel(path):
     if path.is_symlink() or not path.is_file() or path.stat().st_size > 128 * 1024**2:
         raise ValueError("expected a regular desktop kernel")
     data = path.read_bytes()
-    required = (b"orbita_vm_boot_v1", b"test-kit ready", b"Lab/Apps/hello.elf", b"GUI desktop")
+    required = (b"orbita_vm_boot_v1", b"test-kit ready", b"Lab/Apps/hello.orbimg", b"GUI desktop")
     # Reject known instrumented and private-CA builds as well as kernels
     # lacking the direct entry. This is a profile check, not authentication.
     probes = (b"web-online: ", b"CONNECT ", b"host.orbita.test", "Изолированный тест HTTPS".encode())

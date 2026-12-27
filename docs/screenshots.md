@@ -1,5 +1,19 @@
 # Галерея Orbita OS
 
+<a id="dec27-portable"></a>
+
+### Установленная программа Linux после перезагрузки
+
+В [проверке Portable](../scripts/qemu-compat-portable.py) на диске
+после перезапуска обнаружен `gunzip.orbimg` размером 29 612 байт.
+Это результат импорта gunzip из klibc-utils Debian. В карточке видны
+формат ORBIMG, ABI Linux, кнопка удаления и отдельный запуск.
+Проверка распаковала 64 байта, сравнила их с эталоном и после удаления
+сверила исходный файл. QEMU TCG, q35, 2 vCPU x86-64, программный вывод
+GOP 1920×1080 при 100 %, ядро `test-kit,v8-browser`.
+
+![Карточка gunzip.orbimg после повторной загрузки системы](media/orbita-dec27-portable.webp)
+
 <a id="dec27-v8-react"></a>
 
 ### Кнопка React в окне Browser SDK

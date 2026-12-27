@@ -9,20 +9,27 @@ pub use crate::PORTABLE_DIR as DIRECTORY;
 /// Maximum total size of installed files, counting copies at full size.
 pub const MAX_TOTAL: usize = 8 * 1024 * 1024;
 
-fn destination(name: &str, platform: Platform) -> Option<String> {
+fn destination(name: &str, info: &crate::Info, installed: bool) -> Option<String> {
     if !crate::input_name(name) {
         return None;
     }
-    let suffix = match platform {
-        Platform::Linux => "elf",
-        Platform::Windows => "exe",
-    };
+    let linux_source = !info.orbimg && info.platform == Platform::Linux;
+    let suffix = if info.orbimg || linux_source { "orbimg" } else { "exe" };
     let file = match name.rsplit_once('.') {
-        Some((_, ext)) if ext.eq_ignore_ascii_case(suffix) => String::from(name),
-        // Preserve plain Linux names when supplying a desktop association.
-        None if name.len() <= 124 => format!("{name}.{suffix}"),
+        // Retain a removal action for copies installed by older systems.
+        Some((_, ext)) if linux_source && installed && ext.eq_ignore_ascii_case("elf") => {
+            String::from(name)
+        }
+        Some((stem, ext)) if linux_source && ext.eq_ignore_ascii_case("elf") => {
+            format!("{stem}.{suffix}")
+        }
+        Some((_, ext)) if !linux_source && ext.eq_ignore_ascii_case(suffix) => String::from(name),
+        None => format!("{name}.{suffix}"),
         _ => return None,
     };
+    if file.len() > 128 || !crate::input_name(&file) {
+        return None;
+    }
     Some(format!("{DIRECTORY}/{file}"))
 }
 
@@ -30,12 +37,10 @@ fn destination(name: &str, platform: Platform) -> Option<String> {
 /// installed or removed. Other files retain isolated, one-shot execution.
 pub fn review(fs: &MemoryVolume, path: &str) -> Result<Review> {
     let mut review = Review::inspect(super::snapshot(fs, path, &[])?)?;
-    if let Some(target) = destination(review.task.name(), review.info.platform)
+    let installed = path.strip_prefix(DIRECTORY).is_some_and(|rest| rest.starts_with('/'));
+    if let Some(target) = destination(review.task.name(), &review.info, installed)
         && fs.metadata_literal_file(path).is_ok()
-        && (path == target
-            || !path
-                .strip_prefix(DIRECTORY)
-                .is_some_and(|rest| rest.starts_with('/')))
+        && (path == target || !installed)
     {
         review.portable = Some(Arc::new(Portable {
             remove: target == path,
@@ -85,12 +90,15 @@ pub fn catalog(fs: &MemoryVolume) -> Result<Vec<String>> {
         if meta.size_bytes > MAX_FILE as u64 {
             return false;
         }
-        let Ok(bytes) = fs.regular_file_range(meta.inode, 0, 4) else {
+        let Ok(bytes) = fs.regular_file_range(meta.inode, 0, 8) else {
             return false;
         };
         match name.rsplit_once('.') {
             Some((_, ext)) if ext.eq_ignore_ascii_case("exe") => bytes.starts_with(b"MZ"),
-            Some((_, ext)) if ext.eq_ignore_ascii_case("elf") => bytes == b"\x7fELF",
+            Some((_, ext)) if ext.eq_ignore_ascii_case("elf") => bytes.starts_with(b"\x7fELF"),
+            Some((_, ext)) if ext.eq_ignore_ascii_case("orbimg") => {
+                bytes == crate::native::image::MAGIC
+            }
             _ => false,
         }
     });
@@ -121,8 +129,17 @@ pub fn apply(fs: &mut MemoryVolume, change: &Portable) -> Result<()> {
     if names.iter().any(|entry| entry.eq_ignore_ascii_case(name)) {
         return Err(Error::Installed);
     }
-    if names.len() >= MAX_INSTALLED
-        || total.saturating_add(change.bytes.len() as u64) > MAX_TOTAL as u64
+    // Pin the original for approval, but only install the checked private
+    // mapping plan. Failed conversion must not create even the directory.
+    let bytes = if change.bytes.starts_with(b"\x7fELF") {
+        let image = crate::native::image::import(&change.bytes)?;
+        crate::native::inspect_image(&image)?;
+        Arc::new(image)
+    } else {
+        Arc::clone(&change.bytes)
+    };
+    if bytes.len() > MAX_FILE || names.len() >= MAX_INSTALLED
+        || total.saturating_add(bytes.len() as u64) > MAX_TOTAL as u64
     {
         return Err(Error::Limit);
     }
@@ -131,7 +148,7 @@ pub fn apply(fs: &mut MemoryVolume, change: &Portable) -> Result<()> {
     if fs.stat_path_nofollow(&change.target) != Err(FsError::NotFound) {
         return Err(Error::Installed);
     }
-    fs.install_version(&change.target, Arc::clone(&change.bytes))
+    fs.install_version(&change.target, bytes)
         .map_err(|e| {
             if e == FsError::NoSpace {
                 Error::Limit

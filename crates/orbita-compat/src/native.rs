@@ -78,6 +78,29 @@ pub struct Program<'a> {
     phdr: Option<(u64, u64)>,
 }
 
+/// Keep the limits of a reviewed home file even though its format also
+/// supports much larger system commands. All sizes include zero-fill.
+pub(super) fn inspect_image(bytes: &[u8]) -> Result<crate::Info> {
+    let program = image::read(bytes)?;
+    let mapped = program.regions.iter().try_fold(0usize, |total, region| {
+        let n = usize::try_from(region.length()).map_err(|_| Error::Limit)?;
+        total.checked_add(n).filter(|&v| v <= crate::MAX_IMAGE).ok_or(Error::Limit)
+    })?;
+    Ok(crate::Info {
+        orbimg: true,
+        platform: program.platform,
+        bits: 64,
+        size: bytes.len(),
+        mapped,
+        regions: program.regions.len(),
+        interface: match program.platform {
+            Platform::Linux => "Linux",
+            Platform::Windows => "Win64",
+        },
+        imports: program.imports.iter().map(|call| call.api().name()).collect(),
+    })
+}
+
 impl<'a> Program<'a> {
     /// Read an ORBIMG console file or import Linux x86-64 or PE32+ input.
     /// Require non-overlapping, independently protectable page ranges.

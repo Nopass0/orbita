@@ -110,6 +110,12 @@ impl Info {
 
     /// File format shown while reviewing this specific executable.
     pub fn title(&self) -> &'static str {
+        if self.orbimg {
+            return match self.platform {
+                Platform::Linux => "ORBIMG · Linux",
+                Platform::Windows => "ORBIMG · Windows",
+            };
+        }
         match (self.platform, self.bits) {
             (Platform::Windows, 32) => "Windows · PE32",
             _ => self.platform.title(),
@@ -227,8 +233,8 @@ impl Error {
                 "Check the file name and arguments",
             ),
             Self::Format => (
-                "Нужен исполняемый ELF64, PE32 или PE32+",
-                "Expected an ELF64, PE32 or PE32+ executable",
+                "Нужен консольный ORBIMG, ELF64, PE32 или PE32+",
+                "Expected a console ORBIMG, ELF64, PE32 or PE32+ executable",
             ),
             Self::Architecture => (
                 "Нужен Windows x86/x64 или Linux x86-64",
@@ -284,7 +290,9 @@ type Result<T> = core::result::Result<T, Error>;
 /// compatibility can only be determined for the branches actually run.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Info {
-    /// Input container and API profile.
+    /// True for a checked Orbita console image with no source wrapper.
+    pub orbimg: bool,
+    /// System call and application interface profile.
     pub platform: Platform,
     /// Pointer width in bits. PE32 has 32-bit addresses and a distinct ABI.
     pub bits: u8,
@@ -453,6 +461,9 @@ impl Task {
     /// Validate format, architecture, ranges and imports only. Does not
     /// initialize the processor or send any events.
     pub fn inspect(&self) -> Result<Info> {
+        if self.source.starts_with(b"ORBIMG") {
+            return native::inspect_image(&self.source);
+        }
         Ok(image::Plan::read(&self.source)?.info(self.source.len()))
     }
     /// Reviewed file name without the private home path.
@@ -481,7 +492,9 @@ impl Task {
 /// evidence that a file may execute. The review validates the actual bytes.
 pub fn candidate(path: &str) -> bool {
     path.rsplit_once('.')
-        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("exe") || ext.eq_ignore_ascii_case("elf"))
+        .is_some_and(|(_, ext)| {
+            ["exe", "elf", "orbimg"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+        })
 }
 
 /// Check the literal home path before handing it to a profile filesystem.

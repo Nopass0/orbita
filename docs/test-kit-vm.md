@@ -20,7 +20,7 @@ Rust, Python, QEMU, OVMF или установочная флешка.
 ниже есть вариант локальной программной сборки.
 
 При первом запуске откройте на рабочем столе **Старт.md**. В терминале
-(Ctrl+Alt+T) проверьте команду `compat run /home/user/Lab/Apps/hello.elf`.
+(Ctrl+Alt+T) проверьте команду `compat run /home/user/Lab/Apps/hello.orbimg`.
 Должно появиться `Hello from Linux`. Команда `compat run /home/user/Lab/Apps/hello.exe`
 печатает `Hello from Windows`. Для графического диалога выполните
 `compat open /home/user/Lab/Apps/window.exe` и нажмите **Запустить**.
@@ -95,6 +95,6 @@ python scripts/test-kit-vm.py --bundle /path/to/extracted --out target/kit-windo
 
 Тест проверяет прямой вход, композицию Vulkan, окно 1280 × 800 внутри
 заголовка VM и штатное выключение. Команды вводятся с клавиатуры
-виртуального дисплея, результаты ELF и PE проверяются по байтам в
+виртуального дисплея, результаты ORBIMG и PE проверяются по байтам в
 OrbitaFS. Опция `--reboot` подтверждает, что при повторной загрузке
 личные данные сохранились и примеры не созданы заново.

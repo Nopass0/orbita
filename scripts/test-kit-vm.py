@@ -124,7 +124,7 @@ def exercise(args, out, keys, env, process, log, disk, first):
     if first:
         send(keys, 0xffe3, 0xffe9, ord("t"))  # Ctrl+Alt+T
         wait("terminal opened", lambda: "desktop: builtin terminal opened" in transcript())
-        for file, output, text in (("hello.elf", "linux", b"Hello from Linux\n"),
+        for file, output, text in (("hello.orbimg", "linux", b"Hello from Linux\n"),
                                    ("hello.exe", "windows", b"Hello from Windows\r\n")):
             line(keys, "compat run /home/user/Lab/Apps/" + file + " > " + output)
             try:
@@ -188,9 +188,10 @@ def main():
                         finally:
                             if process.poll() is None:
                                 process.kill()
-                for path in ("hello.elf", "hello.exe", "window.exe", "hello32.exe", "window32.exe",
+                for path in ("hello.orbimg", "hello.exe", "window.exe", "hello32.exe", "window32.exe",
                              "reader.exe", "reader32.exe"):
-                    if read(args.verifier, disk, "Lab/Apps/" + path) != (SAMPLES / path).read_bytes():
+                    samples = ROOT / "assets/test-kit" if path == "hello.orbimg" else SAMPLES
+                    if read(args.verifier, disk, "Lab/Apps/" + path) != (samples / path).read_bytes():
                         raise RuntimeError(f"missing or different application: {path}")
                 if not read(args.verifier, disk, "Рабочий стол/Старт.md"):
                     raise RuntimeError("desktop guide missing")

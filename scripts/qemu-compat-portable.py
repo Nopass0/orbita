@@ -4,6 +4,7 @@
 Both boots use one fresh temporary OrbitaFS disk. Upstream binaries are
 checksum-verified before seeding. No guest code is executed by the host.
 """
+from hashlib import sha256
 from pathlib import Path
 import runpy
 import subprocess
@@ -16,7 +17,9 @@ UPSTREAM = runpy.run_path(str(Path(__file__).with_name("qemu-compat-upstream.py"
 WINDOW = runpy.run_path(str(Path(__file__).with_name("qemu-compat-window.py")))
 require = WINDOW["require"]
 MARKER = "compat offloaded to AP worker"
-ELF = "Portable/gunzip.elf"
+NATIVE = "Portable/gunzip.orbimg"
+# Independent output of orbita-build import for the pinned klibc executable.
+GUNZIP_IMAGE = "dad53e90ef3c9cca0f1fcce1f64437877dba01238bffe9578c272802e042a109"
 PE = "Portable/xxd.exe"
 BODY = (662, 384, 1190, 729)
 
@@ -79,9 +82,17 @@ class Desktop:
         return confirmation
 
 
+def native_copy(ui):
+    """Match the exact imported executable and its ABI, including after cold boot."""
+    data = ui.persisted(NATIVE)
+    require(data.startswith(b"ORBIMG\x02\x01") and len(data) == 29612
+            and sha256(data).hexdigest() == GUNZIP_IMAGE,
+            "personal copy differs from the independently imported program")
+
+
 def install(qmp, out, root, verifier, programs):
     ui = Desktop(qmp, out, root, verifier, "install")
-    for filename, target, label in (("gunzip", ELF, "linux"), ("xxd.exe", PE, "windows")):
+    for filename, target, label in (("gunzip", NATIVE, "linux"), ("xxd.exe", PE, "windows")):
         original = programs[filename]
         ui.persisted(filename, original)
         confirmation = ui.manage(filename, label)
@@ -91,7 +102,11 @@ def install(qmp, out, root, verifier, programs):
         touch(qmp, 1050, y)
         listing = ui.capture(label + "-catalog")
         require(changed(confirmation, listing, BODY) > 0.035, "no installed-program list")
-        ui.persisted(target, original)
+        if target == NATIVE:
+            native_copy(ui)
+            absent(root, verifier, "Portable/gunzip.elf")
+        else:
+            ui.persisted(target, original)
         ui.persisted(filename, original)
         ui.no_worker()
         ui.close()
@@ -101,9 +116,16 @@ def install(qmp, out, root, verifier, programs):
 
 def restore(qmp, out, root, verifier, programs):
     ui = Desktop(qmp, out, root, verifier, "restore")
-    ui.persisted(ELF, programs["gunzip"])
+    native_copy(ui)
     ui.persisted(PE, programs["xxd.exe"])
-    ui.command("compat open " + ELF)
+    ui.key("ctrl", "spc")
+    ui.wait()
+    ui.type_text("linux gunzip.orbimg")
+    ui.wait()
+    ui.capture("launcher-search")
+    ui.no_worker()
+    ui.key("ret")
+    ui.wait()
     review = ui.capture("installed-review")
     ui.no_worker()
     # Even a previously installed copy must still be explicitly launched.
@@ -120,7 +142,7 @@ def restore(qmp, out, root, verifier, programs):
     ui.close()
 
     for name, command, profile, key in (
-        ("inflated", f"compat run --stdin sample.gz {ELF} -c", "gunzip", "text"),
+        ("inflated", f"compat run --stdin sample.gz {NATIVE} -c", "gunzip", "text"),
         ("decoded", f"compat run --stdin source.hex {PE} -r -p", "xxd", "decoded"),
     ):
         ui.command(command + " > " + name)
@@ -139,7 +161,15 @@ def restore(qmp, out, root, verifier, programs):
     listing = ui.capture("after-remove")
     require(changed(confirmation, listing, BODY) > 0.035, "missing removal result")
     absent(root, verifier, PE, wait=True)
-    ui.persisted(ELF, programs["gunzip"])
+    native_copy(ui)
+    ui.close()
+    confirmation = ui.manage(NATIVE, "remove-linux")
+    native_copy(ui)
+    touch(qmp, 1050, 666)
+    listing = ui.capture("after-remove-linux")
+    require(changed(confirmation, listing, BODY) > 0.035, "missing native removal result")
+    absent(root, verifier, NATIVE, wait=True)
+    absent(root, verifier, "Portable/gunzip.elf")
     ui.persisted("xxd.exe", programs["xxd.exe"])
     ui.persisted("gunzip", programs["gunzip"])
     WINDOW["verify_guest"](ui.serial)

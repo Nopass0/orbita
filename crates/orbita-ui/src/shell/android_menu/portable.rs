@@ -64,7 +64,10 @@ pub(super) fn read(sys: &mut dyn SystemPort, path: &str, stamp: Stamp) -> Option
     let name = program.task.name();
     let platform = program.info.platform;
     let words = match platform {
+        Platform::Linux if program.info.orbimg => "linux orbimg линукс",
         Platform::Linux => "linux elf64 линукс",
+        Platform::Windows if program.info.orbimg => "windows win orbimg виндовс",
+        Platform::Windows if program.info.bits == 32 => "windows win pe32 виндовс",
         Platform::Windows => "windows win pe32+ виндовс",
     };
     Some(AppTile {
@@ -84,7 +87,7 @@ pub(super) fn read(sys: &mut dyn SystemPort, path: &str, stamp: Stamp) -> Option
 
 pub(super) fn artwork(ui: &mut Ui, rect: Rect, platform: Platform, icon: Option<&icon_pack::Tile>) {
     let (glyph, source) = match platform {
-        Platform::Linux => (Icon::ITerminal, "ELF"),
+        Platform::Linux => (Icon::ITerminal, "LNX"),
         Platform::Windows => (Icon::IDisplay, "WIN"),
     };
     if let Some(tile) = icon {
@@ -120,14 +123,28 @@ mod tests {
     }
 
     #[test]
+    fn format_search_distinguishes_an_import_from_a_legacy_file_with_the_same_title() {
+        let mut d = Desktop::new(DemoSystem::boxed());
+        let installed = add(&mut d, "/home/user/hello", LINUX);
+        d.sys.write_file(&installed.replace(".orbimg", ".elf"), LINUX).unwrap();
+        assert!(d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
+        assert_eq!(results(&mut d, "hello.elf"), [FIRST]);
+        assert!(!d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
+        assert_eq!(results(&mut d, "elf64"), [FIRST]);
+        assert_eq!(results(&mut d, "hello.orbimg"), [FIRST + 1]);
+        assert_eq!(results(&mut d, "linux"), [FIRST, FIRST + 1]);
+    }
+
+    #[test]
     fn one_review_per_refresh_and_stable_keys_until_the_selected_file_changes() {
         let mut d = Desktop::new(DemoSystem::boxed());
-        let linux = add(&mut d, "/home/user/hello.elf", LINUX);
+        let linux = add(&mut d, "/home/user/alpha.elf", LINUX);
+        assert!(linux.ends_with("/alpha.orbimg"));
         let windows = add(&mut d, "/home/user/hello.exe", WINDOWS);
         assert!(d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
         assert_eq!(results(&mut d, ""), [FIRST]);
         assert!(!d.android_menu.refresh(d.sys.as_mut(), "en", [true, true]));
-        for query in ["linux", "hello.elf", "elf64", "линукс hello"] {
+        for query in ["linux", "alpha.orbimg", "orbimg", "линукс alpha"] {
             assert_eq!(results(&mut d, query), [FIRST]);
         }
         for query in ["hello.exe", "win", "windows hello", "виндовс", "pe32+"] {

@@ -86,6 +86,7 @@ impl<'a> Plan<'a> {
             .iter()
             .any(|(_, a)| !matches!(a, Api::Runtime(_) | Api::ArgvW));
         Info {
+            orbimg: false,
             interface: match (crt, kernel, shell) {
                 _ if self.dialog() => "KERNEL32 · USER32",
                 (false, false, false) => "Linux",

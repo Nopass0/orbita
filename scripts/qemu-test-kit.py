@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the guide, shell, ELF, PE and APK in an offline UEFI test image.
+"""Exercise the guide, shell, ORBIMG, PE and APK in an offline UEFI test image.
 
 The host only sends input, samples screenshots and reads a disposable disk.
 No example runs directly on the host. No initial programs are installed.
@@ -33,7 +33,7 @@ def difference(a, b, rect, threshold=32):
 def exercise(qmp, out, root, verifier):
     kit = Kit(qmp, out, root)
     persist = actions(qmp, out, root, verifier, "kit")[-1]
-    kit.wait("test-kit ready, new files=14")
+    kit.wait("test-kit ready, new files=19")
     kit.wait("gui first frame")
     home = gui["desktop_baseline"](kit.capture, "home", timeout=70)
     kit.click(60, 570, twice=True)
@@ -69,24 +69,33 @@ def exercise(qmp, out, root, verifier):
 
     for command, output, data in (
         ("sh /home/user/Lab/Scripts/hello.sh", "script", b"Hello Linux\nHello Windows\nHello Android\nReady\n"),
-        ("compat run /home/user/Lab/Apps/hello.elf", "linux", b"Hello from Linux\n"),
+        ("compat run /home/user/Lab/Apps/hello.orbimg", "linux", b"Hello from Linux\n"),
         ("compat run /home/user/Lab/Apps/hello.exe", "windows", b"Hello from Windows\r\n"),
     ):
         enter(f"{command} > /home/user/{output}", compound=True)
         persist(output, data)
+    persist("Lab/Apps/hello.orbimg", (ROOT / "assets/test-kit/hello.orbimg").read_bytes())
+    serial = (root / "serial.log").read_text(errors="replace")
+    if (serial.count("native: Linux ring3") != 1 or serial.count("native: Windows ring3") != 1
+            or "compat offloaded to AP worker" in serial):
+        raise AssertionError("both reviewed x64 examples must execute directly in user mode")
     kit.key("ctrl", "l")
     enter("cat /home/user/script /home/user/linux /home/user/windows")
     kit.capture("programs")
 
     enter("compat open /home/user/Lab/Apps/window.exe")
     review = kit.capture("review")
-    marker = "compat offloaded to AP worker"
+    marker = "native: Windows dialog parked pid="
     offset = len(kit.serial.read_text(errors="replace"))
     kit.click(720, 642)
     kit.wait(marker, offset)
     prompt = kit.capture("prompt")
     kit.click(748, 538)
     result = kit.capture("result")
+    log = kit.serial.read_text(errors="replace")[offset:]
+    if (log.count(marker) != 1 or log.count("native: Windows dialog resumed pid=") != 1
+            or log.count("native: Windows ring3") != 1 or "compat offloaded" in log):
+        raise AssertionError("Windows program did not resume natively")
     if difference(review, prompt, body) < 5000 or difference(prompt, result, body) < 5000:
         raise AssertionError("the Windows dialog did not produce a result")
     kit.key("alt", "f4")

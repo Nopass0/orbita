@@ -21,13 +21,16 @@ class PackagingTests(unittest.TestCase):
             image[64:70] = b"PE\0\0\x64\x86"
             image[88:90] = b"\x0b\x02"
             struct.pack_into("<H", image, 64 + 24 + 68, 10)
-            image.extend(b"orbita_vm_boot_v1\0GUI desktop\0Lab/Apps/hello.elf\0")
+            image.extend(b"orbita_vm_boot_v1\0GUI desktop\0Lab/Apps/hello.orbimg\0")
             path.write_bytes(image)
             with self.assertRaises(ValueError):
                 KIT["kernel"](path)
             image.extend(b"test-kit ready")
             path.write_bytes(image)
             self.assertEqual(KIT["kernel"](path), image)
+            path.write_bytes(image.replace(b"hello.orbimg", b"hello.elf"))
+            with self.assertRaises(ValueError):
+                KIT["kernel"](path)
             for marker in (b"web-online: ", b"CONNECT ", b"host.orbita.test"):
                 path.write_bytes(image + marker)
                 with self.assertRaisesRegex(ValueError, "network probe"):

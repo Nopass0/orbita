@@ -33,12 +33,12 @@ fn two_native_copies_have_independent_paths_and_no_implicit_execution() {
     let linux = change(&fs, "/home/user/hello");
     let windows = change(&fs, SOURCE);
     assert!(!linux.removing() && !windows.removing());
-    assert_eq!(linux.target(), "/home/user/Portable/hello.elf");
+    assert_eq!(linux.target(), "/home/user/Portable/hello.orbimg");
     assert_eq!(windows.target(), COPY);
     assert_eq!(fs.stat_path_nofollow(DIRECTORY), Err(FsError::NotFound));
     apply(&mut fs, &windows).unwrap();
     apply(&mut fs, &linux).unwrap();
-    assert_eq!(catalog(&fs).unwrap(), ["hello.elf", "hello.exe"]);
+    assert_eq!(catalog(&fs).unwrap(), ["hello.exe", "hello.orbimg"]);
     assert!(Arc::ptr_eq(
         &fs.file_version(SOURCE).unwrap(),
         &fs.file_version(COPY).unwrap()
@@ -46,15 +46,98 @@ fn two_native_copies_have_independent_paths_and_no_implicit_execution() {
     fs.replace_file_path(SOURCE, b"replacement").unwrap();
     fs.remove_path("/home/user/hello").unwrap();
     let pe = review(&fs, COPY).unwrap();
-    let elf = review(&fs, linux.target()).unwrap();
+    let native = review(&fs, linux.target()).unwrap();
     assert_eq!(pe.task.run().unwrap().stdout, "Hello from Windows\r\n");
-    assert_eq!(elf.task.run().unwrap().stdout, "Hello from Linux\n");
+    assert_eq!(native.info.title(), "ORBIMG · Linux");
+    assert_eq!(native.info.mapped, 3 * 4096);
+    let image = native.task.native_image().unwrap().unwrap();
+    assert!(matches!(image, alloc::borrow::Cow::Borrowed(_)));
+    assert_eq!(&*image, crate::native::image::import(LINUX).unwrap());
+    assert!(!image.windows(4).any(|s| s == b"\x7fELF"));
     let remove = pe.portable.unwrap();
     assert!(remove.removing());
     apply(&mut fs, &remove).unwrap();
     assert_eq!(apply(&mut fs, &remove), Err(Error::Changed));
     assert_eq!(fs.read_file_path(SOURCE).unwrap(), b"replacement");
+    assert_eq!(catalog(&fs).unwrap(), ["hello.orbimg"]);
+}
+
+#[test]
+fn imported_programs_are_pinned_to_the_review_and_never_overwrite_another_file() {
+    let mut fs = volume();
+    let path = "/home/user/example.elf";
+    fs.create_file_path(path, LINUX).unwrap();
+    let stale = change(&fs, path);
+    assert_eq!(stale.target(), "/home/user/Portable/example.orbimg");
+    fs.replace_file_path(path, LINUX).unwrap();
+    assert_eq!(apply(&mut fs, &stale), Err(Error::Changed));
+    assert_eq!(fs.stat_path_nofollow(DIRECTORY), Err(FsError::NotFound));
+    let install = change(&fs, path);
+    fs.create_dir_all(DIRECTORY).unwrap();
+    let occupied = "/home/user/Portable/EXAMPLE.ORBIMG";
+    fs.create_file_path(occupied, b"mine").unwrap();
+    assert_eq!(apply(&mut fs, &install), Err(Error::Installed));
+    assert_eq!(fs.read_file_path(occupied).unwrap(), b"mine");
+    fs.remove_path(occupied).unwrap();
+    apply(&mut fs, &install).unwrap();
+    let removal = change(&fs, install.target());
+    assert!(removal.removing());
+    apply(&mut fs, &removal).unwrap();
+    assert!(catalog(&fs).unwrap().is_empty());
+    assert_eq!(fs.read_file_path(path).unwrap(), LINUX);
+}
+
+#[test]
+fn old_installations_can_be_removed_without_renaming_or_reinstalling() {
+    let mut fs = volume();
+    fs.create_dir_all(DIRECTORY).unwrap();
+    let old = "/home/user/Portable/hello.elf";
+    fs.create_file_path(old, LINUX).unwrap();
     assert_eq!(catalog(&fs).unwrap(), ["hello.elf"]);
+    let removal = change(&fs, old);
+    assert!(removal.removing());
+    assert_eq!(removal.target(), old);
+    apply(&mut fs, &removal).unwrap();
+    assert!(catalog(&fs).unwrap().is_empty());
+}
+
+#[test]
+fn checked_images_retain_their_abi_and_version_and_only_console_files_can_be_installed() {
+    for (input, platform) in [(LINUX, Platform::Linux), (WINDOWS, Platform::Windows)] {
+        let mut fs = volume();
+        let data = crate::native::image::import(input).unwrap();
+        let path = "/home/user/cmd.orbimg";
+        fs.create_file_path(path, &data).unwrap();
+        let snapshot = review(&fs, path).unwrap();
+        assert_eq!(snapshot.info.platform, platform);
+        assert!(snapshot.info.orbimg);
+        assert_eq!(snapshot.info.imports.is_empty(), platform == Platform::Linux);
+        let receipt = snapshot.portable.unwrap();
+        apply(&mut fs, &receipt).unwrap();
+        assert_eq!(catalog(&fs).unwrap(), ["cmd.orbimg"]);
+        assert!(Arc::ptr_eq(&fs.file_version(path).unwrap(), &fs.file_version(receipt.target()).unwrap()));
+        fs.replace_file_path(path, &data[..data.len() - 1]).unwrap();
+        assert!(review(&fs, path).is_err());
+        let mut wrong = data;
+        wrong[6] = 5;
+        fs.replace_file_path(path, &wrong).unwrap();
+        assert!(review(&fs, path).is_err());
+    }
+}
+
+#[test]
+fn review_counts_zero_fill_and_the_complete_installed_basename() {
+    let mut fs = volume();
+    let mut image = crate::native::image::import(LINUX).unwrap();
+    let path = "/home/user/limit.orbimg";
+    let last = 32 + 2 * 16;
+    image[last + 8..last + 12].copy_from_slice(&(crate::MAX_IMAGE as u32).to_le_bytes());
+    assert!(crate::native::image::read(&image).is_ok());
+    fs.create_file_path(path, &image).unwrap();
+    assert!(matches!(review(&fs, path), Err(Error::Limit)));
+    let too_long = format!("/home/user/{}.elf", "x".repeat(122));
+    fs.create_file_path(&too_long, LINUX).unwrap();
+    assert!(review(&fs, &too_long).unwrap().portable.is_none());
 }
 
 #[test]
@@ -108,6 +191,7 @@ fn aliases_and_misleading_names_are_not_installable() {
     let mut fs = volume();
     for name in [
         "hello.elf",
+        "fake.orbimg",
         "LPT2.exe",
         ".hello.exe",
         "hello.exe ",

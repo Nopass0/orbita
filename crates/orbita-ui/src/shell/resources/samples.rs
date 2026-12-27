@@ -4,7 +4,8 @@ use orbita_fs::{FsError, MemoryVolume};
 
 const INITIAL: &str = "/home/user/.orbita-lab-v1";
 const PREVIOUS: &str = "/home/user/.orbita-lab-v2";
-const MARKER: &str = "/home/user/.orbita-lab-v3";
+const READERS: &str = "/home/user/.orbita-lab-v3";
+const MARKER: &str = "/home/user/.orbita-lab-v4";
 const GUIDE: &str = "/home/user/Рабочий стол/Старт.md";
 const APPS: &str = "/home/user/Lab/Apps";
 const SCRIPTS: &str = "/home/user/Lab/Scripts";
@@ -15,8 +16,8 @@ const FILES: &[(&str, &[u8])] = &[
         include_bytes!("../../../../../assets/test-kit/Старт.md"),
     ),
     (
-        "/home/user/Lab/Apps/hello.elf",
-        include_bytes!("../../../../orbita-compat/tests/examples/hello.elf"),
+        "/home/user/Lab/Apps/hello.orbimg",
+        include_bytes!("../../../../../assets/test-kit/hello.orbimg"),
     ),
     (
         "/home/user/Lab/Apps/hello.exe",
@@ -98,15 +99,17 @@ pub fn install(fs: &mut MemoryVolume) -> Result<usize, FsError> {
         Err(e) => return Err(e),
     }
     // Add new examples only. Keep existing edits and respect deletions.
-    let previous_version = match fs.metadata_literal_file(PREVIOUS) {
-        Ok(_) => 2,
-        Err(FsError::NotFound) => match fs.metadata_literal_file(INITIAL) {
-            Ok(_) => 1,
-            Err(FsError::NotFound) => 0,
+    let mut previous_version = 0;
+    for (marker, version) in [(READERS, 3), (PREVIOUS, 2), (INITIAL, 1)] {
+        match fs.metadata_literal_file(marker) {
+            Ok(_) => {
+                previous_version = version;
+                break;
+            }
+            Err(FsError::NotFound) => {}
             Err(e) => return Err(e),
-        },
-        Err(e) => return Err(e),
-    };
+        }
+    }
     for path in ["/home/user/Рабочий стол", APPS, SCRIPTS] {
         if previous_version != 0 && path != APPS { continue; }
         fs.create_dir_all(path)?;
@@ -114,6 +117,7 @@ pub fn install(fs: &mut MemoryVolume) -> Result<usize, FsError> {
     let mut created = 0;
     for &(path, bytes) in FILES {
         let added = match path.rsplit('/').next() {
+            Some("hello.orbimg") => 4,
             Some("reader.exe" | "reader32.exe" | "note.txt") => 3,
             Some("hello32.exe" | "window32.exe") => 2,
             _ => 1,
@@ -190,9 +194,9 @@ mod tests {
         p.fs.create_file_path(INITIAL, b"1").unwrap();
         let custom = "/home/user/Lab/Apps/hello32.exe";
         p.fs.create_file_path(custom, b"custom").unwrap();
-        assert_eq!(install(&mut p.fs), Ok(4));
+        assert_eq!(install(&mut p.fs), Ok(5));
         assert_eq!(p.fs.read_file_path(custom).unwrap(), b"custom");
-        assert_eq!(p.list_dir(APPS).unwrap().len(), 5);
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 6);
         assert!(p.fs.stat_path_nofollow(GUIDE).is_err());
         assert_eq!(install(&mut p.fs), Ok(0));
     }
@@ -203,17 +207,46 @@ mod tests {
         p.fs.create_file_path(PREVIOUS, b"1").unwrap();
         let note = "/home/user/Lab/Apps/note.txt";
         p.fs.create_file_path(note, b"my words").unwrap();
-        assert_eq!(install(&mut p.fs), Ok(2));
+        assert_eq!(install(&mut p.fs), Ok(3));
         assert_eq!(p.fs.read_file_path(note).unwrap(), b"my words");
-        assert_eq!(p.list_dir(APPS).unwrap().len(), 3);
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 4);
         assert_eq!(install(&mut p.fs), Ok(0));
+    }
+    #[test]
+    fn v4_only_adds_the_imported_example_without_restoring_a_deleted_file() {
+        let mut p = ShellPort::demo("x86_64", "GOP");
+        p.fs.create_dir_all(APPS).unwrap();
+        p.fs.create_file_path(READERS, b"1").unwrap();
+        let old = "/home/user/Lab/Apps/hello.elf";
+        p.fs.create_file_path(old, b"my file").unwrap();
+        assert_eq!(install(&mut p.fs), Ok(1));
+        assert_eq!(p.fs.read_file_path(old).unwrap(), b"my file");
+        let image = p.fs.read_file_path("/home/user/Lab/Apps/hello.orbimg").unwrap();
+        let source = include_bytes!("../../../../orbita-compat/tests/examples/hello.elf");
+        assert_eq!(image, orbita_compat::native::image::import(source).unwrap());
+        assert_eq!(p.list_dir(APPS).unwrap().len(), 2);
+        assert!(p.fs.stat_path_nofollow(GUIDE).is_err());
+        assert_eq!(install(&mut p.fs), Ok(0));
+    }
+    #[test]
+    fn fresh_kit_contains_no_raw_linux_program_or_alternate_loader_instructions() {
+        let mut p = ready();
+        for &(name, data) in FILES {
+            assert!(!name.ends_with(".elf") && !data.starts_with(b"\x7fELF"));
+        }
+        let bytes = p.fs.read_file_path(GUIDE).unwrap();
+        let text = core::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains("hello.orbimg") && text.contains("js -e"));
+        for old in ["hello.elf", "elf --offline", "ports install", "qjs -e"] {
+            assert!(!text.contains(old), "{old}");
+        }
     }
     #[test]
     fn programs_open_from_documented_paths_in_the_real_shell() {
         let mut p = ready();
         assert_eq!(p.exec("cd '/home/user/Рабочий стол'").status, 0);
         for (command, code, text) in [
-            ("compat run /home/user/Lab/Apps/hello.elf", 23, "Hello from Linux"),
+            ("compat inspect /home/user/Lab/Apps/hello.orbimg", 0, "ORBIMG x86-64 Linux"),
             ("compat run /home/user/Lab/Apps/hello.exe", 27, "Hello from Windows"),
             ("compat run /home/user/Lab/Apps/hello32.exe", 27, "Hello from Windows"),
             ("compat run --input /home/user/Lab/Apps/note.txt /home/user/Lab/Apps/reader32.exe", 0, "Добро пожаловать"),
