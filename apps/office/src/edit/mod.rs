@@ -1,6 +1,7 @@
 //! One in-memory working copy and independent undo history per editor.
 mod action;
 mod keys;
+mod paste;
 pub mod text;
 use orbita_office::{Error, File, Kind, Result, book::Address, document::Face};
 use std::collections::VecDeque;

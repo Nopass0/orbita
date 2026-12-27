@@ -362,7 +362,7 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
     for code in [3, 15, 20, 9, 4, 12, 14, 24] { assert_eq!(calculator.take_action(), Some(code)); }
     assert_eq!(calculator.take_action(), None);
     assert!(calculator.paste_keys("1.0+2,0"));
-    assert_eq!(calculator.events, [13, 19, 17, 20, 14, 18, 17]);
+    assert_eq!(calculator.events.iter().map(|e|e.word).collect::<Vec<_>>(), [13, 19, 17, 20, 14, 18, 17]);
     calculator.events.clear();
     let mut copy = down(Key::Char('c'));
     copy.mods.ctrl = true;
@@ -370,7 +370,7 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
         text: "=".into(), keys: alloc::vec![down(Key::Up), down(Key::Down), copy, down(Key::Escape)],
         ..Default::default()
     }, 374.);
-    assert_eq!(calculator.events, [24, 21, 22, 23, 1]);
+    assert_eq!(calculator.events.iter().map(|e|e.word).collect::<Vec<_>>(), [24, 21, 22, 23, 1]);
     check!("examples/sdk-demos/monitor", &["monitor.refresh", "monitor.toggle", "monitor.save"],
         ["uptime", "cpu", "renderer", "memory", "network", "updates", "status", "key-toggle"]);
     let mut files = check!("examples/sdk-demos/files", &["files.home", "files.up", "files.root", "files.refresh",
@@ -403,7 +403,7 @@ fn packaged_scenes_fit_default_window_and_register_each_action() {
     error.keyboard(&crate::FrameInput {
         text: "f".into(), keys: alloc::vec![down(Key::Enter)], ..Default::default()
     }, 400.);
-    assert_eq!(error.events, [1, 2]);
+    assert_eq!(error.events.iter().map(|e|e.word).collect::<Vec<_>>(), [1, 2]);
     check!("sdk/ui-template", &["climb", "descend", "reset"], ["altitude", "lower"],
         "alpine", include_bytes!("../../../../../sdk/ui-template/assets/alpine.png"));
 }
@@ -590,7 +590,7 @@ fn packaged_video_keeps_its_frame_and_timeline_through_a_live_edit() {
         keys: alloc::vec![down(Key::Left), down(Key::Space), down(Key::Right), down(Key::Up), down(Key::Down), launcher],
         ..Default::default()
     }, 496.);
-    assert_eq!(view.events, [1, 5, 6, 7, 10, 11, 12, 2, 3, 4, 17, 2, 3, 4, 14, 13]);
+    assert_eq!(view.events.iter().map(|e|e.word).collect::<Vec<_>>(), [1, 5, 6, 7, 10, 11, 12, 2, 3, 4, 17, 2, 3, 4, 14, 13]);
 
     let frame = Arc::new(BitmapWallpaper::from_rgb24(2, 1, &[1, 2, 3, 4, 5, 6]).unwrap());
     assert!(view.present_frame(frame.clone()));
@@ -789,7 +789,7 @@ fn key_navigation_skips_hidden_controls_and_filters_desktop_chords() {
         text: "ba".into(), keys: alloc::vec![reverse, ctrl_tab, down(Key::Space), down(Key::Tab), down(Key::Enter)],
         ..Default::default()
     }, 80.);
-    assert_eq!(view.events, [1, 3, 1]);
+    assert_eq!(view.events.iter().map(|e|e.word).collect::<Vec<_>>(), [1, 3, 1]);
     assert_eq!(view.focused, Some(0));
     for bad in ["abc", "Tab", " ", ""] {
         assert!(!view.replace_design(&layout.replace("accesskey=\"a\"", &alloc::format!("accesskey=\"{bad}\"")), ""));
@@ -1026,7 +1026,7 @@ fn export_fills_only_missing_files_and_reload_preserves_live_labels() {
     assert_eq!(sys.read_file(&html).unwrap(), new_html);
     assert_eq!(sys.read_file(&css).unwrap(), style.as_bytes());
     sys.write_file(&css, b"#save { height: 54px; }").unwrap();
-    view.events.push_back(1);
+    view.events.push_back(1.into());
     view.reload(sys.as_mut()).unwrap();
     assert_eq!(view.nodes[0].label, "Apply");
     assert_eq!(view.nodes[0].height, 54.);
@@ -1051,7 +1051,7 @@ fn invalid_reloads_leave_last_good_design_and_pending_input_untouched() {
     let (html, css) = view.export(sys.as_mut()).unwrap();
     sys.write_file(&css,b"#ok { height: 49px; }").unwrap();
     view.reload(sys.as_mut()).unwrap();
-    view.events.push_back(1);
+    view.events.push_back(1.into());
     for bad in [
         &b"<button id=\"ok\" onclick=\"other()\">Other</button>"[..],
         b"<script id=\"js\">ok()</script>", b"", &[0xff], &alloc::vec![b' '; custom::SOURCE_LIMIT+1]
@@ -1060,7 +1060,7 @@ fn invalid_reloads_leave_last_good_design_and_pending_input_untouched() {
         assert!(view.reload(sys.as_mut()).is_err());
         assert_eq!(view.nodes[0].label,"OK");
         assert_eq!(view.nodes[0].height,49.);
-        assert_eq!(view.events.front(), Some(&1));
+        assert_eq!(view.events.front().map(|e|e.word), Some(1));
     }
     sys.write_file(&html,b"<button id=\"ok\">New</button>").unwrap();
     sys.write_file(&css,b"#ok { height: 900px; }").unwrap();

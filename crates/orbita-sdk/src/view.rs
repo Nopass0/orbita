@@ -268,10 +268,29 @@ pub fn open(target: &str, argument: &str) -> bool {
         argument.as_ptr() as u64, argument.len() as u64) == 0
 }
 
-/// Copy text to the system clipboard after a user action. Each event
+/// Copy text on a click or focused Ctrl+C or Ctrl+X. Each event
 /// authorizes one operation, up to 4096 UTF-8 bytes. This grants no read access.
 pub fn copy_text(value: &str) -> bool {
     copy_with(value, call)
+}
+
+/// Receive the UTF-8 text held at the instant a focused canvas received
+/// Ctrl+V. Call while handling that key, before waiting for another event.
+/// There is no background clipboard query. Passing a small buffer discards
+/// the whole snapshot. Use a 4096-byte buffer for the full ABI limit.
+///
+/// Returns the pasted string, including an empty clipboard, or the kernel
+/// error (-1 without a gesture, -2 for oversized text).
+pub fn paste_text(out: &mut [u8]) -> Result<&str, i64> {
+    paste_with(out,call)
+}
+
+fn paste_with(out: &mut [u8], send: impl FnOnce(u64,u64,u64,u64,u64)->u64) -> Result<&str,i64> {
+    let n=out.len().min(nr::VIEW_COPY_LIMIT);
+    let status=send(nr::VIEW_PASTE,out.as_mut_ptr() as u64,n as u64,0,0) as i64;
+    if status < 0 {return Err(status);}
+    let bytes=out.get(..status as usize).filter(|b|b.len()<=n).ok_or(-1i64)?;
+    core::str::from_utf8(bytes).map_err(|_|-1)
 }
 
 fn copy_with(value: &str, send: impl FnOnce(u64, u64, u64, u64, u64) -> u64) -> bool {
@@ -281,6 +300,21 @@ fn copy_with(value: &str, send: impl FnOnce(u64, u64, u64, u64, u64) -> u64) -> 
 
 #[cfg(test)]
 mod component_tests {
+    #[test]
+    fn paste_binds_an_exact_capacity_and_rejects_bad_lengths_and_invalid_utf8() {
+        let mut bytes=[0u8;5000];
+        bytes[..4].copy_from_slice("Яя".as_bytes());
+        let ptr=bytes.as_ptr() as u64;
+        let text=super::paste_with(&mut bytes,|op,p,n,c,d| {
+            assert_eq!((op,p,n,c,d),(super::nr::VIEW_PASTE,ptr,4096,0,0));
+            4
+        });
+        assert_eq!(text,Ok("Яя"));
+        assert_eq!(super::paste_with(&mut bytes,|_,_,_,_,_|4097),Err(-1));
+        assert_eq!(super::paste_with(&mut bytes,|_,_,_,_,_|1),Err(-1));
+        assert_eq!(super::paste_with(&mut bytes,|_,_,_,_,_|(-2i64) as u64),Err(-2));
+        assert_eq!(super::paste_with(&mut bytes,|_,_,_,_,_|0),Ok(""));
+    }
     #[test]
     fn copy_checks_utf8_bytes_and_propagates_rejection() {
         let text = "я".repeat(2048);

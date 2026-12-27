@@ -766,7 +766,22 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
             let Ok(id) = u32::try_from(r.a1) else { return (-5i64) as u64 };
             b.notifications.close(id).map_or_else(|err| err as u64, |()| orbita_abi::notification::ACK)
         }
-        nr::VIEW_COPY if b.clicked && b.copy.is_none() && !b.inbox.closed()
+        nr::VIEW_PASTE if b.extended_input && !b.workspace && !b.inbox.closed()
+            && r.a2 <= nr::VIEW_COPY_LIMIT as u64 && r.a3 == 0 && r.a4 == 0
+            && user_range_ok(r.a1, r.a2) => {
+            use orbita_ui::view_updates::PasteError;
+            let text = match b.inbox.take_paste(r.a2 as usize) {
+                Ok(text) => text,
+                Err(PasteError::TooLarge) => return (-2i64) as u64,
+                Err(PasteError::Unavailable) => return u64::MAX,
+            };
+            // SAFETY: the owner is suspended. user_range_ok and take_paste
+            // bound the entire write to the current process's mapped region.
+            unsafe { ptr::copy_nonoverlapping(text.as_ptr(), r.a1 as *mut u8, text.len()) };
+            text.len() as u64
+        }
+        nr::VIEW_COPY if (b.clicked || (b.extended_input && b.inbox.copy_permitted()))
+            && b.copy.is_none() && !b.inbox.closed()
             && r.a2 <= nr::VIEW_COPY_LIMIT as u64 && r.a3 == 0 && r.a4 == 0 => {
             // SAFETY: user_text validates the caller's range. Copy it while
             // the owning process is suspended in its private address space.
@@ -774,6 +789,7 @@ pub(super) fn view_request(op: u64, r: orbita_abi::SyscallReq) -> u64 {
                 return u64::MAX;
             };
             b.copy = Some(value.into());
+            b.inbox.finish_clipboard();
             b.clicked = false;
             0
         }
@@ -1013,7 +1029,7 @@ pub(crate) fn sync_windows(
             view.text(key, label);
             updated = true;
         }
-        b.inbox.poll_timed(true, input, || view.take_action());
+        b.inbox.poll_client(input, || view.take_client_event());
         if let Some(text) = b.copy.take() {
             let _ = desktop.ui.clipboard.set_text(&text);
             #[cfg(feature = "desktop-calculator-smoke")]

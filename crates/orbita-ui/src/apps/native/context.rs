@@ -77,7 +77,7 @@ impl NativeView {
                 .filter(|n| n.enabled && !n.hidden && !n.filtered)
                 .and_then(|n| n.action)
             {
-                self.events.push_back(action);
+                self.events.push_back(action.into());
                 cx.ui.anims.mark_active();
             }
         }

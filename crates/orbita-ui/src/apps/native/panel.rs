@@ -181,7 +181,7 @@ impl NativeView {
                 }
                 self.context.target(cx, i, node, rect);
                 if let Some(action) = self.context.draw(cx, i, node, rect, false) {
-                    if self.events.len() < 32 { self.events.push_back(action); }
+                    if self.events.len() < 32 { self.events.push_back(action.into()); }
                 }
             }
         }
@@ -230,7 +230,7 @@ impl NativeView {
                     radius: node.radius, style: text::LABEL_MD, ink: cx.ui.theme.ink,
                     sidebar_tail: None, sidebar_hover: None, search: None });
             } else if let Some(action) = self.context.draw(cx, i, node, r, false) {
-                if self.events.len() < 32 { self.events.push_back(action); }
+                if self.events.len() < 32 { self.events.push_back(action.into()); }
             }
             x += w + gap;
         }
@@ -265,7 +265,7 @@ impl NativeView {
                 }
                 origin.y += flexible;
             } else if let Some(action) = self.context.draw(cx, i, node, r, false) {
-                if self.events.len() < 32 { self.events.push_back(action); }
+                if self.events.len() < 32 { self.events.push_back(action.into()); }
             }
         }
         self.open_menu(cx);

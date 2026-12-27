@@ -5,14 +5,14 @@ use crate::{FrameInput, Key};
 use orbita_abi::window::{CanvasInput, CanvasKey};
 
 impl NativeView {
-    pub(crate) fn canvas_keyboard(&mut self, input: &FrameInput) {
+    pub(crate) fn canvas_keyboard(&mut self, input: &FrameInput, clipboard: &str) {
         if !self.interactive_frame() {
             return;
         }
         let mut push = |event: CanvasInput| {
             // Reserve the last slot for a captured pointer release.
             if self.events.len() < 31
-                && let Some(encoded) = event.encode()
+                && let Some(encoded) = super::WindowEvent::keyboard(event, clipboard)
             {
                 self.events.push_back(encoded);
             }

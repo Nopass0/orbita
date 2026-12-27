@@ -1,5 +1,6 @@
 //! Versioned native application views. Parse once on submission, retain the scene.
 use super::AppCx;
+use crate::view_updates::WindowEvent;
 use crate::{
     Color, Key, Rect,
     gfx::bitmap::BitmapWallpaper,
@@ -66,7 +67,7 @@ pub struct NativeView {
     side_scroll: f32,
     focused: Option<usize>,
     context: context::State,
-    events: VecDeque<u64>,
+    events: VecDeque<WindowEvent>,
 }
 
 struct Node {
@@ -340,7 +341,10 @@ impl NativeView {
     }
 
     /// Consume the oldest pending action. At most 32 events are queued per window.
-    pub fn take_action(&mut self) -> Option<u64> { self.events.pop_front() }
+    pub fn take_action(&mut self) -> Option<u64> { self.take_client_event().map(|e| e.word) }
+
+    /// Deliver one complete input operation to this window's mailbox.
+    pub fn take_client_event(&mut self) -> Option<WindowEvent> { self.events.pop_front() }
 
     /// Coalesce hover and size changes. A captured path carries actual stroke
     /// geometry, so keep its intermediate points until the bounded queue fills.
@@ -352,16 +356,16 @@ impl NativeView {
         if matches!(event, FrameInput::Move { .. })
             && (!captured || self.events.len() >= 31)
             && let Some(last) = self.events.back_mut()
-            && matches!(FrameInput::decode(*last), Some(FrameInput::Move { .. })) {
-            *last = word;
+            && matches!(FrameInput::decode(last.word), Some(FrameInput::Move { .. })) {
+            *last = word.into();
             return true;
         }
         if matches!(event, FrameInput::Resize { .. }) {
-            self.events.retain(|evt| !matches!(FrameInput::decode(*evt), Some(FrameInput::Resize { .. })));
+            self.events.retain(|evt| !matches!(FrameInput::decode(evt.word), Some(FrameInput::Resize { .. })));
         }
         let limit = if matches!(event, FrameInput::Release { .. }) { 32 } else { 31 };
         if self.events.len() >= limit { return false; }
-        self.events.push_back(word);
+        self.events.push_back(word.into());
         true
     }
 
@@ -472,7 +476,7 @@ impl NativeView {
             let focused = cx.focused && self.focused == Some(i);
             if let Some(action) = self.context.draw(cx, i, node, r, focused) {
                 self.focused = None;
-                if self.events.len() < 32 { self.events.push_back(action); }
+                if self.events.len() < 32 { self.events.push_back(action.into()); }
             }
         }
         cx.ui.pop_clip();

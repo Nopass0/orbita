@@ -124,7 +124,7 @@ impl Window {
         let key = win_key(self.id, 0x7700);
         let active = focused && ui.popup.is_none();
         if client.keyboard && active && !ui.keys_taken {
-            v.canvas_keyboard(&ui.input);
+            v.canvas_keyboard(&ui.input, ui.clipboard.text());
             ui.keys_taken = true;
         }
         let pos = (

@@ -151,13 +151,25 @@ impl Editor {
                 shift,
             } if !page.show => match c {
                 's' => self.save(home, shift, view.en),
-                'c' | 'x' => {
+                'c' | 'x' if !shift => {
                     let selected = page.selection();
                     if !selected.is_empty() {
+                        if selected.len() > orbita_sdk::abi::nr::VIEW_COPY_LIMIT {
+                            self.notice = if view.en {
+                                "Selection exceeds 4096 bytes"
+                            } else {
+                                "Выделено больше 4096 байт"
+                            }
+                            .into();
+                            return true;
+                        }
                         let copied = orbita_sdk::view::copy_text(&selected);
                         self.clipboard = selected;
-                        if c == 'x' {
+                        if c == 'x' && copied {
                             page.insert("");
+                            if matches!(page.state.file, orbita_office::File::Book(_)) {
+                                page.commit();
+                            }
                         }
                         self.notice = match (copied, view.en) {
                             (true, true) => "Copied",
@@ -168,7 +180,29 @@ impl Editor {
                         .into();
                     }
                 }
-                'v' if !self.clipboard.is_empty() => page.insert(&self.clipboard),
+                'v' => {
+                    let mut bytes = [0u8; orbita_sdk::abi::nr::VIEW_COPY_LIMIT];
+                    match orbita_sdk::view::paste_text(&mut bytes) {
+                        Ok(text) => page.paste(text),
+                        Err(-2) => {
+                            self.notice = if view.en {
+                                "Clipboard exceeds 4096 bytes"
+                            } else {
+                                "В буфере больше 4096 байт"
+                            }
+                            .into()
+                        }
+                        Err(_) if !self.clipboard.is_empty() => page.paste(&self.clipboard),
+                        Err(_) => {
+                            self.notice = if view.en {
+                                "Paste unavailable"
+                            } else {
+                                "Вставка недоступна"
+                            }
+                            .into()
+                        }
+                    }
+                }
                 _ => page.key(CanvasKey::Letter(c), true, shift),
             },
             Key { key, ctrl, shift } => page.key(key, ctrl, shift),

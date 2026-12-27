@@ -736,6 +736,10 @@ pub mod nr {
     pub const VIEW_COPY: u64 = 174;
     /// Maximal UTF-8 payload of one [`VIEW_COPY`] request.
     pub const VIEW_COPY_LIMIT: usize = 4096;
+    /// Read one focused Ctrl+V snapshot into (destination, capacity, 0, 0).
+    /// Returns UTF-8 bytes copied, -1 if unavailable or -2 for a short buffer
+    /// or oversized snapshot. A successful read consumes the authorization.
+    pub const VIEW_PASTE: u64 = 193;
     /// Publish a packed RGB24 video frame. Arguments are address, length, width and height.
     pub const VIEW_FRAME: u64 = 175;
     /// Bind a process to its SDK workspace, with no arguments.

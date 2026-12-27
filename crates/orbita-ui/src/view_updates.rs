@@ -1,4 +1,7 @@
 //! Validated updates and wakeups exchanged with a single SDK window.
+mod clipboard;
+pub use clipboard::{PasteError, WindowEvent};
+use clipboard::Access;
 use alloc::{string::String, sync::Arc, vec::Vec};
 use crate::gfx::bitmap::BitmapWallpaper;
 
@@ -127,12 +130,15 @@ pub struct Mailbox {
     deadline: Option<u64>,
     queued_input: Option<f64>,
     delivered_input: Option<f64>,
+    queued_access: Access,
+    delivered_access: Access,
 }
 
 impl Mailbox {
     /// Record a wait in monotonic milliseconds. Zero means no deadline.
     pub fn wait(&mut self, now: u64, timeout: u64) {
         self.delivered_input = None;
+        self.finish_clipboard();
         self.deadline = (timeout != 0).then(|| now.saturating_add(timeout));
     }
 
@@ -162,9 +168,20 @@ impl Mailbox {
             self.event = Some(u64::MAX);
             self.queued_input = None;
             self.delivered_input = None;
-        } else if self.event.is_none() {
-            self.event = action();
-            self.queued_input = self.event.and(input);
+            self.queued_access = Access::None;
+            self.finish_clipboard();
+        } else {
+            self.poll_client(input, || action().map(WindowEvent::from));
+        }
+    }
+
+    /// Enqueue one focused client action without overwriting an older event.
+    /// A snapshot stays paired with its key through the parked wait.
+    pub fn poll_client(&mut self, input: Option<f64>, action: impl FnOnce() -> Option<WindowEvent>) {
+        if self.event.is_none() && let Some(next) = action() {
+            self.event = Some(next.word);
+            self.queued_input = input;
+            self.queued_access = next.access;
         }
     }
 
@@ -187,6 +204,7 @@ impl Mailbox {
         if self.closed() {
             return self.event;
         }
+        self.delivered_access = core::mem::take(&mut self.queued_access);
         self.delivered_input = self.queued_input.take();
         Some(self.event.take().unwrap_or(0))
     }

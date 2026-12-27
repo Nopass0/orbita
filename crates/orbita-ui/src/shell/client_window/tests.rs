@@ -183,3 +183,38 @@ fn canvas_keys_require_owner_opt_in_and_unclaimed_focus() {
     assert!(v.take_action().is_none());
     d.ui.end();
 }
+
+#[test]
+fn paste_uses_the_focused_keypress_snapshot_even_when_the_job_is_delayed() {
+    use crate::{Key, KeyEvent, Modifiers, view_updates::{Mailbox, PasteError}};
+    let (mut d, id) = window();
+    let area = Rect::new(0., 0., 320., 200.);
+    d.ui = Ui::new();
+    let mut keys = crate::FrameInput::default();
+    let mods = Modifiers { ctrl: true, ..Default::default() };
+    for c in ['v','c','x','o'] {
+        keys.keys.push(KeyEvent { key: Key::Char(c), down: true, mods });
+    }
+    d.ui.begin(&keys);
+    d.ui.clipboard.set_text("Начало").unwrap();
+    assert!(d.window_command(id, 142, Command::EnableInput));
+    assert!(d.window_command(id, 142, Command::EnableKeyboard));
+    d.windows[0].configure_client(&mut d.ui, area, false, false);
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    assert!(v.take_client_event().is_none());
+    d.windows[0].configure_client(&mut d.ui, area, true, false);
+    d.ui.clipboard.set_text("Later").unwrap();
+    let App::Native(v) = &mut d.windows[0].app else { panic!() };
+    let mut b = Mailbox::default();
+    b.poll_client(None,||v.take_client_event());
+    b.take(1).unwrap();
+    assert_eq!(b.take_paste(16).as_deref(),Ok("Начало"));
+    assert_eq!(b.take_paste(16),Err(PasteError::Unavailable));
+    for allowed in [true,true,false] {
+        b.poll_client(None,||v.take_client_event());
+        b.take(2).unwrap();
+        assert_eq!(b.copy_permitted(),allowed);
+    }
+    assert!(v.take_action().is_none());
+    d.ui.end();
+}

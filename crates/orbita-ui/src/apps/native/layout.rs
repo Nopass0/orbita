@@ -68,7 +68,7 @@ impl NativeView {
         if focus.is_some_and(|n| n.popup && n.enabled) {
             self.context.keyboard = self.focused;
         } else if let Some(action) = target.filter(|n| n.enabled && n.tag != "progress").and_then(|n: &Node| n.action) {
-            if self.events.len() < 32 { self.events.push_back(action); }
+            if self.events.len() < 32 { self.events.push_back(action.into()); }
             if focus.is_none() { self.focused = None; }
         }
     }
@@ -87,7 +87,7 @@ impl NativeView {
             pending[i] = code;
         }
         self.focused = None;
-        self.events.extend(&pending[..text.len()]);
+        self.events.extend(pending[..text.len()].iter().copied().map(super::WindowEvent::from));
         true
     }
 
@@ -102,7 +102,7 @@ impl NativeView {
         for k in &input.keys {
             if k.down && k.mods.ctrl && !k.mods.alt && !k.mods.logo && k.key == Key::Char('c') {
                 if let Some(code) = self.nodes.iter().find(|n| n.enabled && !n.hidden && n.copy_key).and_then(|n| n.action) {
-                    if self.events.len() < 32 { self.events.push_back(code); }
+                    if self.events.len() < 32 { self.events.push_back(code.into()); }
                 }
             }
             if !k.down || k.mods.alt || k.mods.ctrl || k.mods.logo { continue; }
