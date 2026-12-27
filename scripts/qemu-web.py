@@ -499,15 +499,23 @@ def check_sources(key, server, command, capture, serial, base):
         key(*keys)
         gui["wait_for_gui_cycles"](serial, 2)
 
+    def paused(count):
+        if server.inspect_v8:
+            from web_v8 import wait_for_inspector
+            wait_for_inspector(serial, count)
+            gui["wait_for_gui_cycles"](serial, 3)
+
     command(base + "/gauge")
     wait_for(server, "/reading/6", serial, timeout=160)
     press("ctrl", "shift", "y")
     press("f8")
     wait_for(server, "/gauge.js", serial, timeout=160, count=2)
+    paused(1)
     gui["wait_for_gui_cycles"](serial, 4)
     require_area(capture("debug-entry"), (35, 80, 114), 4500)
     if getattr(server, "stack", False):
         press("f8")
+        paused(2)
         closed = capture("debug-call")
         press("f7")
         opened = capture("debug-stack")
@@ -527,17 +535,20 @@ def check_sources(key, server, command, capture, serial, base):
         print("BROWSER_STACK_PASS snapshot, return and resume in one document")
         return
     press("ctrl", "f10")
+    paused(2)
     # Now stopped on line two. Place a real breakpoint on the first body
     # statement of the loop. Remove it there, step again and resume.
     press("down")
     press("down")
     press("f9")
     press("f8")
+    paused(3)
     require_area(capture("debug-breakpoint"), (35, 80, 114), 4500)
     if server.seen != ["/gauge", "/gauge.js", "/reading/6", "/gauge", "/gauge.js"]:
         raise RuntimeError(f"unexpected traffic while suspended {server.seen!r}")
     press("f9")
     press("ctrl", "f10")
+    paused(4)
     press("f8")
     wait_for(server, "/reading/6", serial, timeout=160, count=2)
     gui["wait_for_gui_cycles"](serial, 3)
@@ -919,6 +930,10 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
         return
     if getattr(server, "debugger", False):
         check_sources(key, server, command, capture, serial, base)
+        if server.inspect_v8:
+            from web_v8 import inspector_evidence
+            inspector_evidence(serial.read_text(errors="replace"), 2 if server.stack else 4)
+            print("BROWSER_V8_INSPECTOR_PASS two native documents, ordered pauses and resumes")
         return
     if getattr(server, "toolbar", False):
         from web_toolbar import check
@@ -1142,6 +1157,8 @@ def main():
     scenario.add_argument("--component", action="store_true", help="render LitElement inside a shadow root")
     scenario.add_argument("--cache", action="store_true", help="check fresh, stale and private responses across tabs")
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
+    parser.add_argument("--v8-inspector", action="store_true",
+                        help="require the direct V8 inspector with --sources or --stack")
     parser.add_argument("--v8-direct", action="store_true",
                         help="require the native ORBIMG worker with no unrecognized syscalls")
     parser.add_argument("--v8-modules", action="store_true",
@@ -1158,6 +1175,8 @@ def main():
     args = parser.parse_args()
     if not args.verifier.is_file():
         parser.error("build gui_workflow_disk or provide --verifier")
+    if args.v8_inspector and not (args.sources or args.stack):
+        parser.error("--v8-inspector requires --sources or --stack")
     if args.v8_tabs:
         args.v8_direct = True
         if args.phone:
@@ -1200,6 +1219,7 @@ def main():
                 "/opened": ("text/plain", b"entered"),
                 "/closed": ("text/plain", b"left"),
             }
+        server.inspect_v8 = args.v8_inspector
         server.stack = args.stack
         server.debugger = args.sources or args.stack
         if server.debugger:
@@ -1262,7 +1282,7 @@ def main():
             run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),
                 seed="seed-web-static" if args.pypi else None, network=True, portrait=args.phone,
                 # Keep room for the engine, its archive and the renderer during cold startup.
-                **({"cpus": 2, "memory_mib": 3072} if args.v8 else {}))
+                **({"cpus": 2, "memory_mib": 3072} if args.v8 or args.v8_inspector else {}))
         finally:
             server.shutdown()
             worker.join(timeout=5)

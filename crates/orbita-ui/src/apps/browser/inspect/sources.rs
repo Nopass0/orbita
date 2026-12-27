@@ -1,5 +1,5 @@
-//! Read original page and script text. The inspector can opt a single
-//! reload into QuickJS statement probes. No source is rewritten.
+//! Read original page and script text. An explicit reload can attach
+//! document-local statement probes without rewriting the source.
 mod lines;
 mod trace;
 use super::*;
@@ -302,16 +302,21 @@ impl Sources {
         let state = if self.warning {
             String::from(l.text("Превышен лимит", "Limit reached"))
         } else if let Some(p) = paused {
-            format!("{} · {}", l.text("Пауза", "Paused"), p.line)
+            format!("{} · {} {}", tab.session.inspector_engine(), l.text("Пауза", "Paused"), p.line)
         } else if active {
-            String::from(l.text("Отладка", "Debugging"))
+            format!("{} · {}", tab.session.inspector_engine(), l.text("Отладка", "Debugging"))
         } else if can_restart(tab) {
             String::from(l.text("F8 · Перезапуск", "F8 · Reload"))
         } else {
             String::from(l.text("Просмотр", "Read only"))
         };
-        let w = ui.p.measure(&text::LABEL_SM, &state) + 10.;
-        let w = if details { (w + 27.).max(149.) } else { w };
+        let w = if details && !self.warning {
+            // Reserve both insets, the arrow and rounding room. Measuring
+            // only the paused line truncated the localized stack action.
+            ui.p.measure(&text::LABEL_SM, &trace::TraceView::label(&state, l)) + 38.
+        } else {
+            ui.p.measure(&text::LABEL_SM, &state) + 10.
+        };
         let (file, status) = head.split_right(w.min(head.w * 0.65));
         ui.p.text_in(file, &text::LABEL_MD, &self.title, t.ink, 0.);
         if details && !self.warning {

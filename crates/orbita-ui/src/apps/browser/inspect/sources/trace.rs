@@ -25,6 +25,10 @@ impl TraceView {
         ui.anims.mark_active();
     }
 
+    pub fn label(state: &str, l: Language) -> String {
+        format!("{} · {}", state, l.text("Стек", "Stack"))
+    }
+
     pub fn control(&mut self, ui: &mut Ui, scope: u64, l: Language, r: Rect, state: &str) {
         let id = id2(scope, 0x5430);
         let t = ui.theme;
@@ -36,12 +40,13 @@ impl TraceView {
             Paint::Solid(t.accent.fade(0.09 + hover * 0.09)),
         );
         let (caption, arrow) = r.inset_xy(7., 0.).split_right(20.);
-        let label = if caption.w > 103. {
-            format!("{}  ·  {}", state, l.text("Стек", "Stack"))
+        let full = Self::label(state, l);
+        let label = if ui.p.measure(&text::LABEL_SM, &full) + 2. <= caption.w {
+            full.as_str()
         } else {
-            String::from(state)
+            state
         };
-        ui.p.text_in(caption, &text::LABEL_SM, &label, t.accent_text, 0.5);
+        ui.p.text_in(caption, &text::LABEL_SM, label, t.accent_text, 0.5);
         ui.icon(
             if self.open {
                 Icon::IChevU

@@ -196,7 +196,7 @@ impl Engine {
     pub(super) fn trace(&self) -> Option<&orbita_js::Trace> {
         match &self.realm {
             Runtime::Wasm(realm) => realm.trace(),
-            Runtime::V8(_) => None,
+            Runtime::V8(remote) => remote.trace(),
         }
     }
 

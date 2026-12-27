@@ -316,7 +316,7 @@ pub(super) struct Session {
     pub console: console::Console,
     pub alert: Option<String>,
     pub recording: Option<Box<Recording>>,
-    paused: Option<(Box<Engine>, orbita_js::Point)>,
+    paused: Option<(Box<Engine>, orbita_js::Point, u64)>,
     interactive: bool,
     pub now: u64,
     pub fault: Option<Fault>,
@@ -534,9 +534,10 @@ impl Session {
                 && ["module", "importmap"].iter().any(|t| n.get("type").trim().eq_ignore_ascii_case(t))
         });
         let id = r.identity().document;
-        let port = if self.recording.is_none() && largest > 0 && !url.is_empty() && id != 0 {
+        let port = if largest > 0 && !url.is_empty() && id != 0 {
             sys.open_v8(id, url, largest)
                 .filter(|port| !needs_modules || port.modules())
+                .filter(|port| self.recording.is_none() || port.inspector())
         } else {
             None
         };

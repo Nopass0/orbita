@@ -1,6 +1,7 @@
 //! One V8 process per document. Only the browser initiates script execution.
 //! The script never receives a socket or path. Requests for resources still
 //! arrive in the regular, fully validated DOM reply and use the web broker.
+mod inspect;
 mod modules;
 
 use super::{Batch, Change, Engine, Fault, Mode, Runtime, State};
@@ -21,6 +22,7 @@ const ENTROPY: u8 = 18;
 const CANVAS: u8 = 19;
 const RESOLVE: u8 = 20;
 const LOAD: u8 = 21;
+const PAUSE: u8 = 22;
 const INLINE_MODULE: u8 = 6;
 const ANSWER: u8 = 128;
 const HEADER: usize = 9;
@@ -38,9 +40,21 @@ fn word(data: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(value))
 }
 
+#[cfg(test)]
 fn frame(sequence: u32, batch: &mut Batch, limit: usize) -> Result<(Vec<u8>, u32), Fault> {
+    encode(sequence, batch, limit, None)
+}
+
+fn encode(
+    sequence: u32,
+    batch: &mut Batch,
+    limit: usize,
+    mut inspector: Option<&mut inspect::Inspector>,
+) -> Result<(Vec<u8>, u32), Fault> {
+    let options = inspector.as_ref().map(|debug| debug.options());
+    let prefix = if options.is_some() { 7 } else { 5 };
     let capacity = limit.min(V8_REQUEST_LIMIT);
-    let (mut size, mut count, mut scripts) = (12, 0, 0);
+    let (mut size, mut count, mut scripts) = (12 + options.as_ref().map_or(0, Vec::len), 0, 0);
     for step in batch.queue.iter().take(MAX_STEPS) {
         let limit = match step.mode {
             Mode::Browser => 0,
@@ -54,21 +68,24 @@ fn frame(sequence: u32, batch: &mut Batch, limit: usize) -> Result<(Vec<u8>, u32
         if step.code.len() > limit {
             return Err(Fault::Capacity);
         }
-        if size + 5 + step.code.len() > capacity {
+        if size + prefix + step.code.len() > capacity {
             if count == 0 {
                 return Err(Fault::Capacity);
             }
             break;
         }
-        size += 5 + step.code.len();
+        size += prefix + step.code.len();
         count += 1;
         scripts += u32::from(step.page);
     }
     let mut data = Vec::new();
     data.try_reserve_exact(size).map_err(|_| Fault::Capacity)?;
     header(&mut data, sequence, BATCH);
-    data.push(u8::from(batch.queue.len() == count));
+    data.push(u8::from(batch.queue.len() == count) | (u8::from(options.is_some()) << 7));
     data.extend_from_slice(&(count as u16).to_le_bytes());
+    if let Some(opts) = options {
+        data.extend_from_slice(&opts);
+    }
     for step in batch.queue.drain(..count) {
         data.push(if step.inline_module {
             INLINE_MODULE
@@ -76,6 +93,12 @@ fn frame(sequence: u32, batch: &mut Batch, limit: usize) -> Result<(Vec<u8>, u32
             step.mode as u8
         });
         data.extend_from_slice(&(step.code.len() as u32).to_le_bytes());
+        if let Some(debug) = inspector.as_mut() {
+            if step.source != 0 {
+                debug.register(step.source, &step.code)?;
+            }
+            data.extend_from_slice(&step.source.to_le_bytes());
+        }
         data.extend_from_slice(step.code.as_bytes());
     }
     Ok((data, scripts))
@@ -168,6 +191,7 @@ pub(super) struct Remote {
     random: usize,
     surfaces: Surfaces,
     modules: modules::Modules,
+    inspector: Option<inspect::Inspector>,
 }
 
 impl Remote {
@@ -180,6 +204,7 @@ impl Remote {
             random: 0,
             surfaces: Surfaces::default(),
             modules: modules::Modules::default(),
+            inspector: None,
         }
     }
     fn send(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
@@ -195,7 +220,20 @@ impl Remote {
         self.modules.deliver(url, text)
     }
 
+    pub(super) fn trace(&self) -> Option<&orbita_js::Trace> {
+        self.inspector.as_ref()?.trace()
+    }
+
     fn submit(&mut self, batch: &mut Batch) -> Result<(), Fault> {
+        if let Some(reply) = self.inspector.as_mut().and_then(|d| d.resume(self.sequence)) {
+            return self.send(reply);
+        }
+        if self.sequence == 0 && let Some(controls) = batch.debugger.take() {
+            if !self.port.inspector() {
+                return Err(Fault::Message);
+            }
+            self.inspector = Some(inspect::Inspector::new(controls));
+        }
         if let Some(reply) = self.modules.reply(self.sequence) {
             return self.send(reply);
         }
@@ -208,7 +246,9 @@ impl Remote {
             }
         }
         self.sequence = self.sequence.checked_add(1).ok_or(Fault::Capacity)?;
-        let (packet, scripts) = frame(self.sequence, batch, self.port.request_limit())?;
+        let (packet, scripts) = encode(
+            self.sequence, batch, self.port.request_limit(), self.inspector.as_mut(),
+        )?;
         self.scripts = scripts;
         self.calls = 0;
         self.random = 0;
@@ -283,6 +323,10 @@ impl Remote {
                 *batch = Batch::default();
                 return Ok(Action::Complete(Box::new(change)));
             }
+            PAUSE => {
+                let inspector = self.inspector.as_mut().ok_or(Fault::Message)?;
+                return Ok(Action::Statement(inspector.pause(data)?));
+            }
             INVALID => return Err(Fault::Engine),
             CAPACITY => return Err(Fault::Capacity),
             URL => url(data),
@@ -306,6 +350,7 @@ impl Remote {
 
 enum Action {
     Waiting,
+    Statement(orbita_js::Point),
     Module(String),
     Complete(Box<Change>),
 }
@@ -337,6 +382,41 @@ mod tests {
         header(&mut data, sequence, kind);
         data.extend_from_slice(body);
         data
+    }
+
+    #[test]
+    fn inspector_frames_use_registered_ordinals_and_normal_frames_are_unchanged() {
+        use alloc::sync::Arc;
+        use orbita_js::Debugger;
+        let mut batch = Batch::default();
+        let controls = Arc::new(Debugger::default());
+        let mut debug = inspect::Inspector::new(controls.clone());
+        controls.pause_next();
+        batch.boot();
+        batch.script("u".into(), "x".into(), false, true, None);
+        batch.queue.back_mut().unwrap().source = 1;
+        let (bytes, count) = encode(1, &mut batch, 31, Some(&mut debug)).unwrap();
+        assert_eq!(count, 0);
+        assert_eq!(&bytes[9..14], &[128, 2, 0, 3, 0]);
+        assert_eq!(&bytes[14..21], &[3, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(&bytes[21..], &[5, 1, 0, 0, 0, 0, 0, b'u']);
+        let (bytes, count) = encode(2, &mut batch, 31, Some(&mut debug)).unwrap();
+        assert_eq!(count, 1);
+        assert_eq!(&bytes[9..], &[129, 1, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0, b'x']);
+        let mut plain = Batch::default();
+        plain.boot();
+        let (bytes, _) = encode(1, &mut plain, 17, None).unwrap();
+        assert_eq!(&bytes[9..], &[1, 1, 0, 3, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn recording_requires_explicit_inspector_support_and_no_unsolicited_pauses() {
+        let mut batch = Batch::default();
+        batch.debugger = Some(alloc::sync::Arc::default());
+        let mut remote = Remote::new(Box::new(Replies::default()));
+        assert_eq!(remote.submit(&mut batch), Err(Fault::Message));
+        let input = Incoming { bytes: packet(0, PAUSE, b""), random: None };
+        assert!(matches!(remote.handle(input, &mut batch), Err(Fault::Message)));
     }
 
     #[test]
@@ -513,6 +593,7 @@ impl Engine {
             };
             match remote.handle(input, &mut self.batch) {
                 Ok(Action::Waiting) => State::Waiting(self),
+                Ok(Action::Statement(point)) => State::Statement(self, point),
                 Ok(Action::Module(name)) => State::Module(self, name),
                 Ok(Action::Complete(change)) => State::Complete(self, *change),
                 Err(err) => State::Failed(err),

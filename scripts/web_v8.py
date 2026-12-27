@@ -13,6 +13,9 @@ PINNED = "desktop: v8 runtime pinned"
 STARTED = "desktop: v8 worker started"
 COMMITTED = "desktop: v8 reply committed"
 FAILED = "desktop: v8 worker stopped"
+INSPECTOR = "desktop: v8 local inspector available"
+PAUSE = "desktop: v8 inspector pause requested"
+CONTINUE = "desktop: v8 inspector continued"
 PAGE = b"""<!doctype html><html lang="ru">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Orbita / V8</title></head>
@@ -184,3 +187,42 @@ def second_tab(key, settle, tap, server, command, capture, serial, base, wait_fo
         raise RuntimeError("unexpected counter update while switching tabs")
     direct_evidence(serial.read_text(errors="replace"), 2)
     print("BROWSER_V8_TABS_PASS two concurrent ORBIMG processes, two independent clicks", flush=True)
+
+def _reload(log):
+    """Only the old, already committed document is cancelled by F8."""
+    cancelled = FAILED + " exit=125"
+    start = log.find(COMMITTED + " (direct ORBIMG)")
+    if start < 0:
+        return log
+    end = log.find("desktop: v8 direct image entered", start)
+    if end < 0:
+        end = len(log)
+    segment = log[start:end]
+    if segment.splitlines().count(cancelled) != 1:
+        return log
+    return log[:start] + segment.replace(cancelled, "", 1) + log[end:]
+
+
+def inspector_evidence(log, stops):
+    """The normal load and debugger reload both own a direct V8 process."""
+    direct_evidence(_reload(log), 2)
+    if log.count(INSPECTOR) != 1 or stops < 1:
+        raise RuntimeError("no local inspector")
+    first = log.index("desktop: v8 direct image entered")
+    second = log.index("desktop: v8 direct image entered", first + 1)
+    events = [line.strip() for line in log.splitlines() if line.strip() in (PAUSE, CONTINUE)]
+    if PAUSE in log[:second] or events != [PAUSE, CONTINUE] * stops:
+        raise RuntimeError(f"unexpected V8 pause/resume sequence {events!r}")
+
+
+def wait_for_inspector(serial, count, timeout=100):
+    """A slow cold start must not turn a resume key into a reload."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        log = serial.read_text(errors="replace")
+        if "PANIC" in log or log.count("UEFI entry reached") > 1 or FAILED in _reload(log):
+            raise RuntimeError("V8 debugger worker stopped")
+        if log.count(PAUSE) >= count:
+            return
+        time.sleep(0.1)
+    raise TimeoutError(f"missing V8 pause {count}")

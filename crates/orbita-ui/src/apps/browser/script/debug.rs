@@ -77,18 +77,25 @@ impl Drop for Recording {
 }
 
 impl Session {
+    pub(in crate::apps::browser) fn inspector_engine(&self) -> &'static str {
+        if self.native { "V8" } else { "QuickJS" }
+    }
+
     pub fn trace(&self) -> Option<&orbita_js::Trace> {
         self.paused.as_ref()?.0.trace()
     }
 
     pub fn paused_at(&self) -> Option<Point> {
-        self.paused.as_ref().map(|(_, point)| *point)
+        self.paused.as_ref().map(|(_, point, _)| *point)
     }
     pub fn resume_debugger(&mut self, step: bool) {
         if step && let Some(rec) = &self.recording {
             rec.controls.pause_next();
         }
-        if let Some((realm, _)) = self.paused.take() {
+        if let Some((realm, _, stopped)) = self.paused.take() {
+            // The browser's independent IPC budget includes all service
+            // calls but must not charge the user for inspecting a trace.
+            self.waiting_since = after_pause(self.waiting_since, stopped, self.now);
             self.work = Some(realm.resume(self.offset.saturating_add(self.now)));
         }
     }
@@ -97,7 +104,7 @@ impl Session {
         self.resume_debugger(false);
     }
     pub(super) fn stop_at(&mut self, realm: Box<Engine>, point: Point) {
-        self.paused = Some((realm, point));
+        self.paused = Some((realm, point, self.now));
         if self.recording.is_none() || self.hidden {
             self.resume_debugger(false);
         }
@@ -111,4 +118,18 @@ impl Session {
             self.end_debugger();
         }
     }
+}
+
+fn after_pause(start: Option<u64>, stopped: u64, now: u64) -> Option<u64> {
+    start.map(|s| s.saturating_add(now.saturating_sub(stopped)))
+}
+
+#[test]
+fn inspection_excludes_only_parked_time_without_renewing_the_ipc_budget() {
+    let second = after_pause(Some(100), 200, 300_200);
+    assert_eq!(second, Some(300_100));
+    let third = after_pause(second, 301_000, 900_000);
+    assert_eq!(900_000 - third.unwrap(), 900);
+    assert_eq!(after_pause(third, 900_100, 900_000), third);
+    assert_eq!(after_pause(None, 0, 900_000), None);
 }

@@ -9,6 +9,23 @@ from web_v8 import ARTICLE, COMMITTED, FAILED, FIRST, PINNED, ROUTE, SECOND, STA
 
 
 class V8Tab(unittest.TestCase):
+    def test_inspector_requires_paired_stops_on_the_second_native_document(self):
+        from web_v8 import INSPECTOR, PAUSE, CONTINUE, inspector_evidence
+        boot = "UEFI entry reached\n" + PINNED + " (direct ORBIMG)\n" + INSPECTOR + "\n"
+        doc = STARTED + "\ndesktop: v8 direct image entered\n" + COMMITTED + " (direct ORBIMG)\n"
+        cycle = PAUSE + "\n" + CONTINUE + "\n"
+        log = boot + doc * 2 + cycle * 2
+        inspector_evidence(log, 2)
+        cancelled = FAILED + " exit=125\n"
+        inspector_evidence(boot + doc + cancelled + doc + cycle * 2, 2)
+        for malformed in (boot + doc + cycle * 2, boot + doc + cycle + doc + cycle,
+                          log.replace(INSPECTOR, ""), log.replace(CONTINUE, ""),
+                          log.replace(PAUSE, "", 1), log + cycle, log + cancelled,
+                          boot + doc + cancelled * 2 + doc + cycle * 2,
+                          boot + doc + cancelled.replace("125", "1") + doc + cycle * 2):
+            with self.assertRaises(RuntimeError):
+                inspector_evidence(malformed, 2)
+
     def test_module_graph_evidence_needs_the_capability_and_exactly_one_load_per_url(self):
         page, entry, files = graph(b'/* Orbita  /  V8 */')
         self.assertIn(b'type="importmap"', page)
