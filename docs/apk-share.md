@@ -226,3 +226,24 @@ python3 -B scripts/qemu-apk-sview.py --download --out target/apk-sview \
 отдельно от кнопок выбора типа. Повторно пройдена отправка URL из
 редактора с обоими вариантами MIME и возвратом после неподдерживаемого
 вызова внешнего проигрывателя. Результат `X86_64_APK_SVIEW_INTERACTIVE_SEND_PASS`.
+
+<a id="copytext-arm64"></a>
+### Повторная проверка на ARM64
+
+Для запуска нужны оригинальный CopyText 1.0, Android apksig 8.8.2, образ
+Orbita Phone и утилита проверки диска `gui_workflow_disk`. Укажите пути
+к этим четырём файлам. Каталог для результатов должен быть новым.
+
+```sh
+python3 scripts/qemu-arm-copytext.py --apk CopyText.apk --apksig apksig.jar \
+  --image Orbita-Phone.Image --verifier target/release/examples/gui_workflow_disk \
+  --ram 384 --cpus 2 --out target/copytext-arm64
+```
+
+Первая загрузка получает APK из локального HTTP-источника через браузер
+телефона. Вторая использует тот же диск без сетевого адаптера. Обработчик
+SEND запускается в EL0. Редактор после вставки сохраняет девять байтов
+`orbita 69`. Тест сверяет их с файлом на диске и проверяет события исполнения
+`ARM64_APK_EL0_PASS` до итоговой строки `ARM64_APK_COPYTEXT_COLD_PASS`.
+
+[Сохранённый документ в гостевой системе](screenshots.md#copytext-arm-426).
