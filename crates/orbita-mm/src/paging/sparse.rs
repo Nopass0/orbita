@@ -4,6 +4,8 @@
 use super::{ADDR_MASK, FrameMemory, HUGE, NO_EXEC, PAGE_SIZE, PRESENT, USER, WRITABLE};
 
 mod aliases;
+mod runs;
+use runs::Runs;
 pub use aliases::Aliases;
 
 /// PML4 slots for anonymous mappings, disjoint from the identity and heap areas.
@@ -94,9 +96,10 @@ fn path(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<([u64; 4], usize)> 
 /// This counts intermediate tables once, including across PML4 boundaries.
 pub fn required(mem: &dyn FrameMemory, root: u64, start: u64, len: u64) -> Option<usize> {
     let mut count = 0;
-    for at in range(start, len)? {
+    for (at, slots) in Runs::new(start, len)? {
         let (frames, depth) = path(mem, root, at)?;
-        if depth == 3 && mem.frame(frames[3])?[index(at, 12)] != 0 {
+        count += slots.len();
+        if depth == 3 && mem.frame(frames[3])?[slots].iter().any(|&entry| entry != 0) {
             return None;
         }
         for shift in &LEVELS[depth..] {
@@ -104,7 +107,6 @@ pub fn required(mem: &dyn FrameMemory, root: u64, start: u64, len: u64) -> Optio
                 count += 1;
             }
         }
-        count += 1;
     }
     Some(count)
 }
@@ -129,7 +131,7 @@ pub fn commit(
         return None;
     }
     let mut fresh = fresh.iter();
-    for at in range(start, len)? {
+    for (at, slots) in Runs::new(start, len)? {
         let mut parent = root;
         for shift in LEVELS {
             let slot = &mut mem.frame_mut(parent)?[index(at, shift)];
@@ -138,7 +140,9 @@ pub fn commit(
             }
             parent = *slot & ADDR_MASK;
         }
-        mem.frame_mut(parent)?[index(at, 12)] = *fresh.next()? | leaf;
+        for entry in &mut mem.frame_mut(parent)?[slots] {
+            *entry = *fresh.next()? | leaf;
+        }
     }
     Some(())
 }
@@ -149,8 +153,7 @@ fn leaf(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<(u64, u64)> {
         return None;
     }
     let value = mem.frame(frames[3])?[index(at, 12)];
-    (value & (PRIVATE | PRESENT | HUGE) == PRIVATE | PRESENT && value & ADDR_MASK != 0)
-        .then_some((frames[3], value))
+    runs::valid(value).then_some((frames[3], value))
 }
 
 /// Is this byte in a committed, user-accessible leaf?
@@ -185,8 +188,11 @@ fn accessible_range(mem: &dyn FrameMemory, root: u64, at: u64, len: u64, mask: u
     let Some(end) = at.checked_add(len).filter(|end| *end <= END) else {
         return false;
     };
-    (at & !(PAGE - 1)..end).step_by(PAGE as usize).all(|page| {
-        leaf(mem, root, page).is_some_and(|(_, flags)| flags & mask == mask)
+    if (at ^ (end - 1)) < PAGE {
+        return leaf(mem, root, at).is_some_and(|(_, flags)| flags & mask == mask);
+    }
+    Runs::covering(at, end).all(|(page, slots)| {
+        runs::checked(mem, root, page, slots, mask).is_some()
     })
 }
 
@@ -224,7 +230,7 @@ pub fn protect_with_flush(
     prot: impl Into<Protection>,
 ) -> Option<ProtectionFlush> {
     let bits = prot.into().flags()?;
-    let pages = range(start, len)?;
+    let runs = Runs::new(start, len)?;
     if len <= PAGE * 2 {
         // JIT compilers repeatedly change these same permissions. Keep
         // both checked entries to avoid walking four levels a second time.
@@ -240,12 +246,16 @@ pub fn protect_with_flush(
         }
         return Some(ProtectionFlush::Pages(start, next.map(|_| start + PAGE)));
     }
-    for at in pages.clone() {
-        leaf(mem, root, at)?;
+    // The limit allows at most two leaf tables. Check every slot in
+    // both tables before publishing any change, including across PML4 slots.
+    let mut tables = [0; 2];
+    for (i, (at, slots)) in runs.clone().enumerate() {
+        *tables.get_mut(i)? = runs::checked(mem, root, at, slots, 0)?;
     }
-    for at in pages {
-        let (parent, value) = leaf(mem, root, at)?;
-        mem.frame_mut(parent)?[index(at, 12)] = (value & ADDR_MASK) | bits;
+    for (table, (_, slots)) in tables.into_iter().zip(runs) {
+        for entry in &mut mem.frame_mut(table)?[slots] {
+            *entry = (*entry & ADDR_MASK) | bits;
+        }
     }
     Some(ProtectionFlush::Root)
 }
@@ -259,21 +269,18 @@ pub fn unmap(
     len: u64,
     mut free: impl FnMut(u64),
 ) -> Option<usize> {
-    let pages = range(start, len)?;
     let mut count = 0;
-    for at in pages {
+    for (at, slots) in Runs::new(start, len)? {
         let (frames, depth) = path(mem, root, at)?;
         if depth != 3 {
             continue;
         }
-        let entry = &mut mem.frame_mut(frames[3])?[index(at, 12)];
-        if *entry != 0 {
-            let data = core::mem::take(entry) & ADDR_MASK;
-            free(data);
-            count += 1;
-        }
-        if at + PAGE != start + len && index(at, 12) != 511 {
-            continue;
+        for entry in &mut mem.frame_mut(frames[3])?[slots] {
+            if *entry != 0 {
+                let data = core::mem::take(entry) & ADDR_MASK;
+                free(data);
+                count += 1;
+            }
         }
         for depth in (1..=3).rev() {
             if mem.frame(frames[depth])?.iter().any(|&v| v != 0) {
@@ -427,6 +434,8 @@ mod tests {
     use super::super::ENTRIES;
     use super::super::alloc::{vec, vec::Vec};
     use super::*;
+    mod batches;
+
     struct Ram(Vec<[u64; ENTRIES]>);
     impl FrameMemory for Ram {
         fn alloc_frame(&mut self) -> Option<u64> {

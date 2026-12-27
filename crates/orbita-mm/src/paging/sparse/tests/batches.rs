@@ -1,0 +1,140 @@
+use super::*;
+use core::cell::Cell;
+
+struct Observed {
+    ram: Ram,
+    reads: Cell<usize>,
+    writes: usize,
+}
+
+impl FrameMemory for Observed {
+    fn alloc_frame(&mut self) -> Option<u64> {
+        None
+    }
+    fn frame(&self, f: u64) -> Option<&[u64; ENTRIES]> {
+        self.reads.set(self.reads.get() + 1);
+        self.ram.frame(f)
+    }
+    fn frame_mut(&mut self, f: u64) -> Option<&mut [u64; ENTRIES]> {
+        self.writes += 1;
+        self.ram.frame_mut(f)
+    }
+}
+
+#[test]
+fn one_walk_per_table_even_across_a_pml4_boundary() {
+    for (start, tables) in [
+        (BASE, 3),
+        (BASE + PAGE, 4),
+        (BASE + (1 << 30) - PAGE, 5),
+        (BASE + (1 << 39) - 255 * PAGE, 6),
+        (END - LIMIT, 3),
+    ] {
+        let n = 512 + tables;
+        let mut m = Observed {
+            ram: Ram(vec![[0; ENTRIES]; n + 1]),
+            reads: Cell::new(0),
+            writes: 0,
+        };
+        let pool = frames(n as u64);
+        assert_eq!(required(&m, 0, start, LIMIT), Some(n));
+        assert!(m.reads.replace(0) <= 2);
+        let rw = Protection::isolated(3);
+        assert_eq!(commit(&mut m, 0, start, LIMIT, rw, &pool), Some(()));
+        assert!(m.reads.replace(0) <= n + 2);
+        assert!(m.writes <= 8);
+        m.writes = 0;
+        assert!(writable(&m, 0, start + 1, LIMIT - 2));
+        assert!(m.reads.replace(0) <= 8);
+        let ro = Protection::isolated(1);
+        assert_eq!(
+            protect_with_flush(&mut m, 0, start, LIMIT, ro),
+            Some(ProtectionFlush::Root)
+        );
+        assert!(m.reads.replace(0) <= 8);
+        assert!(m.writes <= 2);
+        for at in range(start, LIMIT).unwrap() {
+            assert!(readable(&m, 0, at, PAGE));
+            assert!(!writable(&m, 0, at, 1));
+            assert!(!executable(&m, 0, at));
+        }
+        m.reads.set(0);
+        m.writes = 0;
+        let mut released = Vec::new();
+        assert_eq!(
+            unmap(&mut m, 0, start, LIMIT, |f| released.push(f)),
+            Some(n)
+        );
+        assert!(m.reads.get() <= 12 && m.writes <= 8);
+        released.sort_unstable();
+        assert_eq!(released, pool);
+        assert!(m.ram.0[0].iter().all(|&entry| entry == 0));
+    }
+}
+
+#[test]
+fn invalid_last_entry_cannot_hide_behind_valid_prefix_or_mutate_it() {
+    let edge = BASE + (1 << 39);
+    let at = edge - 4 * PAGE;
+    let mut ram = Ram(vec![[0; ENTRIES]; 12]);
+    commit(&mut ram, 0, at, 5 * PAGE, 3, &frames(11)).unwrap();
+    let (pt, good) = leaf(&ram, 0, edge).unwrap();
+    for malformed in [
+        0,
+        good | HUGE,
+        good & !PRIVATE,
+        good & !PRESENT,
+        good & !ADDR_MASK,
+    ] {
+        ram.frame_mut(pt).unwrap()[0] = malformed;
+        assert!(!readable(&ram, 0, at + 1, 4 * PAGE));
+        assert!(!writable(&ram, 0, edge - 1, 2));
+        let before = ram.0.clone();
+        assert!(protect(&mut ram, 0, at, 5 * PAGE, 1).is_none());
+        assert_eq!(ram.0, before);
+    }
+    ram.frame_mut(pt).unwrap()[0] = good;
+    assert_eq!(unmap(&mut ram, 0, at, 4 * PAGE, |_| {}), Some(7));
+    let before = ram.0.clone();
+    assert!(required(&ram, 0, at, 5 * PAGE).is_none());
+    assert!(commit(&mut ram, 0, at, 5 * PAGE, 3, &frames(11)).is_none());
+    assert_eq!(ram.0, before);
+}
+
+#[test]
+fn unaligned_maximum_checks_the_extra_page_and_both_endpoints() {
+    let mut ram = Ram(vec![[0; ENTRIES]; 518]);
+    commit(&mut ram, 0, BASE, LIMIT, 3, &frames(515)).unwrap();
+    let end = BASE + LIMIT;
+    assert!(writable(&ram, 0, BASE, LIMIT));
+    assert!(!readable(&ram, 0, BASE + 1, LIMIT));
+    commit(&mut ram, 0, end, PAGE, 1, &[516 * PAGE, 517 * PAGE]).unwrap();
+    assert!(readable(&ram, 0, BASE + 1, LIMIT));
+    assert!(!writable(&ram, 0, BASE + 1, LIMIT));
+    assert!(!readable(&ram, 0, BASE, LIMIT + 1));
+    protect(&mut ram, 0, BASE, PAGE, 0).unwrap();
+    assert!(!readable(&ram, 0, BASE + PAGE - 1, LIMIT));
+    assert!(readable(&ram, 0, BASE + PAGE, LIMIT));
+}
+
+#[test]
+fn every_offset_preserves_leaf_order_and_bounded_work() {
+    for n in 0..512 {
+        for len in [PAGE, 2 * PAGE, 173 * PAGE, LIMIT] {
+            let at = BASE + n * PAGE;
+            let mut next = at;
+            let mut visits = 0;
+            for (page, slots) in Runs::new(at, len).unwrap() {
+                visits += 1;
+                assert_eq!(next, page);
+                assert!(!slots.is_empty() && slots.end <= ENTRIES);
+                for slot in slots {
+                    assert_eq!(slot, index(next, 12));
+                    next += PAGE;
+                }
+            }
+            assert_eq!(next, at + len);
+            assert!(visits <= 2);
+        }
+    }
+}
