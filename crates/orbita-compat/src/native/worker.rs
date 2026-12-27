@@ -9,6 +9,8 @@ pub struct ScriptProtocols {
     pub modules: bool,
     /// Interactive source inspection.
     pub inspector: bool,
+    /// Optional step into/out on a suspended local inspector.
+    pub stepping: bool,
     /// Standalone script and expression input.
     pub console: bool,
     /// Source-only browser SDK client using its own parser and loader.
@@ -16,14 +18,15 @@ pub struct ScriptProtocols {
 }
 
 impl ScriptProtocols {
-    /// Check the process kind before scanning all four 16-byte identifiers
+    /// Check the process kind before scanning the 16-byte identifiers
     /// in a single pass. No name or unaligned byte match enables a protocol.
     pub fn inspect(program: &Program<'_>) -> Option<Self> {
         (program.platform() == Platform::Linux && program.imports().is_empty())
             .then(|| Self::scan(program.regions()))
     }
 
-    /// Stock deliveries must include every protocol used by the desktop.
+    /// Baseline interfaces required by existing boot media. Depth changes
+    /// are negotiated separately so older inspector workers still work.
     pub fn complete(self) -> bool {
         self.modules && self.inspector && self.console && self.client
     }
@@ -38,15 +41,17 @@ impl ScriptProtocols {
                 match block {
                     b"OBV1:ES-MODULES1" => protocols.modules = true,
                     b"OBV1:INSPECTOR01" => protocols.inspector = true,
+                    b"OBV1:STEPSTACK01" => protocols.stepping = true,
                     b"OBV1:CONSOLE-JS1" => protocols.console = true,
                     b"OBV1:WEB-CLIENT1" => protocols.client = true,
                     _ => continue,
                 }
-                if protocols.complete() {
+                if protocols.complete() && protocols.stepping {
                     return protocols;
                 }
             }
         }
+        protocols.stepping &= protocols.inspector;
         protocols
     }
 }
@@ -80,6 +85,35 @@ mod tests {
         assert!(!scan(&[segment(&all[..47], 1)]).inspector);
         assert!(!scan(&[segment(&all[..63], 1)]).client);
         assert!(!scan(&[segment(&all[..26], 1), segment(&all[26..], 1)]).console);
+    }
+
+    #[test]
+    fn depth_requires_an_inspector_and_can_follow_the_last_baseline_marker() {
+        let baseline = b"OBV1:ES-MODULES1OBV1:CONSOLE-JS1OBV1:INSPECTOR01OBV1:WEB-CLIENT1";
+        let depth = b"OBV1:STEPSTACK01";
+        let base = segment(baseline, 1);
+        let extension = segment(depth, 1);
+        let scan = ScriptProtocols::scan;
+        let old = scan(core::slice::from_ref(&base));
+        assert!(old.complete() && !old.stepping);
+        assert_eq!(
+            scan(core::slice::from_ref(&extension)),
+            ScriptProtocols::default()
+        );
+        for flags in [0, 3, 5, 7] {
+            assert_eq!(scan(&[segment(baseline, 1), segment(depth, flags)]), old);
+        }
+        assert_eq!(
+            scan(&[segment(baseline, 1), segment(b"xOBV1:STEPSTACK01", 1)]),
+            old
+        );
+        assert_eq!(scan(&[segment(baseline, 1), segment(&depth[..15], 1)]), old);
+        let full = ScriptProtocols {
+            stepping: true,
+            ..old
+        };
+        assert_eq!(scan(&[segment(depth, 1), segment(baseline, 1)]), full);
+        assert_eq!(scan(&[base, extension]), full);
     }
 
     #[test]

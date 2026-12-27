@@ -1,5 +1,5 @@
 // Optional, document-local V8 debugger. Only the trusted browser can
-// choose source ordinals, set line breakpoints, step over or continue.
+// choose source ordinals, set line breakpoints, step or continue.
 // There is no protocol socket or arbitrary command channel.
 #pragma once
 #include "v8-inspect-abi.h"
@@ -7,6 +7,9 @@
 namespace orbita {
 __attribute__((used,retain,aligned(16)))
 static const char inspector_protocol[] = "OBV1:INSPECTOR01";
+// Optional extension of the pause reply, deliberately separate from v1.
+__attribute__((used,retain,aligned(16)))
+static const char stepping_protocol[] = "OBV1:STEPSTACK01";
 
 class Inspector final : public probe::Hooks {
     using Host = v8_inspector::V8Inspector;
@@ -139,13 +142,28 @@ class Inspector final : public probe::Hooks {
     void runMessageLoopOnPause(int group) override {
         v8::HandleScope scope(vm);
         Bytes data, result;
+        Byte action = 0;
         if (group == 1 && capture(data)) {
-            if (!link.call(kPause, data, result) || !configure(result.data(), result.size()))
+            if (!link.call(kPause, data, result) ||
+                !configure(result.data(), result.size(), true)) {
                 link.failed = true;
+            } else {
+                action = result[0];
+            }
         }
         frames.Reset();
         if (link.failed) return session->resume(true);
-        if (next && enabled) {
+        // Only a reply to this exact suspension may request a depth change.
+        // Never pass a browser string or a page expression to the protocol.
+        if (enabled && (action == 5 || action == 9)) {
+            next = false;
+            if (!dispatch(action == 5
+                    ? R"({"id":1,"method":"Debugger.stepInto"})"
+                    : R"({"id":1,"method":"Debugger.stepOut"})")) {
+                link.failed = true;
+                session->resume(true);
+            }
+        } else if (next && enabled) {
             next = false;
             session->stepOver();
         } else {
@@ -159,9 +177,11 @@ public:
         session.reset();
         if (agent) agent->contextDestroyed(ctx);
     }
-    bool configure(const Byte *data, size_t size) {
-        if (size < 2 || size != size_t(2 + 6 * data[1]) || data[1] > 16
-            || (data[0] != 1 && data[0] != 3 && (data[0] || data[1]))) return false;
+    bool configure(const Byte *data, size_t size, bool paused = false) {
+        if (size < 2 || size != size_t(2 + 6 * data[1]) || data[1] > 16)
+            return false;
+        if (data[0] != 1 && data[0] != 3 && (data[0] || data[1])
+            && !(paused && (data[0] == 5 || data[0] == 9))) return false;
         if (!data[0]) {
             if (session) session->setSkipAllPauses(true);
             enabled = next = false;

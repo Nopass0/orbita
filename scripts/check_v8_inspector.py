@@ -19,6 +19,17 @@ CODE = """function sum(first, second) {
 let touched = false;
 if (sum(19,23) !== 43 || touched) throw Error();
 """
+NESTED = """function inner(x) {
+ const result = x + 1;
+ return result;
+}
+function outer(a) {
+ const y = inner(a);
+ const z = y + 1;
+ return z;
+}
+if (outer(40) !== 42) throw Error();
+"""
 HEADER = b"OBV1\x01\x00\x00\x00"
 
 
@@ -87,9 +98,31 @@ def decode(raw):
     return frames, variables
 
 
+def check_depth(worker, mode):
+    start = batch(controls(line=6), NESTED, mode)
+    result = execute(worker, start, [controls(5), controls(9), controls()])
+    require(len(result) == 4 and result[-1] == bytes(5), "incomplete step into/out")
+    caller, nested, back = map(decode, result[:3])
+    require(caller == ([(6, "outer"), (10, "(script)")], {"a": "40"}), "wrong caller")
+    require(nested == ([(2, "inner"), *caller[0]], {"x": "40"}), "missing inner frame")
+    require(back == ([(7, "outer"), (10, "(script)")], {"a": "40", "y": "41"}),
+            "step out lost caller or locals")
+    over = execute(worker, start, [controls(3), controls()])
+    require(over == [result[0], result[2], result[3]], "step over entered inner frame")
+    if mode == 0:
+        for flags in (4, 5, 7, 8, 9, 11, 13, 15, 17):
+            require(not execute(worker, batch(controls(flags), NESTED)),
+                    f"accepted initial stack action {flags}")
+            if flags not in (5, 9):
+                require(execute(worker, start, [controls(flags)]) == [result[0]],
+                        f"accepted invalid resume action {flags}")
+    print(f"mode={mode}  outer:6 -> inner:2 (x=40) -> outer:7 (y=41)  over:6->7  PASS")
+
+
 def check(worker):
     done = bytes(5)
     for mode in (0, 2, 6):
+        check_depth(worker, mode)
         result = execute(worker, batch(controls(line=2), mode=mode),
                          [controls(3), controls(), controls()])
         require(len(result) == 4 and result[-1] == done, "missing step, pause or completion")
