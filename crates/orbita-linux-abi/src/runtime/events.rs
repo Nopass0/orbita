@@ -8,6 +8,7 @@ use alloc::rc::{Rc, Weak};
 use crate::time::Duration;
 
 pub(super) mod inotify;
+mod timer;
 
 pub(super) const IN: u32 = 1;
 pub(super) const OUT: u32 = 4;
@@ -35,6 +36,7 @@ struct Counter {
 }
 #[derive(Clone)]
 enum Source {
+    Timer(Rc<RefCell<timer::Timer>>),
     Changes(Rc<RefCell<inotify::Queue>>),
     Process(Rc<super::process::pidfd::Handle>),
     Socket(super::sockets::Shared),
@@ -124,7 +126,9 @@ impl Source {
     // without first draining an eventfd. Keep generations on the shared
     // description so dup, fork and SCM_RIGHTS all notify the same watches.
     fn generation(&self) -> (u64, u64) {
-        if let Self::Changes(q) = self {
+        if let Self::Timer(timer) = self {
+            (timer.borrow().epoch, 0)
+        } else if let Self::Changes(q) = self {
             (q.borrow().epoch, 0)
         } else if let Self::Counter { count, .. } = self {
             let count = count.borrow();
@@ -154,6 +158,7 @@ impl Source {
                 }
             }
             Self::Queue(_) => 0,
+            Self::Timer(timer) => timer.borrow().ready(),
             Self::Changes(q) => q.borrow().ready(),
             Self::Process(handle) => handle.ready(),
             Self::Socket(s) => s.borrow_mut().ready(),
@@ -201,6 +206,7 @@ impl Events {
         match self.0.get(&fd)? {
             Source::Pipe { _end, .. } => Some(Rc::as_ptr(_end) as usize),
             Source::Changes(q) => Some(Rc::as_ptr(q) as usize),
+            Source::Timer(timer) => Some(Rc::as_ptr(timer) as usize),
             Source::Socket(s) if s.borrow().pair().is_some() || s.borrow().is_private_stream() => {
                 Some(Rc::as_ptr(s) as usize)
             }
@@ -237,6 +243,7 @@ impl Events {
         }
         let size = match self.0.get_mut(&fd).ok_or(9)? {
             Source::Changes(q) => q.borrow_mut().read(vm, p, n)?,
+            Source::Timer(timer) => timer.borrow_mut().read(vm, p, n)?,
             Source::Counter { count, semaphore } => {
                 let mut count = count.borrow_mut();
                 if n < 8 {
@@ -278,6 +285,7 @@ impl Events {
             return result;
         }
         let n = match self.0.get_mut(&fd).ok_or(9)? {
+            Source::Timer(_) => return Err(22),
             Source::Counter { count, .. } => {
                 let mut count = count.borrow_mut();
                 let n = u64::from_le_bytes(bytes.get(..8).ok_or(22)?.try_into().unwrap());
@@ -475,6 +483,7 @@ impl Machine<'_> {
             Source::Process(_) => "pidfd",
             Source::Socket(_) => "socket",
             Source::Counter { .. } => "eventfd",
+            Source::Timer(_) => "timerfd",
             Source::Changes(_) => "inotify",
             Source::Pipe { .. } => "pipe",
             Source::Queue(_) => "eventpoll",
@@ -526,6 +535,7 @@ impl Machine<'_> {
             22 => self.pipe(a, 0),
             293 => self.pipe(a, b),
             253..=255 | 294 => self.inotify(n, a, b, c),
+            283 | 286 | 287 => self.timerfd(n, a, b, c, d),
             284 | 290 => {
                 let flags = if n == 290 { b } else { 0 };
                 if flags & !0x80801 != 0 {

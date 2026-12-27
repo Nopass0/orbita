@@ -520,7 +520,8 @@ impl Machine<'_> {
             (0o140777, 0)
         } else if name == "anon_inode:[pipe]" {
             (0o10600, 0)
-        } else if name == "anon_inode:[eventfd]" || name == "anon_inode:[eventpoll]" || name == "anon_inode:[inotify]" {
+        } else if matches!(name.as_str(), "anon_inode:[eventfd]" | "anon_inode:[eventpoll]"
+            | "anon_inode:[inotify]" | "anon_inode:[timerfd]") {
             (0o600, 0)
         } else if self.fs.dirs.contains(&name) {
             (

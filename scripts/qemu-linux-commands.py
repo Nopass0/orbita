@@ -34,6 +34,7 @@ DEFAULT_CASES = list(CASES)
 # Additional fixtures. Keep the original PIE-only disk usable.
 CASES.update({
     "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
+    "timer": ("orb-timer", "", 0, b"timerfd absolute periodic dup epoll poll verified\n", 0),
     "gawk": ("gawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
     "gawkfile": ("gawk", " 'END {print NR}' /etc/os-release", 0, b"3\n", 0),
 })

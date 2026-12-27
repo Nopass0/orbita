@@ -561,7 +561,9 @@ impl Machine<'_> {
                         let next = now + Duration::from_millis(1);
                         Some(w.deadline.map_or(next, |v| v.min(next)))
                     }
-                    Some(Block::Events(w)) => w.deadline,
+                    Some(Block::LocalIo { fd, .. }) => self.events.timer_wake(fd, now),
+                    Some(Block::Events(w)) => w.deadline.into_iter()
+                        .chain(self.events.poll_wake(&self.vm, w, now)).min(),
                     Some(Block::Futex { timeout, .. } | Block::Pi { timeout, .. }) => timeout,
                     _ => None,
                 })
