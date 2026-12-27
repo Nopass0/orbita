@@ -1,0 +1,11 @@
+:root { padding: 56px; gap: 12px; background: var(--surface-base); }
+#mark { height: 110px; object-fit: contain; }
+#product { height: 42px; color: var(--ink); text-align: center; font-size: 30px; font-weight: 600; text-overflow: shrink; }
+#status { height: 45px; font-size: 18px; text-align: center; color: var(--ink-muted); text-overflow: shrink; }
+#checks { gap: 12px; }
+#caption { height: 26px; font-size: 16px; font-weight: 500; text-align: left; color: var(--ink); flex-grow: 4; text-overflow: shrink; }
+#percent { height: 26px; font-size: 16px; font-weight: 600; text-align: right; color: var(--accent-text); text-overflow: shrink; }
+#checked { height: 21px; color: var(--accent); background: var(--stroke-default); border-radius: 6px; transition-duration: 170ms; }
+#timer { gap: 12px; }
+#duration { height: 24px; font-size: 15px; color: var(--ink-muted); text-align: left; flex-grow: 4; text-overflow: shrink; }
+#elapsed { height: 24px; font-size: 15px; font-family: mono; text-align: right; color: var(--ink-muted); text-overflow: shrink; }

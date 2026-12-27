@@ -486,8 +486,19 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         launch = command(launch_command)
     wait(f"desktop: load {program} pid=", 180)
     note("launch_to_load", launch)
-    wait(f"desktop: native window opened {program} pid=", timeout)
+    opened = wait(f"desktop: native window opened {program} pid=", timeout)
     note("launch_to_open", launch)
+    if native and "linux: Telegram progress visible" in opened:
+        # Keep the older two-file reference images comparable. On recent
+        # kernels capture both the verification phase and the wait for the
+        # first real client surface. Neither is counted as a client frame.
+        gui["wait_for_gui_cycles"](serial, 1)
+        capture("preparing")
+        mapped = wait("linux: Telegram mapped private root", timeout)
+        note("launch_to_mapped", launch)
+        if "linux: Wayland view presented " not in mapped:
+            gui["wait_for_gui_cycles"](serial, 1)
+            capture("opening")
     if profile == "gdbus":
         wait("[app] elf: gdbus ready", 60)
         note("launch_to_ready", launch)

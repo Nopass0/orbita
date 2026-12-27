@@ -24,6 +24,7 @@ const STOCK: &[(&str, &str, &str)] = &[
     design!("editor", "../../../../assets/ui/editor"),
     design!("explorer", "../../../../assets/ui/explorer"),
     design!("settings-panel", "../../../../assets/ui/settings"),
+    design!("app-start", "../../../../assets/ui/app-start"),
     design!("calculator", "../../../../apps/calculator/ui"),
     design!("images", "../../../../apps/images/ui"),
     design!("video", "../../../../apps/video/ui"),
@@ -47,6 +48,7 @@ impl Window {
     /// when VIEW_SHOW replaces a view, including switches to an error screen.
     pub fn publish(&mut self, view: NativeView, fs: &mut MemoryVolume) {
         self.design_watch = match self.package.as_deref() {
+            Some("telegram") if view.has_label("checked") => Design::new("app-start"),
             Some("images") if view.has_label("photo") => Design::new("images-error"),
             Some(name @ ("calculator" | "images" | "video")) => {
                 Design::new(name)

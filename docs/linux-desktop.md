@@ -41,6 +41,13 @@ python3 scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-nativ
 Для отдельного [сравнительного прогона](elf-runtime.md#быстрый-запуск-telegram-с-подготовленного-носителя)
 с адаптером предназначены `--telegram-ready` и `--telegram-direct`.
 
+[Окно запуска](screenshots.md#dec27-telegram-start) показывает прогресс
+проверки файлов и прошедшее время. Оформление можно переопределить
+в `/home/user/ui/apps/app-start/layout.html` и `style.css`, взяв за
+основу `/system/ui/apps/app-start`. Протокол измерения различает появление
+этого окна (`launch_to_open`), готовность адресного пространства
+(`launch_to_mapped`) и первый клиентский кадр (`launch_to_frame`).
+
 ## Общий диск для разработки
 
 К штатным приложениям можно добавить [автономный движок V8](browser-v8.md)

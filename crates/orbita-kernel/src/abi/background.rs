@@ -924,7 +924,7 @@ pub(crate) fn sync_windows(
             b.window = Some(if let Some(id) = b.reserved.take() {
                 id
             } else {
-                let interactive = b.view.as_ref().is_some_and(NativeView::interactive_frame);
+                let interactive = job.linux.is_some() || b.view.as_ref().is_some_and(NativeView::interactive_frame);
                 let id = desktop.open_native_view(&job.name, interactive);
                 desktop.windows.last_mut().unwrap().owner = Some(b.owner);
                 id

@@ -1091,3 +1091,29 @@ fn image_reload_uses_only_existing_assets_and_registered_double_clicks() {
     assert_eq!(view.nodes[0].double_action, Some(1));
     assert!(Arc::ptr_eq(&before,&view.nodes[0].image.as_ref().unwrap().1));
 }
+
+#[test]
+fn application_start_shows_real_progress_without_frame_or_shell_actions() {
+    let title = "App <one>";
+    let bytes = include_bytes!("../../../../../assets/icons/tide/ui/browser.png");
+    let icon = crate::view_updates::WindowIcon::parse(bytes).unwrap();
+    let mut view = NativeView::starting_application(title, &icon).unwrap();
+    assert_eq!(view.title, title);
+    assert!(!view.interactive_frame() && !view.accepts_frame());
+    assert!(view.nodes.iter().all(|n| n.action.is_none() && n.double_action.is_none()));
+    for id in ["product", "checked", "percent", "elapsed", "caption"] {
+        assert!(view.has_label(id));
+    }
+    view.text("checked", "540".into());
+    view.text("percent", "54%".into());
+    view.text("elapsed", "00:23".into());
+    let layout = String::from(view.original_design().0);
+    assert!(view.replace_design(&layout, "#checked { height: 24px; }"));
+    for (id, value) in [("product", title), ("checked", "540"), ("percent", "54%"), ("elapsed", "00:23")] {
+        assert_eq!(view.nodes.iter().find(|n| n.id == id).unwrap().label, value);
+    }
+    assert!(NativeView::starting_application("", &icon).is_none());
+    assert!(NativeView::starting_application("Bad\nTitle", &icon).is_none());
+    let uploaded = &view.resources.images[0].1.1;
+    assert!(Arc::ptr_eq(uploaded, &icon.0.1));
+}

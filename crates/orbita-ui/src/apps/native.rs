@@ -184,6 +184,24 @@ impl NativeView {
         Some(())
     }
 
+    /// Read-only launch scene. Reuse an independently verified window icon,
+    /// including its premultiplied alpha, without a second decode. The
+    /// application name stays a label and never becomes markup.
+    pub fn starting_application(title: &str, icon: &crate::view_updates::WindowIcon) -> Option<Self> {
+        if title.is_empty() || title.len() > 96 || title.chars().any(char::is_control) {
+            return None;
+        }
+        let resources = Resources {
+            layout: include_str!("../../../../assets/ui/app-start/layout.html").into(),
+            css: include_str!("../../../../assets/ui/app-start/style.css").into(),
+            images: alloc::vec![("logo".into(), icon.0.clone())],
+            ..Resources::default()
+        };
+        let mut view = Self::build(title, resources)?;
+        view.text("product", title.into());
+        Some(view)
+    }
+
     /// Validate the entire SDK packet before replacing a live window.
     pub fn parse(packet: &[u8]) -> Option<Self> {
         if packet.len() > 512 * 1024 { return None; }

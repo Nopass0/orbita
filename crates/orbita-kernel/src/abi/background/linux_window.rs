@@ -79,7 +79,9 @@ pub(crate) fn available() -> bool {
 }
 
 pub(crate) fn icon(name: &str) -> Option<WindowIcon> {
-    if name != NAME { return None; }
+    if name != NAME {
+        return None;
+    }
     ART.lock().clone()
 }
 
@@ -90,22 +92,23 @@ pub(crate) fn status(name: &str, fs: &MemoryVolume) -> DesktopProgram {
     let Some(source) = DELIVERY.lock().clone() else {
         return DesktopProgram::Missing;
     };
-    if !fs.file_version(PACKAGE).is_ok_and(|data| source.matches(&data)) {
+    if !fs
+        .file_version(PACKAGE)
+        .is_ok_and(|data| source.matches(&data))
+    {
         return DesktopProgram::Missing;
     }
-    JOBS.lock().iter().find(|job| job.linux.is_some())
+    JOBS.lock()
+        .iter()
+        .find(|job| job.linux.is_some())
         .and_then(|job| job.bridge.as_ref())
         .map_or(DesktopProgram::Ready, |b| DesktopProgram::Running(b.owner))
 }
 
-pub(crate) fn start(
-    fs: &MemoryVolume,
-    uid: u32,
-    reserved: Option<u64>,
-) -> Result<u32, String> {
+pub(crate) fn start(fs: &MemoryVolume, uid: u32, reserved: Option<u64>) -> Result<u32, String> {
     let uid = if uid == 0 { 1000 } else { uid };
-    let mut startup = Startup::new(NAME, core::iter::empty(), core::iter::empty())?
-        .with_identity(uid, uid);
+    let mut startup =
+        Startup::new(NAME, core::iter::empty(), core::iter::empty())?.with_identity(uid, uid);
     startup.bounding_capabilities = 0;
     let source = DELIVERY.lock().clone().ok_or("missing boot profile")?;
     let data = fs
@@ -123,6 +126,7 @@ pub(crate) fn start(
         fresh: true,
         wake: 0,
         progress: 0,
+        seconds: 0,
         started: monotonic_ms(),
         frames: 0,
         presses: 0,
@@ -142,7 +146,25 @@ pub(crate) fn start(
     )
 }
 
-fn show(icon: WindowIcon) -> Result<(), &'static str> {
+fn preparing(source: &Telegram) -> Result<(), &'static str> {
+    let icon = icon(NAME).ok_or("missing registered icon")?;
+    let mut view = NativeView::starting_application("Telegram Desktop", &icon)
+        .ok_or("invalid launch resources")?;
+    let percent = source.percent();
+    view.text("checked", alloc::format!("{}", percent as u16 * 10));
+    view.text("percent", alloc::format!("{percent}%"));
+    port(|b| {
+        b.mount(view);
+        b.notifications = super::Outbox::new(Channel::Telegram);
+        b.stage_icon(icon)
+    })
+    .filter(|v| *v)
+    .ok_or("cannot open Telegram progress")?;
+    log_line("linux: Telegram progress visible");
+    Ok(())
+}
+
+fn show() -> Result<(), &'static str> {
     // Use the same versioned frame layout and validation as package views.
     let mut packet = Vec::from(*b"OV02\x02");
     for text in [
@@ -164,10 +186,7 @@ fn show(icon: WindowIcon) -> Result<(), &'static str> {
         b.window_commands.push_back(WindowCommand::EnableInput);
         b.window_commands
             .push_back(WindowCommand::Decorations(Decorations::Client));
-        b.notifications = super::Outbox::new(Channel::Telegram);
-        b.stage_icon(icon)
     })
-    .filter(|v| *v)
     .ok_or("cannot open Telegram window")?;
     log_line("linux: Wayland client decorations negotiated");
     Ok(())
@@ -179,6 +198,7 @@ pub(super) struct Session {
     fresh: bool,
     wake: u64,
     progress: u8,
+    seconds: u64,
     started: u64,
     frames: u64,
     presses: u64,
@@ -236,8 +256,8 @@ impl Session {
             log_line("linux: cannot bind private desktop root");
             return Some(139);
         };
-        self.fresh = false;
-        match self.step() {
+        let first = core::mem::replace(&mut self.fresh, false);
+        match self.step(first) {
             Ok(None) => None,
             result => {
                 self.report("stop");
@@ -253,17 +273,43 @@ impl Session {
         }
     }
 
-    fn step(&mut self) -> Result<Option<i64>, String> {
+    fn step(&mut self, first: bool) -> Result<Option<i64>, String> {
+        if self.frames == 0 {
+            // A close on the ordinary title bar must not reopen a window
+            // when the first client buffer eventually arrives.
+            if port(|_| ()).is_none() {
+                log_line("linux: Telegram launch cancelled");
+                return Ok(Some(0));
+            }
+            if first {
+                preparing(&self.source)?;
+                return Ok(None);
+            }
+            let seconds = self.elapsed() / 1000;
+            if seconds != self.seconds {
+                self.seconds = seconds;
+                let label = alloc::format!("{:02}:{:02}", seconds / 60, seconds % 60);
+                port(|b| b.labels.set("elapsed", &label));
+            }
+        }
         if self.app.is_none() {
             let began = monotonic_ms();
             // The source is shared by Arc. Only one version, bound to the
             // original boot medium, can be reused after a complete check.
             while !self.source.complete() {
                 self.source.check_block()?;
-                let progress = self.source.percent() / 25;
+                let progress = self.source.percent() / 5;
                 if progress > self.progress {
                     self.progress = progress;
-                    log_line_fmt(format_args!("linux: Telegram verified {}%", progress * 25));
+                    let percent = progress * 5;
+                    if percent.is_multiple_of(25) {
+                        log_line_fmt(format_args!("linux: Telegram verified {percent}%"));
+                    }
+                    port(|b| {
+                        b.labels
+                            .set("checked", &alloc::format!("{}", percent as u16 * 10));
+                        b.labels.set("percent", &alloc::format!("{percent}%"));
+                    });
                 }
                 if monotonic_ms().saturating_sub(began) >= 16 {
                     return Ok(None);
@@ -278,17 +324,14 @@ impl Session {
             log_line_fmt(format_args!(
                 "linux: ORBIMG programs={programs} libraries={libraries} source_files=0"
             ));
-            let icon = self
-                .source
+            self.source
                 .icon(&fs)
-                .and_then(|_| icon(NAME))
                 .ok_or("invalid original Telegram icon")?;
             log_line_fmt(format_args!(
                 "linux: verified profile=telegram files={} mount_ms={}",
                 fs.files.len(),
                 self.elapsed()
             ));
-            show(icon)?;
             let app = Desktop::open(fs, &[COMMAND.into()], true)?;
             self.app = Some(Box::new(app));
             log_line_fmt(format_args!(
@@ -324,6 +367,11 @@ impl Session {
             )
             .ok_or("invalid frame data")?;
             app.recycle(frame);
+            if self.frames == 0 {
+                // Replace the launch scene and submit actual pixels together.
+                // No empty client surface can be displayed in between.
+                show()?;
+            }
             if port(|b| b.stage_frame(Arc::new(image))) == Some(true) {
                 self.frames += 1;
                 if self.frames == 1 {
