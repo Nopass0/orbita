@@ -1574,7 +1574,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     // roundtrip ABI. Intercepted application instructions above return to
     // their own runtime and may not enter this table directly.
     #[cfg(feature = "v8-runtime")]
-    if script::restricted(nr) {
+    if script::executing() {
         return u64::MAX;
     }
 
@@ -1661,8 +1661,9 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
         | op::WORKSPACE_SHOW | op::WORKSPACE_RECV | op::WORKSPACE_SEND => {
             background::view_request(nr, req)
         }
-        #[cfg(feature = "v8-runtime")]
-        op::SCRIPT_READ | op::SCRIPT_WRITE | op::SCRIPT_BUNDLE => script::request(nr, req),
+        // Reserved syscall numbers from old SDK images cannot be used to
+        // access a browser document or download the pinned executable.
+        op::SCRIPT_READ | op::SCRIPT_WRITE | op::SCRIPT_BUNDLE => u64::MAX,
         op::CONTEXT_RUN => context::run(req),
         op::USER_PAGES if RING3_EXEC.load(Ordering::Relaxed) => {
             u64::from(crate::scheduler::user_pages(req).is_some())

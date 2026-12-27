@@ -187,7 +187,7 @@ fn launch(
     };
     let reservation = layout.size / orbita_mm::PAGE_SIZE as u64;
     #[cfg(feature = "v8-runtime")]
-    let resident = match worker.as_ref().filter(|w| w.direct) {
+    let resident = match worker.as_ref() {
         Some(w) => Some(w.resident(&startup).ok_or("bg: invalid native worker")?),
         None => None,
     };

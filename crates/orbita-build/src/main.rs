@@ -17,8 +17,8 @@
 //! - `orbita-build pack-all --commands DIR` — desktop with local v2 and v5 console images
 //! - `orbita-build pack-all --v8-browser WORKER.orbimg --telegram-native ARCHIVE.tgz` — complete native desktop
 //! - `orbita-build pack-all --telegram-native ARCHIVE.tgz` — offline desktop with a kernel-owned process
-//! - `orbita-build pack-all --v8-browser WORKER.orbimg|WORKER.tgz` — desktop apps with a private V8 worker
-//! - `orbita-build pack-all --v8-probe WORKER.orbimg|WORKER.tgz` — isolated browser and V8 delivery
+//! - `orbita-build pack-all --v8-browser WORKER.orbimg` — desktop apps with a private V8 worker
+//! - `orbita-build pack-all --v8-probe WORKER.orbimg` — isolated browser and V8 delivery
 //! - `orbita-build pack-all --c-smoke` — include the trusted C boot fixture
 //! - `orbita-build pack-all --layout-smoke` — create a test-only layout descriptor image
 //! - `orbita-build pack-all --exit-smoke` — make a ring-3-only C/C++ termination test image
@@ -135,11 +135,12 @@ fn main() {
             };
             cmd_pack_all(Some(desktop));
         }
-        Some("pack-all") if args.len() == 3 && args[1] == "--v8-browser" => {
-            cmd_pack_all(Some(Smoke::Browser(Path::new(&args[2]))));
-        }
-        Some("pack-all") if args.len() == 3 && args[1] == "--v8-probe" => {
-            cmd_pack_all(Some(Smoke::V8(Path::new(&args[2]))));
+        Some("pack-all") if args.len() == 3 && matches!(args[1].as_str(), "--v8-browser" | "--v8-probe") => {
+            let Some(mode) = worker_option(&args[1], Path::new(&args[2])) else {
+                eprintln!("expected a native V8 worker (.orbimg)");
+                std::process::exit(2);
+            };
+            cmd_pack_all(Some(mode));
         }
         Some("pack-all") if args.len() == 3 && matches!(args[1].as_str(), "--telegram-ready" | "--telegram-native") => {
             cmd_pack_all(Some(Smoke::Telegram(Path::new(&args[2]), args[1] == "--telegram-native")));
@@ -174,7 +175,7 @@ fn main() {
         Some("pack-all") if args.len() == 2 && args[1] == "--fd-smoke" => cmd_pack_all(Some(Smoke::Descriptors)),
         Some("pack-all") if args.len() == 2 && args[1] == "--mixed-smoke" => cmd_pack_all(Some(Smoke::Mixed)),
         _ => {
-            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|WORKER.tgz|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--v8-browser WORKER.tgz|--telegram-ready ARCHIVE.tgz|--telegram-native ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
+            eprintln!("usage: orbita-build <prepare-telegram ARCHIVE.tgz NEW.ready | verify FILE... | import FILE NEW.orbimg | import-linux ROOT FILE NEW.orbimg | repack OLD NEW | new-ui <name> | new <name> | pack <dir> | pack-std <dir> <bin> | pack-c <name> <source.c> | pack-port <manifest.orbport> | pack-all [--commands DIR] [--c-smoke|--cpp-smoke|--fd-smoke|--mixed-smoke|--elf-smoke|--v8-probe WORKER.orbimg|--v8-browser WORKER.orbimg [--telegram-native ARCHIVE.tgz]|--telegram-ready ARCHIVE.tgz|--telegram-native ARCHIVE.tgz|--profile-fixture NAME ARCHIVE.tgz|--std-smoke|--std-exclusive-smoke|--terminal-smoke|--layout-smoke|--exit-smoke|--ui-smoke|--smp-smoke|--load-smoke|--workspace-smoke]>");
             std::process::exit(2);
         }
     }
@@ -610,10 +611,17 @@ fn port_image(kind: Smoke<'_>) -> (&'static str, &'static [&'static str]) {
 /// Keep the opt-in port runner and its browser hooks off ordinary desktops.
 /// The reduced tests for individual runtimes pack their own explicit lists.
 fn dynamic_desktop(smoke: Option<Smoke<'_>>) -> bool {
-    match smoke {
-        Some(Smoke::Profile(..)) => true,
-        Some(Smoke::Browser(path)) => !is_native_worker(path),
-        _ => false,
+    matches!(smoke, Some(Smoke::Profile(..)))
+}
+
+fn worker_option<'a>(flag: &str, path: &'a Path) -> Option<Smoke<'a>> {
+    if !is_native_worker(path) {
+        return None;
+    }
+    match flag {
+        "--v8-browser" => Some(Smoke::Browser(path)),
+        "--v8-probe" => Some(Smoke::V8(path)),
+        _ => None,
     }
 }
 
@@ -752,11 +760,7 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
             "orbita-ui-smoke-pkg.img"
         }
         Some(Smoke::Browser(path) | Smoke::V8(path) | Smoke::Desktop(path, _)) => {
-            let bytes = if native_worker {
-                v8_probe::native(path)
-            } else {
-                v8_probe::archive(path)
-            }.unwrap_or_else(|error| {
+            let bytes = v8_probe::native(path).unwrap_or_else(|error| {
                 eprintln!("invalid worker: {error}");
                 std::process::exit(2);
             });
@@ -764,16 +768,11 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
             if probe {
                 for app in ["browser", "terminal"] {
                     pack_std_profile(&apps.join(app), app, false, None, &mut packed_files,
-                                     native_worker && app == "browser");
+                                     app == "browser");
                     packed += 1;
                 }
             }
-            if native_worker {
-                packed_files.push(("v8-engine.orbimg".into(), bytes));
-            } else {
-                pack_std(&apps.join("elf"), "v8-engine", false, None, &mut packed_files);
-                packed_files.push(("v8.tgz".into(), bytes));
-            }
+            packed_files.push(("v8-engine.orbimg".into(), bytes));
             packed += 1;
             if let Some(Smoke::Desktop(_, archive)) = smoke {
                 packed_files.push(telegram_bundle(&root, archive, true));
@@ -914,7 +913,13 @@ mod elf_fixture_tests {
             assert!(!dynamic_desktop(stock));
         }
         assert!(dynamic_desktop(Some(Profile("servo", archive))));
-        assert!(dynamic_desktop(Some(Browser(archive))));
+        assert!(!dynamic_desktop(Some(Browser(archive))));
+        for flag in ["--v8-browser", "--v8-probe"] {
+            assert!(super::worker_option(flag, worker).is_some());
+            for old in [archive, Path::new("v8-engine.orbpkg"), Path::new("v8-engine")] {
+                assert!(super::worker_option(flag, old).is_none());
+            }
+        }
     }
 
     #[test]
