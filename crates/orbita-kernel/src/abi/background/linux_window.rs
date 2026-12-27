@@ -249,6 +249,9 @@ impl Session {
             stats.notifications,
             stats.last_error.unwrap_or("none"),
         ));
+        if cfg!(feature = "test-kit") && stats.local > 0 {
+            log_line_fmt(format_args!("linux: Telegram local {phase} calls={}", stats.local));
+        }
         if cfg!(feature = "test-kit") && self.keys != 0 {
             log_line_fmt(format_args!("linux: Telegram keyboard {phase} strokes={}", self.keys));
         }

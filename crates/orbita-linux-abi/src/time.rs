@@ -12,6 +12,12 @@ impl Instant {
             services().map_or(0, |s| (s.now_ms)()),
         ))
     }
+    #[cfg(target_os = "uefi")]
+    pub(crate) fn as_millis(self) -> u64 {
+        // The only instant constructors are based on a u64 tick count.
+        self.0.as_millis() as u64
+    }
+
     pub fn elapsed(self) -> Duration {
         Self::now().saturating_duration_since(self)
     }

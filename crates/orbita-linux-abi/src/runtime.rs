@@ -129,6 +129,7 @@ impl<'a> Machine<'a> {
     }
 
     fn with_root(fs: Root<'a>, trace: bool) -> Self {
+        let start = Instant::now();
         Self {
             fs,
             #[cfg(feature = "tools")]
@@ -157,11 +158,11 @@ impl<'a> Machine<'a> {
             brk_min: 0,
             brk_max: 0,
             brk: 0,
-            start: Instant::now(),
+            start,
             #[cfg(target_os = "orbita")]
             clock_origin: Some(orbita_sdk::sys::time::now_ms()),
             #[cfg(target_os = "uefi")]
-            clock_origin: crate::kernel::services().map(|s| (s.now_ms)()),
+            clock_origin: Some(start.as_millis()),
             #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
             clock_origin: None,
             expires: None,
@@ -646,10 +647,11 @@ impl<'a> Machine<'a> {
                     self.rotate(regs, false)?;
                     continue;
                 }
-                // Recompute labels after every process or TLS switch. Traced
-                // and counted runs need to observe every individual call.
+                // A fresh label set per thread and per quantum. A full
+                // trace must see every trap. Only the kernel service can
+                // report the number of completed in-place replies.
                 let local = self.clock_origin
-                    .filter(|_| !self.trace && self.metrics.is_none())
+                    .filter(|_| !self.trace && (!cfg!(feature = "tools") || self.metrics.is_none()))
                     .and_then(|start| context::Linux::new(self.family.pid(), self.tid, start));
                 // SAFETY: only approved programs in our private sparse area.
                 // No Rust borrows of guest buffers remain live across entry.
@@ -659,6 +661,14 @@ impl<'a> Machine<'a> {
                         None => context::enter(regs),
                     }
                 };
+                #[cfg(not(feature = "tools"))]
+                let reason = reason.map(|(stop, completed)| {
+                    if completed != 0 && let Some(stats) = &mut self.metrics {
+                        stats.calls += u64::from(completed);
+                        stats.local += u64::from(completed);
+                    }
+                    stop
+                });
                 match reason {
                     Some(Stop::Timer) => {
                         if let Some(stats) = &mut self.metrics {

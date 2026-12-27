@@ -31,8 +31,9 @@ CASES = {
     "streams": ("dash", " -c 'echo bad >&2; echo good; exit 7'", 7, b"good\n", 4),
 }
 DEFAULT_CASES = list(CASES)
-# Extra fixed-address suite. Keep the original PIE-only disk usable.
+# Additional fixtures. Keep the original PIE-only disk usable.
 CASES.update({
+    "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
     "gawk": ("gawk", " 'BEGIN {print 6*7}'", 0, b"42\n", 0),
     "gawkfile": ("gawk", " 'END {print NR}' /etc/os-release", 0, b"3\n", 0),
 })
@@ -42,7 +43,7 @@ ROW = re.compile(
     r"calls=(\d+) timers=(\d+) enosys=(\d+) stdout=(\d+) stderr=(\d+) elapsed_ms=(\d+)\r?$", re.M)
 
 
-def check(serial, completed, sizes):
+def check(serial, completed, sizes, require_local=False):
     """Match output, process status and image size on each completed call."""
     rows = [dict(zip(FIELDS, map(int, m.groups()))) for m in ROW.finditer(serial)]
     if (serial.count("UEFI entry reached") != 1
@@ -63,6 +64,18 @@ def check(serial, completed, sizes):
                 or row["stderr"] != err or row["enosys"]):
             raise ValueError(f"{name}: result {data[:160]!r}, record {row!r}")
         row["case"] = name
+    seen = set()
+    for pid, count in re.findall(r"^linux: command pid=(\d+) local_calls=(\d+)\r?$", serial, re.M):
+        pid, count = int(pid), int(count)
+        row = next((r for r in rows if r["pid"] == pid), None)
+        if not row or pid in seen or not 0 < count < row["calls"]:
+            raise ValueError(f"invalid local reply count for pid {pid}")
+        seen.add(pid)
+        row["local_calls"] = count
+    for row in rows:
+        if row["case"] == "calls" and (row["calls"] < 65542 or not row["timers"]
+                or (require_local and row.get("local_calls", 0) < 62000)):
+            raise ValueError(f"missing clock calls, timer preemption or direct replies: {row!r}")
     return rows
 
 
@@ -114,7 +127,7 @@ def executable(program, short_names):
     return f"/pkg/{program}.orbimg"
 
 
-def exercise(qmp, out, root, verifier, *, selected, sizes, short_names):
+def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_local):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "command")
 
@@ -140,11 +153,13 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names):
         gui["type_console_text"](command, send)
         key("ret")
         gui["wait_for_gui_cycles"](serial, 1, timeout=100)
-        capture(label)
+        previous = sum(prior == label for prior, _ in completed)
+        sample = f"{label}-{previous+1}" if previous else label
+        capture(sample)
         data = persisted(dest)
         completed.append((label, data))
-        (out / f"{label}.txt").write_bytes(data)
-        rows = check(serial.read_text(errors="replace"), completed, sizes)
+        (out / f"{sample}.txt").write_bytes(data)
+        rows = check(serial.read_text(errors="replace"), completed, sizes, require_local)
         (out / "results.json").write_text(json.dumps(rows, indent=2) + "\n")
         print(rows[-1], flush=True)
     print("ORBITA_LINUX_COMMANDS_PASS", len(completed), flush=True)
@@ -154,8 +169,11 @@ if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--cases", choices=CASES, nargs="+", default=DEFAULT_CASES)
     parser.add_argument("--short-names", action="store_true", help="Resolve delivered commands by name")
+    parser.add_argument("--require-local", action="store_true", help="Require the direct path for the calls fixture")
     options = parser.parse_args()
+    if options.require_local and "calls" not in options.cases:
+        parser.error("--require-local needs --cases calls")
     sizes = inspect(options.pkg, options.cases)
     run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes,
-                                      short_names=options.short_names),
+                                      short_names=options.short_names, require_local=options.require_local),
         cpus=1, memory_mib=1536)

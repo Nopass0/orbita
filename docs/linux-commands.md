@@ -258,3 +258,47 @@ xxd-win, pkg-config, make2compdb из w64devkit и gunzip из klibc
 python3 -B scripts/qemu-native-streams.py --efi "$EFI" --pkg "$PKG" \
     --out target/command-streams
 ```
+
+## Быстрый возврат из системных вызовов
+
+На x86-64 ядро может ответить на `getpid`, `gettid`, запросы UID и GID,
+`clock_getres` и чтение поддерживаемых монотонных часов в текущей
+таблице страниц процесса. После каждого возврата к планировщику метки
+процесса и потока создаются заново. Полная трассировка всегда проходит
+через обычный обработчик. Диагностический счётчик `local_calls` входит
+в общее число `calls`. Прерывания таймера сохраняются.
+
+```mermaid
+flowchart TD
+    T["SYSCALL текущего потока"] --> G{"Подходящий вызов, проверены CR3, RIP и RSP?"}
+    G -->|Нет| S["Полный выход к обработчику ядра"]
+    G -->|Да| B{"Меньше 64 быстрых ответов за вход?"}
+    B -->|Нет| S
+    B -->|Да| C{"Аргументы и вся область результата допустимы?"}
+    C -->|Нет| S
+    C -->|Да| R["Вернуть результат текущему потоку"]
+    R -->|Следующий вызов| T
+    R -->|Таймер| P["Учесть вызовы и проверить очередь потоков"]
+    S --> P
+```
+
+Для сравнения двух ядер соберите тестовую программу с glibc и добавьте
+её к командам на отдельном диске. Одна программа и её библиотеки должны
+быть одинаковыми во всех запусках.
+
+```sh
+gcc -std=c17 -O2 -Wall -Wextra -Werror -fPIE -pie \
+  scripts/fixtures/rtld/orb-call.c -o "$ROOT/usr/bin/orb-call"
+orbita-build import-linux "$ROOT" "$ROOT/usr/bin/orb-call" "$COMMANDS/orb-call.orbimg"
+orbita-build pack-all --commands "$COMMANDS"
+python3 -B scripts/qemu-linux-commands.py --efi "$EFI" --pkg target/orbita-commands-pkg.img \
+  --out target/clock-results --short-names --require-local --cases calls calls calls
+```
+
+На старом ядре опустите `--require-local`. Для каждого запуска
+проверяются 65 536 вызовов через `syscall()`, ошибка `EFAULT` для
+недоступного адреса, следующий запрос TID, прерывания таймера и отдельный
+файл на OrbitaFS. С ключом `--require-local` минимум 62 000 запросов
+должны завершиться быстрым возвратом. Время в `results.json` охватывает
+весь запуск команды, включая загрузку библиотек. Эта проверка измеряет
+нагрузку с частыми вызовами и не предсказывает время открытия окна.

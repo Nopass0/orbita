@@ -51,6 +51,8 @@ pub struct Output {
     pub stderr: Vec<u8>,
     /// Number of real user-mode system call stops.
     pub calls: u64,
+    /// Subset of calls completed in the current kernel entry.
+    pub local: u64,
     /// Unsupported system calls observed across all threads.
     pub enosys: u64,
     /// Bounded histogram of unimplemented public numbers. No arguments.
@@ -126,6 +128,7 @@ pub fn run(
         stdout: data.out,
         stderr: data.err,
         calls: counts.calls,
+        local: counts.local,
         enosys: counts.unsupported,
         missing: counts.missing,
         timers: counts.timers,

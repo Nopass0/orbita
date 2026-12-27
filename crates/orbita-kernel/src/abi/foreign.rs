@@ -325,8 +325,8 @@ pub(crate) fn tick() -> bool {
 
 /// Consume the whole syscall while this ABI is active, even for an unknown
 /// number. Never reinterpret its registers as a native SDK request.
-pub(super) fn dispatch() -> bool {
-    if desktop::stop(context::SYSCALL) || android::dispatch() {
+pub(super) fn dispatch(number: u64) -> bool {
+    if desktop::syscall(number) || android::dispatch() {
         return true;
     }
     if !ACTIVE.load(Ordering::Relaxed) {
@@ -673,6 +673,11 @@ pub(crate) fn command(
             output.status, output.calls, output.timers, output.enosys, output.stdout.len(),
             output.stderr.len(), super::monotonic_ms().saturating_sub(began)
         ));
+        if output.local > 0 {
+            orbita_platform::log_line_fmt(format_args!(
+                "linux: command pid={pid} local_calls={}", output.local
+            ));
+        }
         for (number, count) in output.missing {
             if count > 0 {
                 orbita_platform::log_line_fmt(format_args!(

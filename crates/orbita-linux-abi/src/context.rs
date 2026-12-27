@@ -6,11 +6,11 @@ pub(crate) use orbita_abi::context::{
     Registers, linux::Linux,
 };
 
-pub(super) unsafe fn enter(regs: &mut Registers) -> Option<Stop> {
+pub(super) unsafe fn enter(regs: &mut Registers) -> Option<(Stop, u16)> {
     (services()?.enter)(regs, None)
 }
 
-pub(super) unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<Stop> {
+pub(super) unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<(Stop, u16)> {
     (services()?.enter)(regs, Some(labels))
 }
 

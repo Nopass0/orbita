@@ -1566,7 +1566,7 @@ pub(crate) fn syscall_entry(nr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
     use orbita_abi::nr as op;
     use orbita_abi::SyscallReq;
 
-    if foreign::dispatch() || context::stop(orbita_abi::context::SYSCALL) {
+    if foreign::dispatch(nr) || context::stop(orbita_abi::context::SYSCALL) {
         return 0;
     }
 

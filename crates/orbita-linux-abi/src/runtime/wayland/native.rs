@@ -43,6 +43,8 @@ pub struct Statistics {
     pub ip: crate::kernel::tcp::Calls,
     /// SYSCALL stops serviced in the kernel.
     pub syscalls: u64,
+    /// Subset of calls completed without a full stop in the scheduler.
+    pub local: u64,
     /// Timer stops.
     pub timers: u64,
     /// Calls that returned ENOSYS.
@@ -298,6 +300,7 @@ impl<'a> Desktop<'a> {
         if let Some(m) = &self.machine.metrics {
             result.ip = m.ip;
             result.syscalls = m.calls;
+            result.local = m.local;
             result.timers = m.timers;
             result.unsupported = m.unsupported;
             result.missing = m.missing;

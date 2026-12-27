@@ -12,7 +12,7 @@ use core::{
 };
 use orbita_abi::{SyscallReq, context as abi, nr};
 use orbita_arch_x86_64::smp_ap;
-use orbita_linux_abi::kernel::{self, Notices, Services, Sound, Stop};
+use orbita_linux_abi::kernel::{self, LocalCalls, Notices, Services, Sound, Stop};
 use orbita_mm::paging::{PageTableMapper, Virt, fixed, sparse};
 use spin::Once;
 
@@ -23,6 +23,9 @@ static RUNNING: AtomicBool = AtomicBool::new(false);
 // Neither desktop jobs nor ordinary relocatable programs inherit this.
 static FIXED: AtomicBool = AtomicBool::new(false);
 static REASON: AtomicU64 = AtomicU64::new(0);
+// Only set while one verified user entry is in flight on the BSP.
+// The mutex is never held across a transition into user mode.
+static LOCAL: spin::Mutex<Option<LocalCalls>> = spin::Mutex::new(None);
 static EPOCH: Once<(u64, u64)> = Once::new();
 
 pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize) -> bool {
@@ -213,6 +216,57 @@ fn clear(at: u64, len: usize) -> bool {
     true
 }
 
+/// Answer only nonblocking local requests for the current thread. A
+/// refusal is always handed to the normal Linux handler, never the SDK.
+pub(super) fn syscall(number: u64) -> bool {
+    if !RUNNING.load(Ordering::Relaxed) {
+        return false;
+    }
+    if LocalCalls::accepts(number) && local_reply(number).is_some() {
+        return true;
+    }
+    stop(abi::SYSCALL)
+}
+
+fn local_reply(number: u64) -> Option<()> {
+    let mut slot = LOCAL.lock();
+    let calls = slot.as_mut()?;
+    let mut frame = syscall::captured_frame();
+    let root = frame.cr3;
+    let mem = CloneFrames::new();
+    if frame.rax != number
+        || root == 0
+        || root != OWNER.load(Ordering::Relaxed)
+        || root != cpu::read_cr3()
+        || syscall::switch_pending()
+        || !(sparse::BASE..=sparse::END).contains(&frame.rsp)
+        || !sparse::executable(&mem, root, frame.rip)
+    {
+        return None;
+    }
+    frame.rax = calls.reply(
+        number,
+        [frame.rdi, frame.rsi, frame.rdx],
+        monotonic_ms,
+        |at, bytes| {
+            if !sparse::writable(&mem, root, at, bytes.len() as u64) {
+                return false;
+            }
+            // SAFETY: all bytes are in writable process pages. Page tables
+            // cannot change during this trap and input is kernel-owned.
+            unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len()) };
+            true
+        },
+    )?;
+    frame.rflags = (frame.rflags & 0xcd5) | 0x202;
+    let mxcsr = u32::from_le_bytes(frame.fpu[24..28].try_into().unwrap()) & 0xffbf;
+    frame.fpu[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+    // SAFETY: same thread, trusted root, checked executable return PC and
+    // canonical stack. Neither TLS nor the mapping changed. IF stays set.
+    unsafe { syscall::request_context_switch(&frame) };
+    Some(())
+}
+
 /// Consume the trap unconditionally once user execution has started. Even
 /// malformed requests cannot reach an SDK handler or a different process.
 pub(super) fn stop(reason: u64) -> bool {
@@ -224,7 +278,10 @@ pub(super) fn stop(reason: u64) -> bool {
     true
 }
 
-fn enter(regs: &mut abi::Registers, _: Option<abi::linux::Linux>) -> Option<Stop> {
+fn enter(
+    regs: &mut abi::Registers,
+    labels: Option<abi::linux::Linux>,
+) -> Option<(Stop, u16)> {
     let root = stopped()?;
     let mem = CloneFrames::new();
     if syscall::switch_pending()
@@ -236,6 +293,7 @@ fn enter(regs: &mut abi::Registers, _: Option<abi::linux::Linux>) -> Option<Stop
         return None;
     }
     let frame = context::frame_for(root, regs);
+    *LOCAL.lock() = labels.map(LocalCalls::new);
     REASON.store(0, Ordering::Relaxed);
     RUNNING.store(true, Ordering::Relaxed);
     // SAFETY: sanitized registers, verified executable leaf, kernel-selected
@@ -254,6 +312,7 @@ fn enter(regs: &mut abi::Registers, _: Option<abi::linux::Linux>) -> Option<Stop
         msr::write(FS_BASE, 0);
         fs
     };
+    let completed = LOCAL.lock().take().map_or(0, |batch| batch.completed());
     if code == syscall::FAULT_KILL_SENTINEL || cpu::read_cr3() != root {
         return None;
     }
@@ -263,8 +322,8 @@ fn enter(regs: &mut abi::Registers, _: Option<abi::linux::Linux>) -> Option<Stop
     }
     *regs = context::registers(captured, fs);
     match REASON.load(Ordering::Relaxed) {
-        abi::SYSCALL => Some(Stop::Syscall),
-        abi::TIMER => Some(Stop::Timer),
+        abi::SYSCALL => Some((Stop::Syscall, completed)),
+        abi::TIMER => Some((Stop::Timer, completed)),
         _ => None,
     }
 }

@@ -6,6 +6,8 @@ pub(super) struct Counters {
     #[cfg(not(feature = "tools"))]
     pub(super) ip: crate::kernel::tcp::Calls,
     pub(super) calls: u64,
+    #[cfg(not(feature = "tools"))]
+    pub(super) local: u64,
     pub(super) timers: u64,
     pub(super) deferred: u64,
     pub(super) unsupported: u64,

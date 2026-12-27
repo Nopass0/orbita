@@ -25,6 +25,22 @@ class DynamicCommands(unittest.TestCase):
             expected = f"run {name}" if name in ("cat", "ls", "uname") else name
             self.assertEqual(probe["executable"](name, True), expected)
 
+    def test_same_root_replies_must_belong_to_one_preempted_process(self):
+        data = probe["CASES"]["calls"][3]
+        log = self.log.partition("native: ORBIMG command pid=9")[0].replace(
+            "calls=84", "calls=65580").replace("stdout=14", f"stdout={len(data)}")
+        fixture = [("calls", data)]
+        sizes = {"orb-call": 12345}
+        local = "linux: command pid=8 local_calls=64520\r\n"
+        self.assertNotIn("local_calls", check(log, fixture, sizes)[0])
+        self.assertEqual(check(log + local, fixture, sizes, True)[0]["local_calls"], 64520)
+        for sample in [log, log + local * 2, log + local.replace("=8 ", "=1 "),
+                       log + local.replace("64520", "65580"), log + local.replace("64520", "1"),
+                       log.replace("timers=2", "timers=0") + local,
+                       log.replace("65580", "65540") + local]:
+            with self.assertRaises(ValueError):
+                check(sample, fixture, sizes, True)
+
     def test_requires_matching_process_counters_and_independent_redirects(self):
         rows = check(self.log, self.runs, self.sizes)
         self.assertEqual([r["case"] for r in rows], ["hello", "streams"])

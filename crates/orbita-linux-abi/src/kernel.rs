@@ -5,6 +5,8 @@ use alloc::string::String;
 use orbita_abi::context::{Registers, linux::Linux};
 use spin::Once;
 
+mod local;
+pub use local::LocalCalls;
 pub mod tcp;
 
 /// Why the isolated ring-3 process returned to the scheduler.
@@ -38,7 +40,8 @@ pub struct Notices {
 /// integer addresses. The platform rechecks the full address range.
 pub struct Services {
     /// Resume the current job, restoring the host on every stop.
-    pub enter: fn(&mut Registers, Option<Linux>) -> Option<Stop>,
+    /// The count includes only completed same-root calls before this stop.
+    pub enter: fn(&mut Registers, Option<Linux>) -> Option<(Stop, u16)>,
     /// Bounded operation from the Orbita user-page ABI.
     pub pages: fn(u64, u64, u64, u64) -> bool,
     /// Copy from a readable guest interval.
