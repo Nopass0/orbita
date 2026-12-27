@@ -1,6 +1,7 @@
 """Build the pinned V8 15.8 worker. No Node headers or Node runtime."""
 import gzip
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -74,7 +75,7 @@ def compile_worker(root, cache, download, fixtures, bootstrap, *, native=False):
             if native else ["-fPIE", "-pie"])
     # The .cc extension selects C++ in both drivers. For static linking
     # keep the bundled runtime and omit the automatic -lstdc++.
-    compiler = "x86_64-linux-gnu-gcc" if native else "x86_64-linux-gnu-g++"
+    compiler = os.environ.get("ORBITA_V8_CC", "x86_64-linux-gnu-gcc") if native else "x86_64-linux-gnu-g++"
     subprocess.run([
         compiler, "-DORBITA_V8_STATIC", "-std=c++20", "-O2",
         *link, "-fno-rtti", "-fno-exceptions", "-ffunction-sections",

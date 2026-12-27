@@ -16,6 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
 check_v8 = runpy.run_path(str(ROOT / "scripts/check_v8_native.py"))["verify"]
+select_v8 = runpy.run_path(str(ROOT / "scripts/native_v8.py"))["select"]
 TARGET = "x86_64-orbita-uefi"
 IMAGE = "Orbita-Setup-x86_64.img"
 DIST = "Orbita-Setup"
@@ -28,15 +29,13 @@ def command(*args, env=None):
 
 def build(cache, trace=False, test_kit=False, v8_native=None, commands=None):
     """Keep each profile's bytes before Cargo updates the shared output."""
-    if v8_native and (v8_native.suffix != ".orbimg" or not v8_native.is_file()):
-        raise ValueError("--v8-native needs a local .orbimg file")
-    selection = ["--v8-browser", v8_native.resolve()] if v8_native else []
+    if commands is not None and (commands.is_symlink() or not commands.is_dir()):
+        raise ValueError("--commands needs a local directory")
+    selection = ["--v8-browser", select_v8(v8_native)]
     if commands is not None:
-        if commands.is_symlink() or not commands.is_dir():
-            raise ValueError("--commands needs a local directory")
         selection.extend(["--commands", commands.resolve()])
     command("cargo", "run", "--locked", "-p", "orbita-build", "--", "pack-all", *selection)
-    disk = "orbita-v8-browser-pkg.img" if v8_native else "orbita-pkg.img"
+    disk = "orbita-v8-browser-pkg.img"
     if commands is not None:
         disk = "orbita-commands-pkg.img"
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target" / disk))
@@ -46,15 +45,13 @@ def build(cache, trace=False, test_kit=False, v8_native=None, commands=None):
         ("live-usb-ram-only", "DEMO.EFI", "ORBITA_SETUP_DEMO"),
         ("installed", "SYSTEM.EFI", "ORBITA_SETUP_SYSTEM"),
     ]:
-        features = mode + (",test-kit" if test_kit else "") + (",v8-browser" if v8_native else "")
-        engine = ["--no-default-features"] if v8_native else []
-        command("cargo", "kernel", "--locked", *engine, "--features", features, "--target-dir", cache, env=env)
+        features = mode + (",test-kit" if test_kit else "") + ",v8-browser"
+        command("cargo", "kernel", "--locked", "--no-default-features", "--features", features, "--target-dir", cache, env=env)
         # Atomic replacement also keeps a stale local symlink out of the copy path.
         with TemporaryDirectory(dir=cache) as tmp:
             saved = Path(tmp) / name
             shutil.copyfile(efi / "orbita-kernel.efi", saved)
-            if v8_native:
-                check_v8(saved)
+            check_v8(saved)
             saved.replace(cache / name)
         env[var] = str(cache / name)
     command("cargo", "build", "--release", "--locked", "-p", "orbita-setup",
@@ -116,7 +113,7 @@ def main():
     parser.add_argument("--test-kit", action="store_true",
                         help="include desktop guide, test apps and hardware diagnostics in both systems")
     parser.add_argument("--v8-native", type=Path, metavar="WORKER.orbimg",
-                        help="embed the native V8 worker in both demo and installed systems")
+                        help="reuse a trusted local V8 worker for both demo and installed systems")
     parser.add_argument("--commands", type=Path, metavar="DIR",
                         help="include local ORBIMG v2 and v5 commands in both systems")
     args = parser.parse_args()
@@ -128,7 +125,10 @@ def main():
     output = ROOT / "target/setup-proof" if args.trace else ROOT / "dist"
     name = DIST + ("-Test" if args.test_kit else "")
     cache = "setup-test-build" if args.test_kit else "setup-build"
-    files = build(ROOT / "target" / cache, args.trace, args.test_kit, args.v8_native, args.commands)
+    try:
+        files = build(ROOT / "target" / cache, args.trace, args.test_kit, args.v8_native, args.commands)
+    except ValueError as exc:
+        parser.error(str(exc))
     publish(*files, output / name, test_kit=args.test_kit)
 
 

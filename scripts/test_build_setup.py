@@ -90,8 +90,7 @@ class TestBuild(unittest.TestCase):
         native.write_bytes(b"worker")
         for trace, test_kit, standalone, commands in product((False, True), repeat=4):
             suffix = b",test-kit" if test_kit else b""
-            if standalone:
-                suffix += b",v8-browser"
+            suffix += b",v8-browser"
             cache = self.root / f"{trace}-{test_kit}-{standalone}-{commands}"
             built = cache / setup.TARGET / "release"
             built.mkdir(parents=True)
@@ -101,8 +100,8 @@ class TestBuild(unittest.TestCase):
             def compile_step(*args, **kwargs):
                 builds.append(tuple(map(str, args)))
                 if "kernel" in args:
-                    self.assertEqual("--no-default-features" in args, standalone)
-                    stock = "orbita-v8-browser-pkg.img" if standalone else "orbita-pkg.img"
+                    self.assertIn("--no-default-features", args)
+                    stock = "orbita-v8-browser-pkg.img"
                     self.assertEqual(Path(kwargs["env"]["ORBITA_LIVE_PACKAGES"]).name,
                                      "orbita-commands-pkg.img" if commands else stock)
                     payload.write_bytes(args[args.index("--features") + 1].encode())
@@ -112,12 +111,13 @@ class TestBuild(unittest.TestCase):
                     self.assertEqual(Path(env["ORBITA_SETUP_SYSTEM"]).read_bytes(), b"installed" + suffix)
                     self.assertIn("wizard,trace" if trace else "wizard", args)
 
-            with patch.object(setup, "command", compile_step), patch.object(setup, "check_v8") as audit:
+            with (patch.object(setup, "command", compile_step), patch.object(setup, "check_v8") as audit,
+                  patch.dict("os.environ", {"ORBITA_V8_NATIVE": str(native)})):
                 host, loader, demo, installed = setup.build(
                     cache, trace, test_kit, native if standalone else None, self.root if commands else None)
             self.assertEqual([c.args[0].name for c in audit.call_args_list],
-                             ["DEMO.EFI", "SYSTEM.EFI"] if standalone else [])
-            expected = ("--v8-browser", str(native)) if standalone else ()
+                             ["DEMO.EFI", "SYSTEM.EFI"])
+            expected = ("--v8-browser", str(native))
             if commands:
                 expected += ("--commands", str(self.root.resolve()))
             self.assertEqual(builds[0][builds[0].index("pack-all") + 1:], expected)

@@ -11,6 +11,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 ROOT = Path(__file__).resolve().parents[1]
 check_v8 = runpy.run_path(str(ROOT / "scripts/check_v8_native.py"))["verify"]
+select_v8 = runpy.run_path(str(ROOT / "scripts/native_v8.py"))["select"]
 live = runpy.run_path(str(ROOT / "scripts/make-live-usb.py"))
 
 
@@ -58,9 +59,9 @@ def main():
     parser.add_argument("--test-kit", action="store_true",
                         help="include desktop guide, test apps and hardware diagnostics")
     parser.add_argument("--v8-native", type=Path, metavar="WORKER.orbimg",
-                        help="embed a standalone V8 worker on the Live medium")
+                        help="reuse a trusted local V8 worker instead of building one")
     parser.add_argument("--commands", type=Path, metavar="DIR",
-                        help="include local ORBIMG v2 and v5 console commands in /pkg")
+                        help="include local ORBIMG v2 and v5 programs in /pkg")
     parser.add_argument("--telegram-native", type=Path, metavar="ARCHIVE.tgz",
                         help="include the pinned offline Telegram profile on the boot FAT")
     args = parser.parse_args()
@@ -72,26 +73,25 @@ def main():
         args.telegram_native = args.telegram_native.resolve()
         if not args.telegram_native.is_file():
             parser.error("--telegram-native needs a local desktop archive")
-    if args.v8_native:
-        args.v8_native = args.v8_native.resolve()
-        if args.v8_native.suffix != ".orbimg" or not args.v8_native.is_file():
-            parser.error("--v8-native needs a local .orbimg file")
     if not 4 <= args.profile_mib <= 1024:
         parser.error("--profile-mib must be from 4 to 1024")
+    try:
+        worker = select_v8(args.v8_native)
+    except ValueError as exc:
+        parser.error(str(exc))
     os.chdir(ROOT)
-    selection = ["--v8-browser", args.v8_native] if args.v8_native else []
+    selection = ["--v8-browser", worker]
     if args.commands:
         selection.extend(["--commands", args.commands])
     packer = ["cargo", "run", "--locked", "--release", "-p", "orbita-build", "--"]
     subprocess.run([*packer, "pack-all", *selection], check=True)
-    disk = "orbita-v8-browser-pkg.img" if args.v8_native else "orbita-pkg.img"
+    disk = "orbita-v8-browser-pkg.img"
     if args.commands:
         disk = "orbita-commands-pkg.img"
     env = dict(os.environ, ORBITA_LIVE_PACKAGES=str(ROOT / "target" / disk))
     cache = "target/live-test-build" if args.test_kit else "target/live-build"
     features = "live-usb,test-kit" if args.test_kit else "live-usb"
-    if args.v8_native:
-        features += ",v8-browser"
+    features += ",v8-browser"
     telegram = None
     if args.telegram_native:
         features += ",live-telegram"
@@ -99,15 +99,13 @@ def main():
             prepared = Path(td) / "TELEGRAM.ORB"
             subprocess.run([*packer, "prepare-telegram", args.telegram_native, prepared], check=True)
             telegram = live["read_telegram"](prepared)
-    engine = ["--no-default-features"] if args.v8_native else []
-    subprocess.run(["cargo", "kernel", "--locked", *engine, "--features", features,
+    subprocess.run(["cargo", "kernel", "--locked", "--no-default-features", "--features", features,
                     "--target-dir", cache], check=True, env=env)
     name = "Orbita-Live-Test" if args.test_kit else "Orbita-Live"
     if telegram is not None:
         name += "-Telegram"
     loader = ROOT / cache / "x86_64-orbita-uefi/release/orbita-kernel.efi"
-    if args.v8_native:
-        check_v8(loader)
+    check_v8(loader)
     publish(loader, ROOT / "dist" / name,
             args.profile_mib, test_kit=args.test_kit, telegram=telegram)
 

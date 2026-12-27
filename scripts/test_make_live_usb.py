@@ -65,24 +65,25 @@ class BuildProfile(unittest.TestCase):
                         argv.extend(["--commands", str(worker.parent)])
                     checked = []
                     with (patch("sys.argv", argv), patch("os.chdir"), patch("subprocess.run") as run,
+                          patch.dict("os.environ", {"ORBITA_V8_NATIVE": str(worker)}),
                           patch.dict(main.__globals__, {"publish": lambda *a, **k: None, "check_v8": checked.append})):
                         main()
-                    self.assertEqual([p.name for p in checked], ["orbita-kernel.efi"] if native else [])
+                    self.assertEqual([p.name for p in checked], ["orbita-kernel.efi"])
                     self.assertEqual(run.call_count, 2)
                     pack, kernel = run.call_args_list
                     args = pack.args[0]
-                    expected = ["--v8-browser", worker] if native else []
+                    expected = ["--v8-browser", worker]
                     if commands:
                         expected.extend(["--commands", worker.parent])
                     self.assertEqual(args[args.index("pack-all") + 1:], expected)
                     path = Path(kernel.kwargs["env"]["ORBITA_LIVE_PACKAGES"])
-                    stock = "orbita-v8-browser-pkg.img" if native else "orbita-pkg.img"
+                    stock = "orbita-v8-browser-pkg.img"
                     self.assertEqual(path.name, "orbita-commands-pkg.img" if commands else stock)
                     flags = kernel.args[0]
-                    self.assertEqual("--no-default-features" in flags, native)
+                    self.assertIn("--no-default-features", flags)
                     features = flags[flags.index("--features") + 1].split(",")
                     self.assertIn("live-usb", features)
-                    self.assertEqual("v8-browser" in features, native)
+                    self.assertIn("v8-browser", features)
                     self.assertEqual("test-kit" in features, kit)
 
 
