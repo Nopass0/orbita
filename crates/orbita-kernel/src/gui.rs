@@ -1159,50 +1159,14 @@ pub(crate) fn now_s() -> f64 {
 }
 
 pub(crate) fn init_clock() {
-    TSC_HZ.store(calibrate_tsc().to_bits(), core::sync::atomic::Ordering::Relaxed);
+    // SAFETY: BSP boot, before other CPUs and audio can touch PIT channel two.
+    let frequency = unsafe { orbita_arch_x86_64::tsc::calibrate() };
+    TSC_HZ.store((frequency.hz as f64).to_bits(), core::sync::atomic::Ordering::Relaxed);
+    println!("Orbita OS: clock source={:?} hz={}", frequency.source, frequency.hz);
 }
 
 fn rdtsc() -> u64 {
     unsafe { core::arch::x86_64::_rdtsc() }
-}
-
-/// Калибрует частоту TSC по каналу 2 PIT (1 193 182 Гц).
-///
-/// Прерывания таймера в ядре пока замаскированы, поэтому опираться на
-/// счётчик тиков нельзя: PIT канал 2 опрашивается через порт 0x61 без
-/// прерываний — классический способ BIOS/Linux. Меряем 50 мс, берём
-/// лучший из трёх замеров.
-fn calibrate_tsc() -> f64 {
-    use orbita_arch_x86_64::io::Port;
-    const PIT_HZ: f64 = 1_193_182.0;
-    const COUNT: u16 = 59_659; // ≈ 50 мс
-    let mut best = 0.0f64;
-    for _ in 0..3 {
-        let mut p61 = Port::<u8>::new(0x61);
-        let mut cmd = Port::<u8>::new(0x43);
-        let mut ch2 = Port::<u8>::new(0x42);
-        let hz = unsafe {
-            let v = p61.read();
-            p61.write((v & 0xFD) | 0x01); // gate on, динамик выключен
-            cmd.write(0xB0); // канал 2, lo/hi, режим 0
-            ch2.write((COUNT & 0xFF) as u8);
-            ch2.write((COUNT >> 8) as u8);
-            let v = p61.read();
-            p61.write(v & 0xFE);
-            p61.write(v | 0x01); // перезапуск счёта
-            let t0 = rdtsc();
-            let mut guard = 0u64;
-            while p61.read() & 0x20 == 0 && guard < 200_000_000 {
-                guard += 1;
-            }
-            let t1 = rdtsc();
-            (t1 - t0) as f64 * PIT_HZ / COUNT as f64
-        };
-        if hz > best {
-            best = hz;
-        }
-    }
-    if best < 1.0e8 { 2.0e9 } else { best }
 }
 
 // ------------------------------------------------------------------ GPU

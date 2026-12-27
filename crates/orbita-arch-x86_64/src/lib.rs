@@ -4,6 +4,7 @@ pub mod smp_ap;
 pub mod ap_user;
 pub mod gdt;
 pub mod syscall;
+pub mod tsc;
 pub mod user_timer;
 
 pub mod cpu {
