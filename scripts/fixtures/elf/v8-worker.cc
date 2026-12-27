@@ -1,5 +1,5 @@
-// Trusted user-mode entry point for the isolated browser worker. No node
-// runtime, filesystem loader, network binding, console output or JIT.
+// Trusted user-mode entry point for the isolated browser and CLI. No node
+// runtime, filesystem loader, network binding or JIT.
 #include <libplatform/libplatform.h>
 #include "v8-codec.h"
 #include "v8-sources.inc"
@@ -8,6 +8,7 @@
 #endif
 
 #ifdef ORBITA_NATIVE_V8
+#include "v8-console.h"
 // V8 already provides its own C++ runtime. The header-only containers
 // of the bridge use this one libstdc++ fatal path with -fno-exceptions.
 // Fail closed without linking a second, incompatible exception runtime.
@@ -255,7 +256,7 @@ extern "C" v8::Platform *v8__Platform__NewSingleThreadedDefaultPlatform(bool);
 extern "C" size_t v8__Isolate__CreateParams__SIZEOF();
 #endif
 
-int main() {
+int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
     v8::V8::SetFlagsFromString("--jitless --single-threaded --single-threaded-gc");
 #ifdef ORBITA_V8_STATIC
     if (v8__Isolate__CreateParams__SIZEOF() != sizeof(v8::Isolate::CreateParams)) return 4;
@@ -272,9 +273,14 @@ int main() {
     params.constraints.set_max_young_generation_size_in_bytes(2u << 20);
     auto *vm = v8::Isolate::New(params);
     if (!vm) return 2;
-    orbita::serve(vm);
+    int status = 0;
+#ifdef ORBITA_NATIVE_V8
+    if (argc > 1) status = orbita::console(vm, argc, argv);
+    else
+#endif
+        orbita::serve(vm);
     vm->Dispose();
     if (!v8::V8::Dispose()) return 3;
     v8::V8::DisposePlatform();
-    return 0;
+    return status;
 }
