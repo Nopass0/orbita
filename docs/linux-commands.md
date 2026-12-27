@@ -405,3 +405,30 @@ python3 -B scripts/qemu-wayland-window.py --efi "$EFI" --pkg target/orbita-comma
 Дополнительные ресурсы, шрифты, модули, которые открываются через
 `dlopen`, X11 и произвольные графические протоколы этим примером
 не покрываются.
+
+### Проверка координат щелчков
+
+Для `weston-clickdot` из Debian 13 добавьте ресурсы рамки, шрифт
+из `fonts-dejavu-core` и настройки из `fontconfig-config`. Нужны
+подготовленные дерево и компоновщик из начала раздела. Запускайте
+сценарий после сборки EFI и диска с `--commands "$COMMANDS"`.
+При первой проверке достаточно следующего набора.
+
+```sh
+orbita-build import-linux "$ROOT" "$ROOT/usr/bin/weston-clickdot" \
+  "$COMMANDS/weston-clickdot.orbimg" --resources /usr/share/weston \
+  /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf \
+  /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf /etc/fonts/fonts.conf
+orbita-build verify "$COMMANDS/weston-clickdot.orbimg"
+orbita-build pack-all --commands "$COMMANDS"
+python3 -B scripts/qemu-wayland-window.py --program weston-clickdot --repeat 2 \
+  --efi target/x86_64-orbita-uefi/release/orbita-kernel.efi \
+  --pkg target/orbita-commands-pkg.img --out target/wayland-clickdot
+```
+
+Сценарий дважды нажимает левую кнопку внутри окна, отводит указатель
+и ищет центр цветного прицела в пределах 2,5 пикселя от каждой позиции.
+Предыдущая позиция должна стать свободной. Esc обрабатывает сам клиент.
+[На снимке](screenshots.md#dec27-clickdot) показан второй щелчок.
+Для распространения программ, шрифтов и значков сохраняйте лицензии
+их поставщиков.

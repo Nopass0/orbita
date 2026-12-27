@@ -49,3 +49,33 @@ class WindowChecks(unittest.TestCase):
         ]:
             with self.subTest(before=before), self.assertRaises(ValueError):
                 check(self.log.replace(before, after), 1)
+
+    def test_interactive_clickdot_requires_two_releases_and_nonzero_frame_delivery(self):
+        message = ("linux: Wayland frame costs stop turns=101 active_ms=56 copy_ms=23 "
+                   "commits=22 replaced=0 reused=21 bytes=59834368\n")
+        log = (self.log.replace(probe["NAME"], probe["CLICK"]).replace("960x600", "1024x664")
+               .replace("releases=0", "releases=2").replace("desktop job", message + "desktop job"))
+        row, = check(log, 1, probe["CLICK"])
+        self.assertEqual(row["render"]["reused"], 21)
+        with self.assertRaises(ValueError):
+            check(log, 1)
+        for before, after in [("releases=2", "releases=1"), ("commits=22", "commits=2"),
+                              ("turns=101", "turns=0"), ("bytes=59834368", "bytes=0"),
+                              ("reused=21", "reused=222"), ("replaced=0", "replaced=bad")]:
+            with self.assertRaises(ValueError):
+                check(log.replace(before, after), 1, probe["CLICK"])
+
+    def test_click_target_excludes_cursor_trail_and_wrong_coordinates(self):
+        def spot(color):
+            image = bytearray(3 * 64 * 64)
+            for x in range(22, 43):
+                for i in [3 * (64 * x + 32), 3 * (64 * 32 + x)]:
+                    image[i:i+3] = bytes(color)
+            return 64, 64, image
+
+        dot = probe["dot"]
+        self.assertIsNone(dot(spot([255, 255, 255]), (32, 32)))
+        self.assertIsNone(dot(spot([22, 230, 230]), (38, 32)))
+        result = dot(spot([22, 230, 230]), (32, 32))
+        self.assertEqual(result["center"], [32, 32])
+        self.assertEqual(result["pixels"], 41)

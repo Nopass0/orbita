@@ -209,6 +209,13 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 
 ![Вторая вкладка после собственного клика](docs/media/orbita-dec26-v8-second-clicked.webp)
 
+[Оконные приложения Linux](docs/linux-commands.md#окна-wayland)
+запускаются через `bg --window`. Проверены анимация `weston-simple-shm`,
+ресурсы и шрифты [Weston Clickdot](docs/screenshots.md#dec27-clickdot),
+щелчки мыши и обработка Esc в самом приложении.
+
+<img src="docs/media/orbita-dec27-clickdot.webp" width="640" alt="Weston Clickdot в окне Orbita">
+
 [Прямой запуск консольных программ Linux и Windows x86-64](docs/compat.md#прямой-запуск-из-терминала)
 проверен в одной сессии с диском только из пакетов `hello` и `sysinfo`.
 Процессор выполняет код в ring 3, системные вызовы обслуживает ядро Orbita.
