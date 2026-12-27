@@ -1,4 +1,7 @@
 use super::{FatDirEntry, FatError, FatKind, FatVolume, SECTOR};
+use alloc::vec::Vec;
+
+const FAT_BATCH_SECTORS: u32 = 16;
 
 impl FatVolume<'_> {
     /// Locate a nonempty, contiguous FAT16 or FAT32 file using only directory
@@ -38,17 +41,63 @@ impl FatVolume<'_> {
         let last_sector = lba + (expected_bytes - 1) / SECTOR as u64;
         u32::try_from(last_sector).map_err(|_| FatError::BadClusterChain)?;
 
-        // next_cluster keeps the most recent FAT sector, so the linear walk
-        // reads at most one sector per 256 FAT16 entries or 128 FAT32 entries.
-        for cluster in first..last {
-            if self.next_cluster(cluster)? != Some(cluster + 1) {
-                return Err(FatError::BadClusterChain);
+        self.check_extent_chain(first, last)?;
+        Ok((lba, expected_bytes))
+    }
+
+    fn check_extent_chain(&mut self, first: u32, last: u32) -> Result<(), FatError> {
+        let per_sector = match self.kind {
+            FatKind::Fat16 => 256,
+            FatKind::Fat32 => 128,
+            FatKind::Fat12 => return Err(FatError::UnsupportedGeometry),
+        };
+        // Mount proved the active FAT covers every data cluster. Both
+        // endpoints are valid, so even the last batch stays in that copy.
+        let final_sector = last / per_sector;
+        let end = self.fat_start_lba.checked_add(u64::from(final_sector))
+            .filter(|&lba| lba < self.root_dir_lba)
+            .ok_or(FatError::BadClusterChain)?;
+        u32::try_from(end).map_err(|_| FatError::BadClusterChain)?;
+
+        // Reuse a sector already fetched by directory traversal. Small
+        // ranges and allocation failures keep the ordinary cached walk.
+        let mut cluster = first;
+        let mut batch = Vec::new();
+        let sectors = (final_sector - first / per_sector + 1).min(FAT_BATCH_SECTORS);
+        let bytes = sectors as usize * SECTOR;
+        if sectors > 1 && batch.try_reserve_exact(bytes).is_ok() {
+            batch.resize(bytes, 0);
+        }
+        while cluster <= last {
+            let sector = cluster / per_sector;
+            let lba = self.fat_start_lba + u64::from(sector);
+            let count = if self.cache_lba == lba || batch.is_empty() {
+                1
+            } else {
+                (final_sector - sector + 1).min(FAT_BATCH_SECTORS)
+            };
+            if count > 1 && !self.device.read_sectors(lba as u32, &mut batch[..count as usize * SECTOR]) {
+                return Err(FatError::Io);
+            }
+            // Only publish complete reads to the one-sector cache. Decode
+            // links through next_cluster so FAT32 masking and EOC checks
+            // stay identical for directory and file chains.
+            for index in 0..count {
+                if count > 1 {
+                    let start = index as usize * SECTOR;
+                    self.cache.copy_from_slice(&batch[start..start + SECTOR]);
+                    self.cache_lba = lba + u64::from(index);
+                }
+                let until = ((sector + index + 1) * per_sector).min(last + 1);
+                for current in cluster..until {
+                    if self.next_cluster(current)? != (current < last).then_some(current + 1) {
+                        return Err(FatError::BadClusterChain);
+                    }
+                }
+                cluster = until;
             }
         }
-        if self.next_cluster(last)?.is_some() {
-            return Err(FatError::BadClusterChain);
-        }
-        Ok((lba, expected_bytes))
+        Ok(())
     }
 
     fn extent_file(&mut self, path: &str) -> Result<FatDirEntry, FatError> {

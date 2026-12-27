@@ -1,7 +1,8 @@
 //! An extent may only touch metadata. The test device has no payload
 //! sectors, so even a speculative read of a single application byte fails.
-use super::{FatError, FatVolume, SECTOR};
+use super::{FAT_BATCH_SECTORS, FatError, FatVolume, SECTOR};
 use crate::diskfs::SectorDevice;
+use alloc::vec::Vec;
 
 const LEN: u32 = 2 * SECTOR as u32 + 17;
 const NAME: &str = "/pkg/boot.orb";
@@ -167,6 +168,114 @@ fn reject_io_failure_and_extent_outside_partition() {
             let mut disk = Medium::new(wide);
             disk.start = start;
             assert_eq!(disk.lookup(NAME, LEN.into()), Err(FatError::BadClusterChain));
+        }
+    }
+}
+
+// Keep the directory fixture, but supply a long chain crossing a full
+// batch and a short tail. No data sector can be read by either method.
+struct Runs {
+    disk: Medium,
+    last: u32,
+    reads: Vec<(u32, u32)>,
+    fail_at: Option<u32>,
+    broken_link: Option<(u32, u32)>,
+}
+
+impl Runs {
+    fn new(wide: bool) -> Self {
+        let mut disk = Medium::new(wide);
+        let per_sector = (SECTOR / disk.width()) as u32;
+        disk.start = 2 * per_sector - 3;
+        let last = (FAT_BATCH_SECTORS + 4) * per_sector + 1;
+        disk.length = (last - disk.start) * SECTOR as u32 + 17;
+        Self { disk, last, reads: Vec::new(), fail_at: None, broken_link: None }
+    }
+
+    fn lookup(&mut self) -> Result<(u64, u64), FatError> {
+        let len = u64::from(self.disk.length);
+        FatVolume::mount(self)?.contiguous_extent(NAME, len)
+    }
+}
+
+impl SectorDevice for Runs {
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        assert!(lba <= 1 || lba == self.disk.root() || lba == self.disk.data() + 1);
+        self.disk.read_sector(lba, out)
+    }
+
+    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        let width = self.disk.width();
+        let per_sector = (SECTOR / width) as u32;
+        let count = (out.len() / SECTOR) as u32;
+        assert!(out.len().is_multiple_of(SECTOR));
+        assert!((1..=FAT_BATCH_SECTORS).contains(&count));
+        assert!(lba >= 2 && lba + count - 1 <= 1 + self.last / per_sector);
+        self.reads.push((lba, count));
+        for (index, sector) in out.chunks_exact_mut(SECTOR).enumerate() {
+            let at = lba + index as u32;
+            if self.fail_at == Some(at) {
+                return false;
+            }
+            for (slot, word) in sector.chunks_exact_mut(width).enumerate() {
+                let cluster = (at - 1) * per_sector + slot as u32;
+                let mut next = if cluster < self.disk.start || cluster > self.last {
+                    0
+                } else if cluster == self.last {
+                    0x0fff_fff8
+                } else {
+                    cluster + 1
+                };
+                if let Some((bad, value)) = self.broken_link && bad == cluster {
+                    next = value;
+                }
+                // The high nibble of FAT32 entries is reserved.
+                word.copy_from_slice(&(next | 0xa000_0000).to_le_bytes()[..width]);
+            }
+        }
+        true
+    }
+
+    fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
+        panic!("extent lookup modified the volume")
+    }
+}
+
+#[test]
+fn batched_chain_only_reads_covering_sectors_and_checks_partial_edges() {
+    for wide in [false, true] {
+        let mut media = Runs::new(wide);
+        let first = media.disk.data() + media.disk.start - 2;
+        let len = u64::from(media.disk.length);
+        assert_eq!(media.lookup(), Ok((first.into(), len)));
+        assert_eq!(media.reads, [(2, FAT_BATCH_SECTORS), (2 + FAT_BATCH_SECTORS, 4)]);
+    }
+}
+
+#[test]
+fn failed_batch_never_publishes_a_partial_chain_or_retries_the_transfer() {
+    for wide in [false, true] {
+        let mut media = Runs::new(wide);
+        media.fail_at = Some(FAT_BATCH_SECTORS + 3);
+        assert_eq!(media.lookup(), Err(FatError::Io));
+        assert_eq!(media.reads, [(2, FAT_BATCH_SECTORS), (2 + FAT_BATCH_SECTORS, 4)]);
+    }
+}
+
+#[test]
+fn batched_chain_rejects_bad_links_on_both_sides_of_the_seam_and_at_eof() {
+    for wide in [false, true] {
+        let mut media = Runs::new(wide);
+        let seam = (1 + FAT_BATCH_SECTORS) * (SECTOR / media.disk.width()) as u32;
+        for link in [
+            (media.disk.start, 0),
+            (seam - 1, u32::MAX),
+            (seam, media.disk.start),
+            (seam + 1, seam + 3),
+            (media.last, media.last + 1),
+        ] {
+            media.broken_link = Some(link);
+            assert_eq!(media.lookup(), Err(FatError::BadClusterChain));
         }
     }
 }
