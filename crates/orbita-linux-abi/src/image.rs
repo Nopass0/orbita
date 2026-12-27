@@ -302,10 +302,6 @@ impl Image {
             vm.write(base + down(p.address) + skip, bytes)
                 .map_err(|_| "segment copy failed")?;
         }
-        if file.starts_with(&desktop::MAGIC) && imported.first().copied().unwrap_or(0) == 0 {
-            vm.write(base + 32, &desktop::startup_table(self))
-                .map_err(|_| "desktop startup table unavailable")?;
-        }
         for p in &self.segments {
             let prot = p.protection();
             let start = down(p.address);

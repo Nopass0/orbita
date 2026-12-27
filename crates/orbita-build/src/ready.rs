@@ -26,6 +26,7 @@ fn receive(reader: impl Read, expected: u64) -> io::Result<Vec<u8>> {
 }
 
 pub(super) fn prepare(root: &Path, path: &Path, direct: bool) -> io::Result<Vec<u8>> {
+    let editor = direct.then(|| desktop::read_editor(root)).transpose()?;
     let source = File::open(path)?;
     let meta = source.metadata()?;
     if !meta.is_file() || !(10..=super::PROFILE_LIMIT).contains(&meta.len()) {
@@ -53,8 +54,8 @@ pub(super) fn prepare(root: &Path, path: &Path, direct: bool) -> io::Result<Vec<
         return Err(Error::other("prepared profile rejected"));
     }
     let mut bytes = bytes?;
-    if direct {
-        desktop::convert(&mut bytes, &pin)?;
+    if let Some(editor) = editor {
+        desktop::convert(&mut bytes, &pin, &editor)?;
     }
     Ok(bytes)
 }

@@ -96,6 +96,7 @@ class Prepared(unittest.TestCase):
         for bad in (log.replace("clients=2", "clients=0"), log.replace("calls=1579", "calls=0"),
                     log.replace("sdk=0", "sdk=1"), log.replace("exit=0", "exit=139"),
                     log + "[app] elf:", log + "desktop: load elf pid=7",
+                    log.replace("libraries=384", "libraries=383"), log.replace("source_files=0", "source_files=1"),
                     log.replace("enosys=0", "enosys=1", 1), log.replace("releases=4", "releases=3"),
                     log.replace("timers=50 enosys=0", "timers=50 enosys=1"),
                     log.replace("calls=8945", "calls=50"), log.replace("frames=22", "frames=1"),

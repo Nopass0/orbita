@@ -357,6 +357,7 @@ def desktop_command(profile, stats=False, direct=False):
 
 NATIVE_CHECKS = [
     "linux: Telegram desktop table pinned", "desktop: load telegram pid=",
+    "linux: ORBIMG programs=4 libraries=384 source_files=0",
     "linux: verified profile=telegram ", "linux: Telegram mapped private root sdk=0 network=offline ",
     "desktop: native window opened telegram pid=", "linux: Wayland view presented ",
     "linux: Wayland view updated after pointer input",

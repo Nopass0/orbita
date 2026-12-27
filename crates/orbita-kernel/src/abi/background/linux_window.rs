@@ -240,6 +240,13 @@ impl Session {
             }
             *DELIVERY.lock() = Some(self.source.clone());
             let fs = self.source.mount()?;
+            let (programs, libraries) = Telegram::inventory(&fs)?;
+            if (programs, libraries) != (4, 384) {
+                return Err("incomplete desktop image set".into());
+            }
+            log_line_fmt(format_args!(
+                "linux: ORBIMG programs={programs} libraries={libraries} source_files=0"
+            ));
             let icon = self
                 .source
                 .icon(&fs)

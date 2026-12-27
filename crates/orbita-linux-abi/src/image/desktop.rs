@@ -32,19 +32,6 @@ fn loader(bytes: &[u8]) -> Result<Option<String>, &'static str> {
     Ok(Some(path.into()))
 }
 
-// At runtime glibc discovers its own program table from the mapping
-// base (the main program receives AT_PHDR instead). Replace only the
-// on-disk directory pointer and reserved bytes with its offset and sizes.
-// No source header, section table or ELF identity is mapped.
-pub(super) fn startup_table(image: &Image) -> [u8; 32] {
-    let mut bytes = [0; 32];
-    bytes[..8].copy_from_slice(&image.phdr.to_le_bytes());
-    bytes[20..22].copy_from_slice(&(HEADER as u16).to_le_bytes());
-    bytes[22..24].copy_from_slice(&56u16.to_le_bytes());
-    bytes[24..26].copy_from_slice(&image.phnum.to_le_bytes());
-    bytes
-}
-
 pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
     let h = file.get(..HEADER).ok_or(BAD)?;
     if h[..8] != MAGIC || h[40..].iter().any(|b| *b != 0) || word(h, 36) != file.len() as u64 {
@@ -224,11 +211,8 @@ mod tests {
         assert_eq!(memory.word(loaded.base + 8184), Ok(0));
         assert!(memory.write(loaded.entry, &[1]).is_err());
         assert_eq!(memory.read(loaded.base, 8).unwrap(), MAGIC);
-        assert_eq!(memory.word(loaded.base + 32), Ok(loaded.phdr - loaded.base));
-        assert_eq!(
-            memory.read(loaded.base + 52, 6).unwrap(),
-            [64, 0, 56, 0, 1, 0]
-        );
+        // A ported link editor reads the native header unchanged.
+        assert_eq!(memory.read(loaded.base, 64).unwrap(), bytes[..64]);
         // The serialized plan remains unchanged for subsequent launches.
         assert_eq!(word(&bytes, 32), 512);
     }

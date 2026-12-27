@@ -107,6 +107,22 @@ impl Telegram {
         Ok(fs)
     }
 
+    /// Count disk formats before the first instruction. This only inspects
+    /// the authenticated file prefix. It does not duplicate the link editor.
+    pub fn inventory(fs: &Store) -> Result<(usize, usize), &'static str> {
+        let (mut programs, mut libraries) = (0, 0);
+        for file in fs.files.values() {
+            if file.starts_with(b"ORBIMG\x03\x01") {
+                programs += 1;
+            } else if file.starts_with(b"ORBIMG\x04\x01") {
+                libraries += 1;
+            } else if file.starts_with(b"ORBIMG") || file.starts_with(b"\x7fELF") {
+                return Err("unsupported image in desktop profile");
+            }
+        }
+        Ok((programs, libraries))
+    }
+
     /// Extract only the fixed Qt icon in the authenticated binary. Refuse
     /// to label an overridden file, even inside a previously checked tree.
     pub fn icon<'a>(&self, fs: &'a Store) -> Option<&'a [u8]> {
@@ -144,6 +160,19 @@ mod tests {
         let pin = format!("{} {:x}", data.len(), Sha256::digest(&bytes));
         bytes.extend_from_slice(&data);
         (bytes, pin)
+    }
+
+    #[test]
+    fn inventory_rejects_a_mixed_profile_regardless_of_extensions() {
+        let mut fs = Store::new();
+        fs.insert("/app", b"ORBIMG\x03\x01".to_vec());
+        fs.insert("/lib/data", b"ORBIMG\x04\x01".to_vec());
+        fs.insert("/file.so", b"a text document".to_vec());
+        assert_eq!(Telegram::inventory(&fs), Ok((1, 1)));
+        for input in [b"ORBIMG\x04".as_slice(), b"\x7fELFrest", b"ORBIMG\x01\x01"] {
+            fs.insert("/extra", input.to_vec());
+            assert!(Telegram::inventory(&fs).is_err());
+        }
     }
 
     #[test]
@@ -204,6 +233,16 @@ mod tests {
         let now = std::time::Instant::now();
         let mut fs = image.mount().unwrap();
         let indexed = now.elapsed();
+        let (programs, libraries) = Telegram::inventory(&fs).unwrap();
+        assert_eq!((programs, libraries), (4, 384));
+        std::println!("desktop programs={programs} libraries={libraries} source_files=0");
+        for file in fs
+            .files
+            .values()
+            .filter(|file| file.starts_with(b"ORBIMG\x04\x01"))
+        {
+            crate::image::validate_library(file).unwrap();
+        }
         let exe = fs.file(COMMAND).unwrap();
         for name in [
             COMMAND,
