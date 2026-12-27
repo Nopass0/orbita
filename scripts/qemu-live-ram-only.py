@@ -25,7 +25,7 @@ def digest(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def exercise(q, log, out, first_boot, tesseract):
+def exercise(q, log, out, first_boot, tesseract, extra_commands=0):
     """Use real QMP keyboard events, serial markers and terminal captures."""
     wait_for(log, 100, helper["started"], "UEFI entry")
     stats_before = helper["internal_stats"](q)
@@ -37,7 +37,9 @@ def exercise(q, log, out, first_boot, tesseract):
     boot = wait("gui timings backend=gop")
     assert "Orbita OS: live USB (internal storage disabled; USB profile disabled; RAM-only session)" in boot
     assert "usb: RAM-only build, portable profile disabled" in boot
-    assert "pkg delivery staged 13 bundle(s) from embedded live image" in boot, boot[-2000:]
+    assert f"pkg delivery staged {15 + extra_commands} bundle(s) from embedded live image" in boot, boot[-2000:]
+    assert "desktop: v8 runtime pinned (direct ORBIMG)" in boot
+    assert "desktop: v8 terminal protocol enabled" in boot
 
     def keys(*codes):
         q.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes],
@@ -126,9 +128,13 @@ def main():
     parser.add_argument("variables", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--extra-commands", type=int, default=0,
+                        help="additional ORBIMG tools beyond the stock 14 packages and V8")
     parser.add_argument("--qemu-data", type=Path)
     parser.add_argument("--tesseract", default="tesseract")
     args = parser.parse_args()
+    if args.extra_commands < 0:
+        parser.error("--extra-commands cannot be negative")
     image, code, variables = (p.resolve(strict=True) for p in (args.image, args.code, args.variables))
     out = args.output.resolve()
     if not all(p.is_file() and "," not in str(p) for p in (image, code, variables)) or "," in str(out):
@@ -182,7 +188,7 @@ def main():
             proc = subprocess.Popen(qemu, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=errors)
             try:
                 q = Qmp(proc.stdout, proc.stdin)
-                exercise(q, log, current, step == 1, args.tesseract)
+                exercise(q, log, current, step == 1, args.tesseract, args.extra_commands)
                 q.call("quit")
                 proc.wait(timeout=15)
                 print(f"BOOT {step}: zero USB writes; no internal I/O after UEFI", flush=True)

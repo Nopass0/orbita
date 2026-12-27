@@ -24,6 +24,9 @@ pub(super) fn bounded(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
 /// The dedicated native worker has no loader, library archive or SDK host.
 /// This is a structural check only. The caller must trust the build input.
 pub(super) fn native(path: &Path) -> io::Result<Vec<u8>> {
+    if path.is_symlink() || !path.is_file() {
+        return Err(io::Error::other("expected an ordinary V8 worker file"));
+    }
     let bytes = bounded(path, 128 << 20)?;
     validate_native(&bytes)?;
     Ok(bytes)

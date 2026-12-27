@@ -45,6 +45,9 @@ jobs:
           cargo check --locked -p orbita-ui --no-default-features --features system,web-timing
           cargo test --locked -p orbita-ui --no-default-features --features system v8
           python3 scripts/test_web_v8.py
+          python3 -B -m unittest discover -s scripts -p 'test_native_v8.py'
+          python3 -B -m unittest discover -s scripts -p 'test_v8_console.py'
+          python3 -B -m unittest discover -s scripts -p 'test_wayland_window.py'
       - name: Check direct desktop services, console commands and host tools
         run: |
           cargo test --locked -p orbita-shell
@@ -123,7 +126,9 @@ jobs:
       - name: Build kernel (release, warnings denied)
         env:
           RUSTFLAGS: -D warnings
-        run: cargo kernel
+        run: |
+          cargo kernel --locked
+          python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
       - uses: actions/upload-artifact@v4
         with:
           name: orbita-kernel-efi
@@ -223,10 +228,14 @@ jobs:
           cargo run --release --locked -p orbita-build -- pack-port tests/ports/cpp/hello.orbport
           python3 scripts/check-c-port-smoke.py target/orbita-pkg/cpp-hello.orbpkg --cpp
       - name: Pack and verify native Orbita application images
+        env:
+          ORBITA_V8_CC: x86_64-linux-gnu-gcc-14
         run: |
           cargo run --release --locked -p orbita-build -- pack-all
           grep -Fxq 'paint.orbpkg' target/orbita-pkg.list
           grep -Fxq 'office.orbpkg' target/orbita-pkg.list
+          grep -Fxq 'v8-engine.orbimg' target/orbita-pkg.list
+          target/release/orbita-build verify target/orbita-pkg/v8-engine.orbimg
           if grep -Fxq 'elf.orbpkg' target/orbita-pkg.list; then exit 1; fi
           target/release/orbita-build verify target/orbita-pkg/*.orbpkg
       - uses: actions/upload-artifact@v4
@@ -474,7 +483,9 @@ jobs:
           check "drivers registered=3 bound=3"
           check "e1000 up"
           check "esp fat mounted"
-          check "pkg delivery staged 13"
+          check "pkg delivery staged 15 bundle(s) from esp"
+          check "desktop: v8 runtime pinned (direct ORBIMG)"
+          check "desktop: v8 terminal protocol enabled"
           check "hello from a native rust app"
           check "read back: written by native app hello"
           check "== orbita sysinfo =="
@@ -609,6 +620,7 @@ jobs:
           python3 -B -m unittest discover -s scripts -p 'test_make_live_usb.py'
           python3 -B -m unittest discover -s scripts -p 'test_live_telegram.py'
           ORBITA_LIVE_PACKAGES="$PWD/live-input/orbita-pkg.img" cargo kernel --locked --features live-usb
+          python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
           python3 -B -c "import runpy, pathlib; runpy.run_path('scripts/build-live.py')['publish'](pathlib.Path('target/x86_64-orbita-uefi/release/orbita-kernel.efi'), pathlib.Path('live-output'))"
           (cd live-output && sha256sum -c SHA256SUMS)
       - name: Install QEMU + OVMF

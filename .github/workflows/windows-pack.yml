@@ -36,9 +36,32 @@ permissions:
   contents: read
 
 jobs:
+  worker:
+    name: Prepare pinned V8 for the Windows packaging test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-03
+      - name: Build native worker without executing it
+        env:
+          ORBITA_V8_CC: x86_64-linux-gnu-gcc-14
+        run: |
+          python3 -B scripts/native_v8.py
+          (cd target/orbita-v8 && sha256sum *.orbimg > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-test-v8
+          path: |
+            target/orbita-v8/*.orbimg
+            target/orbita-v8/SHA256SUMS
+          retention-days: 1
   pack:
     name: Windows pack-all (Python 3 and Clang)
     runs-on: windows-2025
+    needs: worker
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
@@ -53,6 +76,18 @@ jobs:
         run: cargo test --locked -p orbita-build --bin orbita-build python_host::tests
       - name: Verify compiler discovery and missing-tool diagnostics
         run: py -3 -m unittest discover -s scripts -p test_build_std_app.py
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-test-v8
+          path: target/worker
+      - name: Pin the exact Linux build for packaging
+        run: |
+          $files = @(Get-ChildItem -LiteralPath 'target/worker' -Filter '*.orbimg' -File)
+          if ($files.Count -ne 1) { throw 'Expected a single native worker' }
+          $digest = (Get-FileHash -LiteralPath $files[0].FullName -Algorithm SHA256).Hash
+          $expected = (Get-Content -LiteralPath 'target/worker/SHA256SUMS' -Raw).Trim()
+          if ($expected -ne "$digest  $($files[0].Name)") { throw 'V8 checksum mismatch' }
+          "ORBITA_V8_NATIVE=$($files[0].FullName)" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
       - name: Build packages without Python or compiler overrides
         run: |
           Remove-Item Env:PYTHON,Env:ORBITA_CC -ErrorAction SilentlyContinue
@@ -62,7 +97,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo run --release --locked -p orbita-build -- pack-all
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($file in @('target/orbita-pkg/calculator.orbpkg', 'target/orbita-pkg.img')) {
+          foreach ($file in @('target/orbita-pkg/calculator.orbpkg', 'target/orbita-pkg/v8-engine.orbimg', 'target/orbita-pkg.img')) {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing package output: $file" }
           }
       - name: Accept a Python executable path with spaces

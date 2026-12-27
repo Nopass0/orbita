@@ -36,11 +36,14 @@ jobs:
           components: rust-src
       - name: Build the native browser and diagnostic guest
         timeout-minutes: 40
+        env:
+          ORBITA_V8_CC: x86_64-linux-gnu-gcc-14
         run: |
           rustup show active-toolchain
           cargo run --release --locked -p orbita-build -- pack-all
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
           cargo kernel --locked --features web-online-trace
+          python3 -B scripts/check_v8_native.py target/x86_64-orbita-uefi/release/orbita-kernel.efi
       - name: Check status classification
         run: |
           cd scripts

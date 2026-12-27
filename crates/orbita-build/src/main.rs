@@ -40,6 +40,7 @@ mod port_manifest;
 mod python_host;
 mod ready;
 mod v8_probe;
+mod v8_stock;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -622,6 +623,16 @@ fn cmd_pack_all(smoke: Option<Smoke<'_>>) {
 fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
     let custom = !commands.is_empty();
     let root = workspace_root();
+    // Fail before repacking the desktop if the required engine is absent.
+    // Small single-purpose smoke disks keep their exact fixture inventories.
+    let stock = if smoke.is_none() {
+        Some(v8_stock::stock(&root).unwrap_or_else(|e| {
+            eprintln!("pack-all: {e}");
+            std::process::exit(1);
+        }))
+    } else {
+        None
+    };
     let apps = root.join("apps");
     // Accept both apps/<name>/Cargo.toml and apps/<category>/<name>/Cargo.toml.
     let mut candidates: Vec<PathBuf> = Vec::new();
@@ -678,7 +689,17 @@ fn pack_all(smoke: Option<Smoke<'_>>, commands: Vec<(String, Vec<u8>)>) {
     }
 
     let image_name = match smoke {
-        None => "orbita-pkg.img",
+        None => {
+            let worker = stock.expect("resolved stock worker");
+            if !custom {
+                let dst = root.join("target/orbita-pkg/v8-engine.orbimg");
+                generated::write_image(&dst, std::iter::once(worker.as_slice()))
+                    .expect("write stock browser engine");
+            }
+            packed_files.push(("v8-engine.orbimg".into(), worker));
+            packed += 1;
+            "orbita-pkg.img"
+        }
         Some(Smoke::Telegram(path)) => {
             packed_files.push(telegram_bundle(&root, path));
             for &app in TELEGRAM_APPS {

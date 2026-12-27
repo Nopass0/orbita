@@ -200,12 +200,14 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 | ![Плеер в браузере](docs/media/orbita-dec24-prism-pc-player-ready.webp) | ![Переход к кадру](docs/media/orbita-dec24-prism-phone-player-seek-logical.webp) |
 
 [Системный браузер с V8 15.8](docs/browser-v8.md) запускает отдельный
-процесс из `v8-engine.orbimg` для каждой подходящей страницы. Live USB
-и Setup [собирают V8 на Linux x86-64](docs/browser-v8.md#автоматическая-сборка-для-live-usb-и-setup)
+процесс из `v8-engine.orbimg` для каждой подходящей страницы. Штатный
+диск, Live USB и Setup [собирают V8 на Linux x86-64](docs/browser-v8.md#автоматическая-сборка-для-live-usb-и-setup)
 или принимают готовый файл через `--v8-native` и `ORBITA_V8_NATIVE`. В тесте
 [двух вкладок Vue 3.5.13](docs/screenshots.md#dec26-v8-native-tabs)
 кнопка в одной вкладке меняет только её счётчик. Для теста нужны
-ядро с `v8-browser` и диск `orbita-v8-browser-pkg.img` со статическим V8.
+ядро с `v8-browser` и диск со статическим V8. Оба входят в стандартную
+сборку x86-64. [Команда js](docs/browser-v8.md#терминал) запускает V8
+в собственном процессе и принимает выражение, файл или конвейер.
 
 ![Вторая вкладка после собственного клика](docs/media/orbita-dec26-v8-second-clicked.webp)
 
@@ -796,7 +798,7 @@ js --node-libs -e 'require("querystring").parse("ok=42").ok'
 пяти проектов внутри гостя остаётся в разработке. Отдельная команда
 `ports source all` скачивает 20 файлов из закреплённых ревизий.
 `ports build node-libs --offline` собирает из них `path`, `querystring`
-и `punycode` для QuickJS. Последняя команда выводит 42.
+и `punycode` для команды `js`. Последняя команда выводит 42.
 
 Без dm можно отдельно собрать ядро и упаковать приложения. Используй
 `cargo kernel`: это алиас проекта с собственным x86-64 UEFI-таргетом,
@@ -806,6 +808,11 @@ js --node-libs -e 'require("querystring").parse("ok=42").ok'
 cargo kernel
 cargo run --release -p orbita-build -- pack-all
 ```
+
+Для первого `pack-all` нужны Python 3.11+, GCC 14 с поддержкой C++20,
+статические библиотеки и Linux x86-64. Для Windows или автономной
+сборки можно заранее указать путь к готовому `v8-engine.orbimg`
+в переменной `ORBITA_V8_NATIVE`. [Версии инструментов и кэш](docs/browser-v8.md).
 
 ### Написать приложение
 

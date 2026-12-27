@@ -73,7 +73,8 @@ def verify_written(text, actual):
     return status[0], reused
 
 
-def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_poll=False):
+def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_poll=False,
+             extra_commands=0):
     def keys(*codes):
         q.call("send-key", keys=[{"type": "qcode", "data": c} for c in codes], **{"hold-time": 60})
         time.sleep(.19)
@@ -98,7 +99,9 @@ def exercise(q, log, out, phase=0, bridge=False, dma32=False, large_mib=0, same_
     guard_start = internal_stats(q)
     boot = wait("gui timings backend=gop")
     assert "live USB (internal storage disabled; verified USB profile only)" in boot
-    assert "pkg delivery staged 13 bundle(s) from embedded live image" in boot
+    assert f"pkg delivery staged {15 + extra_commands} bundle(s) from embedded live image" in boot
+    assert "desktop: v8 runtime pinned (direct ORBIMG)" in boot
+    assert "desktop: v8 terminal protocol enabled" in boot
     if dma32:
         assert "usb: DMA32 pool pages=" in boot
         assert "dma64=false dma32_pool=true" in boot
@@ -232,6 +235,8 @@ def main():
     parser.add_argument("variables", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--extra-commands", type=int, default=0,
+                        help="additional ORBIMG tools beyond the stock 14 packages and V8")
     parser.add_argument("--accel", default="tcg")
     parser.add_argument("--controller", choices=("qemu-xhci", "nec-usb-xhci"), default="qemu-xhci")
     parser.add_argument("--bridge", action="store_true",
@@ -253,6 +258,8 @@ def main():
     mode.add_argument("--replace", action="store_true",
                       help="replace the boot drive at runtime with an identical writable clone")
     args = parser.parse_args()
+    if args.extra_commands < 0:
+        parser.error("--extra-commands cannot be negative")
     out = args.output
     if args.interrupt_write and args.large_profile_mib < 32:
         parser.error("--interrupt-write requires --persistent and --large-profile-mib of at least 32")
@@ -329,7 +336,7 @@ def main():
             try:
                 q = ui["Qmp"](proc.stdout, proc.stdin)
                 exercise(q, current / "serial.log", current, phase, args.bridge,
-                         args.dma32, args.large_profile_mib, args.same_poll)
+                         args.dma32, args.large_profile_mib, args.same_poll, args.extra_commands)
                 q.call("quit")
                 proc.wait(timeout=90)
             finally:
