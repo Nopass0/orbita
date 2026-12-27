@@ -78,6 +78,37 @@ class Prepared(unittest.TestCase):
         with self.assertRaises(ValueError):
             costs("telegram-window", msg)
 
+    def test_relaunch_proves_independent_processes_with_a_single_cold_verification(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        measure = module["relaunch_measurements"]
+        log = "desktop: launcher requested telegram\n" + "\n".join(module["NATIVE_CHECKS"][1:])
+        log = log.replace("pid=", "pid=9").replace("profile=telegram ", "profile=telegram files=1019 mount_ms=123")
+        log += ("\nlinux: Telegram first elapsed_ms=1390 calls=1579 timers=20 enosys=0 "
+                "clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none\n"
+                "linux: Telegram stop elapsed_ms=5200 calls=8945 timers=50 enosys=0 "
+                "clients=2 protocol_errors=0 frames=22 releases=4 notices=0 last=none\n"
+                "desktop job telegram exit=0 slices=320 pid=9\n")
+        totals = "linux: Telegram verification blocks=1354 main=515 offloaded=839 workers=3\n"
+        cold = ("UEFI entry reached\n" + module["NATIVE_CHECKS"][0] + "\n" + totals
+                + "linux: Telegram verified 100%\n" + log.replace("pid=9", "pid=8")
+                .replace("mount_ms=123", "mount_ms=305").replace("elapsed_ms=1390", "elapsed_ms=1620"))
+        pair = measure(cold, log)
+        self.assertEqual((pair["first_pid"], pair["second_pid"]), (8, 9))
+        self.assertEqual((pair["mount_saved_ms"], pair["first_frame_saved_ms"]), (182, 230))
+        self.assertEqual(module["native_measurements"](cold, True, True)["verification"]["offloaded"], 839)
+        for bad in (cold.replace("UEFI entry reached", ""), cold.replace("100%", "75%"),
+                    cold + totals, cold.replace("main=515", "main=516"),
+                    cold.replace("workers=3", "workers=0"), cold.replace("workers=3", "workers=x")):
+            with self.assertRaises(ValueError):
+                measure(bad, log)
+        for bad in ("", cold, log + log, log + module["NATIVE_CHECKS"][0],
+                    log + "linux: Telegram verified 25%", log + "UEFI entry reached", log + totals,
+                    log.replace("pid=9", "pid=8"), log.replace("pid=9", "pid=1", 1),
+                    log.replace("320 pid=9", "320 pid=7"), log.replace("files=1019", "files=1100"),
+                    log.replace("exit=0", "exit=1"), log.replace("network=offline", "network=tcp")):
+            with self.assertRaises(ValueError):
+                measure(cold, bad)
+
     def test_native_measurements_require_the_kernel_window_and_matching_exit(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         collect = module["native_measurements"]

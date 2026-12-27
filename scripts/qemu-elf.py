@@ -377,6 +377,9 @@ def boot(args):
         raise ValueError("--telegram-preview requires telegram-desktop")
     settings = getattr(args, "telegram_settings", False)
     keyboard = getattr(args, "telegram_keyboard", False)
+    repeat = getattr(args, "telegram_relaunch", False)
+    if repeat and not (native and launcher and settings):
+        raise ValueError("--telegram-relaunch requires --telegram-native --telegram-launcher --telegram-settings")
     if keyboard and not (settings and native):
         raise ValueError("--telegram-keyboard requires --telegram-native --telegram-settings")
     if settings and args.suite != "telegram-desktop":
@@ -438,6 +441,18 @@ def boot(args):
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
                                              native=native, launcher=launcher, tcp=tcp, keyboard=keyboard)
+                    if repeat:
+                        # Keep QEMU and all disks alive. Only events after the
+                        # first teardown can count for the second process.
+                        second = out / "relaunch"
+                        second.mkdir()
+                        more = {}
+                        again = desktop["desktop"](
+                            qmp, second, serial, helper, args.timeout, timings=more,
+                            native=True, launcher=True, settings=True, keyboard=keyboard,
+                            offset=len(log))
+                        pair = desktop["relaunch_measurements"](log, again, keyboard=keyboard)
+                        pair["host_timings_ms"] = more
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -486,6 +501,8 @@ def boot(args):
                 raise ValueError(f"no confirmed TCP payload on isolated link: {received}, {sent}")
         if launcher:
             report["telegram_launcher"] = "launcher.ppm"
+        if repeat:
+            report["relaunch"] = pair
     else:
         costs = guest_timings(args.suite, log)
     if costs is not None:
@@ -517,6 +534,8 @@ def main():
                         help="run bg telegram without installing the adapter on the prepared disk")
     parser.add_argument("--telegram-settings", action="store_true",
                         help="also open Settings after the offline welcome and close the Orbita window")
+    parser.add_argument("--telegram-relaunch", action="store_true",
+                        help="close and relaunch via the menu without rebooting, compare guest timings")
     parser.add_argument("--telegram-keyboard", action="store_true",
                         help="dismiss Telegram Settings with Escape, then reopen and use its close button")
     parser.add_argument("--telegram-preview", action="store_true",

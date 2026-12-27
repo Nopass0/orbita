@@ -372,7 +372,7 @@ def native_checks(tcp=False):
     return NATIVE_CHECKS
 
 
-def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False):
+def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
     """Check the origin of the window independently of its pixels."""
     if tcp and (launcher or not closed):
         raise ValueError("TCP test requires a terminal and a clean close")
@@ -380,7 +380,12 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False):
         raise ValueError("keyboard proof requires a clean close")
     if not tcp and "linux: Telegram tcp " in log:
         raise ValueError("unexpected network grant on an offline launch")
-    if any(key not in log for key in native_checks(tcp)) or any(
+    if repeat and (not closed or not launcher or any(s in log for s in (
+            "UEFI entry reached", NATIVE_CHECKS[0], "linux: Telegram verified ",
+            "linux: Telegram verification blocks="))):
+        raise ValueError("a warm launch must reuse the already verified boot volume")
+    checks = native_checks(tcp)[1:] if repeat else native_checks(tcp)
+    if any(key not in log for key in checks) or any(
             key in log for key in ("desktop: load elf pid=", "pkg install finished",
                                   "[app] elf:", "kernel fault", "linux: Telegram stopped:")):
         raise ValueError("unexpected Telegram launch path")
@@ -411,6 +416,15 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False):
         raise ValueError("inconsistent Telegram first frame")
     result = dict(first, files=int(loaded[1]), mount_ms=int(loaded[2]))
     result["first_frame_ms"] = result.pop("elapsed_ms")
+    proofs = re.findall(r"^linux: Telegram verification blocks=(\d+) main=(\d+) "
+                        r"offloaded=(\d+) workers=(\d+)\r?$", log, re.M)
+    if "linux: Telegram verification blocks=" in log:
+        if len(proofs) != 1:
+            raise ValueError("missing or repeated parallel verification totals")
+        blocks, main, other, workers = map(int, proofs[0])
+        if not blocks or not workers or not main or main + other != blocks:
+            raise ValueError("inconsistent parallel verification totals")
+        result["verification"] = dict(blocks=blocks, main=main, offloaded=other, workers=workers)
     if closed:
         stop, final = snapshot("stop")
         jobs = re.findall(r"^desktop job telegram exit=(-?\d+) ", log, re.M)
@@ -455,9 +469,34 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False):
     return result
 
 
+def relaunch_measurements(initial, again, *, keyboard=False):
+    """Prove one boot, a cold mount and two independent, clean process lifetimes."""
+    if (initial.count("UEFI entry reached") != 1 or initial.count(NATIVE_CHECKS[0]) != 1
+            or initial.count("linux: Telegram verified 100%") != 1):
+        raise ValueError("missing first boot or cold verification")
+    first = native_measurements(initial, True, launcher=True, keyboard=keyboard)
+    second = native_measurements(again, True, launcher=True, keyboard=keyboard, repeat=True)
+
+    def process(part):
+        runs = re.findall(r"^desktop: load telegram pid=(\d+)\b", part, re.M)
+        opened = re.findall(r"^desktop: native window opened telegram pid=(\d+)\b", part, re.M)
+        exited = re.findall(r"^desktop job telegram exit=0 .*?\bpid=(\d+)\b", part, re.M)
+        if (len(runs) != 1 or runs != opened or runs != exited or not int(runs[0])
+                or part.count("linux: verified profile=telegram ") != 1):
+            raise ValueError("inconsistent Telegram process identity or mounts")
+        return int(runs[0])
+
+    cold, warm = process(initial), process(again)
+    if cold == warm or second["files"] != first["files"]:
+        raise ValueError("expected a new process with the same profile")
+    return dict(first_pid=cold, second_pid=warm, guest_timings=second,
+                mount_saved_ms=first["mount_ms"] - second["mount_ms"],
+                first_frame_saved_ms=first["first_frame_ms"] - second["first_frame_ms"])
+
+
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
-            native=False, launcher=False, tcp=False, keyboard=False):
+            native=False, launcher=False, tcp=False, keyboard=False, offset=0):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -465,12 +504,15 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         raise ValueError("settings proof is only available for offline Telegram")
     if tcp and (launcher or not native):
         raise ValueError("TCP test requires the native terminal command")
+    if offset and not (native and launcher and settings and offset > 0):
+        raise ValueError("relaunch needs the native launcher and teardown checks")
     launch_command = desktop_command(profile, stats, direct, tcp)
     gui = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))
     until = time.monotonic() + timeout
 
     def wait(marker, max_s):
         def reached(log):
+            log = log[offset:]
             if (profile == "gdbus" and "[app] elf: gdbus exit=" in log
                     and "[app] elf: gdbus exit=0 notifications=1" not in log):
                 raise ValueError("GDBus did not obtain an accepted notification")
@@ -478,7 +520,7 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 raise ValueError(f"{program} exited before completing desktop proof")
             return marker in log
 
-        return helper["wait_for"](serial, min(until - time.monotonic(), max_s), reached, marker)
+        return helper["wait_for"](serial, min(until - time.monotonic(), max_s), reached, marker)[offset:]
 
     def key(*names, hold=145):
         qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in names],
@@ -508,7 +550,12 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             raise ValueError("expected a single 1920x1080 guest output")
         return frame
 
-    wait("gui first frame", 180)
+    if not offset:
+        wait("gui first frame", 180)
+    else:
+        # The last click ended on the old window's close glyph. Clear
+        # its hover before the second window is placed in the same slot.
+        move(qmp, 1440, 833)
     gui["wait_for_gui_cycles"](serial, 2)
     if launcher:
         if not native:
@@ -612,7 +659,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             complete = 0
     else:
         raise ValueError("welcome animation did not finish after the first click")
-    if (log.count("UEFI entry reached") != 1 or log.count(f"desktop: load {program} pid=") != 1
+    if (log.count("UEFI entry reached") != int(not offset)
+            or log.count(f"desktop: load {program} pid=") != 1
             or not re.search(re.escape(prefix) + r" Wayland view presented \d{1,4}x\d{1,4}", log)):
         raise ValueError("inconsistent standalone desktop proof")
     print(f"Welcome button at {x},{y}, changed fraction {change:.3f}", flush=True)
@@ -692,6 +740,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             raise ValueError("Orbita window did not close")
         note("close_to_desktop", press)
         if native:
-            log = helper["wait_for"](serial, 120, lambda txt: "desktop job telegram exit=" in txt,
-                                     "Telegram process teardown")
+            def stopped(txt):
+                return re.search(r"^desktop job telegram exit=.*\n", txt[offset:], re.M)
+
+            log = helper["wait_for"](serial, 120, stopped, "Telegram process teardown")[offset:]
     return log
