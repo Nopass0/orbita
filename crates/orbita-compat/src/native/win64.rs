@@ -3,6 +3,7 @@
 #[cfg(test)]
 use super::Stack;
 use super::{Error, Result};
+use crate::wizard::Call as Dialog;
 use crate::{
     memory::windows_line,
     platform::{Api, ProcessCall},
@@ -71,9 +72,28 @@ table! {
     ExitCode => Process(ProcessCall::ExitCode),
     Wait => Process(ProcessCall::Wait),
     Message => MessageBoxW,
+    Library => Window(Dialog::LoadLibraryW),
+    ChildDialog => Window(Dialog::CreateDialogParamW),
+    Destroy => Window(Dialog::DestroyWindow),
+    Modal => Window(Dialog::DialogBoxParamW),
+    EndDialog => Window(Dialog::EndDialog),
+    Item => Window(Dialog::GetDlgItem),
+    Rectangle => Window(Dialog::GetWindowRect),
+    Quit => Window(Dialog::PostQuitMessage),
+    Client => Window(Dialog::ScreenToClient),
+    Send => Window(Dialog::SendMessageW),
+    Position => Window(Dialog::SetWindowPos),
+    SetText => Window(Dialog::SetWindowTextW),
+    Show => Window(Dialog::ShowWindow),
+    Brush => Window(Dialog::CreateBrushIndirect),
+    Controls => Window(Dialog::InitCommonControls),
 }
 
 impl WinCall {
+    pub(super) fn interactive(self) -> bool {
+        matches!(self.api(), Api::MessageBoxW | Api::Window(_))
+    }
+
     pub(super) fn extended(self) -> bool {
         self as u8 > Self::Exit as u8
     }

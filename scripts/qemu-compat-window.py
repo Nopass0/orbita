@@ -110,6 +110,35 @@ def check_dialog(log, completed, pending=False, *, x86=False):
                 and returned[3].endswith(" unknown=0"), "unexpected continuation result")
 
 
+def check_wizard(log, controls, *, done):
+    """Match every resume to its parked frame and offered WM_COMMAND."""
+    require("compat offloaded" not in log and "native: PE32 ring3" not in log,
+            "unexpected execution path for the Win64 preview")
+    events = re.findall(r"^native: Windows (dialog parked|dialog resumed|ring3) "
+                        r"pid=(\d+) calls=(\d+)([^\r\n]*)", log, re.M)
+    commands = re.findall(r"^native: USER32 command pid=(\d+) turn=(\d+) control=(\d+)\r?$",
+                          log, re.M)
+    require(len(events) == 2*len(controls) + 1 and len(commands) == len(controls),
+            f"unexpected callback count {events!r} {commands!r}")
+    pid = events[0][1]
+    require(int(pid) > 0, "missing wizard owner")
+    last = 0
+    for i, control in enumerate(controls):
+        parked, resumed = events[2*i:2*i+2]
+        require(parked[:2] == ("dialog parked", pid) and int(parked[2]) > last
+                and resumed == ("dialog resumed", pid, parked[2], "")
+                and commands[i] == (pid, str(i+1), str(control)), "unmatched wizard command")
+        last = int(parked[2])
+    kind, owner, calls, detail = events[-1]
+    require(owner == pid and int(calls) > last, "wizard process did not continue")
+    if done:
+        require(kind == "ring3" and detail.startswith(" exit=0 ") and detail.endswith(" unknown=0"),
+                f"wizard did not exit cleanly {events[-1]}")
+    else:
+        require(kind == "dialog parked" and re.fullmatch(r" saved_bytes=\d+", detail),
+                "missing pending wizard page")
+
+
 def finish_launcher(qmp, serial, capture, review):
     # Used by the source-file test and by an independently installed
     # copy opened through the desktop launcher's keyboard search.
@@ -173,27 +202,30 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
             b"requires compat open")), "unexpected dialog imports")
         command("compat open nsis.exe")
         review = capture("wizard-review")
-        require(marker not in serial.read_text(errors="replace"), "premature execution")
+        log = serial.read_text(errors="replace")
+        require(marker not in log and "native: Windows" not in log, "premature execution")
         touch(qmp, 1024, 755)
         previous = review
         positions = {"next": 1096, "back": 932, "cancel": 766}
+        controls = []
         route = ((102, "next"), (104, "next"), (103, "back"), (104, "next"),
                  (103, "next"), (106, "next"), (107, "cancel"))
         for i, (page, action) in enumerate(route):
             frame = capture(f"wizard-{i + 1}-{page}")
-            require(marker in serial.read_text(errors="replace"), "no interpreter worker")
+            check_wizard(serial.read_text(errors="replace"), controls, done=False)
             text = recognize(frame, (680, 404, 1185, 515))
             print("Dialog", page, text, "->", action, flush=True)
             check_page(text, page)
             require(changed(previous, frame, (677, 492, 1178, 661)) > 0.013, "unchanged body")
             y = button_row(frame, (1060, 629, 1145, 766))
+            controls.append({"next": 1, "cancel": 2, "back": 3}[action])
             touch(qmp, positions[action], y)
             previous = frame
         result = capture("wizard-result")
         status = recognize(result, (1130, 381, 1230, 443))
         print("NSIS preview result:", status, flush=True)
-        require(re.search(r"\b0\b", status) and re.search(r"\b662\b", status),
-                "unexpected preview result or execution count")
+        check_wizard(serial.read_text(errors="replace"), controls, done=True)
+        require(re.search(r"\b0\b", status), "unexpected preview exit status")
         verify_guest(serial)
         print("NSIS_WIN32_DIALOG_PASS", flush=True)
         return
@@ -204,7 +236,8 @@ def exercise(qmp, out, root, verifier, *, launcher=False, wizard=False, x86=Fals
                 "unexpected PE profile")
         command("compat open w64devkit.exe")
         review = capture("launcher-review")
-        require(marker not in serial.read_text(errors="replace"), "premature execution")
+        log = serial.read_text(errors="replace")
+        require(marker not in log and "native: Windows" not in log, "premature execution")
         finish_launcher(qmp, serial, capture, review)
         print("W64DEVKIT_LAUNCHER_DIALOG_PASS", flush=True)
         return

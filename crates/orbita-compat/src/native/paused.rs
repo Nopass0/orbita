@@ -23,7 +23,7 @@ impl SavedPages {
     /// Capture only the current thread's checked private memory.
     pub fn capture(program: &Program<'_>, heap: &WinHeap, host: &impl Host) -> Result<Self> {
         if program.platform() != Platform::Windows
-            || !program.imports().contains(&WinCall::Message)
+            || !program.imports().iter().any(|call| matches!(call, WinCall::Message | WinCall::Modal))
             || !heap.valid()
         {
             return Err(Error::Service);

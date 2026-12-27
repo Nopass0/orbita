@@ -60,7 +60,7 @@ impl Services {
     pub(super) fn windows(
         stack: &Stack, task: Option<&Task>, imports: &[WinCall], input: Option<Arc<Vec<u8>>>,
     ) -> Result<Self> {
-        if imports.contains(&WinCall::Message) != task.is_some_and(|t| t.window.is_some()) {
+        if imports.iter().any(|call| call.interactive()) != task.is_some_and(|t| t.window.is_some()) {
             return Err(Error::WindowRequired);
         }
         let mut services = Self::default();

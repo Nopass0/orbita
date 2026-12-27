@@ -1,5 +1,5 @@
 //! A single modal root and at most one embedded, non-interactive page.
-//! Handles and coordinates exist only in this interpreter invocation.
+//! Handles and coordinates exist only in this process.
 use super::{
     CHILD, Call, Control, Form, Kind, MAX_TURNS, Page, ROOT, Vec, WM_COMMAND, WM_INITDIALOG,
 };
@@ -357,6 +357,46 @@ mod tests {
             child: true,
         };
         State::new(0x140000000, alloc::vec![root, page])
+    }
+
+    #[test]
+    fn native_modal_continuation_accepts_only_the_next_visible_turn() {
+        use crate::{DialogAnswer::Command, Task};
+        let task = Task::new(
+            "window.exe",
+            include_bytes!("../../tests/examples/window.exe").to_vec(),
+            &[],
+        )
+        .unwrap()
+        .with_window()
+        .unwrap();
+        let prompt = |turn| Message {
+            title: "Test".into(),
+            text: "".into(),
+            icon: DialogIcon::Question,
+            can_cancel: false,
+            form: Some(Form {
+                turn,
+                actions: alloc::vec![control(1)],
+                page: None,
+            }),
+        };
+        let pause = |turn| task.park_dialog(prompt(turn), alloc::boxed::Box::new(turn));
+        assert!(task.begin_dialog::<u16>().unwrap().is_none());
+        assert!(pause(2).is_err());
+        for turn in 1..=3 {
+            pause(turn).unwrap();
+            assert!(pause(turn).is_err());
+            assert!(task.answer(Command { turn: turn - 1, id: 1 }).is_err());
+            assert!(task.answer(Command { turn, id: 2 }).is_err());
+            let answer = Command { turn, id: 1 };
+            task.answer(answer).unwrap();
+            assert!(task.answer(answer).is_err());
+            let (choice, saved) = task.begin_dialog::<u16>().unwrap().unwrap();
+            assert_eq!((choice, *saved), (answer, turn));
+            assert!(pause(turn).is_err());
+            assert!(pause(turn + 2).is_err());
+        }
     }
 
     #[test]

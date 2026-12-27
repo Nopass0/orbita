@@ -46,3 +46,15 @@ class NativeDialogTests(unittest.TestCase):
                 check(bad, [2], x86=True)
         with self.assertRaises(RuntimeError):
             check(log, [2])
+
+    def test_modal_preview_reuses_the_original_owner_and_turn_numbers(self):
+        wizard = runpy.run_path(str(Path(__file__).with_name("qemu-compat-window.py")))["check_wizard"]
+        log = self.park + "native: USER32 command pid=9 turn=1 control=2\r\n" + self.resume
+        done = log + self.exit.replace("exit=2", "exit=0")
+        wizard(self.park, [], done=False)
+        wizard(done, [2], done=True)
+        for bad in (done.replace("turn=1", "turn=2"), done.replace("control=2", "control=3"),
+                    done.replace("pid=9", "pid=8", 1), done.replace("calls=5", "calls=2"),
+                    done.replace("exit=0", "exit=2"), done + self.resume):
+            with self.assertRaises(RuntimeError):
+                wizard(bad, [2], done=True)

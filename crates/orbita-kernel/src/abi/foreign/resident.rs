@@ -95,6 +95,7 @@ impl Resident {
             deadline: 0,
             exit: None,
             question: None,
+            callbacks: None,
             role: Role::Document(Default::default()),
         });
         let entry = p.entry();

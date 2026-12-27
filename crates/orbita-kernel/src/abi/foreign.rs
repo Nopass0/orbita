@@ -244,6 +244,7 @@ struct Process {
     deadline: u64,
     exit: Option<i32>,
     question: Option<alloc::boxed::Box<(orbita_compat::Message, ResumeFrame)>>,
+    callbacks: Option<alloc::boxed::Box<native::Callbacks<ResumeFrame>>>,
     #[cfg(feature = "v8-runtime")]
     role: Role,
 }
@@ -356,6 +357,9 @@ pub(super) fn dispatch(number: u64) -> bool {
     process.calls += 1;
     #[cfg(feature = "v8-runtime")]
     if !matches!(process.role, Role::Program) && resident::intercept(process, frame) {
+        return true;
+    }
+    if process.callbacks.is_some() && dialog::dispatch(process, frame) {
         return true;
     }
     let action = match process.platform {
@@ -839,6 +843,13 @@ fn execute(
                 deadline: start.saturating_add(FOREGROUND_MS),
                 exit: None,
                 question: None,
+                callbacks: if program.imports().contains(&native::WinCall::Modal) {
+                    let owner = reviewed.ok_or("run: no dialog owner")?;
+                    let callbacks = program.callbacks(owner).map_err(|_| "run: invalid Windows form")?;
+                    Some(alloc::boxed::Box::new(callbacks))
+                } else {
+                    None
+                },
                 #[cfg(feature = "v8-runtime")]
                 role,
             },

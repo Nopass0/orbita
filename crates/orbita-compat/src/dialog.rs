@@ -130,7 +130,7 @@ enum Phase {
     Running,
     Waiting(Message, Saved),
     Ready(DialogAnswer, Saved),
-    Resumed,
+    Resumed(DialogAnswer),
 }
 
 pub(super) struct Bridge(Mutex<Phase>);
@@ -143,8 +143,8 @@ impl Bridge {
                 *phase = Phase::Running;
                 Ok(None)
             }
-            Phase::Ready(..) => {
-                let Phase::Ready(value, frame) = core::mem::replace(&mut *phase, Phase::Resumed)
+            Phase::Ready(answer, _) => {
+                let Phase::Ready(value, frame) = core::mem::replace(&mut *phase, Phase::Resumed(answer))
                 else {
                     return Err(Error::Service);
                 };
@@ -164,10 +164,15 @@ impl Bridge {
 
     fn park(&self, message: Message, frame: Saved) -> Result<()> {
         let mut phase = self.0.lock();
-        if !matches!(*phase, Phase::Running)
-            && !(message.form.is_some() && matches!(*phase, Phase::Resumed))
-        {
-            return Err(Error::Service);
+        // The first page may be a MessageBox or turn one of a modal
+        // form. Only a command that consumed the previous turn may offer
+        // the next page. A completed MessageBox can never open a form.
+        match (&*phase, &message.form) {
+            (Phase::Running, None) => {}
+            (Phase::Running, Some(form)) if form.turn == 1 => {}
+            (Phase::Resumed(DialogAnswer::Command { turn, .. }), Some(form))
+                if turn.checked_add(1) == Some(form.turn) => {}
+            _ => return Err(Error::Service),
         }
         *phase = Phase::Waiting(message, frame);
         Ok(())
@@ -214,9 +219,6 @@ impl Task {
     /// last task owner frees all data even if no button is ever pressed.
     pub fn park_dialog<T: Send + 'static>(&self, message: Message, frame: Box<T>) -> Result<()> {
         self.signal.check()?;
-        if message.form.is_some() {
-            return Err(Error::Service);
-        }
         self.window
             .as_ref()
             .ok_or(Error::WindowRequired)?
@@ -250,7 +252,7 @@ impl Task {
                 if turn == form.turn && form.label(id).is_some() => {}
             _ => return Err(Error::Arguments),
         }
-        let Phase::Waiting(_, frame) = core::mem::replace(&mut *phase, Phase::Resumed) else {
+        let Phase::Waiting(_, frame) = core::mem::replace(&mut *phase, Phase::Running) else {
             return Err(Error::Service);
         };
         *phase = Phase::Ready(choice, frame);

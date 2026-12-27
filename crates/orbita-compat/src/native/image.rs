@@ -183,7 +183,7 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
         imports.push(*CALLS.get(name as usize).ok_or(Error::Import)?);
     }
     // A console image cannot request an interactive window capability.
-    if imports.contains(&WinCall::Message) {
+    if imports.iter().any(|call| call.interactive()) {
         return Err(Error::WindowRequired);
     }
     if profile == WIN && !imports.contains(&WinCall::Exit) {

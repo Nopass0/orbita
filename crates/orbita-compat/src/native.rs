@@ -11,6 +11,8 @@ use object::{
 };
 
 mod arena;
+mod callbacks;
+pub use callbacks::{Callbacks, DialogStep};
 mod ia32;
 pub use arena::WinHeap;
 mod console;
@@ -135,7 +137,7 @@ impl<'a> Program<'a> {
         if plan.word != if ia32 { 4 } else { 8 } || ia32 && plan.platform != Platform::Windows {
             return Err(Error::Architecture);
         }
-        if plan.dialog() != dialog || !plan.pages.is_empty() {
+        if plan.dialog() != dialog || ia32 && !plan.pages.is_empty() {
             return Err(Error::WindowRequired);
         }
         let win = plan.platform == Platform::Windows;
@@ -340,6 +342,7 @@ impl<'a> Program<'a> {
             slot[4..8].copy_from_slice(&(index as u32).to_le_bytes());
             slot[8..11].copy_from_slice(&[0x0f, 0x05, 0xc3]); // syscall; ret
         }
+        callbacks::append_gate(&mut bytes, &self.imports);
         bytes
     }
 

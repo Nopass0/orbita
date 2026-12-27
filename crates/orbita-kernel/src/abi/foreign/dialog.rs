@@ -3,7 +3,8 @@
 //! No CR3, borrowed pointer, AP worker or timer is held for an open dialog.
 use super::{super::monotonic_ms, Process, cpu, map, native};
 use alloc::boxed::Box;
-use orbita_arch_x86_64::syscall::ResumeFrame;
+use orbita_arch_x86_64::syscall::{self, ResumeFrame};
+use native::DialogStep;
 use orbita_compat::{DialogAnswer, Platform, Task};
 
 pub(super) struct Pause {
@@ -16,6 +17,46 @@ pub(super) struct Pause {
 
 pub(super) type Answer = (DialogAnswer, Box<Pause>);
 
+// Update the Win64 user frame only after validating a file-backed callback
+// and creating its shadow space. Keep the import caller in kernel memory.
+fn invoke(
+    mut frame: ResumeFrame, rip: u64, rsp: u64, args: [u64; 4],
+) -> ResumeFrame {
+    frame.rip = rip;
+    frame.rsp = rsp;
+    [frame.rcx, frame.rdx, frame.r8, frame.r9] = args;
+    frame
+}
+
+pub(super) fn dispatch(process: &mut Process, frame: ResumeFrame) -> bool {
+    let Some(callbacks) = process.callbacks.as_mut() else { return false };
+    let next = callbacks.dispatch(
+        &mut process.memory, frame, frame.rax, frame.rip, frame.rsp,
+        [frame.r10, frame.rdx, frame.r8, frame.r9],
+    );
+    let next = match next {
+        Ok(None) => return false,
+        Ok(Some(DialogStep::Invoke(caller, rip, rsp, args))) => invoke(caller, rip, rsp, args),
+        Ok(Some(DialogStep::Return(mut caller, value))) => {
+            caller.rax = value;
+            caller
+        }
+        Ok(Some(DialogStep::Wait(caller, message))) => {
+            process.question = Some(Box::new((message, caller)));
+            super::stop(process, 126);
+            return true;
+        }
+        Err(_) => {
+            super::stop(process, 126);
+            return true;
+        }
+    };
+    // SAFETY: only the current private root can own an active callback.
+    // The target is a checked user procedure or the exact saved import.
+    unsafe { syscall::request_context_switch(&next) };
+    true
+}
+
 pub(super) fn park(
     task: &Task,
     program: &native::Program<'_>,
@@ -25,12 +66,17 @@ pub(super) fn park(
 ) -> Result<(), &'static str> {
     let (message, mut frame) = *process.question.take().ok_or("run: missing dialog")?;
     let remaining = process.deadline.saturating_sub(end);
+    let call = match (message.form.is_some(), process.callbacks.is_some()) {
+        (true, true) => native::WinCall::Modal,
+        (false, false) => native::WinCall::Message,
+        _ => return Err("run: mismatched Windows dialog"),
+    };
     if process.platform != Platform::Windows
         || remaining == 0
         || process.root != cpu::read_cr3()
         || frame.cr3 != process.root
         || frame.rsp >= 1 << 47
-        || program.imports().get(frame.rax as usize) != Some(&native::WinCall::Message)
+        || program.imports().get(frame.rax as usize) != Some(&call)
         || program.gate_return(frame.rax) != Some(frame.rip)
         || frame.code32 != u64::from(program.ia32())
     {
@@ -73,11 +119,6 @@ pub(super) fn restore(
         pages,
         remaining,
     } = *pause;
-    frame.rax = match answer {
-        DialogAnswer::Ok => 1,
-        DialogAnswer::Cancel => 2,
-        _ => return Err("run: unexpected dialog answer"),
-    };
     if cpu::read_cr3() != root || frame.cr3 != 0 || process.root != 0 {
         return Err("run: invalid dialog address space");
     }
@@ -90,6 +131,24 @@ pub(super) fn restore(
     pages
         .restore(&mut process.memory)
         .map_err(|_| "run: cannot restore dialog memory")?;
+    match (answer, process.callbacks.as_mut()) {
+        (DialogAnswer::Ok, None) => frame.rax = 1,
+        (DialogAnswer::Cancel, None) => frame.rax = 2,
+        (DialogAnswer::Command { turn, id }, Some(callbacks)) => {
+            let Ok(DialogStep::Invoke(caller, rip, rsp, args)) =
+                callbacks.command(&mut process.memory, frame, frame.rsp, turn, id)
+            else {
+                return Err("run: invalid dialog command");
+            };
+            frame = invoke(caller, rip, rsp, args);
+            if cfg!(feature = "test-kit") {
+                orbita_platform::log_line_fmt(format_args!(
+                    "native: USER32 command pid={pid} turn={turn} control={id}"
+                ));
+            }
+        }
+        _ => return Err("run: unexpected dialog answer"),
+    }
     process.deadline = monotonic_ms().saturating_add(remaining);
     orbita_platform::log_line_fmt(format_args!(
         "native: Windows dialog resumed pid={pid} calls={}",
