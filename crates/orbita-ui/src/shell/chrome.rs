@@ -889,6 +889,7 @@ impl LaunchEntry {
             Some("camera") => "Camera",
             Some("contacts") => "Contacts",
             Some("paint") => "Paint",
+            Some("telegram") => "Telegram",
             Some("desktop") => "Desktop",
             Some("sound") => "Sound",
             Some("display") => "Display",
@@ -902,13 +903,14 @@ impl LaunchEntry {
             Some("camera") => locale.get("launcher.camera", base),
             Some("contacts") => locale.get("launcher.contacts", base),
             Some("paint") => locale.get("launcher.paint", base),
+            Some("telegram") => locale.get("launcher.telegram", base),
             Some(section) => locale.section(section, base),
             None => locale.app(self.kind, language),
         }
     }
 }
 
-pub(super) const LAUNCH: [LaunchEntry; 22 + cfg!(feature = "test-kit") as usize] = [
+pub(super) const LAUNCH: [LaunchEntry; 23 + cfg!(feature = "test-kit") as usize] = [
     LaunchEntry { title: "Orbita", kind: AppKind::About, arg: None, glyph: Icon::IOrbit },
     LaunchEntry { title: "Проводник", kind: AppKind::Files, arg: None, glyph: Icon::IFolder },
     LaunchEntry { title: "Терминал", kind: AppKind::Terminal, arg: None, glyph: Icon::ITerminal },
@@ -931,6 +933,7 @@ pub(super) const LAUNCH: [LaunchEntry; 22 + cfg!(feature = "test-kit") as usize]
     LaunchEntry { title: "Камера", kind: AppKind::Photos, arg: Some("camera"), glyph: Icon::ICamera },
     LaunchEntry { title: "Контакты", kind: AppKind::Phone, arg: Some("contacts"), glyph: Icon::IUser },
     LaunchEntry { title: "Рисование", kind: AppKind::Native, arg: Some("paint"), glyph: Icon::IPalette },
+    LaunchEntry { title: "Telegram", kind: AppKind::Native, arg: Some("telegram"), glyph: Icon::IPlane },
     #[cfg(feature = "test-kit")]
     LaunchEntry { title: "Устройства", kind: AppKind::Hardware, arg: None, glyph: Icon::ISpeed },
 ];
@@ -1072,8 +1075,13 @@ pub fn launcher(d: &mut Desktop) {
     let foot = if d.settings.bottom { TOPBAR_H + 14. } else { f32::from(d.settings.dock_size)+46. };
     let max_h = (screen.h-top-foot).max(176.);
     d.prepare_android_menu();
-    let total = if workspace { d.design.shortcuts.len() } else {
-        d.skin.launcher.iter().filter(|&&i| LAUNCH[i].in_grid(d.skin.compact_launcher)).count() + d.android_menu.len()
+    let telegram = d.sys.desktop_program("telegram") != crate::system::DesktopProgram::Missing;
+    let visible = |arg: Option<&str>| telegram || arg != Some("telegram");
+    let total = if workspace {
+        d.design.shortcuts.iter().filter(|s| visible(s.action.arg)).count()
+    } else {
+        d.skin.launcher.iter().filter(|&&i| visible(LAUNCH[i].arg)
+            && LAUNCH[i].in_grid(d.skin.compact_launcher)).count() + d.android_menu.len()
     };
     let rows = total.div_ceil(grid_cols).max(1) as f32;
     let list_rows = total.div_ceil(list_cols) as f32;
@@ -1141,7 +1149,7 @@ pub fn launcher(d: &mut Desktop) {
     let mut shown = 0;
     if workspace {
         for (index,shortcut) in d.design.shortcuts.iter().enumerate() {
-            if shortcut.matches(&q) {
+            if visible(shortcut.action.arg) && shortcut.matches(&q) {
                 entries[shown]=index;
                 shown+=1;
             }
@@ -1149,7 +1157,7 @@ pub fn launcher(d: &mut Desktop) {
     } else {
     for &i in &d.skin.launcher {
         let e = &LAUNCH[i];
-        if e.matches(&q, d.skin.compact_launcher, language, &locale) {
+        if visible(e.arg) && e.matches(&q, d.skin.compact_launcher, language, &locale) {
             entries[shown] = i;
             shown += 1;
         }
@@ -1220,7 +1228,14 @@ pub fn launcher(d: &mut Desktop) {
         let ir = if list { Rect::new(cell.x+12.,cell.center().y-icon*0.5,icon,icon) }
             else { Rect::new(cell.center().x-icon*0.5,cell.y+10.-h*2.,icon,icon) };
         let face = crate::apps::icon_pack::pressed(&mut d.ui, key, ir, r.down);
-        if let Some(shortcut)=entry {
+        let program = if let Some(e) = entry {
+            e.action.arg
+        } else {
+            LAUNCH.get(i).and_then(|e| e.arg)
+        };
+        if program == Some("telegram") && let Some(art) = d.sys.desktop_icon("telegram") {
+            crate::apps::icon_pack::custom(&mut d.ui, face, art.0);
+        } else if let Some(shortcut)=entry {
             let e=&shortcut.action;
             if let Some(tile)=d.design.tile(d.settings.icon_style) {tile.draw(&mut d.ui,e.glyph,face);}
             else {workspace_icon(&mut d.ui,e,face);}
@@ -1587,6 +1602,29 @@ pub fn cursor(d: &mut Desktop) {
 mod action_tests {
     use super::*;
     use crate::{FrameInput,system::DemoSystem};
+
+    #[test]
+    fn only_a_registered_process_may_reuse_the_telegram_entry() {
+        use crate::system::DesktopProgram;
+        let mut d = Desktop::new(DemoSystem::boxed());
+        let f = FrameInput { width: 1024, height: 768, scale: 1., ..Default::default() };
+        d.frame_without_cursor(&f);
+        let id = d.open_native_view("telegram", true);
+        d.windows.last_mut().unwrap().owner = Some(81);
+        d.set_minimized(id, true);
+        let other = d.open_native_view("telegram", true);
+        d.windows.last_mut().unwrap().owner = Some(82);
+        let count = d.windows.len();
+        assert_eq!(d.open(AppKind::Native, Some("telegram")), 0);
+        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(88)), 0);
+        assert_eq!(d.windows.last().unwrap().id, other);
+        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(81)), id);
+        assert_eq!(d.windows.last().unwrap().id, id);
+        assert!(!d.windows.last().unwrap().minimized);
+        assert_eq!(d.windows.len(), count);
+        d.windows.last_mut().unwrap().closing = true;
+        assert_eq!(d.open_registered("telegram", DesktopProgram::Running(81)), 0);
+    }
 
     #[test]
     fn menu_edit_reaches_only_the_original_focused_window_once() {

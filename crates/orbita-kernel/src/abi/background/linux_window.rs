@@ -15,9 +15,11 @@ use orbita_linux_abi::{
 };
 use orbita_platform::{log_line, log_line_fmt};
 use orbita_process::startup::Startup;
+use orbita_ui::system::DesktopProgram;
 use spin::Mutex;
 
 static DELIVERY: Mutex<Option<Telegram>> = Mutex::new(None);
+static ART: Mutex<Option<WindowIcon>> = Mutex::new(None);
 const NAME: &str = "telegram";
 
 fn port<T>(f: impl FnOnce(&mut Bridge) -> T) -> Option<T> {
@@ -66,6 +68,7 @@ pub(crate) fn pin(fs: &MemoryVolume, heap_bytes: usize) {
         },
     };
     if desktop::install(notices, sound, heap_bytes) {
+        *ART.lock() = source.launcher_icon().and_then(WindowIcon::parse);
         *DELIVERY.lock() = Some(source);
         log_line("linux: Telegram desktop table pinned");
     }
@@ -75,7 +78,35 @@ pub(crate) fn available() -> bool {
     DELIVERY.lock().is_some()
 }
 
-pub(crate) fn start(fs: &MemoryVolume, startup: Startup) -> Result<u32, String> {
+pub(crate) fn icon(name: &str) -> Option<WindowIcon> {
+    if name != NAME { return None; }
+    ART.lock().clone()
+}
+
+pub(crate) fn status(name: &str, fs: &MemoryVolume) -> DesktopProgram {
+    if name != NAME {
+        return DesktopProgram::Missing;
+    }
+    let Some(source) = DELIVERY.lock().clone() else {
+        return DesktopProgram::Missing;
+    };
+    if !fs.file_version(PACKAGE).is_ok_and(|data| source.matches(&data)) {
+        return DesktopProgram::Missing;
+    }
+    JOBS.lock().iter().find(|job| job.linux.is_some())
+        .and_then(|job| job.bridge.as_ref())
+        .map_or(DesktopProgram::Ready, |b| DesktopProgram::Running(b.owner))
+}
+
+pub(crate) fn start(
+    fs: &MemoryVolume,
+    uid: u32,
+    reserved: Option<u64>,
+) -> Result<u32, String> {
+    let uid = if uid == 0 { 1000 } else { uid };
+    let mut startup = Startup::new(NAME, core::iter::empty(), core::iter::empty())?
+        .with_identity(uid, uid);
+    startup.bounding_capabilities = 0;
     let source = DELIVERY.lock().clone().ok_or("missing boot profile")?;
     let data = fs
         .file_version(PACKAGE)
@@ -103,7 +134,7 @@ pub(crate) fn start(fs: &MemoryVolume, startup: Startup) -> Result<u32, String> 
         String::new(),
         &[],
         startup,
-        None,
+        reserved,
         true,
         Some(job),
         #[cfg(feature = "v8-runtime")]
@@ -250,7 +281,7 @@ impl Session {
             let icon = self
                 .source
                 .icon(&fs)
-                .and_then(WindowIcon::parse)
+                .and_then(|_| icon(NAME))
                 .ok_or("invalid original Telegram icon")?;
             log_line_fmt(format_args!(
                 "linux: verified profile=telegram files={} mount_ms={}",

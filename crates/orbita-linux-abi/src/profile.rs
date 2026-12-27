@@ -123,12 +123,23 @@ impl Telegram {
         Ok((programs, libraries))
     }
 
-    /// Extract only the fixed Qt icon in the authenticated binary. Refuse
-    /// to label an overridden file, even inside a previously checked tree.
-    pub fn icon<'a>(&self, fs: &'a Store) -> Option<&'a [u8]> {
+    /// The launcher's artwork is pinned independently of the executable.
+    /// No metadata or other unverified payload bytes are decoded at boot.
+    pub fn launcher_icon(&self) -> Option<&[u8]> {
+        Self::checked_icon(self.volume.get(self.first + 75_679_744..)?)
+    }
+
+    fn checked_icon(exe: &[u8]) -> Option<&[u8]> {
         const PNG: &str = "44af9a76a532559ef8cb450b48096713be819103ab79a19d7e4abb9b32ff4cb7";
         const START: usize = 208_220_205;
         const LEN: usize = 21_447;
+        let png = exe.get(START..START + LEN)?;
+        (format!("{:x}", Sha256::digest(png)) == PNG).then_some(png)
+    }
+
+    /// Extract only the fixed Qt icon in the authenticated binary. Refuse
+    /// to label an overridden file, even inside a previously checked tree.
+    pub fn icon<'a>(&self, fs: &'a Store) -> Option<&'a [u8]> {
         let exe = fs.files.get(COMMAND)?;
         if !self.complete() || exe.len() != 279_234_536 || fs.resolve(COMMAND).ok()? != COMMAND {
             return None;
@@ -139,8 +150,7 @@ impl Telegram {
         if exe.as_ptr() != origin.as_ptr() {
             return None;
         }
-        let png = exe.get(START..START + LEN)?;
-        (format!("{:x}", Sha256::digest(png)) == PNG).then_some(png)
+        Self::checked_icon(exe)
     }
 }
 
@@ -194,6 +204,7 @@ mod tests {
         let (original, pin) = sample();
         let data = Arc::new(original.clone());
         let mut image = Telegram::begin(data.clone(), &pin).unwrap();
+        assert_eq!(image.launcher_icon().map(<[u8]>::len), None);
         while !image.check_block().unwrap() {}
         assert!(image.matches(&data.clone()));
         assert!(!image.matches(&Arc::new(original)));
@@ -226,6 +237,8 @@ mod tests {
         let path = std::env::var_os("ORBITA_TELEGRAM_READY").unwrap();
         let volume = Arc::new(std::fs::read(path).unwrap());
         let mut image = Telegram::new(volume.clone()).unwrap();
+        assert!(!image.complete());
+        assert_eq!(image.launcher_icon().map(<[u8]>::len), Some(21_447));
         let mut blocks = 1;
         while !image.check_block().unwrap() {
             blocks += 1;
@@ -233,6 +246,7 @@ mod tests {
         let now = std::time::Instant::now();
         let mut fs = image.mount().unwrap();
         let indexed = now.elapsed();
+        assert_eq!(image.launcher_icon(), image.icon(&fs));
         let (programs, libraries) = Telegram::inventory(&fs).unwrap();
         assert_eq!((programs, libraries), (4, 384));
         std::println!("desktop programs={programs} libraries={libraries} source_files=0");

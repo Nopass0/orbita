@@ -96,6 +96,13 @@ const ACTIONS: &[LaunchEntry] = &[
         style: 1,
     },
     LaunchEntry {
+        name: "telegram",
+        kind: AppKind::Native,
+        arg: Some("telegram"),
+        glyph: Icon::IPlane,
+        style: 1,
+    },
+    LaunchEntry {
         name: "video",
         kind: AppKind::Video,
         arg: None,

@@ -93,6 +93,12 @@ class Prepared(unittest.TestCase):
         log += "desktop job telegram exit=0 slices=320 pid=1\n"
         self.assertEqual(collect(log, True)["stop"]["calls"], 8945)
         self.assertEqual(collect(log, True)["files"], 1019)
+        launched = "desktop: launcher requested telegram\n" + log
+        self.assertEqual(collect(launched, True, True)["files"], 1019)
+        for bad in (log, launched + "desktop: load terminal pid=1",
+                    launched + "desktop: builtin terminal opened window=1"):
+            with self.assertRaises(ValueError):
+                collect(bad, True, True)
         for bad in (log.replace("clients=2", "clients=0"), log.replace("calls=1579", "calls=0"),
                     log.replace("sdk=0", "sdk=1"), log.replace("exit=0", "exit=139"),
                     log + "[app] elf:", log + "desktop: load elf pid=7",

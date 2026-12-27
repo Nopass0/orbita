@@ -275,6 +275,18 @@ pub trait V8Port: Send {
     fn receive(&mut self) -> core::task::Poll<Result<Vec<u8>, ()>>;
 }
 
+/// A system-registered desktop program. The running identity is obtained
+/// from the kernel job, never from a window title or a user-supplied path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DesktopProgram {
+    /// Not registered on this boot medium.
+    Missing,
+    /// Available for a new launch.
+    Ready,
+    /// Active instance and its process ID.
+    Running(u32),
+}
+
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
     /// Reserve an isolated browser worker for this navigation. A port unable
@@ -376,6 +388,12 @@ pub trait SystemPort {
 
     /// Enqueue a typed modem action. A false result leaves the current state unchanged.
     fn mobile_action(&mut self, _ms: u64, _action: orbita_mobile::Action) -> bool { false }
+    /// Report the availability of an optional, registered desktop program.
+    fn desktop_program(&self, _name: &str) -> DesktopProgram { DesktopProgram::Missing }
+
+    /// Return already verified artwork for a registered launcher entry.
+    fn desktop_icon(&self, _name: &str) -> Option<crate::view_updates::WindowIcon> { None }
+
     /// Launch a registered package directly with at most one literal argument.
     /// Kernel desktops return the new PID or a launch error. Hosts without
     /// a process loader return None to support the in-memory UI emulator.

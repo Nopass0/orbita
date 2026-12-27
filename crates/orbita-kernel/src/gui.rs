@@ -266,10 +266,26 @@ impl SystemPort for KernelPort {
         raster::log_desktop(format_args!("desktop: builtin terminal {state} window={id}"));
     }
 
+    fn desktop_program(&self, name: &str) -> orbita_ui::system::DesktopProgram {
+        // SAFETY: desktop queries run on the BSP outside the volume's mutable phases.
+        crate::abi::linux_window::status(name, unsafe { &*self.k.fs })
+    }
+
+    fn desktop_icon(&self, name: &str) -> Option<orbita_ui::view_updates::WindowIcon> {
+        crate::abi::linux_window::icon(name)
+    }
+
     fn start_window(&mut self, name: &str, arg: Option<&str>, reserved: u64) -> Option<Result<u32, String>> {
         // Take literal arguments to the loader. A path containing spaces or
         // shell punctuation must never be evaluated as a command line.
         Some((|| {
+            if name == "telegram" && arg.is_none() {
+                // SAFETY: same BSP-only desktop boundary as the package path below.
+                let fs = unsafe { &*self.k.fs };
+                let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+                raster::log_desktop(format_args!("desktop: launcher requested telegram"));
+                return crate::abi::linux_window::start(fs, uid, Some(reserved));
+            }
             if !matches!(name, "terminal" | "editor" | "explorer" | "preferences" | "browser"
                 | "about" | "monitor" | "calculator" | "settings" | "files" | "images" | "video" | "paint") {
                 return Err(String::from("Unknown window package"));

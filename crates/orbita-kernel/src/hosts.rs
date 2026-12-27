@@ -141,12 +141,7 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
             && matches!(args, [flag, app] if flag == "--bundle" && app == "telegram")
             && crate::abi::linux_window::available()
         {
-            let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
-            let mut startup = orbita_process::startup::Startup::new(
-                "telegram", core::iter::empty(), core::iter::empty(),
-            )?.with_identity(uid, uid);
-            startup.bounding_capabilities = 0;
-            return crate::abi::linux_window::start(fs, startup)
+            return crate::abi::linux_window::start(fs, env.login_uid().unwrap_or(1000), None)
                 .map(|pid| (0, format!("telegram started pid={pid}")));
         }
         let image = DELIVERY_LOADER.lock().clone()

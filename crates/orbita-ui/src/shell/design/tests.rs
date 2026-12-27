@@ -65,7 +65,9 @@ fn menus_are_localized_customizable_and_do_not_turn_markup_into_commands() {
 #[test]
 fn stock_resources_match_registered_actions_and_window_sizes() {
     let d = ShellDesign::bundled();
-    assert_eq!(d.shortcuts.len(), 11);
+    assert_eq!(d.shortcuts.len(), 12);
+    assert_eq!(d.shortcuts[11].action.arg, Some("telegram"));
+    assert!(d.shortcuts[11].matches("telegram"));
     assert_eq!(d.shortcuts[10].action.arg, Some("paint"));
     assert_eq!(d.shortcuts[8].action.kind, AppKind::Browser);
     assert_eq!(d.shortcuts[7].action.kind, AppKind::Photos);

@@ -548,6 +548,8 @@ pub const ACCOUNT_OPTIONS: [&str; 10] = [
 /// assert!(!allows("window", "browser"));
 /// ```
 pub fn allows(slot: &str, name: &str) -> bool {
+    // Additional desktop-only button, conditional on the verified boot medium.
+    if name == "telegram" { return slot == "launcher"; }
     let actions: &[&str] = match slot {
         "dock" => &DOCK,
         "launcher" | "phone" | "phone-dock" => &DESTINATIONS,
@@ -711,6 +713,10 @@ mod tests {
         assert!(!allows("phone-recents", "launch"));
         assert!(!allows("phone-recents", "camera"));
         assert!(allows("dock", "launcher"));
+        assert!(allows("launcher", "telegram"));
+        for surface in ["dock", "phone", "phone-dock", "phone-shortcuts", "panel"] {
+            assert!(!allows(surface, "telegram"));
+        }
         assert!(allows("quick", "quiet"));
         assert!(!allows("quick", "close"));
         assert!(!allows("dock", "appearance"));

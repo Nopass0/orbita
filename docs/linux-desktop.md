@@ -1,7 +1,7 @@
 # Графические программы Linux в Orbita OS
 
 Проверенный вариант запускает официальный Telegram Desktop 7.5.4 x86-64.
-На диске пакетов достаточно терминала и `/pkg/telegram.ready`. У процесса
+Для запуска из меню достаточно файла `/pkg/telegram.ready`. У процесса
 нет доступа к пользовательским приложениям Orbita SDK или к сетевой карте.
 Окно, раскладка памяти, обработка SYSCALL и таймера выполняются кодом
 Orbita. Код клиента работает в ring 3. Для этого не нужно загружать Linux
@@ -24,11 +24,20 @@ python3 -B scripts/build-orbita-rtld.py
 cargo run --release --locked -p orbita-build -- pack-all --telegram-native target/telegram-window.tgz
 python3 scripts/qemu-elf.py telegram-desktop "$EFI" target/orbita-telegram-native-pkg.img \
   "$ORBITA_VM_OVMF_CODE" "$ORBITA_VM_OVMF_VARS" --cpus 1 --memory 3072 --timeout 1400 \
-  --output target/telegram-proof --telegram-native --telegram-preview --telegram-settings
+  --output target/telegram-proof --telegram-native --telegram-launcher --telegram-preview --telegram-settings
 ```
 
-Вручную откройте терминал (Ctrl+Alt+T), введите `bg telegram` и дождитесь
-первого кадра клиента. На носителе должен быть только один вариант запуска.
+Нажмите Super, введите `telegram` и нажмите Enter. В сценарии с
+`--telegram-launcher` проверяются запрос оболочки, отсутствие запуска
+терминала и фактическое появление окна. На обычном диске без пакета
+пункт скрыт. Если профиль уже запущен, повторное действие выбирает
+окно его процесса. Имя окна или содержимое заголовка прав не дают.
+Значок считывается из проверенной части образа. До первого перехода
+в программу проверяются все блоки тома.
+
+Для проверки через терминал уберите `--telegram-launcher` или вызовите
+`bg telegram` вручную в Ctrl+Alt+T. На носителе должен быть только один
+вариант запуска.
 Для отдельного [сравнительного прогона](elf-runtime.md#быстрый-запуск-telegram-с-подготовленного-носителя)
 с адаптером предназначены `--telegram-ready` и `--telegram-direct`.
 
@@ -134,7 +143,7 @@ sequenceDiagram
     participant V as Проверенная версия файлов
     participant T as Telegram в ring 3
     participant D as Окно рабочего стола
-    S->>K: bg telegram
+    S->>K: Меню приложений или bg telegram
     K->>V: Сверка версии, таблицы и блоков SHA-256
     V-->>K: Приватное дерево с копированием при записи
     K->>K: Установка прав страниц, CR3 и TLS

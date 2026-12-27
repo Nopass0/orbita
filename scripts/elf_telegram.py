@@ -364,12 +364,17 @@ NATIVE_CHECKS = [
 ]
 
 
-def native_measurements(log, closed):
+def native_measurements(log, closed, launcher=False):
     """Check the origin of the window independently of its pixels."""
     if any(key not in log for key in NATIVE_CHECKS) or any(
             key in log for key in ("desktop: load elf pid=", "pkg install finished",
                                   "[app] elf:", "kernel fault", "linux: Telegram stopped:")):
         raise ValueError("unexpected Telegram launch path")
+    if launcher and (log.count("desktop: launcher requested telegram") != 1
+                     or any(key in log for key in ("desktop: load terminal pid=",
+                                                  "desktop: builtin terminal opened ",
+                                                  "desktop: workspace terminal "))):
+        raise ValueError("unexpected terminal or missing Telegram launcher request")
     loaded = re.search(r"verified profile=telegram files=(\d+) mount_ms=(\d+)", log)
     if not loaded or int(loaded[1]) < 1:
         raise ValueError("missing verified Telegram profile")
@@ -407,7 +412,7 @@ def native_measurements(log, closed):
 
 def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             *, timings=None, stats=False, settings=False, record=False, preview=False, direct=False,
-            native=False):
+            native=False, launcher=False):
     program = "telegram" if native else "elf"
     prefix = "linux:" if native else "[app] elf:"
     direct = direct or native
@@ -458,16 +463,27 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
 
     wait("gui first frame", 180)
     gui["wait_for_gui_cycles"](serial, 2)
-    key("ctrl", "alt", "t")
-    helper["wait_for"](serial, 90, lambda log: any(marker in log for marker in
-        ("desktop: workspace terminal ", "desktop: builtin terminal opened ")), "terminal")
-    gui["wait_for_gui_cycles"](serial, 1)
-    if not direct:
-        install = command("pkg install elf")
-        wait("pkg install finished Ok(100)", 95)
-        note("install_to_ready", install)
+    if launcher:
+        if not native:
+            raise ValueError("unregistered desktop launcher")
+        key("meta_l")
+        gui["wait_for_gui_cycles"](serial, 2)
+        gui["type_console_text"]("telegram", key)
+        gui["wait_for_gui_cycles"](serial, 2)
+        capture("launcher")
+        launch = time.monotonic_ns()
+        key("ret")
+    else:
+        key("ctrl", "alt", "t")
+        helper["wait_for"](serial, 90, lambda log: any(marker in log for marker in
+            ("desktop: workspace terminal ", "desktop: builtin terminal opened ")), "terminal")
         gui["wait_for_gui_cycles"](serial, 1)
-    launch = command(launch_command)
+        if not direct:
+            install = command("pkg install elf")
+            wait("pkg install finished Ok(100)", 95)
+            note("install_to_ready", install)
+            gui["wait_for_gui_cycles"](serial, 1)
+        launch = command(launch_command)
     wait(f"desktop: load {program} pid=", 180)
     note("launch_to_load", launch)
     wait(f"desktop: native window opened {program} pid=", timeout)

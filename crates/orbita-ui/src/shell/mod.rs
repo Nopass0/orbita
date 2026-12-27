@@ -733,6 +733,24 @@ impl Desktop {
         }
     }
 
+    // A user-installed package can reuse the same name. Only a PID supplied
+    // by the registration may select a running process and unminimize it.
+    fn open_registered(&mut self, name: &'static str, status: crate::system::DesktopProgram) -> u64 {
+        use crate::system::DesktopProgram;
+        match status {
+            DesktopProgram::Missing => 0,
+            DesktopProgram::Ready => self.open_surface(name, None),
+            DesktopProgram::Running(pid) => {
+                let Some(id) = self.windows.iter()
+                    .find(|w| !w.closing && w.owner == Some(pid))
+                    .map(|w| w.id) else { return 0 };
+                self.set_minimized(id, false);
+                self.focus(id);
+                id
+            }
+        }
+    }
+
     /// Открывает приложение. Файлы редактора используют новое или существующее окно.
     ///
     /// Принимает: вид приложения и аргумент (путь/раздел).
@@ -740,6 +758,9 @@ impl Desktop {
     pub fn open(&mut self, kind: AppKind, arg: Option<&str>) -> u64 {
         if kind == AppKind::Native && let Some(arg) = arg {
             if arg == "paint" { return self.open_surface("paint", None); }
+            if arg == "telegram" {
+                return self.open_registered("telegram", self.sys.desktop_program("telegram"));
+            }
             if arg.starts_with('/') && arg.len() <= 1024 && !arg.chars().any(char::is_control)
                 && AppKind::document(arg) == AppKind::Native {
                 return self.open_surface("paint", Some(arg));

@@ -1,5 +1,17 @@
 # Этап I — экосистема пакетов
 
+## 2026-12-27 · ✅ Выбор установленного Telegram из оболочки
+
+`orbita-linux-abi/src/profile.rs` независимо проверяет значок, а
+`orbita-kernel/src/abi/background/linux_window.rs`, `gui.rs` и
+`hosts.rs` связывают единственный запуск с неизменённым содержимым
+пакета и владельцем окна. Обе команды используют один и тот же процесс.
+Проверка `scripts/qemu-elf.py --telegram-native --telegram-launcher`
+с `--telegram-preview --telegram-settings` подтвердила отсутствие
+терминала, 190 534 вызова, 0 ENOSYS и завершение 0. Прошли 41 тест
+Python, 184 теста профиля и отдельная проверка оригинального клиента.
+Далее собрать общий диск с V8 и проверить автономный Live USB.
+
 ## 2026-12-27 · ✅ Вывод окна Telegram без промежуточного кадра RGB24
 
 В `orbita-linux-abi/src/runtime/wayland/{shm,native,mod}.rs` замороженный

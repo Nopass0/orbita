@@ -218,16 +218,18 @@ Linux x86_64-musl запустился без пакета `elf`. После [и
 
 [![Codex CLI в терминале](docs/media/orbita-dec26-codex-image.webp)](docs/screenshots.md#dec26-orbimg)
 
-[Telegram Desktop 7.5.4](docs/screenshots.md#dec27-telegram-kernel)
-запускается командой `bg telegram` с [диска без пакета elf](docs/linux-desktop.md).
-Сборщик переводит клиент, помощники и динамический загрузчик в ORBIMG v3.
-Библиотеки .so пока остаются в ELF. Системные вызовы,
-память и обмен с окном обслуживает само ядро Orbita.
-В госте x86-64 проверены миниатюра в доке, форма входа, настройки и закрытие
-собственной рамки. Использован официальный клиент Linux в автономном режиме.
-Получение сообщений и вход в аккаунт ещё не проверены.
+[Telegram Desktop 7.5.4](docs/screenshots.md#dec27-telegram-menu)
+открывается из меню приложений и командой `bg telegram` на
+[подготовленном диске](docs/linux-desktop.md). Сборщик переводит клиент,
+помощники и компоновщик в ORBIMG v3, ещё 384 объекта в ORBIMG v4.
+В файловой системе этого профиля нет исполняемых файлов ELF. Сохранены
+интерфейсы Linux и glibc. Системные вызовы, память и обмен с окном
+обслуживает ядро Orbita. В госте x86-64 проверены миниатюра в доке,
+форма входа, настройки и закрытие собственной рамки. Использован официальный
+клиент Linux в автономном режиме. Вход в аккаунт и получение сообщений
+ещё не проверены.
 
-[![Telegram в отдельном процессе ядра](docs/media/orbita-dec27-kernel-telegram-settings.webp)](docs/screenshots.md#dec27-telegram-kernel)
+[![Telegram в поиске приложений](docs/media/orbita-dec27-telegram-menu.webp)](docs/screenshots.md#dec27-telegram-menu)
 
 [Доставка уведомления через D-Bus](docs/screenshots.md#dec26-linux-notify)
 проверена отдельно с GDBus.

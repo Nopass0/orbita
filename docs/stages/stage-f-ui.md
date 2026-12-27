@@ -1,5 +1,18 @@
 # Этап F. Оконный интерфейс
 
+## 2026-12-27 · ✅ Telegram в меню и поиске
+
+`assets/ui/shell/layout.html` и `assets/shell/v1/layout.html` задают
+пункт запуска. `orbita-abi/src/shell_actions.rs` и
+`orbita-ui/src/{system,shell/chrome,shell/design,shell/mod}.rs`
+открывают только зарегистрированный процесс и скрывают пункт на
+носителе без пакета. Для повторного выбора окна проверяется его PID.
+
+В рабочей области прошли 3726 тестов, 24 пропущены. В QEMU ввод
+`telegram` после Super и Enter открыл окно без терминала. Проверены
+миниатюра, настройки и закрытие. [Кадр](../screenshots.md#dec27-telegram-menu).
+Далее показать состояние подготовки до первого кадра.
+
 ## 2026-12-27 · ✅ Прямое преобразование BGRA и BGRX для окон
 
 В `orbita-ui/src/gfx/bitmap/window.rs` композитор считывает только

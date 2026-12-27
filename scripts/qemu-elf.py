@@ -343,6 +343,9 @@ def boot(args):
     if stats and args.suite != "telegram-desktop":
         raise ValueError("--elf-stats requires telegram-desktop")
     native = getattr(args, "telegram_native", False)
+    launcher = getattr(args, "telegram_launcher", False)
+    if launcher and not native:
+        raise ValueError("--telegram-launcher requires --telegram-native")
     direct = native or getattr(args, "telegram_direct", False)
     if direct and (args.suite != "telegram-desktop" or stats):
         raise ValueError("--telegram-direct requires telegram-desktop without --elf-stats")
@@ -409,7 +412,7 @@ def boot(args):
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
-                                             native=native)
+                                             native=native, launcher=launcher)
                 except Exception:
                     if proc.poll() is None:
                         qmp.call("screendump", filename=str(out / "failure.ppm"))
@@ -446,7 +449,9 @@ def boot(args):
     if native:
         report["telegram_native"] = True
         report["checks"] = desktop["NATIVE_CHECKS"]
-        costs = desktop["native_measurements"](log, settings)
+        costs = desktop["native_measurements"](log, settings, launcher)
+        if launcher:
+            report["telegram_launcher"] = "launcher.ppm"
     else:
         costs = guest_timings(args.suite, log)
     if costs is not None:
@@ -470,6 +475,8 @@ def main():
                         help="collect aggregate ABI and Wayland counters in telegram-desktop")
     parser.add_argument("--telegram-native", action="store_true",
                         help="require the kernel-owned Telegram process and no adapter package")
+    parser.add_argument("--telegram-launcher", action="store_true",
+                        help="open the registered offline Telegram from app search without a terminal")
     parser.add_argument("--telegram-direct", action="store_true",
                         help="run bg telegram without installing the adapter on the prepared disk")
     parser.add_argument("--telegram-settings", action="store_true",
