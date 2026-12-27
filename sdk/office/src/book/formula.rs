@@ -1,0 +1,479 @@
+//! Only local cell references, number literals and an explicit set of
+//! arithmetic operations are exportable. No text can become an external
+//! reference, a macro or a function that opens a file or a connection.
+use super::{Address, Cell, MAX_FORMULA, Sheet};
+use std::collections::{BTreeMap, BTreeSet};
+
+const DEPTH: u8 = 24;
+const RANGE: u32 = 4096;
+const VISITS: u32 = 131_072;
+
+/// Reason a formula cannot produce a finite value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CalcError {
+    /// A cell depends on itself, directly or indirectly.
+    Cycle,
+    /// Division by zero or average of an empty range.
+    DivideByZero,
+    /// Invalid expression, argument count or reference.
+    Formula,
+    /// An arithmetic operand contains text.
+    Value,
+    /// Non-finite arithmetic result.
+    Number,
+    /// Range, recursion or calculation limit.
+    Limit,
+}
+
+impl CalcError {
+    /// Display an error directly in the cell.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Cycle => "#CYCLE!",
+            Self::DivideByZero => "#DIV/0!",
+            Self::Formula => "#NAME?",
+            Self::Value => "#VALUE!",
+            Self::Number => "#NUM!",
+            Self::Limit => "#LIMIT!",
+        }
+    }
+}
+
+/// A borrowed value for an immutable worksheet. No rich data or source code.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Value<'a> {
+    /// Unpopulated coordinate.
+    Blank,
+    /// Literal text.
+    Text(&'a str),
+    /// A number or successful calculation.
+    Number(f64),
+    /// A Boolean value.
+    Bool(bool),
+    /// Reason evaluation failed.
+    Error(CalcError),
+}
+impl std::fmt::Display for Value<'_> {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Blank => Ok(()),
+            Self::Text(s) => out.write_str(s),
+            Self::Number(n) => write!(out, "{n}"),
+            Self::Bool(b) => out.write_str(if *b { "TRUE" } else { "FALSE" }),
+            Self::Error(e) => out.write_str(e.label()),
+        }
+    }
+}
+
+type Answer = std::result::Result<f64, CalcError>;
+
+fn finite(n: f64) -> Answer {
+    n.is_finite().then_some(n).ok_or(CalcError::Number)
+}
+
+/// Memoized results for one view. Editing the sheet releases the borrow,
+/// so a dependent formula cannot observe a stale result after an edit.
+pub struct Calculation<'a> {
+    sheet: &'a Sheet,
+    cache: BTreeMap<Address, Value<'a>>,
+    active: BTreeSet<Address>,
+    remaining: u32,
+}
+
+impl<'a> Calculation<'a> {
+    pub(super) fn new(sheet: &'a Sheet) -> Self {
+        Self {
+            sheet,
+            cache: BTreeMap::new(),
+            active: BTreeSet::new(),
+            remaining: VISITS,
+        }
+    }
+
+    /// Evaluate a cell, including transitive dependencies.
+    pub fn value(&mut self, at: Address) -> Value<'a> {
+        self.get(at, 0)
+    }
+
+    fn get(&mut self, at: Address, depth: u8) -> Value<'a> {
+        if depth > DEPTH || self.remaining == 0 {
+            return Value::Error(CalcError::Limit);
+        }
+        self.remaining -= 1;
+        if let Some(value) = self.cache.get(&at) {
+            return *value;
+        }
+        match self.sheet.cells.get(&at) {
+            None => Value::Blank,
+            Some(Cell::Text(s)) => Value::Text(s),
+            Some(Cell::Bool(b)) => Value::Bool(*b),
+            Some(Cell::Number(n)) => finite(*n).map(Value::Number).unwrap_or_else(Value::Error),
+            Some(Cell::Formula(f)) => {
+                if !self.active.insert(at) {
+                    return Value::Error(CalcError::Cycle);
+                }
+                let result = Parser {
+                    input: f,
+                    calc: Some(self),
+                }
+                .run(depth + 1)
+                .map(Value::Number)
+                .unwrap_or_else(Value::Error);
+                self.active.remove(&at);
+                self.cache.insert(at, result);
+                result
+            }
+        }
+    }
+}
+
+pub(super) fn permitted(source: &str) -> bool {
+    Parser {
+        input: source,
+        calc: None,
+    }
+    .run(0)
+    .is_ok()
+}
+
+struct Parser<'s, 'c, 'w> {
+    input: &'s str,
+    calc: Option<&'c mut Calculation<'w>>,
+}
+
+impl<'s, 'w> Parser<'s, '_, 'w> {
+    fn run(&mut self, depth: u8) -> Answer {
+        if self.input.is_empty()
+            || self.input.len() > MAX_FORMULA
+            || !self.input.is_ascii()
+            || self.input.bytes().any(|b| b.is_ascii_control())
+        {
+            return Err(CalcError::Formula);
+        }
+        let answer = self.expression(0, depth)?;
+        if self.input.trim().is_empty() {
+            finite(answer)
+        } else {
+            Err(CalcError::Formula)
+        }
+    }
+    fn skip(&mut self) {
+        self.input = self.input.trim_start();
+    }
+    fn take(&mut self, c: char) -> bool {
+        self.skip();
+        if let Some(rest) = self.input.strip_prefix(c) {
+            self.input = rest;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn token(&mut self) -> &'s str {
+        self.skip();
+        let size = self
+            .input
+            .bytes()
+            .take_while(|&b| b.is_ascii_alphanumeric() || b == b'$')
+            .count();
+        let (token, rest) = self.input.split_at(size);
+        self.input = rest;
+        token
+    }
+
+    fn number(&mut self) -> Answer {
+        let start = self.input;
+        let size = self
+            .input
+            .bytes()
+            .take_while(|&b| b.is_ascii_digit() || b == b'.')
+            .count();
+        self.input = &self.input[size..];
+        if self.input.starts_with(['e', 'E']) {
+            self.input = &self.input[1..];
+            if self.input.starts_with(['+', '-']) {
+                self.input = &self.input[1..];
+            }
+            let digits = self.input.bytes().take_while(u8::is_ascii_digit).count();
+            self.input = &self.input[digits..];
+        }
+        let n = start[..start.len() - self.input.len()]
+            .parse()
+            .map_err(|_| CalcError::Formula)?;
+        finite(n)
+    }
+
+    fn lookup(&mut self, at: Address, depth: u8) -> Value<'w> {
+        self.calc
+            .as_mut()
+            .map_or(Value::Blank, |c| c.get(at, depth))
+    }
+
+    fn expression(&mut self, precedence: u8, depth: u8) -> Answer {
+        if depth > DEPTH {
+            return Err(CalcError::Limit);
+        }
+        let mut left = if self.take('(') {
+            let n = self.expression(0, depth + 1)?;
+            if !self.take(')') {
+                return Err(CalcError::Formula);
+            }
+            n
+        } else if self.take('-') {
+            -self.expression(4, depth + 1)?
+        } else if self.take('+') {
+            self.expression(4, depth + 1)?
+        } else if self
+            .input
+            .as_bytes()
+            .first()
+            .is_some_and(|&b| b.is_ascii_digit() || b == b'.')
+        {
+            self.number()?
+        } else {
+            let token = self.token();
+            if self.take('(') {
+                self.function(token, depth + 1)?
+            } else {
+                let at = Address::parse(token).ok_or(CalcError::Formula)?;
+                match self.lookup(at, depth + 1) {
+                    Value::Number(v) => v,
+                    Value::Blank => 0.,
+                    Value::Bool(v) => {
+                        if v {
+                            1.
+                        } else {
+                            0.
+                        }
+                    }
+                    Value::Text(_) => return Err(CalcError::Value),
+                    Value::Error(e) => return Err(e),
+                }
+            }
+        };
+        while self.take('%') {
+            left /= 100.;
+        }
+        loop {
+            self.skip();
+            let Some(&op) = self.input.as_bytes().first() else {
+                break;
+            };
+            let priority = match op {
+                b'+' | b'-' => 1,
+                b'*' | b'/' => 2,
+                b'^' => 3,
+                _ => break,
+            };
+            if priority < precedence {
+                break;
+            }
+            self.input = &self.input[1..];
+            let right = self.expression(priority + 1, depth + 1)?;
+            if self.calc.is_none() {
+                left = 0.;
+                continue;
+            }
+            left = finite(match op {
+                b'+' => left + right,
+                b'-' => left - right,
+                b'*' => left * right,
+                b'/' if right == 0. => return Err(CalcError::DivideByZero),
+                b'/' => left / right,
+                _ => left.powf(right),
+            })?;
+        }
+        Ok(left)
+    }
+
+    fn function(&mut self, token: &str, depth: u8) -> Answer {
+        if depth > DEPTH {
+            return Err(CalcError::Limit);
+        }
+        let name = token.to_ascii_uppercase();
+        let kind = name.as_str();
+        if kind == "ABS" || kind == "ROUND" {
+            let number = self.expression(0, depth + 1)?;
+            let mut answer = number.abs();
+            if kind == "ROUND" {
+                if !self.take(',') {
+                    return Err(CalcError::Formula);
+                }
+                let places = self.expression(0, depth + 1)?;
+                if self.calc.is_some() {
+                    if !(-15.0..=15.0).contains(&places) {
+                        return Err(CalcError::Number);
+                    }
+                    let factor = 10f64.powi(places as i32);
+                    answer = (number * factor).round() / factor;
+                }
+            }
+            if !self.take(')') {
+                return Err(CalcError::Formula);
+            }
+            return finite(answer);
+        }
+        if !matches!(
+            kind,
+            "SUM" | "MIN" | "MAX" | "COUNT" | "AVERAGE" | "PRODUCT"
+        ) {
+            return Err(CalcError::Formula);
+        }
+        let mut count = 0u32;
+        let mut total = 0.;
+        let mut add = |value: f64| -> std::result::Result<(), CalcError> {
+            total = finite(match kind {
+                "COUNT" => 0.,
+                "MIN" if count > 0 => f64::min(total, value),
+                "MAX" if count > 0 => f64::max(total, value),
+                "PRODUCT" if count > 0 => total * value,
+                "SUM" | "AVERAGE" => total + value,
+                _ => value,
+            })?;
+            count += 1;
+            Ok(())
+        };
+        loop {
+            let mark = self.input;
+            let maybe_start = Address::parse(self.token());
+            if let Some(first) = maybe_start
+                && self.take(':')
+            {
+                let last = Address::parse(self.token()).ok_or(CalcError::Formula)?;
+                let width = u32::from(first.column.abs_diff(last.column)) + 1;
+                let height = first.row.abs_diff(last.row) + 1;
+                if width.saturating_mul(height) > RANGE {
+                    return Err(CalcError::Limit);
+                }
+                if self.calc.is_some() {
+                    for row in first.row.min(last.row)..=first.row.max(last.row) {
+                        for column in first.column.min(last.column)..=first.column.max(last.column)
+                        {
+                            match self.lookup(Address { row, column }, depth + 1) {
+                                Value::Number(n) => add(n)?,
+                                Value::Error(e) if kind != "COUNT" => return Err(e),
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            } else if let Some(at) = maybe_start
+                && self.input.trim_start().starts_with([',', ')'])
+            {
+                match self.lookup(at, depth + 1) {
+                    Value::Number(n) => add(n)?,
+                    Value::Error(e) if kind != "COUNT" => return Err(e),
+                    _ => {}
+                }
+            } else {
+                self.input = mark;
+                let n = self.expression(0, depth + 1)?;
+                if self.calc.is_some() {
+                    add(n)?;
+                }
+            }
+            if self.take(')') {
+                break;
+            }
+            if !self.take(',') {
+                return Err(CalcError::Formula);
+            }
+        }
+        if self.calc.is_none() {
+            return Ok(0.);
+        }
+        match kind {
+            "COUNT" => Ok(f64::from(count)),
+            "AVERAGE" if count == 0 => Err(CalcError::DivideByZero),
+            "AVERAGE" => Ok(total / f64::from(count)),
+            _ => Ok(total),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn at(s: &str) -> Address {
+        Address::parse(s).unwrap()
+    }
+    #[test]
+    fn arithmetic_reference_ranges_and_new_values_after_edit() {
+        let mut sheet = Sheet::new("One");
+        for (addr, src) in [
+            ("A1", "6"),
+            ("A2", "7"),
+            ("A3", "note"),
+            ("B1", "=PRODUCT(A1:A3)"),
+            ("B2", "=SUM($A$1,A2*2,1)"),
+            ("B3", "=AVERAGE(A1:A3)"),
+            ("C1", "=ROUND(ABS(-125.123),1)"),
+            ("C2", "=COUNT(A1:A4)"),
+            ("C3", "=MAX(A1:A3)-MIN(A1:A3)"),
+            ("D1", "=3^2+5*2-3/2"),
+            ("D2", "=20%*1e2"),
+            ("D3", "=SUM(A1:A2,B1:B2)"),
+        ] {
+            sheet.edit(at(addr), src).unwrap();
+        }
+        let mut c = sheet.calculate();
+        for (addr, n) in [
+            ("B1", 42.),
+            ("B2", 21.),
+            ("B3", 6.5),
+            ("C1", 125.1),
+            ("C2", 2.),
+            ("C3", 1.),
+            ("D1", 17.5),
+            ("D2", 20.),
+            ("D3", 76.),
+        ] {
+            assert_eq!(c.value(at(addr)), Value::Number(n), "{addr}");
+        }
+        sheet.edit(at("A2"), "8").unwrap();
+        assert_eq!(sheet.calculate().value(at("B1")), Value::Number(48.));
+    }
+    #[test]
+    fn errors_and_invalid_references_never_reach_external_services() {
+        for s in [
+            "1+",
+            "=",
+            "A0",
+            "--",
+            "ENVIRON(1)",
+            "SUM(A1:XFD1048576)",
+            "S!A1",
+            "HYPERLINK(\"https://example.test\")",
+            "SUM(,1)",
+            "1\t+2",
+            "x|y",
+            "SUM(",
+            "1E+",
+            "1..2",
+            "COUNT(A1:A2+A2)",
+            "XFD1048577",
+            "1;2",
+            "[book]S!A1",
+            "_xlfn.WEBSERVICE(1)",
+        ] {
+            assert!(!permitted(s), "{s}");
+        }
+        assert!(!permitted(&"-".repeat(80)));
+        let mut sheet = Sheet::new("Local");
+        for (a, v) in [
+            ("A1", "=B1"),
+            ("B1", "=SUM(A1:A4)"),
+            ("C1", "=1/0"),
+            ("C2", "=1+C1"),
+            ("D1", "x"),
+            ("D2", "=D1+3"),
+        ] {
+            sheet.edit(at(a), v).unwrap();
+        }
+        let mut c = sheet.calculate();
+        assert_eq!(c.value(at("A1")), Value::Error(CalcError::Cycle));
+        assert_eq!(c.value(at("C2")), Value::Error(CalcError::DivideByZero));
+        assert_eq!(c.value(at("D2")), Value::Error(CalcError::Value));
+    }
+}

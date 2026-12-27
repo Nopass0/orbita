@@ -1,0 +1,12 @@
+[package]
+name = "orbita-office"
+version = "0.1.0"
+license = "MIT"
+edition = "2024"
+description = "Bounded native document, spreadsheet and slide formats for Orbita OS"
+
+[workspace]
+
+[dependencies]
+orbita-zip = { path = "../../crates/orbita-zip", features = ["write"] }
+roxmltree = "=0.21.3"

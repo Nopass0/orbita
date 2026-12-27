@@ -150,6 +150,8 @@ jobs:
             cargo test --manifest-path "examples/sdk-demos/$demo/Cargo.toml" --locked
           done
           cargo test --manifest-path sdk/scene/Cargo.toml --locked
+          cargo test --manifest-path sdk/office/Cargo.toml --locked
+          cargo clippy --manifest-path sdk/office/Cargo.toml --locked --all-targets -- -D warnings
           cargo test --manifest-path apps/browser/Cargo.toml --no-default-features --locked
           for app in images paint video terminal editor explorer preferences browser cc elf; do
             cargo test --manifest-path "apps/$app/Cargo.toml" --locked
