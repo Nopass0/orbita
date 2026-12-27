@@ -385,19 +385,31 @@ pub fn duplicate(
     if active == parked {
         return None;
     }
-    let pages = range(start, len)?;
-    for at in pages.clone() {
-        let (_, old) = leaf(mem, active, at)?;
-        mem.frame(old & ADDR_MASK)?;
+    let runs = Runs::new(start, len)?;
+    // Both roots stay stopped. Retain only the source table addresses,
+    // never a borrow across commit. Check even inaccessible source pages.
+    let mut sources = [0; 2];
+    for (i, (at, slots)) in runs.clone().enumerate() {
+        let src = committed_table(mem, active, at)?;
+        for &entry in &mem.frame(src)?[slots] {
+            if !runs::valid(entry) {
+                return None;
+            }
+            mem.frame(entry & ADDR_MASK)?;
+        }
+        *sources.get_mut(i)? = src;
     }
     commit(mem, parked, start, len, 0, fresh)?;
-    for at in pages {
-        let (_, old) = leaf(mem, active, at).expect("validated source");
-        let (pt, new) = leaf(mem, parked, at).expect("new private page");
-        let data = *mem.frame(old & ADDR_MASK).expect("validated source data");
-        *mem.frame_mut(new & ADDR_MASK).expect("private data") = data;
-        mem.frame_mut(pt).expect("private leaf table")[index(at, 12)] =
-            (new & ADDR_MASK) | (old & (PRIVATE | PRESENT | USER | WRITABLE | NO_EXEC));
+    for (src, (at, slots)) in sources.into_iter().zip(runs) {
+        let dst = committed_table(mem, parked, at).expect("new private table");
+        for slot in slots {
+            let old = mem.frame(src).expect("validated source")[slot];
+            let new = mem.frame(dst).expect("new private page")[slot] & ADDR_MASK;
+            let data = *mem.frame(old & ADDR_MASK).expect("validated source data");
+            *mem.frame_mut(new).expect("private data") = data;
+            mem.frame_mut(dst).expect("private leaf table")[slot] =
+                new | (old & (PRIVATE | PRESENT | USER | WRITABLE | NO_EXEC));
+        }
     }
     Some(())
 }

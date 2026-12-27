@@ -22,6 +22,163 @@ impl FrameMemory for Observed {
 }
 
 #[test]
+fn fork_and_import_check_whole_tables_at_different_offsets() {
+    let src = BASE + (1 << 39) - 173 * PAGE;
+    let dst = END - LIMIT - 381 * PAGE;
+    let parked = 1600 * PAGE;
+    let mut ram = Ram(vec![[0; ENTRIES]; 1601]);
+    let mut pool = frames(1599);
+    let first = required(&ram, 0, src, LIMIT).unwrap();
+    let second = first + required(&ram, parked, src, LIMIT).unwrap();
+    let rx = Protection::isolated(5);
+    commit(&mut ram, 0, src, LIMIT, rx, &pool[..first]).unwrap();
+    let edge = src + 173 * PAGE;
+    for (at, prot) in [(edge - PAGE, 3), (edge, 0), (src + LIMIT - PAGE, 1)] {
+        protect(&mut ram, 0, at, PAGE, Protection::isolated(prot)).unwrap();
+    }
+    for at in range(src, LIMIT).unwrap() {
+        let frame = leaf(&ram, 0, at).unwrap().1 & ADDR_MASK;
+        ram.frame_mut(frame).unwrap()[ENTRIES - 1] = at;
+    }
+    // Neither table placement nor ledger banks need to be ascending.
+    pool[first..second].reverse();
+    let mut m = Observed {
+        ram,
+        reads: Cell::new(0),
+        writes: 0,
+    };
+    duplicate(&mut m, 0, parked, src, LIMIT, &pool[first..second]).unwrap();
+    // Five frame reads per page including the fresh frame check. Only
+    // table walks and checks for the six new parent frames remain.
+    assert!(m.reads.get() <= 5 * ENTRIES + 24);
+    assert!(m.writes <= 2 * ENTRIES + 8);
+    for at in range(src, LIMIT).unwrap() {
+        let old = leaf(&m, 0, at).unwrap().1;
+        let new = leaf(&m, parked, at).unwrap().1;
+        assert_ne!(old & ADDR_MASK, new & ADDR_MASK);
+        assert_eq!(old & !ADDR_MASK, new & !ADDR_MASK);
+        assert_eq!(m.frame(new & ADDR_MASK).unwrap()[ENTRIES - 1], at);
+    }
+
+    protect(&mut m, parked, edge, PAGE, rx).unwrap();
+    let last = second + required(&m, 0, dst, LIMIT).unwrap();
+    let ro = Protection::isolated(1);
+    commit(&mut m, 0, dst, LIMIT, ro, &pool[second..last]).unwrap();
+    let mut refs = Aliases::default();
+    m.reads.set(0);
+    m.writes = 0;
+    let displaced = refs.share_from(&mut m, parked, 0, src, dst, LIMIT).unwrap();
+    // Three pairs of tables cover the misaligned boundaries. Check the
+    // backing of all 512 pairs, then publish into two destination tables.
+    assert!(m.reads.get() <= 2 * ENTRIES + 3 * 8);
+    assert!(m.writes <= 2 * 2);
+    assert_eq!(refs.extra(), ENTRIES);
+    assert_eq!(displaced.len(), ENTRIES);
+    m.reads.set(0);
+    assert_eq!(refs.private_count(&m, 0, dst, LIMIT), Some(ENTRIES));
+    assert!(m.reads.get() <= ENTRIES + 2 * 4);
+    for at in range(dst, LIMIT).unwrap() {
+        let entry = leaf(&m, 0, at).unwrap().1;
+        assert_eq!(entry & !ADDR_MASK, ro.flags().unwrap());
+        assert_eq!(
+            m.frame(entry & ADDR_MASK).unwrap()[ENTRIES - 1],
+            src + (at - dst)
+        );
+    }
+    let mut freed = displaced;
+    for root in [parked, 0] {
+        detach(&mut m, root).release(&m, |f| {
+            if refs.release(f) {
+                freed.push(f);
+            }
+        });
+    }
+    freed.sort_unstable();
+    assert_eq!(freed, frames(last as u64));
+    assert_eq!(refs.extra(), 0);
+}
+
+#[test]
+fn invalid_tail_on_either_side_leaves_fork_and_aliases_unchanged() {
+    let src = BASE + (1 << 30) - 2 * PAGE;
+    let dst = END - LIMIT - 4 * PAGE;
+    let len = 5 * PAGE;
+    let parked = 39 * PAGE;
+    let mut ram = Ram(vec![[0; ENTRIES]; 40]);
+    let pool = frames(38);
+    let a = required(&ram, parked, src, len).unwrap();
+    let b = a + required(&ram, 0, dst, len).unwrap();
+    commit(&mut ram, parked, src, len, 3, &pool[..a]).unwrap();
+    commit(&mut ram, 0, dst, len, 3, &pool[a..b]).unwrap();
+    let fresh = &pool[b..b + required(&ram, 0, src, len).unwrap()];
+    let mut refs = Aliases::default();
+    let mut m = Observed {
+        ram,
+        reads: Cell::new(0),
+        writes: 0,
+    };
+    for (root, base) in [(parked, src), (0, dst)] {
+        let at = base + len - PAGE;
+        let slot = index(at, 12);
+        let (pt, good) = leaf(&m, root, at).unwrap();
+        for bad in [
+            0,
+            good | HUGE,
+            good & !PRIVATE,
+            good & !PRESENT,
+            good & !ADDR_MASK,
+            (good & !ADDR_MASK) | (40 * PAGE),
+        ] {
+            m.ram.frame_mut(pt).unwrap()[slot] = bad;
+            let saved = m.ram.0.clone();
+            if root == parked {
+                assert!(duplicate(&mut m, parked, 0, src, len, fresh).is_none());
+            }
+            assert!(refs.share_from(&mut m, parked, 0, src, dst, len).is_none());
+            assert!(refs.share(&mut m, parked, 0, src, dst, len).is_none());
+            assert_eq!(m.writes, 0);
+            assert_eq!(m.ram.0, saved);
+            assert_eq!(refs.extra(), 0);
+        }
+        m.ram.frame_mut(pt).unwrap()[slot] = good;
+    }
+    // The last source is readable but cannot be imported as writable.
+    protect(&mut m.ram, parked, src + len - PAGE, PAGE, 1).unwrap();
+    let saved = m.ram.0.clone();
+    assert!(refs.share_from(&mut m, parked, 0, src, dst, len).is_none());
+    assert_eq!(m.writes, 0);
+    assert_eq!(m.ram.0, saved);
+    assert_eq!(refs.extra(), 0);
+}
+
+#[test]
+fn fork_and_import_accept_the_last_page_only_inside_the_sparse_window() {
+    let src = END - PAGE;
+    let parked = 13 * PAGE;
+    let mut ram = Ram(vec![[0; ENTRIES]; 14]);
+    let pool = frames(12);
+    let mut refs = Aliases::default();
+    commit(&mut ram, 0, src, PAGE, 1, &pool[..4]).unwrap();
+    commit(&mut ram, 0, BASE, PAGE, 1, &pool[4..8]).unwrap();
+    assert!(duplicate(&mut ram, 0, parked, src, 2 * PAGE, &pool[8..]).is_none());
+    duplicate(&mut ram, 0, parked, src, PAGE, &pool[8..]).unwrap();
+    let before = ram.0.clone();
+    for (from, to) in [(src, BASE), (BASE, src), (u64::MAX - PAGE + 1, BASE)] {
+        assert!(
+            refs.share_from(&mut ram, parked, 0, from, to, 2 * PAGE)
+                .is_none()
+        );
+    }
+    assert_eq!(ram.0, before);
+    assert_eq!(refs.extra(), 0);
+    assert_eq!(
+        refs.share_from(&mut ram, parked, 0, src, BASE, PAGE),
+        Some(vec![8 * PAGE])
+    );
+    assert_eq!(refs.extra(), 1);
+}
+
+#[test]
 fn planned_commit_checks_each_existing_table_once_across_boundaries() {
     for edge in [BASE + LIMIT, BASE + (1 << 30), BASE + (1 << 39)] {
         let start = edge - 2 * PAGE;
