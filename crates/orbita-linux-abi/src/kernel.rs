@@ -44,6 +44,9 @@ pub struct Services {
     pub enter: fn(&mut Registers, Option<Linux>) -> Option<(Stop, u16)>,
     /// Bounded operation from the Orbita user-page ABI.
     pub pages: fn(u64, u64, u64, u64) -> bool,
+    /// Commit one sparse image extent with its final rights. Copy the
+    /// borrowed kernel bytes during this call and zero-fill the remainder.
+    pub commit_image: fn(u64, u64, u32, &[u8]) -> bool,
     /// Copy from a readable guest interval.
     pub read: fn(u64, &mut [u8]) -> bool,
     /// Store into a writable guest interval.

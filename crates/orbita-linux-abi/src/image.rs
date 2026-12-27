@@ -2,6 +2,8 @@
 //! relocations, TLS and constructors. Source imports are a build operation.
 pub mod command;
 mod desktop;
+#[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+mod direct;
 mod library;
 #[cfg(not(any(target_os = "uefi", target_os = "none")))]
 pub use library::import_library;
@@ -208,6 +210,10 @@ impl Image {
     }
     /// Populate a fresh mapping from the same bytes supplied to [Self::parse].
     pub fn load(&self, file: &[u8], vm: &mut Memory) -> Result<Loaded, &'static str> {
+        #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+        if self.fixed.is_none() && vm.slot() == 0 && file.starts_with(&desktop::MAGIC) {
+            return self.load_private(file, vm);
+        }
         let base = if let Some(start) = self.fixed {
             vm.map(start, self.end - start, 3)
                 .map_err(|_| "fixed window unavailable or occupied")?;
@@ -313,13 +319,17 @@ impl Image {
             )
             .map_err(|_| "memory protection failed")?;
         }
-        Ok(Loaded {
+        Ok(self.addresses(base))
+    }
+
+    fn addresses(&self, base: u64) -> Loaded {
+        Loaded {
             base,
             entry: base + self.entry,
             end: base + self.end,
             phdr: base + self.phdr,
             phnum: self.phnum as u64,
-        })
+        }
     }
 }
 

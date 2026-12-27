@@ -255,6 +255,31 @@ pub(crate) fn isolated_pages(req: orbita_abi::SyscallReq, fixed_image: bool) -> 
     page_operation(req, true)
 }
 
+/// Populate fresh pages of an isolated, stopped process. Only the internal
+/// desktop service holds a borrowed image slice. No user pointer or frame
+/// address crosses the syscall interface.
+pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option<()> {
+    let root = read_cr3();
+    if !matches!(prot, 1 | 3 | 5) || bytes.len() as u64 > len || !owns_context(root) {
+        return None;
+    }
+    let mut guard = SCHEDULER.lock();
+    let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
+    if heap.root != 0 && heap.root != root {
+        return None;
+    }
+    let mut mem = CloneFrames::new();
+    let access = sparse::Protection::isolated(u64::from(prot));
+    let plan = sparse::prepare_commit(&mut mem, root, at, len, access)?;
+    let tables = plan.data_frame_start()?;
+    let count = plan.frame_count();
+    with_image_frames(count, tables, bytes, |frames| plan.commit(frames))?;
+    heap.sparse_frames += count;
+    heap.root = root;
+    flush(root);
+    Some(())
+}
+
 fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     use orbita_abi::context::{
         ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PRIVATE_COPY, PROTECT, RELEASE,
@@ -533,15 +558,33 @@ fn new_overlay(
 
 /// Supply exactly one validated chunk, or release every unpublished frame.
 fn with_fresh_frames(count: usize, publish: impl FnOnce(&[u64]) -> Option<()>) -> Option<()> {
-    if count as u64 > available_frames() {
+    with_image_frames(count, count, &[], publish)
+}
+
+// Split table and data batches even when the split falls inside a batch.
+// Neither a table nor an uninitialized tail is ever visible to a user root.
+fn with_image_frames(
+    count: usize,
+    tables: usize,
+    mut bytes: &[u8],
+    publish: impl FnOnce(&[u64]) -> Option<()>,
+) -> Option<()> {
+    if count as u64 > available_frames() || bytes.len().div_ceil(PAGE_SIZE) > count.checked_sub(tables)? {
         return None;
     }
     let mut frames = Vec::new();
     frames.try_reserve_exact(count).ok()?;
     frames.resize(count, 0);
     let mut allocated = 0;
-    for chunk in frames.chunks_mut(64) {
-        let n = orbita_mm::allocate_persistent_batch(chunk);
+    let (prefix, leaves) = frames.split_at_mut(tables);
+    for chunk in prefix.chunks_mut(64).chain(leaves.chunks_mut(64)) {
+        let n = if allocated < tables || bytes.is_empty() {
+            orbita_mm::allocate_persistent_batch(chunk)
+        } else {
+            let (src, rest) = bytes.split_at(bytes.len().min(chunk.len() * PAGE_SIZE));
+            bytes = rest;
+            orbita_mm::allocate_initialized_batch(chunk, src)
+        };
         allocated += n;
         if n != chunk.len() {
             break;

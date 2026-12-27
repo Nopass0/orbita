@@ -330,6 +330,19 @@ impl<'a> Machine<'a> {
         #[cfg(not(feature = "tools"))]
         let private_file = file.is_some() && shared.is_none() && !noexec && flags & 0x100000 == 0;
         let initial = if file.is_some() || shared.is_some() { 3 } else { prot };
+        // Reserve only the virtual interval for a regular private file.
+        // A low fixed command overlay, a parked root, shared mappings and
+        // sealed descriptors retain the original installation path.
+        #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+        let initial = if private_file
+            && matches!(prot, 1 | 3 | 5)
+            && (hint == 0 || hint >= context::MAP_BASE)
+            && self.vm.slot() == 0
+        {
+            0
+        } else {
+            initial
+        };
         let at = if flags & (0x10 | 0x100000) != 0 {
             if flags & 0x100000 == 0 {
                 // A fixed mapping may replace another offset of this very
@@ -358,13 +371,22 @@ impl<'a> Machine<'a> {
             self.vm.allocate(len, PAGE, initial)?
         };
         if let Some(data) = &file {
-            if let Some(bytes) = data.get(offset as usize..) {
-                self.vm.write(at, &bytes[..bytes.len().min(len as usize)])?;
+            let bytes = data.get(offset as usize..).unwrap_or_default();
+            let bytes = &bytes[..bytes.len().min(len as usize)];
+            let install = match initial {
+                #[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+                0 => self.vm.commit_image(at, len, prot, bytes),
+                _ if bytes.is_empty() => Ok(()),
+                _ => self.vm.write(at, bytes),
+            };
+            if let Err(error) = install {
+                self.vm.release(at, len)?;
+                return Err(error);
             }
         } else if flags & 3 == 2 {
             self.vm.anonymous(at, len)?;
         }
-        if initial != prot && let Err(error) = self.vm.protect(at, len, prot) {
+        if initial != 0 && initial != prot && let Err(error) = self.vm.protect(at, len, prot) {
             self.vm.release(at, len)?;
             return Err(error);
         }

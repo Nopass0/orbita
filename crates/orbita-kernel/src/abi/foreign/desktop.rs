@@ -39,6 +39,7 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
     kernel::install(Services {
         enter,
         pages,
+        commit_image,
         read,
         write,
         clear,
@@ -156,6 +157,17 @@ fn pages(op: u64, at: u64, len: u64, arg: u64) -> bool {
             FIXED.load(Ordering::Relaxed),
         )
         .is_some()
+}
+
+// The loader borrows kernel bytes only while this private root is stopped.
+// Fixed command overlays keep using the ordinary page operations.
+fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> bool {
+    stopped().is_some()
+        && at >= sparse::BASE
+        && (1..=sparse::LIMIT).contains(&len)
+        && at.checked_add(len).is_some_and(|end| end <= sparse::END)
+        && bytes.len() as u64 <= len
+        && scheduler::commit_image(at, len, prot, bytes).is_some()
 }
 
 /// Check the entire address range before changing even its first byte.

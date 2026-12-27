@@ -28,6 +28,9 @@ mod paging {
     pub(crate) unsafe fn pages(op: u64, at: u64, len: u64, rights: u32) -> bool {
         change(op, at, len, rights.into())
     }
+    pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> bool {
+        services().is_some_and(|s| (s.commit_image)(at, len, prot, bytes))
+    }
     pub(crate) fn copy_range(slot: u32, at: u64, len: u64) -> bool {
         change(abi::COPY_RANGE, at, len, slot.into())
     }

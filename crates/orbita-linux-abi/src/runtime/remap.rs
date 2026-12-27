@@ -75,15 +75,14 @@ fn linker_segment_changes_only_permissions_and_keeps_neighbouring_pages() {
     // This exercises the full replacement for exactly the same segment.
     let copy = m.file_data(fd as i32).unwrap().to_vec();
     m.fs.insert("/home/lib.so", copy);
+    let first = MAP_CHUNK - at % MAP_CHUNK;
     assert_eq!(
         fixed(&mut m, at, len, 5, fd, 2 * PAGE),
         [
             (RELEASE, at, MAP_CHUNK, 0),
             (RELEASE, at + MAP_CHUNK, PAGE, 0),
-            (COMMIT, at, MAP_CHUNK, 3),
-            (COMMIT, at + MAP_CHUNK, PAGE, 3),
-            (PROTECT, at, MAP_CHUNK, 5),
-            (PROTECT, at + MAP_CHUNK, PAGE, 5),
+            (COMMIT, at, first, 5),
+            (COMMIT, at + first, len - first, 5),
         ]
     );
     assert!(fixed(&mut m, at, len, 5, fd, 2 * PAGE).is_empty());
@@ -156,11 +155,51 @@ fn failed_initial_protection_does_not_leave_private_writable_pages() {
     let at = m.vm.allocate(PAGE, PAGE, 0).unwrap();
     m.vm.release(at, PAGE).unwrap();
     m.vm.page_probe = Some(|op, _, _, _| op != PROTECT);
-    assert_eq!(m.mmap([at, PAGE, 5, FIXED | PRIVATE, fd, 0]), Err(12));
+    // NOREPLACE retains the copy + protect path.
+    assert_eq!(m.mmap([at, PAGE, 5, PRIVATE | NOREPLACE, fd, 0]), Err(12));
     m.vm.page_probe = None;
     assert_eq!(m.vm.read(at, 1), Err(14));
     assert_eq!(m.vm.write(at, b"z"), Err(14));
     assert_eq!(m.mmap([at, PAGE, 1, PRIVATE | NOREPLACE, fd, 0]), Ok(at));
+}
+
+#[test]
+fn private_initialization_never_grants_a_temporary_write_and_rolls_back_shortages() {
+    let mut root = Store::new();
+    let (mut m, _, fd) = setup(&mut root, PAGE + 3);
+    let at = crate::context::MAP_BASE + 2 * MAP_CHUNK - PAGE;
+    m.vm.page_probe = Some(|op, start, n, prot| {
+        record(op, start, n, prot);
+        !(op == COMMIT && start.is_multiple_of(MAP_CHUNK))
+    });
+    assert_eq!(m.mmap([at, 2 * PAGE, 5, PRIVATE | FIXED, fd, 0]), Err(12));
+    m.vm.page_probe = None;
+    assert_eq!(
+        CHANGES.take(),
+        [
+            (COMMIT, at, PAGE, 5),
+            (COMMIT, at + PAGE, PAGE, 5),
+            (RELEASE, at, PAGE, 0),
+        ]
+    );
+    assert!(m.vm.read(at, 1).is_err());
+    assert!(m.vm.read(at + PAGE, 1).is_err());
+    for (rights, writable, executable) in [(1, false, false), (3, true, false), (5, false, true)] {
+        m.vm.page_probe = Some(record);
+        assert_eq!(m.mmap([at, PAGE + 3, rights, PRIVATE, fd, 0]), Ok(at));
+        m.vm.page_probe = None;
+        assert_eq!(
+            CHANGES.take(),
+            [
+                (COMMIT, at, PAGE, rights as u32),
+                (COMMIT, at + PAGE, PAGE, rights as u32),
+            ]
+        );
+        assert_eq!(m.vm.read(at + PAGE - 1, 5).unwrap(), [1, 2, 2, 2, 0]);
+        assert_eq!(m.vm.executable_at(at), executable);
+        assert_eq!(m.vm.writable(at, 1).is_ok(), writable);
+        m.vm.release(at, 2 * PAGE).unwrap();
+    }
 }
 
 #[test]

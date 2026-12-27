@@ -201,10 +201,12 @@ fn prepare(
     // Both the V8 worker and a private desktop app install their own
     // mappings. Give them private tables, but no SDK data pages.
     let pages = if direct_entry.is_some() { 0 } else { reservation };
-    if crate::scheduler::available_frames() < pages + 3 + reservation.div_ceil(512) {
+    let table_count = 3 + reservation.div_ceil(512);
+    if crate::scheduler::available_frames() < pages + table_count {
         return Err(String::from("bg: insufficient physical memory"));
     }
     let mut tables = CloneFrames::new();
+    tables.frames.try_reserve_exact(table_count as usize).map_err(|_| "bg: allocation failed")?;
     let mut data = CloneFrames::new();
     data.frames.try_reserve_exact(pages as usize).map_err(|_| "bg: allocation failed")?;
     data.frames.resize(pages as usize, 0);
@@ -226,19 +228,23 @@ fn prepare(
         tables.release();
         return Err(String::from("bg: address space allocation failed"));
     };
-    // SAFETY: the private mapping changes only the reserved APP range. The
-    // application payload, kernel stack and all kernel allocations remain mapped.
-    unsafe { crate::paging_setup::switch_cr3(root) };
-    // The static worker installs its own mappings after begin_root. No
-    // SDK instructions run and the entire SDK reservation is hidden.
-    let result = direct_entry.map_or_else(|| install_image(payload, false, true), Ok);
-    crate::paging_setup::restore_kernel_address_space();
-    let entry = match result {
-        Ok(entry) => entry,
-        Err(e) => {
-            data.release();
-            tables.release();
-            return Err(format!("bg: invalid native image ({e:?})"));
+    let entry = if let Some(entry) = direct_entry {
+        // The BSP installs direct images only after begin_root. The
+        // private root stays inactive until its first scheduler slice.
+        entry
+    } else {
+        // SAFETY: only the reserved APP range changes. The application
+        // payload, kernel stack and all kernel allocations remain mapped.
+        unsafe { crate::paging_setup::switch_cr3(root) };
+        let result = install_image(payload, false, true);
+        crate::paging_setup::restore_kernel_address_space();
+        match result {
+            Ok(entry) => entry,
+            Err(e) => {
+                data.release();
+                tables.release();
+                return Err(format!("bg: invalid native image ({e:?})"));
+            }
         }
     };
     // From here the root's COW teardown owns all leaf frames. Release only

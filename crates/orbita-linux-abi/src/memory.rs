@@ -25,6 +25,8 @@ const EINVAL: i32 = 22;
 const EFAULT: i32 = 14;
 const ENOMEM: i32 = 12;
 
+#[cfg(all(not(feature = "tools"), not(target_os = "orbita")))]
+mod initialized;
 mod program;
 #[cfg(not(feature = "tools"))]
 mod remap;
