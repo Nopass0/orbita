@@ -229,6 +229,38 @@ python scripts/qemu-setup.py target/setup-proof/Orbita-Setup/Orbita-Setup-x86_64
     /path/to/OVMF_CODE.fd /path/to/OVMF_VARS.fd target/qa-setup
 ```
 
+### Запуск команд в деморежиме и после установки
+
+На компьютере сборки подготовьте каталог `COMMANDS` с
+[командами ORBIMG](compat.md#импорт-в-orbimg) и укажите в `V8` путь
+к готовому образу движка. Нужны `xxd-win.orbimg`, `xxd.orbimg` и
+`hello.orbimg`. Все запуски выполняются без сети. Сценарий использует
+только временные диски в новом каталоге и проверяет их содержимое.
+
+```sh
+python3 -B scripts/build-setup.py --trace --test-kit --commands "$COMMANDS" --v8-native "$V8"
+python3 -B scripts/qemu-setup.py --expect-commands \
+  target/setup-proof/Orbita-Setup-Test/Orbita-Setup-x86_64.img \
+  "$ORBITA_VM_OVMF_CODE" "$ORBITA_VM_OVMF_VARS" target/qa-setup-commands
+```
+
+Дождитесь `SETUP_COMMANDS_PASS` для `demo` и `no-usb`, а также
+`SETUP_DEMO_PASS`, `SETUP_OCCUPIED_PASS` и `SETUP_INSTALL_PASS`.
+Вместо первой отрисовки стенд проверяет появление устойчивого
+рабочего стола. В деморежиме он открывает терминал. После установки
+он проверяет блокировку, входит с PIN и использует уже открытый
+терминал. Параметр доступен для `--case all`, `demo` и `install`.
+В `commands.json` сохраняются идентификаторы трёх процессов.
+Одинаковая проверка применяется к [Live USB](live-usb.md#два-объёма-памяти-на-одном-образе).
+
+В [прогоне 27 декабря](screenshots.md#dec27-setup-commands) с 21
+дополнительной командой мастер записал 65 534 976 байтов на выбранный
+диск. После загрузки с него Orbita записала туда ещё 1 400 320 байтов.
+Записей на другие диски не было. Оба ядра обнаружили по 36 пакетов
+и подтвердили работу с форматом V8 в ORBIMG.
+
+### Деморежим обычного комплекта
+
 Обычный комплект без журнала мастера можно испытать той же командой
 с образом `dist/Orbita-Setup/Orbita-Setup-x86_64.img`, новым выходным
 каталогом и параметром `--case release-demo`. В этом варианте сценарий

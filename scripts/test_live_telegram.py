@@ -19,8 +19,37 @@ spec.loader.exec_module(live)
 
 
 class LiveCommands(unittest.TestCase):
+    def test_setup_reuses_the_unlocked_terminal_and_opens_one_in_demo(self):
+        execute = runpy.run_path(str(Path(__file__).with_name("usb_commands.py")))["commands"]
+
+        class Monitor:
+            def __init__(self):
+                self.actions = []
+
+            def call(self, operation, **fields):
+                if operation == "send-key":
+                    self.actions.append(tuple(k["data"] for k in fields["keys"]))
+                else:
+                    self.actions.append(operation)
+
+        for existing in (True, False):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp)
+                console = Monitor()
+                lines = []
+                gui = {"type_console_text": lambda line, _: lines.append(line),
+                       "wait_for_gui_cycles": lambda *args, **kwargs: None}
+                (out / "serial.log").write_text("no process logs")
+                with self.assertRaises(ValueError):
+                    execute(console, out, out / "serial.log", gui, terminal_open=existing)
+                start = [] if existing else [("esc",), ("ctrl", "alt", "t")]
+                self.assertEqual(console.actions, start + [("ret",), ("ret",), "screendump"])
+                self.assertEqual(len(lines), 2)
+                self.assertIn("xxd-win.orbimg", lines[0])
+                self.assertIn("&& /pkg/hello.orbimg", lines[1])
+
     def test_require_the_whole_pipeline_and_distinct_native_processes(self):
-        check = runpy.run_path(str(Path(__file__).with_name("qemu-live-telegram.py")))["check_commands"]
+        check = runpy.run_path(str(Path(__file__).with_name("usb_commands.py")))["check_commands"]
         serial = """Orbita OS: UEFI entry reached
 native: ORBIMG console bytes=28676 regions=8
 native: Windows ring3 pid=8 calls=19 exit=0 load_ms=9 run_ms=23 peak_threads=1 unknown=0

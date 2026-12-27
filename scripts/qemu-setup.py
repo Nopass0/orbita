@@ -227,7 +227,18 @@ def welcome(session):
     raise RuntimeError(f"could not identify the USB welcome screen in {path}")
 
 
-def demo(session, release=False):
+def native_commands(session, *, terminal_open):
+    """Prove that the SDK volume and both ABIs survived this boot path."""
+    log = serial(session.log)
+    for marker in ("desktop: v8 runtime pinned (direct ORBIMG)", "desktop: v8 module protocol enabled"):
+        require(marker in log, "missing " + marker)
+    pipeline = runpy.run_path(str(HERE / "usb_commands.py"))
+    pids = pipeline["commands"](session.q, session.folder, session.log, gui, terminal_open=terminal_open)
+    (session.folder / "commands.json").write_text(json.dumps({"command_pids": pids}) + "\n")
+    print("SETUP_COMMANDS_PASS", session.folder.name, *pids, flush=True)
+
+
+def demo(session, release=False, expect_commands=False):
     if release:
         welcome(session)
     else:
@@ -243,7 +254,15 @@ def demo(session, release=False):
     require("eligible drives=" not in log and "phase Scan" not in log, "demo inspected disks")
     for marker in ("RAM-only session", "RAM-only build", "from embedded live image"):
         require(marker in log, f"demo missing {marker}")
-    session.screen("demo")
+
+    def frame(name):
+        return helpers["read_ppm"](session.shot(name))
+
+    # The first completed scanout can still be the flat splash screen.
+    gui["wait_for_gui_cycles"](session.log, 2, timeout=100)
+    gui["desktop_baseline"](frame, "demo", timeout=60)
+    if expect_commands:
+        native_commands(session, terminal_open=False)
     session.check()
     after = session.counters()
     for label in ("install", "sata", "nv", "vblk"):
@@ -296,7 +315,7 @@ def setup(session, occupied):
     session.check(writing=not occupied)
 
 
-def cold_boot(session):
+def cold_boot(session, expect_commands=False):
     log = session.wait("gui timings backend=gop")
     for marker in ("installed SATA boot", "port=1", "ethernet=false", "from embedded system image",
                    "orbitafs medium=", "boots=1 "):
@@ -327,6 +346,8 @@ def cold_boot(session):
     gui["wait_for_gui_cycles"](session.log, 3)
     opened = gui["desktop_baseline"](frame, "terminal", timeout=35)
     require(gui["sample_diff"](desktop, opened) > .04, "terminal is not visible")
+    if expect_commands:
+        native_commands(session, terminal_open=True)
     session.check(writing=True)
 
 
@@ -335,10 +356,14 @@ def main():
     for key in ("image", "code", "variables", "output"):
         parser.add_argument(key, type=Path)
     parser.add_argument("--qemu", default="qemu-system-x86_64")
+    parser.add_argument("--expect-commands", action="store_true",
+                        help="also check a Win64 to Linux pipe with a V8 test kit and xxd-win, xxd, hello")
     input_cases = ("input", "input-keys", "input-receiver")
     parser.add_argument("--case", choices=("all", "demo", "occupied", "install", "release-demo", *input_cases),
                         default="all")
     args = parser.parse_args()
+    if args.expect_commands and args.case not in ("all", "demo", "install"):
+        parser.error("--expect-commands needs --case demo, install or all")
     args.output = args.output.resolve()
     inputs = [args.image, args.code, args.variables]
     if not all(p.is_file() for p in inputs) or any("," in str(p) for p in [*inputs, args.output]):
@@ -363,13 +388,13 @@ def main():
                 inputs_test = runpy.run_path(str(HERE / "qemu-setup-input.py"))
                 inputs_test["exercise"](session, helpers, mouse=case != "input-keys")
             elif case in ("demo", "release-demo"):
-                demo(session, release=case == "release-demo")
+                demo(session, release=case == "release-demo", expect_commands=args.expect_commands)
             else:
                 setup(session, case == "occupied")
         if case == "install":
             require(initial != digest(disks["install"]), "expected a new GPT")
             with guest(args, "no-usb", disks) as session:
-                cold_boot(session)
+                cold_boot(session, expect_commands=args.expect_commands)
         else:
             require(initial == digest(disks["install"]), "blank disk changed")
         for path, expected in kept.items():
