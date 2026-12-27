@@ -34,7 +34,7 @@ fn aligned_dma_offset(base: usize) -> usize {
 
 // Keep a single PRD inside a 4 MiB window, including on the fallback
 // buffer which need only be word-aligned. Reuse the larger side for every
-// command, copying its contents to the destination before the next request.
+// command, consuming its contents before the next request.
 fn batch_window(address: usize, capacity: usize) -> Option<(usize, usize)> {
     if capacity > BATCH_BYTES || !address.is_multiple_of(2) || address.checked_add(capacity).is_none() {
         return None;
@@ -53,6 +53,25 @@ fn batch_window(address: usize, capacity: usize) -> Option<(usize, usize)> {
 fn batch_fits(lba: u32, bytes: usize, sectors: u64) -> bool {
     bytes <= BATCH_BYTES && bytes.is_multiple_of(SECTOR_BYTES)
         && (bytes == 0 || u64::from(lba) + (bytes / SECTOR_BYTES) as u64 <= sectors.min(1 << 32))
+}
+
+// A batch can use several commands if the optional window was unavailable
+// or crossed a PRD boundary. The caller has validated both lengths.
+fn batch_commands(
+    lba: u32,
+    bytes: usize,
+    usable: usize,
+    work: &mut dyn FnMut(),
+    mut transfer: impl FnMut(u64, usize, Option<&mut dyn FnMut()>) -> bool,
+) -> bool {
+    let mut first = Some(work);
+    for offset in (0..bytes).step_by(usable) {
+        let at = u64::from(lba) + (offset / SECTOR_BYTES) as u64;
+        if !transfer(at, (bytes - offset).min(usable), first.take()) {
+            return false;
+        }
+    }
+    true
 }
 
 // Keep the command list, FIS area and normal 64 KiB buffer pinned in their
@@ -405,17 +424,41 @@ impl AhciDisk {
     /// Only large requests allocate a separate DMA window. If that fails,
     /// use normal requests. Never retry a failed or incomplete DMA command.
     pub fn read_batch(&mut self, lba: u32, buf: &mut [u8]) -> bool {
-        if !batch_fits(lba, buf.len(), self.sectors) {
+        let mut filled = 0;
+        self.stream_batch(lba, buf.len(), &mut || {}, &mut |chunk| {
+            let end = filled + chunk.len();
+            buf[filled..end].copy_from_slice(chunk);
+            filled = end;
+            true
+        })
+    }
+
+    /// Read up to 256 KiB in whole sectors into this disk's DMA window.
+    /// Run `work` once after issuing the first command and before polling it.
+    /// This callback should perform bounded CPU work independent of the disk.
+    /// An empty request succeeds without invoking either callback.
+    ///
+    /// Borrow each complete transfer in order through `receive`. The window
+    /// is reused when the callback returns. A device error, short transfer or
+    /// `false` from the receiver stops the batch immediately and returns
+    /// `false`. Earlier callbacks may already have run on a failed batch.
+    pub fn stream_batch(
+        &mut self,
+        lba: u32,
+        bytes: usize,
+        work: &mut dyn FnMut(),
+        receive: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> bool {
+        if !batch_fits(lba, bytes, self.sectors) {
             return false;
         }
-        if buf.is_empty() {
+        if bytes == 0 {
             return true;
         }
-        let lba = u64::from(lba);
         let normal = Self::READ_SECTORS * SECTOR_BYTES;
         let mut base = self.data_buffer();
         let mut capacity = normal;
-        if buf.len() > normal {
+        if bytes > normal {
             let dma64 = self.dma64;
             let memory = self.batch.get_or_insert_with(|| batch_memory(dma64));
             if !memory.is_empty() {
@@ -432,22 +475,22 @@ impl AhciDisk {
         if !self.dma64 && scratch as usize + usable - 1 > u32::MAX as usize {
             return false;
         }
-        for (i, chunk) in buf.chunks_mut(usable).enumerate() {
-            let at = lba + (i * usable / SECTOR_BYTES) as u64;
-            let count = (chunk.len() / SECTOR_BYTES) as u16;
-            // SAFETY: the entire request is in range and this command is
-            // bounded by the current DMA window. Check slot 0's PRDBC before
-            // copying from a private buffer that cannot alias the caller.
-            unsafe {
-                if !self.execute(CMD_READ_DMA_EXT, at, count, scratch)
-                    || self.cmd_list.cast::<u32>().add(1).read_volatile() != chunk.len() as u32
-                {
-                    return false;
-                }
-                core::ptr::copy_nonoverlapping(scratch, chunk.as_mut_ptr(), chunk.len());
+        batch_commands(lba, bytes, usable, work, |at, len, first| {
+            let count = (len / SECTOR_BYTES) as u16;
+            // SAFETY: the entire range was checked above. Each command
+            // targets only the disk's own window. Never lend its contents
+            // until completion, device status and slot 0's PRDBC agree.
+            let complete = unsafe {
+                self.execute_with_work(CMD_READ_DMA_EXT, at, count, scratch, first)
+                    && self.cmd_list.cast::<u32>().add(1).read_volatile() == len as u32
+            };
+            if !complete {
+                return false;
             }
-        }
-        true
+            // SAFETY: the completed span is initialized and the borrow
+            // ends before the next DMA can reuse the same storage.
+            receive(unsafe { core::slice::from_raw_parts(scratch, len) })
+        })
     }
 
     /// Writes `count` sectors starting at `lba` from `buf`.
@@ -460,10 +503,21 @@ impl AhciDisk {
         unsafe { self.execute(CMD_WRITE_DMA_EXT, lba, count, scratch) }
     }
 
-    /// Builds one H2D FIS + PRDT in slot 0 of the firmware command list,
-    /// issues it through PxCI, waits for completion, and moves data
-    /// between the DMA scratch buffer and the caller's slice.
+    /// Issue a single command and wait for completion.
     unsafe fn execute(&mut self, command: u8, lba: u64, count: u16, buffer: *mut u8) -> bool {
+        unsafe { self.execute_with_work(command, lba, count, buffer, None) }
+    }
+
+    // The disk retains exclusive ownership of all DMA storage throughout
+    // the command, including while the caller works on unrelated bytes.
+    unsafe fn execute_with_work(
+        &mut self,
+        command: u8,
+        lba: u64,
+        count: u16,
+        buffer: *mut u8,
+        work: Option<&mut dyn FnMut()>,
+    ) -> bool {
         unsafe {
             // --- Command table: H2D Register FIS (5 dwords) + PRDT. ---
             // The FIS packs bytewise: each dword holds FOUR FIS bytes
@@ -523,6 +577,9 @@ impl AhciDisk {
             let is = self.port_regs.add(REG_PXIS_OFF / 4).read_volatile();
             self.port_regs.add(REG_PXIS_OFF / 4).write_volatile(is);
             self.port_regs.add(REG_PXCI_OFF / 4).write_volatile(1);
+            if let Some(work) = work {
+                work();
+            }
             let mut ticks = 0;
             loop {
                 let is = self.port_regs.add(REG_PXIS_OFF / 4).read_volatile();
@@ -568,6 +625,145 @@ impl AhciDisk {
 #[cfg(test)]
 mod dma_layout_tests {
     use super::*;
+
+    // Host-only command list, DMA window and port registers. No device is
+    // probed. Force the 64 KiB fallback so a large request always splits.
+    fn memory_disk(registers: &mut [u32; 32]) -> AhciDisk {
+        let mut memory = vec![0u8; DMA_BYTES];
+        let base = memory.as_mut_ptr();
+        // SAFETY: same allocation and alignment as AhciDisk::probe.
+        let cmd_list = unsafe { base.add(aligned_dma_offset(base as usize)) };
+        AhciDisk {
+            port_regs: registers.as_mut_ptr(),
+            cmd_list,
+            dma_memory: memory,
+            dma64: true,
+            batch: Some(Vec::new()),
+            // SAFETY: the aligned command table lies inside memory.
+            cmd_table: unsafe { cmd_list.add(TABLE_OFFSET) },
+            port_index: 0,
+            sectors: 1024,
+            kind: StorageKind::RamDisk,
+            qemu_disk: false,
+        }
+    }
+
+    #[test]
+    fn stream_empty_or_invalid_requests_never_issue_a_command() {
+        let mut registers = [0; 32];
+        let mut disk = memory_disk(&mut registers);
+        for (lba, bytes, ok) in [
+            (u32::MAX, 0, true),
+            (0, SECTOR_BYTES - 1, false),
+            (0, BATCH_BYTES + SECTOR_BYTES, false),
+            (1024, SECTOR_BYTES, false),
+            (u32::MAX, 2 * SECTOR_BYTES, false),
+        ] {
+            assert_eq!(
+                disk.stream_batch(lba, bytes, &mut || panic!("work"), &mut |_| panic!("data")),
+                ok
+            );
+        }
+        assert_eq!(registers, [0; 32]);
+    }
+
+    #[test]
+    fn split_commands_advance_by_sectors_and_run_work_only_on_the_first() {
+        for usable in [SECTOR_BYTES, 33 * SECTOR_BYTES, 64 << 10, BATCH_BYTES] {
+            let mut work = 0;
+            let mut received = 0;
+            let first = u32::MAX - (BATCH_BYTES / SECTOR_BYTES) as u32 + 1;
+            assert!(batch_commands(first, BATCH_BYTES, usable, &mut || work += 1, |at, len, run| {
+                assert_eq!(at, u64::from(first) + (received / SECTOR_BYTES) as u64);
+                assert_eq!(len, (BATCH_BYTES - received).min(usable));
+                assert_eq!(run.is_some(), received == 0);
+                if let Some(run) = run {
+                    run();
+                }
+                received += len;
+                true
+            }));
+            assert_eq!(work, 1);
+            assert_eq!(received, BATCH_BYTES);
+        }
+    }
+
+    #[test]
+    fn stream_lends_the_dma_window_only_after_complete_success() {
+        const LEN: usize = 3 * SECTOR_BYTES;
+        for (transferred, tfd, ok) in [
+            (LEN, 0, true),
+            (LEN - SECTOR_BYTES, 0, false),
+            (LEN + SECTOR_BYTES, 0, false),
+            (LEN, 1, false),
+        ] {
+            let mut registers = [0; 32];
+            let mut disk = memory_disk(&mut registers);
+            let port = disk.port_regs;
+            let header = disk.cmd_list.cast::<u32>();
+            let table = disk.cmd_table.cast::<u32>();
+            let base = disk.data_buffer();
+            let (offset, usable) = batch_window(base as usize, 64 << 10).unwrap();
+            assert!(usable >= LEN);
+            // SAFETY: batch_window bounded the span in the mock allocation.
+            let data = unsafe { base.add(offset) };
+            let mut worked = 0;
+            let mut received = 0;
+            let result = disk.stream_batch(17, LEN, &mut || {
+                worked += 1;
+                // SAFETY: simulate the device after the driver issues slot
+                // zero. The host allocations remain live until return.
+                unsafe {
+                    assert_eq!(port.add(REG_PXCI_OFF / 4).read_volatile(), 1);
+                    assert_eq!(table.add(1).read_volatile() & 0x00ff_ffff, 17);
+                    assert_eq!(table.add(3).read_volatile(), 3);
+                    let prd = table.add(0x80 / 4);
+                    assert_eq!(prd.read_volatile(), data as u32);
+                    assert_eq!(prd.add(1).read_volatile(), ((data as u64) >> 32) as u32);
+                    assert_eq!(prd.add(3).read_volatile(), LEN as u32 - 1);
+                    assert_eq!(header.add(1).read_volatile(), 0);
+                    data.write_bytes(0xa7, LEN);
+                    header.add(1).write_volatile(transferred as u32);
+                    port.add(REG_PXTFD_OFF / 4).write_volatile(tfd);
+                    port.add(REG_PXIS_OFF / 4).write_volatile(1);
+                }
+            }, &mut |chunk| {
+                received += 1;
+                assert_eq!(chunk.as_ptr(), data.cast_const());
+                assert_eq!(chunk, &[0xa7; LEN]);
+                true
+            });
+            assert_eq!(result, ok);
+            assert_eq!(worked, 1);
+            assert_eq!(received, usize::from(ok));
+        }
+    }
+
+    #[test]
+    fn declining_a_chunk_stops_before_the_next_dma() {
+        let mut registers = [0; 32];
+        let mut disk = memory_disk(&mut registers);
+        let port = disk.port_regs;
+        let header = disk.cmd_list.cast::<u32>();
+        let table = disk.cmd_table.cast::<u32>();
+        let mut received = 0;
+        assert!(!disk.stream_batch(5, BATCH_BYTES, &mut || {
+            // SAFETY: the mock register and command memory remain live.
+            unsafe {
+                let sectors = table.add(3).read_volatile();
+                header.add(1).write_volatile(sectors * SECTOR_BYTES as u32);
+                port.add(REG_PXIS_OFF / 4).write_volatile(1);
+            }
+        }, &mut |chunk| {
+            assert!(!chunk.is_empty() && chunk.len() < BATCH_BYTES);
+            received += 1;
+            false
+        }));
+        assert_eq!(received, 1);
+        // SAFETY: another command would have changed the LBA in the FIS.
+        assert_eq!(unsafe { table.add(1).read_volatile() } & 0x00ff_ffff, 5);
+    }
+
     #[test]
     fn auto_provisioning_needs_exact_emulated_model() {
         let mut words = [0u16; 256];

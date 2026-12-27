@@ -713,6 +713,17 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if count != proof["blocks"] or not 0 < early <= proof["offloaded"]:
             raise ValueError("inconsistent read verification prefix")
         proof["during_read"] = early
+    dma_tag = "linux: Telegram DMA verification "
+    if dma_tag in log:
+        hits = list(re.finditer("^" + dma_tag + r"prefix=(\d+)\r?$", log, re.M))
+        finish = log.find("linux: Telegram verification blocks=") if proofs else loaded.start()
+        if (len(hits) != 1 or log.count(dma_tag) != 1 or prefix_tag in log
+                or not hits[0].end() < finish):
+            raise ValueError("invalid DMA verification order")
+        checked = int(hits[0][1])
+        if checked < 1 or (proofs and checked > result["verification"]["main"]):
+            raise ValueError("inconsistent main CPU verification prefix")
+        result["dma_verified_blocks"] = checked
     if any(token in log for token in ("linux: Telegram idle ", "linux: Telegram prepared in dock",
                                         "linux: Telegram left standby")):
         raise ValueError("the launch must not use background preparation")

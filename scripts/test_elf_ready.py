@@ -101,6 +101,16 @@ class Prepared(unittest.TestCase):
                     early.replace(prefix, prefix * 2), cold + prefix):
             with self.assertRaises(ValueError):
                 collect(bad, True, True)
+        dma = "linux: Telegram DMA verification prefix=513\n"
+        for end in ("", totals):
+            sample = cold.replace(totals, dma + end)
+            self.assertEqual(collect(sample, True, True)["dma_verified_blocks"], 513)
+        for marker in (dma * 2, dma + prefix, dma.replace("513", "0"),
+                       dma.replace("513", "516"), dma.replace("513", "?")):
+            with self.assertRaises(ValueError):
+                collect(cold.replace(totals, marker + totals), True, True)
+        with self.assertRaises(ValueError):
+            collect(cold + dma, True, True)
         pair = measure(cold, log)
         self.assertEqual((pair["first_pid"], pair["second_pid"]), (8, 9))
         self.assertEqual((pair["mount_saved_ms"], pair["first_frame_saved_ms"]), (182, 230))

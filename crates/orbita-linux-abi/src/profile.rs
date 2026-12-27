@@ -104,10 +104,16 @@ impl Telegram {
     }
 
     fn check_at(&self, at: usize) -> Result<usize, &'static str> {
+        Self::check_bytes(&self.volume, self.first, at)
+    }
+
+    // Before publication callers may verify only complete blocks in the
+    // immutable prefix. The sealed volume also admits a short final block.
+    fn check_bytes(volume: &[u8], first: usize, at: usize) -> Result<usize, &'static str> {
         let slot = HEADER + 32 * (at / BLOCK);
-        let start = self.first + at;
-        let end = (start + BLOCK).min(self.volume.len());
-        if Sha256::digest(&self.volume[start..end])[..] != self.volume[slot..slot + 32] {
+        let start = first + at;
+        let end = (start + BLOCK).min(volume.len());
+        if Sha256::digest(&volume[start..end])[..] != volume[slot..slot + 32] {
             return Err("profile data verification failed");
         }
         Ok(end - start)

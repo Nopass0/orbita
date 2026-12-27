@@ -59,7 +59,7 @@ pub(super) struct Check {
 }
 
 impl Check {
-    pub(super) fn start(source: &Telegram, early: usize) -> Option<Self> {
+    pub(super) fn start(source: &Telegram, early: usize, parallel: bool) -> Option<Self> {
         let workers = smp_ap::online_workers() as usize;
         if workers == 0 || source.complete() {
             return None;
@@ -67,7 +67,7 @@ impl Check {
         let proof = Arc::new(Verification::new(source));
         let total = proof.unclaimed() + early;
         #[cfg(feature = "test-kit")]
-        if early != 0 {
+        if parallel && early != 0 {
             log_line_fmt(format_args!(
                 "linux: Telegram read verification prefix={} blocks={}", early, total
             ));
@@ -76,7 +76,7 @@ impl Check {
         Some(Self {
             proof,
             workers,
-            local: 0,
+            local: if parallel { 0 } else { early },
             total,
         })
     }

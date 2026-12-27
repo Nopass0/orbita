@@ -7,7 +7,35 @@ use orbita_fs::{FsError, diskfs::SectorDevice, fat::FatVolume};
 use orbita_linux_abi::profile::TelegramReader;
 use spin::Mutex;
 
-type Disk = Arc<Mutex<Box<dyn SectorDevice + Send>>>;
+type Disk = Arc<Mutex<Box<dyn Transport>>>;
+
+// Keep the streamed path private to the dedicated AHCI boot volume.
+// USB and installed media retain their existing sector and lifetime rules.
+trait Transport: Send {
+    fn device(&mut self) -> &mut dyn SectorDevice;
+
+    fn next(
+        &mut self, lba: u32, reader: &mut TelegramReader,
+    ) -> Result<Option<Telegram>, &'static str> {
+        read_sectors(self.device(), lba, reader)
+    }
+}
+
+fn read_sectors(
+    disk: &mut dyn SectorDevice, lba: u32, reader: &mut TelegramReader,
+) -> Result<Option<Telegram>, &'static str> {
+    reader.push(|chunk| {
+        disk.read_sectors(lba, chunk).then_some(()).ok_or("boot file read failed")
+    })
+}
+
+struct Ordinary<D>(D);
+
+impl<D: SectorDevice + Send> Transport for Ordinary<D> {
+    fn device(&mut self) -> &mut dyn SectorDevice {
+        &mut self.0
+    }
+}
 
 #[derive(Clone)]
 struct Medium {
@@ -30,7 +58,7 @@ static DELIVERY: Mutex<Option<Delivery>> = Mutex::new(None);
 pub(crate) fn register<D: SectorDevice + Send + 'static>(
     disk: D, path: &'static str, busy: fn() -> bool,
 ) {
-    bind(disk, path, busy, false);
+    bind(Ordinary(disk), path, busy, false);
 }
 
 /// Only the dedicated AHCI boot disk opts in to larger body reads. Other
@@ -38,6 +66,25 @@ pub(crate) fn register<D: SectorDevice + Send + 'static>(
 #[cfg(not(any(feature = "live-usb", feature = "installed")))]
 pub(crate) fn register_disk(disk: crate::disk::SystemDisk) {
     struct BootDisk(orbita_hw::AhciDisk);
+
+    impl Transport for BootDisk {
+        fn device(&mut self) -> &mut dyn SectorDevice {
+            self
+        }
+
+        fn next(
+            &mut self, lba: u32, reader: &mut TelegramReader,
+        ) -> Result<Option<Telegram>, &'static str> {
+            if reader.bytes_read() == 0 {
+                // Authenticate the table and reserve the complete destination
+                // before accepting any streamed body sectors.
+                return read_sectors(self, lba, reader);
+            }
+            reader.push_stream(|bytes, work, receive| {
+                self.0.stream_batch(lba, bytes, work, receive)
+            })
+        }
+    }
 
     impl SectorDevice for BootDisk {
         fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
@@ -59,7 +106,7 @@ pub(crate) fn register_disk(disk: crate::disk::SystemDisk) {
     }
 }
 
-fn bind<D: SectorDevice + Send + 'static>(
+fn bind<D: Transport + 'static>(
     disk: D, path: &'static str, busy: fn() -> bool, block_reads: bool,
 ) {
     let mut slot = DELIVERY.lock();
@@ -98,7 +145,7 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
         TelegramReader::new()
     };
     Ok(Source::Reading(Reading {
-        medium, len, first: None, reader,
+        medium, len, first: None, reader, parallel: false,
     }))
 }
 
@@ -112,6 +159,7 @@ pub(super) struct Reading {
     len: u64,
     first: Option<u64>,
     reader: TelegramReader,
+    parallel: bool,
 }
 
 impl Reading {
@@ -127,7 +175,7 @@ impl Reading {
             "linux: Telegram package read path={} bytes={}", self.medium.path, self.len
         ));
         let mut disk = self.medium.disk.lock();
-        let mut volume = FatVolume::mount(disk.as_mut()).map_err(|_| "cannot mount boot medium")?;
+        let mut volume = FatVolume::mount(disk.device()).map_err(|_| "cannot mount boot medium")?;
         let (first, _) = volume.contiguous_extent(self.medium.path, self.len)
             .map_err(|_| "invalid or fragmented desktop package")?;
         self.first = Some(first);
@@ -140,10 +188,7 @@ impl Reading {
         let lba = u32::try_from(first + self.reader.bytes_read() / 512)
             .map_err(|_| "invalid boot file offset")?;
         let initial = self.reader.bytes_read() == 0;
-        let result = self.reader.push(|chunk| {
-            self.medium.disk.lock().read_sectors(lba, chunk)
-                .then_some(()).ok_or("boot file read failed")
-        })?;
+        let result = self.medium.disk.lock().next(lba, &mut self.reader)?;
         #[cfg(feature = "test-kit")]
         if initial {
             log_line_fmt(format_args!(
@@ -158,6 +203,7 @@ impl Reading {
                 if workers != 0 && crate::ALLOCATOR.stats().free_bytes >= (102 << 20)
                     && let Some(source) = self.reader.enable_overlap(workers)
                 {
+                    self.parallel = true;
                     check::share(source);
                 }
             } else {
@@ -184,6 +230,13 @@ impl Session {
             if let Some(profile) = read.next()? {
                 let received = read.reader.bytes_read();
                 let early = read.reader.verified_blocks();
+                let parallel = read.parallel;
+                #[cfg(feature = "test-kit")]
+                if early != 0 && !parallel {
+                    log_line_fmt(format_args!(
+                        "linux: Telegram DMA verification prefix={}", early
+                    ));
+                }
                 log_line_fmt(format_args!("linux: Telegram desktop table pinned bytes={} elapsed_ms={}",
                     received, self.elapsed()));
                 // Only this bounded, independently hashed PNG may be shown
@@ -192,7 +245,7 @@ impl Session {
                     .ok_or("invalid original Telegram icon")?;
                 *ART.lock() = Some(icon);
                 self.progress = 0;
-                self.check = check::Check::start(&profile, early);
+                self.check = check::Check::start(&profile, early, parallel);
                 preparing(&profile, self.tcp, self.seconds)?;
                 self.source = Source::Telegram(profile);
                 return Ok(());

@@ -3,13 +3,15 @@ use super::{BLOCK, PIN, Telegram};
 use alloc::{sync::Arc, vec::Vec};
 
 mod overlap;
+mod stream;
 pub use overlap::ReadVerification;
 
 const SECTOR: usize = 512;
 const CHUNK: usize = 64 << 10;
 
 /// Incrementally load one pinned Telegram volume. Body verification begins
-/// at zero unless [Self::enable_overlap] has verified a contiguous prefix.
+/// at zero unless [Self::enable_overlap] or [Self::push_stream] has
+/// verified a contiguous prefix.
 #[derive(Default)]
 pub struct TelegramReader {
     bytes: Vec<u8>,
@@ -68,10 +70,17 @@ impl TelegramReader {
         pin: &str,
         read: impl FnMut(&mut [u8]) -> Result<(), &'static str>,
     ) -> Result<Option<Telegram>, &'static str> {
+        self.advance(|reader| reader.read_chunk(pin, read))
+    }
+
+    fn advance(
+        &mut self,
+        fill: impl FnOnce(&mut Self) -> Result<(), &'static str>,
+    ) -> Result<Option<Telegram>, &'static str> {
         if let Some(reason) = self.stopped {
             return Err(reason);
         }
-        if let Err(reason) = self.read_chunk(pin, read) {
+        if let Err(reason) = fill(self) {
             self.cancel_overlap();
             self.stopped = Some(reason);
             self.bytes = Vec::new();
@@ -117,22 +126,34 @@ impl TelegramReader {
                 .try_reserve_exact(self.len.next_multiple_of(SECTOR) - prefix)
                 .map_err(|_| "profile memory")?;
         } else {
-            if let Some(work) = &self.overlap {
-                work.status()?;
-            }
-            let limit = if self.block_reads { BLOCK } else { CHUNK };
-            let end = (self.offset + limit).min(self.len.next_multiple_of(SECTOR));
+            let end = self.body_end()?;
             self.bytes.resize(end, 0);
             read(&mut self.bytes[self.offset..])?;
-            if let Some(work) = &self.overlap {
-                if end >= self.len {
-                    // Seal before publishing this allocation. Even a full
-                    // final block is left to the ordinary immutable check.
-                    self.sealed_blocks = work.seal()?;
-                    self.overlap = None;
-                } else {
-                    work.offer(&self.bytes, self.first)?;
-                }
+            self.accept_body()?;
+        }
+        Ok(())
+    }
+
+    fn body_end(&self) -> Result<usize, &'static str> {
+        if self.first == 0 || self.offset == 0 {
+            return Err("profile header required");
+        }
+        if let Some(work) = &self.overlap {
+            work.status()?;
+        }
+        let limit = if self.block_reads { BLOCK } else { CHUNK };
+        Ok((self.offset + limit).min(self.len.next_multiple_of(SECTOR)))
+    }
+
+    fn accept_body(&mut self) -> Result<(), &'static str> {
+        if let Some(work) = &self.overlap {
+            if self.bytes.len() >= self.len {
+                // Seal before publishing this allocation. Even a full final
+                // block is left to the ordinary immutable check.
+                self.sealed_blocks = work.seal()?;
+                self.overlap = None;
+            } else {
+                work.offer(&self.bytes, self.first)?;
             }
         }
         Ok(())
