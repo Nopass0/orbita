@@ -1,0 +1,254 @@
+"""Host checks for the native Chromium window diagnostic. Never launch QEMU."""
+import contextlib
+from io import StringIO
+import json
+from pathlib import Path
+import runpy
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).parent))
+from orbita_disk import create
+
+probe = runpy.run_path(str(Path(__file__).with_name("qemu-chromium-window.py")))
+check = probe["check"]
+BOOT = ("Orbita OS: UEFI entry reached\r\n"
+        "native: ORBIMG command pid=5 bytes=381020499 sdk=0 network=offline exit=0 "
+        "calls=1201 timers=1340 enosys=0 stdout=24 stderr=0 elapsed_ms=4912\r\n"
+        "linux: command pid=5 prepare_ms=2242 run_ms=2500\r\n")
+START = ("desktop: load wayland pid=7 mapping+image=3ms sdk_pages=0\r\n"
+         "linux: Wayland mapped private root sdk=0 network=offline name=chromium elapsed_ms=1200\r\n")
+FIRST = ("linux: Wayland desktop decorations negotiated\r\n"
+         "linux: Wayland view presented 960x600 elapsed_ms=5432\r\n"
+         "linux: Wayland first elapsed_ms=5432 calls=1314 timers=477 enosys=0 clients=1 "
+         "protocol_errors=0 frames=1 releases=0 notices=0 last=none\r\n"
+         "desktop: native window opened wayland pid=7 mount_ms=5434\r\n")
+STOP = ("linux: Wayland stop elapsed_ms=8090 calls=1502 timers=666 enosys=0 clients=1 "
+        "protocol_errors=0 frames=4 releases=0 notices=0 last=none\r\n"
+        "linux: Wayland frame costs stop turns=256 active_ms=4567 copy_ms=24 commits=4 "
+        "replaced=0 reused=3 bytes=9216000 copied_bytes=9216000 partial_commits=0\r\n"
+        "desktop job wayland exit=0 slices=258 pid=7 ap_ticks=0 ap_calls=0\r\n")
+FOOTER = "wayland exit=134 slices=87 pid=7 ap_ticks=0 ap_calls=0"
+EXIT = ("linux: Wayland stop elapsed_ms=4040 calls=1280 timers=400 enosys=1 clients=0 "
+        "protocol_errors=0 frames=0 releases=0 notices=0 last=none\r\n"
+        "linux: Wayland stop missing nr=317 calls=1\r\n"
+        f"desktop job {FOOTER}\r\n")
+LOG = BOOT + START + FIRST + STOP
+CONTROL = {"version": {"number": "156.0.8078.79"}, "launch_verified": True}
+PROOF = dict(CONTROL, scanout={"visible": True}, close_sent=True, closed_fraction=.41)
+
+
+class ChromiumChecks(unittest.TestCase):
+    def test_only_a_displayed_cleanly_closed_window_passes(self):
+        row = check(LOG, PROOF)
+        self.assertTrue(row["passed"])
+        self.assertTrue(row["window_shown"])
+        self.assertEqual((row["pid"], row["first_ms"], row["frames"]), (7, 5432, 4))
+        for log in (BOOT, BOOT + START, BOOT + START + FIRST, BOOT + START + STOP,
+                    LOG + FIRST, LOG + START, LOG + STOP, LOG + BOOT, LOG + "PANIC:",
+                    LOG + "desktop: load browser pid=4", LOG + "desktop: load elf pid=11",
+                    BOOT + FIRST + START + STOP, BOOT + START + STOP + FIRST):
+            with self.subTest(log=log):
+                self.assertFalse(check(log, PROOF)["passed"])
+        for before, after in (
+            ("sdk_pages=0", "sdk_pages=1"), ("name=chromium", "name=weston-clickdot"),
+            ("network=offline", "network=tcp"), ("frames=1", "frames=0"),
+            ("clients=1", "clients=0"), ("calls=1314", "calls=0"),
+            ("protocol_errors=0", "protocol_errors=1"), ("last=none", "last=bad frame"),
+            ("wayland exit=0", "wayland exit=139"), ("pid=7 mount_ms", "pid=6 mount_ms"),
+            ("slices=258 pid=7", "slices=258 pid=3"), ("960x600", "50x20"),
+            ("frames=4", "frames=11"), ("copied_bytes=9216000", "copied_bytes=0"),
+            ("bytes=9216000", "bytes=900"), ("elapsed_ms=1200", "elapsed_ms=6000"),
+            ("reused=3", "reused=30"), ("replaced=0", "replaced=12"),
+            ("partial_commits=0", "partial_commits=2"),
+            ("copied_bytes=9216000", "copied_bytes=9215999"),
+        ):
+            with self.subTest(before=before):
+                self.assertFalse(check(LOG.replace(before, after), PROOF)["passed"])
+        for changes in ({"launch_verified": False}, {"scanout": {"visible": False}},
+                        {"close_sent": False}, {"closed_fraction": .003}):
+            self.assertFalse(check(LOG, dict(PROOF, **changes))["passed"])
+
+    def test_report_distinguishes_a_process_exit_from_a_wayland_error_or_timeout(self):
+        log = BOOT + START + EXIT
+        row = check(log, CONTROL)
+        self.assertFalse(row["passed"])
+        self.assertFalse(row["window_shown"])
+        self.assertEqual(row["reason"], "exit_before_wayland")
+        self.assertEqual(row["exit"], 134)
+        self.assertEqual(row["missing"], [{"nr": 317, "calls": 1}])
+        self.assertEqual(check(BOOT + START, CONTROL)["reason"], "timeout_before_wayland")
+        self.assertEqual(check(log.replace("clients=0", "clients=1"), CONTROL)["reason"],
+                         "exit_before_buffer")
+        self.assertEqual(check(log.replace("errors=0", "errors=1"), CONTROL)["reason"],
+                         "wayland_protocol_error")
+        self.assertEqual(check(LOG, CONTROL)["reason"], "empty_or_unconfirmed_scanout")
+
+    def test_numeric_addresses_and_raw_kernel_messages_are_not_copied(self):
+        private = "ip=0xABC001 sp=0xDEADBEEF"
+        line = f"linux: Wayland stopped: cannot resume {private}\r\n"
+        stopped = check(BOOT + START + line + EXIT, CONTROL)
+        self.assertEqual(stopped["reason"], "runtime_stopped_before_frame")
+        self.assertEqual(stopped["runtime_category"], "context_resume")
+        self.assertNotIn("0x", json.dumps(stopped))
+        unknown = check(BOOT + START + line.replace("cannot resume", "sensitive") + EXIT, CONTROL)
+        self.assertEqual(unknown["runtime_category"], "unclassified")
+        self.assertNotIn("sensitive", json.dumps(unknown))
+
+    def test_job_diagnostic_only_exports_a_fixed_label_for_the_same_pid_and_exit(self):
+        diagnostic = probe["diagnostic"]
+        log = BOOT + START + EXIT
+        for message, category in (
+            ("No usable sandbox!", "sandbox_unavailable"),
+            ("icu_util.cc(224) Invalid file descriptor to ICU data", "icu_data"),
+            ("chrome_crashpad_handler: required argument missing", "crashpad"),
+            ("Failed to connect to Wayland display", "wayland_connection"),
+            ("personal data", "unclassified"),
+        ):
+            data = f"stderr  {message} /home/private token=secret\n{FOOTER}".encode()
+            self.assertEqual(diagnostic(log, data), category)
+            for bad in (data.replace(b"pid=7", b"pid=5"), data.replace(b"134", b"139"),
+                        data.replace(b"stderr  ", b""), data + b"\nextra", b"", data * 2):
+                self.assertIsNone(diagnostic(log, bad))
+            self.assertIsNone(diagnostic(log + EXIT, data))
+
+    def test_flat_buffers_desktop_and_pointer_never_prove_an_open_browser(self):
+        def image(color):
+            return 1920, 1080, bytearray(bytes(color) * (1920 * 1080))
+        scanout = probe["scanout"]
+        terminal = image([62, 92, 176])
+        opened = image([255] * 3)
+        for blank in (terminal, opened, image([0] * 3)):
+            self.assertFalse(scanout(terminal, blank)["visible"])
+        # A small central cursor on its own does not make a toolbar.
+        opened[2][3 * (540 * 1920 + 960):3 * (540 * 1920 + 976)] = bytes(48)
+        self.assertFalse(scanout(terminal, opened)["visible"])
+        for x in range(520, 1260, 55):
+            for y in range(294, 305):
+                i = 3 * (1920 * y + x)
+                opened[2][i:i+30] = bytes(30)
+        self.assertTrue(scanout(terminal, opened)["visible"])
+        self.assertFalse(scanout(opened, opened)["visible"])
+
+    def test_only_complete_results_from_the_disposable_home_are_read(self):
+        read = probe["redirect"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "disk.img"
+            create(path, 32)
+            self.assertIsNone(read(path, "reason"))
+            with self.assertRaises(ValueError):
+                read(path, "../secret")
+            with path.open("r+b") as f:
+                # Non-contiguous sectors, just like a real updated guest volume.
+                for idx, name, size, block, mode in [(1, b"home", 0, 0, 1),
+                                                     (2, b"user", 0, 0, 1),
+                                                     (3, b"reason", 524, 280, 0)]:
+                    f.seek(17 * 512 + 128 * idx)
+                    f.write(struct.pack("<III56sII", 1, size, block, name, mode, idx - 1))
+                f.seek(280 * 512)
+                f.write(struct.pack("<Q", 290) + b"x" * 504)
+                f.seek(290 * 512)
+                f.write(struct.pack("<Q", 0) + b"y" * 20)
+                f.flush()
+                self.assertIsNone(read(path, "reason"))
+                for block in (280, 290):
+                    f.seek(512 + block // 8)
+                    f.write(bytes([255 ^ (1 << (block % 8))]))
+                f.flush()
+                self.assertEqual(read(path, "reason"), b"x" * 504 + b"y" * 20)
+                for link in (0, 1, 280, 65536, 1 << 35):
+                    f.seek(280 * 512)
+                    f.write(struct.pack("<Q", link))
+                    f.flush()
+                    self.assertIsNone(read(path, "reason"))
+
+    def test_failure_run_is_offline_fixed_and_nonzero_without_a_verifier_or_mtools(self):
+        main = probe["main"]
+        trace = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out = root / "report"
+            opts = probe["arguments"]("").parse_args(["--out", str(out)])
+            serial = root / "serial.log"
+
+            def fixture(options, exercise, **settings):
+                self.assertEqual(settings, dict(cpus=1, network=False, desktop_mode=(1920, 1080, 4096)))
+                self.assertEqual(options.cpu_accelerator, "tcg")
+                options.out.mkdir()
+                serial.write_text(BOOT)
+                exercise(None, out, root, None)
+                (out / "serial.log").write_bytes(serial.read_bytes())
+
+            def typed(line, send):
+                trace.append(line)
+                if line == "sh launch":
+                    serial.write_text(BOOT + START + EXIT)
+
+            def guest(path, name):
+                return {"version": b"Chromium 156.0.8078.79 \n",
+                        "launch": probe["LAUNCH"].encode(),
+                        "reason": f"stderr  No usable sandbox! token=secret\n{FOOTER}".encode()}[name]
+
+            def noop(*args, **kwargs):
+                pass
+
+            fake = dict(actions=lambda *args: (noop, None, noop, None), run=fixture,
+                        redirect=guest, gui=dict(wait_ready=noop, wait_for_gui_cycles=noop,
+                                                type_console_text=typed, disk_sync_count=noop,
+                                                wait_for_disk_sync=noop))
+            log = StringIO()
+            with patch.dict(main.__globals__, fake), patch("shutil.which", return_value=None), \
+                    contextlib.redirect_stdout(log):
+                self.assertEqual(main(opts), 1)
+            self.assertEqual(trace, ["chromium --version > version",
+                                     "echo bg --window chromium --ozone-platform=wayland "
+                                     "--window-size=960,600 --enable-logging=stderr about:blank > launch",
+                                     "sh launch", "jobs > reason"])
+            text = (out / "results.json").read_text()
+            self.assertNotIn("secret", text + log.getvalue())
+            report = json.loads(text)
+            self.assertFalse(report["passed"])
+            self.assertEqual(report["reason"], "exit_before_wayland")
+            self.assertEqual(report["stderr_category"], "sandbox_unavailable")
+            self.assertEqual(report["version"]["number"], "156.0.8078.79")
+
+    def test_changed_command_is_never_run_even_if_the_version_passed(self):
+        exercise = probe["exercise"]
+        keys = []
+
+        class Monitor:
+            def call(self, operation, **args):
+                self_operation = (operation, tuple(item["data"] for item in args["keys"]))
+                keys.append(self_operation)
+
+        def noop(*args, **kwargs):
+            pass
+
+        def read(path, name):
+            if name == "version":
+                return b"Chromium 156.0.8078.79 \n"
+            self.assertEqual(name, "launch")
+            return probe["LAUNCH"].replace("about:blank", "about:blnk").encode()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "serial.log").write_text(BOOT)
+            gui = dict(probe["gui"], wait_ready=noop, wait_for_gui_cycles=noop,
+                       disk_sync_count=noop, wait_for_disk_sync=noop)
+            changes = dict(gui=gui, redirect=read, actions=lambda *args: (noop, None, None, None))
+            proof = {}
+            with patch.dict(exercise.__globals__, changes), patch("time.sleep", noop), \
+                    contextlib.redirect_stdout(StringIO()):
+                exercise(Monitor(), root, root, None, proof=proof, sizes={"chromium": 381020499})
+            self.assertIn("version", proof)
+            self.assertNotIn("launch_verified", proof)
+            self.assertEqual(len(keys), len("chromium --version > version") + len("echo  > launch") + len(probe["LAUNCH"]))
+            self.assertEqual(keys.count(("send-key", ("equal",))), 3)
+            self.assertIn(("send-key", ("shift", "semicolon")), keys)
+
+
+if __name__ == "__main__":
+    unittest.main()

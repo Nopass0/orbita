@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Probe Debian Chromium on Orbita's private Wayland display.
+
+Use the test-kit EFI and a commands disk containing /pkg/chromium.orbimg.
+The only browser target is about:blank. No network adapter, supplied user
+profile, extra browser arguments or guest disk verifier is needed. A version
+string, a started job and an empty window all fail the window test.
+"""
+import json
+from pathlib import Path
+import re
+import runpy
+import shutil
+import struct
+import subprocess
+import time
+
+from gui_fixture import actions, arguments, changed, gui, run
+
+
+commands = runpy.run_path(str(Path(__file__).with_name("qemu-linux-commands.py")))
+wayland = runpy.run_path(str(Path(__file__).with_name("qemu-wayland-window.py")))
+LAUNCH = ("bg --window chromium --ozone-platform=wayland --window-size=960,600 "
+          "--enable-logging=stderr about:blank")
+OPEN = "desktop: native window opened wayland pid="
+EXIT = "desktop job wayland exit="
+MAPPED = wayland["MAPPED"].replace(wayland["NAME"], "chromium")
+FATAL = (*gui["GUEST_FAILURES"], "kernel fault", "unowned frame", "[app] elf:",
+         "desktop: load elf ", "/pkg/elf.orbpkg", "desktop: load browser ", "linux: Telegram ")
+JOB = re.compile(r"^desktop job (wayland exit=(-?\d+) slices=(\d+) pid=(\d+) "
+                 r"ap_ticks=\d+ ap_calls=\d+)\r?$", re.M)
+STATS = re.compile(r"^linux: Wayland (first|running|stop) elapsed_ms=(\d+) calls=(\d+) "
+                   r"timers=(\d+) enosys=(\d+) clients=(\d+) protocol_errors=(\d+) "
+                   r"frames=(\d+) releases=(\d+) notices=\d+ last=[^\r\n]*\r?$", re.M)
+RUNTIME_ERRORS = {
+    "cannot resume ": "context_resume",
+    "invalid signal frame ": "signal_frame",
+    "invalid frame data": "frame_validation",
+    "brk reservation": "memory_reservation",
+    "stack setup ": "initial_stack",
+    "interpreter ": "interpreter_load",
+    "cannot open Wayland window": "window_creation",
+}
+
+
+def redirect(path, name):
+    """Read one bounded shell result from the fixture's fresh 32 MiB ORBFS1.
+
+    Only the three fixed files in /home/user on the disposable disk are
+    accessible. Follow allocated blocks as in orbita-fs/src/diskfs/read.rs.
+    A partial commit can be retried while QEMU still owns the volume.
+    """
+    if name not in ("version", "launch", "reason"):
+        raise ValueError("unexpected shell result")
+    with path.open("rb") as f:
+        head = f.read(36)
+        if len(head) != 36:
+            return None
+        magic, version, sectors, inodes, start, table_at, first, checksum = struct.unpack("<8s7I", head)
+        if ((magic, version, sectors, inodes) != (b"ORBFS1\0\0", 1, 32 * 2048, 1024)
+                or start != 1 or table_at != 1 + sectors // 4096
+                or first != table_at + inodes // 4 or checksum != sum(head[:32])):
+            return None
+        # A bitmap bit is clear for an allocated sector. Four inodes per
+        # sector, each with a 56-byte name and a parent inode index.
+        f.seek(512)
+        bitmap = f.read(sectors // 8)
+        table = f.read(inodes * 128)
+        if (len(bitmap) != sectors // 8 or len(table) != inodes * 128
+                or struct.unpack_from("<III56sII", table) != (1, 0, 0, b"/".ljust(56, b"\0"), 1, 0)):
+            return None
+        parent = 0
+        for component, kind in ((b"home", 1), (b"user", 1), (name.encode(), 0)):
+            found = []
+            for idx in range(1, inodes):
+                valid, size, block, key, mode, owner = struct.unpack_from("<III56sII", table, idx * 128)
+                if valid == 1 and owner == parent and key.rstrip(b"\0") == component:
+                    found.append((idx, mode, size, block))
+            if len(found) != 1 or found[0][1] != kind:
+                return None
+            parent, _, length, block = found[0]
+        if not 0 < length <= 4096:
+            return None
+        data = bytearray()
+        while len(data) < length:
+            if not first <= block < sectors or bitmap[block // 8] & (1 << (block % 8)):
+                return None
+            f.seek(block * 512)
+            sector = f.read(512)
+            if len(sector) != 512:
+                return None
+            block, = struct.unpack_from("<Q", sector)
+            data.extend(sector[8:])
+        return bytes(data[:length]) if block == 0 else None
+
+
+def diagnostic(log, data):
+    """Return only a fixed category from the matching job's untrusted stderr."""
+    jobs = list(JOB.finditer(log))
+    lines = data.splitlines()
+    if (len(jobs) != 1 or int(jobs[0][2]) == 0 or not 1 < len(lines) <= 9
+            or lines[-1] != jobs[0][1].encode() or not all(s.startswith(b"stderr  ") for s in lines[:-1])):
+        return None
+    # Do not publish paths, URLs, credentials or other application text.
+    patterns = (
+        ("sandbox_unavailable", rb"no usable sandbox|setuid_sandbox_host\.cc|suid sandbox helper"),
+        ("namespace_error", rb"failed to move to new namespace|creating.*namespace failed"),
+        ("icu_data", rb"icu_util\.cc|icudtl\.dat|icu data"),
+        ("resource_pack", rb"resource_bundle\.cc|resources\.pak|chrome_\d+_percent\.pak"),
+        ("crashpad", rb"chrome_crashpad_handler|crashpad_client_linux\.cc"),
+        ("wayland_connection", rb"failed to connect to wayland|failed to initialize wayland"),
+        ("library_load", rb"error while loading shared libraries|cannot open shared object file"),
+        ("profile_directory", rb"cannot create.*profile|failed to create.*user data directory"),
+        ("memory_allocation", rb"out of memory|cannot allocate memory"),
+    )
+    for line in reversed(lines[:-1]):
+        for category, pattern in patterns:
+            if re.search(pattern, line, re.I):
+                return category
+    return "unclassified"
+
+
+def scanout(terminal, opened):
+    """Look inside the default 960x600 content area, excluding Orbita chrome.
+
+    A flat white/black buffer has no toolbar detail. A desktop, terminal or
+    dialog has no large neutral page area. Ignore the centre pointer.
+    """
+    if (terminal[:2] != (1920, 1080) or opened[:2] != terminal[:2]
+            or any(len(frame[2]) != 1920 * 1080 * 3 for frame in (terminal, opened))):
+        raise ValueError("unexpected scanout size")
+    delta = changed(terminal, opened, (560, 300, 1270, 720))
+    pixels = opened[2]
+    light = dark = samples = 0
+    for y in range(420, 721, 6):
+        for x in range(560, 1271, 6):
+            i = 3 * (y * 1920 + x)
+            rgb = pixels[i:i+3]
+            light += min(rgb) >= 239
+            dark += 15 <= min(rgb) and max(rgb) <= 60 and max(rgb) - min(rgb) <= 12
+            samples += 1
+    edges = set()
+    for y in range(267, 364, 2):
+        for x in range(505, 1315, 2):
+            i = 3 * (y * 1920 + x)
+            if abs(sum(pixels[i:i+3]) - sum(pixels[i+6:i+9])) >= 150:
+                edges.add((x // 32, y // 8))
+    neutral = max(light, dark) / samples
+    return dict(visible=delta > .08 and neutral > .92 and len(edges) >= 10,
+                changed_fraction=round(delta, 5), page_fraction=round(neutral, 5),
+                toolbar_cells=len(edges))
+
+
+def check(log, proof):
+    """Keep terminal success, private mapping, accepted pixels and exit distinct."""
+    row = dict(proof, passed=False, window_shown=False)
+
+    def fail(reason):
+        return dict(row, reason=reason)
+
+    def counters(m):
+        return dict(zip(wayland["FIELDS"], map(int, m.groups()[1:])))
+
+    load = re.search(r"^desktop: load wayland pid=(\d+) mapping\+image=\d+ms sdk_pages=0\r?$", log, re.M)
+    mapped = re.search("^" + re.escape(MAPPED) + r"(\d+)\r?$", log, re.M)
+    presented = re.search(r"^linux: Wayland view presented (\d+)x(\d+) elapsed_ms=(\d+)\r?$", log, re.M)
+    mount = re.search(r"^desktop: native window opened wayland pid=(\d+) mount_ms=\d+\r?$", log, re.M)
+    job = JOB.search(log)
+    stats = list(STATS.finditer(log))
+    if job:
+        row.update(exit=int(job[2]), slices=int(job[3]))
+    if stats:
+        row.update(counters(stats[-1]))
+    if stopped := re.search(r"^linux: Wayland stopped: ([^\r\n]+)", log, re.M):
+        row["runtime_category"] = next((name for prefix, name in RUNTIME_ERRORS.items()
+                                        if stopped[1].startswith(prefix)), "unclassified")
+    row["missing"] = [dict(nr=int(n), calls=int(c)) for n, c in re.findall(
+        r"^linux: Wayland stop missing nr=(\d+) calls=(\d+)\r?$", log, re.M)]
+    if any(token in log for token in FATAL) or log.count("UEFI entry reached") != 1:
+        return fail("boot_or_execution_path")
+    version = commands["ROW"].search(log)
+    if not version or "version" not in proof or log.count("native: ORBIMG command ") != 1:
+        return fail("version_not_verified")
+    if not proof.get("launch_verified"):
+        return fail("launch_not_verified")
+    if (not load or load.start() <= version.start() or int(load[1]) == 0
+            or log.count("desktop: load wayland ") != 1):
+        return fail("job_not_admitted")
+    row["pid"] = int(load[1])
+    if (log.count(EXIT) != int(bool(job)) or (job and job[4] != load[1])
+            or log.count(OPEN) != int(bool(mount)) or (mount and mount[1] != load[1])):
+        return fail("job_identity")
+    if not mapped or load.start() >= mapped.start() or log.count("linux: Wayland mapped ") != 1:
+        return fail("private_image_not_mapped")
+    row["mapped_ms"] = int(mapped[1])
+    if any(counters(m)["errors"] for m in stats):
+        return fail("wayland_protocol_error")
+    if not presented:
+        if stopped:
+            return fail("runtime_stopped_before_frame")
+        if job:
+            return fail("exit_before_buffer" if row.get("clients") else "exit_before_wayland")
+        return fail("timeout_before_buffer" if row.get("clients") else "timeout_before_wayland")
+    width, height, first = map(int, presented.groups())
+    row.update(width=width, height=height, first_ms=first)
+    initial = [m for m in stats if m[1] == "first"]
+    decorations = "linux: Wayland desktop decorations negotiated"
+    if (not mount or log.count("linux: Wayland view presented ") != 1
+            or len(initial) != 1 or log.count(decorations) != 1
+            or not mapped.start() < log.index(decorations) < presented.start() < initial[0].start() < mount.start()):
+        return fail("unconfirmed_surface")
+    start = counters(initial[0])
+    if (not 320 <= width <= 4096 or not 240 <= height <= 4096
+            or not 0 < first <= start["elapsed_ms"] or row["mapped_ms"] > first
+            or not start["calls"] or not start["clients"] or start["frames"] != 1):
+        return fail("unconfirmed_surface")
+    if not proof.get("scanout", {}).get("visible"):
+        return fail("empty_or_unconfirmed_scanout")
+    row["window_shown"] = True
+    if not proof.get("close_sent"):
+        return fail("window_disappeared")
+    if not job:
+        return fail("close_timeout")
+    if row["exit"] or stopped:
+        return fail("window_failed")
+    final = list(wayland["ROW"].finditer(log))
+    costs = list(wayland["COSTS"].finditer(log))
+    if (len(final) != 1 or len(costs) != 1 or not row["slices"]
+            or log.count("linux: Wayland stop elapsed_ms=") != 1
+            or log.count("linux: Wayland frame costs stop ") != 1
+            or not mount.start() < final[0].start() < costs[0].start() < job.start()
+            or stats[-1].start() != final[0].start()
+            or any(start[k] > row[k] for k in start)
+            or not row["timers"]):
+        return fail("incomplete_window_counters")
+    cost = {k: int(v) for k, v in zip(wayland["COST_FIELDS"], costs[0].groups()) if v is not None}
+    row["render"] = cost
+    if (not cost["turns"] or cost["commits"] < row["frames"] or cost["bytes"] < 4 * width * height
+            or cost["reused"] > row["frames"] or cost["replaced"] > cost["commits"]
+            or not 0 < cost.get("copied_bytes", 0) <= cost["bytes"]
+            or cost["partial_commits"] >= cost["commits"]
+            or bool(cost["partial_commits"]) != (cost["copied_bytes"] < cost["bytes"])):
+        return fail("unconfirmed_frame_copy")
+    if proof.get("closed_fraction", 0) <= .08:
+        return fail("screen_unchanged_on_close")
+    return dict(row, passed=True, reason="window_verified")
+
+
+def exercise(qmp, out, root, verifier, *, proof, sizes):
+    serial = root / "serial.log"
+    key, _, capture, _ = actions(qmp, out, root, verifier, "chromium")
+
+    def send(*codes, hold):
+        codes = ("equal",) if codes == ("=",) else codes
+        qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
+                 **{"hold-time": hold})
+
+    def type_line(line):
+        gui["type_console_text"](line, send)
+        key("ret")
+
+    def result(line, name, timeout=40):
+        previous = gui["disk_sync_count"](serial)
+        type_line(line)
+        gui["wait_for_disk_sync"](serial, previous, timeout=timeout)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            data = redirect(root / "disk.img", name)
+            if data is not None:
+                return data
+            time.sleep(.25)
+        raise TimeoutError("missing guest result")
+
+    def wait(marker, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            log = serial.read_text(errors="replace")
+            if (marker in log or JOB.search(log) or any(t in log for t in FATAL)
+                    or time.monotonic() >= deadline):
+                return log
+            time.sleep(.25)
+
+    gui["wait_ready"](serial, "software", 300)
+    key("ctrl", "alt", "t")
+    gui["wait_for_gui_cycles"](serial, 2)
+    # Keep the existing foreground result contract as a control. When
+    # mtools is absent, only the guest has checked the v5 directory size.
+    version = result("chromium --version > version", "version", timeout=240)
+    log = serial.read_text(errors="replace")
+    if not sizes:
+        command = commands["ROW"].search(log)
+        if not command or not 0 < int(command[2]) <= 512 << 20:
+            return
+        sizes = {"chromium": int(command[2])}
+    control, = commands["check"](log, [("chromium", version)], sizes)
+    proof["version"] = dict(control, number=version.split()[1].decode("ascii"))
+    print("Verified Chromium", proof["version"]["number"], flush=True)
+
+    # Verify all arguments before the native shell runs the command. An
+    # overloaded TCG guest can lose individual key presses during typing.
+    if result(f"echo {LAUNCH} > launch", "launch") != LAUNCH.encode():
+        return
+    proof["launch_verified"] = True
+    terminal = capture("terminal")
+    print("Running", LAUNCH, flush=True)
+    type_line("sh launch")
+    log = wait(OPEN, 300)
+    if OPEN in log and not JOB.search(log):
+        for _ in range(3):
+            opened = capture("window")
+            log = serial.read_text(errors="replace")
+            if JOB.search(log):
+                break
+            proof["scanout"] = scanout(terminal, opened)
+            if proof["scanout"]["visible"]:
+                break
+        if not JOB.search(log):
+            key("alt", "f4")
+            proof["close_sent"] = True
+            log = wait(EXIT, 90)
+            if JOB.search(log):
+                closed = capture("closed")
+                proof["closed_fraction"] = round(changed(opened, closed, (560, 300, 1270, 720)), 5)
+    job = JOB.search(log)
+    if job and int(job[2]) != 0:
+        # Never cat the job output. Its contents are supplied by Chromium.
+        gui["wait_for_gui_cycles"](serial, 1)
+        hint = diagnostic(log, result("jobs > reason", "reason"))
+        if hint:
+            proof["stderr_category"] = hint
+
+
+def main(opts):
+    out = opts.out.resolve()
+    if out.exists():
+        raise FileExistsError("use a new output directory")
+    proof = dict(url="about:blank", memory_mib=4096, accelerator=opts.cpu_accelerator)
+    try:
+        sizes = None
+        if shutil.which("mdir") and shutil.which("mcopy"):
+            sizes = commands["inspect"](opts.pkg, ["chromium"])
+        proof["disk_size_checked"] = bool(sizes)
+        run(opts, lambda *ctx: exercise(*ctx, proof=proof, sizes=sizes),
+            cpus=1, network=False, desktop_mode=(1920, 1080, 4096))
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
+        # Exceptions can contain guest output or host paths. Do not copy
+        # them into a shareable diagnostic or a terminal traceback.
+        proof["fixture_error"] = type(error).__name__
+    serial = out / "serial.log"
+    report = check(serial.read_text(errors="replace") if serial.exists() else "", proof)
+    if "fixture_error" in proof and (report["passed"] or not serial.exists()):
+        report.update(passed=False, reason="fixture_failure")
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
+    print(json.dumps(report), flush=True)
+    print("ORBITA_CHROMIUM_WINDOW_" + ("PASS" if report["passed"] else "FAIL"), flush=True)
+    return 0 if report["passed"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(arguments(__doc__).parse_args()))
