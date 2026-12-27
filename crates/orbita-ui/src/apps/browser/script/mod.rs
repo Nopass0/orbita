@@ -35,12 +35,37 @@ const MAX_SCRIPTS: usize = 32;
 // tags or event handlers. Count refusals as well as successful requests.
 pub(super) const MAX_IMPORTS: usize = 64;
 pub(super) const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
-// Only a successful external classic script can use this additional pool.
-// Inline text, ES module graphs, messages and dynamic work retain their caps.
+// Initial and late external classic scripts share this additional pool.
+// Extra tag slots apply only to the initial batch.
 pub(super) const CLASSIC_BYTES: usize = 5 * 1024 * 1024;
 const CLASSIC_TAGS: usize = 32;
 const MAX_EVENTS: usize = 32;
 const MAX_RECTS: usize = 768;
+
+// Resources accounts for received bodies. Execution also needs to account
+// for inline code and imports, and must not renew the reserve between batches.
+#[derive(Default)]
+struct ScriptBytes {
+    ordinary: usize,
+    classic: usize,
+}
+
+impl ScriptBytes {
+    fn charge(&mut self, len: usize, external_classic: bool) -> bool {
+        let (limit, reserved) = if external_classic {
+            let remaining = CLASSIC_BYTES - self.classic;
+            (orbita_js::BUNDLE_BYTES, len.min(remaining))
+        } else {
+            (orbita_js::MESSAGE_BYTES, 0)
+        };
+        if len > limit || len - reserved > SCRIPT_BYTES - self.ordinary {
+            return false;
+        }
+        self.classic += reserved;
+        self.ordinary += len - reserved;
+        true
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Fault {
@@ -247,9 +272,9 @@ impl Page<'_> {
         batch: &mut Batch,
         url: &str,
         mut recording: Option<&mut Recording>,
-    ) -> (u32, usize, usize) {
-        let (mut bytes, mut count, mut errors) = (0, 0, 0);
-        let (mut reserved, mut slots) = (CLASSIC_BYTES, CLASSIC_TAGS);
+    ) -> (u32, usize, ScriptBytes) {
+        let mut bytes = ScriptBytes::default();
+        let (mut count, mut errors, mut slots) = (0, 0, CLASSIC_TAGS);
         for n in self
             .doc
             .tree
@@ -275,17 +300,8 @@ impl Page<'_> {
             }
             let module = n.get("type").trim().eq_ignore_ascii_case("module");
             let classic = external && !module;
-            let limit = if classic {
-                orbita_js::BUNDLE_BYTES
-            } else {
-                orbita_js::MESSAGE_BYTES
-            };
-            let allowance = if classic { reserved.min(len) } else { 0 };
             let dedicated = classic && slots != 0;
-            if (!dedicated && count >= MAX_SCRIPTS)
-                || len > limit
-                || bytes + (len - allowance) > SCRIPT_BYTES
-            {
+            if (!dedicated && count >= MAX_SCRIPTS) || !bytes.charge(len, classic) {
                 errors += 1;
                 continue;
             }
@@ -294,8 +310,6 @@ impl Page<'_> {
             } else {
                 (String::from(url), n.text.clone())
             };
-            reserved -= allowance;
-            bytes += len - allowance;
             if dedicated {
                 slots -= 1;
             } else {
@@ -334,7 +348,7 @@ pub(super) struct Session {
     importing: bool,
     script_count: usize,
     import_count: usize,
-    script_bytes: usize,
+    script_bytes: ScriptBytes,
     offset: u64,
     deadline: Option<u64>,
     next_immediate_message: u64,
@@ -619,7 +633,7 @@ impl Session {
             return Ok(true);
         }
         if self.events.is_empty()
-            && let Some(batch) = self.next_script(r, p)
+            && let Some(batch) = self.next_script(r, &p.doc.tree)
         {
             let realm = self.ready.take().ok_or(Fault::Engine)?;
             self.work = Some(realm.submit(batch, self.offset.saturating_add(self.now)));
@@ -782,9 +796,8 @@ impl Session {
     fn resume_import(&mut self, answer: Option<(String, String)>) -> Result<(), Fault> {
         let mut realm = self.ready.take().ok_or(Fault::Engine)?;
         if let Some((url, text)) = answer
-            && self.script_bytes + text.len() <= SCRIPT_BYTES
+            && self.script_bytes.charge(text.len(), false)
         {
-            self.script_bytes += text.len();
             realm.deliver(url, text)?;
         }
         self.importing = false;

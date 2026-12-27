@@ -1,6 +1,6 @@
 //! Document-local late scripts. Every scheduled element owns one terminal
 //! result. Pending ordered scripts never stall a ready asynchronous chunk.
-use super::{Batch, MAX_SCRIPTS, Page, Resources, SCRIPT_BYTES, Session, Tree};
+use super::{Batch, MAX_SCRIPTS, Resources, Session, Tree};
 use alloc::{
     collections::{BTreeSet, VecDeque},
     format,
@@ -78,11 +78,8 @@ impl Session {
                     } else {
                         Body::Denied
                     }
-                } else if !n.text.trim().is_empty()
-                    && n.text.len() <= orbita_js::MESSAGE_BYTES
-                    && self.script_bytes + n.text.len() <= SCRIPT_BYTES
+                } else if !n.text.trim().is_empty() && self.script_bytes.charge(n.text.len(), false)
                 {
-                    self.script_bytes += n.text.len();
                     Body::Inline {
                         base: String::from(base.as_ref()),
                         code: n.text.clone(),
@@ -99,7 +96,7 @@ impl Session {
             });
         }
     }
-    pub(super) fn next_script(&mut self, r: &mut Resources, p: &Page) -> Option<Batch> {
+    pub(super) fn next_script(&mut self, r: &mut Resources, tree: &Tree) -> Option<Batch> {
         while let Some(index) = self.dynamic.ready(r) {
             let Task {
                 key,
@@ -107,28 +104,28 @@ impl Session {
                 source,
                 ..
             } = self.dynamic.tasks.remove(index)?;
-            let Some(i) = p.doc.tree.index(key) else {
+            let Some(i) = tree.index(key) else {
                 r.scripts.remove(&key);
                 continue;
             };
-            let element = &p.doc.tree.nodes[i];
+            let element = &tree.nodes[i];
             let external = matches!(source, Body::Remote);
             let accepted = element.script()
                 && !element.has("nomodule")
+                && (!external || !element.get("src").trim().is_empty())
                 && module == element.get("type").trim().eq_ignore_ascii_case("module");
             let data = match source {
                 Body::Inline { base, code } => Some((base, code)),
-                Body::Remote => r.scripts.remove(&key).filter(|(_, text)| {
-                    if self.script_bytes + text.len() > SCRIPT_BYTES {
-                        return false;
-                    }
-                    self.script_bytes += text.len();
-                    true
-                }),
+                Body::Remote => r.scripts.remove(&key),
                 Body::Denied => None,
             };
             let mut batch = Batch::default();
-            if let Some((base, code)) = data.filter(|_| accepted) {
+            // Inline code was charged when copied into the queue. Charge
+            // downloaded code only after checking the current element.
+            if let Some((base, code)) = data
+                && accepted
+                && (!external || self.script_bytes.charge(code.len(), !module))
+            {
                 batch.begin_script(key, module, external);
                 batch.script(base, code, module, external, self.recording.as_deref_mut());
             } else {
@@ -146,5 +143,112 @@ impl Batch {
     }
     pub(super) fn script_error(&mut self, key: u32) {
         self.setup(format!("[7,{key}]"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{CLASSIC_BYTES, Document, Page, SCRIPT_BYTES, ScriptBytes};
+    use super::*;
+    use orbita_js::{BUNDLE_BYTES, MESSAGE_BYTES};
+
+    const PAGE: &str = "https://site.test/";
+
+    fn added(doc: &Document, skip: usize) -> Vec<(u32, bool)> {
+        doc.tree
+            .nodes
+            .iter()
+            .filter(|n| n.script())
+            .skip(skip)
+            .map(|n| (n.key, false))
+            .collect()
+    }
+
+    fn sources(session: &mut Session, r: &mut Resources, doc: &Document) -> Vec<usize> {
+        core::iter::from_fn(|| session.next_script(r, &doc.tree))
+            .map(|batch| batch.largest_source())
+            .collect()
+    }
+
+    #[test]
+    fn late_classic_uses_only_the_reserve_left_by_the_initial_batch() {
+        const START: &str = "<script>0</script><script src='start.js'></script>";
+        let mut initial = Document::html(START, true).unwrap();
+        let mut r = Resources::default();
+        r.scan(&mut initial, PAGE, Default::default());
+        r.respond_script(&mut initial, "text/javascript", 200, BUNDLE_BYTES);
+        let page = Page {
+            stores: &mut Default::default(),
+            doc: &initial,
+            layout: &Default::default(),
+            url: PAGE,
+            lang: Default::default(),
+            region: "US",
+            scroll: 0.,
+            zoom: 100,
+        };
+        let mut session = Session::default();
+        session.configure(&initial, true);
+        (session.errors, session.script_count, session.script_bytes) =
+            page.scripts(&mut r, &mut Batch::default(), PAGE, None);
+        assert_eq!((session.errors, session.script_count), (0, 1));
+
+        let html =
+            format!("{START}<script src='chunk.js'></script><script src='extra.js'></script>");
+        let mut doc = Document::html(&html, true).unwrap();
+        r.scan(&mut doc, PAGE, Default::default());
+        session.prepare_scripts(&mut r, &doc.tree, PAGE, added(&doc, 2));
+        // The network can accept one more byte than execution can: the
+        // initial inline script has already spent that byte.
+        let chunk = CLASSIC_BYTES + SCRIPT_BYTES - BUNDLE_BYTES - 1;
+        assert!(chunk > SCRIPT_BYTES);
+        r.respond_script(&mut doc, "text/javascript", 200, chunk);
+        r.respond_script(&mut doc, "text/javascript", 200, 1);
+        assert_eq!((r.failures, r.scripts.len()), (0, 2));
+        assert_eq!(sources(&mut session, &mut r, &doc), [chunk, 0]);
+        assert_eq!((session.errors, session.script_count), (1, 3));
+        assert!(r.scripts.is_empty());
+    }
+
+    #[test]
+    fn late_module_inline_and_stale_sources_cannot_use_the_classic_reserve() {
+        let mut doc = Document::html(
+            "<script type=module src='part.js'></script><script>0</script>
+             <script src='stale.js'></script><script src='live.js'></script>",
+            true,
+        )
+        .unwrap();
+        let mut r = Resources::default();
+        let mut session = Session::default();
+        session.configure(&doc, true);
+        session.script_bytes.ordinary = SCRIPT_BYTES;
+        let items = added(&doc, 0);
+        let stale = doc.tree.index(items[2].0).unwrap();
+        session.prepare_scripts(&mut r, &doc.tree, PAGE, items);
+        for _ in 0..3 {
+            r.respond_script(&mut doc, "text/javascript", 200, 1);
+        }
+        assert_eq!(r.scripts.len(), 3);
+        doc.tree.nodes[stale].attrs.clear();
+        assert_eq!(sources(&mut session, &mut r, &doc), [0, 0, 0, 1]);
+        assert_eq!(session.errors, 3);
+        assert_eq!(session.script_bytes.classic, 1);
+        assert!(r.scripts.is_empty());
+    }
+
+    #[test]
+    fn ordinary_inputs_cannot_borrow_classic_bytes_and_rejections_are_atomic() {
+        let mut bytes = ScriptBytes::default();
+        assert!(!bytes.charge(BUNDLE_BYTES + 1, true));
+        assert!(!bytes.charge(MESSAGE_BYTES + 1, false));
+        for _ in 0..SCRIPT_BYTES / MESSAGE_BYTES {
+            assert!(bytes.charge(MESSAGE_BYTES, false));
+        }
+        assert!(!bytes.charge(1, false));
+        assert!(bytes.charge(BUNDLE_BYTES, true));
+        let rest = CLASSIC_BYTES - BUNDLE_BYTES;
+        assert!(!bytes.charge(rest + 1, true));
+        assert!(bytes.charge(rest, true));
+        assert!(!bytes.charge(1, true));
     }
 }

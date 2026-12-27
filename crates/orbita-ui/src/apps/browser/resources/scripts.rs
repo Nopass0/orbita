@@ -111,6 +111,21 @@ mod tests {
     use super::super::{Document, Preferences, REQUESTS};
     use super::*;
 
+    impl Resources {
+        pub(in crate::apps::browser) fn respond_script(
+            &mut self,
+            doc: &mut Document,
+            mime: &str,
+            code: u16,
+            bytes: usize,
+        ) {
+            let req = self.next_dispatch().unwrap();
+            assert_eq!(req.role, Role::Script);
+            let url = req.url.clone();
+            self.receive(doc, req, code, url, mime, alloc::vec![b' '; bytes]);
+        }
+    }
+
     fn response(mime: &str, code: u16, bytes: usize) -> Resources {
         let page = "https://site.test/index.html";
         let mut doc = Document::html("<script src='/bundle.js'></script>", true).unwrap();
@@ -118,10 +133,7 @@ mod tests {
         let mut prefs = Preferences::default();
         prefs.scripts = true;
         r.scan(&mut doc, page, prefs);
-        let req = r.queue.pop_front().unwrap();
-        assert_eq!(req.role, Role::Script);
-        let url = req.url.clone();
-        r.receive(&mut doc, req, code, url, mime, alloc::vec![b'x'; bytes]);
+        r.respond_script(&mut doc, mime, code, bytes);
         r
     }
 
