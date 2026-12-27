@@ -2,6 +2,9 @@
 
 mod boot_heap;
 mod frame_ledger;
+mod heap;
+#[cfg(test)]
+mod heap_tests;
 pub mod paging;
 pub mod vm;
 
@@ -341,7 +344,8 @@ const BLOCK_OVERHEAD: usize = core::mem::size_of::<usize>();
 /// Smallest total block size that can ever exist: header + one link word.
 const MIN_BLOCK_SIZE: usize = BLOCK_OVERHEAD + core::mem::size_of::<usize>();
 
-/// Header stored at the start of every block. `size` includes the header.
+/// Header stored just before the user pointer. For allocated blocks the
+/// low bit marks one word of alignment padding before this header.
 #[derive(Debug)]
 struct BlockHeader {
     size: usize,
@@ -364,171 +368,13 @@ unsafe fn set_next_of(header: *mut BlockHeader, next: Option<NonNull<BlockHeader
 #[derive(Debug, Default)]
 struct FreeList {
     head: Option<NonNull<BlockHeader>>,
+    bytes: usize,
+    blocks: usize,
 }
 
 // The list is only ever touched behind the allocator's `spin::Mutex`, so
 // moving it between threads is sound.
 unsafe impl Send for FreeList {}
-
-impl FreeList {
-    /// First-fit allocation: takes the first block that can satisfy the
-    /// layout (including any alignment padding at its front), splits the
-    /// tail back into the list when the remainder can hold a minimal block,
-    /// and records the true block size in the allocated header.
-    unsafe fn allocate(&mut self, layout: Layout) -> *mut u8 {
-        let align = layout
-            .align()
-            .max(core::mem::align_of::<BlockHeader>());
-        let data = align_up(layout.size(), BLOCK_OVERHEAD);
-
-        let mut prev: Option<NonNull<BlockHeader>> = None;
-        let mut cursor = self.head;
-        while let Some(node) = cursor {
-            let block = node.as_ptr();
-            let next = unsafe { next_of(block) };
-            let block_size = unsafe { (*block).size };
-            let block_end = unsafe { (block as *mut u8).add(block_size) };
-
-            // The user pointer must be `align`-aligned and the header sits
-            // directly in front of it, which may skip a front gap.
-            let user = align_up(unsafe { (block as *mut u8).add(BLOCK_OVERHEAD) } as usize, align)
-                as *mut u8;
-            let header = unsafe { user.sub(BLOCK_OVERHEAD) as *mut BlockHeader };
-            let need_end = unsafe { user.add(data) };
-
-            if (need_end as usize) <= (block_end as usize) {
-                let gap = (header as *mut u8) as usize - (block as *mut u8) as usize;
-
-                // Tail remainder becomes a free block when large enough.
-                let tail_size = (block_end as usize) - (need_end as usize);
-                let tail: Option<*mut BlockHeader> = if tail_size >= MIN_BLOCK_SIZE {
-                    let tail = need_end as *mut BlockHeader;
-                    unsafe {
-                        (*tail).size = tail_size;
-                        set_next_of(tail, next);
-                    }
-                    Some(tail)
-                } else {
-                    None
-                };
-
-                if gap >= MIN_BLOCK_SIZE {
-                    // The front gap stays a free block and keeps this node's
-                    // list position; nothing to relink.
-                    unsafe {
-                        (*block).size = gap;
-                        // If alignment leaves a front gap but no usable
-                        // tail, the gap must still link to later free blocks.
-                        set_next_of(block, tail.map(|t| NonNull::new_unchecked(t)).or(next));
-                    }
-                } else {
-                    // No usable front gap: the whole region [block, need_end)
-                    // belongs to the allocation. Replace this node with the
-                    // tail, or unlink it entirely.
-                    match (prev, tail) {
-                        (Some(mut prev_node), Some(t)) => unsafe {
-                            set_next_of(prev_node.as_mut(), Some(NonNull::new_unchecked(t)))
-                        },
-                        (Some(mut prev_node), None) => unsafe { set_next_of(prev_node.as_mut(), next) },
-                        (None, Some(t)) => self.head = Some(unsafe { NonNull::new_unchecked(t) }),
-                        (None, None) => self.head = next,
-                    }
-                }
-
-                // Record the true block extent (may include the front gap
-                // when it was too small to stand alone).
-                unsafe {
-                    (*header).size = (need_end as *mut u8) as usize - (header as *mut u8) as usize;
-                }
-                return user;
-            }
-
-            prev = Some(node);
-            cursor = next;
-        }
-
-        ptr::null_mut()
-    }
-
-    /// Frees a block: inserts it at its sorted position and coalesces with
-    /// the neighbouring free blocks.
-    unsafe fn deallocate(&mut self, ptr: *mut u8) {
-        let header = unsafe { ptr.sub(BLOCK_OVERHEAD) as *mut BlockHeader };
-        let size = unsafe { (*header).size };
-        let block_end = unsafe { (header as *mut u8).add(size) as *mut BlockHeader };
-
-        // Find the last free block strictly below `header` (predecessor)
-        // and the first one above it (successor).
-        let mut prev: Option<NonNull<BlockHeader>> = None;
-        let mut cursor = self.head;
-        let mut successor: Option<NonNull<BlockHeader>> = None;
-        while let Some(node) = cursor {
-            let node_ptr = node.as_ptr();
-            if node_ptr < header {
-                prev = Some(node);
-                cursor = unsafe { next_of(node_ptr) };
-            } else {
-                successor = Some(node);
-                break;
-            }
-        }
-
-        // Coalesce with the successor when it is directly adjacent.
-        if let Some(succ) = successor {
-            if succ.as_ptr() == block_end {
-                let succ_ptr = succ.as_ptr();
-                let succ_next = unsafe { next_of(succ_ptr) };
-                unsafe {
-                    (*header).size = size + (*succ_ptr).size;
-                    set_next_of(header, succ_next);
-                }
-            } else {
-                unsafe { set_next_of(header, successor) };
-            }
-        } else {
-            unsafe { set_next_of(header, None) };
-        }
-
-        // Link the (possibly merged) block after the predecessor, merging
-        // with it too when adjacent.
-        match prev {
-            Some(mut prev_node) => {
-                let prev_ptr = unsafe { prev_node.as_mut() };
-                let prev_end = unsafe {
-                    ((prev_ptr as *mut BlockHeader as *mut u8).add((*prev_ptr).size))
-                        as *mut BlockHeader
-                };
-                if prev_end == header {
-                    unsafe {
-                        (*prev_ptr).size += (*header).size;
-                        set_next_of(prev_ptr, next_of(header));
-                    }
-                } else {
-                    unsafe { set_next_of(prev_ptr, Some(NonNull::new_unchecked(header))) };
-                }
-            }
-            None => {
-                self.head = Some(unsafe { NonNull::new_unchecked(header) });
-            }
-        }
-    }
-
-    /// Walks the list, summing free space and block count.
-    fn stats(&self) -> (usize, usize) {
-        let mut free_bytes = 0usize;
-        let mut free_blocks = 0usize;
-        let mut cursor = self.head;
-        while let Some(node) = cursor {
-            let header = node.as_ptr();
-            unsafe {
-                free_bytes += (*header).size;
-                free_blocks += 1;
-                cursor = next_of(header);
-            }
-        }
-        (free_bytes, free_blocks)
-    }
-}
 
 struct HeapState {
     free: FreeList,
@@ -594,16 +440,22 @@ impl KernelAllocator {
     pub const fn new() -> Self {
         Self {
             state: Mutex::new(HeapState {
-                free: FreeList { head: None },
+                free: FreeList { head: None, bytes: 0, blocks: 0 },
                 initialized: false,
             }),
         }
     }
 
+    /// Install a new heap, discarding any preceding region.
+    ///
+    /// # Safety
+    /// The caller must exclusively own the writable range and keep it
+    /// alive until no allocations remain and this allocator is retired.
     pub unsafe fn init(&self, start: NonNull<u8>, size: usize) {
         let mut state = self.state.lock();
         let start_addr = align_up(start.as_ptr() as usize, core::mem::align_of::<BlockHeader>());
-        let end_addr = (start.as_ptr() as usize).saturating_add(size);
+        let end_addr = (start.as_ptr() as usize).saturating_add(size) & !(BLOCK_OVERHEAD - 1);
+        state.free = FreeList::default();
         if end_addr >= start_addr.saturating_add(MIN_BLOCK_SIZE) {
             let header = start_addr as *mut BlockHeader;
             unsafe {
@@ -611,6 +463,8 @@ impl KernelAllocator {
                 set_next_of(header, None);
             }
             state.free.head = Some(unsafe { NonNull::new_unchecked(header) });
+            state.free.bytes = end_addr - start_addr;
+            state.free.blocks = 1;
         }
         state.initialized = true;
     }
@@ -619,13 +473,12 @@ impl KernelAllocator {
         self.state.lock().initialized
     }
 
-    /// Free-heap snapshot for diagnostics.
+    /// Constant-time free-heap snapshot without walking fragmented regions.
     pub fn stats(&self) -> HeapStats {
         let state = self.state.lock();
-        let (free_bytes, free_blocks) = state.free.stats();
         HeapStats {
-            free_bytes,
-            free_blocks,
+            free_bytes: state.free.bytes,
+            free_blocks: state.free.blocks,
         }
     }
 }
@@ -655,9 +508,9 @@ unsafe impl GlobalAlloc for KernelAllocator {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if new_size <= layout.size() {
-            // Shrinking in place is always safe; the tail is reclaimed when
-            // the whole block is eventually freed and coalesced.
+        // SAFETY: the caller holds the entire original block. Drop the
+        // guard before the fallback allocation or a potentially large copy.
+        if unsafe { self.state.lock().free.resize(ptr, new_size) } {
             return ptr;
         }
         let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
