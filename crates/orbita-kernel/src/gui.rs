@@ -2243,7 +2243,11 @@ pub(crate) fn run(
         if usb.mice > 0 {
             let w = width as f32 / scale;
             let h = height as f32 / scale;
-            if tablets.is_empty() || usb.dx != 0 || usb.dy != 0 || usb.buttons != 0 || usb.wheel != 0 {
+            if let Some(pen) = usb.pen {
+                let (x, y) = pen.pixels(width, height);
+                usb_cursor = Some(Vec2::new((x as f32 / scale).min((w - 1.).max(0.)),
+                                            (y as f32 / scale).min((h - 1.).max(0.))));
+            } else if tablets.is_empty() || usb.dx != 0 || usb.dy != 0 || usb.buttons != 0 || usb.wheel != 0 {
                 let p = usb_cursor.get_or_insert_with(|| input.mouse.unwrap_or(Vec2::new(w * 0.5, h * 0.5)));
                 p.x = (p.x + usb.dx as f32 / scale).clamp(0., (w - 1.).max(0.));
                 p.y = (p.y + usb.dy as f32 / scale).clamp(0., (h - 1.).max(0.));

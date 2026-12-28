@@ -1,11 +1,13 @@
-//! Compile USB HID 1.11 short items into a bounded relative-pointer decoder.
-//! Only Generic Desktop / Mouse applications may supply pointer fields.
+//! Compile USB HID 1.11 short items into bounded input decoders.
+//! Relative mice and absolute Digitizers / Pen applications are separate.
 //! Offsets are measured per input Report ID, including padding and other
 //! collections that share the same ID. No allocation happens on a report.
 mod consumer;
 mod keyboard;
+mod pen;
 pub use consumer::{VolumeKey, VolumeKeys};
 pub use keyboard::Bitmap;
+pub use pen::{PenPosition, PenSample};
 
 use alloc::vec::Vec;
 
@@ -25,6 +27,7 @@ pub struct MouseReports {
     packet: usize,
     keyboard: Option<keyboard::Format>,
     volume: Option<consumer::Format>,
+    pen: Option<pen::Format>,
 }
 
 /// First complete pointer layout, for hardware diagnostics. A Report ID
@@ -117,7 +120,7 @@ impl Local {
 }
 
 impl MouseReports {
-    /// Compile the exact interface report descriptor, after SET_CONFIGURATION.
+    /// Require a relative mouse layout, including for the BLE mouse profile.
     /// The transport supplies wMaxPacketSize excluding high-bandwidth flags.
     pub fn parse(descriptor: &[u8], packet: u16) -> Option<Self> {
         Self::parse_input(descriptor, packet).filter(|r| r.pointer_format().is_some())
@@ -128,8 +131,8 @@ impl MouseReports {
         self.volume.map(|format| format.bind(self.packet))
     }
 
-    /// USB desktop input may also bind a verified keyboard or volume endpoint.
-    /// Pointer-only consumers must continue to use `parse`.
+    /// Compile the USB interface report descriptor after SET_CONFIGURATION.
+    /// Relative-only consumers must continue to use `parse`.
     pub fn parse_input(descriptor: &[u8], packet: u16) -> Option<Self> {
         if !(1..=1024).contains(&packet) || !(1..=MAX_DESCRIPTOR).contains(&descriptor.len()) {
             return None;
@@ -140,12 +143,14 @@ impl MouseReports {
             packet: usize::from(packet),
             keyboard: None,
             volume: None,
+            pen: None,
         };
         let mut rest = descriptor;
         let mut offsets = [0u16; 256];
         let mut collections = [None; 16];
         let mut keyboard = keyboard::Candidate::default();
         let mut volume = consumer::Candidate::default();
+        let mut pen = pen::Candidate::default();
         let mut depth: usize = 0;
         let mut global = Globals::default();
         let mut stack = Vec::new();
@@ -192,6 +197,7 @@ impl MouseReports {
                 0xa8 => return None, // alternative delimiter sets are ambiguous
                 0xa0 => {
                     let parent = depth.checked_sub(1).and_then(|i| collections[i]);
+                    pen.collection(depth, value, parent, &local);
                     *collections.get_mut(depth)? = if value == 1 {
                         let usage = local.usage(0);
                         if usage == Some(KEYBOARD) {
@@ -219,6 +225,8 @@ impl MouseReports {
                         keyboard.input(global, &local, before, value);
                     } else if app == Some(consumer::APPLICATION) {
                         volume.input(global, &local, before, value);
+                    } else if app == Some(pen::PEN) {
+                        pen.input(depth, global, &local, before, value);
                     }
                     if app == Some(MOUSE) && value & 3 == 2 {
                         let payload = packet - u16::from(result.numbered);
@@ -239,6 +247,7 @@ impl MouseReports {
         }
         result.keyboard = keyboard.complete(&offsets, result.packet);
         result.volume = volume.complete(&offsets, result.packet);
+        result.pen = pen.complete(&offsets, result.packet);
         for layout in &mut result.layouts {
             layout.len = usize::from(offsets[usize::from(layout.id)]).div_ceil(8);
         }
@@ -246,11 +255,11 @@ impl MouseReports {
             .layouts
             .retain(|layout| layout.len + usize::from(result.numbered) <= result.packet);
         if result.pointer_format().is_none() {
-            if result.keyboard.is_none() && result.volume.is_none() {
+            if result.keyboard.is_none() && result.volume.is_none() && result.pen.is_none() {
                 return None;
             }
-            // A keyboard or volume-only pipe cannot change any pointer state,
-            // including stray unpaired button/axis reports.
+            // Never apply stray relative button/axis reports on a pipe
+            // that only supplies a pen, keyboard or volume controls.
             result.layouts.clear();
         }
         Some(result)
@@ -307,6 +316,21 @@ impl MouseReports {
         Some(())
     }
 
+    /// Whether this endpoint can drive the USB desktop cursor.
+    pub fn has_pointer(&self) -> bool {
+        self.pen.is_some() || self.pointer_format().is_some()
+    }
+
+    /// Metadata for the single validated USB pen, excluding user samples.
+    pub fn pen_format(&self) -> Option<PointerFormat> {
+        self.pen.as_ref()?.info()
+    }
+
+    /// Decode only a complete USB pen report, without changing button state.
+    pub fn pen_sample(&self, data: &[u8]) -> Option<PenSample> {
+        self.pen.as_ref()?.decode(data, self.packet)
+    }
+
     /// Keyboard Report ID. Zero denotes a report without an ID prefix.
     pub fn keyboard_id(&self) -> Option<u8> {
         self.keyboard.map(|k| k.id)
@@ -357,7 +381,7 @@ impl MouseReports {
         })
     }
 
-    /// Report metadata only. Never log the user's pointer samples.
+    /// Relative mouse metadata only. Never log the user's pointer samples.
     pub fn pointer_format(&self) -> Option<PointerFormat> {
         self.layouts.iter().find_map(|layout| {
             Some(PointerFormat {
@@ -369,6 +393,7 @@ impl MouseReports {
         })
     }
 
+    /// Number of relative mouse layouts, including separate button IDs.
     pub fn count(&self) -> usize {
         self.layouts.len()
     }

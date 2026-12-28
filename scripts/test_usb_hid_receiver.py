@@ -97,6 +97,43 @@ class ReceiverTest(unittest.TestCase):
         for modifiers, key in ((256, 0), (-1, 0), (0, 3), (0, 0x66)):
             self.assertRaises(ValueError, self.device.keyboard, modifiers, key)
 
+    def test_pen_sends_independent_absolute_ranges_tilt_pressure_and_proximity(self):
+        self.device = rx.Receiver(pen=True)
+        self.addCleanup(self.device.close)
+        self.device.send = lambda kind, data, tag=0: self.packets.append((kind, data, tag))
+        self.assertEqual(self.control(6, 0x81, 0x2200, 1, 4096), (0, rx.PEN))
+        result, config = self.control(6, 0x80, 0x0200, 0, 59)
+        self.assertEqual((result, int.from_bytes(config[50:52], "little")), (0, len(rx.PEN)))
+        self.device.handle(rx.START_INTERRUPT, 0, bytes([0x82]))
+        self.device.report(0, -247)
+        self.device.report(left=True)
+        self.device.report(vendor=True)
+        self.device.report(160, 0, left=True)
+        self.device.report(leave=True)
+        reports = [data for kind, data, _ in self.packets if kind == rx.INTERRUPT]
+        self.assertEqual([packet[4] for packet in reports], [14, 14, 1, 14, 14])
+        self.assertEqual([struct.unpack("<BBHBBHHbbH", p) for p in reports if p[4] == 14], [
+            (0x82, 0, 10, 14, 16, 7680, 4688, 90, -90, 0),
+            (0x82, 0, 10, 14, 17, 7680, 4688, 90, -90, 2048),
+            (0x82, 0, 10, 14, 17, 8960, 4688, 90, -90, 2048),
+            (0x82, 0, 10, 14, 1, 65535, 65535, 0, 0, 65535),
+        ])
+
+    def test_pen_bounds_and_invalid_combinations(self):
+        self.assertRaises(ValueError, rx.Receiver, combo=True, pen=True)
+        self.assertRaises(ValueError, rx.Receiver, packed=True, pen=True)
+        self.assertRaises(ValueError, self.device.report, leave=True)
+        device = rx.Receiver(pen=True)
+        self.addCleanup(device.close)
+        device.send = lambda kind, data, tag=0: self.packets.append((kind, data, tag))
+        device.handle(rx.START_INTERRUPT, 0, bytes([0x82]))
+        self.assertRaises(ValueError, device.report, leave=True, left=True)
+        device.report(-960, -540)
+        self.assertRaises(ValueError, device.report, -1, 0)
+        device.report(1919, 1079)
+        self.assertRaises(ValueError, device.report, 0, 1)
+        self.assertEqual(struct.unpack_from("<HH", self.packets[-1][1], 6), (15352, 17264))
+
     def test_speed_is_announced_in_connection_and_period_in_endpoint(self):
         for high_speed in (False, True):
             with self.subTest(high_speed=high_speed):

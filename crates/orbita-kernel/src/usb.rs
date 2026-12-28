@@ -35,8 +35,10 @@ pub(crate) struct Input {
     pub keys: Vec<u8>,
     // At most eight independent control presses per desktop poll.
     pub volume: [Option<orbita_hw::usb_hid::mouse::VolumeKey>; 8],
-    /// Active HID mouse interfaces in this poll, including idle mice.
+    /// Active HID pointer interfaces in this poll, including idle pens and mice.
     pub mice: usize,
+    /// A fresh in-range sample only. An idle pen cannot steal the cursor.
+    pub pen: Option<orbita_hw::usb_hid::mouse::PenPosition>,
     pub buttons: u8,
     pub dx: i32,
     pub dy: i32,

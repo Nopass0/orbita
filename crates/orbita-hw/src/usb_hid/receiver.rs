@@ -2,7 +2,7 @@
 //! may interleave numbered pointer, button and keyboard reports in any order.
 use super::{
     BootKeyboard, ReportUpdate, Transitions,
-    mouse::{Motion, MouseReports},
+    mouse::{Motion, MouseReports, PenSample},
 };
 
 /// A validated input from one function of the receiver.
@@ -11,12 +11,15 @@ pub enum Report {
     Keyboard(ReportUpdate),
     /// Relative motion plus the latest state of all pointer buttons.
     Pointer(Motion),
+    /// Absolute position, proximity and pen-specific buttons.
+    Pen(PenSample),
 }
 
 /// Independent button and keyboard state for a single interrupt endpoint.
 #[derive(Default)]
 pub struct Receiver {
     buttons: u8,
+    pen_buttons: u8,
     keyboard: BootKeyboard,
 }
 
@@ -26,6 +29,10 @@ impl Receiver {
     pub fn decode(&mut self, layout: &MouseReports, data: &[u8]) -> Option<Report> {
         if let Some(payload) = layout.keyboard_payload(data) {
             return self.keyboard(payload);
+        }
+        if let Some(sample) = layout.pen_sample(data) {
+            self.pen_buttons = sample.buttons;
+            return Some(Report::Pen(sample));
         }
         Some(self.motion(layout.decode(data, self.buttons)?))
     }
@@ -43,13 +50,14 @@ impl Receiver {
 
     /// Buttons still held on this pipe when other reports or no data arrive.
     pub const fn buttons(&self) -> u8 {
-        self.buttons
+        self.buttons | self.pen_buttons
     }
 
     /// Release all held keys and buttons on disconnect or endpoint failure.
     /// A second call before further input yields an empty transition set.
     pub fn reset(&mut self) -> Transitions {
         self.buttons = 0;
+        self.pen_buttons = 0;
         self.keyboard.reset()
     }
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A desktop EFI or Live USB xHCI test without i8042, PS/2, virtio input or an absolute pointer."""
+"""A desktop EFI or Live USB xHCI test without i8042, PS/2 or virtio input."""
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
@@ -171,6 +171,8 @@ def exercise(q, log, out, args, receiver):
         offset = len(boot)
         layout = ("interface=1 report_id=11 bytes=8 x_bits=12 y_bits=12" if args.packed_receiver
                   else "interface=1 report_id=7 bytes=9 x_bits=16 y_bits=16")
+        if args.pen_receiver:
+            layout = "interface=1 report_id=14 bytes=10 x_bits=16 y_bits=16"
         for marker in ("vid=1209 pid=0069", "usb: HID STALL recovered", layout,
                        "pointer = USB HID mouse count=1"):
             boot = wait(marker, offset)
@@ -198,11 +200,11 @@ def exercise(q, log, out, args, receiver):
         wait("usb: Keyboard first input")
     wait("desktop: builtin terminal opened window=")
     before = settled_view("terminal", 0, background)
-    # Relative pointer begins at (960,540), the title bar is at y=270..316.
+    # The synthetic devices start at (960,540), the title bar is at y=270..316.
     offset = len(ui["read_serial"](log))
     if receiver:
         # Ignore the vendor ID even though its contents look like pressed
-        # buttons. Then require one signed Y motion outside the boot range.
+        # buttons. Send a single large relative move or absolute pen hover.
         receiver.report(vendor=True)
         move(0, -247)
     else:
@@ -211,9 +213,11 @@ def exercise(q, log, out, args, receiver):
     first = wait("usb: Mouse first input", offset)
     if receiver:
         report = "interface=1 bytes=8" if args.packed_receiver else "interface=1 bytes=9"
+        if args.pen_receiver:
+            report = "interface=1 bytes=10"
         assert any("usb: Mouse first input" in s and report in s for s in first[offset:].splitlines())
     button(True)
-    if args.packed_receiver:
+    if args.packed_receiver or args.pen_receiver:
         receiver.report(vendor=True)  # another ID must not end this drag
     steps = (160,) if receiver else (96, 64)
     if args.burst:
@@ -223,7 +227,13 @@ def exercise(q, log, out, args, receiver):
     else:
         for dx in steps:
             move(dx, 0)
-    button(False)
+    if args.pen_receiver:
+        # The keyboard drag below must inherit the last valid pen position.
+        receiver.report(leave=True)
+        pressed = False
+        time.sleep(.25)
+    else:
+        button(False)
     origin = sum(steps)
     check_drag("dragged", before, 0, origin)
     if args.combo_receiver:
@@ -385,6 +395,8 @@ def main():
                         help="use 12-bit Y/X axes, wide vendor data and a separate button report")
     parser.add_argument("--combo-receiver", action="store_true",
                         help="send keyboard and packed mouse reports over the same interrupt IN")
+    parser.add_argument("--pen-receiver", action="store_true",
+                        help="send absolute USB Digitizers / Pen reports with tilt, pressure and proximity loss")
     parser.add_argument("--burst", action="store_true",
                         help="deliver 16 consecutive 10-pixel moves before releasing the mouse")
     parser.add_argument("--high-speed", action="store_true",
@@ -410,7 +422,9 @@ def main():
     args = parser.parse_args()
     args.hub = bool(args.hub_depth)
     args.packed_receiver = args.packed_receiver or args.combo_receiver
-    args.receiver = args.receiver or args.packed_receiver
+    if args.pen_receiver and args.packed_receiver:
+        parser.error("--pen-receiver requires a separate profile from packed or combo mice")
+    args.receiver = args.receiver or args.packed_receiver or args.pen_receiver
     out = args.output
     if args.burst and not args.receiver:
         parser.error("--burst requires a synthetic receiver")
@@ -448,7 +462,7 @@ def run(args, out, root):
         if args.receiver:
             from usb_hid_receiver import Receiver
             receiver = Receiver(packed=args.packed_receiver, combo=args.combo_receiver,
-                                high_speed=args.high_speed)
+                                high_speed=args.high_speed, pen=args.pen_receiver)
             stack.callback(receiver.close)
             fds = (receiver.child.fileno(),)
             mouse = ["-chardev", f"socket,id=rx,fd={fds[0]}",

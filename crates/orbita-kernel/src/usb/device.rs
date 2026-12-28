@@ -187,6 +187,12 @@ impl Pipe {
                     &mut self.keys_reported,
                 )
             }
+            Some(Report::Pen(sample)) => {
+                if let Some(position) = sample.position {
+                    input.pen = Some(position);
+                }
+                (Driver::Mouse, sample.position.is_some(), &mut self.reported)
+            }
             Some(Report::Pointer(motion)) => {
                 input.dx += i32::from(motion.dx);
                 input.dy += i32::from(motion.dy);
@@ -278,6 +284,13 @@ impl Device {
                 if p.driver == Driver::Mouse {
                     if let Some(id) = p.input_reports.as_ref().and_then(MouseReports::keyboard_id) {
                         let _ = write!(out, " Keyboard#{id}");
+                    }
+                    if let Some(pen) = p.input_reports.as_ref().and_then(MouseReports::pen_format) {
+                        let _ = write!(
+                            out,
+                            " pen_id={} pen_bytes={} pen_XY={}/{}",
+                            pen.id, pen.bytes, pen.x_bits, pen.y_bits
+                        );
                     }
                     let mode = match &p.input_reports {
                         Some(map) if map.numbered() => "report-id",
@@ -594,7 +607,7 @@ impl Device {
                             MouseReports::parse_input(&bytes, interface.input.packet).filter(|r| {
                                 match driver {
                                     Driver::Keyboard => r.keyboard_id().is_some(),
-                                    Driver::Mouse => r.pointer_format().is_some(),
+                                    Driver::Mouse => r.has_pointer(),
                                     _ => true,
                                 }
                             });
@@ -606,7 +619,7 @@ impl Device {
                     // USB reset defaults to Report Protocol (HID 1.11
                     // 7.2.6). A boot request would discard the descriptor's
                     // report IDs and high-resolution axes.
-                    driver = if layout.pointer_format().is_some() {
+                    driver = if layout.has_pointer() {
                         Driver::Mouse
                     } else if layout.keyboard_id().is_some() {
                         Driver::Keyboard
@@ -626,7 +639,7 @@ impl Device {
                         self.slot,
                         interface.number,
                         layout.numbered(),
-                        layout.count(),
+                        layout.count() + usize::from(layout.pen_format().is_some()),
                         interface.report_len.unwrap_or(0)
                     );
                 } else if driver == Driver::Hid {
@@ -656,7 +669,7 @@ impl Device {
                         && let Some(bytes) = self.control_request(host, query, true)?
                     {
                         reports = MouseReports::parse_input(&bytes, 8).filter(|layout| {
-                            layout.pointer_format().is_none() && layout.keyboard_id().is_some()
+                            !layout.has_pointer() && layout.keyboard_id().is_some()
                         });
                     }
                     if reports.is_none() {
@@ -698,6 +711,12 @@ impl Device {
                 {
                     println!(
                         "usb: pointer slot={} interface={} report_id={} bytes={} x_bits={} y_bits={}",
+                        self.slot, interface.number, info.id, info.bytes, info.x_bits, info.y_bits
+                    );
+                }
+                if let Some(info) = pipe.input_reports.as_ref().and_then(MouseReports::pen_format) {
+                    println!(
+                        "usb: pen slot={} interface={} report_id={} bytes={} x_bits={} y_bits={}",
                         self.slot, interface.number, info.id, info.bytes, info.x_bits, info.y_bits
                     );
                 }

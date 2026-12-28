@@ -44,6 +44,7 @@ fn one_pipe_keeps_independent_buttons_and_keys_and_releases_both_on_replacement(
                     ]
                 ),
                 Report::Pointer(motion) => assert_eq!(motion.buttons, 1),
+                Report::Pen(_) => panic!("unexpected pen on a mouse and keyboard receiver"),
             }
         }
         assert!(pipe.decode(&layout, &[1; 9]).is_none());

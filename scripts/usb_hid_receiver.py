@@ -4,7 +4,7 @@ No USB passthrough, external socket or host device. Interface 0 is a boot
 keyboard which refuses SET_PROTOCOL. Interface 1 has no boot subclass, a
 vendor report and relative 16-bit motion or signed 12-bit packed axes with
 a separate button report. A 6KRO keyboard can share the same pipe on ID 13.
-Not a clone of a particular mouse.
+The pen profile sends absolute Digitizers / Pen reports on ID 14.
 """
 import socket
 import struct
@@ -48,6 +48,18 @@ PACKED_POINTER = bytes.fromhex("""
 COMBO_POINTER = PACKED_POINTER + KEYBOARD[:6] + bytes([0x85, 13]) + KEYBOARD[6:]
 
 
+# Stylus with tip, barrel, invert, eraser, in-range and second barrel.
+# Absolute X 0..15352, Y 0..17264, signed X/Y tilt and 12-bit tip pressure
+# stored in a 16-bit field. Corresponds to usb_hid/mouse/pen/tests.rs.
+PEN = bytes.fromhex("""
+    05 0d 09 02 a1 01 85 0e 09 20 a1 00
+    09 42 09 44 09 3c 09 45 09 32 09 5a 15 00 25 01 75 01 95 06 81 02
+    75 02 95 01 81 03 05 01 09 30 26 f8 3b 75 10 81 02 09 31 26 70 43 81 02
+    05 0d 09 3d 09 3e 15 a6 25 5a 75 08 95 02 81 02
+    09 30 15 00 26 ff 0f 75 10 95 01 81 02 c0 c0
+""")
+
+
 def packed_report(dx, dy, left):
     if not -2048 <= dx <= 2047 or not -2048 <= dy <= 2047:
         raise ValueError("movement outside signed 12-bit range")
@@ -81,12 +93,18 @@ def endpoints():
 
 
 class Receiver:
-    def __init__(self, *, packed=False, combo=False, high_speed=False, unreadable_keys=False):
+    def __init__(self, *, packed=False, combo=False, high_speed=False, unreadable_keys=False, pen=False):
+        if pen and (packed or combo):
+            raise ValueError("incompatible pointer profiles")
+        self.pen = pen
+        self.position = (960, 540)
         self.speed = 2 if high_speed else 1  # usbredir: High Speed or Full Speed
         self.unreadable_keys = unreadable_keys
         self.combo = combo
         self.packed = packed or combo
         self.pointer = COMBO_POINTER if combo else PACKED_POINTER if packed else POINTER
+        if pen:
+            self.pointer = PEN
         self.host, self.child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         self.lock = threading.Lock()
         self.ready = threading.Event()
@@ -115,11 +133,24 @@ class Receiver:
         self.send(ENDPOINTS, endpoints())
         self.send(CONNECT, struct.pack("<BBBBHHH", self.speed, 0, 0, 0, 0x1209, 0x0069, 0x0100))
 
-    def report(self, dx=0, dy=0, left=False, vendor=False):
+    def report(self, dx=0, dy=0, left=False, vendor=False, leave=False):
+        if leave and (not self.pen or vendor or dx or dy or left):
+            raise ValueError("expected a dedicated pen proximity-loss report")
         if not self.interrupt.wait(5):
             raise RuntimeError("guest did not start mouse interrupt endpoint") from self.failure
         if vendor:
             data = b"\x01" + bytes([0x7f] * 16)
+        elif leave:
+            # Stale tip and undefined axes must only release the pen.
+            data = struct.pack("<BBHHbbH", 14, 1, 65535, 65535, 0, 0, 65535)
+        elif self.pen:
+            # Move commands are screen-space deltas. Only absolute values
+            # scaled to the declared device ranges travel over the USB wire.
+            x, y = self.position[0] + dx, self.position[1] + dy
+            if not 0 <= x < 1920 or not 0 <= y < 1080:
+                raise ValueError("pen outside the test canvas")
+            self.position = x, y
+            data = struct.pack("<BBHHbbH", 14, 16 | int(left), x * 8, y * 16, 90, -90, 2048 if left else 0)
         elif self.packed:
             data = packed_report(dx, dy, left)
         else:

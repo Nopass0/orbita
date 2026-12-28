@@ -1,4 +1,4 @@
-//! USB HID boot keyboards and descriptor-driven relative mice.
+//! USB HID keyboards, relative mice, absolute pens and volume controls.
 
 pub mod mouse;
 pub mod receiver;
