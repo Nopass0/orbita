@@ -101,6 +101,36 @@ class GuestAccess(unittest.TestCase):
             ACL, "open", command + "measure --require-cold",
             ACL, "open", command + "interaction --record-click"])
 
+    def test_paired_kvm_changes_only_the_kernel_and_separates_recording(self):
+        (self.root / "control").touch()
+        result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        command = ("-B scripts/qemu-elf.py telegram-desktop {} pkg code vars --cpus 1 "
+                   "--memory 3072 --timeout 900 --telegram-native --telegram-launcher "
+                   "--telegram-settings --accel kvm --output proof/")
+        self.assertEqual(self.events, [
+            "open", command.format("efi") + "measure --require-cold",
+            ACL, "open", command.format("control") + "baseline1 --require-cold",
+            ACL, "open", command.format("control") + "baseline2 --require-cold",
+            ACL, "open", command.format("efi") + "repeat --require-cold",
+            "-B scripts/telegram_pair.py proof",
+            ACL, "open", command.format("efi") + "interaction --record-click"])
+
+    def test_paired_control_must_exist_and_be_distinct(self):
+        for file in ("efi", "missing"):
+            result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE=file)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.events, [])
+
+    def test_tcg_only_runs_the_two_functional_proofs(self):
+        (self.root / "control").touch()
+        result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
+                             ORBITA_QEMU_ACCEL="tcg")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.events), 2)
+        self.assertTrue(all("--accel tcg" in event for event in self.events))
+        self.assertFalse((self.root / "proof/pair.txt").exists())
+
     def test_auto_pins_tcg_if_kvm_initially_absent(self):
         result = self.launch(*TELEGRAM, state="missing", RESET="ready", ORBITA_QEMU_ACCEL="auto")
         self.assertEqual(result.returncode, 0, result.stderr)

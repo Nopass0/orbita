@@ -544,7 +544,8 @@ impl Machine<'_> {
                 // The leader may keep one additional timer turn while
                 // constructing a window. An explicit yield, a child root,
                 // or an already extended turn always uses the normal queue.
-                let can_extend = !cfg!(feature = "tools") && timer && !requested && !forced && !self.tasks.extended
+                let can_extend = !cfg!(any(feature = "tools", feature = "baseline-rotation"))
+                    && timer && !requested && !forced && !self.tasks.extended
                     && self.tid == 1 && self.family.pid() == 1 && self.display.is_some();
                 return self.schedule(r, true, can_extend);
             }

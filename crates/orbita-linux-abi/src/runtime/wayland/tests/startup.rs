@@ -24,6 +24,24 @@ fn turns(m: &Machine<'_>) -> u16 {
         .leader_turns
 }
 
+#[cfg(feature = "baseline-rotation")]
+#[test]
+fn control_boot_uses_the_same_fifo_before_and_after_configure() {
+    let mut fs = Store::new();
+    let (mut m, stream, mut r, tid) = launch(&mut fs);
+    m.service_display();
+    for configured in [false, true] {
+        if configured {
+            begin(&mut m, &stream);
+        }
+        for expected in [tid, 1, tid, 1] {
+            m.rotate(&mut r, true).unwrap();
+            assert_eq!((m.tid, turns(&m)), (expected, 0));
+        }
+    }
+}
+
+#[cfg(not(feature = "baseline-rotation"))]
 #[test]
 fn only_a_connected_interactive_leader_gets_two_consecutive_turns() {
     let mut fs = Store::new();
@@ -93,6 +111,7 @@ fn voluntary_yields_signals_and_expired_slices_preempt_an_extra_turn() {
     assert_eq!((m.tid, turns(&m)), (tid, 0));
 }
 
+#[cfg(not(feature = "baseline-rotation"))]
 #[test]
 fn never_extend_a_hidden_or_stalled_start_forever() {
     let mut fs = Store::new();
@@ -143,7 +162,8 @@ fn a_futex_wake_or_pi_handoff_preempts_an_extra_turn() {
         // A regular runnable peer can once more share a turn.
         m.rotate(&mut r, true).unwrap();
         m.rotate(&mut r, true).unwrap();
-        assert_eq!((m.tid, turns(&m)), (1, 1));
+        let expected = if cfg!(feature = "baseline-rotation") { (tid, 0) } else { (1, 1) };
+        assert_eq!((m.tid, turns(&m)), expected);
     }
 }
 

@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""Compare four cold KVM boots in ABBA order. Negative time deltas mean faster with extensions."""
+import argparse
+import json
+import math
+from pathlib import Path
+import runpy
+from statistics import mean
+
+if __package__:
+    from . import elf_telegram
+else:
+    import elf_telegram
+
+
+HERE = Path(__file__).parent
+cold_observations = runpy.run_path(str(HERE / "qemu-elf.py"))["cold_observations"]
+BOOTS = ("measure", "baseline1", "baseline2", "repeat")
+ENABLED = ("measure", "repeat")
+
+
+def counter(row, key, minimum=1):
+    value = row[key]
+    if type(value) is not int or not minimum <= value < (1 << 64):
+        raise ValueError(f"invalid {key}: {value!r}")
+    return value
+
+
+def transfer(medium, guest):
+    """Compare the transfer after Enter, excluding unrelated reads at boot."""
+    body, length, physical = elf_telegram.profile_geometry()
+    before = counter(medium, "before_enter", 0)
+    first = counter(medium, "first_bytes")
+    read = counter(medium, "read_bytes")
+    metadata = counter(medium, "metadata_bytes", 0)
+    if (medium["device"] != "p" or "usb" in medium or "usb" in guest
+            or before != counter(medium, "before_menu", 0) or before >= physical
+            or counter(medium, "after_read") - before != read
+            or counter(medium, "file_bytes") != length
+            or first != (length - body + 511) // 512 * 512
+            or read - physical != metadata or metadata >= (8 << 20)):
+        raise ValueError("inconsistent cold package read")
+    geometry = dict(file_bytes=length, first_bytes=first, read_bytes=read)
+    if "ahci" in medium or "ahci" in guest:
+        for row in (medium["ahci"], guest["ahci"]):
+            if (counter(row, "bytes") != physical - first
+                    or counter(row, "paired", 0) > counter(row, "commands")):
+                raise ValueError("invalid AHCI transfer")
+        if medium["ahci"] != guest["ahci"]:
+            raise ValueError("conflicting AHCI counters")
+        geometry["ahci"] = medium["ahci"]
+    return geometry
+
+
+def cold_launch(report):
+    """Recheck the runner's milestones and the complete interaction after the first frame."""
+    other_modes = ("relaunch", "telegram_click_recording", "telegram_preview_capture",
+                   "telegram_dock_restore", "telegram_tcp", "telegram_keyboard")
+    if (report["suite"] != "telegram-desktop" or report["accelerator"] != "kvm"
+            or counter(report, "cpus") != 1 or counter(report, "memory_mib") != 3072
+            or report["telegram_native"] is not True or report["telegram_direct"] is not True
+            or report["telegram_settings_closed"] is not True or report["elf_stats"] is not False
+            or report["telegram_launcher"] != "launcher.ppm"
+            or report["telegram_confirm"] != "enter"
+            or report["checks"] != elf_telegram.native_checks()
+            or any(key in report for key in other_modes)):
+        raise ValueError("expected KVM launcher and Settings with 1 CPU and 3072 MiB")
+    host = report["host_timings_ms"]
+    cold = cold_observations(host, report["guest_timings"], report["launch_medium"])
+    summary = report["cold_launch"]
+    if summary != cold or any(type(v) is bool for v in summary.values()):
+        raise ValueError("cold launch summary differs from measurements")
+    for key in ("press_to_repaint", "release_to_repaint", "release_to_login", "release_to_settings",
+                "settings_to_panel", "release_to_returned", "dismiss_to_login", "release_to_closed",
+                "close_to_desktop"):
+        t = host[key]
+        if type(t) not in (int, float) or not math.isfinite(t) or t <= 0:
+            raise ValueError(f"invalid {key}")
+    return cold
+
+
+def sample(report, enabled):
+    cold = cold_launch(report)
+    guest = report["guest_timings"]
+    stop = guest["stop"]
+    cfg = guest["runtime_us"]["by_wayland"]["configure"]
+    leader = counter(guest, "leader_turns", 0)
+    timers = counter(guest, "timers")
+    cfg_timers = counter(cfg, "timers")
+    if ((leader > 0) != enabled or leader != counter(stop, "leader_turns", 0)
+            or leader > min(512, cfg_timers) or cfg_timers > timers):
+        raise ValueError("unexpected leader turns or timer counts")
+    if (counter(guest, "frames") != 1 or counter(stop, "frames") < 2
+            or counter(stop, "releases") < 4 or counter(stop, "timers") < timers
+            or counter(stop, "elapsed_ms") < counter(guest, "first_frame_ms")
+            or any(counter(row, key, 0) for row in (guest, stop)
+                   for key in ("enosys", "protocol_errors"))):
+        raise ValueError("incomplete or failed launch and shutdown")
+    return transfer(report["launch_medium"], guest), dict(
+        host_launch_to_visible_ms=cold["visible_ms"],
+        host_launch_to_stable_controls_ms=cold["stable_controls_ms"],
+        host_launch_to_input_repaint_ms=cold["responded_ms"],
+        guest_admission_ns=counter(guest["admission_ns"], "request"),
+        guest_run_until_frame_ms=counter(guest["phases_ms"], "run_until_frame"),
+        guest_configure_enter_us=counter(cfg, "enter_us"),
+        guest_configure_worker_wait_queued_us=counter(cfg["worker_wait_us"], "queued"),
+        guest_configure_main_with_ready_peer_us=counter(cfg, "main_with_ready_peer_us"),
+        guest_configure_timers=cfg_timers, guest_timers=timers,
+        guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
+
+
+def compare(root):
+    runs, reports = {}, []
+    geometry = None
+    for name in BOOTS:
+        paths = list((root / name).glob("telegram-desktop-*/result.json"))
+        if len(paths) != 1:
+            raise ValueError(f"{name}: expected one result.json, found {len(paths)}")
+        try:
+            report = json.loads(paths[0].read_text(encoding="utf-8"))
+            if report in reports:
+                raise ValueError("duplicate boot report")
+            current, runs[name] = sample(report, name in ENABLED)
+            if geometry is not None and current != geometry:
+                raise ValueError("different package or AHCI geometry")
+            geometry = current
+            reports.append(report)
+        except (KeyError, TypeError, AttributeError, OverflowError, ValueError) as exc:
+            raise ValueError(f"{name}: {exc}") from exc
+
+    def averages(names):
+        return {key: round(mean(runs[n][key] for n in names), 4) for key in runs["measure"]}
+
+    enabled, baseline = averages(ENABLED), averages(("baseline1", "baseline2"))
+    delta = {key: round(enabled[key] - baseline[key], 4) for key in enabled}
+    return dict(accelerator="kvm", cpus=1, memory_mib=3072, launch_medium=geometry, runs=runs,
+                mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", metavar="ROOT", type=Path)
+    args = parser.parse_args()
+    try:
+        payload = json.dumps(compare(args.root), allow_nan=False, separators=(",", ":"))
+        print("TELEGRAM_PAIR_JSON", payload)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Two disposable Orbita boots. No client data is copied into the published OS.
+# Disposable Orbita boots. No client data is copied into the published OS.
 set -euo pipefail
 if [[ $# != 5 ]]; then
     echo "usage: $0 KERNEL.EFI PACKAGE.IMG OVMF_CODE OVMF_VARS NEW_OUTPUT" >&2
@@ -9,6 +9,13 @@ for file in "$1" "$2" "$3" "$4"; do test -f "$file"; done
 for program in qemu-system-x86_64 ffmpeg ffprobe; do command -v "$program"; done
 accel=${ORBITA_QEMU_ACCEL:-kvm}
 proof="$5"
+baseline=${ORBITA_TELEGRAM_BASELINE:-}
+if [[ -n "$baseline" ]]; then
+    if [[ ! -f "$baseline" || "$baseline" -ef "$1" ]]; then
+        echo "Expected a distinct control EFI for paired Telegram boots" >&2
+        exit 2
+    fi
+fi
 common=(telegram-desktop "$1" "$2" "$3" "$4" --cpus 1 --memory 3072
         --timeout 900 --telegram-native --telegram-launcher --telegram-settings)
 
@@ -31,6 +38,19 @@ run_guest() {
 # Screen recording deliberately polls the display. Start it only after
 # measuring the first guest, and use a separate disk, NVRAM and process.
 run_guest measure --require-cold
+if [[ -n "$baseline" && "$accel" == kvm ]]; then
+    # ABBA balances the order of the variants across the four fresh guests.
+    # No screen recording or compilation between the timed samples.
+    common[1]="$baseline"
+    run_guest baseline1 --require-cold
+    run_guest baseline2 --require-cold
+    common[1]="$1"
+    run_guest repeat --require-cold
+    python3 -B scripts/telegram_pair.py "$proof" > "$proof/pair.txt"
+    printf '%s\n' "$(<"$proof/pair.txt")"
+elif [[ -n "$baseline" ]]; then
+    echo "Skipping the paired comparison without hardware acceleration" >&2
+fi
 run_guest interaction --record-click
 for action in welcome settings dismiss close; do
     movies=("$proof"/interaction/telegram-desktop-*/"$action"-click.mp4)

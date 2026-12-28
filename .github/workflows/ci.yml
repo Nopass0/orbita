@@ -398,7 +398,7 @@ jobs:
             target/canvas-proof/office/*.txt
             target/canvas-proof/*/failure.ppm
 
-      - name: Check two offline Telegram sessions and identify the CPU accelerator
+      - name: Check offline Telegram sessions and identify the CPU accelerator
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[telegram-smoke]')
         timeout-minutes: 45
         run: |
@@ -421,6 +421,11 @@ jobs:
             '
           python3 -B scripts/elf-fixture.py telegram-window target/telegram-window.tgz
           target/release/orbita-build pack-all --telegram-native target/telegram-window.tgz
+          if [[ "${{ contains(github.event.head_commit.message, '[telegram-pair]') }}" == true ]]; then
+            RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit,orbita-linux-abi/baseline-rotation
+            export ORBITA_TELEGRAM_BASELINE="$PWD/target/telegram-control.efi"
+            cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$ORBITA_TELEGRAM_BASELINE"
+          fi
           RUSTFLAGS="-D warnings" cargo kernel --locked --features test-kit
           ORBITA_QEMU_ACCEL=auto bash scripts/qemu-telegram-cold.sh \
             target/x86_64-orbita-uefi/release/orbita-kernel.efi \
@@ -433,6 +438,7 @@ jobs:
           retention-days: 7
           if-no-files-found: warn
           path: |
+            target/telegram-proof/pair.txt
             target/telegram-proof/*/telegram-desktop-*/result.json
             target/telegram-proof/*/telegram-desktop-*/serial.log
             target/telegram-proof/*/telegram-desktop-*/*.png
