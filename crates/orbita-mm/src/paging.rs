@@ -107,6 +107,16 @@ fn copy_filtered(
     Some(())
 }
 
+fn inherited_root(index: usize, entry: u64, pdpt: u64) -> u64 {
+    if index == 0 {
+        pdpt | PRESENT | WRITABLE | USER
+    } else if index == arena::SLOT || sparse::private(index, entry) {
+        0
+    } else {
+        entry
+    }
+}
+
 fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u64, u64)> {
     let source_pdpt = memory.frame(source_pml4)?[0] & ADDR_MASK;
     if source_pdpt == 0 {
@@ -125,15 +135,7 @@ fn clone_low_chain(memory: &mut dyn FrameMemory, source_pml4: u64) -> Option<(u6
     copy_filtered(memory, source_pdpt, new_pdpt, |index, entry| {
         if index == 0 { new_pd | PRESENT | WRITABLE | USER } else { entry }
     })?;
-    copy_filtered(memory, source_pml4, new_pml4, |index, entry| {
-        if index == 0 {
-            new_pdpt | PRESENT | WRITABLE | USER
-        } else if index == arena::SLOT || sparse::private(index, entry) {
-            0
-        } else {
-            entry
-        }
-    })?;
+    copy_filtered(memory, source_pml4, new_pml4, |i, entry| inherited_root(i, entry, new_pdpt))?;
 
     Some((new_pml4, new_pd))
 }
@@ -144,7 +146,9 @@ pub mod cow;
 pub mod arena;
 pub mod sparse;
 pub mod fixed;
+mod direct;
 mod image;
+pub use direct::map_direct_persistent;
 pub use image::map_image_user_space;
 
 /// Builds a fresh PML4 that clones the kernel's low-half chain and maps the
@@ -194,11 +198,7 @@ pub fn map_direct_user_space(
     source_pml4: u64,
     layout: UserSpaceLayout,
 ) -> Option<u64> {
-    if layout.base == 0 || !layout.size.is_multiple_of(PAGE_SIZE_2M)
-        || layout.base.checked_add(layout.size)? > 1 << 30
-    {
-        return None;
-    }
+    direct::table_count(layout)?;
     private_layout(memory, source_pml4, layout, 0, |_, address| Some(address))
 }
 

@@ -12,7 +12,7 @@ pub(crate) mod linux_window;
 #[cfg(feature = "v8-runtime")]
 pub(crate) mod script;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
-use orbita_mm::paging::{UserSpaceLayout, map_direct_user_space};
+use orbita_mm::paging::{UserSpaceLayout, map_direct_persistent};
 use orbita_ui::{
     apps::{App, native::NativeView},
     shell::{Desktop, native_notices::{Outbox, Channel}},
@@ -212,7 +212,8 @@ fn prepare(
     // their mappings after begin_root. SDK leaves are fully initialized
     // through the kernel identity map before the first user PTE is set.
     let (built, entry) = if let Some(entry) = direct_entry {
-        (map_direct_user_space(&mut tables, source, layout), entry)
+        let root = map_direct_persistent(&CloneFrames::new(), source, layout, &mut tables.frames);
+        (root, entry)
     } else {
         let image = checked_image(payload)
             .map_err(|e| format!("bg: invalid native image ({e:?})"))?;
