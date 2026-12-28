@@ -120,6 +120,7 @@ impl Activity {
                 break;
             }
         }
+        drop(budget);
         self.publish(state)?;
         Ok(consumed)
     }

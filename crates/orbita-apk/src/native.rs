@@ -6,6 +6,8 @@ use crate::{
     dex::{MAX_REGISTERS, Method},
 };
 use Error::State as Bad;
+#[cfg(test)]
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 #[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
@@ -85,6 +87,8 @@ pub trait Executor {
 pub struct Image {
     code: Vec<u8>,
     methods: Vec<Vec<Site>>,
+    #[cfg(test)]
+    reservation: Arc<()>,
 }
 
 #[derive(Clone, Copy)]
@@ -123,7 +127,20 @@ impl Image {
         Ok(Self {
             code,
             methods: sites,
+            #[cfg(test)]
+            reservation: Arc::new(()),
         })
+    }
+
+    // The host interpreter never enters ring 3. Model its exclusive executor
+    // per image so independent tests can run in parallel.
+    #[cfg(test)]
+    pub(crate) fn test_reserve(&self) -> Result<Arc<()>> {
+        let lease = Arc::clone(&self.reservation);
+        if Arc::strong_count(&lease) != 2 {
+            return Err(Bad);
+        }
+        Ok(lease)
     }
 
     fn site(&self, method: usize, ip: usize) -> Result<&Site> {

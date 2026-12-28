@@ -310,6 +310,9 @@ impl Activity {
             let frame = handler.frame(p, &state, target, &mut budget)?;
             state.run(p, frame, &mut budget)?;
         }
+        // Publishing startActivity can enter the child immediately. Finish
+        // the parent's event first, including its exclusive ring-3 mapping.
+        drop(budget);
         if let Some(output) = output {
             let action = match state.pending.as_ref() {
                 Some(intents::Action::View(uri)) => Some(ExternalIntent::Browser(Arc::clone(uri))),
@@ -564,6 +567,8 @@ struct State {
 struct Budget {
     #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
     executor: Option<alloc::boxed::Box<dyn crate::native::Executor>>,
+    #[cfg(test)]
+    reservation: Option<Arc<()>>,
     groups: [bool; collections::SLOTS],
     steps: usize,
     text_bytes: usize,
@@ -599,6 +604,8 @@ impl Budget {
             groups: state.groups.mark(&state.fields)?,
             #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
             executor: None,
+            #[cfg(test)]
+            reservation: None,
             steps: STEPS,
             text_bytes: 64 * 1024,
             arrays: Vec::new(),
@@ -1148,6 +1155,10 @@ impl State {
     }
 
     fn run(&mut self, p: &Program, first: Frame, budget: &mut Budget) -> Result<Option<Value>> {
+        #[cfg(test)]
+        if budget.reservation.is_none() {
+            budget.reservation = Some(p.image.as_ref().ok_or(Bad)?.test_reserve()?);
+        }
         let mut stack = vec![first];
         while budget.steps > 0 {
             let frame = stack.last_mut().ok_or(Bad)?;

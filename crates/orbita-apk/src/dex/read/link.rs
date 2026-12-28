@@ -37,11 +37,37 @@ pub(super) struct Links<'a> {
     pub helpers: BTreeMap<(&'a str, &'a str, &'a str), usize>,
     pub base_methods: BTreeMap<(&'a str, &'a str, &'a str), usize>,
     base_ids: BTreeSet<usize>,
+    resources: BTreeMap<(&'a str, &'a str), (usize, i32)>,
+    fields: usize,
     methods: usize,
     types: usize,
 }
 
 impl<'a> Links<'a> {
+    pub fn resolve_fields(
+        &self,
+        unit: &Tables<'_>,
+        fields: Vec<Option<Field>>,
+        base: usize,
+    ) -> Result<Vec<Field>> {
+        let local = base..base + fields.len();
+        fields
+            .into_iter()
+            .enumerate()
+            .map(|(i, field)| {
+                if let Some(field) = field {
+                    return Ok(field);
+                }
+                let key = unit.resource_key(i)?;
+                let &(id, value) = self.resources.get(&key).ok_or(Error::Framework)?;
+                if local.contains(&id) {
+                    return Err(Bad);
+                }
+                Ok(Field::Static(value))
+            })
+            .collect()
+    }
+
     pub fn is_base_method(&self, id: usize) -> bool {
         self.base_ids.contains(&id)
     }
@@ -80,9 +106,37 @@ impl<'a> Links<'a> {
                 return Err(Bad);
             }
         }
+        for &i in &symbols.resource_ids {
+            let Some(Field::Static(value)) = symbols.fields[i] else {
+                return Err(Bad);
+            };
+            if self
+                .resources
+                .insert(unit.resource_key(i)?, (self.fields + i, value))
+                .is_some()
+            {
+                return Err(Bad);
+            }
+        }
+        self.fields += symbols.fields.len();
         self.types += unit.types.len();
         self.methods += unit.methods.len();
         Ok(())
+    }
+}
+
+impl Tables<'_> {
+    // The caller supplies an index from this unit's already checked field_ids.
+    fn resource_key(&self, i: usize) -> Result<(&str, &str)> {
+        let at = self.d.word(84)? + i * 8;
+        let name = self.strings.get(self.d.word(at + 4)?).ok_or(Bad)?;
+        if self.class(self.d.u16(at + 2)?)? != "I"
+            || name.is_empty()
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(Error::Framework);
+        }
+        Ok((self.class(self.d.u16(at)?)?, name))
     }
 }
 

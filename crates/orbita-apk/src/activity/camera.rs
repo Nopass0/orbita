@@ -109,6 +109,7 @@ impl Activity {
             Frame::new(&self.program, callback, &args)?,
             &mut budget,
         )?;
+        drop(budget);
         self.publish(state)
     }
 

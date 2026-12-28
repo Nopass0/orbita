@@ -248,6 +248,51 @@ fn choices_d8_switches_compile_without_services_and_both_defaults_run() {
     }
 }
 
+#[test]
+fn resource_ids_are_immediates_in_both_native_images() {
+    let source = include_bytes!("../../tests/jot/Jot-ids.apk");
+    let package = crate::Package::inspect(source.to_vec()).unwrap();
+    let program = package.program.as_ref().unwrap();
+    let image = program.image.as_ref().unwrap();
+    let mut ids = Vec::new();
+    let mut arm = Vec::new();
+    aarch64::gate(&mut arm, 0);
+    aarch64::gate(&mut arm, u32::MAX);
+    for (id, method) in program.methods.iter().enumerate() {
+        let Some(method) = method else { continue };
+        let sites = aarch64::method(&mut arm, method).unwrap();
+        for (i, op) in method.ops.iter().enumerate() {
+            if let Op::Const(_, value) = *op
+                && value >> 24 == 0x7f
+            {
+                ids.push(value);
+                assert_eq!(image.methods[id][i].resume, 0);
+                assert_eq!(sites[i].resume, 0);
+            }
+        }
+    }
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [
+            0x7f01_0000,
+            0x7f01_0001,
+            0x7f01_0002,
+            0x7f01_0003,
+            0x7f01_0004,
+            0x7f01_0005,
+            0x7f01_0005,
+            0x7f01_0006,
+            0x7f01_0006,
+            0x7f02_0000,
+            0x7f02_0001,
+            0x7f03_0001,
+            0x7f03_0002,
+            0x7f03_0006,
+        ]
+    );
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[path = "cpu_tests.rs"]
 mod cpu;

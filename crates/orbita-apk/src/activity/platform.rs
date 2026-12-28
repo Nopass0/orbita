@@ -43,6 +43,7 @@ impl Activity {
         if !matches!(result, 0 | 1) {
             return Err(Bad);
         }
+        drop(budget);
         self.publish(state)?;
         Ok(result != 0)
     }

@@ -9,6 +9,7 @@ mod classes;
 mod inheritance;
 pub(super) mod io;
 mod link;
+mod resource_ids;
 use super::*;
 use Error::Dex as Bad;
 use alloc::{collections::BTreeMap, format};
@@ -414,11 +415,14 @@ impl<'a> Tables<'a> {
             application,
             client,
             listeners,
-            mut fields,
+            fields,
+            resource_ids: _,
+            resource_inits,
             mut bodies,
             mut screens,
             field_owners,
         } = symbols;
+        let mut fields = links.resolve_fields(self, fields, out.fields.len())?;
         let screen_ids: BTreeMap<usize, usize> = types
             .iter()
             .enumerate()
@@ -538,6 +542,16 @@ impl<'a> Tables<'a> {
                     h.has_selected && name == "onItemSelected"
                         || h.has_item && name == "onItemClick"
                 });
+            if resource_inits.contains(&i) {
+                // The linker already checked all stores. No caller gets an entry.
+                targets.push(Target {
+                    call: Call::Initializer,
+                    argc: 0,
+                    is_static: true,
+                    returns: false,
+                });
+                continue;
+            }
             let static_literals = name == "<clinit>";
             if (argc > 5 && !list_handler && !item_handler)
                 || (static_literals
@@ -672,6 +686,10 @@ impl<'a> Tables<'a> {
             budget.words = budget.words.checked_add(count).ok_or(Error::Limit)?;
             if budget.words > 32768 {
                 return Err(Error::Limit);
+            }
+            if resource_inits.contains(&i) {
+                // Include the full initializer in the shared code budget.
+                continue;
             }
             let code = d.at(p + 16, count * 2)?;
             let guard = if tries == 1 {

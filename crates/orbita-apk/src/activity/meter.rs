@@ -26,6 +26,7 @@ impl Activity {
         if !dragging || !state.object(id)?.enabled {
             state.track(p, id, false, &mut budget)?;
         }
+        drop(budget);
         self.publish(state)
     }
 }

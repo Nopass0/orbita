@@ -556,6 +556,8 @@ if __name__ == "__main__":
                         help="record QMP samples from the x86-64 --links confirmation sheet")
     parser.add_argument("--multidex", action="store_true",
                         help="use the same Jot activities split between two DEX files")
+    parser.add_argument("--non-final-ids", action="store_true",
+                        help="with --jot --multidex exercise non-final resource IDs in both DEX files")
     parser.add_argument("--library", action="store_true",
                         help="enter package review from the Downloads library")
     examples = parser.add_mutually_exclusive_group()
@@ -601,10 +603,12 @@ if __name__ == "__main__":
         fixture = fixture.parent.parent / "pad/Pad.apk"
     if options.ecdsa:
         fixture = fixture.with_name("Transit-EC.apk")
+    if options.non_final_ids and not options.multidex:
+        parser.error("--non-final-ids requires --jot --multidex")
     if options.multidex:
         if not options.jot:
             parser.error("--multidex requires --jot")
-        jot = jot.with_name("Jot-split.apk")
+        jot = jot.with_name("Jot-ids.apk" if options.non_final_ids else "Jot-split.apk")
     if options.release or options.links:
         if not options.download and (options.apk is None or options.apksig is None):
             parser.error("supply --apk and --apksig, or explicitly request --download")
@@ -635,3 +639,5 @@ if __name__ == "__main__":
             print("ARM64_APK_ECDSA_PASS" if options.arm else "X86_64_APK_ECDSA_PASS")
         if options.multidex:
             print("ARM64_APK_MULTIDEX_PASS" if options.arm else "X86_64_APK_MULTIDEX_PASS")
+        if options.non_final_ids:
+            print("ARM64_APK_RESOURCE_IDS_PASS" if options.arm else "X86_64_APK_RESOURCE_IDS_PASS")

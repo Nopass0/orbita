@@ -2,6 +2,7 @@
 //! Helpers expose static methods and constants. A single bounded WebChromeClient
 //! can retain a reference to its owning Activity and receive alert events.
 use super::*;
+use alloc::collections::BTreeSet;
 
 pub(super) const MAX_CLASSES: usize = 32;
 
@@ -11,7 +12,9 @@ pub(super) struct Symbols {
     pub application: Option<usize>,
     pub client: Option<usize>,
     pub listeners: BTreeMap<usize, usize>,
-    pub fields: Vec<Field>,
+    pub fields: Vec<Option<Field>>,
+    pub resource_ids: Vec<usize>,
+    pub resource_inits: BTreeSet<usize>,
     pub bodies: BTreeMap<usize, Body>,
     pub screens: BTreeMap<usize, Handlers>,
     pub field_owners: Vec<usize>,
@@ -180,6 +183,8 @@ pub(super) fn read(
         client: None,
         listeners: BTreeMap::new(),
         fields: Vec::new(),
+        resource_ids: Vec::new(),
+        resource_inits: BTreeSet::new(),
         bodies: BTreeMap::new(),
         screens: BTreeMap::new(),
         field_owners: Vec::new(),
@@ -323,7 +328,22 @@ pub(super) fn read(
             d.leb(&mut at)?,
             d.leb(&mut at)?,
         );
-        if resource_only && (direct > 1 || instances != 0 || virtuals != 0) {
+        // AAPT2's non-final holders have a public constructor and a
+        // separate static initializer. Restrict this form even when R
+        // lives in the same Java package as the launcher.
+        let ids = direct == 2
+            && !application_id.is_empty()
+            && parent == "Ljava/lang/Object;"
+            && resource_class(name, &resources)
+            && matches!(
+                name.strip_prefix(&resources),
+                Some("$layout;" | "$string;" | "$id;" | "$color;")
+            );
+        if ids && (d.word(def + 4)? != 0x11 || interfaces != 0 || statics == 0) {
+            return Err(Error::Framework);
+        }
+        let resource_only = resource_only || ids;
+        if resource_only && ((!ids && direct > 1) || instances != 0 || virtuals != 0) {
             return Err(Error::Framework);
         }
         if statics > fields.len()
@@ -353,6 +373,7 @@ pub(super) fn read(
         if supplied > statics {
             return Err(Bad);
         }
+        let mut slots = Vec::new();
         for (is_static, count) in [(true, statics), (false, instances)] {
             let mut key = 0usize;
             for i in 0..count {
@@ -363,7 +384,11 @@ pub(super) fn read(
                 {
                     return Err(Bad);
                 }
-                if resource_only && (!is_static || member.ty != "I" || i >= supplied) {
+                if resource_only
+                    && (!is_static
+                        || member.ty != "I"
+                        || (if ids { access != 9 } else { i >= supplied }))
+                {
                     return Err(Error::Framework);
                 }
                 if listener && access & 0x10 == 0 {
@@ -429,9 +454,16 @@ pub(super) fn read(
                     (false, STRING | CHAR_SEQUENCE) => Field::String,
                     _ => return Err(Error::Framework),
                 };
+                if ids {
+                    let Field::Static(value) = kind else {
+                        return Err(Bad);
+                    };
+                    slots.push((key, value));
+                }
                 member.kind = Some(kind);
             }
         }
+        let mut decoded = false;
         for (direct_method, count) in [(true, direct), (false, virtuals)] {
             let mut index = 0usize;
             for _ in 0..count {
@@ -467,10 +499,25 @@ pub(super) fn read(
                     return Err(Error::Framework);
                 }
                 d.data(code, 4)?;
-                if resource_only {
+                if ids && string(method.name)? == "<clinit>" {
+                    if decoded
+                        || access != 0x10008
+                        || unit.protos[method.signature].descriptor != "()V"
+                    {
+                        return Err(Error::Framework);
+                    }
+                    resource_ids::decode(d, code, supplied, &mut slots)?;
+                    for &(index, value) in &slots {
+                        fields[index].kind = Some(Field::Static(value));
+                        symbols.resource_ids.push(index);
+                    }
+                    symbols.resource_inits.insert(index);
+                    decoded = true;
+                } else if resource_only {
                     // D8 may retain the generated, empty constructor.
                     // Require exactly Object.<init>(this), return-void.
                     if string(method.name)? != "<init>"
+                        || (ids && access != 0x10001)
                         || access & 8 != 0
                         || d.u16(code)? != 1
                         || d.u16(code + 2)? != 1
@@ -499,12 +546,14 @@ pub(super) fn read(
                 }
             }
         }
+        if ids && !decoded {
+            return Err(Error::Framework);
+        }
     }
     symbols.field_owners = fields.iter().map(|m| m.class).collect();
-    symbols.fields = fields
-        .into_iter()
-        .map(|m| m.kind.ok_or(Error::Framework))
-        .collect::<Result<_>>()?;
+    // A reference without a local declaration must bind to a verified
+    // resource holder in a different DEX before any method is decoded.
+    symbols.fields = fields.into_iter().map(|m| m.kind).collect();
     Ok(symbols)
 }
 

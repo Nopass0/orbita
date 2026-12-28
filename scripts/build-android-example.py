@@ -71,7 +71,7 @@ SECONDARY = {"jot": "PreviewActivity", "basket": "Price", "inherited": "BaseActi
 
 
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
-          update=None, legacy_cert=False, ecdsa=False, adaptive=False):
+          update=None, legacy_cert=False, ecdsa=False, adaptive=False, non_final_ids=False):
     signer = ("java", "-Xmx128m", "-cp", tools / "apksig.jar", SRC / "Sign.java", output)
     if verify_only:
         run(*signer)
@@ -84,6 +84,8 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         manifest = source / ("AliasManifest.xml" if alias else "AndroidManifest.xml")
         link = [tools / "aapt2", "link", "-o", app, "--manifest", manifest,
                 "-I", tools / "android.jar"]
+        if non_final_ids:
+            link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
         if example == "inherited":
             classes.append(source / "BaseActivity.java")
@@ -137,6 +139,12 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             other = classes_dir / f"{SECONDARY[example]}.class"
             dex_classes.remove(other)
             groups = [dex_classes, [other]]
+            if non_final_ids:
+                # Keep references in both directions. One DEX has D8's
+                # explicit stores, the other has its encoded release values.
+                ids = classes_dir / "R$id.class"
+                dex_classes.remove(ids)
+                groups[1].append(ids)
         else:
             groups = [dex_classes]
         with zipfile.ZipFile(app, "a") as apk:
@@ -145,7 +153,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
                 out.mkdir()
                 run("java", "-XX:ActiveProcessorCount=1", "-Xmx240m", "-cp", tools / "r8.jar",
                     "com.android.tools.r8.D8", "--min-api", "23" if example in {"pin", "relay", "viewport", "charge"} else "26",
-                    *(["--release"] if example == "beacon" else []),
+                    *(["--release"] if example == "beacon" or (non_final_ids and n == 2) else []),
                     "--lib", tools / "android.jar",
                     "--output", out, *group)
                 entry = "classes.dex" if n == 1 else f"classes{n}.dex"
@@ -287,6 +295,8 @@ if __name__ == "__main__":
     parser.set_defaults(example="counter")
     parser.add_argument("--multidex", action="store_true",
                         help="put the second Activity, helper or Activity superclass in classes2.dex")
+    parser.add_argument("--non-final-ids", action="store_true",
+                        help="with --jot --multidex split AAPT2 resource fields across both DEX files")
     parser.add_argument("--out", type=Path)
     certificates = parser.add_mutually_exclusive_group()
     certificates.add_argument("--ecdsa", action="store_true",
@@ -305,10 +315,14 @@ if __name__ == "__main__":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in SECONDARY:
         parser.error("--multidex requires --jot, --basket or --inherited")
+    if args.non_final_ids and (args.example != "jot" or not args.multidex):
+        parser.error("--non-final-ids requires --jot --multidex")
     if args.out is None:
         suffix = ".apk"
         if args.multidex:
             suffix = "Multi.apk" if args.example == "inherited" else "-split.apk"
+        if args.non_final_ids:
+            suffix = "-ids.apk"
         if args.alias:
             suffix = "-adaptive.apk" if args.adaptive else "-alias.apk"
         args.out = Path("target") / (EXAMPLES[args.example][0] + suffix)
@@ -323,4 +337,5 @@ if __name__ == "__main__":
             parser.error("choose a separate fresh --update file")
         args.update.parent.mkdir(parents=True, exist_ok=True)
     build(args.tools.resolve(), args.out.resolve(), args.verify_only, args.example, args.multidex,
-          args.alias, args.update.resolve() if args.update else None, args.legacy_cert, args.ecdsa, args.adaptive)
+          args.alias, args.update.resolve() if args.update else None, args.legacy_cert, args.ecdsa, args.adaptive,
+          args.non_final_ids)

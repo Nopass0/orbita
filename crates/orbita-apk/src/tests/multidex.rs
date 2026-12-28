@@ -3,6 +3,7 @@
 use super::*;
 
 const JOT: &[u8] = include_bytes!("../../tests/jot/Jot-split.apk");
+const JOT_IDS: &[u8] = include_bytes!("../../tests/jot/Jot-ids.apk");
 const BASKET: &[u8] = include_bytes!("../../tests/basket/Basket-split.apk");
 const STEPS: &[u8] = include_bytes!("../../tests/inherited/StepsMulti.apk");
 
@@ -29,29 +30,35 @@ fn repack(bytes: &[u8], second: &str, reverse: bool) -> Vec<u8> {
 
 #[test]
 fn explicit_intent_screen_and_preferences_can_live_in_a_second_dex() {
-    for bytes in [JOT.to_vec(), repack(JOT, "classes2.dex", true)] {
-        let shortcut = Shortcut::inspect(&bytes, "dev.orbita.jot", "en").unwrap();
-        assert_eq!(shortcut.label, "Jot");
-        let pkg = Package::inspect(bytes).unwrap();
-        assert_eq!(pkg.info().dex_files, 2);
-        assert_eq!(pkg.compatible(), Ok(()));
-        assert!(pkg.uses_preferences());
-        let mut app = fixture_activity(pkg);
-        app.replace_text(1, "Луна").unwrap();
-        app.click(2).unwrap();
-        assert_eq!(app.depth(), 2);
-        assert_eq!(app.title(), "Preview");
-        assert_eq!(app.views()[0].text, "Луна");
-        assert_eq!(app.views()[1].text, "Characters · 4");
-        assert!(app.back().unwrap());
-        assert!(!app.needs_save());
-        app.click(2).unwrap();
-        app.click(2).unwrap();
-        assert_eq!(app.depth(), 1);
-        assert!(app.needs_save());
-        app.replace_text(1, "new").unwrap();
-        app.click(3).unwrap();
-        assert_eq!(app.views()[1].text, "Луна");
+    for source in [JOT, JOT_IDS] {
+        assert_eq!(
+            Package::inspect(source.to_vec()).unwrap().installable(),
+            Ok(())
+        );
+        for bytes in [source.to_vec(), repack(source, "classes2.dex", true)] {
+            let shortcut = Shortcut::inspect(&bytes, "dev.orbita.jot", "en").unwrap();
+            assert_eq!(shortcut.label, "Jot");
+            let pkg = Package::inspect(bytes).unwrap();
+            assert_eq!(pkg.info().dex_files, 2);
+            assert_eq!(pkg.compatible(), Ok(()));
+            assert!(pkg.uses_preferences());
+            let mut app = fixture_activity(pkg);
+            app.replace_text(1, "Луна").unwrap();
+            app.click(2).unwrap();
+            assert_eq!(app.depth(), 2);
+            assert_eq!(app.title(), "Preview");
+            assert_eq!(app.views()[0].text, "Луна");
+            assert_eq!(app.views()[1].text, "Characters · 4");
+            assert!(app.back().unwrap());
+            assert!(!app.needs_save());
+            app.click(2).unwrap();
+            app.click(2).unwrap();
+            assert_eq!(app.depth(), 1);
+            assert!(app.needs_save());
+            app.replace_text(1, "new").unwrap();
+            app.click(3).unwrap();
+            assert_eq!(app.views()[1].text, "Луна");
+        }
     }
 }
 

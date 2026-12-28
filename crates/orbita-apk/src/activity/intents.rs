@@ -850,6 +850,105 @@ mod tests {
     }
 
     #[test]
+    fn child_initialization_requires_the_parent_to_release_its_executor() {
+        let apk = include_bytes!("../../tests/jot/Jot-ids.apk");
+        let mut app = Package::inspect(apk.to_vec()).unwrap().launch().unwrap();
+        app.replace_text(1, "12 345").unwrap();
+
+        // Replay the old ordering with a live onClick budget. A failed
+        // child launch must leave the editor and its unsaved note intact.
+        let mut state = app.state.clone();
+        let mut budget = Budget::new(&state).unwrap();
+        let target = app.views()[2].object;
+        let handler = state.object(target).unwrap().listener.as_ref().unwrap();
+        let frame = handler
+            .frame(&app.program, &state, target, &mut budget)
+            .unwrap();
+        state.run(&app.program, frame, &mut budget).unwrap();
+        assert!(matches!(state.pending, Some(Action::Start(_))));
+        assert_eq!(app.publish(state), Err(Bad));
+        assert_eq!(app.depth(), 1);
+        assert_eq!(app.views()[1].text, "12 345");
+        drop(budget);
+
+        assert_eq!(app.click_for_handoff(2), Ok(None));
+        assert_eq!(app.depth(), 2);
+        assert_eq!(app.views()[0].text, "12 345");
+        assert_eq!(app.views()[1].text, "Characters · 6");
+        assert!(!app.needs_save());
+    }
+
+    #[test]
+    fn non_click_callbacks_can_open_another_screen_after_their_last_frame() {
+        let mut app = jot();
+        let entry = app.program.entry;
+        let child = *app.program.screens.keys().find(|id| **id != entry).unwrap();
+        // The same explicit start in callbacks with distinct signatures.
+        // v0/v1 are locals, v2 is the Activity receiver for all of them.
+        let mut handler = |params, result| {
+            let id = app.program.methods.len();
+            app.program.methods.push(Some(crate::dex::Method {
+                guard: None,
+                registers: 2 + params,
+                params,
+                ops: vec![
+                    Op::NewIntent(0),
+                    Op::Class(1, child),
+                    Op::Invoke {
+                        target: Call::Navigate(Navigation::Init),
+                        argc: 3,
+                        args: [0, 2, 1, 0, 0],
+                    },
+                    Op::Invoke {
+                        target: Call::Navigate(Navigation::Start),
+                        argc: 2,
+                        args: [2, 0, 0, 0, 0],
+                    },
+                    Op::Const(0, 1),
+                    Op::Return(result),
+                ],
+            }));
+            id
+        };
+        let long = handler(2, Some(0));
+        let key = handler(3, Some(0));
+        let permission = handler(4, None);
+        let track = handler(2, None);
+        let check = |app: &mut Activity| {
+            assert_eq!(app.depth(), 2);
+            assert_eq!(app.title(), "Preview");
+            assert!(app.back().unwrap());
+        };
+
+        app.state.screen.long_click = Some(long);
+        app.views[2].long_press = true;
+        assert!(app.long_click(2).unwrap());
+        check(&mut app);
+
+        app.state.screen.key_handlers[0] = Some(key);
+        let enter = KeyEvent {
+            code: KeyCode::Enter,
+            down: true,
+        };
+        assert!(app.key_events(&[enter, enter]).unwrap());
+        check(&mut app);
+
+        app.state.screen.permission_result = Some(permission);
+        app.state.camera.pending = Some(CameraRequest::Permission(7));
+        app.camera_permission(true).unwrap();
+        check(&mut app);
+
+        // Start a drag at the existing value so only onStartTrackingTouch runs.
+        app.state.screen.seek = Some([track, permission, track]);
+        let object = &mut app.state.objects[app.views[2].object];
+        object.kind = Node::Seek;
+        object.change_listener = true;
+        app.views[2].kind = Widget::SeekBar;
+        app.seek(2, 0, true).unwrap();
+        check(&mut app);
+    }
+
+    #[test]
     fn explicit_android_intent_keeps_entry_and_child_fields_separate_and_shares_one_store() {
         let mut app = jot();
         assert_eq!(app.depth(), 1);
