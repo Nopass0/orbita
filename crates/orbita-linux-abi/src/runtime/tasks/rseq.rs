@@ -15,6 +15,13 @@ pub(in crate::runtime) struct Registration {
 }
 
 impl Machine<'_> {
+    pub(in crate::runtime) fn check_fork_rseq(&self) -> Result<()> {
+        if let Some(record) = self.local.rseq {
+            self.vm.fork_writable(record.at, SIZE as usize)?;
+        }
+        Ok(())
+    }
+
     pub(in crate::runtime) fn rseq(
         &mut self,
         at: u64,

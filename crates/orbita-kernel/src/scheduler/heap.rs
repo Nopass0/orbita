@@ -377,17 +377,22 @@ pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option
     Some(())
 }
 
-/// Map immutable pages directly into vacant sparse leaves. A fork may
-/// create a slot. An exec may only borrow from an existing family member.
+/// Populate vacant sparse leaves in a stopped process family. Fork may
+/// create a slot with private zeroed pages or inherit immutable leaves.
+/// Exec only borrows immutable leaves from an existing family member.
 pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Option<()> {
     let root = read_cr3();
-    if !matches!(prot, 1 | 5) || !owns_context(root) {
+    if !owns_context(root) {
         return None;
     }
     let (slot, source, target, fork) = match mapping {
-        ProgramMapping::Fork { slot, at } => (slot, at, at, true),
-        ProgramMapping::Exec { slot, source, target } => (slot, source, target, false),
+        ProgramMapping::ZeroFork { slot, at } => (slot, None, at, true),
+        ProgramMapping::Fork { slot, at } => (slot, Some(at), at, true),
+        ProgramMapping::Exec { slot, source, target } => (slot, Some(source), target, false),
     };
+    if source.is_some() && !matches!(prot, 1 | 5) {
+        return None;
+    }
     let mut guard = SCHEDULER.lock();
     let heap = &mut guard.as_mut()?.states.first_mut()?.heap;
     if heap.root != root || heap.shared().is_some() {
@@ -412,15 +417,26 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
     let mut mem = CloneFrames::new();
     // releasable() subtracts redundant leaves across the whole family.
     // Each root therefore counts both new tables and all its logical leaves.
-    let count = sparse::required(&mem, to, target, len)?;
-    let total = account.checked_add(count)?;
-    let tables = count.checked_sub(len as usize / PAGE_SIZE)?;
-    with_fresh_frames(tables, |fresh| {
-        heap.aliases.lock().map_program(
-            &mut mem, (from, source), (to, target), len, prot, fresh,
-        )
-    })?;
-    *account = total;
+    *account = if let Some(source) = source {
+        let count = sparse::required(&mem, to, target, len)?;
+        let total = account.checked_add(count)?;
+        let tables = count.checked_sub(len as usize / PAGE_SIZE)?;
+        with_fresh_frames(tables, |fresh| {
+            heap.aliases.lock().map_program(
+                &mut mem, (from, source), (to, target), len, prot, fresh,
+            )
+        })?;
+        total
+    } else {
+        // Never copy sensitive parent bytes, even transiently. Apply the
+        // same W^X and address checks as for active sparse mappings.
+        let access = sparse::Protection::isolated(u64::from(prot));
+        let plan = sparse::prepare_commit(&mut mem, to, target, len, access)?;
+        let count = plan.frame_count();
+        let total = account.checked_add(count)?;
+        with_fresh_frames(count, |fresh| plan.commit(fresh))?;
+        total
+    };
     if pending.is_some() {
         *slot = pending;
     }

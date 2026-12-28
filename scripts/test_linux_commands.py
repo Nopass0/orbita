@@ -19,6 +19,25 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_advice_requires_both_fork_outcomes_and_guest_key_exhaustion(self):
+        data = (b"DONTFORK hole reused, DOFORK private, parent intact\n"
+                b"WIPEONFORK zeroed, KEEPONFORK copied\n"
+                b"POPULATE rights checked, pkey_alloc ENOSPC\n")
+        log = self.log.partition("native: ORBIMG command pid=9")[0]
+        trace = log.replace("stdout=14", f"stdout={len(data)}")
+        sizes = {"orb-advice": 12345}
+        self.assertEqual(check(trace, [("advice", data)], sizes)[0]["status"], 0)
+        self.assertNotIn("advice", probe["DEFAULT_CASES"])
+        for wrong in (data.replace(b"private", b"shared"), data.replace(b"ENOSPC", b"ENOSYS"),
+                      data.replace(b"zeroed", b"copied"),
+                      b"host advice only, no pkey check\n", data.splitlines()[0] + b"\n"):
+            with self.assertRaises(ValueError):
+                check(log.replace("stdout=14", f"stdout={len(wrong)}"), [("advice", wrong)], sizes)
+        for wrong in (trace.replace("enosys=0", "enosys=1"), trace.replace("exit=0", "exit=31"),
+                      trace.replace("stderr=0", "stderr=1"), trace.replace("pid=8", "pid=0")):
+            with self.assertRaises(ValueError):
+                check(wrong, [("advice", data)], sizes)
+
     def test_userns_requires_actual_mapped_and_unchanged_parent_ids(self):
         data = b"userns mapped 37:42 fork exec verified parent 1000:1000 unchanged\n"
         log = self.log.partition("native: ORBIMG command pid=9")[0].replace(

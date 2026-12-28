@@ -91,7 +91,7 @@ impl Counters {
             | 295
             | 296
             | 332 => &mut self.io,
-            9..=12 | 25..=28 | 149..=152 | 319 => &mut self.mapping,
+            9..=12 | 25..=28 | 149..=152 | 319 | 330 => &mut self.mapping,
             41..=55 | 288 | 299 | 307 => &mut self.sockets,
             13..=15
             | 24

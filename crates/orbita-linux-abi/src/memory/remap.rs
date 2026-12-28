@@ -89,6 +89,8 @@ impl Memory {
             || area.hi < end
             || area.prot & 2 != 0
             || !area.backed
+            // MAP_FIXED replaces the mapping, including fork policy.
+            || area.dont_fork
             || area.anonymous
             || area.immutable
             || area.noexec

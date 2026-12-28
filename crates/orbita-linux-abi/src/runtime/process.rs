@@ -424,14 +424,27 @@ impl Machine<'_> {
         if self.family.count() + self.family.zombies.len() + 1 >= self.limits[6].0 as usize {
             return Err(11);
         }
+        // A parent output may legally live in a MADV_DONTFORK page.
+        // The child must still have a writable stack, TID destination
+        // and inherited restart record when it first runs.
+        let child_writable = |at, len| {
+            if flags & VM != 0 {
+                self.vm.writable(at, len)
+            } else {
+                self.vm.fork_writable(at, len)
+            }
+        };
         if stack != 0 {
-            self.vm.writable(stack.checked_sub(8).ok_or(14)?, 8)?;
+            child_writable(stack.checked_sub(8).ok_or(14)?, 8)?;
         }
         if flags & (PARENT_TID | PIDFD) != 0 {
             self.vm.writable(ptid, 4)?;
         }
         if flags & (CHILD_TID | CLEAR_TID) != 0 {
-            self.vm.writable(ctid, 4)?;
+            child_writable(ctid, 4)?;
+        }
+        if flags & VM == 0 {
+            self.check_fork_rseq()?;
         }
         // Preserve the process limit even when vfork needs no parked slot.
         if self.family.count() >= (EXEC_SLOT - 1) as usize {

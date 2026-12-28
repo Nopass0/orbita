@@ -52,6 +52,8 @@ struct Area {
     prot: u32,
     backed: bool,
     anonymous: bool,
+    dont_fork: bool,
+    wipe_on_fork: bool,
     noexec: bool,
     immutable: bool,
     file: FileSnapshot,
@@ -85,6 +87,8 @@ impl Area {
             && self.prot == next.prot
             && self.backed == next.backed
             && self.anonymous == next.anonymous
+            && self.dont_fork == next.dont_fork
+            && self.wipe_on_fork == next.wipe_on_fork
             && self.noexec == next.noexec
             && self.immutable == next.immutable
             && self.file == next.file
@@ -150,10 +154,21 @@ impl Memory {
             .areas
             .try_reserve_exact(self.areas.len())
             .map_err(|_| ENOMEM)?;
-        child.areas.extend_from_slice(&self.areas);
         child.program = self.program.clone();
         child.prefix_end = self.prefix_end;
-        for area in self.areas.iter().filter(|a| a.backed) {
+        for area in &self.areas {
+            // Omit reservations, private pages and aliases alike. The
+            // child's first vacancy can now precede the parent's hint.
+            if area.dont_fork {
+                if area.lo >= MAP_BASE {
+                    child.prefix_end = child.prefix_end.min(area.lo);
+                }
+                continue;
+            }
+            child.areas.push(*area);
+            if !area.backed {
+                continue;
+            }
             let mut at = area.lo;
             let direct = area.direct_fork();
             // Both roots are stopped. Drop discards the whole child slot
@@ -173,7 +188,13 @@ impl Memory {
         // the inherited private file pages before PROT_NONE or a write.
         // Do not change the parent's metadata on a partial fork.
         let mut changed = false;
-        for (parent, copy) in self.areas.iter_mut().zip(&mut child.areas) {
+        for (parent, copy) in self
+            .areas
+            .iter_mut()
+            .filter(|a| !a.dont_fork)
+            .zip(&mut child.areas)
+        {
+            debug_assert_eq!(parent.lo, copy.lo);
             if parent.file == FileSnapshot::Clean && parent.direct_fork() {
                 parent.file = FileSnapshot::Inherited;
                 copy.file = FileSnapshot::Inherited;
@@ -197,10 +218,15 @@ impl Memory {
         direct: bool,
     ) -> Result<()> {
         let slot = child.parked;
-        if direct {
+        if direct || area.wipe_on_fork {
             #[cfg(all(target_os = "uefi", not(feature = "tools")))]
             {
-                let mapping = crate::kernel::ProgramMapping::Fork { slot, at };
+                use crate::kernel::ProgramMapping;
+                let mapping = if area.wipe_on_fork {
+                    ProgramMapping::ZeroFork { slot, at }
+                } else {
+                    ProgramMapping::Fork { slot, at }
+                };
                 return context::map_program(mapping, len, area.prot)
                     .then_some(())
                     .ok_or(ENOMEM);
@@ -235,16 +261,27 @@ impl Memory {
         #[cfg(all(test, not(feature = "tools")))]
         if let Some(probe) = self.page_probe {
             use orbita_abi::context::{ALIAS, COPY_RANGE};
-            if !probe(if direct { ALIAS } else { COPY_RANGE }, at, len, area.prot) {
+            let op = if area.wipe_on_fork {
+                COMMIT
+            } else if direct {
+                ALIAS
+            } else {
+                COPY_RANGE
+            };
+            if !probe(op, at, len, area.prot) {
                 return Err(ENOMEM);
             }
         }
         for addr in (at..at + len).step_by(PAGE as usize) {
-            let bytes = self.pages.get(&addr).ok_or(ENOMEM)?;
-            let page = if direct || area.shared.is_some() || area.immutable {
-                bytes.clone()
+            let page = if area.wipe_on_fork {
+                alloc::rc::Rc::new(core::cell::RefCell::new(Box::new([0; 4096])))
             } else {
-                alloc::rc::Rc::new(core::cell::RefCell::new(bytes.borrow().clone()))
+                let bytes = self.pages.get(&addr).ok_or(ENOMEM)?;
+                if direct || area.shared.is_some() || area.immutable {
+                    bytes.clone()
+                } else {
+                    alloc::rc::Rc::new(core::cell::RefCell::new(bytes.borrow().clone()))
+                }
             };
             child.pages.insert(addr, page);
         }
@@ -511,6 +548,8 @@ impl Memory {
                 prot,
                 backed: prot != 0,
                 anonymous: false,
+                dont_fork: false,
+                wipe_on_fork: false,
                 noexec: false,
                 immutable: false,
                 file: FileSnapshot::None,
@@ -595,6 +634,95 @@ impl Memory {
         Ok(())
     }
 
+    /// Validate a kernel write that will be issued only after the new
+    /// private address space is selected. Do this before publishing its PID.
+    pub(super) fn fork_writable(&self, at: u64, len: usize) -> Result<()> {
+        let end = self.checked(at, len as u64, 2)?;
+        if self.areas[self.first(at)..]
+            .iter()
+            .take_while(|area| area.lo < end)
+            .any(|area| area.dont_fork)
+        {
+            return Err(EFAULT);
+        }
+        Ok(())
+    }
+
+    /// Handle advisory policy while all threads of this mapping are stopped.
+    /// Fork inheritance belongs to the mapping, not to the issuing thread.
+    pub(super) fn advise(&mut self, at: u64, len: u64, advice: u32) -> Result<u64> {
+        if self.parked != 0
+            || at % PAGE != 0
+            || !matches!(advice, 0..=4 | 8 | 10 | 11 | 14..=16 | 18 | 19 | 22 | 23)
+            || matches!(advice, 18 | 19)
+                && cfg!(any(target_os = "orbita", all(target_os = "uefi", feature = "tools")))
+        {
+            return Err(EINVAL);
+        }
+        if len == 0 {
+            return Ok(0);
+        }
+        let bytes = up(len).ok_or(EINVAL)?;
+        at.checked_add(bytes).ok_or(EINVAL)?;
+        // PROT_NONE is still a valid reservation. Never populate a page
+        // to process a hint, or partially apply a flag across a hole.
+        let end = self.checked(at, bytes, 0).map_err(|_| ENOMEM)?;
+        match advice {
+            4 => self.discard(at, len)?,
+            8 => {
+                // MADV_FREE is lazy and restricted to private anonymous
+                // mappings. Contents may remain until the OS reclaims them.
+                if self.areas[self.first(at)..]
+                    .iter()
+                    .take_while(|a| a.lo < end)
+                    .any(|a| !a.anonymous)
+                {
+                    return Err(EINVAL);
+                }
+            }
+            10 | 11 | 18 | 19 => {
+                // WIPEONFORK needs private anonymous memory. Only the
+                // sparse backend can create zeroed leaves in a parked root.
+                if advice == 18
+                    && (at < MAP_BASE
+                        || self.areas[self.first(at)..]
+                            .iter()
+                            .take_while(|a| a.lo < end)
+                            .any(|a| !a.anonymous))
+                {
+                    return Err(EINVAL);
+                }
+                let (first, last) = self.split_range(at, end)?;
+                for area in &mut self.areas[first..last] {
+                    // These flags are independent. DONTFORK takes priority
+                    // until DOFORK re-enables inheritance.
+                    if matches!(advice, 10 | 11) {
+                        area.dont_fork = advice == 10;
+                    } else {
+                        area.wipe_on_fork = advice == 18;
+                    }
+                }
+                self.merge(first, last);
+            }
+            22 | 23 => {
+                // Orbita installs all accessible PTEs eagerly and detaches
+                // private aliases before granting write access. Validate
+                // the existing pages. Never upgrade a reservation or copy
+                // application bytes to answer a population request.
+                let needed = if advice == 22 { 1 } else { 2 };
+                if self.areas[self.first(at)..]
+                    .iter()
+                    .take_while(|a| a.lo < end)
+                    .any(|a| !a.backed || a.prot & needed == 0)
+                {
+                    return Err(EINVAL);
+                }
+            }
+            _ => {}
+        }
+        Ok(0)
+    }
+
     /// MADV_DONTNEED on private allocator pages. Visible writable pages
     /// must stay mapped because this ABI has no demand-fault handler.
     /// Inaccessible reservations may release their backing immediately.
@@ -614,8 +742,7 @@ impl Memory {
         {
             return Err(EINVAL);
         }
-        let first = self.split(at);
-        let last = self.split(end);
+        let (first, last) = self.split_range(at, end)?;
         for i in first..last {
             let a = self.areas[i];
             if !a.backed {

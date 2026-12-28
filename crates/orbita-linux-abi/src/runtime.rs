@@ -41,6 +41,8 @@ mod events;
 mod files;
 mod ip;
 mod locks;
+#[cfg(test)]
+mod memory_advice;
 #[cfg(feature = "tools")]
 pub mod notification_demo;
 mod notifications;
@@ -576,8 +578,12 @@ impl<'a> Machine<'a> {
             272 => self.unshare(a),
             273 => self.set_robust_list(a, b),
             274 => self.get_robust_list(a as i32, b, c),
-            28 if c == 4 => self.vm.discard(a, b).map(|_| 0),
-            28 if matches!(c, 0..=3 | 8 | 14 | 15 | 16) => Ok(0),
+            28 => self.vm.advise(a, b, c as u32),
+            // Orbita does not allocate x86 protection keys or enable PKRU.
+            // The raw syscall checks both argument words before reporting
+            // exhaustion. Bits 0 and 1 disable access and writes, respectively.
+            330 if a != 0 || b & !3 != 0 => Err(22),
+            330 => Err(28),
             39 => Ok(self.family.pid()),
             231 => {
                 self.exit = Some((a & 255) as i32);

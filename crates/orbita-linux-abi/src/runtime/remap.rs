@@ -475,3 +475,33 @@ fn program_aliases_and_locked_subranges_never_qualify() {
     assert_eq!(parked.read(base, 1).unwrap(), [1]);
     assert_eq!(m.vm.protect(base + PAGE, PAGE, 5), Err(13));
 }
+
+#[test]
+fn excluded_file_page_is_neither_copied_nor_aliased_and_a_replacement_resets_it() {
+    let mut root = Store::new();
+    let (mut m, _, fd) = setup(&mut root, 3 * PAGE);
+    let base = m.mmap([0, 3 * PAGE, 1, PRIVATE, fd, 0]).unwrap();
+    let hole = base + PAGE;
+    assert_eq!(m.vm.advise(hole, PAGE, 10), Ok(0));
+    m.vm.page_probe = Some(record);
+    let child = m.vm.fork(1).unwrap();
+    m.vm.page_probe = None;
+    let ops = CHANGES.take();
+    assert!(
+        ops.iter()
+            .all(|&(_, at, len, _)| at >= hole + PAGE || at + len <= hole)
+    );
+    assert!(ops.contains(&(ALIAS, base, PAGE, 1)));
+    assert!(ops.contains(&(ALIAS, hole + PAGE, PAGE, 1)));
+    assert_eq!(child.read(hole, 1), Err(14));
+    // Only the two surviving neighbors became shared private snapshots.
+    // Replacing the middle page from the exact same file and offset
+    // must not preserve the old VMA's DONTFORK bit.
+    assert_eq!(fixed(&mut m, hole, PAGE, 1, fd, PAGE)[0].0, RELEASE);
+    let fresh = m.vm.fork(2).unwrap();
+    assert_eq!(fresh.read(hole, 1).unwrap(), [2]);
+    m.vm.protect(base, 3 * PAGE, 3).unwrap();
+    m.vm.write(hole + PAGE, &[77]).unwrap();
+    assert_eq!(child.read(hole + PAGE, 1).unwrap(), [3]);
+    assert_eq!(fresh.read(hole + PAGE, 1).unwrap(), [3]);
+}
