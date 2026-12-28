@@ -10,10 +10,10 @@ use Error::State as Bad;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
-#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
-mod emit;
 #[cfg(any(test, all(target_os = "none", target_arch = "aarch64")))]
 mod aarch64;
+#[cfg(not(all(target_os = "none", target_arch = "aarch64")))]
+mod emit;
 #[cfg(all(target_os = "none", target_arch = "aarch64"))]
 use aarch64 as emit;
 
@@ -89,6 +89,8 @@ pub struct Image {
     methods: Vec<Vec<Site>>,
     #[cfg(test)]
     reservation: Arc<()>,
+    #[cfg(test)]
+    pub(crate) starts: core::sync::atomic::AtomicUsize,
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +131,8 @@ impl Image {
             methods: sites,
             #[cfg(test)]
             reservation: Arc::new(()),
+            #[cfg(test)]
+            starts: core::sync::atomic::AtomicUsize::new(0),
         })
     }
 
@@ -140,6 +144,8 @@ impl Image {
         if Arc::strong_count(&lease) != 2 {
             return Err(Bad);
         }
+        self.starts
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         Ok(lease)
     }
 

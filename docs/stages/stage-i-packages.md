@@ -1,5 +1,9 @@
 # Этап I — экосистема пакетов
 
+## 2026-12-28 · ✅ Счётчик запуска Application в тестовом профиле
+
+- В `native.rs` счётчик для `inherited_application_reuses_one_executor_without_extending_its_step_budget` входит в сборку с `cfg(test)`. Предыдущий коммит оставил этот файл в рабочей копии. Проверка использует три значения оценки длины программы и сверяет число обращений к исполнителю. В телефоне дополнительного счётчика нет.
+
 ## 2026-12-28 · 🔄 Запуск Application до первого экрана
 
 - [LaunchBase](../apk-multidex.md#inherited-application) проверяет четыре класса в двух DEX. `orbita-apk/src/dex/read/application.rs` связывает конструкторы, `attachBaseContext` и `onCreate`, включая сгенерированный javac метод для непубличного родителя. Повторная сборка дала побайтно те же DEX, манифест и ресурсы. Android ApkVerifier подтвердил обе подписи v2.
