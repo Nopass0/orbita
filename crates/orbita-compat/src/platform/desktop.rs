@@ -5,6 +5,8 @@ use alloc::{string::String, vec::Vec};
 use orbita_fs::{AccessRequest, DesktopDescription, DesktopFiles, FsError, InodeMetadata};
 
 mod moves;
+#[cfg(test)]
+mod path_tests;
 mod search;
 use search::Search;
 
@@ -54,27 +56,55 @@ fn parameter(mem: &Memory, sp: u64, slot: u64) -> Result<u64> {
     mem.stack_arg(sp, slot).map_err(|_| ADDRESS)
 }
 
+// Borrow up to one page of already authorized memory at a time. An exact
+// code-unit fallback keeps strings ending at short allocations valid. Only
+// an unaligned UTF-16 unit straddling two pages can request both at once.
 fn text(mem: &Memory, at: u64, wide: bool) -> Result<String> {
+    const PAGE: usize = crate::native::PAGE as usize;
     let width = if wide { 2 } else { 1 };
-    let mut bytes = Vec::new();
-    for i in 0..4096 {
-        let ptr = at.checked_add(i * width).ok_or(ADDRESS)?;
-        let part = mem.read(ptr, width as usize).map_err(|_| ADDRESS)?;
-        if part.iter().all(|&b| b == 0) {
-            if !wide {
-                return String::from_utf8(bytes).map_err(|_| 1113u32);
-            }
-            return core::char::decode_utf16(
-                bytes
-                    .chunks_exact(2)
-                    .map(|p| u16::from_le_bytes([p[0], p[1]])),
-            )
-            .collect::<core::result::Result<String, _>>()
-            .map_err(|_| 1113u32);
+    let mut prefix = Vec::new();
+    let bytes = loop {
+        let remaining = 4096 * width - prefix.len();
+        if remaining == 0 {
+            return Err(206);
         }
-        bytes.extend_from_slice(part);
+        let ptr = at.checked_add(prefix.len() as u64).ok_or(ADDRESS)?;
+        let page = PAGE - (ptr as usize % PAGE);
+        let span = remaining.min(page).min(256);
+        let n = (span / width).max(1) * width;
+        let chunk = match mem.read(ptr, n) {
+            Ok(bytes) => bytes,
+            Err(_) if n > width => mem.read(ptr, width).map_err(|_| ADDRESS)?,
+            Err(_) => return Err(ADDRESS),
+        };
+        let end = if wide {
+            chunk.chunks_exact(2).position(|p| p == [0, 0]).map(|i| i * 2)
+        } else {
+            chunk.iter().position(|b| *b == 0)
+        };
+        let part = &chunk[..end.unwrap_or(chunk.len())];
+        if wide && end.is_some() && prefix.is_empty() {
+            break part;
+        }
+        prefix.try_reserve(part.len()).map_err(|_| 8u32)?;
+        prefix.extend_from_slice(part);
+        if end.is_some() {
+            if !wide {
+                return String::from_utf8(prefix).map_err(|_| 1113u32);
+            }
+            break prefix.as_slice();
+        }
+    };
+    // Decode only after the terminator. A surrogate pair can span chunks.
+    let mut out = String::new();
+    out.try_reserve_exact(bytes.len() / 2).map_err(|_| 8u32)?;
+    let units = bytes.chunks_exact(2).map(|p| u16::from_le_bytes([p[0], p[1]]));
+    for unit in core::char::decode_utf16(units) {
+        let ch = unit.map_err(|_| 1113u32)?;
+        out.try_reserve(ch.len_utf8()).map_err(|_| 8u32)?;
+        out.push(ch);
     }
-    Err(206)
+    Ok(out)
 }
 
 fn store(mem: &mut Memory, at: u64, bytes: &[u8]) -> Result<()> {
@@ -213,24 +243,24 @@ impl Files {
     }
 
     fn path(&self, home: &DesktopFiles<'_>, input: String) -> Result<String> {
-        let input = input.replace('\\', "/");
         let rest = input
             .strip_prefix("C:")
             .or_else(|| input.strip_prefix("c:"))
             .unwrap_or(&input);
+        let separator = ['/', '\\'];
+        let rooted = rest.starts_with(separator);
         if rest.is_empty()
-            || rest.starts_with("//")
+            || rooted && rest[1..].starts_with(separator)
             || rest.contains([':', '"', '<', '>', '|', '?', '*'])
-            || (rest.len() != input.len() && !rest.starts_with('/'))
+            || (rest.len() != input.len() && !rooted)
         {
             return Err(123);
         }
-        let mut path = if rest.starts_with('/') {
-            String::from(ROOT)
-        } else {
-            self.cwd.clone().ok_or(DENIED)?
-        };
-        for part in rest.split('/') {
+        let base = if rooted { ROOT } else { self.cwd.as_deref().ok_or(DENIED)? };
+        let mut path = String::new();
+        path.try_reserve_exact(base.len() + 1 + rest.len()).map_err(|_| 8u32)?;
+        path.push_str(base);
+        for part in rest.split(separator) {
             match part {
                 "" => {}
                 "." | ".." => {
@@ -311,11 +341,10 @@ impl Files {
                     return Err(DENIED);
                 }
                 for file in &self.open {
-                    if file
-                        .description
-                        .stat(home)
-                        .is_ok_and(|m| m.inode == meta.inode)
-                        && (file.rights & !sharing != 0 || rights & !file.sharing != 0)
+                    // Compatible grants cannot conflict even on the same
+                    // inode. Resolve identity only when rights can collide.
+                    if (file.rights & !sharing != 0 || rights & !file.sharing != 0)
+                        && file.description.stat(home).is_ok_and(|m| m.inode == meta.inode)
                     {
                         return Err(32);
                     }

@@ -119,11 +119,10 @@ impl AddressSpace {
 impl Program<'_> {
     /// Access ranges for the kernel, derived solely from validated mappings.
     pub fn address_space(&self) -> AddressSpace {
-        let mut areas: Vec<_> = self
-            .regions
-            .iter()
-            .map(|r| (r.address, r.address + r.length, r.rights & 2 != 0))
-            .collect();
+        let mut areas = Vec::with_capacity(self.regions.len() + 1);
+        areas.extend(self.regions.iter().map(|r| {
+            (r.address, r.address + r.length, r.rights & 2 != 0)
+        }));
         let stack = self.stack_base();
         areas.push((stack, stack + STACK_SIZE, true));
         areas.sort_unstable_by_key(|r| r.0);

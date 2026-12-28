@@ -445,6 +445,25 @@ mod tests {
     }
 
     #[test]
+    fn iat_size_is_only_a_capacity_hint_and_cannot_authorize_executable_slots() {
+        // PE32+ optional header, data directory 12 (IAT).
+        let size = word(WIN64, 0x3c) as usize + 24 + 112 + 12 * 8 + 4;
+        assert_eq!(word(WIN64, size), 32);
+        for hint in [0u32, 1, 8, 32, u32::MAX] {
+            let mut bytes = WIN64.to_vec();
+            bytes[size..size + 4].copy_from_slice(&hint.to_le_bytes());
+            let program = direct_pe(&bytes).unwrap();
+            assert_eq!(program.imports(), &[WinCall::Exit, WinCall::Handle, WinCall::Write]);
+            assert_eq!(program.gates(), direct_pe(WIN64).unwrap().gates());
+
+            // Change the real FirstThunk to point into the text section.
+            assert_eq!(word(&bytes, 0x640), 0x2078);
+            bytes[0x640..0x644].copy_from_slice(&0x1000u32.to_le_bytes());
+            assert!(matches!(direct_pe(&bytes), Err(Error::Layout)));
+        }
+    }
+
+    #[test]
     fn malformed_sources_do_not_call_the_console_entry_point() {
         let mut damaged = import(LINUX).unwrap();
         damaged.push(0);

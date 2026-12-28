@@ -234,6 +234,35 @@ fn working_directory_and_full_path_share_the_same_resolution_as_create_file() {
 }
 
 #[test]
+fn compatible_readers_never_hide_either_direction_of_a_sharing_conflict() {
+    let mut t = Command::new();
+    let path = "/home/user/docs/doc";
+    t.fs.create_file_path(path, b"preserve").unwrap();
+    assert!(t.mem.write(128, b"C:/docs\\doc\0"));
+    let first = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 7, 0], 3);
+    assert_ne!(first, u64::MAX);
+    let mut blocker = 0;
+    for index in 0..128 {
+        let sharing = if index == 91 { 1 } else { 7 };
+        let token = t.invoke(WinCall::OpenA, [128, 0x8000_0000, sharing, 0], 3);
+        assert_ne!(token, u64::MAX);
+        if sharing == 1 {
+            blocker = token;
+        }
+    }
+    let writer = [128, 0x4000_0000, 7, 0];
+    assert_eq!(t.invoke(WinCall::OpenA, writer, 2), u64::MAX);
+    assert_eq!(t.error(), 32);
+    assert_eq!(t.fs.read_file_path(path).unwrap(), b"preserve");
+    assert_eq!(t.invoke(WinCall::Close, [blocker, 0, 0, 0], 0), 1);
+    assert_ne!(t.invoke(WinCall::OpenA, writer, 3), u64::MAX);
+    assert_eq!(t.invoke(WinCall::OpenA, [128, 0x8000_0000, 1, 0], 3), u64::MAX);
+    assert_eq!(t.error(), 32);
+    assert_eq!(t.invoke(WinCall::Read, [first, 320, 8, 409], 0), 1);
+    assert_eq!(&t.mem.0[320..328], b"preserve");
+}
+
+#[test]
 fn winhome_file_sequence_uses_only_volume_operations() {
     let mut t = Command::new();
     t.fs.create_file_path("/home/user/docs/linresult", b"linux:data")

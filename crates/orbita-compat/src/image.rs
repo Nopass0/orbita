@@ -35,13 +35,22 @@ pub(super) struct Plan<'a> {
 
 impl<'a> Plan<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self> {
+        Ok(Self::read_native(bytes)?.0)
+    }
+
+    /// The native loader also needs the PE64 headers and relocation table.
+    /// Keep that view borrowed from the same immutable input until launch.
+    pub(super) fn read_native(bytes: &'a [u8]) -> Result<(Self, Option<PeFile64<'a>>)> {
         if bytes.len() > MAX_FILE {
             return Err(Error::Limit);
         }
-        let plan = match bytes {
-            [b'M', b'Z', ..] => Self::windows(bytes)?,
+        let (plan, image) = match bytes {
+            [b'M', b'Z', ..] => match PeFile64::parse(bytes) {
+                Ok(file) => (Self::pe(bytes, &file)?, Some(file)),
+                Err(_) => (Self::pe(bytes, &PeFile32::parse(bytes).map_err(|_| Bad)?)?, None),
+            },
             #[cfg(not(any(target_os = "uefi", target_os = "none")))]
-            [0x7f, b'E', b'L', b'F', ..] => Self::linux(bytes)?,
+            [0x7f, b'E', b'L', b'F', ..] => (Self::linux(bytes)?, None),
             _ => return Err(Bad),
         };
         if !plan
@@ -51,8 +60,9 @@ impl<'a> Plan<'a> {
         {
             return Err(Invalid);
         }
-        Ok(plan)
+        Ok((plan, image))
     }
+
     fn new(platform: Platform, entry: u64) -> Self {
         Self {
             platform,
@@ -230,14 +240,7 @@ impl<'a> Plan<'a> {
         Ok(plan)
     }
 
-    fn windows(bytes: &'a [u8]) -> Result<Self> {
-        if let Ok(file) = PeFile64::parse(bytes) {
-            return Self::pe(bytes, file);
-        }
-        Self::pe(bytes, PeFile32::parse(bytes).map_err(|_| Bad)?)
-    }
-
-    fn pe<H: ImageNtHeaders>(bytes: &'a [u8], pe: PeFile<'a, H>) -> Result<Self> {
+    fn pe<H: ImageNtHeaders>(bytes: &'a [u8], pe: &PeFile<'a, H>) -> Result<Self> {
         let wide = pe.nt_headers().is_type_64();
         let word: u32 = if wide { 8 } else { 4 };
         let machine = if wide {
@@ -304,6 +307,9 @@ impl<'a> Plan<'a> {
             base + u64::from(opt.address_of_entry_point()),
         );
         plan.word = word as usize;
+        plan.regions
+            .try_reserve_exact(1 + usize::from(header.number_of_sections.get(LE)))
+            .map_err(|_| Error::Limit)?;
         plan.add(
             base,
             headers as u64,
@@ -345,6 +351,15 @@ impl<'a> Plan<'a> {
         // They only select predefined Rust operations. No DLL is looked up,
         // no instruction is patched and no target pointer is dereferenced.
         let table = pe.import_table().map_err(|_| Bad)?.ok_or(Error::Import)?;
+        const MAX_IMPORTS: usize = 32;
+        // The optional IAT size includes terminators and may be inaccurate.
+        // Use it only as a bounded hint. Walk and verify every thunk below.
+        if let Some(dir) = pe.data_directory(pe::IMAGE_DIRECTORY_ENTRY_IAT) {
+            let (_, bytes) = dir.address_range();
+            plan.imports
+                .try_reserve_exact(((bytes / word) as usize).min(MAX_IMPORTS))
+                .map_err(|_| Error::Limit)?;
+        }
         let mut modules = table.descriptors().map_err(|_| Bad)?;
         let mut count = 0;
         while let Some(desc) = modules.next().map_err(|_| Bad)? {
@@ -374,7 +389,7 @@ impl<'a> Plan<'a> {
                 .map_err(|_| Bad)?;
             let mut slot = base + u64::from(first);
             while let Some(raw) = refs.next::<H>().map_err(|_| Bad)? {
-                if plan.imports.len() >= 32 {
+                if plan.imports.len() >= MAX_IMPORTS {
                     return Err(Error::Limit);
                 }
                 let Import::Name(_, name) = table.import::<H>(raw).map_err(|_| Bad)? else {
@@ -420,7 +435,7 @@ impl<'a> Plan<'a> {
             }) {
                 return Err(Invalid);
             }
-            plan.pages = crate::wizard::templates(&pe)?;
+            plan.pages = crate::wizard::templates(pe)?;
         }
         if gui && !plan.dialog() {
             return Err(Error::Subsystem);

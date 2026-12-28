@@ -153,7 +153,7 @@ impl<'a> Program<'a> {
     }
 
     fn profile_for(bytes: &'a [u8], dialog: bool, ia32: bool) -> Result<Self> {
-        let plan = Plan::read(bytes)?;
+        let (plan, pe64) = Plan::read_native(bytes)?;
         if plan.word != if ia32 { 4 } else { 8 } || ia32 && plan.platform != Platform::Windows {
             return Err(Error::Architecture);
         }
@@ -166,7 +166,7 @@ impl<'a> Program<'a> {
             // low lease. Plan already validated section and IAT bounds.
             (0, 0, ia32::GATES)
         } else if win {
-            let image = PeFile64::parse(bytes).map_err(|_| Error::Format)?;
+            let image = pe64.as_ref().ok_or(Error::Format)?;
             let opt = image.nt_headers().optional_header();
             if !opt
                 .dll_characteristics()
@@ -201,6 +201,10 @@ impl<'a> Program<'a> {
             phdr: None,
             tls_directory: None,
         };
+        result.regions
+            .try_reserve_exact(plan.regions.len() + usize::from(plan.tls.is_some()))
+            .map_err(|_| Error::Limit)?;
+        result.imports.try_reserve_exact(plan.imports.len()).map_err(|_| Error::Limit)?;
         // AT_PHDR must be the actual mapped address, including any file offset.
         #[cfg(not(any(target_os = "uefi", target_os = "none")))]
         let table = if win {
@@ -260,7 +264,7 @@ impl<'a> Program<'a> {
         }
         if win {
             if !ia32 {
-                result.relocate(bytes, original)?;
+                result.relocate(bytes, pe64.as_ref().ok_or(Error::Format)?, original)?;
             }
             for (slot, api) in plan.imports {
                 let call = WinCall::from_import(api);
@@ -282,6 +286,7 @@ impl<'a> Program<'a> {
         Ok(result)
     }
 
+    #[inline]
     fn patch(&mut self, slot: u64, change: impl FnOnce(u64) -> Result<u64>) -> Result<()> {
         let region = self
             .regions
@@ -299,8 +304,7 @@ impl<'a> Program<'a> {
         Ok(())
     }
 
-    fn relocate(&mut self, bytes: &[u8], original: u64) -> Result<()> {
-        let pe = PeFile64::parse(bytes).map_err(|_| Error::Format)?;
+    fn relocate(&mut self, bytes: &'a [u8], pe: &PeFile64<'a>, original: u64) -> Result<()> {
         let size = u64::from(pe.nt_headers().optional_header().size_of_image());
         let Some(mut blocks) = pe
             .data_directories()
