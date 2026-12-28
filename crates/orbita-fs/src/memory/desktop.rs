@@ -55,6 +55,12 @@ impl<'a> DesktopFiles<'a> {
         Ok(Self { fs, uid, root })
     }
 
+    /// Physical login identity. The caller may project it into a process
+    /// namespace for display, never in the other direction for authorization.
+    pub fn login_uid(&self) -> u32 {
+        self.uid
+    }
+
     /// Reject aliases and links even when the volume is in single-user mode.
     /// Files marked privileged can never become writable application data.
     fn metadata(&self, inode: InodeId) -> Result<InodeMetadata, FsError> {
@@ -95,7 +101,7 @@ impl<'a> DesktopFiles<'a> {
                 .strip_prefix("/home/user/")
                 .ok_or(FsError::PermissionDenied)?;
             for name in tail.split('/') {
-                valid(name)?;
+                self.name(at, name)?;
                 if !self.authorize(at, AccessRequest::EXECUTE)?.is_directory() {
                     return Err(FsError::NotDirectory);
                 }
@@ -109,10 +115,23 @@ impl<'a> DesktopFiles<'a> {
         self.authorize(at, request)
     }
 
+    fn name(&self, parent: InodeId, name: &str) -> Result<(), FsError> {
+        valid(name)?;
+        // These are the desktop's own preferences and browser history,
+        // not ordinary data of the launched application.
+        let normalized = name.trim();
+        if parent == self.root
+            && (normalized.starts_with(".orbita-") || normalized == ".browser-engine")
+        {
+            return Err(FsError::PermissionDenied);
+        }
+        Ok(())
+    }
+
     fn parent<'b>(&self, path: &'b str) -> Result<(InodeId, &'b str), FsError> {
         let (dir, name) = path.rsplit_once('/').ok_or(FsError::InvalidPath)?;
-        valid(name)?;
         let m = self.lookup(dir, AccessRequest::CREATE)?;
+        self.name(m.inode, name)?;
         if !m.is_directory() {
             return Err(FsError::NotDirectory);
         }
@@ -290,10 +309,11 @@ impl<'a> DesktopFiles<'a> {
             .entries
             .retain_mut(|entry| match self.metadata(entry.inode) {
                 Ok(m)
-                    if self
-                        .fs
-                        .node(entry.inode)
-                        .is_ok_and(|n| n.parent == Some(file.inode)) =>
+                    if self.name(file.inode, &entry.name).is_ok()
+                        && self
+                            .fs
+                            .node(entry.inode)
+                            .is_ok_and(|n| n.parent == Some(file.inode)) =>
                 {
                     entry.metadata = m;
                     true

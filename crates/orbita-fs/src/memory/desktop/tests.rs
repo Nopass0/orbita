@@ -323,3 +323,71 @@ fn desktop_chmod_changes_acl_classes_but_never_grants_elevation() {
     assert_eq!(updated[3].permissions, 4);
     assert_eq!(fs.stat_path(path).unwrap().mode.0, 0o100640);
 }
+
+#[test]
+fn native_preferences_are_neither_listed_nor_replaceable_by_applications() {
+    let mut fs = workspace();
+    let settings = "/home/user/.orbita-browser";
+    fs.create_file_path(settings, b"history").unwrap();
+    {
+        let mut view = DesktopFiles::bind(&mut fs, 1000).unwrap();
+        for name in [
+            "/home/user/ .orbita-visited ",
+            "/home/user/.browser-engine ",
+        ] {
+            assert_eq!(
+                view.open(name, A::WRITE, Some(0o600), true, false, false),
+                Err(FsError::PermissionDenied)
+            );
+        }
+        assert_eq!(view.login_uid(), 1000);
+        let root = view.open(HOME, A::READ, None, false, false, true).unwrap();
+        assert!(
+            !view
+                .entries(root)
+                .unwrap()
+                .iter()
+                .any(|e| e.name == ".orbita-browser")
+        );
+        assert_eq!(
+            view.lookup(settings, A::NONE),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(
+            view.open(settings, A::WRITE, None, false, true, false),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(view.remove(settings, false), Err(FsError::PermissionDenied));
+        assert_eq!(
+            view.mkdir("/home/user/.orbita-profile", 0o700),
+            Err(FsError::PermissionDenied)
+        );
+        assert_eq!(
+            view.rename("/home/user/seed", "/home/user/.browser-engine"),
+            Err(FsError::PermissionDenied)
+        );
+        assert!(
+            view.open(
+                "/home/user/.config",
+                A::WRITE,
+                Some(0o600),
+                true,
+                false,
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            view.open(
+                "/home/user/sub/.orbita-own",
+                A::WRITE,
+                Some(0o600),
+                true,
+                false,
+                false
+            )
+            .is_ok()
+        );
+    }
+    assert_eq!(fs.read_file_path(settings).unwrap(), b"history");
+}
