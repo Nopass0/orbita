@@ -128,10 +128,9 @@ impl Sink {
             })
             .map_or(60, |t| t.refresh_hz);
         let native = ModeInfo::new(width, height, hz);
-        if !safe_mode(native)
-            || u64::from(width) * u64::from(height) > PIXEL_LIMIT
-            || width.max(height) > 4096
-        {
+        // A 2D resource is a linear framebuffer. Keep the per-axis bounds in
+        // safe_mode and the area budget, including for wide host scanouts.
+        if !safe_mode(native) || u64::from(width) * u64::from(height) > PIXEL_LIMIT {
             return None;
         }
         let serial = metadata.as_ref().map_or(0, identity);

@@ -12,9 +12,9 @@ SIZES = [(1280, 800), (1024, 768)]
 LIVE = "virtio-2d presented 2 heads"
 
 
-def connect(enabled):
+def connect(enabled, size=SIZES[1]):
     # This bus belongs to this test and contains no user's QEMU sessions.
-    values = [500, 300, 1280, 0, *SIZES[1]] if enabled else [0] * 6
+    values = [500, 300, 1280, 0, *size] if enabled else [0] * 6
     until = time.monotonic() + 12
     while True:
         result = subprocess.run([
@@ -69,10 +69,10 @@ class Screens:
         self.qmp.call("input-send-event", device="video", head=head, events=events)
         time.sleep(0.17)
 
-    def move(self, head, x, y, delay=0.17):
+    def move(self, head, x, y, delay=0.17, *, size=None):
         self.qmp.call("input-send-event", device="video", head=head, events=[
             dict(type="abs", data=dict(axis=k, value=round(v * 32767 / dim)))
-            for k, v, dim in zip(("x", "y"), (x, y), SIZES[head])
+            for k, v, dim in zip(("x", "y"), (x, y), size or SIZES[head])
         ])
         time.sleep(delay)
 
@@ -251,9 +251,58 @@ def reboot(qmp, out, root, verifier):
     print("verified arrangement, two input devices, pacing, timeout, mirror, rotation, scaling, hotplug and cold restore")
 
 
+def ultrawide(qmp, out, root, verifier):
+    """Resize the live second console, then switch away and back from the guest."""
+    t = Screens(qmp, out, root, verifier)
+    wide = (5120, 1440)
+    narrow = (1280, 720)
+    start = t.offset()
+    connect(True, wide)
+    wait(t.serial, "desktop outputs=2 primary=0 canvas=6400x1440 scanout=virtio-2d", start)
+    t.changed(start, "head 1 Extend 5120x1440 at 1280,0")
+    t.shot("wide-primary", 0)
+    before = t.shot("wide-host", 1, wide)
+
+    # Check a partial transfer and tablet input beyond column 4095.
+    x, y = 4920, 920
+    t.move(1, x, y, size=wide)
+    gui["wait_for_gui_cycles"](t.serial, 1)
+    after = t.shot("wide-pointer", 1, wide)
+    changed = sum(
+        sum(abs(before[2][i + k] - after[2][i + k]) for k in range(3)) > 60
+        for row in range(y - 8, y + 40)
+        for col in range(x - 8, x + 40)
+        for i in [(row * wide[0] + col) * 3]
+    )
+    if changed < 40:
+        raise RuntimeError(f"cursor missing on the far side of the wide scanout ({changed})")
+
+    t.key("ctrl", "alt", "t")
+    gui["wait_for_gui_cycles"](t.serial, 1)
+    start = t.offset()
+    t.command("display 2 mode 1280x720")
+    t.changed(start, "head 1 Extend 1280x720 at 1280,0")
+    t.shot("wide-reduced", 1, narrow)
+    start = t.offset()
+    t.key("ctrl", "ret")
+    wait(t.serial, "vfs sync wrote", start)
+    start = t.offset()
+    t.command("display 2 mode native")
+    t.changed(start, "head 1 Extend 5120x1440 at 1280,0")
+    t.shot("wide-native", 1, wide)
+    t.shot("wide-independent", 0)
+    start = t.offset()
+    t.key("esc")
+    t.changed(start, "head 1 Extend 1280x720 at 1280,0")
+    t.shot("wide-reverted", 1, narrow)
+    t.check()
+    print(f"verified 5120x1440, {changed} changed cursor pixels, mode switching and rollback")
+
+
 if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--single", action="store_true", help="compose without AP workers")
+    parser.add_argument("--ultrawide", action="store_true", help="exercise a 5120x1440 second scanout")
     args = parser.parse_args()
     with subprocess.Popen(["dbus-daemon", "--session", "--nofork", "--print-address=1"],
                           stdout=subprocess.PIPE, text=True) as bus:
@@ -262,7 +311,11 @@ if __name__ == "__main__":
             if not address:
                 raise RuntimeError("no private display bus")
             os.environ["DBUS_SESSION_BUS_ADDRESS"] = address
-            run(args, exercise, displays=2, reboot=reboot, cpus=1 if args.single else 4)
+            cpus = 1 if args.single else 4
+            if args.ultrawide:
+                run(args, ultrawide, displays=2, memory_mib=2048, cpus=cpus)
+            else:
+                run(args, exercise, displays=2, reboot=reboot, cpus=cpus)
         finally:
             bus.terminate()
             bus.wait(timeout=10)

@@ -388,7 +388,60 @@ fn ultrawide_gop_group_extends_moves_and_mirrors_without_changing_modes() {
     let decoded = Profile::decode(&profile.encode()).unwrap();
     assert_eq!(decoded.restore(&sinks), Some(left));
     assert!(Sink::gop(1, 7680, 4320, None).is_none());
-    assert!(Sink::virtio(0, 5120, 1440, None).is_none());
+}
+
+#[test]
+fn ultrawide_virtio_keeps_the_host_mode_within_canvas_and_pixel_limits() {
+    let panel = Sink::virtio(3, 5120, 1440, None).unwrap();
+    assert_eq!(panel.modes[0], panel.native);
+    assert!(Sink::virtio(3, 5120, 2160, None).is_none());
+    assert!(Sink::virtio(3, 7681, 600, None).is_none());
+    assert!(Sink::virtio(3, 1440, 5120, None).is_some());
+    let sinks = [Sink::virtio(0, 1280, 800, None).unwrap(), panel];
+    let desk = Layout::initial(&sinks).unwrap();
+    assert_eq!(desk.size(), (6400, 1440));
+    assert_eq!(desk.source(3), Some(Rect::new(1280, 0, 5120, 1440)));
+    assert_eq!(
+        desk.edit(&sinks, 3, |s| s.rotation = 90),
+        Err(Invalid::Budget)
+    );
+    let portrait = desk
+        .with_primary(&sinks, 3)
+        .unwrap()
+        .edit(&sinks, 3, |s| {
+            s.scale = 150;
+            s.rotation = 90;
+        })
+        .unwrap();
+    assert_eq!(portrait.size(), (2240, 3413));
+    let map = Blit::new(portrait.screen(3).unwrap(), portrait.source(3).unwrap()).unwrap();
+    assert_eq!(map.pointer(1., 1.), Some((2239, 0)));
+    let mut profile = Profile::default();
+    profile.remember(&sinks, &portrait).unwrap();
+    let restored = Profile::decode(&profile.encode()).unwrap();
+    assert_eq!(restored.restore(&sinks), Some(portrait));
+}
+
+#[test]
+fn ultrawide_virtio_copies_last_damage_pixel_from_a_padded_desktop_band() {
+    let sinks = [
+        Sink::virtio(0, 1280, 800, None).unwrap(),
+        Sink::virtio(1, 5120, 1440, None).unwrap(),
+    ];
+    let desk = Layout::initial(&sinks).unwrap();
+    let src = desk.source(1).unwrap();
+    let map = Blit::new(desk.screen(1).unwrap(), src).unwrap();
+    let stride = src.right() + 17;
+    let mut row = vec![0; stride];
+    row[src.right() - 1] = 0xff123456;
+    let mut dst = vec![0; map.pixels() + 1];
+    let dirty = Rect::new(6399, 1439, 1, 1);
+    assert_eq!(
+        map.copy_band(&row, stride, 1439, &[], dirty, &mut dst),
+        Some(Rect::new(5119, 1439, 1, 1))
+    );
+    assert_eq!(&dst[map.pixels() - 2..], &[0, 0xff123456, 0]);
+    assert_eq!(map.pointer(1., 1.), Some((6399, 1439)));
 }
 #[test]
 fn compensate_only_known_panels_with_a_different_signal_shape() {
