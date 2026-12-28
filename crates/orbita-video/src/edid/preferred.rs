@@ -2,6 +2,7 @@
 //! Wider panels often publish their real size in a DisplayID extension
 //! alongside a smaller compatibility timing in the first block.
 use super::{checksum_valid, parse};
+use crate::ModeInfo;
 
 fn plausible(w: usize, h: usize) -> Option<(usize, usize)> {
     ((480..=16384).contains(&w) && (480..=16384).contains(&h) && w <= h * 6 && h <= w * 6)
@@ -12,38 +13,83 @@ fn plausible(w: usize, h: usize) -> Option<(usize, usize)> {
 /// No timing from EDID is programmed into hardware. Only a mode actually
 /// supplied by the firmware may be selected.
 pub fn preferred_size(data: &[u8]) -> Option<(usize, usize)> {
-    let info = parse(data)?;
-    let base = info
-        .preferred
-        .and_then(|t| plausible(t.width.into(), t.height.into()));
+    Some(selected(data)?.size)
+}
+
+#[derive(Clone, Copy)]
+struct Timing {
+    size: (usize, usize),
+    // The dimensions remain useful for GOP even when the frame rate
+    // exceeds the format accepted by the presentation scheduler.
+    hz: Option<u8>,
+    preferred: bool,
+}
+
+impl Timing {
+    fn mode(self) -> Option<ModeInfo> {
+        Some(ModeInfo::new(
+            self.size.0 as u32,
+            self.size.1 as u32,
+            self.hz?,
+        ))
+    }
+}
+
+pub(crate) fn preferred_mode(data: &[u8]) -> Option<ModeInfo> {
+    selected(data)?.mode()
+}
+
+fn selected(data: &[u8]) -> Option<Timing> {
+    let base = parse(data)?.preferred.and_then(|t| {
+        Some(Timing {
+            size: plausible(t.width.into(), t.height.into())?,
+            hz: Some(t.refresh_hz),
+            preferred: true,
+        })
+    });
     let mut wider = None;
     for block in data[128..].chunks_exact(128).take(data[126] as usize) {
-        if block[0] != 0x70 || !checksum_valid(block) {
+        let Some(records) = display_id(block) else {
             continue;
+        };
+        if let Some(native) = records.iter().flatten().find(|t| t.preferred) {
+            return Some(*native);
         }
-        if let Some((preferred, size)) = display_id(block) {
-            if preferred {
-                return Some(size);
-            }
+        if let Some(first) = records[0] {
             // An ordinary 4K TV can advertise many non-native timings.
             // Only override a base DTD for an otherwise unrepresentable
             // width and only when the reported panel proportions agree.
-            if size.0 > 4095 && data[21] > 0 && data[22] > 0 {
-                let x = size.0 * usize::from(data[22]);
-                let y = size.1 * usize::from(data[21]);
+            let (w, h) = first.size;
+            if w > 4095 && data[21] > 0 && data[22] > 0 {
+                let x = w * usize::from(data[22]);
+                let y = h * usize::from(data[21]);
                 if x.abs_diff(y) * 20 <= x.max(y) {
-                    wider = Some(size);
+                    wider = Some(first);
                 }
             }
             if base.is_none() && wider.is_none() {
-                wider = Some(size);
+                wider = Some(first);
             }
         }
     }
     wider.or(base)
 }
 
-fn display_id(block: &[u8]) -> Option<(bool, (usize, usize))> {
+pub(super) fn modes(block: &[u8]) -> impl Iterator<Item = ModeInfo> {
+    display_id(block)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(Timing::mode)
+}
+
+// A 121-byte payload fits at most five 20-byte timings plus a block
+// header. Hold them on the stack until the whole section validates, so
+// a broken trailing record cannot leak a partially accepted mode list.
+fn display_id(block: &[u8]) -> Option<[Option<Timing>; 5]> {
+    if block[0] != 0x70 || !checksum_valid(block) {
+        return None;
+    }
     // EDID encapsulation adds its own checksum. Check the inner DisplayID
     // header + payload + checksum before reading individual variable blocks.
     let end = 5 + usize::from(block[2]);
@@ -51,8 +97,8 @@ fn display_id(block: &[u8]) -> Option<(bool, (usize, usize))> {
         return None;
     }
     let mut payload = &block[5..end];
-    let mut first = None;
-    let mut native = None;
+    let mut records = [None; 5];
+    let mut dest = records.iter_mut();
     while !payload.is_empty() {
         let &[tag, revision, len, ..] = payload else {
             return None;
@@ -77,15 +123,23 @@ fn display_id(block: &[u8]) -> Option<(bool, (usize, usize))> {
             let Some(size) = plausible(value(4), value(12)) else {
                 continue;
             };
-            if d[3] & 0x80 != 0 {
-                native.get_or_insert(size);
-            }
-            first.get_or_insert(size);
+            // Type I counts 10 kHz units and type VII counts 1 kHz.
+            // Clock, active and blanking counts all store value minus one.
+            let clock = u32::from_le_bytes([d[0], d[1], d[2], 0]) + 1;
+            let clock_hz = u64::from(clock) * if tag == 0x03 { 10_000 } else { 1_000 };
+            let total = (size.0 + value(6)) as u64 * (size.1 + value(14)) as u64;
+            let rate = (clock_hz + total / 2) / total;
+            // In type VII revision 2 and later bit 7 indicates YCbCr 4:2:0
+            // support. It must not override a panel's preferred timing.
+            let priority = tag == 0x03 || revision & 7 < 2;
+            *dest.next()? = Some(Timing {
+                size,
+                hz: u8::try_from(rate).ok().filter(|&hz| hz > 0),
+                preferred: priority && d[3] & 0x80 != 0,
+            });
         }
     }
-    native
-        .map(|size| (true, size))
-        .or_else(|| first.map(|size| (false, size)))
+    Some(records)
 }
 
 #[cfg(test)]

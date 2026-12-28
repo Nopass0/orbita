@@ -7,6 +7,7 @@
 use alloc::string::String;
 
 mod preferred;
+pub(crate) use preferred::preferred_mode;
 pub use preferred::preferred_size;
 
 /// Parsed contents of an EDID base block.
@@ -217,7 +218,8 @@ impl Capabilities {
     }
 }
 
-/// Parse the base block and any complete, valid CTA-861 extensions.
+/// Parse the base block, CTA-861 and DisplayID detailed timings.
+/// Ignore incomplete or malformed DisplayID sections as a unit.
 /// A bad extension cannot enable HDR or supply modes.
 pub fn capabilities(data: &[u8]) -> Option<Capabilities> {
     parse(data)?;
@@ -228,6 +230,10 @@ pub fn capabilities(data: &[u8]) -> Option<Capabilities> {
     for block in data[128..].chunks_exact(128).take(data[126] as usize) {
         if block[0] == 0x02 && block[1] >= 3 && checksum_valid(block) {
             caps.cta(block);
+        } else if block[0] == 0x70 {
+            for mode in preferred::modes(block) {
+                caps.add(mode.width, mode.height, mode.refresh_hz);
+            }
         }
     }
     Some(caps)
@@ -334,3 +340,6 @@ mod tests {
         assert_eq!(manufacturer_text(&[b'B', b'N', b'Q']), "BNQ");
     }
 }
+
+#[cfg(test)]
+mod displayid_tests;

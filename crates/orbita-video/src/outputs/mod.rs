@@ -117,10 +117,9 @@ impl Sink {
         };
         if let Some(meta) = bytes.and_then(edid::parse) {
             sink.serial = identity(&meta);
-            if let Some(timing) = meta.preferred {
-                sink.aspect =
-                    Aspect::recommended(sink.native, timing.width.into(), timing.height.into());
-            }
+        }
+        if let Some((w, h)) = bytes.and_then(edid::preferred_size) {
+            sink.aspect = Aspect::recommended(sink.native, w as u32, h as u32);
         }
         Some(sink)
     }
@@ -136,12 +135,9 @@ impl Sink {
         let info = identification
             .and_then(edid::capabilities)
             .unwrap_or_default();
-        let hz = metadata
-            .as_ref()
-            .and_then(|m| m.preferred)
-            .filter(|t| {
-                u32::from(t.width) == width && u32::from(t.height) == height && t.refresh_hz >= 24
-            })
+        let hz = identification
+            .and_then(edid::preferred_mode)
+            .filter(|t| t.width == width && t.height == height && t.refresh_hz >= 24)
             .map_or(60, |t| t.refresh_hz);
         let native = ModeInfo::new(width, height, hz);
         // A 2D resource is a linear framebuffer. Keep the per-axis bounds in
