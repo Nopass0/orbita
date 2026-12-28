@@ -178,11 +178,15 @@ impl FileSource for Package {
         if crate::ALLOCATOR.stats().free_bytes < size.saturating_add(8 << 20) {
             return Err(FsError::NoSpace);
         }
+        #[cfg(feature = "test-kit")]
+        let started_us = (crate::gui::now_s() * 1_000_000.) as u64;
         let mut disk = self.disk.clone();
         let mut fat = FatVolume::mount(&mut disk).map_err(|_| FsError::Corrupted)?;
         let bytes = fat
             .read_file_matching(&self.path, &self.entry)
             .map_err(|_| FsError::Corrupted)?;
+        #[cfg(feature = "test-kit")]
+        let fetched_us = (crate::gui::now_s() * 1_000_000.) as u64;
         // The embedded Live/Setup payload is immutable. A removable or
         // externally backed disk could change without its metadata changing.
         // Pin the first version's digest. This is a consistency check only,
@@ -194,6 +198,15 @@ impl FileSource for Package {
             if *self.digest.call_once(|| digest) != digest {
                 return Err(FsError::Corrupted);
             }
+        }
+        #[cfg(feature = "test-kit")]
+        {
+            let checked_us = (crate::gui::now_s() * 1_000_000.) as u64;
+            orbita_platform::log_line_fmt(format_args!(
+                "packages: acquisition bytes={} cluster={} read_us={} finish_us={}",
+                bytes.len(), self.entry.first_cluster,
+                fetched_us.saturating_sub(started_us), checked_us.saturating_sub(fetched_us)
+            ));
         }
         #[cfg(feature = "test-kit")]
         orbita_platform::log_line_fmt(format_args!(

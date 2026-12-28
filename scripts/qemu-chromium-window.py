@@ -231,6 +231,29 @@ def faults(log, mapped, job):
     return result
 
 
+def window_pages(log):
+    marker = "linux: Wayland pages "
+    if marker not in log:
+        return None
+    pattern = "^" + marker + r"(mapped|first|stop)" + commands["PAGE_FIELDS"] + r"\r?$"
+    rows = re.findall(pattern, log, re.M)
+    phases = [row[0] for row in rows]
+    if (len(rows) != log.count(marker) or phases not in
+            (["mapped"], ["mapped", "first"], ["mapped", "stop"], ["mapped", "first", "stop"])):
+        raise ValueError("invalid command paging milestones")
+    result = {}
+    last = {}
+    for phase, *sample in rows:
+        now = commands["page_counts"](sample)
+        if any(now[k] < v for k, v in last.items()):
+            raise ValueError("decreasing command paging totals")
+        if phase == "mapped" and (now["images"] > 1 or now["reads"] or now["fetches"]
+                                  or now["populated"] > now["deferred"]):
+            raise ValueError("user faults before entering the command")
+        result[phase] = last = now
+    return result
+
+
 def check(log, proof):
     """Keep terminal success, private mapping, accepted pixels and exit distinct."""
     row = dict(proof, passed=False, window_shown=False, stage="boot")
@@ -260,6 +283,14 @@ def check(log, proof):
                                         if stopped[1].startswith(prefix)), "unclassified")
     row["missing"] = [dict(nr=int(n), calls=int(c)) for n, c in re.findall(
         r"^linux: Wayland stop missing nr=(\d+) calls=(\d+)\r?$", log, re.M)]
+    try:
+        pages = window_pages(log)
+    except ValueError:
+        return fail("invalid_command_paging")
+    if pages is not None:
+        row["window_pages"] = pages
+        if not mapped or not load:
+            return fail("unmatched_command_paging")
     if any(token in log for token in FATAL) or log.count("UEFI entry reached") != 1:
         return fail("boot_or_execution_path")
     version = commands["ROW"].search(log)

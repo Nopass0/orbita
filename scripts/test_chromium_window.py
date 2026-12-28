@@ -42,6 +42,19 @@ PROOF = dict(CONTROL, scanout={"visible": True}, close_sent=True, closed_fractio
 
 
 class ChromiumChecks(unittest.TestCase):
+    def test_checked_window_pages_keep_initial_and_faulted_counts_separate(self):
+        first = "linux: Wayland pages mapped images=1 deferred=4194304 populated=8192 reads=0 fetches=0\r\n"
+        later = "linux: Wayland pages stop images=2 deferred=8388608 populated=262144 reads=4 fetches=1\n"
+        log = BOOT + START + first + FIRST + later + STOP
+        row = check(log, PROOF)
+        self.assertTrue(row["passed"])
+        self.assertEqual(row["window_pages"]["mapped"]["populated"], 8192)
+        self.assertEqual(row["window_pages"]["stop"]["images"], 2)
+        for bad in (log.replace("reads=0", "reads=1"), log.replace("populated=262144", "populated=4096"),
+                    log + later, log.replace(first, ""), log.replace("pages mapped", "pages first"),
+                    log.replace("images=1", "images=2"), log.replace("populated=8192", "populated=8191")):
+            self.assertEqual(check(bad, PROOF)["reason"], "invalid_command_paging")
+
     def test_only_a_displayed_cleanly_closed_window_passes(self):
         row = check(LOG, PROOF)
         self.assertTrue(row["passed"])

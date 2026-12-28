@@ -89,6 +89,61 @@ def child_fault(serial, size):
         raise ValueError("expected one user-mode write to a protected page")
 
 
+PAGE_KEYS = ("images", "deferred", "populated", "reads", "fetches")
+PAGE_FIELDS = "".join(" " + k + r"=([0-9]{1,18})" for k in PAGE_KEYS)
+
+
+def page_counts(values):
+    """Installed bytes include children. Inherited maps may fault independently."""
+    counts = dict(zip(PAGE_KEYS, map(int, values)))
+    n, delayed, installed, reads, fetches = counts.values()
+    if (delayed % 4096 or installed % 4096 or not (2 << 20) * n <= delayed <= (2 << 30) * n
+            or (not n and installed) or reads + fetches > installed // 4096):
+        raise ValueError("inconsistent command page totals")
+    return counts
+
+
+def acquisition(log, size):
+    """Find disk time only when the read and its package id agree exactly."""
+    marker = "packages: acquisition "
+    if marker not in log:
+        return None
+    records = re.findall(rf"^packages: acquisition bytes={size} cluster=([1-9][0-9]{{0,9}}) "
+                         r"read_us=([0-9]{1,18}) finish_us=([0-9]{1,18})\r?\n"
+                         rf"packages: read on demand bytes={size} cluster=\1\r?$", log, re.M)
+    if log.count(f"{marker}bytes={size} ") != len(records) or len(records) > 1:
+        raise ValueError("ambiguous package acquisition")
+    if not records:
+        return None
+    cluster, read, finish = map(int, records[0])
+    return dict(cluster=cluster, read_us=read, finish_us=finish, total_us=read+finish)
+
+
+def load_metrics(serial, rows):
+    """Accept old firmware, but never incomplete, foreign or duplicate telemetry."""
+    for key, name, fields in (("mapped", "prepare_us", r" prepare_us=([0-9]{1,18})"),
+                              ("pages", "command_pages", PAGE_FIELDS)):
+        marker = f"native: command {key} "
+        if marker not in serial:
+            continue
+        pattern = "^" + re.escape(marker) + r"pid=([1-9][0-9]{0,15})" + fields + r"\r?$"
+        samples = re.findall(pattern, serial, re.M)
+        if len(samples) != len(rows) or serial.count(marker) != len(rows):
+            raise ValueError("incomplete native command load measurements")
+        for row, (pid, *values) in zip(rows, samples):
+            if int(pid) != row["pid"]:
+                raise ValueError("wrong command owner for load measurements")
+            if key == "mapped":
+                micros = int(values[0])
+                if micros // 1000 != row.get("prepare_ms"):
+                    raise ValueError("command mapping duration mismatch")
+                row[name] = micros
+            else:
+                if "prepare_us" not in row:
+                    raise ValueError("missing command mapping duration")
+                row[name] = page_counts(values)
+
+
 def check(serial, completed, sizes, require_local=False):
     """Match output, process status and image size on each completed call."""
     matches = list(ROW.finditer(serial))
@@ -126,6 +181,7 @@ def check(serial, completed, sizes, require_local=False):
         row.update(prepare_ms=preparation, run_ms=execution)
     if any(r["case"] in ("chromium", "yandex") and "prepare_ms" not in r for r in rows):
         raise ValueError("missing native browser execution timings")
+    load_metrics(serial, rows)
     seen = set()
     for pid, count in re.findall(r"^linux: command pid=(\d+) local_calls=(\d+)\r?$", serial, re.M):
         pid, count = int(pid), int(count)
@@ -135,8 +191,11 @@ def check(serial, completed, sizes, require_local=False):
         seen.add(pid)
         row["local_calls"] = count
     for i, row in enumerate(rows):
+        start = matches[i - 1].end() if i else 0
+        load = acquisition(serial[start:matches[i].start()], row["bytes"])
+        if load is not None:
+            row["acquisition"] = load
         if row["case"] == "child-fault":
-            start = matches[i - 1].end() if i else 0
             child_fault(serial[start:matches[i].start()], row["bytes"])
             row["fault"] = "user_write_protection"
         if row["case"] == "seccomp" and row["calls"] - row.get("local_calls", 0) < 4096 + 20:

@@ -109,6 +109,12 @@ fn command_environment(fs: &mut Store) -> Vec<String> {
 }
 
 impl Desktop<'static> {
+    /// Counters for this isolated v5 command and its children, if enabled.
+    #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+    pub fn command_pages(&self) -> Option<crate::image::command::PageCounters> {
+        self.machine.fs.command_pages.as_ref().map(|m| m.get())
+    }
+
     /// Open an offline v5 program in its own Wayland display. The display
     /// uses Orbita decorations. Arguments cannot add environment variables,
     /// grant network access or enable the Telegram preview protocol.

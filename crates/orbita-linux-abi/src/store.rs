@@ -86,6 +86,8 @@ pub struct Store {
     // Set only by v5 images with explicitly declared helpers. The retained
     // references distinguish a checked file from a replacement or COW edit.
     command_images: BTreeMap<String, Bytes>,
+    #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) command_pages: Option<crate::image::command::pages::Monitor>,
     /// Link targets as written, relative or absolute.
     pub links: BTreeMap<String, String>,
     // Extra names map directly to a primary key, independent of symlinks.
@@ -157,6 +159,10 @@ impl Store {
         use crate::image::command::{INTERPRETER, validate};
         let files = validate(&volume)?;
         let mut fs = Self::new();
+        #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+        if !cfg!(feature = "parallel-quantum") {
+            fs.command_pages = Some(Default::default());
+        }
         let name = files.program.name;
         let on_path = format!("/usr/bin/{name}");
         // Directory::read restricts every /opt entry to this program's

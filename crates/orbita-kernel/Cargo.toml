@@ -46,6 +46,8 @@ test-demand-cluster = ["test-demand-readonly", "orbita-linux-abi/demand-cluster"
 test-demand-reuse = ["test-demand-cluster", "orbita-linux-abi/demand-reuse"]
 # A checked span is borrowed only while copying into fresh, final-rights frames.
 test-demand-borrow = ["test-demand-cluster", "orbita-linux-abi/demand-borrow"]
+# Sparse checked v5 commands, independent of the Telegram medium and its test profile.
+command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-stop"]
 # Borrow verified desktop text only during a stopped BSP launch.
 test-pinned-rx = ["test-kit", "orbita-linux-abi/pinned-rx"]
 # Diagnostic firmware boot that requires the PCI entropy source.

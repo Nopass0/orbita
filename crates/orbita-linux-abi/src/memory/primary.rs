@@ -6,6 +6,8 @@ use alloc::{rc::Rc, vec::Vec};
 
 #[cfg(feature = "demand-reuse")]
 mod reuse;
+#[cfg(feature = "command-pages")]
+mod command;
 
 #[derive(Clone)]
 pub(super) struct Mapping {

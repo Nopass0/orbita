@@ -769,6 +769,16 @@ pub(crate) fn command(
         orbita_platform::log_line_fmt(format_args!(
             "linux: command pid={pid} prepare_ms={} run_ms={}", output.prepare_ms, output.run_ms
         ));
+        orbita_platform::log_line_fmt(format_args!(
+            "native: command mapped pid={pid} prepare_us={}", output.prepare_us
+        ));
+        #[cfg(feature = "command-pages")]
+        if let Some(pages) = output.command_pages {
+            orbita_platform::log_line_fmt(format_args!(
+                "native: command pages pid={pid} images={} deferred={} populated={} reads={} fetches={}",
+                pages.images, pages.deferred, pages.populated, pages.reads, pages.fetches
+            ));
+        }
         if output.local > 0 {
             orbita_platform::log_line_fmt(format_args!(
                 "linux: command pid={pid} local_calls={}", output.local

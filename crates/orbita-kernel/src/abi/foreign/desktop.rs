@@ -19,10 +19,14 @@ use spin::Once;
 #[cfg(feature = "parallel-quantum")]
 pub(in crate::abi) mod pair;
 
-#[cfg(feature = "test-demand-primary")]
+#[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
 mod primary;
 
 static OWNER: AtomicU64 = AtomicU64::new(0);
+// Only set after Slice::start has checked ownership and hidden the SDK window.
+// Never used to enable disk access or the Telegram delivery channel.
+#[cfg(feature = "command-pages")]
+static COMMAND_OWNER: AtomicU64 = AtomicU64::new(0);
 static BSP: AtomicU32 = AtomicU32::new(u32::MAX);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 // True only while the BSP owns a fixed primary foreground command.
@@ -74,11 +78,11 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
     }
     // SAFETY: installed on the BSP before desktop entry. The handler
     // accepts only this gate's direct stopped-frame protocol.
-    #[cfg(feature = "test-demand-primary")]
+    #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
     unsafe { cpu::install_page_stop(primary::capture) };
     kernel::install(Services {
         enter,
-        #[cfg(feature = "test-demand-primary")]
+        #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
         enter_primary: primary::enter,
         #[cfg(feature = "parallel-quantum")]
         pair_available: pair::available,
@@ -115,6 +119,10 @@ impl Slice {
     pub(super) fn command(root: u64, fixed_image: bool) -> Option<Self> {
         let slice = Self::start(root, true)?;
         FIXED.store(fixed_image, Ordering::Relaxed);
+        #[cfg(feature = "command-pages")]
+        if !fixed_image {
+            COMMAND_OWNER.store(root, Ordering::Release);
+        }
         Some(slice)
     }
 
@@ -163,6 +171,8 @@ impl Drop for Slice {
     fn drop(&mut self) {
         RUNNING.store(false, Ordering::Relaxed);
         FIXED.store(false, Ordering::Relaxed);
+        #[cfg(feature = "command-pages")]
+        COMMAND_OWNER.store(0, Ordering::Release);
         OWNER.store(0, Ordering::Release);
         // SAFETY: no code from the private user windows runs outside a
         // slice. The next slice restores NXE before accessing any leaf.

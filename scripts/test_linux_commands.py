@@ -19,6 +19,38 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_file_acquisition_is_separate_and_only_bound_to_the_matching_record(self):
+        disk = ("packages: acquisition bytes=12345 cluster=45 read_us=15227 finish_us=2048\r\n"
+                "packages: read on demand bytes=12345 cluster=45\r\n")
+        rows = check(disk + self.log, self.runs, self.sizes)
+        self.assertEqual(rows[0]["acquisition"],
+                         {"cluster": 45, "read_us": 15227, "finish_us": 2048, "total_us": 17275})
+        self.assertEqual(rows[0]["elapsed_ms"], 31)
+        self.assertNotIn("acquisition", rows[1])
+        for wrong in (disk*2, disk.replace("cluster=45", "cluster=46", 1),
+                      disk.replace("15227", "-1"), disk.splitlines()[0] + "\n"):
+            with self.assertRaises(ValueError):
+                check(wrong + self.log, self.runs, self.sizes)
+
+    def test_deferred_command_counters_are_ordered_complete_and_separate_from_elapsed(self):
+        log = (self.log + "linux: command pid=8 prepare_ms=2 run_ms=24\n"
+               "linux: command pid=9 prepare_ms=0 run_ms=40\n"
+               "native: command mapped pid=8 prepare_us=2912\r\n"
+               "native: command pages pid=8 images=1 deferred=4194304 populated=8192 reads=0 fetches=1\r\n"
+               "native: command mapped pid=9 prepare_us=582\n"
+               "native: command pages pid=9 images=0 deferred=0 populated=0 reads=0 fetches=0\n")
+        rows = check(log, self.runs, self.sizes)
+        self.assertEqual(rows[0]["command_pages"]["populated"], 8192)
+        self.assertEqual(rows[1]["prepare_us"], 582)
+        for src, dst in (("prepare_us=2912", "prepare_us=3000"), ("pages pid=9", "pages pid=8"),
+                         ("mapped pid=8", "mapped pid=7"), ("populated=8192", "populated=8193"),
+                         ("images=1", "images=0"), ("fetches=1", "fetches=3"),
+                         ("pages pid=8", "invalid pid=8"), ("deferred=4194304", "deferred=1")):
+            with self.subTest(src=src), self.assertRaises(ValueError):
+                check(log.replace(src, dst), self.runs, self.sizes)
+        with self.assertRaises(ValueError):
+            check(log + "native: command mapped pid=8 prepare_us=2912\n", self.runs, self.sizes)
+
     def test_child_fault_needs_its_own_protection_fault_and_two_distinct_wait_statuses(self):
         output = b"wait4 SIGSEGV, exit 139 distinct, parent memory and queue intact\n"
         read = "packages: read on demand bytes=12345 cluster=3\r\n"

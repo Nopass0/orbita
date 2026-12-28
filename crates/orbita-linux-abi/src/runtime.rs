@@ -308,6 +308,11 @@ impl<'a> Machine<'a> {
             .code_file(path, false)
             .map_err(|e| format!("cannot open {path} errno={e}"))?;
         let image = Image::parse(&file).map_err(|e| format!("{path}: {e}"))?;
+        #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+        if let Some(monitor) = &self.fs.command_pages
+            && let Some(exe) = image.page_command(&file, &mut self.vm, monitor)? {
+            return self.start_loaded(path, args, env, image.interpreter, exe);
+        }
         // During exec, the previous image is still parked for rollback.
         // Its unmodified pages are eligible even without a living parent.
         let sources = previous.into_iter().chain(self.family.parked_memory());

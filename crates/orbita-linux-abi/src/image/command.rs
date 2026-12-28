@@ -10,6 +10,11 @@ pub use orbita_abi::image::command::{
     resource_path_for, valid_name,
 };
 
+#[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+pub(crate) mod pages;
+#[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+pub use pages::PageCounters;
+
 /// Only a validated primary command requesting absolute addresses can
 /// enable low mappings. The full command is still verified before loading.
 pub fn needs_fixed(source: &[u8]) -> Result<bool, &'static str> {

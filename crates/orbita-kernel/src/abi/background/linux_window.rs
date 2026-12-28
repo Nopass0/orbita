@@ -445,6 +445,13 @@ impl Session {
                 }
             }
         }
+        #[cfg(all(feature = "command-pages", feature = "test-kit"))]
+        if matches!(phase, "first" | "stop") && let Some(pages) = app.command_pages() {
+            report.line(format_args!(
+                "linux: Wayland pages {phase} images={} deferred={} populated={} reads={} fetches={}",
+                pages.images, pages.deferred, pages.populated, pages.reads, pages.fetches
+            ));
+        }
         if cfg!(feature = "test-kit") && matches!(phase, "first" | "stop") {
             if self.telegram() {
                 report.line(format_args!(
@@ -593,6 +600,13 @@ impl Session {
                 }
                 Source::Window(program, args) => {
                     let app = Desktop::open_command(program, args)?;
+                    #[cfg(all(feature = "command-pages", feature = "test-kit"))]
+                    if let Some(pages) = app.command_pages() {
+                        log_line_fmt(format_args!(
+                            "linux: Wayland pages mapped images={} deferred={} populated={} reads={} fetches={}",
+                            pages.images, pages.deferred, pages.populated, pages.reads, pages.fetches
+                        ));
+                    }
                     self.app = Some(Box::new(app));
                     log_line_fmt(format_args!(
                         "linux: Wayland mapped private root sdk=0 network=offline name={} elapsed_ms={}",

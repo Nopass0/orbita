@@ -6,6 +6,21 @@ mod gate;
 
 static WINDOW: gate::Window = gate::Window::new();
 
+fn page_owner() -> Option<u64> {
+    #[cfg(not(feature = "command-pages"))]
+    return library_root();
+    #[cfg(feature = "command-pages")]
+    {
+        let root = stopped()?;
+        (smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+            && !FIXED.load(Ordering::Relaxed)
+            && !syscall::switch_pending()
+            && (scheduler::direct_context(root)
+                || COMMAND_OWNER.load(Ordering::Acquire) == root)
+            && scheduler::owns_context(root)).then_some(root)
+    }
+}
+
 // #PF runs with interrupts masked. Never acquire locks, enable interrupts,
 // access process bytes, or call a device driver from this function.
 pub(super) extern "win64" fn capture(address: u64, error: u64) -> bool {
@@ -38,17 +53,17 @@ pub(super) fn enter(
     if cfg!(feature = "parallel-quantum") || span.start < sparse::BASE || span.end > sparse::END {
         return None;
     }
-    let root = library_root()?;
+    let root = page_owner()?;
     let mut completed = 0u16;
     loop {
-        if library_root()? != root || !validated(root, regs) || !WINDOW.arm(root, &span) {
+        if page_owner()? != root || !validated(root, regs) || !WINDOW.arm(root, &span) {
             return None;
         }
         let result = run_frame(root, regs, labels);
         // Close the gate even on kill or an invalid captured frame.
         let address = WINDOW.disarm();
         let (reason, count) = result?;
-        if library_root()? != root {
+        if page_owner()? != root {
             return None;
         }
         completed = completed.checked_add(count)?;
@@ -69,7 +84,7 @@ pub(super) fn enter(
         }
         match resolve(address, error) {
             kernel::PrimaryFault::Resolved => {}
-            kernel::PrimaryFault::Denied if library_root() == Some(root) => {
+            kernel::PrimaryFault::Denied if page_owner() == Some(root) => {
                 // Never replay the denied instruction or dispatch its registers.
                 return Some((Stop::UserFault, completed));
             }

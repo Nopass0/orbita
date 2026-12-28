@@ -11,7 +11,7 @@ impl Image {
         let base = vm
             .allocate(self.end, self.alignment, 0)
             .map_err(|_| "no address range for executable")?;
-        let result = self.install_regions(file, vm, base, 0, None);
+        let result = self.install_regions(file, vm, base, 0, None, false);
         if result.is_err() {
             vm.release(base, self.end)
                 .map_err(|_| "image rollback failed")?;
@@ -68,7 +68,7 @@ impl Image {
             let data = data.map(|r| r.start as u64..r.end as u64);
             vm.reserve_primary(base, text.end as u64, data, main.file.clone())
                 .map_err(|_| "primary reservation")?;
-            let loaded = self.install_regions(&main.suffix, vm, base, origin, main.rx_tail.as_deref())?;
+            let loaded = self.install_regions(&main.suffix, vm, base, origin, main.rx_tail.as_deref(), false)?;
             // The verified loader passes AT_PHDR to the interpreter. Resolve
             // its complete table and initial PC before the first user entry.
             for at in (0..text.start).step_by(super::PAGE as usize) {
@@ -83,13 +83,14 @@ impl Image {
         result
     }
 
-    fn install_regions(
+    pub(super) fn install_regions(
         &self,
         file: &[u8],
         vm: &mut Memory,
         base: u64,
         origin: usize,
         rx_tail: Option<&[u8]>,
+        command: bool,
     ) -> Result<Loaded, &'static str> {
         let mut cursor = 0;
         for p in &self.segments {
@@ -129,6 +130,10 @@ impl Image {
             if skip != 0 && (source as u64 != start || skip as u64 != p.immutable_len().unwrap_or(0)) {
                 return Err("invalid primary skip");
             }
+            #[cfg(feature = "command-pages")]
+            let skip = if command { p.command_prefix() as usize } else { skip };
+            #[cfg(not(feature = "command-pages"))]
+            debug_assert!(!command);
             let from = source.checked_add(skip).and_then(|at| at.checked_sub(origin))
                 .ok_or("missing segment start")?;
             let to = (p.offset + p.file).checked_sub(origin).ok_or("missing segment end")?;

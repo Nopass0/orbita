@@ -101,6 +101,11 @@ pub struct Output {
     pub timers: u64,
     /// Time spent checking the container, opening files and building the initial mappings.
     pub prepare_ms: u64,
+    /// Time to prepare a private image with submillisecond resolution.
+    pub prepare_us: u64,
+    /// Demand totals across the entire command, including any children.
+    #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+    pub command_pages: Option<crate::image::command::PageCounters>,
     /// Elapsed user command time including the linked libraries and any children.
     pub run_ms: u64,
 }
@@ -191,6 +196,9 @@ pub fn run(
         missing: counts.missing,
         timers: counts.timers,
         prepare_ms: ready.saturating_duration_since(opened).as_millis() as u64,
+        prepare_us: ready.saturating_duration_since(opened).as_micros() as u64,
+        #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
+        command_pages: machine.fs.command_pages.as_ref().map(|m| m.get()),
         run_ms: ready.elapsed().as_millis() as u64,
     })
 }
