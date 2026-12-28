@@ -109,6 +109,60 @@ class Release(unittest.TestCase):
                                                       self.root / "AndroidManifest.xml"])
         self.assertEqual(len(list(self.root.iterdir())), 2)
 
+    def test_pins_select_only_amd64_inputs_and_reject_replacements(self):
+        row = ("deb-libdemo chrome 56 " + "a" * 64
+               + " https://deb.debian.org/debian/pool/main/d/demo/demo_1_amd64.deb\n")
+        excluded = row.replace("chrome", "unused") + row.replace("_amd64", "_all")
+        self.file.write_text(excluded + row)
+        self.assertEqual(list(apps.pinned_libraries(self.file)), [(56, "a" * 64, row.split()[-1])])
+        for bad in (row + row, row.replace("https:", "http:"), row.replace("/d/demo", "/../demo"),
+                    row.replace("a" * 64, "A" * 64), row.replace("56 ", "0 "), excluded):
+            self.file.write_text(bad)
+            with self.assertRaises(ValueError):
+                list(apps.pinned_libraries(self.file))
+
+    def test_image_requires_the_reviewed_package_in_addition_to_the_index(self):
+        report = {}
+        with patch.object(apps, "download", return_value=dict(sha256="b" * 64, bytes=99)), \
+                patch.object(apps, "yandex_entry", return_value=(apps.BASE, 99, "b" * 64)), \
+                patch.object(apps, "inspect_deb") as inspect:
+            with self.assertRaisesRegex(ValueError, "review this package"):
+                apps.inspect("yandex", report, None, self.root, self.root / "yandex_browser.orbimg")
+            self.assertTrue(report["index_match"])
+            inspect.assert_not_called()
+
+    def test_inventory_never_follows_links_and_reports_real_archive_paths(self):
+        archive = self.root / "data.tar"
+        code = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\0\x3e\0"
+        with tarfile.open(archive, "w") as out:
+            link = tarfile.TarInfo("usr/bin/discord")
+            link.type, link.linkname = tarfile.SYMTYPE, "/external/discord"
+            out.addfile(link)
+            for mode, name, body in [(0o755, "discord", code), (0o4755, "Discord", code),
+                                     (0o755, "lib.so.1", code), (0o644, "asset", code),
+                                     (0o755, "start", b"#!/bin/sh\n")]:
+                item = tarfile.TarInfo("./usr/share/discord/" + name)
+                item.mode, item.size = mode, len(body)
+                out.addfile(item, io.BytesIO(body))
+
+        def scan(path, accept):
+            with tarfile.open(path, mode="r|") as stream:
+                for item in stream:
+                    accept(apps.deb.relative(item.name.removeprefix("./")), item, stream)
+
+        with patch.object(apps.deb, "archive_members", scan):
+            result = apps.inventory(archive)
+        self.assertEqual(result["links"], 1)
+        self.assertEqual(result["regular"], 5)
+        self.assertEqual(result["candidates"], 3)
+        self.assertEqual(apps.unique_program(result, "discord"), "/usr/share/discord/discord")
+        self.assertIsNone(apps.unique_program(result, "steam-launcher"))
+        result["entries"][2]["privileged"] = False
+        self.assertIsNone(apps.unique_program(result, "discord"))
+        result["entries"][1]["path"] = "/usr/share/discord/another-app"
+        result["candidates"] = 100
+        self.assertIsNone(apps.unique_program(result, "discord"))
+
     def test_report_cannot_claim_execution_or_replace_a_prior_result(self):
         args = ["discord", "--report", str(self.file)]
         with patch.object(apps, "inspect", side_effect=OSError("no network")):

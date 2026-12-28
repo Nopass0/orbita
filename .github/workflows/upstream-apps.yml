@@ -28,7 +28,11 @@ jobs:
         env:
           VENDOR: ${{ matrix.package }}
         run: |
-          python3 -B scripts/upstream_apps.py "$VENDOR" --report "$RUNNER_TEMP/$VENDOR.json"
+          extra=()
+          if [[ "$VENDOR" == yandex || "$VENDOR" == discord ]]; then
+            extra=(--libraries "$RUNNER_TEMP/debs")
+          fi
+          python3 -B scripts/upstream_apps.py "$VENDOR" --report "$RUNNER_TEMP/$VENDOR.json" "${extra[@]}"
       - name: Retain only the static report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

@@ -32,8 +32,9 @@ OFFICIAL = {
               ("repo.steampowered.com", "steamstatic.com", "steamcdn-a.akamaihd.net"), "steam-launcher"),
     "telegram-linux": ("https://telegram.org/dl/desktop/linux",
                        ("telegram.org", "tdesktop.com"), None),
-    "telegram-android": ("https://telegram.org/dl/android/apk", ("telegram.org",), None),
+    "telegram-android": ("https://telegram.org/dl/android/apk", ("telegram.org", "t.me", "telegram-cdn.org"), None),
 }
+YANDEX_SHA256 = "049a39a5e23f7203ffc3065bad5cad2d5565ad9431ad3b589da1c279d9c0c545"
 LIMIT = 512 << 20
 INDEX = 8 << 20
 
@@ -44,7 +45,8 @@ def allowed(url, hosts):
     if (parsed.scheme != "https" or parsed.username is not None or parsed.password is not None
             or parsed.port not in (None, 443) or not re.fullmatch(r"[a-z0-9.-]+", host)
             or not any(host == base or host.endswith("." + base) for base in hosts)):
-        raise ValueError("unexpected download origin")
+        where = host if len(host) <= 253 and re.fullmatch(r"[a-z0-9.-]+", host) else "invalid"
+        raise ValueError("unexpected download origin " + where)
     return host
 
 
@@ -108,9 +110,99 @@ def yandex_entry(index):
     raise ValueError("missing stable amd64 entry")
 
 
-def inspect_deb(path, name):
-    report = {"missing_files": [], "missing_libraries": [], "library_packages": []}
-    args = argparse.Namespace(deb=path, program=None, resource=[], helper=[], output=None, library_deb=[])
+def inventory(path):
+    """List executable candidates by header. Never resolve links or run launcher scripts."""
+    rows = []
+    counts = {"regular": 0, "links": 0, "candidates": 0}
+
+    def visit(key, item, stream):
+        if item.issym() or item.islnk():
+            counts["links"] += 1
+            if (len(rows) < 96 and (key.parent.as_posix() == "usr/bin" or key.name in
+                                    ("Discord", "discord", "yandex_browser", "steam"))):
+                rows.append(dict(path="/" + str(key), format="link"))
+            return
+        if not item.isreg():
+            return
+        counts["regular"] += 1
+        if not item.mode & 0o111 or ".so" in key.name or item.size < 2:
+            return
+        # A pipe is walked once, and never seeks based on package paths.
+        with stream.extractfile(item) as file:
+            header = file.read(20)
+        if header.startswith(b"#!"):
+            kind = "script"
+        elif (len(header) == 20 and header.startswith(b"\x7fELF\x02\x01\x01")
+              and header[16:18] in (b"\x02\0", b"\x03\0") and header[18:20] == b"\x3e\0"):
+            kind = "x86-64"
+        elif header.startswith(b"\x7fELF\x01"):
+            kind = "elf32"
+        else:
+            kind = "other"
+        counts["candidates"] += 1
+        if len(rows) < 96:
+            rows.append(dict(path="/" + str(key), bytes=item.size, format=kind,
+                             privileged=bool(item.mode & 0o6000)))
+
+    deb.archive_members(path, visit)
+    return dict(counts, entries=rows)
+
+
+def unique_program(catalog, package):
+    """Permit a single known basename for static inspection, never an executable symlink."""
+    names = {"discord": {"Discord", "discord", "discord-launcher", "DiscordLauncher"},
+             "yandex-browser-stable": {"yandex_browser"},
+             "steam-launcher": {"steam", "steam-launcher"}}
+    if catalog["candidates"] >= 96 or len(catalog["entries"]) >= 96:
+        return None
+    found = [item["path"] for item in catalog["entries"]
+             if item["format"] == "x86-64" and not item["privileged"]
+             and item["path"].startswith(("/usr/", "/opt/"))
+             and item["path"].rsplit("/", 1)[-1] in names.get(package, ())]
+    return found[0] if len(found) == 1 else None
+
+
+def pinned_libraries(lock):
+    """Reuse the existing SHA-256 pins without fetching the Chrome package or SDK."""
+    seen = set()
+    for line in lock.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("deb-"):
+            continue
+        key, profiles, length, digest, url = line.split()
+        if "chrome" not in profiles.split(",") and key != "deb-libstdc++6":
+            continue
+        if not url.endswith("_amd64.deb"):
+            continue
+        name = url.rsplit("/", 1)[-1]
+        if (not url.startswith("https://deb.debian.org/debian/pool/main/")
+                or not re.fullmatch(r"[a-zA-Z0-9.+_~/-]+", url.split("/pool/")[1])
+                or ".." in url.split("/") or name in seen
+                or not 0 < int(length) <= (64 << 20) or not re.fullmatch("[0-9a-f]{64}", digest)):
+            raise ValueError("invalid dependency pin")
+        seen.add(name)
+        yield int(length), digest, url
+    if not seen:
+        raise ValueError("no pinned desktop libraries")
+
+
+def libraries(cache):
+    from concurrent.futures import ThreadPoolExecutor
+    from locked_download import download as pinned_download
+    lock = Path(__file__).resolve().parents[1] / "tests/linux-packages/ports.lock"
+    cache.mkdir(parents=True, exist_ok=True)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        items = list(pool.map(lambda row: pinned_download(cache, *row), pinned_libraries(lock)))
+    return items
+
+
+def inspect_deb(path, name, cache=None, output=None, builder=None):
+    catalog = inventory(path)
+    alternative = unique_program(catalog, name)
+    report = {"missing_files": [], "missing_libraries": [], "library_packages": [],
+              "inventory": catalog}
+    inputs = libraries(cache) if cache else []
+    args = argparse.Namespace(deb=path, program=alternative, resource=[], helper=[], output=output,
+                              builder=builder, library_deb=inputs)
     try:
         deb.run(args, report)
     except ValueError as error:
@@ -165,7 +257,7 @@ def android(path, reader):
                 manifest_bytes=len(binary), signature_verified=False)
 
 
-def inspect(app, report, reader):
+def inspect(app, report, reader, cache=None, output=None, builder=None):
     url, hosts, package = OFFICIAL[app]
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -180,7 +272,11 @@ def inspect(app, report, reader):
                 raise ValueError("vendor index and package disagree")
             report["index_match"] = True
         if package:
-            return inspect_deb(path, package)
+            if output and (app != "yandex" or not cache or output.name != "yandex_browser.orbimg"):
+                raise ValueError("only the reviewed Yandex executable has an image profile")
+            if output and result["sha256"] != YANDEX_SHA256:
+                raise ValueError("review this package version before importing its code")
+            return inspect_deb(path, package, cache, output, builder)
         if app == "telegram-linux":
             return desktop(path)
         return android(path, reader)
@@ -191,10 +287,19 @@ def main(argv=None):
     parser.add_argument("app", choices=OFFICIAL)
     parser.add_argument("--report", required=True, type=Path)
     parser.add_argument("--reader", type=Path, default=Path("target/release/examples/inspect-apk"))
+    parser.add_argument("--libraries", type=Path, help="folder for pinned amd64 desktop libraries")
+    parser.add_argument("--output", type=Path, help="new yandex_browser.orbimg for a private test disk")
+    parser.add_argument("--builder", type=Path, default=Path("target/release/orbita-build"))
     args = parser.parse_args(argv)
+    if args.libraries and args.app not in ("yandex", "discord"):
+        parser.error("--libraries requires yandex or discord")
+    if args.output and (args.app != "yandex" or not args.libraries):
+        parser.error("--output requires yandex and --libraries")
     report = dict(app=args.app, launched=False)
     try:
-        report["inspection"] = inspect(args.app, report, args.reader)
+        report["inspection"] = inspect(args.app, report, args.reader, args.libraries, args.output, args.builder)
+        if args.output and report["inspection"].get("status") != "verified_image":
+            raise ValueError("unable to build the verified private image")
     except (OSError, ValueError, URLError, EOFError, lzma.LZMAError, BadZipFile, tarfile.TarError,
             subprocess.SubprocessError) as error:
         report["failure"] = type(error).__name__
