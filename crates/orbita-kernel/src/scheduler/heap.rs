@@ -448,10 +448,10 @@ fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
                 map.populate(&mut mem, addr, len, frames, 0, Some(source))
             })?;
         } else {
-            let count = sparse::required(&mem, parked.root, addr, len)?;
-            with_fresh_frames(count, |frames| {
-                sparse::duplicate(&mut mem, root, parked.root, addr, len, frames)
-            })?;
+            // Keep the family's COW reserve and the accounting limit intact.
+            // Both roots stay stopped until the entire copy is published.
+            let budget = (available_frames() as usize).min(usize::MAX - parked.frames);
+            let count = sparse::duplicate_persistent(&mut mem, root, parked.root, addr, len, budget)?;
             parked.frames += count;
         }
         return Some(());

@@ -4,9 +4,11 @@
 use super::{ADDR_MASK, FrameMemory, HUGE, NO_EXEC, PAGE_SIZE, PRESENT, USER, WRITABLE};
 
 mod aliases;
+mod duplicate;
 mod runs;
 use runs::Runs;
 pub use aliases::Aliases;
+pub use duplicate::duplicate_persistent;
 
 /// PML4 slots for anonymous mappings, disjoint from the identity and heap areas.
 pub const SLOTS: core::ops::Range<usize> = 80..112;
@@ -17,6 +19,7 @@ pub const END: u64 = (SLOTS.end as u64) << 39;
 /// Limit work during one syscall to a single 2 MiB extent.
 pub const LIMIT: u64 = 2 << 20;
 const PRIVATE: u64 = 1 << 9;
+const COPY_FLAGS: u64 = PRIVATE | PRESENT | USER | WRITABLE | NO_EXEC;
 const TABLE: u64 = PRIVATE | PRESENT | USER | WRITABLE;
 const PAGE: u64 = PAGE_SIZE as u64;
 const LEVELS: [u32; 3] = [39, 30, 21];
@@ -78,18 +81,36 @@ impl Protection {
 }
 
 fn path(mem: &dyn FrameMemory, root: u64, at: u64) -> Option<([u64; 4], usize)> {
+    checked_path(mem, root, at, |_| true)
+}
+
+fn checked_path(
+    mem: &dyn FrameMemory,
+    root: u64,
+    at: u64,
+    mut live: impl FnMut(u64) -> bool,
+) -> Option<([u64; 4], usize)> {
     let mut frames = [root, 0, 0, 0];
     for (depth, shift) in LEVELS.into_iter().enumerate() {
         let entry = mem.frame(frames[depth])?[index(at, shift)];
         if entry == 0 {
             return Some((frames, depth));
         }
-        if !table(entry) {
+        if !table(entry) || !live(entry & ADDR_MASK) {
             return None;
         }
         frames[depth + 1] = entry & ADDR_MASK;
     }
     Some((frames, 3))
+}
+
+// A preceding run of this same request may already supply a missing
+// ancestor. Only count a new table at its first covered address.
+fn missing_tables(start: u64, at: u64, depth: usize) -> usize {
+    LEVELS[depth..]
+        .iter()
+        .filter(|&&shift| at == start || at & ((1 << shift) - 1) == 0)
+        .count()
 }
 
 /// Check a complete set of absent leaves before allocating anything.
@@ -102,11 +123,7 @@ pub fn required(mem: &dyn FrameMemory, root: u64, start: u64, len: u64) -> Optio
         if depth == 3 && mem.frame(frames[3])?[slots].iter().any(|&entry| entry != 0) {
             return None;
         }
-        for shift in &LEVELS[depth..] {
-            if at == start || at & ((1 << shift) - 1) == 0 {
-                count += 1;
-            }
-        }
+        count += missing_tables(start, at, depth);
     }
     Some(count)
 }
@@ -407,8 +424,7 @@ pub fn duplicate(
             let new = mem.frame(dst).expect("new private page")[slot] & ADDR_MASK;
             let data = *mem.frame(old & ADDR_MASK).expect("validated source data");
             *mem.frame_mut(new).expect("private data") = data;
-            mem.frame_mut(dst).expect("private leaf table")[slot] =
-                new | (old & (PRIVATE | PRESENT | USER | WRITABLE | NO_EXEC));
+            mem.frame_mut(dst).expect("private leaf table")[slot] = new | (old & COPY_FLAGS);
         }
     }
     Some(())

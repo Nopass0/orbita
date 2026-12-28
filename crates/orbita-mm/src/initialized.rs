@@ -14,6 +14,26 @@ pub fn allocate_initialized_batch(output: &mut [u64], bytes: &[u8]) -> usize {
 }
 
 impl PersistentFrameAllocator {
+    // Sources are live pages of a stopped root. Borrow all of them before
+    // locking the pool, so the copy cannot call back into the allocator.
+    pub(crate) fn allocate_copied_batch(
+        &mut self,
+        output: &mut [u64],
+        sources: &[&[u64; crate::paging::ENTRIES]],
+    ) -> usize {
+        if sources.len() != output.len() {
+            return 0;
+        }
+        let count = self.take_batch(output);
+        for (&dst, &src) in output[..count].iter().zip(sources) {
+            // SAFETY: the allocator owns each new identity-mapped frame
+            // exclusively. Live pages cannot be issued again, including
+            // repeated sources. Write every word before returning a frame.
+            unsafe { ptr::copy_nonoverlapping(src.as_ptr(), dst as *mut u64, src.len()) };
+        }
+        count
+    }
+
     fn allocate_initialized_batch(&mut self, output: &mut [u64], mut bytes: &[u8]) -> usize {
         if bytes.is_empty() {
             return self.allocate_batch(output);
@@ -61,6 +81,33 @@ mod tests {
                 kind: MemoryRegionKind::Usable,
             }
         }
+    }
+
+    #[test]
+    fn copied_pages_keep_logical_order_across_holes_reversals_and_short_batches() {
+        let mut ram = Ram([0xa5; 6 * PAGE_SIZE]);
+        let base = ram.0.as_mut_ptr() as u64;
+        let regions = [ram.region(4, 1), ram.region(2, 1), ram.region(1, 1)];
+        let mut pool = PersistentFrameAllocator::new(&regions, 0, 0);
+        let one = [0x1111_1111_1111_1111; crate::paging::ENTRIES];
+        let two = [0x2222_2222_2222_2222; crate::paging::ENTRIES];
+        let pages = [&one, &two, &one, &two];
+        let mut frames = [u64::MAX; 4];
+        let before = pool.cursor();
+        assert_eq!(pool.allocate_copied_batch(&mut frames, &pages[..3]), 0);
+        assert_eq!(pool.allocate_copied_batch(&mut frames[..3], &pages), 0);
+        assert_eq!(pool.cursor(), before);
+        assert_eq!(pool.allocate_copied_batch(&mut frames, &pages), 3);
+        assert_eq!(
+            frames[..3],
+            [4u64, 2, 1].map(|i| base + i * PAGE_SIZE as u64)
+        );
+        assert_eq!(frames[3], u64::MAX);
+        let expected = [0xa5, 0x11, 0x22, 0xa5, 0x11, 0xa5];
+        for (page, value) in ram.0.chunks_exact(PAGE_SIZE).zip(expected) {
+            assert_eq!(page, &[value; PAGE_SIZE]);
+        }
+        assert_eq!(pool.stats(), (0, 3));
     }
 
     #[test]
