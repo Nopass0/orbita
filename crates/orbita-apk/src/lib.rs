@@ -38,7 +38,7 @@ pub use dex::AndroidApi;
 pub use headers::Diagnostic;
 pub use signature::{Preview, Signature};
 
-use alloc::{format, string::String, sync::Arc, vec::Vec};
+use alloc::{borrow::Cow, format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
 
 /// Maximum input size before reading an APK into the desktop.
@@ -399,7 +399,7 @@ impl Info {
 
     fn read(zip: &Archive<'_>) -> Result<(Self, Option<u32>)> {
         let raw = zip
-            .extract("AndroidManifest.xml", 256 * 1024)?
+            .extract_cow("AndroidManifest.xml", 256 * 1024)?
             .ok_or(Error::Manifest)?;
         Self::entries(&raw, zip.names())
     }
@@ -440,7 +440,20 @@ impl Info {
         Ok(names)
     }
 
-    fn load(&self, zip: &Archive<'_>) -> Result<dex::Program> {
+    fn load(&mut self, zip: &Archive<'_>) -> Result<dex::Program> {
+        // Keep only this review's successfully extracted members until their
+        // diagnostic rows are complete, even on a later DEX or linker error.
+        let mut files = Vec::new();
+        let program = self.read_program(zip, &mut files);
+        self.diagnostics = headers::inspect_with_dex(self, zip.names(), &files, |n| zip.header(n));
+        program
+    }
+
+    fn read_program<'a>(
+        &self,
+        zip: &Archive<'a>,
+        files: &mut Vec<Cow<'a, [u8]>>,
+    ) -> Result<dex::Program> {
         if !self.abis.is_empty() {
             return Err(Error::Native);
         }
@@ -450,14 +463,16 @@ impl Info {
         }
         let class = self.entry_activity().ok_or(Error::Launcher)?;
         let mut remaining = DEX_LIMIT;
-        let mut files = Vec::with_capacity(names.len());
+        files
+            .try_reserve_exact(names.len())
+            .map_err(|_| Error::Limit)?;
         for &name in names {
-            let bytes = zip.extract(name, remaining)?.ok_or(Error::Multidex)?;
+            let bytes = zip.extract_cow(name, remaining)?.ok_or(Error::Multidex)?;
             remaining -= bytes.len();
             files.push(bytes);
         }
         let mut program = dex::Program::parse_package(
-            &files,
+            files,
             class,
             &self.activities,
             &self.activity_changes,
@@ -594,7 +609,6 @@ impl Package {
         let (zip, layout) = Archive::open_with_layout(&bytes)?;
         let signature = signature::verify(&bytes, layout);
         let (mut info, label) = Info::read(&zip)?;
-        info.diagnostics = headers::inspect(&info, zip.names(), |name| zip.header(name));
         let (resources, png) = match resources::Resources::read_with_icon(&zip, &info.id, info.icon)
         {
             Ok((res, png)) => (Ok(res), png),

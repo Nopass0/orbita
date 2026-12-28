@@ -1,8 +1,8 @@
 //! Read-only compatibility hints. A prefix is not an integrity check. Nothing
 //! here is used for installation, interpreter dispatch, or permission checks.
 use super::{DEX_LIMIT, DEX_NAMES, Info, dex};
-use alloc::{format, string::String, vec::Vec};
-use orbita_zip::Header;
+use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use orbita_zip::{HEADER_BYTES, Header};
 
 const MAX_HEADERS: usize = 16;
 
@@ -210,6 +210,17 @@ pub(super) fn inspect<'a>(
     names: impl Iterator<Item = &'a str>,
     header: impl Fn(&str) -> Option<Header>,
 ) -> Vec<Diagnostic> {
+    inspect_with_dex(info, names, &[], header)
+}
+
+// Only the executable review supplies files. They form a contiguous prefix
+// of DEX_NAMES in extraction order, independent of the ZIP directory order.
+pub(super) fn inspect_with_dex<'a>(
+    info: &Info,
+    names: impl Iterator<Item = &'a str>,
+    files: &[Cow<'_, [u8]>],
+    header: impl Fn(&str) -> Option<Header>,
+) -> Vec<Diagnostic> {
     let mut rows = Vec::new();
     if !info.abis.is_empty() {
         rows.push(Diagnostic(Detail::Native))
@@ -241,18 +252,28 @@ pub(super) fn inspect<'a>(
         if n > MAX_HEADERS {
             continue;
         }
-        let Some(member) = header(name) else { continue };
+        // A successfully extracted member already contains the prefix. For
+        // rejected or missing members retain the bounded diagnostic reader.
+        let extracted = DEX_NAMES
+            .iter()
+            .zip(files)
+            .find_map(|(&key, data)| (key == name).then_some(data.as_ref()));
+        let preview;
+        let (declared, prefix) = if let Some(data) = extracted {
+            (data.len(), Some(&data[..data.len().min(HEADER_BYTES)]))
+        } else {
+            let Some(member) = header(name) else { continue };
+            preview = member;
+            (preview.declared, preview.prefix.as_deref())
+        };
         if abi.is_none() {
-            bytes = bytes.saturating_add(member.declared)
+            bytes = bytes.saturating_add(declared)
         }
-        members.push(Diagnostic(Detail::Member(
-            member_name(name),
-            member.declared,
-        )));
-        let summary = member.prefix.as_deref().and_then(|prefix| match abi {
+        members.push(Diagnostic(Detail::Member(member_name(name), declared)));
+        let summary = prefix.and_then(|prefix| match abi {
             #[cfg(not(any(target_os = "uefi", target_os = "none")))]
             Some(abi) => library_header(prefix, abi),
-            _ => dex_header(prefix, member.declared, &mut totals),
+            _ => dex_header(prefix, declared, &mut totals),
         });
         members.push(Diagnostic(summary.unwrap_or(Detail::Unreadable)));
     }

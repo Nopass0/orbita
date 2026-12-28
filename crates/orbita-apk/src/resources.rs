@@ -114,13 +114,13 @@ impl Resources {
         package: &str,
         icon: Option<u32>,
     ) -> Result<(Self, Option<IconFile>)> {
-        let Some(raw) = zip.extract("resources.arsc", 256 * 1024)? else {
+        let Some(raw) = zip.extract_cow("resources.arsc", 256 * 1024)? else {
             return Ok((Self::default(), None));
         };
         let mut table = table::read(&raw, package, icon).map_err(xml_error)?;
         let mut total = 0;
         for (id, path) in table.paths {
-            let bytes = zip.extract(&path, 64 * 1024)?.ok_or(Bad)?;
+            let bytes = zip.extract_cow(&path, 64 * 1024)?.ok_or(Bad)?;
             total += bytes.len();
             if total > 256 * 1024 {
                 return Err(Error::Limit);
@@ -137,7 +137,7 @@ impl Resources {
         package: &str,
         icon: Option<u32>,
     ) -> Result<(Self, Option<IconFile>)> {
-        let Some(raw) = zip.extract("resources.arsc", 256 * 1024)? else {
+        let Some(raw) = zip.extract_cow("resources.arsc", 256 * 1024)? else {
             return Ok((Self::default(), None));
         };
         let table = table::read(&raw, package, icon).map_err(xml_error)?;

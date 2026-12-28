@@ -138,7 +138,9 @@ impl Candidates {
             data.starts_with(b"\x89PNG\r\n\x1a\n").then_some(data)
         };
         let adaptive = || {
-            let bytes = zip.extract(self.adaptive.as_deref()?, 16 * 1024).ok()??;
+            let bytes = zip
+                .extract_cow(self.adaptive.as_deref()?, 16 * 1024)
+                .ok()??;
             let mut icon = Adaptive::default();
             xml::walk(&bytes, &mut icon).ok()?;
             let color = match icon.background? {

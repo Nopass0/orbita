@@ -45,7 +45,7 @@ pub enum Error {
     Limit,
 }
 type Result<T> = core::result::Result<T, Error>;
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{borrow::Cow, collections::BTreeMap, vec::Vec};
 use miniz_oxide::inflate::{
     TINFLStatus,
     core::{
@@ -157,8 +157,7 @@ impl<'a> Index<'a> {
     /// Borrow a stored Android resource table for indexed, read-only
     /// previews. Compressed tables still share the small metadata limit.
     /// No other member gets this larger budget. CRC is checked both ways.
-    pub fn android_resources(&self) -> Result<Option<alloc::borrow::Cow<'a, [u8]>>> {
-        use alloc::borrow::Cow;
+    pub fn android_resources(&self) -> Result<Option<Cow<'a, [u8]>>> {
         const NAME: &str = "resources.arsc";
         let Some(entry) = self.archive.0.get(NAME) else {
             return Ok(None);
@@ -166,13 +165,7 @@ impl<'a> Index<'a> {
         if entry.deflated {
             return Ok(self.metadata(NAME)?.map(Cow::Owned));
         }
-        if entry.size > 4 * 1024 * 1024 {
-            return Err(Error::Limit);
-        }
-        if entry.packed.len() != entry.size || crc32fast::hash(entry.packed) != entry.crc {
-            return Err(Error::Integrity);
-        }
-        Ok(Some(Cow::Borrowed(entry.packed)))
+        entry.checked_data(4 * 1024 * 1024).map(Some)
     }
 
     /// Read one small metadata entry, checking the compressed size as
@@ -347,41 +340,114 @@ impl<'a> Archive<'a> {
         })
     }
 
+    /// Validate the complete member's length and CRC within `limit` bytes.
+    /// Stored data borrows the original archive. Deflate returns an owned buffer.
+    pub fn extract_cow(&self, name: &str, limit: usize) -> Result<Option<Cow<'a, [u8]>>> {
+        self.0.get(name).map(|e| e.checked_data(limit)).transpose()
+    }
+
     /// Check a single entry's length and CRC and decompress up to `limit` bytes.
     pub fn extract(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
-        let Some(e) = self.0.get(name) else {
-            return Ok(None);
-        };
-        if e.size > limit {
+        match self.extract_cow(name, limit)? {
+            None => Ok(None),
+            Some(Cow::Owned(data)) => Ok(Some(data)),
+            Some(Cow::Borrowed(data)) => {
+                // Keep allocation failure recoverable for callers needing a copy.
+                let mut out = Vec::new();
+                out.try_reserve_exact(data.len())
+                    .map_err(|_| Error::Limit)?;
+                out.extend_from_slice(data);
+                Ok(Some(out))
+            }
+        }
+    }
+}
+
+impl<'a> Entry<'a> {
+    fn checked_data(&self, limit: usize) -> Result<Cow<'a, [u8]>> {
+        if self.size > limit {
             return Err(Error::Limit);
         }
-        let mut out = Vec::new();
-        out.try_reserve_exact(e.size).map_err(|_| Error::Limit)?;
-        if e.deflated {
-            out.resize(e.size, 0);
+        let data = if self.deflated {
+            let mut out = Vec::new();
+            out.try_reserve_exact(self.size).map_err(|_| Error::Limit)?;
+            out.resize(self.size, 0);
             let (status, read, written) = decompress(
                 &mut DecompressorOxide::new(),
-                e.packed,
+                self.packed,
                 &mut out,
                 0,
                 TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF,
             );
-            if status != TINFLStatus::Done || read != e.packed.len() || written != e.size {
+            if status != TINFLStatus::Done || read != self.packed.len() || written != self.size {
                 return Err(Error::Integrity);
             }
+            Cow::Owned(out)
         } else {
-            out.extend_from_slice(e.packed);
-        }
-        if crc32fast::hash(&out) != e.crc {
+            Cow::Borrowed(self.packed)
+        };
+        if data.len() != self.size || crc32fast::hash(&data) != self.crc {
             return Err(Error::Integrity);
         }
-        Ok(Some(out))
+        Ok(data)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_views_borrow_only_stored_members_and_preserve_limits_and_crc() {
+        let bytes = alloc::vec![0x5a; 8193];
+        let packed = miniz_oxide::deflate::compress_to_vec(&bytes, 6);
+        for deflated in [false, true] {
+            let mut archive = Archive(BTreeMap::new());
+            archive.0.insert(
+                "member",
+                Entry {
+                    packed: if deflated { &packed } else { &bytes },
+                    size: bytes.len(),
+                    crc: crc32fast::hash(&bytes),
+                    deflated,
+                },
+            );
+            assert_eq!(archive.extract_cow("missing", 0), Ok(None));
+            let limit = bytes.len();
+            assert_eq!(archive.extract_cow("member", limit - 1), Err(Error::Limit));
+            let view = archive.extract_cow("member", limit).unwrap().unwrap();
+            assert_eq!(view.as_ref(), bytes.as_slice());
+            assert_eq!(matches!(view, Cow::Borrowed(_)), !deflated);
+            assert_eq!(core::ptr::eq(view.as_ref(), bytes.as_slice()), !deflated);
+            let copy = archive.extract("member", limit).unwrap().unwrap();
+            assert_eq!(copy, bytes);
+            assert_ne!(copy.as_ptr(), bytes.as_ptr());
+
+            archive.0.get_mut("member").unwrap().size += 1;
+            assert_eq!(
+                archive.extract_cow("member", limit + 1),
+                Err(Error::Integrity)
+            );
+            archive.0.get_mut("member").unwrap().size = limit;
+            archive.0.get_mut("member").unwrap().crc ^= 1;
+            assert_eq!(archive.extract_cow("member", limit), Err(Error::Integrity));
+            assert_eq!(archive.extract("member", limit), Err(Error::Integrity));
+        }
+    }
+
+    #[test]
+    fn checked_view_rejects_extra_bytes_after_complete_deflate_stream() {
+        let bytes = b"one member";
+        let mut packed = miniz_oxide::deflate::compress_to_vec(bytes, 6);
+        packed.push(42);
+        let entry = Entry {
+            packed: &packed,
+            size: bytes.len(),
+            crc: crc32fast::hash(bytes),
+            deflated: true,
+        };
+        assert_eq!(entry.checked_data(bytes.len()), Err(Error::Integrity));
+    }
 
     #[test]
     fn headers_only_consume_the_prefix_even_when_the_payload_is_compressed() {

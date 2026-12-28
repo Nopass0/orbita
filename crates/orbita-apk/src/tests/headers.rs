@@ -25,6 +25,62 @@ fn read_only_dex_previews_agree_for_stored_deflated_and_split_files() {
     assert!(!report.contains("max"));
 }
 
+#[test]
+fn cold_review_reuses_both_deflated_dex_members_and_borrows_stored_resources() {
+    let apk = include_bytes!("../../tests/jot/Jot-split.apk");
+    let archive = Archive::open(apk).unwrap();
+    let (info, _) = Info::read(&archive).unwrap();
+    let mut files = Vec::new();
+    info.read_program(&archive, &mut files).unwrap();
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().all(|file| matches!(file, Cow::Owned(_))));
+    let table = archive
+        .extract_cow("resources.arsc", 256 * 1024)
+        .unwrap()
+        .unwrap();
+    assert!(matches!(table, Cow::Borrowed(_)));
+    let rows = crate::headers::inspect_with_dex(&info, archive.names(), &files, |name| {
+        panic!("second header read for {name}")
+    });
+    assert_eq!(rows, Info::metadata(apk).unwrap().diagnostics);
+    let package = Package::inspect(apk.to_vec()).unwrap();
+    assert_eq!(package.info().diagnostics, rows);
+    assert_eq!(package.installable(), Ok(()));
+}
+
+#[test]
+fn failed_second_crc_only_previews_that_member_and_keeps_launch_blocked() {
+    let (manifest, dex) = parts();
+    let mut apk = zip(&[
+        ("AndroidManifest.xml", &manifest),
+        ("classes.dex", &dex),
+        ("classes2.dex", &dex),
+    ]);
+    // Break the second member outside the prefix, keeping both ZIP CRCs
+    // unchanged. A valid-looking DEX header must never rescue the program.
+    let second = apk.windows(dex.len()).rposition(|v| v == dex).unwrap();
+    apk[second + dex.len() - 1] ^= 1;
+    let archive = Archive::open(&apk).unwrap();
+    let (info, _) = Info::read(&archive).unwrap();
+    let mut files = Vec::new();
+    assert!(matches!(
+        info.read_program(&archive, &mut files),
+        Err(Error::Integrity)
+    ));
+    assert!(matches!(files.as_slice(), [Cow::Borrowed(_)]));
+    let reads = core::cell::Cell::new(0);
+    let rows = crate::headers::inspect_with_dex(&info, archive.names(), &files, |name| {
+        assert_eq!(name, "classes2.dex");
+        reads.set(reads.get() + 1);
+        archive.header(name)
+    });
+    assert_eq!(reads.get(), 1);
+    assert_eq!(rows, Info::metadata(&apk).unwrap().diagnostics);
+    let package = Package::inspect(apk).unwrap();
+    assert_eq!(package.info().diagnostics, rows);
+    assert!(matches!(package.launch(), Err(Error::Integrity)));
+}
+
 fn so64(machine: u16) -> [u8; 64] {
     let mut h = [0; 64];
     h[..7].copy_from_slice(b"\x7fELF\x02\x01\x01");

@@ -182,7 +182,7 @@ impl Program {
     }
 
     pub(crate) fn parse_package(
-        files: &[Vec<u8>],
+        files: &[impl AsRef<[u8]>],
         launcher: &str,
         activities: &[String],
         changes: &[u32],
@@ -197,6 +197,7 @@ impl Program {
         let mut symbols = Vec::with_capacity(files.len());
         let mut remaining = crate::DEX_LIMIT;
         for bytes in files {
+            let bytes = bytes.as_ref();
             remaining = remaining.checked_sub(bytes.len()).ok_or(Error::Limit)?;
             let (unit, syms) = Tables::read(bytes, launcher, activities, package, &mut budget)?;
             tables.push(unit);
