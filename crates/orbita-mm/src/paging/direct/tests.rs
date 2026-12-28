@@ -3,6 +3,8 @@ use crate::paging::{NO_EXEC, alloc::vec, arena, sparse};
 use crate::{MemoryRegion, MemoryRegionKind};
 use core::cell::Cell;
 
+mod large;
+
 const LAYOUT: UserSpaceLayout = UserSpaceLayout {
     base: 0x1000_0000,
     size: 8 * PAGE_SIZE_2M,

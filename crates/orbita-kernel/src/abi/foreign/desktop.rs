@@ -117,7 +117,9 @@ impl Slice {
             msr::write(GS_BASE, 0);
             saved
         };
-        if fresh {
+        // A validated direct root has never exposed SDK data pages.
+        // Synchronous commands still need to hide their inherited window.
+        if fresh && !scheduler::direct_context(root) {
             PageTableMapper::new(root).hide_user_pages(
                 &mut CloneFrames::new(),
                 Virt(orbita_abi::APP_BASE),

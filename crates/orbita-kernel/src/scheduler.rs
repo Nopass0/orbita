@@ -16,7 +16,7 @@ use orbita_abi::{AbiStatus, nr as op};
 use orbita_arch_x86_64::syscall::{self, ResumeFrame};
 use orbita_arch_x86_64::user_timer;
 use orbita_mm::paging::{
-    UserSpaceLayout,
+    DirectRoot, UserSpaceLayout,
     cow::{CowRegion, Resolution},
 };
 use orbita_process::process_model::{
@@ -69,12 +69,20 @@ pub(crate) struct Scheduler {
     root: u64,
     leader: Pid,
     root_result: Option<i32>,
-    cow: CowRegion,
+    // Only SDK roots own 4 KiB APP leaves. A direct root has a
+    // supervisor-only identity window and no APP data pages to copy.
+    cow: Option<CowRegion>,
     copies: usize,
     promotions: usize,
     /// Private page tables owned by fork children, freed on reap.
     frames: Vec<ChildTables>,
     baseline: u64,
+}
+
+impl Scheduler {
+    fn pending_copies(&self) -> usize {
+        self.cow.as_ref().map_or(0, CowRegion::pending_copies)
+    }
 }
 
 struct ChildTables {
@@ -94,12 +102,12 @@ pub(crate) fn available_frames() -> u64 {
 
 pub(crate) fn park_family() -> Scheduler {
     let family = SCHEDULER.lock().take().expect("active desktop family");
-    PARKED_COPIES.fetch_add(family.cow.pending_copies() as u32, Ordering::Relaxed);
+    PARKED_COPIES.fetch_add(family.pending_copies() as u32, Ordering::Relaxed);
     family
 }
 
 pub(crate) fn resume_family(family: Scheduler) {
-    PARKED_COPIES.fetch_sub(family.cow.pending_copies() as u32, Ordering::Relaxed);
+    PARKED_COPIES.fetch_sub(family.pending_copies() as u32, Ordering::Relaxed);
     *SCHEDULER.lock() = Some(family);
 }
 
@@ -183,7 +191,14 @@ pub(crate) fn desktop_slice(active: bool) {
 pub(crate) fn owns_context(root: u64) -> bool {
     !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s|
         s.current == s.leader && s.states.len() == 1 && s.root == root
-            && s.cow.pending_copies() == 0)
+            && s.pending_copies() == 0)
+}
+
+/// True only for a validated, private direct root in the active family.
+/// Never infer this from a payload, a command name or a user address.
+pub(crate) fn direct_context(root: u64) -> bool {
+    !suspended() && SCHEDULER.lock().as_ref().is_some_and(|s|
+        s.cow.is_none() && s.root == root && s.current == s.leader && s.states.len() == 1)
 }
 
 pub(crate) extern "win64" fn timer_tick() {
@@ -393,7 +408,8 @@ pub(crate) extern "win64" fn page_fault(address: u64, error: u64) -> bool {
     if sched.table.slot(sched.current).map(|slot| slot.pml4) != Some(cr3) {
         return false;
     }
-    let result = sched.cow.resolve(
+    let Some(cow) = sched.cow.as_mut() else { return false; };
+    let result = cow.resolve(
         &mut crate::abi::CloneFrames::new(),
         cr3,
         address,
@@ -439,11 +455,12 @@ pub(crate) fn reset_image() -> Result<(), AbiStatus> {
         return Err(AbiStatus::IoError);
     }
     let state = sched.states.iter().position(|s| s.pid == sched.current).ok_or(AbiStatus::IoError)?;
-    if !sched.cow.can_replace(available_frames(), sched.states[state].heap.releasable()) {
+    let cow = sched.cow.as_mut().ok_or(AbiStatus::Unsupported)?;
+    if !cow.can_replace(available_frames(), sched.states[state].heap.releasable()) {
         return Err(AbiStatus::IoError);
     }
     let zero = orbita_mm::allocate_persistent_frame().ok_or(AbiStatus::IoError)?;
-    sched.cow.reset_zeroed(
+    cow.reset_zeroed(
         &mut crate::abi::CloneFrames::new(),
         cr3,
         zero.start.0,
@@ -459,6 +476,32 @@ pub(crate) fn reset_image() -> Result<(), AbiStatus> {
 /// are the initial user PC and stack; the root is the only slot that unwinds
 /// to the kernel caller on exit.
 pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup) {
+    let cow = CowRegion::new(sdk_layout()).expect("valid SDK layout");
+    begin_family(pml4, entry, user_rsp, startup, Some(cow));
+}
+
+fn sdk_layout() -> UserSpaceLayout {
+    UserSpaceLayout {
+        base: crate::paging_setup::APP_REGION_BASE,
+        size: crate::paging_setup::APP_REGION_SIZE as u64,
+    }
+}
+
+/// A direct job owns its checked supervisor-only APP window until all
+/// user frames have returned and the kernel address space is restored.
+pub(crate) fn begin_direct_root(root: &DirectRoot, entry: u64, user_rsp: u64, startup: Startup) {
+    // The allocation has already been validated before publication.
+    // A future caller must not disable COW for a partial reservation.
+    assert_eq!(root.layout(), sdk_layout());
+    #[cfg(feature = "test-kit")]
+    orbita_platform::log_record_fmt(format_args!(
+        "desktop: direct root pid={} tables={} supervisor_2m={}",
+        startup.pid, DirectRoot::TABLE_COUNT, root.layout().size / orbita_mm::paging::PAGE_SIZE_2M
+    ));
+    begin_family(root.address(), entry, user_rsp, startup, None);
+}
+
+fn begin_family(pml4: u64, entry: u64, user_rsp: u64, startup: Startup, cow: Option<CowRegion>) {
     let pid = Pid(u64::from(startup.pid));
     let mut table = ProcessTable::new(MAX_PROCESSES);
     let context = SavedUserContext::exec_image(entry, user_rsp);
@@ -476,11 +519,7 @@ pub(crate) fn begin_root(pml4: u64, entry: u64, user_rsp: u64, startup: Startup)
         root: pml4,
         leader: pid,
         root_result: None,
-        cow: CowRegion::new(UserSpaceLayout {
-            base: crate::paging_setup::APP_REGION_BASE,
-            size: crate::paging_setup::APP_REGION_SIZE as u64,
-        })
-        .unwrap(),
+        cow,
         copies: 0,
         promotions: 0,
         states: Vec::new(),
@@ -519,12 +558,14 @@ pub(crate) fn end_root() {
     }
     // Detach high tables before releasing any PML4 frames.
     sched.states.clear();
-    for child in sched.frames.drain(..) {
-        release_child(&mut sched.cow, child);
+    if let Some(cow) = &mut sched.cow {
+        for child in sched.frames.drain(..) {
+            release_child(cow, child);
+        }
+        cow.release(&mut crate::abi::CloneFrames::new(), sched.root, free_frame);
+    } else {
+        debug_assert!(sched.frames.is_empty());
     }
-    sched
-        .cow
-        .release(&mut crate::abi::CloneFrames::new(), sched.root, free_frame);
     if sched.copies != 0 || sched.promotions != 0 {
         // The global counter is comparable only for a synchronous family.
         // Parked desktop families can overlap allocations and free their
@@ -616,7 +657,7 @@ fn release_zombie(sched: &mut Scheduler, pid: Pid) {
     }
     sched.states.retain(|state| state.pid != pid);
     if let Some(index) = sched.frames.iter().position(|child| child.pid == pid) {
-        release_child(&mut sched.cow, sched.frames.remove(index));
+        release_child(sched.cow.as_mut().expect("SDK fork child"), sched.frames.remove(index));
     }
 }
 
@@ -716,6 +757,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
         return Err(AbiStatus::Unsupported);
     };
     collect_orphans(sched);
+    let cow = sched.cow.as_mut().ok_or(AbiStatus::Unsupported)?;
     let parent = sched.current;
     let Some((source_pml4, state)) = sched.table.slot(parent).map(|slot| (slot.pml4, slot.state))
     else {
@@ -726,7 +768,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     }
     if sched.table.len() == sched.table.capacity()
         || source_pml4 != frame.cr3
-        || available_frames() < sched.cow.required_capacity(true) as u64
+        || available_frames() < cow.required_capacity(true) as u64
     {
         return Err(AbiStatus::IoError);
     }
@@ -734,15 +776,15 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
         orbita_process::startup::allocate_pid().ok_or(AbiStatus::IoError)?,
     ));
     let mut frames = crate::abi::CloneFrames::new();
-    let Some(child_pml4) = sched.cow.fork(&mut frames, source_pml4) else {
+    let Some(child_pml4) = cow.fork(&mut frames, source_pml4) else {
         frames.release();
         return Err(AbiStatus::IoError);
     };
     // SAFETY: reload the active map to evict writable parent translations.
     unsafe { crate::paging_setup::switch_cr3(source_pml4) };
     let Some(heap) = sched.states.iter().find(|state| state.pid == parent)
-        .and_then(|state| state.heap.fork(child_pml4, sched.cow.pending_copies())) else {
-        sched.cow.release(&mut frames, child_pml4, free_frame);
+        .and_then(|state| state.heap.fork(child_pml4, cow.pending_copies())) else {
+        cow.release(&mut frames, child_pml4, free_frame);
         frames.release();
         return Err(AbiStatus::IoError);
     };
@@ -759,7 +801,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
         .is_none()
     {
         drop(heap);
-        sched.cow.release(&mut frames, child_pml4, free_frame);
+        cow.release(&mut frames, child_pml4, free_frame);
         frames.release();
         return Err(AbiStatus::IoError);
     };

@@ -149,7 +149,7 @@ pub mod immutable;
 pub mod fixed;
 mod direct;
 mod image;
-pub use direct::map_direct_persistent;
+pub use direct::{DirectRoot, map_direct_persistent};
 pub use image::map_image_user_space;
 
 /// Builds a fresh PML4 that clones the kernel's low-half chain and maps the

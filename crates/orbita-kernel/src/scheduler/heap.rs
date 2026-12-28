@@ -286,7 +286,7 @@ pub(crate) fn grow_heap(bytes: u64) -> Option<u64> {
     if sched.table.slot(pid)?.pml4 != root {
         return None;
     }
-    let reserved = sched.cow.pending_copies();
+    let reserved = sched.pending_copies();
     let address = if suspended() {
         NESTED.lock().last_mut()?.1.grow(root, bytes, reserved)?
     } else {

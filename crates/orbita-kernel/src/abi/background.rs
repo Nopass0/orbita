@@ -14,7 +14,7 @@ pub(crate) mod linux_window;
 #[cfg(feature = "v8-runtime")]
 pub(crate) mod script;
 use orbita_arch_x86_64::{ap_user, smp_ap, syscall, user_timer};
-use orbita_mm::paging::{UserSpaceLayout, map_direct_persistent};
+use orbita_mm::paging::{DirectRoot, UserSpaceLayout};
 use orbita_ui::{
     apps::{App, native::NativeView},
     shell::{Desktop, native_notices::{Outbox, Channel}},
@@ -27,13 +27,32 @@ static JOBS: Mutex<VecDeque<Box<Job>>> = Mutex::new(VecDeque::new());
 static RESULT: Mutex<Option<String>> = Mutex::new(None);
 static BRIDGE: Mutex<Option<Box<Bridge>>> = Mutex::new(None);
 
+// Type and ownership survive a yield, cancellation and linux.take().
+// SDK roots can fork or replace their APP leaves. A direct job only maps
+// user data above the supervisor-only identity window.
+enum JobTables {
+    Sdk(CloneFrames),
+    Direct(DirectRoot),
+}
+
+impl JobTables {
+    // All callers have either never activated the job or switched to
+    // kernel CR3 and detached the high tables in scheduler::end_root.
+    fn release(self) {
+        match self {
+            Self::Sdk(tables) => tables.release(),
+            Self::Direct(root) => root.release(),
+        }
+    }
+}
+
 struct Job {
     name: String,
     root: u64,
     linux: Option<linux_window::Session>,
     #[cfg(feature = "v8-runtime")]
     resident: Option<foreign::Resident>,
-    tables: CloneFrames,
+    tables: JobTables,
     entry: u64,
     slices: u64,
     worker: Option<usize>,
@@ -208,27 +227,37 @@ fn prepare(
     // Both the V8 worker and a private desktop app install their own
     // mappings. Give them private tables, but no SDK data pages.
     let pages = if direct_entry.is_some() { 0 } else { reservation };
-    let table_count = 3 + reservation.div_ceil(512);
-    if crate::scheduler::available_frames() < pages + table_count {
+    let sdk_tables = 3 + reservation.div_ceil(512);
+    let needed = if direct_entry.is_some() {
+        DirectRoot::TABLE_COUNT as u64
+    } else {
+        pages + sdk_tables
+    };
+    if crate::scheduler::available_frames() < needed {
         return Err(String::from("bg: insufficient physical memory"));
     }
-    let mut tables = CloneFrames::new();
-    tables.frames.try_reserve_exact(table_count as usize).map_err(|_| "bg: allocation failed")?;
-    // Neither path activates the new root here. Direct clients install
-    // their mappings after begin_root. SDK leaves are fully initialized
-    // through the kernel identity map before the first user PTE is set.
-    let (built, entry) = if let Some(entry) = direct_entry {
-        let root = map_direct_persistent(&CloneFrames::new(), source, layout, &mut tables.frames);
-        (root, entry)
+    // Validate the entire reserved APP window before publication. Its only
+    // later owner is this job. No user mapping can edit these low entries.
+    let (root, entry, tables) = if let Some(entry) = direct_entry {
+        let memory = CloneFrames::new();
+        let direct = DirectRoot::new(&memory, source, layout)
+            .ok_or("bg: direct address space allocation failed")?;
+        if direct.layout() != layout || !direct.validate(&memory) {
+            direct.release();
+            return Err(String::from("bg: invalid direct address space"));
+        }
+        (direct.address(), entry, JobTables::Direct(direct))
     } else {
         let image = checked_image(payload)
             .map_err(|e| format!("bg: invalid native image ({e:?})"))?;
-        (sdk_image::map(&mut tables, source, layout, image), image.entry())
-    };
-    let Some(root) = built else {
-        // The image mapper has already returned every unpublished leaf.
-        tables.release();
-        return Err(String::from("bg: address space allocation failed"));
+        let mut tables = CloneFrames::new();
+        tables.frames.try_reserve_exact(sdk_tables as usize).map_err(|_| "bg: allocation failed")?;
+        let Some(root) = sdk_image::map(&mut tables, source, layout, image) else {
+            // The image mapper has already returned every unpublished leaf.
+            tables.release();
+            return Err(String::from("bg: address space allocation failed"));
+        };
+        (root, image.entry(), JobTables::Sdk(tables))
     };
     #[cfg(feature = "test-kit")]
     if measure { Admission::Job.begin(); }
@@ -405,7 +434,10 @@ impl Job {
             crate::scheduler::resume_family(family);
         } else {
             let startup = STARTUP.lock().take().unwrap();
-            crate::scheduler::begin_root(self.root, self.entry, USER_STACK_TOP, startup);
+            match &self.tables {
+                JobTables::Sdk(_) => crate::scheduler::begin_root(self.root, self.entry, USER_STACK_TOP, startup),
+                JobTables::Direct(root) => crate::scheduler::begin_direct_root(root, self.entry, USER_STACK_TOP, startup),
+            }
         }
         RING3_EXEC.store(true, Ordering::Relaxed);
         if let Some(completed) = remote.as_mut().filter(|r| r.reason == ap_user::Stop::Preempted) {

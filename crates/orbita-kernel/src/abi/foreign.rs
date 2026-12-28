@@ -561,13 +561,17 @@ fn install(
     program: &Program<'_>,
     stack: &native::Stack,
 ) -> Result<ResumeFrame, &'static str> {
-    PageTableMapper::new(root)
-        .hide_user_pages(
-            &mut CloneFrames::new(),
-            Virt(orbita_abi::APP_BASE),
-            orbita_abi::APP_END - orbita_abi::APP_BASE,
-        )
-        .ok_or("run: cannot isolate application memory")?;
+    // Only the typed direct root has a verified supervisor-only APP
+    // mapping from creation. Commands in an SDK root still seal all PTEs.
+    if !scheduler::direct_context(root) {
+        PageTableMapper::new(root)
+            .hide_user_pages(
+                &mut CloneFrames::new(),
+                Virt(orbita_abi::APP_BASE),
+                orbita_abi::APP_END - orbita_abi::APP_BASE,
+            )
+            .ok_or("run: cannot isolate application memory")?;
+    }
     for r in program.regions() {
         map(
             root,
