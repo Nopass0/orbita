@@ -57,6 +57,8 @@ pub struct Statistics {
     pub notifications: u32,
     /// Connections to the private display.
     pub clients: u64,
+    /// Additional leader timer turns before the first top-level configure.
+    pub leader_turns: u16,
     /// Non-empty shared-memory buffers committed by clients.
     pub commits: u64,
     /// Total bytes of committed shared-memory buffers, including padding.
@@ -397,6 +399,7 @@ impl<'a> Desktop<'a> {
             .and_then(|d| d.frame.metrics.as_ref())
         {
             result.clients = m.connected;
+            result.leader_turns = m.leader_turns;
             result.commits = m.commits;
             result.bytes = m.bytes;
             result.replaced = m.replaced;

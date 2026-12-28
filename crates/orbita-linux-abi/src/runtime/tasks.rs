@@ -58,6 +58,7 @@ pub(super) struct Tasks {
     retry_io: bool,
     pending: VecDeque<Paused>,
     reschedule: bool,
+    extended: bool,
     exiting: Option<i32>,
     terminating_signal: Option<i32>,
 }
@@ -535,7 +536,12 @@ impl Machine<'_> {
             if !swap && self.tasks.wait.is_none() {
                 // The live thread would be the last runnable candidate.
                 // Leave it in place until a peer is actually selected.
-                return self.schedule(r, true);
+                // The leader may keep one additional timer turn while
+                // constructing a window. An explicit yield, a child root,
+                // or an already extended turn always uses the normal queue.
+                let can_extend = !cfg!(feature = "tools") && timer && !requested && !forced && !self.tasks.extended
+                    && self.tid == 1 && self.family.pid() == 1 && self.display.is_some();
+                return self.schedule(r, true, can_extend);
             }
             self.enqueue_current(r);
         }
@@ -565,15 +571,24 @@ impl Machine<'_> {
     // syscall. Keep its wait record in the queue. Re-entering stale CPU
     // registers at this point would skip the pending operation.
     pub(super) fn poll_runnable(&mut self, r: &mut Registers) -> core::result::Result<(), String> {
-        self.schedule(r, false)
+        self.schedule(r, false, false)
     }
 
     fn schedule(
         &mut self,
         r: &mut Registers,
         current_ready: bool,
+        can_extend: bool,
     ) -> core::result::Result<(), String> {
         self.scheduler_parked = false;
+        self.tasks.extended = false;
+        // Only a previously runnable thread can be deferred. A waiter
+        // selected by the regular poll below always takes its turn now.
+        let peer = if can_extend {
+            self.tasks.pending.iter().position(|t| t.wait.is_none())
+        } else {
+            None
+        };
         let mut checked = 0;
         loop {
             if self.should_pause() {
@@ -599,6 +614,16 @@ impl Machine<'_> {
                 &mut self.family,
                 &self.fds,
             ) {
+                if peer == Some(i)
+                    && self.tasks.pending[i].local.ready_signals() == 0
+                    && self.display.as_deref_mut().is_some_and(super::wayland::Display::take_startup_turn)
+                {
+                    // Same registers and queue order. No I/O was consumed
+                    // for this peer. The next timer must perform a handoff.
+                    self.tasks.retry_io = false;
+                    self.tasks.extended = true;
+                    return Ok(());
+                }
                 let t = self.tasks.pending.remove(i).unwrap();
                 if current_ready {
                     // Reuse the slot freed by the selected peer, preserving

@@ -86,6 +86,10 @@ impl Local {
             ..Default::default()
         }
     }
+    pub(super) fn ready_signals(&self) -> u64 {
+        self.pending & !self.mask
+    }
+
     pub(super) fn unmasked(&self, bit: u64) -> bool {
         self.mask & bit == 0
     }
@@ -360,7 +364,7 @@ impl Machine<'_> {
     /// the kernel's process termination policy.
     pub(super) fn deliver(&mut self, r: &mut Registers) -> Result<()> {
         loop {
-            let ready = self.local.pending & !self.local.mask;
+            let ready = self.local.ready_signals();
             if ready == 0 {
                 return Ok(());
             }

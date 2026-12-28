@@ -96,6 +96,20 @@ class Prepared(unittest.TestCase):
         early = cold.replace(totals, prefix + totals)
         collect = module["native_measurements"]
         self.assertEqual(collect(early, True, True)["verification"]["during_read"], 181)
+        first_turns = "linux: Telegram leader first turns=12\n"
+        last_turns = "linux: Telegram leader stop turns=12\n"
+        leader = cold.replace("linux: Telegram stop elapsed", first_turns + "linux: Telegram stop elapsed")
+        leader = leader.replace("desktop job telegram exit=", last_turns + "desktop job telegram exit=")
+        report = collect(leader, True, True)
+        self.assertEqual((report["leader_turns"], report["stop"]["leader_turns"]), (12, 12))
+        self.assertNotIn("leader_turns", collect(cold, True, True))
+        for bad in (leader.replace(first_turns, ""), leader.replace(last_turns, ""),
+                    leader + last_turns, leader + first_turns, first_turns + leader.replace(first_turns, ""),
+                    leader.replace("turns=12", "turns=21"), leader.replace("turns=12", "turns=?"),
+                    leader.replace("turns=12", "turns=11", 1),
+                    leader.replace("turns=12", "turns=513").replace("timers=", "timers=100")):
+            with self.assertRaises(ValueError):
+                collect(bad, True, True)
         for bad in (early.replace("prefix=181", "prefix=840"), early.replace("prefix=181", "prefix=0"),
                     early.replace("blocks=1354", "blocks=1353", 1), early.replace(totals, ""),
                     early.replace(prefix, prefix * 2), cold + prefix):

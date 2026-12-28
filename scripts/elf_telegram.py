@@ -790,6 +790,13 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if (row["enosys"] or row["protocol_errors"] or not row["calls"]
                 or not row["clients"] or row["elapsed_ms"] < int(loaded[2])):
             raise ValueError(f"incomplete Telegram {phase} snapshot: {row}")
+        if "linux: Telegram leader " in log:
+            tag = f"linux: Telegram leader {phase} "
+            markers = list(re.finditer("^" + tag + r"turns=(\d+)\r?$", log, re.M))
+            if (len(markers) != 1 or log.count(tag) != 1 or markers[0].start() <= records[0].start()
+                    or int(markers[0][1]) > min(512, row["timers"])):
+                raise ValueError(f"invalid Telegram {phase} leader turns")
+            row["leader_turns"] = int(markers[0][1])
         if (counts := scheduled(log, phase, row["calls"])) is not None:
             row["scheduled"] = counts
         if (cost := surface_costs(log, phase, row["frames"])) is not None:
@@ -862,6 +869,11 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         result["admission_ns"] = dict(request=request, input=trigger or None)
     if closed:
         stop, final = snapshot("stop")
+        if "leader_turns" in first and (
+                first["leader_turns"] != final["leader_turns"]
+                or log.count("linux: Telegram leader ") != 2
+                or log.index("linux: Telegram leader first ") >= stop):
+            raise ValueError("the Telegram leader budget changed after first frame")
         jobs = re.findall(r"^desktop job telegram exit=(-?\d+) ", log, re.M)
         if jobs != ["0"] or log.find("desktop job telegram exit=0 ") < stop:
             raise ValueError("the Telegram job did not close normally")

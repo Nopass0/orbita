@@ -182,8 +182,9 @@ pub(super) struct Frames {
     pub(super) unmapped: u64,
     pub(super) connected: u64,
     // At least one initial xdg_surface.configure was queued for a top-level.
-    #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
     pub(super) initial_configure: bool,
+    // At most one extra timer turn per regular leader turn before configure.
+    pub(super) leader_turns: u16,
     pub(super) requests: u64,
     pub(super) errors: u64,
     pub(super) last: Option<&'static str>,

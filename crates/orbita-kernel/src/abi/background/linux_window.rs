@@ -329,6 +329,11 @@ impl Session {
                 stats.copied_bytes, stats.partial_commits,
             ));
         }
+        if cfg!(feature = "test-kit") && self.frames != 0 && matches!(phase, "first" | "stop") {
+            orbita_platform::log_record_fmt(format_args!(
+                "linux: {label} leader {phase} turns={}", stats.leader_turns,
+            ));
+        }
         if cfg!(feature = "test-kit") && stats.local > 0 {
             log_line_fmt(format_args!("linux: {label} local {phase} calls={}", stats.local));
         }

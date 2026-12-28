@@ -89,6 +89,20 @@ impl Display {
         })
     }
 
+    /// Give an interactive client's leader a bounded chance to build its
+    /// first top-level. Never restart this budget on reconnect or unmap.
+    pub(super) fn take_startup_turn(&mut self) -> bool {
+        if !self.interactive || self.clients.is_empty() {
+            return false;
+        }
+        let Some(stats) = self.frame.metrics.as_deref_mut() else { return false };
+        if stats.initial_configure || stats.commits != 0 || stats.leader_turns >= 512 {
+            return false;
+        }
+        stats.leader_turns += 1;
+        true
+    }
+
     fn accept_clients(&mut self, trace: bool) {
         while let Ok((_, stream)) = self.socket.accept(|_| Ok(())) {
             if self.clients.len() < MAX_CLIENTS {

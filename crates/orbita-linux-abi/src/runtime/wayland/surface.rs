@@ -127,7 +127,6 @@ impl Client {
                         event(&mut self.output, top, 0, &[Word(w), Word(h), Word(0)])?;
                     }
                     event(&mut self.output, shell, 0, &[Word(serial)])?;
-                    #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
                     if let Some(stats) = &mut frame.metrics {
                         stats.initial_configure = true;
                     }

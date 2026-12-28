@@ -3,6 +3,8 @@ use crate::runtime::{Store, domain::Address};
 
 mod native;
 #[cfg(not(feature = "tools"))]
+mod startup;
+#[cfg(not(feature = "tools"))]
 mod damage;
 #[cfg(not(feature = "tools"))]
 mod keyboard;
