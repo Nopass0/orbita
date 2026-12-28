@@ -1,5 +1,6 @@
-//! Already resolved lookups only. Never fetch additional guest bytes,
-//! hold a pathname, or intermingle a parent's and a child's operations.
+//! Fixed classes of resolved lookups and rejected private-root requests.
+//! Never fetch additional guest bytes, hold a pathname, or intermingle
+//! a parent's and a child's operations.
 use core::fmt;
 
 #[derive(Clone, Copy, Debug)]

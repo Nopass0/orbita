@@ -7,6 +7,39 @@ use super::{CWD, Machine, Result, fdinfo};
 use crate::prelude::*;
 
 impl Machine<'_> {
+    // A rejected relative lookup never reached the resolved-path probe.
+    // Classify the existing buffer without reading guest memory again,
+    // resolving another path or retaining arguments in the failure record.
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn probe_rejected_lookup(
+        &mut self,
+        op: crate::runtime::tail::Operation,
+        dir: i32,
+        path: &str,
+    ) {
+        if self.family.root_owner().is_none() {
+            return;
+        }
+        let name = path.trim_end_matches('/');
+        let label = if name.starts_with('/') {
+            name
+        } else if self
+            .fds
+            .get(&dir)
+            .is_some_and(|fd| fd.path == "/proc" && fd.directory.is_some())
+        {
+            match name {
+                "self/fd" => "/proc/self/fd",
+                "self/task" => "/proc/self/task",
+                "self/status" => "/proc/self/status",
+                _ => "/proc/other",
+            }
+        } else {
+            ""
+        };
+        self.family.probe_file(op, label);
+    }
+
     pub(super) fn enter_fd_root(&mut self, address: u64) -> Result<u64> {
         if self.family.root_owner().is_some() {
             return Err(1);

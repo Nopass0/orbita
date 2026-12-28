@@ -46,6 +46,8 @@ CASES.update({
                b"DONTFORK hole reused, DOFORK private, parent intact\n"
                b"WIPEONFORK zeroed, KEEPONFORK copied\n"
                b"POPULATE rights checked, pkey_alloc ENOSPC\n", 0),
+    "fd-list": ("orb-list", "", 0,
+                b"fd list complete, retained directory detected then closed, no name access\n", 0),
     "fd-root": ("orb-root", "", 0,
                 b"fdinfo root isolated, paths denied, owner gone, IPC intact, capabilities empty\n", 0),
     "fdinfo": ("orb-fdi", "", 0,

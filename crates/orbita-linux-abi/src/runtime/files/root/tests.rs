@@ -342,3 +342,29 @@ fn no_fs_peer_can_keep_a_vm_shared_with_an_unrestricted_branch() {
     turn(&mut m, &mut r, init);
     assert!(open(&mut m, p, "/etc/hosts", 0).is_ok());
 }
+
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+#[test]
+fn denied_lookups_record_only_fixed_labels_before_the_child_fault() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(16384, 4096, 3).unwrap();
+    mapped(&mut m, &mut r, p);
+    let proc = open(&mut m, p, "/proc", 65536).unwrap();
+    fork(&mut m, &mut r, p, FS);
+    assert_eq!(narrow(&mut m, p), Ok(0));
+    m.vm.write(p, b"/proc\0").unwrap();
+    assert_eq!(call(&mut m, 262, [CWD as u64, p, p + 512, 0, 0, 0]), Err(2));
+    m.vm.write(p, b"self/fd/\0").unwrap();
+    assert_eq!(call(&mut m, 257, [proc, p, 0, 0, 0, 0]), Err(13));
+    m.vm.write(p, b"/home/private-name\0").unwrap();
+    assert_eq!(call(&mut m, 21, [p, 0, 0, 0, 0, 0]), Err(2));
+    assert!(m.retire_faulted_child(&mut r).unwrap());
+    assert_eq!(
+        m.tail.child.unwrap().to_string(),
+        "Metadata/Proc,Open/Files,Access/Other"
+    );
+}
+
+mod fdlinks;

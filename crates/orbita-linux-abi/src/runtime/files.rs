@@ -17,6 +17,7 @@ mod directory;
 #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
 mod demand;
 mod fdinfo;
+mod fdlinks;
 mod hardlinks;
 mod lookup;
 mod memfd;
@@ -34,6 +35,8 @@ enum ProcFile {
     Snapshot(Bytes),
     // An inherited directory must not enumerate a different file table.
     FdDirectory(u64),
+    ProcRoot(u64),
+    FdLinks { owner: u64, confined: bool },
     Control(Control),
     Namespace(NamespaceLink),
 }
@@ -341,7 +344,7 @@ impl Machine<'_> {
         if let Some(file) = &desc.proc_data {
             return match file {
                 ProcFile::Snapshot(data) => Ok(data.clone()),
-                ProcFile::FdDirectory(_) => Err(21),
+                ProcFile::FdDirectory(_) | ProcFile::ProcRoot(_) | ProcFile::FdLinks { .. } => Err(21),
                 ProcFile::Control(control) => control.read(&self.family),
                 ProcFile::Namespace(_) => Err(22),
             };
@@ -401,12 +404,22 @@ impl Machine<'_> {
         if raw.is_empty() {
             return Err(2);
         }
+        if self.confined_proc(dir) && raw.trim_end_matches('/') == "self/fd"
+            && flags & lookup::DIRECTORY != 0
+        {
+            return self.open_fd_list(flags);
+        }
         let path_only = flags & 0x20_0000 != 0;
         let create = !path_only && flags & 64 != 0;
         if create && flags & lookup::DIRECTORY != 0 {
             return Err(22);
         }
-        let path = self.key(dir, &raw)?;
+        let path = self.key(dir, &raw);
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        if path.is_err() {
+            self.probe_rejected_lookup(super::tail::Operation::Open, dir, &raw);
+        }
+        let path = path?;
         // Resolve the parent before rejecting a trailing slash, without
         // following or creating the final component.
         if create && raw.ends_with('/') {
@@ -550,7 +563,11 @@ impl Machine<'_> {
         };
         // O_CREAT, O_EXCL and O_TRUNC are not persistent status flags.
         let mut desc = Descriptor::new(key, offset, flags & !(64 | 128 | 512));
-        if desc.path == fdinfo::DIRECTORY {
+        if desc.path == "/proc" && directory {
+            desc.proc_data = Some(ProcFile::ProcRoot(self.family.pid()));
+        } else if desc.path == fdlinks::DIRECTORY && directory {
+            desc.proc_data = Some(ProcFile::FdLinks { owner: self.family.pid(), confined: false });
+        } else if desc.path == fdinfo::DIRECTORY {
             desc.proc_data = Some(ProcFile::FdDirectory(self.family.root_owner().unwrap_or(self.family.pid())));
         } else if let Some(source) = info {
             desc.proc_data = Some(ProcFile::Snapshot(self.fd_snapshot(source)?));
@@ -787,7 +804,24 @@ impl Machine<'_> {
     }
 
     fn stat_record(&mut self, dir: i32, path: &str, follow: bool) -> Result<[u8; 144]> {
-        let key = self.key(dir, path)?;
+        if self.family.root_owner().is_some() && !path.is_empty() && !path.starts_with('/') {
+            if self.confined_proc(dir) && path.trim_end_matches('/') == "self/task" {
+                // Only the existing thread-count query. Do not follow a
+                // pathname or provide a directory handle to this tree.
+                return self.stat_resolved(dir, path, follow, proc_tasks::TASKS.to_owned());
+            }
+            if let Some(desc) = self.fds.get(&dir)
+                && self.fd_list(desc)?
+            {
+                return self.fd_link_stat(path, follow);
+            }
+        }
+        let key = self.key(dir, path);
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        if key.is_err() {
+            self.probe_rejected_lookup(super::tail::Operation::Metadata, dir, path);
+        }
+        let key = key?;
         let directory = lookup::directory_suffix(path);
         let name = if follow || directory {
             self.resolve_proc(&key)?
@@ -795,9 +829,19 @@ impl Machine<'_> {
             let raw = self.unfollowed(&key)?;
             self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
         };
+        if !path.is_empty() && self.family.root_owner().is_none()
+            && let Some(number) = name.strip_prefix(fdlinks::PREFIX)
+            && !directory
+        {
+            return self.fd_link_stat(number, follow);
+        }
+        self.stat_resolved(dir, path, follow, name)
+    }
+
+    fn stat_resolved(&mut self, dir: i32, path: &str, follow: bool, name: String) -> Result<[u8; 144]> {
         #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
         self.family.probe_file(super::tail::Operation::Metadata, &name);
-        if directory && !self.is_directory(&name) {
+        if lookup::directory_suffix(path) && !self.is_directory(&name) {
             return Err(self.directory_error(&name));
         }
         let pinned = if path.is_empty() {
@@ -849,6 +893,10 @@ impl Machine<'_> {
                 self.socket_access(&name, 0)?;
             }
             (0o140777, 0)
+        } else if name == fdlinks::DIRECTORY {
+            (0o40500, 0)
+        } else if name == "anon_inode:[pidfd]" {
+            (0o700, 0)
         } else if name == "anon_inode:[pipe]" {
             (0o10600, 0)
         } else if matches!(name.as_str(), "anon_inode:[eventfd]" | "anon_inode:[eventpoll]"
@@ -875,7 +923,7 @@ impl Machine<'_> {
             return Err(self.missing_path(&name));
         };
         let mode = if control_ro.is_some() || task || name == userns::USER || name == PID
-            || name == proc_status::THREAD_SELF
+            || name == proc_status::THREAD_SELF || name == fdlinks::DIRECTORY
         {
             mode
         } else {
@@ -998,7 +1046,12 @@ impl Machine<'_> {
                     return Err(14);
                 }
                 let raw = self.at_name(dir, p, if n == 439 { d as u32 } else { 0 })?;
-                let key = self.resolve_proc(&self.key(dir, &raw)?)?;
+                let key = self.key(dir, &raw);
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                if key.is_err() {
+                    self.probe_rejected_lookup(super::tail::Operation::Access, dir, &raw);
+                }
+                let key = self.resolve_proc(&key?)?;
                 #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
                 self.family.probe_file(super::tail::Operation::Access, &key);
                 if lookup::directory_suffix(&raw) && !self.is_directory(&key) {
@@ -1347,8 +1400,8 @@ impl Machine<'_> {
                         return Err(22);
                     }
                     None => {
-                        let number = k.strip_prefix("/proc/self/fd/").ok_or(2)?;
-                        let fd = number.parse::<i32>().ok().filter(|&n| n >= 0).ok_or(2)?;
+                        let number = k.strip_prefix(fdlinks::PREFIX).ok_or(2)?;
+                        let fd = fdinfo::number(number).ok_or(2)?;
                         let path = self.fds.get(&fd).ok_or(2)?;
                         let name = path.current_path();
                         if let Some(ns) = path.namespace() {

@@ -145,6 +145,9 @@ impl Machine<'_> {
 
     pub(super) fn dirents(&mut self, n: i32, at: u64, len: u64) -> Result<u64> {
         let desc = self.fd(n)?;
+        if self.fd_list(desc)? {
+            return self.fd_dirents(n, at, len);
+        }
         self.check_fd_directory(desc)?;
         let cursor = desc.directory.as_ref().ok_or(20)?.clone();
         let mut pos = desc.offset.get();
@@ -159,27 +162,35 @@ impl Machine<'_> {
         let capacity = len.min(MAX_IO as u64) as usize;
         let mut buf = Vec::new();
         for item in items.iter().skip(pos) {
-            let size = (item.name.len() + 27) & !7;
-            if buf.len() + size > capacity {
-                if buf.is_empty() {
-                    return Err(22);
-                }
+            if !append(&mut buf, capacity, &item.name, item.kind, item.inode, pos + 1)? {
                 break;
             }
-            let idx = buf.len();
-            buf.resize(idx + size, 0);
             pos += 1;
-            let rec = &mut buf[idx..];
-            rec[0..8].copy_from_slice(&item.inode.to_le_bytes());
-            rec[8..16].copy_from_slice(&(pos as u64).to_le_bytes());
-            rec[16..18].copy_from_slice(&(size as u16).to_le_bytes());
-            rec[18] = item.kind;
-            rec[19..19 + item.name.len()].copy_from_slice(item.name.as_bytes());
         }
         self.vm.write(at, &buf)?;
         self.fd(n)?.offset.set(pos);
         Ok(buf.len() as u64)
     }
+}
+
+pub(super) fn append(buf: &mut Vec<u8>, capacity: usize, name: &str, kind: u8,
+                     inode: u64, next: usize) -> Result<bool> {
+    let size = (name.len() + 27) & !7;
+    if buf.len() + size > capacity {
+        if buf.is_empty() {
+            return Err(22);
+        }
+        return Ok(false);
+    }
+    let idx = buf.len();
+    buf.resize(idx + size, 0);
+    let rec = &mut buf[idx..];
+    rec[0..8].copy_from_slice(&inode.to_le_bytes());
+    rec[8..16].copy_from_slice(&(next as u64).to_le_bytes());
+    rec[16..18].copy_from_slice(&(size as u16).to_le_bytes());
+    rec[18] = kind;
+    rec[19..19 + name.len()].copy_from_slice(name.as_bytes());
+    Ok(true)
 }
 
 #[cfg(test)]

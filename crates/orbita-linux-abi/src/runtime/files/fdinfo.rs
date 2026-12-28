@@ -10,7 +10,10 @@ pub(super) const DIRECTORY: &str = "/proc/self/fdinfo";
 pub(super) const PREFIX: &str = "/proc/self/fdinfo/";
 
 pub(super) fn index(name: &str) -> Option<i32> {
-    let raw = name.strip_prefix(PREFIX)?;
+    number(name.strip_prefix(PREFIX)?)
+}
+
+pub(super) fn number(raw: &str) -> Option<i32> {
     if (raw.starts_with('0') && raw.len() != 1) || !raw.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
@@ -31,6 +34,9 @@ impl Machine<'_> {
                 _ => Err(13),
             };
         }
+        // A confined listing can never be used as an ordinary directory,
+        // including after a descriptor transfer to a different process.
+        self.fd_list(desc)?;
         if let Some(ProcFile::FdDirectory(owner)) = &desc.proc_data
             && *owner != self.family.pid()
         {

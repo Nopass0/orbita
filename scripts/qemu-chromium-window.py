@@ -105,6 +105,10 @@ def diagnostic(log, data, details=None):
     # Do not publish paths, URLs, credentials or other application text.
     patterns = (
         ("proc_task", rb"thread_helpers\.cc.*(?:fstat_ret|task_stat|no such file)"),
+        ("proc_fd_list", rb"\bproc_util\.cc\b.{0,160}\bproc_self_fd\b"),
+        ("proc_fd_stat", rb"\bproc_util\.cc\b.{0,160}\bstat_res\b"),
+        ("proc_inspection", rb"\bproc_util\.cc\b"),
+        ("sandbox_capabilities", rb"\bsandbox_linux\.cc\b.{0,160}\bCredentials::SetCapabilities\("),
         ("cpuinfo", rb"content/app/.*failed to initialize cpuinfo\b"),
         ("drm_render_node", rb"drm_render_node_path_finder\.cc.*"
                             rb"(?:not a directory|no such file|not found)"),

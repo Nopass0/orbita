@@ -207,6 +207,14 @@ class ChromiumChecks(unittest.TestCase):
             ("[FATAL:zygote_host_impl_linux.cc:201] Check failed: secret", "zygote_host"),
             ("FATAL:unknown.cc:999 /home/private secret", "fatal_unclassified"),
             ("[FATAL:namespace_sandbox.cc:5] secret", "namespace_setup"),
+            ("[FATAL:proc_util.cc:80] Check failed: 0 <= proc_self_fd. secret", "proc_fd_list"),
+            ("[FATAL:proc_util.cc:115] Check failed: stat_res == 0. secret", "proc_fd_stat"),
+            ("[FATAL:proc_util.cc:116] secret", "proc_inspection"),
+            ("[FATAL:sandbox_linux.cc:652] Check failed: Credentials::SetCapabilities(secret)",
+             "sandbox_capabilities"),
+            ("[FATAL:sandbox_linux.cc:200] secret", "sandbox_setup"),
+            ("[FATAL:unknown.cc:80] Check failed: 0 <= proc_self_fd. secret", "fatal_unclassified"),
+            ("[FATAL:other_proc_util.cc:115] Check failed: stat_res == 0. secret", "fatal_unclassified"),
             ("[FATAL:credentials.cc:42] secret", "credentials"),
         ):
             for pair in ((drm, cause), (cause, drm)):
