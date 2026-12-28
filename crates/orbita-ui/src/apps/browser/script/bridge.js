@@ -217,7 +217,11 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFra
 function flatten() {
     renderedSheets=null;
     const rows=[];
-    const compact=handles instanceof InitialTree && !hasPageShadow && !adopted.get(doc)?.raw.length;
+    const compact=handles instanceof InitialTree;
+    // The renderer forbids key references anywhere below a shadow host.
+    // Track ordinary (1) and composed (2) rows separately from hidden (0)
+    // light nodes, which remain available to page scripts.
+    const visible=compact && hasPageShadow?handles.beginProjection():null;
     const index=compact?handles:new Map([[0,doc]]);
     const root=doc.documentElement, head=doc.head, body=doc.body;
     if(compact) {
@@ -230,7 +234,7 @@ function flatten() {
     // has removed or adopted one of those nodes. Empty rows have no handles.
     const stack=[[htmlTag(root,"html")?root:"html",0]];
     while (stack.length) {
-        const [n,parent,projected,sheetOwner]=stack.pop();
+        const [n,parent,projected,sheetOwner,composed]=stack.pop();
         if(sheetOwner) {
             appendSheets(sheetOwner,parent,rows);
             continue;
@@ -242,11 +246,13 @@ function flatten() {
             continue;
         }
         if (compact && typeof n==="number") {
+            if(visible) visible.fill(1,n,handles.end(n)+1);
             rows.push([n,parent]);
             continue;
         }
         if (!n || n.nodeType===8) continue;
-        if(compact && handles.initial(n) && !handles.paths.has(n) && !handles.missing[n._key]) {
+        if(compact && !composed && handles.reusable(n)) {
+            if(visible) visible.fill(1,n._key,handles.end(n._key)+1);
             rows.push([n._key,parent]);
             continue;
         }
@@ -258,6 +264,10 @@ function flatten() {
         const data=tag==="#text"?n._raw:tag==="style"?sheetSource(n):terminal?n.textContent:"";
         const row=[n._key,parent,tag,n._attrs?.size?Array.from(n._attrs):[],data];
         const shadow=hasShadow?shadows.get(n):null;
+        if(visible) {
+            if(n._key>handles.count) handles.dynamic.push(n._key);
+            else visible[n._key]=composed || shadow?2:1;
+        }
         if(shadow || projected) row.push((shadow?1:0)|(projected?2:0));
         rows.push(row);
         if (terminal || empty.has(tag)) continue;
@@ -267,18 +277,20 @@ function flatten() {
         }
         if((n===head || shadow) && adopted.has(shadow||doc))
             stack.push([null,n._key,false,shadow||doc]);
-        if(compact && handles.lazyChildren.has(n)) {
+        if(compact && !shadow && !composed && handles.lazyChildren.has(n)) {
             handles.pushInitial(stack,n._key);
             continue;
         }
         const slots=hasShadow && n instanceof HTMLSlotElement?assignedList(n):null;
         const children=slots?.length?slots:shadow?.childNodes||n.childNodes;
+        const assigned=!!slots?.length;
         for (let i=children.length-1;i>=0;--i)
-            stack.push([children[i],n._key,!!slots?.length]);
+            stack.push(visible && (shadow || composed)?
+                [children[i],n._key,assigned,null,true]:[children[i],n._key,assigned]);
     }
     handles=index;
     if(compact) {
-        handles.publish();
+        handles.publish(visible);
         return {splice:rows};
     }
     return rows;

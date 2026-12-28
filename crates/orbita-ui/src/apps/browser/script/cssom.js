@@ -102,7 +102,14 @@ Object.assign(CSSRule,ruleTypes);
 Object.assign(CSSRule.prototype,ruleTypes);
 
 function sheetChanged(sheet) {
-    if(sheet.owner?nodeDocument(sheet.owner)===doc:renderedSheets?.has(sheet)) dirty=true;
+    if(sheet.owner) {
+        if(nodeDocument(sheet.owner)!==doc) return;
+        // Editing a CSS rule does not mutate the style element's text.
+        // A key-only reference would restore the previous native rules.
+        if(handles instanceof InitialTree) handles.exposed.add(sheet.owner);
+        if(!sheet.owner.isConnected) return;
+    } else if(!renderedSheets?.has(sheet)) return;
+    dirty=true;
 }
 function rewriteRule(data,selector,body) {
     const text=selector+" { "+body+" }";

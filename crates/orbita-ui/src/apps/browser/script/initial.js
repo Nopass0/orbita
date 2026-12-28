@@ -12,7 +12,7 @@ function indexedNodes(tree,keys,offset,size) {
     }
     function node(key) {
         const entry=keys[offset+(key>>>0)];
-        return typeof entry==="number"?tree.get(entry):entry;
+        return typeof entry==="number"?tree.node(entry):entry;
     }
     return new Proxy(nodes,{
         get(target,key,receiver) {
@@ -85,6 +85,7 @@ class InitialTree extends Map {
         this.attributes=new Set();
         this.lazyChildren=new WeakSet();
         this.reordered=new WeakSet();
+        this.expanded=new WeakSet();
         this.removed=new Set();
         this.missing=new Uint8Array(count+1);
         this.exposed=new Set();
@@ -109,7 +110,12 @@ class InitialTree extends Map {
     has(key) {
         return (key>=1 && key<=this.count && Number.isInteger(key)) || super.has(key);
     }
+    // Host messages may name only rendered nodes. Light DOM selectors
+    // and child lists still resolve hidden and unassigned descendants.
     get(key) {
+        if(!key || this.visible?.[key]!==0) return this.node(key);
+    }
+    node(key) {
         const existing=super.get(key);
         if(existing || !Number.isInteger(key) || key<1 || key>this.count) return existing;
         const part=this.part(key), i=(key-part[0])*4, rows=part[3];
@@ -125,7 +131,7 @@ class InitialTree extends Map {
             }
             Object.defineProperty(el,"parentNode",{
                 configurable:true,enumerable:true,
-                get(){return assign(tree.get(up));},
+                get(){return assign(tree.node(up));},
                 set:assign
             });
         }
@@ -141,7 +147,7 @@ class InitialTree extends Map {
                     Object.defineProperty(el,"childNodes",{
                         value:children,writable:true,configurable:true,enumerable:true
                     });
-                    for(let k=key+1;k<=end;k=tree.end(k)+1) children.push(tree.get(k));
+                    for(let k=key+1;k<=end;k=tree.end(k)+1) children.push(tree.node(k));
                     return children;
                 }
             });
@@ -154,7 +160,8 @@ class InitialTree extends Map {
         const start=stack.length;
         for(let key=parent+1,end=this.end(parent);key<=end;key=this.end(key)+1) {
             const child=super.get(key);
-            stack.push([child || (this.missing[key]?this.get(key):key),parent]);
+            const unknown=this.missing[key] || this.visible && this.visible[key]!==1;
+            stack.push([child || (unknown?this.node(key):key),parent]);
         }
         for(let a=start,b=stack.length-1;a<b;++a,--b) {
             const swap=stack[a]; stack[a]=stack[b]; stack[b]=swap;
@@ -196,7 +203,26 @@ class InitialTree extends Map {
         }
         if(nodeDocument(target)===doc && target.isConnected) this.touch(target);
     }
-    publish() {
+    // A copied range can be marked visible in one step only when its
+    // original descendants are intact and it has never contained a host.
+    expand(node) {
+        for(let n=node;n && n!==doc && !this.expanded.has(n);n=n.parentNode)
+            this.expanded.add(n);
+    }
+    reusable(node) {
+        const key=node._key;
+        if(!this.initial(node) || this.paths.has(node) || this.missing[key]) return false;
+        return !hasPageShadow || !this.expanded.has(node) && (!this.visible || this.visible[key]===1);
+    }
+    beginProjection() {
+        // Only untouched original intervals can be referenced. Dynamic
+        // keys are always explicit and must disappear with their last slot.
+        for(const key of this.dynamic || this.keys()) if(key>this.count) this.delete(key);
+        this.dynamic=[];
+        return new Uint8Array(this.count+1);
+    }
+    publish(visible) {
+        this.visible=visible;
         // A subtree which was absent from the last native document cannot
         // be referenced by its old key alone. Reattachment must transmit
         // it in full, even if no attributes were changed in the meantime.
@@ -263,7 +289,7 @@ class InitialTree extends Map {
             for(const k of this.changed) {
                 const at=afterKey(keys,k);
                 const present=keys[at-1]===k;
-                if(present===test(this.get(k))) continue;
+                if(present===test(this.node(k))) continue;
                 if(!copied) { keys=keys.slice(); copied=true; }
                 if(present) keys.splice(at-1,1); else keys.splice(at,0,k);
             }
@@ -275,7 +301,7 @@ class InitialTree extends Map {
             const min=root===doc?0:root._key;
             const lo=afterKey(keys,min), hi=afterKey(keys,this.end(min));
             if(hi-lo>=32) return indexedNodes(this,keys,lo,hi-lo);
-            for(let i=lo;i<hi;i++) out.push(this.get(keys[i]));
+            for(let i=lo;i<hi;i++) out.push(this.node(keys[i]));
             return null;
         }
         const defer=exact && out && keys.length>=32;
@@ -293,7 +319,7 @@ class InitialTree extends Map {
                 const lo=afterKey(keys,min);
                 for(let i=lo;i<keys.length && keys[i]<=max;i++) {
                     if(defer) {out.push(keys[i]);continue;}
-                    const element=this.get(keys[i]);
+                    const element=this.node(keys[i]);
                     if(!test(element)) continue;
                     if(!out) return element;
                     out.push(element);
@@ -312,7 +338,7 @@ class InitialTree extends Map {
 function finishPacked(count,head,body,index) {
     const tree=handles=new InitialTree(loading.parts,count,index);
     nextKey=count+1;
-    doc.childNodes.push(tree.get(1));
+    doc.childNodes.push(tree.node(1));
     for(const name of Object.keys(index)) if(name[0]==="#") exposeId(name.slice(1));
     const args=loading.args;
     loading=null;

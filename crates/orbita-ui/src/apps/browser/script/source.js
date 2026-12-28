@@ -221,7 +221,7 @@ function sourcePacket(packet,media) {
     }
     if(!s && objectURLs.size) {
         for(const [key,el] of handles) {
-            if(!(el instanceof HTMLVideoElement) || nodeDocument(el)!==doc) continue;
+            if(!(el instanceof HTMLVideoElement) || nodeDocument(el)!==doc || handles.get(key)!==el) continue;
             const url=el.getAttribute("src"), match=objectURLs.get(url);
             if(!match) continue;
             s=activeSource=match;

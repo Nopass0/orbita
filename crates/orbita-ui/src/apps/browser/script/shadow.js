@@ -205,6 +205,7 @@ Object.defineProperties(Element.prototype,{
         shadows.set(this,root);
         if(nodeDocument(this)===doc) {
             hasPageShadow=true;
+            if(handles instanceof InitialTree) handles.expand(this);
             if(this.isConnected) dirty=true;
         }
         return root;

@@ -18,7 +18,10 @@ function owned(node,owner) {
     for(const n of withShadow(node)) {
         if(owner===doc) {
             owners.delete(n);
-            if(roots.has(n)) hasPageShadow=true;
+            if(roots.has(n)) {
+                hasPageShadow=true;
+                if(handles instanceof InitialTree) handles.expand(n.host);
+            }
             // The original native subtree may have changed while away, even
             // if both moves happened between two publications.
             if(handles instanceof InitialTree && handles.initial(n)) handles.missing[n._key]=1;
@@ -524,6 +527,7 @@ function detached(target,node,before=null,replaced=null) {
 }
 function changedChildren(target,added,removed,prev,next) {
     const active=nodeDocument(target)===doc;
+    if(handles instanceof InitialTree && handles.initial(target)) handles.expand(target);
     if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) {
         baseVersion++;
         if(handles instanceof InitialTree && (active || handles.initial(target)))

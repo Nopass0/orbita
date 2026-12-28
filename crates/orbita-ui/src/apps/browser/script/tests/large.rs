@@ -103,6 +103,44 @@ fn lazy_documents_cross_mailbox_boundaries_and_reuse_intact_subtrees() {
 }
 
 #[test]
+fn packed_document_sheets_publish_current_rules_without_copying_the_body() {
+    let entry =
+        "<i class='repeated' data-info='same payload repeated on this very large page'></i>\n";
+    let doc = Tree::parse(&format!(
+        "<head><style>i {{color:green}}</style></head><body><main>{}</main></body>",
+        entry.repeat(5400)
+    ))
+    .unwrap();
+    assert!(doc.snapshot().is_err());
+    let raw = run(
+        &doc,
+        r#"
+        const inline=document.head.firstChild;
+        inline.sheet.insertRule("p {color:blue}");
+        const theme=new CSSStyleSheet({media:"screen"});
+        theme.replaceSync("a {color:red}");
+        document.adoptedStyleSheets=[theme];
+        if(inline.textContent!=="i {color:green}" || document.head.childNodes.length!==1)
+            throw Error("CSSOM must not change light DOM");
+        "#,
+    );
+    assert!(raw.len() < 1024);
+    let change = Change::decode(&raw).unwrap();
+    assert_eq!(change.errors, 0);
+    let tree = doc.splice(change.splice.as_deref().unwrap()).unwrap();
+    assert_eq!(tree.nodes.len(), doc.nodes.len() + 1);
+    let mut styles = tree.nodes.iter().filter(|n| n.tag == "style");
+    let inline = styles.next().unwrap();
+    let adopted = styles.next().unwrap();
+    assert_eq!(inline.text, "p {color:blue}\ni {color:green}");
+    assert_eq!(adopted.text, "a {color:red}");
+    assert_eq!(adopted.get("media"), "screen");
+    assert_eq!(tree.nodes[adopted.parent].tag, "head");
+    assert_ne!(inline.key, adopted.key);
+    assert!(styles.next().is_none());
+}
+
+#[test]
 fn packed_ids_reparenting_and_svg_are_consistent_with_the_eager_path() {
     let html = format!(
         "<body><main>{}</main><div id='a'><svg><circle id='dot'></circle></svg></div><span id='dup'>a</span><span id='dup'>b</span></body>",
@@ -165,16 +203,13 @@ fn packed_adoption_rebuilds_returning_subtrees_and_drops_hidden_video() {
     assert!(!tree.nodes.iter().any(|n| n.tag == "video"));
 }
 
-#[test]
-fn detached_content_can_be_changed_and_reattached_in_a_later_task() {
-    let old = Tree::parse(&format!(
-        "<body><main>{}</main><article id='item'><b id='title'>old</b><i>keep me</i></article></body>",
-        "<br>".repeat(99)
-    )).unwrap();
+fn packed_page(tree: &Tree) -> impl FnMut(&str, Mode) -> String {
     let mut setup = Batch::default();
-    initial::queue(&mut setup, &old, ENV).unwrap();
-    let mut realm = Realm::new([2; 64]).unwrap();
-    let mut run = |text: &str, mode| {
+    initial::queue(&mut setup, tree, ENV).unwrap();
+    let mut realm = Realm::new([2; 64])
+        .unwrap()
+        .with_initial_document(tree.nodes.len());
+    let mut run = move |text: &str, mode| {
         let mut next = realm.start(text, mode, 0);
         loop {
             match next {
@@ -187,6 +222,84 @@ fn detached_content_can_be_changed_and_reattached_in_a_later_task() {
     for text in setup.initial_messages() {
         run(text, Mode::Message);
     }
+    run
+}
+
+#[test]
+fn packed_shadow_hosts_keep_unrelated_branches_and_restore_unassigned_nodes() {
+    let entry =
+        "<i class='repeated' data-info='same payload repeated on this very large page'></i>\n";
+    let old = Tree::parse(&format!(
+        "<body><main>{}</main><section><div id='target'><span id='label'>old</span>\
+         <video id='clip' slot='missing'></video></div></section></body>",
+        entry.repeat(5400)
+    ))
+    .unwrap();
+    assert!(old.snapshot().is_err());
+    let mut eval = packed_page(&old);
+    eval("[2]", Mode::Message);
+    let mut publish = |tree: &Tree, script: &str| {
+        eval(script, Mode::Script);
+        let raw = eval("__orbita.flush()", Mode::Value);
+        assert!(raw.len() < 1024);
+        let change = Change::decode(&raw).unwrap();
+        assert_eq!(change.errors, 0);
+        assert!(change.source.is_none() && change.video_watch.is_empty());
+        tree.splice(change.splice.as_deref().unwrap()).unwrap()
+    };
+    let shown = publish(
+        &old,
+        r#"
+        const host=document.getElementById("target"), label=document.getElementById("label");
+        const root=host.attachShadow({mode:"open"});
+        root.innerHTML="<slot>empty</slot>";
+        const clip=document.getElementById("clip");
+        clip.src=URL.createObjectURL(new MediaSource());
+        clip.requestVideoFrameCallback(()=>{});
+        "#,
+    );
+    assert!(
+        shown
+            .nodes
+            .iter()
+            .any(|n| n.host && n.get("id") == "target")
+    );
+    assert!(
+        shown
+            .nodes
+            .iter()
+            .any(|n| n.assigned && n.get("id") == "label")
+    );
+    assert!(!shown.nodes.iter().any(|n| n.tag == "video"));
+    let hidden = publish(&shown, "label.slot='other'");
+    assert!(!hidden.nodes.iter().any(|n| n.get("id") == "label"));
+    assert!(hidden.nodes.iter().any(|n| n.text == "empty"));
+    let restored = publish(
+        &hidden,
+        r#"
+        if(label!==document.getElementById("label") || label.assignedSlot)
+            throw Error("lost light node");
+        label.firstChild.data="changed";
+        document.body.append(label);
+        "#,
+    );
+    let label = restored
+        .nodes
+        .iter()
+        .find(|n| n.get("id") == "label")
+        .unwrap();
+    assert_eq!(label.parent, restored.body);
+    assert!(!label.assigned);
+    assert_eq!(restored.nodes.last().unwrap().text, "changed");
+}
+
+#[test]
+fn detached_content_can_be_changed_and_reattached_in_a_later_task() {
+    let old = Tree::parse(&format!(
+        "<body><main>{}</main><article id='item'><b id='title'>old</b><i>keep me</i></article></body>",
+        "<br>".repeat(99)
+    )).unwrap();
+    let mut run = packed_page(&old);
     run(
         "const card=document.getElementById('item'); card.remove()",
         Mode::Script,

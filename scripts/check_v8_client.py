@@ -112,7 +112,9 @@ if __name__ == "__main__":
         from check_v8_modules import check as check_modules
         from check_v8_timing import check as check_timing
         from check_v8_globals import check as check_globals
+        from check_v8_packed import check as check_packed
         check_exception_kinds(args.worker.resolve())
         check_modules(args.worker.resolve())
         check_timing(args.worker.resolve())
         check_globals(args.worker.resolve())
+        check_packed(args.worker.resolve())
