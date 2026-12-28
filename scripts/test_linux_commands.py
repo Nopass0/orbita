@@ -127,6 +127,22 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad, [("proc-status", data)], sizes)
 
+    def test_mremap_requires_all_steps_and_successful_native_exit(self):
+        data = b"mremap ENOMEM intact, moved, neighbours intact, shrunk, grown, sparse PROT_NONE\n"
+        log = self.log.partition("native: ORBIMG command pid=9")[0]
+        trace = log.replace("stdout=14", f"stdout={len(data)}")
+        sizes = {"orb-move": 12345}
+        self.assertEqual(check(trace, [("mremap", data)], sizes)[0]["status"], 0)
+        self.assertNotIn("mremap", probe["DEFAULT_CASES"])
+        for wrong in (data.replace(b"moved", b"stuck"), data.replace(b"ENOMEM", b"ENOSYS"),
+                      data.replace(b"sparse PROT_NONE", b"")):
+            with self.assertRaises(ValueError):
+                check(log.replace("stdout=14", f"stdout={len(wrong)}"), [("mremap", wrong)], sizes)
+        for wrong in (trace.replace("enosys=0", "enosys=1"), trace.replace("exit=0", "exit=14"),
+                      trace.replace("stderr=0", "stderr=1")):
+            with self.assertRaises(ValueError):
+                check(wrong, [("mremap", data)], sizes)
+
     def test_advice_requires_both_fork_outcomes_and_guest_key_exhaustion(self):
         data = (b"DONTFORK hole reused, DOFORK private, parent intact\n"
                 b"WIPEONFORK zeroed, KEEPONFORK copied\n"

@@ -45,6 +45,8 @@ mod ip;
 mod locks;
 #[cfg(test)]
 mod memory_advice;
+#[cfg(test)]
+mod resize;
 #[cfg(all(test, feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
 mod primary_tests;
 #[cfg(feature = "tools")]
@@ -645,6 +647,7 @@ impl<'a> Machine<'a> {
                 self.yield_thread();
                 Ok(0)
             }
+            25 => self.vm.mremap(a, b, c, d),
             26 => self.msync(a, b, c),
             27 => self.vm.mincore(a, b, c),
             35 => self.nanosleep(a, false, false),

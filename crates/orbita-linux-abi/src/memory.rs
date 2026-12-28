@@ -32,6 +32,7 @@ mod primary;
 mod program;
 #[cfg(not(feature = "tools"))]
 mod remap;
+mod resize;
 mod shared;
 
 #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
