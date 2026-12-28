@@ -2,6 +2,8 @@
 //! installing the image. No loader, runtime process or SDK dispatcher shares
 //! the launched program's user address space.
 pub(crate) mod android;
+#[cfg(feature = "test-source-plan")]
+pub(crate) mod source;
 pub(super) mod desktop;
 #[cfg(all(feature = "test-private-fork", not(feature = "parallel-quantum")))]
 pub(crate) use desktop::private_fault_owner;
@@ -406,14 +408,14 @@ pub(super) fn dispatch(number: u64) -> bool {
                 // Reviewed commands have only their three private pipes and
                 // anonymous data. No descriptors, cwd, threads or SDK calls.
                 let [a, _, prot, flags, fd, offset] = args;
-                if frame.rax == 11
+                let mapping = frame.rax == 11
                     || (frame.rax == 9
                         && a == 0
                         && prot == 3
                         && flags == 0x22
                         && matches!(fd, 0 | 0xffff_ffff | u64::MAX)
-                        && offset == 0)
-                {
+                        && offset == 0);
+                if mapping && process.console.allows_anonymous_memory() {
                     process.memory.pages(frame.rax, args)
                 } else {
                     process.console.linux(&mut process.memory, frame.rax, args)
@@ -614,12 +616,13 @@ fn install(
             .ok_or("run: cannot isolate application memory")?;
     }
     for r in program.regions() {
+        let (offset, data) = r.initial();
         map(
             root,
             r.address(),
             r.length(),
-            0,
-            r.data(),
+            offset,
+            data,
             r.rights().into(),
         )?;
     }
@@ -663,6 +666,8 @@ enum Origin<'a> {
         files: Option<orbita_fs::DesktopFiles<'a>>,
     },
     Reviewed(&'a orbita_compat::Task),
+    #[cfg(feature = "test-source-plan")]
+    Reader(Arc<Vec<u8>>),
     #[cfg(feature = "v8-runtime")]
     Script,
 }
@@ -700,6 +705,8 @@ fn foreground(
 ) -> Result<orbita_shell::ConsoleOutput, String> {
     let kind = if cfg!(feature = "test-kit") && image.version().starts_with(b"MZ") {
         "PE32+"
+    } else if cfg!(feature = "test-source-plan") && !image.version().starts_with(b"ORBIMG") {
+        "source"
     } else {
         "ORBIMG"
     };
@@ -927,6 +934,8 @@ fn execute(
     let _execution = NATIVE_EXECUTIONS.begin().map_err(|_| "run: process busy")?;
     let root = foreground_root()?;
     let time = super::monotonic_ms();
+    #[cfg(feature = "test-source-plan")]
+    let load_start = source::micros();
     let mut seed = [0; 16];
     let random = random(&mut seed).then_some(seed);
     let stack = program
@@ -950,9 +959,20 @@ fn execute(
     #[cfg(feature = "v8-runtime")]
     let role = match origin {
         Origin::Script => Role::Script,
+        #[cfg(feature = "test-source-plan")]
+        Origin::Reader(_) => Role::Program,
         Origin::Command { .. } | Origin::Reviewed(_) => Role::Program,
     };
     let mut console = Console::new(program, pid, startup.uid, startup.gid);
+    #[cfg(feature = "test-source-plan")]
+    let reader = if let Origin::Reader(input) = &origin {
+        console.bind_source(input.clone()).map_err(|_| "run: invalid reader input")?;
+        true
+    } else {
+        false
+    };
+    #[cfg(not(feature = "test-source-plan"))]
+    let reader = false;
     if let Some(input) = stdin {
         console.bind_stdin(input).map_err(|_| "run: invalid standard input")?;
     }
@@ -968,7 +988,7 @@ fn execute(
             .bind_linux(task)
             .map_err(|_| "run: invalid reviewed input")?;
     }
-    let linux = if program.platform() == Platform::Linux && reviewed.is_none() {
+    let linux = if !reader && program.platform() == Platform::Linux && reviewed.is_none() {
         let name = startup
             .arguments
             .split(|b| *b == 0)
@@ -1039,6 +1059,8 @@ fn execute(
         unsafe { msr::write(GS_BASE, teb) };
     }
     FILE_REQUEST.store(false, Ordering::Relaxed);
+    #[cfg(feature = "test-source-plan")]
+    let first_enter = source::micros();
     let result = loop {
         // SAFETY: all image pages have final protections. Initial and resumed
         // entries restore only the checked pending frame on this private BSP root.
@@ -1084,6 +1106,11 @@ fn execute(
         end.saturating_sub(start),
         process.peak_threads,
         process.unknown,
+    ));
+    #[cfg(feature = "test-source-plan")]
+    orbita_platform::log_line_fmt(format_args!(
+        "native: console entry pid={pid} reader={reader} prepare_us={} entering_us={first_enter}",
+        first_enter.saturating_sub(load_start),
     ));
     Ok(Some((status, process.console)))
 }

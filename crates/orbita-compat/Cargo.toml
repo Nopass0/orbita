@@ -7,6 +7,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+source-plan = []
 storage = ["dep:orbita-fs"]
 
 [dependencies]

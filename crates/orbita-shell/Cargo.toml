@@ -6,6 +6,7 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+source-plan = ["runtime"]
 default = ["runtime"]
 runtime = ["dep:orbita-abi", "dep:orbita-modules", "dep:orbita-core", "dep:orbita-fs", "dep:orbita-apk", "dep:orbita-jvm", "dep:orbita-compat", "dep:sha2"]
 

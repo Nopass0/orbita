@@ -6,6 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
+# Fixed x64 source commands via a one-shot user-mode decoder.
+test-source-plan = ["test-kit", "orbita-shell/source-plan", "orbita-compat/source-plan"]
 # A missing or invalid worker must not enable an in-kernel JavaScript VM.
 default = ["v8-browser", "desktop-screenshots", "package-pipeline"]
 # Compare vector state on identical cold boots before selecting a release default.

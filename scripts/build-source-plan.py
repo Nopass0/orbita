@@ -1,0 +1,73 @@
+"""Build only the tiny, pinned ring-3 reader for the test-source-plan kernel."""
+import argparse
+from hashlib import sha256
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+SOURCE = Path(__file__).parent / "fixtures" / "source-command" / "reader.S"
+
+
+READER_SHA256 = "212e537cfa94f17ef29245edc7060c51cf15bcc02d3722fc0874cf6bab3a9cd8"
+
+
+def build(directory, source=SOURCE):
+    directory = Path(directory)
+    obj = directory / "reader.o"
+    code = directory / "reader.text"
+    subprocess.run(["as", "--64", "-o", obj, source], check=True)
+    # Resolve the exact freestanding text and discard all build metadata.
+    subprocess.run(["ld", "-m", "elf_x86_64", "-nostdlib", "--oformat", "binary",
+                    "-Ttext", "0x400000", "-o", code, obj], check=True)
+    data = code.read_bytes()
+    if not 0 < len(data) <= 4096:
+        raise ValueError("reader must fit in one page")
+    return (struct.pack("<8s6I", b"ORBIMG\x02\x01", 1, 0x400000, 1, 0, 0, 0)
+            + struct.pack("<4I", 0x400000, len(data), 4096, 5) + data)
+
+
+def reader(directory):
+    data = build(directory)
+    if sha256(data).hexdigest() != READER_SHA256:
+        raise ValueError("reader build disagrees with the kernel pin")
+    return data
+
+
+def fixture(out):
+    """Disposable package disk. The unmodified input lives on a separate home volume."""
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        files = {
+            "source-reader.orbimg": reader(root),
+            "fixture-mode.orbimg": build(root, SOURCE.with_name("mode.S")),
+        }
+        for name, data in files.items():
+            (root / name).write_bytes(data)
+        if out.exists() or out.is_symlink():
+            raise FileExistsError(out)
+        subprocess.run(["mkfs.fat", "-C", "-F16", "-s", "2", "-n", "ORBITA",
+                        "--invariant", out, "8192"], check=True)
+        subprocess.run(["mmd", "-i", out, "::/pkg"], check=True)
+        subprocess.run(["mcopy", "-i", out, *(root / name for name in files), "::/pkg"], check=True)
+        subprocess.run(["fsck.fat", "-n", out], check=True)
+        for name, data in files.items():
+            stored = subprocess.check_output(["mcopy", "-i", out, "::/pkg/" + name, "-"])
+            if data != stored:
+                raise ValueError("reader fixture transfer mismatch")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--fixture", action="store_true",
+                        help="build an 8 MiB FAT test disk with the reader and a mode-setting test command")
+    args = parser.parse_args()
+    if args.fixture:
+        fixture(args.output)
+    else:
+        with tempfile.TemporaryDirectory() as temp:
+            image = reader(temp)
+        with args.output.open("xb") as file:
+            file.write(image)
+    print(f"{sha256(args.output.read_bytes()).hexdigest()}  {args.output}")

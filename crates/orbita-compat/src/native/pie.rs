@@ -135,6 +135,8 @@ pub(super) fn read(bytes: &[u8]) -> Result<Program<'_>> {
         }
         segments.push((
             Region {
+                #[cfg(feature = "source-plan")]
+                prefix: 0,
                 address: LOAD + page,
                 length: end.next_multiple_of(PAGE) - page,
                 data: Cow::Borrowed(data),

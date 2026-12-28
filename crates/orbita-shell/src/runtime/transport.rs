@@ -146,8 +146,13 @@ pub(super) fn path(
         return Some(bundle(env, fs, host, path, data, args, background, stdin));
     }
     // A legacy source must not fall through to a generic package handler
-    // under any basename. Only the build host parses its file headers.
+    // under any basename. Only an explicitly enabled user-mode reader
+    // can inspect an executable in the current desktop user's own home.
     if data.starts_with(b"\x7fELF") {
+        #[cfg(feature = "source-plan")]
+        if !background && path.starts_with("/home/user/") && !path.ends_with(".orbimg") {
+            return Some(streams(path, host.exec_source(env, fs, path, data, args, stdin)));
+        }
         return Some(CommandResult::err(
             "run: prepare a Linux ORBIMG on the build host",
             None,

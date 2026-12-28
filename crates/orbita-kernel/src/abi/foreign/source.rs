@@ -1,0 +1,62 @@
+//! A one-shot, pinned user-mode reader. Its process is retired before
+//! any client page is installed and never receives the caller's authority.
+use super::{Arc, Origin, Startup, String, Vec, execute};
+use orbita_compat::native::image::{self, ConsoleImage, source};
+use orbita_fs::MemoryVolume;
+use orbita_shell::ConsoleOutput;
+use sha2::{Digest, Sha256};
+
+const READER: &str = "/pkg/source-reader.orbimg";
+const DENIED: &str = "run: executable or user-mode reader unavailable";
+
+pub(super) fn micros() -> u64 {
+    (crate::gui::now_s() * 1_000_000.) as u64
+}
+
+pub(crate) fn launch(
+    fs: &mut MemoryVolume,
+    uid: u32,
+    path: &str,
+    version: Arc<Vec<u8>>,
+    run: impl FnOnce(&mut MemoryVolume, ConsoleImage<'_>) -> Result<ConsoleOutput, String>,
+) -> Result<ConsoleOutput, String> {
+    let begin = micros();
+    source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
+    let checked = micros();
+    if fs.stat_path(READER).map_err(|_| DENIED)?.size_bytes > 4096 {
+        return Err(DENIED.into());
+    }
+    let bytes = fs.file_version(READER).map_err(|_| DENIED)?;
+    let actual: [u8; 32] = Sha256::digest(&**bytes).into();
+    if actual != source::READER_DIGEST {
+        return Err(DENIED.into());
+    }
+    let reader = image::read(&bytes).map_err(|_| DENIED)?;
+    let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
+    startup.bounding_capabilities = 0;
+    let pid = startup.pid;
+    let opened = micros();
+    let (status, console) = execute(&reader, startup, Origin::Reader(version.clone()), None, None)?
+        .ok_or(DENIED)?;
+    let finished = micros();
+    console.source_image(status, |image, used| {
+        if !Arc::ptr_eq(&image.version(), &version) {
+            return Err(DENIED.into());
+        }
+        source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
+        let spans = image.program().regions().len();
+        let ready = micros();
+        let result = run(fs, image);
+        // The first-enter marker is taken immediately before enter_ring3.
+        // Print the component timings only after the original command stops.
+        orbita_platform::log_line_fmt(format_args!(
+            "native: source reader_pid={pid} bytes={} header_bytes={used} regions={spans} begin_us={begin} access_us={} reader_open_us={} reader_run_us={} check_us={} ready_us={ready}",
+            version.len(),
+            checked.saturating_sub(begin),
+            opened.saturating_sub(checked),
+            finished.saturating_sub(opened),
+            ready.saturating_sub(finished),
+        ));
+        result
+    }).map_err(|_| "run: unsupported static x64 source or invalid mapping")?
+}

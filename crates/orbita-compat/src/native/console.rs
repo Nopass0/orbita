@@ -139,6 +139,8 @@ pub struct Console {
     pid: u32,
     uid: u32,
     gid: u32,
+    #[cfg(feature = "source-plan")]
+    reader: Option<super::image::source::Gate>,
     input: Option<(Arc<Vec<u8>>, usize)>,
     output: Vec<u8>,
     errors: Vec<u8>,
@@ -157,6 +159,8 @@ impl Console {
             pid,
             uid,
             gid,
+            #[cfg(feature = "source-plan")]
+            reader: None,
             input: None,
             output: Vec::new(),
             errors: Vec::new(),
@@ -271,6 +275,44 @@ impl Console {
         self.services.as_mut()?.question()
     }
 
+    /// The foreground handler services anonymous memory separately.
+    /// The restricted reader must pass every request through the pipe gate.
+    pub fn allows_anonymous_memory(&self) -> bool {
+        #[cfg(feature = "source-plan")]
+        if self.reader.is_some() {
+            return false;
+        }
+        true
+    }
+
+    /// A one-shot reader receives only a bounded prefix of this exact
+    /// immutable object through stdin. It never receives client streams.
+    #[cfg(feature = "source-plan")]
+    pub fn bind_source(&mut self, source: Arc<Vec<u8>>) -> crate::Result<()> {
+        if self.platform != Platform::Linux || source.len() > crate::MAX_FILE {
+            return Err(crate::Error::Limit);
+        }
+        self.bind_stdin(source)?;
+        self.reader = Some(super::image::source::Gate::default());
+        Ok(())
+    }
+
+    /// Consume the successful reader and its pinned input together. There
+    /// is no API for attaching a reply to another version or pathname.
+    #[cfg(feature = "source-plan")]
+    pub fn source_image<T>(
+        self,
+        status: i32,
+        run: impl FnOnce(super::image::ConsoleImage<'_>, usize) -> T,
+    ) -> crate::Result<T> {
+        if status != 0 || !self.errors.is_empty() || self.services.is_some() {
+            return Err(crate::Error::Format);
+        }
+        let gate = self.reader.ok_or(crate::Error::Format)?;
+        let (version, used) = self.input.ok_or(crate::Error::Format)?;
+        gate.finish(&version, used, &self.output, run)
+    }
+
     /// Apply the reviewed-output UTF-8 and control-character policy. Zero
     /// instructions means the hardware executed the program without a counter.
     pub fn finish_reviewed(self, status: i32) -> crate::Result<crate::Output> {
@@ -375,6 +417,12 @@ impl Console {
     /// ENOSYS and can never fall through to an Orbita SDK operation.
     pub fn linux(&mut self, host: &mut impl Host, nr: u64, args: [u64; 6]) -> Action {
         if self.platform != Platform::Linux {
+            return Action::Exit(126);
+        }
+        #[cfg(feature = "source-plan")]
+        if let Some(reader) = &mut self.reader
+            && !reader.accept(nr, args)
+        {
             return Action::Exit(126);
         }
         if let Some(services) = &mut self.services {
@@ -869,6 +917,8 @@ mod tests {
         // builder. The last range by address belongs to the PIE here.
         let data = crate::native::PIE_LOAD + 0x318b000;
         p.regions.push(crate::native::Region {
+            #[cfg(feature = "source-plan")]
+            prefix: 0,
             address: data, length: 0x8c000, rights: 3, data: alloc::borrow::Cow::Borrowed(&[]),
         });
         let mut map = p.address_space();

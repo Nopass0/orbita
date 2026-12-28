@@ -53,6 +53,8 @@ pub use win64::WinCall;
 /// A range of initialized data followed by zeroes. The memory size is
 /// rounded up to whole pages only after checking adjacent sections.
 pub struct Region<'a> {
+    #[cfg(feature = "source-plan")]
+    prefix: u64,
     address: u64,
     length: u64,
     data: Cow<'a, [u8]>,
@@ -71,6 +73,14 @@ impl Region<'_> {
     /// Bytes to copy before revoking write access to immutable pages.
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+    /// The initialized bytes can start after a private zero prefix.
+    pub fn initial(&self) -> (u64, &[u8]) {
+        #[cfg(feature = "source-plan")]
+        let offset = self.prefix;
+        #[cfg(not(feature = "source-plan"))]
+        let offset = 0;
+        (offset, self.data())
     }
     /// Final protection using the Orbita page-operation bit layout.
     pub fn rights(&self) -> u32 {
@@ -232,6 +242,8 @@ impl<'a> Program<'a> {
                 Cow::Owned(padded)
             };
             result.regions.push(Region {
+                #[cfg(feature = "source-plan")]
+                prefix: 0,
                 address,
                 length,
                 data,

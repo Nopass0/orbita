@@ -265,6 +265,16 @@ pub trait ShellHost {
         None
     }
 
+    /// Only an explicit foreground path can request a source reader.
+    /// The host independently checks file authority and reader provenance.
+    #[cfg(feature = "source-plan")]
+    fn exec_source(
+        &mut self, _env: &ShellEnvironment, _fs: &mut MemoryVolume, _path: &str,
+        _source: Arc<Vec<u8>>, _args: &[String], _stdin: Option<Arc<Vec<u8>>>,
+    ) -> Result<ConsoleOutput, String> {
+        Err("run: source reader unavailable".into())
+    }
+
     /// Execute a checked foreground ORBIMG or Win64 executable. The
     /// version and mapping refer to the same immutable source file.
     /// The live volume is borrowed only for foreground execution.
@@ -2365,7 +2375,40 @@ mod file_command_tests {
         bundle_write: Option<&'static str>,
     }
 
+    #[cfg(feature = "source-plan")]
+    #[test]
+    fn only_explicit_home_source_path_routes_to_the_reader_without_retokenizing() {
+        let mut fs = volume();
+        let raw = include_bytes!("../../orbita-compat/tests/examples/hello.elf");
+        fs.create_dir_all("/home/user").unwrap();
+        fs.create_dir_all("/pkg").unwrap();
+        for name in ["/home/user/program", "/home/user/renamed.orbimg", "/pkg/renamed.orbimg", "/work/program"] {
+            fs.create_file_path(name, raw).unwrap();
+        }
+        let mut host = ManualTestHost::default();
+        for line in ["/home/user/renamed.orbimg", "bg /home/user/program", "/pkg/renamed.orbimg",
+                     "run renamed", "/work/program"] {
+            assert_ne!(run_with_host(&mut fs, &mut host, line).0, 0, "{line}");
+            assert!(host.launched.is_none());
+        }
+        let source = fs.file_version("/home/user/program").unwrap();
+        let (status, _) = run_with_host(&mut fs, &mut host, "/home/user/program 'two words' > out");
+        assert_eq!(status, 23);
+        assert!(Arc::ptr_eq(host.launched.as_ref().unwrap(), &source));
+        assert_eq!(fs.read_file_path("/work/out").unwrap(), b"two words");
+    }
+
     impl ShellHost for ManualTestHost {
+        #[cfg(feature = "source-plan")]
+        fn exec_source(
+            &mut self, _: &ShellEnvironment, _: &mut MemoryVolume, path: &str,
+            source: Arc<Vec<u8>>, args: &[String], _: Option<Arc<Vec<u8>>>,
+        ) -> Result<ConsoleOutput, String> {
+            assert_eq!(path, "/home/user/program");
+            assert_eq!(args, ["two words"]);
+            assert!(self.launched.replace(source).is_none());
+            Ok(ConsoleOutput { status: 23, stdout: args[0].as_bytes().to_vec(), stderr: Vec::new() })
+        }
         fn preference(&mut self, key: &str, value: Option<&str>) -> Result<String, &'static str> {
             if key != "previews" { return Err("unknown preference"); }
             if let Some(v) = value {

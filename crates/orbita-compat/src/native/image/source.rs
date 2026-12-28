@@ -1,0 +1,200 @@
+//! Bounded, single-use reply from the pinned user-mode reader. Source files
+//! never go through the ORBIMG encoder. The reader can neither name a file
+//! nor supply bytes, pointers, imports, credentials or relocation callbacks.
+use super::{
+    Arc, ConsoleImage, Cow, END, Error, LOW, PAGE, Platform, Program, Region, Result, Vec,
+    check_payload, word,
+};
+
+const REQUEST: usize = 64;
+const AUX: usize = 56;
+const MAX_AUX: usize = 64;
+const RECORD: usize = 20;
+const HEADER: usize = 24;
+const MAX_REGIONS: usize = 48;
+const MAX_REPLY: usize = HEADER + MAX_REGIONS * RECORD;
+
+/// SHA-256 of the complete ORBIMG v2 emitted by scripts/build-source-plan.py.
+pub const READER_DIGEST: [u8; 32] = [
+    0x21, 0x2e, 0x53, 0x7c, 0xfa, 0x94, 0xf1, 0x7e,
+    0xf2, 0x92, 0x45, 0xed, 0xc7, 0x06, 0x0c, 0x51,
+    0xcf, 0x15, 0xbc, 0xc0, 0x2d, 0x37, 0x22, 0xfc,
+    0x08, 0x74, 0xcf, 0x6b, 0xab, 0x3a, 0x9c, 0xd8,
+];
+
+#[derive(Default, PartialEq, Eq)]
+enum Step {
+    #[default]
+    Header,
+    Auxiliary,
+    Reply,
+    Exit,
+    Done,
+    Failed,
+}
+
+#[derive(Default)]
+pub(in crate::native) struct Gate {
+    step: Step,
+    input: usize,
+    output: usize,
+}
+
+impl Gate {
+    /// Nothing can switch the reader to ordinary file or SDK dispatch.
+    pub(in crate::native) fn accept(&mut self, nr: u64, [fd, _, n, ..]: [u64; 6]) -> bool {
+        self.step = match (&self.step, nr, fd) {
+            (Step::Header, 0, 0) if n == REQUEST as u64 => Step::Auxiliary,
+            (Step::Auxiliary, 0, 0)
+                if n > 0 && n <= (AUX * MAX_AUX) as u64 && n.is_multiple_of(AUX as u64) =>
+            {
+                self.input = REQUEST + n as usize;
+                Step::Reply
+            }
+            (Step::Reply, 1, 1) if ((HEADER + RECORD) as u64..=MAX_REPLY as u64).contains(&n) => {
+                self.output = n as usize;
+                Step::Exit
+            }
+            (Step::Exit, 60, 0) => Step::Done,
+            _ => Step::Failed,
+        };
+        self.step != Step::Failed
+    }
+
+    pub(in crate::native) fn finish<T>(
+        self,
+        version: &Arc<Vec<u8>>,
+        used: usize,
+        reply: &[u8],
+        run: impl FnOnce(ConsoleImage<'_>, usize) -> T,
+    ) -> Result<T> {
+        if self.step != Step::Done || self.input != used || self.output != reply.len() {
+            return Err(Error::Format);
+        }
+        let program = validate(version, used, reply)?;
+        Ok(run(ConsoleImage { version, program }, used))
+    }
+}
+
+// The caller holds the immutable input until the installed image and all
+// its borrows disappear. The only address window available is FIXED.
+fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'a>> {
+    let (head, body) = reply.split_at_checked(HEADER).ok_or(Error::Format)?;
+    let count = word(head, 12) as usize;
+    let nr = word(head, 16) as usize;
+    if head[..8] != *b"ORBRNG\x01\x01"
+        || word(head, 20) != 0
+        || !(1..=MAX_AUX).contains(&count)
+        || REQUEST + count * AUX != used
+        || used > source.len()
+        || source.len() > crate::MAX_FILE
+        || !(1..=MAX_REGIONS).contains(&nr)
+        || nr > count
+        || nr * RECORD != body.len()
+    {
+        return Err(Error::Format);
+    }
+    let entry = u64::from(word(head, 8));
+    let mut regions = Vec::with_capacity(nr);
+    let mut lower = LOW;
+    let mut file_end = 0;
+    let mut total = 0;
+    let mut has_entry = false;
+    let mut phdr = None;
+    for row in body.chunks_exact(RECORD) {
+        let address = u64::from(word(row, 0));
+        let offset = word(row, 4) as usize;
+        let data = word(row, 8) as usize;
+        let memory = u64::from(word(row, 12));
+        let rights = match word(row, 16) {
+            4 => 1,
+            5 if data > 0 && data as u64 == memory => 5,
+            6 => 3,
+            _ => return Err(Error::Layout),
+        };
+        // Input fields are u32. Page rounding and all sums fit in u64.
+        let length = memory.next_multiple_of(PAGE);
+        total += length;
+        if memory == 0
+            || data as u64 > memory
+            || address < lower
+            || address + length > END
+            || (address | offset as u64) % PAGE != 0
+            || total > crate::MAX_IMAGE as u64
+            || (data != 0 && offset < file_end)
+        {
+            return Err(Error::Layout);
+        }
+        let bytes = source
+            .get(offset..offset.checked_add(data).ok_or(Error::Layout)?)
+            .ok_or(Error::Layout)?;
+        let prefix = if offset == 0 && data != 0 {
+            // Keep auxiliary startup data at its original address and zero
+            // the leading wrapper in private memory, just like v2 import.
+            if data < used || rights == 3 || entry < address + used as u64 && entry >= address {
+                return Err(Error::Layout);
+            }
+            phdr = Some((address + REQUEST as u64, count as u64));
+            REQUEST
+        } else {
+            0
+        };
+        let initialized = &bytes[prefix..];
+        check_payload(initialized)?;
+        has_entry |= rights == 5 && (address..address + data as u64).contains(&entry);
+        lower = address + length;
+        if data != 0 {
+            file_end = offset + data;
+        }
+        regions.push(Region {
+            address,
+            length,
+            prefix: prefix as u64,
+            rights,
+            data: Cow::Borrowed(initialized),
+        });
+    }
+    if !has_entry {
+        return Err(Error::Layout);
+    }
+    Ok(Program {
+        entry,
+        platform: Platform::Linux,
+        regions,
+        imports: Vec::new(),
+        phdr,
+        tls_directory: None,
+    })
+}
+
+/// Reopen through the current desktop authority, never through an alias,
+/// deferred package name, inherited root authority or a process UID map.
+#[cfg(feature = "storage")]
+pub fn authorize(
+    fs: &mut orbita_fs::MemoryVolume,
+    uid: u32,
+    path: &str,
+    source: &Arc<Vec<u8>>,
+) -> core::result::Result<(), orbita_fs::FsError> {
+    use orbita_fs::{AccessRequest, DesktopFiles, FsError};
+    if !(REQUEST + AUX..=crate::MAX_FILE).contains(&source.len())
+        || !path.starts_with("/home/user/")
+        || path.ends_with(".orbimg")
+    {
+        return Err(FsError::PermissionDenied);
+    }
+    let mut home = DesktopFiles::bind(fs, uid)?;
+    let access = AccessRequest { execute: true, ..AccessRequest::READ };
+    let file = home.lookup(path, access)?;
+    if file.is_directory() || file.uid != uid {
+        return Err(FsError::PermissionDenied);
+    }
+    let handle = home.open(path, AccessRequest::READ, None, false, false, false)?;
+    if !Arc::ptr_eq(source, &home.version(handle)?) {
+        return Err(FsError::PermissionDenied);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;

@@ -104,6 +104,21 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         Some(crate::abi::foreign::reviewed(task))
     }
 
+    #[cfg(feature = "test-source-plan")]
+    fn exec_source(
+        &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
+        source: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
+    ) -> Result<orbita_shell::ConsoleOutput, String> {
+        if self.background == Some(true) {
+            return Err("run: foreground execution required".into());
+        }
+        let uid = env.login_uid().unwrap_or(1000);
+        crate::abi::foreign::source::launch(fs, uid, path, source, |fs, image| {
+            self.exec_console(env, fs, path, image, args, stdin)
+                .ok_or("run: direct foreground service unavailable")?
+        })
+    }
+
     fn exec_console(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
         image: orbita_compat::native::image::ConsoleImage<'_>, args: &[String],

@@ -12,6 +12,9 @@ pub const MAGIC: [u8; 8] = *b"ORBIMG\x02\x01";
 const HEADER: usize = 32;
 const REGION: usize = 16;
 const LIMIT: usize = 128;
+#[cfg(feature = "source-plan")]
+pub mod source;
+
 const FIXED: u32 = 1;
 const PIE: u32 = 2;
 const WIN: u32 = 3;
@@ -64,7 +67,7 @@ impl<'a> ConsoleImage<'a> {
         &self.program
     }
 
-    /// Retain the exact source version (ORBIMG or original Win64 PE).
+    /// Retain the exact source version, including directly borrowed programs.
     pub fn version(&self) -> Arc<Vec<u8>> {
         self.version.clone()
     }
@@ -219,6 +222,13 @@ fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+fn check_payload(data: &[u8]) -> Result<()> {
+    if data.starts_with(b"\x7fELF") {
+        return Err(Error::Format);
+    }
+    Ok(())
+}
+
 /// Read only the ORBIMG console format. Reject overlap, unbounded offsets,
 /// executable stacks, ambiguous profile fields and all unused trailing data.
 pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
@@ -269,10 +279,14 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
         let (part, rest) = data
             .split_at_checked(initialized as usize)
             .ok_or(Error::Layout)?;
-        let region = Region { address, length, rights, data: Cow::Borrowed(part) };
+        let region = Region {
+            #[cfg(feature = "source-plan")]
+            prefix: 0,
+            address, length, rights, data: Cow::Borrowed(part),
+        };
         has_entry |= check_region(&region, &mut lower, upper, entry)?;
-        if !windows && part.starts_with(b"\x7fELF") {
-            return Err(Error::Format);
+        if !windows {
+            check_payload(part)?;
         }
         has_table |= address <= phdr && phdr + 56 * count <= address + initialized;
         regions.push(region);

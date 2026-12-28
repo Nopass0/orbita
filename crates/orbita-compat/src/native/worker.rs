@@ -120,6 +120,8 @@ mod tests {
 
     fn segment(bytes: &[u8], rights: u32) -> Region<'_> {
         Region {
+            #[cfg(feature = "source-plan")]
+            prefix: 0,
             address: 0x400000,
             length: 4096,
             data: Cow::Borrowed(bytes),

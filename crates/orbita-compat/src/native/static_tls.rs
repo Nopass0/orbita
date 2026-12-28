@@ -242,6 +242,8 @@ impl Program<'_> {
         }
         self.regions.try_reserve(1).map_err(|_| Error::Limit)?;
         self.regions.push(Region {
+            #[cfg(feature = "source-plan")]
+            prefix: 0,
             address: TEB,
             length: size,
             data: Cow::Owned(data),

@@ -1,0 +1,191 @@
+use super::*;
+use crate::native::{Action, Console, Host, image};
+use alloc::vec;
+
+const HELLO: &[u8] = include_bytes!("../../../../tests/examples/hello.elf");
+const USED: usize = 64 + 4 * 56;
+
+// Output for the three loaded regions of tests/examples/hello.elf.
+fn reply() -> Vec<u8> {
+    let mut reply = Vec::from(*b"ORBRNG\x01\x01");
+    for value in [
+        0x401000u32, 4, 3, 0,
+        0x400000, 0, 0x120, 0x120, 4,
+        0x401000, 4096, 0x58, 0x58, 5,
+        0x402000, 8192, 0x11, 0x11, 4,
+    ] {
+        reply.extend_from_slice(&value.to_le_bytes());
+    }
+    reply
+}
+
+struct Buffer([u8; 5120]);
+impl Host for Buffer {
+    fn read(&self, at: u64, len: usize) -> Option<&[u8]> {
+        self.0.get(at as usize..)?.get(..len)
+    }
+    fn write(&mut self, at: u64, bytes: &[u8]) -> bool {
+        self.0[at as usize..][..bytes.len()].copy_from_slice(bytes);
+        true
+    }
+    fn random(&mut self, _: &mut [u8]) -> bool { panic!() }
+    fn nanos(&self) -> u64 { panic!() }
+    fn unix(&self) -> Option<u64> { panic!() }
+}
+
+fn console(version: &Arc<Vec<u8>>) -> Console {
+    let mut c = Console::new(&Program::parse(HELLO).unwrap(), 101, 1000, 1000);
+    assert!(c.allows_anonymous_memory());
+    c.bind_source(version.clone()).unwrap();
+    assert!(!c.allows_anonymous_memory());
+    c
+}
+
+fn exchange(version: &Arc<Vec<u8>>, response: &[u8], used: usize) -> Console {
+    let mut c = console(version);
+    let mut data = Buffer([0xa5; 5120]);
+    let next = (used - REQUEST) as u64;
+    assert_eq!(c.linux(&mut data, 0, [0, 0, 64, 0, 0, 0]), Action::Resume(64));
+    assert_eq!(c.linux(&mut data, 0, [0, 64, next, 0, 0, 0]), Action::Resume(next));
+    assert_eq!(&data.0[..used], &version[..used]);
+    assert!(data.0[used..].iter().all(|&x| x == 0xa5));
+    let n = response.len() as u64;
+    data.0[4096..][..response.len()].copy_from_slice(response);
+    assert_eq!(c.linux(&mut data, 1, [1, 4096, n, 0, 0, 0]), Action::Resume(n));
+    assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
+    c
+}
+
+fn compare(version: Arc<Vec<u8>>, response: &[u8], used: usize) {
+    let reference = image::import(&version).unwrap();
+    let reference = image::read(&reference).unwrap();
+    let c = exchange(&version, response, used);
+    c.source_image(0, |image, consumed| {
+        assert_eq!(consumed, used);
+        assert!(Arc::ptr_eq(&version, &image.version()));
+        let actual = image.program();
+        assert_eq!(actual.entry(), reference.entry());
+        assert_eq!(actual.phdr, reference.phdr);
+        assert_eq!(actual.regions().len(), reference.regions().len());
+        assert_eq!(actual.platform(), Platform::Linux);
+        assert!(actual.imports().is_empty());
+        for (a, b) in actual.regions().iter().zip(reference.regions()) {
+            assert_eq!((a.address(), a.length(), a.rights()), (b.address(), b.length(), b.rights()));
+            let (leading, bytes) = a.initial();
+            assert!(matches!(a.data, Cow::Borrowed(_)));
+            assert!(bytes.is_empty() || version.as_ptr_range().contains(&bytes.as_ptr()));
+            assert!(b.data()[..leading as usize].iter().all(|&x| x == 0));
+            assert_eq!(bytes, &b.data()[leading as usize..]);
+        }
+        let stack = |p: &Program<'_>| p.stack(b"cmd\0arg\0", b"LANG=C\0", 1000, 1000, Some([7; 16])).unwrap();
+        assert_eq!(stack(actual).data(), stack(&reference).data());
+    }).unwrap();
+    assert_eq!(Arc::strong_count(&version), 1);
+}
+
+#[test]
+fn only_requested_input_reaches_user_mode_and_regions_are_borrowed() {
+    compare(Arc::new(HELLO.to_vec()), &reply(), USED);
+}
+
+#[test]
+fn malformed_or_oversized_reply_cannot_publish_a_single_mapping() {
+    let response = reply();
+    for n in 0..response.len() {
+        assert!(validate(HELLO, USED, &response[..n]).is_err());
+    }
+    for (offset, value) in [
+        (0, 0), (8, 0x400001), (8, 0x401058), (12, 3), (12, 65), (16, 49), (20, 1),
+        (24, 0), (24, 0x400001), (28, 4096), (32, 0x11f), (36, 0), (40, 6),
+        (44, 0x400000), (44, END as u32), (48, 0), (48, 4097), (48, u32::MAX),
+        (52, 0x59), (56, 0x59), (60, 7), (60, 6), (60, 1),
+        (64, 0x401000), (68, 4096), (68, 0xffff_f000), (76, crate::MAX_IMAGE as u32),
+    ] {
+        let mut bad = response.clone();
+        bad[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(validate(HELLO, USED, &bad).is_err(), "field {offset} value {value}");
+    }
+    assert!(validate(HELLO, USED + 1, &response).is_err());
+    assert!(validate(&HELLO[..8192], USED, &response).is_err());
+    assert!(validate(&vec![0; crate::MAX_FILE + 1], USED, &response).is_err());
+    let mut nested = HELLO.to_vec();
+    nested[4096..4100].copy_from_slice(&HELLO[..4]);
+    assert!(validate(&nested, USED, &response).is_err());
+}
+
+#[test]
+fn wrong_pipe_order_or_size_wrong_status_and_short_io_revoke_the_plan() {
+    let version = Arc::new(HELLO.to_vec());
+    for (nr, args) in [
+        (0, [1, 0, 64, 0, 0, 0]), (0, [0, 0, 65, 0, 0, 0]), (1, [0; 6]),
+        (2, [0; 6]), (9, [0, 4096, 3, 0x22, u64::MAX, 0]), (11, [0; 6]), (39, [0; 6]), (60, [0; 6]),
+    ] {
+        let mut c = console(&version);
+        assert_eq!(c.linux(&mut Buffer([0; 5120]), nr, args), Action::Exit(126));
+        assert!(c.source_image(0, |_, _| panic!()).is_err());
+    }
+    let mut g = Gate::default();
+    assert!(g.accept(0, [0, 0, 64, 0, 0, 0]));
+    assert!(!g.accept(0, [0, 0, 56 * 65, 0, 0, 0]));
+    assert!(!g.accept(0, [0, 0, 64, 0, 0, 0]));
+    for n in [0, 43, MAX_REPLY as u64 + 1] {
+        let mut g = Gate::default();
+        assert!(g.accept(0, [0, 0, 64, 0, 0, 0]));
+        assert!(g.accept(0, [0, 0, 224, 0, 0, 0]));
+        assert!(!g.accept(1, [1, 4096, n, 0, 0, 0]));
+    }
+    let c = exchange(&version, &reply(), USED);
+    assert!(c.source_image(139, |_, _| panic!()).is_err());
+    let mut c = exchange(&version, &reply(), USED);
+    assert_eq!(c.linux(&mut Buffer([0; 5120]), 60, [0; 6]), Action::Exit(126));
+    assert!(c.source_image(0, |_, _| panic!()).is_err());
+    let short = Arc::new(HELLO[..90].to_vec());
+    let mut c = console(&short);
+    let mut data = Buffer([0; 5120]);
+    assert_eq!(c.linux(&mut data, 0, [0, 0, 64, 0, 0, 0]), Action::Resume(64));
+    assert_eq!(c.linux(&mut data, 0, [0, 64, 224, 0, 0, 0]), Action::Resume(26));
+    let response = reply();
+    data.0[..response.len()].copy_from_slice(&response);
+    let n = response.len() as u64;
+    assert_eq!(c.linux(&mut data, 1, [1, 0, n, 0, 0, 0]), Action::Resume(n));
+    assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
+    assert!(c.source_image(0, |_, _| panic!()).is_err());
+}
+
+#[cfg(feature = "storage")]
+#[test]
+fn only_active_home_owner_and_explicit_executable_inode_and_version() {
+    use orbita_fs::{AccessRequest, BlockSize, DesktopFiles, FsCapabilities, MemoryVolume, VolumeId};
+    let path = "/home/user/program";
+    let mut fs = MemoryVolume::new(VolumeId(9), BlockSize(512), 512, FsCapabilities {
+        block_size: BlockSize(512), features: &[],
+    });
+    fs.create_dir_all("/home/user").unwrap();
+    fs.create_file_path(path, HELLO).unwrap();
+    let version = fs.file_version(path).unwrap();
+    let mode = |fs: &mut MemoryVolume, bits| {
+        let mut home = DesktopFiles::bind(fs, 1000).unwrap();
+        let h = home.open(path, AccessRequest::NONE, None, false, false, false).unwrap();
+        home.chmod(h, bits).unwrap();
+    };
+    mode(&mut fs, 0o700);
+    authorize(&mut fs, 1000, path, &version).unwrap();
+    fs.create_symlink_path("/home/user/link", path).unwrap();
+    for p in ["/home/user/link", "/home/user/../user/program", "/pkg/program", "/home/user/program.orbimg"] {
+        assert!(authorize(&mut fs, 1000, p, &version).is_err());
+    }
+    for uid in [0, 1001] {
+        assert!(authorize(&mut fs, uid, path, &version).is_err());
+    }
+    for bits in [0o400, 0o100, 0] {
+        mode(&mut fs, bits);
+        assert!(authorize(&mut fs, 1000, path, &version).is_err());
+    }
+    mode(&mut fs, 0o700);
+    let same_bytes = Arc::new(HELLO.to_vec());
+    assert!(authorize(&mut fs, 1000, path, &same_bytes).is_err());
+    fs.install_version(path, same_bytes.clone()).unwrap();
+    assert!(authorize(&mut fs, 1000, path, &version).is_err());
+    mode(&mut fs, 0o700);
+    authorize(&mut fs, 1000, path, &same_bytes).unwrap();
+}
