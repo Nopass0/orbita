@@ -34,7 +34,7 @@ pub use drops::MAX_DROP_BYTES;
 pub(crate) mod files;
 mod input;
 mod intents;
-pub use intents::{BrowserReply, BrowserRoute};
+pub use intents::{BrowserReply, BrowserRoute, ShareText};
 mod keys;
 pub use keys::{KeyCode, KeyEvent, MAX_KEY_EVENTS};
 mod layout;
@@ -254,13 +254,13 @@ impl Activity {
         self.tap(index, Some(&mut request), false)?;
         match request {
             Some(ExternalIntent::Browser(uri)) => Ok(Some(uri)),
-            Some(ExternalIntent::ReviewArchive | ExternalIntent::Download(_)) => Err(Bad),
+            Some(_) => Err(Bad),
             None => Ok(None),
         }
     }
 
-    /// Return a request only from this tap. The caller must still confirm
-    /// any review against the exact snapshot and ask before installation.
+    /// Return a request only from this tap. The caller must still check the
+    /// exact package and obtain consent for the requested external action.
     pub fn click_for_handoff(&mut self, index: usize) -> Result<Option<ExternalIntent>> {
         let mut request = None;
         self.tap(index, Some(&mut request), true)?;
@@ -315,6 +315,11 @@ impl Activity {
                 Some(intents::Action::View(uri)) => Some(ExternalIntent::Browser(Arc::clone(uri))),
                 Some(intents::Action::Download(request)) if allow_handoff => {
                     Some(ExternalIntent::Download(request.clone()))
+                }
+                Some(intents::Action::ShareText(text))
+                    if allow_handoff && self.history.iter().all(|s| s.intent.can_share()) =>
+                {
+                    Some(ExternalIntent::ShareText(text.clone()))
                 }
                 Some(intents::Action::ReviewArchive) if allow_handoff => {
                     Some(ExternalIntent::ReviewArchive)

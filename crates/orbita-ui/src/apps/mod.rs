@@ -291,17 +291,39 @@ pub enum ShellDesign {
     Reset,
 }
 
-/// A short, explicitly selected line. Request logs omit its contents.
+/// A single line offered to the system picker. Request logs omit its contents.
 #[derive(Clone, PartialEq)]
-pub struct SharedText(String);
+pub struct SharedText {
+    text: String,
+    sender: Option<alloc::boxed::Box<TextSender>>,
+}
+
+#[derive(Clone, PartialEq)]
+struct TextSender {
+    package: String,
+    stamp: crate::system::FileSnapshot,
+}
+
+impl TextSender {
+    fn current(&self, sys: &dyn SystemPort) -> bool {
+        orbita_apk::installed_path(&self.package).and_then(|path| sys.share_snapshot(&path))
+            == Some(self.stamp)
+    }
+}
 
 impl SharedText {
     pub(crate) fn new(text: String) -> Option<Self> {
         (!text.trim().is_empty() && orbita_apk::Package::accepts_share_edit(&text))
-            .then_some(Self(text))
+            .then_some(Self { text, sender: None })
     }
 
-    pub(crate) fn as_str(&self) -> &str { &self.0 }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    fn current(&self, sys: &dyn SystemPort) -> bool {
+        self.sender.as_ref().is_none_or(|sender| sender.current(sys))
+    }
 }
 
 impl core::fmt::Debug for SharedText {
@@ -361,7 +383,7 @@ pub enum Request {
     /// Ask for an already running recipient. Selection is followed by
     /// a separate, revocable consent prompt for this exact source.
     ShareWithApp(String),
-    /// Offer a selected line to installed receivers via the native picker.
+    /// Offer a line to installed receivers via the native picker and review.
     ShareText(SharedText),
     /// Explicitly forget recent calls on this device.
     ClearRecents,

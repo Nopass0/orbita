@@ -609,6 +609,7 @@ impl Target {
             let is_static = matches!(
                 op,
                 Navigation::ParseUri
+                    | Navigation::CreateChooser
                     | Navigation::EncodeUri
                     | Navigation::DecodeUri
                     | Navigation::BuildRoot

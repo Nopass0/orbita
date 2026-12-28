@@ -56,6 +56,7 @@ EXAMPLES = {
     "envelope": ("Envelope", "EnvelopeActivity"),
     "tint": ("Tint", "TintActivity"),
     "relay": ("Relay", "NoteActivity"),
+    "shareout": ("ShareOut", "ShareOutActivity"),
     "archive": ("Archive", "ArchiveActivity"),
     "folders": ("Folders", "FoldersActivity"),
     "attach": ("Attachment", "AttachmentActivity"),
@@ -202,6 +203,8 @@ if __name__ == "__main__":
                          help="compile Integer with Android XML resources")
     samples.add_argument("--words", action="store_const", dest="example", const="words",
                          help="compile Words with Android EditText")
+    samples.add_argument("--shareout", action="store_const", dest="example", const="shareout",
+                         help="build a plain-text ACTION_SEND and chooser example")
     samples.add_argument("--basket", action="store_const", dest="example", const="basket",
                          help="compile Basket with helper classes, a scrolling list and long press")
     samples.add_argument("--transit", action="store_const", dest="example", const="transit",

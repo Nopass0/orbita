@@ -13,6 +13,9 @@ pub enum ExternalIntent {
     Browser(Arc<str>),
     /// Untrusted HTTPS address for a confirmed file transfer only.
     Download(Download),
+    /// Offer one line in the system picker. The user must choose a recipient
+    /// and review the text before it can reach any other application.
+    ShareText(ShareText),
     /// Show the native review of the same user-selected archive, once.
     ReviewArchive,
 }

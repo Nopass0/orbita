@@ -347,7 +347,7 @@ impl Compiler<'_> {
                     let argc = if range { high as u8 } else { (high >> 4) as u8 };
                     let method = take()?;
                     let packed = take()?;
-                    let info = if array {
+                    let mut info = if array {
                         let call = match self.types.get(usize::from(method)).copied() {
                             Some("[Ljava/lang/Object;") => Call::FilledArray,
                             Some(STRING_ARRAY) if argc == 1 => Call::Camera(CameraOp::Names),
@@ -389,6 +389,12 @@ impl Compiler<'_> {
                         }
                         target
                     };
+                    // WebChromeClient file callbacks and onActivityResult may
+                    // still type-check a chooser but cannot initiate a share.
+                    if self.file_callback && info.call == Call::Navigate(Navigation::CreateChooser)
+                    {
+                        info.call = Call::Web(WebCall::Denied);
+                    }
                     if (info.call == Call::Web(WebCall::Denied) && !self.file_callback)
                         || (info.call == Call::Web(WebCall::ClientInit)
                             && self.client != Some(self.owner))

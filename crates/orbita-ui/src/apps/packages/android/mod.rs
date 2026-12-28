@@ -428,6 +428,7 @@ impl Android {
                     if !installed
                         || !package.accepts_text()
                         || package.uses_preferences()
+                        || !text.current(cx.sys)
                         || cx.sys.share_snapshot(&job.path) != Some(stamp)
                         || cx.sys.android_apply(Operation::Check, &package).is_err()
                     {
@@ -637,6 +638,7 @@ impl Android {
                     Ok(())
                 }
                 orbita_apk::ExternalIntent::ReviewArchive => self.handoff_archive(cx),
+                orbita_apk::ExternalIntent::ShareText(line) => self.request_text_share(cx, line),
             };
         }
         if !activity.retains_archive() {
@@ -949,7 +951,13 @@ impl Android {
                 None
             }
             Page::Failed(e) => view::failure(cx, main, *e),
-            Page::TextShare(panel) => panel.draw(cx, main, &mut self.scroll, self.sequence),
+            Page::TextShare(panel) => panel.draw(
+                cx,
+                main,
+                &mut self.scroll,
+                self.sequence,
+                now >= self.armed_at,
+            ),
             Page::Catalog(entries) | Page::PcList(entries) => view::list(
                 cx,
                 main,

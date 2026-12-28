@@ -35,6 +35,13 @@ impl Recipient {
         self.current(sys).then_some(self.package_id.as_str())
     }
 
+    pub(super) fn text_sender(&self, sys: &dyn SystemPort) -> Option<crate::apps::TextSender> {
+        Some(crate::apps::TextSender {
+            package: self.current_id(sys)?.into(),
+            stamp: self.stamp,
+        })
+    }
+
     fn current(&self, sys: &dyn SystemPort) -> bool {
         sys.share_snapshot(&self.path) == Some(self.stamp)
     }

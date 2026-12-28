@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="8dp">
+    <EditText android:id="@+id/entry" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:inputType="text"
+        android:singleLine="true" android:maxLength="96" android:hint="Text to share" />
+    <Button android:id="@+id/choose" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Choose" />
+    <Button android:id="@+id/share" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:text="Share" />
+</LinearLayout>

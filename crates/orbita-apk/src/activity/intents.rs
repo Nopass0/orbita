@@ -9,6 +9,8 @@ use preferences::Scalar;
 mod browser;
 pub use browser::{BrowserReply, BrowserRoute};
 mod bundle;
+mod share;
+pub use share::ShareText;
 mod uri;
 
 const MAX_DEPTH: usize = 4;
@@ -43,6 +45,7 @@ impl Intent {
 pub(super) enum Action {
     Start(Intent),
     View(Arc<str>),
+    ShareText(ShareText),
     Download(Download),
     ReviewArchive,
     Files { finished: bool },
@@ -57,18 +60,19 @@ pub(super) enum Draft {
     Capture,
     Archive { bound: bool },
     Media(Option<&'static str>),
-    // Explicit intents must never fall through to an implicit browser launch.
-    Send { named: bool, data: bool },
+    Send(share::Outgoing),
+    // Android wraps the source Intent. Resolve it again at startActivity.
+    Chooser(u8),
     Web { view: bool, data: Option<Arc<str>> },
 }
 
 impl Draft {
-    fn freeze(&self) -> Result<Action> {
+    fn freeze(&self, budget: &Budget) -> Result<Action> {
         match self {
-            Self::Send {
-                named: true,
-                data: true,
-            } => Err(Error::TargetUnavailable),
+            Self::Send(request) => Ok(Action::ShareText(request.payload()?.clone())),
+            Self::Chooser(source) => Ok(Action::ShareText(
+                budget.outgoing(*source)?.payload()?.clone(),
+            )),
             Self::Archive { bound: true } => Ok(Action::ReviewArchive),
             Self::Files(request) if request.resolved() => Ok(Action::Files { finished: false }),
             Self::Local(target) => Ok(Action::Start(target.clone())),
@@ -89,7 +93,7 @@ impl Intent {
         let mut intent = Intent::new(p.entry);
         intent.incoming_text = true;
         intent.extras = Some(BTreeMap::from([(
-            String::from("android.intent.extra.TEXT"),
+            String::from(share::EXTRA_TEXT),
             Some(Scalar::Text(String::from(text))),
         )]));
         Ok(intent)
@@ -175,6 +179,7 @@ impl Activity {
             Some(
                 Action::ReviewArchive
                 | Action::View(_)
+                | Action::ShareText(_)
                 | Action::Download(_)
                 | Action::Files { .. },
             ) => {
@@ -317,6 +322,27 @@ impl State {
         let receiver = arg(0)?;
         let result = match (op, receiver) {
             (Bundle(action), _) => return self.bundle_call(p, action, args, b),
+            (CreateChooser, Value::Intent(i)) => self.create_chooser(p, b, i, arg(1)?)?,
+            (SetType | SetClassName | SetData | PutText | PutSequence, Value::Intent(i))
+                if matches!(b.intents.get(usize::from(i)), Some(Some(Draft::Send(_)))) =>
+            {
+                self.edit_send(p, b, i, op, args)?;
+                receiver
+            }
+            (SetAction, Value::Intent(i)) if arg(1)?.string_ref(p, self)? == share::SEND => {
+                let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
+                if !matches!(
+                    slot,
+                    Some(Draft::Web {
+                        view: false,
+                        data: None
+                    })
+                ) {
+                    return Err(Bad);
+                }
+                *slot = Some(Draft::Send(Default::default()));
+                receiver
+            }
             (AddFlags, Value::Intent(i))
                 if matches!(
                     b.intents.get(usize::from(i)),
@@ -401,16 +427,12 @@ impl State {
                 return Ok(None);
             }
             (InitView | InitAction | InitEmpty, Value::Intent(i)) => {
-                if op == InitAction && arg(1)?.string_ref(p, self)? == "android.intent.action.SEND"
-                {
+                if op == InitAction && arg(1)?.string_ref(p, self)? == share::SEND {
                     let slot = b.intents.get_mut(usize::from(i)).ok_or(Bad)?;
                     if slot.is_some() {
                         return Err(Bad);
                     }
-                    *slot = Some(Draft::Send {
-                        named: false,
-                        data: false,
-                    });
+                    *slot = Some(Draft::Send(Default::default()));
                     return Ok(None);
                 }
                 if op == InitAction && arg(1)?.string_ref(p, self)? == documents::BROWSE {
@@ -470,40 +492,6 @@ impl State {
                 *slot = Some(Draft::Web { view, data });
                 return Ok(None);
             }
-            (SetClassName, Value::Intent(i)) => {
-                let package = arg(1)?.string_ref(p, self)?;
-                let component = arg(2)?.string_ref(p, self)?;
-                b.charge(package.len() + component.len())?;
-                if !crate::valid_id(&package)
-                    || component.len() > 192
-                    || !component.contains('.')
-                    || !component.split('.').all(crate::segment)
-                {
-                    return Err(Bad);
-                }
-                let Some(Draft::Send { named, .. }) =
-                    b.intents.get_mut(usize::from(i)).ok_or(Bad)?
-                else {
-                    return Err(Bad);
-                };
-                *named = true;
-                receiver
-            }
-            (SetData, Value::Intent(i))
-                if matches!(
-                    b.intents.get(usize::from(i)),
-                    Some(Some(Draft::Send { .. }))
-                ) =>
-            {
-                b.uri(arg(1)?)?;
-                let Some(Draft::Send { data, .. }) =
-                    b.intents.get_mut(usize::from(i)).ok_or(Bad)?
-                else {
-                    return Err(Bad);
-                };
-                *data = true;
-                receiver
-            }
             (SetAction | SetData | SetDataType, Value::Intent(i)) => {
                 let uri = if op == SetAction {
                     if arg(1)?.string_ref(p, self)? != "android.intent.action.VIEW" {
@@ -545,9 +533,9 @@ impl State {
             }
             (ReadAction | ReadType, Value::CurrentIntent) if self.intent.incoming_text => {
                 let value = if op == ReadAction {
-                    "android.intent.action.SEND"
+                    share::SEND
                 } else {
-                    "text/plain"
+                    share::PLAIN
                 };
                 b.charge(value.len())?;
                 self.keep_text(value, &mut b.live)?
@@ -634,21 +622,25 @@ impl State {
                     if matches!(intent, Draft::Archive { .. }) {
                         self.check_review(p, b)?;
                     }
-                    intent.freeze()?
+                    let action = intent.freeze(b)?;
+                    if matches!(action, Action::ShareText(_)) {
+                        self.authorize_share(b)?;
+                    }
+                    action
                 } else {
                     Action::Finish
                 });
                 return Ok(None);
             }
-            (PutInt | PutFlag | PutText, Value::Intent(i)) => {
+            (PutInt | PutFlag | PutText | PutSequence, Value::Intent(i)) => {
                 let key = self.name(p, arg(1)?, b)?;
                 let value = match op {
                     PutInt => Some(Scalar::Integer(arg(2)?.int()?)),
                     PutFlag if matches!(arg(2)?, Value::Int(0 | 1)) => {
                         Some(Scalar::Flag(arg(2)?.int()? != 0))
                     }
-                    PutText if arg(2)? == Value::Int(0) => None,
-                    PutText if arg(2)?.matches(Field::String) => {
+                    PutText | PutSequence if arg(2)? == Value::Int(0) => None,
+                    PutText | PutSequence if arg(2)?.matches(Field::String) => {
                         let text = arg(2)?.text(p, self)?;
                         if !preferences::plain(&text) {
                             return Err(Error::Limit);

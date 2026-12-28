@@ -58,6 +58,52 @@ impl Guest {
 }
 
 #[test]
+fn android_outgoing_text_phone_requires_selection_then_send_then_copy() {
+    let mut d = Guest::open(
+        "/home/user/ShareOut.apk",
+        include_bytes!("../../../../../../orbita-apk/tests/shareout/ShareOut.apk"),
+    );
+    let echo = include_bytes!("../../../../../../orbita-apk/tests/echo/Echo.apk");
+    let receiver = Package::inspect(echo.to_vec()).unwrap();
+    d.0.sys
+        .android_apply(Operation::Install, &receiver)
+        .unwrap();
+    d.0.ui.clipboard.set_text("private").unwrap();
+    for _ in 0..2 {
+        d.tap(340., 944.);
+        d.settle();
+    }
+    let sender = d.0.focused;
+    let app =
+        d.0.windows
+            .iter_mut()
+            .find_map(|w| match &mut w.app {
+                App::Packages(app) => Some(app),
+                _ => None,
+            })
+            .unwrap();
+    let Page::Running { activity, .. } = &mut app.android.page else {
+        panic!("ShareOut did not start")
+    };
+    activity.replace_text(0, "hello").unwrap();
+    d.tap(240., 530.); // Choose via createChooser.
+    d.settle();
+    assert_eq!(d.0.focused, sender);
+    assert_eq!(d.0.ui.clipboard.text(), "private");
+    d.tap(240., 968.); // Select Echo. No delivery yet.
+    d.settle();
+    assert_ne!(d.0.focused, sender);
+    assert!(d.0.windows.iter().any(|w| Some(w.id) == d.0.focused
+        && matches!(&w.app, App::Packages(app) if matches!(app.android.page, Page::TextShare(_)))));
+    d.tap(340., 944.); // Only send to DEX.
+    d.settle();
+    assert_eq!(d.0.ui.clipboard.text(), "private");
+    d.tap(340., 944.); // Export the private reply explicitly.
+    d.settle();
+    assert_eq!(d.0.ui.clipboard.text(), "Echo: hello");
+}
+
+#[test]
 fn android_text_share_runs_only_after_send_and_exports_only_after_copy() {
     let mut d = Guest::open(
         "/home/user/echo.apk",

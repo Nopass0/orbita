@@ -1,5 +1,5 @@
-//! Explicit user-to-APK text delivery. An APK cannot open this editor with
-//! a payload, read the clipboard, or export its reply without another tap.
+//! Explicit user-to-APK text delivery. A sender can request the native
+//! picker, but only the user can select a target, send or export a reply.
 use super::*;
 use crate::{apps::SharedText, system::FileSnapshot, ui::TextEdit};
 use orbita_apk::TextReply;
@@ -11,8 +11,18 @@ pub(super) struct Panel {
     reply: Option<TextReply>,
     copied: bool,
     from_picker: Option<FileSnapshot>,
+    incoming: Option<Incoming>,
     wrap_width: f32,
     lines: Vec<(usize, usize)>,
+}
+
+// Keep the exact sender and both package names visible for app-supplied
+// text. A single-line editor could hide a suffix outside its viewport.
+struct Incoming {
+    sender: Box<crate::apps::TextSender>,
+    from_lines: Vec<(usize, usize)>,
+    to_lines: Vec<(usize, usize)>,
+    reviewed: bool,
 }
 
 impl Panel {
@@ -35,6 +45,7 @@ impl Panel {
             reply: None,
             copied: false,
             from_picker: None,
+            incoming: None,
             wrap_width: 0.,
             lines: Vec::new(),
         }
@@ -43,6 +54,12 @@ impl Panel {
     pub(super) fn selection(package: Package, text: SharedText, stamp: FileSnapshot) -> Self {
         let mut panel = Self::new(package);
         panel.field.set(text.as_str());
+        panel.incoming = text.sender.map(|sender| Incoming {
+            sender,
+            from_lines: Vec::new(),
+            to_lines: Vec::new(),
+            reviewed: false,
+        });
         panel.from_picker = Some(stamp);
         panel
     }
@@ -51,11 +68,13 @@ impl Panel {
         if let Some(reply) = &self.reply {
             reply.text.as_ref().is_some_and(|text| !text.is_empty())
         } else {
-            !self.rejected && !self.field.text.trim().is_empty()
+            !self.rejected
+                && !self.field.text.trim().is_empty()
+                && self.incoming.as_ref().is_none_or(|r| r.reviewed)
         }
     }
 
-    pub(super) fn submit(&mut self, cx: &mut AppCx) -> Result<bool, Error> {
+    fn submit(&mut self, cx: &mut AppCx) -> Result<bool, Error> {
         if !cx.focused || !self.ready() {
             return Ok(false);
         }
@@ -68,12 +87,13 @@ impl Panel {
                 .map_err(|_| Error::Storage)?;
             self.copied = true;
             self.reply = None;
-            self.lines.clear();
-            self.wrap_width = 0.;
         } else {
             self.reply = Some(self.package.send_text(&self.field.text)?);
+            self.incoming = None;
             self.copied = false;
         }
+        self.lines.clear();
+        self.wrap_width = 0.;
         self.field.set("");
         self.rejected = false;
         Ok(true)
@@ -85,6 +105,7 @@ impl Panel {
         area: Rect,
         scroll: &mut f32,
         sequence: u64,
+        armed: bool,
     ) -> Option<Event> {
         use view::text_line;
         let s = cx.ui.views.packages;
@@ -100,6 +121,9 @@ impl Panel {
         let inset = s.inset.min(16.);
         let w = (content.w - inset * 2. - 12.).max(1.);
         if !cx.focused {
+            if let Some(incoming) = &mut self.incoming {
+                incoming.reviewed = false;
+            }
             text_line(
                 cx.ui,
                 content,
@@ -116,15 +140,42 @@ impl Panel {
             self.lines = cx.ui.p.fonts.wrap(&text::MONO_MD, output, w);
             self.wrap_width = w;
         }
-        let detail = if reply.is_some() {
+        let detail = if let Some(incoming) = &mut self.incoming {
+            if self.wrap_width != w {
+                self.lines = cx.ui.p.fonts.wrap(&text::MONO_MD, &self.field.text, w);
+                incoming.from_lines =
+                    cx.ui
+                        .p
+                        .fonts
+                        .wrap(&text::MONO_SM, &incoming.sender.package, w);
+                incoming.to_lines = cx
+                    .ui
+                    .p
+                    .fonts
+                    .wrap(&text::MONO_SM, &self.package.info().id, w);
+                self.wrap_width = w;
+                *scroll = 0.;
+            }
+            text::MONO_MD.line * self.lines.len() as f32
+                + text::MONO_SM.line * (incoming.from_lines.len() + incoming.to_lines.len()) as f32
+        } else if reply.is_some() {
             text::MONO_MD.line * self.lines.len() as f32 + s.fact
         } else {
             s.edit_height + s.fact
         };
         let h = inset * 2. + 4. * s.fact + detail + s.gap;
-        let offset = cx
-            .ui
-            .scroll(cx.id("android-text-sheet"), content, h, scroll);
+        let sequence = if self.incoming.is_some() {
+            let size = u64::from(w.to_bits()) << 32 | u64::from(content.h.to_bits());
+            id2(sequence, size)
+        } else {
+            sequence
+        };
+        let offset = cx.ui.scroll(
+            id2(cx.id("android-text-sheet"), sequence),
+            content,
+            h,
+            scroll,
+        );
         cx.ui.push_clip(content, 0.);
         let frame = Rect::new(content.x, content.y - offset, content.w - 12., h);
         cx.ui.p.rect(frame, s.radius, Paint::Solid(s.sheet(t)));
@@ -132,8 +183,71 @@ impl Panel {
         let info = self.package.info();
         text_line(cx.ui, row, &text::TITLE_MD, &info.label, t.ink, 0.);
         row.y += s.fact;
-        text_line(cx.ui, row, &text::MONO_SM, &info.id, t.ink_muted, 0.);
-        row.y += s.fact + s.gap;
+        if let Some(incoming) = &mut self.incoming {
+            row.h = text::MONO_SM.line;
+            for &(start, end) in &incoming.to_lines {
+                cx.ui
+                    .p
+                    .text_in(row, &text::MONO_SM, &info.id[start..end], t.ink_muted, 0.);
+                row.y += row.h;
+            }
+            row.y += s.gap;
+            row.h = s.fact;
+            text_line(
+                cx.ui,
+                row,
+                &text::LABEL_MD,
+                l.text("Отправитель", "From"),
+                t.accent_text,
+                0.,
+            );
+            row.y += row.h;
+            row.h = text::MONO_SM.line;
+            for &(start, end) in &incoming.from_lines {
+                cx.ui.p.text_in(
+                    row,
+                    &text::MONO_SM,
+                    &incoming.sender.package[start..end],
+                    t.ink_muted,
+                    0.,
+                );
+                row.y += row.h;
+            }
+            row.h = s.fact;
+            text_line(
+                cx.ui,
+                row,
+                &text::LABEL_MD,
+                l.text("Текст для отправки", "Text to send"),
+                t.accent_text,
+                0.,
+            );
+            row.y += row.h;
+            row.h = text::MONO_MD.line;
+            for &(start, end) in &self.lines {
+                cx.ui
+                    .p
+                    .text_in(row, &text::MONO_MD, &self.field.text[start..end], t.ink, 0.);
+                row.y += row.h;
+            }
+            row.h = s.fact;
+            text_line(
+                cx.ui,
+                row,
+                &text::BODY_SM,
+                l.text(
+                    "Проверьте текст и получателя",
+                    "Check the text and recipient",
+                ),
+                t.ink_muted,
+                0.,
+            );
+            incoming.reviewed =
+                w >= 160. && content.h >= s.fact * 2. && offset.min(*scroll) + content.h + 0.5 >= h;
+        } else {
+            text_line(cx.ui, row, &text::MONO_SM, &info.id, t.ink_muted, 0.);
+            row.y += s.fact + s.gap;
+        }
         if let Some(result) = reply {
             text_line(
                 cx.ui,
@@ -164,7 +278,7 @@ impl Panel {
                 t.accent_text,
                 0.,
             );
-        } else {
+        } else if self.incoming.is_none() {
             text_line(
                 cx.ui,
                 row,
@@ -233,7 +347,12 @@ impl Panel {
         cx.ui.pop_clip();
         let mut x = controls.x;
         let mut event = None;
-        let ready = self.ready();
+        // A press begun during the transition cannot approve the new action,
+        // even if the user releases the pointer after its deadline.
+        let ready = armed && self.ready();
+        if !armed {
+            cx.ui.anims.mark_active();
+        }
         let back = (controls.w * 0.35).min(156.);
         for action in s.text_actions.iter() {
             let cancel = action == 0;
@@ -289,6 +408,38 @@ impl Panel {
 }
 
 impl Android {
+    pub(super) fn request_text_share(
+        &mut self,
+        cx: &mut AppCx,
+        line: orbita_apk::ShareText,
+    ) -> Result<(), Error> {
+        if !cx.focused
+            || self.offer.is_some()
+            || self.link.is_some()
+            || self.visibility.is_some()
+            || self.picker.is_some()
+            || self.web.is_some()
+            || self.web_prompt.is_some()
+        {
+            return Err(Error::State);
+        }
+        let sender = self
+            .receiver
+            .as_ref()
+            .and_then(|receiver| receiver.text_sender(cx.sys))
+            .ok_or(Error::Changed)?;
+        let mut text = SharedText::new(line.as_str().into()).ok_or(Error::State)?;
+        text.sender = Some(Box::new(sender));
+        self.archive = None;
+        self.armed_at = cx.ui.now + 0.55;
+        self.sequence = self.sequence.wrapping_add(1);
+        cx.ui.active = None;
+        cx.ui.focus = None;
+        cx.ui.hide_keyboard = true;
+        cx.requests.push(Request::ShareText(text));
+        Ok(())
+    }
+
     pub(super) fn send_selection(&mut self, cx: &mut AppCx) -> Result<(), Error> {
         let Page::TextShare(panel) = &mut self.page else {
             return Ok(());
@@ -299,6 +450,11 @@ impl Android {
         let path = installed_path(&panel.package.info().id).ok_or(Error::Storage)?;
         if let Some(stamp) = panel.from_picker
             && cx.sys.share_snapshot(&path) != Some(stamp)
+        {
+            return Err(Error::Changed);
+        }
+        if let Some(incoming) = &panel.incoming
+            && !incoming.sender.current(cx.sys)
         {
             return Err(Error::Changed);
         }
@@ -349,7 +505,7 @@ impl Packages {
         text: SharedText,
         sys: &mut dyn SystemPort,
     ) -> Option<Self> {
-        if sys.share_snapshot(path) != Some(stamp) {
+        if !text.current(sys) || sys.share_snapshot(path) != Some(stamp) {
             return None;
         }
         let mut app = Self::new(Some(path), sys);

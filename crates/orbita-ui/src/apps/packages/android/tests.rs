@@ -8,6 +8,7 @@ mod links;
 mod phone;
 mod portable;
 mod power;
+mod shareout;
 mod visibility_tests;
 use crate::{FrameInput, apps::App, shell::Desktop, system::DemoSystem};
 

@@ -42,19 +42,13 @@ pub(super) fn resolve(owner: &str, name: &str, p: &Proto) -> Option<Target> {
         (SETTINGS, "setAppCacheEnabled", "(Z)V") => AppCache,
         (SETTINGS, "setCacheMode", "(I)V") => CacheMode,
         ("Landroid/webkit/JsResult;", "confirm", "()V") => Confirm,
-        (
-            intents::INTENT,
-            "createChooser",
-            "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
-        )
-        | (CALLBACK, "onReceiveValue", "(Ljava/lang/Object;)V") => Denied,
+        (CALLBACK, "onReceiveValue", "(Ljava/lang/Object;)V") => Denied,
         _ => return None,
     };
-    let is_static = name == "createChooser";
     Some(Target {
         call: Call::Web(op),
-        argc: p.count + u8::from(!is_static),
-        is_static,
+        argc: p.count + 1,
+        is_static: false,
         returns: !p.descriptor.ends_with(")V"),
     })
 }

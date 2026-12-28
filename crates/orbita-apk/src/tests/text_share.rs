@@ -1,6 +1,37 @@
 use super::*;
 
 const ECHO: &[u8] = include_bytes!("../../tests/echo/Echo.apk");
+const SENDER: &[u8] = include_bytes!("../../tests/shareout/ShareOut.apk");
+
+#[test]
+fn shareout_requires_opt_in_and_hands_off_the_exact_string_on_both_d8_paths() {
+    let sender = Package::inspect(SENDER.to_vec()).unwrap();
+    assert!(!sender.accepts_text());
+    assert!(sender.info().permissions.is_empty());
+    let mut app = sender.launch().unwrap();
+    let echo = Package::inspect(ECHO.to_vec()).unwrap();
+    for (button, line) in [(1, "Записка 🌊"), (2, "https://example.org/note")] {
+        app.replace_text(0, "").unwrap();
+        assert_eq!(app.click_for_handoff(button), Ok(None));
+        app.replace_text(0, line).unwrap();
+        assert_eq!(app.click(button), Err(Error::State));
+        assert_eq!(app.click_for_link(button), Err(Error::State));
+        let Some(ExternalIntent::ShareText(request)) = app.click_for_handoff(button).unwrap()
+        else {
+            panic!("expected a text picker request");
+        };
+        // The chooser branch writes "changed" to the original Intent
+        // after startActivity. Editing the sender afterwards is independent too.
+        app.replace_text(0, "edited").unwrap();
+        assert_eq!(request.as_str(), line);
+        assert!(!format!("{request:?}").contains(line));
+        assert_eq!(app.views()[0].text, "edited");
+        assert_eq!(app.depth(), 1);
+        assert!(!app.needs_save());
+        let reply = echo.send_text(request.as_str()).unwrap();
+        assert_eq!(reply.text, Some(format!("Echo: {line}")));
+    }
+}
 
 #[test]
 fn exported_send_target_runs_only_on_one_confirmed_text_and_returns_app_local_data() {
