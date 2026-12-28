@@ -3,11 +3,14 @@
 // Only fetch supplies bytes to the source.
 (() => {
     const video = document.getElementById("screenvideo");
-    const splitWebm = video.getAttribute("data-tracks") === "webm-paired";
-    const paired = splitWebm || video.getAttribute("data-tracks") === "paired";
-    const ranged = video.getAttribute("data-tracks") === "ranged";
-    const large = video.getAttribute("data-tracks") === "large";
-    const webm = splitWebm || video.getAttribute("data-tracks") === "webm";
+    const mode = video.getAttribute("data-tracks");
+    const splitWebm = mode === "webm-paired";
+    const packetCodec = mode === "fmp4-vp9" ? "vp9" : mode === "fmp4-av1" ? "av1" : null;
+    const pictureDir = packetCodec ? "/fmp4/" + packetCodec : "/dash";
+    const paired = splitWebm || mode === "paired" || !!packetCodec;
+    const ranged = mode === "ranged";
+    const large = mode === "large";
+    const webm = splitWebm || mode === "webm";
     const source = window.segments = new MediaSource();
     const url = URL.createObjectURL(source);
     const status = document.getElementById("status");
@@ -64,7 +67,9 @@
     }
     async function load() {
         URL.revokeObjectURL(url);
-        const videoType = splitWebm ? 'video/webm; codecs="vp9"' :
+        const videoType = packetCodec === "vp9" ? 'video/mp4; codecs="vp09.00.10.08"' :
+                          packetCodec === "av1" ? 'video/mp4; codecs="av01.0.00M.08"' :
+                          splitWebm ? 'video/webm; codecs="vp9"' :
                           webm ? 'video/webm; codecs="vp9,opus"' : paired ? 'video/mp4; codecs="avc1.64000a"' :
                                    'video/mp4; codecs="avc1.64000a,mp4a.40.2"';
         const audioType = splitWebm ? 'audio/webm; codecs="opus"' : 'audio/mp4; codecs="mp4a.40.2"';
@@ -90,9 +95,9 @@
         } else if (ranged) {
             await interval(picture, false);
         } else if (paired) {
-            const init = await Promise.all([read("/dash/init-0.m4s"), read("/dash/init-1.m4s")]);
+            const init = await Promise.all([read(pictureDir + "/init-0.m4s"), read("/dash/init-1.m4s")]);
             await Promise.all([append(picture, init[0]), append(sound, init[1])]);
-            await append(picture, await read("/dash/part-0-1.m4s"));
+            await append(picture, await read(pictureDir + "/part-0-1.m4s"));
             await append(sound, await read("/dash/part-1-1.m4s"));
             await append(sound, await read("/dash/part-1-2.m4s"));
         } else {
@@ -120,7 +125,7 @@
         } else if (ranged) {
             await interval(picture, true);
         } else if (paired) {
-            await append(picture, await read("/dash/part-0-2.m4s"));
+            await append(picture, await read(pictureDir + "/part-0-2.m4s"));
             await append(sound, await read("/dash/part-1-3.m4s"));
         } else {
             await append(picture, await read("/hls/part1.m4s"));

@@ -1,9 +1,8 @@
-//! Unfragmented MP4 sample entries carrying low-overhead AV1 or VP9.
+//! MP4 and fMP4 sample entries carrying low-overhead AV1 or VP9.
 //! These share the fixed-size decoding path used by WebM. The MP4 sample
 //! table, auxiliary boxes and color description remain specific to ISOBMFF.
 use super::{Atom, Error, R, next, u16_at, u32_at};
-use crate::apps::video::webm::Config;
-use core::ops::Range;
+use crate::apps::video::webm::Mp4Track;
 
 type Colors = Option<(bool, bool)>;
 
@@ -47,12 +46,7 @@ fn vpcc(data: &[u8]) -> R<Colors> {
     )
 }
 
-pub(super) fn index(
-    entry: &Atom,
-    data: &[u8],
-    frames: &[Range<usize>],
-    size: (usize, usize),
-) -> R<Config> {
+pub(super) fn track<'a>(entry: &Atom<'a>, size: (usize, usize)) -> R<Mp4Track<'a>> {
     let kind = match &entry.kind {
         b"av01" => b"av1C",
         b"vp09" => b"vpcC",
@@ -93,7 +87,7 @@ pub(super) fn index(
         }
         Some(init)
     };
-    Config::mp4(data, frames, size, av1c, color)
+    Mp4Track::new(size, av1c, color)
 }
 
 #[cfg(test)]

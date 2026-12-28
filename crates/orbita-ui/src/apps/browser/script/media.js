@@ -20,8 +20,12 @@ function mediaPacket() {
     mediaWrites.clear();
     return rows;
 }
-// The same direct-file profiles as the native <source> selector. MSE,
-// DASH and HLS keep separate codec checks for their fragment parsers.
+// Direct files and MSE use the same 8-bit VP9/AV1 packet decoders.
+function packetVideoType(label) {
+    return /^av01\.0\.(?:[01]\d|2[0-3])m\.08(?:\.0\.11[012](?:\.0[1256]){3}\.[01])?$/.test(label) ||
+           /^vp09\.00\.(?:[1-4][01]|[56][012])\.08(?:\.0[01](?:\.0[1256]){3}\.0[01])?$/.test(label);
+}
+// The same direct-file profiles as the native <source> selector.
 function directVideoType(mime,codecs) {
     if (codecs===undefined) return true;
     const webm=mime==="video/webm";
@@ -29,8 +33,7 @@ function directVideoType(mime,codecs) {
     for(const item of codecs.split(",")) {
         const label=item.trim();
         let sound=false;
-        if(/^av01\.0\.(?:[01]\d|2[0-3])m\.08(?:\.0\.11[012](?:\.0[1256]){3}\.[01])?$/.test(label) ||
-           /^vp09\.00\.(?:[1-4][01]|[56][012])\.08(?:\.0[01](?:\.0[1256]){3}\.0[01])?$/.test(label)) {
+        if(packetVideoType(label)) {
             sound=false;
         } else if(webm) {
             if(label==="opus" && env[10]) sound=true;

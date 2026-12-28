@@ -21,6 +21,7 @@ from gui_fixture import actions, arguments, gui, run, touch
 web = runpy.run_path(str(Path(__file__).with_name("qemu-web.py")))
 video = runpy.run_path(str(Path(__file__).with_name("qemu-hls.py")))
 hub = runpy.run_path(str(Path(__file__).with_name("qemu-sensors.py")))
+FMP4_CODECS = {"fmp4-vp9": "vp9", "fmp4-av1": "av1"}
 
 
 class PlayerSite(web["Site"]):
@@ -118,9 +119,15 @@ def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
         paths["/segments.js"] = ("text/javascript", fixtures / "segments.js")
         if mse in ("webm", "webm-paired", "large"):
             files = []
-        elif mse == "paired":
-            files = ["dash/init-0.m4s", "dash/init-1.m4s", "dash/part-0-1.m4s",
-                     "dash/part-1-1.m4s", "dash/part-1-2.m4s", "dash/part-0-2.m4s",
+        elif mse == "paired" or mse in FMP4_CODECS:
+            folder = "dash"
+            if mse in FMP4_CODECS:
+                # Decode references from the original, unfragmented film.
+                codec = FMP4_CODECS[mse]
+                video["movie_site"](codec, "mp4")
+                folder = f"fmp4/{codec}"
+            files = [f"{folder}/init-0.m4s", "dash/init-1.m4s", f"{folder}/part-0-1.m4s",
+                     "dash/part-1-1.m4s", "dash/part-1-2.m4s", f"{folder}/part-0-2.m4s",
                      "dash/part-1-3.m4s"]
         else:
             files = ["hls/init.mp4", "hls/part0.m4s", "hls/part1.m4s"]
@@ -281,6 +288,8 @@ def exercise(qmp, out, root, reader, server, mobile):
                 tail = {"paired": "/dash/part-0-2.m4s", "webm": "/webm/cluster-2"}.get(
                     server.mse, "/hls/part1.m4s"
                 )
+                if server.mse in FMP4_CODECS:
+                    tail = f"/fmp4/{FMP4_CODECS[server.mse]}/part-0-2.m4s"
                 if server.mse == "ranged" and server.seen.count("/reel.mp4") != 1:
                     raise RuntimeError("expected one verified interval before presenting the film")
                 if server.mse == "webm-paired" and any(
@@ -375,7 +384,8 @@ def main():
                         help="check frame callback, playback quality and quarter-step speed after seeking")
     parser.add_argument("--no-preserve-pitch", action="store_false", dest="preserve_pitch",
                         help="with --frames, opt out of pitch correction in the page")
-    parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "large", "webm", "webm-paired"),
+    parser.add_argument("--mse", choices=("muxed", "paired", "ranged", "large", "webm", "webm-paired",
+                                          *FMP4_CODECS),
                         help="append fMP4 or WebM through MediaSource with one or two SourceBuffers")
     parser.add_argument("--memory-mib", type=int, choices=(512, 768, 1024, 1536, 2048, 3072, 4096),
                         help="guest RAM in MiB (default 3072 for V8, otherwise 768)")

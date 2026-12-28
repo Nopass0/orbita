@@ -213,3 +213,129 @@ fn video_only_and_multiple_concatenated_fragments_are_supported() {
     assert!(matches!(source.close(), Ok(Append::End)));
     assert!(player.media_end());
 }
+
+struct PacketFilm {
+    codec: &'static str,
+    config: &'static [u8; 4],
+    original: &'static [u8],
+    init: &'static [u8],
+    first: &'static [u8],
+    last: &'static [u8],
+}
+
+const FILMS: [PacketFilm; 2] = [
+    PacketFilm {
+        codec: "VP9",
+        config: b"vpcC",
+        original: include_bytes!("../../fixtures/chart-vp9.mp4"),
+        init: include_bytes!("../../fixtures/fmp4/vp9/init-0.m4s"),
+        first: include_bytes!("../../fixtures/fmp4/vp9/part-0-1.m4s"),
+        last: include_bytes!("../../fixtures/fmp4/vp9/part-0-2.m4s"),
+    },
+    PacketFilm {
+        codec: "AV1",
+        config: b"av1C",
+        original: include_bytes!("../../fixtures/chart-av1.mp4"),
+        init: include_bytes!("../../fixtures/fmp4/av1/init-0.m4s"),
+        first: include_bytes!("../../fixtures/fmp4/av1/part-0-1.m4s"),
+        last: include_bytes!("../../fixtures/fmp4/av1/part-0-2.m4s"),
+    },
+];
+
+fn decoded_frames(movie: &Movie) -> Vec<u32> {
+    use crate::{apps::video::Player, gfx::bitmap::crc32};
+    let mut player = Player::new(movie.clone());
+    (0..movie.frames.len())
+        .map(|i| {
+            player.seek(movie.time(i));
+            player.decode().unwrap();
+            let frame = player.picture.as_ref().unwrap();
+            assert_eq!(frame.index, i);
+            crc32(&frame.image.encode_png().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn fmp4_vp9_and_av1_decode_each_prefix_and_the_evicted_window_with_aac() {
+    for film in FILMS {
+        let original = Movie::parse(Cow::Borrowed(film.original)).unwrap();
+        let expected = decoded_frames(&original);
+        assert_eq!(expected.len(), 12);
+        let mut source = MediaSource::new();
+        source.separate_audio().unwrap();
+        more(source.append(1, AUDIO));
+        more(source.append(1, S0));
+        for part in film.init.chunks(11) {
+            more(source.append(0, part));
+        }
+        more(source.append(0, film.first));
+        let first = ready(source.append(1, S1));
+        assert_eq!(first.0.codec(), film.codec);
+        assert_eq!(first.0.audio_description(), " + AAC");
+        assert_eq!(decoded_frames(&first.0), expected[..6]);
+        let mut player = Embedded::media_start(first, Some(2.));
+        assert_eq!(player.buffered(), 1.);
+        player.play();
+        player.seek(1.25);
+        assert!(player.buffering());
+        more(source.append(1, S2));
+        let (head, tail) = film.last.split_at(film.last.len() - 1);
+        more(source.append(0, head));
+        assert!(matches!(source.close(), Err(Fault::Invalid)));
+        let full = ready(source.append(0, tail));
+        assert_eq!(decoded_frames(&full.0), expected);
+        assert!(player.media_extend(full, Some(2.)));
+        assert!(player.playing() && !player.buffering());
+        let bytes = source.len();
+        let (origin, retained) = source.remove_before(1.25).unwrap().unwrap();
+        assert_eq!(origin, 1.);
+        assert_eq!(source.len(), bytes - film.first.len() - S0.len());
+        assert_eq!(decoded_frames(&retained.0), expected[6..]);
+        assert!(player.media_remove(origin, retained));
+        assert_eq!((player.position(), player.buffered()), (1.25, 2.));
+        assert!(player.playing() && player.has_audio());
+        assert!(matches!(source.close(), Ok(Append::End)));
+        assert!(player.media_end());
+    }
+}
+
+fn body_at(data: &[u8], kind: &[u8; 4]) -> usize {
+    data.windows(4).position(|b| b == kind).unwrap() + 4
+}
+
+#[test]
+fn fmp4_packet_tracks_reject_bad_init_and_bad_payload_without_losing_the_prefix() {
+    for film in FILMS {
+        let mut source = MediaSource::new();
+        let mut init = film.init.to_vec();
+        init[body_at(film.init, film.config)] = 0xff;
+        assert!(matches!(source.append(0, &init), Err(Fault::Invalid)));
+        assert_eq!(source.len(), 0);
+        let first = ready(source.append(0, &[film.init, film.first].concat()));
+        assert!(!first.0.has_audio());
+        let bytes = source.len();
+        let mut packet = film.last.to_vec();
+        packet[body_at(film.last, b"mdat")] = 0xff;
+        assert!(matches!(source.append(0, &packet), Err(Fault::Invalid)));
+        assert!(matches!(source.append(0, film.first), Err(Fault::Invalid)));
+        assert_eq!(source.len(), bytes);
+        let full = ready(source.append(0, film.last));
+        assert_eq!(full.0.duration(), 2.);
+        assert!(matches!(source.close(), Ok(Append::End)));
+    }
+}
+
+#[test]
+fn fmp4_vp9_sync_flag_cannot_make_a_dependent_picture_a_seek_point() {
+    let film = &FILMS[0];
+    let mut source = MediaSource::new();
+    let _ = ready(source.append(0, &[film.init, film.first].concat()));
+    let mut dependent = film.last.to_vec();
+    // Keep the trun sync flag but mark the coded picture as inter.
+    dependent[body_at(film.last, b"mdat")] |= 4;
+    let _ = ready(source.append(0, &dependent));
+    let bytes = source.len();
+    assert!(source.remove_before(1.).unwrap().is_none());
+    assert_eq!(source.len(), bytes);
+}

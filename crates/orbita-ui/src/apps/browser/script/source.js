@@ -25,13 +25,13 @@ function streamFormat(type) {
     const m=/^(audio|video)\/mp4(?:\s*;\s*codecs\s*=\s*(?:"([^"]+)"|([a-z0-9.]+)))?$/.exec(s);
     if(!m) return null;
     const codecs=m[2] || m[3], audio=m[1]==="audio";
-    let avc=false,aac=false;
+    let video=false,aac=false;
     for(const c of codecs?codecs.split(",").map(x=>x.trim()):[]) {
-        if(!avc && /^avc[13](?:\.[0-9a-f]{6})?$/.test(c)) avc=true;
+        if(!video && (/^avc[13](?:\.[0-9a-f]{6})?$/.test(c) || packetVideoType(c))) video=true;
         else if(!aac && /^mp4a(?:\.40\.2)?$/.test(c)) aac=true;
         else return null;
     }
-    if(audio?avc:codecs && !avc) return null;
+    if(audio?video:codecs && !video) return null;
     return {id:audio?1:0,muxed:!audio && aac};
 }
 URL.createObjectURL=value=>{

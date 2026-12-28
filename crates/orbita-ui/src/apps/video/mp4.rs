@@ -100,9 +100,6 @@ impl<'a> Tables<'a> {
         if !entries.is_empty() || u16_at(sample.body, 6)? != 1 {
             return Err(Error::Format);
         }
-        if fragmented && matches!(&sample.kind, b"av01" | b"vp09") {
-            return Err(Error::Codec);
-        }
         let sizes = required(table, b"stsz")?;
         let fixed = u32_at(sizes, 4)?;
         let count = u32_at(sizes, 8)?;
@@ -287,6 +284,15 @@ impl<'a> Tables<'a> {
         .map(|(movie, _)| movie)
     }
 
+    fn video_size(&self) -> R<(usize, usize)> {
+        let width = u16_at(self.sample.body, 24)? as usize;
+        let height = u16_at(self.sample.body, 26)? as usize;
+        if !(1..=1920).contains(&width) || !(1..=1080).contains(&height) {
+            return Err(Error::Limit);
+        }
+        Ok((width, height))
+    }
+
     fn render(&self, data: Arc<Cow<'static, [u8]>>, samples: Samples) -> R<(Movie, i64)> {
         let Samples {
             mut frames,
@@ -297,11 +303,7 @@ impl<'a> Tables<'a> {
         if !(1..=MAX_FRAMES).contains(&count) || dt.len() != count || offsets.len() != count {
             return Err(Error::Limit);
         }
-        let width = u16_at(self.sample.body, 24)? as usize;
-        let height = u16_at(self.sample.body, 26)? as usize;
-        if !(1..=1920).contains(&width) || !(1..=1080).contains(&height) {
-            return Err(Error::Limit);
-        }
+        let (width, height) = self.video_size()?;
         // Normalize the first presentation time, preserving non-uniform
         // frame durations. stts is in decode order, ctts shifts to display.
         let mut pts = Vec::with_capacity(count);
@@ -346,12 +348,8 @@ impl<'a> Tables<'a> {
                 {
                     return Err(Error::Codec);
                 }
-                webm = Some(Arc::new(codecs::index(
-                    &self.sample,
-                    &data,
-                    &frames,
-                    (width, height),
-                )?));
+                let track = codecs::track(&self.sample, (width, height))?;
+                webm = Some(Arc::new(track.index(&data, &frames)?));
             }
             b"avc1" | b"avc3" => {
                 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]

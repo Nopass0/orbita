@@ -71,6 +71,12 @@ impl Role {
                     let _ = required(config, b"avcC")?;
                     video = true;
                 }
+                (b"vide", b"vp09" | b"av01") if !video => {
+                    // Check profile, colour and decoder limits even if
+                    // the page has not yet supplied any media fragments.
+                    super::codecs::track(&table.sample, table.video_size()?)?;
+                    video = true;
+                }
                 (b"soun", b"mp4a") if !audio => {
                     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
                     super::audio::track_config(&table).ok_or(Fault::Invalid)?;
@@ -336,7 +342,7 @@ impl MediaSource {
 
     /// Discard complete, consumed groups, preserving the init segment
     /// and an AAC fragment which spans the destination boundary. Verify
-    /// the retained window as an independent IDR clip before committing.
+    /// the retained window starts on a coded keyframe before committing.
     /// If the remaining video depends on an older GOP, nothing changes.
     pub(crate) fn remove_before(&mut self, seconds: f64) -> Result<Option<(f64, Prefix)>> {
         if self.sealed_bytes.is_some() {
@@ -442,7 +448,7 @@ fn index(tracks: &[Input; 2]) -> Result<(Prefix, f64)> {
 
 fn validate(movie: &Movie, audio: bool) -> Result<f64> {
     let duration = movie.duration();
-    if movie.codec() != "H.264"
+    if !matches!(movie.codec(), "H.264" | "VP9" | "AV1")
         || !duration.is_finite()
         || !(0.001..=600.).contains(&duration)
         || audio != movie.audio.is_some()

@@ -567,6 +567,12 @@ impl SystemPort for Broker {
             "/dash/part-1-1.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-1.m4s") as &[u8]),
             "/dash/part-1-2.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-2.m4s") as &[u8]),
             "/dash/part-1-3.m4s"=>("audio/iso.segment",include_bytes!("../video/fixtures/dash/part-1-3.m4s") as &[u8]),
+            "/fmp4/vp9/init-0.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/fmp4/vp9/init-0.m4s") as &[u8]),
+            "/fmp4/vp9/part-0-1.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/fmp4/vp9/part-0-1.m4s") as &[u8]),
+            "/fmp4/vp9/part-0-2.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/fmp4/vp9/part-0-2.m4s") as &[u8]),
+            "/fmp4/av1/init-0.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/fmp4/av1/init-0.m4s") as &[u8]),
+            "/fmp4/av1/part-0-1.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/fmp4/av1/part-0-1.m4s") as &[u8]),
+            "/fmp4/av1/part-0-2.m4s"=>("video/iso.segment",include_bytes!("../video/fixtures/fmp4/av1/part-0-2.m4s") as &[u8]),
             "/hls/chart.m3u8"=>("application/vnd.apple.mpegurl",include_bytes!("../video/fixtures/hls/chart.m3u8") as &[u8]),
             "/webm/video-1"=>("video/webm",&include_bytes!("../video/fixtures/webm/paired-vp9.webm")[..4915]),
             "/webm/video-2"=>("video/webm",&include_bytes!("../video/fixtures/webm/paired-vp9.webm")[4915..]),
@@ -1979,6 +1985,14 @@ fn media_source_plyr_controls_follow_separate_audio_video_appends() {
 
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 #[test]
+fn media_source_plyr_plays_fmp4_vp9_and_av1_with_separate_aac() {
+    for mode in ["fmp4-vp9", "fmp4-av1"] {
+        plyr_video(Some(mode), false);
+    }
+}
+
+#[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+#[test]
 fn media_source_plyr_controls_follow_interleaved_fragments_and_split_headers() {
     plyr_video(Some("muxed"), false);
 }
@@ -2068,7 +2082,7 @@ fn plyr_video(tracks: Option<&str>, pip: bool) {
             .iter()
             .rposition(|url| {
                 url.ends_with(match mode {
-                    "paired" => "/dash/part-1-3.m4s",
+                    "paired" | "fmp4-vp9" | "fmp4-av1" => "/dash/part-1-3.m4s",
                     "ranged" => "/reel.mp4",
                     "webm" => "/webm/cluster-2",
                     "webm-paired" => "/webm/video-2",
@@ -2077,6 +2091,12 @@ fn plyr_video(tracks: Option<&str>, pip: bool) {
             })
             .unwrap();
         assert!(first < last);
+        if let Some(codec) = mode.strip_prefix("fmp4-") {
+            let early = alloc::format!("/fmp4/{codec}/part-0-1.m4s");
+            let late = alloc::format!("/fmp4/{codec}/part-0-2.m4s");
+            assert!(sys.requests[..first].iter().any(|u| u.ends_with(&early)));
+            assert!(sys.requests[first + 1..].iter().any(|u| u.ends_with(&late)));
+        }
         if mode == "webm-paired" {
             for track in ["video", "audio"] {
                 let early = alloc::format!("/webm/{track}-1");
@@ -2174,7 +2194,7 @@ fn plyr_video(tracks: Option<&str>, pip: bool) {
     let expected = match tracks {
         None if pip => 12,
         None => 9,
-        Some("paired") => 17,
+        Some("paired" | "fmp4-vp9" | "fmp4-av1") => 17,
         Some("ranged") => 12,
         Some("webm-paired") => 14,
         _ => 13,
@@ -4337,11 +4357,14 @@ fn media_codec_hints_distinguish_direct_files_webm_source_and_dash() {
         ];
         const mse=s=>MediaSource.isTypeSupported(s);
         const allowed=good.filter(mse);
-        const denied=['audio/webm; codecs=vorbis','video/webm; codecs=opus','video/webm; codecs="vp9,vp9"',
+        const denied=[...bad,'audio/mp4; codecs="av01.0.00M.08"','video/mp4; codecs="vp09.00.10.08,opus"',
+                     'video/mp4; codecs="vp09.00.10.08,avc1.42E01E"','video/mp4; codecs="av01.0.00M.08,pcm"',
+                     'video/mp4; codecs="av01.0.00M.08,vp09.00.10.08"','video/mp4; codecs="jpeg"',
+                     'audio/webm; codecs=vorbis','video/webm; codecs=opus','video/webm; codecs="vp9,vp9"',
                      'video/webm; codecs="avc1.64000a"','video/webm; codecs="vp8,mp4a.40.2"'];
         document.title=[good.every(ok),!bad.some(ok),allowed.length,accelerated.every(ok),
-                        allowed.every(s=>s.startsWith("video/webm")),!denied.some(mse),
-                        mse(accelerated[0]),mse("video/webm") && mse("audio/webm") && mse('audio/webm; codecs="opus"')].join("/");
+                        allowed.every(s=>s.startsWith("video/webm") || mse("video/mp4")),!denied.some(mse),
+                        accelerated.every(mse),mse("video/webm") && mse("audio/webm") && mse('audio/webm; codecs="opus"')].join("/");
     });
     </script>"#,
     );
@@ -4350,7 +4373,7 @@ fn media_codec_hints_distinguish_direct_files_webm_source_and_dash() {
     assert_eq!(
         tab.document.title,
         if cfg!(any(not(target_os = "uefi"), target_feature = "sse2")) {
-            "true/true/2/true/true/true/true/true"
+            "true/true/5/true/true/true/true/true"
         } else {
             "true/true/2/false/true/true/false/false"
         }
