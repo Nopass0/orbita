@@ -19,6 +19,8 @@ launch-profile = []
 baseline-rotation = ["launch-profile"]
 # Control for worker batch handoff. Keep the same leader timer policy.
 baseline-batch = ["launch-profile"]
+# Paired experiment. Double only the number of voluntary worker handoffs.
+extended-batch = ["launch-profile"]
 tools = ["dep:orbita-sdk", "dep:flate2", "dep:getrandom"]
 v8-worker = ["tools"]
 

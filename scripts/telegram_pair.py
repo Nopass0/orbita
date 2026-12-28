@@ -89,14 +89,21 @@ def cold_launch(report):
     return cold
 
 
-def batch_handoffs(guest, cfg, expected):
+def batch_handoffs(guest, cfg, expected, budget=None):
     """A handoff requires a worker syscall after 64 replies before the first configure."""
     count = counter(guest, "batch_handoffs", 0)
+    limit = 128 if budget is None else budget
+    stop = guest["stop"]
+    if budget is not None or "batch_limit" in guest or "batch_limit" in stop:
+        if limit != counter(guest, "batch_limit") or limit != counter(stop, "batch_limit"):
+            raise ValueError("wrong preconfigure worker budget")
+    if budget is not None and (count < 128 or (limit == 256 and count == 128)):
+        raise ValueError("worker budget comparison did not exercise the boundary")
     calls = counter(guest, "calls")
     worker = guest["runtime_us"]["by_stop"]["syscall"]["worker"]
     if ((count > 0) != expected or count != counter(guest["stop"], "batch_handoffs", 0)
             or calls > counter(guest["stop"], "calls")
-            or count > min(128, calls // 65, counter(worker, "full", 0), counter(cfg, "syscalls", 0),
+            or count > min(limit, calls // 65, counter(worker, "full", 0), counter(cfg, "syscalls", 0),
                            counter(cfg, "local", 0) // 64)):
         raise ValueError("unexpected preconfigure batch handoffs")
     return count
@@ -126,8 +133,8 @@ def check_vectors(state, expected):
         raise ValueError(f"unexpected vector state {state!r}")
 
 
-def sample(report, enabled, *, batch=False, serial=False, vectors=False):
-    if sum((batch, serial, vectors)) > 1:
+def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False):
+    if sum((batch, serial, vectors, budget)) > 1:
         raise ValueError("select one comparison")
     cold = cold_launch(report)
     guest = report["guest_timings"]
@@ -138,7 +145,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False):
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
     # Only the rotation control disables leader extensions.
-    if ((leader > 0) != (enabled or batch or serial or vectors) or leader != counter(stop, "leader_turns", 0)
+    if ((leader > 0) != (enabled or batch or serial or vectors or budget) or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
         raise ValueError("unexpected leader turns or timer counts")
     if (counter(guest, "frames") != 1 or counter(stop, "frames") < 2
@@ -172,18 +179,21 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False):
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
     # Earlier rotation reports predate the handoff counter.
-    if batch or serial or vectors or "batch_handoffs" in guest or "batch_handoffs" in stop:
-        metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, serial or vectors or (batch and enabled))
+    if (batch or serial or vectors or budget or "batch_handoffs" in guest or "batch_handoffs" in stop
+            or "batch_limit" in guest or "batch_limit" in stop):
+        limit = (256 if enabled else 128) if budget else None
+        metrics["guest_batch_handoffs"] = batch_handoffs(
+            guest, cfg, serial or vectors or budget or (batch and enabled), limit)
     if vectors or "vectors" in guest:
         check_vectors(guest["vectors"], enabled if vectors else None)
     if serial:
         metrics.update(serial_logs(guest, "kvm-out" if enabled else "rep"))
-    if vectors:
+    if vectors or budget:
         metrics.update(serial_logs(guest))
     return transfer(report["launch_medium"], guest), metrics
 
 
-def compare(root, *, batch=False, serial=False, vectors=False):
+def compare(root, *, batch=False, serial=False, vectors=False, budget=False):
     runs, reports = {}, []
     geometry = None
     for name in BOOTS:
@@ -194,14 +204,15 @@ def compare(root, *, batch=False, serial=False, vectors=False):
             report = json.loads(paths[0].read_text(encoding="utf-8"))
             if report in reports:
                 raise ValueError("duplicate boot report")
-            current, runs[name] = sample(report, name in ENABLED, batch=batch, serial=serial, vectors=vectors)
+            current, runs[name] = sample(report, name in ENABLED, batch=batch, serial=serial,
+                                         vectors=vectors, budget=budget)
             if reports:
                 if reports[0].get("first_click", {}).get("mode") != report.get("first_click", {}).get("mode"):
                     raise ValueError("different first click modes")
                 if reports[0]["checks"] != report["checks"]:
                     raise ValueError("different launcher record formats")
                 first, guest = reports[0]["guest_timings"], report["guest_timings"]
-                if vectors and first["serial_mode"] != guest["serial_mode"]:
+                if (vectors or budget) and first["serial_mode"] != guest["serial_mode"]:
                     raise ValueError("different serial modes")
                 if (not vectors or name in ENABLED) and first.get("vectors") != guest.get("vectors"):
                     raise ValueError("different vector modes")
@@ -220,10 +231,12 @@ def compare(root, *, batch=False, serial=False, vectors=False):
     enabled, baseline = averages(ENABLED), averages(("baseline1", "baseline2"))
     delta = {key: round(enabled[key] - baseline[key], 4) for key in enabled}
     comparison = "vectors" if vectors else "serial" if serial else "batch" if batch else "rotation"
+    if budget:
+        comparison = "worker_budget"
     result = dict(comparison=comparison, accelerator="kvm", cpus=1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
                   mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
-    if serial or vectors:
+    if serial or vectors or budget:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
     if vectors:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
@@ -236,13 +249,15 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--batch", action="store_true",
                       help="compare worker handoffs with leader extensions in both kernels")
+    mode.add_argument("--budget", action="store_true",
+                      help="compare 256 vs 128 worker handoffs with the same leader policy")
     mode.add_argument("--serial", action="store_true",
                       help="compare KVM serial output with REP while both scheduling policies stay enabled")
     mode.add_argument("--vectors", action="store_true",
                       help="compare AVX with SSE with the same scheduling and serial policies")
     args = parser.parse_args()
     try:
-        result = compare(args.root, batch=args.batch, serial=args.serial, vectors=args.vectors)
+        result = compare(args.root, batch=args.batch, serial=args.serial, vectors=args.vectors, budget=args.budget)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

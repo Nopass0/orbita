@@ -47,6 +47,10 @@ const MAX_RIGHTS: usize = 32;
 const MAX_STREAM: usize = 128 << 10;
 const REFRESH_HZ: u32 = 60;
 
+/// Maximum completed worker handoffs for an interactive display before configure.
+#[cfg(not(feature = "tools"))]
+pub const WORKER_HANDOFF_LIMIT: u16 = if cfg!(feature = "extended-batch") { 256 } else { 128 };
+
 /// A packed RGB display buffer for the command-line tools.
 #[cfg(any(test, feature = "tools"))]
 pub struct Frame {
@@ -107,7 +111,7 @@ impl Display {
     pub(super) fn allow_batch_handoff(&self) -> bool {
         self.interactive && !self.clients.is_empty()
             && self.frame.metrics.as_deref().is_some_and(|stats| {
-                !stats.initial_configure && stats.commits == 0 && stats.batch_handoffs < 128
+                !stats.initial_configure && stats.commits == 0 && stats.batch_handoffs < WORKER_HANDOFF_LIMIT
             })
     }
 

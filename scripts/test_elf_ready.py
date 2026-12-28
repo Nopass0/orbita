@@ -110,7 +110,15 @@ class Prepared(unittest.TestCase):
                 measured = collect(marked, True, True)
                 self.assertEqual((measured["batch_handoffs"], measured["stop"]["batch_handoffs"]),
                                  (count, count))
-        for bad in (leader.replace("turns=12", "turns=12 batches=1", 1),
+        extended = (leader.replace("turns=12", "turns=12 batches=256 limit=256")
+                    .replace("calls=1579", "calls=20000").replace("calls=8945", "calls=24000"))
+        sample = collect(extended, True, True)
+        self.assertEqual((sample["batch_limit"], sample["stop"]["batch_limit"]), (256, 256))
+        for bad in (extended.replace(" limit=256", ""), extended.replace("limit=256", "limit=512"),
+                    extended.replace("batches=256", "batches=257"),
+                    extended.replace("calls=20000", "calls=16639"),
+                    extended.replace("batches=256", "batches=8").replace("limit=256", "limit=128", 1),
+                    leader.replace("turns=12", "turns=12 batches=1", 1),
                     marked.replace("batches=24", "batches=23", 1),
                     marked.replace("batches=24", "batches=25"),
                     marked.replace("batches=24", "batches=0 batches=1"),

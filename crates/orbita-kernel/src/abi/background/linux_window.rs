@@ -363,7 +363,9 @@ impl Session {
         }
         if cfg!(feature = "test-kit") && self.frames != 0 && matches!(phase, "first" | "stop") {
             report.record(format_args!(
-                "linux: {label} leader {phase} turns={} batches={}", stats.leader_turns, stats.batch_handoffs,
+                "linux: {label} leader {phase} turns={} batches={} limit={}",
+                stats.leader_turns, stats.batch_handoffs,
+                orbita_linux_abi::runtime::wayland::WORKER_HANDOFF_LIMIT,
             ));
         }
         if cfg!(feature = "test-kit") && stats.local > 0 {

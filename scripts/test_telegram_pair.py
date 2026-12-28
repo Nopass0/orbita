@@ -140,6 +140,38 @@ class TelegramPair(unittest.TestCase):
         with self.assertRaises(ValueError):
             pair.compare(self.root)
 
+    def test_extended_worker_budget_needs_matching_limits_and_evidence_of_extra_turns(self):
+        for name, visible in zip(pair.BOOTS, (10, 15, 14, 11)):
+            enabled = name in pair.ENABLED
+            report = fixture(visible, 4, 150 if enabled else 128, mode="kvm-out")
+            guest = report["guest_timings"]
+            guest["batch_limit"] = guest["stop"]["batch_limit"] = 256 if enabled else 128
+            self.paths[name].write_text(json.dumps(report))
+        result = self.cli("--budget")
+        self.assertEqual(result["comparison"], "worker_budget")
+        self.assertEqual(result["mean_enabled"]["guest_batch_handoffs"], 150)
+        self.assertEqual(result["mean_baseline"]["guest_batch_handoffs"], 128)
+        with self.assertRaises(ValueError):
+            pair.sample(report, True, batch=True)
+        for name, key, value in (("measure", "batch_limit", 128), ("repeat", "batch_limit", None),
+                                 ("measure", "batch_handoffs", 128), ("repeat", "stop.batch_limit", 128),
+                                 ("baseline1", "batch_limit", 256), ("baseline1", "batch_handoffs", 127),
+                                 ("baseline2", "serial_mode", "rep")):
+            changed = json.loads(self.paths[name].read_text())
+            guest = changed["guest_timings"]
+            target = guest["stop"] if key.startswith("stop.") else guest
+            if value is None:
+                del target[key]
+            else:
+                target[key.split(".")[-1]] = value
+                if key in ("batch_limit", "batch_handoffs"):
+                    guest["stop"][key] = value
+            original = self.paths[name].read_text()
+            self.paths[name].write_text(json.dumps(changed))
+            with self.subTest(name=name, key=key), self.assertRaises(ValueError):
+                pair.compare(self.root, budget=True)
+            self.paths[name].write_text(original)
+
     def test_batch_requires_the_right_control_and_a_bounded_count_of_actual_stops(self):
         for enabled, leader, handoffs in ((True, 0, 2), (False, 0, 0), (True, 1, 0),
                                           (False, 3, 1), (True, 1, 129), (False, 1, False)):

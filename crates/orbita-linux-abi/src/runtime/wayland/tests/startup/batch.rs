@@ -106,6 +106,24 @@ fn a_batch_never_skips_an_earlier_peer_to_run_the_leader() {
 
 #[cfg(not(any(feature = "baseline-batch", feature = "baseline-rotation")))]
 #[test]
+fn worker_limit_does_not_grant_extra_leader_turns() {
+    let mut fs = Store::new();
+    let (mut m, _stream, mut r, tid) = launch(&mut fs);
+    m.service_display();
+    let limit = if cfg!(feature = "extended-batch") { 256 } else { 128 };
+    for count in 1..=limit {
+        yield_now(&mut m, &mut r);
+        assert_eq!(m.tid, tid);
+        m.after_syscall(&mut r, 64, 39, true).unwrap();
+        assert_eq!((m.tid, batches(&m), turns(&m)), (1, count, 0));
+    }
+    yield_now(&mut m, &mut r);
+    m.after_syscall(&mut r, 64, 39, true).unwrap();
+    assert_eq!((m.tid, batches(&m), turns(&m)), (tid, limit, 0));
+}
+
+#[cfg(not(any(feature = "baseline-batch", feature = "baseline-rotation")))]
+#[test]
 fn worker_handoffs_cannot_restart_on_a_new_connection() {
     let mut fs = Store::new();
     let (mut m, first, mut r, tid) = launch(&mut fs);
@@ -117,10 +135,10 @@ fn worker_handoffs_cannot_restart_on_a_new_connection() {
         .metrics
         .as_mut()
         .unwrap()
-        .batch_handoffs = 127;
+        .batch_handoffs = WORKER_HANDOFF_LIMIT - 1;
     yield_now(&mut m, &mut r);
     m.after_syscall(&mut r, 64, 39, true).unwrap();
-    assert_eq!((m.tid, batches(&m)), (1, 128));
+    assert_eq!((m.tid, batches(&m)), (1, WORKER_HANDOFF_LIMIT));
     let p = m.vm.allocate(4096, 4096, 3).unwrap();
     let _second = connect(&mut m, p).unwrap();
     drop(first);
@@ -128,5 +146,5 @@ fn worker_handoffs_cannot_restart_on_a_new_connection() {
     assert_eq!(m.display.as_ref().unwrap().clients.len(), 1);
     yield_now(&mut m, &mut r);
     m.after_syscall(&mut r, 64, 39, true).unwrap();
-    assert_eq!((m.tid, batches(&m), turns(&m)), (tid, 128, 0));
+    assert_eq!((m.tid, batches(&m), turns(&m)), (tid, WORKER_HANDOFF_LIMIT, 0));
 }
