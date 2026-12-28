@@ -125,13 +125,14 @@ def dash_site():
     return values
 
 
-def master_site():
+def master_site(in_band_video=False):
     """Only the lower variant's segment bodies may be requested."""
     responses = RESPONSES.copy()
     del responses["/"]
+    manifest = "master-inband.m3u8" if in_band_video else "master.m3u8"
     return {
         "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"master.m3u8")),
-        "/v/master.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "master.m3u8").read_bytes()),
+        "/v/master.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / manifest).read_bytes()),
         "/v/large.m3u8": ("application/vnd.apple.mpegurl", (FIXTURES / "large.m3u8").read_bytes()),
         **responses,
     }
@@ -445,6 +446,8 @@ def main():
                         help="pair AVC and AAC from separate DASH representations")
     source.add_argument("--master", action="store_true",
                         help="choose an affordable HLS rendition before requesting segments")
+    source.add_argument("--in-band-video", action="store_true",
+                        help="play a master whose video group is carried in the selected segments")
     source.add_argument("--live", action="store_true",
                         help="publish a rolling window, check explicit play and transition to ENDLIST")
     source.add_argument("--adaptive", action="store_true",
@@ -477,8 +480,8 @@ def main():
         elif args.mp4:
             server.kind = args.mp4.upper() + "/AAC"
             server.responses = movie_site(args.mp4, "mp4")
-        elif args.master:
-            server.responses = master_site()
+        elif args.master or args.in_band_video:
+            server.responses = master_site(args.in_band_video)
         else:
             server.responses = TS_RESPONSES if args.ts else RESPONSES
         server.seen = []

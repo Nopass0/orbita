@@ -48,28 +48,61 @@ fn codecs(s: &str) -> bool {
     video
 }
 
-// Quoted codec lists may contain commas. Never interpret a quoted
-// attribute as an address or silently accept a second value.
-fn attributes(mut s: &str) -> Option<Variant> {
-    let mut seen = Vec::new();
-    let (mut peak, mut average, mut size) = (None, None, None);
-    let mut playable = true;
+// Quoted codec lists and rendition names may contain commas. Check
+// duplicate keys and quoting before interpreting either kind of tag.
+fn fields(mut s: &str) -> Option<Vec<(&str, &str)>> {
+    let mut fields = Vec::new();
     while !s.is_empty() {
         let (key, rest) = s.split_once('=')?;
-        if seen.len() >= 12 || seen.contains(&key) {
+        if fields.len() >= 12 || fields.iter().any(|&(k, _)| k == key) {
             return None;
         }
-        seen.push(key);
         let quoted = rest.starts_with('"');
         let (value, next) = if let Some(q) = rest.strip_prefix('"') {
             q.split_once('"')?
         } else {
             rest.split_at(rest.find(',').unwrap_or(rest.len()))
         };
-        if quoted != (key == "CODECS") || value.is_empty() {
+        if quoted != matches!(key, "CODECS" | "VIDEO" | "GROUP-ID" | "NAME") || value.is_empty() {
             return None;
         }
+        fields.push((key, value));
+        if next.is_empty() {
+            break;
+        }
+        s = next.strip_prefix(',').filter(|s| !s.is_empty())?;
+    }
+    Some(fields)
+}
+
+// RFC 8216 §4.3.4.1. A VIDEO rendition without URI is carried by the
+// stream itself. Reject alternate playlists and ambiguous group members.
+fn video_group(s: &str) -> Option<&str> {
+    let mut group = None;
+    let (mut video, mut named) = (false, false);
+    let (mut default, mut manual_only) = (false, false);
+    for (key, value) in fields(s)? {
         match key {
+            "TYPE" if value == "VIDEO" => video = true,
+            "GROUP-ID" if !value.contains(['{', '}']) => group = Some(value),
+            "NAME" => named = true,
+            "DEFAULT" if matches!(value, "YES" | "NO") => default = value == "YES",
+            "AUTOSELECT" if matches!(value, "YES" | "NO") => manual_only = value == "NO",
+            _ => return None,
+        }
+    }
+    if !video || !named || default && manual_only {
+        return None;
+    }
+    group
+}
+
+fn variant(s: &str) -> Option<(Variant, Option<&str>)> {
+    let (mut peak, mut average, mut size, mut group) = (None, None, None, None);
+    let mut playable = true;
+    for (key, value) in fields(s)? {
+        match key {
+            "VIDEO" => group = Some(value),
             "BANDWIDTH" => peak = Some(integer(value)?),
             "AVERAGE-BANDWIDTH" => average = Some(integer(value)?),
             "CODECS" => playable &= codecs(value),
@@ -92,22 +125,21 @@ fn attributes(mut s: &str) -> Option<Variant> {
             "CLOSED-CAPTIONS" | "HDCP-LEVEL" if value == "NONE" => {}
             _ => return None,
         }
-        if next.is_empty() {
-            break;
-        }
-        s = next.strip_prefix(',').filter(|s| !s.is_empty())?;
     }
     let peak = peak?;
     let rate = average.unwrap_or(peak);
     if rate > peak {
         return None;
     }
-    Some(Variant {
-        url: String::new(),
-        rate,
-        size,
-        playable,
-    })
+    Some((
+        Variant {
+            url: String::new(),
+            rate,
+            size,
+            playable,
+        },
+        group,
+    ))
 }
 
 impl Variants {
@@ -126,6 +158,8 @@ impl Variants {
             return None;
         }
         let mut streams = Vec::new();
+        let mut groups = Vec::new();
+        let mut referenced = Vec::new();
         let mut header: Option<Variant> = None;
         let mut version = false;
         let mut independent = false;
@@ -146,7 +180,17 @@ impl Variants {
                 if streams.len() >= MAX {
                     return None;
                 }
-                header = Some(attributes(info)?);
+                let (stream, group) = variant(info)?;
+                if let Some(id) = group {
+                    referenced.push(id);
+                }
+                header = Some(stream);
+            } else if let Some(info) = line.strip_prefix("#EXT-X-MEDIA:") {
+                let id = video_group(info)?;
+                if groups.len() >= MAX || groups.contains(&id) {
+                    return None;
+                }
+                groups.push(id);
             } else if let Some(number) = line.strip_prefix("#EXT-X-VERSION:") {
                 if version || integer(number)? > 16 {
                     return None;
@@ -158,7 +202,9 @@ impl Variants {
                 return None;
             }
         }
-        if header.is_some() {
+        // Declarations can follow their references. Check all of them,
+        // including those on unsupported streams, before choosing a size.
+        if header.is_some() || referenced.iter().any(|id| !groups.contains(id)) {
             return None;
         }
         streams.retain(|s| s.playable);
@@ -268,6 +314,94 @@ mod tests {
 
     fn parse(text: &str, size: (u32, u32)) -> Option<Variants> {
         Variants::parse(text.as_bytes(), size, |s| Some(String::from(s)))
+    }
+
+    const GROUP: &str =
+        r#"#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="main",NAME="Camera, A",AUTOSELECT=YES,DEFAULT=YES"#;
+    const STREAM: &str = r#"#EXT-X-STREAM-INF:BANDWIDTH=420000,VIDEO="main",RESOLUTION=96x64"#;
+
+    #[test]
+    fn in_band_video_keeps_quality_selection_and_live_timing() {
+        let text = alloc::format!(
+            "#EXTM3U\n#EXT-X-INDEPENDENT-SEGMENTS\n{STREAM}\nlive.m3u8\n{GROUP}\n\
+             #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=640x360,VIDEO=\"main\"\nlarge.m3u8\n"
+        );
+        let menu = parse(&text, (160, 120)).unwrap();
+        assert_eq!(menu.count(), 2);
+        assert_eq!(menu.first(), "live.m3u8");
+        assert_eq!(parse(&text, (1280, 720)).unwrap().first(), "large.m3u8");
+        let live = include_str!("../fixtures/hls/live-first.m3u8")
+            .replace("#EXT-X-INDEPENDENT-SEGMENTS\n", "");
+        let list = super::super::Manifest::rolling(live.as_bytes(), menu.independent).unwrap();
+        assert_eq!(list.sequence, 7);
+        assert_eq!(list.parts, ["init.mp4", "part0.m4s"]);
+        assert!(!list.ended);
+    }
+
+    #[test]
+    fn video_groups_never_authorize_other_addresses_or_unresolved_references() {
+        let master = alloc::format!("#EXTM3U\n{GROUP}\n{STREAM}\na.m3u8\n");
+        assert!(parse(&master, (96, 64)).is_some());
+        for invalid in [
+            master.replace(GROUP, ""),
+            master.replace("TYPE=VIDEO", "TYPE=AUDIO"),
+            master.replace("TYPE=VIDEO,", ""),
+            master.replace("GROUP-ID=\"main\",", ""),
+            master.replace("NAME=\"Camera, A\",", ""),
+            master.replace("Camera, A", ""),
+            master.replace("AUTOSELECT=YES", "AUTOSELECT=NO"),
+            master.replace("DEFAULT=YES", "DEFAULT=MAYBE"),
+            master.replace("DEFAULT=YES", "DEFAULT=YES,DEFAULT=YES"),
+            master.replace("DEFAULT=YES", "URI=\"other.m3u8\""),
+            master.replace("VIDEO=\"main\"", "VIDEO=main"),
+            master.replace("main", "{$group}"),
+            alloc::format!("{master}{GROUP}\n"),
+            alloc::format!(
+                "{master}#EXT-X-STREAM-INF:BANDWIDTH=1,CODECS=\"hvc1\",VIDEO=\"absent\"\nb.m3u8\n"
+            ),
+        ] {
+            assert!(parse(&invalid, (96, 64)).is_none(), "{invalid}");
+        }
+        let other = alloc::format!("{master}{STREAM},CODECS=\"hvc1\"\nb.m3u8\n");
+        assert!(
+            Variants::parse(other.as_bytes(), (96, 64), |s| {
+                (s == "a.m3u8").then(|| String::from(s))
+            })
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn in_band_declarations_are_bounded_and_group_ids_are_exact() {
+        let mut master = String::from("#EXTM3U\n");
+        for n in 0..MAX {
+            let group = GROUP.replace("main", &alloc::format!("camera{n}"));
+            let stream = STREAM.replace("main", &alloc::format!("camera{n}"));
+            master.push_str(&alloc::format!("{group}\n{stream}\n{n}.m3u8\n"));
+        }
+        assert_eq!(parse(&master, (96, 64)).unwrap().count(), MAX);
+        let wrong = master.replacen("camera1", "Camera1", 1);
+        assert!(parse(&wrong, (96, 64)).is_none());
+        master.push_str(GROUP);
+        assert!(parse(&master, (96, 64)).is_none());
+    }
+
+    #[test]
+    fn in_band_ladder_keeps_the_same_uris_without_a_fourth_playlist() {
+        let text = include_str!("../fixtures/hls/master-inband.m3u8");
+        let requests = core::cell::RefCell::new(Vec::new());
+        let mut variants = Variants::parse(text.as_bytes(), (1040, 480), |uri| {
+            requests.borrow_mut().push(String::from(uri));
+            Some(String::from(uri))
+        })
+        .unwrap();
+        assert_eq!(
+            requests.into_inner(),
+            ["ultra.m3u8", "large.m3u8", "chart.m3u8"]
+        );
+        assert_eq!(variants.count(), 2);
+        assert_eq!(variants.first(), "large.m3u8");
+        assert_eq!(variants.smaller(2., 4 * 1024 * 1024).unwrap(), "chart.m3u8");
     }
 
     #[test]
