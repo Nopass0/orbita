@@ -211,3 +211,51 @@ fn an_old_listing_cannot_be_reused_or_passed_to_a_new_process() {
     assert_eq!(metadata(&mut m, p, proc, "self/task", 0), Err(13));
     assert_eq!(open(&mut m, p, "/proc", LIST), Err(2));
 }
+
+#[test]
+fn reopening_the_proc_dot_grants_only_the_current_thread_count() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(16384, 4096, 3).unwrap();
+    let (proc, outer, _) = retired(&mut m, &mut r, p);
+    let query = at(&mut m, p, proc, ".", LIST).unwrap();
+    let again = at(&mut m, p, query, ".", LIST).unwrap();
+    assert_ne!(proc, query);
+    assert_ne!(again, query);
+    assert_eq!(call(&mut m, 72, [query, 1, 0, 0, 0, 0]), Ok(1));
+    assert_eq!(call(&mut m, 3, [proc, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(call(&mut m, 3, [query, 0, 0, 0, 0, 0]), Ok(0));
+    assert_eq!(metadata(&mut m, p, again, "self/task/", 0).unwrap().1, 3);
+    m.thread(&r, [0x10100, p + 8192, 0, 0, 0, 0]).unwrap();
+    assert_eq!(metadata(&mut m, p, again, "self/task", 0).unwrap().1, 4);
+    assert_eq!(entry(&mut m, p, again), Err(13));
+    assert_eq!(call(&mut m, 81, [again, 0, 0, 0, 0, 0]), Err(13));
+    assert_eq!(at(&mut m, p, outer, ".", LIST), Err(13));
+    for name in ["self/fd", "self/fd/0", "self/task/1", "self/../task", "..", "self/status"] {
+        assert!(at(&mut m, p, again, name, LIST).is_err(), "{name}");
+        assert!(metadata(&mut m, p, again, name, 0).is_err(), "{name}");
+    }
+    for flags in [0, LIST | 1, LIST | 64, LIST | 512, LIST | 0x20_0000, LIST | 0x400] {
+        assert!(at(&mut m, p, again, ".", flags).is_err());
+    }
+}
+
+#[test]
+fn inherited_proc_never_selects_the_parent_or_its_open_file_list() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(16384, 4096, 3).unwrap();
+    let (proc, _, _) = retired(&mut m, &mut r, p);
+    let old = at(&mut m, p, proc, ".", LIST).unwrap();
+    fork(&mut m, &mut r, p, 17);
+    assert_eq!(metadata(&mut m, p, old, "self/task", 0), Err(13));
+    assert_eq!(at(&mut m, p, old, ".", LIST), Err(13));
+    let new = at(&mut m, p, proc, ".", LIST).unwrap();
+    assert_eq!(at(&mut m, p, new, "self/fd", LIST), Err(13));
+    assert_eq!(metadata(&mut m, p, new, "self/task", 0).unwrap().1, 3);
+    assert_eq!(at(&mut m, p, proc, "self/fd", LIST), Err(13));
+    m.thread(&r, [0x10100, p + 8192, 0, 0, 0, 0]).unwrap();
+    assert_eq!(metadata(&mut m, p, new, "self/task", 0).unwrap().1, 4);
+}

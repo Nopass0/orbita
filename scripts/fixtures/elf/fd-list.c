@@ -99,6 +99,18 @@ static int inside(void) {
     if (helper <= 1 || waitpid(helper, &status, 0) != helper || !WIFEXITED(status)) return 24;
     if (WEXITSTATUS(status)) return WEXITSTATUS(status);
     if (openat(outer, "hosts", O_RDONLY) != -1 || fchdir(outer) != -1) return 25;
+    /* A read-only repeat open must answer only for our own thread group.
+     * Its source fd remains alive for the independent full audit below. */
+    int query = openat(proc, ".", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    if (query < 0 || query == proc || fcntl(query, F_GETFD) != FD_CLOEXEC) return 81;
+    struct stat task;
+    if (fstatat(query, "self/task/", &task, 0) || !S_ISDIR(task.st_mode) ||
+        task.st_nlink != 3) return 82;
+    if (fchdir(query) != -1 || openat(query, "self/task/", O_DIRECTORY) != -1 ||
+        openat(query, "self/fd/", O_DIRECTORY) != -1 ||
+        openat(query, "../etc/hosts", O_RDONLY) != -1 ||
+        openat(outer, ".", O_DIRECTORY) != -1) return 83;
+    if (close(query)) return 84;
     int result = inspect(proc, outer, pidfd, event);
     if (result) return result;
     if (close(outer)) return 26;

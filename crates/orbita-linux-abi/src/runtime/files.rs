@@ -37,6 +37,8 @@ enum ProcFile {
     // An inherited directory must not enumerate a different file table.
     FdDirectory(u64),
     ProcRoot(u64),
+    // A private thread-count query, never a traversable /proc directory.
+    TaskCount(u64),
     FdLinks { owner: u64, confined: bool },
     Control(Control),
     Namespace(NamespaceLink),
@@ -365,7 +367,8 @@ impl Machine<'_> {
         if let Some(file) = &desc.proc_data {
             return match file {
                 ProcFile::Snapshot(data) => Ok(data.clone()),
-                ProcFile::FdDirectory(_) | ProcFile::ProcRoot(_) | ProcFile::FdLinks { .. } => Err(21),
+                ProcFile::FdDirectory(_) | ProcFile::ProcRoot(_) | ProcFile::TaskCount(_)
+                | ProcFile::FdLinks { .. } => Err(21),
                 ProcFile::Control(control) => control.read(&self.family),
                 ProcFile::Namespace(_) => Err(22),
             };
@@ -427,6 +430,14 @@ impl Machine<'_> {
         let raw = self.vm.string(name)?;
         if raw.is_empty() {
             return Err(2);
+        }
+        if raw == "." && self.family.root_owner().is_some() && dir != CWD {
+            let source = self.fd(dir)?;
+            if matches!(source.proc_data, Some(ProcFile::ProcRoot(_)))
+                || self.own_task_count(source)
+            {
+                return self.reopen_task_count(dir, flags);
+            }
         }
         if self.confined_proc(dir) && raw.trim_end_matches('/') == "self/fd"
             && flags & lookup::DIRECTORY != 0
@@ -858,7 +869,10 @@ impl Machine<'_> {
             return self.desktop_stat(m);
         }
         if self.family.root_owner().is_some() && !path.is_empty() && !path.starts_with('/') {
-            if self.confined_proc(dir) && path.trim_end_matches('/') == "self/task" {
+            if path.trim_end_matches('/') == "self/task"
+                && (self.confined_proc(dir)
+                    || self.fds.get(&dir).is_some_and(|d| self.own_task_count(d)))
+            {
                 // Only the existing thread-count query. Do not follow a
                 // pathname or provide a directory handle to this tree.
                 return self.stat_resolved(dir, path, follow, proc_tasks::TASKS.to_owned());

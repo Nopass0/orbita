@@ -28,6 +28,11 @@ impl Machine<'_> {
     // The path /proc/self always selects the caller. A previously opened
     // fdinfo directory, unlike the path, belongs to a specific process.
     pub(super) fn check_fd_directory(&self, desc: &Descriptor) -> Result<()> {
+        // Never turn a thread-count query into a directory, including
+        // when an unrestricted process receives it over a socket.
+        if matches!(desc.proc_data, Some(ProcFile::TaskCount(_))) {
+            return Err(13);
+        }
         if let Some(root) = self.family.root_owner() {
             return match &desc.proc_data {
                 Some(ProcFile::FdDirectory(owner)) if *owner == root => Ok(()),

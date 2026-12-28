@@ -18,6 +18,30 @@ impl Machine<'_> {
         })
     }
 
+    pub(super) fn own_task_count(&self, d: &Descriptor) -> bool {
+        matches!(d.proc_data, Some(ProcFile::TaskCount(owner)) if owner == self.family.pid())
+    }
+
+    // Chromium reopens an inherited proc directory with openat(fd, ".")
+    // before checking its own thread count. A restricted descriptor grants
+    // only that query to this caller. It gives no access to the source
+    // process, an outer directory, fd listings, task files or real paths.
+    pub(super) fn reopen_task_count(&mut self, dir: i32, flags: u64) -> Result<u64> {
+        const ALLOWED: u64 = lookup::DIRECTORY | CLOEXEC | 0x20000 | 0x8000 | 0x800;
+        let source = self.fd(dir)?;
+        if flags & lookup::DIRECTORY == 0 || flags & !ALLOWED != 0
+            || source.status() & 0x20_0003 != 0 || source.directory.is_none()
+        {
+            return Err(13);
+        }
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        self.family.probe_file(crate::runtime::tail::Operation::Open, "/proc");
+        let mut desc = Descriptor::new("/proc".into(), 0, flags);
+        desc.proc_data = Some(ProcFile::TaskCount(self.family.pid()));
+        desc.directory = Some(directory::Cursor::default());
+        self.add(desc, 0)
+    }
+
     pub(super) fn open_fd_list(&mut self, flags: u64) -> Result<u64> {
         // Directory flag is required by the caller. Additional flags
         // admitted are O_CLOEXEC, O_NOFOLLOW, O_LARGEFILE and O_NONBLOCK.
