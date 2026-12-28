@@ -154,7 +154,6 @@ enum Prompt {
 pub struct EditorApp {
     pub(super) panel: super::hosted::Panel<hosted::Action>,
     hosted: bool,
-    close_after_ack: bool,
     tabs: Vec<Document>,
     active: usize,
     next_number: u64,
@@ -186,7 +185,6 @@ impl EditorApp {
         Self {
             panel: hosted::mount(path),
             hosted: false,
-            close_after_ack: false,
             tabs: vec![Document::new(path, 1, sys)],
             active: 0,
             next_number: 2,
@@ -346,7 +344,6 @@ impl EditorApp {
         if self.remote.is_some() {
             // Remote documents must never fall through to local writes.
             if !self.read_only && !self.transfer.loading && new_path.is_none() {
-                self.close_after_ack = matches!(self.prompt, Some(Prompt::Close { .. }));
                 self.send_snapshot();
             }
             return false;

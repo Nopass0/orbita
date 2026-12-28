@@ -91,9 +91,19 @@ def exercise(qmp, serial, out):
         identities[name] = (pid, window)
         return shot(name)
 
-    def close(name):
+    def close(name, *, save=False):
         offset = len(read_serial(serial))
-        keys("ctrl", "w")
+        if save:
+            # One hardware input batch, with no delay or retries. In a slow
+            # guest the close can arrive before the save acknowledgement.
+            burst = (("ctrl", True), ("s", True), ("s", False), ("w", True),
+                     ("w", False), ("ctrl", False))
+            qmp.call("input-send-event", events=[
+                {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": key}}}
+                for key, down in burst
+            ])
+        else:
+            keys("ctrl", "w")
         pid, _ = identities[name]
         expect(offset, rf"desktop job {name} exit=0 slices=\d+ pid={pid}\b",
                f"clean exit of {name} pid={pid}")
@@ -159,11 +169,12 @@ def exercise(qmp, serial, out):
     keys("ctrl", "s")
     expect(mark, r"vfs sync wrote [1-9]\d* file\(s\) to disk", "editor write to its disposable disk")
     shot("editor-saved")
-    close("editor")
+    type_text("2")
+    close("editor", save=True)
 
     # This proves the editor read the existing prefix and committed the edit
     # at the requested path. The shell opens Explorer only on an exact match.
-    listing = launch("explorer", f"test $(cat {path}) = seedsaved && bg explorer /home/user")
+    listing = launch("explorer", f"test $(cat {path}) = seedsaved2 && bg explorer /home/user")
     keys("backspace")
     expect_change(listing, shot("explorer-parent"), "Explorer parent folder")
     close("explorer")

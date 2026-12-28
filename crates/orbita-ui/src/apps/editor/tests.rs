@@ -768,6 +768,27 @@ fn process_preserves_input_while_loading_and_defers_a_second_save() {
 }
 
 #[cfg(feature = "system")]
+fn workspace_frame(d: &mut crate::Desktop, keys: &[(Key, Modifiers)], text: &str) {
+    d.frame(&FrameInput {
+        width: 1280,
+        height: 800,
+        scale: 1.,
+        time: d.ui.now + 0.2,
+        keys: keys.iter().map(|&(key, mods)| KeyEvent { key, mods, down: true }).collect(),
+        text: text.into(),
+        ..Default::default()
+    });
+}
+
+#[cfg(feature = "system")]
+fn workspace_reply(d: &mut crate::Desktop, editor: u64, request: &str, response: &str) {
+    let w = d.windows.iter_mut().find(|w| w.id == editor).unwrap();
+    let endpoint = w.app.endpoint_mut().unwrap();
+    assert_eq!(endpoint.take().unwrap(), request.as_bytes());
+    endpoint.reply(response.as_bytes().to_vec());
+}
+
+#[cfg(feature = "system")]
 #[test]
 fn workspace_close_waits_for_save_and_keeps_the_newly_focused_window() {
     use crate::Desktop;
@@ -776,40 +797,120 @@ fn workspace_close_waits_for_save_and_keeps_the_newly_focused_window() {
     let mut desktop = Desktop::new(crate::system::DemoSystem::boxed());
     desktop.settings.look.animations = false;
     let editor = desktop.mount_workspace(8, "editor", Some("/a")).unwrap();
-    let reply = |d: &mut Desktop, request: &str, response: &str| {
-        let w = d.windows.iter_mut().find(|w| w.id == editor).unwrap();
-        let endpoint = w.app.endpoint_mut().unwrap();
-        assert_eq!(endpoint.take().unwrap(), request.as_bytes());
-        endpoint.reply(response.as_bytes().to_vec());
-    };
-    let send = |d: &mut Desktop, keys: &[(Key, Modifiers)], text: &str| {
-        d.frame(&FrameInput {
-            width: 1280,
-            height: 800,
-            scale: 1.,
-            time: d.ui.now + 0.2,
-            keys: keys.iter().map(|&(key, mods)| KeyEvent { key, mods, down: true }).collect(),
-            text: text.into(),
-            ..Default::default()
-        });
-    };
-    reply(&mut desktop, "load\n/a", "loaded\n");
-    send(&mut desktop, &[(Key::Char('w'), ctrl())], "draft");
+    workspace_reply(&mut desktop, editor, "load\n/a", "loaded\n");
+    workspace_frame(&mut desktop, &[(Key::Char('w'), ctrl())], "draft");
     let App::Editor(app) = &desktop.windows[0].app else { panic!("editor") };
     assert!(matches!(app.prompt, Some(Prompt::Close { window: true })));
     assert!(app.dirty);
-    reply(&mut desktop, "splice\n0:1\ndraft", "edited");
-    send(&mut desktop, &[(Key::Enter, Modifiers::default())], "");
+    workspace_reply(&mut desktop, editor, "splice\n0:1\ndraft", "edited");
+    workspace_frame(&mut desktop, &[(Key::Enter, Modifiers::default())], "");
     assert!(!desktop.windows[0].closing);
     let other = desktop.open(AppKind::Calculator, None);
-    reply(&mut desktop, "commit", "saved\n/a");
-    send(&mut desktop, &[], "");
+    workspace_reply(&mut desktop, editor, "commit", "saved\n/a");
+    workspace_frame(&mut desktop, &[], "");
     assert_eq!(desktop.focused, Some(other));
     assert!(desktop.windows.iter().any(|w| w.id == other && !w.closing));
     assert!(!desktop.windows.iter().any(|w| w.id == editor && !w.closing));
 }
 
-/// An overflowing cut keeps text, selection and the existing clipboard.
+#[cfg(feature = "system")]
+#[test]
+fn workspace_early_save_then_close_needs_only_one_write_and_no_confirmation() {
+    let mut desktop = crate::Desktop::new(crate::system::DemoSystem::boxed());
+    desktop.settings.look.animations = false;
+    let editor = desktop.mount_workspace(8, "editor", Some("/a")).unwrap();
+    // Both shortcuts and the text arrive before the first load reply.
+    workspace_frame(&mut desktop, &[
+        (Key::End, Modifiers::default()),
+        (Key::Char('s'), ctrl()),
+        (Key::Char('w'), ctrl()),
+    ], "saved");
+    workspace_reply(&mut desktop, editor, "load\n/a", "loaded\nseed");
+    workspace_frame(&mut desktop, &[], "");
+    workspace_reply(&mut desktop, editor, "splice\n0:1\nseedsaved", "edited");
+    workspace_frame(&mut desktop, &[], "");
+    assert!(!desktop.windows[0].closing);
+    workspace_reply(&mut desktop, editor, "save\nseedsaved", "saved\n/a");
+    workspace_frame(&mut desktop, &[], "");
+    if let Some(window) = desktop.windows.iter_mut().find(|w| w.id == editor) {
+        assert!(window.closing);
+        assert!(window.app.endpoint_mut().unwrap().idle());
+    }
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn workspace_close_waits_for_the_last_requested_save_even_at_the_same_revision() {
+    let mut desktop = crate::Desktop::new(crate::system::DemoSystem::boxed());
+    desktop.settings.look.animations = false;
+    let editor = desktop.mount_workspace(8, "editor", Some("/a")).unwrap();
+    workspace_reply(&mut desktop, editor, "load\n/a", "loaded\n");
+    workspace_frame(&mut desktop, &[(Key::Char('s'), ctrl())], "draft");
+    workspace_reply(&mut desktop, editor, "splice\n0:1\ndraft", "edited");
+    workspace_frame(&mut desktop, &[(Key::Char('s'), ctrl()), (Key::Char('w'), ctrl())], "");
+    workspace_reply(&mut desktop, editor, "save\ndraft", "saved\n/a");
+    workspace_frame(&mut desktop, &[], "");
+    assert!(!desktop.windows[0].closing);
+    workspace_reply(&mut desktop, editor, "commit", "saved\n/a");
+    workspace_frame(&mut desktop, &[], "");
+    assert!(!desktop.windows.iter().any(|w| w.id == editor && !w.closing));
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn workspace_queued_save_excludes_edits_after_the_last_shortcut() {
+    let mut desktop = crate::Desktop::new(crate::system::DemoSystem::boxed());
+    desktop.settings.look.animations = false;
+    let editor = desktop.mount_workspace(8, "editor", Some("/a")).unwrap();
+    workspace_reply(&mut desktop, editor, "load\n/a", "loaded\n");
+    workspace_frame(&mut desktop, &[(Key::Char('s'), ctrl())], "one");
+    workspace_reply(&mut desktop, editor, "splice\n0:1\none", "edited");
+    workspace_frame(&mut desktop, &[(Key::Char('s'), ctrl())], " two");
+    workspace_frame(&mut desktop, &[(Key::Char('w'), ctrl())], " three");
+    workspace_reply(&mut desktop, editor, "save\none", "saved\n/a");
+    workspace_frame(&mut desktop, &[], "");
+    workspace_reply(&mut desktop, editor, "save\none two", "saved\n/a");
+    workspace_frame(&mut desktop, &[], "");
+    let window = &desktop.windows[0];
+    assert!(!window.closing);
+    let crate::apps::App::Editor(app) = &window.app else { panic!("editor") };
+    assert_eq!(app.lines[0], "one two three");
+    assert!(app.dirty && matches!(app.prompt, Some(Prompt::Close { window: true })));
+}
+
+#[cfg(feature = "system")]
+#[test]
+fn workspace_late_save_cannot_close_over_new_edits_cancel_or_failure() {
+    for (later, cancel, response) in [
+        ("!", false, "saved\n/a"),
+        ("", true, "saved\n/a"),
+        ("", false, "error\ndisk full"),
+        ("", false, "saved\n/other"),
+    ] {
+        let mut desktop = crate::Desktop::new(crate::system::DemoSystem::boxed());
+        desktop.settings.look.animations = false;
+        let editor = desktop.mount_workspace(8, "editor", Some("/a")).unwrap();
+        workspace_frame(&mut desktop, &[(Key::Char('s'), ctrl())], "draft");
+        workspace_frame(&mut desktop, &[(Key::Char('w'), ctrl())], later);
+        workspace_reply(&mut desktop, editor, "load\n/a", "loaded\n");
+        workspace_frame(&mut desktop, &[], "");
+        workspace_reply(&mut desktop, editor, "splice\n0:1\ndraft", "edited");
+        workspace_frame(&mut desktop, &[], "");
+        workspace_reply(&mut desktop, editor, "save\ndraft", response);
+        // A duplicate success must not supersede a failed or mismatched reply.
+        desktop.windows[0].app.endpoint_mut().unwrap().reply(b"saved\n/a".to_vec());
+        let escape = [(Key::Escape, Modifiers::default())];
+        workspace_frame(&mut desktop, if cancel { &escape } else { &[] }, "");
+        workspace_frame(&mut desktop, &[], "");
+        let window = desktop.windows.iter().find(|w| w.id == editor).unwrap();
+        assert!(!window.closing);
+        let crate::apps::App::Editor(app) = &window.app else { panic!("editor") };
+        assert_eq!(app.path.as_deref(), Some("/a"));
+        assert_eq!(app.lines[0], format!("draft{later}"));
+        assert_eq!(app.dirty, !cancel);
+        assert_eq!(app.prompt.is_none(), cancel);
+    }
+}
 
 #[test]
 fn wheel_scroll_survives_idle_frames_until_caret_moves() {

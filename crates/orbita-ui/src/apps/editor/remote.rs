@@ -14,7 +14,7 @@ pub(super) struct Transfer {
     text: String,
     sent: usize,
     pub(super) saving: bool,
-    again: bool,
+    queued_save: Option<(u64, String)>,
     edits: usize,
     stale: bool,
     revision: u64,
@@ -80,18 +80,27 @@ impl Document {
     }
 
     pub(super) fn send_snapshot(&mut self) {
+        let revision = self.transfer.revision;
         if self.transfer.saving {
-            self.transfer.again = true;
+            // Keep only the last requested snapshot. Text typed after this
+            // shortcut must not be included when the first reply arrives.
+            if self.transfer.queued_save.as_ref().is_none_or(|(r, _)| *r != revision) {
+                self.transfer.queued_save = Some((revision, self.lines.join("\n")));
+            }
             return;
         }
+        self.start_snapshot(revision, None);
+    }
+
+    fn start_snapshot(&mut self, revision: u64, queued: Option<String>) {
         self.transfer.saving = true;
-        self.transfer.saving_revision = self.transfer.revision;
+        self.transfer.saving_revision = revision;
         self.transfer.sent = 0;
         self.message = Some(String::from("…"));
-        if !self.transfer.stale && self.transfer.edits == 0 {
+        if revision == self.transfer.revision && !self.transfer.stale && self.transfer.edits == 0 {
             self.remote.as_mut().unwrap().post(String::from("commit"));
         } else {
-            self.transfer.text = self.lines.join("\n");
+            self.transfer.text = queued.unwrap_or_else(|| self.lines.join("\n"));
             self.send_next();
         }
     }
@@ -120,7 +129,8 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn apply_reply(&mut self, cx: &mut AppCx, request: &str, reply: &str) {
+    /// True only when the process acknowledged a write of the current revision.
+    pub(super) fn apply_reply(&mut self, cx: &mut AppCx, request: &str, reply: &str) -> bool {
         let (op, _) = split(request);
         let (kind, value) = split(reply);
         let failure = || String::from(if kind == "error" { value } else { "invalid editor response" });
@@ -138,7 +148,7 @@ impl Document {
                 self.transfer.rows.extend(pieces.map(String::from));
                 if kind == "piece" && !value.is_empty() {
                     self.remote.as_mut().unwrap().post(String::from("more"));
-                    return;
+                    return false;
                 }
                 self.lines = core::mem::take(&mut self.transfer.rows);
                 self.flow = flow::Flow::new(&self.lines);
@@ -156,7 +166,7 @@ impl Document {
         } else if self.transfer.saving {
             if op == "append" && kind == "continue" {
                 self.send_next();
-                return;
+                return false;
             }
             let result = if matches!(op, "save" | "commit") && kind == "saved" {
                 self.saved(value)
@@ -166,9 +176,14 @@ impl Document {
             };
             self.transfer.text = String::new();
             self.transfer.saving = false;
+            let saved = result.is_ok() && !self.dirty;
             self.report_save(cx, result);
-            if core::mem::take(&mut self.transfer.again) { self.send_snapshot(); }
+            if let Some((revision, text)) = self.transfer.queued_save.take() {
+                self.start_snapshot(revision, Some(text));
+            }
+            return saved;
         }
+        false
     }
 }
 

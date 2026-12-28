@@ -42,19 +42,20 @@ impl EditorApp {
 
     /// Рисует редактор.
     pub(super) fn draw_hosted(&mut self, cx: &mut AppCx, body: Rect) {
-        if let Some((request, reply)) = self.remote.as_mut().and_then(|r| r.received()) {
-            self.apply_reply(cx, &request, &reply);
-        }
-        if self.close_after_ack && !self.transfer.saving {
-            self.close_after_ack = false;
-            if !self.dirty && matches!(self.prompt, Some(Prompt::Close { window: true })) {
-                self.prompt = None;
-                cx.requests.push(Request::CloseSelf);
-                return;
-            }
-        }
+        let saved = self.remote.as_mut().and_then(|r| r.received())
+            .is_some_and(|(request, reply)| self.apply_reply(cx, &request, &reply));
         if self.prompt.is_some() {
+            // Ctrl+W may arrive before or after Ctrl+S starts the write. The
+            // prompt records the pending close. Honor even a same-frame cancel.
             self.prompt_ui(cx, Rect { h: 48., ..body }.inset_xy(10., 0.));
+            if saved && !self.transfer.saving && let Some(Prompt::Close { window }) = self.prompt {
+                self.prompt = None;
+                if window {
+                    cx.requests.push(Request::CloseSelf);
+                } else {
+                    self.close_tab(self.active, cx);
+                }
+            }
             return;
         }
         let t = cx.ui.theme;
@@ -74,9 +75,10 @@ impl EditorApp {
             while !self.transfer.loading
                 && let Some(input) = self.transfer.deferred.pop_front()
             {
+                let mut save_frame = false;
                 for k in input.keys.iter().filter(|k| k.down) {
                     match k.key {
-                        Key::Char('s') if k.mods.ctrl => save_requested = true,
+                        Key::Char('s') if k.mods.ctrl => save_frame = true,
                         Key::Char('e') if k.mods.ctrl && !k.mods.alt => {
                             self.command(cx, "share-text")
                         }
@@ -113,11 +115,13 @@ impl EditorApp {
                         self.insert(&typed);
                     }
                 }
+                // Later frames queued during load can already contain new edits.
+                if save_frame {
+                    self.save(cx, None);
+                    save_requested = true;
+                }
             }
             cx.ui.keys_taken = true;
-        }
-        if save_requested {
-            self.save(cx, None);
         }
         if close_requested {
             // The shell checks for unsaved changes after the whole input
