@@ -245,6 +245,10 @@ pub struct Screen {
     pub hdr: bool,
 }
 
+fn fits_workspace(rect: Rect) -> bool {
+    rect.width >= 480 && rect.height >= 480
+}
+
 impl Screen {
     /// Size after rotation and scaling in virtual desktop pixels.
     pub fn rect(self) -> Rect {
@@ -381,7 +385,7 @@ impl Layout {
                 return Err(Invalid::Mode);
             }
             let rect = screen.rect();
-            if screen.role == Role::Extend && (rect.width < 480 || rect.height < 480) {
+            if screen.role == Role::Extend && !fits_workspace(rect) {
                 return Err(Invalid::Mode);
             }
             if screen.hdr && !sink.supports_hdr() {

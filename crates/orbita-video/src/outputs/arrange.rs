@@ -39,6 +39,40 @@ impl Box2 {
 
 const MIN_SEAM: i64 = 32;
 
+/// Resize against the same side of an already placed neighbour. Choosing
+/// only the nearest free edge of a much larger panel can move the display
+/// on its right to the row above it, taking the pointer crossing with it.
+fn follow(desired: Box2, fixed: &[Box2], previous: &[Screen]) -> Option<Box2> {
+    let old = |id| {
+        previous
+            .iter()
+            .find(|s| s.id == id && s.role == Role::Extend)
+            .copied()
+            .map(Box2::from)
+    };
+    let child = old(desired.id)?;
+    fixed.iter().find_map(|&parent| {
+        let was = old(parent.id)?;
+        if !child.meets(was) {
+            return None;
+        }
+        let mut x = parent.x + child.x - was.x;
+        let mut y = parent.y + child.y - was.y;
+        if child.x == was.x + was.w {
+            x = parent.x + parent.w;
+        } else if child.x + child.w == was.x {
+            x = parent.x - desired.w;
+        } else if child.y == was.y + was.h {
+            y = parent.y + parent.h;
+        } else {
+            y = parent.y - desired.h;
+        }
+        let candidate = Box2 { x, y, ..desired };
+        (candidate.meets(parent) && fixed.iter().all(|&f| !candidate.collides(f)))
+            .then_some(candidate)
+    })
+}
+
 fn align(pos: i64, size: i64, start: i64, len: i64) -> i64 {
     let others = [start, start + len - size, start + (len - size) / 2];
     let nearest = others.into_iter().min_by_key(|&p| pos.abs_diff(p)).unwrap();
@@ -173,7 +207,7 @@ impl Layout {
         self.extended().all(|s| joined & (1 << s.id) != 0)
     }
 
-    fn pack(&mut self, moved: Option<(u8, i32, i32)>) {
+    fn pack(&mut self, moved: Option<(u8, i32, i32)>, previous: &[Screen]) {
         let mut todo: Vec<_> = self.extended().map(Box2::from).collect();
         let mut fixed = Vec::new();
         if let Some((id, x, y)) = moved
@@ -187,10 +221,12 @@ impl Layout {
                 .iter()
                 .enumerate()
                 .map(|(i, &b)| {
-                    let candidate = if fixed.is_empty() { b } else { best(b, &fixed) };
+                    let anchored = follow(b, &fixed, previous);
+                    let candidate = anchored.unwrap_or_else(|| best(b, &fixed));
                     let score = (
                         moved.is_some_and(|m| m.0 == b.id),
                         fixed.is_empty() && self.primary != b.id,
+                        anchored.is_none(),
                         (candidate.x - b.x).pow(2) + (candidate.y - b.y).pow(2),
                     );
                     (i, candidate, score)
@@ -208,6 +244,23 @@ impl Layout {
                 .find(|b| b.id == screen.id)
                 .map_or((0, 0), |b| ((b.x - x0) as u32, (b.y - y0) as u32));
         }
+    }
+
+    /// Keep old seams where possible, but do not make a mode unavailable
+    /// solely because preserving the row would exceed the canvas budget.
+    fn reflow(&mut self, sinks: &[Sink], previous: &[Screen]) -> Result<(), Invalid> {
+        self.pack(None, previous);
+        let result = self.validate(sinks);
+        if result != Err(Invalid::Budget) || previous.is_empty() {
+            return result;
+        }
+        for s in &mut self.screens {
+            if let Some(old) = previous.iter().find(|p| p.id == s.id) {
+                (s.x, s.y) = (old.x, old.y);
+            }
+        }
+        self.pack(None, &[]);
+        self.validate(sinks)
     }
 
     /// Apply one configuration edit and close gaps left by a change of size.
@@ -247,12 +300,16 @@ impl Layout {
             {
                 return Err(Invalid::Mode);
             }
+            if prev.role == updated.role && (prev.x, prev.y) == (updated.x, updated.y) {
+                next.reflow(sinks, &self.screens)?;
+                return Ok(next);
+            }
             let moved = if prev.role != Role::Extend && updated.role == Role::Extend {
                 Some((id, self.size().0 as i32, 0))
             } else {
                 None
             };
-            next.pack(moved);
+            next.pack(moved, &[]);
         }
         next.validate(sinks)?;
         Ok(next)
@@ -274,27 +331,58 @@ impl Layout {
             return Err(Invalid::Placement);
         }
         let mut next = self.clone();
-        next.pack(Some((id, x, y)));
+        next.pack(Some((id, x, y)), &[]);
         next.validate(sinks)?;
         Ok(next)
     }
 
-    /// Preserve old modes and coordinates for unchanged monitors during
-    /// hotplug. If all surviving screens were off, restore the first.
+    /// Preserve valid settings when a live VirtIO console changes native
+    /// size. A different connector, driver or EDID identity starts fresh.
+    /// If all surviving screens were off, restore the first.
     pub fn reconnect(&self, previous: &[Sink], sinks: &[Sink]) -> Result<Self, Invalid> {
         let mut next = Self::initial(sinks)?;
         if self.validate(previous).is_err() {
             return Ok(next);
         }
-        for s in &mut next.screens {
-            if previous.iter().find(|d| d.id == s.id) == sinks.iter().find(|d| d.id == s.id)
-                && let Some(old) = self.screen(s.id)
-            {
-                *s = old;
+        let mut anchors = Vec::new();
+        for (s, live) in next.screens.iter_mut().zip(sinks) {
+            let Some(was) = previous.iter().find(|d| d.id == s.id) else {
+                continue;
+            };
+            let same_console = live.driver == Driver::Virtio
+                && was.driver == live.driver
+                && was.serial == live.serial
+                && (live.serial != 0 || live.name == was.name);
+            if was != live && !same_console {
+                continue;
+            }
+            let old = self.screen(s.id).unwrap();
+            anchors.push(old);
+            let default_mode = s.mode;
+            *s = old;
+            if was != live {
+                s.mode = if old.mode == was.native {
+                    default_mode
+                } else {
+                    live.modes
+                        .iter()
+                        .copied()
+                        .find(|m| m.width == old.mode.width && m.height == old.mode.height)
+                        .unwrap_or(default_mode)
+                };
+                s.fps = s.fps.min(s.mode.refresh_hz);
+                s.hdr &= live.supports_hdr();
+                if s.role == Role::Extend && !fits_workspace(s.rect()) {
+                    s.scale = 100;
+                }
             }
         }
         if !next.screens.iter().any(|s| s.role == Role::Extend) {
-            next.screens[0].role = Role::Extend;
+            let first = &mut next.screens[0];
+            first.role = Role::Extend;
+            if !fits_workspace(first.rect()) {
+                first.scale = 100;
+            }
         }
         next.primary = if next
             .screen(self.primary)
@@ -308,8 +396,7 @@ impl Layout {
                 .unwrap()
                 .id
         };
-        next.pack(None);
-        match next.validate(sinks) {
+        match next.reflow(sinks, &anchors) {
             Ok(()) => Ok(next),
             Err(_) => Self::initial(sinks),
         }

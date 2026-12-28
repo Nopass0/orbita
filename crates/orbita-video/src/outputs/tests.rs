@@ -552,3 +552,150 @@ fn stretched_mirror_bars_map_to_no_controls_and_do_not_bypass_the_blitter() {
         (3840, 1080)
     );
 }
+
+#[test]
+fn growing_a_primary_keeps_its_neighbours_on_their_chosen_edges() {
+    let sinks = [
+        Sink::virtio(0, 1024, 768, None).unwrap(),
+        Sink::virtio(3, 1280, 800, None).unwrap(),
+        Sink::virtio(9, 800, 600, None).unwrap(),
+    ];
+    let row = Layout::initial(&sinks).unwrap();
+    let grown = row
+        .edit(&sinks, 0, |s| s.mode = ModeInfo::new(2560, 1440, 60))
+        .unwrap();
+    assert_eq!(grown.source(3), Some(Rect::new(2560, 0, 1280, 800)));
+    assert_eq!(grown.source(9), Some(Rect::new(3840, 0, 800, 600)));
+    let restored = grown.edit(&sinks, 0, |s| s.mode = sinks[0].native).unwrap();
+    assert_eq!(restored, row);
+}
+
+#[test]
+fn host_resize_preserves_the_left_primary_and_does_not_rewrite_the_saved_profile() {
+    let sinks = pair();
+    let desk = Layout::initial(&sinks)
+        .unwrap()
+        .moved(&sinks, 3, -1024, 0)
+        .unwrap()
+        .with_primary(&sinks, 3)
+        .unwrap()
+        .edit(&sinks, 3, |s| s.fps = 24)
+        .unwrap();
+    let mut profile = Profile::default();
+    profile.remember(&sinks, &desk).unwrap();
+    let changed = [Sink::virtio(3, 2560, 1440, None).unwrap(), sinks[0].clone()];
+    assert_eq!(profile.restore(&changed), None);
+    let bigger = desk.reconnect(&sinks, &changed).unwrap();
+    assert_eq!(bigger.primary, 3);
+    assert_eq!(bigger.source(3), Some(Rect::new(0, 0, 2560, 1440)));
+    assert_eq!(bigger.screen(3).unwrap().fps, 24);
+    assert_eq!(bigger.source(0), Some(Rect::new(2560, 0, 1280, 800)));
+    assert_eq!(bigger.reconnect(&changed, &sinks).unwrap(), desk);
+    assert_eq!(profile.restore(&sinks), Some(desk));
+}
+
+#[test]
+fn host_resize_keeps_valid_rotation_scale_and_cap_but_respects_a_replacement_panel() {
+    let mut sinks = pair();
+    sinks[1].serial = 10;
+    let desk = Layout::initial(&sinks)
+        .unwrap()
+        .edit(&sinks, 3, |s| {
+            s.rotation = 90;
+            s.scale = 150;
+            s.fps = 24;
+        })
+        .unwrap();
+    let mut changed = [sinks[0].clone(), Sink::virtio(3, 1920, 1080, None).unwrap()];
+    changed[1].serial = 10;
+    let bigger = desk.reconnect(&sinks, &changed).unwrap();
+    assert_eq!(bigger.source(3), Some(Rect::new(1280, 0, 720, 1280)));
+    let head = bigger.screen(3).unwrap();
+    assert_eq!((head.rotation, head.scale, head.fps), (90, 150, 24));
+    let map = Blit::new(head, bigger.source(3).unwrap()).unwrap();
+    assert_eq!(map.pointer(0., 0.), Some((1280, 1279)));
+    changed[1].serial = 11;
+    assert_eq!(desk.reconnect(&sinks, &changed), Layout::initial(&changed));
+}
+
+#[test]
+fn host_resize_rechecks_minimum_workspace_size_and_supported_modes_for_each_output() {
+    let sinks = pair();
+    let desk = Layout::initial(&sinks)
+        .unwrap()
+        .edit(&sinks, 3, |s| {
+            s.mode = ModeInfo::new(1152, 864, 60);
+            s.rotation = 270;
+            s.scale = 150;
+            s.fps = 30;
+        })
+        .unwrap();
+    let mut changed = [sinks[0].clone(), Sink::virtio(3, 800, 600, None).unwrap()];
+    let custom = desk.reconnect(&sinks, &changed).unwrap();
+    assert_eq!(custom.screen(3), desk.screen(3));
+    changed[1].modes.truncate(1);
+    let fallback = desk.reconnect(&sinks, &changed).unwrap();
+    let head = fallback.screen(3).unwrap();
+    assert_eq!(head.mode, changed[1].native);
+    assert_eq!((head.rotation, head.scale, head.fps), (270, 100, 30));
+    assert_eq!(fallback.source(3), Some(Rect::new(1280, 0, 600, 800)));
+}
+
+#[test]
+fn resize_keeps_the_four_sides_and_the_offset_along_each_seam() {
+    let sinks = pair();
+    let initial = Layout::initial(&sinks).unwrap();
+    for (x, y, px, py, sx, sy) in [
+        (1280, 93, 0, 0, 2560, 93),
+        (-1024, 93, 1024, 0, 0, 93),
+        (93, 800, 0, 0, 93, 1440),
+        (93, -768, 0, 768, 93, 0),
+    ] {
+        let placed = initial.moved(&sinks, 3, x, y).unwrap();
+        let changed = placed
+            .edit(&sinks, 0, |s| s.mode = ModeInfo::new(2560, 1440, 60))
+            .unwrap();
+        assert_eq!(changed.source(0), Some(Rect::new(px, py, 2560, 1440)));
+        assert_eq!(changed.source(3), Some(Rect::new(sx, sy, 1024, 768)));
+    }
+}
+
+#[test]
+fn resize_can_still_fit_another_edge_when_the_old_row_exceeds_the_budget() {
+    let mut sinks = [
+        Sink::virtio(0, 800, 600, None).unwrap(),
+        Sink::virtio(3, 1920, 1080, None).unwrap(),
+    ];
+    let mode = ModeInfo::new(2560, 2160, 60);
+    sinks[0].modes.push(mode);
+    let row = Layout::initial(&sinks).unwrap();
+    let changed = row.edit(&sinks, 0, |s| s.mode = mode).unwrap();
+    assert_eq!(changed.size(), (2720, 3240));
+    assert_eq!(changed.extended().count(), 2);
+    changed.validate(&sinks).unwrap();
+}
+
+#[test]
+fn host_resize_revalidates_the_cap_and_does_not_enable_a_disabled_output() {
+    let sinks = pair();
+    let mut changed = [sinks[0].clone(), Sink::virtio(3, 1920, 1080, None).unwrap()];
+    changed[1].native.refresh_hz = 30;
+    for m in &mut changed[1].modes {
+        m.refresh_hz = 30;
+    }
+    for role in [Role::Extend, Role::Mirror, Role::Off] {
+        let old = Layout::initial(&sinks)
+            .unwrap()
+            .edit(&sinks, 3, |s| {
+                s.mode = ModeInfo::new(1152, 864, 60);
+                s.role = role;
+                s.fps = 50;
+            })
+            .unwrap();
+        let new = old.reconnect(&sinks, &changed).unwrap();
+        let head = new.screen(3).unwrap();
+        assert_eq!(head.role, role);
+        assert_eq!(head.mode, ModeInfo::new(1152, 864, 30));
+        assert_eq!(head.limit(), 30);
+    }
+}

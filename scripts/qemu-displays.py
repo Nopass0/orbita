@@ -199,6 +199,22 @@ def exercise(qmp, out, root, verifier):
     saved = profile(t)
     t.measure_limit()
 
+    # Resize the existing console in place, without a matching saved profile.
+    # Its left edge, primary role and frame cap must survive the new timing.
+    start = t.offset()
+    connect(True, (1600, 900))
+    wait(t.serial, "desktop outputs=2 primary=1 canvas=2880x900", start)
+    wait(t.serial, "head 0 Extend 1280x800 at 1600,0", start)
+    t.changed(start, "head 1 Extend 1600x900 at 0,0 rot=0 scale=100 cap=24")
+    t.shot("resized-primary", 1, (1600, 900))
+    t.shot("resized-secondary", 0)
+    if profile(t) != saved:
+        raise RuntimeError("an automatic resize overwrote the confirmed configuration")
+    start = t.offset()
+    connect(True)
+    wait(t.serial, "head 0 Extend 1280x800 at 1024,0", start)
+    t.changed(start, "head 1 Extend 1024x768 at 0,0 rot=0 scale=100 cap=24")
+
     start = t.offset()
     t.command("display 2 mode 1280x720")
     start = t.changed(start, "head 1 Extend 1280x720")
@@ -248,7 +264,8 @@ def reboot(qmp, out, root, verifier):
     t.shot("restored", 1)
     profile(t)
     t.check()
-    print("verified arrangement, two input devices, pacing, timeout, mirror, rotation, scaling, hotplug and cold restore")
+    print("verified arrangement, two input devices, pacing, live resize, timeout, mirror, "
+          "rotation, scaling, hotplug and cold restore")
 
 
 def ultrawide(qmp, out, root, verifier):

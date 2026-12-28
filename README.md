@@ -410,6 +410,10 @@ HTTP-сервис по команде с COM1. [Как запустить три
 | --- | --- |
 | ![Карта виртуальных мониторов в QEMU, VirtIO 2D, 100%](docs/media/orbita-dec24-display-settings-1.webp) | ![Новый главный экран, VirtIO 2D, 100%](docs/media/orbita-dec24-display-confirm-2.webp) |
 
+[Восстановление главного экрана после смены разрешения](docs/screenshots.md#dec28-displays-restore)
+
+<img src="docs/media/orbita-dec28-heads-map.webp" width="640" alt="Второй монитор слева от основного перед сменой их ролей">
+
 [Кадры Vulkan/Venus](docs/screenshots.md#dec24-vulkan) ·
 [Запуск в Orbita VM](docs/vm.md#ускорение-рабочего-стола) ·
 [Устройство рендера](docs/drivers/virtio-gpu-backends.md)
