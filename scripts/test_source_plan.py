@@ -25,7 +25,41 @@ native: source reader_pid=2 bytes=9040 header_bytes=288 regions=3 begin_us=1000 
 """
 
 
+class Embedded(unittest.TestCase):
+    def test_checked_in_image_and_source_pins_without_gnu_tools(self):
+        # This check also runs on Windows. The native Linux test additionally
+        # reassembles the image and compares every byte against the hex.
+        normalize = lambda data: data.replace(b"\r\n", b"\n")
+        source = TOOLS["SOURCE"]
+        raw = normalize(source.with_name("reader.orbimg.hex").read_bytes())
+        image = bytes.fromhex(raw.decode("ascii"))
+        self.assertEqual(len(image), 563)
+        self.assertEqual(image[:8], b"ORBIMG\x02\x01")
+        self.assertEqual(TOOLS["encode_hex"](image), raw)
+        self.assertEqual(sha256(image).hexdigest(), TOOLS["READER_SHA256"])
+        stage = HERE.parent / "crates/orbita-kernel/build/source_reader.rs"
+        expected = re.search(r'const SOURCE_SHA256: &str = "([a-f0-9]{64})";', stage.read_text()).group(1)
+        self.assertEqual(sha256(normalize(source.read_bytes())).hexdigest(), expected)
+        code = HERE.parent / "crates/orbita-compat/src/native/image/source/pin.rs"
+        table = code.read_text().split("const READER_DIGEST:", 1)[1].split("];", 1)[0]
+        pinned = bytes(int(word, 16) for word in re.findall(r"0x([a-f0-9]{2})", table))
+        self.assertEqual(sha256(image).digest(), pinned)
+
+
 class Counters(unittest.TestCase):
+    def test_embedded_reader_needs_a_compact_stack_one_exact_result_and_the_correct_pid(self):
+        stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
+        marker = "source-reader: pid=2 embedded_bytes=563\n"
+        log = TRACE + stack + marker
+        result = CAPTURE(log, source=True, embedded=True)
+        self.assertEqual(result["embedded_reader_bytes"], 563)
+        with self.assertRaises(ValueError):
+            CAPTURE(log, source=True)
+        for text in (TRACE, TRACE + marker, TRACE + stack, log + marker,
+                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("563", "562")):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                CAPTURE(text, source=True, embedded=True)
+
     def test_disjoint_launch_timings_and_native_control(self):
         result = CAPTURE(TRACE, source=True)
         self.assertEqual(result["source_to_enter_us"], 17000)
@@ -97,10 +131,8 @@ class Reader(unittest.TestCase):
             return f.tell(), run.stdout
 
     def test_pin_and_private_abi(self):
-        code = HERE.parent / "crates/orbita-compat/src/native/image/source.rs"
-        table = code.read_text().split("const READER_DIGEST:", 1)[1].split("];", 1)[0]
-        pinned = bytes(int(word, 16) for word in re.findall(r"0x([a-f0-9]{2})", table))
-        self.assertEqual(sha256(self.image).digest(), pinned)
+        raw = TOOLS["SOURCE"].with_name("reader.orbimg.hex").read_bytes().replace(b"\r\n", b"\n")
+        self.assertEqual(TOOLS["encode_hex"](self.image), raw)
         self.assertEqual(self.image[:8], b"ORBIMG\x02\x01")
         self.assertEqual(self.image[48:], self.helper.read_bytes()[4096:4096 + len(self.image) - 48])
 

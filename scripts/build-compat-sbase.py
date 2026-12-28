@@ -20,23 +20,42 @@ HASHES = {
     "mingw-w64-common_12.0.0-5_all.deb": "97dce5d0d8aff1cade4786ad4ef5078345477a598829afcac2e7f2fbc5399990",
 }
 SOURCES = ["echo.c", "libutil/eprintf.c", "libutil/fshut.c", "libutil/putword.c"]
+LINUX = {
+    "echo": SOURCES,
+    "cat": ["cat.c", "libutil/eprintf.c", "libutil/concat.c", "libutil/writeall.c"],
+    "cksum": ["cksum.c", "libutil/eprintf.c", "libutil/fshut.c"],
+    "wc": ["wc.c", "libutil/eprintf.c", "libutil/fshut.c", "libutf/fgetrune.c",
+           "libutf/isspacerune.c", "libutf/runetype.c", "libutf/rune.c"],
+}
+SHARED = [
+    "-Os", "-fno-stack-protector", "-mno-sse", "-fno-asynchronous-unwind-tables",
+    "-ffunction-sections", "-fdata-sections", "-I", "include",
+]
 CRT = Path(__file__).resolve().parents[1] / "crates/orbita-compat/tests/sbase-msvcrt"
 
 
-def build(args, tmp):
+def stage(archives, tmp, archive):
+    source = archives / archive
+    if source.stat().st_size > 16 * 1024 * 1024:
+        raise ValueError(f"archive too large: {source.name}")
+    content = source.read_bytes()
+    if hashlib.sha256(content).hexdigest() != HASHES[archive]:
+        raise ValueError(f"unrecognized archive: {source.name}")
+    (tmp / archive).write_bytes(content)
+
+
+def build_linux(archives, tmp, program, cc="gcc"):
+    """Build one original C utility in a new private directory. Never execute it."""
+    sources = LINUX[program]
+
     def run(*command):
         subprocess.run(command, cwd=tmp, check=True, timeout=45)
 
-    for archive, digest in HASHES.items():
-        source = args.archives / archive
-        if source.stat().st_size > 16 * 1024 * 1024:
-            raise ValueError(f"archive too large: {source.name}")
-        content = source.read_bytes()
-        if hashlib.sha256(content).hexdigest() != digest:
-            raise ValueError(f"unrecognized archive: {source.name}")
-        (tmp / archive).write_bytes(content)
+    stage(archives, tmp, f"sbase-{REV}.tar.gz")
+    stage(archives, tmp, "libklibc-dev_2.0.14-1_amd64.deb")
+    headers = ["utf.h", "libutf/runetype.h"] if program == "wc" else []
     with tarfile.open(tmp / f"sbase-{REV}.tar.gz") as src:
-        for name in ["LICENSE", "arg.h", "compat.h", "util.h", *SOURCES]:
+        for name in ["LICENSE", "arg.h", "compat.h", "util.h", *headers, *sources]:
             entry = src.getmember(f"sbase-{REV}/{name}")
             if not entry.isfile() or entry.size > 65536:
                 raise ValueError(f"invalid source entry: {name}")
@@ -45,28 +64,33 @@ def build(args, tmp):
             file.write_bytes(src.extractfile(entry).read())
 
     run("dpkg-deb", "-x", "libklibc-dev_2.0.14-1_amd64.deb", "klibc")
-    run("dpkg-deb", "-x", "mingw-w64-common_12.0.0-5_all.deb", "mingw")
     lib = tmp / "klibc/usr/lib/klibc"
     # util.h declares unused regex helpers. Neither target libc ships regex.h.
     # An opaque declaration is sufficient. All upstream sources stay intact.
     (tmp / "include").mkdir()
     (tmp / "include/regex.h").write_text("typedef struct regex regex_t;\n")
-    shared = [
-        "-Os", "-fno-stack-protector", "-mno-sse", "-fno-asynchronous-unwind-tables",
-        "-ffunction-sections", "-fdata-sections", "-I", "include",
-    ]
-    run(args.cc, *shared, "-D__KLIBC__=2", "-D__KLIBC_MINOR__=0", "-D_BITSIZE=64",
+    run(cc, *SHARED, "-D__KLIBC__=2", "-D__KLIBC_MINOR__=0", "-D_BITSIZE=64",
         "-fwrapv", "-fno-PIE", "-fno-builtin-bcmp", "-fcommon", "-m64", "-nostdinc",
         "-iwithprefix", "include", "-isystem", lib / "include/arch/x86_64",
         "-isystem", lib / "include/bits64", "-isystem", lib / "include",
         "-isystem", "/usr/include/x86_64-linux-gnu", "-isystem", "/usr/include",
-        "-c", *SOURCES)
+        "-c", *sources)
     run("ld", "-m", "elf_x86_64", "-static", "--gc-sections", "--build-id=none",
-        "-z", "noexecstack", lib / "lib/crt0.o", *sorted(tmp.glob("*.o")),
-        lib / "lib/libc.a", "-o", "echo.elf")
+        "-z", "noexecstack", lib / "lib/crt0.o", *sorted(Path(s).stem + ".o" for s in sources),
+        lib / "lib/libc.a", "-o", program + ".elf")
+    return tmp / (program + ".elf")
 
+
+def build(args, tmp):
+    def run(*command):
+        subprocess.run(command, cwd=tmp, check=True, timeout=45)
+
+    mingw = "mingw-w64-common_12.0.0-5_all.deb"
+    stage(args.archives, tmp, mingw)
+    build_linux(args.archives, tmp, "echo", args.cc)
+    run("dpkg-deb", "-x", mingw, "mingw")
     for file in [*SOURCES, CRT / "crt.c"]:
-        run(args.clang, "--target=x86_64-w64-windows-gnu", *shared, "-ffreestanding",
+        run(args.clang, "--target=x86_64-w64-windows-gnu", *SHARED, "-ffreestanding",
             "-fno-builtin", "-D__USE_MINGW_ANSI_STDIO=0", "-nostdlib", "-mno-sse2",
             "-isystem", "mingw/usr/share/mingw-w64/include",
             "-c", file, "-o", Path(file).stem + ".obj")

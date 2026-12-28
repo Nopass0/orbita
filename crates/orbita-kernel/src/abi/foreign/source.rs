@@ -4,8 +4,16 @@ use super::{Arc, Origin, Startup, String, Vec, execute};
 use orbita_compat::native::image::{self, ConsoleImage, source};
 use orbita_fs::MemoryVolume;
 use orbita_shell::ConsoleOutput;
+#[cfg(not(feature = "test-source-embedded"))]
 use sha2::{Digest, Sha256};
 
+// Only the measured profile links this immutable object. It remains data
+// until the ordinary v2 loader copies its text into a private user RX page.
+#[cfg(feature = "test-source-embedded")]
+static EMBEDDED: &[u8; 563] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
+#[cfg(feature = "test-source-embedded")]
+const READER: &str = "/sys/source-reader.orbimg";
+#[cfg(not(feature = "test-source-embedded"))]
 const READER: &str = "/pkg/source-reader.orbimg";
 const DENIED: &str = "run: executable or user-mode reader unavailable";
 
@@ -24,15 +32,23 @@ pub(crate) fn launch(
     let begin = micros();
     source::authorize(fs, uid, path, &version).map_err(|_| DENIED)?;
     let checked = micros();
-    if fs.stat_path(READER).map_err(|_| DENIED)?.size_bytes > 4096 {
-        return Err(DENIED.into());
-    }
-    let bytes = fs.file_version(READER).map_err(|_| DENIED)?;
-    let actual: [u8; 32] = Sha256::digest(&**bytes).into();
-    if actual != source::READER_DIGEST {
-        return Err(DENIED.into());
-    }
-    let reader = image::read(&bytes).map_err(|_| DENIED)?;
+    #[cfg(not(feature = "test-source-embedded"))]
+    let external = {
+        if fs.stat_path(READER).map_err(|_| DENIED)?.size_bytes > 4096 {
+            return Err(DENIED.into());
+        }
+        let bytes = fs.file_version(READER).map_err(|_| DENIED)?;
+        let actual: [u8; 32] = Sha256::digest(&**bytes).into();
+        if actual != source::READER_DIGEST {
+            return Err(DENIED.into());
+        }
+        bytes
+    };
+    #[cfg(not(feature = "test-source-embedded"))]
+    let bytes = external.as_slice();
+    #[cfg(feature = "test-source-embedded")]
+    let bytes = EMBEDDED.as_slice();
+    let reader = image::read(bytes).map_err(|_| DENIED)?;
     let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
     startup.bounding_capabilities = 0;
     let pid = startup.pid;
@@ -63,6 +79,10 @@ pub(crate) fn launch(
         orbita_platform::log_line_fmt(format_args!(
             "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",
             committed - initial,
+        ));
+        #[cfg(feature = "test-source-embedded")]
+        orbita_platform::log_line_fmt(format_args!(
+            "source-reader: pid={pid} embedded_bytes={}", bytes.len(),
         ));
         result
     }).map_err(|_| "run: unsupported static x64 source or invalid mapping")?

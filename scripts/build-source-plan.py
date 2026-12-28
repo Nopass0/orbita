@@ -47,14 +47,17 @@ def copy_fixture(directory):
     return old.read_bytes(), data
 
 
-def fixture(out):
+def encode_hex(image):
+    """Stable text representation of the complete pinned ORBIMG."""
+    return b"".join(image[i:i + 32].hex().encode("ascii") + b"\n" for i in range(0, len(image), 32))
+
+
+def fixture(out, *, embedded=False):
     """Disposable package disk. The unmodified input lives on a separate home volume."""
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp)
-        files = {
-            "source-reader.orbimg": reader(root),
-            "fixture-mode.orbimg": build(root, SOURCE.with_name("mode.S")),
-        }
+        files = {} if embedded else {"source-reader.orbimg": reader(root)}
+        files["fixture-mode.orbimg"] = build(root, SOURCE.with_name("mode.S"))
         for name, data in files.items():
             (root / name).write_bytes(data)
         if out.exists() or out.is_symlink():
@@ -75,12 +78,17 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--fixture", action="store_true",
                         help="build an 8 MiB FAT test disk with the reader and a mode-setting test command")
+    parser.add_argument("--embedded", action="store_true",
+                        help="omit the reader from the test package for test-source-embedded")
+    parser.add_argument("--hex", action="store_true", help="emit the reproducible embedded reader text")
     args = parser.parse_args()
+    if args.embedded and not args.fixture or args.hex and args.fixture:
+        parser.error("--embedded requires --fixture and --hex writes only the reader")
     if args.fixture:
-        fixture(args.output)
+        fixture(args.output, embedded=args.embedded)
     else:
         with tempfile.TemporaryDirectory() as temp:
             image = reader(temp)
         with args.output.open("xb") as file:
-            file.write(image)
+            file.write(encode_hex(image) if args.hex else image)
     print(f"{sha256(args.output.read_bytes()).hexdigest()}  {args.output}")

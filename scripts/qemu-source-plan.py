@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Check a fixed x64 command from a real Orbita home file and its launch counters."""
+from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import runpy
 import subprocess
 import tempfile
+from typing import NamedTuple
 
 HERE = Path(__file__).resolve().parent
 FIXTURE = HERE.parent / "crates/orbita-compat/tests/examples/hello.elf"
@@ -13,11 +15,27 @@ REFERENCE = HERE.parent / "assets/test-kit/hello.orbimg"
 OUTPUT = b"Hello from Linuxorbita\n"
 
 
-def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact_stack=False):
+class FileCommand(NamedTuple):
+    """Expected observations for a raw static executable reading one named file."""
+    name: str
+    program: bytes
+    data: bytes
+    output: bytes
+    calls: int
+    headers: int
+    regions: int
+
+
+def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact_stack=False,
+            embedded=False, file_command=None):
     """Check the entire selected launch, without printing paths or log contents."""
     if any(tag in serial for tag in ("PANIC:", "Exception Type", "compat offloaded", "desktop: load elf")):
         raise ValueError("unexpected launch or failure")
     lines = [line for line in serial.splitlines() if line.startswith("native: ")]
+    readers = [line for line in serial.splitlines() if line.startswith("source-reader:")]
+    if len(readers) != int(embedded) or embedded and not source:
+        raise ValueError("wrong reader delivery mode")
+    require_compact_stack |= embedded
     stacks = [line for line in serial.splitlines() if line.startswith("source-stack:")]
     if (not source and (stacks or copy_bytes or require_compact_stack)
             or collision and not copy_bytes or len(stacks) > 1 or require_compact_stack and not stacks):
@@ -42,7 +60,14 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
     if source:
         reader_pid, reader_prepare, reader_enter = process(True, 0)
     kind = "source" if source else "ORBIMG"
-    if copy_bytes is None:
+    used, regions = 288, 3
+    if file_command is not None:
+        if not source or copy_bytes is not None or collision:
+            raise ValueError("invalid file command mode")
+        size = len(file_command.program)
+        status, output, calls = 0, file_command.output, file_command.calls
+        used, regions = 64 + 56 * file_command.headers, file_command.regions
+    elif copy_bytes is None:
         size = (FIXTURE if source else REFERENCE).stat().st_size
         status, output, calls = 23, OUTPUT, 4
     else:
@@ -50,14 +75,14 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
         # a short stdout confirmation and exit. EEXIST closes its input.
         size = copy_bytes
         status, output, calls = (4, b"", 4) if collision else (0, b"Copied\n", 11)
-    take(f"{kind} console bytes={size} regions=3")
+    take(f"{kind} console bytes={size} regions={regions}")
     pid, prepare, enter = process(False, status, calls)
     take(f"{kind} streams stdout={len(output)} stderr=0")
     result = dict(kind=kind, bytes=size, command_prepare_us=prepare, stdout_bytes=len(output),
                   exit_code=status, entering_us=enter)
     if source:
         begin, access, opening, reading, checking, ready = take(
-            f"source reader_pid={reader_pid} bytes={size} header_bytes=288 regions=3 "
+            f"source reader_pid={reader_pid} bytes={size} header_bytes={used} regions={regions} "
             r"begin_us=([1-9]\d*) access_us=(\d+) reader_open_us=(\d+) reader_run_us=(\d+) "
             r"check_us=(\d+) ready_us=([1-9]\d*)")
         if (pid == reader_pid or ready != begin + access + opening + reading + checking
@@ -65,7 +90,7 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
                 or not reader_enter <= ready - checking <= ready <= enter - prepare <= enter
                 or enter == begin):
             raise ValueError("inconsistent reader identity or timing")
-        result.update(header_bytes=288, access_us=access, reader_open_us=opening, reader_run_us=reading,
+        result.update(header_bytes=used, access_us=access, reader_open_us=opening, reader_run_us=reading,
                       reader_prepare_us=reader_prepare, check_us=checking, source_to_enter_us=enter - begin)
         if stacks:
             match = re.fullmatch(f"source-stack: pid={reader_pid} committed_bytes=8192 "
@@ -76,20 +101,33 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
             if initial % 16 or initial + free != 8192 or free < 5120:
                 raise ValueError("inconsistent reader stack bounds")
             result.update(reader_stack_bytes=8192, reader_initial_bytes=initial, reader_free_bytes=free)
+        if embedded:
+            if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=563":
+                raise ValueError("wrong embedded reader identity or size")
+            result.update(embedded_reader_bytes=563)
+    if file_command is not None:
+        result.update(command=file_command.name, program_sha256=sha256(file_command.program).hexdigest(),
+                      input_bytes=len(file_command.data), output_sha256=sha256(output).hexdigest(),
+                      command_calls=calls, regions=regions)
     return result
 
 
-def inspect(pkg):
+def inspect(pkg, *, embedded=False):
     tools = runpy.run_path(str(HERE / "build-source-plan.py"))
     with tempfile.TemporaryDirectory() as temp:
-        expected = {"source-reader.orbimg": tools["reader"](temp),
-                    "fixture-mode.orbimg": tools["build"](temp, tools["SOURCE"].with_name("mode.S"))}
+        expected = {} if embedded else {"source-reader.orbimg": tools["reader"](temp)}
+        expected["fixture-mode.orbimg"] = tools["build"](temp, tools["SOURCE"].with_name("mode.S"))
+        if embedded:
+            entries = subprocess.check_output(["mdir", "-i", pkg, "-b", "::/pkg"]).splitlines()
+            if entries != [b"::/pkg/fixture-mode.orbimg"]:
+                raise ValueError("embedded fixture must contain only the mode-setting command")
         for name, data in expected.items():
             if subprocess.check_output(["mcopy", "-i", pkg, "::/pkg/" + name, "-"]) != data:
                 raise ValueError("wrong test package")
 
 
-def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False):
+def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
+             embedded=False, file_command=None):
     from gui_fixture import actions, gui
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "source")
@@ -110,7 +148,7 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
     capture("terminal")
     # Neither fixture supplies execute permission. No denial starts a reader.
     checks = [("noexec", "old")]
-    if not copy:
+    if not copy and file_command is None:
         checks.append(("renamed", "renamed.orbimg"))
     for label, path in checks:
         command("./" + path)
@@ -134,9 +172,20 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
         if not log.startswith(before) or log.count("UEFI entry reached") != 1:
             raise ValueError("source launch spans two boots")
         return metrics(log[len(before):], source=not control,
-                       require_compact_stack=require_compact_stack, **extra), log
+                       require_compact_stack=require_compact_stack, embedded=embedded, **extra), log
 
-    if copy:
+    if file_command is not None:
+        command("./old sample > answer")
+        command("echo $? > status")
+        if persisted("status").strip() != b"0" or persisted("answer") != file_command.output:
+            raise ValueError("file command failed or output differs")
+        persisted("sample", file_command.data)
+        persisted("old", file_command.program)
+        # Never print arbitrary binary data in the guest terminal.
+        command("cat status" if file_command.output == file_command.data else "cat answer")
+        capture(file_command.name)
+        result, _ = measured(before, file_command=file_command)
+    elif copy:
         program, data = copy
         command("./old sample clone > answer")
         command("echo $? > status")
@@ -182,10 +231,13 @@ if __name__ == "__main__":
     mode.add_argument("--control", action="store_true", help="run the matching v2 control")
     mode.add_argument("--copy", action="store_true", help="copy a binary home file using an unaligned static command")
     parser.add_argument("--require-compact-stack", action="store_true", help="require the measured two-page reader")
+    parser.add_argument("--embedded", action="store_true",
+                        help="verify the reader-free package and, except in the control, require the built-in reader")
     args = parser.parse_args()
     if args.require_compact_stack and args.control:
-        parser.error("the v2 control has no reader stack")
-    inspect(args.pkg)
+        parser.error("the v2 control has no reader")
+    # The control sees the identical package disk, but must never execute a reader.
+    inspect(args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         copy, seed = None, "seed-compat-reject"
         if args.copy:
@@ -193,4 +245,5 @@ if __name__ == "__main__":
             copy = tools["copy_fixture"](temp)
             seed = "seed-source-copy=" + str(Path(temp).resolve())
         run(args, lambda *a: exercise(*a, control=args.control, copy=copy,
-                                      require_compact_stack=args.require_compact_stack), cpus=1, seed=seed)
+                                      require_compact_stack=args.require_compact_stack,
+                                      embedded=args.embedded and not args.control), cpus=1, seed=seed)
