@@ -74,9 +74,10 @@ pub(super) fn run_delivered(
 /// other file names, but never symlinks, raw input formats or SDK bundles.
 pub(super) fn window(
     env: &ShellEnvironment,
-    fs: &MemoryVolume,
+    fs: &mut MemoryVolume,
     host: &mut dyn ShellHost,
     args: &[String],
+    folder: Option<&str>,
 ) -> CommandResult {
     let Some((name, args)) = args.split_first() else {
         return CommandResult::err("bg --window NAME [ARGS]", None);
@@ -102,7 +103,14 @@ pub(super) fn window(
     {
         return CommandResult::err("bg: reserved or mismatched window name", None);
     }
-    result(true, name, host.start_window(env, data, args))
+    // The folder is an explicit shell operand, never an environment variable
+    // or a program argument. Do not normalize a path into a broader grant.
+    let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
+    let folder = match folder.map(|path| orbita_fs::DesktopGrant::select(fs, uid, path)).transpose() {
+        Ok(selected) => selected,
+        Err(_) => return CommandResult::err("bg: desktop folder unavailable", None),
+    };
+    result(true, name, host.start_window(env, fs, data, args, folder))
 }
 
 const CONSOLE_UNAVAILABLE: &str =

@@ -1,5 +1,5 @@
 mod desktop;
-pub use desktop::{DesktopFiles, DesktopHandle};
+pub use desktop::{DesktopFiles, DesktopGrant, DesktopHandle};
 mod session;
 mod source;
 pub use source::FileSource;

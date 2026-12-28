@@ -2,6 +2,8 @@
 //! All operations use the live volume. Neither file bytes nor directory trees
 //! are staged before entry. Handles carry no authority outside this login.
 use super::*;
+mod grant;
+pub use grant::DesktopGrant;
 
 const HOME: &str = "/home/user";
 

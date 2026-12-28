@@ -457,7 +457,13 @@ impl Job {
         self.wake(now);
         debug_assert!(self.worker.is_none());
         self.exchange_abi();
-        ABI_FS.store(fs, Ordering::Relaxed);
+        // A direct desktop command receives a typed, short borrow. Never
+        // publish a second route to the volume through the SDK dispatcher.
+        if self.linux.is_some() {
+            ABI_FS.store(ptr::null_mut(), Ordering::Relaxed);
+        } else {
+            ABI_FS.store(fs, Ordering::Relaxed);
+        }
         // SAFETY: only this job can access the private root while it runs.
         // For a fork child the trampoline restores the child's own CR3.
         unsafe { crate::paging_setup::switch_cr3(self.root) };
@@ -481,14 +487,14 @@ impl Job {
         crate::scheduler::begin_desktop_slice();
         #[cfg(feature = "v8-runtime")]
         script::enter(restricted);
-        let code = if cancelled || abort {
+        let code = if (cancelled || abort) && self.linux.is_none() {
             // Resume only the kernel-side scheduler state. No more user
             // instructions may run after cancellation, even on a parked read.
             self.resume = None;
             REPORTED_EXIT.store(125, Ordering::Relaxed);
             0
         } else if let Some(linux) = self.linux.as_mut() {
-            let stopped = linux.run(self.root);
+            let stopped = linux.run(self.root, fs, cancelled || abort);
             #[cfg(feature = "test-kit")]
             linux.launch.yielded();
             if let Some(status) = stopped {

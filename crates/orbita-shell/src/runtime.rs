@@ -297,10 +297,11 @@ pub trait ShellHost {
         Err("run: ORBIMG command execution unavailable".into())
     }
 
-    /// Queue a private, offline Wayland window. The version is the exact
-    /// v5 file selected by the user. It never grants desktop profile rights.
+    /// Queue an offline Wayland window with the exact v5 image. An explicit
+    /// directory grant never implies network or registered profile rights.
     fn start_window(
-        &mut self, _env: &ShellEnvironment, _version: Arc<Vec<u8>>, _args: &[String],
+        &mut self, _env: &ShellEnvironment, _fs: &MemoryVolume, _version: Arc<Vec<u8>>,
+        _args: &[String], _folder: Option<orbita_fs::DesktopGrant>,
     ) -> Result<(i32, String), String> {
         Err("bg: Wayland window service unavailable".into())
     }
@@ -1663,11 +1664,19 @@ fn command_run(
     };
     // A graphical launch never falls back to the manual package of the
     // same name or passes arguments to the registered Telegram profile.
-    if name == "--window" {
+    if name == "--window" || name == "--window-home" {
         if !background || stdin.is_some() {
-            return CommandResult::err("use bg --window NAME [ARGS] without stdin", None);
+            return CommandResult::err("use bg --window NAME or bg --window-home DIR NAME without stdin", None);
         }
-        return transport::window(env, fs, host, &args[1..]);
+        let (folder, argv) = if name == "--window-home" {
+            let Some((path, rest)) = args[1..].split_first() else {
+                return CommandResult::err("bg --window-home /home/user/DIR NAME [ARGS]", None);
+            };
+            (Some(path.as_str()), rest)
+        } else {
+            (None, &args[1..])
+        };
+        return transport::window(env, fs, host, argv, folder);
     }
     // A grant can target only the pinned desktop. Resolve it before
     // manual packages, path aliases and old /apps entries of the same name.
@@ -2421,12 +2430,14 @@ mod file_command_tests {
             Ok(ConsoleOutput { status: 27, stdout, stderr: b"warning only\n".to_vec() })
         }
         fn start_window(
-            &mut self, _: &ShellEnvironment, version: Arc<Vec<u8>>, args: &[String],
+            &mut self, _: &ShellEnvironment, _: &MemoryVolume, version: Arc<Vec<u8>>,
+            args: &[String], folder: Option<orbita_fs::DesktopGrant>,
         ) -> Result<(i32, String), String> {
             assert!(self.background);
             let dir = orbita_abi::image::command::Directory::read(&version).unwrap();
             if self.fail { return Err("denied window".into()); }
-            Ok((0, format!("window|{}|{}", dir.program.name, args.join("|"))))
+            let label = if folder.is_some() { "selected" } else { "window" };
+            Ok((0, format!("{label}|{}|{}", dir.program.name, args.join("|"))))
         }
         fn start_telegram(&mut self, _: &ShellEnvironment, _: &mut MemoryVolume, tcp: bool)
             -> Result<(i32, String), String>
@@ -2753,6 +2764,40 @@ mod file_command_tests {
             assert!(host.launched.is_none());
             assert!(fs.read_file_path("/work/sub/blocked").is_err());
         }
+    }
+
+    #[test]
+    fn only_a_literal_selected_folder_grants_a_background_window_any_files() {
+        let mut fs = volume();
+        fs.create_dir_all("/pkg").unwrap();
+        fs.create_dir_all("/home/user/app data").unwrap();
+        fs.create_file_path("/home/user/plain", b"text").unwrap();
+        fs.create_symlink_path("/home/user/link", "/home/user/app data").unwrap();
+        fs.create_file_path("/pkg/sample.orbimg", &sample_directory()).unwrap();
+        let mut host = ManualTestHost::default();
+        for line in [
+            "bg --window-home '/home/user/app data' sample arg",
+            "bg --window-home /home/user /pkg/sample.orbimg arg",
+        ] {
+            assert_eq!(run_with_host(&mut fs, &mut host, line).1, "selected|sample|arg");
+            assert!(!host.background);
+        }
+        let ordinary = "bg --window sample --window-home /home/user";
+        assert_eq!(run_with_host(&mut fs, &mut host, ordinary).1,
+            "window|sample|--window-home|/home/user");
+        for line in [
+            "bg --window-home", "bg --window-home /home/user",
+            "run --window-home /home/user sample", "bg --window-home /home/user sample < /home/user/plain",
+            "bg --window-home /home/user telegram", "bg --window-home /home/user/link sample",
+            "bg --window-home /home/user/plain sample", "bg --window-home /home/user/missing sample",
+            "bg --window-home /home/user/../user sample", "bg --window-home /pkg sample",
+            "bg --window-home . sample", "bg --window-home /home/user --tcp",
+        ] {
+            let (code, text) = run_with_host(&mut fs, &mut host, line);
+            assert_ne!(code, 0, "{line} {text}");
+            assert!(!text.contains("selected|") && !text.contains("window|") && !host.background);
+        }
+        assert!(!fs.try_exists("/home/user/missing").unwrap());
     }
 
     #[test]

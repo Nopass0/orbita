@@ -1,6 +1,9 @@
 //! Run a Linux desktop process in short slices on its own user root.
 //! All state remains in the scheduler. A frame crosses into Orbita UI as
 //! checked BGRA rows, never as a reference into a live guest mapping.
+mod parked;
+pub use parked::{ParkedDesktop, WindowFailure};
+
 use super::{
     Machine, WindowFrame,
     geometry::{Constraints, Size, Visibility},
@@ -122,12 +125,7 @@ impl Desktop<'static> {
         program: &crate::image::command::WindowProgram,
         arguments: &[String],
     ) -> Result<Self, String> {
-        let (mut fs, path) = Store::from_command(program.image())?;
-        let args = crate::runtime::console::argv(path, arguments)?;
-        let env = command_environment(&mut fs);
-        let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
-        crate::runtime::console::Capture::watch_window(&mut machine);
-        Self::prepare(machine, &args, false, env, false)
+        Self::command(program, arguments, None)
     }
 
     /// Prepare a command in the supplied private tree. `preview` reserves
@@ -156,6 +154,22 @@ impl Desktop<'static> {
 }
 
 impl<'a> Desktop<'a> {
+    fn command(
+        program: &crate::image::command::WindowProgram,
+        arguments: &[String],
+        home: Option<orbita_fs::DesktopFiles<'a>>,
+    ) -> Result<Self, String> {
+        let (mut fs, path) = Store::from_command(program.image())?;
+        let args = crate::runtime::console::argv(path, arguments)?;
+        let mut env = command_environment(&mut fs);
+        let mut machine = Machine::with_root(Root::Owned(Box::new(fs)), false);
+        if let Some(home) = home {
+            machine.bind_files(home, "/home/user", &mut env);
+        }
+        crate::runtime::console::Capture::watch_window(&mut machine);
+        Self::prepare(machine, &args, false, env, false)
+    }
+
     /// Release temporary Telegram block buffers as soon as the compositor
     /// accepts its first client frame, while the direct owner is stopped.
     #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]

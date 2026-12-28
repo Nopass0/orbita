@@ -15,7 +15,7 @@ use crate::time::Instant;
 #[cfg(not(feature = "tools"))]
 mod native;
 #[cfg(not(feature = "tools"))]
-pub use native::{Desktop, Statistics, Step};
+pub use native::{Desktop, ParkedDesktop, Statistics, Step, WindowFailure};
 #[cfg(not(feature = "tools"))]
 pub use shm::WindowFrame;
 mod geometry;

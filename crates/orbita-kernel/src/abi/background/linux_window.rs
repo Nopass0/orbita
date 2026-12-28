@@ -14,12 +14,12 @@ use super::{
 };
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use orbita_abi::window::{CanvasInput, Decorations};
-use orbita_fs::MemoryVolume;
+use orbita_fs::{DesktopGrant, MemoryVolume};
 use orbita_linux_abi::{
     image::command::WindowProgram,
     kernel::{Notices, Sound},
     profile::{COMMAND, PACKAGE, Telegram},
-    runtime::wayland::Desktop,
+    runtime::wayland::{Desktop, ParkedDesktop, WindowFailure},
 };
 use orbita_platform::{log_line, log_line_fmt};
 use orbita_process::startup::Startup;
@@ -96,7 +96,7 @@ pub(crate) fn start(
     if JOBS.lock().iter().any(|j| j.linux.as_ref().is_some_and(Session::telegram)) {
         return Err("Telegram is already running".into());
     }
-    let job = Session::new(delivery::open(fs)?, tcp);
+    let job = Session::new(delivery::open(fs)?, tcp, fs.desktop_epoch());
     #[cfg(feature = "test-kit")]
     crate::gui::between::SUBMISSION.reset(0);
     launch(
@@ -117,12 +117,16 @@ pub(crate) fn start_window(
     version: Arc<Vec<u8>>,
     args: &[String],
     uid: u32,
+    fs: &MemoryVolume,
+    folder: Option<DesktopGrant>,
 ) -> Result<u32, String> {
     let program = WindowProgram::new(version)?;
     let mut startup = Startup::new("wayland", args.iter().map(String::as_str), [])?
         .with_identity(uid, uid);
     startup.bounding_capabilities = 0;
-    let job = Session::new(Source::Window(program, args.to_vec()), false);
+    let access = folder.map_or(Admission::Private, Admission::Folder);
+    let source = Source::Window(program, args.to_vec(), access);
+    let job = Session::new(source, false, fs.desktop_epoch());
     launch(
         "wayland",
         String::new(),
@@ -164,7 +168,7 @@ fn show(source: &Source) -> Result<(), &'static str> {
         Source::Telegram(_) => "Telegram Desktop · Linux",
         #[cfg(feature = "test-demand-libraries")]
         Source::Libraries(_) => "Telegram Desktop · Linux",
-        Source::Window(program, _) => {
+        Source::Window(program, ..) => {
             // WindowProgram admits only an ASCII basename. The native
             // title field holds at most 96 UTF-8 bytes.
             let name = program.name();
@@ -230,12 +234,19 @@ impl Report {
     }
 }
 
+// A consumed admission cannot be reopened as a less restricted window.
+enum Admission {
+    Private,
+    Folder(DesktopGrant),
+    Started,
+}
+
 enum Source {
     Reading(delivery::Reading),
     Telegram(Telegram),
     #[cfg(feature = "test-demand-libraries")]
     Libraries(delivery::Counters),
-    Window(WindowProgram, Vec<String>),
+    Window(WindowProgram, Vec<String>, Admission),
 }
 
 impl Source {
@@ -257,7 +268,8 @@ pub(super) struct Session {
     source: Source,
     check: Option<check::Check>,
     tcp: bool,
-    app: Option<Box<Desktop<'static>>>,
+    epoch: (usize, u64),
+    app: Option<Box<ParkedDesktop>>,
     fresh: bool,
     wake: u64,
     progress: u8,
@@ -283,7 +295,7 @@ pub(super) struct Session {
 unsafe impl Send for Session {}
 
 impl Session {
-    fn new(source: Source, tcp: bool) -> Self {
+    fn new(source: Source, tcp: bool, epoch: (usize, u64)) -> Self {
         let check = match &source {
             Source::Telegram(profile) => check::Check::start(profile, 0, None),
             Source::Reading(_) | Source::Window(..) => None,
@@ -298,6 +310,7 @@ impl Session {
             source,
             check,
             tcp,
+            epoch,
             app: None,
             fresh: true,
             wake: 0,
@@ -482,7 +495,9 @@ impl Session {
 
     /// The caller has installed this family's scheduler and CR3. Return
     /// None to park the job, or Some(status) after releasing all mappings.
-    pub(super) fn run(&mut self, root: u64) -> Option<i64> {
+    pub(super) fn run(
+        &mut self, root: u64, fs: &mut MemoryVolume, cancelled: bool,
+    ) -> Option<i64> {
         let Some(_slice) = desktop::Slice::start(root, self.fresh) else {
             log_line("linux: cannot bind private desktop root");
             return Some(139);
@@ -492,7 +507,13 @@ impl Session {
         self.launch.entered();
         #[cfg(feature = "parallel-quantum")]
         desktop::pair::resume_stats(self.pairs);
-        let step = self.step(first);
+        // Revocation also covers the ticks spent opening a profile. Drop
+        // the old execution state under its own root, before accepting input.
+        let step = if cancelled || fs.desktop_epoch() != self.epoch {
+            self.revoke()
+        } else {
+            self.step(first, fs)
+        };
         #[cfg(feature = "parallel-quantum")]
         {
             self.pairs = desktop::pair::pause_stats();
@@ -538,7 +559,7 @@ impl Session {
         view.text("elapsed", alloc::format!("{:02}:{:02}", self.seconds / 60, self.seconds % 60));
         port(|b| b.mount(view)).ok_or("Telegram window closed")?;
         log_line("linux: Telegram waiting for first window");
-        self.app = Some(Box::new(app));
+        self.app = Some(Box::new(ParkedDesktop::isolated(app)));
         #[cfg(feature = "test-kit")]
         if let Some(app) = &mut self.app {
             app.profile_launch(desktop::now_us);
@@ -551,7 +572,13 @@ impl Session {
         Ok(())
     }
 
-    fn step(&mut self, first: bool) -> Result<Option<i64>, String> {
+    fn revoke(&mut self) -> Result<Option<i64>, String> {
+        // No client-controlled diagnostics may reach a later login.
+        self.app.take();
+        Ok(Some(125))
+    }
+
+    fn step(&mut self, first: bool, volume: &mut MemoryVolume) -> Result<Option<i64>, String> {
         if self.frames == 0 {
             // A close on the ordinary title bar must not reopen a window
             // when the first client buffer eventually arrives.
@@ -598,8 +625,16 @@ impl Session {
                     self.read_medium(false)?;
                     return Ok(None);
                 }
-                Source::Window(program, args) => {
-                    let app = Desktop::open_command(program, args)?;
+                Source::Window(program, args, admission) => {
+                    let app = match core::mem::replace(admission, Admission::Started) {
+                        Admission::Private => ParkedDesktop::isolated(Desktop::open_command(program, args)?),
+                        Admission::Folder(grant) => match ParkedDesktop::open_in(program, args, grant, volume) {
+                            Ok(app) => app,
+                            Err(WindowFailure::Revoked) => return self.revoke(),
+                            Err(WindowFailure::Client(error)) => return Err(error),
+                        },
+                        Admission::Started => return Err("window admission consumed".into()),
+                    };
                     #[cfg(all(feature = "command-pages", feature = "test-kit"))]
                     if let Some(pages) = app.command_pages() {
                         log_line_fmt(format_args!(
@@ -703,9 +738,14 @@ impl Session {
         let app = self.app.as_mut().ok_or("missing application state")?;
         let started = cfg!(feature = "test-kit").then(monotonic_ms);
         #[cfg(feature = "test-kit")]
-        let step = self.launch.run(|| app.advance_canvas(core::slice::from_ref(&event), 12))?;
+        let step = self.launch.run(|| app.advance_canvas(volume, core::slice::from_ref(&event), 12));
         #[cfg(not(feature = "test-kit"))]
-        let step = app.advance_canvas(core::slice::from_ref(&event), 12)?;
+        let step = app.advance_canvas(volume, core::slice::from_ref(&event), 12);
+        let step = match step {
+            Ok(step) => step,
+            Err(WindowFailure::Revoked) => return self.revoke(),
+            Err(WindowFailure::Client(error)) => return Err(error),
+        };
         if let Some(started) = started {
             self.turns += 1;
             self.active_ms += monotonic_ms().saturating_sub(started);

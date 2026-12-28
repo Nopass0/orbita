@@ -1,0 +1,141 @@
+//! A scheduled window can outlive one exclusive borrow of the login's home.
+//! A directory grant never becomes a stored reference to the live volume.
+use super::*;
+use orbita_fs::{DesktopFiles, DesktopGrant, MemoryVolume};
+
+/// A rejected directory grant is terminal and distinct from a client fault.
+/// Do not publish the previous owner's diagnostics after revocation.
+#[derive(Debug)]
+pub enum WindowFailure {
+    /// Login, folder identity or traversal permission changed.
+    Revoked,
+    /// An ordinary error of the command or its display.
+    Client(String),
+}
+
+/// A private display or a command with an explicitly granted directory.
+/// The mutable process is visible only inside a bounded, authenticated turn.
+pub struct ParkedDesktop {
+    app: Option<Desktop<'static>>,
+    access: Access,
+}
+
+enum Access {
+    Isolated,
+    Folder(DesktopGrant),
+    Revoked,
+}
+
+impl<'a> Desktop<'a> {
+    // Only the command constructor below can enter this path. Explicitly
+    // rebuild both lifetime-bearing fields. The remaining parts (including
+    // VM, descriptors and fork branches) move without cloning or allocation.
+    #[inline]
+    fn with_home<'b>(self, home: Option<DesktopFiles<'b>>) -> Desktop<'b> {
+        let Root::Owned(owner) = self.machine.fs else {
+            unreachable!("a scheduled folder requires an owned command tree")
+        };
+        let machine = Machine {
+            fs: Root::Owned(owner),
+            desktop_files: home,
+            ..self.machine
+        };
+        Desktop { machine, ..self }
+    }
+}
+
+impl ParkedDesktop {
+    /// Preserve an existing private display, including the closed Telegram
+    /// profile. This constructor neither selects a folder nor grants a UID.
+    pub fn isolated(app: Desktop<'static>) -> Self {
+        Self {
+            app: Some(app),
+            access: Access::Isolated,
+        }
+    }
+
+    /// Prepare a validated offline v5 command with the exact selected folder.
+    /// HOME and cwd are set before the initial load and never reset on resume.
+    pub fn open_in(
+        program: &crate::image::command::WindowProgram,
+        args: &[String],
+        grant: DesktopGrant,
+        fs: &mut MemoryVolume,
+    ) -> Result<Self, WindowFailure> {
+        let files = grant.bind(fs).map_err(|_| WindowFailure::Revoked)?;
+        let active = Desktop::command(program, args, Some(files)).map_err(WindowFailure::Client)?;
+        Ok(Self {
+            app: Some(active.with_home(None)),
+            access: Access::Folder(grant),
+        })
+    }
+
+    fn state(&mut self) -> &mut Desktop<'static> {
+        self.app.as_mut().expect("window outside a scheduler turn")
+    }
+
+    // No caller can return a reference tied to this tick, or use a fresh
+    // grant to replace the selected directory of a parked window.
+    #[inline]
+    fn enter<T>(
+        &mut self,
+        fs: &mut MemoryVolume,
+        turn: impl for<'tick> FnOnce(&mut Desktop<'tick>) -> T,
+    ) -> Result<T, WindowFailure> {
+        let grant = match &self.access {
+            Access::Isolated => return Ok(turn(self.state())),
+            Access::Revoked => return Err(WindowFailure::Revoked),
+            Access::Folder(grant) => grant,
+        };
+        let Ok(files) = grant.bind(fs) else {
+            self.access = Access::Revoked;
+            return Err(WindowFailure::Revoked);
+        };
+        let app = self.app.take().expect("non-reentrant scheduler turn");
+        let mut active = app.with_home(Some(files));
+        let result = turn(&mut active);
+        self.app = Some(active.with_home(None));
+        Ok(result)
+    }
+
+    /// Authenticate a turn before input, display service or user execution.
+    /// The borrow ends on all ordinary exits, including a failed syscall.
+    pub fn advance_canvas(
+        &mut self,
+        fs: &mut MemoryVolume,
+        input: &[CanvasInput],
+        millis: u32,
+    ) -> Result<Step, WindowFailure> {
+        self.enter(fs, |app| app.advance_canvas(input, millis))?
+            .map_err(WindowFailure::Client)
+    }
+
+    /// Reuse a frame only after acceptance by the compositor.
+    pub fn recycle(&mut self, frame: WindowFrame) {
+        self.state().recycle(frame)
+    }
+
+    /// Begin timing without exposing mutable execution state.
+    #[cfg(feature = "launch-profile")]
+    pub fn profile_launch(&mut self, now_us: fn() -> u64) {
+        self.state().profile_launch(now_us)
+    }
+
+    /// Finish timing without starting another turn.
+    #[cfg(feature = "launch-profile")]
+    pub fn finish_launch_profile(&mut self) -> Option<crate::runtime::LaunchProfile> {
+        self.state().finish_launch_profile()
+    }
+}
+
+// The kernel can inspect counters but cannot obtain a mutable Desktop and
+// bypass entry with the currently active volume. Intentionally no DerefMut.
+impl core::ops::Deref for ParkedDesktop {
+    type Target = Desktop<'static>;
+    fn deref(&self) -> &Self::Target {
+        self.app.as_ref().expect("window outside a scheduler turn")
+    }
+}
+
+#[cfg(test)]
+mod tests;
