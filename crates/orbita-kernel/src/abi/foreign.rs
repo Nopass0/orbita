@@ -262,6 +262,8 @@ struct Process {
     callbacks: Option<alloc::boxed::Box<native::Callbacks<ResumeFrame>>>,
     #[cfg(feature = "v8-runtime")]
     role: Role,
+    #[cfg(all(feature = "web-online-trace", feature = "v8-runtime"))]
+    vm_events: Option<u8>,
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -430,7 +432,12 @@ pub(super) fn dispatch(number: u64) -> bool {
             } else {
                 let linux = process.linux.as_mut().expect("Linux ABI");
                 if matches!(frame.rax, 9..=12 | 28) {
-                    process.memory.pages(frame.rax, args)
+                    let action = process.memory.pages(frame.rax, args);
+                    #[cfg(all(feature = "web-online-trace", feature = "v8-runtime"))]
+                    if let Some(bits) = &mut process.vm_events {
+                        *bits |= resident::memory_event(frame.rax, args[0], action);
+                    }
+                    action
                 } else if let Some(next) =
                     linux.syscall(&mut process.memory, snapshot(frame), frame.rax, args)
                 {
@@ -1166,6 +1173,8 @@ fn execute(
                 },
                 #[cfg(feature = "v8-runtime")]
                 role,
+                #[cfg(all(feature = "web-online-trace", feature = "v8-runtime"))]
+                vm_events: None,
             },
             initial,
         )

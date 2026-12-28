@@ -47,6 +47,11 @@ pub(super) fn intercept(process: &mut Process, mut frame: ResumeFrame) -> bool {
     true
 }
 
+#[cfg(feature = "web-online-trace")]
+mod stop;
+#[cfg(feature = "web-online-trace")]
+pub(super) use stop::memory_event;
+
 pub(in crate::abi) struct Resident {
     source: scheduler::ScriptSource,
     quota: native::ScriptQuota,
@@ -55,6 +60,8 @@ pub(in crate::abi) struct Resident {
     fs: u64,
     started: bool,
     entry: u64,
+    #[cfg(feature = "web-online-trace")]
+    stop: Option<stop::Trace>,
 }
 
 impl Resident {
@@ -62,6 +69,7 @@ impl Resident {
         source: scheduler::ScriptSource,
         startup: &Startup,
         quota: native::ScriptQuota,
+        #[cfg(feature = "web-online-trace")] observe: bool,
     ) -> Option<Self> {
         if __cpuid(0x80000000).eax < 0x80000001 || __cpuid(0x80000001).edx & (1 << 20) == 0 {
             return None;
@@ -104,6 +112,8 @@ impl Resident {
             question: None,
             callbacks: None,
             role: Role::Document(Default::default()),
+            #[cfg(feature = "web-online-trace")]
+            vm_events: observe.then_some(0),
         });
         let entry = p.entry();
         drop(p);
@@ -115,7 +125,14 @@ impl Resident {
             fs: 0,
             started: false,
             entry,
+            #[cfg(feature = "web-online-trace")]
+            stop: observe.then(stop::Trace::default),
         })
+    }
+
+    #[cfg(feature = "web-online-trace")]
+    pub(in crate::abi) fn stop_trace(&self) -> Option<impl core::fmt::Display + '_> {
+        self.stop.as_ref()
     }
 
     pub(in crate::abi) fn entry(&self) -> u64 {
@@ -125,6 +142,10 @@ impl Resident {
     /// The private root is owned by a local desktop job. The scheduler has
     /// already switched CR3 and will park or reclaim this root on return.
     pub(in crate::abi) fn run(&mut self, root: u64, next: Option<ResumeFrame>) -> u64 {
+        #[cfg(feature = "web-online-trace")]
+        if let Some(trace) = &mut self.stop {
+            trace.begin();
+        }
         if !scheduler::owns_context(root) || cpu::read_cr3() != root || syscall::switch_pending() {
             return syscall::FAULT_KILL_SENTINEL;
         }
@@ -150,6 +171,10 @@ impl Resident {
     }
 
     fn slice(&mut self, root: u64, next: Option<ResumeFrame>) -> Option<u64> {
+        #[cfg(feature = "web-online-trace")]
+        if let Some(trace) = &mut self.stop {
+            trace.prepare(self.started);
+        }
         let frame = if self.started {
             let f = next?;
             if f.cr3 != root || f.rip >= 1 << 47 || f.rsp >= 1 << 47 {
@@ -169,6 +194,10 @@ impl Resident {
             orbita_platform::log_line("desktop: v8 direct image entered");
             frame
         };
+        #[cfg(feature = "web-online-trace")]
+        if let Some(trace) = &mut self.stop {
+            trace.entering();
+        }
         let mut state = self.process.take()?;
         state.root = root;
         state.memory.root = root;
@@ -179,11 +208,25 @@ impl Resident {
         *PROCESS.lock() = Some(*state);
         ACTIVE.store(true, Ordering::Relaxed);
         syscall::request_switch(&frame);
+        #[cfg(feature = "web-online-trace")]
+        let watch = self.stop.as_ref().map(|_| {
+            // SAFETY: only this BSP enters the worker. The checked root owns
+            // the whole installed stack until the timer/syscall gate returns.
+            unsafe {
+                orbita_arch_x86_64::private_fault::Watch::begin(root, native::STACK_BASE, STACK_SIZE)
+            }
+        });
         // SAFETY: initial frames come exclusively from install. Resumed
         // frames were captured by this root's syscall/timer trampoline.
         let code = unsafe { syscall::enter_ring3(frame.rip, frame.rsp) };
         ACTIVE.store(false, Ordering::Relaxed);
+        #[cfg(feature = "web-online-trace")]
+        let fault = watch.map(|w| w.finish());
         *state = PROCESS.lock().take()?;
+        #[cfg(feature = "web-online-trace")]
+        if let (Some(trace), Some(fault)) = (&mut self.stop, fault) {
+            trace.returned(code == syscall::FAULT_KILL_SENTINEL, fault, state.vm_events);
+        }
         if let Some(status) = state.exit {
             REPORTED_EXIT.store(i64::from(status), Ordering::Relaxed);
         }

@@ -664,7 +664,13 @@ pub(crate) fn poll_background(fs: &mut MemoryVolume, starting_frame: bool) -> Op
                 139 => 2,
                 _ => 3,
             };
-            orbita_platform::log_line_fmt(format_args!("web-online: v8-end {exit} {trace}"));
+            if status == 139
+                && let Some(stop) = job.resident.as_ref().and_then(|r| r.stop_trace())
+            {
+                orbita_platform::log_line_fmt(format_args!("web-online: v8-end {exit} {trace} stop {stop}"));
+            } else {
+                orbita_platform::log_line_fmt(format_args!("web-online: v8-end {exit} {trace}"));
+            }
         }
         orbita_platform::log_line_fmt(format_args!("desktop: v8 worker stopped exit={status}"));
         job.tables.release();

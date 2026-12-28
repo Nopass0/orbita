@@ -157,7 +157,13 @@ pub(super) struct Worker {
 
 impl Worker {
     pub(super) fn resident(&self, startup: &Startup) -> Option<foreign::Resident> {
-        foreign::Resident::new(self.source.clone(), startup, self.quota)
+        foreign::Resident::new(
+            self.source.clone(),
+            startup,
+            self.quota,
+            #[cfg(feature = "web-online-trace")]
+            self.trace.is_some(),
+        )
     }
 
     pub(super) fn ready(&self, now: u64) -> bool {

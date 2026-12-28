@@ -110,7 +110,16 @@ MEDIA = re.compile(r"web-online: media ([0-9]{1,20})((?: [0-9]{1,10}){10})")
 V8_MEMORY = re.compile(r"web-online: v8 memory ([0-9]{1,20}) ([0-9]{1,20}) ([01])")
 V8_REPLY = re.compile(r"web-online: v8 first-reply ([0-9]{1,20})")
 V8_GROUP = re.compile(r"web-online: v8-group ([0-9]{1,20}) ([1-9][0-9]{0,19})")
-V8_END = re.compile(r"web-online: v8-end ([0-3]) ([1-9][0-9]{0,19})((?: [0-9]{1,10}){16})")
+V8_END = re.compile(
+    r"web-online: v8-end ([0-3]) ([1-9][0-9]{0,19})((?: [0-9]{1,10}){16})"
+    r"(?: stop ([1-7]) ([0-6]) ([0-3]) ([0-5]) ([0-5]) ([0-9]|[12][0-9]|3[01]))?")
+STOP_STAGES = (None, "entry_guard", "image_install", "resume_frame", "process_state",
+               "reported_status", "fault_sentinel", "cpu_exception")
+FAULT_KINDS = (None, "invalid_opcode", "breakpoint_gate", "general_protection",
+               "page_absent", "page_protection", "other")
+FAULT_ACCESS = (None, "read", "write", "execute")
+FAULT_ZONES = (None, "low_page", "below_stack", "stack_low", "stack", "other")
+VM_EVENTS = ("mmap_no_memory", "mprotect_no_memory", "access_denied", "brk_refused", "mapping_exit")
 EXIT_CLASSES = ("returned", "exit_125", "exit_139", "other")
 WIRE_PHASES = ("waiting", "batch_delivered", "callback_pending", "callback_resumed", "done",
                "worker_invalid", "worker_capacity", "malformed", "request_rejected", "reply_rejected")
@@ -356,11 +365,23 @@ def terminal_worker(log, document):
             or (service == 0 and (any(calls) or phase in (2, 3)))
             or (service != 0 and (not 16 <= service <= 22 or not calls[service - 16]))):
         return None
-    return dict(exit=EXIT_CLASSES[int(end[1])], phase=WIRE_PHASES[phase], sequence=seq,
-                completed_flushes=flushes, frame_scripts=scripts, frame_largest=largest,
-                late_scripts_done=late, late_largest_done=late_max, late_exceptions=errors,
-                last_service=WIRE_CALLS[service - 16] if service else None,
-                callbacks=dict(zip(WIRE_CALLS, calls, strict=True)))
+    result = dict(exit=EXIT_CLASSES[int(end[1])], phase=WIRE_PHASES[phase], sequence=seq,
+                  completed_flushes=flushes, frame_scripts=scripts, frame_largest=largest,
+                  late_scripts_done=late, late_largest_done=late_max, late_exceptions=errors,
+                  last_service=WIRE_CALLS[service - 16] if service else None,
+                  callbacks=dict(zip(WIRE_CALLS, calls, strict=True)))
+    if end[4] is not None:
+        stage, kind, access, target, stack, events = map(int, end.groups()[3:])
+        hardware = stage == 7
+        paging = kind in (4, 5)
+        if (end[1] != "2" or bool(kind) != hardware or bool(stack) != hardware
+                or bool(access) != paging or bool(target) != paging):
+            return None
+        result["stop"] = dict(
+            stage=STOP_STAGES[stage], exception=FAULT_KINDS[kind], access=FAULT_ACCESS[access],
+            target=FAULT_ZONES[target], stack=FAULT_ZONES[stack],
+            vm_events=[name for i, name in enumerate(VM_EVENTS) if events & (1 << i)])
+    return result
 
 
 def media_state(log, document):

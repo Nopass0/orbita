@@ -278,6 +278,40 @@ class OriginTests(TestCase):
             self.assertNotIn("v8_terminal", sample)
             self.assertNotIn("private", repr(sample))
 
+    def test_v8_stop_fault_categories_are_bounded_and_document_scoped(self):
+        page = "web-online: page 3598610 2 engine 179 21 1 112 0 0 0 0\n"
+        start = WORKER + "web-online: v8-group 2 81\n" + PUBLICATION + page
+        end = "web-online: v8-end 2 81 1 5 4 1 5717377 1 157911 0 0 0 0 0 0 0 0 0"
+        self.assertNotIn("stop", diagnostics(start + end)["v8_terminal"])
+        observed = diagnostics(start + end + " stop 7 4 2 2 3 31\r\n")["v8_terminal"]
+        self.assertEqual(observed["exit"], "exit_139")
+        self.assertEqual(observed["stop"], dict(
+            stage="cpu_exception", exception="page_absent", access="write",
+            target="below_stack", stack="stack_low",
+            vm_events=["mmap_no_memory", "mprotect_no_memory", "access_denied",
+                       "brk_refused", "mapping_exit"]))
+        for tail, expected in [
+                ("7 1 0 0 3 0", "invalid_opcode"), ("7 2 0 0 4 0", "breakpoint_gate"),
+                ("7 3 0 0 5 0", "general_protection"), ("7 5 3 4 4 2", "page_protection"),
+                ("7 6 0 0 4 0", "other")]:
+            result = diagnostics(start + end + " stop " + tail)["v8_terminal"]
+            self.assertEqual(result["stop"]["exception"], expected)
+        for stage in range(1, 7):
+            result = diagnostics(start + end + f" stop {stage} 0 0 0 0 0")["v8_terminal"]
+            self.assertIsNone(result["stop"]["exception"])
+            self.assertIsNone(result["stop"]["stack"])
+            self.assertEqual(result["stop"]["vm_events"], [])
+        for bad in ["7 3 0 0 0 0", "7 4 0 0 1 0", "6 4 1 2 1 1", "7 0 0 0 4 0",
+                    "6 0 0 0 3 0", "7 4 2 2 3 32", "7 2 1 0 4 0", "7 2 0 4 4 0",
+                    "7 8 0 0 3 0", "8 4 2 2 3 0", "7 4 2 2 3 00", "7 4 2 2 3 0 private"]:
+            result = diagnostics(start + end + " stop " + bad)
+            self.assertNotIn("v8_terminal", result)
+            self.assertNotIn("private", repr(result))
+        wrong_exit = end.replace("end 2 ", "end 0 ")
+        self.assertNotIn("v8_terminal", diagnostics(start + wrong_exit + " stop 7 4 2 2 3 0"))
+        wrong_group = end.replace(" 81 ", " 82 ")
+        self.assertNotIn("v8_terminal", diagnostics(start + wrong_group + " stop 7 4 2 2 3 0"))
+
     def test_observation_requires_publication_and_stays_with_its_document(self):
         from unittest.mock import Mock, patch
         serial = Mock()

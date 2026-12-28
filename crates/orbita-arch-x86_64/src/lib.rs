@@ -20,6 +20,8 @@ macro_rules! vector_asm {
     };
 }
 
+#[cfg(feature = "private-fault-summary")]
+pub mod private_fault;
 pub mod smp_ap;
 pub mod ap_user;
 pub mod gdt;
@@ -398,30 +400,45 @@ pub mod cpu {
     unsafe extern "C" fn orbita_x86_64_on_cpu_fault(vector: u64, frame: *const FaultFrame) {
         let frame = unsafe { *frame };
         let mut serial = crate::serial::SerialPort::com1();
-        let _ = serial.write_str("Orbita OS FAULT: ");
-        let _ = serial.write_str(fault_name(vector));
-        let _ = serial.write_str(" rip=0x");
-        write_hex(&mut serial, frame.rip);
-        if vector == 14 {
-            let _ = serial.write_str(" cr2=0x");
-            write_hex(&mut serial, read_cr2());
+        let active = (frame.cs & 3) == 3 && crate::syscall::ring3_active();
+        #[cfg(feature = "private-fault-summary")]
+        let redacted = active && crate::private_fault::record(
+            read_cr3(),
+            vector,
+            frame.error_code,
+            if vector == 14 { read_cr2() } else { 0 },
+            frame.rsp,
+        );
+        #[cfg(not(feature = "private-fault-summary"))]
+        let redacted = false;
+        if redacted {
+            serial.write_line("Orbita OS FAULT: private user task");
+        } else {
+            let _ = serial.write_str("Orbita OS FAULT: ");
+            let _ = serial.write_str(fault_name(vector));
+            let _ = serial.write_str(" rip=0x");
+            write_hex(&mut serial, frame.rip);
+            if vector == 14 {
+                let _ = serial.write_str(" cr2=0x");
+                write_hex(&mut serial, read_cr2());
+            }
+            let _ = serial.write_str(" err=0x");
+            write_hex(&mut serial, frame.error_code);
+            let _ = serial.write_str(" cs=0x");
+            write_hex(&mut serial, frame.cs & 0xFFFF);
+            let _ = serial.write_str(" rsp=0x");
+            write_hex(&mut serial, frame.rsp);
+            if kernel_dump_allowed(frame.cs, frame.rip, 16) {
+                let _ = serial.write_str(" code=");
+                // SAFETY: best-effort diagnostic in a fatal kernel handler.
+                dump_bytes(&mut serial, frame.rip, 16);
+            }
+            serial.write_byte(b'\r');
+            serial.write_byte(b'\n');
         }
-        let _ = serial.write_str(" err=0x");
-        write_hex(&mut serial, frame.error_code);
-        let _ = serial.write_str(" cs=0x");
-        write_hex(&mut serial, frame.cs & 0xFFFF);
-        let _ = serial.write_str(" rsp=0x");
-        write_hex(&mut serial, frame.rsp);
-        if kernel_dump_allowed(frame.cs, frame.rip, 16) {
-            let _ = serial.write_str(" code=");
-            // SAFETY: best-effort diagnostic in a fatal kernel handler.
-            dump_bytes(&mut serial, frame.rip, 16);
-        }
-        serial.write_byte(b'\r');
-        serial.write_byte(b'\n');
         // User-mode fault during a ring-3 execution: kill the process,
         // the kernel keeps running.
-        if (frame.cs & 3) == 3 && crate::syscall::ring3_active() {
+        if active {
             serial.write_line("Orbita OS: user-mode fault - killing process, kernel continues");
             // SAFETY: ring3_active() guarantees a saved kernel context.
             unsafe { crate::syscall::kill_ring3_from_fault() }
