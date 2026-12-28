@@ -1,0 +1,11 @@
+<resources>
+    <string name="title">Album</string>
+    <string name="intro">Preview a photo</string>
+    <string name="photo">Choose a photo</string>
+    <string name="shutter">Take a picture</string>
+    <string name="info">Open website</string>
+    <string name="preview">Your photo</string>
+    <string name="cancel">Cancelled</string>
+    <string name="chosen">Selected photo</string>
+    <string name="size">Photo · %1$d × %2$d</string>
+</resources>

@@ -9,6 +9,7 @@ use preferences::Scalar;
 mod browser;
 pub use browser::{BrowserReply, BrowserRoute};
 mod bundle;
+mod chooser;
 mod share;
 pub use share::ShareText;
 mod uri;
@@ -62,17 +63,14 @@ pub(super) enum Draft {
     Media(Option<&'static str>),
     Send(share::Outgoing),
     // Android wraps the source Intent. Resolve it again at startActivity.
-    Chooser(u8),
+    Chooser(chooser::Chooser),
     Web { view: bool, data: Option<Arc<str>> },
 }
 
 impl Draft {
-    fn freeze(&self, budget: &Budget) -> Result<Action> {
+    fn freeze(&self) -> Result<Action> {
         match self {
             Self::Send(request) => Ok(Action::ShareText(request.payload()?.clone())),
-            Self::Chooser(source) => Ok(Action::ShareText(
-                budget.outgoing(*source)?.payload()?.clone(),
-            )),
             Self::Archive { bound: true } => Ok(Action::ReviewArchive),
             Self::Files(request) if request.resolved() => Ok(Action::Files { finished: false }),
             Self::Local(target) => Ok(Action::Start(target.clone())),
@@ -228,6 +226,16 @@ impl Activity {
 }
 
 impl Budget {
+    // A callback handling a grant, watcher or configuration change cannot
+    // reuse a tap to open another external dialog.
+    fn has_foreground_gesture(&self) -> bool {
+        self.gesture
+            && self.transfer.is_none()
+            && !self.selected
+            && !self.watching
+            && self.configuration.is_none()
+    }
+
     pub(super) fn allocate_intent(&mut self) -> Result<Value> {
         let index = self.intents.len();
         if index >= MAX_INTENTS {
@@ -402,7 +410,7 @@ impl State {
                     return Err(Error::Budget);
                 }
                 let raw = value.string_ref(p, self)?;
-                if raw.len() > 2048 {
+                if raw.len() > uri::LIMIT {
                     return Err(Error::Limit);
                 }
                 b.charge(raw.len())?;
@@ -621,17 +629,15 @@ impl State {
                     let Value::Intent(i) = arg(1)? else {
                         return Err(Bad);
                     };
-                    let intent = b
-                        .intents
-                        .get(usize::from(i))
-                        .and_then(Option::as_ref)
-                        .ok_or(Bad)?;
+                    let intent = b.launch_target(i)?;
                     if matches!(intent, Draft::Archive { .. }) {
                         self.check_review(p, b)?;
                     }
-                    let action = intent.freeze(b)?;
+                    let action = intent.freeze()?;
                     if matches!(action, Action::ShareText(_)) {
                         self.authorize_share(b)?;
+                    } else if matches!(action, Action::View(_)) {
+                        b.gesture = false;
                     }
                     action
                 } else {

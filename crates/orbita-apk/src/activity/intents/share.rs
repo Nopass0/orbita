@@ -55,14 +55,14 @@ impl Intent {
 }
 
 impl Budget {
-    pub(super) fn outgoing(&self, id: u8) -> Result<&Outgoing> {
+    fn outgoing(&self, id: u8) -> Result<&Outgoing> {
         match self.intents.get(usize::from(id)) {
             Some(Some(Draft::Send(request))) => Ok(request),
             _ => Err(Bad),
         }
     }
 
-    fn sequence(&self, state: &State, value: Value) -> Result<Value> {
+    pub(super) fn sequence(&self, state: &State, value: Value) -> Result<Value> {
         match value {
             Value::Styled(id) => self.styles.plain(id),
             _ => value.snapshot(state),
@@ -71,29 +71,6 @@ impl Budget {
 }
 
 impl State {
-    pub(super) fn create_chooser(
-        &self,
-        p: &Program,
-        b: &mut Budget,
-        source: u8,
-        title: Value,
-    ) -> Result<Value> {
-        b.outgoing(source)?.payload()?;
-        // Validate the optional title but never let an APK label a system decision.
-        if title != Value::Int(0) {
-            let title = b.sequence(self, title)?.string_ref(p, self)?;
-            b.charge(title.len())?;
-            if !preferences::plain(&title) {
-                return Err(Bad);
-            }
-        }
-        let Value::Intent(id) = b.allocate_intent()? else {
-            return Err(Bad);
-        };
-        b.intents[usize::from(id)] = Some(Draft::Chooser(source));
-        Ok(Value::Intent(id))
-    }
-
     pub(super) fn edit_send(
         &self,
         p: &Program,
@@ -164,14 +141,10 @@ impl State {
     }
 
     pub(super) fn authorize_share(&self, b: &mut Budget) -> Result<()> {
-        if !b.gesture
+        if !b.has_foreground_gesture()
             || !self.intent.can_share()
             || !self.web.request.url.is_empty()
             || self.web.confirming.is_some()
-            || b.transfer.is_some()
-            || b.selected
-            || b.watching
-            || b.configuration.is_some()
         {
             return Err(Bad);
         }

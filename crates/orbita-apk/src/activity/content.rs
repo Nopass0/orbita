@@ -167,12 +167,7 @@ impl State {
         {
             return Err(Bad);
         }
-        match b
-            .intents
-            .get(usize::from(i))
-            .and_then(Option::as_ref)
-            .ok_or(Bad)?
-        {
+        match b.launch_target(i)? {
             intents::Draft::Capture if !p.camera_declared || self.camera.granted => {
                 self.camera_prompt(b, CameraRequest::Capture(code))
             }

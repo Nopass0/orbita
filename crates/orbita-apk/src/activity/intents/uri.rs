@@ -3,7 +3,7 @@
 use super::*;
 use crate::dex::UriPart;
 
-const LIMIT: usize = 2048;
+pub(super) const LIMIT: usize = 2048;
 
 pub(super) fn encode(text: &str) -> Result<String> {
     const HEX: &[u8] = b"0123456789ABCDEF";

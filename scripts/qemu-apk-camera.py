@@ -9,10 +9,9 @@ from io import BytesIO
 from pathlib import Path
 import runpy
 import socket
+import subprocess
 import tempfile
 import threading
-
-from PIL import Image, ImageChops, ImageStat
 
 import arm_fixture
 import gui_fixture
@@ -20,7 +19,6 @@ from orbita_disk import create
 
 HERE = Path(__file__).resolve().parent
 web = runpy.run_path(str(HERE / "qemu-apk-web.py"))
-camera = runpy.run_path(str(HERE / "qemu-camera.py"))
 android, tap, require = web["android"], web["tap"], web["require"]
 fraction, primary = web["fraction"], web["default_action"]
 apk = HERE.parent / "crates/orbita-apk/tests/camera/Camera.apk"
@@ -68,6 +66,8 @@ def confirm_y(frame):
 
 def verify_image(frame, expected):
     """Compare the actual guest scanout with the stable virtual sensor."""
+    from PIL import Image, ImageChops, ImageStat
+
     def picture(x, y):
         r, _, b = rgb(frame, x, y)
         return b >= 100 and b - r >= 62
@@ -86,16 +86,39 @@ def verify_image(frame, expected):
     require(error < 9., "displayed photo did not match the sensor input")
 
 
-def exercise(phone, site, source, read, expect, key, line, *, arm=False):
+def install(phone, site, read, expect, key, line, *, arm):
     downloaded = web["download"](phone, site, read, expect, key, line, False)
     reviewed = phone.frame("review", lambda f: fraction(f, downloaded, android["SHEET"]) > 0.07
                            and primary(f, action))
-    require(read(saved) is None, "review must not install an application")
+    require(read(site.installed) is None, "review must not install an application")
     tap(phone, 340, 944, 2)
-    expect(saved, site.body)
+    expect(site.installed, site.body)
     installed = phone.frame("installed", lambda f: fraction(f, reviewed, android["SHEET"], 35) > 0.022)
     if arm:
         arm_fixture.check_native(phone.log.read_text(errors="replace"), review_only=True)
+    return installed
+
+
+def take_photo(phone, source, retry, *, before_delivery=None):
+    """Allow capture, check the review and release only the accepted thumbnail."""
+    tap(phone, 350, confirm_y(retry), 3)
+    source.wait(3, phone.log)
+    phone.settle(4)
+    live = phone.frame("live", lambda f: primary(f, bottom)
+                       and fraction(f, retry, (80, 520, 403, 793), 35) > 0.35)
+    tap(phone, 350, confirm_y(live), 3)
+    review = phone.frame("confirm", lambda f: primary(f, bottom)
+                         and fraction(f, live, (72, 293, 442, 488), 35) > 0.014)
+    count = len(source.requests)
+    verify_image(review, source.images[12])
+    if before_delivery:
+        before_delivery()
+    tap(phone, 350, confirm_y(review), 4)
+    return count
+
+
+def exercise(phone, site, source, read, expect, key, line, *, arm=False):
+    installed = install(phone, site, read, expect, key, line, arm=arm)
     tap(phone, 340, 944, 4)
     opened = phone.frame("app", lambda f: not primary(f, action)
                          and fraction(f, installed, app_area, 25) > 0.08)
@@ -110,17 +133,7 @@ def exercise(phone, site, source, read, expect, key, line, *, arm=False):
     tap(phone, 236, app_button(denied), 3)
     retry = phone.frame("retry", lambda f: primary(f, bottom))
     require(not source.requests, "camera activated while asking again")
-    tap(phone, 350, confirm_y(retry), 3)
-    source.wait(3, phone.log)
-    phone.settle(4)
-    live = phone.frame("live", lambda f: primary(f, bottom)
-                       and fraction(f, retry, (80, 520, 403, 793), 35) > 0.35)
-    tap(phone, 350, confirm_y(live), 3)
-    review = phone.frame("confirm", lambda f: primary(f, bottom)
-                         and fraction(f, live, (72, 293, 442, 488), 35) > 0.014)
-    count = len(source.requests)
-    verify_image(review, source.images[12])
-    tap(phone, 350, confirm_y(review), 4)
+    count = take_photo(phone, source, retry)
     result = phone.frame("result", lambda f: not primary(f, bottom)
                          and fraction(f, opened, app_area, 42) > 0.22)
     verify_image(result, source.images[12])
@@ -142,11 +155,13 @@ def exercise(phone, site, source, read, expect, key, line, *, arm=False):
     print(f"X86_64_APK_CAMERA_PASS ({count} camera requests)", flush=True)
 
 
-def run(args):
+def run(args, *, package=apk, installed=saved, runner=exercise, seed=None):
+    camera = runpy.run_path(str(HERE / "qemu-camera.py"))
     with (ThreadingHTTPServer(("127.0.0.1", 0), web["Download"]) as site,
           tempfile.TemporaryDirectory() as folder,
           socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener):
-        site.body, site.endpoint, site.installed = apk.read_bytes(), "/camera.apk", saved
+        name = package.stem.lower()
+        site.body, site.endpoint, site.installed = package.read_bytes(), f"/{name}.apk", installed
         site.delivered, site.requests = threading.Event(), []
         path = Path(folder) / "camera.sock"
         listener.bind(str(path))
@@ -158,8 +173,8 @@ def run(args):
             phone = android["Phone"](qmp, out, root)
             read = android["Disk"](root, verifier).read
             key, line, _, check = gui_fixture.actions(qmp, out, root, verifier, "postcard")
-            exercise(phone, site, source, read,
-                     lambda name, data: check(name.removeprefix("/home/user/"), data), key, line)
+            runner(phone, site, source, read,
+                   lambda name, data: check(name.removeprefix("/home/user/"), data), key, line)
 
         sensor = threading.Thread(target=source.serve, args=(listener,), daemon=True)
         host = threading.Thread(target=site.serve_forever, daemon=True)
@@ -174,17 +189,22 @@ def run(args):
             )
             if args.arm:
                 root = Path(folder)
-                create(root / "phone.img", 32)
-                with arm_fixture.arm["boot"](args, root, "apk-camera", site, devices) as base:
+                if seed:
+                    subprocess.run([args.verifier.resolve(), seed, root / "phone.img"],
+                                   check=True, timeout=15)
+                else:
+                    create(root / "phone.img", 32)
+                with arm_fixture.arm["boot"](args, root, f"apk-{name}", site, devices) as base:
                     handset = arm_fixture.Guest(args, root, base)
                     base.wait_for("ARM64 DHCP bound")
                     base.wait_for("ARM64 camera connected=true")
                     handset.phone.settle()
-                    exercise(handset.phone, site, source, handset.read,
-                             lambda name, data: handset.expect(name, lambda got: got == data),
-                             handset.key, handset.line, arm=True)
+                    runner(handset.phone, site, source, handset.read,
+                           lambda name, data: handset.expect(name, lambda got: got == data),
+                           handset.key, handset.line, arm=True)
             else:
-                gui_fixture.run(args, guest, network=True, portrait=True, cpus=2, devices=devices)
+                gui_fixture.run(args, guest, seed=seed, network=True,
+                                portrait=True, cpus=2, devices=devices)
         finally:
             site.shutdown()
             sensor.join(timeout=3)

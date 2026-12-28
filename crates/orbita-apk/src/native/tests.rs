@@ -212,6 +212,45 @@ fn real_apk_methods_compile_only_after_verification() {
 }
 
 #[test]
+fn album_chooser_and_dispatch_enter_system_services_on_both_targets() {
+    use crate::dex::{Call, Navigation};
+
+    let source = include_bytes!("../../tests/album/Album.apk");
+    let package = crate::Package::inspect(source.to_vec()).unwrap();
+    assert_eq!(package.installable(), Ok(()));
+    let program = package.program.as_ref().unwrap();
+    let x86 = program.image.as_ref().unwrap();
+    let mut arm = Vec::new();
+    aarch64::gate(&mut arm, 0);
+    aarch64::gate(&mut arm, u32::MAX);
+    let mut counts = [0; 3];
+    for (id, method) in program.methods.iter().enumerate() {
+        let Some(method) = method else { continue };
+        let sites = aarch64::method(&mut arm, method).unwrap();
+        for (i, op) in method.ops.iter().enumerate() {
+            let Op::Invoke {
+                target: Call::Navigate(action),
+                ..
+            } = op
+            else {
+                continue;
+            };
+            counts[match action {
+                Navigation::CreateChooser => 0,
+                Navigation::StartForResult => 1,
+                Navigation::Start => 2,
+                _ => continue,
+            }] += 1;
+            assert_ne!(x86.methods[id][i].resume, 0);
+            assert_ne!(sites[i].resume, 0);
+        }
+    }
+    // D8 shares one startActivityForResult site between request codes 41
+    // and 42. The three chooser sites and the link handoff are distinct.
+    assert_eq!(counts, [3, 1, 1]);
+}
+
+#[test]
 fn choices_d8_switches_compile_without_services_and_both_defaults_run() {
     let source = include_bytes!("../../tests/choices/Choices.apk");
     let package = crate::Package::inspect(source.to_vec()).unwrap();

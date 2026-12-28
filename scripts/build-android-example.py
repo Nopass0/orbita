@@ -38,6 +38,7 @@ EXAMPLES = {
     "links": ("Links", "LinksActivity"),
     "context": ("Context", "ContextActivity"),
     "camera": ("Camera", "CameraActivity"),
+    "album": ("Album", "AlbumActivity"),
     "pad": ("Pad", "PadActivity"),
     "preview": ("Preview", "PreviewActivity"),
     "catalog": ("Catalog", "CatalogActivity"),
@@ -277,6 +278,8 @@ if __name__ == "__main__":
                          help="compile an ImageView and BitmapFactory picker example")
     samples.add_argument("--pad", action="store_const", dest="example", const="pad",
                          help="compile a hardware button and KeyEvent callback example")
+    samples.add_argument("--album", action="store_const", dest="example", const="album",
+                         help="build the chooser example for photos, camera and a web link")
     samples.add_argument("--camera", action="store_const", dest="example", const="camera",
                          help="compile a permission and system camera sample (android.jar API >= 23)")
     samples.add_argument("--context", action="store_const", dest="example", const="context",

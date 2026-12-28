@@ -314,6 +314,12 @@ Telegram для Android требует функций, которых пока �
 
 <a href="docs/screenshots.md#dec28-steps"><img src="docs/media/orbita-dec28-steps-arm.webp" alt="Reading log на ARM64 после первого нажатия" width="240"> <img src="docs/media/orbita-dec28-steps-x86.webp" alt="Reading log на x86-64 после второго нажатия" width="240"></a>
 
+[«Альбом»](docs/apk-chooser.md) запрашивает фотографию и камеру через
+`Intent.createChooser`. На [двух архитектурах](docs/screenshots.md#dec28-album)
+проверены отказ, повторный запрос и возврат миниатюры после подтверждения.
+
+<a href="docs/screenshots.md#dec28-album"><img src="docs/media/orbita-dec28-album-arm-live.webp" alt="Видоискатель Orbita на ARM64" width="208"> <img src="docs/media/orbita-dec28-album-x86-result.webp" alt="Снимок в приложении на x86-64" width="208"></a>
+
 | Проверка APK | После нажатия +7 | После нажатия −3 | Запуск Java |
 | --- | --- | --- | --- |
 | ![Сведения о пакете](docs/media/orbita-dec24-motion-review.webp) | ![27](docs/media/orbita-dec24-motion-counter-27.webp) | ![24](docs/media/orbita-dec24-motion-counter-24.webp) | ![CLASS и JAR](docs/media/orbita-dec24-motion-java-jar.webp) |

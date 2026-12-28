@@ -5,6 +5,9 @@
 Вторая кнопка выбирает HTTPS-ссылку на [Hello World Self-Aware](apk-release.md).
 Приложение работает без разрешений на интернет и установку пакетов.
 
+[«Альбом»](apk-chooser.md) вызывает `ACTION_VIEW` через
+`Intent.createChooser` с тем же системным подтверждением адреса.
+
 ```mermaid
 sequenceDiagram
     actor U as Пользователь

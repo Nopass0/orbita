@@ -8,6 +8,7 @@ mod basket;
 mod callbacks;
 mod camera;
 mod catalog;
+mod chooser;
 mod content;
 mod headers;
 mod keys;

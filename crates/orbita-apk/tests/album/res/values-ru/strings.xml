@@ -1,0 +1,11 @@
+<resources>
+    <string name="title">Альбом</string>
+    <string name="intro">Просмотр фото</string>
+    <string name="photo">Выбрать фото</string>
+    <string name="shutter">Сделать снимок</string>
+    <string name="info">Открыть сайт</string>
+    <string name="preview">Ваша фотография</string>
+    <string name="cancel">Отменено</string>
+    <string name="chosen">Выбранное фото</string>
+    <string name="size">Снимок · %1$d × %2$d</string>
+</resources>

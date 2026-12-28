@@ -29,6 +29,12 @@ pub(super) struct WebState {
 // Only a printable, unambiguous ASCII URL may reach the consent prompt.
 // Address::parse enforces the browser's stricter origin / port rules.
 pub(super) fn valid_url(url: &str) -> bool {
+    http_address(url, 512)
+}
+
+// The WebView and browser have different URL budgets. Both reject
+// credentials and ambiguous authorities before a system prompt is built.
+pub(super) fn http_address(url: &str, limit: usize) -> bool {
     let Some(path) = url
         .strip_prefix("https://")
         .or_else(|| url.strip_prefix("http://"))
@@ -39,7 +45,7 @@ pub(super) fn valid_url(url: &str) -> bool {
     !host.is_empty()
         && host.len() <= 96
         && !host.contains(['@', '%'])
-        && url.len() <= 512
+        && url.len() <= limit
         && url.bytes().all(|b| b.is_ascii_graphic() && b != b'\\')
 }
 

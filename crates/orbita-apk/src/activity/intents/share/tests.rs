@@ -86,7 +86,7 @@ fn send_needs_exact_type_one_text_key_and_bounded_plain_text() {
 }
 
 #[test]
-fn chooser_wraps_only_send_and_freezes_its_payload_at_start() {
+fn text_chooser_requires_a_complete_source_and_freezes_its_payload_at_start() {
     let mut app = sender();
     let mut b = Budget::new(&app.state).unwrap();
     let i = completed(&mut app, &mut b);
