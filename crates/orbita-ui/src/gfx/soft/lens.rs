@@ -7,6 +7,9 @@ use super::{
 };
 use alloc::vec::Vec;
 
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod sse;
+
 #[inline]
 pub(super) fn tint(i: &Instance, y: f32) -> Px {
     let t = ((y - i.rect[1]) / i.rect[3]).clamp(0., 1.);
@@ -290,13 +293,18 @@ pub(super) fn moving(
         edges(i, left, x0, py, color, background);
         edges(i, right, r, py, color, background);
         let span = l - x0..r - x0;
-        let source = lower[span.clone()].iter().zip(&upper[span]);
+        let (lo, hi) = (&lower[span.clone()], &upper[span]);
+        let source = lo.iter().zip(hi);
         if alpha == 1. {
             for ((a, b), dst) in source.zip(center) {
                 *dst = pack(color.over(backdrop_color(a.mix(*b, ty), sat, 1.)));
             }
         } else {
-            for ((a, b), dst) in source.zip(center) {
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            let n = sse::center(lo, hi, center, ty, sat, color, alpha);
+            #[cfg(not(all(target_arch = "x86_64", target_feature = "sse2")))]
+            let n = 0;
+            for ((a, b), dst) in source.skip(n).zip(&mut center[n..]) {
                 let src = color
                     .over(backdrop_color(a.mix(*b, ty), sat, 1.))
                     .scale(alpha);

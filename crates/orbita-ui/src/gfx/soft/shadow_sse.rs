@@ -38,7 +38,7 @@ fn integral(x: __m128, extent: f32, scale: f32) -> __m128 {
 
 #[inline]
 #[target_feature(enable = "sse2")]
-fn normalized(bytes: __m128i) -> __m128 {
+pub(super) fn normalized(bytes: __m128i) -> __m128 {
     // 341 * 255 < 2^24. The first product is exact and the rounded
     // reciprocal of 86955 gives the same f32 as byte / 255 for every
     // byte. A single multiplication by 1/255 is not equivalent.
