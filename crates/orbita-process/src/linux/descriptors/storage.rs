@@ -318,7 +318,7 @@ impl Storage {
         {
             return Err(INVALID);
         }
-        if files.slots.iter().flatten().count() >= super::MAX_FDS - 3 {
+        if files.slots.iter().flatten().count() >= super::MAX_FDS {
             return Err(super::TOO_MANY);
         }
         Ok(())

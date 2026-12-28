@@ -243,3 +243,23 @@ fn proc_self_fd_requires_a_live_native_source_and_preserves_original_permissions
         assert_eq!(t.run(2, [128, 0, 0, 0]), -2i64 as u64);
     }
 }
+
+#[test]
+fn proc_self_fd_zero_only_follows_a_replaced_live_file() {
+    let mut t = pair();
+    let missing = -2i64 as u64;
+    t.mem.write(128, b"/proc/self/fd/0\0");
+    t.mem.write(160, b"/proc/self/fd/00\0");
+    assert_eq!(t.run(2, [128, 0, 0, 0]), missing);
+    let read = t.run(2, [40, 0, 0, 0]);
+    assert_eq!(t.run(33, [read, 0, 0, 0]), 0);
+    assert_eq!(t.run(3, [read, 0, 0, 0]), 0);
+    assert_eq!(t.run(2, [160, 0, 0, 0]), missing);
+    assert_eq!(t.run(2, [128, 2, 0, 0]), DENIED);
+    let again = t.run(2, [128, 0, 0, 0]);
+    assert_eq!(again, read);
+    assert_eq!(t.run(3, [0, 0, 0, 0]), 0);
+    assert_eq!(t.run(2, [128, 0, 0, 0]), missing);
+    assert_eq!(t.run(0, [again, 300, 3, 0]), 3);
+    assert_eq!(&t.mem.0[300..303], b"old");
+}

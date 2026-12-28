@@ -10,7 +10,7 @@ impl Storage {
         raw: &str,
         call: (u64, [u64; 6]),
     ) -> Result<u64> {
-        if raw.starts_with('0') || !raw.bytes().all(|c| c.is_ascii_digit()) {
+        if (raw.len() > 1 && raw.starts_with('0')) || !raw.bytes().all(|c| c.is_ascii_digit()) {
             return Err(NO_ENTRY);
         }
         let source = raw.parse::<u64>().map_err(|_| NO_ENTRY)?;

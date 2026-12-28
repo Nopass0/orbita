@@ -118,6 +118,12 @@ fn string_equals(mem: &impl Memory, at: u64, wanted: &[u8]) -> bool {
 }
 
 impl<T: Copy> Linux<T> {
+    /// Return the original stdin, stdout or stderr channel for a live
+    /// descriptor. A duplicate may point to any of the three streams.
+    pub fn console_channel(&self, fd: u64) -> Option<u64> {
+        self.files.stream(fd)
+    }
+
     /// Create a single running leader with no inherited handles besides the
     /// standard streams. Thread IDs are private to this address space.
     pub fn new(pid: u32, path: &[u8], cwd: &[u8]) -> Self {
@@ -595,7 +601,6 @@ impl<T: Copy> Linux<T> {
             }
             231 => return Some(Next::Exit((a & 255) as i32)),
             2 | 4 | 6 | 21 | 257 | 262 | 267 | 269 | 332 => NO_ENTRY,
-            16 => -25i64 as u64,
             // A libc probe for robust futexes or restartable sequences
             // must use its fallback. Neither facility is registered.
             273 | 334 => NOSYS,

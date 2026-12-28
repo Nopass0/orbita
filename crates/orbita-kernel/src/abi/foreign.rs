@@ -431,6 +431,12 @@ pub(super) fn dispatch(number: u64) -> bool {
                     resume(process, next);
                     return true;
                 } else {
+                    let mut args = args;
+                    if matches!(frame.rax, 0 | 1 | 20) {
+                        // Preserve the destination across dup2 and never
+                        // fall back to the old channel after close.
+                        args[0] = linux.console_channel(args[0]).unwrap_or(u64::MAX);
+                    }
                     let action = process.console.linux(&mut process.memory, frame.rax, args);
                     if action == Action::Resume(-38i64 as u64) {
                         if cfg!(feature = "test-kit") && process.unknown < 8 {

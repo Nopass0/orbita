@@ -26,6 +26,9 @@ struct Watch {
 }
 
 enum Kind {
+    // A stream is an open description, not the number of the slot that
+    // currently refers to it. Payloads remain in the process console.
+    Stream(u8),
     File(storage::Handle),
     Counter { count: u64, semaphore: bool },
     Pair { peer: u64, bytes: VecDeque<u8> },
@@ -44,11 +47,24 @@ struct Fd {
     close: bool,
 }
 
-#[derive(Default)]
 pub(super) struct Files {
     next: u64,
     slots: Vec<Option<Fd>>,
     objects: Vec<Object>,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        let mut files = Self {
+            next: 0,
+            slots: Vec::with_capacity(4),
+            objects: Vec::with_capacity(4),
+        };
+        for stream in 0..3 {
+            files.open(0, Kind::Stream(stream));
+        }
+        files
+    }
 }
 
 pub(super) enum Result {
@@ -59,7 +75,7 @@ pub(super) enum Result {
 
 impl Files {
     fn slot(&self, fd: u64) -> Option<Fd> {
-        *self.slots.get(fd.checked_sub(3)? as usize)?
+        *self.slots.get(usize::try_from(fd).ok()?)?
     }
     fn id(&self, fd: u64) -> Option<u64> {
         Some(self.slot(fd)?.id)
@@ -74,14 +90,13 @@ impl Files {
         if minimum >= MAX_FDS as u64 {
             return INVALID;
         }
-        let first = minimum.saturating_sub(3) as usize;
-        let pos = (first..MAX_FDS - 3).find(|&i| self.slots.get(i).is_none_or(Option::is_none));
+        let pos = (minimum as usize..MAX_FDS).find(|&i| self.slots.get(i).is_none_or(Option::is_none));
         let Some(pos) = pos else { return TOO_MANY };
         if self.slots.len() <= pos {
             self.slots.resize(pos + 1, None);
         }
         self.slots[pos] = Some(fd);
-        pos as u64 + 3
+        pos as u64
     }
     fn open(&mut self, flags: u64, kind: Kind) -> u64 {
         self.next += 1;
@@ -90,7 +105,7 @@ impl Files {
                 id: self.next,
                 close: flags & CLOEXEC != 0,
             },
-            3,
+            0,
         );
         if fd < MAX_FDS as u64 {
             self.objects.push(Object {
@@ -101,11 +116,38 @@ impl Files {
         }
         fd
     }
+    pub(super) fn stream(&self, fd: u64) -> Option<u64> {
+        match self.object(self.id(fd)?)?.kind {
+            Kind::Stream(which) => Some(which as u64),
+            _ => None,
+        }
+    }
+    fn duplicate_to(&mut self, from: u64, to: u64, flags: u64, dup3: bool) -> u64 {
+        if flags & !CLOEXEC != 0 || (dup3 && from == to) {
+            return INVALID;
+        }
+        let Some(fd) = self.slot(from) else { return BAD_FD };
+        if to >= MAX_FDS as u64 {
+            return BAD_FD;
+        }
+        if from == to {
+            return to;
+        }
+        // Validate the source before changing the target. The caller owns
+        // the process table for the entire syscall, including replacement.
+        if self.slots.len() <= to as usize {
+            self.slots.resize(to as usize + 1, None);
+        } else if self.slot(to).is_some() {
+            self.close(to);
+        }
+        self.slots[to as usize] = Some(Fd { id: fd.id, close: flags & CLOEXEC != 0 });
+        to
+    }
     fn close(&mut self, fd: u64) -> u64 {
         let Some(id) = self.id(fd) else {
             return BAD_FD;
         };
-        self.slots[fd as usize - 3] = None;
+        self.slots[fd as usize] = None;
         if !self.slots.iter().flatten().any(|f| f.id == id) {
             self.objects.retain(|f| f.id != id);
             for f in &mut self.objects {
@@ -162,13 +204,6 @@ impl Files {
     }
 
     fn fcntl(&mut self, fd: u64, op: u64, arg: u64) -> u64 {
-        if fd <= 2 {
-            return match op {
-                1 => 0,
-                3 => u64::from(fd != 0),
-                _ => INVALID,
-            };
-        }
         let Some(d) = self.slot(fd) else {
             return BAD_FD;
         };
@@ -182,7 +217,7 @@ impl Files {
             ),
             1 => u64::from(d.close),
             2 => {
-                self.slots[fd as usize - 3] = Some(Fd {
+                self.slots[fd as usize] = Some(Fd {
                     close: arg & 1 != 0,
                     ..d
                 });
@@ -190,10 +225,10 @@ impl Files {
             }
             3 => {
                 let o = self.object(d.id).unwrap();
-                if matches!(o.kind, Kind::File(_)) {
-                    o.flags
-                } else {
-                    o.flags | 2
+                match o.kind {
+                    Kind::Stream(n) => o.flags | u64::from(n != 0),
+                    Kind::File(_) => o.flags,
+                    _ => o.flags | 2,
                 }
             }
             4 => {
@@ -215,7 +250,7 @@ impl Files {
             return BAD_FD;
         };
         let result = match &mut self.object_mut(id).unwrap().kind {
-            Kind::Queue(_) | Kind::File(_) => INVALID,
+            Kind::Queue(_) | Kind::File(_) | Kind::Stream(_) => INVALID,
             Kind::Counter {
                 count: value,
                 semaphore,
@@ -270,7 +305,7 @@ impl Files {
             return BAD_FD;
         };
         match &mut self.object_mut(id).unwrap().kind {
-            Kind::Queue(_) | Kind::File(_) => INVALID,
+            Kind::Queue(_) | Kind::File(_) | Kind::Stream(_) => INVALID,
             Kind::Counter { count: value, .. } => {
                 if count != 8 {
                     return INVALID;
@@ -312,6 +347,8 @@ impl Files {
 
     fn ready(&self, id: u64) -> u32 {
         match self.object(id).map(|o| &o.kind) {
+            Some(Kind::Stream(0)) => IN,
+            Some(Kind::Stream(_)) => OUT,
             Some(Kind::File(_)) => IN | OUT,
             Some(Kind::Counter { count, .. }) => {
                 u32::from(*count != 0) * IN | u32::from(*count < u64::MAX - 1) * OUT
@@ -444,8 +481,6 @@ impl Files {
             let mask = u16::from_le_bytes([row[4], row[5]]) as u32;
             let ready = match fd {
                 ..0 => 0,
-                0 => mask & IN,
-                1 | 2 => mask & OUT,
                 _ => self
                     .id(fd as u64)
                     .map_or(32, |id| self.ready(id) & (mask | HUP)),
@@ -477,11 +512,17 @@ impl Files {
             }
         };
         Some(match nr {
-            0 if a >= 3 => changed(self.read(mem, a, b, c)),
-            1 if a >= 3 => changed(self.write(mem, a, b, c)),
+            0 | 1 | 20 if self.stream(a).is_some() => return None,
+            0 => changed(self.read(mem, a, b, c)),
+            1 => changed(self.write(mem, a, b, c)),
+            // Never forward a reused slot to a historical console stream.
+            20 => Return(if self.slot(a).is_none() { BAD_FD } else { super::NOSYS }),
+            16 => Return(if self.slot(a).is_none() { BAD_FD } else { -25i64 as u64 }),
             3 => changed(self.close(a)),
             7 => Return(self.poll(mem, a, b)),
             32 => Return(self.fcntl(a, 0, 0)),
+            33 => changed(self.duplicate_to(a, b, 0, false)),
+            292 => changed(self.duplicate_to(a, b, c, true)),
             53 => Return(self.pair(mem, a, b, c, d)),
             72 => Return(self.fcntl(a, b, c)),
             213 if (a as i32) > 0 => Return(self.open(0, Kind::Queue(Vec::new()))),

@@ -590,3 +590,69 @@ mod active_home {
         );
     }
 }
+
+#[test]
+fn closed_streams_do_not_reach_the_console_or_leak_to_another_process() {
+    let (mut l, mut mem, f) = init();
+    let (other, _, _) = init();
+    for fd in 0..=2 {
+        assert_eq!(l.console_channel(fd), Some(fd));
+        let args = [fd, 256, 1, 0, 0, 0];
+        let io = u64::from(fd != 0);
+        assert!(l.syscall(&mut mem, f, io, args).is_none());
+        assert_eq!(call(&mut l, &mut mem, f, 3, args).value, 0);
+        assert_eq!(l.console_channel(fd), None);
+        for nr in [0, 1, 3, 16, 20, 32, 72] {
+            assert_eq!(call(&mut l, &mut mem, f, nr, args).value, BAD_FD, "{nr}");
+        }
+        mem.write(128, &(fd | (5 << 32)).to_le_bytes());
+        assert_eq!(call(&mut l, &mut mem, f, 7, [128, 1, 0, 0, 0, 0]).value, 1);
+        assert_eq!(mem.0[134], 32);
+        assert_eq!(other.console_channel(fd), Some(fd));
+    }
+    assert_eq!(call(&mut l, &mut mem, f, 290, [7, 0, 0, 0, 0, 0]).value, 0);
+    assert_eq!(call(&mut l, &mut mem, f, 0, [0, 200, 8, 0, 0, 0]).value, 8);
+    assert_eq!(word(&mem.0[200..]), 7);
+}
+
+#[test]
+fn duplicate_and_replace_preserve_the_channel_and_per_slot_flags() {
+    let (mut l, mut mem, f) = init();
+    macro_rules! run {
+        ($n:expr, $a:expr, $b:expr, $c:expr) => {
+            call(&mut l, &mut mem, f, $n, [$a, $b, $c, 0, 0, 0]).value
+        };
+    }
+    assert_eq!(run!(32, 1, 0, 0), 3);
+    assert_eq!(run!(292, 3, 2, 0x80000), 2);
+    assert_eq!(run!(3, 1, 0, 0), 0);
+    assert_eq!(run!(72, 2, 1, 0), 1);
+    assert_eq!(run!(72, 3, 1, 0), 0);
+    assert_eq!(run!(33, 2, 2, 0), 2);
+    assert_eq!(run!(292, 2, 2, 0), INVALID);
+    assert_eq!(run!(292, 0, 2, 1), INVALID);
+    assert_eq!(run!(33, 1, 2, 0), BAD_FD);
+    assert_eq!(run!(33, 2, 256, 0), BAD_FD);
+    assert_eq!(run!(72, 2, 1, 0), 1);
+    assert_eq!(l.console_channel(2), Some(1));
+    assert!(l.syscall(&mut mem, f, 20, [2, 200, 1, 0, 0, 0]).is_none());
+    assert_eq!(run!(72, 0, 0, 0), 1);
+    assert_eq!(l.console_channel(1), Some(0));
+    assert_eq!(run!(33, 0, 2, 0), 2);
+    assert_eq!(run!(72, 2, 1, 0), 0);
+    assert_eq!(l.console_channel(2), Some(0));
+    assert_eq!(l.console_channel(3), Some(1));
+}
+
+#[test]
+fn reused_stdout_number_reads_the_opened_file_instead_of_a_console() {
+    let (mut l, mut mem, f) = mounted();
+    assert_eq!(call(&mut l, &mut mem, f, 3, [1, 0, 0, 0, 0, 0]).value, 0);
+    assert_eq!(call(&mut l, &mut mem, f, 2, [20, 0, 0, 0, 0, 0]).value, 1);
+    assert_eq!(l.console_channel(1), None);
+    assert_eq!(call(&mut l, &mut mem, f, 0, [1, 300, 8, 0, 0, 0]).value, 8);
+    assert_eq!(&mem.0[300..308], b"original");
+    assert_eq!(call(&mut l, &mut mem, f, 20, [1, 100, 1, 0, 0, 0]).value, NOSYS);
+    assert_eq!(call(&mut l, &mut mem, f, 33, [2, 1, 0, 0, 0, 0]).value, 1);
+    assert_eq!(l.console_channel(1), Some(2));
+}

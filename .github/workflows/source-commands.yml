@@ -1,0 +1,87 @@
+name: Direct file launch on Orbita
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  console:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: nightly-2026-12-03
+          targets: x86_64-unknown-uefi, x86_64-unknown-none
+          components: rust-src
+      - name: Install test tools and check KVM
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends \
+            qemu-system-x86 ovmf acl mtools dosfstools ffmpeg binutils
+          bash scripts/qemu-ci-cpu.sh kvm
+          PYTHONPATH=scripts python3 -B -m unittest test_source_measure test_source_plan
+      - name: Build the tested kernel and the home disk tool
+        run: |
+          cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
+            --features v8-browser,test-kit,test-source-embedded
+          mkdir -p target/source-proof
+          python3 -B scripts/build-source-plan.py --fixture --embedded target/reader.img
+          sha256sum target/reader.img target/x86_64-orbita-uefi/release/orbita-kernel.efi >target/source-proof/inputs.txt
+      - name: Compare the same command on four new home volumes
+        run: |
+          dest=target/source-proof
+          for test in control1 direct1 direct2 control2 copy; do
+            extra=()
+            case "$test" in
+              control*) extra=(--control) ;;
+              copy) extra=(--copy) ;;
+            esac
+            bash scripts/qemu-ci-cpu.sh kvm
+            python3 -B scripts/qemu-source-plan.py --cpu-accelerator kvm --embedded \
+              --pkg target/reader.img --out "$dest/$test" "${extra[@]}"
+          done
+          python3 -B scripts/source_measure.py --accelerator kvm --output "$dest/comparison.json" \
+            "$dest/control1" "$dest/direct1" "$dest/direct2" "$dest/control2"
+          sha256sum -c "$dest/inputs.txt"
+      - name: Exercise static sbase programs on new OrbitaFS volumes
+        run: |
+          dir=target/source-inputs
+          mkdir "$dir"
+          rev=b30fb56804bfed69b45ef0e944d2e029e4d26258
+          curl -fSsL --retry 2 --proto '=https' --max-filesize 1048576 \
+            "https://codeload.github.com/michaelforney/sbase/tar.gz/$rev" -o "$dir/sbase-$rev.tar.gz"
+          pkg=libklibc-dev_2.0.14-1_amd64.deb
+          curl -fSsL --retry 2 --proto '=https' --max-filesize 1048576 \
+            "https://deb.debian.org/debian/pool/main/k/klibc/$pkg" -o "$dir/$pkg"
+          failed=0
+          for tool in cat cksum wc; do
+            bash scripts/qemu-ci-cpu.sh kvm
+            python3 -B scripts/qemu-source-sbase.py --archives "$dir" --sbase "$tool" --cpu-accelerator kvm \
+              --embedded --pkg target/reader.img --out "target/source-proof/$tool" || failed=1
+          done
+          exit "$failed"
+      - name: Convert screenshots
+        if: always()
+        run: |
+          shopt -s nullglob
+          for f in target/source-proof/*/*.ppm; do
+            ffmpeg -nostdin -loglevel error -threads 1 -i "$f" -frames:v 1 -threads 1 -n "${f%.ppm}.png"
+          done
+      - name: Keep measurements and screenshots only
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: source-command-results
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            target/source-proof/inputs.txt
+            target/source-proof/comparison.json
+            target/source-proof/*/results.json
+            target/source-proof/*/*.png
