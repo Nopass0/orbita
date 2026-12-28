@@ -413,6 +413,11 @@ impl Session {
                 stats.commits, stats.replaced, stats.reused, stats.bytes,
                 stats.copied_bytes, stats.partial_commits,
             ));
+            if stats.peer_commits != 0 {
+                report.record(format_args!(
+                    "linux: {label} peer snapshots {phase} commits={}", stats.peer_commits,
+                ));
+            }
         }
         if cfg!(feature = "test-kit") && self.frames != 0 && matches!(phase, "first" | "stop") {
             let limit = orbita_linux_abi::runtime::wayland::WORKER_HANDOFF_LIMIT;

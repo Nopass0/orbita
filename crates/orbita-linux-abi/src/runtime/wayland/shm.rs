@@ -141,6 +141,7 @@ impl Queue {
         let next = source.snapshot(cx, core::mem::take(&mut self.spare), span)?;
         if let Some(stats) = &mut self.metrics {
             stats.commits += 1;
+            stats.peer_commits += u64::from(next.peer);
             stats.bytes += u64::from(source.len);
             stats.reused += u64::from(reused);
             stats.replaced += u64::from(self.pending.is_some());
@@ -176,6 +177,7 @@ impl Queue {
 
 pub(super) struct Snapshot {
     raw: Vec<u8>,
+    peer: bool,
     start: usize,
     pub(super) owner: Option<Rc<(u32, u32)>>,
     pub(super) width: u32,
@@ -247,6 +249,7 @@ impl Buffer {
                 self.file.inode, self.offset as u64, need, span.start, &mut raw[span.clone()],
             )
         };
+        let mut peer = false;
         if read.is_err() {
             // A client can send a readable file after munmap, or fill it
             // with pwrite without mapping it. The pool still owns the
@@ -255,18 +258,34 @@ impl Buffer {
             if cx.memory.has_shared_file(self.file.inode) {
                 return Err("buffer has no readable shared mapping");
             }
-            if cx.family.parked_memory().any(|vm| vm.has_shared_file(self.file.inode)) {
-                return Err("buffer still mapped by another process");
+            // The submitting process may have received the whole pool
+            // from its renderer. Select exactly one readable alias in the
+            // same stopped family. Never combine fragments across peers.
+            let mut mapped = false;
+            peer = cx.family.parked_memory().any(|vm| {
+                if !vm.has_shared_file(self.file.inode) {
+                    return false;
+                }
+                mapped = true;
+                vm.read_shared_slice(
+                    self.file.inode, self.offset as u64, need, span.start, &mut raw[span.clone()],
+                ).is_ok()
+            });
+            if !peer {
+                if mapped {
+                    return Err("buffer has no complete readable shared mapping");
+                }
+                let name = self.file.descriptor.current_path();
+                let offset = self.offset as usize;
+                let bytes = cx.fs.files.get(name.as_ref())
+                    .and_then(|file| file.get(offset..offset + need))
+                    .ok_or("missing committed shared file")?;
+                raw[span.clone()].copy_from_slice(&bytes[span]);
             }
-            let name = self.file.descriptor.current_path();
-            let offset = self.offset as usize;
-            let bytes = cx.fs.files.get(name.as_ref())
-                .and_then(|file| file.get(offset..offset + need))
-                .ok_or("missing committed shared file")?;
-            raw[span.clone()].copy_from_slice(&bytes[span]);
         }
         Ok(Snapshot {
             raw,
+            peer,
             start: 0,
             owner: None,
             width: self.w,
@@ -333,6 +352,7 @@ impl Snapshot {
 #[test]
 fn cropping_uses_explicit_origin_and_original_stride_before_in_place_conversion() {
     let mut data = Snapshot {
+        peer: false,
         raw: vec![0; 3 * 24],
         owner: None,
         width: 5,
@@ -357,6 +377,7 @@ fn cropping_uses_explicit_origin_and_original_stride_before_in_place_conversion(
 fn native_window_shares_only_the_visible_span_and_returns_storage() {
     let id = Rc::new((8, 11));
     let mut snapshot = Snapshot {
+        peer: false,
         raw: (0..72).collect(),
         owner: Some(id.clone()),
         width: 5,

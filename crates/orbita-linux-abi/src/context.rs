@@ -95,6 +95,9 @@ mod paging {
     pub(crate) fn read(at: u64, dst: &mut [u8]) -> bool {
         services().is_some_and(|s| (s.read)(at, dst))
     }
+    pub(crate) fn read_parked(slot: u32, at: u64, dst: &mut [u8]) -> bool {
+        slot != 0 && services().is_some_and(|s| (s.read_parked)(slot, at, dst))
+    }
     pub(crate) fn write(at: u64, src: &[u8]) -> bool {
         services().is_some_and(|s| (s.write)(at, src))
     }

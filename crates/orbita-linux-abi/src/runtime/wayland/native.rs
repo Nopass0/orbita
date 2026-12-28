@@ -71,6 +71,8 @@ pub struct Statistics {
     pub batch_turns: Option<u16>,
     /// Non-empty shared-memory buffers committed by clients.
     pub commits: u64,
+    /// Successful snapshots read from another process in this family.
+    pub peer_commits: u64,
     /// Total bytes of committed shared-memory buffers, including padding.
     pub bytes: u64,
     /// Bytes read from client mappings for all successful snapshots.
@@ -450,6 +452,7 @@ impl<'a> Desktop<'a> {
                 result.batch_turns = Some(m.batch_turns);
             }
             result.commits = m.commits;
+            result.peer_commits = m.peer_commits;
             result.bytes = m.bytes;
             result.replaced = m.replaced;
             result.reused = m.reused;

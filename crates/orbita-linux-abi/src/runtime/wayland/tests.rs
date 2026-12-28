@@ -385,16 +385,35 @@ fn display_accepts_pwrite_at_offset_without_a_client_mapping() {
 }
 
 #[test]
-fn display_never_falls_back_to_stale_bytes_if_a_peer_keeps_the_mapping() {
+fn stopped_renderer_supplies_current_pixels_after_submitter_reuses_its_address() {
     let mut fs = Store::new();
     let (mut m, _, p) = connected(&mut fs);
     let (fd, addr) = shared(&mut m, p);
-    let buffer = pool_for(&mut m, fd).buffer([0, 1, 1, 4, 1]).unwrap();
-    let r = crate::context::Registers::default();
-    m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+    let buffer = pool_for(&mut m, fd).buffer([4092, 2, 1, 8, 1]).unwrap();
+    m.vm.write(addr + 4092, &[11; 8]).unwrap();
+    let mut r = crate::context::Registers::default();
+    let child = m.fork_process(&r, [17, 0, 0, 0, 0, 0]).unwrap();
+    r.rax = child;
+    // The producer owns the only remaining mapping. Do not sample
+    // the stored bytes or the submitter’s new private page at the same VA.
     unmap_pixels(&mut m, addr, 8192);
-    assert!(matches!(sample_pixels(&mut m, &buffer),
-        Err("buffer still mapped by another process")));
+    assert_eq!(m.mmap([addr, 8192, 3, 0x32, u64::MAX, 0]), Ok(addr));
+    m.vm.write(addr + 4092, &[99; 8]).unwrap();
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.family.pid(), child);
+    m.vm.write(addr + 4092, &[1, 2, 3, 0, 4, 5, 6, 0]).unwrap();
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!(m.family.pid(), 1);
+    let captured = sample_pixels(&mut m, &buffer).unwrap();
+    assert_eq!(captured.rgb, [3, 2, 1, 6, 5, 4]);
+    assert_eq!(m.vm.read(addr + 4092, 8).unwrap(), [99; 8]);
+    m.rotate(&mut r, true).unwrap();
+    assert_eq!(m.family.pid(), child);
+    m.vm.write(addr + 4092, &[44; 8]).unwrap();
+    m.vm.protect(addr + 4096, 4096, 0).unwrap();
+    m.rotate(&mut r, true).unwrap();
+    assert!(sample_pixels(&mut m, &buffer).is_err());
+    assert_eq!(captured.rgb, [3, 2, 1, 6, 5, 4]);
 }
 
 #[test]

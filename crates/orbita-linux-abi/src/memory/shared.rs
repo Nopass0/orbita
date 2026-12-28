@@ -19,7 +19,7 @@ pub(super) struct Shared {
 impl Memory {
     /// A Wayland client gives the compositor a readable open description.
     /// Copy only the requested bytes of that inode, from already committed
-    /// and readable shared mappings in the active process address space. The
+    /// and readable shared mappings of a stopped process in this family. The
     /// guest cannot use an address in a protocol message as a pointer.
     pub(crate) fn read_shared_range(
         &self, inode: u64, offset: u64, out: &mut [u8],
@@ -53,7 +53,26 @@ impl Memory {
             let start = pos.max(first);
             let end = (pos + n).min(last);
             if start < end {
-                self.copy_out(address + (start - pos) as u64, &mut out[start - first..end - first])?;
+                let source = address + (start - pos) as u64;
+                let target = &mut out[start - first..end - first];
+                if self.parked == 0 {
+                    self.copy_out(source, target)?;
+                } else {
+                    // Never interpret a parked address in the active root.
+                    // This range is fully inside one readable shared area
+                    // selected by inode, offset, backing and rights above.
+                    #[cfg(target_os = "uefi")]
+                    for (i, chunk) in target.chunks_mut(MAP_CHUNK as usize).enumerate() {
+                        let at = source + (i as u64) * MAP_CHUNK;
+                        if !crate::context::read_parked(self.parked, at, chunk) {
+                            return Err(14);
+                        }
+                    }
+                    #[cfg(target_os = "orbita")]
+                    return Err(14);
+                    #[cfg(not(any(target_os = "orbita", target_os = "uefi")))]
+                    self.copy_out(source, target)?;
+                }
             }
             pos += n;
         }

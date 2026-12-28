@@ -509,6 +509,25 @@ pub(crate) fn map_program(mapping: ProgramMapping, len: u64, prot: u32) -> Optio
     Some(())
 }
 
+// Only a typed in-kernel request may read a parked space. The index is
+// relative to this application. No pid or physical frame is supplied by
+// an application. Keep the scheduler lock through the bounded copy.
+pub(crate) fn read_parked(root: u64, slot: u32, at: u64, out: &mut [u8]) -> Option<()> {
+    if root != read_cr3() || !owns_context(root) || !direct_context(root) {
+        return None;
+    }
+    let index = slot.checked_sub(1)? as usize;
+    let guard = SCHEDULER.lock();
+    let heap = &guard.as_ref()?.states.first()?.heap;
+    let peer = heap.parked.get(index)?.as_ref()?;
+    if heap.root != root || peer.root == root || !Arc::ptr_eq(&heap.aliases, &peer.aliases) {
+        return None;
+    }
+    sparse::copy_stopped(
+        &CloneFrames::new(), peer.root, at, out, orbita_mm::persistent_frame_owned,
+    )
+}
+
 fn page_operation(req: orbita_abi::SyscallReq, isolated: bool) -> Option<()> {
     use orbita_abi::context::{
         ALIAS, ALIAS_FROM, COMMIT, COPY_RANGE, DISCARD, EXCHANGE, PRIVATE_COPY, PROTECT, RELEASE,

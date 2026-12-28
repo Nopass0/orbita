@@ -195,6 +195,7 @@ pub(super) struct Frames {
     pub(super) errors: u64,
     pub(super) last: Option<&'static str>,
     pub(super) commits: u64,
+    pub(super) peer_commits: u64,
     pub(super) bytes: u64,
     pub(super) replaced: u64,
     pub(super) reused: u64,

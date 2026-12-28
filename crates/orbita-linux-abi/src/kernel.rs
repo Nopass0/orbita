@@ -155,6 +155,9 @@ pub struct Services {
     pub map_program: fn(ProgramMapping, u64, u32) -> bool,
     /// Copy from a readable guest interval.
     pub read: fn(u64, &mut [u8]) -> bool,
+    /// Copy from a stopped member of the same address-space family.
+    /// For shared display mappings only, never exposed as a syscall.
+    pub read_parked: fn(u32, u64, &mut [u8]) -> bool,
     /// Store into a writable guest interval.
     pub write: fn(u64, &[u8]) -> bool,
     /// Clear a writable guest interval.

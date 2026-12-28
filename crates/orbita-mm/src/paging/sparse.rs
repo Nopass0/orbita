@@ -371,6 +371,58 @@ pub fn readable<M: FrameMemory + ?Sized>(mem: &M, root: u64, at: u64, len: u64) 
     accessible_range(mem, root, at, len, USER)
 }
 
+/// Copy readable bytes from a stopped, non-current sparse address space.
+/// Validate the table chain, the user bit and ownership of every page
+/// before copying. Never install the other root or alias the guest pages
+/// into the active user process. The caller keeps the space pinned.
+pub fn copy_stopped(
+    mem: &dyn FrameMemory,
+    root: u64,
+    at: u64,
+    out: &mut [u8],
+    mut owned: impl FnMut(u64) -> bool,
+) -> Option<()> {
+    let len = out.len() as u64;
+    if at < BASE || len == 0 || len > LIMIT || at.checked_add(len)? > END
+        || root == 0 || root & (PAGE - 1) != 0 || !owned(root)
+    {
+        return None;
+    }
+    // An unaligned 2 MiB interval can touch 513 frames. Keep a shared
+    // borrow of each page so even a late translation failure cannot
+    // expose a partial result. No allocations or second table walk.
+    let mut pages = [mem.frame(root)?; (LIMIT / PAGE + 1) as usize];
+    let mut count = 0;
+    for (page, slots) in Runs::covering(at, at + len) {
+        let (chain, depth) = checked_path(mem, root, page, &mut owned)?;
+        if depth != 3 {
+            return None;
+        }
+        for &entry in &mem.frame(chain[3])?[slots] {
+            let frame = entry & ADDR_MASK;
+            if !runs::valid(entry) || entry & USER == 0 || chain.contains(&frame) || !owned(frame) {
+                return None;
+            }
+            pages[count] = mem.frame(frame)?;
+            count += 1;
+        }
+    }
+    let mut offset = (at % PAGE) as usize;
+    let mut written = 0;
+    for &words in &pages[..count] {
+        // SAFETY: the complete, initialized [u64; ENTRIES] has PAGE_SIZE
+        // bytes and no padding. Only share the borrow for the copy below.
+        let bytes = unsafe {
+            core::slice::from_raw_parts(words.as_ptr().cast::<u8>(), core::mem::size_of_val(words))
+        };
+        let n = (PAGE_SIZE - offset).min(out.len() - written);
+        out[written..written + n].copy_from_slice(&bytes[offset..offset + n]);
+        written += n;
+        offset = 0;
+    }
+    (written == out.len()).then_some(())
+}
+
 /// Validate an exact output buffer in the current sparse area. Both
 /// endpoints may be unaligned, including a scalar spanning adjacent pages.
 /// The caller must prevent mapping changes until the copy completes.
@@ -643,6 +695,7 @@ mod tests {
     use super::super::alloc::{vec, vec::Vec};
     use super::*;
     mod batches;
+    mod stopped;
     mod readonly;
     mod private_fork;
 

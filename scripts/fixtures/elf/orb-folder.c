@@ -12,6 +12,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 #include <wayland-client.h>
 #include "xdg-shell.h"
@@ -155,13 +156,16 @@ static void label(uint32_t *dst, int x, int y, const char *text, int scale,
     }
 }
 
-static void paint(uint32_t *dst, unsigned phase) {
-    const uint32_t colors[] = {0x2454c5, 0x7145b7, 0x10755f};
+static void paint(uint32_t *dst, unsigned phase, int remote) {
+    const uint32_t local[] = {0x2454c5, 0x7145b7, 0x10755f};
+    const uint32_t peer[] = {0x095eb2, 0x893e85, 0x076668};
+    const uint32_t *colors = remote ? peer : local;
     const char *const titles[] = {"FILE OPENED", "DATA APPENDED", "FILE SAVED"};
     const char *const labels[] = {"OPEN", "APPEND", "SAVE"};
     box(dst, 0, 0, WIDTH, HEIGHT, 0xf3f6fb);
     label(dst, 72, 56, "ORBITA   LIVE FOLDER", 4, 0x17263b);
-    label(dst, 72, 108, "ONE FILE   TWO DESCRIPTORS", 2, 0x4f6080);
+    label(dst, 72, 108, remote ? "ONE FILE   TWO PROCESSES" :
+                             "ONE FILE   TWO DESCRIPTORS", 2, 0x4f6080);
     box(dst, 72, 168, 816, 262, colors[phase]);
     const char *title = titles[phase];
     label(dst, 480 - (int)strlen(title) * 15, 281, title, 5, 0xffffff);
@@ -174,7 +178,24 @@ static void paint(uint32_t *dst, unsigned phase) {
     label(dst, 72, 548, phase == 2 ? "CLICK TO CLOSE" : "CLICK TO CONTINUE", 2, 0x4f6080);
 }
 
-int main(void) {
+/* Keep the only shared mapping alive in the child through the last
+ * release. Pipes ensure each paint starts after the parent's munmap and
+ * completes before the corresponding Wayland commit. */
+static int render(uint32_t *pixels, int commands, int ready) {
+    if (close(file) || close(copy)) return 41;
+    for (unsigned i = 0; i < 3; ++i) {
+        unsigned char request;
+        if (read(commands, &request, 1) != 1 || request != i) return 42;
+        paint(pixels + i * PIXELS, i, 1);
+        if (write(ready, &request, 1) != 1) return 43;
+    }
+    unsigned char end;
+    return read(commands, &end, 1) == 1 && end == 3 ? 0 : 44;
+}
+
+int main(int argc, char **argv) {
+    int split = argc == 2 && !strcmp(argv[1], "--renderer");
+    if (argc != 1 && !split) return 10;
     int error = begin();
     if (error) return error;
     struct wl_display *display = wl_display_connect(NULL);
@@ -202,14 +223,35 @@ int main(void) {
     if (pixels == MAP_FAILED) return 18;
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
     if (!pool) return 19;
-    close(fd);
+    if (close(fd)) return 20;
+    int commands[2], ready[2];
+    pid_t child = 0;
+    if (split) {
+        if (pipe(commands) || pipe(ready) || (child = fork()) < 0) return 45;
+        if (!child) {
+            if (close(commands[1]) || close(ready[0])) _exit(46);
+            _exit(render(pixels, commands[0], ready[1]));
+        }
+        if (close(commands[0]) || close(ready[1]) || munmap(pixels, size)) return 47;
+        /* The same virtual address in the submitting process contains no
+         * valid frame. A stale file snapshot is all zeros as well. */
+        if (mmap(pixels, size, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) != pixels) return 48;
+        memset(pixels, 0xcc, size);
+    }
     for (unsigned i = 0; i < 3; ++i) {
         error = record(i);
         if (error) return error;
         struct wl_buffer *buffer = wl_shm_pool_create_buffer(
             pool, i * PIXELS * 4, WIDTH, HEIGHT, WIDTH * 4, WL_SHM_FORMAT_XRGB8888);
         if (!buffer) return 24;
-        paint(pixels + i * PIXELS, i);
+        if (split) {
+            unsigned char step = i, ack;
+            if (write(commands[1], &step, 1) != 1 ||
+                read(ready[0], &ack, 1) != 1 || ack != step) return 49;
+        } else {
+            paint(pixels + i * PIXELS, i, 0);
+        }
         wl_surface_attach(surface, buffer, 0, 0);
         wl_surface_damage(surface, 0, 0, WIDTH, HEIGHT);
         wl_surface_commit(surface);
@@ -217,6 +259,13 @@ int main(void) {
             if (wl_display_dispatch(display) < 0) return 25;
         if (closed || clicks != i + 1) return 26;
         wl_buffer_destroy(buffer);
+    }
+    if (split) {
+        unsigned char end = 3;
+        int status;
+        if (write(commands[1], &end, 1) != 1 || waitpid(child, &status, 0) != child ||
+            !WIFEXITED(status) || WEXITSTATUS(status)) return 50;
+        if (close(commands[1]) || close(ready[0])) return 51;
     }
     if (close(file) || close(copy)) return 39;
     wl_shm_pool_destroy(pool);

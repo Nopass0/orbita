@@ -94,6 +94,7 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         commit_image,
         map_program,
         read,
+        read_parked,
         write,
         clear,
         now_ns: monotonic_ns,
@@ -334,6 +335,12 @@ fn read(at: u64, dst: &mut [u8]) -> bool {
     // kernel destination cannot alias a user frame. No reference is kept.
     unsafe { ptr::copy_nonoverlapping(at as *const u8, dst.as_mut_ptr(), dst.len()) };
     true
+}
+
+fn read_parked(slot: u32, at: u64, dst: &mut [u8]) -> bool {
+    smp_ap::apic_id() == BSP.load(Ordering::Acquire) && stopped().is_some_and(|root| {
+        scheduler::read_parked(root, slot, at, dst).is_some()
+    })
 }
 
 fn write(at: u64, src: &[u8]) -> bool {

@@ -31,7 +31,7 @@ mod heap;
 pub(crate) use heap::prepare_private_output;
 #[cfg(feature = "v8-runtime")]
 pub(crate) use heap::{ScriptSource, seal_script_image, start_script_image};
-pub(crate) use heap::{commit_image, grow_heap, isolated_pages, map_program, user_pages};
+pub(crate) use heap::{commit_image, grow_heap, isolated_pages, map_program, read_parked, user_pages};
 
 static SCHEDULER: Mutex<Option<Scheduler>> = Mutex::new(None);
 /// >0 while a synchronous nested run owns the machine (no switching).

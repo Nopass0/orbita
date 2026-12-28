@@ -22,6 +22,7 @@ wayland-protocols as in qemu-wayland-pair.py. Build a small command disk:
 
 Pass --pkg "$B/folder.img", a test-kit --efi, --verifier gui_workflow_disk
 and a fresh --out directory. Use --mode close and --mode revoke separately.
+Add --renderer to draw in a separate process with the only shared mapping.
 No host folders or network interfaces are attached.
 """
 import argparse
@@ -41,13 +42,14 @@ BAD = gui["GUEST_FAILURES"] + (
 )
 STATUS = {"close": 0, "revoke": 125}
 COLORS = (0x2454c5, 0x7145b7, 0x10755f)
+PEER_COLORS = (0x095eb2, 0x893e85, 0x076668)
 DATA = (b"opened\n", b"opened\nappended\n", b"opened\nappended\nsaved\n")
 SEED = b"fromshell"
 OUTER = b"private"
 FRESH = b"fresh"
 
 
-def check(log, mode, cpus):
+def check(log, mode, cpus, *, renderer=False):
     """Require one actual window in the requested VM and one matching exit."""
     if (mode not in STATUS or cpus not in (1, 2, 4)
             or log.count("UEFI entry reached") != 1 or any(bad in log for bad in BAD)
@@ -69,7 +71,18 @@ def check(log, mode, cpus):
                    rf"private root sdk=0 network=offline name={PROGRAM} elapsed_ms=(\d+)")
     once("linux: Wayland desktop decorations negotiated")
     first, = once("linux: Wayland view presented ", r"960x600 elapsed_ms=(\d+)")
+    peer = "linux: Wayland peer snapshots "
+    if renderer:
+        once(peer + "first ", "commits=1")
+    running = list(re.finditer("^" + peer + r"running commits=([1-3])\r?$", log, re.M))
+    expected = 1 + int(mode == "close") + len(running) if renderer else 0
+    if log.count(peer) != expected:
+        raise ValueError("unexpected renderer path")
     mount, = once(OPENED, rf"{pid} mount_ms=(\d+)")
+    counts = [m[1] for m in running]
+    if (counts != sorted(counts) or any(m.start() < at or m.end() > log.find(EXIT)
+                                         for m in running)):
+        raise ValueError("misplaced or decreasing renderer counts")
     if not pid or first < mapped or log.index(UPDATE) < at:
         raise ValueError("invalid PID or first frame")
     at = log.rindex(UPDATE)
@@ -84,6 +97,10 @@ def check(log, mode, cpus):
             "linux: Wayland frame costs stop ",
             r"turns=(\d+) active_ms=\d+ copy_ms=\d+ commits=3 replaced=0 reused=(\d+) "
             rf"bytes={size} copied_bytes={size} partial_commits=0")
+        if renderer:
+            if running and running[-1].end() > log.find("linux: Wayland stop "):
+                raise ValueError("renderer count after stop")
+            once(peer + "stop ", "commits=3")
         if not calls or stop < first or turns < 3 or reused > 3:
             raise ValueError("inconsistent window counters")
         row.update(stop_ms=stop, calls=calls, timers=timers, turns=turns)
@@ -92,7 +109,7 @@ def check(log, mode, cpus):
     slices, = once(EXIT, rf"{STATUS[mode]} slices=(\d+) pid={pid} ap_ticks=0 ap_calls=0")
     if slices < 4:
         raise ValueError("missing distinct scheduling slices")
-    return dict(row, slices=slices, exit=STATUS[mode])
+    return dict(row, slices=slices, exit=STATUS[mode], renderer=renderer)
 
 
 def coverage(frame, color):
@@ -107,7 +124,7 @@ def coverage(frame, color):
     return hits * 64 / (816 * 262)
 
 
-def exercise(qmp, out, root, verifier, *, mode, cpus):
+def exercise(qmp, out, root, verifier, *, mode, cpus, renderer=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "folder")
 
@@ -139,10 +156,12 @@ def exercise(qmp, out, root, verifier, *, mode, cpus):
     command("mkdir grant; echo fromshell > grant/seed; echo private > outer")
     persisted("grant/seed", SEED)
     persisted("outer", OUTER)
-    command(f"bg --window-home /home/user/grant {PROGRAM}")
+    suffix = " --renderer" if renderer else ""
+    command(f"bg --window-home /home/user/grant {PROGRAM}{suffix}")
     wait(OPENED)
     stages = []
-    for i, (color, expected) in enumerate(zip(COLORS, DATA)):
+    colors = PEER_COLORS if renderer else COLORS
+    for i, (color, expected) in enumerate(zip(colors, DATA)):
         if i:
             wait(UPDATE, i)
         # Reopen disk.img outside the VM at every boundary, before clicking.
@@ -165,7 +184,7 @@ def exercise(qmp, out, root, verifier, *, mode, cpus):
         command("mv grant prior; mkdir grant; echo fresh > grant/turns")
     wait(EXIT)
     gui["wait_for_gui_cycles"](serial, 2)
-    row = check(serial.read_text(errors="replace"), mode, cpus)
+    row = check(serial.read_text(errors="replace"), mode, cpus, renderer=renderer)
     folder = "grant" if mode == "close" else "prior"
     persisted(f"{folder}/seed", SEED)
     persisted(f"{folder}/turns", DATA[-1])
@@ -183,6 +202,7 @@ if __name__ == "__main__":
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.add_argument("--mode", choices=STATUS, default="close")
     parser.add_argument("--cpus", type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument("--renderer", action="store_true", help="use a child process to draw")
     opts = parser.parse_args()
-    run(opts, lambda *args: exercise(*args, mode=opts.mode, cpus=opts.cpus),
+    run(opts, lambda *args: exercise(*args, mode=opts.mode, cpus=opts.cpus, renderer=opts.renderer),
         cpus=opts.cpus, memory_mib=1536)

@@ -70,13 +70,39 @@ class FolderChecks(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 check(CLOSED.replace(old, new), "close", 2)
 
+    def test_peer_rendering_needs_its_own_first_frame_and_all_closed_commits(self):
+        first = "linux: Wayland peer snapshots first commits=1\r\n"
+        final = "linux: Wayland peer snapshots stop commits=3\r\n"
+        running = "linux: Wayland peer snapshots running commits=2\r\n"
+        log = (HEADER.replace("desktop: native", first + "desktop: native")
+               + UPDATE + running + UPDATE)
+        closed = log + STOP + final + EXIT.format(0)
+        revoked = log + EXIT.format(125)
+        self.assertTrue(check(closed, "close", 2, renderer=True)["renderer"])
+        self.assertTrue(check(revoked, "revoke", 2, renderer=True)["renderer"])
+        for wrong in (CLOSED, closed.replace(first, ""), closed.replace(final, ""),
+                      closed.replace(first, first * 2), closed.replace(final, final + first),
+                      closed.replace(running, running + running.replace("=2", "=1")),
+                      closed.replace(running, running.replace("=2", "=4")),
+                      closed.replace(final, final + running),
+                      closed.replace("stop commits=3", "stop commits=2")):
+            with self.assertRaises(ValueError):
+                check(wrong, "close", 2, renderer=True)
+        with self.assertRaises(ValueError):
+            check(closed, "close", 2)
+        with self.assertRaises(ValueError):
+            check(revoked + final, "revoke", 2, renderer=True)
+
     def test_each_panel_has_its_own_color_and_extent(self):
         def frame(color, w, h):
             return (w, h, color.to_bytes(3, "big") * (w * h))
 
-        for i, color in enumerate(probe["COLORS"]):
+        colors = probe["COLORS"] + probe["PEER_COLORS"]
+        for color in colors:
             panel = frame(color, 816, 262)
             self.assertAlmostEqual(coverage(panel, color), 1, delta=.02)
-            self.assertEqual(coverage(panel, probe["COLORS"][i-1]), 0)
+            for other in colors:
+                if color != other:
+                    self.assertEqual(coverage(panel, other), 0)
             self.assertLess(coverage(frame(color, 16, 16), color), .01)
             self.assertGreater(coverage(frame(color, 960, 600), color), 1.2)
