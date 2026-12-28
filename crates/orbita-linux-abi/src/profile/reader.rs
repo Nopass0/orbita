@@ -4,14 +4,15 @@ use alloc::{sync::Arc, vec::Vec};
 
 mod overlap;
 mod stream;
+mod usb;
 pub use overlap::ReadVerification;
 
 const SECTOR: usize = 512;
 const CHUNK: usize = 64 << 10;
 
 /// Incrementally load one pinned Telegram volume. Body verification begins
-/// at zero unless [Self::enable_overlap] or [Self::push_stream] has
-/// verified a contiguous prefix.
+/// at zero unless [Self::enable_overlap], [Self::push_stream] or
+/// [Self::push_during_read] verified a contiguous prefix.
 #[derive(Default)]
 pub struct TelegramReader {
     bytes: Vec<u8>,
@@ -21,6 +22,7 @@ pub struct TelegramReader {
     block_reads: bool,
     overlap: Option<Arc<ReadVerification>>,
     sealed_blocks: usize,
+    partial: Option<usb::Partial>,
     stopped: Option<&'static str>,
 }
 
@@ -35,6 +37,7 @@ impl TelegramReader {
             block_reads: false,
             overlap: None,
             sealed_blocks: 0,
+            partial: None,
             stopped: None,
         }
     }

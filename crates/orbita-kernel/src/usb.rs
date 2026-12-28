@@ -453,13 +453,17 @@ pub(crate) fn location(disk: usize) -> Option<(orbita_hw::PciAddress, u8, u8)> {
 /// One BOT bulk OUT transfer of at most 64 KiB.
 #[cfg(feature = "live-usb")]
 pub(crate) fn bulk_out(disk: usize, data: &[u8]) -> Result<usize> {
-    with_disk(disk, |d, host| d.bulk(host, Some(data), None)).ok_or("no USB disk")?
+    with_disk(disk, |d, host| d.bulk(host, Some(data), None, None)).ok_or("no USB disk")?
 }
 
 /// One BOT bulk IN transfer of at most 64 KiB.
 #[cfg(feature = "live-usb")]
-pub(crate) fn bulk_in(disk: usize, data: &mut [u8]) -> Result<usize> {
-    with_disk(disk, |d, host| d.bulk(host, None, Some(data))).ok_or("no USB disk")?
+pub(crate) fn bulk_in(
+    disk: usize,
+    data: &mut [u8],
+    work: Option<&mut dyn FnMut()>,
+) -> Result<usize> {
+    with_disk(disk, |d, host| d.bulk(host, None, Some(data), work)).ok_or("no USB disk")?
 }
 
 /// Copy a complete outgoing command and its payload before returning.

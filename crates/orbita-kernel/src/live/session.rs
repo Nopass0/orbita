@@ -112,7 +112,10 @@ impl Bulk for Endpoints {
         usb::bulk_out(self.0, b)
     }
     fn recv(&mut self, b: &mut [u8]) -> Result<usize> {
-        usb::bulk_in(self.0, b)
+        usb::bulk_in(self.0, b, None)
+    }
+    fn recv_with_work(&mut self, b: &mut [u8], work: &mut dyn FnMut()) -> Result<usize> {
+        usb::bulk_in(self.0, b, Some(work))
     }
     fn start_out(&mut self, cbw: &[u8; 31], data: &[u8]) -> Result<()> {
         usb::start_out(self.0, cbw, data)

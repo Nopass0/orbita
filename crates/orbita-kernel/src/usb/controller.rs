@@ -504,8 +504,19 @@ impl Host {
         Some(event)
     }
 
-    fn await_event(&mut self, trb: u64, slot: u8, ep: u8) -> Result<Event> {
+    fn await_event(
+        &mut self,
+        trb: u64,
+        slot: u8,
+        ep: u8,
+        work: Option<&mut dyn FnMut()>,
+    ) -> Result<Event> {
         let end = now() + if ep == 1 { 0.8 } else { 2. };
+        // The doorbell has been rung. Count bounded CPU work against the
+        // original timeout and always consume the transfer's own event.
+        if let Some(work) = work {
+            work();
+        }
         let mut spins = 0u32;
         loop {
             if let Some(e) = self.event() {
@@ -545,11 +556,23 @@ impl Host {
         );
     }
     pub fn transfer(&mut self, slot: u8, ep: u8, trb: u64) -> Result<Event> {
+        self.transfer_with_work(slot, ep, trb, None)
+    }
+
+    /// Ring the endpoint doorbell and await its matching event. Optional
+    /// work runs once before polling and must not access the USB stack.
+    pub fn transfer_with_work(
+        &mut self,
+        slot: u8,
+        ep: u8,
+        trb: u64,
+        work: Option<&mut dyn FnMut()>,
+    ) -> Result<Event> {
         if self.failed {
             return Err("host offline");
         }
         self.kick(slot, ep);
-        self.await_event(trb, slot, ep)
+        self.await_event(trb, slot, ep, work)
     }
     fn command(&mut self, pointer: u64, flags: u32) -> Result<u8> {
         if self.failed {
@@ -557,7 +580,7 @@ impl Host {
         }
         let trb = self.commands.push(pointer, 0, flags);
         self.kick(0, 0);
-        let e = self.await_event(trb, 0, 0)?;
+        let e = self.await_event(trb, 0, 0, None)?;
         if e.code != 1 {
             orbita_std::println!(
                 "usb: command {} failed completion={}",

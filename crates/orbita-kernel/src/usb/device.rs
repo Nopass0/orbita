@@ -940,11 +940,14 @@ impl Device {
         }
     }
 
+    /// Transfer one BOT stage. A READ(10) data stage may run bounded CPU
+    /// work while the controller owns the endpoint's staging buffer.
     pub fn bulk(
         &mut self,
         host: &mut Host,
         out: Option<&[u8]>,
         input: Option<&mut [u8]>,
+        work: Option<&mut dyn FnMut()>,
     ) -> Result<usize> {
         let len = out.map_or_else(
             || input.as_ref().map_or(0, |buf| buf.len()),
@@ -968,7 +971,7 @@ impl Device {
         // A timeout leaves the DMA buffer owned by the controller. Keep
         // it allocated and offline until the slot can be disabled.
         pipe.active = false;
-        let event = host.transfer(self.slot, pipe.endpoint.dci, ptr)?;
+        let event = host.transfer_with_work(self.slot, pipe.endpoint.dci, ptr, work)?;
         let count = match event.length(len) {
             Ok(n) => n,
             Err(e) => {

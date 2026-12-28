@@ -107,13 +107,20 @@ impl Reading {
         let initial = self.reader.bytes_read() == 0;
         // Authenticate the table and reserve the complete destination
         // before accepting any streamed body sectors.
-        let result = if initial || !self.medium.block_reads {
+        let result = if initial {
             self.reader.push(|chunk| {
                 self.medium.disk.read_sectors(lba, chunk).then_some(()).ok_or("boot file read failed")
             })?
-        } else {
+        } else if self.medium.block_reads {
             self.reader.push_stream(|bytes, work, receive| {
                 self.medium.disk.stream(lba, bytes, work, receive)
+            })?
+        } else {
+            // A live USB read retains its 64 KiB command limit, original
+            // partition checks and exclusive BSP transport. Synchronous
+            // devices skip the callback and verify after receiving the file.
+            self.reader.push_during_read(|chunk, work| {
+                self.medium.disk.read_sectors_with_work(lba, chunk, work)
             })?
         };
         #[cfg(feature = "test-kit")]

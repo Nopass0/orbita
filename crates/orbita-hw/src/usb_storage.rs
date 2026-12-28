@@ -157,6 +157,16 @@ pub trait Bulk {
     fn send(&mut self, bytes: &[u8]) -> Result<usize, &'static str>;
     /// Receive from the device's bulk IN endpoint.
     fn recv(&mut self, bytes: &mut [u8]) -> Result<usize, &'static str>;
+    /// Receive a READ(10) data stage. A DMA endpoint can run bounded,
+    /// device-independent work once after submission, before polling.
+    /// Skipping the work leaves the transfer semantics unchanged.
+    fn recv_with_work(
+        &mut self,
+        bytes: &mut [u8],
+        _work: &mut dyn FnMut(),
+    ) -> Result<usize, &'static str> {
+        self.recv(bytes)
+    }
     /// Accept one complete WRITE(10) or SYNCHRONIZE CACHE command. The
     /// transport may queue it after copying all referenced bytes. Polling
     /// must advance the stages strictly in order and expose a CSW only on
@@ -179,6 +189,7 @@ pub trait Bulk {
 enum Phase<'a> {
     None,
     In(&'a mut [u8]),
+    Read(&'a mut [u8], &'a mut dyn FnMut()),
     Out(&'a [u8]),
 }
 /// A BOT connection to a block device with 512-byte logical sectors.
@@ -200,7 +211,7 @@ impl<B: Bulk> Disk<B> {
         self.online = false;
         let (size, input) = match &phase {
             Phase::None => (0, false),
-            Phase::In(b) => (b.len(), true),
+            Phase::In(b) | Phase::Read(b, _) => (b.len(), true),
             Phase::Out(b) => (b.len(), false),
         };
         self.tag = self.tag.wrapping_add(1);
@@ -213,16 +224,21 @@ impl<B: Bulk> Disk<B> {
         cbw[15..15 + cdb.len()].copy_from_slice(cdb);
         let incoming = match phase {
             Phase::Out(bytes) => return self.bulk.start_out(&cbw, bytes),
-            Phase::In(bytes) => Some(bytes),
+            Phase::In(bytes) => Some((bytes, None)),
+            Phase::Read(bytes, work) => Some((bytes, Some(work))),
             Phase::None => None,
         };
         if self.bulk.send(&cbw)? != 31 {
             return Err("short CBW");
         }
-        if let Some(bytes) = incoming
-            && self.bulk.recv(bytes)? != size
-        {
-            return Err("short USB data");
+        if let Some((bytes, work)) = incoming {
+            let received = match work {
+                Some(work) => self.bulk.recv_with_work(bytes, work)?,
+                None => self.bulk.recv(bytes)?,
+            };
+            if received != size {
+                return Err("short USB data");
+            }
         }
         Ok(())
     }
@@ -322,6 +338,17 @@ impl<B: Bulk> Disk<B> {
     /// Read up to 128 complete sectors.
     pub fn read(&mut self, lba: u32, dst: &mut [u8]) -> Result<(), &'static str> {
         self.blocks(lba, dst.len(), Phase::In(dst))
+    }
+    /// Same bounds, tag and status checks as [Self::read]. The callback
+    /// may run during the data transfer, even on an ultimately failed read.
+    /// It must not access the USB stack or the destination.
+    pub fn read_with_work(
+        &mut self,
+        lba: u32,
+        dst: &mut [u8],
+        work: &mut dyn FnMut(),
+    ) -> Result<(), &'static str> {
+        self.blocks(lba, dst.len(), Phase::Read(dst, work))
     }
     /// Submit up to 128 sectors of a verified extent. Finish with [Self::poll_complete].
     pub fn start_write(&mut self, lba: u32, src: &[u8]) -> Result<(), &'static str> {
@@ -558,6 +585,138 @@ mod tests {
             Ok(b.len())
         }
     }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Fault {
+        None,
+        Command,
+        Data,
+        Tag,
+        Residue,
+        Status,
+    }
+
+    struct ReadEndpoint<'a> {
+        inner: Mock,
+        stage: &'a core::cell::Cell<u8>,
+        fault: Fault,
+    }
+
+    impl Bulk for ReadEndpoint<'_> {
+        fn send(&mut self, bytes: &[u8]) -> Result<usize, &'static str> {
+            let n = self.inner.send(bytes)?;
+            if self.inner.op == 0x28 {
+                assert_eq!(self.stage.replace(1), 0);
+                assert_eq!(bytes[8..12], 65536u32.to_le_bytes());
+                assert_eq!(bytes[12], 128);
+                assert_eq!(bytes[17..21], 1920u32.to_be_bytes());
+                assert_eq!(bytes[22..24], 128u16.to_be_bytes());
+                if self.fault == Fault::Command {
+                    return Ok(n - 1);
+                }
+            }
+            Ok(n)
+        }
+
+        fn recv_with_work(
+            &mut self,
+            bytes: &mut [u8],
+            work: &mut dyn FnMut(),
+        ) -> Result<usize, &'static str> {
+            assert_eq!(self.inner.op, 0x28);
+            assert_eq!(bytes.len(), 65536);
+            assert_eq!(self.stage.replace(2), 1);
+            work();
+            assert_eq!(self.stage.replace(4), 3);
+            bytes.fill(0x71);
+            Ok(bytes.len() - usize::from(self.fault == Fault::Data))
+        }
+
+        fn recv(&mut self, bytes: &mut [u8]) -> Result<usize, &'static str> {
+            let n = self.inner.recv(bytes)?;
+            if self.inner.op == 0x28 {
+                assert_eq!(n, 13);
+                assert_eq!(self.stage.replace(5), 4);
+                match self.fault {
+                    Fault::Tag => bytes[4] ^= 1,
+                    Fault::Residue => bytes[8] = 1,
+                    Fault::Status => bytes[12] = 1,
+                    _ => {}
+                }
+            }
+            Ok(n)
+        }
+
+        fn poll_status(&mut self, _: &mut [u8; 13]) -> Result<bool, &'static str> {
+            panic!("write on read-only endpoint")
+        }
+    }
+
+    #[test]
+    fn work_only_runs_during_read_data_and_cannot_bypass_bot_failures() {
+        for fault in [
+            Fault::None,
+            Fault::Command,
+            Fault::Data,
+            Fault::Tag,
+            Fault::Residue,
+            Fault::Status,
+        ] {
+            let stage = core::cell::Cell::new(0);
+            let mut disk = Disk::open(ReadEndpoint {
+                inner: Mock {
+                    tag: [0; 4],
+                    op: 0,
+                    bad: false,
+                    delayed: false,
+                },
+                stage: &stage,
+                fault,
+            })
+            .unwrap();
+            let mut bytes = alloc::vec![0; 65536];
+            assert!(
+                disk.read_with_work(1921, &mut bytes, &mut || panic!())
+                    .is_err()
+            );
+            assert_eq!(stage.get(), 0);
+            let result = disk.read_with_work(1920, &mut bytes, &mut || {
+                assert_eq!(stage.replace(3), 2);
+            });
+            let expected = match fault {
+                Fault::Command => 1,
+                Fault::Data => 4,
+                _ => 5,
+            };
+            assert_eq!(stage.get(), expected);
+            assert_eq!(result.is_ok(), fault == Fault::None);
+            if result.is_ok() {
+                assert!(bytes.iter().all(|&b| b == 0x71));
+            } else {
+                assert_eq!(disk.read(0, &mut bytes), Err("BOT offline"));
+            }
+        }
+    }
+
+    #[test]
+    fn synchronous_endpoint_can_skip_work_and_respects_pending_writes() {
+        let mut disk = Disk::open(Mock {
+            tag: [0; 4],
+            op: 0,
+            bad: false,
+            delayed: false,
+        })
+        .unwrap();
+        let mut sector = [0; 512];
+        disk.start_flush().unwrap();
+        assert_eq!(
+            disk.read_with_work(0, &mut sector, &mut || panic!()),
+            Err("BOT offline")
+        );
+        assert!(disk.poll_complete().unwrap());
+        disk.read_with_work(0, &mut sector, &mut || panic!())
+            .unwrap();
+    }
+
     struct Deferred {
         inner: Mock,
         queued: alloc::vec::Vec<usize>,

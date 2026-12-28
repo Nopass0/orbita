@@ -154,6 +154,19 @@ pub trait SectorDevice {
         }
         true
     }
+
+    /// Read the same sectors as [Self::read_sectors]. A DMA driver may
+    /// invoke `work` once during the request, even if the transfer fails.
+    /// The caller must tolerate a skipped callback and avoid device access
+    /// from it. The default keeps the ordinary synchronous read.
+    fn read_sectors_with_work(
+        &mut self,
+        lba: u32,
+        out: &mut [u8],
+        _work: &mut dyn FnMut(),
+    ) -> bool {
+        self.read_sectors(lba, out)
+    }
 }
 
 /// A mounted OrbitaFS volume.
@@ -1009,6 +1022,22 @@ mod tests {
                 _ => false,
             }
         }
+    }
+
+    #[test]
+    fn synchronous_reads_can_skip_work_without_changing_io_or_bounds() {
+        let mut disk = RamDisk::new(2);
+        disk.sectors[1].fill(0x71);
+        let mut bytes = [0; 2 * SECTOR];
+        let mut unexpected = || panic!("synchronous device ran work");
+        assert!(!disk.read_sectors_with_work(u32::MAX, &mut bytes, &mut unexpected));
+        assert_eq!(disk.read_attempts, 0);
+        assert!(disk.read_sectors_with_work(0, &mut bytes, &mut unexpected));
+        assert_eq!(&bytes[SECTOR..], &[0x71; SECTOR]);
+        assert_eq!(disk.read_attempts, 2);
+        disk.fails = true;
+        assert!(!disk.read_sectors_with_work(0, &mut bytes, &mut unexpected));
+        assert_eq!(disk.read_attempts, 3);
     }
 
     #[test]

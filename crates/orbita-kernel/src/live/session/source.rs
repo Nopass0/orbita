@@ -93,15 +93,23 @@ pub(crate) fn open() -> Result<impl SectorDevice + Send + 'static> {
         .ok_or("missing boot partition identity")??;
     check_reader(bsp)?;
     let mut disk = Stick::open(boot)?;
-    Partition::new(boot.first, boot.sectors, disk.sectors(), move |at, buf| {
-        check_reader(bsp)?;
-        // IDs are never reused. Even a reconnect on the same port cannot
-        // receive a tail of a read started on the original device.
-        if crate::usb::disks() != 1 {
-            return Err("USB boot partition unavailable");
-        }
-        disk.read(at, buf)
-    })
+    Partition::new(
+        boot.first,
+        boot.sectors,
+        disk.sectors(),
+        move |at, buf, work| {
+            check_reader(bsp)?;
+            // IDs are never reused. Even a reconnect on the same port cannot
+            // receive a tail of a read started on the original device.
+            if crate::usb::disks() != 1 {
+                return Err("USB boot partition unavailable");
+            }
+            match work {
+                Some(work) => disk.disk().read_with_work(at, buf, work),
+                None => disk.read(at, buf),
+            }
+        },
+    )
 }
 
 // Expose only a read callback. Neither the FAT reader nor the application
@@ -112,7 +120,7 @@ struct Partition<R> {
     read: R,
 }
 
-impl<R: FnMut(u32, &mut [u8]) -> Result<()>> Partition<R> {
+impl<R: FnMut(u32, &mut [u8], Option<&mut dyn FnMut()>) -> Result<()>> Partition<R> {
     fn new(first: u32, sectors: u32, capacity: u32, read: R) -> Result<Self> {
         if first == 0 || sectors == 0 || first.checked_add(sectors).is_none_or(|end| end > capacity)
         {
@@ -124,14 +132,8 @@ impl<R: FnMut(u32, &mut [u8]) -> Result<()>> Partition<R> {
             read,
         })
     }
-}
 
-impl<R: FnMut(u32, &mut [u8]) -> Result<()>> SectorDevice for Partition<R> {
-    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
-        self.read_sectors(lba, out)
-    }
-
-    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+    fn read(&mut self, lba: u32, out: &mut [u8], mut work: Option<&mut dyn FnMut()>) -> bool {
         if out.is_empty() {
             return true;
         }
@@ -145,12 +147,28 @@ impl<R: FnMut(u32, &mut [u8]) -> Result<()>> SectorDevice for Partition<R> {
         }
         let mut at = self.first + lba;
         for chunk in out.chunks_mut(MAX_TRANSFER) {
-            if (self.read)(at, chunk).is_err() {
+            if (self.read)(at, chunk, work.take()).is_err() {
                 return false;
             }
             at += (chunk.len() / SECTOR) as u32;
         }
         true
+    }
+}
+
+impl<R: FnMut(u32, &mut [u8], Option<&mut dyn FnMut()>) -> Result<()>> SectorDevice
+    for Partition<R>
+{
+    fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+        self.read_sectors(lba, out)
+    }
+
+    fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
+        self.read(lba, out, None)
+    }
+
+    fn read_sectors_with_work(&mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut()) -> bool {
+        self.read(lba, out, Some(work))
     }
 
     fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
@@ -166,7 +184,7 @@ impl<R: FnMut(u32, &mut [u8]) -> Result<()>> SectorDevice for Partition<R> {
 mod tests {
     use super::*;
 
-    fn unexpected(_: u32, _: &mut [u8]) -> Result<()> {
+    fn unexpected(_: u32, _: &mut [u8], _: Option<&mut dyn FnMut()>) -> Result<()> {
         panic!("unexpected USB transfer")
     }
 
@@ -190,6 +208,7 @@ mod tests {
             (u32::MAX, SECTOR),
         ] {
             assert!(!disk.read_sectors(lba, &mut buf[..bytes]));
+            assert!(!disk.read_sectors_with_work(lba, &mut buf[..bytes], &mut || panic!()));
         }
         assert!(disk.read_sectors(u32::MAX, &mut []));
         assert!(!disk.write_sector(0, &[0; SECTOR]));
@@ -199,21 +218,30 @@ mod tests {
     #[test]
     fn native_chunks_end_at_the_last_sector() {
         let mut calls = 0;
-        let mut disk = Partition::new(u32::MAX - 258, 258, u32::MAX, |at, data| {
+        let mut disk = Partition::new(u32::MAX - 258, 258, u32::MAX, |at, data, work| {
             assert_eq!(at, u32::MAX - 257 + calls * 128);
             assert_eq!(data.len(), if calls == 2 { SECTOR } else { MAX_TRANSFER });
+            assert_eq!(work.is_some(), calls == 0);
+            if let Some(work) = work {
+                work();
+            }
             calls += 1;
             Ok(())
         })
         .unwrap();
-        assert!(disk.read_sectors(1, &mut [0; 2 * MAX_TRANSFER + SECTOR]));
+        let mut done = 0;
+        assert!(
+            disk.read_sectors_with_work(1, &mut [0; 2 * MAX_TRANSFER + SECTOR], &mut || done += 1)
+        );
+        assert_eq!(done, 1);
         assert_eq!(calls, 3);
     }
 
     #[test]
     fn sector_zero_is_the_partition_start_and_errors_stop_the_request() {
         let mut calls = 0;
-        let mut disk = Partition::new(2048, 256, 4096, |at, buf| {
+        let mut disk = Partition::new(2048, 256, 4096, |at, buf, work| {
+            assert!(work.is_none());
             assert_eq!(at, 2048);
             calls += 1;
             if buf.len() == SECTOR {

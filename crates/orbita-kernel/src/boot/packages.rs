@@ -97,6 +97,14 @@ impl SectorDevice for Packages {
         }
     }
 
+    fn read_sectors_with_work(&mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut()) -> bool {
+        match &mut *self.0.lock() {
+            Reader::Regular(device) => device.read_sectors_with_work(lba, out, work),
+            #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+            Reader::Ahci(port) => port.read_batch(lba, out),
+        }
+    }
+
     fn write_sector(&mut self, _: u32, _: &[u8; 512]) -> bool {
         false
     }
