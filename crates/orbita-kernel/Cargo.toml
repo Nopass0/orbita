@@ -10,6 +10,8 @@ authors.workspace = true
 default = ["v8-browser"]
 # Compare vector state on identical cold boots before selecting a release default.
 test-avx = ["test-kit"]
+# Measure four-block AHCI windows against two blocks on the same medium.
+test-quad = ["test-kit"]
 # Explicit test image. No samples or inspector in the production desktop.
 test-kit = ["orbita-ui/test-kit", "orbita-hw/bluetooth-lab", "orbita-linux-abi/launch-profile"]
 server = []

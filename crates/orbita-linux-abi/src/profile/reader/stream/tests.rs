@@ -192,33 +192,118 @@ fn paired_requests_check_only_previous_blocks_and_always_leave_the_last_one() {
         &[PAIR, PAIR, SECTOR][..],
         &[PAIR, PAIR, BLOCK, BLOCK - SECTOR][..],
     ] {
-        let size = requests.iter().sum();
-        let (mut reader, file) = header(TelegramReader::with_block_reads(), size, None);
-        let base = reader.bytes.as_ptr();
-        assert!(reader.enable_paired_stream(|| true));
-        let mut image = None;
-        for &expected in requests {
-            let at = reader.offset;
-            let eligible = (at - reader.first) / BLOCK;
-            assert!(image.is_none());
-            image = reader.push_stream(|bytes, work, receive| {
-                assert_eq!(bytes, expected);
-                assert!(receive(&file[at..at + bytes]));
-                // Even a late or duplicate callback cannot check this transfer.
-                work();
-                work();
-                true
-            }).unwrap();
-            assert_eq!(reader.verified_blocks(), eligible);
-        }
-        let mut image = image.unwrap();
-        assert_eq!(image.volume.as_ptr(), base);
-        assert_eq!(&image.volume[..], &file[..reader.len]);
-        assert_eq!(image.checked, (size - 1) / BLOCK * BLOCK);
-        assert!(image.mount().is_err());
-        assert_eq!(Verification::new(&image).unclaimed(), 1);
-        assert!(image.check_block().unwrap());
+        check_requests(requests, false);
     }
+}
+
+#[test]
+fn quad_requests_only_credit_previous_groups_and_handle_every_tail() {
+    const PAIR: usize = 2 * BLOCK;
+    const QUAD: usize = 4 * BLOCK;
+    for requests in [
+        &[QUAD, SECTOR][..],
+        &[QUAD, BLOCK][..],
+        &[QUAD, BLOCK, SECTOR][..],
+        &[QUAD, PAIR, BLOCK][..],
+        &[QUAD, PAIR, BLOCK, BLOCK - SECTOR][..],
+        &[QUAD, QUAD, BLOCK, SECTOR][..],
+    ] {
+        check_requests(requests, true);
+    }
+}
+
+fn check_requests(requests: &[usize], quad: bool) {
+    let size = requests.iter().sum();
+    let (mut reader, file) = header(TelegramReader::with_block_reads(), size, None);
+    let base = reader.bytes.as_ptr();
+    if quad {
+        assert!(reader.enable_quad_stream(|| true));
+    } else {
+        assert!(reader.enable_paired_stream(|| true));
+    }
+    let mut image = None;
+    for &expected in requests {
+        let at = reader.offset;
+        let eligible = (at - reader.first) / BLOCK;
+        assert!(image.is_none());
+        image = reader.push_stream(|bytes, work, receive| {
+            assert_eq!(bytes, expected);
+            assert!(receive(&file[at..at + bytes]));
+            // Even a late or duplicate callback cannot check this transfer.
+            work();
+            work();
+            true
+        }).unwrap();
+        assert_eq!(reader.verified_blocks(), eligible);
+    }
+    let mut image = image.unwrap();
+    assert_eq!(image.volume.as_ptr(), base);
+    assert_eq!(&image.volume[..], &file[..reader.len]);
+    assert_eq!(image.checked, (size - 1) / BLOCK * BLOCK);
+    assert!(image.mount().is_err());
+    assert_eq!(Verification::new(&image).unclaimed(), 1);
+    assert!(image.check_block().unwrap());
+}
+
+#[test]
+fn quad_setup_requires_a_pinned_table_and_keeps_the_pair_fallback() {
+    let mut fresh = TelegramReader::with_block_reads();
+    assert!(!fresh.enable_quad_stream(|| panic!("unverified table")));
+    let size = 4 * BLOCK + SECTOR;
+    let (mut short, _) = header(TelegramReader::with_block_reads(), 4 * BLOCK, None);
+    assert!(!short.enable_quad_stream(|| panic!("no sector left for the tail")));
+    let (mut reader, _) = header(TelegramReader::with_block_reads(), size, None);
+    assert!(!reader.enable_quad_stream(|| false));
+    assert!(reader.enable_paired_stream(|| true));
+    assert!(!reader.enable_quad_stream(|| panic!("replacing a pair")));
+    let (mut quad, _) = header(TelegramReader::with_block_reads(), size, None);
+    assert!(quad.enable_quad_stream(|| true));
+    assert!(quad.enable_overlap(1).is_none());
+    assert!(!quad.enable_paired_stream(|| panic!("replacing a quad")));
+    let (mut parallel, _) = header(TelegramReader::with_block_reads(), size, None);
+    assert!(parallel.enable_overlap(1).is_some());
+    assert!(!parallel.enable_quad_stream(|| panic!("parallel checks")));
+}
+
+#[test]
+fn each_bad_quad_block_drains_the_transfer_without_credit_or_retry() {
+    for at in [0, BLOCK, 2 * BLOCK, 3 * BLOCK, 4 * BLOCK - 1] {
+        let (mut reader, file) = header(
+            TelegramReader::with_block_reads(), 8 * BLOCK + SECTOR, Some(at),
+        );
+        assert!(reader.enable_quad_stream(|| true));
+        assert!(deliver(&mut reader, &file, true).unwrap().is_none());
+        let offset = reader.offset;
+        let mut drained = false;
+        let result = reader.push_stream(|count, work, receive| {
+            assert_eq!(count, 4 * BLOCK);
+            work();
+            drained = true;
+            receive(&file[offset..offset + count])
+        });
+        assert!(drained);
+        assert_eq!(result.err(), Some("profile data verification failed"));
+        assert_eq!(reader.verified_blocks(), 0);
+        assert_eq!(reader.bytes.capacity(), 0);
+        assert!(reader.push_stream(|_, _, _| panic!("retried DMA")).is_err());
+    }
+}
+
+#[test]
+fn missing_quad_callback_never_skips_the_unchecked_suffix() {
+    let (mut reader, file) = header(
+        TelegramReader::with_block_reads(), 8 * BLOCK + SECTOR, Some(7 * BLOCK),
+    );
+    assert!(reader.enable_quad_stream(|| true));
+    assert!(deliver(&mut reader, &file, true).unwrap().is_none());
+    assert!(deliver(&mut reader, &file, false).unwrap().is_none());
+    let mut image = deliver(&mut reader, &file, true).unwrap().unwrap();
+    assert_eq!(image.checked, 4 * BLOCK);
+    for _ in 4..7 {
+        assert!(!image.check_block().unwrap());
+    }
+    assert!(image.check_block().is_err());
+    assert!(image.mount().is_err());
 }
 
 #[test]
@@ -289,6 +374,16 @@ fn paired_transport_failure_or_short_delivery_never_commits_a_proof_or_retries()
 #[test]
 #[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
 fn original_telegram_paired_stream_verifies_the_same_volume_with_one_tail_check() {
+    read_original(2);
+}
+
+#[test]
+#[ignore = "requires ORBITA_TELEGRAM_READY, the exact optional desktop image"]
+fn original_telegram_quad_stream_verifies_the_same_volume_with_one_tail_check() {
+    read_original(4);
+}
+
+fn read_original(group: usize) {
     use std::io::Read;
     let mut file = std::fs::File::open(std::env::var_os("ORBITA_TELEGRAM_READY").unwrap()).unwrap();
     let len = file.metadata().unwrap().len() as usize;
@@ -301,14 +396,19 @@ fn original_telegram_paired_stream_verifies_the_same_volume_with_one_tail_check(
     let header = reader.offset;
     let base = reader.bytes.as_ptr();
     let blocks = (len - reader.first).div_ceil(BLOCK);
-    assert!(reader.enable_paired_stream(|| true));
-    let mut buffer = alloc::vec![0; 2 * BLOCK];
-    let (mut commands, mut paired, mut bytes) = (0, 0, 0);
+    if group == 4 {
+        assert!(reader.enable_quad_stream(|| true));
+    } else {
+        assert!(reader.enable_paired_stream(|| true));
+    }
+    let mut buffer = alloc::vec![0; group * BLOCK];
+    let (mut commands, mut paired, mut quads, mut bytes) = (0, 0, 0, 0);
     let mut image = loop {
         let left = len - reader.offset;
         let result = reader.push_stream(|count, work, receive| {
             commands += 1;
             paired += usize::from(count == 2 * BLOCK);
+            quads += usize::from(count == 4 * BLOCK);
             bytes += count;
             work();
             file.read_exact(&mut buffer[..count.min(left)]).unwrap();
@@ -319,8 +419,11 @@ fn original_telegram_paired_stream_verifies_the_same_volume_with_one_tail_check(
         }
     };
     assert_eq!(header + bytes, len.next_multiple_of(SECTOR));
-    assert_eq!(paired, (blocks - 1) / 2);
-    assert_eq!(commands, (blocks - 1).div_ceil(2) + 1);
+    let expected_quads = if group == 4 { (blocks - 1) / 4 } else { 0 };
+    let remaining = blocks - 1 - 4 * expected_quads;
+    assert_eq!(quads, expected_quads);
+    assert_eq!(paired, remaining / 2);
+    assert_eq!(commands, expected_quads + remaining.div_ceil(2) + 1);
     assert_eq!(image.volume.as_ptr(), base);
     assert_eq!(image.volume.len(), len);
     assert_eq!(reader.verified_blocks(), blocks - 1);
@@ -329,7 +432,7 @@ fn original_telegram_paired_stream_verifies_the_same_volume_with_one_tail_check(
     assert!(image.check_block().unwrap());
     assert_eq!(Telegram::inventory(&image.mount().unwrap()).unwrap(), (4, 384));
     std::println!(
-        "AHCI header={header} commands={commands} paired={paired} bytes={bytes} verified_prefix={} tail=1",
+        "AHCI header={header} commands={commands} paired={paired} quads={quads} bytes={bytes} verified_prefix={} tail=1",
         reader.verified_blocks()
     );
 }

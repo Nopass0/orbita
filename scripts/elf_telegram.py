@@ -839,6 +839,20 @@ def body_times(log, commands, after, pinned):
             **reading_intervals(log, v, row.end(), before)}
 
 
+def valid_ahci_commands(total, commands, pairs, quads):
+    """One DMA window for the whole stream, with a separate final block."""
+    block = 256 << 10
+    singles = (total + block - 1) // block
+    small = (total + 65535) // 65536
+    before_tail = singles - 1
+    full_pairs = before_tail // 2
+    full_quads, leftover = divmod(before_tail, 4)
+    tail_pairs = leftover // 2
+    return (commands, pairs, quads) in (
+        (full_quads + tail_pairs + leftover % 2 + 1, tail_pairs, full_quads),
+        (singles - full_pairs, full_pairs, 0), (singles, 0, 0), (small, 0, 0))
+
+
 def body_transfers(log):
     """Count hardware completions, excluding the initial table sectors."""
     ahci, usb = "linux: Telegram AHCI body ", "linux: Telegram USB body "
@@ -853,7 +867,7 @@ def body_transfers(log):
     first = ((length - body + 511) // 512) * 512
     sector = "linux: Telegram first sectors "
     pinned = "linux: Telegram desktop table pinned "
-    middle = r" paired=(\d+)" if tag == ahci else ""
+    middle = r" paired=(\d+)(?: quads=(\d+))?" if tag == ahci else ""
     hits = list(re.finditer("^" + tag + r"commands=(\d+)" + middle + r" bytes=(\d+)\r?$", log, re.M))
     start = re.search("^" + sector + rf"bytes={first}\r?$", log, re.M)
     end = re.search("^" + pinned + rf"bytes={length} elapsed_ms=(\d+)\r?$", log, re.M)
@@ -868,17 +882,13 @@ def body_transfers(log):
             raise ValueError("inconsistent USB command or sector totals")
         return {"usb": dict(commands=commands, bytes=count),
                 **body_times(log, commands, hits[0].end(), end)}
-    commands, pairs, count = map(int, hits[0].groups())
-    # The driver commits to one optional DMA window for the entire transfer.
-    # A missing window falls back to the normal 64 KiB data buffer.
-    block = 256 << 10
-    complete = total // (2 * block)
-    singles = (total + block - 1) // block
-    if count != total or (commands, pairs) not in (
-            (singles - complete, complete), (singles, 0), (small, 0)):
+    commands, pairs, quads, count = map(int, hits[0].groups(default="0"))
+    if count != total or not valid_ahci_commands(total, commands, pairs, quads):
         raise ValueError("inconsistent AHCI command or sector totals")
-    return {"ahci": dict(commands=commands, paired=pairs, bytes=count),
-            **body_times(log, commands, hits[0].end(), end)}
+    ahci_counts = dict(commands=commands, paired=pairs, bytes=count)
+    if quads:
+        ahci_counts["quads"] = quads
+    return {"ahci": ahci_counts, **body_times(log, commands, hits[0].end(), end)}
 
 
 ADMISSION_FIELDS = ("identity", "request_log", "session", "root", "job", "load_log", "publish", "grant_log")

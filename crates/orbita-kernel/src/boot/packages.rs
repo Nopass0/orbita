@@ -73,6 +73,18 @@ impl Packages {
         }
     }
 
+    /// Try the largest window before the first body read. No command is
+    /// issued and a failed allocation does not consume the smaller option.
+    pub(crate) fn prepare_quad_reads(&self) -> bool {
+        match &mut *self.0.lock() {
+            Reader::Regular(_) => false,
+            #[cfg(not(any(feature = "live-usb", feature = "installed")))]
+            Reader::Ahci(port) => port.prepare_quad_reads(),
+            #[cfg(feature = "live-telegram")]
+            Reader::Usb(_) => false,
+        }
+    }
+
     pub(crate) fn stream(
         &self,
         lba: u32,

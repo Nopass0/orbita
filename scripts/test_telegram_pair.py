@@ -402,6 +402,65 @@ class TelegramPair(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measure"):
             pair.compare(self.root)
 
+    def quad_fixture(self, enabled, visible):
+        report = fixture(visible, 3, 10, mode="rep")
+        count = 340 if enabled else 678
+        for row in (report["launch_medium"], report["guest_timings"]):
+            row["ahci"].update(commands=count, paired=0 if enabled else 676, quads=338 if enabled else 0)
+            row["body_us"] = dict(requests=count, work_calls=count, receive_calls=count,
+                                  elapsed=100 + count, between=count, stream=100, work=70,
+                                  receive=22, transport=8)
+        return report
+
+    def test_quad_comparison_isolates_ahci_and_counts_intervals(self):
+        for i, (name, path) in enumerate(self.paths.items()):
+            path.write_text(json.dumps(self.quad_fixture(name in pair.ENABLED, 20 + i)))
+        report = self.cli("--quad")
+        self.assertEqual(report["comparison"], "ahci_quad")
+        self.assertEqual(report["mean_enabled"]["guest_ahci_quads"], 338)
+        self.assertEqual(report["mean_baseline"]["guest_ahci_paired"], 676)
+        delta = report["mean_enabled_minus_baseline"]
+        self.assertEqual(delta["guest_body_elapsed_us"], -338)
+        self.assertEqual(delta["guest_body_between_us"], -338)
+        self.assertEqual(delta["host_launch_to_visible_ms"], 0)
+        self.assertNotIn("ahci", report["launch_medium"])
+        self.assertEqual(report["launch_medium"]["read_bytes"], 355050496)
+
+    def test_quad_rejects_fallback_and_incomplete_or_conflicting_timing_data(self):
+        for enabled in (True, False):
+            with self.assertRaises(ValueError):
+                pair.sample(self.quad_fixture(not enabled, 13), enabled, quad=True)
+        for mode in ("missing", "mismatch", "single", "count", "between", "overlap", "bad_type"):
+            r = self.quad_fixture(True, 13)
+            for row in (r["launch_medium"], r["guest_timings"]):
+                if mode == "missing":
+                    del row["body_us"]
+                elif mode == "mismatch":
+                    if row is r["launch_medium"]:
+                        row["body_us"]["requests"] -= 1
+                elif mode == "single":
+                    row["ahci"].update(commands=1354, paired=0, quads=0)
+                else:
+                    key = dict(count="receive_calls", between="between", overlap="work", bad_type="requests")[mode]
+                    row["body_us"][key] = True if mode == "bad_type" else 111
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                pair.sample(r, True, quad=True)
+
+    def test_quad_transfer_requires_the_exact_command_breakdown_in_both_reports(self):
+        report = fixture(14, 5)
+        medium, guest = report["launch_medium"], report["guest_timings"]
+        for row in (medium, guest):
+            row["ahci"].update(commands=340, paired=0, quads=338)
+        self.assertEqual(pair.transfer(medium, guest)["ahci"]["quads"], 338)
+        guest["ahci"].update(commands=678, paired=676, quads=0)
+        with self.assertRaisesRegex(ValueError, "conflicting AHCI"):
+            pair.transfer(medium, guest)
+        for quads in (0, True, 337, 339):
+            for row in (medium, guest):
+                row["ahci"].update(commands=340, paired=0, quads=quads)
+            with self.subTest(quads=quads), self.assertRaises(ValueError):
+                pair.transfer(medium, guest)
+
     def test_requires_matching_geometry_even_if_both_counters_agree(self):
         report = fixture(14, 5)
         for row in (report["launch_medium"], report["guest_timings"]):

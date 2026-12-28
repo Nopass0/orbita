@@ -839,6 +839,28 @@ class ColdDelivery(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     measure(invalid)
 
+    def test_ahci_quad_commands_leave_the_tail_and_do_not_double_count_pairs(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        parse = module["body_transfers"]
+        log = ("linux: Telegram first sectors bytes=43520\r\n"
+               "linux: Telegram AHCI body commands=340 paired=0 quads=338 bytes=354918400\r\n"
+               "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=435\r\n")
+        self.assertEqual(parse(log), {"ahci": dict(commands=340, paired=0, quads=338, bytes=354918400)})
+        legacy = log.replace("340 paired=0 quads=338", "678 paired=676 quads=0")
+        self.assertEqual(parse(legacy), parse(legacy.replace(" quads=0", "")))
+        for bad in ("339 paired=0 quads=338", "340 paired=1 quads=338", "340 paired=0",
+                    "340 paired=0 quads=337", "678 paired=676 quads=338",
+                    "340 paired=0 quads=-338", "340 paired=0 quads=338 quads=338"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(log.replace("340 paired=0 quads=338", bad))
+        valid = module["valid_ahci_commands"]
+        block = 256 << 10
+        for tail in (512, block):
+            for extra, pairs, commands in ((0, 0, 2), (1, 0, 3), (2, 1, 3), (3, 1, 4)):
+                total = (4 + extra) * block + tail
+                self.assertTrue(valid(total, commands, pairs, 1))
+                self.assertFalse(valid(total, commands - 1, pairs, 1))
+
     def test_body_times_partition_work_receive_transport_and_gaps(self):
         parse = runpy.run_path(str(ROOT / "elf_telegram.py"))["body_transfers"]
         start = "linux: Telegram first sectors bytes=43520\r\n"

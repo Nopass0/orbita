@@ -158,7 +158,11 @@ impl Reading {
                 if workers == 0 && orbita_arch_x86_64::smp_ap::online_cores() == 1
                     && free >= (101 << 20)
                 {
-                    self.reader.enable_paired_stream(|| self.medium.disk.prepare_paired_reads());
+                    let quad = cfg!(feature = "test-quad") && free >= (102 << 20)
+                        && self.reader.enable_quad_stream(|| self.medium.disk.prepare_quad_reads());
+                    if !quad {
+                        self.reader.enable_paired_stream(|| self.medium.disk.prepare_paired_reads());
+                    }
                 } else if workers != 0 && free >= (102 << 20)
                     && let Some(source) = self.reader.enable_overlap(workers)
                 {
@@ -199,8 +203,8 @@ impl Session {
                 if let Some(stream) = read.medium.stream {
                     match stream {
                         Stream::Ahci => log_line_fmt(format_args!(
-                            "linux: Telegram AHCI body commands={} paired={} bytes={}",
-                            read.body.commands, read.body.paired, read.body.bytes
+                            "linux: Telegram AHCI body commands={} paired={} quads={} bytes={}",
+                            read.body.commands, read.body.paired, read.body.quads, read.body.bytes
                         )),
                         #[cfg(feature = "live-telegram")]
                         Stream::Usb => log_line_fmt(format_args!(

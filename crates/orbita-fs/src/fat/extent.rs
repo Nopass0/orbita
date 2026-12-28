@@ -1,7 +1,10 @@
 use super::{FatDirEntry, FatError, FatKind, FatVolume, SECTOR};
 use alloc::vec::Vec;
 
-const FAT_BATCH_SECTORS: u32 = 16;
+// Stay inside the ordinary 64 KiB transport limit. A metadata lookup
+// must not claim the optional AHCI streaming window before the header.
+const FAT_BATCH_SECTORS: u32 = 128;
+const SMALL_BATCH_SECTORS: u32 = 16;
 
 impl FatVolume<'_> {
     /// Locate a nonempty, contiguous FAT16 or FAT32 file using only directory
@@ -63,10 +66,17 @@ impl FatVolume<'_> {
         // ranges and allocation failures keep the ordinary cached walk.
         let mut cluster = first;
         let mut batch = Vec::new();
-        let sectors = (final_sector - first / per_sector + 1).min(FAT_BATCH_SECTORS);
-        let bytes = sectors as usize * SECTOR;
-        if sectors > 1 && batch.try_reserve_exact(bytes).is_ok() {
-            batch.resize(bytes, 0);
+        let mut sectors = (final_sector - first / per_sector + 1).min(FAT_BATCH_SECTORS);
+        while sectors > 1 {
+            let bytes = sectors as usize * SECTOR;
+            if batch.try_reserve_exact(bytes).is_ok() {
+                batch.resize(bytes, 0);
+                break;
+            }
+            if sectors <= SMALL_BATCH_SECTORS {
+                break;
+            }
+            sectors = SMALL_BATCH_SECTORS;
         }
         while cluster <= last {
             let sector = cluster / per_sector;
@@ -74,7 +84,7 @@ impl FatVolume<'_> {
             let count = if self.cache_lba == lba || batch.is_empty() {
                 1
             } else {
-                (final_sector - sector + 1).min(FAT_BATCH_SECTORS)
+                (final_sector - sector + 1).min(sectors)
             };
             if count > 1 && !self.device.read_sectors(lba as u32, &mut batch[..count as usize * SECTOR]) {
                 return Err(FatError::Io);

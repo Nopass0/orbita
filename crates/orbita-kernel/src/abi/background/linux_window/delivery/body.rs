@@ -6,6 +6,7 @@ use core::fmt;
 pub(crate) struct Transfers {
     pub commands: usize,
     pub paired: usize,
+    pub quads: usize,
     pub bytes: usize,
     requests: usize,
     work_calls: usize,
@@ -44,6 +45,7 @@ impl Transfers {
                 self.receive += now().saturating_sub(began);
                 self.commands += 1;
                 self.paired += usize::from(chunk.len() == 512 << 10);
+                self.quads += usize::from(chunk.len() == 1 << 20);
                 self.bytes += chunk.len();
                 accepted
             },
@@ -118,6 +120,17 @@ mod tests {
             format!("{body}"),
             "requests=2 work_calls=1 receive_calls=3 elapsed=41 stream=28 work=3 receive=15 transport=10"
         );
+    }
+
+    #[test]
+    fn one_mebibyte_is_one_command_and_never_counted_as_two_pairs() {
+        static QUAD: [u8; 1 << 20] = [0; 1 << 20];
+        let mut body = Transfers::default();
+        assert!(body.measure(|| 0, &mut || {}, &mut |_| true, |work, receive| {
+            work();
+            receive(&QUAD)
+        }));
+        assert_eq!((body.commands, body.quads, body.paired, body.bytes), (1, 1, 0, 1 << 20));
     }
 
     #[test]

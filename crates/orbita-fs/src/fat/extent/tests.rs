@@ -35,7 +35,7 @@ impl Medium {
     }
 
     fn root(&self) -> u32 {
-        if self.wide { 513 } else { 33 }
+        if self.wide { 513 } else { 257 }
     }
 
     fn data(&self) -> u32 {
@@ -53,8 +53,8 @@ impl Medium {
             out[44] = 2;
         } else {
             out[17] = 16;
-            out[19..21].copy_from_slice(&(34u16 + 8000).to_le_bytes());
-            out[22] = 32;
+            out[19..21].copy_from_slice(&(self.data() as u16 + 48000).to_le_bytes());
+            out[22..24].copy_from_slice(&256u16.to_le_bytes());
         }
         out[510..].copy_from_slice(&[0x55, 0xaa]);
     }
@@ -164,7 +164,7 @@ fn reject_io_failure_and_extent_outside_partition() {
         disk.fail_table = true;
         assert!(disk.lookup(NAME, LEN.into()).is_err());
         assert_eq!(disk.table_reads, 2);
-        for start in [0, 1, if wide { 65531 } else { 8001 }] {
+        for start in [0, 1, if wide { 65531 } else { 48001 }] {
             let mut disk = Medium::new(wide);
             disk.start = start;
             assert_eq!(disk.lookup(NAME, LEN.into()), Err(FatError::BadClusterChain));
@@ -249,6 +249,19 @@ fn batched_chain_only_reads_covering_sectors_and_checks_partial_edges() {
         let len = u64::from(media.disk.length);
         assert_eq!(media.lookup(), Ok((first.into(), len)));
         assert_eq!(media.reads, [(2, FAT_BATCH_SECTORS), (2 + FAT_BATCH_SECTORS, 4)]);
+    }
+}
+
+#[test]
+fn long_extents_stay_inside_the_normal_dma_window_without_overreading() {
+    for wide in [false, true] {
+        let mut media = Runs::new(wide);
+        let per_sector = (SECTOR / media.disk.width()) as u32;
+        media.last = 170 * per_sector + 1;
+        media.disk.length = (media.last - media.disk.start) * SECTOR as u32 + 17;
+        let first = media.disk.data() + media.disk.start - 2;
+        assert_eq!(media.lookup(), Ok((first.into(), media.disk.length.into())));
+        assert_eq!(media.reads, [(2, 128), (130, 42)]);
     }
 }
 

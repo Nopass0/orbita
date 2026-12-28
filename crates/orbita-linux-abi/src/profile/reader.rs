@@ -15,7 +15,7 @@ enum BodyReads {
     #[default]
     Chunk,
     Block,
-    PairedStream,
+    GroupedStream(usize),
 }
 
 /// Incrementally load one pinned Telegram volume. Body verification begins

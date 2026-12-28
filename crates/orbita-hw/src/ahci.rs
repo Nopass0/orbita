@@ -25,8 +25,9 @@ const SECTOR_BYTES: usize = 512;
 const MAX_SECTORS: u16 = 128;
 const BATCH_BYTES: usize = 256 << 10;
 const PAIRED_BYTES: usize = 2 * BATCH_BYTES;
+const QUAD_BYTES: usize = 4 * BATCH_BYTES;
 const PRD_BYTES: usize = 4 << 20;
-const _: () = assert!(PAIRED_BYTES <= PRD_BYTES && PAIRED_BYTES / SECTOR_BYTES <= u16::MAX as usize);
+const _: () = assert!(QUAD_BYTES <= PRD_BYTES && QUAD_BYTES / SECTOR_BYTES <= u16::MAX as usize);
 const DATA_OFFSET: usize = TABLE_OFFSET + TABLE_BYTES;
 const DMA_BYTES: usize = (DMA_ALIGNMENT - 1) + DATA_OFFSET + MAX_SECTORS as usize * SECTOR_BYTES;
 
@@ -40,7 +41,7 @@ fn batch_window(address: usize, capacity: usize) -> Option<(usize, usize)> {
     if !address.is_multiple_of(2) || address.checked_add(capacity).is_none() {
         return None;
     }
-    if matches!(capacity, BATCH_BYTES | PAIRED_BYTES) {
+    if matches!(capacity, BATCH_BYTES | PAIRED_BYTES | QUAD_BYTES) {
         return Some((0, capacity));
     }
     if capacity > BATCH_BYTES {
@@ -69,7 +70,7 @@ fn first_prd_bytes(address: usize, bytes: usize) -> usize {
 }
 
 fn batch_fits(lba: u32, bytes: usize, sectors: u64) -> bool {
-    (bytes <= BATCH_BYTES || bytes == PAIRED_BYTES) && bytes.is_multiple_of(SECTOR_BYTES)
+    (bytes <= BATCH_BYTES || matches!(bytes, PAIRED_BYTES | QUAD_BYTES)) && bytes.is_multiple_of(SECTOR_BYTES)
         && (bytes == 0 || u64::from(lba) + (bytes / SECTOR_BYTES) as u64 <= sectors.min(1 << 32))
 }
 
@@ -99,7 +100,7 @@ fn batch_commands(
 // Keep the command list, FIS area and normal 64 KiB buffer pinned in their
 // original allocation. A missing optional window falls back to ordinary reads.
 fn batch_memory(dma64: bool, bytes: usize) -> Vec<u16> {
-    debug_assert!(matches!(bytes, BATCH_BYTES | PAIRED_BYTES));
+    debug_assert!(matches!(bytes, BATCH_BYTES | PAIRED_BYTES | QUAD_BYTES));
     let mut memory = Vec::new();
     let words = bytes / core::mem::size_of::<u16>();
     if memory.try_reserve_exact(words).is_err() {
@@ -473,20 +474,38 @@ impl AhciDisk {
             let pair = reserve(dma64, PAIRED_BYTES);
             if pair.is_empty() { reserve(dma64, BATCH_BYTES) } else { pair }
         });
-        self.has_paired_window()
+        self.has_window(PAIRED_BYTES)
     }
 
-    fn has_paired_window(&self) -> bool {
+    /// Reserve a 1 MiB streaming window before the first large read. On a
+    /// failed reservation, [Self::prepare_paired_reads] remains available.
+    /// Never replace existing storage, even after a failed command.
+    pub fn prepare_quad_reads(&mut self) -> bool {
+        self.prepare_quad_with(batch_memory)
+    }
+
+    fn prepare_quad_with(&mut self, reserve: impl FnOnce(bool, usize) -> Vec<u16>) -> bool {
+        if self.batch.is_none() {
+            let window = reserve(self.dma64, QUAD_BYTES);
+            if !window.is_empty() {
+                self.batch = Some(window);
+            }
+        }
+        self.has_window(QUAD_BYTES)
+    }
+
+    fn has_window(&self, bytes: usize) -> bool {
         // Inspect only the allocation's metadata. A timed-out DMA may
         // still own its bytes, so do not borrow its data to query the size.
         self.batch.as_ref().is_some_and(|words| {
-            words.len() == PAIRED_BYTES / core::mem::size_of::<u16>()
+            words.len() >= bytes / core::mem::size_of::<u16>()
         })
     }
 
     /// Read up to 256 KiB in whole sectors into this disk's DMA window.
-    /// Exactly 512 KiB is also supported after [Self::prepare_paired_reads]
-    /// succeeds. This uses a single READ DMA EXT in the same command slot.
+    /// [Self::prepare_paired_reads] also admits exactly 512 KiB.
+    /// [Self::prepare_quad_reads] admits exactly 512 KiB or 1 MiB.
+    /// Each such request uses a single READ DMA EXT in the same slot.
     /// Run `work` once after issuing the first command and before polling it.
     /// This callback should perform bounded CPU work independent of the disk.
     /// An empty request succeeds without invoking either callback.
@@ -503,7 +522,7 @@ impl AhciDisk {
         receive: &mut dyn FnMut(&[u8]) -> bool,
     ) -> bool {
         if !batch_fits(lba, bytes, self.sectors)
-            || (bytes == PAIRED_BYTES && !self.has_paired_window())
+            || (bytes > BATCH_BYTES && !self.has_window(bytes))
         {
             return false;
         }
@@ -789,30 +808,45 @@ mod dma_layout_tests {
 
     #[test]
     fn paired_command_checks_full_prdbc_and_never_retries_with_a_smaller_window() {
+        check_stream_command(PAIRED_BYTES);
+    }
+
+    #[test]
+    fn quad_command_checks_full_prdbc_and_never_retries_with_a_smaller_window() {
+        check_stream_command(QUAD_BYTES);
+    }
+
+    fn check_stream_command(bytes: usize) {
+        let sectors = (bytes / SECTOR_BYTES) as u32;
         for (reported, status, accept) in [
-            (PAIRED_BYTES, 0, true),
+            (bytes, 0, true),
             (BATCH_BYTES, 0, true),
-            (PAIRED_BYTES - 2, 0, true),
-            (PAIRED_BYTES + 2, 0, true),
-            (PAIRED_BYTES, 1, true),
-            (PAIRED_BYTES, 0, false),
+            (bytes - 2, 0, true),
+            (bytes + 2, 0, true),
+            (bytes, 1, true),
+            (bytes, 0, false),
         ] {
             let mut registers = [0; 32];
             let mut disk = memory_disk(&mut registers);
             disk.batch = None;
-            assert!(disk.prepare_paired_reads());
+            disk.sectors = u64::from(sectors);
+            if bytes == QUAD_BYTES {
+                assert!(disk.prepare_quad_reads());
+            } else {
+                assert!(disk.prepare_paired_reads());
+            }
             let base = disk.batch.as_ref().unwrap().as_ptr().cast::<u8>();
             let port = disk.port_regs;
             let header = disk.cmd_list.cast::<u32>();
             let table = disk.cmd_table.cast::<u32>();
             let mut work = 0;
             let mut received = 0;
-            let result = disk.stream_batch(0, PAIRED_BYTES, &mut || {
+            let result = disk.stream_batch(0, bytes, &mut || {
                 work += 1;
                 // SAFETY: the mock register and command memory remain live.
                 unsafe {
                     assert_eq!(port.add(REG_PXCI_OFF / 4).read_volatile(), 1);
-                    assert_eq!(table.add(3).read_volatile(), 1024);
+                    assert_eq!(table.add(3).read_volatile(), sectors);
                     assert_eq!(header.add(1).read_volatile(), 0);
                     header.add(1).write_volatile(reported as u32);
                     port.add(REG_PXTFD_OFF / 4).write_volatile(status);
@@ -821,30 +855,67 @@ mod dma_layout_tests {
             }, &mut |data| {
                 received += 1;
                 assert_eq!(data.as_ptr(), base);
-                assert_eq!(data.len(), PAIRED_BYTES);
+                assert_eq!(data.len(), bytes);
                 accept
             });
-            let complete = reported == PAIRED_BYTES && status == 0;
+            let complete = reported == bytes && status == 0;
             assert_eq!(work, 1);
             assert_eq!(received, usize::from(complete));
             assert_eq!(result, complete && accept);
             assert_eq!(disk.batch.as_ref().unwrap().as_ptr().cast::<u8>(), base);
             // SAFETY: any fallback command would have used a smaller count.
-            assert_eq!(unsafe { table.add(3).read_volatile() }, 1024);
+            assert_eq!(unsafe { table.add(3).read_volatile() }, sectors);
+        }
+    }
+
+    #[test]
+    fn quad_opt_in_never_moves_a_window_and_allows_a_pair_after_reservation_failure() {
+        for available in [false, true] {
+            let mut registers = [0; 32];
+            let mut disk = memory_disk(&mut registers);
+            disk.batch = None;
+            disk.sectors = (QUAD_BYTES / SECTOR_BYTES) as u64;
+            assert!(!disk.stream_batch(0, QUAD_BYTES, &mut || panic!(), &mut |_| panic!()));
+            assert_eq!(disk.prepare_quad_with(|wide, size| {
+                assert_eq!(size, QUAD_BYTES);
+                if available { batch_memory(wide, size) } else { Vec::new() }
+            }), available);
+            assert!(disk.prepare_paired_reads());
+            let base = disk.batch.as_ref().unwrap().as_ptr();
+            assert_eq!(disk.prepare_quad_with(|_, _| panic!("moved window")), available);
+            assert_eq!(disk.batch.as_ref().unwrap().as_ptr(), base);
+            if !available {
+                assert!(!disk.stream_batch(0, QUAD_BYTES, &mut || panic!(), &mut |_| panic!()));
+            }
+            assert!(!disk.read_batch(0, &mut vec![0; QUAD_BYTES]));
+            for (at, bytes) in [
+                (0, 3 * BATCH_BYTES),
+                (0, QUAD_BYTES - SECTOR_BYTES),
+                (0, QUAD_BYTES + SECTOR_BYTES),
+                (1, QUAD_BYTES),
+            ] {
+                assert!(!disk.stream_batch(at, bytes, &mut || panic!(), &mut |_| panic!()));
+            }
+            assert_eq!(registers, [0; 32]);
         }
     }
 
     #[test]
     fn paired_range_checks_the_last_sector_and_the_final_dma_byte() {
-        let start = u32::MAX - 1023;
-        assert!(batch_fits(start, PAIRED_BYTES, 1 << 32));
-        assert!(!batch_fits(start, PAIRED_BYTES, u64::from(u32::MAX)));
-        assert!(!batch_fits(start + 1, PAIRED_BYTES, u64::MAX));
-        let last = u32::MAX as usize - (PAIRED_BYTES - 1);
-        assert!(dma_addressable(last, PAIRED_BYTES, false));
-        assert!(!dma_addressable(last + 2, PAIRED_BYTES, false));
+        check_range(PAIRED_BYTES);
+        check_range(QUAD_BYTES);
+    }
+
+    fn check_range(bytes: usize) {
+        let start = u32::MAX - (bytes / SECTOR_BYTES) as u32 + 1;
+        assert!(batch_fits(start, bytes, 1 << 32));
+        assert!(!batch_fits(start, bytes, u64::from(u32::MAX)));
+        assert!(!batch_fits(start + 1, bytes, u64::MAX));
+        let last = u32::MAX as usize - (bytes - 1);
+        assert!(dma_addressable(last, bytes, false));
+        assert!(!dma_addressable(last + 2, bytes, false));
         assert!(dma_addressable(last + 2, BATCH_BYTES, false));
-        assert!(!dma_addressable(usize::MAX - 1, PAIRED_BYTES, true));
+        assert!(!dma_addressable(usize::MAX - 1, bytes, true));
     }
 
     #[test]
@@ -1042,6 +1113,7 @@ mod dma_layout_tests {
     fn every_word_aligned_batch_keeps_the_full_window_for_one_command() {
         check_window(BATCH_BYTES);
         check_window(PAIRED_BYTES);
+        check_window(QUAD_BYTES);
     }
 
     fn check_window(capacity: usize) {
@@ -1067,6 +1139,7 @@ mod dma_layout_tests {
     fn one_command_encodes_both_prds_and_clears_the_second_on_reuse() {
         check_command_prds(BATCH_BYTES);
         check_command_prds(PAIRED_BYTES);
+        check_command_prds(QUAD_BYTES);
     }
 
     fn check_command_prds(bytes: usize) {

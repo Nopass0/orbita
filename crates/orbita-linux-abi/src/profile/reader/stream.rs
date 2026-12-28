@@ -9,34 +9,50 @@ impl TelegramReader {
     /// with [Self::enable_overlap]. A refused reservation leaves the ordinary
     /// 256 KiB stream unchanged. Other read methods keep their existing limits.
     pub fn enable_paired_stream(&mut self, prepare: impl FnOnce() -> bool) -> bool {
+        self.enable_grouped_stream(2, prepare)
+    }
+
+    /// Request 1 MiB DMA reads for four consecutive complete blocks.
+    /// An unsuccessful reservation leaves the reader ready to try
+    /// [Self::enable_paired_stream] or continue with one block per read.
+    pub fn enable_quad_stream(&mut self, prepare: impl FnOnce() -> bool) -> bool {
+        self.enable_grouped_stream(4, prepare)
+    }
+
+    fn enable_grouped_stream(&mut self, blocks: usize, prepare: impl FnOnce() -> bool) -> bool {
         if self.body_reads != BodyReads::Block
             || self.first == 0
             || self.stopped.is_some()
             || self.overlap.is_some()
             || self.offset != self.first.next_multiple_of(SECTOR)
-            || self.offset + 2 * BLOCK >= self.len
+            || self.offset + blocks * BLOCK >= self.len
             || !prepare()
         {
             return false;
         }
-        self.body_reads = BodyReads::PairedStream;
+        self.body_reads = BodyReads::GroupedStream(blocks);
         true
     }
 
     // Keep the last request separate, even if the final block is full.
-    // The penultimate request may read one block while checking two from
-    // the previous pair. No data received by this request is eligible.
+    // A shorter transfer at the end may still need to check a full
+    // previous group. No data received by this request is eligible.
     fn stream_plan(&self) -> Result<(usize, usize), &'static str> {
         let mut end = self.body_end()?;
         if self.overlap.is_some() {
             return Ok((end, 0));
         }
-        let paired = self.body_reads == BodyReads::PairedStream;
-        if paired && self.offset + 2 * BLOCK < self.len {
-            end = self.offset + 2 * BLOCK;
+        let mut limit = 1;
+        if let BodyReads::GroupedStream(blocks) = self.body_reads {
+            limit = blocks;
+            if self.offset + blocks * BLOCK < self.len {
+                end = self.offset + blocks * BLOCK;
+            } else if self.offset + 2 * BLOCK < self.len {
+                end = self.offset + 2 * BLOCK;
+            }
         }
         let full = (self.offset.min(self.len - 1) - self.first) / BLOCK;
-        let checks = (full - self.sealed_blocks).min(if paired { 2 } else { 1 });
+        let checks = (full - self.sealed_blocks).min(limit);
         Ok((end, checks))
     }
 
@@ -45,8 +61,9 @@ impl TelegramReader {
     /// for the time between issuing and completing DMA, and a sink for
     /// consecutive whole sectors. Every byte must arrive exactly once.
     ///
-    /// Work verifies at most one complete, previously received block, or
-    /// two with [Self::enable_paired_stream]. The parallel verifier retains
+    /// Work verifies at most one complete, previously received block,
+    /// two with [Self::enable_paired_stream], or four with
+    /// [Self::enable_quad_stream]. The parallel verifier retains
     /// exclusive ownership when enabled. Skipping the callback is safe,
     /// as any unverified suffix must pass the normal checks before mounting.
     /// The driver must finish the DMA operation even if the check fails.

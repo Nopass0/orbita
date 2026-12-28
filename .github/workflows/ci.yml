@@ -408,6 +408,7 @@ jobs:
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-budget]') ||
+           contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||
            contains(github.event.head_commit.message, '[telegram-vectors]'))
         timeout-minutes: 45
@@ -415,6 +416,7 @@ jobs:
           TELEGRAM_PAIR: ${{ contains(github.event.head_commit.message, '[telegram-pair]') }}
           TELEGRAM_BATCH: ${{ contains(github.event.head_commit.message, '[telegram-batch]') }}
           TELEGRAM_BUDGET: ${{ contains(github.event.head_commit.message, '[telegram-budget]') }}
+          TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
           TELEGRAM_SERIAL: ${{ contains(github.event.head_commit.message, '[telegram-serial]') }}
           TELEGRAM_VECTORS: ${{ contains(github.event.head_commit.message, '[telegram-vectors]') }}
         run: |
@@ -422,33 +424,39 @@ jobs:
           features=test-kit
           control=""
           accel=auto
-          case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS,$TELEGRAM_BUDGET" in
-            false,false,false,false,false) ;;
-            true,false,false,false,false)
+          case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS,$TELEGRAM_BUDGET,$TELEGRAM_QUAD" in
+            false,false,false,false,false,false) ;;
+            true,false,false,false,false,false)
               # Isolate the original timer policy with batch handoffs off in both kernels.
               features+=,orbita-linux-abi/baseline-batch
               control="$features,orbita-linux-abi/baseline-rotation"
               ;;
-            false,true,false,false,false)
+            false,true,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=1
               control="$features,orbita-linux-abi/baseline-batch"
               ;;
-            false,false,true,false,false)
+            false,false,true,false,false,false)
               export ORBITA_TELEGRAM_SERIAL=1
               control="$features"
               features+=,orbita-arch-x86_64/test-serial-out
               ;;
-            false,false,false,true,false)
+            false,false,false,true,false,false)
               export ORBITA_TELEGRAM_VECTORS=1
               accel=kvm
               control="$features"
               features+=,test-avx
               ;;
-            false,false,false,false,true)
+            false,false,false,false,true,false)
               export ORBITA_TELEGRAM_BATCH=budget
               accel=kvm
               control="$features"
               features+=,orbita-linux-abi/extended-batch
+              ;;
+            false,false,false,false,false,true)
+              export ORBITA_TELEGRAM_BATCH=quad
+              accel=kvm
+              control="$features"
+              features+=,test-quad
               ;;
             *) echo "Select one Telegram comparison per run" >&2; exit 2 ;;
           esac
@@ -486,6 +494,7 @@ jobs:
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-budget]') ||
+           contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-serial]') ||
            contains(github.event.head_commit.message, '[telegram-vectors]'))
         with:
