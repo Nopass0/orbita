@@ -1140,7 +1140,8 @@ impl Machine<'_> {
                 if !self.is_directory(&key) {
                     return Err(self.directory_error(&key));
                 }
-                self.cwd = key;
+                self.check_owner(&key, 1)?;
+                self.commit_cwd(key);
                 Ok(0)
             }
             81 => {
@@ -1152,7 +1153,7 @@ impl Machine<'_> {
                     return Err(2);
                 }
                 self.check_owner(&key, 1)?;
-                self.cwd = key;
+                self.commit_cwd(key);
                 Ok(0)
             }
             82 | 264 | 316 => self.rename_at(n, a, b, c, d, e),

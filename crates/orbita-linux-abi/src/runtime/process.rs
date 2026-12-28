@@ -17,6 +17,7 @@ use core::mem;
 
 #[cfg(not(feature = "tools"))]
 mod fault;
+mod fs;
 pub(super) mod pidfd;
 pub(super) mod pids;
 use pids::{Actor, NEWPID, Scope};
@@ -31,8 +32,13 @@ const WNOHANG: u64 = 1;
 const MAX_ARGUMENTS: usize = 4096;
 const MAX_ARG_BYTES: usize = 2 << 20;
 const VM: u64 = 0x100;
+const FS: u64 = 0x200;
 const PIDFD: u64 = 0x1000;
 const VFORK: u64 = 0x4000;
+const SETTLS: u64 = 0x80000;
+const FS_FORK: u64 = FS | SIGCHLD;
+const FS_VFORK: u64 = FS_FORK | VM | VFORK;
+const FS_VFORK_TLS: u64 = FS_VFORK | SETTLS;
 const PARENT_TID: u64 = 0x100000;
 const CLEAR_TID: u64 = 0x200000;
 const CHILD_TID: u64 = 0x1000000;
@@ -103,6 +109,7 @@ struct Identity {
     space: Rc<()>,
     pid: u64,
     umask: u64,
+    fs_group: Option<u32>,
     parent: u64,
     scope: Scope,
     group: Actor,
@@ -155,6 +162,7 @@ impl Default for Family {
                 space: Rc::new(()),
                 pid: 1,
                 umask: 0o022,
+                fs_group: None,
                 parent: 0,
                 scope: Scope::ROOT,
                 group: Actor::from(1),
@@ -312,10 +320,6 @@ impl Family {
         requested & !self.active.umask & 0o777
     }
 
-    pub(super) fn set_umask(&mut self, mask: u64) -> u64 {
-        core::mem::replace(&mut self.active.umask, mask & 0o777)
-    }
-
     pub(super) fn id(&mut self) -> Result<u32> {
         let id = self
             .next
@@ -432,6 +436,9 @@ impl Machine<'_> {
             return Err(22);
         }
         active.userns = active.userns.parent()?.child(active.pid);
+        // NEWUSER implies a private filesystem context. Detach only
+        // after every fallible check so failure cannot split a group.
+        active.fs_group = None;
         active.initializing_maps = true;
         Ok(0)
     }
@@ -439,7 +446,7 @@ impl Machine<'_> {
     pub(super) fn spawn_process(
         &mut self,
         regs: &Registers,
-        [flags, stack, ptid, ctid, _, _]: [u64; 6],
+        [flags, stack, ptid, ctid, tls, _]: [u64; 6],
         clear_handlers: bool,
     ) -> Result<u64> {
         // Both clone ABIs must preserve the dedicated worker's no-child policy.
@@ -464,8 +471,15 @@ impl Machine<'_> {
         if flags & PIDFD != 0 && flags & PARENT_TID != 0 {
             return Err(22);
         }
+        if flags & FS != 0
+            && (!matches!(flags, FS_FORK | FS_VFORK | FS_VFORK_TLS) || clear_handlers)
+        {
+            return Err(22);
+        }
         if flags & 255 != SIGCHLD
-            || flags & !(255 | VM | PIDFD | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID | NEWUSER | NEWPID) != 0
+            || flags & !(255 | VM | FS | PIDFD | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID
+                | NEWUSER | NEWPID | SETTLS) != 0
+            || flags & SETTLS != 0 && flags != FS_VFORK_TLS
             || flags & VM != 0 && flags & VFORK == 0
         {
             return Err(38);
@@ -491,6 +505,12 @@ impl Machine<'_> {
         }
         if flags & (CHILD_TID | CLEAR_TID) != 0 {
             child_writable(ctid, 4)?;
+        }
+        // On x86-64 CLONE_SETTLS names the child's FS base directly.
+        // Validate the guest pointer before allocating an ID or sharing
+        // a filesystem context. A null base clears the register.
+        if flags & SETTLS != 0 && tls != 0 {
+            self.vm.readable(tls, 8)?;
         }
         if flags & VM == 0 {
             self.check_fork_rseq()?;
@@ -519,6 +539,9 @@ impl Machine<'_> {
         let visible = self.family.scope().local(pid);
         let mut child = *regs;
         child.rax = 0;
+        if flags & SETTLS != 0 {
+            child.fs_base = tls;
+        }
         if stack != 0 {
             child.rsp = stack;
         }
@@ -547,11 +570,13 @@ impl Machine<'_> {
             // CLONE_CLEAR_SIGHAND, like exec, keeps ignored dispositions.
             actions.iter_mut().for_each(Action::after_exec);
         }
+        let fs_group = self.family.fork_fs(flags, id);
         self.family.queue.push_front(Branch {
             identity: Identity {
                 space,
                 pid,
                 umask: self.family.active.umask,
+                fs_group,
                 parent: self.family.pid(),
                 scope,
                 group: self.family.active.group,

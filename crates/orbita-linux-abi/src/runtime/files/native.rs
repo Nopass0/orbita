@@ -333,7 +333,7 @@ impl Machine<'_> {
             return Err(2);
         }
         self.check_owner(&key, 1)?;
-        self.cwd = key;
+        self.commit_cwd(key);
         Ok(0)
     }
 
