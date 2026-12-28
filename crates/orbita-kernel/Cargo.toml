@@ -26,6 +26,8 @@ test-shared-read = ["test-kit"]
 test-private-fork = ["test-kit", "orbita-mm/private-fork", "orbita-linux-abi/private-fork"]
 # Place just the pinned, position-independent source reader in sparse RX.
 test-source-high-page = ["test-source-plan", "orbita-compat/source-high-page"]
+# Initialize non-page-aligned sparse command data in fresh private frames.
+test-source-prefix = ["test-source-plan"]
 # Same counters in both arms. Only the candidate uses bounded INVLPG.
 test-sparse-tlb = ["test-kit"]
 test-sparse-invlpg = ["test-sparse-tlb"]

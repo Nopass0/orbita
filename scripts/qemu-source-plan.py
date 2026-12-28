@@ -25,6 +25,7 @@ class FileCommand(NamedTuple):
     headers: int
     regions: int
     metadata_bytes: int = 0
+    shifted: tuple[int, int, int] | None = None
 
 
 PROFILES = ("baseline", "root", "high", "both")
@@ -55,6 +56,10 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
     metadata = [line for line in serial.splitlines() if line.startswith("source-extra:")]
     if len(metadata) != int(bool(extra)) or extra and (not 32 <= extra <= 3584 or extra % 16):
         raise ValueError("wrong source metadata profile")
+    prefixed = [line for line in serial.splitlines() if line.startswith("source-prefix:")]
+    shifted = file_command.shifted if file_command is not None else None
+    if len(prefixed) != int(shifted is not None) or shifted is not None and not extra:
+        raise ValueError("wrong private image profile")
     require_compact_stack |= embedded or reader_profile != "baseline" or bool(extra)
     stacks = [line for line in serial.splitlines() if line.startswith("source-stack:")]
     if (not source and (stacks or copy_bytes or require_compact_stack)
@@ -125,6 +130,14 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
             if metadata[0] != f"source-extra: pid={reader_pid} bytes={extra}":
                 raise ValueError("invalid source metadata read")
             result.update(metadata_bytes=extra, reader_input_bytes=used + extra)
+        if shifted is not None:
+            spans, count, initialized = shifted
+            if (not 0 < spans <= regions or not spans <= count <= 1024
+                    or not 0 < initialized < count * 4096
+                    or prefixed[0] != (f"source-prefix: pid={pid} spans={spans} pages={count} "
+                                       f"initialized_bytes={initialized}")):
+                raise ValueError("invalid private image counts")
+            result.update(shifted_spans=spans, shifted_pages=count, shifted_initialized_bytes=initialized)
         if roots:
             if roots[0] != f"source-root: pid={reader_pid} tables=3 supervisor_2m=8":
                 raise ValueError("invalid source reader root")

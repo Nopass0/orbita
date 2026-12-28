@@ -409,6 +409,41 @@ pub(crate) fn commit_image(at: u64, len: u64, prot: u32, bytes: &[u8]) -> Option
     commit_initialized(at, len, prot, 0, bytes)
 }
 
+/// A stopped foreground source command may have an in-page offset.
+/// Publish only complete private frames and never alias an image that
+/// assumes initialized data starts at the first byte of a page.
+#[cfg(feature = "test-source-prefix")]
+pub(crate) fn commit_shifted_image(
+    at: u64,
+    len: u64,
+    prot: u32,
+    prefix: u64,
+    data: &[u8],
+) -> Option<()> {
+    let chunks = sparse::shifted_image_chunks(at, len, prefix, data)?;
+    {
+        let guard = SCHEDULER.lock();
+        let heap = &guard.as_ref()?.states.first()?.heap;
+        if heap.fixed.is_some() || heap.lease.is_some() {
+            return None;
+        }
+        #[cfg(feature = "v8-runtime")]
+        if !heap.script_image.private() {
+            return None;
+        }
+        #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
+        if heap.pinned.is_some() {
+            return None;
+        }
+    }
+    for (start, span, offset, part) in chunks {
+        // As with commit_image, a later allocation failure aborts entry.
+        // Root teardown owns every part that was already installed.
+        commit_initialized(start, span, prot, offset, part)?;
+    }
+    Some(())
+}
+
 /// Populate one leaf table's worth of fresh RW + NX stack pages in a
 /// stopped root. The initialized suffix ends exactly at `at + len`.
 pub(crate) fn commit_stack(at: u64, len: u64, bytes: &[u8]) -> Option<()> {

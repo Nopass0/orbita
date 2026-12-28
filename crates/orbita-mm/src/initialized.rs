@@ -236,6 +236,52 @@ mod tests {
     }
 
     #[test]
+    fn shifted_image_separates_padding_from_borrowed_data_across_sparse_tables() {
+        use crate::paging::sparse::{BASE, END, LIMIT, shifted_image_chunks};
+        let page = PAGE_SIZE as u64;
+        let len = 3 * page;
+        let input = [0x3c; PAGE_SIZE + 17];
+        for start in [BASE + LIMIT - page, BASE + (1 << 39) - page] {
+            for prefix in [1, 64, 0xc68, page - 1] {
+                for bytes in [&input[..], &input[..1], &input[..0]] {
+                    let mut mem = Ram([0xa5; 6 * PAGE_SIZE]);
+                    let mut pool = PersistentFrameAllocator::new(&[mem.region(1, 3)], 0, 0);
+                    let mut cursor = start;
+                    let mut copied = 0;
+                    let chunks = shifted_image_chunks(start, len, prefix, bytes).unwrap();
+                    for (at, span, skip, part) in chunks {
+                        assert_eq!(at, cursor);
+                        assert_eq!(span, if at == start { page } else { 2 * page });
+                        assert_eq!(skip, if at == start { prefix as usize } else { 0 });
+                        assert_eq!(part.as_ptr(), bytes[copied..].as_ptr());
+                        let pages = (span / page) as usize;
+                        let mut image = FrameImage::new(pages, skip, part).unwrap();
+                        let mut frames = [0; 2];
+                        assert_eq!(image.take(&mut pool, &mut frames[..pages]), pages);
+                        cursor += span;
+                        copied += part.len();
+                    }
+                    assert_eq!((cursor, copied), (start + len, bytes.len()));
+                    let left = PAGE_SIZE + prefix as usize;
+                    let right = left + bytes.len();
+                    assert!(mem.0[..PAGE_SIZE].iter().all(|&b| b == 0xa5));
+                    assert!(mem.0[PAGE_SIZE..left].iter().all(|&b| b == 0));
+                    assert_eq!(&mem.0[left..right], bytes);
+                    assert!(mem.0[right..4 * PAGE_SIZE].iter().all(|&b| b == 0));
+                    assert!(mem.0[4 * PAGE_SIZE..].iter().all(|&b| b == 0xa5));
+                }
+            }
+        }
+        for (at, span, skip) in [
+            (BASE, len, page), (BASE, len, u64::MAX), (BASE, 2 * page, page - 16),
+            (BASE + 1, len, 64), (BASE, len - 1, 64), (BASE - page, len, 64),
+            (END - page, len, 64), (END, len, 64),
+        ] {
+            assert!(shifted_image_chunks(at, span, skip, &input).is_none());
+        }
+    }
+
+    #[test]
     fn image_rejects_overflow_and_advances_only_for_owned_pages() {
         assert!(FrameImage::new(usize::MAX, 0, &[]).is_none());
         assert!(FrameImage::new(1, usize::MAX, &[1]).is_none());

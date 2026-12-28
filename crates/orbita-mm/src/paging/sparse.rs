@@ -155,6 +155,31 @@ pub fn image_chunks(
     }))
 }
 
+/// As [image_chunks], but the first initialized byte starts inside its
+/// first page. Return the zero prefix of each part separately. Validate
+/// the entire source before yielding any part, including empty BSS tails.
+pub fn shifted_image_chunks(
+    start: u64,
+    len: u64,
+    offset: u64,
+    mut data: &[u8],
+) -> Option<impl Iterator<Item = (u64, u64, usize, &[u8])>> {
+    if offset >= PAGE || offset.checked_add(data.len() as u64)? > len {
+        return None;
+    }
+    let mut prefix = offset as usize;
+    let spans = image_chunks(start, len, &[])?;
+    Some(spans.map(move |(at, bytes, _)| {
+        // Every span contains at least one whole page. Only the first
+        // consumes any prefix, even when separated by a PML4 boundary.
+        let skip = core::mem::take(&mut prefix);
+        let count = data.len().min(bytes as usize - skip);
+        let (part, rest) = data.split_at(count);
+        data = rest;
+        (at, bytes, skip, part)
+    }))
+}
+
 /// A checked interval in a stopped root. The exclusive borrow spans frame
 /// allocation and publication. Dropping the plan leaves the root unchanged.
 pub struct CommitPlan<'a> {

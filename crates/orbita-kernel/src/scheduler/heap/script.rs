@@ -82,6 +82,11 @@ impl Mapping {
         })
     }
 
+    #[cfg(feature = "test-source-prefix")]
+    pub(super) fn private(&self) -> bool {
+        matches!(self.0, State::Private)
+    }
+
     pub(super) fn pages(&self) -> Option<&ImagePages> {
         match &self.0 {
             State::Attached(owner, _) => Some(&owner.pages),

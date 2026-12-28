@@ -56,6 +56,17 @@ class Counters(unittest.TestCase):
         result = CAPTURE(log, source=True, file_command=case)
         self.assertEqual(result["reader_input_bytes"], 704)
         self.assertEqual(result["metadata_bytes"], 416)
+        candidate = case._replace(shifted=(2, 2, 512))
+        proof = "source-prefix: pid=3 spans=2 pages=2 initialized_bytes=512\n"
+        result = CAPTURE(log + proof, source=True, file_command=candidate)
+        self.assertEqual(result["shifted_initialized_bytes"], 512)
+        with self.assertRaises(ValueError):
+            CAPTURE(log + proof, source=True, file_command=case)
+        for bad in ("", proof + proof, proof.replace("pid=3", "pid=2"),
+                    proof.replace("pages=2", "pages=1"), proof.replace("spans=2", "spans=3"),
+                    proof.replace("512", "513")):
+            with self.assertRaises(ValueError):
+                CAPTURE(log + bad, source=True, file_command=candidate)
         for bad in (records + stack, records + extra, log + extra, log.replace("416", "400"),
                     log.replace("calls=5", "calls=4"), log.replace("pid=2 bytes=416", "pid=3 bytes=416")):
             with self.assertRaises(ValueError):
@@ -312,7 +323,9 @@ class Reader(unittest.TestCase):
         maker = runpy.run_path(str(HERE / "qemu-source-glibc.py"))
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            spec = maker["fixture"](root, pie=True)
+            spec = maker["fixture"](root, pie=True, require_prefix=True)
+            self.assertGreaterEqual(spec.shifted[0], 1)
+            self.assertGreater(spec.shifted[1] * 4096, spec.shifted[2])
             raw = spec.program
             used = 64 + 56 * spec.headers
             cursor, reply = self.consume(raw, 0)

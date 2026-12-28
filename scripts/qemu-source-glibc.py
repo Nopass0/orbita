@@ -12,7 +12,7 @@ SOURCE = HERE / "fixtures/source-command/filebytes.c"
 DATA = b"Orbita copy\n" + bytes(range(256)) * 20
 
 
-def fixture(root, *, pie=False):
+def fixture(root, *, pie=False, require_prefix=False):
     """Use the host C toolchain to produce a regular static x64 test command."""
     program = root / "old"
     link = ["-fPIE", "-static-pie"] if pie else ["-static", "-fno-pie", "-no-pie"]
@@ -57,7 +57,22 @@ def fixture(root, *, pie=False):
     output = f"sample {len(DATA)} {sum(DATA)}\n".encode("ascii")
     # Measured on x86-64 Debian glibc 2.41 including initialization and exit.
     name = "glibc-pie-filebytes" if pie else "glibc-filebytes"
-    return DRIVER["FileCommand"](name, raw, DATA, output, 27, count, 4, extra)
+    shifted = None
+    if require_prefix:
+        if not pie:
+            raise ValueError("only sparse PIE ranges use the private prefix path")
+        spans = pages = initialized = 0
+        for kind, _, file, va, _, size, memory, _ in rows:
+            if kind != 1:
+                continue
+            padding = va % 4096
+            header = 64 if file == 0 and size else 0
+            if header or padding:
+                spans += 1
+                pages += (memory + padding + 4095) // 4096
+                initialized += size - header
+        shifted = spans, pages, initialized
+    return DRIVER["FileCommand"](name, raw, DATA, output, 27, count, 4, extra, shifted)
 
 
 if __name__ == "__main__":
@@ -65,12 +80,15 @@ if __name__ == "__main__":
     parser = arguments(__doc__)
     parser.add_argument("--embedded", action="store_true", help="use the built-in reader and mode-only fixture")
     parser.add_argument("--pie", action="store_true", help="launch the self-relocating static PIE fixture")
+    parser.add_argument("--require-prefix", action="store_true", help="check private sparse prefix mappings")
     DRIVER["reader_arguments"](parser)
     args = parser.parse_args()
+    if args.require_prefix and not args.pie:
+        parser.error("--require-prefix needs --pie")
     DRIVER["inspect"](args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
-        case = fixture(root, pie=args.pie)
+        case = fixture(root, pie=args.pie, require_prefix=args.require_prefix)
         run(args, lambda *a: DRIVER["exercise"](*a, control=False, require_compact_stack=True,
                                                reader_profile=args.reader_profile,
                                                embedded=args.embedded, file_command=case),

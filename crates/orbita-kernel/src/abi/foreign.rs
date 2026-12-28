@@ -643,6 +643,14 @@ fn map(
     {
         return Err("run: invalid initial mapping");
     }
+    #[cfg(feature = "test-source-prefix")]
+    if offset != 0 && address >= native::BASE {
+        if cpu::read_cr3() != root {
+            return Err("run: unexpected process root");
+        }
+        return scheduler::commit_shifted_image(address, len, prot as u32, offset, data)
+            .ok_or("run: invalid or unavailable private image span");
+    }
     if offset == 0 && address >= native::BASE {
         // These roots already have NXE enabled. Populate the physical
         // frames once, then publish the final rights directly. Splitting
@@ -1276,5 +1284,26 @@ fn execute(
         "native: console entry pid={pid} reader={reader} prepare_us={} entering_us={first_enter}",
         first_enter.saturating_sub(load_start),
     ));
+    #[cfg(feature = "test-source-prefix")]
+    if !reader && program.platform() == Platform::Linux {
+        // Measure after the program stops. The ordinary image path has no
+        // prefixed sparse regions and never emits this marker.
+        let mut spans = 0;
+        let mut pages = 0;
+        let mut initialized = 0;
+        for r in program.regions() {
+            let (prefix, bytes) = r.initial();
+            if prefix != 0 && r.address() >= native::BASE {
+                spans += 1;
+                pages += r.length() / native::PAGE;
+                initialized += bytes.len();
+            }
+        }
+        if spans != 0 {
+            orbita_platform::log_line_fmt(format_args!(
+                "source-prefix: pid={pid} spans={spans} pages={pages} initialized_bytes={initialized}",
+            ));
+        }
+    }
     Ok(Some((status, process.console)))
 }
