@@ -8,8 +8,6 @@
 //! Supports: FAT12/FAT16/FAT32, 8.3 names and LFN (long file names),
 //! subdirectories, files up to 4 GiB−1. Read-only by design.
 
-use alloc::format;
-use alloc::string::ToString;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -34,11 +32,78 @@ const DIR_END: u8 = 0x00;
 // A FAT long name uses at most 20 slots, carrying up to 255 UTF-16 units.
 const MAX_LFN_SLOTS: usize = 20;
 
-#[derive(Default)]
 struct DirectoryScan {
+    // One borrowed result per walk. Matching entries are copied out by
+    // the caller, but unrelated names reuse the same allocation.
+    entry: FatDirEntry,
     lfn: Vec<[u8; 32]>,
     overflow: bool,
     finished: bool,
+}
+
+impl DirectoryScan {
+    fn new() -> Self {
+        Self {
+            entry: FatDirEntry {
+                name: String::new(),
+                is_dir: false,
+                size: 0,
+                first_cluster: 0,
+            },
+            lfn: Vec::new(),
+            overflow: false,
+            finished: false,
+        }
+    }
+
+    fn parse_entry(&mut self, raw: &[u8; 32]) -> bool {
+        let attr = raw[11];
+        if raw[0] == 0xe5 || attr & ATTR_VOLUME_ID != 0 {
+            return false;
+        }
+        let entry = &mut self.entry;
+        entry.is_dir = attr & ATTR_DIRECTORY != 0;
+        if entry.is_dir && (&raw[..11] == b".          " || &raw[..11] == b"..         ") {
+            return false;
+        }
+        let hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
+        let lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
+        entry.first_cluster = (hi << 16) | lo;
+        entry.size = u32::from_le_bytes(raw[28..32].try_into().unwrap());
+        entry.name.clear();
+        if !self.lfn.is_empty() && !self.overflow {
+            Self::decode_lfn(&self.lfn, &mut entry.name);
+        }
+        // An LFN supersedes its short alias. Preserve the original fallback
+        // for empty or overlong chains, including independent NT case flags.
+        if entry.name.is_empty() {
+            entry.name.push_str(String::from_utf8_lossy(&raw[..8]).trim_end());
+            if raw[12] & 0x08 != 0 {
+                entry.name.make_ascii_lowercase();
+            }
+            let ext = String::from_utf8_lossy(&raw[8..11]);
+            let ext = ext.trim_end();
+            if !ext.is_empty() {
+                entry.name.push('.');
+                let start = entry.name.len();
+                entry.name.push_str(ext);
+                if raw[12] & 0x10 != 0 {
+                    entry.name[start..].make_ascii_lowercase();
+                }
+            }
+        }
+        true
+    }
+
+    fn decode_lfn(slots: &[[u8; 32]], name: &mut String) {
+        // A surrogate pair may straddle two slots. Decode a single stream
+        // in logical order without allocating a second UTF-16 buffer.
+        const OFFSETS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+        let units = slots.iter().rev().flat_map(|slot| {
+            OFFSETS.into_iter().map(move |i| u16::from_le_bytes([slot[i], slot[i + 1]]))
+        }).take_while(|unit| !matches!(*unit, 0 | 0xffff));
+        name.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+    }
 }
 
 /// Why a mount/read failed.
@@ -311,79 +376,8 @@ impl<'d> FatVolume<'d> {
         }
     }
 
-    /// Parse a raw 32-byte directory entry slot.
-    fn parse_entry(raw: &[u8]) -> Option<(bool, String, u32, u32)> {
-        let first = raw[0];
-        if first == DIR_END {
-            return None;
-        }
-        if first == 0xE5 {
-            return Some((true, String::new(), 0, 0)); // deleted: skip, continue
-        }
-        let attr = raw[11];
-        if attr & ATTR_LFN == ATTR_LFN {
-            return Some((true, String::new(), 0, 0)); // LFN slots consumed by caller
-        }
-        if attr & ATTR_VOLUME_ID == ATTR_VOLUME_ID {
-            return Some((true, String::new(), 0, 0));
-        }
-        let is_dir = attr & ATTR_DIRECTORY != 0;
-        // The FAT links to this directory and its parent are structural.
-        // Never export them as packages or recurse into them.
-        if is_dir && (&raw[..11] == b".          " || &raw[..11] == b"..         ") {
-            return Some((true, String::new(), 0, 0));
-        }
-        let cluster_hi = u16::from_le_bytes([raw[20], raw[21]]) as u32;
-        let cluster_lo = u16::from_le_bytes([raw[26], raw[27]]) as u32;
-        let cluster = (cluster_hi << 16) | cluster_lo;
-        let size = u32::from_le_bytes(raw[28..32].try_into().unwrap());
-        // A short entry may be the only spelling of the name on disk.
-        // DIR_NTRes records lowercase flags independently for the base
-        // and extension. Preserve them on a case-sensitive destination.
-        let mut stem = String::from_utf8_lossy(&raw[0..8]).trim_end().to_string();
-        let mut ext = String::from_utf8_lossy(&raw[8..11]).trim_end().to_string();
-        if raw[12] & 0x08 != 0 {
-            stem.make_ascii_lowercase();
-        }
-        if raw[12] & 0x10 != 0 {
-            ext.make_ascii_lowercase();
-        }
-        let name = if ext.is_empty() { stem } else { format!("{stem}.{ext}") };
-        Some((false, name, size, cluster))
-    }
-
-    /// Decode a long-file-name from LFN slots (UTF-16 pieces).
-    fn decode_lfn(slots: &[[u8; 32]]) -> String {
-        // Slots arrive in reverse order; each carries 13 UTF-16 units.
-        let mut units: Vec<u16> = Vec::new();
-        for slot in slots.iter().rev() {
-            let mut push = |bytes: &[u8]| {
-                if bytes.len() == 2 {
-                    units.push(u16::from_le_bytes([bytes[0], bytes[1]]));
-                }
-            };
-            push(&slot[1..3]);
-            push(&slot[3..5]);
-            push(&slot[5..7]);
-            push(&slot[7..9]);
-            push(&slot[9..11]);
-            push(&slot[14..16]);
-            push(&slot[16..18]);
-            push(&slot[18..20]);
-            push(&slot[20..22]);
-            push(&slot[22..24]);
-            push(&slot[24..26]);
-            push(&slot[28..30]);
-            push(&slot[30..32]);
-        }
-        // Decode after collecting all slots. A surrogate pair can straddle
-        // the thirteenth code unit and the following directory entry.
-        let end = units.iter().position(|u| matches!(*u, 0 | 0xffff)).unwrap_or(units.len());
-        String::from_utf16_lossy(&units[..end])
-    }
-
     fn read_dir_sectors(
-        &mut self, lba: u64, sectors: u64, visit: &mut impl FnMut(FatDirEntry), scan: &mut DirectoryScan,
+        &mut self, lba: u64, sectors: u64, visit: &mut impl FnMut(&FatDirEntry), scan: &mut DirectoryScan,
     ) -> Result<(), FatError> {
         if scan.finished {
             return Ok(());
@@ -391,39 +385,24 @@ impl<'d> FatVolume<'d> {
         for index in 0..sectors {
             let mut sector = [0u8; SECTOR];
             self.read_sector(lba + index, &mut sector)?;
-            let mut offset = 0;
-            while offset + 32 <= SECTOR {
-                let raw: [u8; 32] = sector[offset..offset + 32].try_into().unwrap();
-                let Some((skip, name, size, cluster)) = Self::parse_entry(&raw) else {
+            for raw in sector.as_chunks::<32>().0 {
+                if raw[0] == DIR_END {
                     scan.finished = true;
-                    return Ok(()); // end-of-directory marker
-                };
+                    return Ok(());
+                }
                 if raw[11] & ATTR_LFN == ATTR_LFN {
                     if scan.lfn.len() == MAX_LFN_SLOTS {
                         scan.overflow = true;
                     } else if !scan.overflow {
-                        scan.lfn.push(raw);
+                        scan.lfn.push(*raw);
                     }
-                } else if !skip {
-                    let name = if scan.lfn.is_empty() || scan.overflow {
-                        name
-                    } else {
-                        let decoded = Self::decode_lfn(&scan.lfn);
-                        if decoded.is_empty() { name } else { decoded }
-                    };
-                    scan.lfn.clear();
-                    scan.overflow = false;
-                    visit(FatDirEntry {
-                        name,
-                        is_dir: raw[11] & ATTR_DIRECTORY != 0,
-                        size,
-                        first_cluster: cluster,
-                    });
                 } else {
+                    if scan.parse_entry(raw) {
+                        visit(&scan.entry);
+                    }
                     scan.lfn.clear();
                     scan.overflow = false;
                 }
-                offset += 32;
             }
         }
         Ok(())
@@ -432,9 +411,9 @@ impl<'d> FatVolume<'d> {
     // Stream one directory so a lookup need only retain the matching entry.
     // None selects the root, whose location depends on the FAT flavor.
     fn visit_directory(
-        &mut self, cluster: Option<u32>, mut visit: impl FnMut(FatDirEntry),
+        &mut self, cluster: Option<u32>, mut visit: impl FnMut(&FatDirEntry),
     ) -> Result<(), FatError> {
-        let mut scan = DirectoryScan::default();
+        let mut scan = DirectoryScan::new();
         if cluster.is_some() || self.media.kind == FatKind::Fat32 {
             self.for_each_cluster(cluster.unwrap_or(self.media.root_cluster), |volume, lba, sectors| {
                 volume.read_dir_sectors(lba, sectors, &mut visit, &mut scan)
@@ -447,23 +426,22 @@ impl<'d> FatVolume<'d> {
 
     /// List a directory by absolute path (`/`-separated; `/` is the root).
     pub fn list_dir(&mut self, path: &str) -> Result<Vec<FatDirEntry>, FatError> {
-        let mut entries = Vec::new();
-        self.visit_directory(None, |entry| entries.push(entry))?;
+        let mut directory = None;
         for component in path.split('/').filter(|c| !c.is_empty()) {
-            let target = component.to_ascii_lowercase();
-            let Some(found) = entries
-                .iter()
-                .find(|entry| entry.name.to_ascii_lowercase() == target && entry.is_dir)
-            else {
-                return Err(FatError::NotFound);
-            };
-            let cluster = found.first_cluster;
-            entries.clear();
+            let mut cluster = None;
+            self.visit_directory(directory, |entry| {
+                if cluster.is_none() && entry.is_dir && entry.name.eq_ignore_ascii_case(component) {
+                    cluster = Some(entry.first_cluster);
+                }
+            })?;
+            let cluster = cluster.ok_or(FatError::NotFound)?;
             if cluster == 0 {
-                return Ok(entries);
+                return Ok(Vec::new());
             }
-            self.visit_directory(Some(cluster), |entry| entries.push(entry))?;
+            directory = Some(cluster);
         }
+        let mut entries = Vec::new();
+        self.visit_directory(directory, |entry| entries.push(entry.clone()))?;
         Ok(entries)
     }
 
@@ -519,7 +497,7 @@ impl<'d> FatVolume<'d> {
                     if expected.is_some() && (found.is_some() || entry.is_dir != want_dir) {
                         ambiguous = true;
                     } else if found.is_none() && entry.is_dir == want_dir {
-                        found = Some(entry);
+                        found = Some(entry.clone());
                     }
                 }
             })?;
@@ -646,17 +624,21 @@ mod geometry_tests {
         raw[..11].copy_from_slice(b"CODEX      ");
         raw[11] = 0x20;
         raw[12] = 0x08;
-        assert_eq!(FatVolume::parse_entry(&raw).unwrap().1, "codex");
+        let mut scan = DirectoryScan::new();
+        assert!(scan.parse_entry(&raw));
+        assert_eq!(scan.entry.name, "codex");
         raw[..11].copy_from_slice(b"TOOL    EXE");
         for (case, expected) in [(0, "TOOL.EXE"), (8, "tool.EXE"), (16, "TOOL.exe"),
                                  (24, "tool.exe"), (0xe7, "TOOL.EXE")] {
             raw[12] = case;
-            assert_eq!(FatVolume::parse_entry(&raw).unwrap().1, expected);
+            assert!(scan.parse_entry(&raw));
+            assert_eq!(scan.entry.name, expected);
         }
         raw[..11].copy_from_slice(b"PKG        ");
         raw[11] = ATTR_DIRECTORY;
         raw[12] = 8;
-        assert_eq!(FatVolume::parse_entry(&raw).unwrap().1, "pkg");
+        assert!(scan.parse_entry(&raw));
+        assert_eq!(scan.entry.name, "pkg");
     }
 
     #[test]
@@ -668,7 +650,76 @@ mod geometry_tests {
             let at = offsets[i % 13];
             slots[1 - i / 13][at..at + 2].copy_from_slice(&ch.to_le_bytes());
         }
-        assert_eq!(FatVolume::decode_lfn(&slots), name);
+        let mut decoded = String::new();
+        DirectoryScan::decode_lfn(&slots, &mut decoded);
+        assert_eq!(decoded, name);
+    }
+
+    #[test]
+    fn reused_directory_result_does_not_retain_a_previous_name_or_file_identity() {
+        let mut scan = DirectoryScan::new();
+        let mut raw = [0; 32];
+        raw[..11].copy_from_slice(b"VIEWER  EXE");
+        raw[12] = 24;
+        raw[26] = 9;
+        raw[28] = 30;
+        let mut slot = [0xff; 32];
+        for (i, word) in [b'A' as u16, 0xd800, 0, b'X' as u16].into_iter().enumerate() {
+            slot[1 + 2 * i..3 + 2 * i].copy_from_slice(&word.to_le_bytes());
+        }
+        scan.lfn.push(slot);
+        assert!(scan.parse_entry(&raw));
+        let kept = scan.entry.clone();
+        assert_eq!(kept.name, "A\u{fffd}");
+        assert_eq!((kept.size, kept.first_cluster), (30, 9));
+
+        scan.overflow = true;
+        raw[26] = 42;
+        raw[28] = 1;
+        assert!(scan.parse_entry(&raw));
+        assert_eq!(scan.entry.name, "viewer.exe");
+        assert_eq!((scan.entry.size, scan.entry.first_cluster), (1, 42));
+
+        scan.overflow = false;
+        scan.lfn[0][1..3].fill(0);
+        raw[..11].copy_from_slice(b"DOCS       ");
+        raw[11] = ATTR_DIRECTORY;
+        assert!(scan.parse_entry(&raw));
+        assert!(scan.entry.is_dir);
+        assert_eq!(scan.entry.name, "docs");
+        assert_eq!(kept.name, "A\u{fffd}");
+    }
+
+    #[test]
+    fn matching_reopens_still_reject_an_ambiguous_parent_before_reading_its_data() {
+        struct DuplicateParent;
+        impl SectorDevice for DuplicateParent {
+            fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
+                match lba {
+                    513 => {
+                        out.fill(0);
+                        out[..11].copy_from_slice(b"PKG        ");
+                        out[11] = ATTR_DIRECTORY;
+                        out[26] = 3;
+                        out.copy_within(..32, 32);
+                        out[32 + 12] = 8;
+                        out[32 + 26] = 4;
+                    }
+                    0 | 1 => return disk().read_sector(lba, out),
+                    _ => panic!("descended into an ambiguous directory"),
+                }
+                true
+            }
+            fn write_sector(&mut self, _: u32, _: &[u8; SECTOR]) -> bool {
+                panic!("read-only volume")
+            }
+        }
+        let mut device = DuplicateParent;
+        let mut fat = FatVolume::mount(&mut device).unwrap();
+        let entries = fat.list_dir("/").unwrap();
+        assert_eq!((&*entries[0].name, &*entries[1].name), ("PKG", "pkg"));
+        let expected = FatDirEntry { name: "app.exe".into(), size: 8, first_cluster: 7, is_dir: false };
+        assert_eq!(fat.read_file_matching("/pkg/app.exe", &expected), Err(FatError::NotFound));
     }
 
     #[test]
