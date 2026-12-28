@@ -1170,11 +1170,8 @@ impl State {
                 Op::Nop
                 | Op::Move(..)
                 | Op::Const(..)
-                | Op::ToByte(..)
-                | Op::ToFloat(..)
-                | Op::FloatToInt(..)
+                | Op::Unary(..)
                 | Op::CompareFloat { .. }
-                | Op::Neg(..)
                 | Op::Goto(..)
                 | Op::If { .. }
                 | Op::Case { .. }
@@ -1317,13 +1314,6 @@ impl State {
                 Op::PutByte(value, array, index) => {
                     budget.put_byte(frame.get(array)?, frame.get(index)?, frame.get(value)?)?;
                 }
-                #[cfg(not(any(
-                    target_os = "uefi",
-                    all(target_os = "none", target_arch = "aarch64")
-                )))]
-                Op::ToByte(dst, src) => {
-                    frame.put(dst, Value::Int(i32::from(frame.get(src)?.int()? as i8)));
-                }
                 Op::NewArray(dst, count) => {
                     let n = frame.get(count)?.int()?;
                     frame.put(dst, budget.array(n)?);
@@ -1339,24 +1329,10 @@ impl State {
                     target_os = "uefi",
                     all(target_os = "none", target_arch = "aarch64")
                 )))]
-                Op::ToFloat(a, b) => {
-                    let n = frame.get(b)?.int()? as f32;
-                    frame.put(a, Value::Int(n.to_bits() as i32));
+                Op::Unary(operation, dst, src) => {
+                    let value = unary(operation, frame.get(src)?.int()?);
+                    frame.put(dst, Value::Int(value));
                 }
-                #[cfg(not(any(
-                    target_os = "uefi",
-                    all(target_os = "none", target_arch = "aarch64")
-                )))]
-                Op::FloatToInt(a, b) => {
-                    let n = f32::from_bits(frame.get(b)?.int()? as u32);
-                    // Both Java and Rust saturate at the integer bounds and map NaN to zero.
-                    frame.put(a, Value::Int(n as i32));
-                }
-                #[cfg(not(any(
-                    target_os = "uefi",
-                    all(target_os = "none", target_arch = "aarch64")
-                )))]
-                Op::Neg(a, b) => frame.put(a, Value::Int(frame.get(b)?.int()?.wrapping_neg())),
                 Op::Cast(r, ty) => {
                     let value = frame.get(r)?;
                     if value != Value::Int(0) {
@@ -1841,6 +1817,23 @@ impl State {
             }
         }
         Err(Error::Budget)
+    }
+}
+
+#[cfg(not(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64"))))]
+pub(crate) fn unary(op: crate::dex::Unary, x: i32) -> i32 {
+    use crate::dex::Unary;
+    match op {
+        Unary::NegInt => x.wrapping_neg(),
+        Unary::NotInt => !x,
+        // Flip just the sign, preserving even signalling NaN payloads.
+        Unary::NegFloat => x ^ i32::MIN,
+        Unary::IntToFloat => (x as f32).to_bits() as i32,
+        // Both Java and Rust saturate at the integer bounds and map NaN to zero.
+        Unary::FloatToInt => f32::from_bits(x as u32) as i32,
+        Unary::IntToByte => i32::from(x as i8),
+        Unary::IntToChar => i32::from(x as u16),
+        Unary::IntToShort => i32::from(x as i16),
     }
 }
 

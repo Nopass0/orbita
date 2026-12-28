@@ -124,6 +124,39 @@ mod tests {
     }
 
     #[test]
+    fn host_unary_method_checks_its_argument_and_charges_each_operation() {
+        use crate::{Error, Package, activity::Budget, dex::Unary};
+        let mut app = Package::inspect(include_bytes!("../../tests/counter/Counter.apk").to_vec())
+            .unwrap()
+            .launch()
+            .unwrap();
+        let id = app.program.methods.len();
+        for (operation, input, expected) in [
+            (Unary::NotInt, 42, -43),
+            (Unary::NegFloat, 0x7f81_2345, 0xff81_2345u32 as i32),
+            (Unary::IntToChar, -1, 65535),
+            (Unary::IntToShort, 0x1234_8000, -32768),
+        ] {
+            app.program.methods.push(Some(Method {
+                guard: None,
+                registers: 2,
+                params: 1,
+                ops: vec![Op::Unary(operation, 0, 1), Op::Return(Some(0))],
+            }));
+            let mut run = |arg, steps| {
+                let mut budget = Budget::new(&app.state).unwrap();
+                budget.steps = steps;
+                let f = Frame::new(&app.program, id, &[arg]).unwrap();
+                app.state.run(&app.program, f, &mut budget)
+            };
+            assert_eq!(run(Value::Int(input), 2), Ok(Some(Value::Int(expected))));
+            assert_eq!(run(Value::Int(input), 1), Err(Error::Budget));
+            assert_eq!(run(Value::This, 2), Err(Bad));
+            app.program.methods.pop();
+        }
+    }
+
+    #[test]
     fn a_move_result_cannot_survive_intervening_native_code() {
         struct Stop(Trap);
         impl Executor for Stop {

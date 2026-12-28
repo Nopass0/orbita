@@ -1,7 +1,10 @@
 //! RDI is immutable. Only [rdi + 8 * validated_register] can be read
 //! or written. No indirect jumps, stack operations or user-chosen opcodes.
 use super::{EXHAUSTED, INVALID, LIMIT, MAX_REGISTERS, Method, Site};
-use crate::{Error, Result, dex::Op};
+use crate::{
+    Error, Result,
+    dex::{Op, Unary},
+};
 use Error::Dex as Bad;
 use alloc::vec::Vec;
 
@@ -174,16 +177,19 @@ impl Assembler<'_> {
                 self.put(&n.to_le_bytes());
                 self.store(dst)?;
             }
-            Op::Neg(dst, src)
-            | Op::ToByte(dst, src)
-            | Op::ToFloat(dst, src)
-            | Op::FloatToInt(dst, src) => {
+            Op::Unary(operation, dst, src) => {
                 self.load(src, false, true)?;
-                match op {
-                    Op::Neg(..) => self.put(&[0xf7, 0xd8]),
-                    Op::ToByte(..) => self.put(&[0x0f, 0xbe, 0xc0]),
-                    Op::ToFloat(..) => self.put(&[0xf3, 0x0f, 0x2a, 0xc0, 0x66, 0x0f, 0x7e, 0xc0]),
-                    _ => {
+                match operation {
+                    Unary::NegInt => self.put(&[0xf7, 0xd8]), // neg eax
+                    Unary::NotInt => self.put(&[0xf7, 0xd0]), // not eax
+                    Unary::NegFloat => self.put(&[0x35, 0, 0, 0, 0x80]), // xor eax,0x80000000
+                    Unary::IntToByte => self.put(&[0x0f, 0xbe, 0xc0]), // movsx eax,al
+                    Unary::IntToChar => self.put(&[0x0f, 0xb7, 0xc0]), // movzx eax,ax
+                    Unary::IntToShort => self.put(&[0x0f, 0xbf, 0xc0]), // movsx eax,ax
+                    Unary::IntToFloat => {
+                        self.put(&[0xf3, 0x0f, 0x2a, 0xc0, 0x66, 0x0f, 0x7e, 0xc0])
+                    }
+                    Unary::FloatToInt => {
                         // CVTTSS2SI saturates negative overflow at MIN.
                         // Select MAX for x >= 2^31, zero for unordered.
                         self.put(&[0x66, 0x0f, 0x6e, 0xc0, 0xf3, 0x0f, 0x2c, 0xc0]);

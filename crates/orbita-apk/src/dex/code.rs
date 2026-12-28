@@ -428,10 +428,20 @@ impl Compiler<'_> {
                         args,
                     }
                 }
-                0x7b => Op::Neg(x()?, y()?),
-                0x82 => Op::ToFloat(x()?, y()?),
-                0x87 => Op::FloatToInt(x()?, y()?),
-                0x8d => Op::ToByte(x()?, y()?),
+                0x7b..=0x8f => {
+                    let operation = match code {
+                        0x7b => Unary::NegInt,
+                        0x7c => Unary::NotInt,
+                        0x7f => Unary::NegFloat,
+                        0x82 => Unary::IntToFloat,
+                        0x87 => Unary::FloatToInt,
+                        0x8d => Unary::IntToByte,
+                        0x8e => Unary::IntToChar,
+                        0x8f => Unary::IntToShort,
+                        _ => return Err(Error::Opcode), // long or double
+                    };
+                    Op::Unary(operation, x()?, y()?)
+                }
                 0x90..=0x9a | 0xa6..=0xa9 => {
                     let pair = take()?;
                     Op::Math {
@@ -556,6 +566,39 @@ mod tests {
             (0x1052, 2),
         ] {
             assert!(read(opcode, field).is_err());
+        }
+    }
+
+    #[test]
+    fn unary_12x_checks_both_nibbles_and_rejects_all_wide_operations() {
+        for (opcode, expected) in [
+            (0x7b, Unary::NegInt),
+            (0x7c, Unary::NotInt),
+            (0x7f, Unary::NegFloat),
+            (0x82, Unary::IntToFloat),
+            (0x87, Unary::FloatToInt),
+            (0x8d, Unary::IntToByte),
+            (0x8e, Unary::IntToChar),
+            (0x8f, Unary::IntToShort),
+        ] {
+            // B|A|op occupies one code unit. The low nibble A is the destination.
+            let code = [0x1300 | opcode, 0x3300 | opcode, 0x000e];
+            assert!(matches!(
+                read(&code).unwrap().as_slice(),
+                [Op::Unary(a, 3, 1), Op::Unary(b, 3, 3), Op::Return(None)]
+                    if *a == expected && *b == expected
+            ));
+            for bad in [0x0400, 0x4000, 0xff00] {
+                assert_eq!(read(&[bad | opcode]).unwrap_err(), Bad);
+            }
+        }
+        // Even when two distinct register pairs fit, a wide operand is unsupported.
+        for opcode in (0x7d..=0x7e)
+            .chain(0x80..=0x81)
+            .chain(0x83..=0x86)
+            .chain(0x88..=0x8c)
+        {
+            assert_eq!(read(&[0x2000 | opcode]).unwrap_err(), Error::Opcode);
         }
     }
 

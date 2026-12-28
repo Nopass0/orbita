@@ -291,6 +291,20 @@ pub(super) enum Call {
     SetEnabled,
 }
 
+// Format 12x operations with one 32-bit word on each side. Wide operands
+// require register pairs, which this profile cannot represent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Unary {
+    NegInt,
+    NotInt,
+    NegFloat,
+    IntToFloat,
+    FloatToInt,
+    IntToByte,
+    IntToChar,
+    IntToShort,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Op {
     Nop,
@@ -328,7 +342,6 @@ pub(super) enum Op {
     Utf8(u8),
     GetByte(u8, u8, u8),
     PutByte(u8, u8, u8),
-    ToByte(u8, u8),
     PutObject(u8, u8, u8),
     ClipboardCast(u8),
     DownloadClass(u8),
@@ -356,9 +369,7 @@ pub(super) enum Op {
     GetInt(u8, u8, u8),
     New(u8, Node),
     Cast(u8, Option<Node>),
-    Neg(u8, u8),
-    ToFloat(u8, u8),
-    FloatToInt(u8, u8),
+    Unary(Unary, u8, u8),
     CompareFloat {
         dst: u8,
         left: u8,

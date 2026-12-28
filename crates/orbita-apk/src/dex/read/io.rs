@@ -89,7 +89,7 @@ pub(super) fn private_streams(ops: &[Op]) -> bool {
             | Op::NewBytes(..)
             | Op::GetByte(..)
             | Op::PutByte(..)
-            | Op::ToByte(..)
+            | Op::Unary(Unary::IntToByte, ..)
             | Op::ArrayLength(..)
             | Op::NewString(..)
             | Op::Utf8(..)
@@ -296,6 +296,21 @@ mod tests {
             args: [0; 5],
         }
     }
+
+    #[test]
+    fn stream_handlers_still_only_allow_byte_narrowing_among_unary_ops() {
+        let accepts = |op| private_streams(&[invoke(), Op::Result(0), Op::Unary(op, 0, 0)]);
+        assert!(accepts(Unary::IntToByte));
+        for op in [
+            Unary::NotInt,
+            Unary::NegFloat,
+            Unary::IntToChar,
+            Unary::IntToShort,
+        ] {
+            assert!(!accepts(op));
+        }
+    }
+
     #[test]
     fn normal_control_flow_cannot_enter_or_fall_through_a_failure_handler() {
         let pending = parse(&File(&table()), 0, 4, &[IO]).unwrap();

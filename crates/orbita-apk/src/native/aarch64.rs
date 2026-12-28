@@ -3,7 +3,10 @@
 //! terminal service number. All data accesses are unsigned scaled offsets
 //! from X0. No indirect jumps, literal pools, user stack or address operands.
 use super::{LIMIT, MAX_REGISTERS, Method, Site};
-use crate::{Error, Result, dex::Op};
+use crate::{
+    Error, Result,
+    dex::{Op, Unary},
+};
 use Error::Dex as Bad;
 use alloc::vec::Vec;
 
@@ -204,19 +207,20 @@ impl Assembler<'_> {
                 constant(self.text, 1, n as u32);
                 self.store(dst)?;
             }
-            Op::Neg(dst, src)
-            | Op::ToByte(dst, src)
-            | Op::ToFloat(dst, src)
-            | Op::FloatToInt(dst, src) => {
+            Op::Unary(operation, dst, src) => {
                 self.load(src, 1, true)?;
-                match op {
-                    Op::Neg(..) => self.put(0x4b01_03e1),    // neg
-                    Op::ToByte(..) => self.put(0x1300_1c21), // sxtb
-                    Op::ToFloat(..) => {
+                match operation {
+                    Unary::NegInt => self.put(0x4b01_03e1),     // neg w1,w1
+                    Unary::NotInt => self.put(0x2a21_03e1),     // mvn w1,w1
+                    Unary::NegFloat => self.put(0x5201_0021),   // eor w1,w1,#0x80000000
+                    Unary::IntToByte => self.put(0x1300_1c21),  // sxtb w1,w1
+                    Unary::IntToChar => self.put(0x5300_3c21),  // uxth w1,w1
+                    Unary::IntToShort => self.put(0x1300_3c21), // sxth w1,w1
+                    Unary::IntToFloat => {
                         self.put(0x1e22_0020); // scvtf s0,w1
                         self.put(0x1e26_0001); // fmov w1,s0
                     }
-                    _ => {
+                    Unary::FloatToInt => {
                         // FCVTZS saturates at both endpoints and returns
                         // zero for NaN with masked exceptions and FPCR = 0.
                         self.put(0x1e27_0020); // fmov s0,w1

@@ -112,6 +112,9 @@ fn check_results(cases: &[Case], output: &[u8]) {
         assert_eq!(word(1), u64::from(128u32.wrapping_sub(c.cost)), "{c:?}");
         if c.request != 0 && c.request != u32::MAX {
             assert_eq!(word(2), c.result, "{c:?}");
+        } else if c.request == 0 && c.cost == 1 {
+            // An invalid first operand must trap before the destination is written.
+            assert_eq!(word(2), c.initial[0], "{c:?}");
         }
     }
 }
@@ -124,9 +127,17 @@ fn arithmetic_and_float_conversions_on_x86() {
 fn arithmetic_cases() -> Vec<Case> {
     let mut tests = Vec::new();
     for x in [i32::MIN, -257, -1, 0, 1, 129, i32::MAX] {
-        tests.push(unary(Op::Neg(0, 0), x, x.wrapping_neg()));
-        tests.push(unary(Op::ToByte(0, 0), x, i32::from(x as i8)));
-        tests.push(unary(Op::ToFloat(0, 0), x, (x as f32).to_bits() as i32));
+        tests.push(unary(Op::Unary(Unary::NegInt, 0, 0), x, x.wrapping_neg()));
+        tests.push(unary(
+            Op::Unary(Unary::IntToByte, 0, 0),
+            x,
+            i32::from(x as i8),
+        ));
+        tests.push(unary(
+            Op::Unary(Unary::IntToFloat, 0, 0),
+            x,
+            (x as f32).to_bits() as i32,
+        ));
         for y in [-33i32, -1, 0, 1, 7, 32] {
             for op in 0..=10 {
                 for literal in [false, true] {
@@ -173,7 +184,11 @@ fn arithmetic_cases() -> Vec<Case> {
         f32::INFINITY,
         f32::NAN,
     ] {
-        tests.push(unary(Op::FloatToInt(0, 0), f.to_bits() as i32, f as i32));
+        tests.push(unary(
+            Op::Unary(Unary::FloatToInt, 0, 0),
+            f.to_bits() as i32,
+            f as i32,
+        ));
     }
     for op in 22..=25 {
         let (x, y) = (37.5f32.to_bits() as i32, (-2f32).to_bits() as i32);
@@ -191,6 +206,100 @@ fn arithmetic_cases() -> Vec<Case> {
         tests.push(c);
     }
     tests
+}
+
+#[test]
+fn bitwise_negation_and_narrowing_on_x86() {
+    cpu(unary_cases());
+}
+
+fn unary_cases() -> Vec<Case> {
+    let mut cases = Vec::new();
+    let mut add = |operation, x: i32, expected| {
+        assert_eq!(
+            crate::activity::unary(operation, x),
+            expected,
+            "{operation:?} {x:x}"
+        );
+        for src in [0, 1] {
+            let mut initial = [u64::MAX; 2];
+            initial[usize::from(src)] = bits(x);
+            cases.push(Case {
+                ops: vec![Op::Unary(operation, 0, src), Op::Return(Some(0))],
+                initial,
+                result: bits(expected),
+                request: 2,
+                cost: 2,
+            });
+        }
+    };
+    for x in [
+        i32::MIN,
+        -32769,
+        -32768,
+        -1,
+        0,
+        1,
+        32767,
+        32768,
+        65535,
+        65536,
+        0x1234_d800,
+        0x1234_5678,
+        i32::MAX,
+    ] {
+        add(Unary::NotInt, x, !x);
+        add(Unary::IntToChar, x, x & 0xffff);
+        add(Unary::IntToShort, x, (x << 16) >> 16);
+    }
+    // Both signs of zero, the smallest subnormal, 1.5, infinity, and
+    // signalling and quiet NaNs. Never pass the payload through the FPU.
+    for (positive, negative) in [
+        (0, 0x8000_0000u32),
+        (1, 0x8000_0001),
+        (0x3fc0_0000, 0xbfc0_0000),
+        (0x7f80_0000, 0xff80_0000),
+        (0x7f81_2345, 0xff81_2345),
+        (0x7fc5_4321, 0xffc5_4321),
+    ] {
+        add(Unary::NegFloat, positive, negative as i32);
+        add(Unary::NegFloat, negative as i32, positive);
+    }
+    for operation in [
+        Unary::NotInt,
+        Unary::NegFloat,
+        Unary::IntToChar,
+        Unary::IntToShort,
+    ] {
+        // Read back both the result in v15 and the original source in v0.
+        let x = 0x1234_cdef;
+        cases.push(Case {
+            ops: vec![
+                Op::Unary(operation, 15, 0),
+                Op::Math {
+                    operation: 7, // xor-int
+                    dst: 0,
+                    left: 15,
+                    right: 0,
+                },
+                Op::Return(Some(0)),
+            ],
+            initial: [bits(x), 0],
+            result: bits(crate::activity::unary(operation, x) ^ x),
+            request: 3,
+            cost: 3,
+        });
+        for bad in [1u64 << 32, u64::MAX] {
+            cases.push(Case {
+                ops: vec![Op::Unary(operation, 0, 1), Op::Return(Some(0))],
+                initial: [42, bad],
+                result: 0,
+                request: 0,
+                cost: 1,
+            });
+        }
+    }
+    cases
 }
 
 #[test]
@@ -334,7 +443,7 @@ fn comparison_cases() -> Vec<Case> {
             cost: 1,
         },
         Case {
-            ops: vec![Op::Neg(0, 1)],
+            ops: vec![Op::Unary(Unary::NegInt, 0, 1)],
             initial: [0, 1 << 32],
             result: 0,
             request: 0,
