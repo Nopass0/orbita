@@ -5,6 +5,10 @@ use alloc::vec;
 const HELLO: &[u8] = include_bytes!("../../../../tests/examples/hello.elf");
 const USED: usize = 64 + 4 * 56;
 
+fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'a>> {
+    validate_plan(source, used, reply, None)
+}
+
 // Output for the three loaded regions of tests/examples/hello.elf.
 fn reply() -> Vec<u8> {
     let mut reply = Vec::from(*b"ORBRNG\x01\x01");
@@ -251,4 +255,118 @@ fn only_active_home_owner_and_explicit_executable_inode_and_version() {
     assert!(authorize(&mut fs, 1000, path, &version).is_err());
     mode(&mut fs, 0o700);
     authorize(&mut fs, 1000, path, &same_bytes).unwrap();
+}
+
+fn relative_reply() -> Vec<u8> {
+    let mut plan = Vec::from(*b"ORBRNG\x01\x01");
+    for word in [
+        0x1000u32, 4, 3, 1,
+        0, 0, 0x120, 0x120, 4,
+        0x1000, 4096, 0x58, 0x58, 5,
+        0x2000, 8192, 0x80, 0x120, 6,
+    ] {
+        plan.extend_from_slice(&word.to_le_bytes());
+    }
+    plan
+}
+
+fn relative_exchange(source: &Arc<Vec<u8>>, at: u64, reply: &[u8]) -> Console {
+    let mut c = console(source);
+    let mut data = Buffer([0xa5; 5120]);
+    assert_eq!(c.linux(&mut data, 0, [0, 0, 64, 0, 0, 0]), Action::Resume(64));
+    assert_eq!(c.linux(&mut data, 0, [0, 64, 224, 0, 0, 0]), Action::Resume(224));
+    assert_eq!(c.linux(&mut data, 17, [0, 0, 32, at, 0, 0]), Action::Resume(32));
+    assert_eq!(c.source_extra_bytes(), 32);
+    assert_eq!(&data.0[..32], &source[at as usize..][..32]);
+    assert_eq!(&data.0[32..USED], &source[32..USED]);
+    assert!(data.0[USED..].iter().all(|&b| b == 0xa5));
+    data.0[4096..][..reply.len()].copy_from_slice(reply);
+    let n = reply.len() as u64;
+    assert_eq!(c.linux(&mut data, 1, [1, 4096, n, 0, 0, 0]), Action::Resume(n));
+    assert_eq!(c.linux(&mut data, 60, [0; 6]), Action::Exit(0));
+    c
+}
+
+#[test]
+fn relative_plan_is_biased_once_keeps_the_same_bytes_and_accepts_only_readonly_relro() {
+    let version = Arc::new((0..0x2080).map(|i| (i % 251) as u8).collect());
+    for offset in [0x2000, 0x2060] {
+        let console = relative_exchange(&version, offset, &relative_reply());
+        console.source_image(0, |image, used| {
+            assert_eq!(used, USED);
+            assert!(Arc::ptr_eq(&version, &image.version()));
+            let program = image.program();
+            assert_eq!(program.entry(), PIE_LOAD + 0x1000);
+            assert_eq!(program.phdr, Some((PIE_LOAD + 64, 4)));
+            let [first, code, data] = program.regions() else { panic!() };
+            assert_eq!(first.initial(), (64, &version[64..USED]));
+            assert_eq!(code.data().as_ptr(), version[4096..].as_ptr());
+            assert_eq!(data.initial(), (0, &version[8192..]));
+            assert_eq!(data.data().as_ptr(), version[8192..].as_ptr());
+            let mut space = program.address_space();
+            assert!(!space.allows(LOW, 1, false));
+            assert!(!space.allows(code.address(), 1, true));
+            assert!(!space.seal(code.address(), PAGE));
+            assert!(space.allows(data.address(), 1, true));
+            assert!(space.seal(data.address(), PAGE));
+            assert!(!space.allows(data.address(), 1, true));
+            assert!(!space.seal(data.address(), PAGE));
+        }).unwrap();
+    }
+    assert_eq!(Arc::strong_count(&version), 1);
+}
+
+#[test]
+fn relative_plan_needs_a_real_extra_read_in_one_complete_private_data_span() {
+    let file = Arc::new(vec![0x2a; 0x2200]);
+    let plan = relative_reply();
+    assert!(exchange(&file, &plan, USED).source_image(0, |_, _| panic!()).is_err());
+    for at in [0x1000, 0x1ff8, 0x2068, 0x2080] {
+        let c = relative_exchange(&file, at, &plan);
+        assert!(c.source_image(0, |_, _| panic!()).is_err());
+    }
+    for (at, value) in [
+        (8, 0), (8, u32::MAX), (20, 0), (20, 2), (24, 4096), (28, 4096), (40, 5),
+        (44, u32::MAX), (60, 7), (64, PIE_SPAN as u32), (68, 4096), (72, 31),
+        (76, crate::MAX_IMAGE as u32), (80, 4), (80, 7),
+    ] {
+        let mut wrong = plan.clone();
+        wrong[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        let c = relative_exchange(&file, 0x2000, &wrong);
+        assert!(c.source_image(0, |_, _| panic!()).is_err(), "field {at}");
+    }
+}
+
+#[test]
+fn extra_read_is_bounded_single_use_and_never_changes_the_prefix_cursor() {
+    let bytes = Arc::new(vec![0x5a; 8192]);
+    let input = (bytes.clone(), USED);
+    let open = || {
+        let mut g = Gate::default();
+        assert!(g.accept(0, [0, 0, 64, 0, 0, 0]));
+        assert!(g.accept(0, [0, 64, 224, 0, 0, 0]));
+        g
+    };
+    let allowed = [0, 0, 32, 8160, 0, 0];
+    assert!(!Gate::default().read_extra(Some(&input), allowed, |_| panic!()));
+    assert!(!open().read_extra(None, allowed, |_| panic!()));
+    assert!(!open().read_extra(Some(&(bytes.clone(), USED - 1)), allowed, |_| panic!()));
+    let mut failed = open();
+    assert!(!failed.read_extra(Some(&input), allowed, |_| false));
+    assert!(!failed.accept(1, [1, 4096, 84, 0, 0, 0]));
+    for (fd, n, at) in [
+        (1, 32, 8160), (0, 32, 280), (0, 32, 289), (0, 0, 8160), (0, 16, 8160),
+        (0, 33, 8160), (0, 3600, 4096), (0, 32, 8168), (0, 32, u64::MAX - 7),
+    ] {
+        let mut g = open();
+        assert!(!g.read_extra(Some(&input), [fd, 0, n, at, 0, 0], |_| panic!()));
+        assert!(!g.read_extra(Some(&input), allowed, |_| panic!()));
+    }
+    for args in [allowed, [0, 0, 3584, USED as u64, 0, 0]] {
+        let mut g = open();
+        assert!(g.read_extra(Some(&input), args, |data| data.len() == args[2] as usize));
+        assert_eq!(g.input, USED);
+        assert!(!g.read_extra(Some(&input), args, |_| panic!()));
+        assert!(!g.accept(1, [1, 4096, 84, 0, 0, 0]));
+    }
 }

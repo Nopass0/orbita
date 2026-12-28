@@ -24,6 +24,7 @@ class FileCommand(NamedTuple):
     calls: int
     headers: int
     regions: int
+    metadata_bytes: int = 0
 
 
 PROFILES = ("baseline", "root", "high", "both")
@@ -50,7 +51,11 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
     if (len(roots) != int(reader_profile in ("root", "both"))
             or len(pages) != int(reader_profile in ("high", "both"))):
         raise ValueError("unexpected source reader profile")
-    require_compact_stack |= embedded or reader_profile != "baseline"
+    extra = file_command.metadata_bytes if file_command is not None else 0
+    metadata = [line for line in serial.splitlines() if line.startswith("source-extra:")]
+    if len(metadata) != int(bool(extra)) or extra and (not 32 <= extra <= 3584 or extra % 16):
+        raise ValueError("wrong source metadata profile")
+    require_compact_stack |= embedded or reader_profile != "baseline" or bool(extra)
     stacks = [line for line in serial.splitlines() if line.startswith("source-stack:")]
     if (not source and (stacks or copy_bytes or require_compact_stack)
             or collision and not copy_bytes or len(stacks) > 1 or require_compact_stack and not stacks):
@@ -73,7 +78,7 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
         return pid, elapsed, entered
 
     if source:
-        reader_pid, reader_prepare, reader_enter = process(True, 0)
+        reader_pid, reader_prepare, reader_enter = process(True, 0, 5 if extra else 4)
     kind = "source" if source else "ORBIMG"
     used, regions = 288, 3
     if file_command is not None:
@@ -116,6 +121,10 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
             if initial % 16 or initial + free != 8192 or free < 5120:
                 raise ValueError("inconsistent reader stack bounds")
             result.update(reader_stack_bytes=8192, reader_initial_bytes=initial, reader_free_bytes=free)
+        if extra:
+            if metadata[0] != f"source-extra: pid={reader_pid} bytes={extra}":
+                raise ValueError("invalid source metadata read")
+            result.update(metadata_bytes=extra, reader_input_bytes=used + extra)
         if roots:
             if roots[0] != f"source-root: pid={reader_pid} tables=3 supervisor_2m=8":
                 raise ValueError("invalid source reader root")
@@ -126,9 +135,9 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
             result.update(reader_sparse_rx_bytes=4096)
         result.update(reader_profile=reader_profile)
         if embedded:
-            if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=809":
+            if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=1695":
                 raise ValueError("wrong embedded reader identity or size")
-            result.update(embedded_reader_bytes=809)
+            result.update(embedded_reader_bytes=1695)
     if file_command is not None:
         result.update(command=file_command.name, program_sha256=sha256(file_command.program).hexdigest(),
                       input_bytes=len(file_command.data), output_sha256=sha256(output).hexdigest(),

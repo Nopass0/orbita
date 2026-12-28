@@ -437,8 +437,8 @@ impl Console {
         true
     }
 
-    /// A one-shot reader receives only a bounded prefix of this exact
-    /// immutable object through stdin. It never receives client streams.
+    /// The one-shot reader can inspect a bounded prefix and at most one
+    /// metadata range of this immutable input. It never gets client streams.
     #[cfg(feature = "source-plan")]
     pub fn bind_source(&mut self, source: Arc<Vec<u8>>) -> crate::Result<()> {
         if self.platform != Platform::Linux || source.len() > crate::MAX_FILE {
@@ -447,6 +447,12 @@ impl Console {
         self.bind_stdin(source)?;
         self.reader = Some(super::image::source::Gate::default());
         Ok(())
+    }
+
+    /// Bytes copied by the single optional positional reader operation.
+    #[cfg(feature = "source-plan")]
+    pub fn source_extra_bytes(&self) -> usize {
+        self.reader.as_ref().map_or(0, |reader| reader.extra_bytes())
     }
 
     /// Consume the successful reader and its pinned input together. There
@@ -572,10 +578,17 @@ impl Console {
             return Action::Exit(126);
         }
         #[cfg(feature = "source-plan")]
-        if let Some(reader) = &mut self.reader
-            && !reader.accept(nr, args)
-        {
-            return Action::Exit(126);
+        if let Some(reader) = &mut self.reader {
+            if nr == 17 {
+                return if reader.read_extra(self.input.as_ref(), args, |bytes| host.write(args[1], bytes)) {
+                    Action::Resume(args[2])
+                } else {
+                    Action::Exit(126)
+                };
+            }
+            if !reader.accept(nr, args) {
+                return Action::Exit(126);
+            }
         }
         if let Some(services) = &mut self.services {
             return services.linux(host, nr, args);

@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 // Only the measured profile links this immutable object. It remains data
 // until the ordinary v2 loader copies its text into a private user RX page.
 #[cfg(feature = "test-source-embedded")]
-static EMBEDDED: &[u8; 809] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
+static EMBEDDED: &[u8; 1695] = include_bytes!(concat!(env!("OUT_DIR"), "/source-reader.orbimg"));
 #[cfg(feature = "test-source-embedded")]
 const READER: &str = "/sys/source-reader.orbimg";
 #[cfg(not(feature = "test-source-embedded"))]
@@ -38,8 +38,7 @@ pub(crate) fn launch(
             return Err(DENIED.into());
         }
         let bytes = fs.file_version(READER).map_err(|_| DENIED)?;
-        let actual: [u8; 32] = Sha256::digest(&**bytes).into();
-        if actual != source::READER_DIGEST {
+        if Sha256::digest(&**bytes)[..] != source::READER_DIGEST {
             return Err(DENIED.into());
         }
         bytes
@@ -61,6 +60,7 @@ pub(crate) fn launch(
     let (status, console) = execute(&reader, startup, Origin::Reader(version.clone(), &mut stack), None, None)?
         .ok_or(DENIED)?;
     let finished = micros();
+    let extra = console.source_extra_bytes();
     console.source_image(status, |image, used| {
         if !Arc::ptr_eq(&image.version(), &version) {
             return Err(DENIED.into());
@@ -85,6 +85,11 @@ pub(crate) fn launch(
             finished.saturating_sub(opened),
             ready.saturating_sub(finished),
         ));
+        if extra != 0 {
+            orbita_platform::log_line_fmt(format_args!(
+                "source-extra: pid={pid} bytes={extra}",
+            ));
+        }
         let [committed, initial] = stack;
         orbita_platform::log_line_fmt(format_args!(
             "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",

@@ -33,7 +33,7 @@ class Embedded(unittest.TestCase):
         source = TOOLS["SOURCE"]
         raw = normalize(source.with_name("reader.orbimg.hex").read_bytes())
         image = bytes.fromhex(raw.decode("ascii"))
-        self.assertEqual(len(image), 809)
+        self.assertEqual(len(image), 1695)
         self.assertEqual(image[:8], b"ORBIMG\x02\x01")
         self.assertEqual(TOOLS["encode_hex"](image), raw)
         self.assertEqual(sha256(image).hexdigest(), TOOLS["READER_SHA256"])
@@ -47,6 +47,22 @@ class Embedded(unittest.TestCase):
 
 
 class Counters(unittest.TestCase):
+    def test_pie_needs_one_positional_read_in_the_correct_reader(self):
+        case = DRIVER["FileCommand"]("pie", SOURCE.read_bytes(), b"", DRIVER["OUTPUT"], 4, 4, 3, 416)
+        records = TRACE.replace("calls=4 exit=0", "calls=5 exit=0").replace("exit=23", "exit=0")
+        stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
+        extra = "source-extra: pid=2 bytes=416\n"
+        log = records + extra + stack
+        result = CAPTURE(log, source=True, file_command=case)
+        self.assertEqual(result["reader_input_bytes"], 704)
+        self.assertEqual(result["metadata_bytes"], 416)
+        for bad in (records + stack, records + extra, log + extra, log.replace("416", "400"),
+                    log.replace("calls=5", "calls=4"), log.replace("pid=2 bytes=416", "pid=3 bytes=416")):
+            with self.assertRaises(ValueError):
+                CAPTURE(bad, source=True, file_command=case)
+        with self.assertRaises(ValueError):
+            CAPTURE(TRACE + extra + stack, source=True)
+
     def test_reader_profile_requires_exact_root_and_rx_proofs_for_this_reader(self):
         stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
         root = "source-root: pid=2 tables=3 supervisor_2m=8\n"
@@ -74,14 +90,14 @@ class Counters(unittest.TestCase):
 
     def test_embedded_reader_needs_a_compact_stack_one_exact_result_and_the_correct_pid(self):
         stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
-        marker = "source-reader: pid=2 embedded_bytes=809\n"
+        marker = "source-reader: pid=2 embedded_bytes=1695\n"
         log = TRACE + stack + marker
         result = CAPTURE(log, source=True, embedded=True)
-        self.assertEqual(result["embedded_reader_bytes"], 809)
+        self.assertEqual(result["embedded_reader_bytes"], 1695)
         with self.assertRaises(ValueError):
             CAPTURE(log, source=True)
         for text in (TRACE, TRACE + marker, TRACE + stack, log + marker,
-                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("809", "808")):
+                     log.replace("pid=2 embedded", "pid=3 embedded"), log.replace("1695", "808")):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 CAPTURE(text, source=True, embedded=True)
 
@@ -290,6 +306,75 @@ class Reader(unittest.TestCase):
             (root / "old").write_bytes(changed)
             run("sample", 3)
 
+    @unittest.skipUnless(shutil.which("gcc") and Path("/usr/lib/x86_64-linux-gnu/libc.a").is_file(),
+                         "requires a local static x86-64 glibc toolchain")
+    def test_static_pie_checks_dependencies_and_header_metadata_before_reply(self):
+        maker = runpy.run_path(str(HERE / "qemu-source-glibc.py"))
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            spec = maker["fixture"](root, pie=True)
+            raw = spec.program
+            used = 64 + 56 * spec.headers
+            cursor, reply = self.consume(raw, 0)
+            self.assertEqual((cursor, len(reply)), (used, 104))
+            entry, = struct.unpack_from("<Q", raw, 24)
+            self.assertEqual(struct.unpack_from("<8s4I", reply),
+                             (b"ORBRNG\x01\x01", entry, spec.headers, 4, 1))
+            rows = [(i, struct.unpack_from("<II6Q", raw, i)) for i in range(64, used, 56)]
+            spans = [row for _, row in rows if row[0] == 1]
+            for i, (_, flags, file, addr, _, size, memory, _) in enumerate(spans):
+                self.assertEqual(struct.unpack_from("<5I", reply, 24 + 20 * i),
+                                 (addr, file, size, memory, flags))
+            # Only execute our original C fixture. All mutated inputs below
+            # are data for the pinned decoder, never native commands.
+            proc = subprocess.run(["./old", "sample"], cwd=root, capture_output=True, timeout=5)
+            self.assertEqual((proc.returncode, proc.stdout, proc.stderr), (0, spec.output, b""))
+            self.assertEqual((root / "sample").read_bytes(), spec.data)
+            self.assertEqual((root / "old").read_bytes(), raw)
+
+            (pos, table), = ((i, row) for i, row in rows if row[0] == 2)
+            _, _, start, address, _, size, _, _ = table
+            self.assertEqual(size, spec.metadata_bytes)
+            note = next(i for i, row in rows if row[0] in (4, 0x6474e550))
+            tags = {}
+            for at in range(start, start + size, 16):
+                tag, value = struct.unpack_from("<QQ", raw, at)
+                tags[tag] = at
+                if tag == 0:
+                    break
+            flags = tags[0x6ffffffb]
+            end = tags[0]
+            changes = [
+                (pos, "I", 3), (pos + 4, "I", 4), (pos + 4, "I", 7),
+                (pos + 8, "Q", start + 8), (pos + 16, "Q", address + 8),
+                (pos + 32, "QQ", 0, 0), (pos + 32, "QQ", 3600, 3600),
+                (pos + 32, "QQ", 33, 33), (pos + 40, "Q", size + 1),
+                (pos + 48, "Q", 16), (pos + 8, "Q", 1 << 32 | start),
+                (note, "I", 3), (note, "56s", raw[pos:pos + 56]),
+                (flags + 8, "Q", 0), (flags + 8, "Q", 0x08000000 | 8),
+                (start, "QQ", 0x6ffffffb, 0x08000000),
+                (start, "QQ", 0, 0), (end + 8, "Q", 1),
+                (tags[5] + 8, "Q", 1 << 32), (tags[5] + 8, "Q", 64),
+                (tags[6] + 8, "Q", address), (tags[10] + 8, "Q", 0),
+                (tags[11] + 8, "Q", 16),
+            ]
+            for tag, bad in ((7, 0), (8, 25), (9, 16), (12, address), (23, address),
+                             (27, 1), (0x6ffffff9, 0xffffffff)):
+                if tag in tags:
+                    changes.append((tags[tag] + 8, "Q", bad))
+            if end + 16 < start + size:
+                changes.append((end + 16, "Q", 1))
+            for tag in (1, 14, 15, 22, 0x6ffffefc, 0x6ffffefb, 0x7ffffffd,
+                        0x7fffffff, 0x100000001, 38, 39, 40):
+                changes.append((start, "Q", tag))
+            changes.append((start, "QQ", 30, 4))  # DF_TEXTREL
+            for at, fmt, *values in changes:
+                changed = bytearray(raw)
+                struct.pack_into("<" + fmt, changed, at, *values)
+                with self.subTest(at=at, values=values):
+                    self.assertEqual(self.consume(changed, 126), (used, b""))
+            self.assertEqual(self.consume(raw[:start + size - 1], 126), (used, b""))
+
     def test_dynamic_real_system_file_is_not_a_standalone_program(self):
         path = Path("/usr/bin/env")
         if not path.is_file():
@@ -297,7 +382,8 @@ class Reader(unittest.TestCase):
         header = path.read_bytes()[:4096]
         if not header.startswith(b"\x7fELF\x02\x01\x01") or header[16:18] != b"\x03\x00":
             self.skipTest("system env is not a PIE")
-        self.assertEqual(self.consume(header, 126), (64, b""))
+        count, = struct.unpack_from("<H", header, 56)
+        self.assertEqual(self.consume(header, 126), (64 + 56 * count, b""))
 
     def test_short_inputs_untrusted_tags_and_wide_addresses_are_rejected(self):
         sample = SOURCE.read_bytes()

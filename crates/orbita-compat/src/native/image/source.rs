@@ -3,7 +3,7 @@
 //! nor supply bytes, pointers, imports, credentials or relocation callbacks.
 use super::{
     Arc, ConsoleImage, Cow, END, Error, LOW, PAGE, Platform, Program, Region, Result, Vec,
-    check_payload, word,
+    PIE_LOAD, PIE_SPAN, check_payload, word,
 };
 
 const REQUEST: usize = 64;
@@ -33,6 +33,7 @@ pub(in crate::native) struct Gate {
     step: Step,
     input: usize,
     output: usize,
+    extra: Option<core::ops::Range<usize>>,
 }
 
 impl Gate {
@@ -56,6 +57,38 @@ impl Gate {
         self.step != Step::Failed
     }
 
+    /// Allow one positional read between the prefix and the reply. The
+    /// source is the same pinned stdin. No handle lookup or seek is involved.
+    /// A denied range or failed user copy permanently closes the gate.
+    pub(in crate::native) fn read_extra(
+        &mut self,
+        input: Option<&(Arc<Vec<u8>>, usize)>,
+        [fd, _, len, offset, ..]: [u64; 6],
+        copy: impl FnOnce(&[u8]) -> bool,
+    ) -> bool {
+        let prior = core::mem::replace(&mut self.step, Step::Failed);
+        let Some((bytes, used)) = input else { return false };
+        if prior != Step::Reply || self.extra.is_some() || fd != 0
+            || *used != self.input || offset < self.input as u64
+            || !offset.is_multiple_of(8) || !(32..=3584).contains(&len)
+            || !len.is_multiple_of(16)
+            || offset.checked_add(len).is_none_or(|end| end > bytes.len() as u64)
+        {
+            return false;
+        }
+        let range = offset as usize..(offset + len) as usize;
+        if !copy(&bytes[range.clone()]) {
+            return false;
+        }
+        self.extra = Some(range);
+        self.step = Step::Reply;
+        true
+    }
+
+    pub(in crate::native) fn extra_bytes(&self) -> usize {
+        self.extra.as_ref().map_or(0, |range| range.len())
+    }
+
     pub(in crate::native) fn finish<T>(
         self,
         version: &Arc<Vec<u8>>,
@@ -66,19 +99,26 @@ impl Gate {
         if self.step != Step::Done || self.input != used || self.output != reply.len() {
             return Err(Error::Format);
         }
-        let program = validate(version, used, reply)?;
+        let program = validate_plan(version, used, reply, self.extra)?;
         Ok(run(ConsoleImage { version, program }, used))
     }
 }
 
 // The caller holds the immutable input until the installed image and all
-// its borrows disappear. The only address window available is FIXED.
-fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'a>> {
+// its borrows disappear. A relative plan requires an actual, successful
+// metadata read. The only permitted load bias is selected here.
+fn validate_plan<'a>(
+    source: &'a [u8],
+    used: usize,
+    reply: &[u8],
+    extra: Option<core::ops::Range<usize>>,
+) -> Result<Program<'a>> {
+    let relative = extra.is_some();
     let (head, body) = reply.split_at_checked(HEADER).ok_or(Error::Format)?;
     let count = word(head, 12) as usize;
     let nr = word(head, 16) as usize;
     if head[..8] != *b"ORBRNG\x01\x01"
-        || word(head, 20) != 0
+        || word(head, 20) != u32::from(relative)
         || !(1..=MAX_AUX).contains(&count)
         || REQUEST + count * AUX != used
         || used > source.len()
@@ -89,15 +129,23 @@ fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'
     {
         return Err(Error::Format);
     }
-    let entry = u64::from(word(head, 8));
+    let (base, mut lower, upper) = if relative {
+        if word(body, 0) != 0 || word(body, 4) != 0 || word(body, 16) != 4 {
+            return Err(Error::Layout);
+        }
+        (PIE_LOAD, PIE_LOAD, PIE_LOAD + PIE_SPAN)
+    } else {
+        (0, LOW, END)
+    };
+    let entry = base + u64::from(word(head, 8));
     let mut regions = Vec::with_capacity(nr);
-    let mut lower = LOW;
+    let mut contained = !relative;
     let mut file_end = 0;
     let mut total = 0;
     let mut has_entry = false;
     let mut phdr = None;
     for row in body.chunks_exact(RECORD) {
-        let address = u64::from(word(row, 0));
+        let address = base + u64::from(word(row, 0));
         let offset = word(row, 4) as usize;
         let data = word(row, 8) as usize;
         let memory = u64::from(word(row, 12));
@@ -117,7 +165,7 @@ fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'
         if memory == 0
             || data as u64 > memory
             || page < lower
-            || page + length > END
+            || page + length > upper
             || offset as u64 % PAGE != padding
             || (data != 0 && offset != 0 && offset < used)
             || total > crate::MAX_IMAGE as u64
@@ -128,6 +176,11 @@ fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'
         let bytes = source
             .get(offset..offset.checked_add(data).ok_or(Error::Layout)?)
             .ok_or(Error::Layout)?;
+        if rights == 3 && extra.as_ref().is_some_and(|range| {
+            offset <= range.start && range.end <= offset + data
+        }) {
+            contained = true;
+        }
         let prefix = if offset == 0 && data != 0 {
             // Keep auxiliary startup data at its original address and zero
             // the leading wrapper in private memory, just like v2 import.
@@ -154,7 +207,7 @@ fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'
             data: Cow::Borrowed(initialized),
         });
     }
-    if !has_entry {
+    if !has_entry || !contained || relative && phdr.is_none() {
         return Err(Error::Layout);
     }
     Ok(Program {
