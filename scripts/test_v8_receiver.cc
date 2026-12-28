@@ -293,7 +293,40 @@ static void test_declaration_lists() {
     assert(!follow(deep + u",C=window.XPathResult;C.#prototype").id);
 }
 
+static void test_binding_context() {
+    const auto gap = std::u16string(500, u' ');
+    for (Source before : {
+        u"const t=8/2;", u"var x=8,y=x/2;", u"const t=/[a-z/]+/i;",
+        u"var f=function(){return /[}]/}, x=f();", u"const t=/a\\/b/gi;",
+        u"const t=/no;var C=window.AudioContext;/;", u"const t=\x60plain text\x60;",
+        u"const t=\x60\\\x60;let C=window.AudioContext;\x60;",
+    }) assert(follow(std::u16string(before) + u"const C=window.XPathResult;" +
+                     gap + u"C.#prototype").id == 320);
+    const auto bound = u"let C=window.XPathResult;" + gap;
+    for (Source guard : {u"if (flag) {", u"if(true){if(ready){", u"if(!flag){", u"if(1){if(!0){", u"if(false){}else{"})
+        assert(follow(bound + std::u16string(guard) + u"C.#prototype").id == 320);
+    const auto parameter = follow(u"function f(C){if(true){C.#prototype");
+    assert(parameter.slot == 1 && !parameter.id);
+    assert(follow(u"const t=/x/;const z=self.XPathResult;" + gap + u"#f(z)", parameter).id == 320);
+    for (Source bad : {
+        u"if (flag){let C;", u"if (C) {", u"if(flag){C=void 0;", u"catch(C){",
+        u"while(C){", u"for(let C of values){", u"function f(C){", u"const t=(C)=>{",
+        u"const t=4/(C=0);", u"const of=4;of/(C=0)/2;", u"obj.return/(C=0)/2;", u"const t=\x60\x24{C=undefined}\x60;", u"const t=8/2;C=0;",
+    }) assert(!follow(bound + std::u16string(bad) + u"C.#prototype").id);
+    for (Source bad : {
+        u"let C;const p=/;const C=window.XPathResult;/;",
+        u"let C;const p=\x60;const C=window.XPathResult;\x60;",
+        u"let C;function q(){return /;var C=window.XPathResult;/}",
+        u"let C;const p=/[x/;const C=window.XPathResult;/;",
+        u"let C;const p=/[x]/v;const C=window.XPathResult;",
+        u"let C;const p=\x60\x24{void 0} ;let C=window.XPathResult;\x60;",
+        u"let C;const p=6/2;/*const C=window.XPathResult;*/",
+        u"let C;const p=6/2; // const C=window.XPathResult;\n",
+    }) assert(!follow(std::u16string(bad) + gap + u"C.#prototype").id);
+}
+
 int main() {
+    test_binding_context();
     test_declaration_lists();
     test_aliases();
     test_nearby();

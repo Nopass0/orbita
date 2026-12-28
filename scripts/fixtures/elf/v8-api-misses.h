@@ -259,15 +259,75 @@ private:
     // this binding without collecting other names in the source window.
     // Do not parse ambiguous regular expressions, template substitutions or
     // property assignments as declarations. Return npos for a broken span.
-    static size_t lexical_end(View s, size_t i) {
-        const auto c = s[i];
-        if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
+    // A minified line can contain divisions and regular expressions before
+    // the actual binding. Treat a complete regexp as one opaque token and
+    // leave division's right operand visible (it may reassign the binding).
+    // Unsupported contexts, Unicode sets and incomplete spans stop the scan.
+    static size_t slash_end(View s, size_t i) {
+        if (i + 1 >= s.size()) return View::npos;
+        if (s[i + 1] == '*') {
             const auto end = s.find("*/", i + 2);
             return end == View::npos ? end : end + 1;
         }
-        if (c == '/' && i + 1 < s.size() && s[i + 1] == '/')
-            return s.find_first_of("\r\n", i + 2);
-        if (c == '/' || c == '`') return View::npos;
+        if (s[i + 1] == '/') return s.find_first_of("\r\n", i + 2);
+
+        auto prefix = trim(slice(s, 0, i));
+        if (prefix.empty()) return View::npos;
+        if (part(prefix.back())) {
+            const auto word = pop_word(prefix);
+            // A keyword can be used as the property in obj.return / n.
+            if (trim(prefix).ends_with('.')) return i;
+            // A contextual keyword may also be an ordinary binding.
+            if (word == "yield" || word == "await" || word == "of" ||
+                word == "break" || word == "continue" || word == "debugger") return View::npos;
+            if (word != "return" && word != "throw" && word != "case" && word != "typeof" &&
+                word != "void" && word != "delete" && word != "in" && word != "instanceof" &&
+                word != "new" && word != "else" && word != "do" && word != "default" &&
+                word != "extends") return i;
+        } else if (View("([{:;,=!?&|").find(prefix.back()) == View::npos) return View::npos;
+        bool group = false;
+        while (++i < s.size()) {
+            const auto c = s[i];
+            if (c == '\r' || c == '\n' || c == '\x7f') return View::npos;
+            if (c == '\\') { ++i; continue; }
+            if (c == '[') {
+                if (group) return View::npos;
+                group = true;
+            } else if (c == ']') group = false;
+            else if (c == '/' && !group) {
+                while (i + 1 < s.size() && part(s[i + 1]))
+                    if (View("dgimsuy").find(s[++i]) == View::npos) return View::npos;
+                return i;
+            }
+        }
+        return View::npos;
+    }
+
+    // Only transparent conditional blocks may inherit a simple declaration
+    // or parameter. Never cross a function, for binding or catch parameter.
+    static bool conditional(View head) {
+        head = trim(head);
+        if (!head.ends_with(')')) return pop_word(head) == "else";
+        const auto open = head.rfind('(');
+        if (open == View::npos) return false;
+        auto test = trim(slice(head, open + 1, head.size() - open - 2));
+        if (test.starts_with('!')) test = trim(slice(test, 1));
+        if (!identifier(test) && test != "0" && test != "1") return false;
+        head = slice(head, 0, open);
+        return pop_word(head) == "if" && !trim(head).ends_with('.');
+    }
+
+    static size_t lexical_end(View s, size_t i) {
+        const auto c = s[i];
+        if (c == '/') return slash_end(s, i);
+        if (c == '`') {
+            while (++i < s.size()) {
+                if (s[i] == '\\') ++i;
+                else if (s[i] == '`') return i;
+                else if (s[i] == '$' && slice(s, i, 2) == "${") return View::npos;
+            }
+            return View::npos;
+        }
         if (c == '\'' || c == '"') {
             while (++i < s.size()) {
                 if (s[i] == '\\') ++i;
@@ -436,6 +496,8 @@ private:
                     }
                 }
             }
+            while (depth && scopes[depth].found == View::npos &&
+                   conditional(slice(before, 0, scopes[depth].open))) --depth;
             const auto [open, found, group] = scopes[depth];
             if (found == before.size()) return {};
             if (found == View::npos) {
