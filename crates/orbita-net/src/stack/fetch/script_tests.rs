@@ -96,6 +96,7 @@ fn classic_script_uncompressed_size_seen_on_watch_page() {
 
 #[test]
 fn idle_reuse_preserves_the_new_script_budget_through_brotli() {
+    let _budget = encoding::tests::large_brotli_case();
     let mut net = NetworkStack::new();
     let listener = net.tcp_listen(8080);
     let first = net

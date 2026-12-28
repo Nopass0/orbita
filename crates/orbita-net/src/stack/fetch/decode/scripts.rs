@@ -1,5 +1,5 @@
 //! A typed request is necessary but insufficient for a larger script.
-use super::super::encoding::{Inflating, tests::packed};
+use super::super::encoding::{Inflating, tests::{large_brotli_case, packed}};
 use super::*;
 use alloc::{format, vec};
 use miniz_oxide::deflate::compress_to_vec_zlib;
@@ -134,10 +134,13 @@ fn decode(wire: Vec<u8>, coding: Coding, limit: usize) -> Result<usize, &'static
 fn non_power_of_two_budget_applies_to_encoded_and_decoded_bytes() {
     // This Brotli stream expands to one byte over the baseline VM limit.
     let over = vec![155, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
-    assert_eq!(
-        decode(over, Coding::Brotli, CLASSIC_SCRIPT_BYTES),
-        Err(SCRIPT_LARGE)
-    );
+    {
+        let _budget = large_brotli_case();
+        assert_eq!(
+            decode(over, Coding::Brotli, CLASSIC_SCRIPT_BYTES),
+            Err(SCRIPT_LARGE)
+        );
+    }
     let plain = vec![b' '; ROOM];
     let wire = compress_to_vec_zlib(&plain, 0);
     assert!(wire.len() > BODY);
@@ -203,6 +206,7 @@ fn expanded_output_is_per_response_for_brotli_gzip_and_deflate() {
         (Coding::Deflate, compress_to_vec_zlib(&plain, 6)),
         (Coding::Gzip, packed(&plain)),
     ] {
+        let _budget = (coding == Coding::Brotli).then(large_brotli_case);
         assert_eq!(decode(wire.clone(), coding, cap), Ok(cap));
         assert_eq!(decode(wire.clone(), coding, cap - 1), Err(SCRIPT_LARGE));
         let ordinary = Inflating::new(wire, coding, None).and_then(|mut stream| {
@@ -214,5 +218,6 @@ fn expanded_output_is_per_response_for_brotli_gzip_and_deflate() {
         });
         assert_eq!(ordinary, Err("После распаковки ответ превышает 4 МиБ"));
     }
+    let _budget = large_brotli_case();
     assert_eq!(decode(over, Coding::Brotli, usize::MAX), Err(SCRIPT_LARGE));
 }

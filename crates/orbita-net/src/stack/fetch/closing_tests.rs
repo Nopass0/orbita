@@ -92,3 +92,34 @@ fn late_peer_fin_does_not_drop_the_next_scripts_or_raise_the_live_limit() {
     assert!(net.fetch.closing.is_empty());
     assert!(peers[1..].iter().all(|&(slot, _)| net.tcp_state(slot) == TcpState::Closed));
 }
+
+#[test]
+fn closed_slot_reuse_waits_for_its_owner_and_drops_the_retired_fin_deadline() {
+    let mut net = NetworkStack::new();
+    let listener = net.tcp_listen(8080);
+    let (first, _) = short_request(&mut net, listener, 0);
+    for i in 1..32 {
+        short_request(&mut net, listener, i);
+    }
+    // A reset arrives between timer passes. The old close record still
+    // exists when the next request is admitted under slot pressure.
+    assert!(net.tcp_abort(first));
+    assert_eq!(net.tcp_state(first), TcpState::Closed);
+    assert!(net.fetch.closing.iter().any(|&(id, _)| id == first));
+    let ticket = net.fetch_start(URL, None).unwrap();
+    let Endpoint::Tcp(reused) = net.fetch.jobs[0].endpoint else { panic!() };
+    assert_eq!(reused, first);
+    assert!(!net.fetch.closing.iter().any(|&(id, _)| id == first));
+    tests::request(&mut net, listener, ticket, "/asset.js");
+    net.tcp_tick(net.tcp_now + IDLE_MS);
+    assert_eq!(net.tcp_state(reused), TcpState::Established);
+
+    // Even a closed endpoint still belongs to the pending ticket. Its
+    // cleanup must never cancel a different request using the same slot.
+    assert!(net.tcp_abort(reused));
+    let address = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    assert_ne!(net.fetch_socket(address, 8080).unwrap(), reused);
+    net.fetch_cancel(ticket);
+    assert!(net.fetch_poll(ticket).is_err());
+    assert_eq!(net.fetch_socket(address, 8080).unwrap(), reused);
+}

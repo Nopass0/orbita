@@ -254,6 +254,16 @@ pub(super) mod tests {
     use alloc::vec;
     use miniz_oxide::deflate::{compress_to_vec, compress_to_vec_zlib};
 
+    // Multi-MiB cases intentionally use the real, process-wide 16 MiB
+    // history budget. Running unrelated fixtures concurrently can exhaust
+    // it before a case reaches the decoded-size boundary it is testing.
+    extern crate std;
+
+    pub(in crate::stack::fetch) fn large_brotli_case() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub(in crate::stack::fetch) fn packed(plain: &[u8]) -> Vec<u8> {
         let mut v = vec![31, 139, 8, 30, 0, 0, 0, 0, 0, 255, 3, 0, 4, 5, 6];
         v.extend_from_slice(b"title.html\0test\0");
@@ -331,7 +341,28 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn standard_wide_brotli_regrowth_keeps_nonfinal_blocks_under_budget() {
+        let _budget = large_brotli_case();
+        // libbrotli quality 4. Flush 1 MiB of 'a', flush 1.25 MiB of 'b',
+        // then finish with 'x'. No individual block reaches 2 MiB, but
+        // their history needs a 4 MiB ring before the final block arrives.
+        for head in [0xad, 0xaf] {
+            let input = vec![
+                head, 255, 255, 7, 64, 34, 44, 30, 11, 36, 247, 254, 193, 0, 252, 255, 159,
+                0, 64, 66, 44, 30, 11, 32, 247, 126, 194, 0, 0, 0, 8, 120, 3,
+            ];
+            let clear = unpack(input, Coding::Brotli).unwrap();
+            let (first, rest) = clear.split_at(1 << 20);
+            assert!(first.iter().all(|&b| b == b'a'));
+            let (second, last) = rest.split_at(5 << 18);
+            assert!(second.iter().all(|&b| b == b'b'));
+            assert_eq!(last, b"x");
+        }
+    }
+
+    #[test]
     fn brotli_exactly_four_mib_and_one_byte_over() {
+        let _budget = large_brotli_case();
         // RFC 7932 streams for repeated ASCII 'a' at quality 4 with LGWIN 22.
         let exact = vec![
             155, 255, 255, 63, 0, 36, 194, 226, 177, 64, 114, 239, 127, 0,
