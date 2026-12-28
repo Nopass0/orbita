@@ -1,0 +1,60 @@
+"""Synthetic clock and output checks for an explicit-file command."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+import source_measure as m
+
+
+def boot(source=True):
+    result = dict(kind="source" if source else "ORBIMG", exit_code=23, stdout_bytes=23,
+                  entering_us=90, command_prepare_us=10)
+    log = "Orbita OS: UEFI entry reached\nshell-clock: direct begin_us=1 returned_us=3\n"
+    if source:
+        log += "native: console entry pid=4 reader=true prepare_us=5 entering_us=50\n"
+        result.update(source_to_enter_us=56, reader_prepare_us=5)
+    log += ("native: console entry pid=5 reader=false prepare_us=10 entering_us=90\n"
+            "shell-clock: direct begin_us=30 returned_us=110\n")
+    return log, result
+
+
+class Measure(unittest.TestCase):
+    def test_same_scope_before_reading_a_version(self):
+        for source in (False, True):
+            record = m.measure(*boot(source))
+            self.assertEqual((record["dispatch_to_entry_us"], record["dispatch_to_return_us"]), (60, 80))
+
+    def test_wrong_trial_or_bounds_rejected(self):
+        log, data = boot()
+        for key, value in (("reader_prepare_us", 99), ("source_to_enter_us", 10), ("source_to_enter_us", 61),
+                           ("command_prepare_us", 11), ("entering_us", 50), ("stdout_bytes", 0),
+                           ("exit_code", 0), ("kind", "ORBIMG"), ("kind", "other")):
+            with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                m.measure(log, {**data, key: value})
+        for old, new in (("pid=4", "pid=5"), ("reader=true", "reader=false"),
+                         ("begin_us=30", "begin_us=50"), ("returned_us=110", "returned_us=89"),
+                         ("returned_us=3", "returned_us=35"), ("UEFI entry reached", "PANIC:"),
+                         ("shell-clock:", "other:"), ("entering_us=50", "entering_us=36"),
+                         ("returned_us=110", "returned_us=110 extra")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                m.measure(log.replace(old, new), data)
+        with self.assertRaises(ValueError):
+            m.measure(log + log, data)
+        with self.assertRaises(ValueError):
+            m.measure(log + "native: console entry pid=6 reader=false prepare_us=10 entering_us=201\n", data)
+
+    def test_independent_boot_order(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for i, source in enumerate((False, True, True, False)):
+                log, result = boot(source)
+                path = Path(tmp) / str(i)
+                path.mkdir()
+                (path / "serial.log").write_text(log)
+                (path / "results.json").write_text(json.dumps(result))
+                paths.append(path)
+            self.assertEqual(m.compare(paths)["median_dispatch_to_entry_us"], {"source": 60, "ORBIMG": 60})
+            for bad in (paths[:3], paths[:3]+[paths[0]], paths[1:]+paths[:1]):
+                with self.assertRaises(ValueError):
+                    m.compare(bad)

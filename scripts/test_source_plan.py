@@ -37,6 +37,26 @@ class Counters(unittest.TestCase):
         with self.assertRaises(ValueError):
             CAPTURE(TRACE, source=False)
 
+    def test_compact_stack_and_copy_proof(self):
+        stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
+        result = CAPTURE(TRACE + stack, source=True, require_compact_stack=True)
+        self.assertEqual(result["reader_stack_bytes"], 8192)
+        self.assertEqual(result["reader_free_bytes"], 8000)
+        for marker in ("", stack + stack, stack.replace("pid=2", "pid=3"),
+                       stack.replace("8192", "2097152"), stack.replace("192 free", "208 free"),
+                       stack.replace("192 free_bytes=8000", "193 free_bytes=7999"),
+                       stack.replace("192 free_bytes=8000", "3088 free_bytes=5104")):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                CAPTURE(TRACE + marker, source=True, require_compact_stack=True)
+        copy = (TRACE.replace("9040", "8664").replace("calls=4 exit=23", "calls=11 exit=0")
+                .replace("stdout=23", "stdout=7")) + stack
+        refused = copy.replace("calls=11 exit=0", "calls=4 exit=4").replace("stdout=7", "stdout=0")
+        self.assertEqual(CAPTURE(copy, source=True, copy_bytes=8664)["exit_code"], 0)
+        self.assertEqual(CAPTURE(refused, source=True, copy_bytes=8664, collision=True)["exit_code"], 4)
+        for log in (refused, copy.replace("calls=11", "calls=9"), copy.replace("8664", "9040")):
+            with self.assertRaises(ValueError):
+                CAPTURE(log, source=True, copy_bytes=8664)
+
     def test_bad_identity_geometry_timings_and_exit_never_count_as_success(self):
         for a, b in (("reader=true", "reader=false"), ("reader_pid=2", "reader_pid=3"),
                      ("calls=4", "calls=5"), ("header_bytes=288", "header_bytes=9040"),
@@ -93,6 +113,44 @@ class Reader(unittest.TestCase):
         self.assertEqual(self.consume(sample, 0), (288, expected))
         # Changing byte 288 and all later bytes cannot affect header parsing.
         self.assertEqual(self.consume(sample[:288] + bytes(len(sample) - 288), 0), (288, expected))
+
+    def test_private_copy_has_shifted_code_and_data_and_runs_on_linux(self):
+        with tempfile.TemporaryDirectory() as root:
+            program, data = TOOLS["copy_fixture"](root)
+            used, reply = self.consume(program, 0)
+            self.assertEqual(used, 288)
+            self.assertEqual(len(reply), 84)
+            self.assertEqual(struct.unpack_from("<8s4I", reply), (b"ORBRNG\x01\x01", 0x401025, 4, 3, 0))
+            code, rw = struct.unpack_from("<5I", reply, 44), struct.unpack_from("<5I", reply, 64)
+            self.assertEqual(code[:2], (0x401025, 0x1025))
+            self.assertTrue(0 < code[2] == code[3] < 4096)
+            self.assertEqual(code[4], 5)
+            self.assertEqual(rw, (0x40302b, 0x202b, 4, 4100, 6))
+
+            # Only execute the locally assembled fixed fixture in this private directory.
+            def run(status, *args):
+                proc = subprocess.run(["./old", *args], cwd=root, capture_output=True, timeout=5)
+                self.assertEqual((proc.returncode, proc.stdout, proc.stderr),
+                                 (status, b"Copied\n" if status == 0 else b"", b""))
+
+            run(2)
+            run(3, "missing", "clone")
+            run(0, "sample", "clone")
+            clone = Path(root, "clone")
+            self.assertEqual(clone.read_bytes(), data)
+            self.assertEqual(clone.stat().st_mode & 0o077, 0)
+            run(4, "old", "clone")
+            run(4, "sample", "sample")
+            self.assertEqual(clone.read_bytes(), data)
+            self.assertEqual(Path(root, "sample").read_bytes(), data)
+            self.assertEqual(Path(root, "old").read_bytes(), program)
+            Path(root, "empty").touch()
+            run(0, "empty", "blank")
+            self.assertEqual(Path(root, "blank").read_bytes(), b"")
+            Path(root, "alias").symlink_to("sample")
+            run(3, "alias", "aliascopy")
+            run(4, "sample", "alias")
+            self.assertEqual(Path(root, "sample").read_bytes(), data)
 
     def test_dynamic_real_system_file_is_not_a_standalone_program(self):
         path = Path("/usr/bin/env")

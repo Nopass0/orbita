@@ -131,6 +131,76 @@ impl Program<'_> {
     }
 }
 
+#[cfg(feature = "source-plan")]
+impl Program<'_> {
+    /// Restrict both the hardware stack and the checked syscall ranges for
+    /// the one-shot reader. The kernel first pins the entire reader by hash.
+    /// No file-selected client or ordinary v2 command requests this profile.
+    pub fn reader_address_space(&self, initial: &super::Stack) -> crate::Result<(AddressSpace, u64)> {
+        const TOP: u64 = super::STACK_BASE + STACK_SIZE;
+        const BYTES: u64 = 2 * super::PAGE;
+        // reader.S reserves 5120 bytes and makes no calls or pushes.
+        const SCRATCH: u64 = 5120;
+        let [text] = self.regions.as_slice() else {
+            return Err(crate::Error::Layout);
+        };
+        if self.platform != Platform::Linux
+            || self.stack_base() != super::STACK_BASE
+            || !self.imports.is_empty()
+            || self.entry != 0x400000
+            || (text.address, text.length, text.rights) != (self.entry, super::PAGE, 5)
+            || initial.pointer().checked_add(initial.data().len() as u64) != Some(TOP)
+            || initial.pointer() < TOP - BYTES + SCRATCH
+        {
+            return Err(crate::Error::Layout);
+        }
+        let mut space = self.address_space();
+        let stack = space.areas.last_mut().ok_or(crate::Error::Layout)?;
+        if *stack != (super::STACK_BASE, TOP, true) {
+            return Err(crate::Error::Layout);
+        }
+        stack.0 = TOP - BYTES;
+        space.stack = stack.0;
+        Ok((space, BYTES))
+    }
+}
+
+#[cfg(all(test, feature = "source-plan"))]
+#[test]
+fn reader_stack_is_a_fixed_guarded_suffix_in_both_access_maps() {
+    use super::{PAGE, image};
+    let mut tiny = Vec::from(image::MAGIC);
+    for word in [1u32, 0x400000, 1, 0, 0, 0, 0x400000, 1, PAGE as u32, 5] {
+        tiny.extend_from_slice(&word.to_le_bytes());
+    }
+    tiny.push(0xcc);
+    let program = image::read(&tiny).unwrap();
+    let stack = program.stack(b"/pkg/source-reader.orbimg\0", b"", 1000, 1000, Some([7; 16])).unwrap();
+    let (mut fixed, bytes) = program.reader_address_space(&stack).unwrap();
+    let top = STACK_BASE + STACK_SIZE;
+    let base = top - bytes;
+    assert_eq!(bytes, 8192);
+    assert!(fixed.allows(base, bytes as usize, true));
+    assert!(fixed.allows(stack.pointer() - 5120, 5120, true));
+    assert!(fixed.allows(stack.pointer(), stack.data().len(), true));
+    assert!(!fixed.allows(base - 1, 1, false));
+    assert!(!fixed.allows(base - 1, 2, true));
+    assert!(!fixed.allows(top - 1, 2, false));
+    assert!(!fixed.allows(top, 1, true));
+    assert!(!fixed.allows(STACK_BASE, 1, false));
+    assert!(!fixed.seal(base, PAGE));
+    assert!(!fixed.seal(base + PAGE, PAGE));
+    assert!(fixed.allows(program.entry(), 1, false));
+    assert!(!fixed.allows(program.entry(), 1, true));
+    assert!(program.address_space().allows(STACK_BASE, STACK_SIZE as usize, true));
+    let mut args = alloc::vec![b'a'; 3072];
+    args.push(0);
+    let large = program.stack(&args, b"", 1000, 1000, None).unwrap();
+    assert!(program.reader_address_space(&large).is_err());
+    let command = Program::parse(include_bytes!("../../tests/examples/hello.elf")).unwrap();
+    assert!(command.reader_address_space(&stack).is_err());
+}
+
 /// Captured standard streams and OS-visible identity for exactly one launch.
 pub struct Console {
     platform: Platform,

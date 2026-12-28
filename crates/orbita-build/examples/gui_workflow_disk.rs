@@ -145,6 +145,27 @@ fn main() {
             assert!(fs.write_file(&mut image, "/.orbita-accounts.dat", b"truncated fixture"));
             image.0.sync_all().unwrap();
         }
+        _ if action.starts_with("seed-source-copy=") => {
+            // A disposable home disk, with NO import step or execute bit.
+            // The guest must refuse 'old' before the explicit permission grant.
+            let dir = std::path::Path::new(action.split_once('=').unwrap().1);
+            assert!(dir.is_absolute() && dir.is_dir(), "expected the test directory");
+            let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
+            image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
+            OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
+            let mut fs = OrbitaDiskFs::mount(&mut image).unwrap();
+            for (name, prefix) in [("old", &b"\x7fELF\x02\x01\x01"[..]), ("sample", b"Orbita copy\n")] {
+                let input = dir.join(name);
+                assert!(input.symlink_metadata().unwrap().is_file());
+                let mut bytes = Vec::new();
+                File::open(input).unwrap().take(1_048_577).read_to_end(&mut bytes).unwrap();
+                assert!(bytes.len() <= 1_048_576 && bytes.starts_with(prefix));
+                let target = format!("/home/user/{name}");
+                assert!(fs.write_file(&mut image, &target, &bytes));
+                assert_eq!(fs.read_file(&mut image, &target).as_deref(), Some(bytes.as_slice()));
+            }
+            image.0.sync_all().unwrap();
+        }
         _ if action.starts_with("seed-sbase=")
             || action.starts_with("seed-gunzip=")
             || action.starts_with("import-gunzip=")

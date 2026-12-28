@@ -265,6 +265,16 @@ pub trait ShellHost {
         None
     }
 
+    /// Sample the optional test clock before acquiring the selected file
+    /// version. Never include paths or arguments in a timing record.
+    #[cfg(feature = "source-plan")]
+    fn direct_start_us(&self) -> Option<u64> { None }
+
+    /// End the sample when direct dispatch has returned to the shell,
+    /// before redirecting command output or formatting the prompt.
+    #[cfg(feature = "source-plan")]
+    fn direct_finished(&mut self, _begin_us: u64) {}
+
     /// Only an explicit foreground path can request a source reader.
     /// The host independently checks file authority and reader provenance.
     #[cfg(feature = "source-plan")]
@@ -708,9 +718,15 @@ impl ShellRuntime {
             "source" | "." | "sh" | "bash" => command_source(self, env, fs, host, &args),
             other => {
                 if let Some(path) = script_by_path(env, fs, other) {
+                    #[cfg(feature = "source-plan")]
+                    let begin = host.direct_start_us();
                     if let Ok(data) = fs.file_version(&path)
                         && let Some(result) = transport::path(env, fs, host, &path, data, &args, false, stdin)
                     {
+                        #[cfg(feature = "source-plan")]
+                        if let Some(begin) = begin {
+                            host.direct_finished(begin);
+                        }
                         result
                     } else {
                         command_source(self, env, fs, host, &[path])
@@ -2396,9 +2412,23 @@ mod file_command_tests {
         assert_eq!(status, 23);
         assert!(Arc::ptr_eq(host.launched.as_ref().unwrap(), &source));
         assert_eq!(fs.read_file_path("/work/out").unwrap(), b"two words");
+        assert_eq!(host.images.get("measured").unwrap(), &1234u64.to_le_bytes());
+        host.images.remove("measured");
+        assert_eq!(run_with_host(&mut fs, &mut host, "echo done").0, 0);
+        assert!(!host.images.contains_key("measured"));
     }
 
     impl ShellHost for ManualTestHost {
+        #[cfg(feature = "source-plan")]
+        fn direct_start_us(&self) -> Option<u64> { Some(1234) }
+
+        #[cfg(feature = "source-plan")]
+        fn direct_finished(&mut self, begin: u64) {
+            if self.launched.is_some() {
+                self.images.insert("measured".into(), begin.to_le_bytes().to_vec());
+            }
+        }
+
         #[cfg(feature = "source-plan")]
         fn exec_source(
             &mut self, _: &ShellEnvironment, _: &mut MemoryVolume, path: &str,

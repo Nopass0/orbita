@@ -603,6 +603,7 @@ fn install(
     root: u64,
     program: &Program<'_>,
     stack: &native::Stack,
+    stack_bytes: u64,
 ) -> Result<ResumeFrame, &'static str> {
     // Only the typed direct root has a verified supervisor-only APP
     // mapping from creation. Commands in an SDK root still seal all PTEs.
@@ -638,13 +639,20 @@ fn install(
                 && native::STACK_BASE.is_multiple_of(STACK_SIZE)
         );
         if cpu::read_cr3() != root
+            || stack_bytes == 0
+            || stack_bytes > STACK_SIZE
+            || !stack_bytes.is_multiple_of(native::PAGE)
+            || stack.data().len() as u64 > stack_bytes
             || stack.pointer().checked_add(stack.data().len() as u64) != Some(base + STACK_SIZE)
         {
             return Err("run: invalid initial stack");
         }
-        scheduler::commit_stack(base, STACK_SIZE, stack.data())
+        scheduler::commit_stack(base + STACK_SIZE - stack_bytes, stack_bytes, stack.data())
             .ok_or("run: private memory unavailable")?;
     } else {
+        if stack_bytes != STACK_SIZE {
+            return Err("run: invalid initial stack");
+        }
         map(root, base, STACK_SIZE, stack.pointer() - base, stack.data(), 3)?;
     }
     let mut frame = ResumeFrame::zeroed();
@@ -667,7 +675,7 @@ enum Origin<'a> {
     },
     Reviewed(&'a orbita_compat::Task),
     #[cfg(feature = "test-source-plan")]
-    Reader(Arc<Vec<u8>>),
+    Reader(Arc<Vec<u8>>, &'a mut [u64; 2]),
     #[cfg(feature = "v8-runtime")]
     Script,
 }
@@ -960,19 +968,23 @@ fn execute(
     let role = match origin {
         Origin::Script => Role::Script,
         #[cfg(feature = "test-source-plan")]
-        Origin::Reader(_) => Role::Program,
+        Origin::Reader(..) => Role::Program,
         Origin::Command { .. } | Origin::Reviewed(_) => Role::Program,
     };
     let mut console = Console::new(program, pid, startup.uid, startup.gid);
     #[cfg(feature = "test-source-plan")]
-    let reader = if let Origin::Reader(input) = &origin {
+    let compact = if let Origin::Reader(input, sizes) = &mut origin {
         console.bind_source(input.clone()).map_err(|_| "run: invalid reader input")?;
-        true
+        let (space, bytes) = program.reader_address_space(&stack)
+            .map_err(|_| "run: invalid reader stack")?;
+        **sizes = [bytes, stack.data().len() as u64];
+        Some((space, bytes))
     } else {
-        false
+        None
     };
     #[cfg(not(feature = "test-source-plan"))]
-    let reader = false;
+    let compact: Option<(AddressSpace, u64)> = None;
+    let reader = compact.is_some();
     if let Some(input) = stdin {
         console.bind_stdin(input).map_err(|_| "run: invalid standard input")?;
     }
@@ -1008,7 +1020,8 @@ fn execute(
     };
     let _startup = StartupGuard;
     let guard = Root::open(root, program.entry(), stack.pointer(), startup)?;
-    let initial = install(root, program, &stack)?;
+    let stack_bytes = compact.as_ref().map_or(STACK_SIZE, |(_, bytes)| *bytes);
+    let initial = install(root, program, &stack, stack_bytes)?;
     let start = super::monotonic_ms();
     let (state, frame) = if let Some(answer) = answer {
         dialog::restore(root, answer)?
@@ -1022,7 +1035,7 @@ fn execute(
                 peak_threads: 1,
                 unknown: 0,
                 memory: Memory {
-                    fixed: program.address_space(),
+                    fixed: compact.map_or_else(|| program.address_space(), |(space, _)| space),
                     heap: Heap::default(),
                     windows: native::WinHeap::for_program(program),
                     root,

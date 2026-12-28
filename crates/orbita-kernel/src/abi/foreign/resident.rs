@@ -157,7 +157,7 @@ impl Resident {
         } else {
             scheduler::start_script_image(root, &self.source, self.quota)?;
             let program = native::image::read(self.source.bytes()).ok()?;
-            let frame = install(root, &program, &self.stack)
+            let frame = install(root, &program, &self.stack, STACK_SIZE)
                 .map_err(|why| {
                     orbita_platform::log_line(why);
                 })

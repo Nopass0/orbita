@@ -9,7 +9,8 @@ use sha2::{Digest, Sha256};
 const READER: &str = "/pkg/source-reader.orbimg";
 const DENIED: &str = "run: executable or user-mode reader unavailable";
 
-pub(super) fn micros() -> u64 {
+/// Sample the same guest clock at shell dispatch and at user entry.
+pub(crate) fn micros() -> u64 {
     (crate::gui::now_s() * 1_000_000.) as u64
 }
 
@@ -36,7 +37,8 @@ pub(crate) fn launch(
     startup.bounding_capabilities = 0;
     let pid = startup.pid;
     let opened = micros();
-    let (status, console) = execute(&reader, startup, Origin::Reader(version.clone()), None, None)?
+    let mut stack = [0; 2];
+    let (status, console) = execute(&reader, startup, Origin::Reader(version.clone(), &mut stack), None, None)?
         .ok_or(DENIED)?;
     let finished = micros();
     console.source_image(status, |image, used| {
@@ -56,6 +58,11 @@ pub(crate) fn launch(
             opened.saturating_sub(checked),
             finished.saturating_sub(opened),
             ready.saturating_sub(finished),
+        ));
+        let [committed, initial] = stack;
+        orbita_platform::log_line_fmt(format_args!(
+            "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",
+            committed - initial,
         ));
         result
     }).map_err(|_| "run: unsupported static x64 source or invalid mapping")?

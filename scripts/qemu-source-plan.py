@@ -13,11 +13,15 @@ REFERENCE = HERE.parent / "assets/test-kit/hello.orbimg"
 OUTPUT = b"Hello from Linuxorbita\n"
 
 
-def metrics(serial, *, source):
+def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact_stack=False):
     """Check the entire selected launch, without printing paths or log contents."""
     if any(tag in serial for tag in ("PANIC:", "Exception Type", "compat offloaded", "desktop: load elf")):
         raise ValueError("unexpected launch or failure")
     lines = [line for line in serial.splitlines() if line.startswith("native: ")]
+    stacks = [line for line in serial.splitlines() if line.startswith("source-stack:")]
+    if (not source and (stacks or copy_bytes or require_compact_stack)
+            or collision and not copy_bytes or len(stacks) > 1 or require_compact_stack and not stacks):
+        raise ValueError("unexpected reader stack markers or launch mode")
     expected = 7 if source else 4
     if len(lines) != expected:
         raise ValueError("unexpected number of launch markers")
@@ -28,8 +32,8 @@ def metrics(serial, *, source):
             raise ValueError("invalid or reordered source execution marker")
         return tuple(map(int, found.groups()))
 
-    def process(reader, status):
-        pid, = take(r"Linux ring3 pid=([1-9]\d*) calls=4 exit=" + str(status)
+    def process(reader, status, calls=4):
+        pid, = take(r"Linux ring3 pid=([1-9]\d*) " + f"calls={calls} exit={status}"
                     + r" load_ms=\d+ run_ms=\d+ peak_threads=1 unknown=0")
         elapsed, entered = take(f"console entry pid={pid} reader={str(reader).lower()}"
                                 + r" prepare_us=(\d+) entering_us=([1-9]\d*)")
@@ -38,12 +42,19 @@ def metrics(serial, *, source):
     if source:
         reader_pid, reader_prepare, reader_enter = process(True, 0)
     kind = "source" if source else "ORBIMG"
-    size = (FIXTURE if source else REFERENCE).stat().st_size
+    if copy_bytes is None:
+        size = (FIXTURE if source else REFERENCE).stat().st_size
+        status, output, calls = 23, OUTPUT, 4
+    else:
+        # Two opens, two reads with data, EOF, two file writes, two closes,
+        # a short stdout confirmation and exit. EEXIST closes its input.
+        size = copy_bytes
+        status, output, calls = (4, b"", 4) if collision else (0, b"Copied\n", 11)
     take(f"{kind} console bytes={size} regions=3")
-    pid, prepare, enter = process(False, 23)
-    take(f"{kind} streams stdout={len(OUTPUT)} stderr=0")
-    result = dict(kind=kind, bytes=size, command_prepare_us=prepare, stdout_bytes=len(OUTPUT),
-                  exit_code=23, entering_us=enter)
+    pid, prepare, enter = process(False, status, calls)
+    take(f"{kind} streams stdout={len(output)} stderr=0")
+    result = dict(kind=kind, bytes=size, command_prepare_us=prepare, stdout_bytes=len(output),
+                  exit_code=status, entering_us=enter)
     if source:
         begin, access, opening, reading, checking, ready = take(
             f"source reader_pid={reader_pid} bytes={size} header_bytes=288 regions=3 "
@@ -56,6 +67,15 @@ def metrics(serial, *, source):
             raise ValueError("inconsistent reader identity or timing")
         result.update(header_bytes=288, access_us=access, reader_open_us=opening, reader_run_us=reading,
                       reader_prepare_us=reader_prepare, check_us=checking, source_to_enter_us=enter - begin)
+        if stacks:
+            match = re.fullmatch(f"source-stack: pid={reader_pid} committed_bytes=8192 "
+                                 r"initial_bytes=([1-9]\d*) free_bytes=([1-9]\d*)", stacks[0])
+            if not match:
+                raise ValueError("invalid compact reader stack")
+            initial, free = map(int, match.groups())
+            if initial % 16 or initial + free != 8192 or free < 5120:
+                raise ValueError("inconsistent reader stack bounds")
+            result.update(reader_stack_bytes=8192, reader_initial_bytes=initial, reader_free_bytes=free)
     return result
 
 
@@ -69,7 +89,7 @@ def inspect(pkg):
                 raise ValueError("wrong test package")
 
 
-def exercise(qmp, out, root, verifier, *, control):
+def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False):
     from gui_fixture import actions, gui
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "source")
@@ -88,9 +108,11 @@ def exercise(qmp, out, root, verifier, *, control):
     gui["wait_ready"](serial, "software", 180)
     key("ctrl", "alt", "t")
     capture("terminal")
-    # The existing negative fixture restores ordinary files without +x.
-    # These two rejections must not start a reader or a client.
-    for label, path in (("noexec", "old"), ("renamed", "renamed.orbimg")):
+    # Neither fixture supplies execute permission. No denial starts a reader.
+    checks = [("noexec", "old")]
+    if not copy:
+        checks.append(("renamed", "renamed.orbimg"))
+    for label, path in checks:
         command("./" + path)
         command("echo $? > " + label)
         if persisted(label).strip() != b"1":
@@ -107,18 +129,48 @@ def exercise(qmp, out, root, verifier, *, control):
     before = serial.read_text(errors="replace")
     if not re.search(r"^native: Linux ring3 pid=\d+ calls=2 exit=0 ", before, re.M):
         raise ValueError("missing mode-setting command")
-    command(("./hello.orbimg" if control else "./old") + " orbita > answer")
-    command("echo $? > status")
-    if persisted("status").strip() != b"23" or persisted("answer") != OUTPUT:
-        raise ValueError("wrong command output or return code")
-    command("cat answer")
-    capture("control" if control else "executed")
-    persisted("old", FIXTURE.read_bytes())
-    persisted("renamed.orbimg", FIXTURE.read_bytes())
-    log = serial.read_text(errors="replace")
-    if not log.startswith(before) or log.count("UEFI entry reached") != 1:
-        raise ValueError("source launch spans two boots")
-    result = metrics(log[len(before):], source=not control)
+    def measured(before, **extra):
+        log = serial.read_text(errors="replace")
+        if not log.startswith(before) or log.count("UEFI entry reached") != 1:
+            raise ValueError("source launch spans two boots")
+        return metrics(log[len(before):], source=not control,
+                       require_compact_stack=require_compact_stack, **extra), log
+
+    if copy:
+        program, data = copy
+        command("./old sample clone > answer")
+        command("echo $? > status")
+        if persisted("status").strip() != b"0" or persisted("answer") != b"Copied\n":
+            raise ValueError("unexpected copy output")
+        persisted("clone", data)
+        persisted("sample", data)
+        persisted("old", program)
+        command("cat answer")
+        capture("copied")
+        result, previous = measured(before, copy_bytes=len(program))
+        command("./old answer clone")
+        command("echo $? > collision")
+        if persisted("collision").strip() != b"4":
+            raise ValueError("copy overwrote a file or failed for the wrong reason")
+        persisted("clone", data)
+        persisted("sample", data)
+        persisted("old", program)
+        command("cat collision")
+        capture("exclusive")
+        refused, _ = measured(previous, copy_bytes=len(program), collision=True)
+        if refused["entering_us"] <= result["entering_us"]:
+            raise ValueError("collision launch precedes the tested copy")
+        result.update(copied_bytes=len(data), collision_exit_code=refused["exit_code"])
+    else:
+        command(("./hello.orbimg" if control else "./old") + " orbita > answer")
+        command("echo $? > status")
+        if persisted("status").strip() != b"23" or persisted("answer") != OUTPUT:
+            raise ValueError("wrong command output or return code")
+        command("cat answer")
+        capture("control" if control else "executed")
+        persisted("old", FIXTURE.read_bytes())
+        persisted("renamed.orbimg", FIXTURE.read_bytes())
+        result, _ = measured(before)
     (out / "results.json").write_text(json.dumps(result, indent=2) + "\n")
     print("ORBITA_SOURCE_PLAN_PASS", json.dumps(result), flush=True)
 
@@ -126,7 +178,19 @@ def exercise(qmp, out, root, verifier, *, control):
 if __name__ == "__main__":
     from gui_fixture import arguments, run
     parser = arguments(__doc__)
-    parser.add_argument("--control", action="store_true", help="execute the matching v2 control on a fresh boot")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--control", action="store_true", help="run the matching v2 control")
+    mode.add_argument("--copy", action="store_true", help="copy a binary home file using an unaligned static command")
+    parser.add_argument("--require-compact-stack", action="store_true", help="require the measured two-page reader")
     args = parser.parse_args()
+    if args.require_compact_stack and args.control:
+        parser.error("the v2 control has no reader stack")
     inspect(args.pkg)
-    run(args, lambda *a: exercise(*a, control=args.control), cpus=1, seed="seed-compat-reject")
+    with tempfile.TemporaryDirectory() as temp:
+        copy, seed = None, "seed-compat-reject"
+        if args.copy:
+            tools = runpy.run_path(str(HERE / "build-source-plan.py"))
+            copy = tools["copy_fixture"](temp)
+            seed = "seed-source-copy=" + str(Path(temp).resolve())
+        run(args, lambda *a: exercise(*a, control=args.control, copy=copy,
+                                      require_compact_stack=args.require_compact_stack), cpus=1, seed=seed)

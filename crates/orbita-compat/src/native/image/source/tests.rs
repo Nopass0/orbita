@@ -74,8 +74,12 @@ fn compare(version: Arc<Vec<u8>>, response: &[u8], used: usize) {
             let (leading, bytes) = a.initial();
             assert!(matches!(a.data, Cow::Borrowed(_)));
             assert!(bytes.is_empty() || version.as_ptr_range().contains(&bytes.as_ptr()));
-            assert!(b.data()[..leading as usize].iter().all(|&x| x == 0));
-            assert_eq!(bytes, &b.data()[leading as usize..]);
+            if b.data().is_empty() {
+                assert!(bytes.is_empty());
+            } else {
+                assert!(b.data()[..leading as usize].iter().all(|&x| x == 0));
+                assert_eq!(bytes, &b.data()[leading as usize..]);
+            }
         }
         let stack = |p: &Program<'_>| p.stack(b"cmd\0arg\0", b"LANG=C\0", 1000, 1000, Some([7; 16])).unwrap();
         assert_eq!(stack(actual).data(), stack(&reference).data());
@@ -111,6 +115,65 @@ fn malformed_or_oversized_reply_cannot_publish_a_single_mapping() {
     let mut nested = HELLO.to_vec();
     nested[4096..4100].copy_from_slice(&HELLO[..4]);
     assert!(validate(&nested, USED, &response).is_err());
+}
+
+// Shift both executable and writable data inside their own pages. The
+// original payload stays identical, with nonzero file padding on either side.
+fn shifted() -> (Vec<u8>, Vec<u8>) {
+    let mut file = HELLO.to_vec();
+    let mut response = reply();
+    file.resize(0x2252, 0x7d);
+    file[0x1000..0x2000].fill(0x7d);
+    file[0x1025..0x107d].copy_from_slice(&HELLO[0x1000..0x1058]);
+    file[0x2240..0x2251].copy_from_slice(&HELLO[0x2000..0x2011]);
+    for (at, value) in [
+        (24, 0x401025u64), (120 + 8, 0x1025), (120 + 16, 0x401025),
+        (176 + 8, 0x2240), (176 + 16, 0x402240), (176 + 40, 0xe10),
+    ] {
+        file[at..at + 8].copy_from_slice(&value.to_le_bytes());
+    }
+    file[176 + 4] = 6;
+    for (at, value) in [
+        (8, 0x401025u32), (44, 0x401025), (48, 0x1025),
+        (64, 0x402240), (68, 0x2240), (76, 0xe10), (80, 6),
+    ] {
+        response[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    (file, response)
+}
+
+#[test]
+fn private_unaligned_pages_match_the_importer_without_padding_or_bss_copies() {
+    let (file, response) = shifted();
+    let program = validate(&file, USED, &response).unwrap();
+    let code = &program.regions()[1];
+    let data = &program.regions()[2];
+    assert_eq!((code.address(), code.length(), code.rights()), (0x401000, PAGE, 5));
+    assert_eq!(code.initial(), (0x25, &HELLO[0x1000..0x1058]));
+    assert_eq!((data.address(), data.length(), data.rights()), (0x402000, 2 * PAGE, 3));
+    assert_eq!(data.initial(), (0x240, &HELLO[0x2000..0x2011]));
+    assert!(!program.address_space().allows(0x401025, 1, true));
+    assert!(program.address_space().allows(0x402240, 0xe10, true));
+    compare(Arc::new(file), &response, USED);
+}
+
+#[test]
+fn reject_prefix_entry_overlaps_bad_page_offsets_and_shifted_image_overflows() {
+    let (file, response) = shifted();
+    for (at, value) in [
+        (8, 0x401000u32), (8, 0x401024), (8, 0x40107d), (8, 0x402240),
+        (44, 0x401026), (48, 0x1026), (64, 0x401240), (68, 0x2241),
+        (64, END as u32 - 4096 + 0x240), (76, crate::MAX_IMAGE as u32 - 8192),
+        (76, u32::MAX), (80, 7),
+    ] {
+        let mut bad = response.clone();
+        bad[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        assert!(validate(&file, USED, &bad).is_err(), "field {at} value {value}");
+    }
+    let mut bad = response;
+    bad[24..28].copy_from_slice(&0x400040u32.to_le_bytes());
+    bad[28..32].copy_from_slice(&64u32.to_le_bytes());
+    assert!(validate(&file, USED, &bad).is_err());
 }
 
 #[test]

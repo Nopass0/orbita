@@ -34,6 +34,19 @@ def reader(directory):
     return data
 
 
+def copy_fixture(directory):
+    """Build an independent raw command and a binary input in a new private directory."""
+    root = Path(directory)
+    old, obj = root / "old", root / "copy.o"
+    subprocess.run(["as", "--64", "-o", obj, SOURCE.with_name("copy.S")], check=True)
+    subprocess.run(["ld", "-m", "elf_x86_64", "-static", "-nostdlib", "-z", "max-page-size=4096",
+                    "--build-id=none", "-s", "-T", SOURCE.with_name("copy.ld"), "-o", old, obj], check=True)
+    data = b"Orbita copy\n" + bytes(range(256)) * 20
+    with (root / "sample").open("xb") as f:
+        f.write(data)
+    return old.read_bytes(), data
+
+
 def fixture(out):
     """Disposable package disk. The unmodified input lives on a separate home volume."""
     with tempfile.TemporaryDirectory() as temp:

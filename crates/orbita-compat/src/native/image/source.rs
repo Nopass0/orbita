@@ -113,13 +113,18 @@ fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'
             _ => return Err(Error::Layout),
         };
         // Input fields are u32. Page rounding and all sums fit in u64.
-        let length = memory.next_multiple_of(PAGE);
+        // An unaligned segment starts inside its own private zeroed page.
+        // No file byte before p_offset is part of the initialized span.
+        let padding = address % PAGE;
+        let page = address - padding;
+        let length = (padding + memory).next_multiple_of(PAGE);
         total += length;
         if memory == 0
             || data as u64 > memory
-            || address < lower
-            || address + length > END
-            || (address | offset as u64) % PAGE != 0
+            || page < lower
+            || page + length > END
+            || offset as u64 % PAGE != padding
+            || (data != 0 && offset != 0 && offset < used)
             || total > crate::MAX_IMAGE as u64
             || (data != 0 && offset < file_end)
         {
@@ -142,14 +147,14 @@ fn validate<'a>(source: &'a [u8], used: usize, reply: &[u8]) -> Result<Program<'
         let initialized = &bytes[prefix..];
         check_payload(initialized)?;
         has_entry |= rights == 5 && (address..address + data as u64).contains(&entry);
-        lower = address + length;
+        lower = page + length;
         if data != 0 {
             file_end = offset + data;
         }
         regions.push(Region {
-            address,
+            address: page,
             length,
-            prefix: prefix as u64,
+            prefix: padding + prefix as u64,
             rights,
             data: Cow::Borrowed(initialized),
         });

@@ -105,6 +105,19 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
     }
 
     #[cfg(feature = "test-source-plan")]
+    fn direct_start_us(&self) -> Option<u64> {
+        Some(crate::abi::foreign::source::micros())
+    }
+
+    #[cfg(feature = "test-source-plan")]
+    fn direct_finished(&mut self, begin: u64) {
+        let returned = crate::abi::foreign::source::micros();
+        orbita_platform::log_line_fmt(format_args!(
+            "shell-clock: direct begin_us={begin} returned_us={returned}",
+        ));
+    }
+
+    #[cfg(feature = "test-source-plan")]
     fn exec_source(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &mut orbita_fs::MemoryVolume, path: &str,
         source: Arc<Vec<u8>>, args: &[String], stdin: Option<Arc<Vec<u8>>>,
