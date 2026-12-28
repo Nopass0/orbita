@@ -83,7 +83,11 @@ pub(super) struct Local {
     // Both exec paths already keep the fixed unprivileged IDs and empty
     // capability sets for every image. Preserve the irrevocable promise
     // across exec and copy it by value on thread creation and fork.
-    no_new_privs: bool,
+    pub(super) no_new_privs: bool,
+    #[cfg(not(feature = "tools"))]
+    pub(super) filters: super::seccomp::Filters,
+    #[cfg(not(feature = "tools"))]
+    pub(super) seccomp_trap: Option<super::seccomp::Trap>,
     mask: u64,
     pending: u64,
     // At most one entry per pending standard signal. The first sender
@@ -104,7 +108,7 @@ impl Local {
 
     #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
     pub(super) fn pair_ready(&self) -> bool {
-        self.pending == 0 && self.frames.is_empty()
+        self.pending == 0 && self.frames.is_empty() && !self.filters.active()
     }
 
     // A signal sent by the other stopped thread may already be queued
@@ -130,6 +134,8 @@ impl Local {
         Self {
             name: self.name,
             no_new_privs: self.no_new_privs,
+            #[cfg(not(feature = "tools"))]
+            filters: self.filters.clone(),
             mask: self.mask,
             ..Default::default()
         }
@@ -159,6 +165,24 @@ impl Local {
             self.child_status = Some((pid, status));
             self.queue(1 << 16);
         }
+    }
+
+    // A synchronous syscall trap precedes queued signals. Keep an
+    // independently queued SIGSYS intact, including its sender.
+    fn next_delivery(&mut self, family: &Family) -> Option<(usize, [u8; 128], Option<u64>)> {
+        #[cfg(not(feature = "tools"))]
+        if let Some(trap) = self.seccomp_trap.take() {
+            return Some(trap.into_signal());
+        }
+        let ready = self.ready_signals();
+        if ready == 0 {
+            return None;
+        }
+        let i = ready.trailing_zeros() as usize;
+        let sig = i as u64 + 1;
+        let info = self.info(sig, family);
+        self.clear(sig);
+        Some((i, info, None))
     }
 
     fn info(&self, sig: u64, family: &Family) -> [u8; 128] {
@@ -418,6 +442,15 @@ impl Machine<'_> {
     /// Dispatch a queued user signal between stops. CPU faults stay under
     /// the kernel's process termination policy.
     pub(super) fn deliver(&mut self, r: &mut Registers) -> Result<()> {
+        // A failed frame write may not resume a denied syscall. Contain
+        // the fault in the offending process, including after a fork.
+        #[cfg(not(feature = "tools"))]
+        if self.local.seccomp_trap.is_some() {
+            if self.deliver_pending(r).is_err() {
+                self.terminate_signal(11);
+            }
+            return Ok(());
+        }
         // Keep the frame buffer off the normal syscall and timer paths.
         if self.local.ready_signals() == 0 {
             return Ok(());
@@ -428,15 +461,18 @@ impl Machine<'_> {
     #[cold]
     fn deliver_pending(&mut self, r: &mut Registers) -> Result<()> {
         loop {
-            let ready = self.local.ready_signals();
-            if ready == 0 {
+            let Some((i, info, trapped)) = self.local.next_delivery(&self.family) else {
                 return Ok(());
-            }
-            let i = ready.trailing_zeros() as usize;
+            };
             let sig = i as u64 + 1;
             let act = self.dispositions[i];
-            let info = self.local.info(sig, &self.family);
-            self.local.clear(sig);
+            if let Some(nr) = trapped {
+                if act.handler <= 1 || !self.local.unmasked(1 << i) {
+                    self.terminate_signal(sig);
+                    return Ok(());
+                }
+                r.rax = nr;
+            }
             if act.handler == 1 || (act.handler == 0 && matches!(sig, 17 | 18 | 23 | 28)) {
                 continue;
             }

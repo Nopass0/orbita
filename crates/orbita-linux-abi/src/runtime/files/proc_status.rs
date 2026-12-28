@@ -1,0 +1,114 @@
+//! Private process and task status. Each read-only description pins a
+//! consistent snapshot, even if an inherited fd outlives the selected TID.
+use super::{Bytes, Machine, Result, proc_tasks::TASKS};
+#[cfg(not(feature = "tools"))]
+use crate::prelude::*;
+use crate::runtime::signals::Local;
+use alloc::rc::Rc;
+
+pub(super) const STATUS: &str = "/proc/self/status";
+pub(super) const THREAD_SELF: &str = "/proc/thread-self";
+
+fn decimal(value: &str) -> Option<u64> {
+    if value.starts_with('0') || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse::<u32>().ok().map(u64::from)
+}
+
+pub(super) fn status_name(path: &str) -> bool {
+    path == STATUS || task_status(path).is_some()
+}
+
+fn task_status(path: &str) -> Option<u64> {
+    decimal(
+        path.strip_prefix("/proc/self/task/")?
+            .strip_suffix("/status")?,
+    )
+}
+
+impl Machine<'_> {
+    // Resolve ordinary in-tree symlinks first. Never put a changing
+    // thread-self link or a process snapshot into the shared overlay.
+    pub(super) fn resolve_proc(&self, path: &str) -> Result<String> {
+        let resolved = self.fs.resolve(path)?;
+        let Some(tail) = resolved.strip_prefix("/proc/") else {
+            return Ok(resolved);
+        };
+        let (base, rest) = tail.split_at(tail.find('/').unwrap_or(tail.len()));
+        let path = if base == "thread-self" {
+            format!("{TASKS}/{}{rest}", self.tid)
+        } else if decimal(base) == Some(self.family.pid()) {
+            // Only the current group. A child cannot read its parent's
+            // live state or any file in another application's tree.
+            format!("/proc/self{rest}")
+        } else {
+            return Ok(resolved);
+        };
+        if path.len() > 4096 {
+            return Err(36);
+        }
+        Ok(path)
+    }
+
+    pub(super) fn thread_target(&self) -> String {
+        format!("{}/task/{}", self.family.pid(), self.tid)
+    }
+
+    fn status_local(&self, tid: u64) -> Option<&Local> {
+        if tid == self.tid {
+            Some(&self.local)
+        } else {
+            self.tasks.inactive_local(tid)
+        }
+    }
+
+    pub(super) fn status_tid(&self, path: &str) -> Option<u64> {
+        let tid = if path == STATUS {
+            self.family.pid()
+        } else {
+            task_status(path)?
+        };
+        self.status_local(tid).map(|_| tid)
+    }
+
+    pub(super) fn status_snapshot(&self, tid: u64) -> Result<Bytes> {
+        let local = self.status_local(tid).ok_or(2)?;
+        let (uid, gid) = self.family.userns().ids();
+        let pid = self.family.pid();
+        let parent = self.family.parent();
+        let threads = self.tasks.siblings().len() + 1;
+        let nnp = u8::from(local.no_new_privs);
+        #[cfg(not(feature = "tools"))]
+        let filters = local.filters.count();
+        #[cfg(feature = "tools")]
+        let filters = 0;
+        let mode = if filters == 0 { 0 } else { 2 };
+        let mut data = b"Name:\t".to_vec();
+        // comm is a byte string. Preserve non-ASCII bytes without letting
+        // a name introduce a second line or hide selected policy fields.
+        for b in local.name {
+            match b {
+                0 => break,
+                b'\\' => data.extend_from_slice(b"\\\\"),
+                b'\n' => data.extend_from_slice(b"\\n"),
+                b'\r' => data.extend_from_slice(b"\\r"),
+                b'\t' => data.extend_from_slice(b"\\t"),
+                _ => data.push(b),
+            }
+        }
+        data.extend_from_slice(
+            format!(
+                "\nTgid:\t{pid}\nPid:\t{tid}\nPPid:\t{parent}\n\
+                Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n\
+                Threads:\t{threads}\nNoNewPrivs:\t{nnp}\n\
+                Seccomp:\t{mode}\nSeccomp_filters:\t{filters}\n"
+            )
+            .as_bytes(),
+        );
+        Ok(Rc::new(data.into()))
+    }
+}
+
+#[cfg(test)]
+mod tests;

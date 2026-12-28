@@ -151,6 +151,34 @@ impl Tasks {
             t.local.child_exit(pid, status);
         }
     }
+    pub(super) fn inactive_local(&self, tid: u64) -> Option<&super::signals::Local> {
+        self.pending.iter().find(|t| t.tid == tid).map(|t| &t.local)
+    }
+
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn allows_local_replies(&self, tid: u64) -> bool {
+        self.inactive_local(tid).is_some_and(|local| !local.filters.active())
+    }
+
+    // The running thread is held by Machine. All other threads in this
+    // group, including blocked ones, are stopped in this queue. Check
+    // every lineage before changing any thread, then copy only Arc handles.
+    #[cfg(not(feature = "tools"))]
+    pub(super) fn synchronize_filters(
+        &mut self,
+        current: &super::seccomp::Filters,
+        next: &super::seccomp::Filters,
+    ) -> Option<u64> {
+        if let Some(task) = self.pending.iter().find(|t| !current.extends(&t.local.filters)) {
+            return Some(task.tid);
+        }
+        for task in &mut self.pending {
+            task.local.no_new_privs = true;
+            task.local.filters = next.clone();
+        }
+        None
+    }
+
     pub(super) fn has_siblings(&self) -> bool {
         !self.pending.is_empty()
     }

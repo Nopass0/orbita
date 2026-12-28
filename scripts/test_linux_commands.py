@@ -19,6 +19,36 @@ class DynamicCommands(unittest.TestCase):
         self.runs = [("hello", b"Hello, world!\n"), ("streams", b"good\n")]
         self.sizes = {"hello": 12345, "dash": 33456}
 
+    def test_seccomp_requires_denials_and_a_real_signal_with_protected_calls(self):
+        data = b"seccomp 4096 denials, clock unchanged, fork SIGSYS, parent intact, TRAP ucontext\n"
+        log = self.log.partition("native: ORBIMG command pid=9")[0]
+        trace = log.replace("stdout=14", f"stdout={len(data)}").replace("calls=84", "calls=4200")
+        sizes = {"orb-policy": 12345}
+        self.assertEqual(check(trace, [("seccomp", data)], sizes)[0]["calls"], 4200)
+        for wrong in (trace.replace("enosys=0", "enosys=1"), trace.replace("exit=0", "exit=17"),
+                      trace.replace("calls=4200", "calls=4096"),
+                      trace + "linux: command pid=8 local_calls=4000\n"):
+            with self.assertRaises(ValueError):
+                check(wrong, [("seccomp", data)], sizes)
+        for wrong in (data.replace(b"4096", b"4095"), data.replace(b"SIGSYS", b"SIGILL")):
+            with self.assertRaises(ValueError):
+                check(trace, [("seccomp", wrong)], sizes)
+
+    def test_proc_status_needs_the_mapped_child_isolated_policy_and_surviving_snapshot(self):
+        data = b"status 37:42 child, 1000:1000 parent, 2 threads, isolated policy, snapshot after join\n"
+        log = self.log.partition("native: ORBIMG command pid=9")[0]
+        trace = log.replace("stdout=14", f"stdout={len(data)}")
+        sizes = {"orb-status": 12345}
+        self.assertEqual(check(trace, [("proc-status", data)], sizes)[0]["pid"], 8)
+        for bad in (data.replace(b"37:42", b"42:37"), data.replace(b"1000", b"1001"),
+                    data.replace(b"2 threads", b"1 thread"), data.replace(b"snapshot after join", b"")):
+            with self.assertRaises(ValueError):
+                check(log.replace("stdout=14", f"stdout={len(bad)}"), [("proc-status", bad)], sizes)
+        for bad in (trace.replace("exit=0", "exit=41"), trace.replace("enosys=0", "enosys=1"),
+                    trace.replace("stderr=0", "stderr=1")):
+            with self.assertRaises(ValueError):
+                check(bad, [("proc-status", data)], sizes)
+
     def test_advice_requires_both_fork_outcomes_and_guest_key_exhaustion(self):
         data = (b"DONTFORK hole reused, DOFORK private, parent intact\n"
                 b"WIPEONFORK zeroed, KEEPONFORK copied\n"

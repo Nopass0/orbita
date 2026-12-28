@@ -17,6 +17,7 @@ mod hardlinks;
 mod memfd;
 mod metadata;
 mod namespace;
+mod proc_status;
 mod proc_tasks;
 pub(super) mod native;
 mod range;
@@ -237,8 +238,8 @@ impl Machine<'_> {
             return Ok(path.to_owned());
         }
         let (dir, file) = path.rsplit_once('/').ok_or(2)?;
-        let base = self.fs.resolve(if dir.is_empty() { "/" } else { dir })?;
-        if self.fs.files.contains_key(&base) {
+        let base = self.resolve_proc(if dir.is_empty() { "/" } else { dir })?;
+        if self.fs.files.contains_key(&base) || self.status_tid(&base).is_some() {
             return Err(20);
         }
         store::path(&base, file)
@@ -344,7 +345,7 @@ impl Machine<'_> {
             return Err(2);
         }
         let path = self.key(dir, &raw)?;
-        let key = self.fs.resolve(&path)?;
+        let key = self.resolve_proc(&path)?;
         // Path normalization removes the trailing slash. O_CREAT must
         // never create or truncate a regular file through that spelling.
         if flags & 64 != 0 && raw.ends_with('/') {
@@ -401,10 +402,20 @@ impl Machine<'_> {
             return Err(if flags & 192 == 192 { 17 } else { 6 });
         }
         let directory = self.is_directory(&key);
-        if !directory && key.starts_with("/proc/self/task/") {
+        let status = self.status_tid(&key);
+        if !directory && status.is_none() && key.starts_with("/proc/self/task/") {
             return Err(2);
         }
-        let exists = directory || self.fs.files.contains_key(&key);
+        if status.is_some() && raw.ends_with('/') {
+            return Err(20);
+        }
+        if flags & 0x20000 != 0 && (status.is_some() || self.task_directory(&key)) {
+            let leaf = self.unfollowed(&path)?;
+            if leaf == proc_status::THREAD_SELF || self.fs.links.contains_key(&leaf) {
+                return Err(40);
+            }
+        }
+        let exists = directory || status.is_some() || self.fs.files.contains_key(&key);
         if exists && flags & 192 == 192 {
             return Err(17);
         }
@@ -449,14 +460,16 @@ impl Machine<'_> {
             self.fs.insert(&key, Vec::new());
             self.changed(&key, false);
         }
-        let offset = if flags & 1024 != 0 {
+        let offset = if flags & 1024 != 0 && status.is_none() {
             self.fs.file(&key)?.len()
         } else {
             0
         };
         // O_CREAT, O_EXCL and O_TRUNC are not persistent status flags.
         let mut desc = Descriptor::new(key, offset, flags & !(64 | 128 | 512));
-        if store::is_proc(&desc.path) {
+        if let Some(tid) = status {
+            desc.proc_data = Some(ProcFile::Snapshot(self.status_snapshot(tid)?));
+        } else if store::is_proc(&desc.path) {
             desc.proc_data = self.fs.files.get(&desc.path).cloned().map(ProcFile::Snapshot);
         }
         desc.lock = Some(self.locks.open(&desc.path));
@@ -675,7 +688,7 @@ impl Machine<'_> {
     fn stat_record(&mut self, dir: i32, path: &str, follow: bool) -> Result<[u8; 144]> {
         let key = self.key(dir, path)?;
         let name = if follow {
-            self.fs.resolve(&key)?
+            self.resolve_proc(&key)?
         } else {
             let raw = self.unfollowed(&key)?;
             self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
@@ -700,8 +713,15 @@ impl Machine<'_> {
         };
         let (mode, size) = if ns.is_some() {
             (0o100444, 0)
+        } else if name == proc_status::THREAD_SELF {
+            (0o120777, self.thread_target().len())
         } else if name == userns::USER {
             (0o120777, 0)
+        } else if proc_status::status_name(&name)
+            && (matches!(pinned, Some(ProcFile::Snapshot(_))) || self.status_tid(&name).is_some())
+        {
+            // Like procfs, status reports zero size. Reads run to EOF.
+            (0o100444, 0)
         } else if task || name == proc_tasks::TASKS {
             (0o40555, 0)
         } else if let Some(read_only) = control_ro {
@@ -744,7 +764,9 @@ impl Machine<'_> {
         } else {
             return Err(2);
         };
-        let mode = if control_ro.is_some() || task || name == userns::USER {
+        let mode = if control_ro.is_some() || task || name == userns::USER
+            || name == proc_status::THREAD_SELF
+        {
             mode
         } else {
             self.fs.permissions(&name).map_or(mode, |bits| mode & !0o777 | bits)
@@ -854,7 +876,7 @@ impl Machine<'_> {
             19 | 20 => self.vector(fd, b, c, n == 20),
             21 | 269 | 439 => {
                 let (dir, p) = if n == 21 { (CWD, a) } else { (fd, b) };
-                let key = self.fs.resolve(&self.key(dir, &self.vm.string(p)?)?)?;
+                let key = self.resolve_proc(&self.key(dir, &self.vm.string(p)?)?)?;
                 let requested = if n == 21 { b } else { c };
                 if key == userns::USER {
                     return match requested {
@@ -872,6 +894,7 @@ impl Machine<'_> {
                     };
                 }
                 if self.is_directory(&key)
+                    || self.status_tid(&key).is_some()
                     || self.fs.files.contains_key(&key)
                     || self.fs.command(&key).is_some()
                 {
@@ -1017,7 +1040,7 @@ impl Machine<'_> {
                 Ok(name.len() as u64)
             }
             80 => {
-                let key = self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?;
+                let key = self.resolve_proc(&self.key(CWD, &self.vm.string(a)?)?)?;
                 if !self.is_directory(&key) {
                     return Err(2);
                 }
@@ -1177,8 +1200,10 @@ impl Machine<'_> {
                 // EINVAL for an existing non-link and ENOENT for a missing path.
                 let target = match self.fs.links.get(&k) {
                     None if k == userns::USER => Cow::Owned(self.family.userns().target()),
+                    None if k == proc_status::THREAD_SELF => Cow::Owned(self.thread_target()),
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.files.contains_key(&k)
+                        || self.status_tid(&k).is_some()
                         || self.family.userns().control(&k).is_some()
                         || self.is_directory(&k)
                         || self.domain.contains(&k) =>

@@ -56,6 +56,8 @@ mod process;
 mod remap;
 #[cfg(feature = "tools")]
 mod resolver;
+#[cfg(not(feature = "tools"))]
+mod seccomp;
 mod signals;
 mod sockets;
 mod system;
@@ -531,7 +533,16 @@ impl<'a> Machine<'a> {
         }
         Ok(0)
     }
+    // Direct unit-test calls use the same policy check, without scheduler
+    // side effects. Both hardware entry points go through dispatch.
+    #[cfg(test)]
     fn syscall(&mut self, r: &mut Registers, args: [u64; 6]) -> Result<u64> {
+        #[cfg(not(feature = "tools"))]
+        self.check_filter(r, &args)?;
+        self.allowed_call(r, args)
+    }
+
+    fn allowed_call(&mut self, r: &mut Registers, args: [u64; 6]) -> Result<u64> {
         #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
         if let Some(channel) = &mut self.script
             && let core::ops::ControlFlow::Break(result) = channel.intercept(&mut self.vm, r.rax, args)
@@ -540,6 +551,10 @@ impl<'a> Machine<'a> {
         }
         let [a, b, c, d, _, _] = args;
         match r.rax {
+            #[cfg(not(feature = "tools"))]
+            157 if matches!(a as u32, 21 | 22) => self.seccomp(r.rax, args),
+            #[cfg(not(feature = "tools"))]
+            317 => self.seccomp(r.rax, args),
             9 => self.mmap(args),
             10 => {
                 if c <= 7 && c & 2 == 0 {
@@ -677,6 +692,19 @@ impl<'a> Machine<'a> {
     }
 
     fn linux_labels_for(&self, tid: u64) -> Option<context::Linux> {
+        // Never install a local-reply budget for a filtered thread. In a
+        // two-CPU entry the worker may be in the queue, not self.local.
+        #[cfg(not(feature = "tools"))]
+        {
+            let filtered = if self.tid == tid {
+                self.local.filters.active()
+            } else {
+                !self.tasks.allows_local_replies(tid)
+            };
+            if filtered {
+                return None;
+            }
+        }
         // The in-place ABI answers UID/GID calls using the initial IDs.
         // Re-evaluate on every entry, including after a process switch.
         self.clock_origin
@@ -690,7 +718,11 @@ impl<'a> Machine<'a> {
     // intact for the selected I/O retry. No queue selection happens here.
     fn dispatch(&mut self, regs: &mut Registers, args: [u64; 6]) -> Option<Result<u64>> {
         let n = regs.rax;
-        let result = launch_time!(self, Dispatch(n), self.syscall(regs, args));
+        #[cfg(not(feature = "tools"))]
+        if let Err(errno) = self.check_filter(regs, &args) {
+            return Some(Err(errno));
+        }
+        let result = launch_time!(self, Dispatch(n), self.allowed_call(regs, args));
         #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
         if matches!(n, 9 | 10 | 11 | 25) && let Ok(value) = result {
             self.launch.mapping(self.family.pid(), n, args, value, &self.fds);

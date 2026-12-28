@@ -39,10 +39,14 @@ CASES.update({
     "wall": ("orb-wall", "", 0, b"32768 wall clock calls verified\n", 0),
     "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
     "spawn": ("orb-spawn", "", 0, b"spawn ENOENT reaped private shared exec verified\n", 0),
+    "seccomp": ("orb-policy", "", 0,
+                b"seccomp 4096 denials, clock unchanged, fork SIGSYS, parent intact, TRAP ucontext\n", 0),
     "advice": ("orb-advice", "", 0,
                b"DONTFORK hole reused, DOFORK private, parent intact\n"
                b"WIPEONFORK zeroed, KEEPONFORK copied\n"
                b"POPULATE rights checked, pkey_alloc ENOSPC\n", 0),
+    "proc-status": ("orb-status", "", 0,
+                    b"status 37:42 child, 1000:1000 parent, 2 threads, isolated policy, snapshot after join\n", 0),
     "proc-tasks": ("orb-threads", "", 0, b"proc task 1 2 1 links 3 4 3 joined\n", 0),
     "userns": ("orb-userns", "", 0,
                b"userns mapped 37:42 fork exec verified parent 1000:1000 unchanged\n", 0),
@@ -104,6 +108,8 @@ def check(serial, completed, sizes, require_local=False):
         seen.add(pid)
         row["local_calls"] = count
     for row in rows:
+        if row["case"] == "seccomp" and row["calls"] - row.get("local_calls", 0) < 4096 + 20:
+            raise ValueError(f"missing protected calls on the regular path: {row!r}")
         limits = CLOCK_LIMITS.get(row["case"])
         if limits and (row["calls"] < limits[0] or not row["timers"]
                 or (require_local and row.get("local_calls", 0) < limits[1])):

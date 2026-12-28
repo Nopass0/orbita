@@ -4,6 +4,7 @@ use super::*;
 use crate::{image::tests::sample, store::Store, time::Duration};
 
 mod restart;
+mod seccomp;
 const SIG: u32 = 0x5305_3053;
 
 fn desktop(fs: &mut Store) -> (Machine<'_>, Registers, u64) {

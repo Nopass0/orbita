@@ -94,6 +94,22 @@ impl Machine<'_> {
                 });
             }
         }
+        if dir == "/proc" {
+            items.push(Item {
+                name: "thread-self".into(),
+                kind: 10,
+                inode: self.locks.inode(super::proc_status::THREAD_SELF),
+            });
+        }
+        if self.task_directory(dir)
+            || dir == "/proc/self" && self.status_tid(super::proc_status::STATUS).is_some()
+        {
+            items.push(Item {
+                name: "status".into(),
+                kind: 8,
+                inode: self.locks.inode(&format!("{dir}/status")),
+            });
+        }
         if dir == "/proc/self" {
             for key in crate::runtime::userns::CONTROLS {
                 if self.family.userns().control(key).is_none() {
