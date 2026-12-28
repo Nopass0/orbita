@@ -101,6 +101,134 @@ fn both_windows_abis_decode_a_symbol_ending_at_the_last_mapped_byte() {
 }
 
 #[test]
+fn both_windows_abis_reject_console_modes_without_changing_the_pipes() {
+    let imports = [
+        WinCall::Handle,
+        WinCall::SetError,
+        WinCall::LastError,
+        WinCall::SetMode,
+        WinCall::Mode,
+        WinCall::Type,
+        WinCall::Close,
+    ];
+    assert!(WinCall::SetMode.extended());
+    assert_eq!(WinCall::SetMode.api().x86_cleanup(), 8);
+    for ia32 in [true, false] {
+        let stack = Stack::windows(b"mode.exe\0", &imports).unwrap();
+        let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+        let mut host = User::new();
+        assert!(host.write(LOW, b"keep"));
+        // The return address and the two stdcall words end at the guard.
+        let sp = LOW + 4 * PAGE - 12;
+        let mut invoke = |call, a: u64, b: u64| {
+            if ia32 {
+                assert!(host.write(sp + 4, &(a as u32).to_le_bytes()));
+                assert!(host.write(sp + 8, &(b as u32).to_le_bytes()));
+                engine.call32(&mut host, call, sp)
+            } else {
+                engine.call(&mut host, call, [a, b, 0, 0], sp)
+            }
+        };
+        for selector in [-10i32, -11, -12] {
+            let Action::Resume(handle) = invoke(WinCall::Handle, selector as u32 as u64, 0) else {
+                panic!()
+            };
+            for flags in [0, 4, u32::MAX as u64] {
+                assert_eq!(invoke(WinCall::SetError, 87, 0), Action::Resume(0));
+                assert_eq!(invoke(WinCall::SetMode, handle, flags), Action::Resume(0));
+                assert_eq!(invoke(WinCall::LastError, 0, 0), Action::Resume(6));
+            }
+            assert_eq!(invoke(WinCall::Type, handle, 0), Action::Resume(3));
+            assert_eq!(invoke(WinCall::Mode, handle, LOW), Action::Resume(0));
+            assert_eq!(invoke(WinCall::Close, handle, 0), Action::Resume(1));
+            assert_eq!(invoke(WinCall::SetError, 0, 0), Action::Resume(0));
+            assert_eq!(invoke(WinCall::SetMode, handle, 3), Action::Resume(0));
+            assert_eq!(invoke(WinCall::LastError, 0, 0), Action::Resume(6));
+        }
+        assert_eq!(host.read(LOW, 4), Some(b"keep".as_slice()));
+        let (stdout, stderr) = engine.streams();
+        assert!(stdout.is_empty() && stderr.is_empty());
+    }
+}
+
+#[test]
+fn both_windows_abis_can_retry_a_declined_allocation() {
+    let imports = [
+        WinCall::Allocate,
+        WinCall::LastError,
+        WinCall::SetError,
+        WinCall::CommandW,
+        WinCall::Argv,
+    ];
+    for ia32 in [true, false] {
+        let mut host = User::new();
+        let stack = Stack::windows(b"alloc.exe\0", &imports)
+            .unwrap()
+            .at(LOW + 4 * PAGE - crate::native::STACK_SIZE);
+        assert!(host.write(stack.pointer(), stack.data()));
+        let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+        let count = LOW + PAGE;
+        assert!(host.write(count, b"keep"));
+        let sp = LOW + 2 * PAGE;
+        let mut invoke = |call, args: [u64; 4]| {
+            if ia32 {
+                for (i, arg) in args.into_iter().enumerate() {
+                    assert!(host.write(sp + 4 * (i as u64 + 1), &(arg as u32).to_le_bytes()));
+                }
+                engine.call32(&mut host, call, sp)
+            } else {
+                engine.call(&mut host, call, args, sp)
+            }
+        };
+        let null = Action::Resume(0);
+        // The Win64 length would fit in the mock host if truncated to a DWORD.
+        let high = 1u64 << 32;
+        let size = if ia32 {
+            u64::from(u32::MAX)
+        } else {
+            high + PAGE
+        };
+        assert_eq!(invoke(WinCall::Allocate, [0, 0, 0x3000, 4]), null);
+        assert_eq!(invoke(WinCall::LastError, [0; 4]), Action::Resume(87));
+        assert_eq!(invoke(WinCall::Allocate, [0, size, 0x3000, 4]), null);
+        assert_eq!(invoke(WinCall::LastError, [0; 4]), Action::Resume(8));
+        assert_eq!(
+            invoke(WinCall::Allocate, [0, PAGE, high | 0x3000, high | 4]),
+            Action::Resume(LOW)
+        );
+        let Action::Resume(line) = invoke(WinCall::CommandW, [0; 4]) else {
+            panic!()
+        };
+        assert_eq!(invoke(WinCall::SetError, [0; 4]), null);
+        assert_eq!(invoke(WinCall::Argv, [line, count, 0, 0]), null);
+        assert_eq!(invoke(WinCall::LastError, [0; 4]), Action::Resume(8));
+        assert_eq!(host.read(count, 4), Some(b"keep".as_slice()));
+        assert_eq!(host.allocations, 1);
+        assert!(engine.finish(0).is_ok());
+    }
+}
+
+#[test]
+fn allocation_failure_does_not_relax_the_output_limit() {
+    let imports = [WinCall::Allocate, WinCall::Write];
+    let stack = Stack::windows(b"limits.exe\0", &imports).unwrap();
+    let mut engine = Services::windows(&stack, None, &imports, None).unwrap();
+    let mut host = User::new();
+    let sp = LOW + PAGE;
+    let request = [0, PAGE + 1, 0x3000, 4];
+    assert_eq!(
+        engine.call(&mut host, WinCall::Allocate, request, sp),
+        Action::Resume(0)
+    );
+    let write = [1, LOW, crate::MAX_OUTPUT as u64 + 1, 0];
+    assert_eq!(
+        engine.call(&mut host, WinCall::Write, write, sp),
+        Action::Exit(126)
+    );
+    assert!(matches!(engine.finish(126), Err(Error::Limit)));
+}
+
+#[test]
 fn win32_seek_consumes_five_words_and_returns_a_full_large_integer() {
     let task = Task::new(
         "reader32.exe",

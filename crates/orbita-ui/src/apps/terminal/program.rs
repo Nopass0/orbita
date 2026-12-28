@@ -31,7 +31,7 @@ impl Job {
             Self::Compat(job, destination) => job.poll(sys, now).map(|reply| {
                 Reply::Compat(reply.and_then(|mut output| {
                     if let Some(target) = destination.take() {
-                        sys.compat_save(target, &output.take_transcript())?;
+                        sys.compat_save(target, &output.take_file_transcript())?;
                     }
                     Ok(output)
                 }))

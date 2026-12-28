@@ -23,6 +23,23 @@ class UpstreamFixture(unittest.TestCase):
                         upstream["prepare_windows"](source, root, profile)
                     self.assertEqual(list(root.iterdir()), [source])
 
+    def test_manual_output_must_preserve_spacing_and_formatting_in_the_saved_file(self):
+        from hashlib import sha256
+        page = upstream["NROFF_PAGE"]
+        verify = upstream["verify"]
+        self.assertEqual(len(page), 232)
+        self.assertEqual(sha256(page).hexdigest(),
+                         "bf573bdeea520ab57fd9de981a79460993228f5fb0213ba53a12a036e40859c1")
+        self.assertTrue(verify(page, "manual", "nroff"))
+        self.assertFalse(verify(page, "usage", "nroff"))
+        for changed in (page[:-1], page + b" ", page.replace(b"\x1b[4m", b""),
+                        page.replace(b"\x1b[24m", b"\x1b[2J"), page.replace(b"  ", b" "),
+                        b"orbita manual test\nsecond line\n"):
+            self.assertFalse(verify(changed, "manual", "nroff"))
+        self.assertEqual(upstream["commands"]("nroff", True),
+                         (("usage", "compat run nroff.orbimg -h", 0),
+                          ("manual", "compat run --stdin plain.1 nroff.orbimg -man", 0)))
+
     def test_symbols_require_real_decoding_and_distinct_status_on_bad_options(self):
         verify = upstream["verify"]
         expected = {"names": b"Math::add\nping\n",

@@ -426,6 +426,12 @@ pub(super) fn dispatch(number: u64) -> bool {
     }
     match action {
         Action::Exit(126) if process.platform == Platform::Windows => {
+            #[cfg(feature = "test-kit")]
+            if let Some(name) = process.console.rejected_import(frame.rax) {
+                orbita_platform::log_line_fmt(format_args!(
+                    "native: Windows rejected service={name}"
+                ));
+            }
             if let Some(message) = process.console.question() {
                 process.question = Some(alloc::boxed::Box::new((message, frame)));
             }

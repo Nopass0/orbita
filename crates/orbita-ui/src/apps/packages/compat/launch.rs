@@ -351,12 +351,7 @@ impl Panel {
                     },
                     Worker::Java(work) => work
                         .poll(sys, now)
-                        .map_ok(|out| Output {
-                            stdout: out.text,
-                            stderr: String::new(),
-                            code: 0,
-                            instructions: out.instructions,
-                        })
+                        .map_ok(|out| Output::plain(out.text, String::new(), 0, out.instructions))
                         .map_err(Fault::Java),
                 };
                 reply.map(|result| match result {

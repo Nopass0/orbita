@@ -32,7 +32,14 @@ SYMBOLS = b"?add@Math@@YAHHH@Z\n?ping@@YAXXZ\n"
 FILT_HELP = (b"usage: vc++filt [-_ahnp] [symbols...] <input\n  -_     32-bit mode\n"
              b"  -a     print access specifiers\n  -h     print usage message\n"
              b"  -n     64-bit mode\n  -p     do not print parameters\n")
+NROFF = "fd9eeb1e6b3e4f66c39b52a2626e215dfad7b3fa1ebece6c7c737866e5c29e04"
+MANUAL = b".TH DEMO 1\n.PP\norbita manual test\n.br\nsecond line\n"
+NROFF_HELP = "af70f8e2d3a36f4ac34257ba704bc17d54472d6cf40e01a1c5b3910f34671050"
+NROFF_TITLE = b"\x1b[4mDEMO\x1b[24m(1)"
+NROFF_PAGE = (NROFF_TITLE + b" " * 21 + b"General Commands Manual" + b" " * 20 + NROFF_TITLE
+              + b"\n\n       orbita manual test\n       second line\n\n" + b" " * 71 + NROFF_TITLE + b"\n")
 WINDOWS = {
+    "nroff": ("nroff.exe", 184472, NROFF),
     "filt": ("vc++filt.exe", 20624, FILT),
     "w64": ("make2compdb.exe", 44184, PE),
     "xxd": ("xxd.exe", 44688, XXD),
@@ -40,6 +47,8 @@ WINDOWS = {
     "project": ("pkg-config.exe", 46232, CONFIG),
 }
 CASES = {
+    "nroff": (("usage", "compat run nroff.exe -h", 0),
+              ("manual", "compat run --stdin plain.1 nroff.exe -man", 0)),
     "filt": (("names", "compat run --stdin symbols.txt vc++filt.exe -p", 0),
              ("full", "compat run --stdin symbols.txt vc++filt.exe", 0),
              ("usage", "compat run vc++filt.exe -h", 0),
@@ -61,6 +70,7 @@ CASES = {
                ("missing", "compat run pkg-config.exe --modversion sample", 1)),
 }
 RESULTS = {
+    "nroff": ("nroff", "W64DEVKIT_NROFF_PASS"),
     "filt": ("filt", "W64DEVKIT_FILT_PASS"),
     "gunzip": ("debian", "DEBIAN_GUNZIP_PASS"),
     "w64": ("windows", "W64DEVKIT_MAKE2COMPDB_PASS"),
@@ -106,7 +116,9 @@ def prepare_windows(source, work, profile):
     if len(data) != size or sha256(data).hexdigest() != digest:
         raise ValueError(f"unrecognized {name}")
     (work / name).write_bytes(data)
-    if profile == "filt":
+    if profile == "nroff":
+        (work / "plain.1").write_bytes(MANUAL)
+    elif profile == "filt":
         (work / "symbols.txt").write_bytes(SYMBOLS)
     elif profile == "xxd":
         (work / "sample.bin").write_bytes(XXD_BINARY)
@@ -120,6 +132,10 @@ def prepare_windows(source, work, profile):
 
 
 def verify(data, label, profile, compressed=False):
+    if profile == "nroff":
+        if label == "usage":
+            return len(data) == 489 and sha256(data).hexdigest() == NROFF_HELP
+        return label == "manual" and data == NROFF_PAGE
     if profile == "filt":
         return data == {
             "names": b"Math::add\nping\n",
@@ -255,6 +271,7 @@ if __name__ == "__main__":
     target = parser.add_mutually_exclusive_group(required=True)
     target.add_argument("--deb", type=Path, help="klibc-utils_2.0.14-1_amd64.deb")
     target.add_argument("--exe", type=Path, help="make2compdb.exe from W64DevKit x64 2.12.1")
+    target.add_argument("--nroff", type=Path, help="nroff.exe from W64DevKit x64 2.12.1")
     target.add_argument("--filt", type=Path, help="vc++filt.exe from W64DevKit x64 2.12.1")
     target.add_argument("--xxd", type=Path, help="xxd.exe from W64DevKit x64 2.12.1")
     target.add_argument("--pkg-config", type=Path, help="pkg-config.exe from W64DevKit x64 2.12.1")
@@ -273,7 +290,7 @@ if __name__ == "__main__":
             profile = "gunzip"
         else:
             candidates = {"w64": args.exe, "xxd": args.xxd, "config": args.pkg_config,
-                          "project": args.project, "filt": args.filt}
+                          "project": args.project, "filt": args.filt, "nroff": args.nroff}
             profile, source = next((p, path) for p, path in candidates.items() if path)
             prepare_windows(source, work, profile)
         mode = "import" if args.import_files else "seed"

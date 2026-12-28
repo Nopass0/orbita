@@ -6,6 +6,7 @@ mod document;
 mod process;
 pub(super) use process::Call as ProcessCall;
 mod symbols;
+mod transcript;
 mod unicode;
 mod win32;
 use super::{Error, MAX_OUTPUT, Output, Result, memory::Memory};
@@ -38,6 +39,7 @@ pub(super) enum Api {
     ArgvW,
     DirectoryW,
     ConsoleMode,
+    SetConsoleMode,
     VirtualAlloc,
     WriteConsoleA,
     WriteConsoleW,
@@ -70,7 +72,8 @@ impl Api {
             | Self::GetFileSizeEx
             | Self::ArgvW
             | Self::DirectoryW
-            | Self::ConsoleMode => 2,
+            | Self::ConsoleMode
+            | Self::SetConsoleMode => 2,
             Self::GetModuleFileNameW | Self::GetEnvironmentVariableW => 3,
             Self::MessageBoxW | Self::VirtualAlloc | Self::UnDecorateSymbolName => 4,
             Self::ReadFile
@@ -189,6 +192,7 @@ impl Api {
             b"ReadFile" => Self::ReadFile,
             b"GetCurrentDirectoryW" => Self::DirectoryW,
             b"GetConsoleMode" => Self::ConsoleMode,
+            b"SetConsoleMode" => Self::SetConsoleMode,
             b"VirtualAlloc" => Self::VirtualAlloc,
             b"WriteConsoleA" => Self::WriteConsoleA,
             b"WriteConsoleW" => Self::WriteConsoleW,
@@ -223,6 +227,7 @@ impl Api {
             Self::ArgvW => "CommandLineToArgvW",
             Self::DirectoryW => "GetCurrentDirectoryW",
             Self::ConsoleMode => "GetConsoleMode",
+            Self::SetConsoleMode => "SetConsoleMode",
             Self::VirtualAlloc => "VirtualAlloc",
             Self::WriteConsoleA => "WriteConsoleA",
             Self::WriteConsoleW => "WriteConsoleW",
@@ -400,6 +405,9 @@ impl Console {
                 self.last_error = 6; // ERROR_INVALID_HANDLE, the streams are pipes.
                 Ok(result)
             }
+            // Neither the pipes nor the selected file is a console buffer.
+            // Reject every mode, including zero, without touching the stream.
+            Api::SetConsoleMode => self.failure(6), // ERROR_INVALID_HANDLE
             Api::GetFileType if self.document.live(a) => Ok(Reply::Value(1)), // FILE_TYPE_DISK
             Api::GetFileType if self.pipe(a).is_some() => Ok(Reply::Value(3)), // FILE_TYPE_PIPE
             Api::GetFileType => self.failure(6),
@@ -443,8 +451,16 @@ impl Console {
             Api::SetFilePointerEx => self.seek_document(mem, b as i64, c, d as u32),
             Api::GetFileSizeEx => self.document_size(mem, b),
             Api::MultiByteToWideChar | Api::WideCharToMultiByte => self.convert(mem, api, args, sp),
-            Api::VirtualAlloc if a == 0 && c == 0x3000 && d == 4 => {
-                mem.virtual_alloc(b).map(Reply::Value)
+            // The address and SIZE_T are pointer-sized. Only the two DWORD
+            // flags ignore the high halves of Win64 argument registers.
+            Api::VirtualAlloc if a == 0 && c as u32 == 0x3000 && d as u32 == 4 => {
+                if b == 0 {
+                    return self.failure(87); // ERROR_INVALID_PARAMETER
+                }
+                match mem.virtual_alloc(b) {
+                    Err(Error::Limit) => self.failure(8), // ERROR_NOT_ENOUGH_MEMORY
+                    result => result.map(Reply::Value),
+                }
             }
             Api::VirtualAlloc => Err(Error::Service),
             Api::ReadFile | Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW
@@ -502,24 +518,7 @@ impl Console {
     }
 
     pub fn finish(self, code: u32, instructions: u32) -> Result<Output> {
-        fn convert(bytes: Vec<u8>) -> Result<String> {
-            let text = String::from_utf8(bytes).map_err(|_| Error::Output)?;
-            if text.bytes().filter(|&ch| ch == b'\n').count() > 256
-                || text.chars().any(|ch| {
-                    ch.is_control() && !matches!(ch, '\n' | '\r' | '\t')
-                        || matches!(ch,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-                })
-            {
-                return Err(Error::Output);
-            }
-            Ok(text)
-        }
-        Ok(Output {
-            stdout: convert(self.stdout)?,
-            stderr: convert(self.stderr)?,
-            code,
-            instructions,
-        })
+        transcript::finish(self.stdout, self.stderr, code, instructions)
     }
 }
 
@@ -557,6 +556,8 @@ mod tests {
             b"SetFilePointerEx",
             b"GetFileSizeEx",
             b"GetFileType",
+            b"GetConsoleMode",
+            b"SetConsoleMode",
             b"GetLastError",
             b"SetLastError",
             b"MultiByteToWideChar",
@@ -576,7 +577,12 @@ mod tests {
             c.windows(&mut mem, Api::GetLastError, [0; 4], p),
             Ok(Reply::Value(5))
         );
-        for api in [Api::GetFileType, Api::SetFilePointerEx, Api::GetFileSizeEx] {
+        for api in [
+            Api::GetFileType,
+            Api::SetFilePointerEx,
+            Api::GetFileSizeEx,
+            Api::SetConsoleMode,
+        ] {
             assert_eq!(
                 c.windows(&mut mem, api, [80, 0, p, 0], p),
                 Ok(Reply::Value(0))

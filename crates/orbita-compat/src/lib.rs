@@ -321,7 +321,8 @@ pub struct Info {
     pub imports: Vec<&'static str>,
 }
 
-/// A completed, explicitly requested run. No terminal escape sequences.
+/// A completed, explicitly requested run. Display streams contain no escapes.
+/// A literal file redirect can separately consume validated ANSI styling.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Output {
     /// Buffered standard output.
@@ -334,12 +335,29 @@ pub struct Output {
     /// byte fill may process up to 32 bytes in one step. Zero denotes a
     /// direct CPU launch without instruction counting.
     pub instructions: u32,
+    formatted: Option<String>,
 }
 
 impl Output {
-    /// Move both streams into Orbita shell's single output pipe. The
-    /// synchronous script engine and the terminal use identical semantics.
+    /// Wrap already checked text from a trusted text-only producer.
+    pub fn plain(stdout: String, stderr: String, code: u32, instructions: u32) -> Self {
+        Self { stdout, stderr, code, instructions, formatted: None }
+    }
+
+    /// Take the validated file representation exactly once for a literal
+    /// redirection. Never forward these bytes to a terminal or command parser.
+    pub fn take_file_transcript(&mut self) -> String {
+        if let Some(file) = self.formatted.take() {
+            self.stdout.clear();
+            self.stderr.clear();
+            return file;
+        }
+        self.take_transcript()
+    }
+
+    /// Move both display streams into Orbita shell's single text pipe.
     pub fn take_transcript(&mut self) -> String {
+        self.formatted = None;
         let mut text = core::mem::take(&mut self.stdout);
         if !self.stderr.is_empty() {
             if !text.is_empty() && !text.ends_with('\n') {

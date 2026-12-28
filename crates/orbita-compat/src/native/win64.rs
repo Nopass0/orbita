@@ -103,6 +103,7 @@ table! {
     CrtPrintList => Runtime(RuntimeCall::PrintList),
     Size => GetFileSizeEx,
     Undecorate => UnDecorateSymbolName,
+    SetMode => SetConsoleMode,
 }
 
 impl WinCall {

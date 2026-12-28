@@ -62,7 +62,7 @@ impl Console {
 
     // Only GetCommandLineW's unmodified command is supported. Preserve
     // literal arguments, including embedded quotes and empty words.
-    pub(super) fn argv(&self, mem: &mut Memory, source: u64, count: u64) -> Result<Reply> {
+    pub(super) fn argv(&mut self, mem: &mut Memory, source: u64, count: u64) -> Result<Reply> {
         let line = &self.arguments.line;
         if source != self.unicode
             || source == 0
@@ -75,7 +75,10 @@ impl Console {
         let args = &self.arguments.args;
         let header = mem.word * (args.len() + 1);
         let size = header + args.iter().map(Vec::len).sum::<usize>();
-        let base = mem.allocate(size as u64)?;
+        let base = match mem.allocate(size as u64) {
+            Err(Error::Limit) => return self.failure(8), // ERROR_NOT_ENOUGH_MEMORY
+            result => result?,
+        };
         let mut cursor = base + header as u64;
         for (i, arg) in args.iter().enumerate() {
             mem.store(base + (mem.word * i) as u64, mem.word, cursor)?;
@@ -280,6 +283,12 @@ mod tests {
             &*mem.console_bytes(base + 4094, 4).unwrap(),
             &[0xdd, 0xcc, 0xbb, 0xaa]
         );
+        assert_eq!(
+            console.windows(&mut mem, Api::VirtualAlloc, [0, 1, 0x3000, 4], p),
+            Ok(Reply::Value(0))
+        );
+        assert_eq!(console.last_error, 8);
+        assert_eq!(mem.number(base + 4094, 8).unwrap(), 0xaabbccdd);
         assert!(mem.allocate(256 * 1024).is_err());
         let _ = mem.allocate(248 * 1024).unwrap();
         assert_eq!(mem.write(base + 16384, b"a"), Err(Error::Limit));

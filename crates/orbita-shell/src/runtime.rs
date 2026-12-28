@@ -2361,10 +2361,7 @@ mod file_command_tests {
             if !self.console { return None; }
             task.native_image()?.ok()?;
             if self.fail { return Some(Err(orbita_compat::Error::Address)); }
-            Some(Ok(orbita_compat::Output {
-                stdout: task.arguments().join("|"), stderr: String::new(),
-                code: 91, instructions: 0,
-            }))
+            Some(Ok(orbita_compat::Output::plain(task.arguments().join("|"), String::new(), 91, 0)))
         }
         fn exec_console(
             &mut self, _: &ShellEnvironment, path: &str,

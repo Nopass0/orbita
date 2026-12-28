@@ -16,8 +16,9 @@ const NOSYS: u64 = -38i64 as u64;
 /// Services implemented by the current process's kernel. A caller must
 /// validate the supplied address independently on every memory operation.
 pub trait Host: Send {
-    /// Reserve zeroed non-executable private memory. A failed operation
-    /// ends this launch. Hosts without anonymous pages decline by default.
+    /// Reserve zeroed non-executable private memory. None can be reported
+    /// to Windows as an allocation failure. If a page-table update failed,
+    /// the host must discard the root before any return to user mode.
     fn allocate(&mut self, _length: u64) -> Option<u64> {
         None
     }
@@ -446,6 +447,15 @@ impl Console {
     fn error(&mut self, number: u32) -> Action {
         self.last_error = number;
         Action::Resume(0)
+    }
+
+    /// After a rejected service, identify the static ABI operation without
+    /// exposing command lines, input bytes, addresses, or a dialog's text.
+    pub fn rejected_import(&self, index: u64) -> Option<&'static str> {
+        if self.platform != Platform::Windows || !self.services.as_ref()?.failed() {
+            return None;
+        }
+        Some(self.imports.get(usize::try_from(index).ok()?)?.api().name())
     }
 
     /// Dispatch only an import selected by a validated PE32+ IAT. The fifth

@@ -162,6 +162,10 @@ impl Services {
         }
     }
 
+    pub(super) fn failed(&self) -> bool {
+        self.error.is_some() && self.error != Some(Error::AwaitingUser)
+    }
+
     pub(super) fn question(&mut self) -> Option<crate::Message> {
         if self.error != Some(Error::AwaitingUser) {
             return None;

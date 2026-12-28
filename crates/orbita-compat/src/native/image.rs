@@ -279,6 +279,48 @@ mod tests {
     }
 
     #[test]
+    fn set_console_mode_imports_on_both_abis_and_appends_one_orbimg_v2_id() {
+        let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
+        for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {
+            // Point the second import at an IMAGE_IMPORT_BY_NAME in the
+            // greeting's space at RVA 0x2000. Only inspect these copies.
+            let mut bytes = source.to_vec();
+            let data = &mut bytes[0x600..];
+            let name = b"\0\0SetConsoleMode\0";
+            assert!(data.starts_with(b"Hello from Windows\r\n"));
+            data[..name.len()].copy_from_slice(name);
+            for at in [lookup, iat] {
+                data[at..at + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+            }
+            let calls = [WinCall::Exit, WinCall::SetMode, WinCall::Write];
+            let task = crate::Task::new("mode.exe", bytes.clone(), &[]).unwrap();
+            assert_eq!(task.inspect().unwrap().imports[1], "SetConsoleMode");
+            if let Some(result) = task.native_ia32() {
+                let program = result.unwrap();
+                assert_eq!(program.imports(), &calls);
+                let second = super::super::ia32::STRIDE as usize;
+                assert_eq!(
+                    &program.gates()[second + 15..second + 17],
+                    &8u16.to_le_bytes()
+                );
+            } else {
+                let mut encoded = import(&bytes).unwrap();
+                let pos = HEADER + word(&encoded, 16) as usize * REGION;
+                assert_eq!(&encoded[..8], b"ORBIMG\x02\x01");
+                assert_eq!(&encoded[pos..pos + 3], &[8, 69, 1]);
+                assert_eq!(read(&encoded).unwrap().imports(), &calls);
+                encoded[pos + 1] = 68;
+                assert_eq!(read(&encoded).unwrap().imports()[1], WinCall::Undecorate);
+            }
+            bytes[0x602] = b's';
+            assert!(matches!(
+                crate::image::Plan::read(&bytes),
+                Err(Error::Import)
+            ));
+        }
+    }
+
+    #[test]
     fn malformed_sources_do_not_call_the_console_entry_point() {
         let mut damaged = import(LINUX).unwrap();
         damaged.push(0);

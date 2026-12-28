@@ -319,12 +319,7 @@ mod tests {
     }
     #[test]
     fn compat_reflow_preserves_unicode_empty_rows_and_diagnostics() {
-        let output = Output {
-            stdout: String::from("abc🪐\r\n\n"),
-            stderr: String::from("ёж"),
-            code: 0,
-            instructions: 4,
-        };
+        let output = Output::plain(String::from("abc🪐\r\n\n"), String::from("ёж"), 0, 4);
         let mut text = Transcript::new("demo".into(), "ORBIMG", output, None);
         text.reflow(3);
         assert_eq!(text.rows.len(), 4);
