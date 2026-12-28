@@ -1,3 +1,5 @@
+mod desktop;
+pub use desktop::{DesktopFiles, DesktopHandle};
 mod session;
 mod source;
 pub use source::FileSource;
@@ -134,7 +136,8 @@ pub struct FileCapabilitySets {
     pub effective: bool,
 }
 
-/// Permission bits requested by a VFS access check.#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+/// Permission bits requested by a VFS access check.
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
 pub struct AccessRequest {
     pub read: bool,
     pub write: bool,
@@ -1030,7 +1033,12 @@ impl MemoryVolume {
             return Ok(());
         }
         let node = self.node(inode)?;
-        let metadata = node.metadata;
+        Self::check_mode(node, node.metadata, uid, gid, request)
+    }
+
+    fn check_mode(
+        node: &MemoryNode, metadata: InodeMetadata, uid: u32, gid: u32, request: AccessRequest,
+    ) -> Result<(), FsError> {
         let bits = if let Some(entries) = node.acl.as_deref() {
             acl_permissions(entries, metadata.uid, metadata.gid, uid, gid)
         } else {
@@ -1799,7 +1807,10 @@ fn acl_permissions(
     }
     for entry in entries {
         if entry.tag == crate::ACL_USER && entry.id == uid {
-            return entry.permissions;
+            // A named user is part of the group class. A zero effective
+            // permission must not fall through to a broader ACL_OTHER.
+            let mask = entries.iter().find(|e| e.tag == crate::ACL_MASK);
+            return entry.permissions & mask.map_or(0, |e| e.permissions);
         }
     }
     let mut matched = false;

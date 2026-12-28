@@ -8,7 +8,7 @@ use alloc::format;
 pub(super) struct View {
     pub(super) homes: InodeId,
     pub(super) active: InodeId,
-    uid: u32,
+    pub(super) uid: u32,
     elevated: bool,
 }
 
