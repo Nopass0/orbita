@@ -8,6 +8,10 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use alloc::rc::Rc;
 
+#[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+mod directory;
+#[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+pub(crate) use directory::{Directory, Record};
 mod input;
 #[cfg(not(feature = "tools"))]
 mod snapshot;
@@ -233,6 +237,13 @@ impl Store {
     }
     /// Follow symbolic links within the tree with a bounded traversal.
     pub fn resolve(&self, key: &str) -> Result<String> {
+        let key = Self::follow(&self.links, key)?;
+        Ok(self.hardlinks.get(&key).cloned().unwrap_or(key))
+    }
+
+    // Archive hard links are normalized into the same bounded link graph.
+    // User-created hard links only exist on a complete mutable Store.
+    fn follow(links: &BTreeMap<String, String>, key: &str) -> Result<String> {
         let mut key = key.to_owned();
         for _ in 0..40 {
             let mut next = None;
@@ -243,7 +254,7 @@ impl Store {
                 .chain(core::iter::once(key.len()))
             {
                 let prefix = &key[..end];
-                if let Some(link) = self.links.get(prefix) {
+                if let Some(link) = links.get(prefix) {
                     let dest = path(parent(prefix), link)?;
                     next = Some(path("/", &format!("{}{}", dest, &key[end..]))?);
                     break;
@@ -252,7 +263,7 @@ impl Store {
             if let Some(p) = next {
                 key = p
             } else {
-                return Ok(self.hardlinks.get(&key).cloned().unwrap_or(key));
+                return Ok(key);
             }
         }
         Err(40)
@@ -336,10 +347,54 @@ impl Store {
     ) -> core::result::Result<(), String> {
         self.tar_tree(flate2::read::MultiGzDecoder::new(input), Some((root, omit)))
     }
+}
+
+// Use the same record parser for complete file data and for a detached
+// directory of extents. No partial file can be installed into a Store.
+impl<R: Source> Archive<R> for Store {
+    type Entry = Content;
+
+    fn payload(
+        input: &mut Limited<R>,
+        size: usize,
+        pad: usize,
+    ) -> core::result::Result<Content, String> {
+        let bytes = input.entry(size)?;
+        input
+            .read_exact(&mut [0; 512][..pad])
+            .map_err(|e| format!("short archive: {e}"))?;
+        Ok(bytes)
+    }
+
+    fn regular(&mut self, key: &str, bytes: Content) {
+        self.install(key, bytes);
+    }
+
+    fn directory(&mut self, key: &str) {
+        self.mkdir_all(key);
+    }
+
+    fn link(&mut self, key: String, target: String) {
+        self.mkdir_all(parent(&key));
+        self.files.remove(&key);
+        self.links.insert(key, target);
+    }
+}
+
+trait Archive<R: Source> {
+    type Entry;
+    fn payload(
+        input: &mut Limited<R>,
+        size: usize,
+        pad: usize,
+    ) -> core::result::Result<Self::Entry, String>;
+    fn regular(&mut self, key: &str, bytes: Self::Entry);
+    fn directory(&mut self, key: &str);
+    fn link(&mut self, key: String, target: String);
 
     fn tar_tree(
         &mut self,
-        input: impl Source,
+        input: R,
         source: Option<(&str, &str)>,
     ) -> core::result::Result<(), String> {
         fn field(bytes: &[u8]) -> core::result::Result<&str, String> {
@@ -362,7 +417,9 @@ impl Store {
         let mut entries = 0;
         let mut retained = 0;
         let mut resident = 0_u64;
-        let mut scratch = vec![0_u8; 65536];
+        // Only omitted source entries need a discard buffer. A normal
+        // snapshot or sparse directory does not allocate one.
+        let mut scratch = Vec::new();
         let mut hdr = [0u8; 512];
         let mut long_name = None;
         let mut long_link = None;
@@ -423,6 +480,9 @@ impl Store {
                     if !omit.is_empty() && rest.split('/').next() == Some(omit) {
                         long_link = None;
                         let mut skip = size as usize + pad;
+                        if skip != 0 && scratch.is_empty() {
+                            scratch.resize(65536, 0);
+                        }
                         while skip > 0 {
                             let n = skip.min(scratch.len());
                             read(&mut input, &mut scratch[..n])?;
@@ -438,34 +498,37 @@ impl Store {
                 }
                 Some(key)
             };
-            let bytes = input.entry(size as usize)?;
-            read(&mut input, &mut [0; 512][..pad])?;
-            match kind {
-                b'L' => {
-                    long_name = Some(field(&bytes)?.to_owned());
-                    continue;
-                }
-                b'K' => {
-                    long_link = Some(field(&bytes)?.to_owned());
-                    continue;
-                }
-                b'x' | b'g' => {
-                    for l in bytes.split(|&c| c == b'\n') {
-                        let Some(i) = l.iter().position(|&c| c == b' ') else {
-                            continue;
-                        };
-                        let s = &l[i + 1..];
-                        if let Some(v) = s.strip_prefix(b"path=") {
-                            long_name = Some(field(v)?.to_owned())
-                        }
-                        if let Some(v) = s.strip_prefix(b"linkpath=") {
-                            long_link = Some(field(v)?.to_owned())
-                        }
+            if metadata {
+                let bytes = input.entry(size as usize)?;
+                read(&mut input, &mut [0; 512][..pad])?;
+                match kind {
+                    b'L' => {
+                        long_name = Some(field(&bytes)?.to_owned());
+                        continue;
                     }
-                    continue;
+                    b'K' => {
+                        long_link = Some(field(&bytes)?.to_owned());
+                        continue;
+                    }
+                    b'x' | b'g' => {
+                        for l in bytes.split(|&c| c == b'\n') {
+                            let Some(i) = l.iter().position(|&c| c == b' ') else {
+                                continue;
+                            };
+                            let s = &l[i + 1..];
+                            if let Some(v) = s.strip_prefix(b"path=") {
+                                long_name = Some(field(v)?.to_owned())
+                            }
+                            if let Some(v) = s.strip_prefix(b"linkpath=") {
+                                long_link = Some(field(v)?.to_owned())
+                            }
+                        }
+                        continue;
+                    }
+                    _ => return Err("invalid tar metadata".into()),
                 }
-                _ => {}
             }
+            let bytes = Self::payload(&mut input, size as usize, pad)?;
             let key = key.ok_or("invalid tar header")?;
             let target = long_link
                 .take()
@@ -479,17 +542,15 @@ impl Store {
                 continue;
             }
             match kind {
-                0 | b'0' => self.install(&key, bytes),
-                b'5' => self.mkdir_all(&key),
+                0 | b'0' => self.regular(&key, bytes),
+                b'5' => self.directory(&key),
                 b'1' | b'2' => {
-                    self.mkdir_all(parent(&key));
                     let target = if kind == b'1' {
                         path("/", &target).map_err(|_| "invalid hard link")?
                     } else {
                         target
                     };
-                    self.files.remove(&key);
-                    self.links.insert(key, target);
+                    self.link(key, target);
                 }
                 _ => {}
             }

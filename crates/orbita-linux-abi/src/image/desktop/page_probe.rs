@@ -313,3 +313,38 @@ fn all_primary_pages_match_the_fully_verified_desktop_loader() {
         counts[5]
     );
 }
+
+#[test]
+#[ignore = "requires ORBITA_TELEGRAM_READY pointing at the exact pinned volume"]
+fn startup_pages_of_the_program_and_its_linker_resolve_by_name_only() {
+    use crate::profile::TelegramDirectory;
+    use std::{env, fs};
+
+    let path = env::var_os("ORBITA_TELEGRAM_READY").expect("pinned telegram.ready");
+    let d = TelegramDirectory::open(fs::File::open(path).unwrap()).unwrap();
+    let (disk, index) = d.into_parts();
+    // Share only the immutable input. Each invocation uses an independent
+    // private root, so one simulated program cannot populate the other.
+    let startup = |disk: Window<fs::File>, name: &str| {
+        let mut p = Probe::open(disk, index.file(name).unwrap()).unwrap();
+        let image = p.image.addresses(p.base);
+        p.missing(image.phdr, READ).unwrap();
+        if down(image.entry) != down(image.phdr) {
+            p.missing(image.entry, EXEC).unwrap();
+        }
+        assert!(p.vm.executable_at(image.entry));
+        assert!(p.vm.writable(image.entry, 1).is_err());
+        assert!(p.vm.readable(image.phdr, 1).is_ok());
+        std::println!(
+            "startup={name} commands={} verified={} sector_bytes={}",
+            p.disk.reads.len(),
+            p.disk.verified,
+            p.disk.sector_bytes()
+        );
+        (p.disk, p.image.interpreter)
+    };
+    let (disk, loader) = startup(disk, COMMAND);
+    let (disk, nested) = startup(disk, &loader.unwrap());
+    assert!(nested.is_none());
+    assert!(disk.sector_bytes() < disk.body_len());
+}

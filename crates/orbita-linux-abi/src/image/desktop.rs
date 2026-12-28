@@ -39,8 +39,27 @@ pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
     })
 }
 
+#[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+impl<R: crate::profile::TelegramSectors> crate::profile::pages::Window<R> {
+    /// Read the checked plan of one archive member without mapping it.
+    pub(crate) fn program(
+        &mut self,
+        file: core::ops::Range<usize>,
+    ) -> Result<Option<String>, &'static str> {
+        if file.len() < HEADER || file.end > self.body_len() {
+            return Err(BAD);
+        }
+        let mut header = [0; HEADER];
+        header.copy_from_slice(&self.span(file.start..file.start + HEADER)?);
+        let image = read_directory(&header, file.len(), |r| {
+            self.span(file.start + r.start..file.start + r.end)
+        })?;
+        Ok(image.interpreter)
+    }
+}
+
 // Only the header, region plan and interpreter name are metadata. The
-// contiguous reader and the host sparse-read probe share every check.
+// contiguous reader and the sector window share every check.
 fn read_directory<D: AsRef<[u8]>>(
     h: &[u8],
     size: usize,

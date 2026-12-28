@@ -5,8 +5,8 @@ use crate::store::Store;
 use alloc::{format, string::String, sync::Arc, vec::Vec};
 use sha2::{Digest, Sha256};
 
-#[cfg(all(test, not(target_os = "orbita")))]
 pub(crate) mod pages;
+pub use pages::{TelegramDirectory, TelegramSectors};
 mod reader;
 mod verification;
 pub use reader::{ReadVerification, TelegramReader};
@@ -17,11 +17,25 @@ const HEADER: usize = 48;
 const LIMIT: usize = 384 << 20;
 const PIN: &str = include_str!("../profiles/telegram-desktop.lock");
 const FONTS: &[u8] = include_bytes!("../profiles/fonts.conf");
+const LINKS: [(&str, &str); 2] = [("/lib64", "/usr/lib64"), ("/lib", "/usr/lib")];
+const REQUIRED: [&str; 4] = [
+    COMMAND,
+    "/lib64/ld-linux-x86-64.so.2",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+];
 
 /// Absolute path of the pinned desktop binary in the private tree.
 pub const COMMAND: &str = "/Telegram/Telegram";
 /// The bundle is optional. Only this file on the original boot medium is used.
 pub const PACKAGE: &str = "/pkg/telegram.ready";
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Program,
+    Library,
+    Data,
+}
 
 /// Verification cursor over exactly one pinned, immutable file version.
 #[derive(Clone)]
@@ -133,15 +147,10 @@ impl Telegram {
         }
         let mut fs = Store::new();
         fs.snapshot(self.volume.clone(), self.first)?;
-        for (link, dest) in [("/lib64", "/usr/lib64"), ("/lib", "/usr/lib")] {
+        for (link, dest) in LINKS {
             fs.links.insert(link.into(), dest.into());
         }
-        for path in [
-            COMMAND,
-            "/lib64/ld-linux-x86-64.so.2",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        ] {
+        for path in REQUIRED {
             if fs.file(path).is_err() {
                 return Err(format!("missing profile file {path}"));
             }
@@ -151,17 +160,27 @@ impl Telegram {
         Ok(fs)
     }
 
+    fn kind(file: &[u8]) -> Result<Kind, &'static str> {
+        if file.starts_with(b"ORBIMG\x03\x01") {
+            Ok(Kind::Program)
+        } else if file.starts_with(b"ORBIMG\x04\x01") {
+            Ok(Kind::Library)
+        } else if file.starts_with(b"ORBIMG") || file.starts_with(b"\x7fELF") {
+            Err("unsupported image in desktop profile")
+        } else {
+            Ok(Kind::Data)
+        }
+    }
+
     /// Count disk formats before the first instruction. This only inspects
     /// the authenticated file prefix. It does not duplicate the link editor.
     pub fn inventory(fs: &Store) -> Result<(usize, usize), &'static str> {
         let (mut programs, mut libraries) = (0, 0);
         for file in fs.files.values() {
-            if file.starts_with(b"ORBIMG\x03\x01") {
-                programs += 1;
-            } else if file.starts_with(b"ORBIMG\x04\x01") {
-                libraries += 1;
-            } else if file.starts_with(b"ORBIMG") || file.starts_with(b"\x7fELF") {
-                return Err("unsupported image in desktop profile");
+            match Self::kind(file)? {
+                Kind::Program => programs += 1,
+                Kind::Library => libraries += 1,
+                Kind::Data => {}
             }
         }
         Ok((programs, libraries))

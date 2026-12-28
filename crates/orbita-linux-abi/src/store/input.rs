@@ -61,6 +61,20 @@ impl<R: Source> Limited<R> {
         self.remaining -= count as u64;
         Ok(count)
     }
+    #[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+    pub fn skip<T>(
+        &mut self,
+        bytes: usize,
+        advance: impl FnOnce(&mut R) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if bytes as u64 > self.remaining {
+            return Err("oversized archive extent".into());
+        }
+        let result = advance(&mut self.inner)?;
+        self.remaining -= bytes as u64;
+        Ok(result)
+    }
+
     pub fn entry(&mut self, size: usize) -> Result<Content, String> {
         if size as u64 > self.remaining {
             return Err("oversized entry".into());
@@ -106,6 +120,27 @@ mod tests {
         let mut early = Limited::new(&b"xy"[..], 9);
         assert!(early.read_exact(&mut data).is_err());
         assert_eq!(early.remaining, 7);
+    }
+
+    #[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+    #[test]
+    fn skipped_extents_respect_both_the_source_and_archive_budgets() {
+        let mut input = Limited::new(&b"12345"[..], 3);
+        assert!(
+            input
+                .skip::<()>(4, |_| panic!("advanced too early"))
+                .is_err()
+        );
+        assert!(input.skip::<()>(2, |_| Err("short".into())).is_err());
+        assert_eq!(input.remaining, 3);
+        input
+            .skip(2, |src| {
+                *src = &src[2..];
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(input.remaining, 1);
+        assert_eq!(input.inner, b"345");
     }
 
     #[cfg(not(feature = "tools"))]

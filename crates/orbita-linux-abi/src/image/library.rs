@@ -99,11 +99,35 @@ fn valid(rows: &[Record], length: u32, entry: u32) -> bool {
 /// Verify a complete ORBIMG v4 module, including the ranges of auxiliary
 /// records used for linking, before sealing the desktop package.
 pub fn validate_library(file: &[u8]) -> Result<(), &'static str> {
+    validate_directory(file, file.len())
+}
+
+#[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
+impl<R: crate::profile::TelegramSectors> crate::profile::TelegramDirectory<R> {
+    pub(crate) const LIBRARY_PREFIX: usize = HEADER + LIMIT * WIDTH;
+
+    pub(crate) fn library_prefix(bytes: &[u8], size: usize) -> Result<(), &'static str> {
+        validate_directory(bytes, size)
+    }
+
+    /// Check the complete ORBIMG4 record directory against the actual file
+    /// extent. This does not attest to unread payload blocks.
+    pub fn check_library(&mut self, path: &str) -> Result<(), &'static str> {
+        let size = self.size(path)?;
+        let prefix = size.min(Self::LIBRARY_PREFIX);
+        Self::library_prefix(&self.span(path, 0..prefix)?, size)
+    }
+}
+
+// The bounded range caller supplies a checked size from the same pinned
+// member. Never infer that size from an unvalidated ORBIMG prefix.
+fn validate_directory(file: &[u8], size: usize) -> Result<(), &'static str> {
     let h = file.get(..HEADER).ok_or(BAD)?;
     let word = |at| u32::from_le_bytes(h[at..at + 4].try_into().unwrap());
     let count = word(16) as usize;
     if !file.starts_with(ID)
-        || word(12) as usize != file.len()
+        || file.len() > size
+        || word(12) as usize != size
         || !(1..=LIMIT).contains(&count)
         || word(20) as usize != HEADER + count * WIDTH
         || h[24..].iter().any(|&v| v != 0)
