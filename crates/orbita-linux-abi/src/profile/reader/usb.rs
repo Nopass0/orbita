@@ -3,6 +3,8 @@
 //! completed bytes in the private, append-only allocation.
 use super::{BLOCK, CHUNK, Telegram, TelegramReader};
 use crate::profile::HEADER;
+use alloc::vec::Vec;
+use core::cell::RefCell;
 use sha2::{Digest, Sha256};
 
 const _: () = assert!(BLOCK.is_multiple_of(CHUNK));
@@ -57,15 +59,55 @@ impl TelegramReader {
         &mut self,
         read: impl FnOnce(&mut [u8], &mut dyn FnMut()) -> bool,
     ) -> Result<Option<Telegram>, &'static str> {
+        // Legacy devices require an initialized mutable destination.
+        self.usb_request(BLOCK, |bytes, len, check| {
+            let start = bytes.len();
+            bytes.resize(start + len, 0);
+            let (prefix, out) = bytes.split_at_mut(start);
+            read(out, &mut || check(prefix))
+        })
+    }
+
+    /// Append exactly one successful USB READ(10) after [Self::push] has
+    /// authenticated the table. The transport receives a sector-aligned
+    /// size of up to 64 KiB, optional work for the data stage, and a
+    /// synchronous consumer for the entire payload after status validation.
+    /// A skipped, repeated or incorrectly sized delivery fails the read.
+    pub fn push_usb_stream(
+        &mut self,
+        transfer: impl FnOnce(usize, &mut dyn FnMut(), &mut dyn FnMut(&[u8]) -> bool) -> bool,
+    ) -> Result<Option<Telegram>, &'static str> {
+        self.usb_request(CHUNK, |bytes, len, check| {
+            let start = bytes.len();
+            let bytes = RefCell::new(bytes);
+            let mut delivered = None;
+            // These callbacks are synchronous. Even late work can only
+            // access bytes from before this command, never its new data.
+            let mut work = || check(&bytes.borrow()[..start]);
+            let mut receive = |chunk: &[u8]| {
+                let valid = delivered.is_none() && chunk.len() == len;
+                delivered = Some(valid);
+                if valid {
+                    bytes.borrow_mut().extend_from_slice(chunk);
+                }
+                valid
+            };
+            transfer(len, &mut work, &mut receive) && delivered == Some(true)
+        })
+    }
+
+    fn usb_request(
+        &mut self,
+        limit: usize,
+        read: impl FnOnce(&mut Vec<u8>, usize, &mut dyn FnMut(&[u8])) -> bool,
+    ) -> Result<Option<Telegram>, &'static str> {
         self.advance(|reader| {
-            let end = reader.body_end()?;
-            reader.bytes.resize(end, 0);
-            let (prefix, out) = reader.bytes.split_at_mut(reader.offset);
+            let len = (reader.body_end()? - reader.offset).min(limit);
             let number = reader.sealed_blocks;
             let local =
                 reader.overlap.is_none() && reader.first + (number + 1) * BLOCK < reader.len;
             let mut proof = None;
-            let mut work = || {
+            let mut check = |prefix: &[u8]| {
                 if local && proof.is_none() {
                     // A whole-block stream may have advanced the cursor
                     // between requests. Never reuse a stale partial hash.
@@ -77,7 +119,7 @@ impl TelegramReader {
                 }
             };
             // Even a failed proof must drain the bulk IN and its CSW.
-            if !read(out, &mut work) {
+            if !read(&mut reader.bytes, len, &mut check) {
                 return Err("boot file read failed");
             }
             if proof.transpose()? == Some(true) {
@@ -139,6 +181,103 @@ mod tests {
             bytes.copy_from_slice(&file[at..at + bytes.len()]);
             true
         })
+    }
+
+    #[test]
+    fn usb_stream_appends_once_and_late_work_cannot_check_the_current_packet() {
+        let size = 2 * BLOCK + 5 * SECTOR;
+        let (mut reader, file) = opened(size, None);
+        let base = reader.bytes.as_ptr();
+        let mut image = loop {
+            let at = reader.bytes_read() as usize;
+            let ready = (at - reader.first) / BLOCK;
+            let result = reader
+                .push_usb_stream(|len, work, receive| {
+                    assert_eq!(len, CHUNK.min(file.len() - at));
+                    assert!(receive(&file[at..at + len]));
+                    work();
+                    work();
+                    true
+                })
+                .unwrap();
+            assert_eq!(reader.verified_blocks(), ready);
+            if let Some(image) = result {
+                break image;
+            }
+        };
+        assert_eq!(image.volume.as_ptr(), base);
+        assert_eq!(&image.volume[..], &file[..image.first + size]);
+        assert_eq!(Verification::new(&image).unclaimed(), 1);
+        assert!(image.mount().is_err());
+        assert!(image.check_block().unwrap());
+        assert!(reader.push_usb_stream(|_, _, _| panic!()).is_err());
+    }
+
+    #[test]
+    fn usb_stream_rejects_missing_duplicate_or_malformed_packets_and_late_errors() {
+        assert!(
+            TelegramReader::new()
+                .push_usb_stream(|_, _, _| panic!())
+                .is_err()
+        );
+        for fault in 0..7 {
+            let (mut reader, file) = opened(BLOCK + SECTOR, None);
+            let at = reader.bytes_read() as usize;
+            let result = reader.push_usb_stream(|len, work, receive| {
+                let good = &file[at..at + len];
+                work();
+                match fault {
+                    0 => return true,
+                    1 => assert!(!receive(&[])),
+                    2 => assert!(!receive(&good[..len - SECTOR])),
+                    3 => assert!(!receive(&good[..len - 1])),
+                    4 => assert!(!receive(&file[at..at + len + SECTOR])),
+                    5 => assert!(receive(good)),
+                    _ => {
+                        assert!(receive(good));
+                        return false;
+                    }
+                }
+                assert!(!receive(good));
+                true
+            });
+            assert_eq!(result.err(), Some("boot file read failed"));
+            assert_eq!(reader.bytes_read(), at as u64);
+            assert_eq!(reader.bytes.capacity(), 0);
+            assert!(reader.push_usb_stream(|_, _, _| panic!()).is_err());
+        }
+    }
+
+    #[test]
+    fn usb_stream_drains_the_next_command_on_bad_digest_and_rejects_a_failed_tail() {
+        for damage in [None, Some(CHUNK), Some(BLOCK - 1)] {
+            let (mut reader, file) = opened(BLOCK + SECTOR, damage);
+            for _ in 0..BLOCK / CHUNK {
+                let at = reader.bytes_read() as usize;
+                let result = reader.push_usb_stream(|len, work, receive| {
+                    work();
+                    receive(&file[at..at + len])
+                });
+                assert!(result.unwrap().is_none());
+            }
+            let mut drained = false;
+            let result = reader.push_usb_stream(|len, work, receive| {
+                assert_eq!(len, SECTOR);
+                work();
+                drained = true;
+                damage.is_some() && receive(&file[file.len() - len..])
+            });
+            assert!(drained);
+            let reason = if damage.is_some() {
+                "profile data verification failed"
+            } else {
+                "boot file read failed"
+            };
+            assert_eq!(result.err(), Some(reason));
+            assert_eq!(reader.verified_blocks(), 0);
+            assert_eq!(reader.bytes.capacity(), 0);
+            assert!(reader.push(|_| panic!("retried failed read")).is_err());
+        }
     }
 
     #[test]
@@ -270,16 +409,20 @@ mod tests {
                 .is_none()
         );
         let first = reader.bytes_read();
+        let allocation = reader.bytes.as_ptr();
         let mut reads = 0;
+        let mut packet = vec![0; CHUNK];
+        let mut appended = 0;
         let mut image = loop {
             let left = (len - reader.bytes_read()) as usize;
             let result = reader
-                .push_during_read(|out, work| {
+                .push_usb_stream(|size, work, receive| {
                     reads += 1;
-                    assert_eq!(out.len(), left.next_multiple_of(SECTOR).min(CHUNK));
+                    assert_eq!(size, left.next_multiple_of(SECTOR).min(CHUNK));
                     work();
-                    file.read_exact(&mut out[..left.min(CHUNK)]).unwrap();
-                    true
+                    file.read_exact(&mut packet[..left.min(CHUNK)]).unwrap();
+                    appended += size;
+                    receive(&packet[..size])
                 })
                 .unwrap();
             if let Some(image) = result {
@@ -287,6 +430,11 @@ mod tests {
             }
         };
         assert_eq!(reader.bytes_read(), len);
+        assert_eq!(image.volume.as_ptr(), allocation);
+        assert_eq!(
+            appended,
+            (len - first).next_multiple_of(SECTOR as u64) as usize
+        );
         assert_eq!(reads, (len - first).div_ceil(CHUNK as u64));
         assert_eq!(
             reader.verified_blocks(),
@@ -298,7 +446,7 @@ mod tests {
         let fs = image.mount().unwrap();
         assert_eq!(Telegram::inventory(&fs).unwrap(), (4, 384));
         std::println!(
-            "USB header={first} reads={reads} bytes={len} verified_prefix={} tail=1",
+            "USB header={first} reads={reads} bytes={len} appended={appended} verified_prefix={} tail=1",
             reader.verified_blocks()
         );
     }

@@ -618,16 +618,23 @@ class DesktopLink(unittest.TestCase):
 
 class ColdDelivery(unittest.TestCase):
     def test_ahci_completions_include_the_sector_tail_and_exclude_the_header(self):
-        measure = runpy.run_path(str(ROOT / "elf_telegram.py"))["ahci_transfers"]
+        measure = runpy.run_path(str(ROOT / "elf_telegram.py"))["body_transfers"]
         start = "linux: Telegram first sectors bytes=43520\r\n"
         end = "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=435\r\n"
-        self.assertIsNone(measure(start + end))
+        self.assertEqual(measure(start + end), {})
+        usb = "linux: Telegram USB body commands=5416 bytes=354918400\r\n"
+        self.assertEqual(measure(start + usb + end), {"usb": dict(commands=5416, bytes=354918400)})
+        for bad in (usb + start + end, start + end + usb, start + usb + usb + end,
+                    start + usb.replace("5416", "5415") + end, start + usb.replace("8400", "8000") + end,
+                    start + usb.replace(" bytes", " paired=0 bytes") + end):
+            with self.assertRaises(ValueError):
+                measure(bad)
         for commands, pairs in ((678, 676), (1354, 0), (5416, 0)):
             middle = (f"linux: Telegram AHCI body commands={commands} paired={pairs} "
                       "bytes=354918400\r\n")
             log = start + middle + end
-            self.assertEqual(measure(log), dict(commands=commands, paired=pairs, bytes=354918400))
-            for invalid in (middle + start + end, start + end + middle, middle + end,
+            self.assertEqual(measure(log), {"ahci": dict(commands=commands, paired=pairs, bytes=354918400)})
+            for invalid in (start + usb + middle + end, middle + start + end, start + end + middle, middle + end,
                             start + middle, log + middle, log + end, log + start,
                             log.replace("43520", "43376"), log.replace("354918400", "354918256"),
                             log.replace("354961776", "354961920"), log.replace("paired=", "paired=-"),

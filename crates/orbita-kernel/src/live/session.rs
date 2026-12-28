@@ -124,6 +124,19 @@ impl Bulk for Endpoints {
         usb::poll_status(self.0, b)
     }
 }
+
+#[cfg(feature = "live-telegram")]
+impl orbita_hw::usb_storage::ReadBulk for Endpoints {
+    fn recv_read<T>(
+        &mut self,
+        size: usize,
+        work: &mut dyn FnMut(),
+        finish: impl FnOnce(&[u8], &[u8]) -> T,
+    ) -> Result<T> {
+        usb::bulk_read(self.0, size, work, finish)
+    }
+}
+
 struct Stick(
     #[cfg(not(feature = "live-telegram"))] Disk<Endpoints>,
     #[cfg(feature = "live-telegram")] &'static Mutex<Disk<Endpoints>>,

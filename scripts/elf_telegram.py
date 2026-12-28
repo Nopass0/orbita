@@ -758,33 +758,42 @@ def profile_geometry():
     return body, length, ((length + 511) // 512) * 512
 
 
-def ahci_transfers(log):
+def body_transfers(log):
     """Count hardware completions, excluding the initial table sectors."""
-    tag = "linux: Telegram AHCI body "
+    ahci, usb = "linux: Telegram AHCI body ", "linux: Telegram USB body "
+    if ahci in log and usb in log:
+        raise ValueError("conflicting Telegram transfer devices")
+    tag = usb if usb in log else ahci
     if tag not in log:
-        return None
+        return {}
     body, length, physical = profile_geometry()
     first = ((length - body + 511) // 512) * 512
     sector = "linux: Telegram first sectors "
     pinned = "linux: Telegram desktop table pinned "
-    hits = list(re.finditer("^" + tag + r"commands=(\d+) paired=(\d+) bytes=(\d+)\r?$", log, re.M))
+    middle = r" paired=(\d+)" if tag == ahci else ""
+    hits = list(re.finditer("^" + tag + r"commands=(\d+)" + middle + r" bytes=(\d+)\r?$", log, re.M))
     start = re.search("^" + sector + rf"bytes={first}\r?$", log, re.M)
     end = re.search("^" + pinned + rf"bytes={length} elapsed_ms=\d+\r?$", log, re.M)
     if (len(hits) != 1 or any(log.count(key) != 1 for key in (sector, tag, pinned))
             or not start or not end or not start.end() < hits[0].start() < end.start()):
-        raise ValueError("invalid AHCI transfer order")
+        raise ValueError("invalid Telegram body transfer order")
+    total = physical - first
+    small = (total + 65535) // 65536
+    if tag == usb:
+        commands, count = map(int, hits[0].groups())
+        if count != total or commands != small:
+            raise ValueError("inconsistent USB command or sector totals")
+        return {"usb": dict(commands=commands, bytes=count)}
     commands, pairs, count = map(int, hits[0].groups())
     # The driver commits to one optional DMA window for the entire transfer.
     # A missing window falls back to the normal 64 KiB data buffer.
     block = 256 << 10
-    total = physical - first
     complete = total // (2 * block)
     singles = (total + block - 1) // block
-    fallback = (total + 65535) // 65536
     if count != total or (commands, pairs) not in (
-            (singles - complete, complete), (singles, 0), (fallback, 0)):
+            (singles - complete, complete), (singles, 0), (small, 0)):
         raise ValueError("inconsistent AHCI command or sector totals")
-    return dict(commands=commands, paired=pairs, bytes=count)
+    return {"ahci": dict(commands=commands, paired=pairs, bytes=count)}
 
 
 def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
@@ -886,10 +895,10 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         if count != proof["blocks"] or not 0 < early <= proof["offloaded"]:
             raise ValueError("inconsistent read verification prefix")
         proof["during_read"] = early
-    if (ahci := ahci_transfers(log)) is not None:
+    if transfers := body_transfers(log):
         if repeat:
-            raise ValueError("unexpected AHCI transfer on relaunch")
-        result["ahci"] = ahci
+            raise ValueError("unexpected application transfer on relaunch")
+        result.update(transfers)
     dma_tag = "linux: Telegram DMA verification "
     if dma_tag in log:
         hits = list(re.finditer("^" + dma_tag + r"prefix=(\d+)\r?$", log, re.M))
@@ -1015,8 +1024,7 @@ def on_demand(log, medium):
     device = medium["device"]
     path = {"live": "/TELEGRAM.ORB", "p": "/pkg/telegram.ready"}[device]
     body, length, expected = profile_geometry()
-    if (ahci := ahci_transfers(log)) is not None:
-        medium["ahci"] = ahci
+    medium.update(body_transfers(log))
     markers = (
         "linux: Telegram launch source registered",
         "desktop: launcher requested telegram", "desktop: load telegram pid=",

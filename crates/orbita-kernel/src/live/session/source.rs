@@ -86,7 +86,7 @@ pub(crate) fn busy() -> bool {
 
 /// Open the verified boot partition after native xHCI enumeration. Sector
 /// zero is the partition boot sector, never the MBR or GPT of the stick.
-pub(crate) fn open() -> Result<impl SectorDevice + Send + 'static> {
+pub(crate) fn open() -> Result<impl UsbPartition + 'static> {
     let (boot, bsp) = BOOT
         .get()
         .copied()
@@ -97,19 +97,39 @@ pub(crate) fn open() -> Result<impl SectorDevice + Send + 'static> {
         boot.first,
         boot.sectors,
         disk.sectors(),
-        move |at, buf, work| {
+        move |at, request| {
             check_reader(bsp)?;
             // IDs are never reused. Even a reconnect on the same port cannot
             // receive a tail of a read started on the original device.
             if crate::usb::disks() != 1 {
                 return Err("USB boot partition unavailable");
             }
-            match work {
-                Some(work) => disk.disk().read_with_work(at, buf, work),
-                None => disk.read(at, buf),
+            match request {
+                Request::Copy(buf, Some(work)) => disk.disk().read_with_work(at, buf, work),
+                Request::Copy(buf, None) => disk.read(at, buf),
+                Request::Stream(size, work, receive) => {
+                    disk.disk().read_stream(at, size, work, receive)
+                }
             }
         },
     )
+}
+
+/// Read a single USB command through the same bounds and identity checks
+/// as FAT. The callback receives only a completed, successful BOT payload.
+pub(crate) trait UsbPartition: SectorDevice + Send {
+    fn stream(
+        &mut self,
+        lba: u32,
+        size: usize,
+        work: &mut dyn FnMut(),
+        receive: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> bool;
+}
+
+enum Request<'a, 'b> {
+    Copy(&'a mut [u8], Option<&'b mut dyn FnMut()>),
+    Stream(usize, &'a mut dyn FnMut(), &'b mut dyn FnMut(&[u8]) -> bool),
 }
 
 // Expose only a read callback. Neither the FAT reader nor the application
@@ -120,7 +140,7 @@ struct Partition<R> {
     read: R,
 }
 
-impl<R: FnMut(u32, &mut [u8], Option<&mut dyn FnMut()>) -> Result<()>> Partition<R> {
+impl<R: FnMut(u32, Request<'_, '_>) -> Result<()>> Partition<R> {
     fn new(first: u32, sectors: u32, capacity: u32, read: R) -> Result<Self> {
         if first == 0 || sectors == 0 || first.checked_add(sectors).is_none_or(|end| end > capacity)
         {
@@ -133,21 +153,28 @@ impl<R: FnMut(u32, &mut [u8], Option<&mut dyn FnMut()>) -> Result<()>> Partition
         })
     }
 
+    fn position(&self, lba: u32, size: usize) -> Option<u32> {
+        // Validate the entire request before the first transfer. The verified
+        // exclusive end fits in u32 even when the last chunk ends exactly there.
+        if size == 0
+            || !size.is_multiple_of(SECTOR)
+            || lba > self.sectors
+            || size / SECTOR > (self.sectors - lba) as usize
+        {
+            return None;
+        }
+        Some(self.first + lba)
+    }
+
     fn read(&mut self, lba: u32, out: &mut [u8], mut work: Option<&mut dyn FnMut()>) -> bool {
         if out.is_empty() {
             return true;
         }
-        // Validate the entire request before the first transfer. The verified
-        // exclusive end fits in u32 even when the last chunk ends exactly there.
-        if !out.len().is_multiple_of(SECTOR)
-            || lba > self.sectors
-            || out.len() / SECTOR > (self.sectors - lba) as usize
-        {
+        let Some(mut at) = self.position(lba, out.len()) else {
             return false;
-        }
-        let mut at = self.first + lba;
+        };
         for chunk in out.chunks_mut(MAX_TRANSFER) {
-            if (self.read)(at, chunk, work.take()).is_err() {
+            if (self.read)(at, Request::Copy(chunk, work.take())).is_err() {
                 return false;
             }
             at += (chunk.len() / SECTOR) as u32;
@@ -156,9 +183,22 @@ impl<R: FnMut(u32, &mut [u8], Option<&mut dyn FnMut()>) -> Result<()>> Partition
     }
 }
 
-impl<R: FnMut(u32, &mut [u8], Option<&mut dyn FnMut()>) -> Result<()>> SectorDevice
-    for Partition<R>
-{
+impl<R: FnMut(u32, Request<'_, '_>) -> Result<()> + Send> UsbPartition for Partition<R> {
+    fn stream(
+        &mut self,
+        lba: u32,
+        size: usize,
+        work: &mut dyn FnMut(),
+        receive: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> bool {
+        let Some(at) = self.position(lba, size) else {
+            return false;
+        };
+        size <= MAX_TRANSFER && (self.read)(at, Request::Stream(size, work, receive)).is_ok()
+    }
+}
+
+impl<R: FnMut(u32, Request<'_, '_>) -> Result<()>> SectorDevice for Partition<R> {
     fn read_sector(&mut self, lba: u32, out: &mut [u8; SECTOR]) -> bool {
         self.read_sectors(lba, out)
     }
@@ -184,7 +224,7 @@ impl<R: FnMut(u32, &mut [u8], Option<&mut dyn FnMut()>) -> Result<()>> SectorDev
 mod tests {
     use super::*;
 
-    fn unexpected(_: u32, _: &mut [u8], _: Option<&mut dyn FnMut()>) -> Result<()> {
+    fn unexpected(_: u32, _: Request<'_, '_>) -> Result<()> {
         panic!("unexpected USB transfer")
     }
 
@@ -209,6 +249,7 @@ mod tests {
         ] {
             assert!(!disk.read_sectors(lba, &mut buf[..bytes]));
             assert!(!disk.read_sectors_with_work(lba, &mut buf[..bytes], &mut || panic!()));
+            assert!(!disk.stream(lba, bytes, &mut || panic!(), &mut |_| panic!()));
         }
         assert!(disk.read_sectors(u32::MAX, &mut []));
         assert!(!disk.write_sector(0, &[0; SECTOR]));
@@ -218,7 +259,10 @@ mod tests {
     #[test]
     fn native_chunks_end_at_the_last_sector() {
         let mut calls = 0;
-        let mut disk = Partition::new(u32::MAX - 258, 258, u32::MAX, |at, data, work| {
+        let mut disk = Partition::new(u32::MAX - 258, 258, u32::MAX, |at, request| {
+            let Request::Copy(data, work) = request else {
+                panic!("unexpected streaming request")
+            };
             assert_eq!(at, u32::MAX - 257 + calls * 128);
             assert_eq!(data.len(), if calls == 2 { SECTOR } else { MAX_TRANSFER });
             assert_eq!(work.is_some(), calls == 0);
@@ -240,7 +284,10 @@ mod tests {
     #[test]
     fn sector_zero_is_the_partition_start_and_errors_stop_the_request() {
         let mut calls = 0;
-        let mut disk = Partition::new(2048, 256, 4096, |at, buf, work| {
+        let mut disk = Partition::new(2048, 256, 4096, |at, request| {
+            let Request::Copy(buf, work) = request else {
+                panic!("unexpected streaming request")
+            };
             assert!(work.is_none());
             assert_eq!(at, 2048);
             calls += 1;
@@ -256,5 +303,39 @@ mod tests {
         assert_eq!(boot[0], 123);
         assert!(!disk.read_sectors(0, &mut [0; 2 * MAX_TRANSFER]));
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn usb_stream_is_one_bounded_request_even_on_disconnect() {
+        let mut calls = 0;
+        let mut disk = Partition::new(u32::MAX - 129, 129, u32::MAX, |at, request| {
+            let Request::Stream(size, work, receive) = request else {
+                panic!("retried failed stream through sector reads")
+            };
+            calls += 1;
+            work();
+            if calls == 1 {
+                assert_eq!(at, u32::MAX - 128);
+                assert_eq!(size, MAX_TRANSFER);
+                assert!(receive(&[7; MAX_TRANSFER]));
+                Ok(())
+            } else {
+                assert_eq!(at, u32::MAX - 1);
+                assert_eq!(size, SECTOR);
+                Err("storage disconnected")
+            }
+        })
+        .unwrap();
+        for size in [0, MAX_TRANSFER + SECTOR] {
+            assert!(!disk.stream(0, size, &mut || panic!(), &mut |_| panic!()));
+        }
+        let mut work = 0;
+        assert!(
+            disk.stream(1, MAX_TRANSFER, &mut || work += 1, &mut |data| {
+                data.len() == MAX_TRANSFER && data.iter().all(|&b| b == 7)
+            })
+        );
+        assert!(!disk.stream(128, SECTOR, &mut || work += 1, &mut |_| panic!()));
+        assert_eq!((calls, work), (2, 2));
     }
 }

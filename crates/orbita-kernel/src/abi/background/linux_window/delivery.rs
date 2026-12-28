@@ -2,7 +2,7 @@
 //! the original read-only transport is kept before the first launch.
 use super::{ART, MemoryVolume, PACKAGE, Session, Source, Telegram, WindowIcon, check,
             log_line, log_line_fmt, monotonic_ms, port, preparing};
-use crate::boot::packages::Packages;
+use crate::boot::packages::{Packages, Stream};
 use orbita_fs::{FsError, diskfs::SectorDevice, fat::FatVolume};
 use orbita_linux_abi::profile::TelegramReader;
 use spin::Mutex;
@@ -12,7 +12,7 @@ struct Medium {
     disk: Packages,
     path: &'static str,
     busy: fn() -> bool,
-    block_reads: bool,
+    stream: Option<Stream>,
 }
 
 #[derive(Clone)]
@@ -26,11 +26,11 @@ static DELIVERY: Mutex<Option<Delivery>> = Mutex::new(None);
 /// Bind the boot medium, not a path in the writable namespace. The actual
 /// FAT lookup, all reservations and every payload read happen on request.
 pub(crate) fn register(disk: Packages, path: &'static str, busy: fn() -> bool) {
-    let block_reads = disk.can_stream();
+    let stream = disk.stream_kind();
     let mut slot = DELIVERY.lock();
     if slot.is_none() {
         *slot = Some(Delivery::Disk(Medium {
-            disk, path, busy, block_reads,
+            disk, path, busy, stream,
         }));
         log_line("linux: Telegram launch source registered");
     }
@@ -57,7 +57,7 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
     }
     // Preserve the launch reserve even after adding a DMA window. The
     // driver can fall back if fragmentation prevents the allocation.
-    let reader = if medium.block_reads && spare >= (101 << 20) {
+    let reader = if medium.stream == Some(Stream::Ahci) && spare >= (101 << 20) {
         TelegramReader::with_block_reads()
     } else {
         TelegramReader::new()
@@ -94,7 +94,7 @@ struct BodyTransfers {
 
 impl Reading {
     pub(super) fn can_read_header(&self) -> bool {
-        self.medium.block_reads && self.reader.bytes_read() == 0
+        self.medium.stream == Some(Stream::Ahci) && self.reader.bytes_read() == 0
     }
 
     fn locate(&mut self) -> Result<u64, &'static str> {
@@ -123,8 +123,8 @@ impl Reading {
             self.reader.push(|chunk| {
                 self.medium.disk.read_sectors(lba, chunk).then_some(()).ok_or("boot file read failed")
             })?
-        } else if self.medium.block_reads {
-            self.reader.push_stream(|bytes, work, receive| {
+        } else if let Some(stream) = self.medium.stream {
+            let transfer = |bytes, work: &mut dyn FnMut(), receive: &mut dyn FnMut(&[u8]) -> bool| {
                 // One callback per completed hardware command, including
                 // each piece when the driver uses its smaller DMA buffer.
                 #[cfg(feature = "test-kit")]
@@ -137,11 +137,15 @@ impl Reading {
                 #[cfg(feature = "test-kit")]
                 let receive = &mut counted;
                 self.medium.disk.stream(lba, bytes, work, receive)
-            })?
+            };
+            // Only the verified boot partition can select USB. A failed
+            // command is terminal, with no second read or fallback.
+            match stream {
+                Stream::Ahci => self.reader.push_stream(transfer)?,
+                #[cfg(feature = "live-telegram")]
+                Stream::Usb => self.reader.push_usb_stream(transfer)?,
+            }
         } else {
-            // A live USB read retains its 64 KiB command limit, original
-            // partition checks and exclusive BSP transport. Synchronous
-            // devices skip the callback and verify after receiving the file.
             self.reader.push_during_read(|chunk, work| {
                 self.medium.disk.read_sectors_with_work(lba, chunk, work)
             })?
@@ -152,7 +156,7 @@ impl Reading {
                 "linux: Telegram first sectors bytes={}", self.reader.bytes_read()
             ));
         }
-        if result.is_none() && self.medium.block_reads {
+        if result.is_none() && self.medium.stream == Some(Stream::Ahci) {
             if initial {
                 // Both the pinned table and the entire destination have been
                 // reserved. Leave space for the normal launch and AHCI DMA.
@@ -194,11 +198,17 @@ impl Session {
                 let early = read.reader.verified_blocks();
                 let parallel = read.parallel;
                 #[cfg(feature = "test-kit")]
-                if read.medium.block_reads {
-                    log_line_fmt(format_args!(
+                match read.medium.stream {
+                    Some(Stream::Ahci) => log_line_fmt(format_args!(
                         "linux: Telegram AHCI body commands={} paired={} bytes={}",
                         read.body.commands, read.body.paired, read.body.bytes
-                    ));
+                    )),
+                    #[cfg(feature = "live-telegram")]
+                    Some(Stream::Usb) => log_line_fmt(format_args!(
+                        "linux: Telegram USB body commands={} bytes={}",
+                        read.body.commands, read.body.bytes
+                    )),
+                    None => {}
                 }
                 #[cfg(feature = "test-kit")]
                 if early != 0 && !parallel {

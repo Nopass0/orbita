@@ -841,6 +841,14 @@ impl Device {
 }
 
 #[cfg(feature = "live-usb")]
+enum BulkStage<'a> {
+    Out(&'a [u8]),
+    In(usize),
+    #[cfg(feature = "live-telegram")]
+    ReadStatus,
+}
+
+#[cfg(feature = "live-usb")]
 impl Device {
     pub fn attached(&self, host: &Host) -> bool {
         !host.failed && host.status(self.port) & ((1 << 17) | 3) == 3
@@ -949,10 +957,62 @@ impl Device {
         input: Option<&mut [u8]>,
         work: Option<&mut dyn FnMut()>,
     ) -> Result<usize> {
-        let len = out.map_or_else(
-            || input.as_ref().map_or(0, |buf| buf.len()),
-            |buf| buf.len(),
-        );
+        let stage = match (out, input.as_ref()) {
+            (Some(data), None) => BulkStage::Out(data),
+            (None, Some(data)) => BulkStage::In(data.len()),
+            _ => return Err("bulk direction"),
+        };
+        let (buffer, count) = self.bulk_stage(host, stage, work)?;
+        if let Some(data) = input {
+            self.pipes[buffer].buffer.copy_out(&mut data[..count]);
+        }
+        Ok(count)
+    }
+
+    /// Keep the data in the IN buffer and receive the CSW on the same
+    /// endpoint, using the OUT buffer freed by the completed command.
+    #[cfg(feature = "live-telegram")]
+    pub fn bulk_read<T>(
+        &mut self,
+        host: &mut Host,
+        size: usize,
+        work: &mut dyn FnMut(),
+        finish: impl FnOnce(&[u8], &[u8]) -> T,
+    ) -> Result<T> {
+        let (data, count) = self.bulk_stage(host, BulkStage::In(size), Some(work))?;
+        if count != size {
+            return Err("short USB data");
+        }
+        let (status, count) = self.bulk_stage(host, BulkStage::ReadStatus, None)?;
+        let mut csw = [0; 13];
+        if count != csw.len() {
+            return Err("short CSW");
+        }
+        self.pipes[status].buffer.copy_out(&mut csw);
+        let buffer = &self.pipes[data].buffer;
+        // SAFETY: both matching events and port checks succeeded. The
+        // storage IN buffer contains exactly 'size' initialized bytes
+        // within its BULK allocation. The CSW used a distinct OUT buffer.
+        // The exclusive bus lock prevents reuse or detach until finish
+        // returns, and its result type cannot borrow either slice.
+        let bytes = unsafe { core::slice::from_raw_parts(buffer.address as *const u8, size) };
+        Ok(finish(bytes, &csw))
+    }
+
+    // Return the completed buffer index and exact count. Every stage
+    // checks both directions, including after any earlier timeout.
+    fn bulk_stage(
+        &mut self,
+        host: &mut Host,
+        stage: BulkStage<'_>,
+        work: Option<&mut dyn FnMut()>,
+    ) -> Result<(usize, usize)> {
+        let (input, use_in_buffer, len) = match stage {
+            BulkStage::Out(data) => (false, false, data.len()),
+            BulkStage::In(len) => (true, true, len),
+            #[cfg(feature = "live-telegram")]
+            BulkStage::ReadStatus => (true, false, 13),
+        };
         if len == 0 || len > BULK {
             return Err("bulk length");
         }
@@ -960,14 +1020,19 @@ impl Device {
         if self.write.busy() {
             return Err("USB write outstanding");
         }
-        let index = self.storage_pipe(input.is_some())?;
-        let pipe = &mut self.pipes[index];
-        if let Some(data) = out {
-            pipe.buffer.copy_in(data);
+        let index = self.storage_pipe(input)?;
+        let buffer = if input == use_in_buffer {
+            index
+        } else {
+            self.storage_pipe(use_in_buffer)?
+        };
+        let dma = &self.pipes[buffer].buffer;
+        if let BulkStage::Out(data) = stage {
+            dma.copy_in(data);
         }
-        let ptr = pipe
-            .ring
-            .push(pipe.buffer.address, len as u32, NORMAL | IOC | 4);
+        let address = dma.address;
+        let pipe = &mut self.pipes[index];
+        let ptr = pipe.ring.push(address, len as u32, NORMAL | IOC | 4);
         // A timeout leaves the DMA buffer owned by the controller. Keep
         // it allocated and offline until the slot can be disabled.
         pipe.active = false;
@@ -986,10 +1051,7 @@ impl Device {
         if host.status(self.port) & ((1 << 17) | 3) != 3 {
             return Err("storage changed");
         }
-        if let Some(data) = input {
-            pipe.buffer.copy_out(&mut data[..count]);
-        }
         pipe.active = true;
-        Ok(count)
+        Ok((buffer, count))
     }
 }

@@ -9,12 +9,21 @@ use orbita_fs::{
 };
 use spin::Mutex;
 
-// Only the dedicated AHCI boot disk may opt in to DMA streaming. Other disks
-// keep their regular read operation, including the USB session's busy checks.
+// Streaming is restricted to the boot disk and the verified Live USB view.
 enum Reader {
     Regular(Box<dyn SectorDevice + Send>),
     #[cfg(not(any(feature = "live-usb", feature = "installed")))]
     Ahci(Box<orbita_hw::AhciDisk>),
+    #[cfg(feature = "live-telegram")]
+    Usb(Box<dyn crate::live::session::source::UsbPartition>),
+}
+
+/// Which transport may deliver completed requests on this handle.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Stream {
+    Ahci,
+    #[cfg(feature = "live-telegram")]
+    Usb,
 }
 
 #[derive(Clone)]
@@ -23,6 +32,13 @@ pub(crate) struct Packages(Arc<Mutex<Reader>>);
 impl Packages {
     pub(crate) fn new<D: SectorDevice + Send + 'static>(device: D) -> Self {
         Self(Arc::new(Mutex::new(Reader::Regular(Box::new(device)))))
+    }
+
+    #[cfg(feature = "live-telegram")]
+    pub(crate) fn from_usb(
+        device: impl crate::live::session::source::UsbPartition + 'static,
+    ) -> Self {
+        Self(Arc::new(Mutex::new(Reader::Usb(Box::new(device)))))
     }
 
     #[cfg(not(any(feature = "live-usb", feature = "installed")))]
@@ -35,11 +51,13 @@ impl Packages {
         }
     }
 
-    pub(crate) fn can_stream(&self) -> bool {
+    pub(crate) fn stream_kind(&self) -> Option<Stream> {
         match &*self.0.lock() {
-            Reader::Regular(_) => false,
+            Reader::Regular(_) => None,
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
-            Reader::Ahci(_) => true,
+            Reader::Ahci(_) => Some(Stream::Ahci),
+            #[cfg(feature = "live-telegram")]
+            Reader::Usb(_) => Some(Stream::Usb),
         }
     }
 
@@ -50,6 +68,8 @@ impl Packages {
             Reader::Regular(_) => false,
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
             Reader::Ahci(port) => port.prepare_paired_reads(),
+            #[cfg(feature = "live-telegram")]
+            Reader::Usb(_) => false,
         }
     }
 
@@ -63,6 +83,10 @@ impl Packages {
         #[cfg(not(any(feature = "live-usb", feature = "installed")))]
         if let Reader::Ahci(port) = &mut *self.0.lock() {
             return port.stream_batch(lba, bytes, work, receive);
+        }
+        #[cfg(feature = "live-telegram")]
+        if let Reader::Usb(device) = &mut *self.0.lock() {
+            return device.stream(lba, bytes, work, receive);
         }
         let _ = (lba, bytes, work, receive);
         false
@@ -94,6 +118,8 @@ impl SectorDevice for Packages {
     fn read_sector(&mut self, lba: u32, out: &mut [u8; 512]) -> bool {
         match &mut *self.0.lock() {
             Reader::Regular(device) => device.read_sector(lba, out),
+            #[cfg(feature = "live-telegram")]
+            Reader::Usb(device) => device.read_sector(lba, out),
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
             Reader::Ahci(port) => port.read_sectors(u64::from(lba), 1, out),
         }
@@ -102,6 +128,8 @@ impl SectorDevice for Packages {
     fn read_sectors(&mut self, lba: u32, out: &mut [u8]) -> bool {
         match &mut *self.0.lock() {
             Reader::Regular(device) => device.read_sectors(lba, out),
+            #[cfg(feature = "live-telegram")]
+            Reader::Usb(device) => device.read_sectors(lba, out),
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
             Reader::Ahci(port) => port.read_batch(lba, out),
         }
@@ -110,6 +138,8 @@ impl SectorDevice for Packages {
     fn read_sectors_with_work(&mut self, lba: u32, out: &mut [u8], work: &mut dyn FnMut()) -> bool {
         match &mut *self.0.lock() {
             Reader::Regular(device) => device.read_sectors_with_work(lba, out, work),
+            #[cfg(feature = "live-telegram")]
+            Reader::Usb(device) => device.read_sectors_with_work(lba, out, work),
             #[cfg(not(any(feature = "live-usb", feature = "installed")))]
             Reader::Ahci(port) => port.read_batch(lba, out),
         }

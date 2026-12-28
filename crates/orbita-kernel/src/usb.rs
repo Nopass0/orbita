@@ -466,6 +466,17 @@ pub(crate) fn bulk_in(
     with_disk(disk, |d, host| d.bulk(host, None, Some(data), work)).ok_or("no USB disk")?
 }
 
+/// Keep the disk locked through data, status and synchronous validation.
+#[cfg(feature = "live-telegram")]
+pub(crate) fn bulk_read<T>(
+    disk: usize,
+    size: usize,
+    work: &mut dyn FnMut(),
+    finish: impl FnOnce(&[u8], &[u8]) -> T,
+) -> Result<T> {
+    with_disk(disk, |d, host| d.bulk_read(host, size, work, finish)).ok_or("no USB disk")?
+}
+
 /// Copy a complete outgoing command and its payload before returning.
 /// Only the command wrapper is submitted here. The data stage and reply
 /// follow their matching completion events.

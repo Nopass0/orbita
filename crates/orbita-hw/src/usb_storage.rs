@@ -186,10 +186,27 @@ pub trait Bulk {
     fn poll_status(&mut self, bytes: &mut [u8; 13]) -> Result<bool, &'static str>;
 }
 
+/// A BOT endpoint pair that can retain a READ(10) data stage until its
+/// status arrives in separate storage.
+pub trait ReadBulk: Bulk {
+    /// Receive the data stage and then the CSW. Run `work` at most once
+    /// during the data stage. Only after both transfers have completed,
+    /// lend their exact bytes to the disk's status checker under the same
+    /// exclusive access. Neither slice may outlive this call. Transport
+    /// errors must be returned before invoking `finish`.
+    fn recv_read<T>(
+        &mut self,
+        size: usize,
+        work: &mut dyn FnMut(),
+        finish: impl FnOnce(&[u8], &[u8]) -> T,
+    ) -> Result<T, &'static str>;
+}
+
 enum Phase<'a> {
     None,
     In(&'a mut [u8]),
     Read(&'a mut [u8], &'a mut dyn FnMut()),
+    Stream(usize),
     Out(&'a [u8]),
 }
 /// A BOT connection to a block device with 512-byte logical sectors.
@@ -212,6 +229,7 @@ impl<B: Bulk> Disk<B> {
         let (size, input) = match &phase {
             Phase::None => (0, false),
             Phase::In(b) | Phase::Read(b, _) => (b.len(), true),
+            Phase::Stream(size) => (*size, true),
             Phase::Out(b) => (b.len(), false),
         };
         self.tag = self.tag.wrapping_add(1);
@@ -226,7 +244,7 @@ impl<B: Bulk> Disk<B> {
             Phase::Out(bytes) => return self.bulk.start_out(&cbw, bytes),
             Phase::In(bytes) => Some((bytes, None)),
             Phase::Read(bytes, work) => Some((bytes, Some(work))),
-            Phase::None => None,
+            Phase::None | Phase::Stream(_) => None,
         };
         if self.bulk.send(&cbw)? != 31 {
             return Err("short CBW");
@@ -253,14 +271,22 @@ impl<B: Bulk> Disk<B> {
     }
 
     fn complete(&mut self, csw: [u8; 13]) -> Result<bool, &'static str> {
+        let success = Self::status(self.tag, &csw)?;
+        self.online = true;
+        Ok(success)
+    }
+
+    fn status(tag: u32, csw: &[u8]) -> Result<bool, &'static str> {
+        if csw.len() != 13 {
+            return Err("short CSW");
+        }
         if &csw[..4] != b"USBS"
-            || csw[4..8] != self.tag.to_le_bytes()
+            || csw[4..8] != tag.to_le_bytes()
             || csw[12] > 1
             || (csw[12] == 0 && csw[8..12] != [0; 4])
         {
             return Err("bad CSW");
         }
-        self.online = true;
         Ok(csw[12] == 0)
     }
 
@@ -306,7 +332,7 @@ impl<B: Bulk> Disk<B> {
         self.sectors
     }
 
-    fn blocks(&mut self, lba: u32, size: usize, phase: Phase<'_>) -> Result<(), &'static str> {
+    fn block_cdb(&self, lba: u32, size: usize, write: bool) -> Result<[u8; 10], &'static str> {
         let blocks = (size / 512) as u32;
         if size == 0
             || size > 65536
@@ -316,14 +342,16 @@ impl<B: Bulk> Disk<B> {
             return Err("USB out of range");
         }
         let mut c = [0; 10];
-        c[0] = if matches!(phase, Phase::Out(_)) {
-            0x2a
-        } else {
-            0x28
-        };
+        c[0] = if write { 0x2a } else { 0x28 };
         c[2..6].copy_from_slice(&lba.to_be_bytes());
         c[7..9].copy_from_slice(&(blocks as u16).to_be_bytes());
-        if matches!(phase, Phase::Out(_)) {
+        Ok(c)
+    }
+
+    fn blocks(&mut self, lba: u32, size: usize, phase: Phase<'_>) -> Result<(), &'static str> {
+        let write = matches!(phase, Phase::Out(_));
+        let c = self.block_cdb(lba, size, write)?;
+        if write {
             self.start(&c, phase)?;
             self.pending = true;
             Ok(())
@@ -350,6 +378,39 @@ impl<B: Bulk> Disk<B> {
     ) -> Result<(), &'static str> {
         self.blocks(lba, dst.len(), Phase::Read(dst, work))
     }
+
+    /// Read one complete request of up to 128 sectors. The optional work
+    /// must be device-independent, as for [Self::read_with_work]. The
+    /// consumer runs synchronously only after an exact transfer and a
+    /// matching successful CSW. It must not re-enter the USB stack.
+    pub fn read_stream(
+        &mut self,
+        lba: u32,
+        size: usize,
+        work: &mut dyn FnMut(),
+        receive: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Result<(), &'static str>
+    where
+        B: ReadBulk,
+    {
+        let cdb = self.block_cdb(lba, size, false)?;
+        self.start(&cdb, Phase::Stream(size))?;
+        let tag = self.tag;
+        let accepted = self.bulk.recv_read(size, work, |bytes, csw| {
+            if bytes.len() != size {
+                return Err("short USB data");
+            }
+            if !Self::status(tag, csw)? {
+                return Err("USB block I/O failed");
+            }
+            Ok(receive(bytes))
+        })??;
+        // A consumer rejection after a valid CSW is a local failure.
+        // Every transport or command error above leaves the disk offline.
+        self.online = true;
+        accepted.then_some(()).ok_or("USB read rejected")
+    }
+
     /// Submit up to 128 sectors of a verified extent. Finish with [Self::poll_complete].
     pub fn start_write(&mut self, lba: u32, src: &[u8]) -> Result<(), &'static str> {
         self.blocks(lba, src.len(), Phase::Out(src))
@@ -590,15 +651,22 @@ mod tests {
         None,
         Command,
         Data,
+        ExtraData,
+        Disconnect,
+        ShortCsw,
+        ExtraCsw,
+        Signature,
         Tag,
         Residue,
         Status,
+        Phase,
     }
 
     struct ReadEndpoint<'a> {
         inner: Mock,
         stage: &'a core::cell::Cell<u8>,
         fault: Fault,
+        size: usize,
     }
 
     impl Bulk for ReadEndpoint<'_> {
@@ -606,10 +674,11 @@ mod tests {
             let n = self.inner.send(bytes)?;
             if self.inner.op == 0x28 {
                 assert_eq!(self.stage.replace(1), 0);
-                assert_eq!(bytes[8..12], 65536u32.to_le_bytes());
+                let sectors = (self.size / 512) as u16;
+                assert_eq!(bytes[8..12], (self.size as u32).to_le_bytes());
                 assert_eq!(bytes[12], 128);
-                assert_eq!(bytes[17..21], 1920u32.to_be_bytes());
-                assert_eq!(bytes[22..24], 128u16.to_be_bytes());
+                assert_eq!(bytes[17..21], (2048 - u32::from(sectors)).to_be_bytes());
+                assert_eq!(bytes[22..24], sectors.to_be_bytes());
                 if self.fault == Fault::Command {
                     return Ok(n - 1);
                 }
@@ -623,7 +692,7 @@ mod tests {
             work: &mut dyn FnMut(),
         ) -> Result<usize, &'static str> {
             assert_eq!(self.inner.op, 0x28);
-            assert_eq!(bytes.len(), 65536);
+            assert_eq!(bytes.len(), self.size);
             assert_eq!(self.stage.replace(2), 1);
             work();
             assert_eq!(self.stage.replace(4), 3);
@@ -637,9 +706,13 @@ mod tests {
                 assert_eq!(n, 13);
                 assert_eq!(self.stage.replace(5), 4);
                 match self.fault {
+                    Fault::Disconnect => return Err("storage changed"),
+                    Fault::ShortCsw => return Ok(12),
+                    Fault::Signature => bytes[0] ^= 1,
                     Fault::Tag => bytes[4] ^= 1,
                     Fault::Residue => bytes[8] = 1,
                     Fault::Status => bytes[12] = 1,
+                    Fault::Phase => bytes[12] = 2,
                     _ => {}
                 }
             }
@@ -649,6 +722,119 @@ mod tests {
         fn poll_status(&mut self, _: &mut [u8; 13]) -> Result<bool, &'static str> {
             panic!("write on read-only endpoint")
         }
+    }
+
+    impl ReadBulk for ReadEndpoint<'_> {
+        fn recv_read<T>(
+            &mut self,
+            size: usize,
+            work: &mut dyn FnMut(),
+            finish: impl FnOnce(&[u8], &[u8]) -> T,
+        ) -> Result<T, &'static str> {
+            let mut data = alloc::vec![0; size + 1];
+            let mut csw = [0; 14];
+            let n = self.recv_with_work(&mut data[..size], work)?;
+            let status = self.recv(&mut csw[..13])?;
+            // Even a transport that passes the wrong slice lengths must
+            // never get a partial packet through the disk's status check.
+            let n = n + usize::from(self.fault == Fault::ExtraData);
+            let status = status + usize::from(self.fault == Fault::ExtraCsw);
+            Ok(finish(&data[..n], &csw[..status]))
+        }
+    }
+
+    fn read_disk(
+        stage: &core::cell::Cell<u8>,
+        size: usize,
+        fault: Fault,
+    ) -> Disk<ReadEndpoint<'_>> {
+        Disk::open(ReadEndpoint {
+            inner: Mock {
+                tag: [0; 4],
+                op: 0,
+                bad: false,
+                delayed: false,
+            },
+            stage,
+            fault,
+            size,
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn usb_stream_never_delivers_before_an_exact_read_and_a_matching_successful_csw() {
+        for fault in [
+            Fault::None,
+            Fault::Command,
+            Fault::Data,
+            Fault::ExtraData,
+            Fault::Disconnect,
+            Fault::ShortCsw,
+            Fault::ExtraCsw,
+            Fault::Signature,
+            Fault::Tag,
+            Fault::Residue,
+            Fault::Status,
+            Fault::Phase,
+        ] {
+            let stage = core::cell::Cell::new(0);
+            let mut disk = read_disk(&stage, 65536, fault);
+            let result = disk.read_stream(
+                1920,
+                65536,
+                &mut || assert_eq!(stage.replace(3), 2),
+                &mut |bytes| {
+                    assert_eq!(stage.replace(6), 5);
+                    assert_eq!(bytes.len(), 65536);
+                    assert!(bytes.iter().all(|&b| b == 0x71));
+                    true
+                },
+            );
+            if fault == Fault::None {
+                assert_eq!(result, Ok(()));
+                assert_eq!(stage.get(), 6);
+            } else {
+                assert!(result.is_err());
+                assert_eq!(stage.get(), if fault == Fault::Command { 1 } else { 5 });
+                assert_eq!(disk.read(0, &mut [0; 512]), Err("BOT offline"));
+                assert_eq!(
+                    disk.read_stream(0, 512, &mut || panic!(), &mut |_| panic!()),
+                    Err("BOT offline")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn usb_stream_checks_bounds_pending_commands_and_exact_tail_without_poisoning_on_rejection() {
+        let stage = core::cell::Cell::new(0);
+        let mut disk = read_disk(&stage, 512, Fault::None);
+        for (lba, size) in [(0, 0), (0, 513), (0, 66048), (u32::MAX, 512), (1921, 65536)] {
+            assert_eq!(
+                disk.read_stream(lba, size, &mut || panic!(), &mut |_| panic!()),
+                Err("USB out of range")
+            );
+        }
+        assert_eq!(stage.get(), 0);
+        for accept in [false, true] {
+            let result = disk.read_stream(
+                2047,
+                512,
+                &mut || assert_eq!(stage.replace(3), 2),
+                &mut |bytes| {
+                    assert_eq!(stage.replace(0), 5);
+                    assert_eq!(bytes, &[0x71; 512]);
+                    accept
+                },
+            );
+            assert_eq!(result.is_ok(), accept);
+        }
+        disk.start_flush().unwrap();
+        assert_eq!(
+            disk.read_stream(0, 512, &mut || panic!(), &mut |_| panic!()),
+            Err("BOT offline")
+        );
     }
 
     #[test]
@@ -662,17 +848,7 @@ mod tests {
             Fault::Status,
         ] {
             let stage = core::cell::Cell::new(0);
-            let mut disk = Disk::open(ReadEndpoint {
-                inner: Mock {
-                    tag: [0; 4],
-                    op: 0,
-                    bad: false,
-                    delayed: false,
-                },
-                stage: &stage,
-                fault,
-            })
-            .unwrap();
+            let mut disk = read_disk(&stage, 65536, fault);
             let mut bytes = alloc::vec![0; 65536];
             assert!(
                 disk.read_with_work(1921, &mut bytes, &mut || panic!())
