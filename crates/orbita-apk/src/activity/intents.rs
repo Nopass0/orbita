@@ -226,6 +226,26 @@ impl Activity {
 }
 
 impl Budget {
+    // A short Application bootstrap shares one protected execution root
+    // and one decreasing step count. Other resources and opaque handles
+    // are local to each callback, including its editors and string slots.
+    fn next_application_phase(self, state: &State, steps: usize) -> Result<Self> {
+        if steps > STEPS {
+            // Preserve the per-callback limits of longer programs. Release
+            // the old address space before the next phase can acquire one.
+            drop(self);
+            return Self::new(state);
+        }
+        Ok(Self {
+            steps: self.steps,
+            #[cfg(any(target_os = "uefi", all(target_os = "none", target_arch = "aarch64")))]
+            executor: self.executor,
+            #[cfg(test)]
+            reservation: self.reservation,
+            ..Self::new(state)?
+        })
+    }
+
     // A callback handling a grant, watcher or configuration change cannot
     // reuse a tap to open another external dialog.
     fn has_foreground_gesture(&self) -> bool {
@@ -290,9 +310,17 @@ impl State {
         // Nested intents share the running Application. Only a fresh
         // package entry may run bootstrap code, including a cold relaunch.
         if first && let Some(app) = &p.application {
-            state.event(p, app.init, &[Value::Application])?;
-            if let Some(create) = app.create {
-                state.event(p, create, &[Value::Application])?;
+            let mut budget = Budget::new(&state)?;
+            let init = Frame::new(p, app.init, &[Value::Application])?;
+            state.run(p, init, &mut budget)?;
+            for (handler, args) in [
+                (app.attach, &[Value::Application, Value::BaseContext][..]),
+                (app.create, &[Value::Application][..]),
+            ] {
+                if let Some(id) = handler {
+                    budget = budget.next_application_phase(&state, app.steps)?;
+                    state.run(p, Frame::new(p, id, args)?, &mut budget)?;
+                }
             }
         }
         state.event(p, screen.init, &[Value::This])?;
@@ -698,6 +726,47 @@ mod tests {
     use crate::Package;
 
     const JOT: &[u8] = include_bytes!("../../tests/jot/Jot.apk");
+
+    #[test]
+    fn inherited_application_reuses_one_executor_without_extending_its_step_budget() {
+        use core::sync::atomic::Ordering;
+        let apk = include_bytes!("../../tests/launchbase/LaunchBase.apk");
+        for (estimated, starts) in [(84, 3), (STEPS, 3), (STEPS + 1, 5)] {
+            let mut package = Package::inspect(apk.to_vec()).unwrap();
+            package.installable().unwrap();
+            let p = package.program.as_mut().unwrap();
+            let app = p.application.as_mut().unwrap();
+            assert_eq!(app.steps, 84);
+            // Simulate conservative bounds without changing the signed
+            // fixture, the method image or the actual execution limit.
+            app.steps = estimated;
+            let mut activity = package.launch().unwrap();
+            let image = |a: &Activity| {
+                a.program
+                    .image
+                    .as_ref()
+                    .unwrap()
+                    .starts
+                    .load(Ordering::Relaxed)
+            };
+            assert_eq!(image(&activity), starts);
+            assert_eq!(activity.views()[1].text, "0");
+            activity.click(2).unwrap();
+            assert_eq!(image(&activity), starts + 1);
+            assert_eq!(activity.views()[1].text, "1");
+            // A fresh phase keeps only the executor and remaining fuel.
+            let mut b = Budget::new(&activity.state).unwrap();
+            b.steps = 7;
+            b.gesture = true;
+            b.strings = 3;
+            let b = b
+                .next_application_phase(&activity.state, estimated)
+                .unwrap();
+            assert_eq!(b.steps, if estimated > STEPS { STEPS } else { 7 });
+            assert!(!b.gesture);
+            assert_eq!(b.strings, 0);
+        }
+    }
 
     #[test]
     fn dex_view_requests_are_consumed_once_by_an_opted_in_tap() {

@@ -347,6 +347,8 @@ impl Activity {
 enum Value {
     This,
     Application,
+    // Opaque Context passed to Application.attachBaseContext only.
+    BaseContext,
     Group(crate::dex::GroupKind, u8),
     WebSettings(usize),
     WebClient,
@@ -1596,17 +1598,14 @@ impl State {
                     }
                     let next = match target {
                         Call::Local(method) => Some(Frame::new(p, method, params)?),
-                        Call::AppInit | Call::AppCreate => {
+                        Call::AppInit | Call::AppAttach | Call::AppCreate => {
                             let app = p.application.as_ref().ok_or(Bad)?;
-                            let expected = if target == Call::AppInit {
-                                app.init
+                            let valid = if target == Call::AppAttach {
+                                params == [Value::Application, Value::BaseContext]
                             } else {
-                                app.create.ok_or(Bad)?
+                                params == [Value::Application]
                             };
-                            if params != [Value::Application]
-                                || frame.method != expected
-                                || frame.ip != 1
-                            {
+                            if !valid || !app.terminal(target, frame.method) || frame.ip != 1 {
                                 return Err(Bad);
                             }
                             None

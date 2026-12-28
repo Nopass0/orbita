@@ -111,7 +111,9 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let receiver = arg(0)?;
         let result = match (op, receiver) {
-            (Open, Value::This | Value::Application) if arg(2)?.int()? == 0 => {
+            (Open, Value::This | Value::Application | Value::BaseContext)
+                if arg(2)?.int()? == 0 =>
+            {
                 let name = self.name(p, arg(1)?, b)?;
                 let slot = if let Some(i) = self.stores.iter().position(|v| v == &name) {
                     i

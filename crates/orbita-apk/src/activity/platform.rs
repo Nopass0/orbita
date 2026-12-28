@@ -149,7 +149,9 @@ impl State {
             (GetApplication, [This]) if !self.attached => Value::Int(0),
             (GetApplication | ApplicationContext, [This]) if self.attached => Value::Application,
             (ApplicationContext, [Value::Application]) => Value::Application,
-            (GetPackageName, [This | Value::Application]) if !p.package_name.is_empty() => {
+            (GetPackageName, [This | Value::Application | Value::BaseContext])
+                if !p.package_name.is_empty() =>
+            {
                 Value::PackageName
             }
             (GetResources, [This | Value::Application]) => Value::Resources,

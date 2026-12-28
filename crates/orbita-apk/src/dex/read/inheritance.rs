@@ -18,7 +18,7 @@ pub(super) fn namespace(owner: &str) -> &str {
     owner.rsplit_once('/').map_or("", |(name, _)| name)
 }
 
-fn valid_base(name: &str) -> bool {
+pub(super) fn valid_base(name: &str) -> bool {
     let Some(path) = name.strip_prefix('L').and_then(|s| s.strip_suffix(';')) else {
         return false;
     };
@@ -39,15 +39,27 @@ pub(super) struct Hierarchy<'a> {
     pub launcher: String,
     pub declared: BTreeSet<String>,
     pub bases: BTreeMap<&'a str, BaseAccess>,
+    pub application: application::Chain<'a>,
 }
 
 impl<'a> Hierarchy<'a> {
+    #[cfg(test)]
     pub fn read(units: &'a [Tables<'_>], launcher: &str, activities: &[String]) -> Result<Self> {
+        Self::package(units, launcher, activities, None)
+    }
+
+    pub fn package(
+        units: &'a [Tables<'_>],
+        launcher: &str,
+        activities: &[String],
+        application: Option<&str>,
+    ) -> Result<Self> {
         let descriptor = |name: &str| format!("L{};", name.replace('.', "/"));
         let mut tree = Self {
             launcher: descriptor(launcher),
             declared: activities.iter().map(|s| descriptor(s)).collect(),
             bases: BTreeMap::new(),
+            application: application::Chain::default(),
         };
         let mut edges = BTreeMap::new();
         for unit in units {
@@ -69,6 +81,9 @@ impl<'a> Hierarchy<'a> {
             {
                 tree.connect(name, &edges)?;
             }
+        }
+        if let Some(name) = application {
+            tree.application = application::Chain::read(&edges, &tree, &descriptor(name))?;
         }
         Ok(tree)
     }

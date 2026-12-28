@@ -9,6 +9,8 @@ the title comes from Activity.getApplication().getPackageName(). The
 parent creates the progress view and sets the increment for each tap.
 With --steps-base the screen inherits its XML layout from a superclass
 and supplies only the click callback. Its title comes from another DEX.
+With --launch-base the screen checks that a four-level Application chain
+attached the base context before onCreate across two DEX files.
 """
 from functools import partial
 from pathlib import Path
@@ -28,6 +30,8 @@ APP_APK = APK.parent.parent / "stepsapp/StepsApp.apk"
 APP_SAVED = "/home/user/Android/dev.orbita.stepsapp.apk"
 BASE_APK = APK.parent.parent / "stepsbase/StepsBase.apk"
 BASE_SAVED = "/home/user/Android/dev.orbita.stepsbase.apk"
+LAUNCH_APK = APK.parent.parent / "launchbase/LaunchBase.apk"
+LAUNCH_SAVED = "/home/user/Android/dev.orbita.launchbase.apk"
 APP_TITLE = (56, 60, 305, 119)
 TITLE = (56, 60, 205, 119)
 HEADING = (90, 439, 390, 480)
@@ -44,6 +48,9 @@ EVENTS = ((4, 4), (35, 39), (8, 9), (8, 9))
 APP_EVENTS = ((5, 6), (42, 50), (9, 10), (9, 10))
 # Constructors (4), onCreate bodies (2), and both XML button taps.
 BASE_EVENTS = ((9, 10), (16, 18), (8, 9), (8, 9))
+# Application init + attach + onCreate share one protected root. Activity
+# init, Activity onCreate and both taps still require separate events.
+LAUNCH_EVENTS = ((72, 84), (2, 2), (27, 34), (8, 9), (8, 9))
 
 
 def counter(frame, number, *, application=False):
@@ -68,7 +75,7 @@ def counter(frame, number, *, application=False):
             and (contrast(frame, (210, 525, 270, 529), 72) >= 64) == (number == 2))
 
 
-def check_steps(log, arm, count=len(EVENTS), *, application=False, base=False):
+def check_steps(log, arm, count=None, *, application=False, base=False, launch=False):
     """Check that each input has produced only its own native events."""
     if arm:
         records = [tuple(map(int, m.groups())) for line in log.splitlines()
@@ -76,7 +83,10 @@ def check_steps(log, arm, count=len(EVENTS), *, application=False, base=False):
     else:
         events, calls, compute, ms = check_android_native.check(log)
         records = [tuple(map(int, m.groups()[1:4])) for m in check_android_native.ENTRY.finditer(log)]
-    expected = BASE_EVENTS if base else APP_EVENTS if application else EVENTS
+    expected = (LAUNCH_EVENTS if launch else BASE_EVENTS if base else
+                APP_EVENTS if application else EVENTS)
+    if count is None:
+        count = len(expected)
     require(tuple(event[1:] for event in records) == expected[:count],
             f"expected {expected[:count]} after input, got {records}")
     require(len({event[0] for event in records}) == 1, "native Activity image changed")
@@ -88,9 +98,11 @@ def check_steps(log, arm, count=len(EVENTS), *, application=False, base=False):
                   f" code={records[0][0]}")
 
 
-def exercise(phone, read, wait, expected, *, arm, source, application=False, base=False):
-    saved = BASE_SAVED if base else APP_SAVED if application else SAVED
-    title = APP_TITLE if application else TITLE
+def exercise(phone, read, wait, expected, *, arm, source, application=False, base=False, launch=False):
+    saved = LAUNCH_SAVED if launch else BASE_SAVED if base else APP_SAVED if application else SAVED
+    title = APP_TITLE if application or launch else TITLE
+    start = 3 if launch else 2
+    mode = dict(application=application, base=base, launch=launch)
     require(read(source) == expected, "different input file")
     before = android["review"](phone, False)
     require(read(saved) is None, "installed before approval")
@@ -102,15 +114,15 @@ def exercise(phone, read, wait, expected, *, arm, source, application=False, bas
     check_native(phone.log.read_text(errors="replace"), review_only=True)
     tap(phone, 340, 944, 2)
     zero = phone.frame("zero", lambda f: fraction(f, installed, SHEET) > 0.07
-                       and counter(f, 0, application=application))
-    check_steps(phone.log.read_text(errors="replace"), arm, 2, application=application, base=base)
+                       and counter(f, 0, application=application or launch))
+    check_steps(phone.log.read_text(errors="replace"), arm, start, **mode)
     for label, number in (("one", 1), ("two", 2)):
         tap(phone, 238, 582, 2)
-        frame = phone.frame(label, lambda f: counter(f, number, application=application))
+        frame = phone.frame(label, lambda f: counter(f, number, application=application or launch))
         require(all(fraction(frame, zero, area, 38) < 0.01 for area in (title, HEADING, BUTTON)),
                 "unexpected layout change")
         require(read(saved) == read(source) == expected, "package changed while open")
-        check_steps(phone.log.read_text(errors="replace"), arm, 2 + number, application=application, base=base)
+        check_steps(phone.log.read_text(errors="replace"), arm, start + number, **mode)
 
 
 def main():
@@ -121,10 +133,16 @@ def main():
                         help="check Application identity and inherited fields in StepsApp across two DEX files")
     parser.add_argument("--steps-base", action="store_true",
                         help="check inherited onCreate and the leaf XML handler in StepsBase")
+    parser.add_argument("--launch-base", action="store_true",
+                        help="check inherited Application startup and the launch ledger")
     args = release["parse"](parser)
+    if args.launch_base and (args.steps_base or args.steps_app or args.multidex):
+        parser.error("--launch-base selects its own two-DEX fixture")
     if args.steps_base and (args.steps_app or args.multidex):
         parser.error("--steps-base selects its own two-DEX fixture")
-    if args.steps_base:
+    if args.launch_base:
+        apk, name, saved = LAUNCH_APK, "android_launchbase", LAUNCH_SAVED
+    elif args.steps_base:
         apk, name, saved = BASE_APK, "inherited_base", BASE_SAVED
     elif args.steps_app:
         apk, name, saved = APP_APK, "inherited_application", APP_SAVED
@@ -137,7 +155,8 @@ def main():
     with tempfile.TemporaryDirectory(prefix="orbita-steps-") as temp:
         release["check"](args, Path(temp).resolve(), apk, name=name, seed=seed,
                          runner=partial(exercise, arm=args.arm, source=source,
-                                        application=args.steps_app, base=args.steps_base),
+                                        application=args.steps_app, base=args.steps_base,
+                                        launch=args.launch_base),
                          source=source, saved=saved)
 
 

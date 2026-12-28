@@ -13,7 +13,10 @@ mod link;
 mod resource_ids;
 use super::*;
 use Error::Dex as Bad;
-use alloc::{collections::BTreeMap, format};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+};
 pub(crate) use link::SECTIONS;
 use sha1::{Digest, Sha1};
 
@@ -205,14 +208,15 @@ impl Program {
         }
         // A superclass can be declared in a later file. Check all local
         // tables before looking up its descriptor anywhere in the package.
-        let hierarchy = inheritance::Hierarchy::read(&tables, launcher, activities)?;
+        let hierarchy =
+            inheritance::Hierarchy::package(&tables, launcher, activities, application)?;
         let mut links = link::Links::default();
         for unit in &tables {
             let syms = classes::read(unit, &hierarchy, package)?;
             links.declare(unit, &syms)?;
             symbols.push(syms);
         }
-        drop(hierarchy);
+        let mut app = hierarchy.application;
         let mut out = Self {
             #[cfg(any(
                 test,
@@ -249,9 +253,10 @@ impl Program {
         };
         let mut string_base = 0;
         for (unit, syms) in tables.iter().zip(symbols) {
-            unit.compile(syms, &links, &mut out, string_base, &mut budget)?;
+            unit.compile(syms, &links, &mut out, string_base, &mut budget, &mut app)?;
             string_base += unit.strings.len();
         }
+        out.application = app.finish(&mut out.methods)?;
         if application != out.application.as_ref().map(|app| app.name.as_str()) {
             return Err(Error::Framework);
         }
@@ -399,6 +404,7 @@ impl<'a> Tables<'a> {
         out: &mut Program,
         string_base: usize,
         budget: &mut link::Budget,
+        app: &mut application::Chain<'_>,
     ) -> Result<()> {
         let Self {
             d,
@@ -413,7 +419,6 @@ impl<'a> Tables<'a> {
         let classes::Symbols {
             lineage,
             owner,
-            application,
             client,
             listeners,
             fields,
@@ -447,7 +452,6 @@ impl<'a> Tables<'a> {
             let count = field_owners.iter().filter(|&&i| i == id).count();
             handlers.insert(id, listeners::Definition::new(screen, count));
         }
-        let mut app = application::Methods::default();
         let mut targets = Vec::new();
         let mut clinit = None;
         let mut chrome = web::Client::default();
@@ -455,9 +459,24 @@ impl<'a> Tables<'a> {
         if client.is_some() && owner == usize::MAX {
             return Err(Error::Framework);
         }
+        let mut app_ids = BTreeSet::new();
         for (i, m) in methods.iter().enumerate() {
             let name = string(m.name)?;
             let proto = &protos[m.signature];
+            let owner_name = class(m.class)?;
+            if app.contains(owner_name) {
+                // One symbolic method has one slot per DEX, independent
+                // of whether it names a declaration or an inherited call.
+                if !app_ids.insert((owner_name, name, proto.descriptor.as_str())) {
+                    return Err(Bad);
+                }
+                targets.push(if let Some(body) = bodies.get(&i) {
+                    app.declare(owner_name, method_base + i, name, proto, body.access)?
+                } else {
+                    application::context(name, proto)?
+                });
+                continue;
+            }
             let Some(body) = bodies.get(&i) else {
                 let key = (class(m.class)?, name, proto.descriptor.as_str());
                 if let Some(&id) = links.base_methods.get(&key) {
@@ -497,10 +516,6 @@ impl<'a> Tables<'a> {
                     });
                     continue;
                 }
-                if application == Some(m.class) {
-                    targets.push(application::context(name, proto)?);
-                    continue;
-                }
                 targets.push(Target::framework(
                     class(m.class)?,
                     screens.contains_key(&m.class) || lineage.is_base(m.class),
@@ -509,10 +524,6 @@ impl<'a> Tables<'a> {
                 )?);
                 continue;
             };
-            if application == Some(m.class) {
-                targets.push(app.declare(i, name, proto)?);
-                continue;
-            }
             if let Some(listener) = handlers.get_mut(&m.class) {
                 let call = listener.declare(name, proto, body.access, method_base + i)?;
                 targets.push(Target {
@@ -788,7 +799,7 @@ impl<'a> Tables<'a> {
                 return Err(Error::Version);
             }
             lineage.validate(self, links, i, code, registers, &ops)?;
-            app.validate(i, registers, &ops)?;
+            app.validate(self, i, method_base + i, code, registers, &ops)?;
             bases.relocate(&mut ops, &inherited);
             if let Call::ListenerInit(id) = targets[i].call {
                 let listener = handlers.get(&methods[i].class).ok_or(Bad)?;
@@ -821,12 +832,6 @@ impl<'a> Tables<'a> {
                 params: params as u8,
                 ops,
             });
-        }
-        if let Some(id) = application {
-            if out.application.is_some() {
-                return Err(Error::Framework);
-            }
-            out.application = Some(app.finish(class(id)?, method_base)?);
         }
         if fields.contains(&Field::Strings(None)) {
             return Err(Error::Framework);

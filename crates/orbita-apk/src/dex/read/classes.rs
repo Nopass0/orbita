@@ -9,7 +9,6 @@ pub(super) const MAX_CLASSES: usize = 32;
 pub(super) struct Symbols {
     pub lineage: inheritance::Lineage,
     pub owner: usize,
-    pub application: Option<usize>,
     pub client: Option<usize>,
     pub listeners: BTreeMap<usize, usize>,
     pub fields: Vec<Option<Field>>,
@@ -180,7 +179,6 @@ pub(super) fn read(
     let mut symbols = Symbols {
         lineage: inheritance::Lineage::default(),
         owner: usize::MAX,
-        application: None,
         client: None,
         listeners: BTreeMap::new(),
         fields: Vec::new(),
@@ -219,6 +217,10 @@ pub(super) fn read(
         let base = access.is_some();
         let needs_public = access.is_some_and(|a| a.needs_public);
         let flags = d.word(def + 4)?;
+        let application = hierarchy.application.contains(name);
+        if application {
+            hierarchy.application.check_class(name, flags)?;
+        }
         if base || (screen && !matches!(parent, ACTIVITY | LIST_ACTIVITY)) {
             symbols
                 .lineage
@@ -234,7 +236,7 @@ pub(super) fn read(
         {
             return Err(Error::Framework);
         }
-        if !base && flags & 0x600 != 0 {
+        if !base && !application && flags & 0x600 != 0 {
             return Err(Bad);
         }
         let client = !screen && parent == web::CHROME;
@@ -247,12 +249,14 @@ pub(super) fn read(
         let resource_only = !screen
             && !base
             && !client
+            && !application
             && name.rsplit_once('/').map(|(p, _)| p) != Some(package)
             && !application_id.is_empty()
             && resource_class(name, &resources);
         if !entry
             && !base
             && !client
+            && !application
             && !resource_only
             && (package.is_empty()
                 || name.rsplit_once('/').map(|(p, _)| p) != Some(package)
@@ -276,19 +280,13 @@ pub(super) fn read(
             if entry {
                 symbols.owner = owner;
             }
-        } else if parent == APPLICATION {
-            if symbols.application.replace(owner).is_some()
-                || resource_only
-                || d.word(def + 4)? & 7 != 1
-                || d.word(def + 12)? != 0
-                || d.word(def + 28)? != 0
-            {
+        } else if application {
+            if d.word(def + 12)? != 0 || d.word(def + 28)? != 0 {
                 return Err(Error::Framework);
             }
         } else if !client && !base && parent != "Ljava/lang/Object;" {
             return Err(Error::Framework);
         }
-        let application = symbols.application == Some(owner);
         let interfaces = d.word(def + 12)?;
         let listener = interfaces != 0 && !screen && !client && !resource_only;
         if listener {
@@ -376,7 +374,7 @@ pub(super) fn read(
                 && !application
                 && (instances != 0 || virtuals != 0))
             || (base && (statics != 0 || direct != 1 || virtuals > 1))
-            || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 1))
+            || (application && (statics != 0 || instances != 0 || direct != 1 || virtuals > 2))
             || (listener && (statics > 0 || instances > 4 || direct != 1 || virtuals != 1))
             || (client && (instances > 1 || statics > 0))
         {
@@ -515,9 +513,12 @@ pub(super) fn read(
                             !matches!(access & 15, 1 | 4) || string(method.name)? != "onCreate"
                         })
                     || (application
-                        && (access & 15 != 1
-                            || string(method.name)?
-                                != if direct_method { "<init>" } else { "onCreate" }))
+                        && !hierarchy.application.allows_method(
+                            name,
+                            string(method.name)?,
+                            direct_method,
+                            access,
+                        ))
                     || (!screen
                         && !base
                         && !application

@@ -218,6 +218,7 @@ pub(super) enum Call {
     Construct(Node),
     ObjectInit,
     AppInit,
+    AppAttach,
     AppCreate,
     BaseInit,
     FilledArray,
@@ -672,6 +673,9 @@ impl Target {
                 (SetAdapter, false)
             }
             (APPLICATION, "<init>", "()V") => (AppInit, false),
+            (APPLICATION, "attachBaseContext", "(Landroid/content/Context;)V") => {
+                (AppAttach, false)
+            }
             (APPLICATION, "onCreate", "()V") => (AppCreate, false),
             (ACTIVITY | LIST_ACTIVITY, "<init>", "()V") => (BaseInit, false),
             ("Ljava/lang/Object;", "<init>", "()V") => (ObjectInit, false),

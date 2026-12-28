@@ -433,7 +433,8 @@ impl Compiler<'_> {
                     if info.call == Call::Initializer
                         || (info.call == Call::GetApplication && !matches!(code, 0x6e | 0x74))
                         || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))
-                        || (info.call == Call::AppCreate && !matches!(code, 0x6f | 0x75))
+                        || (matches!(info.call, Call::AppAttach | Call::AppCreate)
+                            && !matches!(code, 0x6f | 0x75))
                         || (info.call == Call::BaseConfiguration && !matches!(code, 0x6f | 0x75))
                         || argc > 5
                         || argc != info.argc

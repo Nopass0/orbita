@@ -26,6 +26,7 @@ EXAMPLES = {
     "inherited": ("Steps", "StepActivity"),
     "stepsapp": ("StepsApp", "PageActivity"),
     "stepsbase": ("StepsBase", "PageActivity"),
+    "launchbase": ("LaunchBase", "PageActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
@@ -99,6 +100,9 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             classes.append(source / "BaseActivity.java")
         if example == "stepsbase":
             classes.extend(source / f"{part}Activity.java" for part in ("Book", "Section", "Title"))
+        if example == "launchbase":
+            classes.extend(source / f"{part}Application.java" for part in
+                           ("Launch", "Reading", "Session", "Journal"))
         if example == "application":
             classes.extend((source / "JournalApplication.java", source / "NextActivity.java"))
         if example == "envelope":
@@ -150,6 +154,9 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
             # Activity inherits its UI and the layout inherits its title.
             groups = [sorted(classes_dir.glob("*.class")),
                       sorted((classes_dir.parent / "reading").glob("*.class"))]
+        elif example == "launchbase":
+            groups = [sorted(classes_dir.glob("*.class")),
+                      sorted((classes_dir.parent / "bootstrap").glob("*.class"))]
         elif multidex or example == "stepsapp":
             other = root / "dev/orbita" / f"{SECONDARY[example]}.class"
             if other.parent == classes_dir:
@@ -228,6 +235,8 @@ if __name__ == "__main__":
                          help="build StepsApp with a public abstract parent in another package and DEX")
     samples.add_argument("--steps-base", action="store_const", dest="example", const="stepsbase",
                          help="build StepsBase with inherited onCreate, XML handlers and two DEX files")
+    samples.add_argument("--launch-base", action="store_const", dest="example", const="launchbase",
+                         help="build an Application inheriting attachBaseContext and onCreate across DEX files")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",
                          help="compile Integer with Android XML resources")
     samples.add_argument("--words", action="store_const", dest="example", const="words",

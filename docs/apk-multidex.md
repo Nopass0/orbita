@@ -219,6 +219,83 @@ DEX на хосте. У неподписанного варианта с пер�
 интерфейс установки обязан отказать. Тесты с гостем используют только
 исходный подписанный APK.
 
+<a id="inherited-application"></a>
+## Запуск Application до первого экрана
+
+В [LaunchBase](../crates/orbita-apk/tests/launchbase/) у указанного
+в манифесте `LaunchApplication` есть только конструктор. Оба обработчика
+он наследует от `ReadingApplication`. Классы `SessionApplication` и
+`JournalApplication` находятся в другом Java-пакете в `classes2.dex`.
+У `SessionApplication` нет собственного `attachBaseContext`. Для
+`onCreate` компилятор Java добавляет публичный синтетический метод,
+который вызывает одноимённый метод непубличного родителя.
+
+```mermaid
+sequenceDiagram
+    participant OS as Orbita
+    participant R as ReadingApplication
+    participant S as SessionApplication
+    participant J as JournalApplication
+    participant P as PageActivity
+    OS->>R: attachBaseContext после четырёх конструкторов
+    R->>J: super через SessionApplication
+    J-->>R: записаны имя пакета и 1
+    R-->>OS: 12
+    OS->>R: onCreate
+    R->>S: super.onCreate
+    S->>J: синтетический метод
+    J-->>R: 123 и число запусков
+    R-->>OS: 1234
+    OS->>P: конструктор и onCreate
+    P-->>OS: имя пакета и 0 при первом запуске
+```
+
+[Загрузчик](../crates/orbita-apk/src/dex/read/application.rs)
+проверяет до четырёх родителей и заранее связывает каждый переход
+с телом метода по имени класса, имени метода и сигнатуре. У конструктора
+первой командой должен быть вызов конструктора непосредственного
+родителя. У обработчика требуется `invoke-super` с исходным получателем
+и исходным контекстом для `attachBaseContext`. Синтетический метод
+должен сразу вернуть управление после вызова родителя.
+
+В этом профиле у `Application` нет полей, интерфейсов и статических
+инициализаторов. Доступны прямолинейные вычисления, имя пакета,
+приватные `SharedPreferences` и `getApplicationContext` в `onCreate`.
+Базовый контекст не даёт разрешений на устройства, сеть и файлы.
+Для запуска Application загрузчик заранее подсчитывает число операций.
+Если вся последовательность помещается в 4096 шагов, три фазы используют
+одно защищённое адресное пространство с убывающим остатком шагов.
+Редакторы, временные строки и права жеста между фазами не переходят.
+Для более длинной последовательности сохранены отдельные лимиты
+и отдельные адресные пространства. В LaunchBase все три фазы требуют
+84 шага, включая 72 обращения к службам. Адресное пространство
+освобождается перед конструктором Activity.
+Код запускается только при открытии приложения. Вложенный переход
+между экранами не повторяет запуск. Ошибка любого этапа прерывает
+открытие до сохранения изменений. При закрытии состояние экземпляра
+освобождается без вызова `onTerminate`. Повторное открытие создаёт
+новый экземпляр с сохранёнными данными текущей установки и профиля.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$SDK" --launch-base --verify-only \
+  --out crates/orbita-apk/tests/launchbase/LaunchBase.apk
+cargo test --locked -p orbita-apk --features storage --lib application
+python3 -B scripts/test_qemu_arm_apps.py
+cargo build --locked --release -p orbita-build --example gui_workflow_disk
+python3 -B scripts/qemu-apk-inherited.py --launch-base --efi "$PHONE_EFI" \
+  --pkg "$PKG" --verifier "$VERIFIER" --out target/launchbase-x86
+python3 -B scripts/qemu-apk-inherited.py --launch-base --arm --cpus 2 \
+  --image "$ARM_IMAGE" --verifier "$VERIFIER" --out target/launchbase-arm64
+```
+
+Оба гостевых теста используют подписанный APK из репозитория
+и новый диск `seed-android-launchbase`. Проверяются отсутствие исполнения
+до нажатия «Открыть», три события до первого кадра приложения,
+заголовок и смена счётчика 0 → 1 → 2 после двух нажатий. Ошибка порядка
+инициализации показывает −1. Для пересборки используйте `--launch-base`
+без `--verify-only` и новое имя файла в `--out`. Каждый раз создаётся
+временный тестовый ключ, поэтому подписи пересобранных APK отличаются.
+
 ## Наследуемые поля Activity
 
 В [StepsApp](../crates/orbita-apk/tests/stepsapp/) родитель из пакета

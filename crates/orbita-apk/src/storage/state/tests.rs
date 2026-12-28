@@ -217,3 +217,46 @@ fn private_file_records_survive_relaunch_are_bound_to_profile_and_ignore_cache()
     assert!(fs.read_file_path(&name).is_err());
     assert!(fs.read_file_path(NAME).is_err());
 }
+
+#[test]
+fn inherited_application_restores_only_completed_launches_for_the_current_install() {
+    let package = || {
+        let apk = include_bytes!("../../../tests/launchbase/LaunchBase.apk");
+        Package::inspect(apk.to_vec()).unwrap()
+    };
+    let launch = |fs: &MemoryVolume| {
+        let p = package();
+        let data = preferences(fs, &p).unwrap();
+        p.launch_with(data).unwrap()
+    };
+    let mut fs = volume();
+    install(&mut fs, &package()).unwrap();
+    let mut first = launch(&fs);
+    assert_eq!(first.views()[1].text, "0");
+    assert!(first.needs_save());
+    save_preferences(&mut fs, &mut first).unwrap();
+    assert!(!first.needs_save());
+    drop(first);
+
+    // An error after attach has changed the in-memory ledger must not
+    // publish those changes to the profile or advance the launch count.
+    let mut data = preferences(&fs, &package()).unwrap();
+    data.data
+        .insert(("ledger".into(), "launches".into()), Scalar::Flag(false));
+    assert!(matches!(package().launch_with(data), Err(Error::State)));
+    let mut second = launch(&fs);
+    assert_eq!(second.views()[1].text, "1");
+    save_preferences(&mut fs, &mut second).unwrap();
+
+    let mut stale = launch(&fs);
+    assert_eq!(stale.views()[1].text, "2");
+    fs.select_desktop_home(1001, [1; 16], true).unwrap();
+    install(&mut fs, &package()).unwrap();
+    assert_eq!(save_preferences(&mut fs, &mut stale), Err(Error::Changed));
+    assert_eq!(launch(&fs).views()[1].text, "0");
+    fs.select_desktop_home(1000, [0; 16], false).unwrap();
+    assert_eq!(launch(&fs).views()[1].text, "2");
+    remove(&mut fs, &package()).unwrap();
+    install(&mut fs, &package()).unwrap();
+    assert_eq!(launch(&fs).views()[1].text, "0");
+}

@@ -117,7 +117,7 @@ class InheritedActivity(unittest.TestCase):
                     self.assertEqual(options["name"], "inherited_multidex" if multi else "inherited")
                     self.assertEqual(options["saved"], steps["SAVED"])
                     self.assertEqual(options["runner"].keywords,
-                                     dict(arm=arm, source=options["source"], application=False, base=False))
+                                     dict(arm=arm, source=options["source"], application=False, base=False, launch=False))
 
     def test_steps_app_uses_a_public_abstract_parent_and_reads_the_application(self):
         child = "Ldev/orbita/stepsapp/PageActivity;"
@@ -210,7 +210,7 @@ class InheritedActivity(unittest.TestCase):
                 self.assertEqual(options["seed"], "seed-inherited-application")
                 self.assertEqual(options["name"], "inherited_application")
                 self.assertEqual(options["runner"].keywords,
-                                 dict(arm=arm, source=options["source"], application=True, base=False))
+                                 dict(arm=arm, source=options["source"], application=True, base=False, launch=False))
 
     def test_steps_base_checks_a_real_four_level_chain_across_two_files(self):
         leaf = "Ldev/orbita/stepsbase/PageActivity;"
@@ -242,7 +242,7 @@ class InheritedActivity(unittest.TestCase):
                 self.assertEqual(options["seed"], "seed-inherited-base")
                 self.assertEqual(options["name"], "inherited_base")
                 self.assertEqual(options["runner"].keywords,
-                                 dict(arm=arm, source=options["source"], application=False, base=True))
+                                 dict(arm=arm, source=options["source"], application=False, base=True, launch=False))
 
     def test_steps_base_rejects_a_skipped_constructor_or_inherited_title(self):
         records = [(9, 10), (16, 18), (8, 9), (8, 9)]
@@ -256,7 +256,52 @@ class InheritedActivity(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self.events(arm, bad, base=True)
 
-    def events(self, arm, records, count=4, *, application=False, base=False):
+    def test_application_callbacks_across_dex_files_use_the_launchbase_disk(self):
+        leaf = "Ldev/orbita/launchbase/LaunchApplication;"
+        reading = "Ldev/orbita/launchbase/ReadingApplication;"
+        session = "Ldev/orbita/bootstrap/SessionApplication;"
+        journal = "Ldev/orbita/bootstrap/JournalApplication;"
+        with ZipFile(steps["LAUNCH_APK"]) as apk:
+            self.assertCountEqual([n for n in apk.namelist() if n.endswith(".dex")],
+                                  ["classes.dex", "classes2.dex"])
+            primary = definitions(apk.read("classes.dex"))
+            self.assertIn((leaf, reading), primary)
+            self.assertIn((reading, session), primary)
+            self.assertCountEqual(definitions(apk.read("classes2.dex")),
+                                  [(session, journal), (journal, "Landroid/app/Application;")])
+        for arm in (False, True):
+            argv = ["steps", "--out", "target/test", "--launch-base"]
+            if arm:
+                argv.append("--arm")
+            run = Mock()
+            with self.subTest(arm=arm), patch.object(sys, "argv", argv), \
+                    patch.dict(steps["release"], check=run):
+                steps["main"]()
+                run.assert_called_once()
+                (args, _, apk), options = run.call_args
+                self.assertEqual(args.arm, arm)
+                self.assertEqual(apk.name, "LaunchBase.apk")
+                self.assertEqual(options["source"], "/home/user/Загрузки/LaunchBase.apk")
+                self.assertEqual(options["saved"], "/home/user/Android/dev.orbita.launchbase.apk")
+                self.assertEqual(options["seed"], "seed-android-launchbase")
+                self.assertEqual(options["name"], "android_launchbase")
+                self.assertEqual(options["runner"].keywords,
+                                 dict(arm=arm, source=options["source"], application=False,
+                                      base=False, launch=True))
+
+    def test_application_must_attach_then_create_before_first_activity(self):
+        records = [(72, 84), (2, 2), (27, 34), (8, 9), (8, 9)]
+        for arm in (False, True):
+            for count in (3, 4, 5):
+                self.events(arm, records[:count], count, launch=True)
+            for bad in (records[1:], [(43, 50), *records[1:]], [(37, 42), *records[1:]],
+                        [(8, 8), (29, 34), (35, 42), *records[1:]],
+                        [records[0], records[2], records[1], *records[3:]],
+                        records[:1] + records, records[:-1]):
+                with self.assertRaises(RuntimeError):
+                    self.events(arm, bad, launch=True)
+
+    def events(self, arm, records, count=None, *, application=False, base=False, launch=False):
         lines = [READY] if arm else ["UEFI entry reached", "android offloaded to AP worker"]
         for pid, (calls, cost) in enumerate(records, 1):
             if arm:
@@ -265,7 +310,7 @@ class InheritedActivity(unittest.TestCase):
                 lines.append(f"native: Android ring3 pid={pid} code=840 calls={calls}"
                              f" steps={cost} elapsed_ms=2")
         with redirect_stdout(io.StringIO()) as output:
-            steps["check_steps"]("\r\n".join(lines), arm, count, application=application, base=base)
+            steps["check_steps"]("\r\n".join(lines), arm, count, application=application, base=base, launch=launch)
         return output.getvalue()
 
     def test_no_early_clicks_or_missing_parent_calls(self):

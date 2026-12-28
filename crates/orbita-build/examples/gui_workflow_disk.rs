@@ -270,7 +270,7 @@ fn main() {
         "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop"
         | "seed-words" | "seed-words-desktop" | "seed-android-drop" | "seed-fetch"
         | "seed-inherited" | "seed-inherited-multidex" | "seed-inherited-application"
-        | "seed-inherited-base" => {
+        | "seed-inherited-base" | "seed-android-launchbase" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -281,6 +281,8 @@ fn main() {
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action == "seed-android-launchbase" {
+                ("/home/user/Загрузки/LaunchBase.apk", include_bytes!("../../orbita-apk/tests/launchbase/LaunchBase.apk"))
             } else if action == "seed-inherited-base" {
                 ("/home/user/Загрузки/StepsBase.apk", include_bytes!("../../orbita-apk/tests/stepsbase/StepsBase.apk"))
             } else if action == "seed-inherited-application" {

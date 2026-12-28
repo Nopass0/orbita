@@ -322,6 +322,10 @@ Win64. Linux-программа устанавливается в формате
 На обеих архитектурах [ShareOut передаёт строку в CopyText](docs/apk-share.md#из-shareout-в-copytext)
 после выбора адресата. [Снимки отправки, копирования и сохранения](docs/screenshots.md#dec28-share)
 сделаны после загрузки без сети.
+В [LaunchBase](docs/screenshots.md#dec28-launchbase) обе версии телефона
+запускают унаследованные методы `Application` до первого экрана.
+Два нажатия на кнопку меняют счётчик прочитанных страниц.
+
 В [StepsBase](docs/screenshots.md#dec28-stepsbase) экран счётчика наследует
 методы из двух DEX. В Orbita Phone на ARM64 и x86‑64 две записи в журнал
 чтения дали одинаковый результат.

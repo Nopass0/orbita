@@ -336,16 +336,8 @@ fn resource_ids_are_immediates_in_both_native_images() {
 #[path = "cpu_tests.rs"]
 mod cpu;
 
-#[test]
-fn inherited_on_create_links_the_same_native_event_budgets_on_both_targets() {
-    use crate::dex::Call;
-
-    let source = include_bytes!("../../tests/stepsbase/StepsBase.apk");
-    let package = crate::Package::inspect(source.to_vec()).unwrap();
-    let program = package.program.as_ref().unwrap();
+fn inherited_services(program: &crate::dex::Program) -> Vec<Vec<bool>> {
     let image = program.image.as_ref().unwrap();
-    let screen = &program.screens[&program.entry];
-    let click = program.xml_clicks[&screen.init]["finished"];
     let mut arm = Vec::new();
     aarch64::gate(&mut arm, 0);
     aarch64::gate(&mut arm, u32::MAX);
@@ -363,34 +355,113 @@ fn inherited_on_create_links_the_same_native_event_budgets_on_both_targets() {
         assert_eq!(services(&a64), services(x86));
         tables.push(services(x86));
     }
-    // All three handlers are straight-line code. Only the checked
-    // first invoke can call another local body in this fixture.
+    tables
+}
+
+fn straight_event_counts(
+    program: &crate::dex::Program,
+    tables: &[Vec<bool>],
+    first: usize,
+    chain: usize,
+) -> (usize, usize) {
+    use crate::dex::Call;
+    // A verified first invoke is the only possible local dispatch in
+    // these straight-line handlers. Count each parent in the same event.
+    let mut method = Some(first);
+    let mut calls = 0;
+    let mut steps = 0;
+    for _ in 0..chain {
+        let id = method.take().unwrap();
+        let body = program.methods[id].as_ref().unwrap();
+        calls += tables[id].iter().filter(|&&is_call| is_call).count();
+        steps += body.ops.len();
+        for (index, op) in body.ops.iter().enumerate() {
+            assert!(!matches!(op, Op::Goto(_) | Op::If { .. } | Op::Case { .. }));
+            if let Op::Invoke {
+                target: Call::Local(next),
+                ..
+            } = op
+            {
+                assert_eq!(index, 0);
+                method = Some(*next);
+            }
+        }
+    }
+    assert_eq!(method, None);
+    (calls, steps)
+}
+
+#[test]
+fn inherited_on_create_links_the_same_native_event_budgets_on_both_targets() {
+    let source = include_bytes!("../../tests/stepsbase/StepsBase.apk");
+    let package = crate::Package::inspect(source.to_vec()).unwrap();
+    let program = package.program.as_ref().unwrap();
+    let tables = inherited_services(program);
+    let screen = &program.screens[&program.entry];
+    let click = program.xml_clicks[&screen.init]["finished"];
     for (first, chain, expected) in [
         (screen.init, 4, (9, 10)),
         (screen.create, 2, (16, 18)),
         (click, 1, (8, 9)),
     ] {
-        let mut method = Some(first);
-        let mut calls = 0;
-        let mut steps = 0;
-        for _ in 0..chain {
-            let id = method.take().unwrap();
-            let body = program.methods[id].as_ref().unwrap();
-            calls += tables[id].iter().filter(|&&is_call| is_call).count();
-            steps += body.ops.len();
-            for (index, op) in body.ops.iter().enumerate() {
-                assert!(!matches!(op, Op::Goto(_) | Op::If { .. } | Op::Case { .. }));
-                if let Op::Invoke {
-                    target: Call::Local(next),
-                    ..
-                } = op
-                {
-                    assert_eq!(index, 0);
-                    method = Some(*next);
-                }
-            }
-        }
-        assert_eq!(method, None);
-        assert_eq!((calls, steps), expected);
+        assert_eq!(
+            straight_event_counts(program, &tables, first, chain),
+            expected
+        );
     }
+}
+
+#[test]
+fn inherited_application_links_both_native_images_before_activity_creation() {
+    let source = include_bytes!("../../tests/launchbase/LaunchBase.apk");
+    let package = crate::Package::inspect(source.to_vec()).unwrap();
+    package.installable().unwrap();
+    let program = package.program.as_ref().unwrap();
+    let tables = inherited_services(program);
+    let app = program.application.as_ref().unwrap();
+    let screen = &program.screens[&program.entry];
+    let click = program.xml_clicks[&screen.init]["finished"];
+    for (first, chain, expected) in [
+        (app.init, 4, (8, 8)),
+        (app.attach.unwrap(), 2, (29, 34)),
+        (app.create.unwrap(), 3, (35, 42)),
+        (screen.init, 1, (2, 2)),
+        (click, 1, (8, 9)),
+    ] {
+        assert_eq!(
+            straight_event_counts(program, &tables, first, chain),
+            expected
+        );
+    }
+    // On success the ordering check falls through and skips only the
+    // error digit. The conditional, jump and literal have no service site.
+    let body = &program.methods[screen.create].as_ref().unwrap().ops;
+    let services = &tables[screen.create];
+    let branches = body
+        .iter()
+        .enumerate()
+        .filter_map(|(i, op)| match op {
+            Op::If {
+                condition: 1,
+                target,
+                ..
+            }
+            | Op::Goto(target) => Some((i, *target)),
+            Op::If { .. }
+            | Op::Case { .. }
+            | Op::Invoke {
+                target: crate::dex::Call::Local(_),
+                ..
+            } => panic!(),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(branches, [(14, 20), (19, 21)]);
+    assert!(matches!(body[13], Op::Const(_, 1234)));
+    assert!(matches!(body[20], Op::Const(_, -1)));
+    assert!(!services[14] && !services[19] && !services[20]);
+    assert_eq!(
+        (services.iter().filter(|&&v| v).count(), body.len() - 1),
+        (27, 34)
+    );
 }
