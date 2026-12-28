@@ -162,6 +162,8 @@ fn show(source: &Source) -> Result<(), &'static str> {
     let caption = match source {
         Source::Reading(_) => return Err("unverified desktop package"),
         Source::Telegram(_) => "Telegram Desktop · Linux",
+        #[cfg(feature = "test-demand-libraries")]
+        Source::Libraries(_) => "Telegram Desktop · Linux",
         Source::Window(program, _) => {
             // WindowProgram admits only an ASCII basename. The native
             // title field holds at most 96 UTF-8 bytes.
@@ -188,13 +190,13 @@ fn show(source: &Source) -> Result<(), &'static str> {
         b.extended_input = true;
         b.window_commands.push_back(WindowCommand::EnableInput);
         b.window_commands.push_back(WindowCommand::EnableKeyboard);
-        if matches!(source, Source::Telegram(_)) {
+        if source.prepared_telegram() {
             b.window_commands
                 .push_back(WindowCommand::Decorations(Decorations::Client));
         }
     })
     .ok_or("cannot open Wayland window")?;
-    log_line(if matches!(source, Source::Telegram(_)) {
+    log_line(if source.prepared_telegram() {
         "linux: Wayland client decorations negotiated"
     } else {
         "linux: Wayland desktop decorations negotiated"
@@ -231,7 +233,20 @@ impl Report {
 enum Source {
     Reading(delivery::Reading),
     Telegram(Telegram),
+    #[cfg(feature = "test-demand-libraries")]
+    Libraries(delivery::Counters),
     Window(WindowProgram, Vec<String>),
+}
+
+impl Source {
+    fn prepared_telegram(&self) -> bool {
+        match self {
+            Self::Telegram(_) => true,
+            #[cfg(feature = "test-demand-libraries")]
+            Self::Libraries(_) => true,
+            _ => false,
+        }
+    }
 }
 
 pub(super) struct Session {
@@ -272,6 +287,8 @@ impl Session {
         let check = match &source {
             Source::Telegram(profile) => check::Check::start(profile, 0, None),
             Source::Reading(_) | Source::Window(..) => None,
+            #[cfg(feature = "test-demand-libraries")]
+            Source::Libraries(_) => None,
         };
         Self {
             #[cfg(feature = "test-kit")]
@@ -306,6 +323,8 @@ impl Session {
 
     pub(super) fn channel(&self) -> Channel {
         match self.source {
+            #[cfg(feature = "test-demand-libraries")]
+            Source::Libraries(_) => Channel::Telegram,
             Source::Reading(_) | Source::Telegram(_) => Channel::Telegram,
             Source::Window(..) => Channel::Linux,
         }
@@ -313,6 +332,8 @@ impl Session {
 
     fn label(&self) -> &'static str {
         match self.source {
+            #[cfg(feature = "test-demand-libraries")]
+            Source::Libraries(_) => "Telegram",
             Source::Reading(_) | Source::Telegram(_) => "Telegram",
             Source::Window(..) => "Wayland",
         }
@@ -342,6 +363,10 @@ impl Session {
         let label = self.label();
         let elapsed = self.elapsed();
         let mut report = Report::default();
+        #[cfg(feature = "test-demand-libraries")]
+        if let Source::Libraries(counters) = &self.source {
+            counters.report(phase, &mut report);
+        }
         #[cfg(feature = "test-kit")]
         if phase == "first" && self.telegram() {
             report.first = Some(crate::gui::telegram_log::FirstReport::begin(
@@ -490,6 +515,29 @@ impl Session {
         }
     }
 
+    fn install_telegram(&mut self, app: Desktop<'static>) -> Result<(), &'static str> {
+        // The profile is trusted. Keep the same closeable window while
+        // the client creates its own Wayland surface.
+        let mark = icon(NAME).ok_or("missing registered icon")?;
+        let mut view = NativeView::waiting_for_window("Telegram Desktop", &mark)
+            .ok_or("invalid launch resources")?;
+        self.seconds = self.elapsed() / 1000;
+        view.text("elapsed", alloc::format!("{:02}:{:02}", self.seconds / 60, self.seconds % 60));
+        port(|b| b.mount(view)).ok_or("Telegram window closed")?;
+        log_line("linux: Telegram waiting for first window");
+        self.app = Some(Box::new(app));
+        #[cfg(feature = "test-kit")]
+        if let Some(app) = &mut self.app {
+            app.profile_launch(desktop::now_us);
+        }
+        log_line_fmt(format_args!(
+            "linux: Telegram mapped private root sdk=0 network={} elapsed_ms={}",
+            if self.tcp { "tcp" } else { "offline" },
+            self.elapsed()
+        ));
+        Ok(())
+    }
+
     fn step(&mut self, first: bool) -> Result<Option<i64>, String> {
         if self.frames == 0 {
             // A close on the ordinary title bar must not reopen a window
@@ -519,6 +567,8 @@ impl Session {
                         log_line("linux: Telegram progress visible");
                         return Ok(None);
                     }
+                    #[cfg(feature = "test-demand-libraries")]
+                    Source::Libraries(_) => return Err("unexpected active desktop".into()),
                     Source::Window(..) => {}
                 }
             }
@@ -544,6 +594,8 @@ impl Session {
                     ));
                     return Ok(None);
                 }
+                #[cfg(feature = "test-demand-libraries")]
+                Source::Libraries(_) => return Err("missing active desktop".into()),
                 Source::Telegram(source) => source,
             };
             let began = monotonic_ms();
@@ -612,25 +664,7 @@ impl Session {
                 let bytes = desktop::seal_primary().ok_or("lost executable owner")?;
                 log_line_fmt(format_args!("linux: Telegram pinned RX bytes={bytes}"));
             }
-            // The profile is trusted. Keep the same closeable window while
-            // the client creates its own Wayland surface.
-            let mark = icon(NAME).ok_or("missing registered icon")?;
-            let mut view = NativeView::waiting_for_window("Telegram Desktop", &mark)
-                .ok_or("invalid launch resources")?;
-            self.seconds = self.elapsed() / 1000;
-            view.text("elapsed", alloc::format!("{:02}:{:02}", self.seconds / 60, self.seconds % 60));
-            port(|b| b.mount(view)).ok_or("Telegram window closed")?;
-            log_line("linux: Telegram waiting for first window");
-            self.app = Some(Box::new(app));
-            #[cfg(feature = "test-kit")]
-            if let Some(app) = &mut self.app {
-                app.profile_launch(desktop::now_us);
-            }
-            log_line_fmt(format_args!(
-                "linux: Telegram mapped private root sdk=0 network={} elapsed_ms={}",
-                if self.tcp { "tcp" } else { "offline" },
-                self.elapsed()
-            ));
+            self.install_telegram(app)?;
             return Ok(None);
         }
         let now = monotonic_ms();
@@ -699,7 +733,7 @@ impl Session {
                 self.frames += 1;
                 if self.frames == 1 {
                     #[cfg(feature = "test-kit")]
-                    if matches!(&self.source, Source::Telegram(_)) {
+                    if self.source.prepared_telegram() {
                         crate::gui::between::SUBMISSION.accept(crate::gui::between::now_ns());
                     }
                     log_line_fmt(format_args!(

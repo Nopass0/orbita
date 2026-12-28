@@ -30,10 +30,7 @@ struct File {
 impl File {
     fn contains(&self, size: usize, cx: &mut Pixels<'_>) -> bool {
         let name = self.descriptor.current_path();
-        cx.fs
-            .files
-            .get(name.as_ref())
-            .is_some_and(|data| data.len() >= size)
+        cx.fs.file_len(name.as_ref()).is_some_and(|n| n >= size)
             && cx.locks.path_for_inode(self.inode) == Some(name.as_ref())
     }
 }
@@ -50,7 +47,7 @@ impl Pool {
             .into_display_file()
             .map_err(|_| "unreadable shared file")?;
         let name = descriptor.current_path();
-        if !cx.fs.files.contains_key(name.as_ref()) {
+        if !cx.fs.has_file(name.as_ref()) {
             return Err("missing shared file");
         }
         let inode = cx.locks.inode(&name);

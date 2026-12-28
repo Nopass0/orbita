@@ -6,8 +6,10 @@ use core::ops::Range;
 
 #[derive(Default)]
 pub(crate) struct Directory {
-    files: BTreeMap<String, Range<usize>>,
-    links: BTreeMap<String, String>,
+    pub(crate) files: BTreeMap<String, Range<usize>>,
+    #[cfg(feature = "demand-libraries")]
+    pub(crate) dirs: alloc::collections::BTreeSet<String>,
+    pub(crate) links: BTreeMap<String, String>,
 }
 
 pub(crate) enum Record<'a> {
@@ -65,7 +67,10 @@ impl<F: FnMut(Record<'_>) -> Result<(), &'static str>> Archive<Cursor<F>> for Di
         self.files.insert(key.into(), extent);
     }
 
-    fn directory(&mut self, _key: &str) {}
+    fn directory(&mut self, _key: &str) {
+        #[cfg(feature = "demand-libraries")]
+        self.dirs.insert(_key.into());
+    }
 
     fn link(&mut self, key: String, target: String) {
         self.files.remove(&key);

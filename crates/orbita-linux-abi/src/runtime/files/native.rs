@@ -356,7 +356,7 @@ impl Machine<'_> {
         if self.fs.dirs.contains(key) {
             return Err(21);
         }
-        let new = !self.fs.files.contains_key(key);
+        let new = !self.fs.has_file(key);
         if new {
             if !self.fs.dirs.contains(store::parent(key)) {
                 return Err(2);
@@ -427,12 +427,12 @@ impl Machine<'_> {
                         let key = self.file_key(name)?;
                         let dir = self.fs.dirs.contains(&key);
                         let file =
-                            self.fs.files.contains_key(&key) || self.fs.command(&key).is_some();
+                            self.fs.has_file(&key) || self.fs.command(&key).is_some();
                         match op.as_str() {
                             "-d" => dir,
                             "-e" => file || dir,
                             "-f" => file,
-                            "-s" => self.fs.files.get(&key).is_some_and(|b| !b.is_empty()),
+                            "-s" => self.fs.file_len(&key).is_some_and(|n| n != 0),
                             "-x" => (dir || file) && self.check_owner(&key, 1).is_ok(),
                             _ => return Err(22),
                         }
@@ -453,7 +453,7 @@ impl Machine<'_> {
                     let mut todo = Vec::new();
                     let mut here = key.as_str();
                     while !self.fs.dirs.contains(here) {
-                        if self.fs.files.contains_key(here) || here == "/" {
+                        if self.fs.has_file(here) || here == "/" {
                             return Err(20);
                         }
                         if !parents && !todo.is_empty() {
@@ -500,7 +500,7 @@ impl Machine<'_> {
                     if self.fs.dirs.contains(&key) {
                         return Err(21);
                     }
-                    if !self.fs.files.contains_key(&key) && !self.fs.links.contains_key(&key) {
+                    if !self.fs.has_file(&key) && !self.fs.links.contains_key(&key) {
                         if force {
                             continue;
                         }
@@ -530,6 +530,8 @@ impl Machine<'_> {
                 }
                 let data = self.fs.file(&src)?;
                 self.create(&dst, true)?;
+                #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+                self.fs.pending.files.remove(&dst);
                 self.fs.files.insert(dst, Rc::clone(&data));
             }
             "cat" => {

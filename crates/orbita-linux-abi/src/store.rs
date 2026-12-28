@@ -13,6 +13,8 @@ mod directory;
 #[cfg(all(feature = "desktop-profile", not(feature = "tools")))]
 pub(crate) use directory::{Directory, Record};
 mod input;
+#[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+pub(crate) mod pending;
 #[cfg(not(feature = "tools"))]
 mod snapshot;
 #[cfg(not(feature = "tools"))]
@@ -78,6 +80,9 @@ pub(crate) fn is_kernel_tree(key: &str) -> bool {
 pub struct Store {
     /// File contents indexed by canonical guest path.
     pub files: BTreeMap<String, Bytes>,
+    // Separate, typed handles. No missing body can masquerade as Content.
+    #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+    pub(crate) pending: pending::Pending,
     // Set only by v5 images with explicitly declared helpers. The retained
     // references distinguish a checked file from a replacement or COW edit.
     command_images: BTreeMap<String, Bytes>,
@@ -228,6 +233,8 @@ impl Store {
         let primary = self.hardlinks.get(key).cloned();
         let key = primary.as_deref().unwrap_or(key);
         self.mkdir_all(parent(key));
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        self.pending.files.remove(key);
         self.links.remove(key);
         if !self.files.contains_key(key) {
             self.times.remove(key);
@@ -292,13 +299,45 @@ impl Store {
                 | "cp"
                 | "cat"
                 | "uname"
-        ) || self.files.contains_key(key)
+        ) || self.has_file(key)
             || self.dirs.contains(key)
             || self.links.contains_key(key)
         {
             return None;
         }
         Some(name)
+    }
+
+    pub(crate) fn has_file(&self, key: &str) -> bool {
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        if !self.pending.files.is_empty() && self.pending.files.contains_key(key) {
+            return true;
+        }
+        self.files.contains_key(key)
+    }
+
+    pub(crate) fn file_len(&self, key: &str) -> Option<usize> {
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        if let Some(file) = self.pending.files.get(key) {
+            return Some(file.len);
+        }
+        self.files.get(key).map(|v| v.len())
+    }
+
+    pub(crate) fn file_names(&self) -> impl Iterator<Item = &String> {
+        let names = self.files.keys();
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        let names = names.chain(self.pending.files.keys());
+        names
+    }
+
+    pub(crate) fn under(&self, prefix: &str) -> impl Iterator<Item = &String> {
+        let names = self.files.range(prefix.to_owned()..)
+            .map(|(k, _)| k).take_while(move |k| k.starts_with(prefix));
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        let names = names.chain(self.pending.files.range(prefix.to_owned()..)
+            .map(|(k, _)| k).take_while(move |k| k.starts_with(prefix)));
+        names
     }
 
     /// Resolve a path and borrow the shared contents of a regular file.
@@ -308,6 +347,10 @@ impl Store {
     }
 
     fn resolved_file(&self, key: &str) -> Result<Bytes> {
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        if let Some(file) = self.pending.files.get(key) {
+            return file.full();
+        }
         self.files
             .get(key)
             .cloned()

@@ -364,14 +364,21 @@ def cold_observations(timings, costs, medium):
     early = medium and medium.get("header_before_open") is True
     opening = (("first_read", "first_transfer", "open") if early else
                ("open", "first_read", "first_transfer"))
-    milestones = ("load", *opening, "volume", "mapped", "frame",
+    demand = medium and medium.get("mode") == "demand-libraries"
+    if demand:
+        if early or not costs.get("library_reads") or costs["library_reads"] != medium.get("phases"):
+            raise ValueError("library timings require matching guest and block measurements")
+        opening = ("open", "first_read", "inventory")
+        if timings.get("launch_to_open", 0) > timings.get("launch_to_first_read", 0):
+            opening = ("first_read", "open", "inventory")
+    milestones = ("load", *opening, "base_files" if demand else "volume", "mapped", "frame",
                   "visible", "stable_controls", "input_repaint", "login")
     samples = [timings.get("launch_to_" + key) for key in milestones]
     if (not all(type(t) in (float, int) and math.isfinite(t) and t > 0 for t in samples)
             or samples != sorted(samples)):
         raise ValueError(f"missing or out-of-order cold launch observations: {samples}")
     admission = costs.get("admission_ns", {}).get("request")
-    if (not medium or not medium.get("first_bytes") or not medium.get("read_bytes")
+    if (not medium or (not demand and not medium.get("first_bytes")) or not medium.get("read_bytes")
             or type(admission) is not int or admission < 1 or not costs.get("stop")):
         raise ValueError("an instrumented cold run requires disk, request and shutdown evidence")
     return dict(admission_ns=admission,
@@ -431,6 +438,9 @@ def boot(args):
     record = getattr(args, "record_click", False)
     restore = getattr(args, "telegram_restore", False)
     cold = getattr(args, "require_cold", False)
+    demand = getattr(args, "telegram_demand_libraries", False)
+    if demand and (not cold or tcp):
+        raise ValueError("--telegram-demand-libraries requires --require-cold and offline networking")
     quick = getattr(args, "telegram_quick_input", False)
     if quick and not cold:
         raise ValueError("--telegram-quick-input requires --require-cold")
@@ -493,6 +503,8 @@ def boot(args):
                 desktop = runpy.run_path(str(Path(__file__).with_name("elf_telegram.py")))
                 try:
                     medium = {"device": "p"} if native and launcher else None
+                    if demand:
+                        medium["mode"] = "demand-libraries"
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
                                              args.suite.removesuffix("-desktop"),
                                              timings=timings, stats=stats, settings=settings,
@@ -549,8 +561,10 @@ def boot(args):
         report["telegram_native"] = True
         if medium is not None:
             report["launch_medium"] = medium
-        costs = desktop["native_measurements"](log, settings, launcher, tcp, keyboard)
-        report["checks"] = desktop["native_checks"](tcp, compact=costs.get("admission_format") == "TG1")
+        costs = desktop["native_measurements"](log, settings, launcher, tcp, keyboard,
+                                                demand_medium=medium if demand else None)
+        report["checks"] = desktop["native_checks"](
+            tcp, compact=costs.get("admission_format") == "TG1", demand=demand)
         if cold:
             report["cold_launch"] = cold_observations(timings, costs, medium)
             report["first_click"] = input_observations(timings, quick)
@@ -609,6 +623,8 @@ def main():
                         help="dismiss Telegram Settings with Escape, then reopen and use its close button")
     parser.add_argument("--telegram-preview", action="store_true",
                         help="also capture hover over the active offline client in the dock")
+    parser.add_argument("--telegram-demand-libraries", action="store_true",
+                        help="require verified library reads on demand on an offline AHCI cold boot")
     parser.add_argument("--require-cold", action="store_true",
                         help="require test-kit sector counts, admission, client, input and clean exit")
     parser.add_argument("--telegram-quick-input", action="store_true",

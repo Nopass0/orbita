@@ -9,6 +9,10 @@ use spin::Mutex;
 
 #[cfg(feature = "test-kit")]
 mod body;
+#[cfg(feature = "test-demand-libraries")]
+mod demand;
+#[cfg(feature = "test-demand-libraries")]
+pub(super) use demand::Counters;
 
 #[derive(Clone)]
 struct Medium {
@@ -68,6 +72,8 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
     #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
     let reader = if spare >= (101 << 20) { reader.align_primary() } else { reader };
     Ok(Source::Reading(Reading {
+        #[cfg(feature = "test-demand-libraries")]
+        demand: demand::Read::select(&medium, spare),
         medium, len, first: None, reader, parallel: false, posted: false,
         #[cfg(feature = "test-kit")]
         body: body::Transfers::default(),
@@ -81,6 +87,8 @@ pub(super) fn remember(source: &Telegram) {
 
 pub(super) struct Reading {
     medium: Medium,
+    #[cfg(feature = "test-demand-libraries")]
+    demand: Option<demand::Read>,
     len: u64,
     first: Option<u64>,
     reader: TelegramReader,
@@ -92,6 +100,10 @@ pub(super) struct Reading {
 
 impl Reading {
     pub(super) fn can_read_header(&self) -> bool {
+        #[cfg(feature = "test-demand-libraries")]
+        if self.demand.is_some() {
+            return false;
+        }
         self.medium.stream == Some(Stream::Ahci) && self.reader.bytes_read() == 0
     }
 
@@ -196,6 +208,10 @@ impl Session {
         let Source::Reading(read) = &mut self.source else {
             return Err("missing application reader");
         };
+        #[cfg(feature = "test-demand-libraries")]
+        if read.demand.is_some() {
+            return self.read_libraries();
+        }
         let began = monotonic_ms();
         loop {
             if (read.medium.busy)() {

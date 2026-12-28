@@ -108,7 +108,7 @@ impl Machine<'_> {
         } else {
             self.fs.resolve(&key)?
         };
-        if !self.fs.files.contains_key(&key)
+        if !self.fs.has_file(&key)
             && !self.fs.dirs.contains(&key)
             && !self.fs.links.contains_key(&key)
         {

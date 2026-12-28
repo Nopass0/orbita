@@ -13,6 +13,8 @@ use alloc::rc::Rc;
 
 mod audio;
 mod directory;
+#[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+mod demand;
 mod hardlinks;
 mod lookup;
 mod memfd;
@@ -178,7 +180,7 @@ impl Machine<'_> {
         let lease = desc.lock.as_ref().ok_or(9)?;
         let mut raw = [0; 32];
         self.vm.copy_out(buf, &mut raw)?;
-        let size = self.file_data(fd)?.len();
+        let size = self.descriptor_len(fd)?;
         let wanted = Record::parse(
             &raw,
             self.family.pid(),
@@ -209,7 +211,7 @@ impl Machine<'_> {
             return if only_dir { Err(20) } else { Ok(key) };
         }
         if !self.fs.dirs.contains(&key) {
-            if !self.fs.files.contains_key(&key) && !self.fs.links.contains_key(&key) { return Err(2); }
+            if !self.fs.has_file(&key) && !self.fs.links.contains_key(&key) { return Err(2); }
             if only_dir { return Err(20); }
         }
         self.check_owner(&key, 4)?;
@@ -240,7 +242,7 @@ impl Machine<'_> {
         }
         let (dir, file) = path.rsplit_once('/').ok_or(2)?;
         let base = self.resolve_proc(if dir.is_empty() { "/" } else { dir })?;
-        if self.fs.files.contains_key(&base) || self.status_tid(&base).is_some() {
+        if self.fs.has_file(&base) || self.status_tid(&base).is_some() {
             return Err(20);
         }
         store::path(&base, file)
@@ -283,6 +285,19 @@ impl Machine<'_> {
         self.file_data(fd)
     }
 
+    fn descriptor_len(&self, fd: i32) -> Result<usize> {
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        if !self.fs.pending.files.is_empty() {
+            let d = self.fd(fd)?;
+            if d.proc_data.is_none() && d.memfd.is_none() && d.audio.is_none()
+                && let Some(file) = self.fs.pending.files.get(d.current_path().as_ref())
+            {
+                return Ok(file.len);
+            }
+        }
+        Ok(self.file_data(fd)?.len())
+    }
+
     pub(super) fn file_data(&self, fd: i32) -> Result<Bytes> {
         let desc = self.fd(fd)?;
         if desc.audio.is_some() {
@@ -298,6 +313,11 @@ impl Machine<'_> {
         let key = desc.current_path();
         if let Some(data) = self.fs.files.get(key.as_ref()) {
             return Ok(data.clone());
+        }
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        if let Some(file) = self.fs.pending.files.get(key.as_ref()) {
+            // A removed descriptor can refer to a private retired name.
+            return file.full();
         }
         self.fs.file(&key)
     }
@@ -421,7 +441,7 @@ impl Machine<'_> {
                 return Err(40);
             }
         }
-        let exists = directory || status.is_some() || self.fs.files.contains_key(&key);
+        let exists = directory || status.is_some() || self.fs.has_file(&key);
         if exists && create && flags & 128 != 0 {
             return Err(17);
         }
@@ -471,6 +491,10 @@ impl Machine<'_> {
         if exists && flags & 512 != 0 && flags & 3 != 0 {
             self.fs.insert(&key, Vec::new());
             self.changed(&key, false);
+        }
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        if flags & 3 != 0 {
+            self.fs.promote(&key)?;
         }
         let offset = if flags & 1024 != 0 && status.is_none() {
             self.fs.file(&key)?.len()
@@ -540,11 +564,20 @@ impl Machine<'_> {
                 want
             }
             _ => {
-                let bytes = self.file_data(n)?;
-                let slice = bytes.get(start..).unwrap_or_default();
-                let count = want.min(slice.len());
-                self.vm.write(at, &slice[..count])?;
-                count
+                #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+                let pending = self.demand_read(n, start, want)?;
+                #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
+                let pending: Option<Vec<u8>> = None;
+                if let Some(bytes) = pending {
+                    self.vm.write(at, &bytes)?;
+                    bytes.len()
+                } else {
+                    let bytes = self.file_data(n)?;
+                    let slice = bytes.get(start..).unwrap_or_default();
+                    let count = want.min(slice.len());
+                    self.vm.write(at, &slice[..count])?;
+                    count
+                }
             }
         };
         if pos.is_none() {
@@ -774,8 +807,8 @@ impl Machine<'_> {
             (0o20666, 0)
         } else if self.fs.command(&name).is_some() {
             (0o100555, 0)
-        } else if let Some(data) = self.fs.files.get(&name) {
-            (0o100755, data.len())
+        } else if let Some(size) = self.fs.file_len(&name) {
+            (0o100755, size)
         } else {
             return Err(self.missing_path(&name));
         };
@@ -860,7 +893,7 @@ impl Machine<'_> {
                 let origin = match c {
                     0 => 0,
                     1 => self.fd(fd)?.offset.get(),
-                    2 => self.file_data(fd)?.len(),
+                    2 => self.descriptor_len(fd)?,
                     _ => return Err(22),
                 };
                 let pos = origin.checked_add_signed(b as isize).ok_or(22)?;
@@ -919,7 +952,7 @@ impl Machine<'_> {
                 }
                 if self.is_directory(&key)
                     || self.status_tid(&key).is_some()
-                    || self.fs.files.contains_key(&key)
+                    || self.fs.has_file(&key)
                     || self.fs.command(&key).is_some()
                 {
                     self.check_owner(&key, requested)?;
@@ -966,7 +999,7 @@ impl Machine<'_> {
             // There is no backing device to flush or host file to sync.
             74 | 75 => {
                 let path = self.fd(fd)?.current_path();
-                if self.fs.files.contains_key(path.as_ref()) || self.fs.dirs.contains(path.as_ref())
+                if self.fs.has_file(path.as_ref()) || self.fs.dirs.contains(path.as_ref())
                 {
                     Ok(0)
                 } else {
@@ -1039,6 +1072,8 @@ impl Machine<'_> {
                     return Err(21);
                 }
                 let size = b as usize;
+                #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+                self.fs.promote(&key)?;
                 if n == 77 {
                     let old = self.fs.files.get(&key).ok_or(2)?.len();
                     if !self.fd(fd)?.resize_allowed(old, size) {
@@ -1096,7 +1131,7 @@ impl Machine<'_> {
                 }
                 self.check_owner(store::parent(&key), 3)?;
                 if self.domain.contains(&key)
-                    || self.fs.files.contains_key(&key)
+                    || self.fs.has_file(&key)
                     || self.fs.links.contains_key(&key)
                     || !self.fs.dirs.insert(key.clone())
                 {
@@ -1115,7 +1150,7 @@ impl Machine<'_> {
                 self.check_owner(store::parent(&key), 3)?;
                 if !self.fs.dirs.contains(&key) {
                     return Err(
-                        if self.fs.files.contains_key(&key) || self.fs.links.contains_key(&key) {
+                        if self.fs.has_file(&key) || self.fs.links.contains_key(&key) {
                             20
                         } else {
                             2
@@ -1127,7 +1162,7 @@ impl Machine<'_> {
                     .fs
                     .dirs
                     .iter()
-                    .chain(self.fs.files.keys())
+                    .chain(self.fs.file_names())
                     .chain(self.fs.links.keys())
                     .chain(self.domain.paths())
                     .any(|name| name.starts_with(&prefix))
@@ -1151,7 +1186,7 @@ impl Machine<'_> {
                     return Err(21);
                 }
                 if !self.domain.unlink(&key)
-                    && !self.fs.files.contains_key(&key)
+                    && !self.fs.has_file(&key)
                     && !self.fs.links.contains_key(&key)
                 {
                     return Err(2);
@@ -1175,7 +1210,7 @@ impl Machine<'_> {
                 }
                 if self.domain.contains(&link)
                     || self.fs.dirs.contains(&link)
-                    || self.fs.files.contains_key(&link)
+                    || self.fs.has_file(&link)
                     || self.fs.links.contains_key(&link)
                 {
                     return Err(17);
@@ -1197,7 +1232,7 @@ impl Machine<'_> {
                     return Err(1);
                 }
                 if !self.fs.dirs.contains(&key)
-                    && !self.fs.files.contains_key(&key)
+                    && !self.fs.has_file(&key)
                     && !self.domain.contains(&key)
                 {
                     return Err(2);
@@ -1227,7 +1262,7 @@ impl Machine<'_> {
                     None if k == userns::USER => Cow::Owned(self.family.userns().target()),
                     None if k == proc_status::THREAD_SELF => Cow::Owned(self.thread_target()),
                     Some(target) => Cow::Borrowed(target.as_str()),
-                    None if self.fs.files.contains_key(&k)
+                    None if self.fs.has_file(&k)
                         || self.status_tid(&k).is_some()
                         || self.family.userns().control(&k).is_some()
                         || self.is_directory(&k)

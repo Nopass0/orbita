@@ -90,6 +90,8 @@ impl Machine<'_> {
             return Err(20);
         }
         let key = self.fs.primary(&old).to_owned();
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        self.fs.promote(&key)?;
         let data = self.fs.files.get(&key).cloned().ok_or(2)?;
         let dest = self.unfollowed(&self.key(dest_dir, &to)?)?;
         for path in [&key, &dest] {
@@ -103,7 +105,7 @@ impl Machine<'_> {
             return Err(2);
         }
         self.check_owner(parent, 3)?;
-        if self.fs.files.contains_key(&dest)
+        if self.fs.has_file(&dest)
             || self.fs.dirs.contains(&dest)
             || self.fs.links.contains_key(&dest)
             || self.domain.contains(&dest)

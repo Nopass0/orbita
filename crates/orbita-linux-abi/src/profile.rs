@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 
 pub(crate) mod pages;
 pub use pages::{TelegramDirectory, TelegramSectors};
+#[cfg(feature = "demand-libraries")]
+pub use pages::demand::{LibraryLaunch, LibraryTraffic};
 #[cfg(feature = "pinned-rx")]
 mod pinned;
 #[cfg(feature = "pinned-rx")]

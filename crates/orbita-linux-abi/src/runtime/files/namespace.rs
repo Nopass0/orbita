@@ -17,6 +17,10 @@ fn reroot(path: &mut String, from: &str, to: &str) {
 
 impl Machine<'_> {
     pub(super) fn move_entry(&mut self, from: &str, to: &str) {
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        if let Some(file) = self.fs.pending.files.remove(from) {
+            self.fs.pending.files.insert(to.into(), file);
+        }
         if let Some(data) = self.fs.files.remove(from) {
             self.fs.files.insert(to.into(), data);
         } else if self.fs.dirs.remove(from) {
@@ -43,6 +47,8 @@ impl Machine<'_> {
         if let Some(hidden) = self.locks.retire(key) {
             self.move_entry(key, &hidden);
         } else {
+            #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+            self.fs.pending.files.remove(key);
             self.fs.files.remove(key);
             self.fs.dirs.remove(key);
             self.fs.links.remove(key);
@@ -58,11 +64,7 @@ impl Machine<'_> {
             .range(start.clone()..)
             .take_while(move |key| key.starts_with(&start))
             .chain(
-                self.fs
-                    .files
-                    .range(prefix.to_owned()..)
-                    .map(|(key, _)| key)
-                    .take_while(move |key| key.starts_with(prefix)),
+                self.fs.under(prefix),
             )
             .chain(
                 self.fs
@@ -123,14 +125,14 @@ impl Machine<'_> {
         let (from, old_slash) = self.move_path(src, old)?;
         let (to, new_slash) = self.move_path(dst, new)?;
         let directory = self.fs.dirs.contains(&from);
-        if !directory && !self.fs.files.contains_key(&from) && !self.fs.links.contains_key(&from) {
+        if !directory && !self.fs.has_file(&from) && !self.fs.links.contains_key(&from) {
             return Err(2);
         }
         if !directory && (old_slash || new_slash) {
             return Err(20);
         }
         let dest_dir = self.fs.dirs.contains(&to);
-        let exists = dest_dir || self.fs.files.contains_key(&to) || self.fs.links.contains_key(&to);
+        let exists = dest_dir || self.fs.has_file(&to) || self.fs.links.contains_key(&to);
         if flags == 1 && exists {
             return Err(17);
         }

@@ -66,11 +66,7 @@ impl Machine<'_> {
             .take_while(subtree)
             .map(|p| (p, 4))
             .chain(
-                self.fs
-                    .files
-                    .range(prefix.clone()..)
-                    .map(|(p, _)| p)
-                    .take_while(subtree)
+                self.fs.under(&prefix)
                     .map(|p| (p, 8)),
             )
             .chain(

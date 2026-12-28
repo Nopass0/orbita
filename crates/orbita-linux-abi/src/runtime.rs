@@ -374,7 +374,15 @@ impl<'a> Machine<'a> {
         if rights & 6 == 6 {
             return Err(13);
         }
-        let mut file = if flags & 32 == 0 {
+        #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+        let source = self.demand_mapping(fd as i32, offset, len, rights, flags, hint)?;
+        #[cfg(not(all(feature = "demand-libraries", not(feature = "tools"))))]
+        let source: Option<crate::store::Bytes> = None;
+        let fragment = source.is_some();
+        let offset = if fragment { 0 } else { offset };
+        let mut file = if fragment {
+            source
+        } else if flags & 32 == 0 {
             Some(self.mapping_data(fd as i32)?)
         } else {
             None
@@ -412,7 +420,9 @@ impl<'a> Machine<'a> {
             if flags & 0x100000 == 0 {
                 // A fixed mapping may replace another offset of this very
                 // file. Reacquire its bytes after flushing the old pages.
-                let reload = file.take().is_some();
+                // An authenticated fragment has no writable aliases. Its
+                // original owner must be promoted before any shared map.
+                let reload = !fragment && file.take().is_some();
                 self.writeback(hint, len, true)?;
                 if reload {
                     let data = self.mapping_data(fd as i32)?;
@@ -474,6 +484,7 @@ impl<'a> Machine<'a> {
         }
         #[cfg(not(feature = "tools"))]
         if private_file
+            && !fragment
             && matches!(prot, 1 | 5)
             && let Some(data) = file
         {
@@ -781,6 +792,10 @@ impl<'a> Machine<'a> {
         #[cfg(not(feature = "tools"))]
         let mut remaining = 4096u32;
         loop {
+            #[cfg(all(feature = "demand-libraries", not(feature = "tools")))]
+            if self.fs.pending.failed() {
+                return Err("Telegram media verification failed".into());
+            }
             #[cfg(not(feature = "tools"))]
             {
                 if remaining == 0 {

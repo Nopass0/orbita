@@ -79,6 +79,11 @@ impl Libraries {
         }
     }
 
+    #[cfg(feature = "demand-libraries")]
+    pub(super) fn exact_file(&self, member: usize, pages: &Range<u64>, rights: u32) -> bool {
+        self.source(member, pages, rights, Origin::File).is_some()
+    }
+
     pub(super) fn finish(&mut self) {
         self.loads.sort_unstable_by_key(|r| r.member);
     }

@@ -185,6 +185,18 @@ fn stopped() -> Option<u64> {
     (owner != 0 && !RUNNING.load(Ordering::Relaxed) && owner == cpu::read_cr3()).then_some(owner)
 }
 
+/// Only the stopped BSP can access an immutable package on behalf of
+/// the original, validated direct desktop family. Never read from a trap.
+#[cfg(feature = "test-demand-libraries")]
+pub(in crate::abi) fn library_root() -> Option<u64> {
+    let root = stopped()?;
+    (smp_ap::apic_id() == BSP.load(Ordering::Acquire)
+        && !FIXED.load(Ordering::Relaxed)
+        && !syscall::switch_pending()
+        && scheduler::direct_context(root)
+        && scheduler::owns_context(root)).then_some(root)
+}
+
 /// Acquire verified storage only on the BSP between guest entries.
 #[cfg(all(feature = "test-pinned-rx", not(feature = "parallel-quantum")))]
 pub(in crate::abi) fn pin_primary(image: orbita_linux_abi::profile::PinnedRx) -> bool {

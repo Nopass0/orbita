@@ -41,7 +41,7 @@ impl Machine<'_> {
         if self.domain.contains(key) {
             return self.socket_access(key, 0).err().unwrap_or(20);
         }
-        if self.fs.files.contains_key(key)
+        if self.fs.has_file(key)
             || self.fs.command(key).is_some()
             || self.status_tid(key).is_some()
             || key == userns::USER

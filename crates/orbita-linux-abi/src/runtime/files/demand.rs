@@ -1,0 +1,77 @@
+//! Resolve an authenticated member only while the user root is stopped.
+//! No device call is made under a trap, and no pointer crosses a user entry.
+use super::{Bytes, Machine, Result};
+use crate::context::MAP_BASE;
+use alloc::vec::Vec;
+
+impl Machine<'_> {
+    pub(super) fn demand_read(
+        &self,
+        fd: i32,
+        start: usize,
+        size: usize,
+    ) -> Result<Option<Vec<u8>>> {
+        if self.fs.pending.files.is_empty() {
+            return Ok(None);
+        }
+        // read/pread already checked the descriptor mode, including O_PATH.
+        let d = self.fd(fd)?;
+        if d.proc_data.is_some() || d.memfd.is_some() || d.audio.is_some() {
+            return Ok(None);
+        }
+        let key = d.current_path();
+        self.fs
+            .pending
+            .files
+            .get(key.as_ref())
+            .map(|f| f.read(start, size))
+            .transpose()
+    }
+
+    pub(in crate::runtime) fn demand_mapping(
+        &mut self,
+        fd: i32,
+        offset: u64,
+        len: u64,
+        rights: u64,
+        flags: u64,
+        hint: u64,
+    ) -> Result<Option<Bytes>> {
+        if flags & 32 != 0 || self.fs.pending.files.is_empty() {
+            return Ok(None);
+        }
+        let desc = self.fd(fd)?;
+        if desc.proc_data.is_some() || desc.memfd.is_some() || desc.audio.is_some() {
+            return Ok(None);
+        }
+        let path = desc.current_path();
+        let Some(file) = self.fs.pending.files.get(path.as_ref()) else {
+            return Ok(None);
+        };
+        let mode = desc.status();
+        if mode & 0x20_0000 != 0 {
+            return Err(9);
+        }
+        if !matches!(mode & 3, 0 | 2) {
+            return Err(13);
+        }
+        // Exactly one immutable, unaliased LOAD. Any other request uses
+        // the full, checked file and the original mapping policy. A source
+        // error propagates before writeback or destructive MAP_FIXED edits.
+        if flags & 3 == 2
+            && flags & 0x100000 == 0
+            && matches!(rights, 1 | 5)
+            && (hint == 0 || hint >= MAP_BASE)
+            && self.vm.slot() == 0
+            && let Some(data) = file.pages(offset, len, rights as u32)?
+        {
+            return Ok(Some(data));
+        }
+        let key = path.into_owned();
+        self.fs.promote(&key)?;
+        Ok(None)
+    }
+}
+
+#[cfg(all(test, not(target_os = "orbita")))]
+mod tests;

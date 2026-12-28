@@ -70,7 +70,7 @@ impl Address {
                 return Err(13);
             }
             if fs.links.contains_key(&path)
-                || fs.files.contains_key(&path)
+                || fs.has_file(&path)
                 || fs.dirs.contains(&path)
             {
                 return Err(98);

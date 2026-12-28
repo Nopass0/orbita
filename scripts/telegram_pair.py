@@ -56,7 +56,7 @@ def transfer(medium, guest):
     return geometry
 
 
-def cold_launch(report, *, parallel=False):
+def cold_launch(report, *, parallel=False, demand=False):
     """Recheck the runner's milestones and the complete interaction after the first frame."""
     other_modes = ("relaunch", "telegram_click_recording", "telegram_preview_capture",
                    "telegram_dock_restore", "telegram_tcp", "telegram_keyboard")
@@ -68,7 +68,9 @@ def cold_launch(report, *, parallel=False):
             or report["telegram_launcher"] != "launcher.ppm"
             or report["telegram_confirm"] != "enter"
             or wire not in (None, "TG1")
-            or report["checks"] != elf_telegram.native_checks(compact=wire == "TG1")
+            or report["checks"] != elf_telegram.native_checks(compact=wire == "TG1", demand=demand)
+            or (report["launch_medium"].get("mode") == "demand-libraries") != demand
+            or ("library_reads" in report["guest_timings"]) != demand
             or any(key in report for key in other_modes)):
         raise ValueError(f"expected KVM launcher and Settings with {2 if parallel else 1} CPUs and 3072 MiB")
     if not parallel and "parallel" in report["guest_timings"]:
@@ -313,15 +315,124 @@ def parallel_metrics(guest, enabled):
     return result
 
 
+def library_traffic(medium, guest):
+    """Check cumulative package reads independently of the QMP snapshots."""
+    _, length, full = elf_telegram.profile_geometry()
+    ordinary = ("usb", "ahci", "body_us", "first_bytes", "header_before_open",
+                "verification", "dma_verified_blocks", "files", "mount_ms", "phases_ms")
+    if (medium.get("device") != "p" or medium.get("mode") != "demand-libraries"
+            or any(k in row for row in (medium, guest) for k in ordinary)
+            or counter(medium, "file_bytes") != length or counter(medium, "full_transfer_bytes") != full):
+        raise ValueError("mixed or invalid library transfer")
+
+    phases = medium["phases"]
+    names = ("inventory", "loading", "mapped", "first", "stop")
+    if (not isinstance(phases, dict) or set(phases) != set(names)
+            or phases != guest["library_reads"]):
+        raise ValueError("missing or conflicting library read counters")
+    reads = done = requests = 0
+    for phase in names:
+        row = phases[phase]
+        keys = {"packages_reads", "completed_bytes"}
+        if phase != "inventory":
+            keys.update(("requests", "requested_bytes"))
+        if (not isinstance(row, dict) or row.keys() != keys
+                or any(type(guest["library_reads"][phase][key]) is not int for key in keys)):
+            raise ValueError("invalid library counter layout")
+        calls = counter(row, "packages_reads")
+        size = counter(row, "completed_bytes")
+        delta = calls - reads
+        if size % 512 or not delta * 512 <= size - done <= delta * (256 << 10):
+            raise ValueError("inconsistent library read size or packet count")
+        if phase != "inventory":
+            count = counter(row, "requests")
+            n = count - requests
+            if (not count <= calls <= count * 2 or counter(row, "requested_bytes") != size
+                    or size > count * ((256 << 10) + 512)
+                    or (requests and (not n <= delta <= n * 2 or size - done > n * ((256 << 10) + 512)))):
+                raise ValueError("inconsistent library requests and completed sectors")
+            requests = count
+        reads, done = calls, size
+    inventory, base, mapped, first, stop = (phases[p]["completed_bytes"] for p in names)
+    before = counter(medium, "before_enter", 0)
+    after = counter(medium, "after_read")
+    metadata = counter(medium, "metadata_bytes", 0)
+    after_inventory = counter(medium, "after_inventory")
+    after_loading = counter(medium, "after_loading")
+    # v4 requires the entire 279,234,536-byte primary before mapping.
+    if (not 0 < inventory < base <= mapped < full or base < 279_234_536 or not mapped < first <= stop
+            or before != counter(medium, "before_menu", 0) or before >= full
+            or not before + inventory <= after_inventory <= after_loading <= after
+            or after_loading < before + base
+            or after - before != counter(medium, "read_bytes")
+            or after - before - stop != metadata or metadata >= 8 << 20):
+        raise ValueError("library transfer does not match the cold device observations")
+    return mapped, first, stop
+
+
+def library_metrics(report, enabled, cpus):
+    """Compare the same launch milestones while allowing the read policy to change."""
+    guest, medium = report["guest_timings"], report["launch_medium"]
+    host = report["host_timings_ms"]
+    stop = guest["stop"]
+    if (counter(guest, "online_cpus") != cpus or report.get("first_click", {}).get("mode") != "standard"
+            or any(counter(row, "batch_limit") != 128 for row in (guest, stop))
+            or any(key in row for row in (guest, stop)
+                   for key in ("private_fork", "pinned_rx_bytes", "parallel"))
+            or any(row.get("leader_timers", {}).get("paired", 0)
+                   for row in guest["runtime_us"]["by_wayland"].values())):
+        raise ValueError("unexpected library comparison CPU, scheduler or input mode")
+    _, length, full = elf_telegram.profile_geometry()
+    geometry = dict(device="p", file_bytes=length, full_transfer_bytes=full)
+    frame_ms = counter(guest, "first_frame_ms")
+    if enabled:
+        if "launch_to_volume" in host or "launch_to_first_transfer" in host:
+            raise ValueError("full-volume markers in the library reader")
+        mapped, first, final = library_traffic(medium, guest)
+        mapped_ms = counter(guest, "library_mapped_ms")
+        if mapped_ms >= frame_ms:
+            raise ValueError("library mapping must precede the first client frame")
+        geometry["initial"] = {k: medium["phases"][k] for k in ("inventory", "loading", "mapped")}
+    else:
+        if ("library_mapped_ms" in guest or any(k in medium for k in ("mode", "phases", "after_inventory",
+                                                                       "after_loading", "full_transfer_bytes"))
+                or "launch_to_inventory" in host or "launch_to_base_files" in host):
+            raise ValueError("library reader markers in a full-volume control")
+        control = transfer(medium, guest)
+        # Revalidate the ordinary paired AHCI policy, including its helper on two CPUs.
+        if cpus == 1:
+            single_cpu_metrics(medium, guest, control)
+        else:
+            shared_read_metrics(medium, guest, control.copy(), True)
+        mapped_ms = counter(guest, "mount_ms") + counter(guest["phases_ms"], "open_process", 0)
+        if mapped_ms + counter(guest["phases_ms"], "run_until_frame") != frame_ms:
+            raise ValueError("inconsistent control mapping interval")
+        geometry["initial"] = control
+        mapped = first = final = full
+    metrics = dict(guest_file_to_mapped_bytes=mapped, guest_file_to_first_frame_bytes=first,
+                   guest_file_to_stop_bytes=final, guest_file_after_mapping_bytes=final - mapped,
+                   guest_file_after_first_frame_bytes=final - first, guest_to_mapped_ms=mapped_ms,
+                   guest_run_until_frame_ms=frame_ms - mapped_ms, guest_first_frame_ms=frame_ms,
+                   host_launch_to_mapped_ms=host["launch_to_mapped"],
+                   host_launch_to_frame_ms=host["launch_to_frame"])
+    metrics.update(submission_metrics(guest))
+    return geometry, metrics
+
+
 def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
            parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-           private_paired=False):
+           private_paired=False, demand_libraries=False, cpus=None):
     if sum((batch, serial, vectors, budget, quad, parallel, shared_read,
-            private_fork, pinned_rx, batch_turn, private_paired)) > 1:
+            private_fork, pinned_rx, batch_turn, private_paired, demand_libraries)) > 1:
         raise ValueError("select one comparison")
+    if demand_libraries:
+        if type(cpus) is not int or cpus not in (1, 2):
+            raise ValueError("the library comparison requires --cpus 1 or 2")
+    elif cpus is not None:
+        raise ValueError("--cpus only applies to --demand-libraries")
     single = private_fork or pinned_rx or batch_turn
-    two_cpus = parallel or shared_read or private_paired
-    cold = cold_launch(report, parallel=two_cpus)
+    two_cpus = parallel or shared_read or private_paired or cpus == 2
+    cold = cold_launch(report, parallel=two_cpus, demand=demand_libraries and enabled)
     guest = report["guest_timings"]
     stop = guest["stop"]
     phases = guest["runtime_us"]["by_wayland"]
@@ -330,7 +441,8 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
     timers = counter(guest, "timers")
     cfg_timers = counter(cfg, "timers")
     # Only the rotation control disables leader extensions.
-    if ((not two_cpus and (leader > 0) != (enabled or batch or serial or vectors or budget or quad or single))
+    ordinary_leader = batch or serial or vectors or budget or quad or single or demand_libraries
+    if ((not two_cpus and (leader > 0) != (enabled or ordinary_leader))
             or leader != counter(stop, "leader_turns", 0)
             or leader > min(512, cfg_timers) or cfg_timers > timers):
         raise ValueError("unexpected leader turns or timer counts")
@@ -353,7 +465,6 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         host_launch_to_input_repaint_ms=cold["responded_ms"],
         host_launch_to_login_ms=cold["login_ms"],
         guest_admission_ns=counter(guest["admission_ns"], "request"),
-        guest_run_until_frame_ms=counter(guest["phases_ms"], "run_until_frame"),
         guest_configure_enter_us=counter(cfg, "enter_us"),
         guest_configure_main_us=main,
         guest_configure_worker_wait_queued_us=queued,
@@ -364,13 +475,19 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         guest_snapshot_enter_us=counter(phases["snapshot"], "enter_us", 0),
         guest_configure_timers=cfg_timers, guest_timers=timers,
         guest_turns=counter(guest["native_launch_us"], "turns"), guest_leader_turns=leader)
+    if demand_libraries:
+        geometry, library = library_metrics(report, enabled, cpus)
+        metrics.update(library)
+    else:
+        metrics["guest_run_until_frame_ms"] = counter(guest["phases_ms"], "run_until_frame")
+        geometry = transfer(report["launch_medium"], guest)
     # Earlier rotation reports predate the handoff counter.
-    if (two_cpus or batch or serial or vectors or budget or quad or single or "batch_handoffs" in guest or "batch_handoffs" in stop
+    if (two_cpus or ordinary_leader or "batch_handoffs" in guest or "batch_handoffs" in stop
             or "batch_limit" in guest or "batch_limit" in stop):
         limit = (256 if enabled else 128) if budget else None
         observed = counter(guest, "batch_handoffs", 0)
         # A control with no completed handoffs is valid in this comparison.
-        expected = (observed > 0 if two_cpus or batch_turn
+        expected = (observed > 0 if two_cpus or batch_turn or demand_libraries
                     else serial or vectors or budget or quad or single or (batch and enabled))
         metrics["guest_batch_handoffs"] = batch_handoffs(guest, cfg, expected, limit)
     if batch_turn:
@@ -378,15 +495,14 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         metrics.update(submission_metrics(guest))
     elif "batch_turns" in guest or "batch_turns" in stop:
         raise ValueError("unexpected third leader interval profile")
-    if vectors or private_paired or "vectors" in guest:
+    if vectors or private_paired or demand_libraries or "vectors" in guest:
         check_vectors(guest["vectors"], enabled if vectors else None)
     if serial:
         metrics.update(serial_logs(guest, "kvm-out" if enabled else "rep"))
-    if vectors or budget or quad or two_cpus or single:
+    if vectors or budget or quad or two_cpus or single or demand_libraries:
         metrics.update(serial_logs(guest))
     if parallel:
         metrics.update(parallel_metrics(guest, enabled))
-    geometry = transfer(report["launch_medium"], guest)
     if quad:
         metrics.update(quad_metrics(report["launch_medium"], guest, geometry, enabled))
     if shared_read:
@@ -415,9 +531,11 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
 
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
             parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
-            private_paired=False):
-    two_cpus = parallel or shared_read or private_paired
-    same_serial = vectors or budget or quad or two_cpus or private_fork or pinned_rx or batch_turn
+            private_paired=False, demand_libraries=False, cpus=None):
+    two_cpus = parallel or shared_read or private_paired or cpus == 2
+    same_serial = (vectors or budget or quad or two_cpus or private_fork or pinned_rx or batch_turn
+                   or demand_libraries)
+    initial = {}
     runs, reports = {}, []
     geometry = None
     for name in BOOTS:
@@ -432,13 +550,25 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
                                          vectors=vectors, budget=budget, quad=quad,
                                          parallel=parallel, shared_read=shared_read,
                                          private_fork=private_fork, pinned_rx=pinned_rx, batch_turn=batch_turn,
-                                         private_paired=private_paired)
+                                         private_paired=private_paired, demand_libraries=demand_libraries,
+                                         cpus=cpus)
+            if demand_libraries:
+                arm = "enabled" if name in ENABLED else "baseline"
+                transfer_start = current.pop("initial")
+                if initial.setdefault(arm, transfer_start) != transfer_start:
+                    raise ValueError("different initial transfers for the same kernel")
+                if any(report["guest_timings"] == old["guest_timings"]
+                       and report["host_timings_ms"] == old["host_timings_ms"] for old in reports):
+                    raise ValueError("duplicate boot measurements")
             if reports:
                 if reports[0].get("first_click", {}).get("mode") != report.get("first_click", {}).get("mode"):
                     raise ValueError("different first click modes")
-                if reports[0]["checks"] != report["checks"]:
-                    raise ValueError("different launcher record formats")
                 first, guest = reports[0]["guest_timings"], report["guest_timings"]
+                # The two library policies have different, independently
+                # checked marker sets but must use the same admission format.
+                if ((not demand_libraries and reports[0]["checks"] != report["checks"])
+                        or first.get("admission_format") != guest.get("admission_format")):
+                    raise ValueError("different launcher record formats")
                 if same_serial and first["serial_mode"] != guest["serial_mode"]:
                     raise ValueError("different serial modes")
                 if (not vectors or name in ENABLED) and first.get("vectors") != guest.get("vectors"):
@@ -474,12 +604,23 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         comparison = "pinned_rx"
     if private_paired:
         comparison = "private_paired"
+    if demand_libraries:
+        comparison = "demand_libraries"
     result = dict(comparison=comparison, accelerator="kvm", cpus=2 if two_cpus else 1, memory_mib=3072,
                   launch_medium=geometry, runs=runs,
                   mean_enabled=enabled, mean_baseline=baseline, mean_enabled_minus_baseline=delta)
     if serial or same_serial:
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
-    if vectors or private_paired:
+    if demand_libraries:
+        result["initial_transfers"] = initial
+        # QMP is sampled at different endpoints for these two readers.
+        # Retain the raw observations per boot, never subtract unlike windows.
+        result["device_reads"] = {
+            name: dict(through="stop" if name in ENABLED else "volume",
+                       read_bytes=r["launch_medium"]["read_bytes"],
+                       metadata_bytes=r["launch_medium"]["metadata_bytes"])
+            for name, r in zip(BOOTS, reports)}
+    if vectors or private_paired or demand_libraries:
         result["vector_modes"] = {name: r["guest_timings"]["vectors"] for name, r in zip(BOOTS, reports)}
     return result
 
@@ -502,6 +643,10 @@ if __name__ == "__main__":
                       help="compare copy-on-write with eager anonymous copies on one CPU")
     mode.add_argument("--private-paired", action="store_true",
                       help="compare private fork on two CPUs with identical paired reads and verification")
+    mode.add_argument("--demand-libraries", action="store_true",
+                      help="compare the checked library reader with full-volume AHCI reads")
+    parser.add_argument("--cpus", type=int, choices=(1, 2),
+                        help="expected CPU count for all four --demand-libraries boots")
     mode.add_argument("--pinned-rx", action="store_true",
                       help="compare verified executable mappings with copying on one CPU")
     mode.add_argument("--quad", action="store_true",
@@ -515,7 +660,8 @@ if __name__ == "__main__":
         result = compare(args.root, batch=args.batch, serial=args.serial, vectors=args.vectors,
                          budget=args.budget, quad=args.quad, parallel=args.parallel, shared_read=args.shared_read,
                          private_fork=args.private_fork, pinned_rx=args.pinned_rx, batch_turn=args.batch_turn,
-                         private_paired=args.private_paired)
+                         private_paired=args.private_paired, demand_libraries=args.demand_libraries,
+                         cpus=args.cpus)
         payload = json.dumps(result, allow_nan=False, separators=(",", ":"))
         print("TELEGRAM_PAIR_JSON", payload)
     except (OSError, ValueError) as error:

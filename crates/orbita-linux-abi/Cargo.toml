@@ -12,6 +12,8 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("orbita"
 [features]
 default = []
 desktop-profile = ["dep:sha2"]
+# Pinned, immutable sectors behind private Telegram file reads and mappings.
+demand-libraries = ["desktop-profile"]
 desktop-network = ["dep:orbita-net"]
 # Opt-in aligned, verified program source for a stopped BSP launch.
 pinned-rx = ["desktop-profile"]

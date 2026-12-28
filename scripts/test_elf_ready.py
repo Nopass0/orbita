@@ -902,6 +902,104 @@ class DesktopLink(unittest.TestCase):
             self.assertEqual(received, {"syn": 1, "established": 0, "data": 0})
 
 
+class DemandLibraries(unittest.TestCase):
+    """The content counters and the independent backend clock must both agree."""
+
+    def setUp(self):
+        self.guest = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        self.host = runpy.run_path(str(ROOT / "qemu-elf.py"))
+        self.medium = dict(device="p", mode="demand-libraries", before_menu=512, before_enter=512,
+                           after_inventory=35426304, after_loading=315896320, after_read=338702848)
+        self.log = """linux: Telegram launch source registered
+TG1 request
+TG1 pid=1 0 0
+TG1 ns 1 8 12 1 1 1 1 1 1 2 0
+desktop: native window opened telegram pid=1 mount_ms=1
+linux: Telegram progress visible
+linux: Telegram package read path=/pkg/telegram.ready bytes=354961776
+linux: Telegram demand inventory packages_reads=168 completed_bytes=35425280
+linux: Telegram demand loading requests=1206 requested_bytes=315895296 packages_reads=1239 completed_bytes=315895296
+linux: Telegram demand mapped requests=1206 requested_bytes=315895296 packages_reads=1239 completed_bytes=315895296
+linux: Telegram mapped private root sdk=0 network=offline elapsed_ms=767
+linux: Telegram demand running requests=1293 requested_bytes=338701824 packages_reads=1326 completed_bytes=338701824
+linux: Wayland view presented 720x504 elapsed_ms=840
+linux: Telegram demand first requests=1293 requested_bytes=338701824 packages_reads=1326 completed_bytes=338701824
+linux: Telegram first elapsed_ms=840 calls=799 timers=80 enosys=0 clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none
+linux: Wayland view updated after pointer input
+linux: Telegram demand stop requests=1293 requested_bytes=338701824 packages_reads=1326 completed_bytes=338701824
+linux: Telegram stop elapsed_ms=1800 calls=990 timers=100 enosys=0 clients=2 protocol_errors=0 frames=17 releases=4 notices=0 last=none
+desktop job telegram exit=0 slices=310 pid=1
+"""
+
+    def test_matches_client_visibility_and_sector_milestones_without_a_full_mount(self):
+        self.guest["check_direct_source"](self.log, True, True)
+        report = self.guest["native_measurements"](self.log, True, True, demand_medium=self.medium)
+        self.assertNotIn("mount_ms", report)
+        self.assertEqual(report["library_mapped_ms"], 767)
+        self.assertEqual(report["library_reads"]["first"]["completed_bytes"], 338701824)
+        self.assertEqual(self.medium["metadata_bytes"], 512)
+        self.assertEqual(self.medium["full_transfer_bytes"], 354961920)
+        keys = ("load", "open", "first_read", "inventory", "base_files", "mapped", "frame",
+                "visible", "stable_controls", "input_repaint", "login")
+        times = {"launch_to_" + key: i for i, key in enumerate(keys, 1)}
+        measure = self.host["cold_observations"]
+        self.assertEqual(measure(times, report, self.medium), dict(
+            admission_ns=8, visible_ms=8, stable_controls_ms=9, responded_ms=10, login_ms=11))
+        for key in keys:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                measure({k: v for k, v in times.items() if k != "launch_to_" + key}, report, self.medium)
+        with self.assertRaises(ValueError):
+            measure(times, report, dict(self.medium, phases={}))
+
+    def test_direct_launch_rejects_wrong_or_mixed_sources_before_screen_capture(self):
+        check = self.guest["check_direct_source"]
+        for log in (self.log.replace("demand loading", "demand first"),
+                    self.log.replace("demand mapped", "demand inventory"),
+                    self.log.replace("network=offline", "network=tcp"),
+                    self.log.replace("view presented", "missing"),
+                    self.log + "linux: verified profile=telegram files=1019\n",
+                    self.log + "pkg install finished\n"):
+            with self.subTest(log=log[-60:]), self.assertRaises(ValueError):
+                check(log, True, True)
+        for native, demand in ((False, False), (True, False), (False, True)):
+            with self.assertRaises(ValueError):
+                check(self.log, native, demand)
+
+    def test_rejects_replay_bad_totals_and_reads_before_input(self):
+        parse = self.guest["library_reads"]
+        for key, value in (("before_menu", 0), ("before_enter", 1024), ("device", "usb"),
+                           ("mode", "direct"), ("after_inventory", 512), ("after_loading", 35426304),
+                           ("after_read", 338701824), ("after_read", 338702848 + (8 << 20))):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                parse(self.log, {**self.medium, key: value})
+        for old, new in (("demand first", "demand running"), ("demand loading", "demand stop"),
+                         ("demand running", "demand mapped"), ("requests=1293", "requests=1327"),
+                         ("requests=1206", "requests=335"), ("315895296", "315895295"),
+                         ("completed_bytes=338701824", "completed_bytes=338701312"),
+                         ("completed_bytes=35425280", "completed_bytes=99999999999"),
+                         ("packages_reads=1326", "packages_reads=0"),
+                         ("demand inventory", "demand inventory requests=1 requested_bytes=512"),
+                         ("package read", "different file"), ("pid=1 0 0", "pid=1 0 1")):
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                self.guest["native_measurements"](self.log.replace(old, new), True, True,
+                                                  demand_medium=self.medium.copy())
+        for marker in ("linux: Telegram idle ", "linux: Telegram desktop table pinned ",
+                       "linux: Telegram verification blocks=", "linux: Telegram USB body ",
+                       "linux: Telegram demand bad", "linux: Telegram reading launch "):
+            with self.assertRaises(ValueError):
+                self.guest["native_measurements"](self.log + marker, True, True,
+                                                  demand_medium=self.medium.copy())
+
+    def test_preserves_strict_opt_in_and_offline_requirement(self):
+        parse = self.guest["native_measurements"]
+        with self.assertRaises(ValueError):
+            parse(self.log, True, True)
+        for closed, launcher, tcp, repeat in ((False, True, False, False), (True, False, False, False),
+                                               (True, True, True, False), (True, True, False, True)):
+            with self.assertRaises(ValueError):
+                parse(self.log, closed, launcher, tcp, repeat=repeat, demand_medium=self.medium.copy())
+
+
 class ColdDelivery(unittest.TestCase):
     def test_ahci_completions_include_the_sector_tail_and_exclude_the_header(self):
         measure = runpy.run_path(str(ROOT / "elf_telegram.py"))["body_transfers"]

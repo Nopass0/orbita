@@ -469,8 +469,86 @@ NATIVE_CHECKS = [
 ]
 
 
-def native_checks(tcp=False, *, compact=False):
-    checks = [TG_LOAD if compact and s == LOAD else s for s in NATIVE_CHECKS]
+DEMAND_TAG = "linux: Telegram demand "
+DEMAND_CHECKS = [LOAD, *(DEMAND_TAG + phase + " " for phase in
+                        ("inventory", "loading", "mapped", "first", "stop")), *NATIVE_CHECKS[4:]]
+
+
+def library_reads(log, medium):
+    """Reconcile guest file sectors with QMP before and after the first client surface."""
+    if medium.get("device") != "p" or medium.get("mode") != "demand-libraries":
+        raise ValueError("select the AHCI library experiment explicitly")
+    _, length, full = profile_geometry()
+    request, load, _ = launch_tags(log)
+    path = f"linux: Telegram package read path=/pkg/telegram.ready bytes={length}"
+    marks = ["linux: Telegram launch source registered", request, load,
+             "linux: Telegram progress visible", path, DEMAND_TAG + "inventory ",
+             DEMAND_TAG + "loading ", DEMAND_TAG + "mapped ",
+             "linux: Telegram mapped private root", DEMAND_TAG + "first ",
+             "linux: Telegram first elapsed_ms=", DEMAND_TAG + "stop ", "linux: Telegram stop elapsed_ms=",
+             "desktop job telegram exit=0 "]
+    offsets = [log.find(marker) for marker in marks]
+    if (any(log.count(marker) != 1 for marker in marks) or sorted(offsets) != offsets
+            or log.count("linux: Telegram package read ") != 1 or any(tag in log for tag in (
+                "linux: Telegram desktop table pinned", "linux: Telegram first sectors ",
+                "linux: Telegram pinned RX ", "linux: Telegram verified ",
+                "linux: verified profile=telegram ", "linux: Telegram verification blocks=",
+                "linux: Telegram file check visible", "linux: Telegram body ",
+                "linux: Telegram AHCI body ", "linux: Telegram USB body ",
+                "linux: Telegram DMA verification ", "linux: Telegram read verification ",
+                "linux: library inventory failed", "linux: library desktop failed",
+                "usb: reading TELEGRAM.ORB"))):
+        raise ValueError("mixed or out-of-order library demand launch")
+
+    lines = [s.removeprefix(DEMAND_TAG) for s in log.splitlines() if s.startswith(DEMAND_TAG)]
+    if len(lines) != log.count(DEMAND_TAG):
+        raise ValueError("invalid library demand records")
+    rows = {}
+    phases = []
+    previous = (0, 0, 0)
+    for line in lines:
+        match = re.fullmatch(
+            r"(inventory|loading|mapped|first|running|stop) "
+            r"(?:requests=([1-9]\d{0,18}) requested_bytes=([1-9]\d{0,18}) )?"
+            r"packages_reads=([1-9]\d{0,18}) completed_bytes=([1-9]\d{0,18})", line)
+        if not match or (match[1] == "inventory") != (match[2] is None):
+            raise ValueError("invalid library sector record")
+        phase = match[1]
+        requests, requested, commands, done = map(int, match.groups(default="0")[1:])
+        if (done % 512 or not commands * 512 <= done <= commands * (256 << 10)
+                or (requests and (not requests <= commands <= requests * 2
+                                  or requested != done or done > requests * ((256 << 10) + 512)))
+                or any(a < b for a, b in zip((requests, commands, done), previous))):
+            raise ValueError("inconsistent completed library sectors")
+        previous = (requests, commands, done)
+        phases.append(phase)
+        if phase != "running":
+            rows[phase] = dict(packages_reads=commands, completed_bytes=done)
+            if requests:
+                rows[phase].update(requests=requests, requested_bytes=requested)
+    if (phases[:3] != ["inventory", "loading", "mapped"] or phases[-1:] != ["stop"]
+            or [phase for phase in phases[3:-1] if phase != "running"] != ["first"]):
+        raise ValueError("unexpected phase for library sectors")
+
+    before = medium["before_enter"]
+    after = medium["after_read"]
+    total = rows["stop"]["completed_bytes"]
+    inventory = rows["inventory"]["completed_bytes"]
+    base = rows["loading"]["completed_bytes"]
+    if (before != medium["before_menu"] or not 0 <= before < full
+            or not 0 < inventory < base < full or rows["first"]["completed_bytes"] <= base
+            or not before + inventory <= medium["after_inventory"] <= medium["after_loading"] <= after
+            or medium["after_loading"] < before + base
+            or not 0 <= after - before - total < (8 << 20)):
+        raise ValueError("library totals disagree with independent block counters")
+    medium.update(file_bytes=length, full_transfer_bytes=full, read_bytes=after - before,
+                  metadata_bytes=after - before - total, phases=rows)
+    return rows
+
+
+def native_checks(tcp=False, *, compact=False, demand=False):
+    markers = DEMAND_CHECKS if demand else NATIVE_CHECKS
+    checks = [TG_LOAD if compact and s == LOAD else s for s in markers]
     if tcp:
         return [s.replace("network=offline", "network=tcp") for s in checks]
     return checks
@@ -901,13 +979,15 @@ def reading_intervals(log, body, after, before):
     times = launch_intervals(log, "reading ")
     gaps = desktop_intervals(log, times, "reading ")
     frames = draw_intervals(log, gaps, "reading ")
-    if (not times or not gaps or not frames or times["total"] != body["elapsed"]
+    if (not times or not gaps or not frames or (body is not None and times["total"] != body["elapsed"])
             or not times["turns"] and (any(gaps.values()) or any(frames.values()))
-            or times["inside"] < body["stream"]
+            or (body is not None and times["inside"] < body["stream"])
             or any(n >= 1 << 64 for row in (times, gaps, frames) for n in row.values())):
         raise ValueError("inconsistent reading profile")
-    # Unlike outside, the remainder also includes gaps within the same turn.
-    return {"reading_us": dict(times, reader=times["inside"] - body["stream"]),
+    # A block-at-a-time source has no aggregate stream clock to subtract.
+    if body is not None:
+        times["reader"] = times["inside"] - body["stream"]
+    return {"reading_us": times,
             "reading_gaps_us": gaps, "reading_draw_us": frames}
 
 
@@ -1156,7 +1236,7 @@ def frame_submission(log, first, admission):
     return elapsed
 
 
-def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
+def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False, demand_medium=None):
     """Check the origin of the window independently of its pixels."""
     if tcp and (not closed or repeat):
         raise ValueError("TCP test requires a single launch and a clean close")
@@ -1177,7 +1257,14 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
             "linux: Telegram verification blocks=", "linux: Telegram idle ",
             "linux: Telegram package read "))):
         raise ValueError("a warm launch must reuse the already verified boot volume")
-    checks = native_checks(tcp, compact=load == TG_LOAD)
+    demand = demand_medium is not None
+    if demand:
+        if not (closed and launcher and not tcp and not repeat):
+            raise ValueError("library demand requires one cold offline session")
+        library_reads(log, demand_medium)
+    elif DEMAND_TAG in log:
+        raise ValueError("unexpected library demand firmware")
+    checks = native_checks(tcp, compact=load == TG_LOAD, demand=demand)
     if repeat:
         checks = checks[1:]
     if any(key not in log for key in checks) or any(
@@ -1189,9 +1276,15 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
                                                   "desktop: builtin terminal opened ",
                                                   "desktop: workspace terminal "))):
         raise ValueError("unexpected terminal or missing Telegram launcher request")
-    loaded = re.search(r"verified profile=telegram files=(\d+) mount_ms=(\d+)", log)
-    if not loaded or int(loaded[1]) < 1:
+    if demand:
+        loaded = re.search(r"^linux: Telegram mapped private root sdk=0 network=offline "
+                           r"elapsed_ms=(\d+)\r?$", log, re.M)
+    else:
+        loaded = re.search(r"verified profile=telegram files=(\d+) mount_ms=(\d+)", log)
+    if not loaded or (not demand and int(loaded[1]) < 1):
         raise ValueError("missing verified Telegram profile")
+
+    loaded_ms = int(loaded[1] if demand else loaded[2])
 
     def snapshot(phase):
         records = list(re.finditer(
@@ -1202,7 +1295,7 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         row = dict(zip(("elapsed_ms", "calls", "timers", "enosys", "clients",
                         "protocol_errors", "frames", "releases"), map(int, records[0].groups())))
         if (row["enosys"] or row["protocol_errors"] or not row["calls"]
-                or not row["clients"] or row["elapsed_ms"] < int(loaded[2])):
+                or not row["clients"] or row["elapsed_ms"] < loaded_ms):
             raise ValueError(f"incomplete Telegram {phase} snapshot: {row}")
         if "linux: Telegram leader " in log:
             tag = f"linux: Telegram leader {phase} "
@@ -1236,14 +1329,19 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
     when, first = snapshot("first")
     if when < loaded.end() or first["frames"] != 1:
         raise ValueError("inconsistent Telegram first frame")
-    result = dict(first, files=int(loaded[1]), mount_ms=int(loaded[2]))
+    result = dict(first)
+    if demand:
+        result["library_reads"] = demand_medium["phases"]
+        result["library_mapped_ms"] = loaded_ms
+    else:
+        result.update(files=int(loaded[1]), mount_ms=int(loaded[2]))
     cpus = re.findall(r"^Orbita OS: smp AP bring-up started_cpus=(\d+) firmware_aps=\d+\r?$", log, re.M)
     if len(cpus) == 1:
         result["online_cpus"] = int(cpus[0])
     result["first_frame_ms"] = result.pop("elapsed_ms")
     if (pinned := pinned_code(log, loaded.end(), when)) is not None:
         result["pinned_rx_bytes"] = pinned
-    if (phases := process_phases(log, result["mount_ms"], result["first_frame_ms"])) is not None:
+    if not demand and (phases := process_phases(log, result["mount_ms"], result["first_frame_ms"])) is not None:
         result["phases_ms"] = phases
     if (intervals := launch_intervals(log)) is not None:
         result["native_launch_us"] = intervals
@@ -1285,7 +1383,10 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         proof["during_read"] = early
         if inline:
             proof["main_during_read"] = inline
-    if transfers := body_transfers(log):
+    if demand:
+        result.update(reading_intervals(log, None, log.index(DEMAND_TAG + "inventory "),
+                                        log.index(DEMAND_TAG + "loading ")))
+    elif transfers := body_transfers(log):
         if repeat:
             raise ValueError("unexpected application transfer on relaunch")
         result.update(transfers)
@@ -1409,6 +1510,23 @@ def read_counts(qmp, device):
     return rows[0]["rd_bytes"]
 
 
+def check_direct_source(log, native, demand=False):
+    """Identify the selected source before accepting a client picture."""
+    if demand:
+        markers = [DEMAND_TAG + name + " " for name in ("inventory", "loading", "mapped")]
+        markers += ["linux: Telegram mapped private root sdk=0 network=offline ",
+                    "linux: Wayland view presented "]
+        if (not native or any(log.count(tag) != 1 for tag in markers[:-1])
+                or not all(log.find(a) < log.find(b) for a, b in zip(markers, markers[1:]))
+                or "linux: verified profile=" in log or "[app] elf: ready profile=" in log
+                or "linux: Telegram desktop table pinned " in log or "pkg install finished" in log):
+            raise ValueError("missing direct launch from the library source")
+    else:
+        prepared = "linux: verified profile=" if native else "[app] elf: ready profile="
+        if (prepared + "telegram " not in log or "pkg install finished" in log or DEMAND_TAG in log):
+            raise ValueError("missing direct launch from the prepared disk")
+
+
 def opening_events(log, transfer):
     """The first disk read may precede the attachment of the system window."""
     marks = {"open": "desktop: native window opened telegram pid=",
@@ -1485,6 +1603,9 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         raise ValueError("dock proof needs an offline native launcher and Settings test")
     cold = (profile == "telegram" and native and launcher and settings
             and not (offset or restore or preview or record))
+    demand = medium is not None and medium.get("mode") == "demand-libraries"
+    if demand and (not require_cold or tcp or medium.get("device") != "p"):
+        raise ValueError("library demand requires the cold offline application disk")
     if quick_input and not require_cold:
         raise ValueError("short input requires instrumented cold launch")
     if require_cold and not (cold and medium is not None):
@@ -1604,7 +1725,13 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
             if "desktop job telegram exit=" in segment or "kernel fault" in segment:
                 raise ValueError("client stopped during initial disk read")
             seen = time.monotonic_ns()
-            for mark in opening_events(segment, require_cold):
+            events = opening_events(segment, require_cold and not demand)
+            if demand:
+                if "linux: Telegram desktop table pinned " in segment:
+                    raise ValueError("firmware did not enable library demand")
+                if DEMAND_TAG + "inventory " in segment:
+                    events.append("inventory")
+            for mark in events:
                 if mark not in observed:
                     observed.add(mark)
                     note("launch_to_" + mark, launch, seen)
@@ -1614,9 +1741,15 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                                     opened_and_read, "system window and first disk request",
                                     interval=.01 if cold else .20)[offset:]
         capture("reading")
-        wait("linux: Telegram desktop table pinned bytes=", timeout)
-        note("launch_to_volume", launch)
-        medium["after_read"] = read_counts(qmp, medium["device"])
+        if demand:
+            medium["after_inventory"] = read_counts(qmp, medium["device"])
+            wait(DEMAND_TAG + "loading ", timeout)
+            note("launch_to_base_files", launch)
+            medium["after_loading"] = read_counts(qmp, medium["device"])
+        else:
+            wait("linux: Telegram desktop table pinned bytes=", timeout)
+            note("launch_to_volume", launch)
+            medium["after_read"] = read_counts(qmp, medium["device"])
     if native and ("linux: Telegram progress visible" in opened or medium is not None):
         # Verification and waiting are system surfaces. Neither counts as
         # a frame from Telegram.
@@ -1627,7 +1760,10 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
         capture("preparing")
         mapped = wait("linux: Telegram mapped private root", timeout)
         note("launch_to_mapped", launch)
-        if medium is not None:
+        if demand:
+            if DEMAND_TAG + "mapped " not in mapped:
+                raise ValueError("missing library mapping counters")
+        elif medium is not None:
             on_demand(mapped, medium)
         if "linux: Wayland view presented " not in mapped:
             if not cold:
@@ -1651,9 +1787,8 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
     log = wait(f"{prefix} Wayland view presented ", timeout)
     client = f"{prefix} Wayland client decorations negotiated" in log
     note("launch_to_frame", launch)
-    prepared = "linux: verified profile=" if native else "[app] elf: ready profile="
-    if direct and (prepared + "telegram " not in log or "pkg install finished" in log):
-        raise ValueError("missing direct launch from the prepared disk")
+    if direct:
+        check_direct_source(log, native, demand)
 
     def settled():
         # Shell placement and the client's first configure can arrive on
@@ -1869,4 +2004,6 @@ def desktop(qmp, out: Path, serial: Path, helper, timeout, profile="telegram",
                 return re.search(r"^desktop job telegram exit=.*\n", txt[offset:], re.M)
 
             log = helper["wait_for"](serial, 120, stopped, "Telegram process teardown")[offset:]
+            if demand:
+                medium["after_read"] = read_counts(qmp, medium["device"])
     return log

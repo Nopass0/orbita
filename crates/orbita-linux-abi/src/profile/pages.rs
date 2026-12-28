@@ -1,5 +1,6 @@
 //! Authenticated sector window for a read-only, unmounted archive.
-//! No path creates a Store, executable or runtime handle from a partial volume.
+//! A directory alone cannot be mounted. The opt-in desktop entry keeps
+//! all incomplete files private and fallible until their blocks verify.
 use super::{BLOCK, HEADER, LINKS, PIN, REQUIRED, Telegram};
 use crate::image::Image;
 use crate::store::{Directory, Record};
@@ -8,6 +9,8 @@ use core::ops::Range;
 use sha2::{Digest, Sha256};
 
 mod inventory;
+#[cfg(feature = "demand-libraries")]
+pub(super) mod demand;
 mod library;
 mod retained;
 
@@ -17,6 +20,11 @@ type Result<T> = core::result::Result<T, &'static str>;
 /// Random access to one file on a sector device. All reads are relative
 /// to the file. A backend must not expose arbitrary device sectors.
 pub trait TelegramSectors {
+    /// An owned access lease may expire independently of cached bytes.
+    /// Standalone readers with no session binding keep their original lease.
+    #[cfg(feature = "demand-libraries")]
+    fn active(&self) -> bool { true }
+
     /// Length in bytes, excluding any padding of the final sector.
     fn file_len(&mut self) -> Result<u64>;
 

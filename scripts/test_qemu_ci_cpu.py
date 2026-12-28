@@ -134,9 +134,51 @@ class GuestAccess(unittest.TestCase):
             "-B scripts/telegram_pair.py proof" + flags,
             ACL, "open", command.format("efi") + "interaction --record-click"])
 
+    def test_library_demand_uses_two_isolated_abba_series_and_no_recording(self):
+        (self.root / "control").touch()
+        result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
+                             ORBITA_QEMU_ACCEL="auto", ORBITA_TELEGRAM_BATCH="demand-libraries")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        expected = []
+        for n in (1, 2):
+            command = (f"-B scripts/qemu-elf.py telegram-desktop {{}} pkg code vars --cpus {n} "
+                       "--memory 3072 --timeout 900 --telegram-native --telegram-launcher "
+                       f"--telegram-settings --accel kvm --output proof/cpu-{n}/")
+            for name, kernel in (("measure", "efi"), ("baseline1", "control"),
+                                 ("baseline2", "control"), ("repeat", "efi")):
+                if expected:
+                    expected.append(ACL)
+                flags = " --telegram-demand-libraries" if kernel == "efi" else ""
+                expected.extend(["open", command.format(kernel) + name + " --require-cold" + flags])
+            expected.append(f"-B scripts/telegram_pair.py proof/cpu-{n} --demand-libraries --cpus {n}")
+            self.assertTrue((self.root / f"proof/cpu-{n}/pair.txt").is_file())
+        self.assertEqual(self.events, expected)
+
+    def test_library_demand_stops_when_kvm_disappears_between_guests(self):
+        (self.root / "control").touch()
+        result = self.launch(*TELEGRAM, RESET="missing", ORBITA_TELEGRAM_BASELINE="control",
+                             ORBITA_TELEGRAM_BATCH="demand-libraries")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.events), 2)
+        self.assertIn("proof/cpu-1/measure --require-cold --telegram-demand-libraries", self.events[-1])
+        self.assertFalse((self.root / "proof/cpu-1/pair.txt").exists())
+        self.assertFalse((self.root / "proof/cpu-2").exists())
+
+    def test_library_demand_requires_kvm_before_creating_either_series(self):
+        (self.root / "control").touch()
+        for accel in ("auto", "kvm", "tcg", "kvm:tcg"):
+            with self.subTest(accel=accel):
+                result = self.launch(*TELEGRAM, state="missing", ORBITA_TELEGRAM_BASELINE="control",
+                                     ORBITA_QEMU_ACCEL=accel, ORBITA_TELEGRAM_BATCH="demand-libraries")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.events, [])
+                self.assertFalse((self.root / "proof").exists())
+
     def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
         for batch, serial, vectors, control in (
+                ("demand-libraries", "0", "0", ""), ("demand-libraries", "1", "0", "control"),
+                ("demand-libraries", "0", "1", "control"),
                 ("private-paired", "0", "0", ""), ("private-paired", "1", "0", "control"),
                 ("private-paired", "0", "1", "control"),
                 ("batch-turn", "0", "0", ""), ("batch-turn", "1", "0", "control"),

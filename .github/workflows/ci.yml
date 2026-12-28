@@ -413,6 +413,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
            contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||
@@ -427,6 +428,7 @@ jobs:
           TELEGRAM_BUDGET: ${{ contains(github.event.head_commit.message, '[telegram-budget]') }}
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
           TELEGRAM_PINNED_RX: ${{ contains(github.event.head_commit.message, '[telegram-pinned-rx]') }}
+          TELEGRAM_DEMAND_LIBRARIES: ${{ contains(github.event.head_commit.message, '[telegram-demand-libraries]') }}
           TELEGRAM_PRIVATE_FORK: ${{ contains(github.event.head_commit.message, '[telegram-private-fork]') }}
           TELEGRAM_PRIVATE_PAIRED: ${{ contains(github.event.head_commit.message, '[telegram-private-paired]') }}
           TELEGRAM_SHARED_READ: ${{ contains(github.event.head_commit.message, '[telegram-shared-read]') }}
@@ -480,6 +482,13 @@ jobs:
             fi
             TELEGRAM_BATCH=pinned-rx
           fi
+          if [[ "$TELEGRAM_DEMAND_LIBRARIES" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=demand-libraries
+          fi
           case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS,$TELEGRAM_BUDGET,$TELEGRAM_QUAD" in
             false,false,false,false,false,false) ;;
             true,false,false,false,false,false)
@@ -498,6 +507,12 @@ jobs:
               accel=kvm
               control="$features"
               features+=,test-pinned-rx
+              ;;
+            false,demand-libraries,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH=demand-libraries
+              accel=kvm
+              control="$features"
+              features+=,test-demand-libraries
               ;;
             false,private-paired,false,false,false,false)
               # Both CPUs participate in package verification. Only the BSP enters userspace.
@@ -589,6 +604,7 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-budget]') ||
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-private-fork]') ||
            contains(github.event.head_commit.message, '[telegram-private-paired]') ||
            contains(github.event.head_commit.message, '[telegram-shared-read]') ||
@@ -606,6 +622,11 @@ jobs:
             target/telegram-proof/*/telegram-desktop-*/*.png
             target/telegram-proof/*/telegram-desktop-*/*-click.mp4
             target/telegram-proof/*/telegram-desktop-*/failure.ppm
+            target/telegram-proof/cpu-*/pair.txt
+            target/telegram-proof/cpu-*/*/telegram-desktop-*/result.json
+            target/telegram-proof/cpu-*/*/telegram-desktop-*/serial.log
+            target/telegram-proof/cpu-*/*/telegram-desktop-*/*.png
+            target/telegram-proof/cpu-*/*/telegram-desktop-*/failure.ppm
       - name: Keep the four offline Telegram interactions available separately
         uses: actions/upload-artifact@v4
         if: >-

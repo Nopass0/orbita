@@ -613,6 +613,167 @@ class TelegramPair(unittest.TestCase):
             with self.subTest(log=bad), self.assertRaises(ValueError):
                 read(bad, 0)
 
+    def library_fixture(self, enabled, cpus, visible=21):
+        report = self.single_cpu_fixture(visible) if cpus == 1 else self.shared_fixture(True, visible)
+        guest = report["guest_timings"]
+        guest["vectors"] = dict(avx=False, avx2=False, xcr0=0)
+        guest["phases_ms"].setdefault("open_process", 0)
+        guest["batch_limit"] = guest["stop"]["batch_limit"] = 128
+        guest["submission_ns"] = dict(to_surface=6000000, wait_scene=500, scene=100, total=6000600)
+        host = report["host_timings_ms"]
+        host.update(launch_to_input_down=host["launch_to_stable_controls"],
+                    launch_to_input_up=host["launch_to_input_repaint"] - 1)
+        report["first_click"] = pair.input_observations(host, False)
+        if enabled:
+            del host["launch_to_first_transfer"], host["launch_to_volume"]
+            host.update(launch_to_open=2, launch_to_first_read=3, launch_to_inventory=4, launch_to_base_files=5)
+            for k in ("ahci", "body_us", "mount_ms", "phases_ms", "verification", "dma_verified_blocks"):
+                guest.pop(k, None)
+            rows = {"inventory": dict(packages_reads=168, completed_bytes=35425280)}
+            for key, reads, size in (("loading", 1206, 315895296), ("mapped", 1206, 315895296),
+                                     ("first", 1293, 338701824), ("stop", 1293, 338701824)):
+                rows[key] = dict(packages_reads=reads + 33, completed_bytes=size, requests=reads,
+                                 requested_bytes=size)
+            guest.update(library_mapped_ms=7, library_reads=rows)
+            report["launch_medium"] = dict(
+                device="p", mode="demand-libraries", before_menu=125952, before_enter=125952,
+                after_inventory=35639808, after_loading=316109824, after_read=338916352,
+                file_bytes=354961776, full_transfer_bytes=354961920, read_bytes=338790400,
+                metadata_bytes=88576, phases=rows)
+            report["checks"] = pair.elf_telegram.native_checks(demand=True)
+        return report
+
+    def test_library_comparison_preserves_slower_times_and_distinct_sector_endpoints(self):
+        for cpus in (1, 2):
+            for i, (name, path) in enumerate(self.paths.items()):
+                visible = (21, 16, 17, 24)[i]
+                path.write_text(json.dumps(self.library_fixture(name in pair.ENABLED, cpus, visible)))
+            result = self.cli("--demand-libraries", "--cpus", str(cpus))
+            self.assertEqual((result["comparison"], result["cpus"]), ("demand_libraries", cpus))
+            self.assertEqual(tuple(result["runs"]), pair.BOOTS)
+            self.assertEqual(result["mean_baseline"]["guest_file_to_stop_bytes"], 354961920)
+            self.assertEqual(result["mean_enabled"]["guest_file_after_mapping_bytes"], 22806528)
+            delta = result["mean_enabled_minus_baseline"]
+            self.assertEqual(delta["host_launch_to_visible_ms"], 6)
+            self.assertEqual(delta["guest_file_to_mapped_bytes"], -39066624)
+            self.assertEqual(delta["guest_file_to_first_frame_bytes"], -16260096)
+            self.assertEqual(delta["guest_file_to_stop_bytes"], -16260096)
+            self.assertEqual(delta["guest_to_mapped_ms"], 3)
+            self.assertEqual(delta["guest_run_until_frame_ms"], -3)
+            self.assertEqual(result["device_reads"]["repeat"]["through"], "stop")
+            self.assertEqual(result["device_reads"]["baseline1"]["through"], "volume")
+            self.assertEqual(result["device_reads"]["measure"]["metadata_bytes"], 88576)
+            self.assertEqual(result["initial_transfers"]["baseline"]["ahci"]["paired"], 676)
+            with self.assertRaisesRegex(ValueError, "measure"):
+                pair.compare(self.root, demand_libraries=True, cpus=3-cpus)
+
+    def test_library_reads_after_the_first_frame_can_exceed_the_control_total(self):
+        report = self.library_fixture(True, 1)
+        medium = report["launch_medium"]
+        stop = medium["phases"]["stop"]
+        extra = 128 * (256 << 10)
+        for k in ("packages_reads", "requests"):
+            stop[k] += 128
+        for k in ("completed_bytes", "requested_bytes"):
+            stop[k] += extra
+        for k in ("after_read", "read_bytes"):
+            medium[k] += extra
+        _, metrics = pair.sample(report, True, demand_libraries=True, cpus=1)
+        self.assertEqual(metrics["guest_file_after_first_frame_bytes"], extra)
+        self.assertGreater(metrics["guest_file_to_stop_bytes"], medium["full_transfer_bytes"])
+
+    def test_library_series_requires_an_explicit_cpu_count_and_no_second_experiment(self):
+        for cpus in (None, False, True, 0, 3):
+            with self.assertRaisesRegex(ValueError, "cpus"):
+                pair.compare(self.root, demand_libraries=True, cpus=cpus)
+        with self.assertRaisesRegex(ValueError, "cpus"):
+            pair.compare(self.root, cpus=1)
+        for option in ("parallel", "batch", "serial", "vectors", "budget", "shared_read", "pinned_rx",
+                       "private_paired", "private_fork", "quad", "batch_turn"):
+            with self.subTest(option=option), self.assertRaisesRegex(ValueError, "select one"):
+                pair.compare(self.root, demand_libraries=True, cpus=1, **{option: True})
+
+    def test_library_comparison_rejects_wrong_kernels_and_disallows_duplicate_measurements(self):
+        for name, path in self.paths.items():
+            path.write_text(json.dumps(self.library_fixture(name in pair.ENABLED, 2, 20 + len(name))))
+        # The two control runs have matching counters and times. A different
+        # wall clock outside the measured run is insufficient proof of a fresh boot.
+        bad = json.loads(self.paths["baseline1"].read_text())
+        bad["elapsed_s"] = 100
+        self.paths["baseline2"].write_text(json.dumps(bad))
+        with self.assertRaisesRegex(ValueError, "baseline2: duplicate boot measurements"):
+            pair.compare(self.root, demand_libraries=True, cpus=2)
+        self.paths["baseline2"].write_text(json.dumps(self.library_fixture(False, 2, 33)))
+        pair.compare(self.root, demand_libraries=True, cpus=2)
+        repeated = self.paths["repeat"]
+        original = repeated.read_text()
+        bad = json.loads(original)
+        for rows in (bad["guest_timings"]["library_reads"], bad["launch_medium"]["phases"]):
+            rows["inventory"]["packages_reads"] += 1
+        repeated.write_text(json.dumps(bad))
+        with self.assertRaisesRegex(ValueError, "repeat: different initial transfers"):
+            pair.compare(self.root, demand_libraries=True, cpus=2)
+        repeated.write_text(original)
+        for name, path in self.paths.items():
+            original = path.read_text()
+            path.write_text(json.dumps(self.library_fixture(name not in pair.ENABLED, 2, 40)))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                pair.compare(self.root, demand_libraries=True, cpus=2)
+            path.write_text(original)
+
+    def test_library_transfer_requires_exact_counter_layout_and_qmp_reconciliation(self):
+        for change in (
+                lambda m, rows: m.update(before_enter=0),
+                lambda m, rows: m.update(after_inventory=35425280),
+                lambda m, rows: m.update(after_loading=m["after_read"]+512),
+                lambda m, rows: m.update(after_read=m["after_read"]-512),
+                lambda m, rows: m.update(full_transfer_bytes=354961776),
+                lambda m, rows: m.update(metadata_bytes=0),
+                lambda m, rows: m.update(ahci={}),
+                lambda m, rows: m.update(usb={}),
+                lambda m, rows: rows.pop("mapped"),
+                lambda m, rows: rows.update(running=rows["first"]),
+                lambda m, rows: rows["inventory"].update(requests=136),
+                lambda m, rows: rows["mapped"].update(requested_bytes=True),
+                lambda m, rows: rows["first"].update(packages_reads=1238),
+                lambda m, rows: rows["loading"].update(requests=1),
+                lambda m, rows: rows["first"].update(completed_bytes=338701825, requested_bytes=338701825),
+                lambda m, rows: rows["stop"].update(requested_bytes=338701312),
+                lambda m, rows: rows.update(first=rows["mapped"]),
+                lambda m, rows: rows["stop"].update(requests=1294),
+                lambda m, rows: rows["stop"].update(packages_reads=1327)):
+            report = self.library_fixture(True, 1)
+            medium = report["launch_medium"]
+            change(medium, medium["phases"])
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                pair.sample(report, True, demand_libraries=True, cpus=1)
+        report = self.library_fixture(True, 2)
+        report["guest_timings"]["library_reads"] = {}
+        with self.assertRaises(ValueError):
+            pair.sample(report, True, demand_libraries=True, cpus=2)
+
+    def test_library_comparison_rechecks_both_kernels_and_the_full_interaction(self):
+        for enabled in (False, True):
+            for change in (
+                    lambda r, g: r.update(accelerator="tcg"),
+                    lambda r, g: r.update(telegram_tcp=True),
+                    lambda r, g: r.update(telegram_click_recording=True),
+                    lambda r, g: r.update(telegram_settings_closed=False),
+                    lambda r, g: r["first_click"].update(mode="short"),
+                    lambda r, g: g.update(online_cpus=1),
+                    lambda r, g: g.update(parallel={}),
+                    lambda r, g: g.update(pinned_rx_bytes=1),
+                    lambda r, g: g["stop"].update(releases=3),
+                    lambda r, g: g["stop"].update(protocol_errors=1),
+                    lambda r, g: g["stop"].update(batch_limit=256),
+                    lambda r, g: g.update(library_mapped_ms=g["first_frame_ms"]),
+                    lambda r, g: g.update(verification={}),
+                    lambda r, g: g["submission_ns"].update(total=1)):
+                report = self.library_fixture(enabled, 2)
+                change(report, report["guest_timings"])
+                with self.subTest(enabled=enabled, change=change), self.assertRaises((KeyError, ValueError)):
+                    pair.sample(report, enabled, demand_libraries=True, cpus=2)
+
     def pinned_fixture(self, enabled, visible=20):
         r = self.single_cpu_fixture(visible)
         if enabled:

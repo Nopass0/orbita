@@ -1,0 +1,174 @@
+//! The firmware-selected AHCI package only. Directory and body reads are
+//! relative to a checked contiguous FAT extent. A short or failed command
+//! is terminal. No unverified tree can enter the regular delivery cache.
+use super::super::{Channel, Report, desktop, network};
+use super::{ART, Medium, Session, Source, Stream, WindowIcon, log_line_fmt, monotonic_ms, port};
+use alloc::boxed::Box;
+use orbita_fs::diskfs::SectorDevice;
+mod transfer;
+use orbita_linux_abi::profile::{LibraryLaunch, LibraryTraffic, TelegramSectors};
+
+pub(super) struct Read {
+    launch: Option<Box<LibraryLaunch<Sectors>>>,
+    transfers: Counts,
+}
+
+impl Read {
+    pub(super) fn select(medium: &Medium, spare: u64) -> Option<Self> {
+        if cfg!(any(
+            feature = "parallel-quantum",
+            feature = "test-pinned-rx"
+        )) || medium.stream != Some(Stream::Ahci)
+            || spare < 170 << 20
+        {
+            return None;
+        }
+        Some(Self {
+            launch: None,
+            transfers: Counts::default(),
+        })
+    }
+}
+
+#[derive(Default, Clone)]
+struct Counts(alloc::sync::Arc<spin::Mutex<(u64, u64)>>);
+
+struct Sectors {
+    medium: Medium,
+    root: u64,
+    first: u64,
+    len: u64,
+    transfers: Counts,
+}
+
+impl TelegramSectors for Sectors {
+    fn file_len(&mut self) -> Result<u64, &'static str> {
+        self.active()
+            .then_some(self.len)
+            .ok_or("inactive library root")
+    }
+
+    fn active(&self) -> bool {
+        desktop::library_root() == Some(self.root)
+    }
+
+    fn read_sectors(&mut self, offset: u64, dst: &mut [u8]) -> Result<usize, &'static str> {
+        transfer::read(self.first, self.len, offset, dst, |lba, part| {
+            if !self.active() || (self.medium.busy)() || !self.medium.disk.read_sectors(lba, part) {
+                return Err("library medium failed");
+            }
+            let mut counters = self.transfers.0.lock();
+            counters.0 = counters.0.saturating_add(1);
+            counters.1 = counters.1.saturating_add(part.len() as u64);
+            Ok(())
+        })
+    }
+}
+
+// Retain no access to the device or user memory in diagnostic counters.
+pub(in crate::abi::background::linux_window) struct Counters {
+    logical: LibraryTraffic,
+    transfers: Counts,
+}
+
+impl Counters {
+    pub(in crate::abi::background::linux_window) fn report(
+        &self,
+        phase: &str,
+        output: &mut Report,
+    ) {
+        let (requests, requested) = self.logical.reads();
+        let (commands, bytes) = *self.transfers.0.lock();
+        output.line(format_args!(
+            "linux: Telegram demand {phase} requests={requests} requested_bytes={requested} packages_reads={commands} completed_bytes={bytes}"
+        ));
+    }
+}
+
+impl Session {
+    pub(super) fn read_libraries(&mut self) -> Result<(), &'static str> {
+        let Source::Reading(read) = &mut self.source else {
+            return Err("missing desktop source");
+        };
+        if (read.medium.busy)() {
+            self.wake = monotonic_ms().saturating_add(1);
+            return Ok(());
+        }
+        let root = desktop::library_root().ok_or("unexpected library root")?;
+        let first = read.locate()?;
+        let state = read.demand.as_mut().ok_or("missing library launch")?;
+        if state.launch.is_none() {
+            let disk = Sectors {
+                medium: read.medium.clone(),
+                root,
+                first,
+                len: read.len,
+                transfers: state.transfers.clone(),
+            };
+            self.launch.begin_reading(desktop::now_us());
+            let launch = LibraryLaunch::open(disk).map_err(|e| {
+                log_line_fmt(format_args!("linux: library inventory failed: {e}"));
+                "library inventory failed"
+            })?;
+            let (commands, bytes) = *state.transfers.0.lock();
+            log_line_fmt(format_args!(
+                "linux: Telegram demand inventory packages_reads={commands} completed_bytes={bytes}"
+            ));
+            state.launch = Some(Box::new(launch));
+            return Ok(());
+        }
+
+        let launch = state.launch.as_mut().ok_or("missing library inventory")?;
+        let started = monotonic_ms();
+        while !launch.step()? {
+            if monotonic_ms().saturating_sub(started) >= 5 {
+                let progress = launch.progress() / 5;
+                if progress > self.progress {
+                    self.progress = progress;
+                    let percent = progress * 5;
+                    port(|b| {
+                        b.labels
+                            .set("loaded", &alloc::format!("{}", percent as u16 * 10));
+                        b.labels.set("percent", &alloc::format!("{percent}%"));
+                    });
+                }
+                return Ok(());
+            }
+        }
+
+        let launch = state.launch.take().ok_or("lost library source")?;
+        self.launch.finish_reading(desktop::now_us());
+        let counters = Counters {
+            logical: launch.traffic(),
+            transfers: state.transfers.clone(),
+        };
+        let icon = launch
+            .icon()
+            .and_then(WindowIcon::parse)
+            .ok_or("invalid original Telegram icon")?;
+        *ART.lock() = Some(icon.clone());
+        port(|b| {
+            b.notifications = super::super::super::Outbox::new(Channel::Telegram);
+            b.telegram_tcp = self.tcp.then(network::Grant::default);
+            b.stage_icon(icon)
+        })
+        .filter(|v| *v)
+        .ok_or("cannot bind Telegram resources")?;
+        counters.report("loading", &mut Report::default());
+        let dial = if self.tcp {
+            Some(
+                orbita_linux_abi::kernel::tcp::stack::connect::<network::Network>
+                    as orbita_linux_abi::kernel::tcp::Connect,
+            )
+        } else {
+            None
+        };
+        let app = launch.launch(dial).map_err(|e| {
+            log_line_fmt(format_args!("linux: library desktop failed: {e}"));
+            "cannot open library desktop"
+        })?;
+        counters.report("mapped", &mut Report::default());
+        self.source = Source::Libraries(counters);
+        self.install_telegram(app)
+    }
+}
