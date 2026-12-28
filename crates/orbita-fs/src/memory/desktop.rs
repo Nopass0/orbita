@@ -303,9 +303,43 @@ impl<'a> DesktopFiles<'a> {
         Ok(listing.entries)
     }
 
+    /// Report space on this volume. This walks filesystem metadata only when
+    /// requested by the process. Opening an application never calls it.
+    pub fn space(&self) -> VolumeSpaceStats {
+        self.fs.space_stats()
+    }
+
+    /// Change ordinary owner permissions through an already resolved handle.
+    /// Update ACL class entries together with the mode. Preserve named entries,
+    /// the owning group behind a mask, and any default directory ACL.
+    pub fn chmod(&mut self, file: DesktopHandle, mode: u16) -> Result<(), FsError> {
+        let m = self.stat(file)?;
+        if m.uid != self.uid || mode & !0o777 != 0 {
+            return Err(FsError::PermissionDenied);
+        }
+        let node = self.fs.node_mut(m.inode)?;
+        if let Some(acl) = node.acl.as_mut() {
+            let masked = acl.iter().any(|e| e.tag == crate::ACL_MASK);
+            for entry in acl {
+                let shift = match entry.tag {
+                    crate::ACL_USER_OBJ => 6,
+                    crate::ACL_MASK => 3,
+                    crate::ACL_GROUP_OBJ if !masked => 3,
+                    crate::ACL_OTHER => 0,
+                    _ => continue,
+                };
+                entry.permissions = ((mode >> shift) & 7) as u8;
+            }
+        }
+        let bits = mode | (m.permissions.0 & 0o1000);
+        node.metadata.permissions = InodePermissions(bits);
+        node.metadata.mode = FileMode((m.mode.0 & !0o7777) | u32::from(bits));
+        Ok(())
+    }
+
     /// Remove an entry of the expected type, never the mount point.
     pub fn remove(&mut self, path: &str, directory: bool) -> Result<(), FsError> {
-        self.parent(path)?;
+        let (dir, name) = self.parent(path)?;
         let info = self.lookup(path, AccessRequest::NONE)?;
         if directory != info.is_directory() {
             return Err(if directory {
@@ -314,13 +348,14 @@ impl<'a> DesktopFiles<'a> {
                 FsError::IsDirectory
             });
         }
-        self.fs.remove_path(path)
+        let parent = DirectoryHandle(self.fs.handle_for_inode(dir));
+        self.fs.remove_entry(parent, name)
     }
 
     /// Rename within the same home under the native volume's replacement rules.
     pub fn rename(&mut self, old: &str, new: &str) -> Result<(), FsError> {
-        self.parent(old)?;
-        self.parent(new)?;
+        let (old_parent, old_name) = self.parent(old)?;
+        let (new_parent, new_name) = self.parent(new)?;
         self.lookup(old, AccessRequest::NONE)?;
         match self.lookup(new, AccessRequest::NONE) {
             Ok(_) if new == old => return Ok(()),
@@ -328,7 +363,11 @@ impl<'a> DesktopFiles<'a> {
             Ok(_) => return Err(FsError::AlreadyExists),
             Err(e) => return Err(e),
         }
-        self.fs.rename_path(old, new)
+        // Do not pass a checked name back through the shell path parser.
+        // Its whitespace/alias rules could select a different directory.
+        let src = DirectoryHandle(self.fs.handle_for_inode(old_parent));
+        let dst = DirectoryHandle(self.fs.handle_for_inode(new_parent));
+        self.fs.rename_entry(src, old_name, dst, new_name)
     }
 }
 

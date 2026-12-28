@@ -264,3 +264,62 @@ fn named_user_access_is_limited_by_the_group_class_mask() {
     );
     assert_eq!(fs.read_file_path(path).unwrap(), b"from-shell");
 }
+
+#[test]
+fn checked_parents_with_spaces_do_not_reenter_the_shell_path_resolver() {
+    let mut fs = workspace();
+    let mut home = DesktopFiles::bind(&mut fs, 1000).unwrap();
+    let padded = "/home/user/ sub ";
+    let from = "/home/user/ sub /source";
+    let to = "/home/user/ sub /target";
+    let regular = "/home/user/sub/source";
+    home.mkdir(padded, 0o700).unwrap();
+    let a = home
+        .open(from, A::READ_WRITE, Some(0o600), true, false, false)
+        .unwrap();
+    let b = home
+        .open(regular, A::WRITE, Some(0o600), true, false, false)
+        .unwrap();
+    home.write(a, None, b"first").unwrap();
+    home.write(b, None, b"second").unwrap();
+    home.rename(from, to).unwrap();
+    assert_eq!(
+        home.lookup(to, A::NONE).unwrap().inode,
+        home.stat(a).unwrap().inode
+    );
+    home.remove(to, false).unwrap();
+    assert_eq!(home.lookup(to, A::NONE), Err(FsError::NotFound));
+    assert_eq!(fs.read_file_path(regular).unwrap(), b"second");
+}
+
+#[test]
+fn desktop_chmod_changes_acl_classes_but_never_grants_elevation() {
+    use crate::{ACL_GROUP_OBJ, ACL_MASK, ACL_OTHER, ACL_USER, ACL_USER_OBJ};
+    let mut fs = workspace();
+    let path = "/home/user/seed";
+    let acl = [
+        AclEntry::new(ACL_USER_OBJ, 0, 6),
+        AclEntry::new(ACL_USER, 1001, 6),
+        AclEntry::new(ACL_GROUP_OBJ, 0, 6),
+        AclEntry::new(ACL_MASK, 0, 6),
+        AclEntry::new(ACL_OTHER, 0, 0),
+    ];
+    fs.set_acl_path(path, &acl).unwrap();
+    let stats = fs.space_stats();
+    {
+        let mut home = DesktopFiles::bind(&mut fs, 1000).unwrap();
+        assert_eq!(home.space(), stats);
+        let f = home.open(path, A::NONE, None, false, false, false).unwrap();
+        assert_eq!(home.chmod(f, 0o4755), Err(FsError::PermissionDenied));
+        home.chmod(f, 0o400).unwrap();
+        assert_eq!(home.lookup(path, A::WRITE), Err(FsError::PermissionDenied));
+        assert_eq!(home.stat(f).unwrap().permissions.0, 0o400);
+        home.chmod(f, 0o640).unwrap();
+        assert!(home.lookup(path, A::WRITE).is_ok());
+    }
+    let updated = fs.acl_path(path).unwrap().unwrap();
+    assert_eq!(updated[1], acl[1]);
+    assert_eq!(updated[2], acl[2]);
+    assert_eq!(updated[3].permissions, 4);
+    assert_eq!(fs.stat_path(path).unwrap().mode.0, 0o100640);
+}
