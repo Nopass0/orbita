@@ -729,32 +729,83 @@ fn templates_tree_walkers_and_connection_reactions_preserve_identities() {
     );
 }
 
+fn navigator_realm(secure: bool) -> impl FnMut(Mode, &str) -> String {
+    let mut realm = Realm::new([0x43; 64]).unwrap();
+    let mut eval = move |mode, input: &str| {
+        let mut run = realm.start(input, mode, 1_815_000_000_000);
+        while run.is_pending() {
+            run = realm.resume(1_815_000_000_000);
+        }
+        let Poll::Ready(answer) = run else {
+            unreachable!()
+        };
+        answer.unwrap()
+    };
+    eval(Mode::Browser, "");
+    let scheme = if secure { "https" } else { "http" };
+    eval(
+        Mode::Message,
+        &alloc::format!(
+            r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"{scheme}://example.test/",[390,804,true,true,true,"ru",100,0,0,800,true,"KZ"],[],17000]"#
+        ),
+    );
+    eval
+}
+
+#[test]
+fn navigator_plugin_collections_are_empty_without_an_inline_pdf_viewer() {
+    let mut eval = navigator_realm(true);
+    assert_eq!(
+        eval(
+            Mode::Value,
+            r#"(()=>{
+            const check=(ok,where)=>{if(!ok) throw Error(where)};
+            const rejects=fn=>{try{fn()}catch(e){return e instanceof TypeError}return false};
+            const {plugins,mimeTypes,pdfViewerEnabled}=navigator;
+            check(navigator instanceof Navigator && rejects(()=>new Navigator()),"Navigator");
+            check(pdfViewerEnabled===false && plugins.refresh(true)===undefined &&
+                !("refresh" in mimeTypes) && rejects(()=>plugins.refresh.call(mimeTypes)),"PDF");
+            for(const key of ["plugins","mimeTypes","pdfViewerEnabled"]) {
+                const attr=Object.getOwnPropertyDescriptor(Navigator.prototype,key);
+                check(attr.enumerable && attr.configurable && !attr.set &&
+                    rejects(()=>attr.get.call({})) && !Reflect.set(navigator,key,null),key);
+            }
+            for(const [list,Type,other,name] of [[plugins,PluginArray,mimeTypes,"PDF Viewer"],
+                                                [mimeTypes,MimeTypeArray,plugins,"application/pdf"]]) {
+                const proto=Type.prototype, fake=Object.create(proto);
+                check(Object.getPrototypeOf(list)===proto && list.constructor===Type &&
+                    String(list)==="[object "+Type.name+"]" && rejects(()=>new Type()),Type.name);
+                check(!Array.isArray(list) && list.length===0 && list[0]===undefined &&
+                    list[name]===undefined && !Object.keys(list).length && ![...list].length &&
+                    proto[Symbol.iterator]===Array.prototype.values,"enumeration");
+                check(list.item(0)===null && list.namedItem(name)===null &&
+                    !Reflect.set(list,"length",1) && !Reflect.set(list,"0",name),"lookup");
+                check(rejects(()=>fake.length) && rejects(()=>list.item.call(other,0)) &&
+                    rejects(()=>list.namedItem.call(fake,name)),"receiver");
+                check(rejects(()=>list.item()) && rejects(()=>list.namedItem()) &&
+                    rejects(()=>list.item(0n)) && rejects(()=>list.namedItem(Symbol())),"arguments");
+                const hints=[],arg={[Symbol.toPrimitive](hint){hints.push(hint);return "0"}};
+                check(list.item(arg)===null && list.namedItem(arg)===null &&
+                    hints.join()==="number,string","Web IDL conversion");
+            }
+            return "OK";
+        })()"#
+        ),
+        "OK"
+    );
+}
+
 #[test]
 fn navigator_identity_matches_http_and_updates_language_without_replacing_the_object() {
     for secure in [true, false] {
-        let mut realm = Realm::new([0x43; 64]).unwrap();
-        let mut eval = |mode, input: &str| {
-            let mut run = realm.start(input, mode, 1_815_000_000_000);
-            while run.is_pending() {
-                run = realm.resume(1_815_000_000_000);
-            }
-            let Poll::Ready(answer) = run else {
-                unreachable!()
-            };
-            answer.unwrap()
-        };
-        eval(Mode::Browser, "");
-        let scheme = if secure { "https" } else { "http" };
-        eval(
-            Mode::Message,
-            &alloc::format!(
-                r#"[0,[[1,0,"html",[],""],[2,1,"head",[],""],[3,1,"body",[],""]],"{scheme}://example.test/",[390,804,true,true,true,"ru",100,0,0,800,true,"KZ"],[],17000]"#
-            ),
-        );
+        let mut eval = navigator_realm(secure);
         let mut c = orbita_web::BrowserClient::default();
         c.mobile = true;
         assert_eq!(eval(Mode::Value, "navigator.userAgent"), c.user_agent());
-        assert_eq!(eval(Mode::Value, "navigator.appVersion"), &c.user_agent()[8..]);
+        assert_eq!(
+            eval(Mode::Value, "navigator.appVersion"),
+            &c.user_agent()[8..]
+        );
         assert_eq!(
             eval(
                 Mode::Value,
@@ -782,7 +833,7 @@ fn navigator_identity_matches_http_and_updates_language_without_replacing_the_ob
         }
         eval(
             Mode::Script,
-            r#"const agent=navigator,langs=agent.languages;
+            r#"const agent=navigator,langs=agent.languages,plugins=agent.plugins,types=agent.mimeTypes;
             let notifications=[]; addEventListener("languagechange",()=>notifications.push(agent.language))"#,
         );
         for _ in 0..2 {
@@ -796,8 +847,18 @@ fn navigator_identity_matches_http_and_updates_language_without_replacing_the_ob
             r#"[3,70,[920,600,false,false,false,"en",100,0,0,800,true,"GB"],null,null,null]"#,
         );
         c.mobile = false;
+        assert_eq!(
+            eval(
+                Mode::Value,
+                "plugins===navigator.plugins && types===navigator.mimeTypes && !plugins.length && !types.length"
+            ),
+            "true"
+        );
         assert_eq!(eval(Mode::Value, "navigator.userAgent"), c.user_agent());
-        assert_eq!(eval(Mode::Value, "navigator.appVersion"), &c.user_agent()[8..]);
+        assert_eq!(
+            eval(Mode::Value, "navigator.appVersion"),
+            &c.user_agent()[8..]
+        );
         assert_eq!(
             eval(
                 Mode::Value,

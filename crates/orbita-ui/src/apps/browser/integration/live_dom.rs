@@ -18,6 +18,79 @@ fn check(program: &str) {
 }
 
 #[test]
+fn plugin_lists_match_the_available_browser_features() {
+    check(
+        r#"(() => {
+            const {plugins, mimeTypes} = navigator;
+            if (navigator.pdfViewerEnabled !== false || plugins !== navigator.plugins ||
+                mimeTypes !== navigator.mimeTypes) return "identity changed";
+            plugins.refresh();
+            return plugins instanceof PluginArray && mimeTypes instanceof MimeTypeArray &&
+                plugins.length === 0 && mimeTypes.length === 0 &&
+                plugins.item(0) === null && mimeTypes.namedItem('application/pdf') === null &&
+                [...plugins, ...mimeTypes].length === 0 ? "ok" : "bad registration";
+        })()"#,
+    );
+}
+
+#[test]
+fn parsed_and_created_scripts_share_the_html_namespace() {
+    check(
+        r#"(() => {
+            const parsed = document.currentScript;
+            const created = document.createElement("script");
+            return parsed instanceof HTMLScriptElement && parsed === document.scripts[0] &&
+                parsed.namespaceURI === "http://www.w3.org/1999/xhtml" &&
+                parsed.namespaceURI === created.namespaceURI ? "ok" : "wrong namespace";
+        })()"#,
+    );
+}
+
+#[test]
+fn deferred_scripts_see_interactive_before_dom_content_loaded() {
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut system = Broker::default();
+    let mut tab = start(
+        r#"<script defer src=/answer></script>
+        <script defer src=/scripts/classic.js></script>
+        <script type=module>window.step("module","interactive");</script>
+        <script defer>
+          const events=[], scripts=document.scripts;
+          window.step=(label,state,current=null)=>{
+            if(document.currentScript!==current || document.readyState!==state) throw Error(label);
+            events.push(label);
+          };
+          step("boot","loading",scripts[3]);
+          window.onClassic=el=>{
+            if(el===scripts[4]) step("async","loading",scripts[4]);
+            else {
+              step("defer","interactive",scripts[1]);
+              Promise.resolve().then(()=>step("job","interactive"));
+            }
+          };
+          scripts[0].addEventListener("error",()=>step("error","interactive"));
+          scripts[1].addEventListener("load",()=>step("loaded","interactive"));
+          document.addEventListener("readystatechange",()=>step(document.readyState,document.readyState));
+          document.addEventListener("DOMContentLoaded",()=>step("dom","interactive"));
+          window.addEventListener("load",()=>{
+            step("load","complete");
+            document.title=events.join(" ");
+          });
+        </script>
+        <script async defer src=/scripts/classic.js></script>
+        <script>step("last","loading",scripts[5]);</script>"#,
+    );
+    drain(&mut tab, &mut system);
+    assert_eq!(tab.session.fault, None);
+    assert_eq!(tab.session.errors, 0);
+    assert_eq!(tab.resources.failures, 1); // /answer is text/plain
+    assert_eq!(
+        tab.document.title,
+        "boot async last interactive error defer job loaded module dom complete load"
+    );
+}
+
+#[test]
 fn character_data_uses_utf16_and_notifies_observers() {
     check(include_str!("../script/tests/character_data.js"));
 }

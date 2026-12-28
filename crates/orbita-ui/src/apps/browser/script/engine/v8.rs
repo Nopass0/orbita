@@ -658,7 +658,8 @@ mod tests {
     #[cfg(feature = "web-timing")]
     #[test]
     fn initial_v8_errors_distinguish_admission_from_missing_external_bodies() {
-        use crate::apps::browser::script::{Document, MAX_SCRIPTS, Page, Resources, Session};
+        use super::super::SourceKind;
+        use crate::apps::browser::script::{Document, MAX_SCRIPTS, Page, Recording, Resources, Session};
 
         let url = "https://example.test/";
         let html = format!(
@@ -684,10 +685,21 @@ mod tests {
         };
         let mut batch = Batch::default();
         batch.boot();
-        let (errors, count, _) = page.scripts(&mut resources, &mut batch, url, None);
+        let mut log = Recording::reload(url, None, false);
+        let (errors, count, _) = page.scripts(&mut resources, &mut batch, url, Some(&mut log));
         // Both missing scripts dispatch errors without taking a module slot.
         // The empty classic script still runs in a dedicated slot.
         assert_eq!((errors, count), (2, MAX_SCRIPTS));
+        // The classic moves ahead of every module. Neither error events
+        // nor the interactive transition consume an author ordinal.
+        let mut kinds = batch.source_kinds.iter();
+        assert!(matches!(kinds.next(), Some(SourceKind::ExternalClassic)));
+        assert_eq!(kinds.len(), MAX_SCRIPTS);
+        assert!(kinds.all(|kind| matches!(kind, SourceKind::InlineModule)));
+        assert_eq!(log.programs.len(), MAX_SCRIPTS + 1);
+        assert!(log.programs[0].external && !log.programs[0].module);
+        assert!(log.programs[0].text.is_empty());
+        assert!(log.programs[1..].iter().all(|p| p.module && !p.external));
         let reply = packet(1, DONE, b"\x03\0\0\0[null,[],[],null,false,null,null,4]");
         let mut remote = Remote::new(Box::new(Replies([reply].into())));
         remote.submit(&mut batch).unwrap();

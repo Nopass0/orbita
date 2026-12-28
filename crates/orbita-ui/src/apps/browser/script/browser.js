@@ -443,6 +443,60 @@ class FormData extends URLSearchParams {
         }
     }
 }
+// Without an inline PDF viewer HTML specifies two empty legacy collections.
+// They still have indexed property rules and convert Web IDL arguments.
+function installNavigatorPlugins(navigator) {
+    class Navigator { constructor(){throw TypeError("Illegal constructor");} }
+    class PluginArray { constructor(){throw TypeError("Illegal constructor");} }
+    class MimeTypeArray { constructor(){throw TypeError("Illegal constructor");} }
+    function expose(type,members) {
+        Object.defineProperties(type.prototype,Object.getOwnPropertyDescriptors(members));
+        Object.defineProperty(type.prototype,Symbol.toStringTag,{value:type.name,configurable:true});
+        Object.defineProperty(win,type.name,{value:type,writable:true,configurable:true});
+    }
+    function check(receiver,expected) {
+        if(receiver!==expected) throw TypeError("Illegal invocation");
+    }
+    const indexed={
+        preventExtensions(){return false;},
+        defineProperty(target,key,descriptor) {
+            // No indexed setter. Non-index expandos remain ordinary properties.
+            if(typeof key==="string" && key!=="4294967295" && String(key>>>0)===key) return false;
+            return Reflect.defineProperty(target,key,descriptor);
+        }
+    };
+    function collection(type) {
+        const list=new Proxy(Object.create(type.prototype),indexed);
+        const members={
+            get length(){check(this,list);return 0;},
+            item(index) {
+                check(this,list);
+                if(!arguments.length) throw TypeError("Missing index");
+                void (index>>>0);
+                return null;
+            },
+            namedItem(name) {
+                check(this,list);
+                if(!arguments.length) throw TypeError("Missing name");
+                void `${name}`;
+                return null;
+            }
+        };
+        if(type===PluginArray) Object.assign(members,{refresh(){check(this,list);}});
+        expose(type,members);
+        Object.defineProperty(type.prototype,Symbol.iterator,{
+            value:Array.prototype.values,writable:true,configurable:true
+        });
+        return list;
+    }
+    const plugins=collection(PluginArray),mimeTypes=collection(MimeTypeArray);
+    expose(Navigator,{
+        get plugins(){check(this,navigator);return plugins;},
+        get mimeTypes(){check(this,navigator);return mimeTypes;},
+        get pdfViewerEnabled(){check(this,navigator);return false;}
+    });
+    Object.setPrototypeOf(navigator,Navigator.prototype);
+}
 // One navigator per global. A resize or language change updates its backing
 // state, not the identity observed by libraries that cache navigator.
 let languages, handset=false;
@@ -479,6 +533,7 @@ function setClient(view) {
             vendor:"Orbita",cookieEnabled:false,hardwareConcurrency:1,
             javaEnabled(){return false;}
         };
+        installNavigatorPlugins(navigator);
         if(secure) Object.defineProperty(navigator,"userAgentData",{value:hints,enumerable:true});
         if(secure && win.location.protocol==="https:")
             Object.defineProperty(navigator,"mediaDevices",{value:cameraDevices,enumerable:true});

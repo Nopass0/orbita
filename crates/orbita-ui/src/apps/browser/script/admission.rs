@@ -1,5 +1,5 @@
 //! Reserve space for downloaded scripts before assigning the remaining
-//! slots to inline code. The resulting batch always follows tree order.
+//! slots to inline code. Preserve tree order within each execution phase.
 use super::{Batch, CLASSIC_TAGS, MAX_SCRIPTS, Page, Recording, Resources, ScriptBytes};
 use alloc::{string::String, vec::Vec};
 
@@ -27,6 +27,10 @@ impl Page<'_> {
                     continue;
                 }
                 let module = n.get("type").trim().eq_ignore_ascii_case("module");
+                // This batch starts with all parser requests settled. Ready
+                // async scripts keep their tree position, even with defer.
+                // Inline classics ignore both attributes.
+                let deferred = !n.has("async") && (module || external && n.has("defer"));
                 let len = if external {
                     let Some((_, body)) = r.scripts.get(&n.key) else {
                         // Missing sources can fire error handlers. They do
@@ -37,7 +41,7 @@ impl Page<'_> {
                             missing.count(n.key, &mut batch.cost.errors.missing);
                         }
                         if notifications < MAX_SCRIPTS {
-                            plan.push((index, module));
+                            plan.push((deferred, index, module));
                             notifications += 1;
                         }
                         continue;
@@ -80,11 +84,20 @@ impl Page<'_> {
                         count += 1;
                     }
                 }
-                plan.push((index, module));
+                plan.push((deferred, index, module));
             }
         }
-        plan.sort_unstable_by_key(|&(index, _)| index);
-        for (index, module) in plan {
+        // Order only admitted entries. Missing sources dispatch their error
+        // in the same phase and position as a successful script.
+        plan.sort_unstable();
+        let mut interactive = false;
+        for (deferred, index, module) in plan {
+            if deferred && !interactive {
+                // Key zero belongs to the document. Older workers accept
+                // this message without selecting a current script.
+                batch.setup("[1,0]");
+                interactive = true;
+            }
             let n = &nodes[index];
             let external = n.has("src");
             let (base, source) = if external {
@@ -259,24 +272,38 @@ mod tests {
     }
 
     #[test]
-    fn reserving_files_first_keeps_modules_and_classics_in_document_order() {
+    fn parser_scripts_precede_deferred_classics_and_modules_in_tree_order() {
         let (batch, errors, count, _) = admit(
-            "<script type=module>first()</script><script src=second></script>\
-             <script>third()</script><script type=module src=fourth></script>",
+            "<script type=module>inlineModule()</script><script defer src=first></script>\
+             <script async defer src=fast></script><script src=classic></script>\
+             <script defer>inlineClassic()</script><script type=module src=file></script>\
+             <script type=module async>asyncModule()</script>\
+             <script type=module async src=immediate></script><script defer src=last></script>",
             |src| Some(format!("{src}()")),
         );
-        assert_eq!((errors, count), (0, 2));
-        let steps: Vec<_> = batch.initial_messages().collect();
-        assert_eq!(steps.len(), 12);
-        for (group, (source, flags)) in steps.chunks_exact(3).zip([
-            ("first()", ",true,false]"),
-            ("second()", ",false,true]"),
-            ("third()", ",false,false]"),
-            ("fourth()", ",true,true]"),
-        ]) {
-            assert!(group[0].ends_with(flags));
-            assert_eq!(group[2], source);
+        assert_eq!((errors, count), (0, 4));
+        let mut steps = batch.initial_messages();
+        for (i, (source, flags)) in [
+            ("fast()", ",false,true]"),
+            ("classic()", ",false,true]"),
+            ("inlineClassic()", ",false,false]"),
+            ("asyncModule()", ",true,false]"),
+            ("immediate()", ",true,true]"),
+            ("inlineModule()", ",true,false]"),
+            ("first()", ",false,true]"),
+            ("file()", ",true,true]"),
+            ("last()", ",false,true]"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if i == 5 {
+                assert_eq!(steps.next(), Some("[1,0]"));
+            }
+            assert!(steps.next().unwrap().ends_with(flags));
+            assert_eq!(steps.nth(1), Some(source));
         }
+        assert!(steps.next().is_none());
     }
 
     #[test]
@@ -392,6 +419,9 @@ mod tests {
             (bytes.ordinary, bytes.classic),
             (MAX_SCRIPTS + "ok()".len(), 0)
         );
-        assert_eq!(batch.initial_messages().last(), Some("ok()"));
+        let mut steps = batch.initial_messages();
+        assert_eq!(steps.nth(2), Some("ok()"));
+        assert_eq!(steps.next(), Some("[1,0]"));
+        assert_eq!(steps.filter(|s| *s == "0").count(), MAX_SCRIPTS);
     }
 }

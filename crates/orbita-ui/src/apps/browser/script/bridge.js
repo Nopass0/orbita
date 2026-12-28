@@ -1,6 +1,7 @@
-let loading;
+let loading,parserFinished;
 function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF-8") {
     hydrateStorage(storage);
+    parserFinished=false;
     incremental=false;
     staged=compact===true;
     edits.clear();
@@ -52,6 +53,7 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
             el.namespaceURI="http://www.w3.org/1999/xhtml";
         }else if(tag==="script"){
             Object.setPrototypeOf(el,HTMLScriptElement.prototype);
+            el.namespaceURI="http://www.w3.org/1999/xhtml";
         }else if(tag==="style" || tag==="link"){
             Object.setPrototypeOf(el,tag==="style"?HTMLStyleElement.prototype:HTMLLinkElement.prototype);
             el.namespaceURI="http://www.w3.org/1999/xhtml";
@@ -100,11 +102,17 @@ function finishInitial(url,view,rects) {
     documentTimeline.begin();
     resize(view,rects);
 }
-function ready() {
+function finishParsing() {
     activeScript=runningScript=null;
+    if(parserFinished) return;
+    parserFinished=true;
     documentTimeline.stamp("domInteractive");
     doc.readyState="interactive";
     doc.dispatchEvent(new Event("readystatechange"));
+}
+function ready() {
+    // Documents without deferred scripts have no earlier phase boundary.
+    finishParsing();
     documentTimeline.stamp("domContentLoadedEventStart");
     doc.dispatchEvent(new Event("DOMContentLoaded",{bubbles:true}));
     documentTimeline.stamp("domContentLoadedEventEnd");
@@ -318,7 +326,7 @@ function flush() {
 function dispatch([action,...args]) {
     switch (action) {
         case 0: return initialize(...args);
-        case 1: return beginScript(...args);
+        case 1: return args[0]===0?finishParsing():beginScript(...args);
         case 2: return ready();
         case 3: return cycle(...args);
         case 4: return receiveCaption(...args);
