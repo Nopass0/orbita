@@ -3,10 +3,14 @@
 
 use super::{FsError, InodeId, MemoryNodeData, MemoryVolume};
 use alloc::{
+    boxed::Box,
     sync::{Arc, Weak},
     vec::Vec,
 };
 use spin::{Mutex, Once};
+
+mod incremental;
+pub use incremental::FileRead;
 
 /// Repeatable source of one immutable regular-file version.
 ///
@@ -16,6 +20,14 @@ use spin::{Mutex, Once};
 pub trait FileSource: Send + Sync {
     /// Read the complete version, propagating any error from the medium.
     fn load(&self) -> Result<Arc<Vec<u8>>, FsError>;
+
+    /// Optionally open a bounded whole-file read on this exact source.
+    /// A successful reader may be dropped at any time to cancel the load.
+    /// The source enforces the same content identity as [Self::load].
+    /// Returning `None` means only the ordinary synchronous API is supported.
+    fn begin(self: Arc<Self>) -> Result<Option<Box<dyn FileRead>>, FsError> {
+        Ok(None)
+    }
 
     /// Read a range of the same immutable version as [Self::load].
     ///
@@ -60,7 +72,16 @@ impl FileSource for CheckedSource {
         }
         // Never hold the cache lock over device I/O. If another reader
         // published first, share its version even on concurrent cold reads.
-        let data = self.source.load()?;
+        self.publish(self.source.load()?)
+    }
+
+    fn begin(self: Arc<Self>) -> Result<Option<Box<dyn FileRead>>, FsError> {
+        incremental::open(self)
+    }
+}
+
+impl CheckedSource {
+    fn publish(&self, data: Arc<Vec<u8>>) -> Result<Arc<Vec<u8>>, FsError> {
         if data.len() != self.size {
             return Err(FsError::Corrupted);
         }

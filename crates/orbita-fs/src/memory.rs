@@ -2,7 +2,7 @@ mod desktop;
 pub use desktop::{DesktopFiles, DesktopGrant, DesktopHandle};
 mod session;
 mod source;
-pub use source::FileSource;
+pub use source::{FileRead, FileSource};
 use source::FileData;
 
 use alloc::collections::BTreeMap;

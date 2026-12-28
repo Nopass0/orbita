@@ -471,3 +471,5 @@ fn ranges_of_a_load_only_source_share_an_existing_pin_or_fail_without_io() {
     assert_eq!(source.read_at(1, &mut out), Err(FsError::Unsupported));
     assert_eq!(raw.calls(), 1);
 }
+
+mod incremental;
