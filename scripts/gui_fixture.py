@@ -57,8 +57,10 @@ def actions(qmp, out, root, verifier, prefix):
         time.sleep(0.16)
 
     def command(value):
+        punctuation = {" ": ("spc",), ".": ("dot",), "/": ("slash",),
+                       ":": ("shift", "semicolon"), ">": ("shift", "dot"), "-": ("minus",)}
         for c in value:
-            key(*{" ": ("spc",), ".": ("dot",), "/": ("slash",), ":": ("shift", "semicolon"), ">": ("shift", "dot")}.get(c, (c,)))
+            key(*(("shift", c.lower()) if "A" <= c <= "Z" else punctuation.get(c, (c,))))
         time.sleep(0.3)
         key("ret")
 
