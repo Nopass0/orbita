@@ -46,6 +46,7 @@ def source():
                     inventory=dict(entries=programs, candidates=2,
                                    discord_data=[dict(name="launcher.conf", bytes=100)]),
                     scope="launcher", program=apps.DISCORD_PROGRAM, requested_helpers=["updater_bootstrap"],
+                    requested_dlopen=list(apps.DISCORD_DLOPEN),
                     requested_resources=["launcher.conf"], missing_files=[], missing_libraries=[],
                     status="verified_image", output=dict(file="discord.orbimg", bytes=512, sha256=DIGEST)))
 
@@ -58,6 +59,8 @@ class DiscordWindow(unittest.TestCase):
             ("", "app", "yandex"), ("", "launched", True), ("download", "sha256", "a"*64),
             ("inspection", "program", "/usr/bin/discord"), ("inspection.package", "Version", "9"),
             ("inspection", "requested_helpers", ["postinst.sh"]), ("inspection", "missing_files", ["a"]),
+            ("inspection", "requested_dlopen", ["libwayland-client.so.0"]),
+            ("inspection", "requested_dlopen", [*apps.DISCORD_DLOPEN, "other.so"]),
             ("inspection", "missing_libraries", ["missing.so"]), ("inspection.output", "file", "extra.orbimg"),
             ("inspection.output", "bytes", True), ("inspection.output", "sha256", "not a checksum"),
         ]:

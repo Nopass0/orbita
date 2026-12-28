@@ -44,10 +44,11 @@ DISCORD_SIZE = 4_646_180
 DISCORD_PROGRAM = "/usr/share/discord/discord"
 DISCORD_HELPER = "updater_bootstrap"
 DISCORD_DATA = "launcher.conf"
-# This release opens the Wayland client by name, outside DT_NEEDED.
+# This release opens Wayland and the keyboard library outside DT_NEEDED.
 # libc and libgcc cover the launcher pair. The client also needs libffi.
-DISCORD_DLOPEN = ("libwayland-client.so.0",)
-DISCORD_PACKAGES = frozenset({"deb-libc6", "deb-libgcc-s1", "deb-libwayland-client0", "deb-libffi8"})
+DISCORD_DLOPEN = ("libwayland-client.so.0", "libxkbcommon.so.0")
+DISCORD_PACKAGES = frozenset({"deb-libc6", "deb-libgcc-s1", "deb-libwayland-client0", "deb-libffi8",
+                              "deb-libxkbcommon0"})
 DISCORD_FILES = {"discord": 398_448, DISCORD_HELPER: 9_678_384}
 
 LIMIT = 512 << 20

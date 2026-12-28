@@ -22,12 +22,12 @@ class Launcher(unittest.TestCase):
         self.result = dict(host="stable.dl2.discordapp.net", bytes=apps.DISCORD_SIZE,
                            sha256=apps.DISCORD_SHA256)
 
-    def test_discord_uses_only_four_pinned_runtime_packages_and_one_explicit_root(self):
+    def test_discord_uses_only_five_pinned_runtime_packages_and_two_explicit_roots(self):
         lock = Path(__file__).resolve().parents[1] / "tests/linux-packages/ports.lock"
         entries = list(apps.pinned_libraries(lock, apps.DISCORD_PACKAGES))
         self.assertEqual({url.rsplit("/", 1)[-1].split("_")[0] for _, _, url in entries},
-                         {"libc6", "libgcc-s1", "libffi8", "libwayland-client0"})
-        self.assertEqual(apps.DISCORD_DLOPEN, ("libwayland-client.so.0",))
+                         {"libc6", "libgcc-s1", "libffi8", "libwayland-client0", "libxkbcommon0"})
+        self.assertEqual(apps.DISCORD_DLOPEN, ("libwayland-client.so.0", "libxkbcommon.so.0"))
         self.assertFalse(any("/wayland/" in row[2] for row in apps.pinned_libraries(lock)))
         with self.assertRaisesRegex(ValueError, "missing"):
             list(apps.pinned_libraries(lock, apps.DISCORD_PACKAGES | {"deb-not-pinned"}))
@@ -110,6 +110,8 @@ class Launcher(unittest.TestCase):
         files = {name: len(CODE) for name in apps.DISCORD_FILES}
         wayland = self.root / "wayland.deb"
         deb(wayland, record("./usr/lib/libwayland-client.so.0", CODE), name="libwayland-client0")
+        keyboard = self.root / "keyboard.deb"
+        deb(keyboard, record("./usr/lib/libxkbcommon.so.0", CODE), name="libxkbcommon0")
 
         def download(url, hosts, destination, limit):
             self.assertEqual(limit, size)
@@ -121,14 +123,14 @@ class Launcher(unittest.TestCase):
             self.assertEqual({key.name: value for key, value in selection.wanted.items()},
                              {"discord": "program", "updater_bootstrap": "helper", "launcher.conf": "data"})
             self.assertEqual(set(selection.members) - set(selection.wanted),
-                             {Path("usr/lib/libwayland-client.so.0")})
-            self.assertEqual(selection.dlopen, ("libwayland-client.so.0",))
-            self.assertEqual(list(libraries), ["libwayland-client.so.0"])
+                             {Path("usr/lib/libwayland-client.so.0"), Path("usr/lib/libxkbcommon.so.0")})
+            self.assertEqual(selection.dlopen, ("libwayland-client.so.0", "libxkbcommon.so.0"))
+            self.assertEqual(set(libraries), {"libwayland-client.so.0", "libxkbcommon.so.0"})
             self.assertEqual(output, self.output)
             return dict(file=str(output))
 
         with patch.multiple(apps, DISCORD_SIZE=size, DISCORD_SHA256=digest, DISCORD_FILES=files), \
-                patch.object(apps, "download", download), patch.object(apps, "libraries", return_value=[wayland]), \
+                patch.object(apps, "download", download), patch.object(apps, "libraries", return_value=[keyboard, wayland]), \
                 patch.object(apps.deb, "needed", return_value=set()), \
                 patch.object(apps.deb, "convert", side_effect=verify) as convert:
             with self.assertRaisesRegex(ValueError, "metadata"):
@@ -144,5 +146,5 @@ class Launcher(unittest.TestCase):
                 self.assertEqual(row["inspection"]["scope"], "launcher")
                 self.assertEqual(row["inspection"]["requested_helpers"], ["updater_bootstrap"])
                 self.assertEqual(row["inspection"]["requested_resources"], ["launcher.conf"])
-                self.assertEqual(row["inspection"]["requested_dlopen"], ["libwayland-client.so.0"])
+                self.assertEqual(row["inspection"]["requested_dlopen"], ["libwayland-client.so.0", "libxkbcommon.so.0"])
                 convert.assert_called_once()

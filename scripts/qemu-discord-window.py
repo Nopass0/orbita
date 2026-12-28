@@ -35,6 +35,7 @@ def verify_input(item):
             or package.get("Package") != "discord" or package.get("Version") != apps.DISCORD_VERSION
             or package.get("Architecture") != "amd64" or package.get("sha256") != apps.DISCORD_SHA256
             or inspection.get("scope") != "launcher" or inspection.get("program") != apps.DISCORD_PROGRAM
+            or inspection.get("requested_dlopen") != list(apps.DISCORD_DLOPEN)
             or (inspection.get("requested_resources"), inspection.get("requested_helpers")) != selected
             or inspection.get("status") != "verified_image"
             or inspection.get("missing_files") != [] or inspection.get("missing_libraries") != []
