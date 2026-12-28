@@ -4,6 +4,8 @@ Build sdk/office/examples/exchange.rs first. Only the test driver uses Python.
 The test writes exclusively to a new directory, without launching a GUI.
 """
 import argparse
+import csv
+import os
 from pathlib import Path
 import subprocess
 from zipfile import ZipFile
@@ -154,6 +156,52 @@ def edit_slides(exchange, folder):
     print("OFFICE_PPTX_EDIT_PASS 3 slides, renamed title and new slide from layout")
 
 
+def check_workbook(path, morning, message, count, total, earlier):
+    """Check formula text separately from the independently expected cached values."""
+    values = load_workbook(path, data_only=True).active
+    require(list(values.values) == [("Morning", morning, message), ("Evening", 24, count), ("Total", total, earlier)],
+            f"wrong XLSX values in {path.name}")
+    cells = load_workbook(path).active
+    for address, formula, kind in [
+            ("B3", "=SUM(B1:B2)", "n"), ("C1", '=IF(B1<B2,"OK",1/0)', "s" if earlier else "e"),
+            ("C2", '=COUNTIF(B1:B2,">=20")', "n"), ("C3", "=B1<B2", "b")]:
+        require(cells[address].data_type == "f" and cells[address].value == formula,
+                f"wrong formula at {address}")
+        require(values[address].data_type == kind, f"wrong cache type at {address}")
+        print(f"GUEST_XLSX_PASS {address} {formula} -> {values[address].value}")
+
+
+def check_gnumeric(convert, exchange, source, folder):
+    """Run without a desktop and compare formula results after each edit."""
+    def recalc(src, dest, *args):
+        before = src.read_bytes()
+        subprocess.run([convert, "--recalc", *args, src.resolve(), dest.resolve()],
+                       env={**os.environ, "LC_ALL": "C"}, check=True, timeout=45)
+        require(src.read_bytes() == before, "recalculation modified input")
+
+    def check_csv(src, dest, rows):
+        recalc(src, dest)
+        with dest.open(encoding="utf-8", newline="") as stream:
+            require(list(csv.reader(stream)) == rows, f"wrong CSV values in {dest.name}")
+
+    check_csv(source, folder / "original.csv",
+              [["Morning", "18", "OK"], ["Evening", "24", "1"], ["Total", "42", "TRUE"]])
+    for morning, message, count, total, earlier in [
+            (20, "OK", 2, 44, True),
+            (24, "#DIV/0!", 2, 48, False),
+            (18, "OK", 1, 42, True)]:
+        edited = folder / f"gnumeric-{morning}.xlsx"
+        returned = folder / f"orbita-{morning}.xlsx"
+        recalc(source, edited, "--set", f"B1={morning}")
+        exchange_file(exchange, edited, returned)
+        check_workbook(returned, morning, message, count, total, earlier)
+        check_csv(returned, folder / f"reopened-{morning}.csv", [
+            ["Morning", str(morning), message], ["Evening", "24", str(count)],
+            ["Total", str(total), str(earlier).upper()]])
+        source = returned
+    print("OFFICE_GNUMERIC_PASS 3 edits, error propagation, recovery, formulas and cache types")
+
+
 def check_guest(folder):
     """Independently reopen the exact bytes saved by scripts/qemu-office.py."""
     document = docx.Document(folder / "Document-001.docx")
@@ -164,17 +212,7 @@ def check_guest(folder):
     require(paragraphs[0].style.name == "Title", "guest DOCX title style missing")
     require(paragraphs[1].runs[0].bold, "guest DOCX emphasis missing")
     print("GUEST_DOCX_PASS 3 paragraphs, Title, bold run")
-    path = folder / "Workbook-001.xlsx"
-    values = load_workbook(path, data_only=True).active
-    require(list(values.values) == [("Morning", 18, "OK"), ("Evening", 24, 1), ("Total", 42, True)],
-            "wrong guest XLSX values")
-    cells = load_workbook(path).active
-    for address, formula, kind in [
-            ("B3", "=SUM(B1:B2)", "n"), ("C1", '=IF(B1<B2,"OK",1/0)', "s"),
-            ("C2", '=COUNTIF(B1:B2,">=20")', "n"), ("C3", "=B1<B2", "b")]:
-        require(cells[address].value == formula, f"wrong guest formula at {address}")
-        require(values[address].data_type == kind, f"wrong guest cache type at {address}")
-        print(f"GUEST_XLSX_PASS {address} {formula} -> {values[address].value}")
+    check_workbook(folder / "Workbook-001.xlsx", 18, "OK", 1, 42, True)
     deck = Presentation(folder / "Slides-001.pptx")
     require(len(deck.slides) == 2, "wrong guest PPTX slide count")
     for slide, wanted in zip(deck.slides, [["North Harbor", "Daily report"],
@@ -186,11 +224,19 @@ def check_guest(folder):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--guest", type=Path, help="directory produced by qemu-office.py")
-    mode.add_argument("--exchange", type=Path)
+    parser.add_argument("--guest", type=Path, help="directory produced by qemu-office.py")
+    parser.add_argument("--exchange", type=Path)
     parser.add_argument("--out", type=Path)
+    parser.add_argument("--ssconvert", help="Gnumeric ssconvert executable for the guest editing test")
     args = parser.parse_args()
+    if args.ssconvert:
+        if not (args.exchange and args.guest and args.out):
+            parser.error("--ssconvert requires --guest, --exchange and a new --out folder")
+        check_guest(args.guest)
+        args.out.mkdir(parents=True, exist_ok=False)
+        return check_gnumeric(args.ssconvert, args.exchange, args.guest / "Workbook-001.xlsx", args.out)
+    if bool(args.guest) == bool(args.exchange):
+        parser.error("choose exactly one of --guest and --exchange without --ssconvert")
     if args.guest:
         if args.out:
             parser.error("--guest reads an existing directory")
