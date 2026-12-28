@@ -64,6 +64,7 @@ CASES = {
             ("denied", "compat run xxd.exe sample.bin", 2)),
     "project": (("version", "compat run --input app.pc pkg-config.exe --modversion app.pc", 0),
                 ("flags", "compat run --input app.pc pkg-config.exe --libs --cflags app.pc", 0),
+                ("packages", "compat run --input app.pc pkg-config.exe --with-path=C: --list-package-names", 0),
                 ("other", "compat run --input app.pc pkg-config.exe --modversion lib.pc", 1)),
     "config": (("version", "compat run pkg-config.exe --modversion pkg-config", 0),
                ("search", "compat run pkg-config.exe --variable=pc_path pkg-config", 0),
@@ -147,6 +148,7 @@ def verify(data, label, profile, compressed=False):
         return data == {
             "version": b"3.7.2\n",
             "flags": b"-DORBITA=1 -lorbitmath -lm\n",
+            "packages": b"app\n",
             "other": b"pkg-config: could not find package 'lib.pc'\n",
         }.get(label)
     if profile == "config":
@@ -220,7 +222,7 @@ def exercise(qmp, out, root, verifier, *, profile, compressed, imported=False):
     def command(line):
         def send(*codes, hold):
             special = {"$": ("shift", "4"), "?": ("shift", "slash"), "V": ("shift", "v"),
-                       "=": ("equal",), "_": ("shift", "minus")}
+                       "C": ("shift", "c"), "=": ("equal",), "_": ("shift", "minus")}
             if len(codes) == 1:
                 codes = special.get(codes[0], codes)
             qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],

@@ -1,5 +1,6 @@
 //! One explicitly selected PE input, never a VFS path or host handle.
 //! Every invocation starts closed and may open only this private snapshot.
+mod search;
 use super::{Console, Error, Memory, Reply, Result};
 use crate::{MAX_INPUT, Selected};
 use alloc::sync::Arc;
@@ -20,6 +21,7 @@ pub(super) struct Document {
     handle: Option<u64>,
     opens: u64,
     checked: usize,
+    searches: search::Searches,
     position: u64,
     consumed: usize,
 }
@@ -30,6 +32,16 @@ impl Document {
     }
     pub(super) fn token(handle: u64) -> bool {
         (BASE..BASE + MAX_OPENS).contains(&handle)
+    }
+
+    // Name checks are shared by opens, attributes and searches. A different
+    // API or an unsuccessful lookup must not reset the per-task budget.
+    fn check_name(&mut self) -> Result<()> {
+        if self.checked >= 128 {
+            return Err(Error::Limit);
+        }
+        self.checked += 1;
+        Ok(())
     }
 
     fn length(&self) -> Result<u64> {
@@ -77,9 +89,9 @@ impl Console {
         [name, access, share, attributes]: [u64; 4],
         sp: u64,
     ) -> Result<Reply> {
-        let Some(source) = &self.document.source else {
+        if self.document.source.is_none() {
             return self.open_error(ACCESS_DENIED);
-        };
+        }
         if name == 0 || access as u32 != READ || share as u32 & !7 != 0 || attributes != 0 {
             return self.open_error(ACCESS_DENIED);
         }
@@ -91,10 +103,8 @@ impl Console {
         {
             return self.open_error(ACCESS_DENIED);
         }
-        if self.document.checked >= 128 {
-            return Err(Error::Limit);
-        }
-        self.document.checked += 1;
+        self.document.check_name()?;
+        let source = self.document.source.as_ref().ok_or(Error::Service)?;
         if !Document::matches(source, mem, name)? {
             return self.open_error(2);
         }
@@ -220,6 +230,206 @@ mod tests {
         };
         m.store(SP + 40, 8, 0).unwrap();
         h
+    }
+
+    #[test]
+    fn file_discovery_exposes_only_the_selected_name_and_readonly_metadata() {
+        let (mut c, mut m) = setup();
+        let file = open(&mut c, &mut m, "Отчёт.pc");
+        c.seek_document(&mut m, 3, 0, 0).unwrap();
+        path(&mut m, r"C:\Отчёт.pc");
+        let args = [PATH, 0, DATA, 0];
+        assert_eq!(
+            c.windows(&mut m, Api::GetFileAttributesW, args, SP),
+            Ok(Reply::Value(1))
+        );
+        m.write(DATA, &[0xcc; 593]).unwrap();
+        assert_eq!(
+            c.windows(&mut m, Api::GetFileAttributesExW, args, SP),
+            Ok(Reply::Value(1))
+        );
+        let mut expected = [0; 592];
+        expected[0] = 1;
+        expected[32] = 5;
+        assert_eq!(m.read(DATA, 36).unwrap(), &expected[..36]);
+        assert_eq!(m.number(DATA + 36, 1), Ok(0xcc));
+        let name = "Отчёт.pc".encode_utf16().flat_map(u16::to_le_bytes);
+        for (slot, byte) in expected[44..].iter_mut().zip(name) {
+            *slot = byte;
+        }
+        let mut handles = alloc::vec::Vec::new();
+        for pattern in ["Отчёт.pc", "*", "*.*", "О*т.p?", r"C:\*.pc", "C:/?????.pc"] {
+            path(&mut m, pattern);
+            m.write(DATA, &[0xcc; 593]).unwrap();
+            let first = [PATH, DATA, 0, 0];
+            let Ok(Reply::Value(h)) = c.windows(&mut m, Api::FindFirstFileW, first, SP) else {
+                panic!()
+            };
+            assert!(Document::search_token(h));
+            assert!(!handles.contains(&h));
+            handles.push(h);
+            assert_eq!(m.read(DATA, 592).unwrap(), &expected[..]);
+            assert_eq!(m.number(DATA + 592, 1), Ok(0xcc));
+        }
+        m.write(DATA, b"untouched").unwrap();
+        for h in handles {
+            let args = [h, DATA, 0, 0];
+            for api in [
+                Api::ReadFile,
+                Api::WriteFile,
+                Api::CloseHandle,
+                Api::GetFileType,
+            ] {
+                assert_eq!(c.windows(&mut m, api, args, SP), Ok(Reply::Value(0)));
+                assert_eq!(c.last_error, BAD_HANDLE);
+            }
+            assert_eq!(
+                c.windows(&mut m, Api::FindNextFileW, args, SP),
+                Ok(Reply::Value(0))
+            );
+            assert_eq!(c.last_error, 18);
+            assert_eq!(
+                c.windows(&mut m, Api::FindClose, args, SP),
+                Ok(Reply::Value(1))
+            );
+            for api in [Api::FindNextFileW, Api::FindClose] {
+                assert_eq!(c.windows(&mut m, api, args, SP), Ok(Reply::Value(0)));
+                assert_eq!(c.last_error, BAD_HANDLE);
+            }
+        }
+        assert_eq!(c.find_close(file), Ok(Reply::Value(0)));
+        assert_eq!(c.last_error, BAD_HANDLE);
+        assert!(c.document.live(file));
+        assert_eq!(c.document.position, 3);
+        assert_eq!(m.read(DATA, 9).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn file_discovery_rejects_other_paths_and_never_enumerates_a_directory() {
+        let (mut c, mut m) = setup();
+        let mut absent = Console::default();
+        m.write(DATA, b"untouched").unwrap();
+        let invalid = u64::from(u32::MAX);
+        for (api, bad) in [
+            (Api::FindFirstFileW, u64::MAX),
+            (Api::FindFirstFileExW, u64::MAX),
+            (Api::GetFileAttributesW, invalid),
+            (Api::GetFileAttributesExW, 0),
+        ] {
+            assert_eq!(
+                absent.windows(&mut m, api, [u64::MAX; 4], u64::MAX),
+                Ok(Reply::Value(bad))
+            );
+            assert_eq!(absent.last_error, ACCESS_DENIED);
+        }
+        let first = [PATH, DATA, 0, 0];
+        for mask in [
+            "",
+            "other.pc",
+            "отчёт.pc",
+            r"C:\other\*.pc",
+            "D:/*",
+            "../*",
+            "./*",
+            r"\\?\C:\*",
+            "*:stream",
+            r"\\host\*",
+        ] {
+            path(&mut m, mask);
+            assert_eq!(
+                c.windows(&mut m, Api::FindFirstFileW, first, SP),
+                Ok(Reply::Value(u64::MAX))
+            );
+            assert_eq!(c.last_error, 2);
+        }
+        for name in ["*", "*.pc", "other.pc", "отчёт.pc", "C:/../Отчёт.pc"] {
+            path(&mut m, name);
+            let args = [PATH, 0, DATA, 0];
+            assert_eq!(
+                c.windows(&mut m, Api::GetFileAttributesW, args, SP),
+                Ok(Reply::Value(invalid))
+            );
+            assert_eq!(c.last_error, 2);
+            assert_eq!(
+                c.windows(&mut m, Api::GetFileAttributesExW, args, SP),
+                Ok(Reply::Value(0))
+            );
+            assert_eq!(c.last_error, 2);
+        }
+        path(&mut m, &"*".repeat(260));
+        assert_eq!(
+            c.windows(&mut m, Api::FindFirstFileW, first, SP),
+            Ok(Reply::Value(u64::MAX))
+        );
+        assert_eq!(c.last_error, 206);
+        path(&mut m, "Отчёт.pc");
+        for args in [[PATH, 1, DATA, 0], [PATH, 0, 0, 0]] {
+            assert_eq!(
+                c.windows(&mut m, Api::GetFileAttributesExW, args, SP),
+                Ok(Reply::Value(0))
+            );
+            assert_eq!(c.last_error, 87);
+        }
+        assert_eq!(
+            c.windows(
+                &mut m,
+                Api::GetFileAttributesExW,
+                [PATH, 0, u64::MAX, 0],
+                SP
+            ),
+            Err(Error::Address)
+        );
+        assert_eq!(
+            c.windows(&mut m, Api::FindFirstFileW, [u64::MAX, DATA, 0, 0], SP),
+            Err(Error::Address)
+        );
+        assert_eq!(m.read(DATA, 9).unwrap(), b"untouched");
+    }
+
+    #[test]
+    fn file_discovery_issues_handles_after_copy_and_shares_the_name_budget() {
+        let (mut c, mut m) = setup();
+        path(&mut m, "*.pc");
+        let first = [PATH, DATA, 0, 0];
+        assert_eq!(
+            c.windows(&mut m, Api::FindFirstFileW, [PATH, u64::MAX, 0, 0], SP),
+            Err(Error::Address)
+        );
+        let mut closed = None;
+        for _ in 0..64 {
+            let Ok(Reply::Value(h)) = c.windows(&mut m, Api::FindFirstFileW, first, SP) else {
+                panic!()
+            };
+            if let Some(stale) = closed {
+                assert_eq!(c.find_next(stale), Ok(Reply::Value(0)));
+                assert_eq!(c.last_error, BAD_HANDLE);
+            }
+            assert_eq!(c.find_close(h), Ok(Reply::Value(1)));
+            closed = Some(h);
+        }
+        assert_eq!(
+            c.windows(&mut m, Api::FindFirstFileW, first, SP),
+            Ok(Reply::Value(u64::MAX))
+        );
+        assert_eq!(c.last_error, 4);
+        assert_eq!(c.document.checked, 66);
+        path(&mut m, "Отчёт.pc");
+        for _ in 66..127 {
+            assert_eq!(
+                c.windows(&mut m, Api::GetFileAttributesW, first, SP),
+                Ok(Reply::Value(1))
+            );
+        }
+        assert!(Document::token(open(&mut c, &mut m, "Отчёт.pc")));
+        assert_eq!(c.document.checked, 128);
+        assert_eq!(
+            c.windows(&mut m, Api::FindFirstFileW, first, SP),
+            Err(Error::Limit)
+        );
+        assert_eq!(
+            c.windows(&mut m, Api::GetFileAttributesW, first, SP),
+            Err(Error::Limit)
+        );
     }
 
     #[test]

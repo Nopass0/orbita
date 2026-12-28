@@ -31,6 +31,9 @@ pub(super) enum Api {
     GetModuleFileNameW,
     GetEnvironmentVariableW,
     FindFirstFileW,
+    FindFirstFileExW,
+    GetFileAttributesW,
+    GetFileAttributesExW,
     FindNextFileW,
     FindClose,
     GetStdHandle,
@@ -65,6 +68,7 @@ impl Api {
             | Self::SetLastError
             | Self::CloseHandle
             | Self::FindClose
+            | Self::GetFileAttributesW
             | Self::GetStdHandle
             | Self::ExitProcess => 1,
             Self::FindFirstFileW
@@ -74,14 +78,16 @@ impl Api {
             | Self::DirectoryW
             | Self::ConsoleMode
             | Self::SetConsoleMode => 2,
-            Self::GetModuleFileNameW | Self::GetEnvironmentVariableW => 3,
+            Self::GetModuleFileNameW
+            | Self::GetEnvironmentVariableW
+            | Self::GetFileAttributesExW => 3,
             Self::MessageBoxW | Self::VirtualAlloc | Self::UnDecorateSymbolName => 4,
             Self::ReadFile
             | Self::WriteFile
             | Self::WriteConsoleA
             | Self::WriteConsoleW
             | Self::SetFilePointerEx => 5,
-            Self::MultiByteToWideChar => 6,
+            Self::MultiByteToWideChar | Self::FindFirstFileExW => 6,
             Self::CreateFileW => 7,
             Self::WideCharToMultiByte => 8,
             Self::Window(w) => match w {
@@ -185,6 +191,9 @@ impl Api {
             b"GetModuleFileNameW" => Self::GetModuleFileNameW,
             b"GetEnvironmentVariableW" => Self::GetEnvironmentVariableW,
             b"FindFirstFileW" => Self::FindFirstFileW,
+            b"FindFirstFileExW" => Self::FindFirstFileExW,
+            b"GetFileAttributesW" => Self::GetFileAttributesW,
+            b"GetFileAttributesExW" => Self::GetFileAttributesExW,
             b"FindNextFileW" => Self::FindNextFileW,
             b"FindClose" => Self::FindClose,
             b"GetStdHandle" => Self::GetStdHandle,
@@ -219,6 +228,9 @@ impl Api {
             Self::GetModuleFileNameW => "GetModuleFileNameW",
             Self::GetEnvironmentVariableW => "GetEnvironmentVariableW",
             Self::FindFirstFileW => "FindFirstFileW",
+            Self::FindFirstFileExW => "FindFirstFileExW",
+            Self::GetFileAttributesW => "GetFileAttributesW",
+            Self::GetFileAttributesExW => "GetFileAttributesExW",
             Self::FindNextFileW => "FindNextFileW",
             Self::FindClose => "FindClose",
             Self::GetStdHandle => "GetStdHandle",
@@ -420,14 +432,18 @@ impl Console {
                 None => self.failure(6),
             },
             Api::GetModuleFileNameW => self.module_name(mem, a, b, c as u32),
-            // There is no inherited environment. A search handle cannot be
-            // created or used, even when a host file happens to have the name.
             Api::GetEnvironmentVariableW => self.environment_get(mem, a, b, c as u32),
-            Api::FindFirstFileW => {
-                self.last_error = 5;
-                Ok(Reply::Value(u64::MAX))
+            Api::FindFirstFileW => self.find_first(mem, a, b, None),
+            Api::FindFirstFileExW => self.find_first(mem, a, c, Some((b as u32, d as u32, sp))),
+            Api::FindNextFileW => self.find_next(a),
+            Api::FindClose => self.find_close(a),
+            Api::GetFileAttributesW => self.attributes(mem, a, None),
+            Api::GetFileAttributesExW => self.attributes(mem, a, Some((b as u32, c))),
+            Api::ReadFile | Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW
+                if document::Document::search_token(a) =>
+            {
+                self.failure(6)
             }
-            Api::FindNextFileW | Api::FindClose => self.failure(6),
             Api::GetLastError => Ok(Reply::Value(u64::from(self.last_error))),
             Api::SetLastError => {
                 self.last_error = a as u32;

@@ -280,39 +280,54 @@ mod tests {
 
     #[test]
     fn set_console_mode_imports_on_both_abis_and_appends_one_orbimg_v2_id() {
+        check_windows_import("SetConsoleMode", WinCall::SetMode, 69, 8);
+    }
+
+    #[test]
+    fn file_discovery_imports_keep_the_existing_orbimg_ids_and_stdcall_widths() {
+        check_windows_import("FindFirstFileW", WinCall::FindFirst, 22, 8);
+        check_windows_import("FindNextFileW", WinCall::FindNext, 23, 8);
+        check_windows_import("FindClose", WinCall::FindClose, 24, 4);
+        check_windows_import("FindFirstFileExW", WinCall::FindFirstEx, 70, 24);
+        check_windows_import("GetFileAttributesW", WinCall::Attributes, 71, 4);
+        check_windows_import("GetFileAttributesExW", WinCall::AttributesEx, 72, 12);
+    }
+
+    fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {
             // Point the second import at an IMAGE_IMPORT_BY_NAME in the
             // greeting's space at RVA 0x2000. Only inspect these copies.
             let mut bytes = source.to_vec();
             let data = &mut bytes[0x600..];
-            let name = b"\0\0SetConsoleMode\0";
+            let name = alloc::format!("\0\0{symbol}\0");
+            assert!(name.len() <= 24);
             assert!(data.starts_with(b"Hello from Windows\r\n"));
-            data[..name.len()].copy_from_slice(name);
+            data[..name.len()].copy_from_slice(name.as_bytes());
             for at in [lookup, iat] {
                 data[at..at + 4].copy_from_slice(&0x2000u32.to_le_bytes());
             }
-            let calls = [WinCall::Exit, WinCall::SetMode, WinCall::Write];
+            let calls = [WinCall::Exit, call, WinCall::Write];
             let task = crate::Task::new("mode.exe", bytes.clone(), &[]).unwrap();
-            assert_eq!(task.inspect().unwrap().imports[1], "SetConsoleMode");
+            assert_eq!(task.inspect().unwrap().imports[1], symbol);
             if let Some(result) = task.native_ia32() {
                 let program = result.unwrap();
                 assert_eq!(program.imports(), &calls);
                 let second = super::super::ia32::STRIDE as usize;
                 assert_eq!(
                     &program.gates()[second + 15..second + 17],
-                    &8u16.to_le_bytes()
+                    &cleanup.to_le_bytes()
                 );
             } else {
                 let mut encoded = import(&bytes).unwrap();
                 let pos = HEADER + word(&encoded, 16) as usize * REGION;
                 assert_eq!(&encoded[..8], b"ORBIMG\x02\x01");
-                assert_eq!(&encoded[pos..pos + 3], &[8, 69, 1]);
+                assert_eq!(&encoded[pos..pos + 3], &[8, id, 1]);
                 assert_eq!(read(&encoded).unwrap().imports(), &calls);
                 encoded[pos + 1] = 68;
                 assert_eq!(read(&encoded).unwrap().imports()[1], WinCall::Undecorate);
             }
-            bytes[0x602] = b's';
+            bytes[0x602] = bytes[0x602].to_ascii_lowercase();
             assert!(matches!(
                 crate::image::Plan::read(&bytes),
                 Err(Error::Import)

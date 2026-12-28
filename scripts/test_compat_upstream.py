@@ -86,6 +86,16 @@ class UpstreamFixture(unittest.TestCase):
         self.assertFalse(verify(b"0.35.0\n", "missing", "config"))
         self.assertEqual([c[2] for c in upstream["CASES"]["config"]], [0, 0, 1])
 
+    def test_project_search_lists_only_the_explicit_snapshot(self):
+        for imported, filename in [(False, "pkg-config.exe"), (True, "pkg-config.orbimg")]:
+            cases = upstream["commands"]("project", imported)
+            self.assertIn(("packages", f"compat run --input app.pc {filename} "
+                           "--with-path=C: --list-package-names", 0), cases)
+        verify = upstream["verify"]
+        self.assertTrue(verify(b"app\n", "packages", "project"))
+        for other in [b"", b"app.pc\n", b"lib\n", b"app\nlib\n", b"app\napp\n"]:
+            self.assertFalse(verify(other, "packages", "project"))
+
     def test_project_dependency_not_selected_is_not_visible(self):
         verify = upstream["verify"]
         self.assertTrue(verify(b"3.7.2\n", "version", "project"))

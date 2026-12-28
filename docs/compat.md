@@ -703,7 +703,8 @@ Windows GUI. Импорт функций возможен только по им
 | Интерфейс | Доступные операции |
 |---|---|
 | `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryW`, `GetConsoleMode`, `SetConsoleMode` и `GetFileType` |
-| `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения, отказ `FindFirstFileW`, `FindNextFileW` и `FindClose` |
+| `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения |
+| `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesW` и `GetFileAttributesExW` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
 | `KERNEL32.dll`, файлы | `CreateFileW` только для чтения выбранной копии, `GetFileSizeEx` и `SetFilePointerEx` для её открытого дескриптора |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
@@ -774,10 +775,31 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 
 `GetModuleFileNameW` возвращает путь текущего файла в виртуальном
 корне `C:\`. Передача чужого дескриптора модуля отклоняется.
-`GetEnvironmentVariableW` сообщает об отсутствии переменной. Поиск по
-каталогу не выдаёт ни одного дескриптора. `CloseHandle` для стандартного
+`GetEnvironmentVariableW` сообщает об отсутствии переменной. `CloseHandle` для стандартного
 потока закрывает его только в текущей задаче. Следующее обращение
 возвращает ошибку недействительного дескриптора.
+
+[Поиск файла](../crates/orbita-compat/src/platform/document/search.rs)
+ограничен снимком `--input`. В `GetFileAttributesW` и `GetFileAttributesExW`
+передают такое же точное имя, как в `CreateFileW`. Копия доступна только
+для чтения. В `WIN32_FILE_ATTRIBUTE_DATA` записывается её размер.
+Метки времени, которых нет у снимка, равны нулю.
+
+`FindFirstFileW` и `FindFirstFileExW` принимают маску длиной до 259
+единиц UTF-16 в виртуальном корне. Регистр учитывается. Звёздочка
+совпадает с любой последовательностью, вопросительный знак с одной
+единицей UTF-16. Маска `*.*` находит и имена без расширения.
+Расширенный вызов поддерживает стандартные и базовые сведения,
+`FindExSearchNameMatch`, пустой фильтр и флаги `CASE_SENSITIVE` и
+`LARGE_FETCH`. Успешный поиск записывает имя и сведения о копии в
+`WIN32_FIND_DATAW`. Для одного снимка `FindNextFileW` всегда сообщает
+`ERROR_NO_MORE_FILES`. Дескриптор закрывается через `FindClose`.
+За запуск выдаётся до 64 таких дескрипторов. Поиск, открытие и запрос
+атрибутов вместе расходуют лимит в 128 проверок имени.
+
+Без `--input` поиск и запрос атрибутов возвращают `ERROR_ACCESS_DENIED`.
+Поиск по маске не обращается к домашней папке и не даёт приложению
+права читать другие файлы. Пример для [pkg-config.exe](#передача-файла-проекта-в-pkg-configexe).
 
 [Преобразователь строк](../crates/orbita-compat/src/platform/unicode.rs)
 принимает только `CP_UTF8`. Вход и результат передаются через
@@ -1344,8 +1366,13 @@ python3 scripts/qemu-compat-upstream.py --efi "$DESKTOP_EFI" \
 ```text
 compat run --input app.pc pkg-config.exe --modversion app.pc
 compat run --input app.pc pkg-config.exe --libs --cflags app.pc
+compat run --input app.pc pkg-config.exe --with-path=C: --list-package-names
 compat run --input app.pc pkg-config.exe --modversion lib.pc
 ```
+
+Для `--list-package-names` утилита добавляет к переданному пути
+маску `\*.pc`. Ожидается ровно одна строка `app` с LF и код 0.
+Пустой вывод и появление `lib` считаются ошибкой.
 
 26 декабря 2026 года в сборке 69kd для ПК проверены версия `3.7.2`,
 строка `-DORBITA=1 -lorbitmath -lm` и сообщение об отсутствии `lib.pc`

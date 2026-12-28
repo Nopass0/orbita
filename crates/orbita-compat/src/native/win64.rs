@@ -104,6 +104,9 @@ table! {
     Size => GetFileSizeEx,
     Undecorate => UnDecorateSymbolName,
     SetMode => SetConsoleMode,
+    FindFirstEx => FindFirstFileExW,
+    Attributes => GetFileAttributesW,
+    AttributesEx => GetFileAttributesExW,
 }
 
 impl WinCall {

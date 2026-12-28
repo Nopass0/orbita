@@ -101,6 +101,105 @@ fn both_windows_abis_decode_a_symbol_ending_at_the_last_mapped_byte() {
 }
 
 #[test]
+fn file_discovery_uses_both_abis_and_checks_all_six_search_arguments() {
+    let imports = [
+        WinCall::FindFirstEx,
+        WinCall::FindNext,
+        WinCall::FindClose,
+        WinCall::Attributes,
+        WinCall::AttributesEx,
+        WinCall::LastError,
+    ];
+    let task = Task::new(
+        "reader.exe",
+        include_bytes!("../../../tests/examples/reader.exe").to_vec(),
+        &[],
+    )
+    .unwrap()
+    .with_input("a🪐", b"sample".to_vec())
+    .unwrap();
+    let stack = Stack::windows(b"reader.exe\0", &imports).unwrap();
+    for ia32 in [true, false] {
+        let mut engine = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+        let mut host = User::new();
+        let path = LOW;
+        let result = LOW + 4 * PAGE - 592;
+        let sp = LOW + 2 * PAGE;
+        let named: Vec<_> = "a🪐\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert!(host.write(path, &named));
+        let mut invoke = |host: &mut User, call: WinCall, args: &[u64]| {
+            assert_eq!(call.api().x86_cleanup(), 4 * args.len() as u64);
+            let mut regs = [0; 4];
+            for (i, &arg) in args.iter().enumerate() {
+                if ia32 {
+                    assert!(host.write(sp + 4 * (i as u64 + 1), &(arg as u32).to_le_bytes()));
+                } else if i < 4 {
+                    regs[i] = arg;
+                } else {
+                    assert!(host.write(sp + 8 * (i as u64 + 1), &arg.to_le_bytes()));
+                }
+            }
+            if ia32 {
+                engine.call32(host, call, sp)
+            } else {
+                engine.call(host, call, regs, sp)
+            }
+        };
+        let ok = Action::Resume(1);
+        assert_eq!(invoke(&mut host, WinCall::Attributes, &[path]), ok);
+        let out = LOW + 4 * PAGE - 36;
+        assert_eq!(
+            invoke(&mut host, WinCall::AttributesEx, &[path, 0, out]),
+            ok
+        );
+        assert_eq!(host.read(out + 32, 4).unwrap(), 6u32.to_le_bytes());
+        assert!(host.write(path, b"*\0.\0*\0\0\0"));
+        assert!(host.write(result, &[0xcc; 592]));
+        let high = 1u64 << 32;
+        for (i, value) in [(1, 2), (3, 1), (4, if ia32 { 1 } else { high }), (5, 8)] {
+            let mut args = [path, 0, result, 0, 0, 0];
+            args[i] = value;
+            assert_eq!(
+                invoke(&mut host, WinCall::FindFirstEx, &args),
+                Action::Resume(u64::MAX)
+            );
+            assert_eq!(
+                invoke(&mut host, WinCall::LastError, &[]),
+                Action::Resume(87)
+            );
+            assert_eq!(host.read(result, 592).unwrap(), &[0xcc; 592]);
+        }
+        let args = [path, high | 1, result, high, 0, high | 3];
+        let Action::Resume(h) = invoke(&mut host, WinCall::FindFirstEx, &args) else {
+            panic!()
+        };
+        assert_eq!(
+            host.read(result + 44, named.len()).unwrap(),
+            named.as_slice()
+        );
+        assert_eq!(host.read(result + 564, 28).unwrap(), &[0; 28]);
+        assert_eq!(
+            invoke(&mut host, WinCall::FindNext, &[h, result]),
+            Action::Resume(0)
+        );
+        assert_eq!(
+            invoke(&mut host, WinCall::LastError, &[]),
+            Action::Resume(18)
+        );
+        assert_eq!(invoke(&mut host, WinCall::FindClose, &[h]), ok);
+        assert_eq!(
+            invoke(&mut host, WinCall::FindClose, &[h]),
+            Action::Resume(0)
+        );
+        assert_eq!(
+            invoke(&mut host, WinCall::LastError, &[]),
+            Action::Resume(6)
+        );
+        assert!(engine.finish(0).is_ok());
+    }
+}
+
+#[test]
 fn both_windows_abis_reject_console_modes_without_changing_the_pipes() {
     let imports = [
         WinCall::Handle,
