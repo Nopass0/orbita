@@ -342,21 +342,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orbita-linux-fixtures"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "getrandom 0.4.4",
- "lzma-rust2",
- "orbita-linux-abi",
- "orbita-sdk",
- "rustls",
- "rustls-rustcrypto",
- "sha2 0.10.9",
- "webpki-roots",
-]
-
-[[package]]
 name = "elliptic-curve"
 version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -555,15 +540,38 @@ name = "orbita-abi"
 version = "0.1.0"
 
 [[package]]
+name = "orbita-fs"
+version = "0.1.0"
+dependencies = [
+ "spin",
+]
+
+[[package]]
 name = "orbita-linux-abi"
 version = "0.1.0"
 dependencies = [
  "flate2",
  "getrandom 0.4.4",
  "orbita-abi",
+ "orbita-fs",
  "orbita-sdk",
  "orbita-shell",
  "spin",
+]
+
+[[package]]
+name = "orbita-linux-fixtures"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "getrandom 0.4.4",
+ "lzma-rust2",
+ "orbita-linux-abi",
+ "orbita-sdk",
+ "rustls",
+ "rustls-rustcrypto",
+ "sha2 0.10.9",
+ "webpki-roots",
 ]
 
 [[package]]
