@@ -1,6 +1,7 @@
 //! Indexed views of an immutable package. The kernel heap often cannot
 //! hold both the mounted volume and another copy of every executable.
 use super::{Bytes, Result, Source};
+use crate::image::command::plan::Code;
 use alloc::{rc::Rc, string::String, sync::Arc, vec::Vec};
 use core::{
     fmt,
@@ -13,6 +14,7 @@ pub struct Content(Backing);
 enum Backing {
     Private(Vec<u8>),
     Slice(Arc<Vec<u8>>, Range<usize>),
+    Program(Arc<Code>),
 }
 
 impl From<Vec<u8>> for Content {
@@ -22,6 +24,17 @@ impl From<Vec<u8>> for Content {
 }
 
 impl Content {
+    pub(crate) fn program(code: &Arc<Code>) -> Self {
+        Self(Backing::Program(code.clone()))
+    }
+
+    pub(crate) fn plan(&self) -> Option<&crate::image::Image> {
+        match &self.0 {
+            Backing::Program(code) => Some(code.image()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn window(volume: Arc<Vec<u8>>, range: Range<usize>) -> Self {
         debug_assert!(volume.get(range.clone()).is_some());
         Self(Backing::Slice(volume, range))
@@ -38,6 +51,7 @@ impl Content {
         match &self.0 {
             Backing::Private(data) => data.capacity(),
             Backing::Slice(_, range) => range.len(),
+            Backing::Program(code) => code.bytes().len(),
         }
     }
 
@@ -46,6 +60,7 @@ impl Content {
         match &self.0 {
             Backing::Private(data) => data,
             Backing::Slice(volume, range) => &volume[range.clone()],
+            Backing::Program(code) => code.bytes(),
         }
     }
 }

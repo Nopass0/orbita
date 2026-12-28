@@ -42,7 +42,7 @@ impl Segment {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 /// Validated load ranges and startup state for an x86-64 executable.
 pub struct Image {
     fixed: Option<u64>,
@@ -80,6 +80,19 @@ fn field<const N: usize>(bytes: &[u8], offset: usize) -> Result<[u8; N], &'stati
 }
 
 impl Image {
+    // Call only after resolving the current file. This borrows a decoded
+    // plan, not permission to execute. A COW edit, replacement or untyped
+    // file still goes through the ordinary image reader.
+    pub(crate) fn from_file(file: &Bytes) -> Result<alloc::borrow::Cow<'_, Self>, &'static str> {
+        #[cfg(not(feature = "tools"))]
+        if let Some(plan) = file.plan() {
+            #[cfg(test)]
+            command::passes::count(|n| n.borrowed += 1);
+            return Ok(alloc::borrow::Cow::Borrowed(plan));
+        }
+        Self::parse(file).map(alloc::borrow::Cow::Owned)
+    }
+
     /// Check the entry, segment bounds, alignment and interpreter name before allocating.
     pub fn parse(file: &[u8]) -> Result<Self, &'static str> {
         #[cfg(not(any(target_os = "uefi", target_os = "none")))]

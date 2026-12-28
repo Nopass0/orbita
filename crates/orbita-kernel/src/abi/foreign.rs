@@ -790,8 +790,9 @@ pub(crate) fn command(
     let root = foreground_root()?;
     let pid = startup.pid;
     let size = volume.len();
-    let fixed_image = orbita_linux_abi::image::command::needs_fixed(&volume)?;
     let began = super::monotonic_ms();
+    let command = orbita_linux_abi::runtime::console::Foreground::new(volume, FOREGROUND_MS)?;
+    let fixed_image = command.needs_fixed();
     let _startup = StartupGuard;
     #[cfg(feature = "test-sparse-tlb")]
     let tlb;
@@ -800,7 +801,7 @@ pub(crate) fn command(
         // these placeholders with the actual linker RIP and auxiliary stack.
         let _owner = Root::open(root, context::MAP_BASE, context::HIGH, startup)?;
         let _slice = desktop::Slice::command(root, fixed_image).ok_or("run: private command root unavailable")?;
-        let result = orbita_linux_abi::runtime::console::run_with_files(volume, args, stdin, FOREGROUND_MS, home)?;
+        let result = orbita_linux_abi::runtime::console::run_checked(command, args, stdin, home)?;
         #[cfg(feature = "test-sparse-tlb")]
         { tlb = scheduler::fresh_tlb(); }
         result

@@ -880,7 +880,7 @@ impl Machine<'_> {
         let verified = false;
         if !verified {
             let image = self.fs.file(&path)?;
-            super::Image::parse(&image).map_err(|_| 8)?;
+            super::Image::from_file(&image).map_err(|_| 8)?;
         }
         // A shared old image must survive success. Give it a durable slot
         // now, leaving EXEC_SLOT available for subsequent atomic loads.
@@ -966,7 +966,12 @@ mod tests {
         regs.rax = id;
         m.rotate(&mut regs, false).unwrap();
         assert_eq!(m.family.pid(), id);
+        use crate::image::command::passes::{Counts, take};
+        take();
         assert_eq!(m.execve(&mut regs, p, p + 128, 0), Ok(0));
+        // The helper is checked before the address-space exchange and
+        // again during load, followed by the pinned command linker.
+        assert_eq!(take(), Counts { borrowed: 3, ..Counts::default() });
         assert_eq!(m.fs.resolve("/proc/self/exe").unwrap(), path);
         assert_eq!(m.vm.read(regs.rip, 1).unwrap(), [0xcc]);
         let aux = m.fs.file("/proc/self/auxv").unwrap();

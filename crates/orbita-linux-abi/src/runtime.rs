@@ -307,17 +307,17 @@ impl<'a> Machine<'a> {
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         if let Some(main) = self.fs.primary_plan(path).map_err(|_| "invalid primary owner")? {
             let exe = main.image.load_deferred(&main, &mut self.vm)?;
-            return self.start_loaded(path, args, env, main.image.interpreter.clone(), exe);
+            return self.start_loaded(path, args, env, main.image.interpreter.as_deref(), exe);
         }
         let file = self
             .fs
             .code_file(path, false)
             .map_err(|e| format!("cannot open {path} errno={e}"))?;
-        let image = Image::parse(&file).map_err(|e| format!("{path}: {e}"))?;
+        let image = Image::from_file(&file).map_err(|e| format!("{path}: {e}"))?;
         #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
         if let Some(monitor) = &self.fs.command_pages
             && let Some(exe) = image.page_command(&file, &mut self.vm, monitor)? {
-            return self.start_loaded(path, args, env, image.interpreter, exe);
+            return self.start_loaded(path, args, env, image.interpreter.as_deref(), exe);
         }
         // During exec, the previous image is still parked for rollback.
         // Its unmodified pages are eligible even without a living parent.
@@ -326,7 +326,7 @@ impl<'a> Machine<'a> {
         if self.trace && reused != 0 {
             println!("elf: private image reused_bytes={reused}");
         }
-        self.start_loaded(path, args, env, image.interpreter, exe)
+        self.start_loaded(path, args, env, image.interpreter.as_deref(), exe)
     }
 
     fn start_loaded(
@@ -334,7 +334,7 @@ impl<'a> Machine<'a> {
         path: &str,
         args: &[String],
         env: &[String],
-        interpreter: Option<String>,
+        interpreter: Option<&str>,
         exe: crate::image::Loaded,
     ) -> core::result::Result<Registers, String> {
         self.brk_min = exe.end;
@@ -352,9 +352,9 @@ impl<'a> Machine<'a> {
         let (ld, rip) = if let Some(name) = interpreter {
             let loader = self
                 .fs
-                .code_file(&name, true)
+                .code_file(name, true)
                 .map_err(|_| format!("interpreter {name} missing"))?;
-            let interpreter = Image::parse(&loader)?;
+            let interpreter = Image::from_file(&loader)?;
             if interpreter.interpreter.is_some() {
                 return Err("nested interpreter".into());
             }

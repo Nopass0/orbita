@@ -161,19 +161,35 @@ impl Store {
     pub fn from_command(
         volume: alloc::sync::Arc<Vec<u8>>,
     ) -> core::result::Result<(Self, String), &'static str> {
-        use crate::image::command::{INTERPRETER, validate};
-        let files = validate(&volume)?;
+        let command = crate::image::command::plan::Command::new(volume)?;
+        Ok(Self::mount_command(&command))
+    }
+
+    /// Create a fresh tree from a complete, immutable window admission.
+    #[cfg(not(feature = "tools"))]
+    pub(crate) fn from_window(
+        program: &crate::image::command::WindowProgram,
+    ) -> core::result::Result<(Self, String), &'static str> {
+        Ok(Self::mount_command(program.command()))
+    }
+
+    #[cfg(not(feature = "tools"))]
+    pub(crate) fn mount_command(
+        files: &crate::image::command::plan::Command,
+    ) -> (Self, String) {
+        use crate::image::command::INTERPRETER;
+        let volume = files.volume();
         let mut fs = Self::new();
         #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
         if !cfg!(feature = "parallel-quantum") {
             fs.command_pages = Some(Default::default());
         }
-        let name = files.program.name;
+        let name = files.program().name();
         let on_path = format!("/usr/bin/{name}");
         // Directory::read restricts every /opt entry to this program's
         // directory and reserves the actual executable and its descendants.
         // Applications resolving assets via /proc/self/exe see that directory.
-        let with_helpers = files.helpers().len() != 0;
+        let with_helpers = !files.helpers().is_empty();
         let executable = if with_helpers || files.resources().any(|r| r.name.starts_with("/opt/")) {
             let path = format!("/opt/{name}/{name}");
             fs.links.insert(on_path, path.clone());
@@ -181,23 +197,28 @@ impl Store {
         } else {
             on_path
         };
-        let mut attach = |path: &str, span, program: bool| {
-            fs.install(path, Content::window(volume.clone(), span));
-            fs.modes.insert(path.into(), 0o555);
+        // Transfer each constructed path to the mode table instead of
+        // allocating a third key and immediately dropping the original.
+        let mut attach = |path: String, content, program: bool| {
+            fs.install(&path, content);
             if program && with_helpers {
-                fs.command_images
-                    .insert(path.into(), fs.files[path].clone());
+                fs.command_images.insert(path.clone(), fs.files[&path].clone());
             }
+            fs.modes.insert(path, 0o555);
         };
-        attach(&executable, files.program.bytes.clone(), true);
-        attach(INTERPRETER, files.linker.bytes.clone(), true);
+        attach(executable.clone(), Content::program(files.program()), true);
+        attach(INTERPRETER.into(), Content::program(files.linker()), true);
         for helper in files.helpers() {
-            attach(&format!("/opt/{name}/{}", helper.name), helper.bytes, true);
+            attach(
+                ["/opt/", name, "/", helper.name()].concat(),
+                Content::program(helper),
+                true,
+            );
         }
         for lib in files.libraries() {
             attach(
-                &format!("/usr/lib/x86_64-linux-gnu/{}", lib.name),
-                lib.bytes,
+                ["/usr/lib/x86_64-linux-gnu/", lib.name].concat(),
+                Content::window(volume.clone(), lib.bytes),
                 false,
             );
         }
@@ -205,7 +226,7 @@ impl Store {
             fs.install(data.name, Content::window(volume.clone(), data.bytes));
             fs.modes.insert(data.name.into(), 0o444);
         }
-        Ok((fs, executable))
+        (fs, executable)
     }
 
     // Check the resolved program before shebang dispatch and the linker
@@ -232,6 +253,11 @@ impl Store {
 
     /// Ensure a directory and every ancestor exist in this tree.
     pub fn mkdir_all(&mut self, mut dir: &str) {
+        // Sibling files usually share a parent. A borrowed lookup avoids
+        // allocating and dropping a duplicate directory key for each one.
+        if self.dirs.contains(dir) {
+            return;
+        }
         while self.dirs.insert(dir.into()) && dir != "/" {
             dir = parent(dir)
         }

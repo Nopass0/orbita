@@ -99,6 +99,8 @@ fn valid(rows: &[Record], length: u32, entry: u32) -> bool {
 /// Verify a complete ORBIMG v4 module, including the ranges of auxiliary
 /// records used for linking, before sealing the desktop package.
 pub fn validate_library(file: &[u8]) -> Result<(), &'static str> {
+    #[cfg(all(test, not(feature = "tools")))]
+    super::command::passes::count(|n| n.v4 += 1);
     validate_directory(file, file.len(), |_| {})
 }
 

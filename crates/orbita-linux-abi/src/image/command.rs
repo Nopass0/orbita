@@ -1,7 +1,10 @@
 //! Self-contained x86-64 commands. Each input is converted once by the
 //! build host. The kernel accepts only v3 mapping plans and v4 modules.
 //! No privileged file is opened on behalf of the command at launch time.
-use super::{desktop, validate_library};
+use super::{Image, desktop, validate_library};
+use orbita_abi::image::command::Member;
+#[cfg(not(feature = "tools"))]
+pub(crate) mod plan;
 #[cfg(all(not(feature = "tools"), not(any(target_os = "uefi", target_os = "none"))))]
 use crate::prelude::*;
 pub use orbita_abi::image::command::{
@@ -15,10 +18,19 @@ pub(crate) mod pages;
 #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
 pub use pages::PageCounters;
 
+#[cfg(all(test, not(feature = "tools")))]
+pub(crate) mod passes;
+
+fn directory(source: &[u8]) -> Result<Directory<'_>, &'static str> {
+    #[cfg(all(test, not(feature = "tools")))]
+    passes::count(|n| n.directory += 1);
+    Directory::read(source).map_err(|_| "invalid ORBIMG command directory")
+}
+
 /// Only a validated primary command requesting absolute addresses can
 /// enable low mappings. The full command is still verified before loading.
 pub fn needs_fixed(source: &[u8]) -> Result<bool, &'static str> {
-    let dir = Directory::read(source).map_err(|_| "invalid ORBIMG command directory")?;
+    let dir = directory(source)?;
     let program = desktop::read(&source[dir.program.bytes])?;
     Ok(program.fixed.is_some())
 }
@@ -27,7 +39,17 @@ pub fn needs_fixed(source: &[u8]) -> Result<bool, &'static str> {
 /// the first mapping. In particular this always checks the ORBIMG format,
 /// even on a build host that also knows how to import other formats.
 pub fn validate(source: &[u8]) -> Result<Directory<'_>, &'static str> {
-    let dir = Directory::read(source).map_err(|_| "invalid ORBIMG command directory")?;
+    checked(source, |_, _| {}, |_| {}).map(|(dir, _, _)| dir)
+}
+
+// The host verifier and the running system must enforce the same checks.
+// The latter retains immutable plans and ranges only on complete success.
+fn checked<'a>(
+    source: &'a [u8],
+    mut helper_plan: impl FnMut(Member<'a>, Image),
+    mut library: impl FnMut(Member<'a>),
+) -> Result<(Directory<'a>, Image, Image), &'static str> {
+    let dir = directory(source)?;
     let program = desktop::read(&source[dir.program.bytes.clone()])?;
     if program.interpreter.as_deref() != Some(INTERPRETER) {
         return Err("unsupported command interpreter");
@@ -37,52 +59,53 @@ pub fn validate(source: &[u8]) -> Result<Directory<'_>, &'static str> {
         return Err("command linker requests another interpreter");
     }
     for module in dir.libraries() {
-        validate_library(&source[module.bytes])?;
+        validate_library(&source[module.bytes.clone()])?;
+        library(module);
     }
     for helper in dir.helpers() {
-        let plan = desktop::read(&source[helper.bytes])?;
+        let plan = desktop::read(&source[helper.bytes.clone()])?;
         if plan.fixed.is_some() || plan.interpreter.as_deref() != Some(INTERPRETER) {
             return Err("command helper requires a PIE and the application linker");
         }
+        helper_plan(helper, plan);
     }
-    Ok(dir)
+    Ok((dir, program, linker))
 }
 
 /// A complete position-independent v5 window image. The admission decision
 /// is bound to the exact immutable file. No application profile or service
 /// grant is selected by the name inside the file.
 #[cfg(not(feature = "tools"))]
-pub struct WindowProgram {
-    image: alloc::sync::Arc<alloc::vec::Vec<u8>>,
-    name: alloc::string::String,
-}
+pub struct WindowProgram(plan::Command);
 
 #[cfg(not(feature = "tools"))]
 impl WindowProgram {
     /// Validate every module before allocating the process. Background
     /// windows own only sparse mappings above the low address window.
     pub fn new(image: alloc::sync::Arc<alloc::vec::Vec<u8>>) -> Result<Self, &'static str> {
-        let dir = validate(&image)?;
-        let name = dir.program.name;
+        let command = plan::Command::new(image)?;
+        let name = command.program().name();
         if !delivery_name(name) || name.eq_ignore_ascii_case("telegram") {
             return Err("reserved window image name");
         }
-        if desktop::read(&image[dir.program.bytes])?.fixed.is_some() {
+        if command.fixed() {
             return Err("a Wayland window needs a position-independent program");
         }
-        Ok(Self {
-            name: name.into(),
-            image,
-        })
+        Ok(Self(command))
     }
 
     /// ASCII basename of the program inside the validated image.
     pub fn name(&self) -> &str {
-        &self.name
+        self.0.program().name()
     }
 
+    pub(crate) fn command(&self) -> &plan::Command {
+        &self.0
+    }
+
+    #[cfg(test)]
     pub(crate) fn image(&self) -> alloc::sync::Arc<alloc::vec::Vec<u8>> {
-        self.image.clone()
+        self.0.volume().clone()
     }
 }
 
@@ -365,6 +388,43 @@ pub(crate) mod tests {
         assert!(WindowProgram::new(Arc::new(program())).is_err());
     }
 
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn approved_window_mount_is_bound_to_the_snapshot_and_fresh_on_every_open() {
+        use crate::store::Store;
+        use alloc::sync::Arc;
+
+        let mut source = Arc::new(helper_fixture());
+        let window = WindowProgram::new(source.clone()).unwrap();
+        let version = window.image();
+        Arc::make_mut(&mut source).fill(0);
+        assert!(Store::from_command(source).is_err());
+
+        let (reference, expected) = Store::from_command(version.clone()).unwrap();
+        let (mut fs, path) = Store::from_window(&window).unwrap();
+        assert_eq!(path, expected);
+        assert_eq!(fs.files, reference.files);
+        assert_eq!(fs.links, reference.links);
+        assert_eq!(fs.modes, reference.modes);
+        assert_eq!(fs.dirs, reference.dirs);
+        let dir = Directory::read(&version).unwrap();
+        let helper = "/opt/hello/report";
+        let bytes = fs.code_file(helper, false).unwrap();
+        let original = &version[dir.helpers().next().unwrap().bytes];
+        assert_eq!(bytes.as_ptr(), original.as_ptr());
+        assert_eq!(fs.code_file(INTERPRETER, false), Err(13));
+        assert_eq!(
+            fs.code_file(INTERPRETER, true).unwrap().as_ptr(),
+            version[dir.linker.bytes].as_ptr()
+        );
+
+        // Even byte-identical replacement loses the helper's authority.
+        fs.insert(helper, bytes.to_vec());
+        assert_eq!(fs.code_file(helper, false), Err(13));
+        let (other, _) = Store::from_window(&window).unwrap();
+        assert_eq!(other.code_file(helper, false).unwrap().as_ptr(), original.as_ptr());
+    }
+
     #[test]
     fn only_a_fixed_primary_uses_the_absolute_window_with_original_aux_addresses() {
         let base = 0x400000;
@@ -407,6 +467,77 @@ pub(crate) mod tests {
             assert!(import("program", absolute(address), image(None), modules()).is_err());
         }
         assert!(import("program", absolute(base), absolute(base), modules()).is_err());
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn foreground_checks_all_members_before_granting_the_low_window() {
+        use crate::runtime::console::Foreground;
+        use alloc::sync::Arc;
+
+        let fixed = import("test", absolute(0x400000), image(None), modules()).unwrap();
+        let mut source = Arc::new(fixed);
+        let cmd = Foreground::new(source.clone(), 100).unwrap();
+        assert!(cmd.needs_fixed());
+        let last = Directory::read(&source).unwrap().libraries().last().unwrap().bytes;
+        Arc::make_mut(&mut source)[last.start + 24] = 1;
+        // The outer directory and fixed main remain valid. A late failure
+        // must not publish a partially checked admission.
+        assert!(needs_fixed(&source).unwrap());
+        assert!(Foreground::new(source, 100).is_err());
+        assert!(cmd.needs_fixed());
+
+        let mut source = Arc::new(helper_fixture());
+        let helper = Directory::read(&source).unwrap().helpers().last().unwrap().bytes;
+        Arc::make_mut(&mut source)[helper.start + 528] = 7;
+        assert!(Directory::read(&source).is_ok());
+        assert!(Foreground::new(source.clone(), 100).is_err());
+        assert!(WindowProgram::new(source).is_err());
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn ordinary_edit_or_replacement_never_inherits_a_checked_plan() {
+        use crate::store::{Store, edit};
+        use alloc::{borrow::Cow, sync::Arc};
+
+        let (mut fs, path) = Store::from_command(Arc::new(fixture())).unwrap();
+        let old = fs.code_file(&path, false).unwrap();
+        let original = old.plan().unwrap();
+        assert!(matches!(Image::from_file(&old), Ok(Cow::Borrowed(_))));
+        assert!(fs.file("/usr/lib/x86_64-linux-gnu/libm.so.6").unwrap().plan().is_none());
+        fs.insert(&path, old.to_vec());
+        let copy = fs.code_file(&path, false).unwrap();
+        assert!(copy.plan().is_none());
+        assert!(matches!(Image::from_file(&copy), Ok(Cow::Owned(_))));
+
+        fs.files.insert(path.clone(), old.clone());
+        let edited = edit(fs.files.get_mut(&path).unwrap()).unwrap();
+        edited[528] = 7;
+        let current = fs.code_file(&path, false).unwrap();
+        assert!(current.plan().is_none());
+        assert!(Image::from_file(&current).is_err());
+        assert!(core::ptr::eq(old.plan().unwrap(), original));
+        assert!(matches!(Image::from_file(&old), Ok(Cow::Borrowed(_))));
+    }
+
+    #[cfg(not(feature = "tools"))]
+    #[test]
+    fn two_window_opens_share_only_the_immutable_layout() {
+        use crate::runtime::wayland::Desktop;
+        use alloc::sync::Arc;
+        use passes::{Counts, take};
+
+        let mut volume = Arc::new(helper_fixture());
+        take();
+        let window = WindowProgram::new(volume.clone()).unwrap();
+        assert_eq!(take(), Counts { directory: 1, v3: 3, v4: 2, borrowed: 0 });
+        Arc::make_mut(&mut volume).fill(0);
+        for _ in 0..2 {
+            let desktop = Desktop::open_command(&window, &[]).unwrap();
+            assert_eq!(take(), Counts { borrowed: 2, ..Counts::default() });
+            drop(desktop);
+        }
     }
 
     #[test]

@@ -162,11 +162,44 @@ pub fn run_with_files(
     volume: Arc<Vec<u8>>, args: &[String], input: Option<Arc<Vec<u8>>>, budget_ms: u64,
     desktop: Option<(orbita_fs::DesktopFiles<'_>, &str)>,
 ) -> Result<Output, String> {
-    if budget_ms == 0 || budget_ms > MAX_FOREGROUND_MS {
-        return Err("invalid foreground time limit".into());
+    let command = Foreground::new(volume, budget_ms)?;
+    run_checked(command, args, input, desktop)
+}
+
+/// A single foreground admission. Its time budget and address mode apply
+/// only to the immutable image checked here, including all its members.
+pub struct Foreground {
+    opened: Instant,
+    budget_ms: u64,
+    image: crate::image::command::plan::Command,
+}
+
+impl Foreground {
+    /// Start the deadline before decoding the directory or any mapping plans.
+    pub fn new(volume: Arc<Vec<u8>>, budget_ms: u64) -> Result<Self, &'static str> {
+        if budget_ms == 0 || budget_ms > MAX_FOREGROUND_MS {
+            return Err("invalid foreground time limit");
+        }
+        let opened = Instant::now();
+        let image = crate::image::command::plan::Command::new(volume)?;
+        Ok(Self { opened, budget_ms, image })
     }
-    let opened = Instant::now();
-    let (mut fs, path) = Store::from_command(volume)?;
+
+    /// Only the main program may request the low address window.
+    pub fn needs_fixed(&self) -> bool {
+        self.image.fixed()
+    }
+}
+
+/// Consume the admission after the kernel has selected the private root.
+/// Include both validation and root setup in preparation time.
+pub fn run_checked(
+    command: Foreground, args: &[String], input: Option<Arc<Vec<u8>>>,
+    desktop: Option<(orbita_fs::DesktopFiles<'_>, &str)>,
+) -> Result<Output, String> {
+    let Foreground { opened, budget_ms, image } = command;
+    let (mut fs, path) = Store::mount_command(&image);
+    drop(image);
     let args = argv(path, args)?;
     let mut env = environment(&mut fs);
     env.push("LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu".into());
@@ -218,6 +251,24 @@ pub fn run_with_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreground_decodes_once_and_maps_only_the_checked_version() {
+        use crate::image::command::{passes::{Counts, take}, tests::helper_fixture};
+        let mut volume = Arc::new(helper_fixture());
+        take();
+        let command = Foreground::new(volume.clone(), 100).unwrap();
+        assert!(!command.needs_fixed());
+        assert_eq!(take(), Counts { directory: 1, v3: 3, v4: 2, borrowed: 0 });
+        Arc::make_mut(&mut volume).fill(0);
+        let (mut fs, path) = Store::mount_command(&command.image);
+        drop(command);
+        let mut machine = Machine::new(&mut fs, false);
+        let regs = machine.load(&[path], &[]).unwrap();
+        assert_eq!(machine.vm.read(regs.rip, 1).unwrap(), [0xcc]);
+        assert!(machine.vm.write(regs.rip, &[0]).is_err());
+        assert_eq!(take(), Counts { borrowed: 2, ..Counts::default() });
+    }
     use crate::context::MAP_BASE;
 
     #[test]

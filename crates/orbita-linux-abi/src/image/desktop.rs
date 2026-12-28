@@ -34,6 +34,8 @@ fn loader(bytes: &[u8]) -> Result<Option<String>, &'static str> {
 }
 
 pub(super) fn read(file: &[u8]) -> Result<Image, &'static str> {
+    #[cfg(all(test, not(feature = "tools")))]
+    super::command::passes::count(|n| n.v3 += 1);
     read_directory(file.get(..HEADER).ok_or(BAD)?, file.len(), |range| {
         file.get(range).ok_or(BAD)
     })
