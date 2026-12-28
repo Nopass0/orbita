@@ -113,6 +113,23 @@ class DynamicCommands(unittest.TestCase):
                 check(log.replace(f"stdout={len(data)}", f"stdout={len(bad)}") + timing,
                       [("chromium", bad)], sizes)
 
+    def test_yandex_requires_its_own_version_and_timing(self):
+        log = self.log.partition("native: ORBIMG command pid=9")[0]
+        timing = "linux: command pid=8 prepare_ms=21 run_ms=8\r\n"
+        sizes = {"yandex_browser": 12345}
+
+        def version(data, tail=timing):
+            return check(log.replace("stdout=14", f"stdout={len(data)}") + tail,
+                         [("yandex", data)], sizes)
+
+        data = b"Yandex Browser 26.12.1.2549\n"
+        self.assertEqual(version(data)[0]["case"], "yandex")
+        with self.assertRaises(ValueError):
+            version(data, "")
+        for bad in (b"Chromium 156.0.8078.79\n", b"Yandex Browser 26.12\n", data + b"x\n"):
+            with self.assertRaises(ValueError):
+                version(bad)
+
     def test_short_name_does_not_accidentally_execute_shell_cat_or_sdk_hello(self):
         for name in ("cat", "ls", "uname", "gawk", "hello", "jq"):
             self.assertEqual(probe["executable"](name, False), f"/pkg/{name}.orbimg")

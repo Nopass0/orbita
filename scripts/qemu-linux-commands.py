@@ -34,6 +34,7 @@ DEFAULT_CASES = list(CASES)
 # Additional fixtures. Keep the original PIE-only disk usable.
 CASES.update({
     "chromium": ("chromium", " --version", 0, None, 0),
+    "yandex": ("yandex_browser", " --version", 0, None, 0),
     "precision": ("orb-fine-clock", "", 0,
                   b"12288 precise clock queries, coarse tick and atomic writes verified\n", 0),
     "wall": ("orb-wall", "", 0, b"32768 wall clock calls verified\n", 0),
@@ -84,6 +85,9 @@ def check(serial, completed, sizes, require_local=False):
                        and b"Free Software Foundation" in data)
         if name == "chromium":
             correct = re.fullmatch(rb"Chromium \d+(?:\.\d+){3}(?: [ -~]*)?\n", data) is not None
+        if name == "yandex":
+            correct = re.fullmatch(rb"Yandex(?:[ .]Browser)? \d+(?:\.\d+){3}(?: [ -~]*)?\n",
+                                   data, re.I) is not None
         if (not correct or row["status"] != code or not row["pid"] or not row["calls"]
                 or row["bytes"] != sizes[cmd] or row["stdout"] != len(data)
                 or row["stderr"] != err or row["enosys"]):
@@ -97,8 +101,8 @@ def check(serial, completed, sizes, require_local=False):
                 or preparation + execution > row["elapsed_ms"]):
             raise ValueError(f"invalid command timings for pid {pid}")
         row.update(prepare_ms=preparation, run_ms=execution)
-    if any(r["case"] == "chromium" and "prepare_ms" not in r for r in rows):
-        raise ValueError("missing native Chromium execution timings")
+    if any(r["case"] in ("chromium", "yandex") and "prepare_ms" not in r for r in rows):
+        raise ValueError("missing native browser execution timings")
     seen = set()
     for pid, count in re.findall(r"^linux: command pid=(\d+) local_calls=(\d+)\r?$", serial, re.M):
         pid, count = int(pid), int(count)
@@ -170,7 +174,7 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_
     key, _, capture, persisted = actions(qmp, out, root, verifier, "command")
 
     def send(*codes, hold):
-        more = {";": ("semicolon",), "'": ("apostrophe",), "$": ("shift", "4"),
+        more = {"_": ("shift", "minus"), ";": ("semicolon",), "'": ("apostrophe",), "$": ("shift", "4"),
                 "%": ("shift", "5"), "@": ("shift", "2"), "&": ("shift", "7"),
                 "{": ("shift", "bracket_left"), "}": ("shift", "bracket_right")}
         if len(codes) == 1:
@@ -190,7 +194,7 @@ def exercise(qmp, out, root, verifier, *, selected, sizes, short_names, require_
         print(f"running {label}: {command}", flush=True)
         gui["type_console_text"](command, send)
         key("ret")
-        gui["wait_for_gui_cycles"](serial, 1, timeout=240 if label == "chromium" else 100)
+        gui["wait_for_gui_cycles"](serial, 1, timeout=240 if label in ("chromium", "yandex") else 100)
         previous = sum(prior == label for prior, _ in completed)
         sample = f"{label}-{previous+1}" if previous else label
         capture(sample)
@@ -219,4 +223,4 @@ if __name__ == "__main__":
     sizes = inspect(options.pkg, options.cases)
     run(options, lambda *ctx: exercise(*ctx, selected=options.cases, sizes=sizes,
                                       short_names=options.short_names, require_local=options.require_local),
-        cpus=1, memory_mib=4096 if "chromium" in options.cases else 1536)
+        cpus=1, memory_mib=4096 if set(options.cases) & {"chromium", "yandex"} else 1536)

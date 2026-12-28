@@ -110,9 +110,17 @@ def yandex_entry(index):
     raise ValueError("missing stable amd64 entry")
 
 
+# Only reviewed, non-executable, private files next to the pinned program.
+YANDEX_DATA = frozenset((
+    "icudtl.dat", "resources.pak", "snapshot_blob.bin", "v8_context_snapshot.bin",
+    "chrome_100_percent.pak", "chrome_200_percent.pak", "locales/en-US.pak", "locales/ru.pak",
+))
+
+
 def inventory(path):
     """List executable candidates by header. Never resolve links or run launcher scripts."""
     rows = []
+    data = []
     counts = {"regular": 0, "links": 0, "candidates": 0}
 
     def visit(key, item, stream):
@@ -125,6 +133,13 @@ def inventory(path):
         if not item.isreg():
             return
         counts["regular"] += 1
+        if (not item.mode & 0o6111 and not item.issparse() and 0 < item.size <= deb.MAX_DATA
+                and key.is_relative_to("opt/yandex/browser")):
+            relative = key.relative_to("opt/yandex/browser").as_posix()
+            if relative in YANDEX_DATA:
+                if any(row["name"] == relative for row in data):
+                    raise ValueError("ambiguous Yandex resource")
+                data.append(dict(name=relative, bytes=item.size))
         if not item.mode & 0o111 or ".so" in key.name or item.size < 2:
             return
         # A pipe is walked once, and never seeks based on package paths.
@@ -145,7 +160,7 @@ def inventory(path):
                              privileged=bool(item.mode & 0o6000)))
 
     deb.archive_members(path, visit)
-    return dict(counts, entries=rows)
+    return dict(counts, entries=rows, yandex_data=data)
 
 
 def unique_program(catalog, package):
@@ -201,7 +216,12 @@ def inspect_deb(path, name, cache=None, output=None, builder=None):
     report = {"missing_files": [], "missing_libraries": [], "library_packages": [],
               "inventory": catalog}
     inputs = libraries(cache) if cache else []
-    args = argparse.Namespace(deb=path, program=alternative, resource=[], helper=[], output=output,
+    resources = []
+    if output:
+        if name != "yandex-browser-stable" or alternative != "/opt/yandex/browser/yandex_browser":
+            raise ValueError("unexpected browser program path")
+        resources = sorted(row["name"] for row in catalog["yandex_data"])
+    args = argparse.Namespace(deb=path, program=alternative, resource=resources, helper=[], output=output,
                               builder=builder, library_deb=inputs)
     try:
         deb.run(args, report)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Probe Debian Chromium on Orbita's private Wayland display.
+"""Probe Debian Chromium or Yandex Browser on Orbita's private Wayland display.
 
-Use the test-kit EFI and a commands disk containing /pkg/chromium.orbimg.
+Use the test-kit EFI and a commands disk containing the selected command in /pkg.
 The only browser target is about:blank. No network adapter, supplied user
 profile, extra browser arguments or guest disk verifier is needed. A version
 string, a started job and an empty window all fail the window test.
@@ -20,6 +20,7 @@ from gui_fixture import actions, arguments, changed, gui, run
 
 commands = runpy.run_path(str(Path(__file__).with_name("qemu-linux-commands.py")))
 wayland = runpy.run_path(str(Path(__file__).with_name("qemu-wayland-window.py")))
+BROWSERS = {"chromium": "chromium", "yandex": "yandex_browser"}
 LAUNCH = ("bg --window chromium --ozone-platform=wayland --window-size=960,600 "
           "--enable-logging=stderr about:blank")
 OPEN = "desktop: native window opened wayland pid="
@@ -166,7 +167,11 @@ def check(log, proof):
         return dict(zip(wayland["FIELDS"], map(int, m.groups()[1:])))
 
     load = re.search(r"^desktop: load wayland pid=(\d+) mapping\+image=\d+ms sdk_pages=0\r?$", log, re.M)
-    mapped = re.search("^" + re.escape(MAPPED) + r"(\d+)\r?$", log, re.M)
+    browser = proof.get("browser", "chromium")
+    if browser not in BROWSERS:
+        return fail("unknown_browser")
+    marker = MAPPED.replace("chromium", BROWSERS[browser])
+    mapped = re.search("^" + re.escape(marker) + r"(\d+)\r?$", log, re.M)
     presented = re.search(r"^linux: Wayland view presented (\d+)x(\d+) elapsed_ms=(\d+)\r?$", log, re.M)
     mount = re.search(r"^desktop: native window opened wayland pid=(\d+) mount_ms=\d+\r?$", log, re.M)
     job = JOB.search(log)
@@ -185,6 +190,8 @@ def check(log, proof):
     version = commands["ROW"].search(log)
     if not version or "version" not in proof or log.count("native: ORBIMG command ") != 1:
         return fail("version_not_verified")
+    if proof["version"].get("case", "chromium") != browser:
+        return fail("wrong_version_probe")
     if not proof.get("launch_verified"):
         return fail("launch_not_verified")
     if (not load or load.start() <= version.start() or int(load[1]) == 0
@@ -270,10 +277,13 @@ def persisted_result(serial, root, previous, name, timeout):
 
 def exercise(qmp, out, root, verifier, *, proof, sizes):
     serial = root / "serial.log"
-    key, _, capture, _ = actions(qmp, out, root, verifier, "chromium")
+    browser = proof["browser"]
+    program = BROWSERS[browser]
+    launch = LAUNCH.replace("chromium", program)
+    key, _, capture, _ = actions(qmp, out, root, verifier, browser)
 
     def send(*codes, hold):
-        codes = ("equal",) if codes == ("=",) else codes
+        codes = {("=",): ("equal",), ("_",): ("shift", "minus")}.get(codes, codes)
         qmp.call("send-key", keys=[dict(type="qcode", data=k) for k in codes],
                  **{"hold-time": hold})
 
@@ -300,24 +310,27 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
     gui["wait_for_gui_cycles"](serial, 2)
     # Keep the existing foreground result contract as a control. When
     # mtools is absent, only the guest has checked the v5 directory size.
-    version = result("chromium --version > version", "version", timeout=240)
+    version = result(f"{program} --version > version", "version", timeout=240)
     log = serial.read_text(errors="replace")
     if not sizes:
         command = commands["ROW"].search(log)
         if not command or not 0 < int(command[2]) <= 512 << 20:
             return
-        sizes = {"chromium": int(command[2])}
-    control, = commands["check"](log, [("chromium", version)], sizes)
-    proof["version"] = dict(control, number=version.split()[1].decode("ascii"))
-    print("Verified Chromium", proof["version"]["number"], flush=True)
+        sizes = {program: int(command[2])}
+    control, = commands["check"](log, [(browser, version)], sizes)
+    number = re.search(rb"\d+(?:\.\d+){3}", version)
+    if number is None:
+        raise ValueError("missing browser version")
+    proof["version"] = dict(control, number=number[0].decode("ascii"))
+    print("Verified", browser, proof["version"]["number"], flush=True)
 
     # Verify all arguments before the native shell runs the command. An
     # overloaded TCG guest can lose individual key presses during typing.
-    if result(f"echo {LAUNCH} > launch", "launch") != LAUNCH.encode():
+    if result(f"echo {launch} > launch", "launch") != launch.encode():
         return
     proof["launch_verified"] = True
     terminal = capture("terminal")
-    print("Running", LAUNCH, flush=True)
+    print("Running", launch, flush=True)
     type_line("sh launch")
     log = wait(OPEN, 300)
     if OPEN in log and not JOB.search(log):
@@ -349,11 +362,11 @@ def main(opts):
     out = opts.out.resolve()
     if out.exists():
         raise FileExistsError("use a new output directory")
-    proof = dict(url="about:blank", memory_mib=4096, accelerator=opts.cpu_accelerator)
+    proof = dict(browser=getattr(opts, "browser", "chromium"), url="about:blank", memory_mib=4096, accelerator=opts.cpu_accelerator)
     try:
         sizes = None
         if shutil.which("mdir") and shutil.which("mcopy"):
-            sizes = commands["inspect"](opts.pkg, ["chromium"])
+            sizes = commands["inspect"](opts.pkg, [proof["browser"]])
         proof["disk_size_checked"] = bool(sizes)
         run(opts, lambda *ctx: exercise(*ctx, proof=proof, sizes=sizes),
             cpus=1, network=False, desktop_mode=(1920, 1080, 4096))
@@ -368,9 +381,11 @@ def main(opts):
     out.mkdir(parents=True, exist_ok=True)
     (out / "results.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report), flush=True)
-    print("ORBITA_CHROMIUM_WINDOW_" + ("PASS" if report["passed"] else "FAIL"), flush=True)
+    print("ORBITA_" + proof["browser"].upper() + "_WINDOW_" + ("PASS" if report["passed"] else "FAIL"), flush=True)
     return 0 if report["passed"] else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(arguments(__doc__).parse_args()))
+    parser = arguments(__doc__)
+    parser.add_argument("--browser", choices=BROWSERS, default="chromium")
+    raise SystemExit(main(parser.parse_args()))

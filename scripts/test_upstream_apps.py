@@ -131,6 +131,33 @@ class Release(unittest.TestCase):
             self.assertTrue(report["index_match"])
             inspect.assert_not_called()
 
+    def test_resources_stay_under_the_pinned_browser_and_exclude_links_and_code(self):
+        def scan(path, accept):
+            for name, mode in (("opt/yandex/browser/icudtl.dat", 0o644),
+                               ("opt/yandex/browser/locales/en-US.pak", 0o644),
+                               ("opt/yandex/browser/locales/ru.pak", 0o4755),
+                               ("opt/yandex/browser/resources.pak", 0o755),
+                               ("opt/yandex/browser/custom.pak", 0o644),
+                               ("other/opt/yandex/browser/chrome_100_percent.pak", 0o644)):
+                item = tarfile.TarInfo(name)
+                item.mode, item.size = mode, 1
+                accept(apps.deb.relative(name), item, None)
+            item = tarfile.TarInfo("opt/yandex/browser/snapshot_blob.bin")
+            item.type, item.linkname = tarfile.SYMTYPE, "/external/data"
+            accept(apps.deb.relative(item.name), item, None)
+
+        with patch.object(apps.deb, "archive_members", scan):
+            rows = apps.inventory("ignored")["yandex_data"]
+        self.assertEqual(rows, [{"name": "icudtl.dat", "bytes": 1},
+                                {"name": "locales/en-US.pak", "bytes": 1}])
+
+        def twice(path, accept):
+            scan(path, accept)
+            scan(path, accept)
+
+        with patch.object(apps.deb, "archive_members", twice), self.assertRaises(ValueError):
+            apps.inventory("ignored")
+
     def test_inventory_never_follows_links_and_reports_real_archive_paths(self):
         archive = self.root / "data.tar"
         code = b"\x7fELF\x02\x01\x01" + bytes(9) + b"\x03\0\x3e\0"

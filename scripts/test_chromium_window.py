@@ -72,6 +72,15 @@ class ChromiumChecks(unittest.TestCase):
                         {"close_sent": False}, {"closed_fraction": .003}):
             self.assertFalse(check(LOG, dict(PROOF, **changes))["passed"])
 
+    def test_yandex_requires_matching_control_and_program(self):
+        proof = dict(PROOF, browser="yandex", version={"case": "yandex", "number": "26.12.1.2549"})
+        log = LOG.replace("name=chromium", "name=yandex_browser")
+        self.assertTrue(check(log, proof)["passed"])
+        self.assertFalse(check(LOG, proof)["passed"])
+        self.assertFalse(check(log, PROOF)["passed"])
+        self.assertFalse(check(log, dict(PROOF, browser="yandex"))["passed"])
+        self.assertFalse(check(log, dict(proof, browser="untrusted"))["passed"])
+
     def test_report_distinguishes_a_process_exit_from_a_wayland_error_or_timeout(self):
         log = BOOT + START + EXIT
         row = check(log, CONTROL)
@@ -272,7 +281,7 @@ class ChromiumChecks(unittest.TestCase):
             gui = dict(probe["gui"], wait_ready=noop, wait_for_gui_cycles=noop,
                        disk_sync_count=noop, wait_for_disk_sync=noop)
             changes = dict(gui=gui, redirect=read, actions=lambda *args: (noop, None, None, None))
-            proof = {}
+            proof = {"browser": "chromium"}
             with patch.dict(exercise.__globals__, changes), patch("time.sleep", noop), \
                     contextlib.redirect_stdout(StringIO()):
                 exercise(Monitor(), root, root, None, proof=proof, sizes={"chromium": 381020499})
