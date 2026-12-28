@@ -462,6 +462,7 @@ done
 | `sound on` / `sound off` | Разрешить или прервать системные сигналы и звуки уведомлений |
 | `open settings sound` | Открыть [микшер](drivers/ac97.md) или настройки динамика ПК |
 | `mixer`, `mixer master 65`, `mixer video mute` | Выход, общая громкость или канал. Каналы `system`, `files`, `terminal`, `editor`, `browser`, `video` принимают 0…100, `mute`, `unmute`, `test` при наличии PCM |
+| `mixer apps`, `mixer pid42 35`, `mixer pid42 reset` | [Отдельные процессы на AC’97](audio.md#отдельные-процессы-на-ac97). Подставьте PID из списка. Доступны 0…100, `mute`, `unmute`, `reset`. Уровни PID действуют до закрытия окна |
 | `play запись 1.wav`, `play stop` | Воспроизвести локальный WAV через канал терминала или остановить его. Остаток строки читается как имя файла без кавычек |
 | `timezone Europe/Moscow`, `timezone Asia/Tokyo` | Выбрать регион из [списка IANA](../assets/timezones/cities.tsv) с учётом сезонного времени |
 | `timezone UTC`, `timezone 300` | Вернуться к UTC или установить фиксированное смещение в минутах от −720 до 840 |

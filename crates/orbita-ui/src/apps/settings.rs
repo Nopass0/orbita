@@ -189,7 +189,9 @@ impl SettingsApp {
                 418. + 2. * cx.ui.settings_design.spacing + self.vpn.height()
             },
             Section::Account => account::height(cx.ui, content.w - 10.),
-            Section::Sound => sound::height(content.w - 10., cx.settings.mixer.pcm),
+            Section::Sound => sound::height(
+                content.w - 10., cx.settings.mixer.pcm, cx.settings.mixer.clients().count(),
+            ),
             Section::Developer => developer::height(cx.ui.settings_design),
             Section::Language => if content.w - 10. < 480. { 924. } else { 790. },
             _ => 520.0,

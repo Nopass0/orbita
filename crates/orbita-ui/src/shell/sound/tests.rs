@@ -304,6 +304,18 @@ fn settings_controls_update_shared_master_and_only_the_target_row() {
         assert_eq!(s.mixer.gain(Source::Terminal), 50);
         click(&mut s, 738., 286.);
         assert_ne!(s.mixer.pending_test, 0);
+        let saved = profile::encode(&s);
+        s.mixer.sync_clients(&[(42, true), (43, true)], |pid| Some((u64::from(pid), "video")));
+        click(&mut s, 513., 182.);
+        assert_eq!(s.mixer.client_gain(42, 1.), 500_000);
+        assert_eq!(s.mixer.client_gain(43, 1.), 1_000_000);
+        click(&mut s, 822., 182.);
+        assert_eq!(s.mixer.client_gain(42, 1.), 0);
+        assert_eq!(s.mixer.client_gain(43, 1.), 1_000_000);
+        assert_eq!(profile::encode(&s), saved);
+        click(&mut s, 738., 182.);
+        assert_eq!(s.mixer.client_gain(42, 1.), 1_000_000);
+        assert_eq!(s.mixer.gain(Source::Video), 100);
         s.mixer.set_virtio_sound(false);
         s.volume = 1.;
         click(&mut s, 513., 86.);

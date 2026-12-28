@@ -9,6 +9,8 @@ const RATE: u32 = 48_000;
 const FRAMES: usize = 480;
 const SAMPLES: usize = FRAMES * 2;
 const QUEUE: usize = 16384;
+/// Per-process PCM voices supported by the shared desktop output.
+pub const MAX_CLIENTS: usize = 16;
 const SLOTS: usize = 32;
 const AHEAD: usize = 5;
 
@@ -49,7 +51,7 @@ impl Mixer {
             || bytes.len() > 8192 { return false; }
         let slot = self.0.iter().position(|v| v.pid == pid).unwrap_or(self.0.len());
         if slot == self.0.len() {
-            if slot >= 16 { return false; }
+            if slot >= MAX_CLIENTS { return false; }
             self.0.push(Voice { pid, rate, fraction: 0, samples: VecDeque::new() });
         }
         let voice = &mut self.0[slot];
@@ -88,13 +90,71 @@ impl Mixer {
     }
 
     fn render(&mut self, frame: &mut [i16], gain: i32, existing: bool) -> bool {
-        if frame.is_empty() || frame.len() % 2 != 0 || !self.active() { return false; }
-        let gain = gain.clamp(0, 256);
+        let gain = gain.clamp(0, 256) as u32;
+        self.blend::<256, false>(frame, existing, |_| gain, None)
+    }
+
+    /// Snapshot the owner and the presence of queued input, never the PCM bytes.
+    pub fn clients(&self) -> impl Iterator<Item = (u32, bool)> + '_ {
+        self.0.iter().map(|v| (v.pid, !v.samples.is_empty()))
+    }
+
+    /// Mix private process queues into one stereo block. Gain is the product
+    /// of the master, application and process percentages, in 0..=1_000_000.
+    /// Sample it once per owner per block. Muted queues still advance.
+    /// If requested, report the linear peak after gain for each voice.
+    pub fn mix_clients(
+        &mut self,
+        frame: &mut [i16],
+        existing: bool,
+        gain: impl FnMut(u32) -> u32,
+        peaks: Option<&mut [(u32, u16); MAX_CLIENTS]>,
+    ) -> bool {
+        if peaks.is_some() {
+            self.blend::<1_000_000, true>(frame, existing, gain, peaks)
+        } else {
+            self.blend::<1_000_000, false>(frame, existing, gain, None)
+        }
+    }
+
+    fn blend<const SCALE: i64, const WATCH: bool>(
+        &mut self,
+        frame: &mut [i16],
+        existing: bool,
+        mut gain: impl FnMut(u32) -> u32,
+        peaks: Option<&mut [(u32, u16); MAX_CLIENTS]>,
+    ) -> bool {
+        if frame.is_empty() || frame.len() % 2 != 0 || !self.active() {
+            return false;
+        }
+        // 16 * 32768 * 1_000_000 fits in i64, but exceeds i32. Sum
+        // unrounded contributions before the final conversion to PCM.
+        let mut gains = [0; MAX_CLIENTS];
+        let mut high = [0u64; MAX_CLIENTS];
+        for (level, voice) in gains.iter_mut().zip(&self.0) {
+            if !voice.samples.is_empty() {
+                *level = i64::from(gain(voice.pid)).min(SCALE);
+            }
+        }
         for pair in frame.chunks_exact_mut(2) {
-            let mixed = self.0.iter_mut().map(Voice::next).sum::<i32>() * gain / 256;
+            let mut sum = 0;
+            for (i, voice) in self.0.iter_mut().enumerate() {
+                let value = i64::from(voice.next()) * gains[i];
+                sum += value;
+                if WATCH {
+                    high[i] = high[i].max(value.unsigned_abs());
+                }
+            }
+            let mixed = sum / SCALE;
             for channel in pair {
-                let base = if existing { i32::from(*channel) } else { 0 };
+                let base = if existing { i64::from(*channel) } else { 0 };
                 *channel = (mixed + base).clamp(-32768, 32767) as i16;
+            }
+        }
+        if let Some(peaks) = peaks {
+            peaks.fill((0, 0));
+            for ((slot, voice), peak) in peaks.iter_mut().zip(&self.0).zip(high) {
+                *slot = (voice.pid, (peak / SCALE as u64) as u16);
             }
         }
         true
@@ -270,6 +330,55 @@ mod tests {
         assert_eq!(out, [0; 4]);
         m.clear(22);
         assert!(!m.active());
+    }
+
+    #[test]
+    fn per_owner_mute_advances_one_queue_without_changing_the_other() {
+        let mut m = Mixer::default();
+        let first = [1600_i16, -2000, 4000].map(i16::to_le_bytes);
+        let second = [300_i16, -40, 720].map(i16::to_le_bytes);
+        assert!(m.enqueue(42, RATE, first.as_flattened()));
+        assert!(m.enqueue(31, RATE, second.as_flattened()));
+        let mut scan = [(0, 0); MAX_CLIENTS];
+        let mut calls = 0;
+        let mut out = [1, -1, 5, -5];
+        assert!(m.mix_clients(&mut out, true, |pid| {
+            calls += 1;
+            if pid == 42 { 0 } else { 500_000 }
+        }, Some(&mut scan)));
+        assert_eq!(calls, 2);
+        assert_eq!(out, [151, 149, -15, -25]);
+        assert_eq!(&scan[..2], &[(42, 0), (31, 150)]);
+        assert_eq!((m.pending(42), m.pending(31)), (1, 1));
+        assert!(m.mix_clients(&mut out, false, |pid| {
+            if pid == 42 { 125_000 } else { 500_000 }
+        }, None));
+        assert_eq!(out, [860, 860, 0, 0]);
+        assert_eq!(m.clients().collect::<Vec<_>>(), [(42, false), (31, false)]);
+        m.clear(42);
+        assert_eq!(m.clients().collect::<Vec<_>>(), [(31, false)]);
+    }
+
+    #[test]
+    fn process_mix_preserves_fractional_sums_and_handles_full_scale_at_capacity() {
+        let mut m = Mixer::default();
+        let samples = [1_i16, i16::MIN, i16::MAX].map(i16::to_le_bytes);
+        for pid in 1..=MAX_CLIENTS as u32 {
+            assert!(m.enqueue(pid, RATE, samples.as_flattened()));
+        }
+        assert!(!m.enqueue(33, RATE, samples.as_flattened()));
+        let mut odd = [9; 3];
+        assert!(!m.mix_clients(&mut odd, true, |_| unreachable!(), None));
+        assert_eq!(odd, [9; 3]);
+        let mut out = [0; 2];
+        assert!(m.mix_clients(&mut out, false, |_| 62_500, None));
+        assert_eq!(out, [1; 2]);
+        let mut watch = [(0, 0); MAX_CLIENTS];
+        let mut out = [0; 4];
+        assert!(m.mix_clients(&mut out, false, |_| u32::MAX, Some(&mut watch)));
+        assert_eq!(out, [i16::MIN, i16::MIN, i16::MAX, i16::MAX]);
+        assert!(watch.iter().all(|(_, peak)| *peak == 32768));
+        assert!(!m.mix_clients(&mut out, true, |_| unreachable!(), None));
     }
 
     #[test]

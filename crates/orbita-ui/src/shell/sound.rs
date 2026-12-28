@@ -2,6 +2,9 @@
 //! Volume changes affect the next PCM block. Pausing a producer is distinct
 //! from muting its output: muted voices continue to advance their clocks.
 mod wave;
+mod clients;
+pub use clients::PCM_CLIENTS;
+pub(crate) use clients::Client;
 mod media;
 
 use super::{AppKind, Desktop, Notice, Settings, Status};
@@ -84,6 +87,7 @@ pub struct Mixer {
     streams: [u8; CHANNELS],
     peaks: [u16; CHANNELS + 1],
     watch: u8,
+    clients: clients::Clients,
 }
 
 impl Default for Mixer {
@@ -98,6 +102,7 @@ impl Default for Mixer {
             streams: [0; CHANNELS],
             peaks: [0; CHANNELS + 1],
             watch: 0,
+            clients: Default::default(),
         }
     }
 }
@@ -139,21 +144,22 @@ impl Mixer {
             self.streams.fill(0);
             self.peaks.fill(0);
             self.watch = 0;
+            self.clients = Default::default();
         }
     }
 
     /// A real attached PCM sink or the legacy PC speaker.
-    pub(crate) fn available(self) -> bool {
+    pub(crate) fn available(&self) -> bool {
         !self.virtio || self.pcm
     }
 
     /// A handset can save its preferred levels before attaching a device.
-    pub(crate) fn volume_supported(self) -> bool {
+    pub(crate) fn volume_supported(&self) -> bool {
         self.virtio || self.pcm
     }
 
     /// Hardware-specific caption. The fallback supports only on/off cues.
-    pub fn device(self, lang: Language) -> &'static str {
+    pub fn device(&self, lang: Language) -> &'static str {
         match (self.virtio, self.pcm) {
             (true, true) => "VirtIO Sound · 48 kHz",
             (true, false) => lang.text("Нет аудиовыхода", "No audio output"),
@@ -162,7 +168,7 @@ impl Mixer {
         }
     }
     /// Current channel gain in percent, zero while muted.
-    pub fn gain(self, source: Source) -> u8 {
+    pub fn gain(&self, source: Source) -> u8 {
         let value = self.levels[source as usize];
         if self.muted || value & 128 != 0 {
             0
@@ -176,15 +182,15 @@ impl Mixer {
     }
 
     /// Exclude one-shot notification sounds from the stream count.
-    pub(crate) fn streams(self, source: Option<Source>) -> u8 {
+    pub(crate) fn streams(&self, source: Option<Source>) -> u8 {
         match source {
             Some(source) => self.streams[source as usize],
-            None => self.streams.into_iter().fold(0, u8::saturating_add),
+            None => self.streams.into_iter().fold(self.clients.playing(), u8::saturating_add),
         }
     }
 
     /// Peak of either channel after per-source and master attenuation.
-    pub(crate) fn peak(self, source: Option<Source>) -> u16 {
+    pub(crate) fn peak(&self, source: Option<Source>) -> u16 {
         self.peaks[source.map_or(CHANNELS, |s| s as usize)]
     }
 
@@ -196,7 +202,10 @@ impl Mixer {
 pub(super) fn command(settings: &mut Settings, key: &str, value: &str) -> String {
     let lang = settings.language;
     let mixer = &mut settings.mixer;
-    let help = "mixer master|system|files|terminal|editor|browser|video [0..100|mute|unmute|test]";
+    let help = "mixer master|system|files|terminal|editor|browser|video [0..100|mute|unmute|test] · mixer apps";
+    if let Some(result) = mixer.client_command(key, value, lang) {
+        return result;
+    }
     if key.is_empty() {
         return format!("{} · {help}", mixer.device(lang));
     }
@@ -357,6 +366,7 @@ impl Audio {
             settings.mixer.peaks.fill(0);
             settings.mixer.streams.fill(0);
             settings.mixer.watch = 0;
+            settings.mixer.clients = Default::default();
             return false;
         }
         self.video.retain(|(_, stream)| stream.live());
@@ -394,7 +404,10 @@ impl Audio {
         let active = !self.video.is_empty()
             || self.voices.iter().any(|v| v.clip.is_some() || v.cue.is_some());
         if !active {
-            settings.mixer.peaks.fill(0);
+            settings.mixer.peaks[..CHANNELS].fill(0);
+            if settings.mixer.clients.playing() == 0 {
+                settings.mixer.peaks[CHANNELS] = 0;
+            }
         }
         active
     }

@@ -49,18 +49,28 @@ pub(crate) fn pcm_pending(pid: u32) -> Option<usize> {
     PCM.lock().as_ref().map(|dev| dev.pending(pid))
 }
 
-pub(crate) fn pcm_active() -> bool {
-    PCM.lock().as_ref().is_some_and(|m| m.active())
+pub(crate) fn pcm_clients(out: &mut [(u32, bool); orbita_hw::ac97::MAX_CLIENTS]) -> usize {
+    let mut count = 0;
+    if let Some(mixer) = PCM.lock().as_ref() {
+        for (entry, client) in out.iter_mut().zip(mixer.clients()) {
+            *entry = client;
+            count += 1;
+        }
+    }
+    count
 }
 
-pub(crate) fn pcm_mix(samples: &mut [i16], volume: f32, existing: bool) -> bool {
+pub(crate) fn pcm_mix(
+    samples: &mut [i16], existing: bool, gain: impl FnMut(u32) -> u32,
+    peaks: Option<&mut [(u32, u16); orbita_hw::ac97::MAX_CLIENTS]>,
+) -> bool {
     use core::sync::atomic::{AtomicBool, Ordering};
     static REPORTED: AtomicBool = AtomicBool::new(false);
-    let active = PCM.lock().as_mut().is_some_and(|m| m.mix(samples, volume, existing));
+    let active = PCM.lock().as_mut().is_some_and(|m| m.mix_clients(samples, existing, gain, peaks));
     if active && !REPORTED.swap(true, Ordering::Relaxed) {
         platform::log_line("Orbita OS: ac97 PCM queued");
     }
-    existing || active
+    active
 }
 
 #[path = "drivers_audio.rs"]
