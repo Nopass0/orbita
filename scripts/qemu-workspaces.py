@@ -9,6 +9,7 @@ import subprocess
 import time
 
 media = runpy.run_path(str(Path(__file__).with_name("qemu-media-ui.py")))
+wait_for_gui_cycles = runpy.run_path(str(Path(__file__).with_name("gui-smoke.py")))["wait_for_gui_cycles"]
 Qmp, wait_for = media["Qmp"], media["wait_for"]
 read_serial, read_ppm, changed = media["read_serial"], media["read_ppm"], media["changed"]
 
@@ -43,7 +44,13 @@ def exercise(qmp, serial, out):
             time.sleep(.16)
 
     def shot(name):
-        time.sleep(.7)
+        # A workspace mount precedes the first scanout. Wait for guest
+        # presentation cycles before typing or comparing navigation, even
+        # on a busy host. Terminal search checks still use the short pause.
+        if name.split("-", 1)[0] in ("editor", "explorer", "preferences") or name == "terminal":
+            wait_for_gui_cycles(serial, count=2, timeout=20)
+        else:
+            time.sleep(.7)
         path = (out / (name + ".ppm")).resolve()
         qmp.call("screendump", filename=str(path))
         width, height, rgb = read_ppm(path)
@@ -147,7 +154,10 @@ def exercise(qmp, serial, out):
     launch("editor", f"bg editor {path}")
     keys("end")
     type_text("saved")
+    # Wait for the acknowledged write, not just for the shortcut to arrive.
+    mark = len(read_serial(serial))
     keys("ctrl", "s")
+    expect(mark, r"vfs sync wrote [1-9]\d* file\(s\) to disk", "editor write to its disposable disk")
     shot("editor-saved")
     close("editor")
 
