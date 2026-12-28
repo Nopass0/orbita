@@ -134,13 +134,22 @@ impl KernelPort {
         // SAFETY: BSP-only desktop boundary, outside any mutable volume or shell borrow.
         let fs = unsafe { &*self.k.fs };
         let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
+        #[cfg(feature = "test-kit")]
+        between::Admission::RequestLog.begin();
         raster::log_desktop(format_args!("desktop: launcher requested telegram"));
+        #[cfg(feature = "test-kit")]
+        between::Admission::Session.begin();
         let pid = crate::abi::linux_window::start(fs, uid, Some(reserved), tcp)?;
+        #[cfg(feature = "test-kit")]
+        let grant = tcp.then(between::now_ns);
         if tcp {
             raster::log_desktop(format_args!("desktop: launcher granted telegram public TCP once"));
         }
         #[cfg(feature = "test-kit")]
-        between::admitted("telegram", pid, request);
+        {
+            let end = between::admitted("telegram", pid, request);
+            between::admission_parts(pid, request, grant, end);
+        }
         Ok(pid)
     }
 

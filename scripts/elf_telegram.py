@@ -796,6 +796,39 @@ def body_transfers(log):
     return {"ahci": dict(commands=commands, paired=pairs, bytes=count)}
 
 
+def admission_timings(log, launcher, tcp):
+    """Split the launcher request only. Input polling may have begun earlier."""
+    stamp = "desktop: admitted telegram "
+    detail = "desktop: admission telegram "
+    if stamp not in log and detail not in log:
+        return {}
+    times = re.search("^" + stamp + r"pid=(\d+) request_ns=(\d+) input_ns=(\d+)\r?$", log, re.M)
+    if not times or log.count(stamp) != 1:
+        raise ValueError("invalid or duplicate admission timestamp")
+    job, request, trigger = map(int, times.groups())
+    load = "desktop: load telegram pid="
+    if (not launcher or not job or not request or (trigger and trigger < request)
+            or re.findall("^" + load + r"(\d+)", log, re.M) != [str(job)]):
+        raise ValueError("admission timestamp for the wrong window")
+    result = dict(admission_ns=dict(request=request, input=trigger or None))
+    if detail not in log:
+        return result
+    fields = ("identity", "request_log", "session", "root", "job", "load_log", "publish", "grant_log")
+    pattern = r"pid=(\d+) ns" + "".join(rf" {field}=(\d+)" for field in fields)
+    row = re.search("^" + detail + pattern + r"\r?$", log, re.M)
+    later = ("linux: Telegram progress visible", "linux: Telegram package read ",
+             "linux: Telegram desktop table pinned", "linux: verified profile=telegram ")
+    if (not row or log.count(detail) != 1 or int(row[1]) != job
+            or not log.index(load) < times.start() < row.start()
+            or any(0 <= log.find(marker) < row.end() for marker in later)):
+        raise ValueError("invalid Telegram admission breakdown or order")
+    parts = dict(zip(fields, map(int, row.groups()[1:])))
+    if sum(parts.values()) != request or (not tcp and parts["grant_log"]):
+        raise ValueError("inconsistent Telegram admission intervals")
+    result["admission_parts_ns"] = parts
+    return result
+
+
 def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
     """Check the origin of the window independently of its pixels."""
     if tcp and (not closed or repeat):
@@ -913,16 +946,7 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
     if any(token in log for token in ("linux: Telegram idle ", "linux: Telegram prepared in dock",
                                         "linux: Telegram left standby")):
         raise ValueError("the launch must not use background preparation")
-    if "desktop: admitted telegram " in log:
-        times = re.findall(r"^desktop: admitted telegram pid=(\d+) request_ns=(\d+) input_ns=(\d+)\r?$",
-                           log, re.M)
-        if len(times) != 1 or log.count("desktop: admitted telegram ") != 1:
-            raise ValueError("invalid or duplicate admission timestamp")
-        job, request, trigger = map(int, times[0])
-        if (not launcher or not request or (trigger and trigger < request)
-                or re.findall(r"^desktop: load telegram pid=(\d+)", log, re.M) != [str(job)]):
-            raise ValueError("admission timestamp for the wrong window")
-        result["admission_ns"] = dict(request=request, input=trigger or None)
+    result.update(admission_timings(log, launcher, tcp))
     if closed:
         stop, final = snapshot("stop")
         if "leader_turns" in first and (

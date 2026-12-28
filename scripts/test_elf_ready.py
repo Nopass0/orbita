@@ -159,6 +159,43 @@ class Prepared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 measure(cold, bad)
 
+    def test_admission_parts_partition_one_request_before_application_io(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        parse = module["admission_timings"]
+        request = "desktop: launcher requested telegram\r\n"
+        load = "desktop: load telegram pid=8 mapping+image=0ms sdk_pages=0\r\n"
+        stamp = "desktop: admitted telegram pid=8 request_ns=2300 input_ns=30001\r\n"
+        parts = ("desktop: admission telegram pid=8 ns identity=10 request_log=600 session=100 "
+                 "root=300 job=150 load_log=1092 publish=48 grant_log=0\r\n")
+        read = "linux: Telegram progress visible\r\nlinux: Telegram package read path=/pkg/telegram.ready\r\n"
+        log = request + load + stamp + parts + read
+        tail = "\n".join(module["NATIVE_CHECKS"][2:]).replace("pid=", "pid=8")
+        tail = tail.replace("profile=telegram ", "profile=telegram files=1019 mount_ms=305")
+        full = (log + "linux: Telegram desktop table pinned\n" + tail +
+                "\nlinux: Telegram first elapsed_ms=1390 calls=1579 timers=20 enosys=0 "
+                "clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none\n")
+        report = module["native_measurements"](full, False, launcher=True)
+        expected = dict(identity=10, request_log=600, session=100, root=300,
+                        job=150, load_log=1092, publish=48, grant_log=0)
+        self.assertEqual(report["admission_parts_ns"], expected)
+        self.assertEqual(report["admission_ns"], dict(request=2300, input=30001))
+        self.assertEqual(parse(log.replace("30001", "0"), True, False)["admission_parts_ns"], expected)
+        self.assertNotIn("admission_parts_ns", parse(log.replace(parts, ""), True, False))
+        self.assertEqual(parse(request + load + read, True, False), {})
+        online = log.replace("publish=48 grant_log=0", "publish=8 grant_log=40")
+        self.assertEqual(parse(online, True, True)["admission_parts_ns"]["grant_log"], 40)
+        for bad in (online, log.replace(stamp, ""), log.replace(parts, parts * 2),
+                    log.replace(parts, parts.replace("pid=8", "pid=9")),
+                    log.replace("root=300", "root=299"), log.replace("root=300", "root=301"),
+                    log.replace("request_ns=2300", "request_ns=30001"),
+                    log.replace("job=150", "job=-150"), log.replace("load_log=1092", "load_log=?"),
+                    log.replace(" grant_log=0", ""), log.replace(" grant_log=0", " grant_log=0 extra=0"),
+                    request + stamp + load + parts, request + load + parts + stamp,
+                    request + load + stamp + read + parts, request + load + stamp + read.splitlines(True)[1] + parts,
+                    request + load + stamp + "linux: verified profile=telegram files=1\n" + parts):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad, True, False)
+
     def test_scheduler_stops_are_bounded_ordered_and_distinct_from_local_replies(self):
         parse = runpy.run_path(str(ROOT / "elf_telegram.py"))["scheduled"]
         prefix = "linux: Telegram scheduled first local=5 top="

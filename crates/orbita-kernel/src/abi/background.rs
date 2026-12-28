@@ -2,6 +2,8 @@
 //! private roots. Workers read pinned versions and prepare bounded writes.
 //! The BSP owns metadata, publication, process trees and window events.
 use super::*;
+#[cfg(feature = "test-kit")]
+use crate::gui::between::Admission;
 use alloc::{boxed::Box, collections::VecDeque};
 use alloc::sync::Arc;
 use orbita_ui::gfx::bitmap::BitmapWallpaper;
@@ -174,6 +176,10 @@ fn prepare(
     linux: Option<linux_window::Session>,
     #[cfg(feature = "v8-runtime")] worker: Option<script::Worker>,
 ) -> Result<Box<Job>, String> {
+    #[cfg(feature = "test-kit")]
+    let measure = reserved.is_some() && linux.as_ref().is_some_and(|s| s.channel() == Channel::Telegram);
+    #[cfg(feature = "test-kit")]
+    if measure { Admission::Root.begin(); }
     let started = monotonic_ms();
     let source = crate::paging_setup::current_user_pml4().ok_or("bg: ring 3 unavailable")?;
     if !user_timer::available() {
@@ -224,6 +230,8 @@ fn prepare(
         tables.release();
         return Err(String::from("bg: address space allocation failed"));
     };
+    #[cfg(feature = "test-kit")]
+    if measure { Admission::Job.begin(); }
     let pid = startup.pid;
     // Only the kernel-selected, pinned session can display Telegram's badge.
     // In particular no SDK package name, path or argv can claim a profile.
@@ -277,9 +285,13 @@ fn prepare(
             ..Default::default()
         })),
     });
+    #[cfg(feature = "test-kit")]
+    if measure { Admission::LoadLog.begin(); }
     orbita_platform::log_record_fmt(format_args!(
         "desktop: load {name} pid={pid} mapping+image={}ms sdk_pages={pages}", monotonic_ms().saturating_sub(started)
     ));
+    #[cfg(feature = "test-kit")]
+    if measure { Admission::Publish.begin(); }
     Ok(job)
 }
 

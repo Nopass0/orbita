@@ -99,12 +99,53 @@ pub(super) fn now_ns() -> u64 {
     (super::now_s() * 1_000_000_000.) as u64
 }
 
-pub(super) fn admitted(name: &str, pid: u32, request: u64) {
+pub(super) fn admitted(name: &str, pid: u32, request: u64) -> u64 {
     let end = now_ns();
     let input = INPUT_NS.load(Relaxed);
     let elapsed = if input == 0 { 0 } else { end.saturating_sub(input) };
     log_line_fmt(format_args!(
         "desktop: admitted {name} pid={pid} request_ns={} input_ns={elapsed}",
         end.saturating_sub(request)
+    ));
+    end
+}
+
+// Only the BSP enters the launcher. Every successful Telegram request
+// crosses all six boundaries, even after an earlier failed attempt.
+static ADMISSION: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+
+#[repr(usize)]
+pub(crate) enum Admission {
+    RequestLog,
+    Session,
+    Root,
+    Job,
+    LoadLog,
+    Publish,
+}
+
+impl Admission {
+    pub(crate) fn begin(self) {
+        ADMISSION[self as usize].store(now_ns(), Relaxed);
+    }
+}
+
+// Take adjacent differences on the same integer timestamps as request_ns.
+// The optional TCP grant is logged after publishing the job. Request and
+// grant include only submission when the diagnostics worker accepts them.
+// The loader always writes its own record synchronously.
+pub(super) fn admission_parts(pid: u32, request: u64, grant: Option<u64>, end: u64) {
+    let mut previous = request;
+    let [identity, request_log, session, root, job, load_log] = ADMISSION.each_ref().map(|stamp| {
+        let next = stamp.load(Relaxed);
+        let interval = next.saturating_sub(previous);
+        previous = next;
+        interval
+    });
+    let published = grant.unwrap_or(end);
+    let publish = published.saturating_sub(previous);
+    let grant_log = end.saturating_sub(published);
+    orbita_platform::log_record_fmt(format_args!(
+        "desktop: admission telegram pid={pid} ns identity={identity} request_log={request_log} session={session} root={root} job={job} load_log={load_log} publish={publish} grant_log={grant_log}"
     ));
 }
