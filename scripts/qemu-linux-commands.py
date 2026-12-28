@@ -37,6 +37,7 @@ CASES.update({
     "wall": ("orb-wall", "", 0, b"32768 wall clock calls verified\n", 0),
     "calls": ("orb-call", "", 0, b"65536 local calls verified\n", 0),
     "spawn": ("orb-spawn", "", 0, b"spawn ENOENT reaped private shared exec verified\n", 0),
+    "proc-tasks": ("orb-threads", "", 0, b"proc task 1 2 1 links 3 4 3 joined\n", 0),
     "userns": ("orb-userns", "", 0,
                b"userns mapped 37:42 fork exec verified parent 1000:1000 unchanged\n", 0),
     "process-local": ("orb-proc", "", 0, b"truncate and zero regrowth ok\n"

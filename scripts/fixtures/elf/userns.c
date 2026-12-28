@@ -47,6 +47,10 @@ static int unprivileged(void) {
     if (syscall(SYS_capget, &header, caps)) return 0;
     for (int i = 0; i < 2; i++)
         if (caps[i].effective || caps[i].permitted || caps[i].inheritable) return 0;
+    if (syscall(SYS_capset, &header, caps)) return 0;
+    caps[0].effective = 1;
+    if (syscall(SYS_capset, &header, caps) != -1 || errno != EPERM) return 0;
+    if (syscall(SYS_capget, &header, caps) || caps[0].effective) return 0;
     return syscall(SYS_prctl, 39L, 0L, 0L, 0L, 0L) == 1;
 }
 

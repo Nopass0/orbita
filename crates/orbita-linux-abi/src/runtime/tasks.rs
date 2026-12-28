@@ -116,6 +116,11 @@ impl Tasks {
     pub(super) fn has_siblings(&self) -> bool {
         !self.pending.is_empty()
     }
+    // Blocked threads stay in pending until resumed or removed. The
+    // running thread belongs to Machine, not this queue.
+    pub(super) fn siblings(&self) -> impl ExactSizeIterator<Item = u64> + '_ {
+        self.pending.iter().map(|task| task.tid)
+    }
     pub(super) fn exists(&self, tid: u64) -> bool {
         self.pending.iter().any(|t| t.tid == tid)
     }

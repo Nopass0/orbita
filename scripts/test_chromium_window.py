@@ -102,6 +102,7 @@ class ChromiumChecks(unittest.TestCase):
         diagnostic = probe["diagnostic"]
         log = BOOT + START + EXIT
         for message, category in (
+            ("FATAL:sandbox/linux/services/thread_helpers.cc:51 Check failed: 0 == fstat_ret", "proc_task"),
             ("No usable sandbox!", "sandbox_unavailable"),
             ("icu_util.cc(224) Invalid file descriptor to ICU data", "icu_data"),
             ("chrome_crashpad_handler: required argument missing", "crashpad"),

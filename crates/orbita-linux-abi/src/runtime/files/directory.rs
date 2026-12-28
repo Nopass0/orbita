@@ -35,6 +35,21 @@ impl Machine<'_> {
                 inode: self.locks.inode(store::parent(dir)),
             },
         ];
+        if dir == super::proc_tasks::TASKS {
+            // Scheduler rotation must not reorder the same directory midway
+            // through a series of short reads.
+            let mut tids: Vec<_> = self.tasks.siblings().collect();
+            tids.push(self.tid);
+            tids.sort_unstable();
+            for tid in tids {
+                items.push(Item {
+                    name: tid.to_string(),
+                    kind: 4,
+                    inode: self.locks.inode(&format!("{prefix}{tid}")),
+                });
+            }
+            return items;
+        }
         let subtree = |p: &&String| p.starts_with(&prefix);
         for (key, kind) in self
             .fs
@@ -89,7 +104,7 @@ impl Machine<'_> {
         let mut pos = desc.offset.get();
         let mut items = cursor.0.borrow_mut();
         // An inherited cursor may have last been used in another namespace.
-        if pos == 0 || items.is_empty() || desc.path == "/proc/self" {
+        if pos == 0 || items.is_empty() || desc.path == "/proc/self" || desc.path == super::proc_tasks::TASKS {
             let path = desc.current_path().into_owned();
             *items = self.entries(&path);
         }

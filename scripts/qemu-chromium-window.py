@@ -103,6 +103,7 @@ def diagnostic(log, data):
         return None
     # Do not publish paths, URLs, credentials or other application text.
     patterns = (
+        ("proc_task", rb"thread_helpers\.cc.*(?:fstat_ret|task_stat|no such file)"),
         ("sandbox_unavailable", rb"no usable sandbox|setuid_sandbox_host\.cc|suid sandbox helper"),
         ("namespace_error", rb"failed to move to new namespace|creating.*namespace failed"),
         ("icu_data", rb"icu_util\.cc|icudtl\.dat|icu data"),

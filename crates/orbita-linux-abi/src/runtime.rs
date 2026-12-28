@@ -33,6 +33,7 @@ mod launch;
 pub use launch::{EntryStats, LaunchProfile, WaylandStats};
 #[cfg(not(feature = "tools"))]
 pub mod console;
+mod capabilities;
 mod domain;
 #[cfg(feature = "tools")]
 pub mod driver;
@@ -587,30 +588,7 @@ impl<'a> Machine<'a> {
             99 => self.sysinfo(a),
             160 => self.limit(a, b, 0),
             302 if a == 0 || a == self.family.pid() => self.limit(b, c, d),
-            125 => {
-                // capget on this unprivileged process
-                let header = self.vm.word(a)?;
-                if header >> 32 != 0 && header >> 32 != self.family.pid() {
-                    return Err(3);
-                }
-                match header as u32 {
-                    0x19980330 => {
-                        if b != 0 {
-                            self.vm.write(b, &[0; 12])?
-                        }
-                    }
-                    0x20071026 | 0x20080522 => {
-                        if b != 0 {
-                            self.vm.write(b, &[0; 24])?
-                        }
-                    }
-                    _ => {
-                        self.vm.write(a, &0x20080522u32.to_le_bytes())?;
-                        return Err(22);
-                    }
-                }
-                Ok(0)
-            }
+            125 | 126 => self.capabilities(r.rax == 126, a, b),
             140 | 141 | 143 | 145 | 204 => self.scheduling(r.rax, args),
             102 | 104..=108 | 115..=120 => self.credentials(r.rax, args),
             110 => Ok(self.family.parent()),

@@ -17,6 +17,7 @@ mod hardlinks;
 mod memfd;
 mod metadata;
 mod namespace;
+mod proc_tasks;
 pub(super) mod native;
 mod range;
 mod timestamps;
@@ -212,7 +213,7 @@ impl Machine<'_> {
         if base.starts_with('\0') {
             return Err(2);
         }
-        if !self.fs.dirs.contains(base.as_ref()) {
+        if !self.is_directory(&base) {
             return Err(20);
         }
         store::path(&base, name)
@@ -297,6 +298,9 @@ impl Machine<'_> {
         if requested & !7 != 0 {
             return Err(22);
         }
+        if self.task_directory(key) {
+            return if requested & 2 != 0 { Err(13) } else { Ok(()) };
+        }
         if requested & 2 != 0 && self.fs.command(key).is_some() {
             return Err(13);
         }
@@ -345,7 +349,10 @@ impl Machine<'_> {
         if self.domain.contains(&key) {
             return Err(if flags & 192 == 192 { 17 } else { 6 });
         }
-        let directory = self.fs.dirs.contains(&key);
+        let directory = self.is_directory(&key);
+        if !directory && key.starts_with("/proc/self/task/") {
+            return Err(2);
+        }
         let exists = directory || self.fs.files.contains_key(&key);
         if exists && flags & 192 == 192 {
             return Err(17);
@@ -624,7 +631,10 @@ impl Machine<'_> {
             None
         };
         let control = self.family.userns().control(&name).is_some();
-        let (mode, size) = if control {
+        let task = self.task_directory(&name);
+        let (mode, size) = if task || name == proc_tasks::TASKS {
+            (0o40555, 0)
+        } else if control {
             (0o100644, 0)
         } else if let Some(ProcFile::Snapshot(data)) = pinned {
             (0o100444, data.len())
@@ -661,7 +671,7 @@ impl Machine<'_> {
         } else {
             return Err(2);
         };
-        let mode = if control {
+        let mode = if control || task {
             mode
         } else {
             self.fs.permissions(&name).map_or(mode, |bits| mode & !0o777 | bits)
@@ -671,7 +681,7 @@ impl Machine<'_> {
         for (off, value) in [
             (0, 1u64),
             (8, inode),
-            (16, self.fs.names(&name)),
+            (16, self.task_links(&name, task).unwrap_or_else(|| self.fs.names(&name))),
             (24, mode | u64::from(self.family.userns().uid()) << 32),
             (32, u64::from(self.family.userns().gid())),
             (48, size as u64),
@@ -777,7 +787,7 @@ impl Machine<'_> {
                         _ => Err(22),
                     };
                 }
-                if self.fs.dirs.contains(&key)
+                if self.is_directory(&key)
                     || self.fs.files.contains_key(&key)
                     || self.domain.contains(&key)
                     || self.fs.command(&key).is_some()
@@ -923,7 +933,7 @@ impl Machine<'_> {
             }
             80 => {
                 let key = self.fs.resolve(&self.key(CWD, &self.vm.string(a)?)?)?;
-                if !self.fs.dirs.contains(&key) {
+                if !self.is_directory(&key) {
                     return Err(2);
                 }
                 self.cwd = key;
@@ -931,7 +941,7 @@ impl Machine<'_> {
             }
             81 => {
                 let key = self.fd(fd)?.current_path().into_owned();
-                if !self.fs.dirs.contains(&key) {
+                if !self.is_directory(&key) {
                     return Err(20);
                 }
                 if key.starts_with('\0') {
@@ -1082,7 +1092,7 @@ impl Machine<'_> {
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.files.contains_key(&k)
                         || self.family.userns().control(&k).is_some()
-                        || self.fs.dirs.contains(&k)
+                        || self.is_directory(&k)
                         || self.domain.contains(&k) =>
                     {
                         return Err(22);
