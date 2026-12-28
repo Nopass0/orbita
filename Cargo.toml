@@ -68,6 +68,15 @@ panic = "abort"
 codegen-units = 1
 opt-level = 2
 
+# Cross builds compile the Live/Setup packer for the host. Cargo otherwise
+# uses opt-level 0 for its dependencies, including both DEFLATE passes.
+# Match the firmware's level without optimizing every build dependency.
+[profile.release.package.orbita-zip]
+opt-level = 2
+
+[profile.release.package.miniz_oxide]
+opt-level = 2
+
 # The JavaScript realm and the guest WAT compiler run inside an interpreter.
 # Keep assertions and overflow checks enabled in the tests that drive them.
 [profile.test.package.wasmi]
