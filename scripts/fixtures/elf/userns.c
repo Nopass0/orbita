@@ -66,6 +66,17 @@ static int success(pid_t pid) {
     return waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status);
 }
 
+static int nested(void) {
+    if (!ids(37, 42) || !unprivileged()) return 21;
+    if (unshare(CLONE_NEWUSER) || !ids(65534, 65534)) return 22;
+    if (!record(uid_map, "53 1000 1\n", EPERM) ||
+        !record(gid_map, "54 1000 1\n", EPERM) ||
+        !record(groups, "allow\n", EPERM) ||
+        !record(uid_map, "53 37 1\n", 0) ||
+        !record(gid_map, "54 42 1\n", 0)) return 23;
+    return ids(53, 54) && unprivileged() ? 0 : 24;
+}
+
 static int child(int socket_fd) {
     if (!ids(65534, 65534) || !peer(socket_fd, 65534, 65534)) return 11;
     if (!record(uid_map, "37 999 1\n", EPERM) ||
@@ -80,8 +91,8 @@ static int child(int socket_fd) {
     if (syscall(SYS_setresuid, 1000, 1000, 1000) != -1 || errno != EPERM) return 15;
     pid_t pid = fork();
     if (pid < 0) return 16;
-    if (!pid) _exit(ids(37, 42) && unprivileged() ? 0 : 17);
-    if (!success(pid)) return 18;
+    if (!pid) _exit(nested());
+    if (!success(pid) || !ids(37, 42)) return 18;
     char *args[] = {"orb-userns", "exec", NULL};
     char *env[] = {NULL};
     execve("/proc/self/exe", args, env);
@@ -92,7 +103,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "exec"))
         return ids(37, 42) && unprivileged() &&
                getauxval(AT_UID) == 37 && getauxval(AT_EUID) == 37 &&
-               getauxval(AT_GID) == 42 && getauxval(AT_EGID) == 42 ? 0 : 20;
+               getauxval(AT_GID) == 42 && getauxval(AT_EGID) == 42 ? nested() : 20;
     if (argc != 1 || !ids(1000, 1000) || access(uid_map, F_OK) != -1 || errno != ENOENT)
         return 1;
     if (syscall(SYS_prctl, 38L, 1L, 0L, 0L, 0L) || !unprivileged()) return 2;

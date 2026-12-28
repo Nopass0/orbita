@@ -110,6 +110,8 @@ fn only_worker_is_read_only_and_detached_from_other_host_services() {
     assert_eq!(call(&mut m, 41, 2, 1, 0), Err(97));
     assert_eq!(call(&mut m, 57, 0, 0, 0), Err(1));
     assert_eq!(call(&mut m, 56, 0x1000_0011, 0, 0), Err(1));
+    assert_eq!(call(&mut m, 272, 0x1000_0000, 0, 0), Err(1));
+    assert!(m.family.userns().initial());
     for flags in [0, 0x1000_0000] {
         m.vm.put(p + 128, flags).unwrap();
         m.vm.put(p + 160, 17).unwrap();

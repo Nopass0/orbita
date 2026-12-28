@@ -1,4 +1,4 @@
-//! One unprivileged user namespace below an invocation's initial credentials.
+//! Unprivileged user namespaces below an invocation's initial credentials.
 //! The kernel identity of every participant remains 1000:1000. A mapping
 //! changes its representation in a particular namespace, never ownership,
 //! permission checks, capabilities or the rights of another process family.
@@ -22,7 +22,17 @@ pub(super) const CONTROLS: [&str; 3] = [
 #[derive(Default, Clone)]
 pub(super) struct Namespace(Option<Rc<Maps>>);
 
+// The outside IDs are relative to the immediate parent. Keep a snapshot,
+// not a chain of namespaces. Both maps must already be immutable.
+pub(super) struct Parent {
+    uid: u32,
+    gid: u32,
+    depth: u8,
+    deny_groups: bool,
+}
+
 struct Maps {
+    parent: Parent,
     // PIDs are monotonic inside Family and never reused. Only the new
     // process can initialize its maps, and only before its first exec.
     owner: u64,
@@ -46,14 +56,38 @@ pub(super) struct Control {
     entry: Entry,
 }
 
-impl Namespace {
-    pub(super) fn child(owner: u64) -> Self {
-        Self(Some(Rc::new(Maps {
+impl Parent {
+    pub(super) fn child(self, owner: u64) -> Namespace {
+        Namespace(Some(Rc::new(Maps {
             owner,
             uid: Cell::new(None),
             gid: Cell::new(None),
-            deny_groups: Cell::new(false),
+            deny_groups: Cell::new(self.deny_groups),
+            parent: self,
         })))
+    }
+
+    fn outside(&self, entry: Entry) -> u32 {
+        if matches!(entry, Entry::Gid) {
+            self.gid
+        } else {
+            self.uid
+        }
+    }
+}
+
+impl Namespace {
+    pub(super) fn parent(&self) -> Result<Parent> {
+        let depth = self.0.as_ref().map_or(1, |m| m.parent.depth + 1);
+        if depth > 32 {
+            return Err(28);
+        }
+        Ok(Parent {
+            uid: self.mapped(false).ok_or(1)?,
+            gid: self.mapped(true).ok_or(1)?,
+            depth,
+            deny_groups: self.0.as_ref().is_some_and(|m| m.deny_groups.get()),
+        })
     }
 
     pub(super) fn initial(&self) -> bool {
@@ -97,7 +131,7 @@ impl Namespace {
 
 // One line, three unsigned decimal fields. Validate the entire record
 // before touching any state. Only the caller's single outside ID exists.
-fn parse_map(data: &[u8]) -> Result<u32> {
+fn parse_map(data: &[u8], expected: u32) -> Result<u32> {
     let line = data.strip_suffix(b"\n").unwrap_or(data);
     let mut fields = line
         .split(|&c| matches!(c, b' ' | b'\t'))
@@ -118,7 +152,7 @@ fn parse_map(data: &[u8]) -> Result<u32> {
     if fields.next().is_some() || inner == u32::MAX || outer == u32::MAX || count == 0 {
         return Err(22);
     }
-    if outer != OUTER || count != 1 {
+    if outer != expected || count != 1 {
         return Err(1);
     }
     Ok(inner)
@@ -144,7 +178,8 @@ impl Control {
                 .userns()
                 .mapped(matches!(entry, Entry::Gid))
                 .map_or_else(Vec::new, |inner| {
-                    format!("{inner:10} {OUTER:10} {:10}\n", 1).into_bytes()
+                    let outer = self.maps.parent.outside(entry);
+                    format!("{inner:10} {outer:10} {:10}\n", 1).into_bytes()
                 }),
         };
         Ok(Rc::new(bytes.into()))
@@ -159,7 +194,7 @@ impl Control {
         }
         match self.entry {
             Entry::Groups => {
-                if self.maps.deny_groups.get() || self.maps.gid.get().is_some() {
+                if self.maps.gid.get().is_some() {
                     return Err(1);
                 }
                 match data.strip_suffix(b"\n").unwrap_or(data) {
@@ -177,7 +212,7 @@ impl Control {
                 if target.get().is_some() {
                     return Err(1);
                 }
-                target.set(Some(parse_map(data)?));
+                target.set(Some(parse_map(data, self.maps.parent.outside(entry))?));
             }
         }
         Ok(())

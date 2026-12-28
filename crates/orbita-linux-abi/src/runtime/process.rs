@@ -97,6 +97,8 @@ struct Identity {
     session: u64,
     child_tid: u64,
     execed: bool,
+    // A successful exec seals only maps created before that exec.
+    initializing_maps: bool,
     proc: ProcFiles,
     userns: Namespace,
 }
@@ -144,6 +146,7 @@ impl Default for Family {
                 session: 1,
                 child_tid: 0,
                 execed: false,
+                initializing_maps: false,
                 proc: ProcFiles::default(),
                 userns: Namespace::default(),
             },
@@ -172,7 +175,7 @@ impl Family {
     }
 
     pub(super) fn can_map(&self, owner: u64) -> bool {
-        self.pid() == owner && !self.active.execed
+        self.pid() == owner && self.active.initializing_maps
     }
 
     pub(super) fn pid(&self) -> u64 {
@@ -368,6 +371,28 @@ impl Machine<'_> {
         self.spawn_process(regs, args, false)
     }
 
+    pub(super) fn unshare(&mut self, flags: u64) -> Result<u64> {
+        if flags == 0 {
+            return Ok(0);
+        }
+        if flags != NEWUSER {
+            return Err(22);
+        }
+        #[cfg(any(feature = "v8-worker", all(feature = "tools", test)))]
+        if self.script.is_some() {
+            return Err(1);
+        }
+        // A vfork peer shares this address space even if the calling
+        // process has no sibling threads. Never detach either side.
+        let active = &mut self.family.active;
+        if self.tasks.has_siblings() || Rc::strong_count(&active.space) != 1 {
+            return Err(22);
+        }
+        active.userns = active.userns.parent()?.child(active.pid);
+        active.initializing_maps = true;
+        Ok(0)
+    }
+
     pub(super) fn spawn_process(
         &mut self,
         regs: &Registers,
@@ -379,15 +404,14 @@ impl Machine<'_> {
         if self.script.is_some() {
             return Err(1);
         }
-        let new_user = flags & NEWUSER != 0;
-        if new_user {
+        let new_user = if flags & NEWUSER != 0 {
             if flags != (NEWUSER | SIGCHLD) || clear_handlers {
                 return Err(22);
             }
-            if !self.family.userns().initial() {
-                return Err(1);
-            }
-        }
+            Some(self.family.userns().parent()?)
+        } else {
+            None
+        };
         if flags & PIDFD != 0 && flags & PARENT_TID != 0 {
             return Err(22);
         }
@@ -467,12 +491,9 @@ impl Machine<'_> {
                 session: self.family.active.session,
                 child_tid: if flags & CHILD_TID != 0 { ctid } else { 0 },
                 execed: false,
+                initializing_maps: new_user.is_some(),
                 proc,
-                userns: if new_user {
-                    Namespace::child(pid)
-                } else {
-                    self.family.userns().clone()
-                },
+                userns: new_user.map_or_else(|| self.family.userns().clone(), |p| p.child(pid)),
             },
             parked,
             tasks,
@@ -658,12 +679,13 @@ impl Machine<'_> {
             // A built-in executes synchronously and may write to inherited
             // descriptors. Revoke map initialization during dispatch, then
             // restore the previous image's status if this exec rolls back.
-            let execed = mem::replace(&mut self.family.active.execed, true);
+            let initializing = mem::take(&mut self.family.active.initializing_maps);
             let launch = self.native(name, &args, &env, 0);
-            self.family.active.execed = execed;
+            self.family.active.initializing_maps = initializing;
             match launch? {
                 super::files::native::Launch::Exit(code) => {
                     self.family.active.execed = true;
+                    self.family.active.initializing_maps = false;
                     self.exit = Some(code);
                     return Ok(0);
                 }
@@ -718,6 +740,7 @@ impl Machine<'_> {
         self.tid = self.family.pid();
         self.clear_tid = 0;
         self.family.active.execed = true;
+        self.family.active.initializing_maps = false;
         self.tasks = Tasks::default();
         self.dispositions.iter_mut().for_each(Action::after_exec);
         let owner = self.family.pid();

@@ -233,7 +233,10 @@ fn malformed_discontiguous_or_faulting_maps_have_no_partial_effect() {
     assert_eq!(set(&mut m, p, 2, b"deny\nallow"), Err(22));
     assert_eq!(set(&mut m, p, 2, b"allow"), Err(1));
     assert_eq!(read(&mut m, p, 2), b"allow\n");
-    assert_eq!(parse_map(b" 4294967294\t1000  1\n"), Ok(u32::MAX - 1));
+    assert_eq!(
+        parse_map(b" 4294967294\t1000  1\n", OUTER),
+        Ok(u32::MAX - 1)
+    );
 }
 
 #[test]
@@ -479,4 +482,95 @@ fn threads_share_the_map_and_queued_signal_replies_translate_the_uid() {
     assert_eq!(m.tid, pid);
     assert_eq!(r.rax, 10);
     assert_eq!(m.vm.word(p + 80), Ok(pid | (93u64 << 32)));
+}
+
+#[test]
+fn unshare_uses_the_immediate_parent_and_does_not_retarget_open_maps() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    let mut r = Registers::default();
+    let detach = [NEWUSER, 0, 0, 0, 0, 0];
+    m.clock_origin = Some(17);
+    assert_eq!(call(&mut m, 272, [0; 6]), Ok(0));
+    assert!(m.linux_labels().is_some());
+    for bad in [NEWUSER | 17, NEWUSER | 0x4000_0000, 0x20000, u64::MAX] {
+        assert_eq!(call(&mut m, 272, [bad, 0, 0, 0, 0, 0]), Err(22));
+    }
+    assert!(m.family.userns().initial());
+    let pid = spawn(&mut m, &mut r);
+    assert_eq!(call(&mut m, 272, detach), Err(1));
+    assert_eq!(set(&mut m, p, 0, b"37 1000 1"), Ok(9));
+    assert_eq!(call(&mut m, 272, detach), Err(1));
+    assert_eq!(set(&mut m, p, 2, b"deny"), Ok(4));
+    assert_eq!(set(&mut m, p, 1, b"42 1000 1"), Ok(9));
+    let stale = open(&mut m, p, CONTROLS[0], 2).unwrap();
+    assert_eq!(call(&mut m, 272, detach), Ok(0));
+    assert_eq!(m.family.pid(), pid);
+    assert_eq!(m.family.userns().ids(), (OVERFLOW, OVERFLOW));
+    assert_eq!(call(&mut m, 0, [stale, p, 32, 0, 0, 0]), Err(1));
+    assert_eq!(write(&mut m, p, stale, b"51 37 1"), Err(1));
+    assert_eq!(read(&mut m, p, 2), b"deny\n");
+    assert_eq!(set(&mut m, p, 2, b"allow"), Err(1));
+    assert_eq!(set(&mut m, p, 2, b"deny"), Ok(4));
+    assert_eq!(set(&mut m, p, 0, b"51 1000 1"), Err(1));
+    assert_eq!(set(&mut m, p, 1, b"72 37 1"), Err(1));
+    assert_eq!(set(&mut m, p, 0, b"51 37 1"), Ok(7));
+    assert_eq!(set(&mut m, p, 1, b"72 42 1"), Ok(7));
+    assert_eq!(read(&mut m, p, 0), b"        51         37          1\n");
+    assert_eq!(read(&mut m, p, 1), b"        72         42          1\n");
+    assert_eq!(m.family.userns().ids(), (51, 72));
+    check_caps(&mut m, p);
+    m.exit = Some(0);
+    m.rotate(&mut r, false).unwrap();
+    assert_eq!(m.family.pid(), 1);
+    assert_eq!(m.family.userns().ids(), (OUTER, OUTER));
+    assert!(m.linux_labels().is_some());
+}
+
+#[test]
+fn unshare_is_single_threaded_and_never_splits_a_vfork_pair() {
+    for flags in [0x10f00, 0x4111] {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(8192, 4096, 3).unwrap();
+        let id = call(&mut m, 56, [flags, p + 8192, 0, 0, 0, 0]).unwrap();
+        assert_eq!(call(&mut m, 272, [NEWUSER, 0, 0, 0, 0, 0]), Err(22));
+        assert!(m.family.userns().initial());
+        m.rotate(&mut Registers::default(), true).unwrap();
+        assert_eq!(m.tid, id);
+        assert_eq!(call(&mut m, 272, [NEWUSER, 0, 0, 0, 0, 0]), Err(22));
+        assert!(m.family.userns().initial());
+    }
+}
+
+#[test]
+fn nested_clone_and_unshare_stop_before_mutating_an_exhausted_namespace() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    m.clock_origin = Some(23);
+    for depth in 1..=32 {
+        if depth == 2 {
+            let child = call(&mut m, 56, [NEWUSER | 17, 0, 0, 0, 0, 0]).unwrap();
+            m.rotate(&mut Registers::default(), false).unwrap();
+            assert_eq!(m.family.pid(), child);
+        } else {
+            assert_eq!(call(&mut m, 272, [NEWUSER, 0, 0, 0, 0, 0]), Ok(0));
+        }
+        assert!(m.linux_labels().is_none());
+        let outer = if depth == 1 { OUTER } else { depth - 1 };
+        let record = format!("{depth} {outer} 1");
+        let len = record.len() as u64;
+        assert_eq!(set(&mut m, p, 0, record.as_bytes()), Ok(len));
+        if depth == 1 {
+            assert_eq!(set(&mut m, p, 2, b"deny"), Ok(4));
+        }
+        assert_eq!(set(&mut m, p, 1, record.as_bytes()), Ok(len));
+    }
+    assert_eq!(call(&mut m, 272, [NEWUSER, 0, 0, 0, 0, 0]), Err(28));
+    assert_eq!(call(&mut m, 56, [NEWUSER | 17, 0, 0, 0, 0, 0]), Err(28));
+    assert_eq!(m.family.count(), 1);
+    assert_eq!(m.family.userns().ids(), (32, 32));
+    assert_eq!(read(&mut m, p, 1), b"        32         31          1\n");
 }
