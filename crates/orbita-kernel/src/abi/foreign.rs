@@ -266,6 +266,20 @@ fn stop(process: &mut Process, status: i32) {
     syscall::finish_ring3(status as u64);
 }
 
+// Only resume a syscall in its current root. Initial entry, root changes
+// and restoration from a saved process still request an unconditional switch.
+fn resume_console(process: &Process, frame: &ResumeFrame) -> bool {
+    if frame.cr3 != process.root || process.memory.root != process.root {
+        return false;
+    }
+    // SAFETY: the BSP owns this stopped private root with interrupts off.
+    // File I/O only borrows existing mappings. Any Win64 heap mapping made
+    // during CRT initialization was invalidated in Memory::allocate. The
+    // trampoline also checks the installed CR3 before retaining translations.
+    unsafe { syscall::request_context_switch(frame) };
+    true
+}
+
 fn snapshot(frame: ResumeFrame) -> linux::Frame<ResumeFrame> {
     linux::Frame {
         registers: frame,
@@ -461,9 +475,9 @@ pub(super) fn dispatch(number: u64) -> bool {
         Action::Exit(status) => stop(process, status),
         Action::Resume(value) => {
             (frame.rax, frame.rdx) = process.console.result_registers(frame.rax, value, frame.rdx);
-            // SAFETY: same pinned private root on the BSP, interrupts off.
-            // All changes to user pages are now visible in this root.
-            unsafe { syscall::request_context_switch(&frame) };
+            if !resume_console(process, &frame) {
+                stop(process, 139);
+            }
         }
     }
     true
@@ -843,7 +857,9 @@ fn serve_file(root: u64, files: &mut orbita_fs::DesktopFiles<'_>) -> Result<(), 
     }
     let mut slot = PROCESS.lock();
     let process = slot.as_mut().ok_or(fault)?;
-    if process.root != root || process.exit.is_some() || process.question.is_some() {
+    if process.root != root || process.memory.root != root
+        || process.exit.is_some() || process.question.is_some()
+    {
         return Err(fault);
     }
     let action = match process.platform {
@@ -874,7 +890,9 @@ fn serve_file(root: u64, files: &mut orbita_fs::DesktopFiles<'_>) -> Result<(), 
             // Only 64-bit synchronous file operations arrive here. Keep all
             // remaining registers, vector state and the thread's TLS intact.
             frame.rax = value;
-            syscall::request_switch(&frame);
+            if cpu::read_cr3() != root || syscall::switch_pending() || !resume_console(process, &frame) {
+                return Err(fault);
+            }
             Ok(())
         }
     }
@@ -1006,9 +1024,12 @@ fn execute(
         // SAFETY: all image pages have final protections. Initial and resumed
         // entries restore only the checked pending frame on this private BSP root.
         let result = unsafe { syscall::enter_ring3(frame.rip, frame.rsp) };
-        if !FILE_REQUEST.swap(false, Ordering::Relaxed) || result == syscall::FAULT_KILL_SENTINEL {
+        // Only the owning BSP can set the flag, and interrupts stay masked
+        // through the next entry. No locked exchange is needed on this path.
+        if !FILE_REQUEST.load(Ordering::Relaxed) || result == syscall::FAULT_KILL_SENTINEL {
             break result;
         }
+        FILE_REQUEST.store(false, Ordering::Relaxed);
         let Some(view) = files.as_mut() else {
             break syscall::FAULT_KILL_SENTINEL;
         };

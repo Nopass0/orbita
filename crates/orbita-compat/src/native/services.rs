@@ -123,8 +123,16 @@ impl Services {
         rsp: u64,
     ) -> Action {
         let mut memory = Memory::stopped(host);
-        let result = self.initialize(&mut memory)
-            .and_then(|()| self.console.windows(&mut memory, call.api(), args, rsp));
+        let result = self.initialize(&mut memory).and_then(|()| {
+            #[cfg(feature = "storage")]
+            if call == WinCall::Close
+                && let Some(files) = self.desktop.as_mut()
+                && let Some(reply) = files.close(&mut self.console, args[0])
+            {
+                return reply;
+            }
+            self.console.windows(&mut memory, call.api(), args, rsp)
+        });
         self.reply(result)
     }
 

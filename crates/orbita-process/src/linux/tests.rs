@@ -354,6 +354,7 @@ mod active_home {
         linux: Linux<u32>,
         mem: Ram,
         fs: MemoryVolume,
+        transfers: u32,
         frame: Frame<u32>,
     }
 
@@ -379,6 +380,7 @@ mod active_home {
                 linux,
                 mem,
                 fs,
+                transfers: 0,
                 frame,
             }
         }
@@ -387,6 +389,7 @@ mod active_home {
             let [a, b, c, d] = args;
             let args = [a, b, c, d, 0, 0];
             if self.linux.desktop_call(nr, a) {
+                self.transfers += 1;
                 let mut view = DesktopFiles::bind(&mut self.fs, 1000).unwrap();
                 self.linux
                     .desktop_syscall(&mut self.mem, nr, args, &mut view)
@@ -550,6 +553,30 @@ mod active_home {
             t.fs.stat_path("/home/user/work/sub")
                 .unwrap()
                 .is_directory()
+        );
+    }
+    #[test]
+    fn linhome_file_sequence_transfers_only_the_six_volume_operations() {
+        let mut t = Command::new();
+        t.fs.create_file_path("/home/user/work/deskseed", b"data")
+            .unwrap();
+        t.mem.write(20, b"deskseed\0");
+        t.mem.write(40, b"linresult\0");
+        t.mem.write(60, b"linux:");
+        let source = t.run(2, [20, 0, 0, 0]);
+        assert_eq!(t.run(0, [source, 80, 64, 0]), 4);
+        assert_eq!(t.run(3, [source, 0, 0, 0]), 0);
+        let dest = t.run(2, [40, 0xc1, 0o600, 0]);
+        assert_eq!(t.run(1, [dest, 60, 6, 0]), 6);
+        assert_eq!(t.run(1, [dest, 80, 4, 0]), 4);
+        assert_eq!(t.run(74, [dest, 0, 0, 0]), 0);
+        assert_eq!(t.run(3, [dest, 0, 0, 0]), 0);
+        assert!(!t.linux.desktop_call(1, 1));
+        assert!(!t.linux.desktop_call(60, 0));
+        assert_eq!(t.transfers, 6);
+        assert_eq!(
+            t.fs.read_file_path("/home/user/work/linresult").unwrap(),
+            b"linux:data"
         );
     }
 }

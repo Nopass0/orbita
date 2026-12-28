@@ -162,12 +162,29 @@ impl Files {
             | Api::GetFileType
             | Api::SetFilePointerEx
             | Api::GetFileSizeEx
-            | Api::CloseHandle
             | Api::GetFileInformationByHandle
             | Api::GetFinalPathNameByHandleA
             | Api::GetFinalPathNameByHandleW => (FIRST..=LAST).contains(&token),
             _ => false,
         }
+    }
+
+    // Dropping a process-local token does not touch an inode or require
+    // the volume owner. Reserved but already closed tokens must not fall
+    // through to pipes or the separately reviewed document table.
+    pub(crate) fn close(
+        &mut self,
+        console: &mut Console,
+        token: u64,
+    ) -> Option<super::Result<Reply>> {
+        if !(FIRST..=LAST).contains(&token) {
+            return None;
+        }
+        let Some(index) = self.open.iter().position(|file| file.token == token) else {
+            return Some(console.failure(BAD_HANDLE));
+        };
+        self.open.swap_remove(index);
+        Some(Ok(Reply::Value(1)))
     }
 
     fn path(&self, home: &DesktopFiles<'_>, input: String) -> Result<String> {
@@ -386,9 +403,6 @@ impl Files {
         let file = &mut self.open[index];
         let handle = file.handle;
         match api {
-            Api::CloseHandle => {
-                self.open.swap_remove(index);
-            }
             Api::GetFileType => {
                 home.stat(handle).map_err(winerror)?;
             }

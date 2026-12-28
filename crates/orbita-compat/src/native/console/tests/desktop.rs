@@ -7,6 +7,7 @@ struct Command {
     c: Console,
     mem: Memory,
     fs: MemoryVolume,
+    transfers: u32,
 }
 
 fn parameters() -> (Console, Stack) {
@@ -49,7 +50,12 @@ impl Command {
         fs.create_dir_all("/home/user/docs").unwrap();
         let mut mem = Memory([0; 1024]);
         mem.write(128, b"doc\0");
-        Self { c, mem, fs }
+        Self {
+            c,
+            mem,
+            fs,
+            transfers: 0,
+        }
     }
 
     fn invoke(&mut self, call: WinCall, args: [u64; 4], fifth: u64) -> u64 {
@@ -57,6 +63,7 @@ impl Command {
         let pc = gate_return(false, self.c.imports.len(), id).unwrap();
         self.mem.write(40, &fifth.to_le_bytes());
         let action = if self.c.desktop_call(id, pc, args[0]) {
+            self.transfers += 1;
             let mut view = DesktopFiles::bind(&mut self.fs, 1000).unwrap();
             self.c
                 .windows_desktop(&mut self.mem, id, pc, 0, args, &mut view)
@@ -213,4 +220,35 @@ fn working_directory_and_full_path_share_the_same_resolution_as_create_file() {
     t.mem.write(150, &wide("..\\..\\.."));
     assert_eq!(t.invoke(WinCall::SetCurrent, [150, 0, 0, 0], 0), 0);
     assert_eq!(t.invoke(WinCall::Directory, [100, 400, 0, 0], 0), 11);
+}
+
+#[test]
+fn winhome_file_sequence_uses_only_volume_operations() {
+    let mut t = Command::new();
+    t.fs.create_file_path("/home/user/docs/linresult", b"linux:data")
+        .unwrap();
+    t.mem.write(128, b"linresult\0");
+    let name: Vec<u8> = "winresult\0"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    t.mem.write(160, &name);
+    t.mem.write(200, b"windows:");
+    let src = t.invoke(WinCall::OpenA, [128, 0x8000_0000, 1, 0], 3);
+    assert_eq!(t.invoke(WinCall::Read, [src, 256, 128, 224], 0), 1);
+    assert_eq!(t.invoke(WinCall::Close, [src, 0, 0, 0], 0), 1);
+    let dest = t.invoke(WinCall::Open, [160, 0x4000_0000, 1, 0], 1);
+    assert_eq!(t.invoke(WinCall::Write, [dest, 200, 8, 224], 0), 1);
+    assert_eq!(t.invoke(WinCall::Write, [dest, 256, 10, 224], 0), 1);
+    assert_eq!(t.invoke(WinCall::Size, [dest, 240, 0, 0], 0), 1);
+    assert_eq!(&t.mem.0[240..248], &18u64.to_le_bytes());
+    assert_eq!(t.invoke(WinCall::Close, [dest, 0, 0, 0], 0), 1);
+    assert_eq!(t.transfers, 6);
+    assert_eq!(t.invoke(WinCall::Close, [dest, 0, 0, 0], 0), 0);
+    assert_eq!(t.error(), 6);
+    assert_eq!(t.transfers, 6);
+    assert_eq!(
+        t.fs.read_file_path("/home/user/docs/winresult").unwrap(),
+        b"windows:linux:data"
+    );
 }
