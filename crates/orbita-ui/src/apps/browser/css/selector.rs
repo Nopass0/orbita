@@ -73,6 +73,17 @@ struct Compound {
     relative: u8,
 }
 
+// The parser already knows when the list ends. A plain class or tag
+// would otherwise keep four slots for one compound and four more for
+// its one test. Grow normally while more input remains, without a second
+// scan or a realloc to trim each finished selector.
+fn append<T>(list: &mut Vec<T>, item: T, last: bool) {
+    if last {
+        list.reserve_exact(1);
+    }
+    list.push(item);
+}
+
 fn named(s: &mut &str) -> Option<String> {
     let mut key = String::new();
     while let Some(c) = s.chars().next() {
@@ -144,7 +155,9 @@ impl Compound {
         if let Some(next) = s.strip_prefix('*') {
             s = next;
         } else if !s.starts_with(['#', '.', '[', ':']) {
-            tests.push(Test::Tag(named(&mut s)?.to_ascii_lowercase()));
+            let mut tag = named(&mut s)?;
+            tag.make_ascii_lowercase();
+            append(&mut tests, Test::Tag(tag), s.is_empty());
             specificity = 1;
         }
         while !s.is_empty() {
@@ -252,7 +265,7 @@ impl Compound {
                 }
                 _ => return None,
             };
-            tests.push(test);
+            append(&mut tests, test, s.is_empty());
         }
         Some(Self {
             tests,
@@ -438,8 +451,8 @@ impl Selector {
             };
             specificity += part.specificity;
             dynamic |= part.dynamic != 0;
-            parts.push((part, relation));
             remaining = remaining[end..].trim_start();
+            append(&mut parts, (part, relation), remaining.is_empty());
             let Some(&ch) = remaining.as_bytes().first() else {
                 break;
             };
@@ -725,6 +738,53 @@ impl super::Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bootstrap_singletons_keep_one_slot_in_compiled_selectors() {
+        extern crate std;
+        use super::super::Sheet;
+        use alloc::collections::BTreeMap;
+        use core::mem::size_of;
+
+        // Compare only direct singletons with the previous Vec::push
+        // policy on this toolchain. Exclude nested predicates, strings,
+        // allocator metadata and the browser's built-in stylesheet.
+        fn first_growth<T>(item: T) -> usize {
+            let mut list = Vec::new();
+            list.push(item);
+            list.capacity() * size_of::<T>()
+        }
+        let css = include_str!(
+            "../../../../../../scripts/fixtures/web/vendor/bootstrap-5.3.9/bootstrap.min.css"
+        );
+        let tree =
+            Tree::parse("<link rel=stylesheet href='/theme.css'><button>OK</button>").unwrap();
+        let key = tree.nodes.iter().find(|n| n.tag == "link").unwrap().key;
+        let sheet = Sheet::load(&tree, &BTreeMap::from([(key, css.into())]), true);
+        let (mut compounds, mut tests) = (0usize, 0usize);
+        for rule in &sheet.rules[sheet.defaults..] {
+            let parts = &rule.selector.parts;
+            if parts.len() == 1 {
+                assert_eq!(parts.capacity(), 1);
+                compounds += 1;
+            }
+            for (part, _) in parts {
+                if part.tests.len() == 1 {
+                    assert_eq!(part.tests.capacity(), 1);
+                    tests += 1;
+                }
+            }
+        }
+        assert!(compounds > 0 && tests > 0);
+        let sample = (Compound::parse("*", 0, true).unwrap(), Relation::Child);
+        let before = compounds * first_growth(sample) + tests * first_growth(Test::Root);
+        let after = compounds * size_of::<(Compound, Relation)>() + tests * size_of::<Test>();
+        std::println!(
+            "CSS_SINGLETONS compounds={compounds} tests={tests} before={before} after={after}"
+        );
+        assert!(after < before);
+    }
+
     #[test]
     fn universal_hover_is_local_to_its_container_and_includes_the_ancestor_chain() {
         let t = Tree::parse(

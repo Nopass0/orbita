@@ -163,6 +163,7 @@ impl Document {
             }
         }
         self.boxes = Vec::new();
+        self.sheet.trim_capacity();
         self.media = Default::default();
         self.links = Vec::new();
         self.animations.clear();

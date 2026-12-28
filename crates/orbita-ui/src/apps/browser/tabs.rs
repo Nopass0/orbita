@@ -1020,6 +1020,81 @@ mod tests {
     }
 
     #[test]
+    fn cold_tabs_trim_compiled_css_and_keep_distinct_form_drafts() {
+        extern crate std;
+        use super::super::{css::Viewport, script::DefaultAction};
+
+        let mut sys = system();
+        let mut browser = BrowserApp::new(None, &mut sys);
+        let html = alloc::format!(
+            "<style>{}
+             :root {{ --accent: #123456 }}
+             main > p.note {{ color: var(--accent) }}
+             @media (max-width: 600px) {{ .note {{ font-size: 24px }} }}
+             </style><main><p class=note>Note</p>
+             <form action='/save'><input name=msg required></form></main>",
+            ".unused { color: blue; padding: 1px; }".repeat(1000)
+        );
+        for (i, draft) in ["first draft", "private draft"].iter().enumerate() {
+            if i != 0 {
+                assert!(browser.add_kind(true));
+            }
+            let tab = &mut browser.tabs[i];
+            tab.target("https://example.test/editor".into());
+            tab.accept(html.as_bytes().to_vec(), "text/html").unwrap();
+            let tree = &tab.document.tree;
+            let key = tree.nodes.iter().find(|n| n.tag == "input").unwrap().key;
+            tab.forms.write(tree, key, draft, false);
+        }
+        let before = browser.tabs[0].document.sheet.spare_bytes();
+        assert!(before > 0);
+        for _ in 0..WARM - 1 {
+            assert!(browser.add());
+        }
+        browser.poll(&mut sys);
+        assert_eq!(browser.tabs[0].document.sheet.spare_bytes(), 0);
+        assert_eq!(browser.tabs[1].document.sheet.spare_bytes(), before);
+        assert!(browser.add());
+        browser.poll(&mut sys);
+        assert_eq!(browser.tabs[1].document.sheet.spare_bytes(), 0);
+        std::println!("COLD_CSS spare_bytes_released_per_tab={before}");
+
+        for (i, draft) in ["first+draft", "private+draft"].iter().enumerate() {
+            browser.select(i);
+            browser.poll(&mut sys);
+            let tab = &mut browser.tabs[i];
+            assert_eq!(tab.private, i == 1);
+            assert_eq!(tab.history, ["orbita:home", "https://example.test/editor"]);
+            assert!(tab.document.boxes.is_empty());
+            tab.document
+                .prepare(Viewport {
+                    width: 390.,
+                    ..Default::default()
+                })
+                .unwrap();
+            assert_eq!(tab.document.sheet.spare_bytes(), 0);
+            let note = tab
+                .document
+                .spans
+                .iter()
+                .find(|s| s.content == "Note")
+                .unwrap();
+            assert_eq!(note.style.color, Some(crate::Color::rgb_hex(0x123456)));
+            assert_eq!(note.style.text.size, 24.);
+            let nodes = &tab.document.tree.nodes;
+            let form = nodes.iter().find(|n| n.tag == "form").unwrap().key;
+            // Inspect only the encoded target of an explicit submit.
+            // The fake port refuses resource requests without starting them.
+            assert!(tab.default_action(DefaultAction::Submit { form, submitter: 0 }, &mut sys));
+            assert_eq!(
+                tab.url(),
+                alloc::format!("https://example.test/save?msg={draft}")
+            );
+        }
+        assert_eq!(sys.ticket, 0);
+    }
+
+    #[test]
     fn cold_static_tabs_release_spare_dom_slots_and_restore_without_network() {
         extern crate std;
         use super::super::{css, dom};

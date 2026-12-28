@@ -408,7 +408,7 @@ impl Cascade<'_> {
             .iter()
             .rev()
             .map(|(_, i)| &self.sheet.declarations[*i])
-            .find(|d| matches!(d.name.as_str(), "animation" | "animation-name"))
+            .find(|d| matches!(d.name.as_ref(), "animation" | "animation-name"))
             .map_or(self.scope, |d| d.scope);
         for spec in &style.animation.0 {
             if spec.name.is_empty() {
@@ -447,11 +447,11 @@ impl Cascade<'_> {
                         // One !important corner does not lock the other
                         // three when a keyframe uses the shorthand.
                         let bit = property(&decl.name) & !locked;
-                        if bit == 0 && decl.name != "animation-timing-function" {
+                        if bit == 0 && decl.name.as_ref() != "animation-timing-function" {
                             continue;
                         }
                         let mut expanded = String::new();
-                        let value = if decl.expands {
+                        let value: &str = if decl.expands {
                             if !expand(&self.vars, &decl.value, &mut expanded, &mut 32, 0) {
                                 continue;
                             }

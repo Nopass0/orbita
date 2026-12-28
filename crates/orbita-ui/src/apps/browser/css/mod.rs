@@ -20,7 +20,7 @@ pub(super) use computed::{Computed, Decoration, Flow, Ink, Marker, Placement};
 pub(super) use values::Units;
 
 use super::dom::Tree;
-use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::BTreeMap, format, string::String, vec::Vec};
 use selector::{Selector, presence::Presence};
 use syntax::{boundary, split, uncomment};
 
@@ -112,8 +112,10 @@ const COLOR_SCHEME: u8 = 8;
 
 struct Declaration {
     scope: u16,
-    name: String,
-    value: String,
+    // Compiled properties never grow. Do not retain two capacity words
+    // per declaration or the spare bytes of a normalized URL.
+    name: Box<str>,
+    value: Box<str>,
     important: bool,
     kind: u8,
     expands: bool,
@@ -213,6 +215,28 @@ pub(super) fn probe(query: &str, test: orbita_js::StyleQuery) -> bool {
 }
 
 impl Sheet {
+    /// Release only spare slots in the large arrays. The cascade and all
+    /// indices stay usable without compiling the styles again on return.
+    pub(super) fn trim_capacity(&mut self) {
+        self.rules.shrink_to_fit();
+        self.blocks.shrink_to_fit();
+        self.declarations.shrink_to_fit();
+        self.media.shrink_to_fit();
+        self.frames.shrink_to_fit();
+    }
+
+    #[cfg(test)]
+    pub(super) fn spare_bytes(&self) -> usize {
+        fn spare<T>(items: &Vec<T>) -> usize {
+            (items.capacity() - items.len()) * core::mem::size_of::<T>()
+        }
+        spare(&self.rules)
+            + spare(&self.blocks)
+            + spare(&self.declarations)
+            + spare(&self.media)
+            + spare(&self.frames)
+    }
+
     #[cfg(test)]
     pub fn load(tree: &Tree, external: &BTreeMap<u32, String>, enabled: bool) -> Self {
         Self::with_imports(tree, external, &BTreeMap::new(), enabled, None)
@@ -363,8 +387,8 @@ impl Sheet {
                 scope: self.scope,
                 kind,
                 expands: value.contains("var("),
-                name,
-                value,
+                name: name.into_boxed_str(),
+                value: value.into_boxed_str(),
                 important,
             });
         }
@@ -596,10 +620,10 @@ impl<'a> Cascade<'a> {
                         self.vars[..start]
                             .iter()
                             .rev()
-                            .find(|(k, _)| *k == decl.name)
+                            .find(|(k, _)| *k == decl.name.as_ref())
                             .map_or("initial", |(_, value)| *value)
                     } else {
-                        decl.value.as_str()
+                        decl.value.as_ref()
                     };
                     self.vars.push((&decl.name, value));
                 }
