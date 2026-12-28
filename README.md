@@ -307,6 +307,13 @@ Telegram для Android требует функций, которых пока �
 [План поддержки Android API](docs/android-native-api.md) связывает функции
 приложений с нативными службами Orbita Phone и проверками на APK.
 
+В [StepsMulti](docs/apk-multidex.md#родитель-activity-в-соседнем-файле)
+родительский класс из второго DEX задаёт заголовок Reading log,
+а дочерний из первого считает прочитанные страницы. На ARM64 и x86-64
+[два нажатия изменили счётчик с 0 до 2](docs/screenshots.md#dec28-steps).
+
+<a href="docs/screenshots.md#dec28-steps"><img src="docs/media/orbita-dec28-steps-arm.webp" alt="Reading log на ARM64 после первого нажатия" width="240"> <img src="docs/media/orbita-dec28-steps-x86.webp" alt="Reading log на x86-64 после второго нажатия" width="240"></a>
+
 | Проверка APK | После нажатия +7 | После нажатия −3 | Запуск Java |
 | --- | --- | --- | --- |
 | ![Сведения о пакете](docs/media/orbita-dec24-motion-review.webp) | ![27](docs/media/orbita-dec24-motion-counter-27.webp) | ![24](docs/media/orbita-dec24-motion-counter-24.webp) | ![CLASS и JAR](docs/media/orbita-dec24-motion-java-jar.webp) |

@@ -97,9 +97,24 @@ python3 -B scripts/qemu-apk-inherited.py --multidex --arm --cpus 2 \
 `Steps.apk` одинаковое имя пакета и разные сертификаты. Каждый вариант
 проверяйте на отдельном чистом томе.
 
+28 декабря 2026 года на Orbita Phone `ffd354a7` прошли оба сценария.
+До нажатия «Открыть» код приложения не выполнялся. После каждого
+нажатия «Finished a page» [тест](../scripts/qemu-apk-inherited.py)
+сверял счётчик и заголовок на экране, а также побайтно сравнивал
+исходный и установленный APK с файлом из репозитория.
+[Кадры обоих прогонов](screenshots.md#dec28-steps).
+
+В каждом журнале зафиксированы четыре события — конструктор,
+`onCreate` и два вызова `onClick`. На них пришлось 55 обращений
+к службам Orbita и 6 вычислительных шагов в каждом прогоне.
+Orbita [скомпилировала методы DEX](apk-native.md) в машинный код
+для x86-64 (1064 байта, ring 3) и ARM64 (1508 байт, EL0).
+QEMU запускал саму Orbita. Для приложения не требовались Android,
+ART или Dalvik.
+
 ## Воспроизводимые примеры
 
-Обе сборки используют те же исходники, ресурсы, AAPT2 и D8, что и
+Сборки используют те же исходники, ресурсы, AAPT2 и D8, что и
 однофайловые примеры. Вторая группа классов обрабатывается отдельным
 вызовом D8. Каждая итоговая сборка подписана временным тестовым ключом.
 Новый запуск сборки создаёт другой ключ. Хеши ниже относятся только
@@ -109,9 +124,10 @@ python3 -B scripts/qemu-apk-inherited.py --multidex --arm --cpus 2 \
 |---|---|---|
 | [Jot](../crates/orbita-apk/tests/jot/Jot-split.apk) | `PreviewActivity` | `578305000b8df0ae4a4202432039915d25e79b25ac02ff17c3223f8197c497ea` |
 | [Basket](../crates/orbita-apk/tests/basket/Basket-split.apk) | `Price` | `0182dc2e9514fe3277be3e9a98699c66805cd398dc9d0a486e6d2e7667688e90` |
+| [StepsMulti](../crates/orbita-apk/tests/inherited/StepsMulti.apk) | `BaseActivity` | `d138c597898b34d774a343d95140884b32c3ec2dc2919d4c395ffc6203eadc77` |
 
 Для проверки нужны [инструменты Android SDK](apk.md). Android ApkVerifier
-подтвердил обе подписи v2 на хосте. Встроенный установщик не подтверждает
+подтвердил подписи v2 на хосте. Встроенный установщик не подтверждает
 личность издателя.
 
 ```sh
@@ -122,6 +138,8 @@ python3 -B scripts/build-android-example.py --tools "$SDK" --jot --multidex \
   --out crates/orbita-apk/tests/jot/Jot-split.apk --verify-only
 python3 -B scripts/build-android-example.py --tools "$SDK" --basket --multidex \
   --out crates/orbita-apk/tests/basket/Basket-split.apk --verify-only
+python3 -B scripts/build-android-example.py --tools "$SDK" --inherited --multidex \
+  --out crates/orbita-apk/tests/inherited/StepsMulti.apk --verify-only
 python3 -B scripts/qemu-apk-web.py --arm --cpus 2 --image "$ARM_IMAGE" \
   --jot --multidex --home-icon --out target/apk-multidex
 ```
