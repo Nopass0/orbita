@@ -7,7 +7,7 @@ fn check(program: &str) {
 }
 
 fn check_body(body: &str, program: &str) {
-    let _slot = JS_SLOT.lock().unwrap();
+    let _slot = JS_SLOT.lock().unwrap_or_else(|e| e.into_inner());
     let mut system = Broker::default();
     let mut ui = Ui::new();
     let html = alloc::format!("<body>{body}<script>document.title={program};</script></body>");
@@ -188,4 +188,27 @@ fn form_controls_share_prototypes_across_parsing_cloning_and_creation() {
         "<input><textarea></textarea><button></button><select><option>A</option></select><details></details>",
         include_str!("../script/tests/form_prototypes.js"),
     );
+}
+
+#[test]
+fn document_sections_and_containers_expose_distinct_html_interfaces() {
+    let body = concat!(
+        "<div></div><span></span><p></p>",
+        "<h1></h1><h2></h2><h3></h3><h4></h4><h5></h5><h6></h6>"
+    );
+    let program = include_str!("../script/tests/container_interfaces.js");
+    // Each case clones elements in five namespaces. Keep all assertions
+    // within the regular per-script fuel budget of the optional engine.
+    // The native worker also exercises every interface in the same realm.
+    let groups: &[&str] = if cfg!(feature = "quickjs") {
+        &["'containers'", "'headings'", "'metadata'", "'properties'"]
+    } else {
+        &[""]
+    };
+    let packed = alloc::format!("{body}{}", "<br>".repeat(128));
+    for group in groups {
+        let script = alloc::format!("{program}({group})");
+        check_body(body, &script);
+        check_body(&packed, &script);
+    }
 }

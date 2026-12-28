@@ -34,32 +34,50 @@ function publishCanvases() {
     function radius(r) {
         if(r<0) throw new DOMException("Negative radius","IndexSizeError");
     }
+    // Subpath lengths stay valid when copied to a different offset.
+    // Lengths and offsets are measured in coordinates (two per point).
     class Outline {
         constructor(copy) {
-            this.xy=copy?copy.xy.slice():[];
-            this.starts=copy?copy.starts.slice():[];
+            this.length=copy?copy.length:0;
+            this.count=copy?copy.count:0;
+            this.xy=copy?copy.xy.slice(0,this.length):new Float64Array(0);
+            this.spans=copy?copy.spans.slice(0,this.count):new Uint16Array(0);
         }
-        get x() { return this.xy[this.xy.length-2]??0; }
-        get y() { return this.xy[this.xy.length-1]??0; }
-        reserve(n) { if(this.xy.length/2+n>4096) quota(); }
+        get x() { return this.xy[this.length-2]??0; }
+        get y() { return this.xy[this.length-1]??0; }
+        reserve(n) {
+            const used=this.length/2, want=used+n;
+            if(want>4096) quota();
+            // At most one subpath per point, including singleton moves.
+            if(want*2<=this.xy.length && this.count+n<=this.spans.length) return;
+            const capacity=Math.min(4096,Math.max(8,want,used*2));
+            const xy=new Float64Array(capacity*2), spans=new Uint16Array(capacity);
+            xy.set(this.xy.subarray(0,this.length));
+            spans.set(this.spans.subarray(0,this.count));
+            this.xy=xy; this.spans=spans;
+        }
         point(x,y,move=false) {
             if(!Number.isFinite(x) || !Number.isFinite(y)) return;
             this.reserve(1);
-            if(move || !this.xy.length) this.starts.push(this.xy.length);
-            this.xy.push(x,y);
+            if(move || !this.length) this.spans[this.count++]=0;
+            this.spans[this.count-1]+=2;
+            this.xy[this.length++]=x; this.xy[this.length++]=y;
         }
         close() {
-            const i=this.starts[this.starts.length-1];
-            // Both filling and hit testing implicitly close every subpath.
+            if(!this.count) return;
+            const i=this.length-this.spans[this.count-1];
+            // Filling and hit testing implicitly close every subpath.
             // Drawing after closePath starts again at the initial point.
-            if(i!==undefined && i+2<this.xy.length) this.point(this.xy[i],this.xy[i+1],true);
+            if(i+2<this.length) this.point(this.xy[i],this.xy[i+1],true);
         }
         edges(visit) {
-            for(let s=0;s<this.starts.length;s++) {
-                const first=this.starts[s], end=this.starts[s+1]??this.xy.length;
-                if(end-first<=2) continue;
-                for(let i=first,j=end-2;i<end;j=i,i+=2)
-                    if(visit(this.xy[j],this.xy[j+1],this.xy[i],this.xy[i+1])) return true;
+            for(let first=0,s=0;s<this.count;s++) {
+                const end=first+this.spans[s];
+                if(end-first>2) {
+                    for(let i=first,j=end-2;i<end;j=i,i+=2)
+                        if(visit(this.xy[j],this.xy[j+1],this.xy[i],this.xy[i+1])) return true;
+                }
+                first=end;
             }
             return false;
         }
@@ -98,19 +116,24 @@ function publishCanvases() {
         addPath(source,transform=undefined) {
             const target=path(this), other=path(source), values=matrix(transform);
             if(!values.every(Number.isFinite)) return;
-            const [a,b,c,d,e,f]=values, offset=target.xy.length;
-            const n=other.xy.length, count=other.starts.length;
+            const [a,b,c,d,e,f]=values, offset=target.length;
+            const n=other.length, count=other.count;
+            if(!n) return;
             target.reserve(n/2);
-            for(let i=0;i<n;i+=2) {
-                const x=other.xy[i], y=other.xy[i+1];
-                const u=a*x+c*y+e, v=b*x+d*y+f;
-                if(!Number.isFinite(u) || !Number.isFinite(v)) {
-                    target.xy.length=offset;
-                    return;
+            // Write only beyond the visible prefix until all transformed
+            // points are finite. No partial path survives a failed append.
+            if(a===1 && b===0 && c===0 && d===1 && e===0 && f===0) {
+                target.xy.set(other.xy.subarray(0,n),offset);
+            } else {
+                for(let i=0;i<n;i+=2) {
+                    const x=other.xy[i], y=other.xy[i+1];
+                    const u=a*x+c*y+e, v=b*x+d*y+f;
+                    if(!Number.isFinite(u) || !Number.isFinite(v)) return;
+                    target.xy[offset+i]=u; target.xy[offset+i+1]=v;
                 }
-                target.xy.push(u,v);
             }
-            for(let i=0;i<count;i++) target.starts.push(offset+other.starts[i]);
+            target.spans.set(other.spans.subarray(0,count),target.count);
+            target.count+=count; target.length+=n;
         }
         get [Symbol.toStringTag]() { return "Path2D"; }
     }
@@ -119,12 +142,12 @@ function publishCanvases() {
     // Flatten at construction, with fixed upper bounds even for enormous
     // radii and angles. No recursion or iteration over unwrapped turns.
     function cubic(p,x1,y1,x2,y2,x,y) {
-        const x0=p.xy.length?p.x:x1, y0=p.xy.length?p.y:y1;
+        const x0=p.length?p.x:x1, y0=p.length?p.y:y1;
         const bend=Math.max(Math.abs(x0-2*x1+x2),Math.abs(y0-2*y1+y2),
                             Math.abs(x1-2*x2+x),Math.abs(y1-2*y2+y));
         const steps=Math.min(64,Math.max(4,Math.ceil(Math.sqrt(6*bend))));
-        p.reserve(steps+(p.xy.length?0:1));
-        if(!p.xy.length) p.point(x0,y0);
+        p.reserve(steps+(p.length?0:1));
+        if(!p.length) p.point(x0,y0);
         for(let i=1;i<steps;i++) {
             const t=i/steps, u=1-t, a=u*u*u, b=3*t*u*u, c=3*u*t*t, d=t*t*t;
             p.point(a*x0+b*x1+c*x2+d*x,a*y0+b*y1+c*y2+d*y);
@@ -132,7 +155,7 @@ function publishCanvases() {
         p.point(x,y);
     }
     function quadratic(p,cx,cy,x,y) {
-        const x0=p.xy.length?p.x:cx, y0=p.xy.length?p.y:cy;
+        const x0=p.length?p.x:cx, y0=p.length?p.y:cy;
         cubic(p,(x0+2*cx)/3,(y0+2*cy)/3,(x+2*cx)/3,(y+2*cy)/3,x,y);
     }
     function ellipse(p,x,y,rx,ry,angle,start,end,ccw,connect=true) {
@@ -156,7 +179,7 @@ function publishCanvases() {
         radius(r);
         const ax=p.x-x1, ay=p.y-y1, bx=x2-x1, by=y2-y1;
         const a=Math.hypot(ax,ay), b=Math.hypot(bx,by);
-        if(!p.xy.length || !r || !a || !b) return p.point(x1,y1);
+        if(!p.length || !r || !a || !b) return p.point(x1,y1);
         const ux=ax/a, uy=ay/a, vx=bx/b, vy=by/b, cross=ux*vy-uy*vx;
         if(Math.abs(cross)<1e-12) return p.point(x1,y1);
         const scale=r/Math.abs(cross), dist=scale*(1+ux*vx+uy*vy);
@@ -211,12 +234,12 @@ function publishCanvases() {
         const centerX=(p.x+x)/2+cos*rx*cx-sin*ry*cy;
         const centerY=(p.y+y)/2+sin*rx*cx+cos*ry*cy;
         const start=Math.atan2(v-cy,u-cx), end=Math.atan2(-v-cy,-u-cx);
-        const n=p.xy.length;
+        const n=p.length;
         ellipse(p,centerX,centerY,rx,ry,angle,start,end,!sweep,false);
         // Keep the exact endpoint for the next relative command.
-        if(p.xy.length===n) return p.point(x,y);
-        p.xy[p.xy.length-2]=x;
-        p.xy[p.xy.length-1]=y;
+        if(p.length===n) return p.point(x,y);
+        p.xy[p.length-2]=x;
+        p.xy[p.length-1]=y;
     }
     // Read one complete argument group at a time. Stop at malformed data,
     // preserving the valid prefix. Never skip arbitrary text to find numbers.
@@ -232,7 +255,7 @@ function publishCanvases() {
             const explicit=/[a-zA-Z]/.test(text[i]);
             if(explicit) command=text[i++];
             const op=command.toUpperCase(), relative=command!==op;
-            if(!p.xy.length && op!=="M") return;
+            if(!p.length && op!=="M") return;
             if(op==="Z") {
                 p.close();
                 previous=op; command="";
@@ -306,13 +329,13 @@ function publishCanvases() {
     }
     function paint(ctx,p,odd) {
         const canvas=canvasOf.call(ctx), pixels=canvasAPI.pixels(canvas);
-        if(!p.xy.length || !pixels || !pixels.length) return;
+        if(!p.length || !pixels || !pixels.length) return;
         const w=canvas.width, h=canvas.height;
         if(!Number.isInteger(w) || !Number.isInteger(h) || w<1 || h<1 ||
            w*h>65536 || w*h*4!==pixels.length) return;
         const copy=ctx.globalCompositeOperation==="copy";
         let left=w, top=h, right=0, bottom=0;
-        for(let i=0;i<p.xy.length;i+=2) {
+        for(let i=0;i<p.length;i+=2) {
             const x=Math.ceil(p.xy[i]-0.5), y=Math.ceil(p.xy[i+1]-0.5);
             left=Math.min(left,x); top=Math.min(top,y);
             right=Math.max(right,x); bottom=Math.max(bottom,y);
@@ -373,7 +396,7 @@ function publishCanvases() {
     Object.assign(proto,{
         beginPath() {
             const p=drawing(this);
-            p.xy.length=p.starts.length=0;
+            p.length=p.count=0;
         },
         fill(value=undefined,rule=undefined) {
             if(paths.has(value)) paint(this,path(value),evenOdd(rule));

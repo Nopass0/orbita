@@ -103,19 +103,51 @@ fn start() -> Port {
             "--clearenv",
             "--ro-bind",
         ])
-        .arg(root)
-        .args([
-            "/",
-            "--proc",
-            "/proc",
-            "--dev",
-            "/dev",
+        .arg(&root)
+        .args(["/", "--proc", "/proc", "--dev", "/dev"]);
+    // The upstream fixture carries its own loader. A standalone worker
+    // needs only /home/v8, still inside the very same read-only sandbox.
+    worker_command(
+        &mut command,
+        root.join("lib64/ld-linux-x86-64.so.2").is_file(),
+    );
+    connect(&mut command, false)
+}
+
+fn worker_command(command: &mut Command, has_loader: bool) {
+    if has_loader {
+        command.args([
             "/lib64/ld-linux-x86-64.so.2",
             "--library-path",
             "/lib/x86_64-linux-gnu",
-            "/home/v8",
         ]);
-    connect(&mut command, false)
+    }
+    command.arg("/home/v8");
+}
+
+#[test]
+fn static_and_dynamic_workers_both_run_under_bubblewrap() {
+    for has_loader in [false, true] {
+        let mut command = Command::new("bwrap");
+        command.arg("--clearenv");
+        worker_command(&mut command, has_loader);
+        let args: Vec<_> = command.get_args().map(|s| s.to_str().unwrap()).collect();
+        assert_eq!(command.get_program(), "bwrap");
+        if has_loader {
+            assert_eq!(
+                args,
+                [
+                    "--clearenv",
+                    "/lib64/ld-linux-x86-64.so.2",
+                    "--library-path",
+                    "/lib/x86_64-linux-gnu",
+                    "/home/v8",
+                ]
+            );
+        } else {
+            assert_eq!(args, ["--clearenv", "/home/v8"]);
+        }
+    }
 }
 
 // Opt in only for developer-owned, fixed test pages. The explicit test

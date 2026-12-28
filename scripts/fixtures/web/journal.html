@@ -34,6 +34,22 @@
   </section>
 </main>
 <script>
+  // Resolve the constructors before issuing requests, as libraries that
+  // decorate DOM prototypes do. A missing interface must stop this test
+  // before the server sees /ready.
+  for (const [tag, type] of [
+    ["html", "Html"], ["head", "Head"], ["body", "Body"], ["div", "Div"],
+    ["span", "Span"], ["p", "Paragraph"], ["h1", "Heading"],
+    ["meta", "Meta"], ["title", "Title"], ["base", "Base"]
+  ]) {
+    const C = window["HTML" + type + "Element"];
+    const node = document.querySelector(tag) || document.createElement(tag);
+    if (typeof C.prototype.appendChild !== "function" ||
+        Object.getPrototypeOf(node) !== C.prototype ||
+        !(node.cloneNode(false) instanceof C)) {
+      throw Error("Unexpected DOM interface for " + tag);
+    }
+  }
   fetch("/report?station=7").then(response => response.json()).then(report => {
     document.getElementById("reading").textContent = report.wind + " knots";
     console.info("Wind", report.wind);

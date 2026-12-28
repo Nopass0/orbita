@@ -22,6 +22,19 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
 function initialNode(key,parent,tag,attrs,value,namespace) {
     const text=tag==="#text";
     const name=text?"#text":tag.toUpperCase();
+    // Fragments and compact snapshots carry an explicit namespace. Use it
+    // to select the HTML prototype before allocation and create own data
+    // properties without invoking a page's setters on that prototype.
+    const type=namespace===0 && htmlTypes[tag];
+    if(type) {
+        const el={
+            __proto__:type.prototype, _key:key, nodeName:name, nodeType:1,
+            parentNode:parent, childNodes:list([]), _raw:value, localName:tag,
+            tagName:name, namespaceURI:"http://www.w3.org/1999/xhtml", _attrs:new Map(attrs)
+        };
+        htmlBrands.set(el,type);
+        return el;
+    }
     const el={
         __proto__: text?Text.prototype:Element.prototype,
         _key:key, nodeName:name, nodeType:text?3:1,
@@ -73,7 +86,7 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
             el.namespaceURI="http://www.w3.org/1999/xhtml";
         }else {
             el.namespaceURI="http://www.w3.org/1999/xhtml";
-            controlElement(el,tag);
+            if(namespace===undefined) specializeElement(el,tag);
         }
         el._attrs=new Map(attrs);
     }

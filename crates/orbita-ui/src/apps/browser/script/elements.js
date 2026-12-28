@@ -546,21 +546,30 @@ for(const type of [HTMLAnchorElement,HTMLAreaElement]) {
 // Direct construction, inert fragments and lazily wrapped HTML tokens
 // must use the same prototypes. Frameworks read the original accessors
 // from the interface before installing per-node value tracking.
-const controlTypes=Object.create(null), controlBrands=new WeakMap();
-function controlElement(el,tag) {
-    const type=controlTypes[tag];
+const htmlTypes=Object.create(null), htmlBrands=new WeakMap();
+function specializeElement(el,tag) {
+    const type=htmlTypes[tag];
     if(type) {
-        controlBrands.set(el,type);
+        htmlBrands.set(el,type);
         Object.setPrototypeOf(el,type.prototype);
     }
     return el;
 }
-function controlInterface(tag,type,keys) {
-    controlTypes[tag]=type;
+function htmlInterface(tags,type,keys=[],reflected=[]) {
+    for(const tag of tags.split(" ")) htmlTypes[tag]=type;
     exposeInterface(type);
     const proto=type.prototype;
     function check(el) {
-        if(controlBrands.get(el)!==type) throw TypeError("Illegal invocation");
+        if(htmlBrands.get(el)!==type) throw TypeError("Illegal invocation");
+    }
+    for(const key of reflected) {
+        const attr=key==="httpEquiv"?"http-equiv":key.toLowerCase();
+        const emptyNull=type===HTMLBodyElement;
+        Object.defineProperty(proto,key,{
+            enumerable:true,configurable:true,
+            get(){check(this);return this.getAttribute(attr)??"";},
+            set(value){check(this);this.setAttribute(attr,emptyNull && value===null?"":`${value}`);}
+        });
     }
     for(const key of keys) {
         const {get,set}=Object.getOwnPropertyDescriptor(proto,key) ||
@@ -572,6 +581,56 @@ function controlInterface(tag,type,keys) {
         });
     }
 }
+// A page can read or patch each prototype independently. Do not alias a
+// missing interface to HTMLElement or consult a replaceable Window property.
+class HTMLHtmlElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLHeadElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLBodyElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get background(){
+        const value=this.getAttribute("background");
+        return value===null?"":URL.parse(value,this.baseURI)?.href??value;
+    }
+    set background(value){this.setAttribute("background",`${value}`);}
+}
+class HTMLDivElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLSpanElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLParagraphElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLHeadingElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLMetaElement extends Element { constructor(){throw TypeError("Illegal constructor");} }
+class HTMLBaseElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get href(){
+        // A base element resolves against the document's fallback URL,
+        // even if another base element currently controls relative links.
+        const value=this.getAttribute("href"), fallback=nodeDocument(this).URL;
+        return value===null?fallback:URL.parse(value,fallback)?.href??value;
+    }
+    set href(value){this.setAttribute("href",`${value}`);}
+}
+// The initial snapshot may store text directly on the title token.
+// DOM edits append actual Text children. Ignore comments and descendants.
+function titleText(node) {
+    let content=node._raw;
+    for(const child of node.childNodes) if(child.nodeType===3) content+=child._raw;
+    return content;
+}
+class HTMLTitleElement extends Element {
+    constructor(){throw TypeError("Illegal constructor");}
+    get text(){return titleText(this);}
+    set text(value){this.textContent=`${value}`;}
+}
+htmlInterface("html",HTMLHtmlElement,[],["version"]);
+htmlInterface("head",HTMLHeadElement);
+htmlInterface("body",HTMLBodyElement,["background"],["text","link","vLink","aLink","bgColor"]);
+htmlInterface("div",HTMLDivElement,[],["align"]);
+htmlInterface("span",HTMLSpanElement);
+htmlInterface("p",HTMLParagraphElement,[],["align"]);
+htmlInterface("h1 h2 h3 h4 h5 h6",HTMLHeadingElement,[],["align"]);
+htmlInterface("meta",HTMLMetaElement,[],["name","httpEquiv","content","media","scheme"]);
+htmlInterface("base",HTMLBaseElement,["href"],["target"]);
+htmlInterface("title",HTMLTitleElement,["text"]);
+
 const inputTypes=new Set(("button checkbox color date datetime-local email file hidden image month number "+
     "password radio range reset search submit tel text time url week").split(" "));
 class HTMLInputElement extends Element {
@@ -623,7 +682,7 @@ class HTMLSelectElement extends Element {
 class HTMLOptionElement extends Element {
     constructor(text="",value,defaultSelected=false,selected=false) {
         super("option");
-        controlBrands.set(this,HTMLOptionElement);
+        htmlBrands.set(this,HTMLOptionElement);
         this.text=text;
         if(arguments.length>=2) this.value=value;
         if(defaultSelected) this.defaultSelected=true;
@@ -631,16 +690,16 @@ class HTMLOptionElement extends Element {
     }
 }
 const controlFields=["disabled","form","name","type","value"];
-controlInterface("input",HTMLInputElement,[...controlFields,"defaultValue","checked","defaultChecked",
+htmlInterface("input",HTMLInputElement,[...controlFields,"defaultValue","checked","defaultChecked",
     "required","readOnly","multiple","placeholder"]);
-controlInterface("textarea",HTMLTextAreaElement,[...controlFields,"defaultValue","textLength",
+htmlInterface("textarea",HTMLTextAreaElement,[...controlFields,"defaultValue","textLength",
     "required","readOnly","placeholder"]);
-controlInterface("button",HTMLButtonElement,controlFields);
-controlInterface("select",HTMLSelectElement,[...controlFields,"selectedIndex","options","selectedOptions",
+htmlInterface("button",HTMLButtonElement,controlFields);
+htmlInterface("select",HTMLSelectElement,[...controlFields,"selectedIndex","options","selectedOptions",
     "multiple","required"]);
-controlInterface("option",HTMLOptionElement,["disabled","form","value","selected","defaultSelected",
+htmlInterface("option",HTMLOptionElement,["disabled","form","value","selected","defaultSelected",
     "index","label","text"]);
-controlInterface("details",HTMLDetailsElement,["open","name"]);
+htmlInterface("details",HTMLDetailsElement,["open","name"]);
 function selectOwner(item) {
     const group=item.parentElement;
     const owner=group?.localName==="optgroup"?group.parentElement:group;
@@ -934,7 +993,7 @@ class Document extends Node {
     get scripts() { return this.querySelectorAll("script"); }
     get images() { return this.querySelectorAll("img"); }
     get title() {
-        const value=this.head?.querySelector("title")?.textContent || "";
+        const title=this.head?.querySelector("title"), value=title?titleText(title):"";
         return value.replace(/[\t\n\f\r ]+/g," ").replace(/^ | $/g,"");
     }
     set title(v) {
@@ -976,8 +1035,8 @@ class Document extends Node {
     createElementNS(ns,tag) {
         if(ns===svgNS) return owned(new SVGElement(tag),this);
         if(ns===mathNS) return owned(new MathMLElement(tag),this);
-        // A non-HTML namesake never acquires an HTML form interface.
-        const n=ns!=="http://www.w3.org/1999/xhtml" && controlTypes[string(tag).toLowerCase()]?
+        // A non-HTML namesake never acquires the specialized HTML interface.
+        const n=ns!=="http://www.w3.org/1999/xhtml" && htmlTypes[string(tag).toLowerCase()]?
             owned(new Element(tag),this):this.createElement(tag);
         n.namespaceURI=ns; return n;
     }
