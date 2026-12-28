@@ -7,7 +7,7 @@ extern crate alloc;
 mod ranges;
 pub use ranges::android_manifest_at;
 #[cfg(any(unix, windows))]
-pub use ranges::{MAX_MANIFEST_REPORT, android_manifest_report_at};
+pub use ranges::{MAX_MANIFEST_REPORT, android_manifest_layout_at, android_manifest_report_at};
 pub mod volume;
 #[cfg(any(test, feature = "write"))]
 mod writer;
@@ -109,8 +109,8 @@ pub struct Archive<'a> {
 }
 
 /// Checked ZIP32 boundaries for an outer package signature. All offsets
-/// refer to the exact slice passed to [Archive::open_with_layout] or
-/// [Index::open_with_layout].
+/// refer to the exact byte sequence indexed by the caller. A host
+/// reading ranges must keep the source stable throughout the check.
 #[derive(Clone, Copy, Debug)]
 pub struct Layout {
     /// Exclusive end of the final local record, including its descriptor.

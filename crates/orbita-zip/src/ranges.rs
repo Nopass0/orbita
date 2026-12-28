@@ -178,6 +178,19 @@ pub fn android_manifest_report_at<T>(
     read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     report: impl FnOnce(&[u8], &mut dyn Iterator<Item = &str>) -> T,
 ) -> Result<Option<T>> {
+    Ok(android_manifest_layout_at(size, read_at, report)?.map(|(result, _)| result))
+}
+
+/// Return the same bounded report as [android_manifest_report_at] together
+/// with the validated ZIP32 offsets for an independent signature check.
+/// Offsets alone do not authenticate the contents. The source must remain
+/// unchanged until the caller has finished reading the signed sections.
+#[cfg(any(unix, windows))]
+pub fn android_manifest_layout_at<T>(
+    size: usize,
+    read_at: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    report: impl FnOnce(&[u8], &mut dyn Iterator<Item = &str>) -> T,
+) -> Result<Option<(T, super::Layout)>> {
     if size > MAX_MANIFEST_REPORT {
         return Err(Error::Limit);
     }
@@ -187,10 +200,10 @@ pub fn android_manifest_report_at<T>(
         manifest: None,
     };
     let (dir, data) = parts.directory(32_768, 4 * 1024 * 1024)?;
-    let (records, _) = dir.validate(&data, 2 * MAX_MANIFEST_REPORT, &mut parts)?;
+    let (records, layout) = dir.validate(&data, 2 * MAX_MANIFEST_REPORT, &mut parts)?;
     let Some(raw) = parts.payload()? else {
         return Ok(None);
     };
     let mut names = records.iter().map(|r| r.name);
-    Ok(Some(report(&raw, &mut names)))
+    Ok(Some((report(&raw, &mut names), layout)))
 }

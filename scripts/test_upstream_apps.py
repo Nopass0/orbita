@@ -126,6 +126,36 @@ class Release(unittest.TestCase):
                     self.assertRaises(ValueError):
                 apps.android(self.file, "inspect-apk")
 
+    def test_android_v2_checks_reader_success_and_the_entire_download_digest(self):
+        cert, digest = "a" * 64, "b" * 64
+        ok = f"APK v2 verified · Certificate SHA-256 {cert}\nFile SHA-256 {digest}\n"
+
+        def verify(stdout=ok, stderr="", code=0, expected=digest):
+            result = SimpleNamespace(returncode=code, stdout=stdout, stderr=stderr)
+            with patch.object(apps.subprocess, "run", return_value=result) as call:
+                verdict = apps.verify_android(self.file, "reader", expected)
+                self.assertEqual(call.call_args.args[0], ["reader", "--signature-at", self.file])
+                return verdict
+
+        self.assertEqual(verify(), dict(signature_verified=True, signature_status="v2",
+                                       certificate_sha256=cert))
+        self.assertEqual(verify("", "private reason", 1),
+                         dict(signature_verified=False, signature_status="not_accepted"))
+        for opts in (dict(stdout=ok * 2), dict(stdout=ok.replace(cert, "123")), dict(stdout=""),
+                     dict(stderr="warning"), dict(code=1), dict(code=2, stdout=""),
+                     dict(expected="c" * 64), dict(stdout=ok.replace(digest, digest.upper()))):
+            with self.assertRaises(ValueError):
+                verify(**opts)
+
+    def test_unaccepted_signature_preserves_the_manifest_but_fails_the_job(self):
+        value = dict(signature_verified=False, status="manifest_only", dex_files=4)
+        with patch.object(apps, "inspect", return_value=value):
+            self.assertEqual(apps.main(["telegram-android", "--report", str(self.file)]), 1)
+        result = json.loads(self.file.read_bytes())
+        self.assertFalse(result["launched"])
+        self.assertEqual(result["inspection"], value)
+        self.assertNotIn("certificate_sha256", result["inspection"])
+
     def test_pins_select_only_amd64_inputs_and_reject_replacements(self):
         row = ("deb-libdemo chrome 56 " + "a" * 64
                + " https://deb.debian.org/debian/pool/main/d/demo/demo_1_amd64.deb\n")

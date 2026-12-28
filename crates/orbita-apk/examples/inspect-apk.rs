@@ -1,4 +1,4 @@
-//! Local static report of the manifest and limited header previews.
+//! Local static metadata and optional APK v2 verification.
 //! No DEX program or shared library is loaded for execution.
 use orbita_apk::{Info, Package};
 #[cfg(any(unix, windows))]
@@ -93,6 +93,14 @@ struct Reads {
     largest: usize,
 }
 
+fn read_part(file: &mut (impl Read + Seek), at: usize, out: &mut [u8]) -> Option<usize> {
+    if file.seek(SeekFrom::Start(at as u64)).ok()? != at as u64 {
+        return None;
+    }
+    file.read_exact(out).ok()?;
+    Some(out.len())
+}
+
 fn ranged_manifest(file: &mut (impl Read + Seek), size: usize) -> Result<(Info, Reads), String> {
     let mut reads = Reads::default();
     #[cfg(any(unix, windows))]
@@ -100,11 +108,7 @@ fn ranged_manifest(file: &mut (impl Read + Seek), size: usize) -> Result<(Info, 
     #[cfg(not(any(unix, windows)))]
     let inspect = Info::manifest_at;
     let info = inspect(size, |at: usize, out: &mut [u8]| {
-        let pos = file.seek(SeekFrom::Start(at as u64)).ok()?;
-        if pos != at as u64 {
-            return None;
-        }
-        file.read_exact(out).ok()?;
+        read_part(file, at, out)?;
         reads.requests += 1;
         reads.transferred += out.len();
         reads.largest = reads.largest.max(out.len());
@@ -114,13 +118,40 @@ fn ranged_manifest(file: &mut (impl Read + Seek), size: usize) -> Result<(Info, 
     Ok((info, reads))
 }
 
+#[cfg(any(unix, windows))]
+fn ranged_signature(file: &mut (impl Read + Seek), size: usize) -> Result<String, String> {
+    use orbita_apk::{Signature, SignatureError};
+    use std::fmt::Write;
+    let report =
+        Signature::verify_at(size, |at, out| read_part(file, at, out)).map_err(|reason| {
+            match reason {
+                SignatureError::Input(error) => error.describe(false).into(),
+                SignatureError::Rejected(Signature::RsaSize(bits)) => {
+                    format!("APK v2 unverified, RSA {bits} bits outside the 2048–4096 policy")
+                }
+                SignatureError::Rejected(other) => format!("APK v2 unverified, {other:?}"),
+            }
+        })?;
+    let mut text = String::from("APK v2 verified · Certificate SHA-256 ");
+    for byte in report.certificate_sha256 {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text.push_str("\nFile SHA-256 ");
+    for byte in report.file_sha256 {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    text.push('\n');
+    Ok(text)
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--manifest-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--manifest-at | --signature-at | --checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let checksum = first == "--checksum";
     let manifest = first == "--manifest";
-    let ranged = first == "--manifest-at";
+    let signature = first == "--signature-at";
+    let ranged = first == "--manifest-at" || signature;
     let review = first == "--review";
     let java = first == "--java-api";
     let lifecycle = first == "--lifecycle";
@@ -153,7 +184,7 @@ fn main() -> Result<(), String> {
         return Err(if manifest {
             "select a binary AndroidManifest.xml of at most 256 KiB"
         } else if ranged && cfg!(any(unix, windows)) {
-            "select a local APK of at most 512 MiB for --manifest-at"
+            "select a local APK of at most 512 MiB for range inspection"
         } else if review {
             "select a local APK of at most 8 MiB"
         } else {
@@ -164,12 +195,23 @@ fn main() -> Result<(), String> {
     if ranged {
         let mut file = file;
         let size = stat.len() as usize;
-        let (info, _) = ranged_manifest(&mut file, size)?;
+        let text = if signature {
+            #[cfg(not(any(unix, windows)))]
+            return Err("APK v2 range verification requires a Unix or Windows host".into());
+            #[cfg(any(unix, windows))]
+            {
+                stat.modified().map_err(|e| e.to_string())?;
+                ranged_signature(&mut file, size)?
+            }
+        } else {
+            let (info, _) = ranged_manifest(&mut file, size)?;
+            manifest_report(&info, size)
+        };
         let after = file.metadata().map_err(|e| e.to_string())?;
         if after.len() != stat.len() || after.modified().ok() != stat.modified().ok() {
             return Err("the source changed during reading".into());
         }
-        print!("{}", manifest_report(&info, size));
+        print!("{text}");
         return Ok(());
     }
     let data = read_snapshot(file, stat.len() as usize)?;
@@ -369,6 +411,28 @@ mod tests {
         assert_eq!(text.matches("Requested E\\u{1b}F\n").count(), 12);
         assert!(text.ends_with("3 more activities\n8 more components\n1 more permissions\n"));
         assert_eq!(text.lines().count(), 41);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn signature_report_includes_both_hashes_only_for_a_complete_verified_file() {
+        let bytes = include_bytes!("../tests/links/Links.apk");
+        let mut file = std::io::Cursor::new(bytes);
+        let report = ranged_signature(&mut file, bytes.len()).unwrap();
+        assert_eq!(
+            report,
+            concat!(
+                "APK v2 verified · Certificate SHA-256 ",
+                "b7da15abd08670fd43ebc6107c50c5a654a969378e61ac23303afe05cc3e593d\n",
+                "File SHA-256 373332fbd4d7954860b82b5c0869a922db9a4b81472cd0922557cc4274a3c7dc\n",
+            )
+        );
+        assert!(ranged_signature(&mut file, bytes.len() + 1).is_err());
+        let mut altered = bytes.to_vec();
+        altered[10] ^= 1;
+        let failure =
+            ranged_signature(&mut std::io::Cursor::new(altered), bytes.len()).unwrap_err();
+        assert_eq!(failure, "APK v2 unverified, Invalid");
     }
 
     #[test]

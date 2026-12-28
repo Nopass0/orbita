@@ -232,6 +232,25 @@ fn check_telegram_x(
 ) {
     extern crate std;
     let path = std::env::var_os(variable).expect("path to the published APK");
+    #[cfg(any(unix, windows))]
+    {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(&path).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), length as u64);
+        let mut read = 0;
+        let result = Signature::verify_at(length, |at, out| {
+            assert!(out.len() <= 64 * 1024);
+            file.seek(SeekFrom::Start(at as u64)).ok()?;
+            file.read_exact(out).ok()?;
+            read += out.len();
+            Some(out.len())
+        });
+        assert_eq!(
+            result,
+            Err(SignatureError::Rejected(Signature::RsaSize(1024)))
+        );
+        assert!(read < 2 * 1024 * 1024);
+    }
     let bytes = std::fs::read(path).unwrap();
     assert_eq!(bytes.len(), length);
     assert_eq!(fingerprint(Sha256::digest(&bytes).into()), hash);
@@ -383,3 +402,6 @@ fn preview_never_reports_an_unfinished_signer_and_releases_the_snapshot() {
     drop(early);
     assert_eq!(Arc::strong_count(&bytes), 1);
 }
+
+#[cfg(any(unix, windows))]
+mod ranges;

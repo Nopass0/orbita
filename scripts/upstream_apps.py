@@ -294,6 +294,19 @@ def android(path, reader):
                 manifest_bytes=manifests[0].file_size, signature_verified=False)
 
 
+def verify_android(path, reader, sha256):
+    """Check the complete v2 signature, independent of the earlier manifest-only report."""
+    result = subprocess.run([reader, "--signature-at", path], capture_output=True, text=True,
+                            timeout=120, check=False)
+    if result.returncode == 1 and not result.stdout:
+        return dict(signature_verified=False, signature_status="not_accepted")
+    match = re.fullmatch(r"APK v2 verified · Certificate SHA-256 ([a-f0-9]{64})\n"
+                         r"File SHA-256 ([a-f0-9]{64})\n", result.stdout)
+    if result.returncode or result.stderr or not match or match[2] != sha256:
+        raise ValueError("APK v2 verification did not match the downloaded file")
+    return dict(signature_verified=True, signature_status="v2", certificate_sha256=match[1])
+
+
 def inspect(app, report, reader, cache=None, output=None, builder=None):
     url, hosts, package = OFFICIAL[app]
     with tempfile.TemporaryDirectory() as directory:
@@ -316,7 +329,11 @@ def inspect(app, report, reader, cache=None, output=None, builder=None):
             return inspect_deb(path, package, cache, output, builder)
         if app == "telegram-linux":
             return desktop(path)
-        return android(path, reader)
+        inspected = android(path, reader)
+        inspected.update(verify_android(path, reader, result["sha256"]))
+        if inspected["signature_verified"]:
+            inspected["status"] = "verified_v2"
+        return inspected
 
 
 def main(argv=None):
@@ -335,6 +352,8 @@ def main(argv=None):
     report = dict(app=args.app, launched=False)
     try:
         report["inspection"] = inspect(args.app, report, args.reader, args.libraries, args.output, args.builder)
+        if args.app == "telegram-android" and not report["inspection"].get("signature_verified"):
+            raise ValueError("APK v2 signature was not accepted")
         if args.output and report["inspection"].get("status") != "verified_image":
             raise ValueError("unable to build the verified private image")
     except (OSError, ValueError, URLError, EOFError, lzma.LZMAError, BadZipFile, tarfile.TarError,

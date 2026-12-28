@@ -89,8 +89,12 @@ impl<'a> Input<'a> {
 }
 
 mod preview;
+#[cfg(any(unix, windows))]
+mod ranges;
 mod rolling;
 pub use preview::Preview;
+#[cfg(any(unix, windows))]
+pub use ranges::{SignatureError, VerifiedSignature};
 
 pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {
     let mut check = match inspect(bytes, zip) {
@@ -106,22 +110,39 @@ pub(super) fn verify(bytes: &[u8], zip: Layout) -> Signature {
 
 fn inspect(bytes: &[u8], zip: Layout) -> Result<rolling::Check> {
     let prefix = bytes.get(..zip.central).ok_or(Invalid)?;
-    if !prefix.ends_with(MAGIC) {
+    let footer = zip.central.saturating_sub(24);
+    let start = block_start(&prefix[footer..], zip)?;
+    let (wanted, certificate) = signer(&prefix[start..footer])?;
+    rolling::Check::new(bytes, zip, start, wanted, certificate)
+}
+
+fn block_start(footer: &[u8], zip: Layout) -> Result<usize> {
+    if !footer.ends_with(MAGIC) {
         return Err(Signature::NoV2);
     }
-    let footer = zip.central.checked_sub(24).ok_or(Invalid)?;
-    let size = Input(&prefix[footer..]).size64()?;
+    if footer.len() != 24 {
+        return Err(Invalid);
+    }
+    let size = Input(footer).size64()?;
     let start = zip
         .central
         .checked_sub(size)
         .and_then(|pos| pos.checked_sub(8))
         .ok_or(Invalid)?;
     // Every byte of each unpacked member must be inside the signed input.
-    if start < zip.records_end || start > footer {
+    if start < zip.records_end || start > zip.central.checked_sub(24).ok_or(Invalid)? {
         return Err(Invalid);
     }
-    let mut pairs = Input(&prefix[start..footer]);
-    if pairs.size64()? != size {
+    Ok(start)
+}
+
+// Both transports pass precisely the bytes between the first length
+// field (included) and the footer (excluded) to the same v2 parser.
+fn signer(block: &[u8]) -> Result<(&[u8], [u8; 32])> {
+    let mut pairs = Input(block);
+    // The declared size includes the 24-byte footer and excludes the
+    // initial 8-byte length. The footer already fixed this slice's bounds.
+    if pairs.size64()? != block.len().checked_add(16).ok_or(Invalid)? {
         return Err(Invalid);
     }
     let mut v2 = None;
@@ -210,7 +231,7 @@ fn inspect(bytes: &[u8], zip: Layout) -> Result<rolling::Check> {
         verify_rsa(scheme, spki, signed, sig)?;
     }
     attributes(attrs, v3)?;
-    rolling::Check::new(bytes, zip, start, wanted, Sha256::digest(leaf).into())
+    Ok((wanted, Sha256::digest(leaf).into()))
 }
 
 // Android's 0x0201 algorithm is DER-encoded ECDSA over SHA-256.

@@ -38,6 +38,8 @@ pub use dex::AndroidApi;
 pub use dex::{DexClass, DexIndex, DexMethod};
 pub use headers::Diagnostic;
 pub use signature::{Preview, Signature};
+#[cfg(any(unix, windows))]
+pub use signature::{SignatureError, VerifiedSignature};
 
 use alloc::{borrow::Cow, format, string::String, sync::Arc, vec::Vec};
 use orbita_zip::Archive;
@@ -367,10 +369,18 @@ impl Info {
     #[cfg(any(unix, windows))]
     pub fn manifest_report_at(
         size: usize,
-        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+        read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
     ) -> Result<Self> {
+        Self::report_layout_at(size, read).map(|(info, _)| info)
+    }
+
+    #[cfg(any(unix, windows))]
+    fn report_layout_at(
+        size: usize,
+        mut read: impl FnMut(usize, &mut [u8]) -> Option<usize>,
+    ) -> Result<(Self, orbita_zip::Layout)> {
         let mut failed = false;
-        let result = orbita_zip::android_manifest_report_at(
+        let result = orbita_zip::android_manifest_layout_at(
             size,
             |offset, out| {
                 let count = read(offset, out);
@@ -382,7 +392,8 @@ impl Info {
         if failed {
             return Err(Error::Storage);
         }
-        result?.ok_or(Error::Manifest)?
+        let (info, layout) = result?.ok_or(Error::Manifest)?;
+        Ok((info?, layout))
     }
 
     /// Inspect the local directory, AndroidManifest.xml and bounded headers.
