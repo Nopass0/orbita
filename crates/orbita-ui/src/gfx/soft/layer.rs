@@ -190,7 +190,7 @@ impl Retained {
                 paint(target, area, 0..total);
                 return;
             }
-            let bounds = |key: &u64| renderer.prev[key].1;
+            let bounds = |key: &u64| renderer.prev[key].bounds;
             if !overlap.is_empty() {
                 let mut add = |r: Rect| {
                     if r.is_empty() { return; }

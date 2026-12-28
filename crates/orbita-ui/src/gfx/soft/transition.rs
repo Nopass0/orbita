@@ -39,7 +39,7 @@ impl SavedScene {
             old.prev
                 .values()
                 .chain(current.prev.values())
-                .map(|&(_, rect)| rect),
+                .map(|entry| entry.bounds),
         )
     }
 }

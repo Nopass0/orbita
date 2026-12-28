@@ -26,6 +26,7 @@ use super::{Frame, Instance, Kind};
 use crate::geom::Rect;
 use crate::math;
 
+mod damage;
 mod home;
 mod key;
 use key::inst_hash;
@@ -697,14 +698,14 @@ fn photo_generation(key: u64, photo: &super::PreviewDraw, origin: (i32, i32), id
 pub struct SoftRenderer {
     width: u32,
     height: u32,
-    prev: HashMap<u64, (u32, Rect)>,
+    prev: HashMap<u64, damage::Entry>,
     // Primitive hashes in painting order, excluding the cached background.
     // Two retained buffers avoid allocating for steady-size frame lists.
     prev_order: Vec<u64>,
     scratch_order: Vec<u64>,
     /// Буфер карты инстансов текущего кадра: переиспользуется между
     /// кадрами, чтобы не аллоцировать HashMap заново каждый раз.
-    scratch: HashMap<u64, (u32, Rect)>,
+    scratch: HashMap<u64, damage::Entry>,
     raster: RasterScratch,
     home: Option<home::Surface>,
     covers: Vec<usize>,
@@ -1104,7 +1105,9 @@ impl SoftRenderer {
                 }
             }
             let mut h = inst_hash(inst, &frame.segments);
+            let mut width = inst.rect[2];
             let bounds = if previews.peek().is_some_and(|photo| photo.position == i) {
+                width = 0.;
                 let photo = previews.next().unwrap();
                 let base = h;
                 h = photo_hash(base, photo, (0, 0));
@@ -1125,20 +1128,24 @@ impl SoftRenderer {
                 inst_bounds(inst)
             };
             order.push(h);
-            let e = cur.entry(h).or_insert((0, bounds));
-            e.0 += 1;
+            let e = cur.entry(h).or_insert(damage::Entry { count: 0, bounds, width });
+            e.count += 1;
         }
         self.prepare_home(frame, atlas, cached_batch, &order);
         let mut damage: Vec<Rect> = Vec::new();
         if self.force_full {
             damage.push(screen);
+        } else if replacement.is_none()
+            && let Some(local) = damage::sparse(frame, cached_batch, &self.prev_order, &order, &self.prev, &cur)
+        {
+            damage = local;
         } else {
             // Keep the true content keys in the scene and layer caches.
             // A skipped frame, a new owner or transform, duplicate draw or
             // reordered overlay must still invalidate the whole surface.
             let replacement = replacement.filter(|(old, new, _)| {
-                self.prev.get(old).is_some_and(|entry| entry.0 == 1)
-                    && cur.get(new).is_some_and(|entry| entry.0 == 1)
+                self.prev.get(old).is_some_and(|entry| entry.count == 1)
+                    && cur.get(new).is_some_and(|entry| entry.count == 1)
                     && !self.prev.contains_key(new) && !cur.contains_key(old)
                     && media::same_layer(&self.prev_order, *old, &order, *new)
             });
@@ -1146,22 +1153,22 @@ impl SoftRenderer {
             // paint order instead of the randomized hash buckets so identical
             // input produces the same damage budget on every worker.
             for h in &order {
-                let (n, r) = &cur[h];
+                let entry = &cur[h];
                 match self.prev.get(h) {
-                    Some((pn, _)) if pn == n => {}
+                    Some(prior) if prior.count == entry.count => {}
                     _ => {
                         let area = replacement.filter(|(_, new, _)| new == h)
-                            .map_or(*r, |(_, _, pixels)| pixels);
+                            .map_or(entry.bounds, |(_, _, pixels)| pixels);
                         add_damage(&mut damage, area);
                     }
                 }
             }
             for h in &self.prev_order {
-                let (n, r) = &self.prev[h];
+                let entry = &self.prev[h];
                 match cur.get(h) {
-                    Some((cn, _)) if cn == n => {}
+                    Some(current) if current.count == entry.count => {}
                     _ if replacement.is_some_and(|(old, _, _)| old == *h) => {}
-                    _ => add_damage(&mut damage, *r),
+                    _ => add_damage(&mut damage, entry.bounds),
                 }
             }
             if order != self.prev_order {
@@ -1171,14 +1178,14 @@ impl SoftRenderer {
                 // does not dirty every later primitive in the display list.
                 let retained = |key: &&u64| {
                     self.prev.get(*key).zip(cur.get(*key))
-                        .is_some_and(|(old, new)| old.0 == new.0)
+                        .is_some_and(|(old, new)| old.count == new.count)
                 };
                 let prior = self.prev_order.iter().filter(retained);
                 let next = order.iter().filter(retained);
                 for (old, new) in prior.zip(next) {
                     if old != new {
-                        add_damage(&mut damage, self.prev[old].1);
-                        add_damage(&mut damage, cur[new].1);
+                        add_damage(&mut damage, self.prev[old].bounds);
+                        add_damage(&mut damage, cur[new].bounds);
                     }
                 }
             }
