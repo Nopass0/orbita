@@ -254,6 +254,175 @@ public:
         return next_slot;
     }
 
+private:
+    // A minifier can place a simple alias far from the failed read. Follow
+    // this binding without collecting other names in the source window.
+    // Do not parse ambiguous regular expressions, template substitutions or
+    // property assignments as declarations. Return npos for a broken span.
+    static size_t lexical_end(View s, size_t i) {
+        const auto c = s[i];
+        if (c == '/' && i + 1 < s.size() && s[i + 1] == '*') {
+            const auto end = s.find("*/", i + 2);
+            return end == View::npos ? end : end + 1;
+        }
+        if (c == '/' && i + 1 < s.size() && s[i + 1] == '/')
+            return s.find_first_of("\r\n", i + 2);
+        if (c == '/' || c == '`') return View::npos;
+        if (c == '\'' || c == '"') {
+            while (++i < s.size()) {
+                if (s[i] == '\\') ++i;
+                else if (s[i] == c) return i;
+                else if (s[i] == '\r' || s[i] == '\n') break;
+            }
+            return View::npos;
+        }
+        return i;
+    }
+
+    // An exact argument, not any occurrence in the enclosing call. Skip
+    // nested calls, arrays, objects and strings in the other slots.
+    static View argument(View s, unsigned slot) {
+        const auto open = s.find('(');
+        if (open == View::npos || !slot) return {};
+        const auto callee = trim(slice(s, 0, open));
+        if (callee.ends_with(".apply") || callee.ends_with(".call") ||
+            callee.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_$.") != View::npos)
+            return {};
+        char closers[32]{')'};
+        size_t depth = 1, start = open + 1;
+        for (size_t i = start; i < s.size(); ++i) {
+            const auto end = lexical_end(s, i);
+            if (end == View::npos) return {};
+            if (end != i) { i = end; continue; }
+            const char c = s[i];
+            if (depth == 1 && (c == ',' || c == ')')) {
+                if (--slot == 0) return trim(slice(s, start, i - start));
+                start = i + 1;
+            }
+            if (c == '(' || c == '[' || c == '{') {
+                if (depth == std::size(closers)) return {};
+                closers[depth++] = c == '(' ? ')' : c == '[' ? ']' : '}';
+            } else if (c == ')' || c == ']' || c == '}') {
+                if (closers[--depth] != c || !depth) return {};
+            } else if (c == ';') return {};
+        }
+        return {};
+    }
+
+public:
+    // Only an interface ID or an argument index and its type may survive a
+    // frame. An index says nothing about the eventual argument's value.
+    struct Alias {
+        unsigned id = 0, slot = 0;
+        bool key = false;
+    };
+
+private:
+    static Alias resolve(View before, View value, bool key) {
+        unsigned member_id = 0;
+        for (unsigned hop = 0; hop < 4; ++hop) {
+            value = trim(value);
+            if (member_id) {
+                // A minified base like w.Interface counts only after we
+                // have also established the local declaration of w.
+                if (value == "window" || value == "self" || value == "globalThis")
+                    return {member_id};
+            } else if (key) {
+                if (const auto id = literal(value)) return {id};
+            } else {
+                size_t end = 0;
+                while (end < value.size() && part(value[end])) ++end;
+                const auto base = slice(value, 0, end);
+                const bool global = base == "window" || base == "self" || base == "globalThis";
+                const auto property = trim(slice(value, end));
+                if (property.starts_with('.')) {
+                    member_id = api_id(trim(slice(property, 1)));
+                    if (!member_id || member_id > interfaces) return {};
+                    if (global) return {member_id};
+                    value = base;
+                } else if (global && property.starts_with('[') && property.ends_with(']')) {
+                    value = trim(slice(property, 1, property.size() - 2));
+                    if (const auto id = literal(value)) return {id};
+                    key = true;
+                }
+            }
+            if (!identifier(value) || value.size() > 63) return {};
+            // Require the most recent use in this block to be the exact
+            // declaration. A write or another mention invalidates the link.
+            struct Scope { size_t open = 0, found = View::npos; };
+            Scope scopes[32];
+            unsigned depth = 0;
+            for (size_t i = 0; i < before.size(); ++i) {
+                const auto last = lexical_end(before, i);
+                if (last == View::npos) return {};
+                if (last != i) { i = last; continue; }
+                if (before[i] == '{') {
+                    if (depth + 1 == std::size(scopes)) return {};
+                    scopes[++depth] = {i};
+                } else if (before[i] == '}') {
+                    // Ignore an unrelated nested block. If it refers to
+                    // this binding, do not presume its old value survives.
+                    if (!depth) scopes[0] = {};
+                    else if (scopes[depth--].found != View::npos)
+                        scopes[depth].found = before.size();
+                } else if (part(before[i])) {
+                    const auto first = i;
+                    while (i + 1 < before.size() && part(before[i + 1])) ++i;
+                    if (slice(before, first, i - first + 1) == value)
+                        scopes[depth].found = first;
+                }
+            }
+            const auto [open, found] = scopes[depth];
+            if (found == before.size()) return {};
+            if (found == View::npos) {
+                if (member_id || !depth) return {};
+                return {0, parameter(slice(before, 0, open), value), key};
+            }
+            auto prefix = trim(slice(before, 0, found));
+            const auto kind = pop_word(prefix);
+            if (kind != "const" && kind != "let" && kind != "var") return {};
+            if (!prefix.empty() && !space(prefix.back()) &&
+                View("({;").find(prefix.back()) == View::npos) return {};
+            auto rhs = trim(slice(before, found + value.size()));
+            if (!rhs.starts_with('=')) return {};
+            rhs.remove_prefix(1);
+            const auto stop = rhs.find_first_of(";,");
+            if (stop == View::npos) return {};
+            before = prefix;
+            value = slice(rhs, 0, stop);
+        }
+        return {};
+    }
+
+public:
+    // Called only when the narrow scan found no candidates. Offsets and
+    // lengths stay in UTF-16 code units, even for non-ASCII documents.
+    template<typename Copy>
+    static Alias follow(int length, int position, Alias incoming, Copy copy) {
+        if (position < 0 || position >= length || incoming.id) return {};
+        constexpr int before = 4096, after = 192;
+        const int left = std::min(position, before);
+        const int right = incoming.slot ? std::min(length - position, after) : 0;
+        if (left + right == 0) return {};
+        char ascii[before + after];
+        for (int i = 0; i < left + right;) {
+            std::uint16_t chunk[256];
+            const auto n = std::min(left + right - i, 256);
+            copy(position - left + i, n, chunk);
+            for (int j = 0; j < n; ++j)
+                ascii[i + j] = chunk[j] < 128 ? char(chunk[j]) : '\x7f';
+            i += n;
+        }
+        View prefix(ascii, left);
+        if (incoming.slot)
+            return resolve(prefix, argument(View(ascii + left, right), incoming.slot), incoming.key);
+        // ApiReceiver has already checked the exact .prototype or subscript.
+        prefix = trim(prefix);
+        if (prefix.ends_with('.') || prefix.ends_with('[')) prefix.remove_suffix(1);
+        const auto token = pop_word(prefix);
+        return resolve(prefix, token, false);
+    }
+
 #ifdef ORBITA_V8_STATIC
 private:
     bool enabled = false;
@@ -295,25 +464,39 @@ public:
         auto message = caught.Message();
         Text source;
         if (message.IsEmpty() || !message->GetSource(ctx).ToLocal(&source)) return;
-        unsigned slot = 0;
-        auto window = [&](Text text, int pos, bool caller) {
-            if (text.IsEmpty()) { slot = 0; return; }
-            slot = scan(text->Length(), pos, caller, [&](int offset, int size, std::uint16_t *out) {
-                text->Write(vm, offset, size, out);
-            }, [&](unsigned id) {
-                if (count == std::size(codes) || !absent[id - 1]) return;
-                absent[id - 1] = false; // visit each code at most once
-                if (missing(vm, ctx, id)) codes[count++] = std::uint16_t(id);
-            }, slot);
+        auto candidate = [&](unsigned id) {
+            if (!id || id > interfaces || count == std::size(codes) || !absent[id - 1]) return;
+            absent[id - 1] = false; // visit each code at most once
+            if (missing(vm, ctx, id)) codes[count++] = std::uint16_t(id);
         };
-        window(source, message->GetStartPosition(), false);
+        Text frames[3] = {source};
+        int positions[3] = {message->GetStartPosition()};
+        int used = 1;
         const auto stack = message->GetStackTrace();
-        if (stack.IsEmpty()) return;
-        for (int i = 1; i < std::min(3, stack->GetFrameCount()); ++i) {
-            const auto frame = stack->GetFrame(vm, i);
-            if (frame.IsEmpty() || !frame->IsUserJavaScript() || frame->IsEval()) break;
-            window(frame->GetScriptSource(), frame->GetSourcePosition(), true);
+        if (!stack.IsEmpty()) {
+            for (int i = 1; i < std::min(3, stack->GetFrameCount()); ++i) {
+                const auto frame = stack->GetFrame(vm, i);
+                if (frame.IsEmpty() || !frame->IsUserJavaScript() || frame->IsEval()) break;
+                frames[used] = frame->GetScriptSource();
+                if (frames[used].IsEmpty()) break;
+                positions[used++] = frame->GetSourcePosition();
+            }
         }
+        auto copy = [vm](Text text) {
+            return [vm, text](int offset, int size, std::uint16_t *out) {
+                text->Write(vm, offset, size, out);
+            };
+        };
+        unsigned slot = 0;
+        for (int i = 0; i < used; ++i)
+            slot = scan(frames[i]->Length(), positions[i], i != 0, copy(frames[i]), candidate, slot);
+        if (count) return;
+        Alias binding;
+        for (int i = 0; i < used; ++i) {
+            binding = follow(frames[i]->Length(), positions[i], binding, copy(frames[i]));
+            if (!binding.slot) break;
+        }
+        candidate(binding.id);
     }
 
     void finish(Bytes &response) const {

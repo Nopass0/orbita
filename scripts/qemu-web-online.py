@@ -444,6 +444,8 @@ def main():
                    help="require error-free initial JS publication (public origins need --settle-seconds)")
     p.add_argument("--frames", action="store_true",
                    help="with --webm or --hls, require advancing decoder timestamps in the guest")
+    p.add_argument("--record-navigation", action="store_true",
+                   help="save a silent MP4 of one fixed desktop site (requires ffmpeg)")
     p.add_argument("--origin-site", choices=("both", "youtube", "twitch"), default="both",
                    help="open a single public site on a fresh guest, or both in one tab")
     target = p.add_mutually_exclusive_group()
@@ -469,6 +471,12 @@ def main():
         p.error("--observe-after must be between 0 and 150")
     if args.observe_after and not args.settle_seconds:
         p.error("--observe-after requires a positive --settle-seconds")
+    if args.record_navigation:
+        from web_recording import validate
+        try:
+            validate(args)
+        except ValueError as error:
+            p.error(str(error))
     if args.origin_site != "both" and not (args.origins or args.watch_pages):
         p.error("--origin-site requires --origins or --watch-pages")
     if args.origins or args.watch_pages:
@@ -519,8 +527,15 @@ def main():
         origins = args.origins or args.watch_pages
         guest = SCRIPT_GUEST if origins or args.scripts else {}
         if origins:
-            run(args, lambda *params: origin_probe(*params, args, open_browser),
-                network=True, portrait=args.phone, **guest)
+            def navigate(qmp, out, root, verifier):
+                if not args.record_navigation:
+                    return origin_probe(qmp, out, root, verifier, args, open_browser)
+                from web_recording import recording
+                gui["wait_ready"](root / "serial.log", "software", 100)
+                with recording(qmp, out, gui["read_ppm"]) as display:
+                    return origin_probe(display, out, root, verifier, args, open_browser)
+
+            run(args, navigate, network=True, portrait=args.phone, **guest)
         else:
             run(args, lambda *params: visit(*params, args, host), network=True, portrait=args.phone, **guest)
 

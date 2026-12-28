@@ -175,6 +175,30 @@ def check_misses(worker):
             Object.setPrototypeOf(globalThis,new Proxy({},handler));
             let a; 0&&window.XPathResult; a.prototype""", 1, []),
     ]
+    # The short look-back sees none of the declarations in these cases.
+    # Only the binding of the failed receiver qualifies for a second pass.
+    gap = 'void 0;' * 126
+    tests.extend([
+        ("const z=globalThis.XPathResult;" + gap + "function f(a,b){b.prototype}f(0,z)", 1, [320]),
+        ("const w=window;let a=w.XPathResult;" + gap + "a.prototype", 1, [320]),
+        ("const w={};let a=w.XPathResult;" + gap + "a.prototype", 1, []),
+        ("let a=window.XPathResult; if(true) {a=undefined;}" + gap + "a.prototype", 1, []),
+        ("const a = window.XPathResult;" + gap + "a.prototype", 1, [320]),
+        ("const k = 'XPathResult';" + gap + "const a=self[k];" + gap + "a.prototype", 1, [320]),
+        ("const x=window['XPathResult'];" + gap + "let alias=x;alias.prototype", 2, [320]),
+        ("function f(a,b){b.prototype} const z=globalThis.XPathResult;" + gap + "f({},z)", 1, [320]),
+        ("function f(b){b.prototype} function g(q){f(q)} const z=self.XPathResult;" + gap + "g(z)",
+         1, [320]),
+        ("function f(q){const a=self[q];" + gap + "a.prototype} f('XPathResult')", 1, [320]),
+        ("const a=window.privateFixtureName;" + gap + "a.prototype", 1, []),
+        ("let a=window.XPathResult; a=undefined;" + gap + "a.prototype", 1, []),
+        ("const a=self.XPathResult; window.XPathResult=undefined;" + gap + "a.prototype", 1, []),
+        ("let a; /* const a=self.XPathResult; */" + gap + "a.prototype", 1, []),
+        ("let a; void 'const a=self.XPathResult;';" + gap + "a.prototype", 1, []),
+        ("const a=window.XPathResult;" + 'void 0;' * 600 + "a.prototype", 1, []),
+        ("let touched=0;const a=window.XPathResult;Object.defineProperty(window,'XPathResult',"
+         "{get:()=>touched++});" + gap + "a.prototype", 1, []),
+    ])
     for index, (src, receiver, ids) in enumerate(tests):
         first = request(1, flags, BOOT + [(0, "1")] * 8) + REPLY
         second = request(2, flags, [(0, src)])

@@ -143,7 +143,86 @@ static void test_nearby() {
         }, unknown);
 }
 
+using Alias = orbita::ApiMisses::Alias;
+static Alias follow(std::u16string text, Alias incoming = {}) {
+    const size_t mark = text.find(u'#');
+    assert(mark != Source::npos);
+    text.erase(mark, 1);
+    size_t end = mark > 4096 ? mark - 4096 : 0;
+    auto result = orbita::ApiMisses::follow(int(text.size()), int(mark), incoming,
+        [&](int offset, int count, std::uint16_t *out) {
+            assert(offset >= 0 && size_t(offset) == end && count > 0 && count <= 256);
+            end += count;
+            assert(end <= text.size() && end <= mark + (incoming.slot ? 192 : 0));
+            std::copy_n(text.data() + offset, count, out);
+        });
+    assert(result.id <= 320 && !(result.id && result.slot));
+    return result;
+}
+
+static void test_aliases() {
+    const auto gap = std::u16string(500, u' ');
+    unsigned id = 0;
+    for (View name : orbita::api_names) {
+        ++id;
+        const auto expected = id <= 320 ? id : 0;
+        const std::u16string n(name.begin(), name.end());
+        assert(follow(u"const a=window." + n + u";" + gap + u"a.#prototype").id == expected);
+        assert(follow(u"let a=self['" + n + u"'];" + gap + u"a#.prototype").id == expected);
+        assert(follow(u"const k='" + n + u"';let a=globalThis[k];" + gap + u"a#[0]").id == expected);
+    }
+    assert(follow(u"'😀';var $x = self.XPathResult; " + gap + u"let z=$x; z.#prototype").id == 320);
+    assert(follow(u"const n=window.XPathResult;" + gap + u"const a=n; const b=a; b.#prototype").id == 320);
+    assert(follow(u"const w = window; let a = w.XPathResult;" + gap + u"a.#prototype").id == 320);
+    assert(follow(u"const a = globalThis.XPathResult; function unrelated(z){return z;}" +
+                  gap + u"a.#prototype").id == 320);
+    assert(!follow(u"let a=self.XPathResult; if (k) { a=undefined; }" + gap + u"a.#prototype").id);
+    assert(!follow(u"let a=window.XPathResult;" + std::u16string(50, u'{') + u"a.#prototype").id);
+    auto alias = follow(u"function f(n,k){const x=k;" + gap + u"x.#prototype");
+    assert(alias.slot == 2 && !alias.key);
+    assert(follow(u"let z=window.XPathResult;" + gap + u"#f(g(',',2),z)", alias).id == 320);
+    assert(follow(u"const y=self.AudioContext;" + gap + u"#f({}, y)", alias).id == 11);
+    assert(!follow(u"#f(g(), 'XPathResult')", alias).id);
+    assert(!follow(u"#f(x, null); g(x, window.XPathResult)", alias).id);
+    assert(!follow(u"#f([1), window.XPathResult)", alias).id);
+    assert(!follow(u"#f.call(x, window.XPathResult)", alias).id);
+    alias = follow(u"const f=(p,k)=>{let a=window[k];" + gap + u"a.#prototype");
+    assert(alias.slot == 2 && alias.key);
+    assert(follow(u"#f(0, 'XPathResult')", alias).id == 320);
+    assert(!follow(u"#f(0, 'XPathResult'+s)", alias).id);
+    assert(!follow(u"#f(" + std::u16string(99, u'(') + u"x)", alias).id);
+    assert(!follow(u"const a=window.XPathResult;" + std::u16string(4096, u' ') + u"a.#prototype").id);
+    for (Source bad : {
+        u"var a=window.XPathResultX;", u"const a=window.XPathResult\u00e9;",
+        u"const a=window.XPathResult||undefined;", u"const a=w.XPathResult;",
+        u"const a=obj.window.XPathResult;", u"const a=window['XPathResult'+s];",
+        u"const k='XPathResult'; let a=window[k+''];", u"const a=window.private;",
+        u"let a=window.XPathResult;a=undefined;", u"var a=self.XPathResult;var a;",
+        u"let a;/*const a=self.XPathResult;*/", u"let a;//const a=window.XPathResult;\n",
+        u"let a;void 'const a=window.XPathResult;';", u"const a=window.XPathResult;{let a;",
+        u"let a;{let a=window.XPathResult;}", u"let a=window.XPathResult;void a;",
+        u"const a=window['XPathResult\\x00'];", u"const a=window.prototype;",
+        u"let a;const b=window.XPathResult;", u"let a;obj.a=window.XPathResult;",
+    }) {
+        const auto item = follow(std::u16string(bad) + gap + u"a.#prototype");
+        assert(!item.id && !item.slot);
+    }
+
+    auto never = [](int, int, std::uint16_t *) { assert(false); };
+    for (int pos : {INT_MIN, -1, 10, INT_MAX})
+        assert(!orbita::ApiMisses::follow(10, pos, {}, never).id);
+    int total = 0;
+    orbita::ApiMisses::follow(INT_MAX, INT_MAX - 1, alias,
+        [&](int offset, int count, std::uint16_t *out) {
+            assert(offset == INT_MAX - 4097 + total && count > 0 && count <= 256);
+            total += count;
+            std::fill_n(out, count, 0);
+        });
+    assert(total == 4097);
+}
+
 int main() {
+    test_aliases();
     test_nearby();
     // Exhaust the closed vocabulary. A bare variable with the spelling of
     // a member is still an identifier. No private name becomes a wire value.
