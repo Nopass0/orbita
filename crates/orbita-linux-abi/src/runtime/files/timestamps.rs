@@ -115,7 +115,7 @@ impl Machine<'_> {
             return Err(2);
         }
         let key = self.fs.hardlinks.get(&key).cloned().unwrap_or(key);
-        if crate::store::is_proc(&key) {
+        if crate::store::is_kernel_tree(&key) {
             return Err(1);
         }
         let times = self.fs.times.entry(key).or_default();

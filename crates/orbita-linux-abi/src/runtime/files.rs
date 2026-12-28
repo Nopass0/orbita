@@ -442,7 +442,7 @@ impl Machine<'_> {
             }
             self.fs.insert(&key, Vec::new());
             self.changed(&key, true);
-        } else if store::is_proc(&key) && flags & (3 | 512) != 0 {
+        } else if store::is_kernel_tree(&key) && flags & (3 | 512) != 0 {
             // An O_PATH combination must not bypass the access check and
             // install a writable descriptor or truncate a generated file.
             return Err(13);
@@ -469,7 +469,9 @@ impl Machine<'_> {
         let mut desc = Descriptor::new(key, offset, flags & !(64 | 128 | 512));
         if let Some(tid) = status {
             desc.proc_data = Some(ProcFile::Snapshot(self.status_snapshot(tid)?));
-        } else if store::is_proc(&desc.path) {
+        } else if desc.path == super::system::cpu::INFO {
+            desc.proc_data = Some(ProcFile::Snapshot(self.cpu_snapshot()));
+        } else if store::is_kernel_tree(&desc.path) {
             desc.proc_data = self.fs.files.get(&desc.path).cloned().map(ProcFile::Snapshot);
         }
         desc.lock = Some(self.locks.open(&desc.path));
@@ -1177,7 +1179,7 @@ impl Machine<'_> {
                 {
                     return Err(2);
                 }
-                if store::is_proc(&key) {
+                if store::is_kernel_tree(&key) {
                     return Err(1);
                 }
                 self.changes.attributes(&key, self.fs.dirs.contains(&key));

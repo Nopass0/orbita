@@ -54,6 +54,8 @@ impl Machine<'_> {
             {
                 self.local.cpu = 1;
                 self.parallel = Parallel::Enabled;
+                let mask = self.affinity_mask();
+                crate::runtime::system::cpu::install(&mut self.fs, mask);
             }
         }
         Ok(())

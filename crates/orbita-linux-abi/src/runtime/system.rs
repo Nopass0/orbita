@@ -5,6 +5,8 @@ use crate::prelude::*;
 use super::{Machine, Result, Store};
 use orbita_abi::system::Ram;
 
+pub(super) mod cpu;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Memory {
     total: u64,
@@ -66,6 +68,7 @@ pub(super) fn refresh(fs: &mut Store) {
 }
 
 pub(super) fn install(fs: &mut Store) {
+    cpu::install(fs, cpu::SINGLE);
     fs.insert(
         "/etc/os-release",
         b"NAME=\"Orbita OS\"\nID=orbita\nPRETTY_NAME=\"Orbita OS\"\n".to_vec(),

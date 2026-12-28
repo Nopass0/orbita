@@ -57,6 +57,8 @@ fn names_cannot_inject_fields_or_disclose_bytes_past_the_first_nul() {
     assert_eq!(field(&s, "NoNewPrivs"), "0");
     assert_eq!(field(&s, "Seccomp"), "0");
     assert_eq!(field(&s, "Seccomp_filters"), "0");
+    assert_eq!(field(&s, "Cpus_allowed"), "00000001");
+    assert_eq!(field(&s, "Cpus_allowed_list"), "0");
     ids(&s, 1000, 1000);
     m.local.set_name("окно\0secret".as_bytes());
     let s = status(&mut m, p, "/proc/thread-self/status");

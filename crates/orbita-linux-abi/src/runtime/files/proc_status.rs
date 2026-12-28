@@ -97,12 +97,15 @@ impl Machine<'_> {
                 _ => data.push(b),
             }
         }
+        let cpus = self.affinity_mask();
+        let list = crate::runtime::system::cpu::list(cpus);
         data.extend_from_slice(
             format!(
                 "\nTgid:\t{pid}\nPid:\t{tid}\nPPid:\t{parent}\n\
                 Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n\
                 Threads:\t{threads}\nNoNewPrivs:\t{nnp}\n\
-                Seccomp:\t{mode}\nSeccomp_filters:\t{filters}\n"
+                Seccomp:\t{mode}\nSeccomp_filters:\t{filters}\n\
+                Cpus_allowed:\t{cpus:08x}\nCpus_allowed_list:\t{list}\n"
             )
             .as_bytes(),
         );

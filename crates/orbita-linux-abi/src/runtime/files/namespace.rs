@@ -86,7 +86,7 @@ impl Machine<'_> {
         }
         let key = self.unfollowed(&self.key(fd, &raw)?)?;
         if key == "/"
-            || store::is_proc(&key)
+            || store::is_kernel_tree(&key)
             || key.starts_with("/dev/")
             || key == "/dev"
             || self.domain.contains(&key)

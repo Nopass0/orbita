@@ -93,7 +93,7 @@ impl Machine<'_> {
         let data = self.fs.files.get(&key).cloned().ok_or(2)?;
         let dest = self.unfollowed(&self.key(dest_dir, &to)?)?;
         for path in [&key, &dest] {
-            if path.starts_with("/dev/") || store::is_proc(path) || path.starts_with("/sys/")
+            if path.starts_with("/dev/") || store::is_kernel_tree(path)
             {
                 return Err(18);
             }

@@ -85,10 +85,7 @@ impl Machine<'_> {
                 if len < 8 || len % 8 != 0 {
                     return Err(22);
                 }
-                let mask = 1;
-                #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
-                let mask = if self.parallel.enabled() { 3 } else { mask };
-                self.vm.put(c, mask)?;
+                self.vm.put(c, self.affinity_mask())?;
                 Ok(8)
             }
             _ => Err(38),

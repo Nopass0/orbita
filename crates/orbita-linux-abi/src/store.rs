@@ -68,9 +68,9 @@ pub fn parent(p: &str) -> &str {
 }
 
 // Only canonical guest paths reach this check. Do not reserve similarly
-// named package directories such as /process or /proc-tools.
-pub(crate) fn is_proc(key: &str) -> bool {
-    key == "/proc" || key.starts_with("/proc/")
+// named package directories such as /process, /system or /sys-tools.
+pub(crate) fn is_kernel_tree(key: &str) -> bool {
+    key == "/proc" || key.starts_with("/proc/") || key == "/sys" || key.starts_with("/sys/")
 }
 
 #[derive(Clone, Default)]
@@ -96,10 +96,10 @@ pub struct Store {
     pub times: BTreeMap<String, [[u64; 2]; 3]>,
 }
 impl Store {
-    // procfs is populated by the runtime. Never derive write access to its
+    // The runtime supplies procfs and sysfs. Never derive write access to their
     // entries from a package mode or from the ordinary overlay defaults.
     pub(crate) fn permissions(&self, key: &str) -> Option<u64> {
-        if !is_proc(key) {
+        if !is_kernel_tree(key) {
             return self.modes.get(key).copied();
         }
         Some(if self.dirs.contains(key) {
@@ -197,7 +197,7 @@ impl Store {
     // program to the command. The interpreter is never a helper.
     pub(crate) fn code_file(&self, key: &str, interpreter: bool) -> Result<Bytes> {
         let resolved = self.resolve(key)?;
-        if is_proc(&resolved) {
+        if is_kernel_tree(&resolved) {
             return Err(13);
         }
         let bytes = self.resolved_file(&resolved)?;
@@ -535,7 +535,7 @@ trait Archive<R: Source> {
                 .unwrap_or(field(&hdr[157..257])?.to_string());
             // A package can contain a mount point. Neither its contents
             // nor an alias at that name may replace the runtime's tree.
-            if is_proc(&key)
+            if is_kernel_tree(&key)
                 || key.starts_with("/.SIGN.")
                 || matches!(key.as_str(), "/.PKGINFO" | "/.INSTALL")
             {
@@ -585,6 +585,25 @@ mod tests {
         tar.extend(hdr);
         tar.extend(data);
         tar.resize(tar.len().next_multiple_of(512), 0);
+    }
+
+    #[test]
+    fn archives_cannot_supply_cpu_files_or_redirect_sysfs() {
+        let mut tar = Vec::new();
+        add_entry(&mut tar, "./sys/", b"", b'5', "");
+        add_entry(&mut tar, "sys", b"", b'2', "/tmp");
+        add_entry(&mut tar, "sys/devices", b"", b'2', "/tmp");
+        add(&mut tar, "sys//devices/system/./cpu/online", b"4-7");
+        add(&mut tar, "system/data", b"ok");
+        add(&mut tar, "sys-tools/version", b"2");
+        let mut fs = Store::new();
+        fs.tar(&tar[..]).unwrap();
+        assert!(fs.dirs.contains("/sys"));
+        assert!(!fs.links.contains_key("/sys"));
+        assert!(!fs.links.contains_key("/sys/devices"));
+        assert_eq!(fs.file("/sys/devices/system/cpu/online"), Err(2));
+        assert_eq!(fs.file("/system/data").unwrap().as_slice(), b"ok");
+        assert_eq!(fs.file("/sys-tools/version").unwrap().as_slice(), b"2");
     }
 
     #[test]
