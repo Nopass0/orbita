@@ -13,6 +13,12 @@ const KEEP_MS: u64 = 5_000;
 const CONNECTIONS: usize = 4;
 const MAX_REQUESTS: u8 = 16;
 
+// Preserve the original active limit, including idle keep-alive, DNS and
+// WebSocket owners. Reserve a bounded tail for short, single-use transfers
+// whose final data was acknowledged but whose TCP tuple must remain live.
+const LIVE_TCP: usize = 32;
+const TCP_SLOTS: usize = LIVE_TCP + 128;
+
 #[derive(Debug)]
 pub(super) struct Idle {
     pub(super) id: usize,
@@ -100,6 +106,52 @@ impl NetworkStack {
                     }
                 }
         })
+    }
+
+    fn fetch_owner(&self, id: usize) -> bool {
+        #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
+        if self.fetch.sockets.iter().any(|socket| socket.owns(id)) {
+            return true;
+        }
+        self.fetch.jobs.iter().any(|job| match &job.endpoint {
+            Endpoint::Tcp(sock) => *sock == id,
+            Endpoint::Dns(lookup) => lookup.owns_stream(id),
+            Endpoint::DnsPeer(_) | Endpoint::Decoding(_) => false,
+        }) || self.fetch.idle.iter().any(|conn| conn.id == id)
+    }
+
+    pub(super) fn fetch_tcp_slot(&mut self) -> Result<Option<usize>, &'static str> {
+        // A final ACK can precede the next timer tick. Remove only finished
+        // close records before considering a Closed slot for reuse, otherwise
+        // its old expiry could abort the new connection.
+        if self.fetch.tcp.len() >= LIVE_TCP {
+            self.fetch.closing.retain(|(id, _)| {
+                !matches!(self.tcp[*id].cb.state, TcpState::Closed | TcpState::TimeWait)
+            });
+        }
+        let mut free = None;
+        let mut live = 0;
+        for &id in &self.fetch.tcp {
+            let socket = &self.tcp[id];
+            match socket.cb.state {
+                TcpState::Closed if !self.fetch_owner(id)
+                    && !self.fetch.closing.iter().any(|(pending, _)| *pending == id) =>
+                {
+                    free.get_or_insert(id);
+                }
+                // Only a released endpoint with no reader, queued data or
+                // outstanding user can leave the live allowance. Leave its
+                // tuple, ACK handling, FIN deadline and TIME_WAIT intact.
+                TcpState::FinWait2 | TcpState::TimeWait
+                    if socket.read_shutdown && socket.rx.is_empty()
+                        && socket.flow.pending.is_empty() && !self.fetch_owner(id) => {}
+                _ => live += 1,
+            }
+        }
+        if live >= LIVE_TCP || free.is_none() && self.fetch.tcp.len() >= TCP_SLOTS {
+            return Err("Ожидание закрытия соединений HTTP");
+        }
+        Ok(free)
     }
 
     pub(super) fn release_fetch_socket(&mut self, id: usize) {

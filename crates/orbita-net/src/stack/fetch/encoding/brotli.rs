@@ -8,12 +8,10 @@ use brotli_decompressor::{
 };
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-const MAX_WINDOW_BITS: u8 = 22;
 const PER_RESPONSE: usize = 8 * 1024 * 1024;
 const ALL_RESPONSES: usize = 16 * 1024 * 1024;
 static CHARGED: AtomicUsize = AtomicUsize::new(0);
 const MEMORY: &str = "Недостаточно памяти для распаковки Brotli";
-const WINDOW: &str = "Окно Brotli превышает 4 МиБ";
 
 fn charge(counter: &AtomicUsize, n: usize, limit: usize) -> bool {
     counter
@@ -113,16 +111,23 @@ impl Decoder {
         if first & 0x7f == 0x11 {
             return Err(BAD);
         }
-        if first & 1 != 0 && 17 + ((first >> 1) & 7) > MAX_WINDOW_BITS {
-            return Err(WINDOW);
-        }
         let pool = Pool(Arc::new(Account {
             bytes: AtomicUsize::new(0),
             denied: AtomicBool::new(false),
             limit,
         }));
+        // RFC 7932 permits WBITS 23 and 24. They bound the distance of
+        // backward references, not the number of bytes this response needs.
+        // Keep strict decoding (no large-window extension). For wide streams,
+        // an explicit initial hint also prevents 6.4.2 from jumping to the
+        // full window on regrowth. Charge every allocation, including both
+        // buffers during a resize, against the same 8/16 MiB quotas.
+        let mut state = BrotliState::new_strict(pool.clone(), pool.clone(), pool.clone());
+        if first & 1 != 0 && (first >> 1) & 7 >= 6 && !state.set_initial_ring_buffer_size(1024) {
+            return Err(BAD);
+        }
         Ok(Box::new(Self {
-            state: BrotliState::new_strict(pool.clone(), pool.clone(), pool.clone()),
+            state,
             account: pool.0,
             total: 0,
         }))
@@ -168,13 +173,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn small_responses_with_standard_wide_windows_only_pay_for_actual_storage() {
+        for header in [0x0d, 0x0f] {
+            let input = [header, 2, 128, 115, 109, 97, 108, 108, 3];
+            let mut small = Decoder::with_limit(&input, 128 * 1024).unwrap();
+            let account = small.account.clone();
+            let mut bytes = [0; 5];
+            assert_eq!(small.advance(&input, &mut bytes, 5), Ok((input.len(), 5, true)));
+            assert_eq!(&bytes, b"small");
+            assert!(account.bytes.load(Ordering::Relaxed) < 128 * 1024);
+            drop(small);
+            assert_eq!(account.bytes.load(Ordering::Relaxed), 0);
+        }
+    }
+
+    #[test]
+    fn oversized_window_demand_is_still_limited_and_released() {
+        // 4 MiB + 1 repeated bytes encoded with WBITS 24. The first
+        // metablock would require an 8 MiB ring plus decoder overhead.
+        let input = [159, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
+        let mut decoder = Decoder::new(&input).unwrap();
+        let account = decoder.account.clone();
+        assert_eq!(decoder.advance(&input, &mut [0; 32], usize::MAX), Err(MEMORY));
+        assert!(account.bytes.load(Ordering::Relaxed) <= PER_RESPONSE);
+        drop(decoder);
+        assert_eq!(account.bytes.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
     fn window_and_pool_limits_fail_before_publishing_data() {
-        assert!(matches!(Decoder::new(&[0x11]), Err(BAD)));
-        assert!(matches!(
-            Decoder::new(&[0x0d, 2, 128, 115, 109, 97, 108, 108, 3]),
-            Err(WINDOW)
-        ));
-        assert!(matches!(Decoder::new(&[0x0f]), Err(WINDOW)));
+        for reserved in [0x11, 0x91] {
+            assert!(matches!(Decoder::new(&[reserved]), Err(BAD)));
+        }
         let input = [91, 255, 127, 1, 64, 34, 44, 30, 11, 36, 247, 46, 0];
         let mut small = Decoder::with_limit(&input, 1024).unwrap();
         let account = small.account.clone();

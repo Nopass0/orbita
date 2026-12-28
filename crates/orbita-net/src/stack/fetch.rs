@@ -2,6 +2,8 @@
 //! one bounded write batch and one bounded read. The kernel drives TCP separately.
 #[cfg(test)]
 mod cors_tests;
+#[cfg(test)]
+mod closing_tests;
 mod address_cache;
 mod cache;
 mod client;
@@ -235,27 +237,7 @@ impl NetworkStack {
         if address.is_unspecified() || address.is_multicast() || address == IpAddr::V4(Ipv4Addr::BROADCAST) {
             return Err(INVALID_URL);
         }
-        let free = self.fetch.tcp.iter().copied().find(|id| {
-            #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
-            if self.fetch.sockets.iter().any(|socket|socket.owns(*id)) {
-                return false;
-            }
-            self.tcp_state(*id) == TcpState::Closed
-                && !self
-                    .fetch
-                    .jobs
-                    .iter()
-                    .any(|j| match &j.endpoint {
-                        Endpoint::Tcp(sock) => sock == id,
-                        Endpoint::Dns(lookup) => lookup.owns_stream(*id),
-                        Endpoint::DnsPeer(_) | Endpoint::Decoding(_) => false,
-                    })
-                && !self.fetch.closing.iter().any(|(sock, _)| *sock == *id)
-                && !self.fetch.idle.iter().any(|conn| conn.id == *id)
-        });
-        if self.fetch.tcp.len() >= 32 && free.is_none() {
-            return Err("Ожидание закрытия соединений HTTP");
-        }
+        let free = self.fetch_tcp_slot()?;
         match address {
             IpAddr::V4(ip) => match host {
                 Some(name) => self.tcp_connect_origin(Ipv4Address(ip.octets()), port, name),

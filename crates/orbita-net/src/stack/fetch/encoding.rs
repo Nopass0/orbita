@@ -317,6 +317,20 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn standard_wide_brotli_streams_still_require_exact_framing() {
+        for header in [0x1d, 0x1f] {
+            // libbrotli quality 4, WBITS 23 and 24, four output blocks.
+            let mut encoded = vec![header, 255, 255, 0, 36, 194, 226, 177, 64, 114, 239, 1, 0];
+            let out = unpack(encoded.clone(), Coding::Brotli).unwrap();
+            assert_eq!(out.len(), 4 * BLOCK);
+            assert!(out.iter().all(|&byte| byte == b'a'));
+            assert_eq!(unpack(encoded[..12].to_vec(), Coding::Brotli), Err(BAD));
+            encoded.push(0);
+            assert_eq!(unpack(encoded, Coding::Brotli), Err(BAD));
+        }
+    }
+
+    #[test]
     fn brotli_exactly_four_mib_and_one_byte_over() {
         // RFC 7932 streams for repeated ASCII 'a' at quality 4 with LGWIN 22.
         let exact = vec![
