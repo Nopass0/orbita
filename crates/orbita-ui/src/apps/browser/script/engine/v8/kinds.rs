@@ -46,9 +46,10 @@ pub(super) fn clues(body: &[u8]) -> Result<(&[u8], Option<[u32; 2]>), Fault> {
 pub(super) fn save_clues(batch: &mut Batch, codes: [u32; 2]) -> Result<(), Fault> {
     let errors = &mut batch.cost.errors;
     let counts = errors.exception_kinds.ok_or(Fault::Message)?;
-    if errors.reference_globals.is_none() {
+    if errors.reference_globals.is_none() || batch.source_kinds.len() != errors.submitted as usize {
         return Err(Fault::Message);
     }
+    let mut sources = [0; 2];
     for (i, code) in codes.into_iter().enumerate() {
         let ordinal = code >> 16;
         let operation = (code >> 12) & 15;
@@ -64,11 +65,14 @@ pub(super) fn save_clues(batch: &mut Batch, codes: [u32; 2]) -> Result<(), Fault
             || (counts[i + 2] != 0 && ordinal == 0) {
             return Err(Fault::Message);
         }
+        if ordinal != 0 {
+            sources[i] = batch.source_kinds[ordinal as usize - 1] as u8;
+        }
     }
     if codes[0] != 0 && codes[0] >> 16 == codes[1] >> 16 {
         return Err(Fault::Message);
     }
-    errors.api_clues = Some(codes);
+    errors.api_clues = Some((codes, sources));
     Ok(())
 }
 
@@ -140,16 +144,26 @@ mod tests {
         assert!(batch.cost.errors.exception_kinds.is_none());
     }
 
-    struct Port;
+    struct Port {
+        clues: bool,
+    }
+
     impl V8Port for Port {
         fn exception_kinds(&self) -> bool {
             true
         }
+        fn reference_globals(&self) -> bool {
+            self.clues
+        }
+        fn api_clues(&self) -> bool {
+            self.clues
+        }
         fn send(&mut self, data: Vec<u8>) -> bool {
             assert_eq!(data[8], BATCH);
+            let startup = if self.clues { 0x58 } else { 0x40 };
             let expected = match word(&data, 4).unwrap() {
-                1 => 0x40,
-                2 => 0x41,
+                1 => startup,
+                2 => startup | 1,
                 3 => 1,
                 _ => panic!("unexpected batch"),
             };
@@ -175,11 +189,18 @@ mod tests {
     #[test]
     fn clues_require_the_prior_mask_a_real_script_and_matching_failure_kind() {
         let mut batch = Batch::default();
+        batch.boot();
+        for (module, external) in [(false, false), (true, false), (true, true), (false, true)] {
+            batch.script("u".into(), "x".into(), module, external, None);
+        }
         batch.cost.errors.submitted = 4;
         batch.cost.errors.exception_kinds = Some([0, 0, 1, 1, 0, 0, 0]);
         let valid = [0x11001u32, 0x482ab];
         assert!(save_clues(&mut batch, valid).is_err());
         batch.cost.errors.reference_globals = Some(0);
+        batch.cost.errors.submitted = 5;
+        assert!(save_clues(&mut batch, valid).is_err());
+        batch.cost.errors.submitted = 4;
         for bad in [[0, 0x48000], [0x11000, 0x41001], [0x11000, 0x18000],
                     [0x11000, 0x58000], [0x11000, 0x482ac], [0x11000, 0x49001]] {
             assert!(save_clues(&mut batch, bad).is_err());
@@ -193,10 +214,79 @@ mod tests {
         frame[0] = 0xff;
         assert!(clues(&frame).is_err());
         save_clues(&mut batch, valid).unwrap();
-        assert_eq!(batch.cost.errors.api_clues, Some(valid));
+        assert_eq!(batch.cost.errors.api_clues, Some((valid, [1, 2])));
+        // Check the two module positions in the mixed author sequence.
+        let modules = [0x21001, 0x382ab];
+        save_clues(&mut batch, modules).unwrap();
+        assert_eq!(batch.cost.errors.api_clues, Some((modules, [3, 4])));
         let full = alloc::vec![0xfe; V8_REPLY_LIMIT - HEADER - 4 - 8];
         assert_eq!(clues(&full).unwrap(), (&full[..], None));
         assert!(clues(&full[1..]).is_err());
+    }
+
+    #[test]
+    fn source_slots_are_zero_only_when_the_corresponding_clue_is_absent() {
+        let mut batch = Batch::default();
+        batch.boot();
+        batch.script("u".into(), "x".into(), false, true, None);
+        batch.cost.errors.submitted = 1;
+        batch.cost.errors.reference_globals = Some(0);
+        for (r, t) in [(0, 0), (1, 0), (0, 1)] {
+            batch.cost.errors.exception_kinds = Some([0, 0, r, t, 0, 0, 0]);
+            // An unrecognized API still has a nonzero script ordinal.
+            let codes = [r << 16, t << 16];
+            save_clues(&mut batch, codes).unwrap();
+            let sources = [2 * r as u8, 2 * t as u8];
+            assert_eq!(batch.cost.errors.api_clues, Some((codes, sources)));
+        }
+    }
+
+    #[test]
+    fn clue_sources_follow_author_steps_across_packets_and_skip_missing_bodies() {
+        let url = "https://example.test/";
+        let mut batch = Batch::default();
+        batch.boot();
+        batch.script_error(10);
+        batch.parser_classic(url.into(), " ".repeat(orbita_js::MESSAGE_BYTES + 1), None);
+        for _ in batch.queue.len()..MAX_STEPS {
+            batch.setup("[2]");
+        }
+        // Same URL, opposite source kinds. Only the inline step is a bundle.
+        batch.script(url.into(), "x".into(), false, true, None);
+        let mut remote = Remote::new(Box::new(Port { clues: true }));
+        remote.submit(&mut batch).unwrap();
+        assert!(matches!(
+            remote.handle(done(1, 1, &[]), &mut batch),
+            Ok(Action::Waiting)
+        ));
+        assert!(batch.cost.errors.api_clues.is_none());
+        let mut reply = with_counts([0, 0, 1, 1, 0, 0, 0]);
+        reply.extend_from_slice(&0u64.to_le_bytes());
+        reply.push(0xfe);
+        let codes = [0x21001u32, 0x131ff];
+        for code in codes {
+            reply.extend_from_slice(&code.to_le_bytes());
+        }
+        reply.push(0xfd);
+        let Action::Complete(change) = remote.handle(done(2, 1, &reply), &mut batch).unwrap() else {
+            panic!("expected initial publication");
+        };
+        assert!(batch.source_kinds.is_empty());
+        let mut session = Session::default();
+        session.initial_cost = change.cost;
+        assert_eq!(session.initial_api_clues(), None);
+        session.native = true;
+        assert_eq!(session.initial_api_clues(), Some((codes, [2, 1])));
+        session.fault = Some(Fault::Engine);
+        assert_eq!(session.initial_api_clues(), None);
+
+        batch.script(url.into(), "later()".into(), false, true, None);
+        assert!(batch.source_kinds.is_empty());
+        remote.submit(&mut batch).unwrap();
+        let Action::Complete(change) = remote.handle(done(3, 0, DOM), &mut batch).unwrap() else {
+            panic!("expected later publication");
+        };
+        assert!(change.cost.errors.api_clues.is_none());
     }
 
     #[test]
@@ -233,7 +323,7 @@ mod tests {
             batch.setup("[2]");
         }
         batch.script(url.into(), "b".into(), false, true, None);
-        let mut remote = Remote::new(Box::new(Port));
+        let mut remote = Remote::new(Box::new(Port { clues: false }));
         remote.submit(&mut batch).unwrap();
         assert!(matches!(
             remote.handle(done(1, 1, &[]), &mut batch),
@@ -251,6 +341,7 @@ mod tests {
         assert_eq!(session.initial_exception_kinds(), None);
         session.native = true;
         assert_eq!(session.initial_exception_kinds(), Some(counts));
+        assert_eq!(session.initial_api_clues(), None);
         session.fault = Some(Fault::Engine);
         assert_eq!(session.initial_exception_kinds(), None);
 

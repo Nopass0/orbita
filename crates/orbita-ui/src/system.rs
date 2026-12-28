@@ -352,6 +352,11 @@ pub trait SystemPort {
     /// The first ReferenceError and TypeError on the initial publication.
     #[cfg(feature = "web-timing")]
     fn web_api_clues(&self, _document: u64, _codes: [u32; 2]) {}
+    /// Entry kinds for the two API clues in the same order. Zero means no
+    /// clue. Codes 1–4 mean inline classic, external classic, inline module
+    /// and external module. No source text or location is included.
+    #[cfg(feature = "web-timing")]
+    fn web_api_sources(&self, _document: u64, _sources: [u8; 2]) {}
     /// Missing initial script bodies by admission, policy, integrity,
     /// transport, HTTP status, body validation or other reason.
     #[cfg(feature = "web-timing")]

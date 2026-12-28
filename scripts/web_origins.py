@@ -83,6 +83,8 @@ JS_FIELDS = ("tag_limit", "byte_limit", "unavailable", "submitted", "dom_errors"
 JS_KINDS = re.compile(r"web-online: js-kinds ([0-9]{1,20})((?: [0-9]{1,10}){7})")
 JS_MISSING = re.compile(r"web-online: js-missing ([0-9]{1,20})((?: [0-9]{1,10}){7})")
 JS_API = re.compile(r"web-online: js-api ([0-9]{1,20})((?: (?:0|[1-9][0-9]{0,9})){2})")
+JS_SOURCE = re.compile(r"web-online: js-source ([0-9]{1,20})((?: [0-4]){2})")
+SOURCE_KINDS = (None, "inline_classic", "external_classic", "inline_module", "external_module")
 JS_GLOBALS = re.compile(r"web-online: js-globals ([0-9]{1,20}) (0|[1-9][0-9]{0,19})")
 MISSING_FIELDS = ("request_limit", "policy", "integrity", "transport", "http", "body", "other")
 KIND_FIELDS = ("compile", "module", "reference", "type", "range", "syntax", "other")
@@ -149,6 +151,12 @@ def api_clues(log, document, kinds, submitted):
     clues = initial_record(log, document, "api", JS_API, after=JS_GLOBALS)
     if clues is None:
         return None
+    # Optional browser metadata describes the submitted step. A called
+    # function can originate elsewhere. Preserve old reports and discard
+    # the whole pair if either slot disagrees with the worker's clues.
+    sources = initial_record(log, document, "source", JS_SOURCE, after=JS_API)
+    if sources is None or any(bool(c) != bool(s) for c, s in zip(clues, sources, strict=True)):
+        sources = (0, 0)
     table = Path(__file__).parent / "fixtures" / "elf" / "v8-api-names.inc"
     try:
         names = re.findall(r'"([A-Za-z][A-Za-z0-9]{0,63})"', table.read_text(encoding="ascii"))
@@ -161,7 +169,7 @@ def api_clues(log, document, kinds, submitted):
                "illegal_invocation", "convert")
     result = {}
     seen = set()
-    for kind, word in zip(("reference", "type"), clues, strict=True):
+    for kind, word, source in zip(("reference", "type"), clues, sources, strict=True):
         if not kinds[kind]:
             if word:
                 return None
@@ -175,6 +183,8 @@ def api_clues(log, document, kinds, submitted):
             return None
         seen.add(ordinal)
         result[kind] = dict(script=ordinal, operation=actions[op], api=names[name - 1] if name else None)
+        if source:
+            result[kind]["source_kind"] = SOURCE_KINDS[source]
     return result
 
 

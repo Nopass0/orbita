@@ -54,6 +54,19 @@ struct Step {
     inline_module: bool,
     source: u16,
 }
+
+// js-source codes describe the submitted entry, even when it calls a
+// function defined elsewhere. Zero is reserved for an absent API clue.
+#[cfg(feature = "web-timing")]
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum SourceKind {
+    InlineClassic = 1,
+    ExternalClassic = 2,
+    InlineModule = 3,
+    ExternalModule = 4,
+}
+
 /// Only the initial batch gets a clock. Measure each worker call on the
 /// CPU that ran it. Waiting between polls and imports is deliberately out.
 #[cfg(feature = "web-timing")]
@@ -80,6 +93,8 @@ impl ScriptCost {
 pub(super) struct Batch {
     #[cfg(feature = "web-timing")]
     pub(super) cost: ScriptCost,
+    #[cfg(feature = "web-timing")]
+    source_kinds: alloc::vec::Vec<SourceKind>,
     pub debugger: Option<alloc::sync::Arc<orbita_js::Debugger>>,
     pub maps: super::imports::Maps,
     queue: VecDeque<Step>,
@@ -189,6 +204,22 @@ impl Batch {
         recording: Option<&mut super::Recording>,
     ) {
         let source = recording.map_or(0, |rec| rec.add(&url, &body, module, external));
+        // Only startup begins with the browser install. Keep one byte per
+        // author step across packet drains, independent of bundle size,
+        // script URLs, debugger recording and missing-script notifications.
+        #[cfg(feature = "web-timing")]
+        if self
+            .queue
+            .front()
+            .is_some_and(|step| matches!(step.mode, Mode::Browser))
+        {
+            self.source_kinds.push(match (module, external) {
+                (false, false) => SourceKind::InlineClassic,
+                (false, true) => SourceKind::ExternalClassic,
+                (true, false) => SourceKind::InlineModule,
+                (true, true) => SourceKind::ExternalModule,
+            });
+        }
         self.queue.push_back(Step {
             code: url.into(),
             mode: Mode::Base,

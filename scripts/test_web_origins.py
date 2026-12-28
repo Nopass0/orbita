@@ -353,6 +353,60 @@ class OriginTests(TestCase):
             self.assertNotIn("v8_api_clues", sample)
             self.assertNotIn("private", repr(sample))
 
+    def test_api_source_kinds_belong_to_the_two_clues_of_one_published_document(self):
+        prefix = ("web-online: js-errors 2 0 0 0 121 0 2\n"
+                  "web-online: js-kinds 2 0 0 1 1 0 0 0\n"
+                  "web-online: js-globals 2 0\n")
+        end = PUBLICATION.replace("published 0", "published 2")
+        a = 14 << 16 | 1 << 12 | 213
+        b = 120 << 16 | 3 << 12 | 511
+        clues = f"web-online: js-api 2 {a} {b}\n"
+        # Source kinds in these fixtures are synthetic.
+        row = "web-online: js-source 2 2 1\r\n"
+        other = "web-online: js-source 3 3 4\n"
+        old = diagnostics(prefix + clues + end)["v8_api_clues"]
+        report = diagnostics(prefix + clues + other + row + end)
+        self.assertEqual(report["v8_api_clues"], {
+            "reference": dict(script=14, operation="undefined", api="Path2D",
+                              source_kind="external_classic"),
+            "type": dict(script=120, operation="read_undefined", api="length",
+                         source_kind="inline_classic"),
+        })
+        modules = diagnostics(prefix + clues + "web-online: js-source 2 3 4\n" + end)
+        self.assertEqual(modules["v8_api_clues"]["reference"]["source_kind"], "inline_module")
+        self.assertEqual(modules["v8_api_clues"]["type"]["source_kind"], "external_module")
+        for data in (row + clues + end, clues + end + row, clues + other + end,
+                     clues + row * 2 + end, clues + row.strip() + " private\n" + end,
+                     *(clues + f"web-online: js-source 2 {bad}\n" + end
+                       for bad in ("0 1", "2 0", "2 5", "2 -1", "02 1", "2", "2 1 0"))):
+            sample = diagnostics(prefix + data)
+            self.assertEqual(sample["v8_api_clues"], old)
+            self.assertNotIn("private", repr(sample))
+        self.assertNotIn("v8_api_clues", diagnostics(prefix + row + end))
+        failed = diagnostics(prefix + clues + row + end.replace("published", "failed"))
+        self.assertNotIn("v8_api_clues", failed)
+
+    def test_zero_source_slots_require_absent_clues_and_old_reports_keep_their_shape(self):
+        prefix = ("web-online: js-errors 2 0 0 0 1 0 1\n"
+                  "web-online: js-kinds 2 0 0 0 1 0 0 0\n"
+                  "web-online: js-globals 2 0\n")
+        end = PUBLICATION.replace("published 0", "published 1")
+        api = f"web-online: js-api 2 0 {1 << 16}\n"
+        source = "web-online: js-source 2 0 2\n"
+        old = {"type": dict(script=1, operation="unknown", api=None)}
+        self.assertEqual(diagnostics(prefix + api + end)["v8_api_clues"], old)
+        mismatch = diagnostics(prefix + api + "web-online: js-source 2 1 2\n" + end)
+        self.assertEqual(mismatch["v8_api_clues"], old)
+        current = diagnostics(prefix + api + source + end)
+        self.assertEqual(current["v8_api_clues"],
+                         {"type": dict(old["type"], source_kind="external_classic")})
+        clean = ("web-online: js-errors 2 0 0 0 1 0 0\n"
+                 "web-online: js-kinds 2 0 0 0 0 0 0 0\n"
+                 "web-online: js-globals 2 0\n")
+        empty = "web-online: js-api 2 0 0\nweb-online: js-source 2 0 0\n"
+        self.assertEqual(diagnostics(clean + empty + PUBLICATION)["v8_api_clues"], {})
+        self.assertNotIn("v8_api_clues", diagnostics(clean + PUBLICATION))
+
     def test_missing_bodies_and_standard_names_require_matching_published_counts(self):
         counts = "web-online: js-errors 2 0 0 17 42 0 2\r\n"
         missing = "web-online: js-missing 2 14 0 0 1 1 1 0\r\n"

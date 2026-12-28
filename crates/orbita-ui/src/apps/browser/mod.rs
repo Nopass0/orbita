@@ -708,8 +708,9 @@ impl Tab {
                     sys.web_exception_kinds(self.epoch, kinds);
                     if let Some(mask) = self.session.initial_reference_globals() {
                         sys.web_reference_globals(self.epoch, mask);
-                        if let Some(codes) = self.session.initial_api_clues() {
+                        if let Some((codes, sources)) = self.session.initial_api_clues() {
                             sys.web_api_clues(self.epoch, codes);
+                            sys.web_api_sources(self.epoch, sources);
                         }
                     }
                 }
