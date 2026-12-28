@@ -25,6 +25,21 @@ REVOKED = HEADER + 2 * UPDATE + EXIT.format(125)
 
 
 class FolderChecks(unittest.TestCase):
+    def test_completed_read_is_owned_by_the_mapped_job(self):
+        read = ("packages: read on demand bytes=2381984 cluster=3\r\n"
+                "linux: Wayland file bytes=2381984 max_bytes=524288 slices=5 read_us=123 max_us=40\r\n")
+        for log, mode in ((CLOSED, "close"), (REVOKED, "revoke")):
+            valid = log.replace("linux: Wayland mapped", read + "linux: Wayland mapped")
+            row = check(valid, mode, 2, require_stepped=True)
+            self.assertEqual(row["file_read"]["slices"], 5)
+            for bad in (log, read + log, log + read, valid.replace(read, read * 2),
+                        valid.replace("2381984", "2381985", 1), valid.replace("cluster=3", "cluster=1"),
+                        valid.replace("524288", "4096"), valid.replace("slices=5", "slices=4"),
+                        valid.replace("slices=5", "slices=6"), valid.replace("max_us=40", "max_us=24"),
+                        valid.replace("max_us=40", "max_us=124"), valid.replace("40\r", "40 bad\r")):
+                with self.assertRaises(ValueError):
+                    check(bad, mode, 2, require_stepped=True)
+
     def test_close_and_revoke_are_distinct(self):
         closed = check(CLOSED, "close", 2)
         self.assertEqual((closed["pid"], closed["calls"], closed["exit"]), (5, 93, 0))

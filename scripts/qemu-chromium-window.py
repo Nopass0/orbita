@@ -15,6 +15,7 @@ import struct
 import subprocess
 import time
 
+from window_read import file_read
 from gui_fixture import actions, arguments, changed, gui, run
 
 
@@ -334,6 +335,12 @@ def check(log, proof):
         return fail("job_identity")
     if not mapped or load.start() >= mapped.start() or log.count("linux: Wayland mapped ") != 1:
         return fail("private_image_not_mapped")
+    try:
+        read = file_read(log, load.end(), mapped.start(), expected=int(version[2]))
+    except ValueError:
+        return fail("invalid_window_read")
+    if read:
+        row["file_read"] = read
     row.update(faults(log, mapped, job), mapped_ms=int(mapped[1]), stage="mapped")
     if any(mapped.end() < m.start() and counters(m)["clients"] for m in stats):
         row["stage"] = "connected"

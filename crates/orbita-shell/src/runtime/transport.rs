@@ -7,6 +7,9 @@ use super::{
 use orbita_abi::image::command;
 use orbita_compat::native::image;
 
+mod window;
+pub use window::{WindowRead, WindowSource};
+
 pub(super) fn profile(name: &str) -> bool {
     name == "telegram"
 }
@@ -90,19 +93,10 @@ pub(super) fn window(
     } else {
         return CommandResult::err("bg: invalid window name", None);
     };
-    let file = fs.metadata_literal_file(&path).and_then(|_| fs.file_version(&path));
-    let Ok(data) = file else {
-        return CommandResult::err("bg: window image not found", None);
+    let source = match WindowSource::select(fs, &path, (!explicit).then_some(name.as_str())) {
+        Ok(source) => source,
+        Err(reason) => return CommandResult::err(reason, None),
     };
-    let Ok(dir) = command::Directory::read(&data) else {
-        return CommandResult::err("bg: expected a Wayland ORBIMG v5", None);
-    };
-    let program = dir.program.name;
-    if (!explicit && program != name) || !command::delivery_name(program)
-        || program.eq_ignore_ascii_case("telegram")
-    {
-        return CommandResult::err("bg: reserved or mismatched window name", None);
-    }
     // The folder is an explicit shell operand, never an environment variable
     // or a program argument. Do not normalize a path into a broader grant.
     let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
@@ -110,7 +104,7 @@ pub(super) fn window(
         Ok(selected) => selected,
         Err(_) => return CommandResult::err("bg: desktop folder unavailable", None),
     };
-    result(true, name, host.start_window(env, fs, data, args, folder))
+    result(true, name, host.open_window(env, fs, source, args, folder))
 }
 
 const CONSOLE_UNAVAILABLE: &str =

@@ -2,6 +2,7 @@
 //! private Wayland display, input mailbox and window. The application cannot
 //! select the source volume, access the Orbita ABI, or replace its identity.
 mod check;
+mod file;
 #[cfg(feature = "test-kit")]
 mod launch;
 mod delivery;
@@ -114,13 +115,13 @@ pub(crate) fn start(
 /// Launch an independent, offline Wayland program. A fixed job identifier
 /// prevents images named like workspaces from claiming their UI actions.
 pub(crate) fn start_window(
-    version: Arc<Vec<u8>>,
+    file: orbita_shell::WindowSource<'_>,
     args: &[String],
     uid: u32,
     fs: &MemoryVolume,
     folder: Option<DesktopGrant>,
 ) -> Result<u32, String> {
-    let program = WindowProgram::new(version)?;
+    let program = file::Window::select(file)?;
     let mut startup = Startup::new("wayland", args.iter().map(String::as_str), [])?
         .with_identity(uid, uid);
     startup.bounding_capabilities = 0;
@@ -171,7 +172,7 @@ fn show(source: &Source) -> Result<(), &'static str> {
         Source::Window(program, ..) => {
             // WindowProgram admits only an ASCII basename. The native
             // title field holds at most 96 UTF-8 bytes.
-            let name = program.name();
+            let name = program.ready()?.name();
             title = alloc::format!("{} · Wayland", &name[..name.len().min(84)]);
             &title
         }
@@ -246,7 +247,7 @@ enum Source {
     Telegram(Telegram),
     #[cfg(feature = "test-demand-libraries")]
     Libraries(delivery::Counters),
-    Window(WindowProgram, Vec<String>, Admission),
+    Window(file::Window, Vec<String>, Admission),
 }
 
 impl Source {
@@ -636,7 +637,13 @@ impl Session {
                     self.read_medium(false)?;
                     return Ok(None);
                 }
-                Source::Window(program, args, admission) => {
+                Source::Window(window, args, admission) => {
+                    if !window.advance()? {
+                        // Every slice rechecks cancellation and login identity.
+                        // The selected directory is rebound only after admission.
+                        return Ok(None);
+                    }
+                    let program = window.ready()?;
                     let app = match core::mem::replace(admission, Admission::Started) {
                         Admission::Private => ParkedDesktop::isolated(Desktop::open_command(program, args)?),
                         Admission::Folder(grant) => match ParkedDesktop::open_in(program, args, grant, volume) {

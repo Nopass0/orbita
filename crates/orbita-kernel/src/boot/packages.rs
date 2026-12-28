@@ -9,6 +9,8 @@ use orbita_fs::{
 };
 use spin::Mutex;
 
+mod transfer;
+
 // Streaming is restricted to the boot disk and the verified Live USB view.
 enum Reader {
     Regular(Box<dyn SectorDevice + Send>),
@@ -178,14 +180,29 @@ struct Package {
     digest: spin::Once<[u8; 32]>,
 }
 
-impl FileSource for Package {
-    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+impl Package {
+    fn check_space(&self) -> Result<(), FsError> {
         // Leave headroom for the directory, UI and error handling. The
         // actual payload allocation in FAT remains fallible on fragmentation.
         let size = (self.entry.size as usize).div_ceil(512) * 512;
         if crate::ALLOCATOR.stats().free_bytes < size.saturating_add(8 << 20) {
             return Err(FsError::NoSpace);
         }
+        Ok(())
+    }
+}
+
+impl FileSource for Package {
+    fn begin(self: Arc<Self>) -> Result<Option<Box<dyn orbita_fs::FileRead>>, FsError> {
+        // Small packages keep their synchronous admission and diagnostics.
+        if self.entry.size <= 512 * 1024 {
+            return Ok(None);
+        }
+        Ok(Some(Box::new(transfer::Read::new(self))))
+    }
+
+    fn load(&self) -> Result<Arc<Vec<u8>>, FsError> {
+        self.check_space()?;
         #[cfg(feature = "test-kit")]
         let started_us = (crate::gui::now_s() * 1_000_000.) as u64;
         let mut disk = self.disk.clone();

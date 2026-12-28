@@ -163,15 +163,15 @@ impl orbita_shell::ShellHost for KernelShellHost<'_> {
         crate::abi::foreign::command(version, startup, args, stdin, home)
     }
 
-    fn start_window(
+    fn open_window(
         &mut self, env: &orbita_shell::ShellEnvironment, fs: &orbita_fs::MemoryVolume,
-        version: Arc<Vec<u8>>, args: &[String], folder: Option<orbita_fs::DesktopGrant>,
+        source: orbita_shell::WindowSource<'_>, args: &[String], folder: Option<orbita_fs::DesktopGrant>,
     ) -> Result<(i32, String), String> {
         if self.background != Some(true) {
             return Err("Wayland requires a desktop background job".into());
         }
         let uid = env.login_uid().filter(|uid| *uid != 0).unwrap_or(1000);
-        crate::abi::linux_window::start_window(version, args, uid, fs, folder)
+        crate::abi::linux_window::start_window(source, args, uid, fs, folder)
             .map(|pid| (0, format!("wayland started pid={pid}")))
     }
 

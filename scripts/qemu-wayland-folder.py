@@ -30,6 +30,7 @@ import json
 import re
 import time
 
+from window_read import file_read
 from gui_fixture import actions, arguments, gui, run, touch
 
 PROGRAM = "orb-folder"
@@ -49,7 +50,7 @@ OUTER = b"private"
 FRESH = b"fresh"
 
 
-def check(log, mode, cpus, *, renderer=False):
+def check(log, mode, cpus, *, renderer=False, require_stepped=False):
     """Require one actual window in the requested VM and one matching exit."""
     if (mode not in STATUS or cpus not in (1, 2, 4)
             or log.count("UEFI entry reached") != 1 or any(bad in log for bad in BAD)
@@ -67,6 +68,7 @@ def check(log, mode, cpus, *, renderer=False):
 
     once("Orbita OS: smp AP bring-up ", f"started_cpus={cpus} firmware_aps={cpus - 1}")
     pid, = once("desktop: load wayland pid=", r"(\d+) mapping\+image=\d+ms sdk_pages=0")
+    read = file_read(log, at, log.find("linux: Wayland mapped "), required=require_stepped)
     mapped, = once("linux: Wayland mapped ",
                    rf"private root sdk=0 network=offline name={PROGRAM} elapsed_ms=(\d+)")
     once("linux: Wayland desktop decorations negotiated")
@@ -87,6 +89,8 @@ def check(log, mode, cpus, *, renderer=False):
         raise ValueError("invalid PID or first frame")
     at = log.rindex(UPDATE)
     row = dict(mode=mode, cpus=cpus, pid=pid, mapped_ms=mapped, first_ms=first, mount_ms=mount)
+    if read:
+        row["file_read"] = read
     if mode == "close":
         stop, calls, timers = once(
             "linux: Wayland stop ",
@@ -124,7 +128,7 @@ def coverage(frame, color):
     return hits * 64 / (816 * 262)
 
 
-def exercise(qmp, out, root, verifier, *, mode, cpus, renderer=False):
+def exercise(qmp, out, root, verifier, *, mode, cpus, renderer=False, require_stepped=False):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "folder")
 
@@ -184,7 +188,8 @@ def exercise(qmp, out, root, verifier, *, mode, cpus, renderer=False):
         command("mv grant prior; mkdir grant; echo fresh > grant/turns")
     wait(EXIT)
     gui["wait_for_gui_cycles"](serial, 2)
-    row = check(serial.read_text(errors="replace"), mode, cpus, renderer=renderer)
+    row = check(serial.read_text(errors="replace"), mode, cpus, renderer=renderer,
+                require_stepped=require_stepped)
     folder = "grant" if mode == "close" else "prior"
     persisted(f"{folder}/seed", SEED)
     persisted(f"{folder}/turns", DATA[-1])
@@ -203,6 +208,8 @@ if __name__ == "__main__":
     parser.add_argument("--mode", choices=STATUS, default="close")
     parser.add_argument("--cpus", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--renderer", action="store_true", help="use a child process to draw")
+    parser.add_argument("--require-stepped", action="store_true", help="require bounded FAT reads")
     opts = parser.parse_args()
-    run(opts, lambda *args: exercise(*args, mode=opts.mode, cpus=opts.cpus, renderer=opts.renderer),
+    run(opts, lambda *args: exercise(*args, mode=opts.mode, cpus=opts.cpus, renderer=opts.renderer,
+                                     require_stepped=opts.require_stepped),
         cpus=opts.cpus, memory_mib=1536)

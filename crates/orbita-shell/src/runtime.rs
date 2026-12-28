@@ -4,6 +4,7 @@ pub use vpn::VpnCommand;
 mod android;
 mod compat;
 mod transport;
+pub use transport::{WindowRead, WindowSource};
 mod javascript;
 pub use compat::{interactive_compat, interactive_compat_job};
 mod extensions;
@@ -295,6 +296,15 @@ pub trait ShellHost {
         _version: Arc<Vec<u8>>, _args: &[String], _stdin: Option<Arc<Vec<u8>>>,
     ) -> Result<ConsoleOutput, String> {
         Err("run: ORBIMG command execution unavailable".into())
+    }
+
+    /// Select when to read a literal file. The default host completes
+    /// admission synchronously. A desktop may instead own the read in a job.
+    fn open_window(
+        &mut self, env: &ShellEnvironment, fs: &MemoryVolume, source: WindowSource<'_>,
+        args: &[String], folder: Option<orbita_fs::DesktopGrant>,
+    ) -> Result<(i32, String), String> {
+        self.start_window(env, fs, source.load()?, args, folder)
     }
 
     /// Queue an offline Wayland window with the exact v5 image. An explicit
@@ -2264,7 +2274,7 @@ mod file_command_tests {
     }
 
     /// Returns a temporary RAM volume with one directory for relative operands.
-    fn volume() -> MemoryVolume {
+    pub(super) fn volume() -> MemoryVolume {
         let block_size = BlockSize(4096);
         let mut fs = MemoryVolume::new(VolumeId(1), block_size, 1024, FsCapabilities { block_size, features: &[] });
         fs.create_dir_all("/work").unwrap();
@@ -2650,7 +2660,7 @@ mod file_command_tests {
         assert_ne!(run(&mut fs, "prefs previews").0, 0);
     }
 
-    fn sample_directory() -> Vec<u8> {
+    pub(super) fn sample_directory() -> Vec<u8> {
         use orbita_abi::image::command::{LINKER, MAGIC};
         let mut bytes = Vec::from(MAGIC);
         bytes.extend_from_slice(&0u32.to_le_bytes());

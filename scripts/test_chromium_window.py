@@ -42,6 +42,18 @@ PROOF = dict(CONTROL, scanout={"visible": True}, close_sent=True, closed_fractio
 
 
 class ChromiumChecks(unittest.TestCase):
+    def test_window_file_read_has_version_size_and_its_own_device_transfer(self):
+        read = ("packages: read on demand bytes=381020499 cluster=90\r\n"
+                "linux: Wayland file bytes=381020499 max_bytes=524288 slices=727 "
+                "read_us=46000 max_us=224\r\n")
+        log = LOG.replace("linux: Wayland mapped", read + "linux: Wayland mapped")
+        row = check(log, PROOF)
+        self.assertTrue(row["passed"])
+        self.assertEqual(row["file_read"]["max_us"], 224)
+        for bad in (log.replace("381020499", "381020488", 1), log.replace(read, read * 2),
+                    log.replace("slices=727", "slices=726"), read + LOG, LOG + read):
+            self.assertEqual(check(bad, PROOF)["reason"], "invalid_window_read")
+
     def test_display_errors_are_classified_without_publishing_diagnostic_text(self):
         log = LOG.replace("protocol_errors=0", "protocol_errors=1")
         for reason, expected in [

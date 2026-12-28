@@ -1,0 +1,78 @@
+//! Keep a large package transfer off the synchronous shell launch path.
+//! The owner is the original desktop job. No staging file or second task.
+use super::WindowProgram;
+use orbita_shell::{WindowRead, WindowSource};
+
+// Large enough for multiple requests per turn and small enough to regain
+// control regularly even on slower devices. A turn has no wall-time bound.
+const STEP: usize = 512 * 1024;
+
+pub(super) enum Window {
+    Loading {
+        read: WindowRead,
+        #[cfg(feature = "test-kit")]
+        cost: Cost,
+    },
+    Checked(WindowProgram),
+}
+
+#[cfg(feature = "test-kit")]
+#[derive(Default)]
+pub(super) struct Cost {
+    slices: u64,
+    total_us: u64,
+    max_us: u64,
+}
+
+impl Window {
+    pub(super) fn select(file: WindowSource<'_>) -> Result<Self, &'static str> {
+        if let Some(read) = file.begin()? {
+            return Ok(Self::Loading {
+                read,
+                #[cfg(feature = "test-kit")]
+                cost: Cost::default(),
+            });
+        }
+        WindowProgram::new(file.load()?).map(Self::Checked)
+    }
+
+    pub(super) fn ready(&self) -> Result<&WindowProgram, &'static str> {
+        match self {
+            Self::Checked(program) => Ok(program),
+            Self::Loading { .. } => Err("incomplete window file"),
+        }
+    }
+
+    pub(super) fn advance(&mut self) -> Result<bool, &'static str> {
+        let Self::Loading {
+            read,
+            #[cfg(feature = "test-kit")]
+            cost,
+        } = self else {
+            return Ok(true);
+        };
+        #[cfg(feature = "test-kit")]
+        let began = super::desktop::now_us();
+        let version = read.step(STEP)?;
+        #[cfg(feature = "test-kit")]
+        {
+            let elapsed = super::desktop::now_us().saturating_sub(began);
+            cost.slices += 1;
+            cost.total_us += elapsed;
+            cost.max_us = cost.max_us.max(elapsed);
+        }
+        let Some(version) = version else {
+            return Ok(false);
+        };
+        #[cfg(feature = "test-kit")]
+        let size = version.len();
+        let program = WindowProgram::new(version)?;
+        #[cfg(feature = "test-kit")]
+        orbita_platform::log_line_fmt(format_args!(
+            "linux: Wayland file bytes={size} max_bytes={STEP} slices={} read_us={} max_us={}",
+            cost.slices, cost.total_us, cost.max_us,
+        ));
+        *self = Self::Checked(program);
+        Ok(true)
+    }
+}
