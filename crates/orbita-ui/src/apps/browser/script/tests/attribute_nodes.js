@@ -60,6 +60,17 @@
     check(document.getElementById("attr-check")===p && p.removeAttributeNode(id)===id &&
         !document.getElementById("attr-check") && id.value==="attr-check","id invalidation");
     observer.disconnect();
+    p.id="lower";
+    check(document.getElementById("lower")===p && !document.getElementById("upper"),"cached ids");
+    p.setAttributeNS(null,"ID","upper");
+    check(p.getAttributeNS(null,"ID")==="upper" && p.getAttributeNS(null,"id")==="lower" &&
+        p.id==="lower" && document.getElementById("lower")===p && !document.querySelector("#upper"),
+        "preserve qualified case");
+    p.removeAttributeNS(null,"ID");
+    p.setAttributeNS(null,"id","upper");
+    check(!document.getElementById("lower") && document.querySelector("#upper")===p,
+        "lowercase namespace setter updates id");
+    p.removeAttribute("id");
     other.innerHTML='<span title="kept"></span>';
     const span=other.firstChild, title=span.attributes.title, clone=span.cloneNode();
     const inert=document.implementation.createHTMLDocument(), copy=inert.importNode(title);
