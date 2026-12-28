@@ -74,8 +74,12 @@ static int inspect(int proc, int outer, int pidfd, int event) {
     if (seen != (outer >= 0 ? 31u : 27u)) return 51;
     if (fchdir(list) != -1 || errno != EACCES || closedir(dir)) return 52;
     struct stat threads;
-    if (fstatat(proc, "self/task/", &threads, 0) || !S_ISDIR(threads.st_mode) ||
-        threads.st_nlink != 3) return 53;
+    if (getpid() == 1) {
+        if (fstatat(proc, "self/task/", &threads, 0) || !S_ISDIR(threads.st_mode) ||
+            threads.st_nlink != 3) return 53;
+    } else if (fstatat(proc, "self/task/", &threads, 0) != -1 || errno != EACCES) {
+        return 55;
+    }
     if (openat(proc, "self/task/", O_RDONLY | O_DIRECTORY) != -1 ||
         openat(proc, "self/fd/0", O_RDONLY) != -1 ||
         open("/proc/self/fd", O_RDONLY | O_DIRECTORY) != -1) return 54;
@@ -111,6 +115,16 @@ static int inside(void) {
         openat(query, "../etc/hosts", O_RDONLY) != -1 ||
         openat(outer, ".", O_DIRECTORY) != -1) return 83;
     if (close(query)) return 84;
+    /* A child gets its own listing from the inherited proc handle. Its
+     * private close must not hide the directory in the parent's listing. */
+    pid_t child = (pid_t)syscall(SYS_fork);
+    if (child < 0) return 85;
+    if (!child) {
+        if (close(outer)) _exit(86);
+        _exit(inspect(proc, -1, pidfd, event));
+    }
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return 87;
+    if (WEXITSTATUS(status)) return WEXITSTATUS(status);
     int result = inspect(proc, outer, pidfd, event);
     if (result) return result;
     if (close(outer)) return 26;

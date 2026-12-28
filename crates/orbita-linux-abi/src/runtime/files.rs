@@ -439,8 +439,12 @@ impl Machine<'_> {
                 return self.reopen_task_count(dir, flags);
             }
         }
-        if self.confined_proc(dir) && raw.trim_end_matches('/') == "self/fd"
-            && flags & lookup::DIRECTORY != 0
+        if flags & lookup::DIRECTORY != 0 && raw.trim_end_matches('/') == "self/fd"
+            && self.family.root_owner().is_some()
+            && self.fds.get(&dir).is_some_and(|d| {
+                d.status() & 0x20_0003 == 0 && d.directory.is_some()
+                    && matches!(d.proc_data, Some(ProcFile::ProcRoot(_)))
+            })
         {
             return self.open_fd_list(flags);
         }

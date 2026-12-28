@@ -9,8 +9,8 @@ pub(super) const DIRECTORY: &str = "/proc/self/fd";
 pub(super) const PREFIX: &str = "/proc/self/fd/";
 
 impl Machine<'_> {
-    // The original proc descriptor must be readable and belong to this
-    // exact process. Copying it to a child never transfers this authority.
+    // Direct task metadata still requires a readable handle from the
+    // current process. A directory listing is always a fresh *self* view.
     pub(super) fn confined_proc(&self, dir: i32) -> bool {
         self.family.root_owner().is_some() && self.fds.get(&dir).is_some_and(|d| {
             d.status() & 0x20_0003 == 0
@@ -42,6 +42,8 @@ impl Machine<'_> {
         self.add(desc, 0)
     }
 
+    // A received proc root cannot supply the sender's file table.
+    // Always bind a new cursor and owner to the current calling process.
     pub(super) fn open_fd_list(&mut self, flags: u64) -> Result<u64> {
         // Directory flag is required by the caller. Additional flags
         // admitted are O_CLOEXEC, O_NOFOLLOW, O_LARGEFILE and O_NONBLOCK.

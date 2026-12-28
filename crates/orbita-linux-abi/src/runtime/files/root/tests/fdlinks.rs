@@ -44,8 +44,11 @@ fn retired(m: &mut Machine<'_>, r: &mut Registers, p: u64) -> (u64, u64, u64) {
     let files = open(m, p, "/proc/self/fd", LIST).unwrap();
     let child = fork(m, r, p, SHARED);
     assert_eq!(narrow(m, p), Ok(0));
-    // Inheritance does not provide the parent's live table.
-    assert_eq!(at(m, p, proc, "self/fd/", LIST), Err(13));
+    // The original table remains private. A new self query sees
+    // precisely this child's descriptors and cannot outlive its owner.
+    let own = at(m, p, proc, "self/fd/", LIST).unwrap();
+    assert_eq!(at(m, p, own, "0", LIST), Err(13));
+    assert!(m.close_fd(own as i32));
     m.exit = Some(0);
     m.rotate(r, false).unwrap();
     turn(m, r, init);
@@ -207,7 +210,9 @@ fn an_old_listing_cannot_be_reused_or_passed_to_a_new_process() {
     fork(&mut m, &mut r, p, 17);
     assert_eq!(entry(&mut m, p, list), Err(13));
     assert_eq!(metadata(&mut m, p, list, "0", 0), Err(13));
-    assert_eq!(at(&mut m, p, proc, "self/fd", LIST), Err(13));
+    let own = at(&mut m, p, proc, "self/fd", LIST).unwrap();
+    assert_eq!(entry(&mut m, p, own).unwrap().unwrap().0, ".");
+    assert_eq!(call(&mut m, 81, [own, 0, 0, 0, 0, 0]), Err(13));
     assert_eq!(metadata(&mut m, p, proc, "self/task", 0), Err(13));
     assert_eq!(open(&mut m, p, "/proc", LIST), Err(2));
 }
@@ -255,7 +260,33 @@ fn inherited_proc_never_selects_the_parent_or_its_open_file_list() {
     let new = at(&mut m, p, proc, ".", LIST).unwrap();
     assert_eq!(at(&mut m, p, new, "self/fd", LIST), Err(13));
     assert_eq!(metadata(&mut m, p, new, "self/task", 0).unwrap().1, 3);
-    assert_eq!(at(&mut m, p, proc, "self/fd", LIST), Err(13));
+    let own = at(&mut m, p, proc, "self/fd", LIST).unwrap();
+    assert_eq!(entry(&mut m, p, own).unwrap().unwrap().0, ".");
+    assert_eq!(call(&mut m, 81, [own, 0, 0, 0, 0, 0]), Err(13));
     m.thread(&r, [0x10100, p + 8192, 0, 0, 0, 0]).unwrap();
     assert_eq!(metadata(&mut m, p, new, "self/task", 0).unwrap().1, 4);
+}
+
+#[test]
+fn a_reopened_list_sees_only_the_descriptors_left_in_this_child() {
+    let mut fs = Store::new();
+    let mut m = Machine::new(&mut fs, false);
+    let mut r = Registers::default();
+    let p = m.vm.allocate(16384, 4096, 3).unwrap();
+    let (proc, outer, _) = retired(&mut m, &mut r, p);
+    let parent = m.family.pid();
+    let old = at(&mut m, p, proc, "self/fd", LIST).unwrap();
+    fork(&mut m, &mut r, p, 17);
+    let list = at(&mut m, p, proc, "self/fd/", LIST).unwrap();
+    assert!(m.close_fd(outer as i32));
+    let name = outer.to_string();
+    assert_eq!(metadata(&mut m, p, list, &name, 0), Err(2));
+    assert_eq!(metadata(&mut m, p, old, &name, 0), Err(13));
+    while let Some((label, _)) = entry(&mut m, p, list).unwrap() {
+        assert_ne!(label, name);
+    }
+    assert_eq!(at(&mut m, p, list, "0", 0), Err(13));
+    assert_eq!(at(&mut m, p, proc, "../etc", LIST), Err(13));
+    turn(&mut m, &mut r, parent);
+    assert_eq!(metadata(&mut m, p, old, &name, 0).unwrap().2 & 0o170000, 0o040000);
 }
