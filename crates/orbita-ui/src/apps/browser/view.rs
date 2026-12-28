@@ -2,6 +2,7 @@
 //! require an explicit navigation, settings change or save action.
 
 mod failure;
+mod find;
 mod network;
 
 pub(super) fn download_error(reason: &str, l: orbita_abi::appearance::Language) -> &'static str {
@@ -21,7 +22,7 @@ use crate::{
     tokens::text,
     ui::{ButtonKind, ButtonSize, TextEdit, Ui, id2},
 };
-use alloc::{format, string::String, vec::Vec};
+use alloc::format;
 
 fn icon(ui: &mut Ui, id: u64, rect: Rect, image: Icon, tip: &str, enabled: bool) -> bool {
     if !enabled {
@@ -271,12 +272,7 @@ impl Tab {
                 ui.focus = None;
             } else {
                 panel = Panel::Page;
-                self.find = Some(Find {
-                    edit: TextEdit::new(""),
-                    query: String::new(),
-                    matches: Vec::new(),
-                    selected: 0,
-                });
+                self.find = Some(Find::default());
                 ui.focus = Some(search);
                 ui.show_keyboard |= ui.touch;
             }
@@ -592,31 +588,17 @@ impl Tab {
         self.anchor_scroll();
         let mut selected = None;
         if let Some(find) = &mut self.find {
-            let new_query = changed || find.query != find.edit.text;
-            if new_query {
-                find.query.clone_from(&find.edit.text);
-                find.matches.clear();
-                find.selected = 0;
-                let needle = find.query.to_lowercase();
-                if !needle.is_empty() {
-                    for (i, f) in self.layout.fragments.iter().enumerate() {
-                        if self.document.spans[f.span].content[f.range.clone()]
-                            .to_lowercase()
-                            .contains(&needle)
-                        {
-                            find.matches.push(i);
-                        }
-                    }
-                }
-            } else if let Some(forward) = advance
-                && !find.matches.is_empty()
-            {
-                let n = find.matches.len();
-                find.selected = (find.selected + if forward { 1 } else { n - 1 }) % n;
-            }
+            let seek = find.update(
+                changed,
+                advance,
+                self.layout
+                    .fragments
+                    .iter()
+                    .map(|f| &self.document.spans[f.span].content[f.range.clone()]),
+            );
             selected = find.matches.get(find.selected).copied();
             if let Some(i) = selected
-                && (advance.is_some() || new_query)
+                && seek
             {
                 self.scroll = (self.layout.fragments[i].bounds.y - 32.).max(0.);
             }

@@ -49,7 +49,7 @@ impl Tab {
         }
     }
 
-    fn summary(&self, ui: &mut Ui, pane: Rect, l: Language) {
+    fn summary(&self, ui: &mut Ui, pane: Rect) {
         let t = ui.theme;
         if self.url() == location::HOME {
             let s = pane.h.min(46.);
@@ -58,13 +58,7 @@ impl Tab {
             self.symbol(ui, pane.center_box(24., 24.));
         } else {
             let mut y = pane.y;
-            for span in self
-                .document
-                .spans
-                .iter()
-                .filter(|s| !s.content.trim().is_empty())
-                .take(6)
-            {
+            for (line, link) in self.document.overview_lines() {
                 if y + 16. > pane.bottom() {
                     break;
                 }
@@ -73,17 +67,8 @@ impl Tab {
                 } else {
                     text::LABEL_SM
                 };
-                let line = span
-                    .content
-                    .trim()
-                    .lines()
-                    .next()
-                    .unwrap_or(self.caption(l));
-                let line = line
-                    .get(..line.floor_char_boundary(192))
-                    .unwrap_or_default();
                 let title = ui.p.ellipsize(&label, line, pane.w);
-                let ink = if span.style.link.is_some() {
+                let ink = if link {
                     t.accent_text
                 } else if y == pane.y {
                     t.ink
@@ -341,10 +326,10 @@ impl BrowserApp {
                 if private {
                     ui.icon(Icon::ILock, preview.center_box(30., 30.), t.ink_muted);
                 } else {
-                    tab.summary(ui, preview, l);
+                    tab.summary(ui, preview);
                 }
             } else if d.overview_preview != 0 || !tab.thumbnail(ui, preview) {
-                tab.summary(ui, preview.inset_xy(12., 6.), l);
+                tab.summary(ui, preview.inset_xy(12., 6.));
             }
             ui.pop_clip();
             if !is_home && !private {

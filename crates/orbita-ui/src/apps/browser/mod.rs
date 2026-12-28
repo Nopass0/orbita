@@ -122,11 +122,13 @@ struct Source {
     bytes: Vec<u8>,
 }
 
+#[derive(Default)]
 struct Find {
     edit: TextEdit,
     query: String,
     matches: Vec<usize>,
     selected: usize,
+    restoring: bool,
 }
 
 struct Tab {

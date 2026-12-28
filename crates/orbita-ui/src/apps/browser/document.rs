@@ -4,6 +4,7 @@
 
 mod generated;
 mod intrinsic;
+mod summary;
 
 use super::{
     Problem,
@@ -63,6 +64,7 @@ pub(super) struct Document {
     pub animations: BTreeMap<(u32, u8), Vec<super::css::animation::Track>>,
     pub sheet: Sheet,
     stale: bool,
+    preview_only: bool,
     media: intrinsic::Media,
     pub styles: BTreeMap<u32, String>,
     pub user_style: Option<alloc::sync::Arc<str>>,
@@ -167,8 +169,8 @@ impl Document {
         self.media = Default::default();
         self.links = Vec::new();
         self.animations.clear();
-        self.spans.truncate(6);
-        self.spans.shrink_to_fit();
+        self.backgrounds = Default::default();
+        self.compact_preview();
         self.stale = true;
     }
 
@@ -212,6 +214,7 @@ impl Document {
         }
         self.media = Default::default();
         self.spans.clear();
+        self.preview_only = false;
         self.boxes.clear();
         self.links.clear();
         self.animations.clear();

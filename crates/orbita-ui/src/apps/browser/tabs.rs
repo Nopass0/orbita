@@ -41,6 +41,26 @@ pub struct BrowserApp {
     pub(super) closed: Vec<Closed>,
 }
 
+impl Tab {
+    // A plain-text document has no DOM boxes. Keep its actual content
+    // for reflow, but discard the potentially large line index just as
+    // for HTML. Never drop a preview player's geometry here.
+    fn park_layout(&mut self) {
+        match self.source.as_ref().map(|s| &s.kind) {
+            Some(super::Media::Html) if !self.document.boxes.is_empty() => {
+                self.document.discard_layout();
+            }
+            Some(super::Media::Text) if !self.layout.fragments.is_empty() => {}
+            _ => return,
+        }
+        self.layout = Default::default();
+        self.motion = Default::default();
+        if let Some(find) = &mut self.find {
+            find.discard_indices();
+        }
+    }
+}
+
 impl BrowserApp {
     /// Open the home page, a literal file path or an HTTP URL.
     pub fn new(arg: Option<&str>, sys: &mut dyn SystemPort) -> Self {
@@ -194,15 +214,8 @@ impl BrowserApp {
                 && (!tab.session.enabled || tab.session.asleep())
                 && tab.pending.is_none()
                 && !tab.resources.busy()
-                && !tab.document.boxes.is_empty()
-                && tab
-                    .source
-                    .as_ref()
-                    .is_some_and(|s| s.kind == super::Media::Html)
             {
-                tab.document.discard_layout();
-                tab.layout = Default::default();
-                tab.motion = Default::default();
+                tab.park_layout();
             }
             if had && tab.pending.is_none() && index != self.active && !tab.visited.is_empty() {
                 tab.visited.clear();
@@ -1017,6 +1030,122 @@ mod tests {
         press(&mut app, Key::Char('w'), true, false);
         assert!(app.closed.is_empty());
         assert_eq!(app.tabs.len(), 1);
+    }
+
+    #[test]
+    fn cold_overview_bounds_retained_text_without_cutting_the_source() {
+        extern crate std;
+        use super::super::css::Viewport;
+
+        let mut sys = system();
+        let mut browser = BrowserApp::new(None, &mut sys);
+        let line = "x".repeat(8192);
+        let html = alloc::format!("<p>{line}</p>").repeat(6);
+        for i in 0..MAX_TABS {
+            if i != 0 {
+                assert!(browser.add_kind(i % 2 == 1));
+            }
+            let tab = &mut browser.tabs[i];
+            tab.target(alloc::format!("https://example.test/row-{i}"));
+            tab.accept(html.as_bytes().to_vec(), "text/html").unwrap();
+            tab.address = crate::ui::TextEdit::new("unsent");
+            tab.scroll = i as f32 * 12.;
+        }
+        let bytes = |app: &BrowserApp| {
+            app.tabs
+                .iter()
+                .flat_map(|t| &t.document.spans)
+                .map(|s| s.content.capacity())
+                .sum::<usize>()
+        };
+        let before = bytes(&browser);
+        browser.poll(&mut sys);
+        let after = bytes(&browser);
+        assert!(after < before);
+        std::println!("COLD_LABELS tabs={MAX_TABS} warm={WARM} before={before} after={after}");
+        for (i, tab) in browser.tabs.iter().enumerate() {
+            assert_eq!(tab.document.spans.len(), 6);
+            assert_eq!(tab.document.overview_lines().count(), 6);
+            if i < MAX_TABS - WARM {
+                assert!(
+                    tab.document
+                        .spans
+                        .iter()
+                        .all(|s| s.content.capacity() <= 192)
+                );
+            } else {
+                assert_eq!(tab.document.spans[0].content, line);
+            }
+        }
+        for i in 0..2 {
+            browser.select(i);
+            browser.poll(&mut sys);
+            let tab = &mut browser.tabs[i];
+            assert_eq!(tab.source.as_ref().unwrap().bytes, html.as_bytes());
+            assert!(tab.document.prepare(Viewport::default()).unwrap());
+            assert!(tab.document.spans.iter().all(|s| s.content == line));
+            assert_eq!(tab.document.overview_lines().next().unwrap().0.len(), 192);
+            assert_eq!(tab.address.text, "unsent");
+            assert_eq!(tab.scroll, i as f32 * 12.);
+            assert_eq!(tab.private, i == 1);
+        }
+        assert_eq!(sys.ticket, 0);
+    }
+
+    #[test]
+    fn cold_plain_text_lets_go_of_wrapping_but_keeps_reader_state() {
+        use super::super::Find;
+        use crate::gfx::text::Fonts;
+
+        let mut sys = system();
+        let mut browser = BrowserApp::new(None, &mut sys);
+        let mut fonts = Fonts::new();
+        let tab = &mut browser.tabs[0];
+        let body = "Текст\r\n".repeat(256);
+        tab.target("https://example.test/notes.txt".into());
+        tab.accept(body.as_bytes().to_vec(), "text/plain; charset=utf-8")
+            .unwrap();
+        tab.layout
+            .reflow(&tab.document, &mut fonts, 390., 100)
+            .unwrap();
+        let count = tab.layout.fragments.len();
+        assert_eq!(count, 256);
+        let height = tab.layout.height;
+        tab.scroll = 240.;
+        let mut find = Find::default();
+        find.edit.text = "Текст".into();
+        find.query = find.edit.text.clone();
+        find.matches = (0..count).collect();
+        find.selected = 20;
+        tab.find = Some(find);
+
+        for _ in 1..WARM {
+            assert!(browser.add());
+        }
+        browser.poll(&mut sys);
+        assert_eq!(browser.tabs[0].layout.fragments.len(), count);
+        assert!(browser.add());
+        browser.poll(&mut sys);
+        assert_eq!(browser.tabs[0].layout.fragments.capacity(), 0);
+        assert!(!browser.poll(&mut sys));
+        browser.select(0);
+        browser.poll(&mut sys);
+
+        let tab = &mut browser.tabs[0];
+        assert_eq!(tab.scroll, 240.);
+        assert_eq!(tab.source.as_ref().unwrap().bytes, body.as_bytes());
+        assert_eq!(tab.document.spans[0].content, body.replace('\r', ""));
+        let find = tab.find.as_ref().unwrap();
+        assert_eq!(find.edit.text, "Текст");
+        assert!(find.restoring);
+        assert_eq!(find.selected, 20);
+        assert_eq!(find.matches.capacity(), 0);
+        tab.layout
+            .reflow(&tab.document, &mut fonts, 390., 100)
+            .unwrap();
+        assert_eq!(tab.layout.fragments.len(), count);
+        assert_eq!(tab.layout.height, height);
+        assert_eq!(sys.ticket, 0);
     }
 
     #[test]
