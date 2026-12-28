@@ -4,11 +4,16 @@
 use super::{BAD, LARGE};
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use brotli_decompressor::{
-    Allocator, BrotliDecompressStream, BrotliResult, BrotliState, SliceWrapper, SliceWrapperMut,
+    Allocator, BrotliDecoderErrorCode, BrotliDecompressStream, BrotliResult, BrotliState,
+    SliceWrapper, SliceWrapperMut,
 };
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const PER_RESPONSE: usize = 8 * 1024 * 1024;
+// A classic script may use 8 MiB of history. During growth both the new
+// and previous (at most 4 MiB) buffers coexist. Bound their slack and all
+// other decoder allocations to the same account. Nothing is preallocated.
+const WIDE_SCRIPT: usize = 13 * 1024 * 1024;
 const ALL_RESPONSES: usize = 16 * 1024 * 1024;
 static CHARGED: AtomicUsize = AtomicUsize::new(0);
 const MEMORY: &str = "Недостаточно памяти для распаковки Brotli";
@@ -101,8 +106,17 @@ pub(super) struct Decoder {
     total: usize,
 }
 impl Decoder {
-    pub(super) fn new(bytes: &[u8]) -> Result<Box<Self>, &'static str> {
-        Self::with_limit(bytes, PER_RESPONSE)
+    fn wide_window(first: u8) -> bool {
+        first & 1 != 0 && (first >> 1) & 7 >= 6
+    }
+
+    pub(super) fn new(bytes: &[u8], script: Option<usize>) -> Result<Box<Self>, &'static str> {
+        // The HTTP decoder has already checked the final status, framing,
+        // script MIME type and any required CORS grant. A WBITS header by
+        // itself never selects the larger allowance.
+        let wide = script.is_some_and(|n| n > orbita_web::CLASSIC_SCRIPT_BYTES)
+            && bytes.first().copied().is_some_and(Self::wide_window);
+        Self::with_limit(bytes, if wide { WIDE_SCRIPT } else { PER_RESPONSE })
     }
     fn with_limit(bytes: &[u8], limit: usize) -> Result<Box<Self>, &'static str> {
         // WBITS is the first 1, 4 or 7 bits, least significant first.
@@ -121,9 +135,9 @@ impl Decoder {
         // Keep strict decoding (no large-window extension). For wide streams,
         // an explicit initial hint also prevents 6.4.2 from jumping to the
         // full window on regrowth. Charge every allocation, including both
-        // buffers during a resize, against the same 8/16 MiB quotas.
+        // buffers during a resize, against both the response and global quotas.
         let mut state = BrotliState::new_strict(pool.clone(), pool.clone(), pool.clone());
-        if first & 1 != 0 && (first >> 1) & 7 >= 6 && !state.set_initial_ring_buffer_size(1024) {
+        if Self::wide_window(first) && !state.set_initial_ring_buffer_size(1024) {
             return Err(BAD);
         }
         Ok(Box::new(Self {
@@ -151,10 +165,29 @@ impl Decoder {
             &mut self.total,
             &mut self.state,
         );
+        let limit = output_limit.min(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES);
         if self.account.denied.load(Ordering::Relaxed) {
+            // A final block past 8 MiB can request a 16 MiB ring before
+            // any bytes are returned. Only diagnose size if the decoder
+            // actually read the data-block length and ran out of room
+            // growing an unwrapped ring. Otherwise retain the memory error.
+            if self.account.limit == WIDE_SCRIPT
+                && matches!(
+                    self.state.error_code,
+                    BrotliDecoderErrorCode::BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_1
+                        | BrotliDecoderErrorCode::BROTLI_DECODER_ERROR_ALLOC_RING_BUFFER_2
+                )
+                && self.state.is_metadata == 0
+                && self.state.rb_roundtrips == 0
+                && self.state.pos >= 0
+                && self.state.meta_block_remaining_len > 0
+                && self.state.pos as u64 + self.state.meta_block_remaining_len as u64 > limit as u64
+            {
+                return Err(LARGE);
+            }
             return Err(MEMORY);
         }
-        if self.total > output_limit.min(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES) {
+        if self.total > limit {
             return Err(LARGE);
         }
         let done = match status {
@@ -192,7 +225,7 @@ mod tests {
         // 4 MiB + 1 repeated bytes encoded with WBITS 24. The first
         // metablock would require an 8 MiB ring plus decoder overhead.
         let input = [159, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
-        let mut decoder = Decoder::new(&input).unwrap();
+        let mut decoder = Decoder::new(&input, None).unwrap();
         let account = decoder.account.clone();
         assert_eq!(decoder.advance(&input, &mut [0; 32], usize::MAX), Err(MEMORY));
         assert!(account.bytes.load(Ordering::Relaxed) <= PER_RESPONSE);
@@ -201,9 +234,54 @@ mod tests {
     }
 
     #[test]
+    fn a_large_classic_script_and_a_regular_response_share_the_same_pool() {
+        let _budget = super::super::tests::large_brotli_case();
+        let wide = Some(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES);
+        // A single final block of 4 MiB + 1 bytes (WBITS 24) needs an
+        // 8 MiB history. Neither a small script budget nor a small window
+        // can select the extra allowance.
+        let big = [159, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
+        let normal = [155, 255, 255, 63, 0, 36, 194, 226, 177, 64, 114, 239, 127, 0];
+        let baseline = Some(orbita_web::CLASSIC_SCRIPT_BYTES);
+        for (input, budget) in [(&big, None), (&big, baseline), (&normal, wide)] {
+            let d = Decoder::new(input, budget).unwrap();
+            assert_eq!(d.account.limit, PER_RESPONSE);
+        }
+        let mut script = Decoder::new(&big, wide).unwrap();
+        let owner = script.account.clone();
+        assert_eq!(owner.limit, WIDE_SCRIPT);
+        assert!(owner.bytes.load(Ordering::Relaxed) < 128 * 1024);
+        let mut block = [0; 32];
+        let (_, n, done) = script.advance(&big, &mut block, usize::MAX).unwrap();
+        assert_eq!((n, done, block), (32, false, [b'a'; 32]));
+        assert!(owner.bytes.load(Ordering::Relaxed) > PER_RESPONSE);
+
+        // One normal 4 MiB history still fits. Another would breach the
+        // aggregate cap because both decoders also hold tables and slack.
+        let mut page = Decoder::new(&normal, None).unwrap();
+        let (pos, n, _) = page.advance(&normal, &mut block, usize::MAX).unwrap();
+        assert_eq!(n, 32);
+        let mut other = Decoder::new(&normal, None).unwrap();
+        let failed = other.account.clone();
+        assert_eq!(other.advance(&normal, &mut block, usize::MAX), Err(MEMORY));
+        assert!(CHARGED.load(Ordering::Relaxed) <= ALL_RESPONSES);
+        drop(other);
+        assert_eq!(failed.bytes.load(Ordering::Relaxed), 0);
+        drop(script);
+        assert_eq!(owner.bytes.load(Ordering::Relaxed), 0);
+        // Cancelling the script permits a fresh attempt and never invalidates
+        // the unrelated response which was already being decoded.
+        let mut retry = Decoder::new(&normal, None).unwrap();
+        retry.advance(&normal, &mut block, usize::MAX).unwrap();
+        block.fill(0);
+        page.advance(&normal[pos..], &mut block, usize::MAX).unwrap();
+        assert_eq!(block, [b'a'; 32]);
+    }
+
+    #[test]
     fn window_and_pool_limits_fail_before_publishing_data() {
         for reserved in [0x11, 0x91] {
-            assert!(matches!(Decoder::new(&[reserved]), Err(BAD)));
+            assert!(matches!(Decoder::new(&[reserved], None), Err(BAD)));
         }
         let input = [91, 255, 127, 1, 64, 34, 44, 30, 11, 36, 247, 46, 0];
         let mut small = Decoder::with_limit(&input, 1024).unwrap();
@@ -211,7 +289,7 @@ mod tests {
         assert_eq!(small.advance(&input, &mut [0; 32], 32), Err(MEMORY));
         drop(small);
         assert_eq!(account.bytes.load(Ordering::Relaxed), 0);
-        let mut valid = Decoder::new(&input).unwrap();
+        let mut valid = Decoder::new(&input, None).unwrap();
         let account = valid.account.clone();
         let (_, n, finished) = valid.advance(&input, &mut [0; 32], 32).unwrap();
         assert_eq!((n, finished), (32, false));

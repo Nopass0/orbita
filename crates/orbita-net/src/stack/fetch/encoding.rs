@@ -163,7 +163,7 @@ impl Inflating {
             Coding::Brotli => (
                 0,
                 input.len(),
-                Stream::Brotli(brotli::Decoder::new(&input)?),
+                Stream::Brotli(brotli::Decoder::new(&input, script)?),
                 None,
             ),
             Coding::Identity => return Err(BAD),

@@ -221,3 +221,78 @@ fn expanded_output_is_per_response_for_brotli_gzip_and_deflate() {
     let _budget = large_brotli_case();
     assert_eq!(decode(over, Coding::Brotli, usize::MAX), Err(SCRIPT_LARGE));
 }
+
+#[test]
+fn large_brotli_history_follows_the_final_classic_script_grant() {
+    let _budget = large_brotli_case();
+    let cap = WIDE_CLASSIC_SCRIPT_BYTES;
+    let wire = [159, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
+    for (mut d, fields, granted) in [
+        (script(cap), TYPE, true),
+        (Decoder::default(), TYPE, false),
+        (script(cap), "Content-Type: text/css\r\n", false),
+        (script(cap), "Content-Type: text/javascript\r\nContent-Disposition: attachment\r\n", false),
+    ] {
+        let headers = format!(
+            "HTTP/1.1 103 Hints\r\n{TYPE}\r\nHTTP/1.1 200 OK\r\n{fields}Content-Encoding: br\r\nContent-Length: {}\r\n\r\n",
+            wire.len()
+        );
+        assert_eq!(d.feed(headers.as_bytes(), false), Ok(false));
+        assert_eq!(d.feed(&wire, false), Ok(true));
+        let budget = d.script_limit();
+        assert_eq!(budget, granted.then_some(cap));
+        let mut stream = Inflating::new(d.body, d.encoding.unwrap(), budget).unwrap();
+        let mut out = Vec::new();
+        if granted {
+            while !stream.step(&mut out).unwrap() {
+                assert!(out.capacity() <= cap);
+            }
+            assert_eq!(out.len(), CLASSIC_SCRIPT_BYTES + 1);
+            assert!(out.iter().all(|&c| c == b'a'));
+        } else {
+            assert!(stream.step(&mut out).is_err());
+            assert!(out.is_empty());
+        }
+    }
+}
+
+#[test]
+fn wide_brotli_history_can_grow_up_to_the_approved_script_size() {
+    let _budget = large_brotli_case();
+    let cap = WIDE_CLASSIC_SCRIPT_BYTES;
+    // libbrotli quality 4, WBITS 23 and 24. Flush 4 MiB of 'a', then
+    // 2 MiB of 'b', finish with 2 MiB of 'c'. Reallocation temporarily
+    // charges both the original 4 MiB and the new 8 MiB plus overhead.
+    for (head, over_head) in [(0xcd, 0x9d), (0xcf, 0x9f)] {
+        let wire = vec![
+            head, 255, 255, 31, 0, 36, 194, 226, 177, 64, 114, 239, 127, 12, 252, 255, 255, 0,
+            64, 66, 44, 30, 11, 32, 247, 254, 195, 0, 249, 255, 255, 1, 64, 98, 44, 30, 11,
+            32, 247, 254, 3,
+        ];
+        let mut stream = Inflating::new(wire.clone(), Coding::Brotli, Some(cap)).unwrap();
+        let mut out = Vec::new();
+        loop {
+            let before = out.len();
+            let done = stream.step(&mut out).unwrap();
+            assert!(out.len() - before <= 16 * 1024);
+            assert!(out.capacity() <= cap);
+            if done {
+                break;
+            }
+        }
+        assert_eq!(out.len(), cap);
+        let (first, last) = out.split_at(4 << 20);
+        let (second, third) = last.split_at(2 << 20);
+        assert!(first.iter().all(|&c| c == b'a'));
+        assert!(second.iter().all(|&c| c == b'b'));
+        assert!(third.iter().all(|&c| c == b'c'));
+        drop(stream);
+        drop(out);
+        assert_eq!(decode(wire, Coding::Brotli, cap - 1), Err(SCRIPT_LARGE));
+
+        // A single data block declares one byte more than the 8 MiB limit.
+        // WBITS 24 requests a 16 MiB ring before returning any bytes.
+        let over = vec![over_head, 0, 0, 128, 0, 36, 194, 226, 177, 64, 116, 239, 255, 0];
+        assert_eq!(decode(over, Coding::Brotli, cap), Err(SCRIPT_LARGE));
+    }
+}

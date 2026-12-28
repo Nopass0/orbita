@@ -214,3 +214,73 @@ fn cross_origin_script_never_uses_document_pool_or_forwards_private_url() {
     net.fetch_cancel(ticket);
     assert!(net.fetch.jobs.is_empty());
 }
+
+#[test]
+fn a_wide_script_and_a_regular_asset_can_decode_while_sharing_one_connection() {
+    let _budget = encoding::tests::large_brotli_case();
+    let mut net = NetworkStack::new();
+    let listener = net.tcp_listen(8080);
+    let wide = net
+        .fetch_browser(URL, client(), script(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES), None)
+        .unwrap();
+    let peer = tests::request(&mut net, listener, wide, "/app.js");
+    // WBITS 24, 8 MiB of 'a'. Park the socket, but keep its first HTTP
+    // response live with an 8 MiB ring before receiving an ordinary body.
+    let response = b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Type: text/javascript\r\nContent-Length: 14\r\n\r\n";
+    send(&mut net, peer, response);
+    send(
+        &mut net,
+        peer,
+        &[159, 255, 255, 127, 0, 36, 194, 226, 177, 64, 114, 239, 255, 0],
+    );
+    for _ in 0..2 {
+        assert!(matches!(
+            net.fetch_poll(wide),
+            Ok(FetchProgress::Receiving { received: 14, total: Some(14) })
+        ));
+    }
+    net.tcp_pump();
+    assert_eq!(net.fetch.idle.len(), 1);
+    let asset = net
+        .fetch_browser(URL, client(), BrowserRequest::Asset(PAGE, 9), None)
+        .unwrap();
+    reused(&mut net, asset, peer);
+    send(&mut net, peer, response);
+    send(
+        &mut net,
+        peer,
+        &[155, 255, 255, 63, 0, 36, 194, 226, 177, 64, 114, 239, 127, 0],
+    );
+
+    let mut done = [false; 2];
+    for _ in 0..520 {
+        for (i, (ticket, len)) in [
+            (wide, orbita_web::WIDE_CLASSIC_SCRIPT_BYTES),
+            (asset, CLASSIC_SCRIPT_BYTES),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if done[i] {
+                continue;
+            }
+            match net.fetch_poll(ticket).unwrap() {
+                FetchProgress::Receiving { received: 14, total: Some(14) } => {}
+                FetchProgress::Complete { status: 200, wire_length: Some(14), body, .. } => {
+                    assert_eq!(body.len(), len);
+                    assert!(body.iter().all(|&b| b == b'a'));
+                    if i == 1 {
+                        assert!(!done[0]);
+                    }
+                    done[i] = true;
+                }
+                _ => panic!("unexpected transfer state"),
+            }
+        }
+        if done == [true; 2] {
+            assert!(net.fetch.jobs.is_empty());
+            return;
+        }
+    }
+    panic!("decoder did not terminate");
+}
