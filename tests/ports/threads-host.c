@@ -2,7 +2,53 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
+#include "../../sdk/c/thread_fp.h"
+
+/* Exercise orb_switch directly. A normal C call to thrd_yield may already
+ * clobber caller-saved vector registers before reaching the switch. */
+extern unsigned char orb_thread_avx;
+extern void switch_vectors(const uint64_t *, uint64_t *, orb_fp_state *, const orb_fp_state *);
+__asm__(
+    ".text\n"
+    "switch_vectors:\n"
+    "  pushq %rsi\n"
+    "  subq $16, %rsp\n"
+    "  .irp reg,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+    "    vmovdqu 32*\\reg(%rdi), %ymm\\reg\n"
+    "  .endr\n"
+    "  movq %rsp, %rdi\n" /* saved_rsp slot */
+    "  leaq -56(%rsp), %rsi\n" /* resume here after call + six GPR pushes */
+    "  call orb_switch\n"
+    "  addq $16, %rsp\n"
+    "  popq %rsi\n"
+    "  .irp reg,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\n"
+    "    vmovdqu %ymm\\reg, 32*\\reg(%rsi)\n"
+    "  .endr\n"
+    "  vzeroupper\n"
+    "  ret\n"
+);
+
+static void check_vectors(void) {
+    assert(orb_thread_avx == !!__builtin_cpu_supports("avx"));
+    if (!orb_thread_avx) return;
+    struct {
+        _Alignas(64) unsigned char pad[16];
+        orb_fp_state regs; /* deliberately 16 mod 64 */
+    } saved, blank;
+    __asm__ volatile("fxsave64 %0" : "=m"(blank.regs.fx));
+    memset(blank.regs.fx + 160, 0, 16 * 16);
+    memset(blank.regs.ymm_hi, 0, sizeof blank.regs.ymm_hi);
+    uint64_t seed[64], observed[64];
+    for (unsigned i = 0; i < 64; ++i) seed[i] = i + 1;
+    switch_vectors(seed, observed, &saved.regs, &blank.regs);
+    for (unsigned i = 0; i < 64; ++i) assert(observed[i] == 0);
+    for (unsigned i = 0; i < 16; ++i)
+        assert(!memcmp(saved.regs.ymm_hi[i], seed + 4 * i + 2, 16));
+    switch_vectors(observed, observed, &blank.regs, &saved.regs);
+    assert(!memcmp(observed, seed, sizeof seed));
+}
 
 typedef uintptr_t thrd_t;
 typedef int (*thrd_start_t)(void *);
@@ -139,6 +185,7 @@ static void destructor(void *value) {
 
 int main(void) {
     assert(orb_park_network(42) == 0 && network_sleeps == 1);
+    check_vectors();
     thrd_t thread;
     int value = 0;
     assert(orb_test_thrd_create(&thread, body, &value) == thrd_success);

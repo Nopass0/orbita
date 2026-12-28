@@ -5,13 +5,15 @@
 //! running process. The AP returns to its kernel CR3 before publication.
 extern crate alloc;
 use crate::{
+    cpu::VECTOR_BYTES,
     gdt::{TaskStateSegment, encode_segment},
     msr, smp_ap,
     syscall::ResumeFrame,
 };
 use alloc::boxed::Box;
 use core::{
-    arch::{asm, global_asm},
+    arch::asm,
+    mem::offset_of,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -41,24 +43,21 @@ struct Switch {
     frame: ResumeFrame,
     saved_sp: u64,
     kernel_root: u64,
-    kernel_fx: [u8; 512],
+    kernel_fx: [u8; VECTOR_BYTES],
     entered: u64,
     stopped: u64,
 }
 
 const _: () = {
-    assert!(core::mem::offset_of!(Switch, saved_sp) == 672);
-    assert!(core::mem::offset_of!(Switch, kernel_root) == 680);
-    assert!(core::mem::offset_of!(Switch, kernel_fx) == 688);
-    assert!(core::mem::offset_of!(Switch, entered) == 1200);
-    assert!(core::mem::offset_of!(Switch, stopped) == 1208);
+    assert!(offset_of!(Switch, frame) == 0);
+    assert!(offset_of!(Switch, kernel_fx) % 16 == 0);
 };
 
 // The Win64 caller passes Switch* in RCX. Only the final read-only
 // GPR/FX/iret sequence is common to the BSP and AP entry paths.
 // SYSCALL may arrive on an arbitrary user RSP, so no push until SWAPGS
 // has made our private save area available. Interrupts use the AP TSS.
-global_asm!(
+vector_asm!(
     r#"
     .section .text
     .global orbita_ap_enter
@@ -72,17 +71,17 @@ orbita_ap_enter:
     push r14
     push r15
     mov r10, rcx
-    mov [r10 + 672], rsp
+    mov [r10 + {saved_sp}], rsp
     mov rax, cr3
-    mov [r10 + 680], rax
-    fxsave64 [r10 + 688]
+    mov [r10 + {root}], rax
+    orb_save_vectors r10, {kernel_fx}
     mov rax, [r10]
     mov cr3, rax
     lfence
     rdtsc
     shl rdx, 32
     or rax, rdx
-    mov [r10 + 1200], rax
+    mov [r10 + {entered}], rax
     jmp orbita_restore_user
 
     .macro ap_capture
@@ -103,7 +102,7 @@ orbita_ap_enter:
     mov gs:[104], r13
     mov gs:[112], r14
     mov gs:[120], r15
-    fxsave64 gs:[160]
+    orb_save_vectors 0, {user_fx}, gs:
     .endm
 
     .global orbita_ap_request
@@ -140,11 +139,11 @@ orbita_ap_leave:
     rdtsc
     shl rdx, 32
     or rax, rdx
-    mov gs:[1208], rax
-    mov rax, gs:[680]
+    mov gs:[{stopped}], rax
+    mov rax, gs:[{root}]
     mov cr3, rax
-    fxrstor64 gs:[688]
-    mov rsp, gs:[672]
+    orb_restore_vectors 0, {kernel_fx}, gs:
+    mov rsp, gs:[{saved_sp}]
     swapgs
     pop r15
     pop r14
@@ -160,7 +159,13 @@ orbita_ap_leave:
     .global orbita_ap_spurious
 orbita_ap_spurious:
     iretq
-"#
+"#,
+    user_fx = const offset_of!(ResumeFrame, fpu),
+    saved_sp = const offset_of!(Switch, saved_sp),
+    root = const offset_of!(Switch, kernel_root),
+    kernel_fx = const offset_of!(Switch, kernel_fx),
+    entered = const offset_of!(Switch, entered),
+    stopped = const offset_of!(Switch, stopped),
 );
 
 unsafe extern "win64" {
@@ -292,7 +297,7 @@ impl Interval {
 
 /// A completed, exclusively owned user frame.
 pub struct Completion {
-    /// Last user registers, including the FXSAVE area.
+    /// Last user registers, including the full enabled vector state.
     pub frame: ResumeFrame,
     /// Whether a syscall, timer or fault stopped the process.
     pub reason: Stop,
@@ -373,7 +378,7 @@ fn worker() {
     let lapic = crate::user_timer::LAPIC.load(Ordering::Acquire);
     let mut state = Switch {
         frame,
-        kernel_fx: [0; 512],
+        kernel_fx: [0; VECTOR_BYTES],
         saved_sp: 0,
         kernel_root: 0,
         entered: 0,
@@ -399,6 +404,7 @@ fn worker() {
         }
         reason
     };
+    state.frame.clear_unsaved_bytes(crate::cpu::avx_enabled());
     let reason = match reason {
         1 if SERVICE.get().is_some() => {
             // The task is stopped. Reinstall only its private address space,
@@ -466,6 +472,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn worker_registers_and_kernel_scratch_do_not_overlap() {
+        assert_eq!(offset_of!(Switch, saved_sp), 928);
+        assert_eq!(offset_of!(Switch, kernel_root), 936);
+        assert_eq!(offset_of!(Switch, kernel_fx), 944);
+        assert_eq!(offset_of!(Switch, entered), 1712);
+        assert_eq!(offset_of!(Switch, stopped), 1720);
+        assert_eq!(size_of::<Switch>(), 1728);
+    }
+
+    #[test]
     fn worker_selection_reserves_raster_capacity_on_larger_hosts() {
         assert_eq!(worker_range(0), 0..0);
         assert_eq!(worker_range(1), 0..1);
@@ -485,11 +501,13 @@ mod tests {
     #[test]
     fn stopped_frame_belongs_to_exactly_one_process() {
         let mut slot = Slot::Submitted(5, initial(0xa000, 0x1000_0000, 0x107f_fff0));
-        let (pid, frame) = slot.begin().unwrap();
+        let (pid, mut frame) = slot.begin().unwrap();
         assert_eq!(pid, 5);
         assert_eq!(frame.cr3, 0xa000);
         assert_eq!(frame.rflags, 0x202);
         assert_eq!(frame.fpu[24..28], 0x1f80u32.to_le_bytes());
+        assert_eq!(frame.ymm_hi, [0; 256]);
+        frame.ymm_hi[255] = 0x42;
         assert!(slot.begin().is_none());
         assert!(slot.collect(pid).is_none());
         slot = Slot::Returned(
@@ -501,7 +519,9 @@ mod tests {
             },
         );
         assert!(slot.collect(6).is_none());
-        assert_eq!(slot.collect(5).unwrap().frame.rsp, 0x107f_fff0);
+        let returned = slot.collect(5).unwrap().frame;
+        assert_eq!(returned.rsp, 0x107f_fff0);
+        assert_eq!(returned.ymm_hi[255], 0x42);
         assert!(slot.collect(5).is_none());
         assert!(matches!(slot, Slot::Free));
     }

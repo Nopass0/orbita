@@ -5,6 +5,8 @@
 use crate::prelude::*;
 use super::{Machine, Memory, Registers, Result};
 
+mod fpstate;
+
 const KILL: u64 = 9;
 const STOP: u64 = 19;
 const IMMUTABLE: u64 = (1 << (KILL - 1)) | (1 << (STOP - 1));
@@ -13,9 +15,20 @@ const NODEFER: u64 = 0x4000_0000;
 const RESET: u64 = 0x8000_0000;
 const DISABLE: u64 = 2;
 const AUTO: u64 = 1 << 31;
-const FP: u64 = 424;
-const INFO: u64 = 936;
-const SIZE: u64 = INFO + 128;
+// ucontext starts *after* the restorer. Only the first word of the libc
+// sigset is used by the kernel, but handlers may overwrite all 128 bytes.
+const UC_SIGMASK: usize = 296;
+const SIGMASK: usize = 8 + UC_SIGMASK;
+// Align relative to ucontext, leaving RSP % 16 == 8 when fpregs is 64-byte
+// aligned. Linux supplies the address through mcontext.fpregs independently
+// of the storage libc uses for getcontext's __fpregs_mem.
+const FP: usize = 8 + (UC_SIGMASK + 128).next_multiple_of(16);
+const UC_FP_XSTATE: u64 = 1;
+const RED_ZONE: u64 = 128;
+const MAX_FRAME: usize = FP + fpstate::space(true) + 128;
+const MINSIGSTKSZ: u64 = 2048;
+// Include worst-case alignment loss and room for the handler's red zone.
+const _: () = assert!(MAX_FRAME as u64 + 63 + RED_ZONE <= MINSIGSTKSZ);
 const PR_SET_NO_NEW_PRIVS: u32 = 38;
 const PR_GET_NO_NEW_PRIVS: u32 = 39;
 
@@ -45,16 +58,17 @@ impl Alt {
     fn contains(self, sp: u64) -> bool {
         self.size > 0 && sp > self.base && sp <= self.base + self.size
     }
-    fn write(self, vm: &mut Memory, at: u64, sp: u64) -> Result<()> {
-        vm.writable(at, 24)?;
-        vm.put(at, self.base)?;
+    fn bytes(self, sp: u64) -> [u8; 24] {
         let flags = if self.size == 0 {
             DISABLE
         } else {
             self.flags | u64::from(self.contains(sp))
         };
-        vm.put(at + 8, flags)?;
-        vm.put(at + 16, self.size)
+        let mut bytes = [0; 24];
+        bytes[..8].copy_from_slice(&self.base.to_le_bytes());
+        bytes[8..16].copy_from_slice(&flags.to_le_bytes());
+        bytes[16..].copy_from_slice(&self.size.to_le_bytes());
+        bytes
     }
 }
 
@@ -287,7 +301,7 @@ impl Machine<'_> {
                         0 | AUTO => {
                             let base = vm.word(a)?;
                             let size = vm.word(a + 16)?;
-                            if size < 2048 {
+                            if size < MINSIGSTKSZ {
                                 return Err(12);
                             }
                             base.checked_add(size).ok_or(22)?;
@@ -297,7 +311,7 @@ impl Machine<'_> {
                     }
                 };
                 if b != 0 {
-                    old.write(vm, b, r.rsp)?;
+                    vm.write(b, &old.bytes(r.rsp))?;
                 }
                 self.local.alt = new;
             }
@@ -376,6 +390,15 @@ impl Machine<'_> {
     /// Dispatch a queued user signal between stops. CPU faults stay under
     /// the kernel's process termination policy.
     pub(super) fn deliver(&mut self, r: &mut Registers) -> Result<()> {
+        // Keep the frame buffer off the normal syscall and timer paths.
+        if self.local.ready_signals() == 0 {
+            return Ok(());
+        }
+        self.deliver_pending(r)
+    }
+
+    #[cold]
+    fn deliver_pending(&mut self, r: &mut Registers) -> Result<()> {
         loop {
             let ready = self.local.ready_signals();
             if ready == 0 {
@@ -399,10 +422,19 @@ impl Machine<'_> {
             let top = if switch {
                 alt.base + alt.size
             } else {
-                r.rsp.checked_sub(128).ok_or(14)?
+                r.rsp.checked_sub(RED_ZONE).ok_or(14)?
             };
-            let sp = (top.checked_sub(SIZE + 8).ok_or(14)? & !15) + 8;
-            if (switch || alt.contains(r.rsp)) && sp < alt.base {
+            let info_at = FP + fpstate::space(self.avx);
+            let size = info_at + info.len();
+            let fp = top.checked_sub((size - FP) as u64).ok_or(14)? & !63;
+            let sp = fp.checked_sub(FP as u64).ok_or(14)?;
+            // SS_AUTODISARM permits switching stacks, but while an outer
+            // handler is still using that stack its lower bound applies.
+            if ((switch || alt.contains(r.rsp)) && sp < alt.base)
+                || (!switch && self.local.frames.iter().any(|(_, old)| {
+                    old.flags == AUTO && old.contains(r.rsp) && sp < old.base
+                }))
+            {
                 return Err(14);
             }
             if self.local.frames.len() >= 32 {
@@ -411,10 +443,15 @@ impl Machine<'_> {
             let vm = &mut self.vm;
             vm.readable(act.handler, 1)?;
             vm.readable(act.restorer, 1)?;
-            vm.write(sp, &[0; SIZE as usize])?;
-            vm.put(sp, act.restorer)?;
+            // Build a complete zero-padded frame before the checked write.
+            // siginfo follows the entire fpregs image including any MAGIC2.
+            let mut frame = [0; MAX_FRAME];
+            frame[..8].copy_from_slice(&act.restorer.to_le_bytes());
             // ucontext starts after the restorer, gregset after uc_stack.
-            alt.write(vm, sp + 24, r.rsp)?;
+            if self.avx {
+                frame[8..16].copy_from_slice(&UC_FP_XSTATE.to_le_bytes());
+            }
+            frame[24..48].copy_from_slice(&alt.bytes(r.rsp));
             let words = [
                 r.r8,
                 r.r9,
@@ -439,14 +476,15 @@ impl Machine<'_> {
                 0,
                 self.local.mask,
                 0,
-                sp + FP,
+                fp,
             ];
-            for (i, w) in words.into_iter().enumerate() {
-                vm.put(sp + 48 + i as u64 * 8, w)?;
+            for (slot, w) in frame[48..].chunks_exact_mut(8).zip(words) {
+                slot.copy_from_slice(&w.to_le_bytes());
             }
-            vm.put(sp + 304, self.local.mask)?;
-            vm.write(sp + FP, &r.fpu)?;
-            vm.write(sp + INFO, &info)?;
+            frame[SIGMASK..SIGMASK + 8].copy_from_slice(&self.local.mask.to_le_bytes());
+            fpstate::save(&mut frame[FP..info_at], r, self.avx);
+            frame[info_at..size].copy_from_slice(&info);
+            vm.write(sp, &frame[..size])?;
             self.local.frames.push((sp + 8, alt));
             if switch && alt.flags == AUTO {
                 self.local.alt = Alt::default();
@@ -461,10 +499,11 @@ impl Machine<'_> {
             r.rip = act.handler;
             r.rsp = sp;
             r.rdi = sig;
-            r.rsi = sp + INFO;
+            r.rsi = sp + info_at as u64;
             r.rdx = sp + 8;
             r.rax = 0;
             r.rflags &= !0x400;
+            fpstate::reset(r);
             return Ok(());
         }
     }
@@ -499,10 +538,9 @@ impl Machine<'_> {
             saved.rip,
             saved.rflags,
         ] = words;
-        if let addr @ 1..=u64::MAX = self.vm.word(frame + 40 + 23 * 8)? {
-            self.vm.copy_out(addr, &mut saved.fpu)?;
-        }
-        let mask = self.vm.word(frame + 296)?;
+        let addr = self.vm.word(frame + 40 + 23 * 8)?;
+        fpstate::restore(&self.vm, addr, &mut saved, self.avx)?;
+        let mask = self.vm.word(frame + UC_SIGMASK as u64)?;
         if !saved.sanitize() {
             return Err(14);
         }
@@ -516,6 +554,9 @@ impl Machine<'_> {
 
 #[cfg(test)]
 mod no_new_privs;
+
+#[cfg(test)]
+mod xstate;
 
 #[cfg(test)]
 mod tests {

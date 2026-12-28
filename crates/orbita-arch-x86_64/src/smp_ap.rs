@@ -26,6 +26,21 @@ pub const TRAMPOLINE_PHYS: usize = 0x8000;
 /// The SIPI vector encodes address >> 12 (startup page = vector * 4 KiB).
 const SIPI_VECTOR: u32 = (TRAMPOLINE_PHYS >> 12) as u32;
 
+static USER_STATE_INIT: spin::Once<fn() -> bool> = spin::Once::new();
+static REJECTED_APS: AtomicU32 = AtomicU32::new(0);
+
+/// Install the per-CPU register setup callback before bringing up APs.
+/// The first callback is retained. It runs with interrupts disabled on
+/// each AP after SSE initialization and must confirm that the BSP's
+/// user-state format is usable there. Rejected APs never accept work.
+pub fn set_user_state_init(init: fn() -> bool) {
+    USER_STATE_INIT.call_once(|| init);
+}
+
+fn compatible_user_state(init: Option<fn() -> bool>, avx: bool) -> bool {
+    init.map_or(!avx, |setup| setup())
+}
+
 /// Assembles the trampoline image with all absolute references bound to
 /// `TRAMPOLINE_PHYS` and patched at their recorded positions — no
 /// hand-maintained offsets, so edits to the code cannot desync patches.
@@ -46,7 +61,7 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
         0x0F, 0x01, 0x16, 0, 0,                 // lgdt [disp16] (patched)
     ]);
     t.extend_from_slice(&[
-        0x66, 0xB8, 0x01, 0x00, 0x00, 0x00,     // mov eax, 1
+        0x66, 0xB8, 0x23, 0x00, 0x00, 0x00,     // PE | MP | NE, clear EM and TS
         0x0F, 0x22, 0xC0,                       // mov cr0, eax
     ]);
     t.extend_from_slice(&[
@@ -67,6 +82,10 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
         0xA1, 0, 0, 0, 0,                       // mov eax, [cr3 slot] (patched)
         0x0F, 0x22, 0xD8,                       // mov cr3, eax
         0x0F, 0x20, 0xE0,                       // mov eax, cr4
+        0x25, 0xFF, 0xFF, 0xFB, 0xFF,           // and eax, ~OSXSAVE
+    ]);
+    let cr4_disp = t.len() + 1;
+    t.extend_from_slice(&[
         0x0D, 0x00, 0x00, 0x00, 0x00,           // or eax, cr4 (patched: PAE + SSE + PGE)
         0x0F, 0x22, 0xE0,                       // mov cr4, eax
     ]);
@@ -96,6 +115,9 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
     ]);
     t.extend_from_slice(&[
         0x48, 0x83, 0xEC, 0x20,                 // Win64 shadow space
+        0xDB, 0xE3,                             // fninit
+        0xC7, 0x04, 0x24, 0x80, 0x1F, 0, 0,     // mov dword ptr [rsp], 0x1f80
+        0x0F, 0xAE, 0x14, 0x24,                 // ldmxcsr [rsp]
         0xFF, 0xD0,                             // call rax
         0xF4,                                   // hlt
         0xEB, 0xFD,                             // jmp $
@@ -128,7 +150,10 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
     put32(&mut t, ljmp16_target, pm as u32);
     put32(&mut t, ljmp32_target, lm as u32);
     put32(&mut t, cr3_disp, (base + cr3_off) as u32);
-    put32(&mut t, cr3_disp + 11, cr4 as u32);
+    // Rust may use SSE2 before the per-AP callback can inspect CPUID.
+    // OSXSAVE requires a separate decision and XCR0 write on this core.
+    let baseline = (cr4 as u32 & !(1 << 18)) | (1 << 5) | (1 << 9) | (1 << 10);
+    put32(&mut t, cr4_disp, baseline);
     t[stack_imm..stack_imm + 8].copy_from_slice(&stack_top.to_le_bytes());
     t[entry_imm..entry_imm + 8].copy_from_slice(&entry.to_le_bytes());
     t
@@ -139,6 +164,12 @@ fn build_trampoline(cr3: u64, cr4: u64, stack_top: u64, entry: u64) -> alloc::ve
 /// `hlt` (there is no AP-local wake IPI yet).
 #[unsafe(no_mangle)]
 extern "C" fn ap_entry() -> ! {
+    if !compatible_user_state(USER_STATE_INIT.get().copied(), crate::cpu::avx_enabled()) {
+        // Past the trampoline and on our own stack. The next AP can
+        // safely reuse its startup page, but this AP has no worker slot.
+        REJECTED_APS.fetch_add(1, Ordering::Release);
+        crate::cpu::halt_forever();
+    }
     // Startup is serialized and the firmware IDs need not be contiguous.
     let slot = AP_WORKERS.load(Ordering::Relaxed) as usize;
     let state = &AP_STATE[slot];
@@ -313,6 +344,7 @@ pub unsafe fn bring_up_aps(ids: &[u8], lapic_base: u64) -> u32 {
                 image.len(),
             );
             let before = ONLINE_CORES.load(Ordering::SeqCst);
+            let rejected = REJECTED_APS.load(Ordering::Acquire);
             icr_hi.write_volatile(ap << 24);
             icr.write_volatile(0x0000_4500); // INIT to this AP
             wait_delivery(lapic_base);
@@ -325,13 +357,17 @@ pub unsafe fn bring_up_aps(ids: &[u8], lapic_base: u64) -> u32 {
             }
             // Do not reuse the trampoline until this core owns its stack.
             for _ in 0..200 {
-                if ONLINE_CORES.load(Ordering::SeqCst) != before {
+                if ONLINE_CORES.load(Ordering::Acquire) != before
+                    || REJECTED_APS.load(Ordering::Acquire) != rejected
+                {
                     break;
                 }
                 delay_millis(1);
             }
             // A late AP may still be fetching the shared trampoline.
-            if ONLINE_CORES.load(Ordering::Acquire) == before {
+            if ONLINE_CORES.load(Ordering::Acquire) == before
+                && REJECTED_APS.load(Ordering::Acquire) == rejected
+            {
                 break;
             }
         }
@@ -407,8 +443,39 @@ mod tests {
         let image = build_trampoline(0xb000, 0x668, 0x2000, 0x3000);
         let enable_paging = [0x0f, 0x20, 0xc0, 0x0d, 0, 0, 0, 0x80, 0x0f, 0x22, 0xc0];
         assert!(image.windows(enable_paging.len()).any(|w| w == enable_paging));
-        let call = [0x48, 0x83, 0xec, 0x20, 0xff, 0xd0];
+        let call = [
+            0x48, 0x83, 0xec, 0x20, // reserve Win64 shadow space
+            0xdb, 0xe3, // fninit
+            0xc7, 4, 0x24, 0x80, 0x1f, 0, 0, // default MXCSR
+            0x0f, 0xae, 0x14, 0x24, // ldmxcsr [rsp]
+            0xff, 0xd0, // call rax
+        ];
         assert!(image.windows(call.len()).any(|w| w == call));
+    }
+
+    #[test]
+    fn aps_start_with_sse_and_never_inherit_osxsave_from_the_bsp() {
+        for cr4 in [0x48, 0x668, 0x40668] {
+            let image = build_trampoline(0xb000, cr4, 0x2000, 0x3000);
+            let cr0 = [0x66, 0xb8, 0x23, 0, 0, 0, 0x0f, 0x22, 0xc0];
+            let cr4 = [
+                0x25, 0xff, 0xff, 0xfb, 0xff, // clear OSXSAVE
+                0x0d, 0x68, 0x06, 0, 0, // set OSFXSR, OSXMMEXCPT and PAE
+                0x0f, 0x22, 0xe0,
+            ];
+            assert!(image.windows(cr0.len()).any(|w| w == cr0));
+            assert!(image.windows(cr4.len()).any(|w| w == cr4));
+        }
+    }
+
+    #[test]
+    fn ap_admission_requires_the_selected_state_format() {
+        assert!(compatible_user_state(None, false));
+        assert!(!compatible_user_state(None, true));
+        for avx in [false, true] {
+            assert!(!compatible_user_state(Some(|| false), avx));
+            assert!(compatible_user_state(Some(|| true), avx));
+        }
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub const NET_VECTOR: u8 = 0x51;
 pub const TIMER_VECTOR: u8 = IRQ_BASE_VECTOR;
 pub const KEYBOARD_VECTOR: u8 = IRQ_BASE_VECTOR + 1;
 pub const SPURIOUS_VECTOR: u8 = 0xFF;
+/// Invalid opcode (#UD) has no CPU-pushed error code.
+pub const INVALID_OPCODE_VECTOR: u8 = 6;
 /// Double fault (#DF) — error-code CPU exception.
 pub const DOUBLE_FAULT_VECTOR: u8 = 8;
 /// General protection fault (#GP) — error-code CPU exception.
@@ -38,7 +40,7 @@ pub struct IdtInstallReport {
     pub timer_vector: u8,
     pub keyboard_vector: u8,
     pub spurious_vector: u8,
-    /// CPU-fault vectors with diagnostic handlers (#DF/#GP/#PF).
+    /// CPU-fault vectors with diagnostic handlers (#UD/#DF/#GP/#PF).
     pub fault_vectors: &'static [u8],
 }
 
@@ -86,6 +88,7 @@ pub fn install_bootstrap_idt() -> IdtInstallReport {
     let timer_stub = cpu::timer_irq_stub_addr();
     let spurious_stub = cpu::spurious_irq_stub_addr();
     let fault_vectors: &[u8] = &[
+        INVALID_OPCODE_VECTOR,
         DOUBLE_FAULT_VECTOR,
         GENERAL_PROTECTION_VECTOR,
         PAGE_FAULT_VECTOR,
@@ -103,6 +106,7 @@ pub fn install_bootstrap_idt() -> IdtInstallReport {
         (*idt_ptr.add(SPURIOUS_VECTOR as usize)).set_handler(spurious_stub);
         // CPU exceptions print diagnostics (rip/CR2/error) instead of
         // iretq-looping into a silent triple fault.
+        (*idt_ptr.add(INVALID_OPCODE_VECTOR as usize)).set_handler(cpu::invalid_opcode_stub_addr());
         (*idt_ptr.add(DOUBLE_FAULT_VECTOR as usize)).set_handler(cpu::double_fault_stub_addr());
         (*idt_ptr.add(GENERAL_PROTECTION_VECTOR as usize))
             .set_handler(cpu::general_protection_stub_addr());

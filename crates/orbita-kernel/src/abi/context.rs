@@ -10,7 +10,7 @@ use core::{
 };
 use orbita_abi::{
     SyscallReq,
-    context::{RETRY, Registers},
+    context::{LEGACY_SIZE, RETRY, Registers},
 };
 use orbita_arch_x86_64::{
     msr,
@@ -23,6 +23,7 @@ const IA32_FS_BASE: u32 = 0xc0000100;
 struct Return {
     caller: ResumeFrame,
     output: u64,
+    output_len: usize,
     fs_base: u64,
     local: Option<orbita_abi::context::linux::Linux>,
     remaining: u16,
@@ -34,7 +35,9 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 pub(super) fn run(req: SyscallReq) -> u64 {
     let local = orbita_abi::context::linux::Linux::decode(req.a3, req.a4);
     if !RING3_EXEC.load(Ordering::Relaxed)
-        || req.a2 != size_of::<Registers>() as u64
+        // A legacy caller cannot carry upper halves across stops.
+        || !(req.a2 == size_of::<Registers>() as u64
+            || (req.a2 == LEGACY_SIZE as u64 && !orbita_arch_x86_64::cpu::avx_enabled()))
         || (req.a3 | req.a4 != 0 && local.is_none())
         || !mapped_user_buffer(req.a1, req.a2)
     {
@@ -49,7 +52,18 @@ pub(super) fn run(req: SyscallReq) -> u64 {
         return 0;
     }
     // SAFETY: private, checked buffer in this root, all bit patterns valid.
-    let mut regs = unsafe { ptr::read_unaligned(req.a1 as *const Registers) };
+    let mut regs = if req.a2 == size_of::<Registers>() as u64 {
+        unsafe { ptr::read_unaligned(req.a1 as *const Registers) }
+    } else {
+        let mut legacy = Registers::default();
+        // SAFETY: the checked prefix ends immediately before ymm_hi.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                req.a1 as *const u8, ptr::from_mut(&mut legacy).cast(), LEGACY_SIZE,
+            );
+        }
+        legacy
+    };
     let mem = CloneFrames::new();
     if !regs.sanitize()
         || !(orbita_mm::paging::arena::contains(&mem, caller.cr3, regs.rip, 1)
@@ -65,6 +79,7 @@ pub(super) fn run(req: SyscallReq) -> u64 {
     *RETURN.lock() = Some(Return {
         caller,
         output: req.a1,
+        output_len: req.a2 as usize,
         fs_base,
         local,
         // Force a normal stop periodically for cooperative deadlines even
@@ -103,7 +118,11 @@ pub(crate) fn stop(reason: u64) -> bool {
     let regs = registers(frame, fs_base);
     // SAFETY: the root and mappings have not changed since validation. No
     // Orbita syscall or task switch occurs before returning this snapshot.
-    unsafe { ptr::write_unaligned(saved.output as *mut Registers, regs) };
+    unsafe {
+        ptr::copy_nonoverlapping(
+            ptr::from_ref(&regs).cast::<u8>(), saved.output as *mut u8, saved.output_len,
+        );
+    }
     saved.caller.rax = reason;
     // SAFETY: the intercepted context has not entered the system call
     // dispatcher or changed mappings. A deferred timer return drops the hint.
@@ -141,6 +160,7 @@ pub(super) fn frame_for(root: u64, regs: &Registers) -> ResumeFrame {
         rflags: regs.rflags,
         rsp: regs.rsp,
         fpu: regs.fpu,
+        ymm_hi: regs.ymm_hi,
         code32: 0,
     }
 }
@@ -169,5 +189,6 @@ pub(super) fn registers(frame: ResumeFrame, fs_base: u64) -> Registers {
         fs_base,
         reserved: 0,
         fpu: frame.fpu,
+        ymm_hi: frame.ymm_hi,
     }
 }

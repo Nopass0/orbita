@@ -1,25 +1,89 @@
 #![no_std]
 
+// LLVM assembles different codegen units independently. Give each gate
+// exactly the same definitions and remove them before the next block.
+macro_rules! vector_asm {
+    (with $avx:path, $body:literal $(, $name:ident = $kind:ident $value:expr)* $(,)?) => {
+        core::arch::global_asm!(
+            include_str!("vectors.S"),
+            $body,
+            ".purgem orb_save_vectors",
+            ".purgem orb_restore_vectors",
+            ".purgem orb_kernel_fp_env",
+            avx = sym $avx,
+            clean = sym crate::cpu::CLEAN_VECTORS,
+            $($name = $kind $value,)*
+        );
+    };
+    ($($args:tt)*) => {
+        vector_asm!(with crate::cpu::AVX_ENABLED, $($args)*);
+    };
+}
+
 pub mod smp_ap;
 pub mod ap_user;
 pub mod gdt;
 pub mod syscall;
 pub mod tsc;
 pub mod user_timer;
+pub mod vector_state;
+#[cfg(test)]
+mod vector_tests;
 
 pub mod cpu {
-    use core::arch::{asm, global_asm};
+    use core::arch::asm;
     use core::fmt::Write as _;
+    use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
+
+    pub(crate) const VECTOR_BYTES: usize = 512 + 16 * 16;
+
+    // The gate reads this byte directly with interrupts masked. It is
+    // immutable after publication, including while a worker is online.
+    #[unsafe(link_section = ".data")]
+    pub(crate) static AVX_ENABLED: AtomicU8 = AtomicU8::new(0);
+
+    /// Select the AVX state format on the BSP and every future user AP.
+    ///
+    /// # Safety
+    /// Call once, after enabling AVX with CR4.OSXSAVE and XCR0=7 on
+    /// the BSP, before any user entry or AP startup. All APs must enable
+    /// this same state before admission. It must remain enabled thereafter.
+    pub unsafe fn publish_avx_enabled() {
+        AVX_ENABLED.store(1, Ordering::Release);
+    }
+
+    /// Whether user contexts preserve all 16 YMM registers on this system.
+    pub fn avx_enabled() -> bool {
+        AVX_ENABLED.load(Ordering::Acquire) != 0
+    }
+
+    #[repr(C, align(16))]
+    pub(crate) struct InitialVectors([u8; VECTOR_BYTES]);
+
+    // A fresh image receives architectural defaults and no register
+    // contents from its loader. FXRSTOR also overwrites empty x87 slots.
+    pub(crate) static CLEAN_VECTORS: InitialVectors = {
+        let mut image = [0; VECTOR_BYTES];
+        image[0] = 0x7f;
+        image[1] = 0x03;
+        image[24] = 0x80;
+        image[25] = 0x1f;
+        InitialVectors(image)
+    };
+
+    // Preserve Win64 shadow space, the full vector image and stack alignment.
+    const FAULT_SCRATCH: usize = 32 + VECTOR_BYTES + 8;
 
     // The permanent halt path lives in assembly so panic and fatal boot
     // failures can jump into a minimal, deterministic stop loop.
-    global_asm!(
+    vector_asm!(
         r#"
         .global orbita_x86_64_halt_forever
         .global orbita_x86_64_irq_stub
         .global orbita_x86_64_net_irq_stub
         .global orbita_x86_64_timer_irq_stub
         .global orbita_x86_64_spurious_irq_stub
+        .global orbita_x86_64_invalid_opcode_stub
         .global orbita_x86_64_double_fault_stub
         .global orbita_x86_64_general_protection_stub
         .global orbita_x86_64_page_fault_stub
@@ -80,26 +144,22 @@ pub mod cpu {
     orbita_x86_64_spurious_irq_stub:
         iretq
 
-    // CPU-fault stubs (vectors 8/13/14 — all push an error code).
+    // Normalize the CPU fault frame for the shared diagnostic handler.
     // Win64 kernel ABI: 1st integer argument travels in rcx, 2nd in rdx.
     // At stub entry the CPU frame is [err][rip][cs][rflags][rsp][ss] and
     // rsp is 16-byte aligned; reserve the 32-byte shadow store so the
     // call lands on a conventionally aligned stack.
+    orbita_x86_64_invalid_opcode_stub:
+        push 0              # #UD has no hardware error code
+        mov rcx, 6
+        jmp 8f
     orbita_x86_64_double_fault_stub:
         mov rcx, 8
-        mov rdx, rsp
-        sub rsp, 32
-        call orbita_x86_64_on_cpu_fault
-        add rsp, 32
-        iretq
+        jmp 8f
 
     orbita_x86_64_general_protection_stub:
         mov rcx, 13
-        mov rdx, rsp
-        sub rsp, 32
-        call orbita_x86_64_on_cpu_fault
-        add rsp, 32
-        iretq
+        jmp 8f
 
     orbita_x86_64_page_fault_stub:
         cmp qword ptr [rip + {page_handler}], 0
@@ -113,15 +173,16 @@ pub mod cpu {
         push r9
         push r10
         push r11
-        sub rsp, 552
-        fxsave64 [rsp + 32]
+        sub rsp, {fault_scratch}
+        orb_save_vectors rsp, 32
+        orb_kernel_fp_env
         cld
         mov rcx, cr2
-        mov rdx, [rsp + 608]
+        mov rdx, [rsp + {fault_error}]
         call qword ptr [rip + {page_handler}]
+        orb_restore_vectors rsp, 32
         test al, al
-        fxrstor64 [rsp + 32]
-        lea rsp, [rsp + 552]
+        lea rsp, [rsp + {fault_scratch}]
         pop r11
         pop r10
         pop r9
@@ -133,14 +194,18 @@ pub mod cpu {
         add rsp, 8          # discard hardware error code
         iretq
     7:
-        cld
         mov rcx, 14
+    8:
+        cld
+        orb_kernel_fp_env
         mov rdx, rsp
         sub rsp, 32
         call orbita_x86_64_on_cpu_fault
         add rsp, 32
         iretq
     "#,
+        fault_scratch = const FAULT_SCRATCH,
+        fault_error = const FAULT_SCRATCH + 7 * 8,
         page_handler = sym PAGE_HANDLER,
         cause = sym NET_CAUSE,
         events = sym NET_EVENTS,
@@ -151,8 +216,6 @@ pub mod cpu {
         resume = sym crate::user_timer::RESUME,
         handler = sym crate::user_timer::HANDLER,
     );
-
-    use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
     static PAGE_HANDLER: AtomicU64 = AtomicU64::new(0);
 
@@ -197,13 +260,14 @@ pub mod cpu {
         fn orbita_x86_64_net_irq_stub() -> !;
         fn orbita_x86_64_timer_irq_stub() -> !;
         fn orbita_x86_64_spurious_irq_stub() -> !;
+        fn orbita_x86_64_invalid_opcode_stub() -> !;
         fn orbita_x86_64_double_fault_stub() -> !;
         fn orbita_x86_64_general_protection_stub() -> !;
         fn orbita_x86_64_page_fault_stub() -> !;
     }
 
-    /// CPU fault frame as pushed by the CPU plus the error code
-    /// (vectors 8/13/14). Order matches the hardware push sequence.
+    /// CPU fault frame with an error code. The stub supplies zero when
+    /// hardware does not push one.
     #[derive(Debug, Copy, Clone)]
     #[repr(C, packed)]
     pub struct FaultFrame {
@@ -215,9 +279,10 @@ pub mod cpu {
         pub ss: u64,
     }
 
-    /// Name for a CPU-fault vector (8/13/14; anything else is generic).
+    /// Name for a CPU-fault vector handled by the bootstrap IDT.
     const fn fault_name(vector: u64) -> &'static str {
         match vector {
+            6 => "#UD invalid opcode",
             8 => "#DF double fault",
             13 => "#GP general protection",
             14 => "#PF page fault",
@@ -244,9 +309,17 @@ pub mod cpu {
         }
     }
 
-    /// Dumps `count` bytes at `addr` as hex (diagnostics; faults on
-    /// unmapped memory are possible and acceptable here — the handler
-    /// is already fatal).
+    // A CPL3 fault may itself be an instruction fetch from an unmapped
+    // page. Reading either saved user address here would fault in CPL0
+    // before the user process can be terminated.
+    fn kernel_dump_allowed(cs: u64, at: u64, len: u64) -> bool {
+        cs & 3 == 0
+            && at >= 4096
+            && len <= 4096 - (at & 4095)
+            && at.checked_add(len).is_some()
+    }
+
+    /// Best-effort hex dump for fatal kernel faults only.
     fn dump_bytes(out: &mut impl core::fmt::Write, addr: u64, count: usize) {
         // SAFETY: best-effort diagnostic read in a fatal handler.
         let bytes = unsafe { core::slice::from_raw_parts(addr as *const u8, count) };
@@ -281,9 +354,9 @@ pub mod cpu {
         write_hex(&mut serial, frame.cs & 0xFFFF);
         let _ = serial.write_str(" rsp=0x");
         write_hex(&mut serial, frame.rsp);
-        let _ = serial.write_str(" code=");
-        // SAFETY: best-effort diagnostic in a fatal handler.
-        if frame.rip >= 0x1000 {
+        if kernel_dump_allowed(frame.cs, frame.rip, 16) {
+            let _ = serial.write_str(" code=");
+            // SAFETY: best-effort diagnostic in a fatal kernel handler.
             dump_bytes(&mut serial, frame.rip, 16);
         }
         serial.write_byte(b'\r');
@@ -295,14 +368,28 @@ pub mod cpu {
             // SAFETY: ring3_active() guarantees a saved kernel context.
             unsafe { crate::syscall::kill_ring3_from_fault() }
         }
-        let _ = serial.write_str("stack=");
-        // SAFETY: best-effort diagnostic in a fatal handler.
-        if frame.rsp >= 0x1000 {
+        if kernel_dump_allowed(frame.cs, frame.rsp, 32) {
+            let _ = serial.write_str("stack=");
+            // SAFETY: best-effort diagnostic in a fatal kernel handler.
             dump_bytes(&mut serial, frame.rsp, 32);
+            serial.write_byte(b'\r');
+            serial.write_byte(b'\n');
         }
-        serial.write_byte(b'\r');
-        serial.write_byte(b'\n');
         halt_forever()
+    }
+
+    #[test]
+    fn fault_diagnostics_never_dereference_user_rip_or_rsp() {
+        for cs in [crate::gdt::USER_CODE32_SELECTOR, crate::gdt::USER_CODE64_SELECTOR] {
+            for at in [0, 0x1000, 0x1234_5000, 0x4000_0fff, u64::MAX] {
+                assert!(!kernel_dump_allowed(cs as u64, at, 16));
+                assert!(!kernel_dump_allowed(cs as u64, at, 32));
+            }
+        }
+        let cs = crate::gdt::KERNEL_CODE_SELECTOR as u64;
+        assert!(kernel_dump_allowed(cs, 0x1ff0, 16));
+        assert!(!kernel_dump_allowed(cs, 0x1ff0, 32));
+        assert!(!kernel_dump_allowed(cs, u64::MAX - 15, 16));
     }
 
     #[inline]
@@ -346,6 +433,12 @@ pub mod cpu {
         orbita_x86_64_spurious_irq_stub as *const () as usize as u64
     }
 
+    /// Entry address for #UD, which carries no hardware error code.
+    #[inline]
+    pub fn invalid_opcode_stub_addr() -> u64 {
+        orbita_x86_64_invalid_opcode_stub as *const () as usize as u64
+    }
+
     #[inline]
     pub fn double_fault_stub_addr() -> u64 {
         orbita_x86_64_double_fault_stub as *const () as usize as u64
@@ -381,7 +474,7 @@ pub mod cpu {
         value
     }
 
-    /// Control register CR0 (protection/paging enable bits).
+    /// Control register CR4 (architectural feature enables).
     #[inline]
     pub fn read_cr4() -> u64 {
         let value: u64;
@@ -560,7 +653,7 @@ pub mod serial {
             // through the instruction emulator, even with a working FIFO.
             // The hypervisor signature uses EBX, ECX, EDX in that order.
             self.kvm_out = self.limit == 16
-                && !cfg!(feature = "baseline-serial")
+                && cfg!(feature = "test-serial-out")
                 && cpuid(1).ecx & (1 << 31) != 0
                 && {
                     let id = cpuid(0x4000_0000);
@@ -690,7 +783,7 @@ pub mod serial {
             assert_eq!(port.tx_mode(), "byte");
             for status in 0..=u8::MAX {
                 let fifo = matches!(status, 0xc0 | 0xc1 | 0xc2 | 0xc4 | 0xc6 | 0xcc);
-                let enabled = fifo && !cfg!(feature = "baseline-serial");
+                let enabled = fifo && cfg!(feature = "test-serial-out");
                 let mut calls = 0;
                 port.configure_tx(status, |leaf| {
                     assert_eq!(leaf, [1, 0x4000_0000][calls]);

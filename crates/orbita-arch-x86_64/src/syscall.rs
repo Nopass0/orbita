@@ -6,8 +6,8 @@
 //!   (SysV side of the SDK); `rcx`/`r11` carry the return
 //!   `rip`/`rflags` (hardware convention).
 //! * kernel → user: result in `rax`. The syscall instruction is not a
-//!   Win64 function call: preserve the application's SSE registers across
-//!   the dispatcher. The current x86-64 target uses SSE2, not AVX.
+//!   Win64 function call. Preserve the application's x87, SSE and enabled
+//!   AVX state across the dispatcher and across nested executions.
 //! * STAR: kernel CS `0x08`, user base `0x1B` → SYSRET loads
 //!   `CS=0x2B`, `SS=0x23` (matches [`crate::gdt`]).
 //! * FMASK clears IF for the whole kernel side of the gate.
@@ -19,10 +19,10 @@
 //! [`enter_ring3`] instead of executing `sysret` (the exit code travels
 //! back in `rax`).
 
-use core::arch::global_asm;
+use core::mem::{offset_of, size_of};
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
-use crate::msr;
+use crate::{cpu, msr};
 
 /// MSR addresses for the syscall gate.
 const MSR_STAR: u32 = 0xC000_0081;
@@ -51,7 +51,8 @@ pub fn roundtrip_status(ss: u64, cs: u64, echo: u64) -> u64 {
 ///
 /// The layout is the ABI between `orbita_resume_frame` (assembly) and Rust:
 /// `cr3` is loaded first, `fpu` (FXSAVE area, 16-byte aligned) is restored
-/// with `fxrstor64`, the 15 GPRs plus `rip`/`rflags`/`rsp` are loaded last,
+/// with `fxrstor64` followed by enabled YMM high halves. GPRs and
+/// `rip`/`rflags`/`rsp` are loaded last,
 /// then `iretq` returns to ring 3. `resume_frame_offsets_are_stable` pins the
 /// offsets the assembly uses.
 #[repr(C, align(16))]
@@ -80,6 +81,9 @@ pub struct ResumeFrame {
     pub code32: u64,
     /// FXSAVE64 image captured at syscall entry (16-byte aligned by repr).
     pub fpu: [u8; 512],
+    /// Upper 128 bits of YMM0 through YMM15 in register order.
+    /// Zero on a system with no AVX context support.
+    pub ymm_hi: [u8; 256],
 }
 
 impl ResumeFrame {
@@ -106,19 +110,53 @@ impl ResumeFrame {
             rsp: 0,
             code32: 0,
             fpu: [0; 512],
+            ymm_hi: [0; 256],
+        }
+    }
+
+    // FXSAVE leaves software-owned bytes untouched. A previous stopped
+    // task, or an imported signal frame, may have supplied arbitrary data
+    // there. Only export the architecturally defined fields.
+    pub(crate) fn clear_unsaved_bytes(&mut self, avx: bool) {
+        self.fpu[5] = 0;
+        self.fpu[7] &= 7;
+        for slot in self.fpu[32..160].chunks_exact_mut(16) {
+            slot[10..].fill(0);
+        }
+        self.fpu[416..].fill(0);
+        if !avx {
+            self.ymm_hi.fill(0);
         }
     }
 }
 
 /// Offset of the FXSAVE area inside [`ResumeFrame`].
-pub const RESUME_FRAME_FPU_OFFSET: usize = 160;
+pub const RESUME_FRAME_FPU_OFFSET: usize = offset_of!(ResumeFrame, fpu);
+
+// One private trap image per nesting level. A synchronous child can make
+// any number of syscalls before its parent's SYSRET. Both the parent's
+// user state and the kernel registers that entered the child stay live.
+#[repr(C, align(16))]
+struct Ring3Context {
+    kernel_gprs: [u64; 10],
+    kernel_vectors: [u8; cpu::VECTOR_BYTES],
+    user: ResumeFrame,
+}
+
+const _: () = {
+    assert!(RESUME_FRAME_FPU_OFFSET == 160);
+    assert!(offset_of!(ResumeFrame, ymm_hi) == RESUME_FRAME_FPU_OFFSET + 512);
+    assert!(size_of::<ResumeFrame>() == RESUME_FRAME_FPU_OFFSET + cpu::VECTOR_BYTES);
+    assert!(offset_of!(Ring3Context, kernel_vectors) == 80);
+    assert!(offset_of!(Ring3Context, user) + size_of::<ResumeFrame>() == size_of::<Ring3Context>());
+};
 
 /// Test syscall: echoes `a1 + 1` back to ring 3.
 pub const SYSCALL_ECHO: u64 = 0x1000;
 /// Test syscall: finishes the ring-3 self-test, resumes the kernel.
 pub const SYSCALL_DONE: u64 = 0x1001;
 
-global_asm!(
+vector_asm!(
     r#"
     .section .bss
     .align 16
@@ -137,34 +175,39 @@ orbita_ring3_finished:
     .global orbita_syscall_ring0
 orbita_syscall_ring0:
     .zero 1
+    .align 8
+orbita_capture_r10:
+    .zero 8
     .align 16
-    # Four 256-byte saved ring-3 resume contexts (nested executions).
+    # The active capture is always one ResumeFrame before the next
+    # available ring-3 context. Level zero covers ring-0 autoruns and
+    # AP requests delivered to the BSP while its trampoline is idle.
+    .global orbita_syscall_frame
+orbita_syscall_frame:
+    .zero {frame_bytes}
 orbita_ring3_context_slots:
-    .zero 1024
+    .zero 4 * {slot_bytes}
 orbita_ring3_context_slots_end:
     .section .data
     .align 8
 orbita_ring3_context:
     .quad orbita_ring3_context_slots
+    .global orbita_last_frame
+orbita_last_frame:
+    .quad orbita_syscall_frame
     .align 8
     # Top of the kernel stack used by syscall entry; nested runs install a
     # private child stack and restore this value afterwards.
     .global orbita_syscall_kernel_stack_ptr
 orbita_syscall_kernel_stack_ptr:
     .quad orbita_syscall_kernel_stack_end
-    # Complete user frame captured at every syscall entry (ResumeFrame:
-    # 672 bytes, fpu area at offset 160 is 16-byte aligned).
     .section .bss
-    .align 16
-    .global orbita_syscall_frame
-orbita_syscall_frame:
-    .zero 672
     # Frame the process scheduler wants to resume after the dispatcher
     # returns; zero means "return to the current process".
     .align 16
     .global orbita_switch_frame
 orbita_switch_frame:
-    .zero 672
+    .zero {frame_bytes}
     .align 8
     .global orbita_switch_target
 orbita_switch_target:
@@ -179,50 +222,36 @@ orbita_switch_target:
     # handler's own epilogue, so its working registers must not leak.
     .global orbita_x86_64_ring3_kill_restore
 orbita_x86_64_ring3_kill_restore:
-    mov qword ptr [rip + orbita_ring3_finished], 0
-    sub qword ptr [rip + orbita_ring3_context], 256
-    mov r10, [rip + orbita_ring3_context]
-    mov rdi, [r10 + 8]
-    mov rsi, [r10 + 16]
-    mov rbx, [r10 + 24]
-    mov rbp, [r10 + 32]
-    mov r12, [r10 + 40]
-    mov r13, [r10 + 48]
-    mov r14, [r10 + 56]
-    mov r15, [r10 + 64]
-    movaps xmm6, [r10 + 80]
-    movaps xmm7, [r10 + 96]
-    movaps xmm8, [r10 + 112]
-    movaps xmm9, [r10 + 128]
-    movaps xmm10, [r10 + 144]
-    movaps xmm11, [r10 + 160]
-    movaps xmm12, [r10 + 176]
-    movaps xmm13, [r10 + 192]
-    movaps xmm14, [r10 + 208]
-    movaps xmm15, [r10 + 224]
-    mov rsp, [r10 + 0]
-    mov rax, 0xCAFEF139
-    ret
+    mov rax, {fault_kill}
+    jmp orbita_syscall_done_path
 
     .macro capture_user_registers
-    mov [rip + orbita_syscall_frame + 8], rax
-    mov [rip + orbita_syscall_frame + 16], rbx
-    mov [rip + orbita_syscall_frame + 24], rcx
-    mov [rip + orbita_syscall_frame + 32], rdx
-    mov [rip + orbita_syscall_frame + 40], rsi
-    mov [rip + orbita_syscall_frame + 48], rdi
-    mov [rip + orbita_syscall_frame + 56], rbp
-    mov [rip + orbita_syscall_frame + 64], r8
-    mov [rip + orbita_syscall_frame + 72], r9
-    mov [rip + orbita_syscall_frame + 80], r10
-    mov [rip + orbita_syscall_frame + 88], r11
-    mov [rip + orbita_syscall_frame + 96], r12
-    mov [rip + orbita_syscall_frame + 104], r13
-    mov [rip + orbita_syscall_frame + 112], r14
-    mov [rip + orbita_syscall_frame + 120], r15
-    mov r10, cr3
-    mov [rip + orbita_syscall_frame], r10
-    fxsave64 [rip + orbita_syscall_frame + 160]
+    # No user stack access until the kernel stack has been installed.
+    # Only the BSP uses this scratch word, with interrupts masked.
+    mov [rip + orbita_capture_r10], r10
+    mov r10, [rip + orbita_ring3_context]
+    sub r10, {frame_bytes}
+    mov [rip + orbita_last_frame], r10
+    mov [r10 + 8], rax
+    mov [r10 + 16], rbx
+    mov [r10 + 24], rcx
+    mov [r10 + 32], rdx
+    mov [r10 + 40], rsi
+    mov [r10 + 48], rdi
+    mov [r10 + 56], rbp
+    mov [r10 + 64], r8
+    mov [r10 + 72], r9
+    mov rax, [rip + orbita_capture_r10]
+    mov [r10 + 80], rax
+    mov [r10 + 88], r11
+    mov [r10 + 96], r12
+    mov [r10 + 104], r13
+    mov [r10 + 112], r14
+    mov [r10 + 120], r15
+    mov rax, cr3
+    mov [r10], rax
+    orb_save_vectors r10, {user_fx}
+    orb_kernel_fp_env
     cld  # The user context may use backward string operations.
     .endm
 
@@ -231,78 +260,72 @@ orbita_timer_preempt:
     # Only CPL3 reaches here. Hardware pushed RIP, CS, flags, RSP, SS
     # on the aligned TSS stack. RCX and R11 are ordinary user registers.
     capture_user_registers
-    xor r10d, r10d
+    xor eax, eax
     cmp word ptr [rsp + 8], 0x1B
-    sete r10b
-    mov [rip + orbita_syscall_frame + 152], r10
-    mov r10, [rsp]
-    mov [rip + orbita_syscall_frame + 128], r10
-    mov r10, [rsp + 16]
-    mov [rip + orbita_syscall_frame + 136], r10
-    mov r10, [rsp + 24]
-    mov [rip + orbita_syscall_frame + 144], r10
+    sete al
+    mov [r10 + 152], rax
+    mov rax, [rsp]
+    mov [r10 + 128], rax
+    mov rax, [rsp + 16]
+    mov [r10 + 136], rax
+    mov rax, [rsp + 24]
+    mov [r10 + 144], rax
     sub rsp, 40         # Win64 shadow space + alignment
+    mov [rsp + 32], r10
     call qword ptr [rip + {tick}]
     # A desktop slice ended. Keep the queued user frame for the next entry.
     cmp qword ptr [rip + orbita_ring3_finished], 0
     jne orbita_syscall_done_path
     cmp qword ptr [rip + orbita_switch_target], 0
     jne orbita_resume_frame
-    lea r10, [rip + orbita_syscall_frame]
+    mov r10, [rsp + 32]
     jmp orbita_restore_user
 
     .global orbita_x86_64_syscall_entry
 orbita_x86_64_syscall_entry:
     capture_user_registers
-    mov qword ptr [rip + orbita_syscall_frame + 152], 0
-    mov [rip + orbita_syscall_frame + 128], rcx
-    mov [rip + orbita_syscall_frame + 136], r11
-    mov r10, rsp
-    mov [rip + orbita_syscall_frame + 144], r10
+    mov qword ptr [r10 + 152], 0
+    mov [r10 + 128], rcx
+    mov [r10 + 136], r11
+    mov [r10 + 144], rsp
     mov [rip + orbita_syscall_user_rsp], rsp
     mov rsp, [rip + orbita_syscall_kernel_stack_ptr]
     push rcx
     push r11
-    mov rcx, rax        # nr    -> Win64 arg1
+    mov rcx, [r10 + 8]  # nr    -> Win64 arg1
     mov r9,  rdx        # arg3  -> Win64 arg4 (set first: rdx is next)
     mov rdx, rdi        # arg1  -> Win64 arg2
     mov r8,  rsi        # arg2  -> Win64 arg3
-    # SYSCALL is not a function call on the user side. Win64 preserves
-    # XMM6-15; preserve XMM0-5 across dispatch before either return path.
-    # Two pushes kept the stack aligned. The first 32 B are shadow space;
-    # the six slots above it stay private to this assembly frame.
-    sub rsp, 128
-    movaps [rsp + 32], xmm0
-    movaps [rsp + 48], xmm1
-    movaps [rsp + 64], xmm2
-    movaps [rsp + 80], xmm3
-    movaps [rsp + 96], xmm4
-    movaps [rsp + 112], xmm5
+    # Keep our own frame pointer above the Win64 shadow space, even if
+    # this dispatch enters a child and changes the last captured frame.
+    sub rsp, 48
+    mov [rsp + 32], r10
     call orbita_x86_64_syscall_dispatch
-    movaps xmm0, [rsp + 32]
-    movaps xmm1, [rsp + 48]
-    movaps xmm2, [rsp + 64]
-    movaps xmm3, [rsp + 80]
-    movaps xmm4, [rsp + 96]
-    movaps xmm5, [rsp + 112]
-    add rsp, 128
+    mov r10, [rsp + 32]
+    add rsp, 48
     cmp byte ptr [rip + orbita_syscall_ring0], 0
-    jne orbita_syscall_ring0_return
+    jne orbita_syscall_return
     cmp qword ptr [rip + orbita_switch_target], 0
     jne orbita_resume_frame
     cmp qword ptr [rip + orbita_ring3_finished], 0
     jne orbita_syscall_done_path
+orbita_syscall_return:
+    # Same-context return, with the dispatcher's result still in RAX.
+    orb_restore_vectors r10, {user_fx}
+    mov rdx, [r10 + 32]
+    mov r8, [r10 + 64]
+    mov r9, [r10 + 72]
+    mov r10, [r10 + 80]
     pop r11
     pop rcx
     mov rsp, [rip + orbita_syscall_user_rsp]
+    cmp byte ptr [rip + orbita_syscall_ring0], 0
+    jne orbita_syscall_ring0_return
     sysretq
 orbita_syscall_ring0_return:
     # Ring-0 caller (pre-switch autoruns): SYSRET always lands in ring 3,
     # so resume via flags restore + jump instead. No privilege machinery
     # is involved (same CPL), the saved RSP carries the caller's stack.
-    pop r11             # rflags
-    pop rcx             # rip
-    mov rsp, [rip + orbita_syscall_user_rsp]
     push r11
     popfq
     jmp rcx
@@ -322,7 +345,7 @@ orbita_load_user_root:
     mov cr3, rax
     .global orbita_restore_user
 orbita_restore_user:
-    fxrstor64 [r10 + 160]
+    orb_restore_vectors r10, {user_fx}
     # iretq frame: SS, RSP, RFLAGS, CS, RIP.
     push 0x23
     push qword ptr [r10 + 144]
@@ -363,7 +386,7 @@ orbita_syscall_done_path:
     # symmetric with the kill path and robust against any handler
     # codegen (rax = exit code).
     mov qword ptr [rip + orbita_ring3_finished], 0
-    sub qword ptr [rip + orbita_ring3_context], 256
+    sub qword ptr [rip + orbita_ring3_context], {slot_bytes}
     mov r10, [rip + orbita_ring3_context]
     mov rdi, [r10 + 8]
     mov rsi, [r10 + 16]
@@ -373,16 +396,7 @@ orbita_syscall_done_path:
     mov r13, [r10 + 48]
     mov r14, [r10 + 56]
     mov r15, [r10 + 64]
-    movaps xmm6, [r10 + 80]
-    movaps xmm7, [r10 + 96]
-    movaps xmm8, [r10 + 112]
-    movaps xmm9, [r10 + 128]
-    movaps xmm10, [r10 + 144]
-    movaps xmm11, [r10 + 160]
-    movaps xmm12, [r10 + 176]
-    movaps xmm13, [r10 + 192]
-    movaps xmm14, [r10 + 208]
-    movaps xmm15, [r10 + 224]
+    orb_restore_vectors r10, {kernel_fx}
     mov rsp, [r10 + 0]
     ret
 
@@ -390,12 +404,12 @@ orbita_syscall_done_path:
 orbita_x86_64_enter_ring3:
     # rcx = user rip, rdx = user rsp (Win64 args). Returns to its caller
     # only when a kernel-side finish_ring3() ends ring-3 execution.
-    # Nested executions use the next 256-byte context slot.
+    # Nested executions use the next private context slot.
     mov r10, [rip + orbita_ring3_context]
     lea r11, [rip + orbita_ring3_context_slots_end]
     cmp r10, r11
     jae orbita_ring3_context_overflow
-    add qword ptr [rip + orbita_ring3_context], 256
+    add qword ptr [rip + orbita_ring3_context], {slot_bytes}
     mov [r10 + 0], rsp
     mov [r10 + 8], rdi
     mov [r10 + 16], rsi
@@ -405,18 +419,11 @@ orbita_x86_64_enter_ring3:
     mov [r10 + 48], r13
     mov [r10 + 56], r14
     mov [r10 + 64], r15
-    movaps [r10 + 80], xmm6
-    movaps [r10 + 96], xmm7
-    movaps [r10 + 112], xmm8
-    movaps [r10 + 128], xmm9
-    movaps [r10 + 144], xmm10
-    movaps [r10 + 160], xmm11
-    movaps [r10 + 176], xmm12
-    movaps [r10 + 192], xmm13
-    movaps [r10 + 208], xmm14
-    movaps [r10 + 224], xmm15
+    orb_save_vectors r10, {kernel_fx}
     cmp qword ptr [rip + orbita_switch_target], 0
     jne orbita_resume_frame
+    # First entry, no previous process or kernel FP contents are visible.
+    orb_restore_vectors rip, {clean}
     push 0x23           # user SS
     push rdx            # user RSP
     push 0x202          # RFLAGS: interrupts enabled
@@ -430,6 +437,11 @@ orbita_ring3_context_halt:
     jmp orbita_ring3_context_halt
     "#,
     stack_bytes = const KERNEL_STACK_BYTES,
+    frame_bytes = const size_of::<ResumeFrame>(),
+    slot_bytes = const size_of::<Ring3Context>(),
+    user_fx = const RESUME_FRAME_FPU_OFFSET,
+    kernel_fx = const offset_of!(Ring3Context, kernel_vectors),
+    fault_kill = const FAULT_KILL_SENTINEL,
     tick = sym crate::user_timer::TICK,
 );
 
@@ -447,8 +459,10 @@ unsafe extern "C" {
     static mut orbita_syscall_user_rsp: u64;
     /// Top of the kernel stack used by syscall entry.
     static mut orbita_syscall_kernel_stack_ptr: u64;
-    /// Complete user frame captured by the asm entry path.
+    /// Level zero for ring-0 autoruns and stopped AP requests.
     static mut orbita_syscall_frame: ResumeFrame;
+    /// Most recent trap. All depths have permanent, disjoint storage.
+    static mut orbita_last_frame: *const ResumeFrame;
     /// Zero if idle, otherwise an aligned frame address. Bit 0 allows a
     /// synchronous context return to reuse an identical installed root.
     static mut orbita_switch_target: u64;
@@ -458,9 +472,11 @@ unsafe extern "C" {
 
 /// Complete user frame captured at syscall entry or a ring-3 timer IRQ.
 pub fn captured_frame() -> ResumeFrame {
-    // SAFETY: single-CPU entry path; the asm writes the static before the
-    // dispatcher runs and interrupts stay disabled in the kernel.
-    unsafe { orbita_syscall_frame }
+    // SAFETY: only the BSP writes this pointer. It always names an
+    // aligned static ResumeFrame, even after the trampoline unwinds.
+    let mut frame = unsafe { *orbita_last_frame };
+    frame.clear_unsaved_bytes(cpu::avx_enabled());
+    frame
 }
 
 /// Service a syscall captured by a worker after it stopped executing user code.
@@ -473,6 +489,7 @@ pub unsafe fn dispatch_stopped(frame: &mut ResumeFrame) -> bool {
     unsafe {
         debug_assert!(!switch_pending());
         orbita_syscall_frame = *frame;
+        orbita_last_frame = core::ptr::addr_of!(orbita_syscall_frame);
         orbita_ring3_finished = 0;
         frame.rax = orbita_x86_64_syscall_dispatch(frame.rax, frame.rdi, frame.rsi, frame.rdx);
         let finished = orbita_ring3_finished != 0;
@@ -490,6 +507,7 @@ pub unsafe fn tick_stopped(frame: &ResumeFrame, tick: extern "win64" fn()) -> bo
     unsafe {
         debug_assert!(!switch_pending());
         orbita_syscall_frame = *frame;
+        orbita_last_frame = core::ptr::addr_of!(orbita_syscall_frame);
         orbita_ring3_finished = 0;
         tick();
         let finished = orbita_ring3_finished != 0;
@@ -728,10 +746,12 @@ mod frame_tests {
         let mut frame = ResumeFrame::zeroed();
         frame.cr3 = 0x32000;
         frame.fpu[42] = 71;
+        frame.ymm_hi[255] = 0xc9;
         request_switch(&frame);
         // SAFETY: no assembly dispatcher is active in the host test.
         let saved = unsafe { take_pending_switch() }.unwrap();
         assert_eq!((saved.cr3, saved.fpu[42]), (0x32000, 71));
+        assert_eq!(saved.ymm_hi, frame.ymm_hi);
         assert!(!switch_pending());
         assert!(unsafe { take_pending_switch() }.is_none());
         // Exercise both publication paths in one test. They share the BSP
@@ -744,6 +764,7 @@ mod frame_tests {
             let pending = take_pending_switch().unwrap();
             assert!(!switch_pending());
             assert_eq!((pending.cr3, pending.fpu[42]), (frame.cr3, 71));
+            assert_eq!(pending.ymm_hi, frame.ymm_hi);
             request_switch(&pending);
             assert_eq!({ orbita_switch_target }, ptr);
             assert_eq!(take_pending_switch().unwrap().cr3, frame.cr3);
@@ -766,7 +787,30 @@ mod frame_tests {
         assert_eq!(RESUME_FRAME_FPU_OFFSET, 160);
         assert_eq!(offset_of!(ResumeFrame, fpu) % 16, 0);
         assert_eq!(align_of::<ResumeFrame>(), 16);
-        assert_eq!(size_of::<ResumeFrame>(), 672);
+        assert_eq!(offset_of!(ResumeFrame, ymm_hi), 672);
+        assert_eq!(size_of::<ResumeFrame>(), 928);
+        assert_eq!(offset_of!(Ring3Context, kernel_vectors), 80);
+        assert_eq!(offset_of!(Ring3Context, user), 848);
+        assert_eq!(size_of::<Ring3Context>(), 1776);
+    }
+
+    #[test]
+    fn captured_state_discards_unsupported_and_reserved_fields() {
+        let mut frame = ResumeFrame::zeroed();
+        frame.fpu.fill(0xff);
+        frame.ymm_hi.fill(0xa5);
+        frame.clear_unsaved_bytes(true);
+        assert_eq!(frame.fpu[5], 0);
+        assert_eq!(frame.fpu[7], 7);
+        for slot in frame.fpu[32..160].chunks_exact(16) {
+            assert_eq!(&slot[..10], &[0xff; 10]);
+            assert_eq!(&slot[10..], &[0; 6]);
+        }
+        assert_eq!(&frame.fpu[160..416], &[0xff; 256]);
+        assert_eq!(&frame.fpu[416..], &[0; 96]);
+        assert_eq!(frame.ymm_hi, [0xa5; 256]);
+        frame.clear_unsaved_bytes(false);
+        assert_eq!(frame.ymm_hi, [0; 256]);
     }
 
     #[test]

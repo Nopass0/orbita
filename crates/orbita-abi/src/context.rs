@@ -146,6 +146,38 @@ pub struct Registers {
     pub reserved: u64,
     /// x87, SSE and MXCSR state in FXSAVE64 format.
     pub fpu: [u8; 512],
+    /// Upper 128 bits of YMM0 through YMM15, in register order.
+    /// Separate from FXSAVE, with no user-supplied XSAVE control fields.
+    pub ymm_hi: [u8; 256],
+}
+
+/// Size of the original context with only x87 and SSE state.
+pub const LEGACY_SIZE: usize = core::mem::offset_of!(Registers, ymm_hi);
+
+/// Whether AVX instructions can be used by the current execution context.
+/// Query once at initialization. OSXSAVE must be set before reading XCR0.
+#[cfg(target_arch = "x86_64")]
+pub fn avx_enabled() -> bool {
+    const REQUIRED: u32 = (1 << 26) | (1 << 27) | (1 << 28);
+    if core::arch::x86_64::__cpuid(1).ecx & REQUIRED != REQUIRED {
+        return false;
+    }
+    let lo: u32;
+    // SAFETY: CPUID confirms XSAVE, OSXSAVE, and AVX. XCR0 always exists
+    // in that case, and XGETBV with ECX=0 is unprivileged.
+    unsafe {
+        core::arch::asm!(
+            "xgetbv", in("ecx") 0u32, out("eax") lo, out("edx") _,
+            options(nomem, nostack, preserves_flags)
+        );
+    }
+    lo & 7 == 7
+}
+
+/// Architectures other than x86-64 do not expose x86 vector state.
+#[cfg(not(target_arch = "x86_64"))]
+pub const fn avx_enabled() -> bool {
+    false
 }
 
 impl Default for Registers {
@@ -193,7 +225,10 @@ mod tests {
     }
     #[test]
     fn layout_and_startup() {
-        assert_eq!(core::mem::size_of::<Registers>(), 672);
+        assert_eq!(LEGACY_SIZE, 672);
+        assert_eq!(core::mem::size_of::<Registers>(), 928);
+        assert_eq!(core::mem::align_of::<Registers>(), 16);
+        assert_eq!(Registers::default().ymm_hi, [0; 256]);
         assert_eq!(core::mem::offset_of!(Registers, fpu), 160);
         let mut r = valid();
         assert!(r.sanitize());
@@ -205,7 +240,9 @@ mod tests {
         let mut r = valid();
         r.rflags = !0;
         r.fpu.fill(255);
+        r.ymm_hi.fill(0xa5);
         assert!(r.sanitize());
+        assert_eq!(r.ymm_hi, [0xa5; 256]);
         assert_eq!(r.rflags, 0xed7);
         assert_eq!(&r.fpu[24..28], &[0xbf, 0xff, 0, 0]);
         r.rflags = 0;

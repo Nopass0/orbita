@@ -6,8 +6,8 @@ license.workspace = true
 authors.workspace = true
 
 [features]
-# Paired boot control. Keep the original REP OUTSB path on KVM.
-baseline-serial = []
+# Optional paired boot variant. Normal boots use REP OUTSB with a proven FIFO.
+test-serial-out = []
 
 [dependencies]
 spin.workspace = true

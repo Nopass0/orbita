@@ -530,6 +530,15 @@ fn kernel_main(
     // layout-compatible with the bootstrap IDT (0x08), so installing the
     // GDT right after the IDT keeps every existing entry valid.
     let gdt = orbita_arch_x86_64::gdt::install_kernel_gdt();
+    // SAFETY: firmware has relinquished the CPU. No application or AP can
+    // observe the selection until the gates and AP startup have run.
+    let vectors = unsafe {
+        orbita_arch_x86_64::vector_state::initialize(cfg!(feature = "test-avx"))
+    };
+    platform::log_line_fmt(format_args!(
+        "Orbita OS: user vector state avx={} avx2={} xcr0={}",
+        vectors.avx, vectors.avx2, if vectors.avx { "7" } else { "off" }
+    ));
     // Stage-A portion 7: the syscall gate serves ABI v2 for both ring-0
     // and ring-3 execution; the kernel dispatcher owns the ops.
     orbita_arch_x86_64::syscall::install_syscall_gate();

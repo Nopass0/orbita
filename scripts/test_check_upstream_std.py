@@ -23,6 +23,10 @@ class SerialOracle(unittest.TestCase):
     def setUp(self):
         self.ordered, extra = ordered_and_extra()
         self.complete = [*self.ordered, *extra]
+        self.boot = "Orbita OS: user vector state "
+        self.trial = "[app] upstream std: AVX_STATE_"
+        self.complete[self.complete.index(self.boot)] += "avx=false avx2=false xcr0=off"
+        self.complete[self.complete.index(self.trial)] += "SKIP"
 
     @staticmethod
     def line_log(lines):
@@ -37,6 +41,19 @@ class SerialOracle(unittest.TestCase):
         ):
             self.assertEqual(sum(new in marker for marker in self.ordered), 1, new)
         VERIFY(self.line_log(self.complete))
+
+    def test_avx_probe_matches_the_selected_mode(self):
+        log = self.line_log(self.complete)
+        for avx2 in ("true", "false"):
+            enabled = log.replace("avx=false avx2=false xcr0=off", f"avx=true avx2={avx2} xcr0=7")
+            VERIFY(enabled.replace("AVX_STATE_SKIP", "AVX_STATE_PASS"))
+            with self.assertRaises(ValueError):
+                VERIFY(enabled)
+        for broken in (log.replace("SKIP", "PASS"), log.replace("xcr0=off", "xcr0=7"),
+                       log.replace("avx2=false", "avx2=true"),
+                       log.replace(self.trial, "untrusted " + self.trial)):
+            with self.assertRaises(ValueError):
+                VERIFY(broken)
 
     def test_guest_rng_agrees_with_the_kernel_source(self):
         seeded = "TLS entropy from virtio-rng PCI"

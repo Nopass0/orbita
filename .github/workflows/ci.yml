@@ -403,30 +403,40 @@ jobs:
           github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
            contains(github.event.head_commit.message, '[telegram-batch]') ||
-           contains(github.event.head_commit.message, '[telegram-serial]'))
+           contains(github.event.head_commit.message, '[telegram-serial]') ||
+           contains(github.event.head_commit.message, '[telegram-vectors]'))
         timeout-minutes: 45
         env:
           TELEGRAM_PAIR: ${{ contains(github.event.head_commit.message, '[telegram-pair]') }}
           TELEGRAM_BATCH: ${{ contains(github.event.head_commit.message, '[telegram-batch]') }}
           TELEGRAM_SERIAL: ${{ contains(github.event.head_commit.message, '[telegram-serial]') }}
+          TELEGRAM_VECTORS: ${{ contains(github.event.head_commit.message, '[telegram-vectors]') }}
         run: |
           set -euo pipefail
           features=test-kit
           control=""
-          case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL" in
-            false,false,false) ;;
-            true,false,false)
+          accel=auto
+          case "$TELEGRAM_PAIR,$TELEGRAM_BATCH,$TELEGRAM_SERIAL,$TELEGRAM_VECTORS" in
+            false,false,false,false) ;;
+            true,false,false,false)
               # Isolate the original timer policy with batch handoffs off in both kernels.
               features+=,orbita-linux-abi/baseline-batch
-              control=orbita-linux-abi/baseline-rotation
+              control="$features,orbita-linux-abi/baseline-rotation"
               ;;
-            false,true,false)
+            false,true,false,false)
               export ORBITA_TELEGRAM_BATCH=1
-              control=orbita-linux-abi/baseline-batch
+              control="$features,orbita-linux-abi/baseline-batch"
               ;;
-            false,false,true)
+            false,false,true,false)
               export ORBITA_TELEGRAM_SERIAL=1
-              control=orbita-arch-x86_64/baseline-serial
+              control="$features"
+              features+=,orbita-arch-x86_64/test-serial-out
+              ;;
+            false,false,false,true)
+              export ORBITA_TELEGRAM_VECTORS=1
+              accel=kvm
+              control="$features"
+              features+=,test-avx
               ;;
             *) echo "Select one Telegram comparison per run" >&2; exit 2 ;;
           esac
@@ -449,12 +459,12 @@ jobs:
           python3 -B scripts/elf-fixture.py telegram-window target/telegram-window.tgz
           target/release/orbita-build pack-all --telegram-native target/telegram-window.tgz
           if [[ -n "$control" ]]; then
-            RUSTFLAGS="-D warnings" cargo kernel --locked --features "$features,$control"
+            RUSTFLAGS="-D warnings" cargo kernel --locked --features "$control"
             export ORBITA_TELEGRAM_BASELINE="$PWD/target/telegram-control.efi"
             cp target/x86_64-orbita-uefi/release/orbita-kernel.efi "$ORBITA_TELEGRAM_BASELINE"
           fi
           RUSTFLAGS="-D warnings" cargo kernel --locked --features "$features"
-          ORBITA_QEMU_ACCEL=auto bash scripts/qemu-telegram-cold.sh \
+          ORBITA_QEMU_ACCEL="$accel" bash scripts/qemu-telegram-cold.sh \
             target/x86_64-orbita-uefi/release/orbita-kernel.efi \
             target/orbita-telegram-native-pkg.img /usr/share/OVMF/OVMF_CODE_4M.fd \
             /usr/share/OVMF/OVMF_VARS_4M.fd target/telegram-proof
@@ -463,7 +473,8 @@ jobs:
           always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
            contains(github.event.head_commit.message, '[telegram-batch]') ||
-           contains(github.event.head_commit.message, '[telegram-serial]'))
+           contains(github.event.head_commit.message, '[telegram-serial]') ||
+           contains(github.event.head_commit.message, '[telegram-vectors]'))
         with:
           name: telegram-offline-proof
           retention-days: 7

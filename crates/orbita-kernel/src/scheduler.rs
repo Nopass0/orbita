@@ -23,7 +23,7 @@ use orbita_process::process_model::{
     GroupError, SIGCONT, SIGSTOP, SignalAction, matches_selector, may_signal,
 };
 use orbita_process::startup::Startup;
-use orbita_process::{Pid, ProcessTable, SavedUserContext, SlotState};
+use orbita_process::{Pid, ProcessSlot, ProcessTable, SavedUserContext, SlotState};
 
 const MAX_PROCESSES: usize = 16;
 mod heap;
@@ -61,6 +61,8 @@ struct ProcessState {
 }
 
 const SIGALRM: u32 = 14;
+// PROCESS_WAIT, PIPE_READ and PIPE_WRITE all use signed error returns.
+const INTERRUPTED_RESULT: u64 = (-(AbiStatus::Interrupted as i64)) as u64;
 
 pub(crate) struct Scheduler {
     table: ProcessTable,
@@ -153,9 +155,10 @@ pub(crate) fn context_from_frame(frame: &ResumeFrame) -> SavedUserContext {
     }
 }
 
-fn frame_from_slot(cr3: u64, context: &SavedUserContext, fpu: &[u8; 512]) -> ResumeFrame {
+fn frame_from_slot(slot: &ProcessSlot) -> ResumeFrame {
+    let context = &slot.context;
     let mut frame = ResumeFrame::zeroed();
-    frame.cr3 = cr3;
+    frame.cr3 = slot.pml4;
     frame.rax = context.rax;
     frame.rbx = context.rbx;
     frame.rcx = context.rcx;
@@ -174,7 +177,8 @@ fn frame_from_slot(cr3: u64, context: &SavedUserContext, fpu: &[u8; 512]) -> Res
     frame.rip = context.rip;
     frame.rflags = context.rflags;
     frame.rsp = context.rsp;
-    frame.fpu = *fpu;
+    frame.fpu = slot.fpu;
+    frame.ymm_hi = slot.ymm_hi;
     frame
 }
 
@@ -236,7 +240,7 @@ pub(crate) extern "win64" fn timer_tick() {
     }
     let mut tick_finished = false;
     for pid in expired {
-        match sched.table.signal(pid, SIGALRM) {
+        match sched.table.signal_interrupting(pid, SIGALRM, INTERRUPTED_RESULT) {
             SignalAction::Terminate => {
                 let current = pid == sched.current;
                 terminate(sched, pid, 128 + SIGALRM as i32, SIGALRM);
@@ -303,7 +307,8 @@ pub(crate) extern "win64" fn timer_tick() {
         current,
         frame.cr3,
         context_from_frame(&frame),
-        frame.fpu,
+        &frame.fpu,
+        &frame.ymm_hi,
     ) {
         switch_to(sched, next);
     }
@@ -711,7 +716,7 @@ pub(crate) fn block_current(operation: u64, request_pointer: u64) -> bool {
     }
     let mut context = context_from_frame(&frame);
     context.restart_syscall(operation, request_pointer, frame.rip);
-    sched.table.save_frame(pid, context, frame.fpu);
+    sched.table.save_frame(pid, context, &frame.fpu, &frame.ymm_hi);
     let Some(next) = sched.table.block(pid) else {
         // Nothing else is runnable: stay running and let the caller retry.
         let _ = sched.table.mark_running(pid);
@@ -726,7 +731,7 @@ fn switch_to(sched: &mut Scheduler, next: Pid) {
     let Some(slot) = sched.table.slot(next) else {
         return;
     };
-    let frame = frame_from_slot(slot.pml4, &slot.context, &slot.fpu);
+    let frame = frame_from_slot(slot);
     syscall::request_switch(&frame);
     let _ = sched.table.mark_running(next);
     let incoming = sched.states.iter_mut().find(|s| s.pid == next).unwrap();
@@ -820,7 +825,9 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
     let mut child_startup = startup;
     child_startup.pid = child.0 as u32;
     crate::abi::pipes_inherit(parent.0 as u32, child.0 as u32);
-    sched.table.slot_mut(child).unwrap().fpu = frame.fpu;
+    let child_slot = sched.table.slot_mut(child).unwrap();
+    child_slot.fpu = frame.fpu;
+    child_slot.ymm_hi = frame.ymm_hi;
     let (parent_entry, parent_stack) = sched
         .states
         .iter()
@@ -850,7 +857,7 @@ pub(crate) fn fork_current() -> Result<u64, AbiStatus> {
 /// Replaces the current process's user context with a fresh image entry
 /// (POSIX `execve`): keeps pid, slot and CR3, resets GPRs/rip/rsp, installs
 /// the new `Startup` and queues a self-switch so the asm epilogue `iretq`s
-/// into the new application entry. The captured FXSAVE image is kept (valid MXCSR).
+/// into the new application entry with fresh x87, MXCSR, XMM and YMM state.
 pub(crate) fn exec_current(
     entry: u64,
     user_rsp: u64,
@@ -859,7 +866,6 @@ pub(crate) fn exec_current(
     if suspended() {
         return Err(AbiStatus::Unsupported);
     }
-    let captured = syscall::captured_frame();
     let mut guard = SCHEDULER.lock();
     let Some(sched) = guard.as_mut() else {
         return Err(AbiStatus::Unsupported);
@@ -888,11 +894,12 @@ pub(crate) fn exec_current(
         rflags: 0x202,
         ..SavedUserContext::default()
     };
-    sched.table.save_frame(pid, context, captured.fpu);
+    let initial = orbita_abi::context::Registers::default();
+    sched.table.save_frame(pid, context, &initial.fpu, &initial.ymm_hi);
     let Some(slot) = sched.table.slot(pid) else {
         return Err(AbiStatus::IoError);
     };
-    let frame = frame_from_slot(slot.pml4, &slot.context, &slot.fpu);
+    let frame = frame_from_slot(slot);
     syscall::request_switch(&frame);
     crate::abi::install_startup(startup);
     Ok(())
@@ -1055,7 +1062,9 @@ pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64, flags: u64) -> Result<u64
             }
             let mut self_exit = false;
             for pid in targets {
-                if s.table.signal(pid, signo) == SignalAction::Terminate {
+                if s.table.signal_interrupting(pid, signo, INTERRUPTED_RESULT)
+                    == SignalAction::Terminate
+                {
                     self_exit |= pid == me;
                     terminate(s, pid, 128 + signo as i32, signo);
                 }
@@ -1069,7 +1078,7 @@ pub(crate) fn control(nr: u64, a: u64, b: u64, c: u64, flags: u64) -> Result<u64
                 let frame = syscall::captured_frame();
                 let mut context = context_from_frame(&frame);
                 context.rax = 0;
-                s.table.save_frame(me, context, frame.fpu);
+                s.table.save_frame(me, context, &frame.fpu, &frame.ymm_hi);
                 s.table.retry_blocked();
                 let next = s
                     .table

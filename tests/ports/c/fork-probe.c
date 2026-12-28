@@ -14,9 +14,43 @@
 #include <unistd.h>
 
 extern uint64_t orb_std_millis(void);
+extern unsigned char orb_thread_avx;
+extern void orb_thread_init(void);
 
 /* Force separate data pages for user and kernel writes. */
 static volatile unsigned char pages[3][4096] __attribute__((aligned(4096)));
+
+/* The first store after fork faults on the shared page. Keep both halves of
+ * each register live across that fault, a TIME_MS syscall and a timer quantum.
+ * The whole interval is one asm block since SysV calls may clobber every YMM. */
+static int avx_round(uint64_t token)
+{
+    uint64_t expected[16], actual[16];
+    for (unsigned i = 0; i < 16; ++i) expected[i] = (token << 32) | (i + 1u);
+    const uint64_t request[6] = {8};
+    int64_t now = 8;
+    __asm__ volatile (
+        "vmovdqu   0(%[src]), %%ymm0\n\t"
+        "vmovdqu  32(%[src]), %%ymm3\n\t"
+        "vmovdqu  64(%[src]), %%ymm6\n\t"
+        "vmovdqu  96(%[src]), %%ymm15\n\t"
+        "movb %b[tag], (%[cow])\n\t"
+        "syscall\n\t"
+        "mov $4000000, %%ecx\n"
+        "1: sub $1, %%ecx\n\t"
+        "jnz 1b\n\t"
+        "vmovdqu %%ymm0,    0(%[dst])\n\t"
+        "vmovdqu %%ymm3,   32(%[dst])\n\t"
+        "vmovdqu %%ymm6,   64(%[dst])\n\t"
+        "vmovdqu %%ymm15,  96(%[dst])"
+        : "+&a"(now)
+        : "D"(request), [src] "r"(expected), [dst] "r"(actual),
+          [cow] "r"(&pages[0][17]), [tag] "r"(token)
+        : "rcx", "rdx", "r8", "r9", "r10", "r11", "memory", "cc",
+          "ymm0", "ymm3", "ymm6", "ymm15");
+    return now >= 0 && pages[0][17] == (unsigned char)token &&
+           memcmp(expected, actual, sizeof expected) == 0;
+}
 
 static int cow_probe(void)
 {
@@ -363,21 +397,29 @@ int orb_app_main(void)
     if (waitpid(second, &status, 0) != second) return 196;
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 9) return 197;
 
+    /* Keep ordinary single-threaded C startup free of a CPU feature probe.
+     * This test needs the same AVX selection as the C thread switcher. */
+    orb_thread_init();
     /* WNOHANG never schedules a child. The two busy loops also exercise
-     * distinct XMM and GPR values across timer-driven round trips. */
+     * distinct XMM/YMM and GPR values across timer-driven round trips. */
+    pages[0][17] = 0;
     const pid_t third = fork();
     if (third < 0) return 198;
     const unsigned long token = third ? 0x12345678UL : 0x76543210UL;
     for (int round = 0; round < 32; ++round) {
-        unsigned long observed;
-        __asm__ volatile (
-            "movq %1, %%xmm3\n\t"
-            "mov $4000000, %%ecx\n"
-            "1: sub $1, %%ecx\n\t"
-            "jnz 1b\n\t"
-            "movq %%xmm3, %0"
-            : "=r"(observed) : "r"(token) : "rcx", "xmm3", "cc");
-        if (observed != token) _exit(199);
+        if (orb_thread_avx) {
+            if (!avx_round(token)) _exit(199);
+        } else {
+            unsigned long observed;
+            __asm__ volatile (
+                "movq %1, %%xmm3\n\t"
+                "mov $4000000, %%ecx\n"
+                "1: sub $1, %%ecx\n\t"
+                "jnz 1b\n\t"
+                "movq %%xmm3, %0"
+                : "=r"(observed) : "r"(token) : "rcx", "xmm3", "cc");
+            if (observed != token) _exit(199);
+        }
         if (!third) {
             if (round == 3) _exit(11);
             continue;
@@ -390,6 +432,7 @@ int orb_app_main(void)
         break;
     }
     if (WEXITSTATUS(status) != 11) return 201;
+    printf("fork-probe: %s\n", orb_thread_avx ? "AVX_STATE_PASS" : "AVX_STATE_SKIP");
 
     int cow = cow_probe();
     if (cow) return cow;

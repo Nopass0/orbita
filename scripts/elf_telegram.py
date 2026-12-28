@@ -862,6 +862,20 @@ def body_transfers(log):
 ADMISSION_FIELDS = ("identity", "request_log", "session", "root", "job", "load_log", "publish", "grant_log")
 
 
+def vector_state(log):
+    """Decode the boot CPU decision. Absence identifies a pre-vector log."""
+    tag = "Orbita OS: user vector state "
+    if tag not in log:
+        return None
+    row = re.search("^" + tag + r"avx=(true|false) avx2=(true|false) xcr0=(off|7)\r?$", log, re.M)
+    if not row or log.count(tag) != 1 or 0 <= log.find("desktop: launcher requested telegram") < row.start():
+        raise ValueError("malformed, late or duplicate vector mode")
+    avx, avx2, xcr0 = row.groups()
+    if (avx == "true") != (xcr0 == "7") or (avx == "false" and avx2 == "true"):
+        raise ValueError("inconsistent vector mode")
+    return {"avx": avx == "true", "avx2": avx2 == "true", "xcr0": 7 if xcr0 == "7" else 0}
+
+
 def serial_mode(log):
     """Accept older logs without a mode, but never infer a path from the CPU model."""
     prefix = "Orbita OS: COM1 tx_batch="
@@ -1035,6 +1049,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
     result.update(admission_timings(log, launcher, tcp))
     if (mode := serial_mode(log)) is not None:
         result["serial_mode"] = mode
+    if (vectors := vector_state(log)) is not None:
+        result["vectors"] = vectors
     if closed:
         stop, final = snapshot("stop")
         if "leader_turns" in first and (

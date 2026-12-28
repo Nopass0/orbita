@@ -15,6 +15,57 @@ impl Drop for OnExit {
 
 thread_local! { static ON_EXIT: RefCell<Option<OnExit>> = const { RefCell::new(None) }; }
 
+#[cfg(target_arch = "x86_64")]
+fn avx_preemption() {
+    if !std::is_x86_feature_detected!("avx") {
+        println!("upstream std: AVX_STATE_SKIP");
+        return;
+    }
+    let turns = AtomicUsize::new(0);
+    let exchange = |first: usize| {
+        let expected: [u64; 16] =
+            std::array::from_fn(|i| ((first as u64 + 1) << 32) | (i as u64 + 1));
+        let mut actual = [0u64; 16];
+        // SAFETY: AVX was detected above. The buffers span four unaligned YMM
+        // operands. Aligned word loads/stores are atomic acquire/release on x86.
+        // No calls can spill the registers while waiting for the other thread.
+        unsafe {
+            std::arch::asm!(
+                "vmovdqu ymm0,  [{src}]",
+                "vmovdqu ymm3,  [{src} + 32]",
+                "vmovdqu ymm6,  [{src} + 64]",
+                "vmovdqu ymm15, [{src} + 96]",
+                "2:",
+                "pause",
+                "cmp [{turns}], {turn}",
+                "jne 2b",
+                "inc {turn}",
+                "mov [{turns}], {turn}",
+                "inc {turn}",
+                "cmp {turn}, 8",
+                "jb 2b",
+                "vmovdqu [{dst}],      ymm0",
+                "vmovdqu [{dst} + 32], ymm3",
+                "vmovdqu [{dst} + 64], ymm6",
+                "vmovdqu [{dst} + 96], ymm15",
+                src = in(reg) expected.as_ptr(),
+                dst = in(reg) actual.as_mut_ptr(),
+                turns = in(reg) turns.as_ptr(),
+                turn = inout(reg) first => _,
+                out("ymm0") _, out("ymm3") _, out("ymm6") _, out("ymm15") _,
+                options(nostack),
+            );
+        }
+        assert_eq!(actual, expected);
+    };
+    thread::scope(|scope| {
+        scope.spawn(|| exchange(0));
+        exchange(1);
+    });
+    assert_eq!(turns.load(Ordering::Acquire), 8);
+    println!("upstream std: AVX_STATE_PASS");
+}
+
 pub fn verify() {
     let turns = Arc::new(AtomicUsize::new(0));
     let child_turns = Arc::clone(&turns);
@@ -34,6 +85,8 @@ pub fn verify() {
         turns.store(2 * n + 2, Ordering::Release);
     }
     child.join().unwrap();
+    #[cfg(target_arch = "x86_64")]
+    avx_preemption();
     VALUE.set(42);
     let pair = Arc::new((Mutex::new(false), Condvar::new()));
     let child_pair = Arc::clone(&pair);

@@ -3,9 +3,31 @@ import argparse
 from pathlib import Path
 
 
+VECTOR_BOOT = "Orbita OS: user vector state "
+VECTOR_TRIAL = "[app] upstream std: AVX_STATE_"
+
+
+def verify_vectors(log):
+    """Match the real SDK test to the state the kernel selected on this CPU."""
+    modes = {
+        "avx=false avx2=false xcr0=off": "SKIP",
+        "avx=true avx2=false xcr0=7": "PASS",
+        "avx=true avx2=true xcr0=7": "PASS",
+    }
+    active = [line.removeprefix(VECTOR_BOOT) for line in log.splitlines()
+              if line.startswith(VECTOR_BOOT)]
+    if len(active) != 1 or active[0] not in modes:
+        raise ValueError("missing or inconsistent kernel vector mode")
+    trial = [line.removeprefix(VECTOR_TRIAL) for line in log.splitlines()
+             if line.startswith(VECTOR_TRIAL)]
+    if trial != [modes[active[0]]]:
+        raise ValueError("user thread probe disagrees with the kernel vector mode")
+
+
 def verify(log):
     markers = (
         "UEFI entry reached",
+        "Orbita OS: user vector state ",
         "upstream std: invalid RNG requests left memory unchanged",
         "upstream std: serde_json, HashMap, streaming file and UTF-8 passed",
         "upstream std: Postcard exact bytes and truncated-input rejection passed",
@@ -25,6 +47,7 @@ def verify(log):
         "upstream std: directory listing, metadata, copy and removal passed",
         "upstream std: advisory file locks passed",
         "upstream std: child pid, cwd, environment and separate output passed",
+        "[app] upstream std: AVX_STATE_",
         "upstream std: thread preemption, TLS, condvar and join passed",
         "upstream std: Mutex, Once, RwLock and Condvar passed",
         "upstream std: native x87 math bindings and extended functions passed",
@@ -74,6 +97,7 @@ def verify(log):
         if ("upstream std: secure entropy unavailable, both providers refused" not in log
                 or "upstream std: kernel RNG and getrandom filled" in log):
             raise ValueError("SDK random provider did not report missing entropy")
+    verify_vectors(log)
     positions = [log.index(marker) for marker in markers]
     if positions != sorted(positions):
         raise ValueError("unexpected order of guest std markers")

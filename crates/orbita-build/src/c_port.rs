@@ -9,8 +9,8 @@ use std::process::Command;
 const MAX_NAME_BYTES: usize = 32;
 
 /// Target the guest baseline, regardless of the host compiler's defaults.
-/// Some Linux toolchains default to x86-64-v3; the current QEMU profile
-/// and Orbita's syscall context do not support AVX.
+/// Some Linux toolchains default to x86-64-v3. Keep AVX optional so the
+/// same package can run on a guest with only the baseline vector state.
 const X86_64_BASELINE: [&str; 5] = ["-m64", "-march=x86-64", "-mtune=generic", "-mno-avx", "-mno-red-zone"];
 
 /// Shared sources linked by both freestanding frontends.

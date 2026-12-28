@@ -148,6 +148,8 @@ struct Machine<'a> {
     family: process::Family,
     tasks: tasks::Tasks,
     local: signals::Local,
+    // The execution domain is shared by the entire process family.
+    avx: bool,
     dispositions: [signals::Action; 64],
     events: events::Events,
     changes: events::inotify::Registry,
@@ -209,6 +211,7 @@ impl<'a> Machine<'a> {
             family: process::Family::default(),
             tasks: tasks::Tasks::default(),
             local: signals::Local::default(),
+            avx: orbita_abi::context::avx_enabled(),
             dispositions: [signals::Action::default(); 64],
             events: events::Events::default(),
             changes: events::inotify::Registry::default(),

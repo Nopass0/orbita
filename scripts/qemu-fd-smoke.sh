@@ -235,7 +235,11 @@ if argv[2] == "1":
         assert log.count(f"autorun candidate /pkg/{package}.orbpkg") == 1, package
     for package in ("calculator", "hello", "serde-smoke", "sysinfo"):
         assert log.count(f"autorun3 {package} exit=0 ring3") == 1, package
+    assert legacy.splitlines().count("Orbita OS: user vector state avx=false avx2=false xcr0=off") == 1
     assert guest.count("[app] fork-probe: timer child=") == 1
+    assert [s for s in guest.splitlines() if s.startswith("[app] fork-probe: AVX_STATE_")] == [
+        "[app] fork-probe: AVX_STATE_SKIP"
+    ]
     assert guest.count("autorun3 fork-probe exit=0 ring3") == 1
     assert guest.count("exec-probe: FD_CLOEXEC shared offset pipe locks ok") == 1
     assert guest.count("autorun3 exec-probe exit=0 ring3") == 1

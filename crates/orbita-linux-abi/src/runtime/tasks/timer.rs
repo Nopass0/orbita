@@ -9,10 +9,12 @@ fn ticking_with_only_a_futex_waiter_needs_no_spare_queue_entry() {
     let mut m = Machine::new(&mut store, false);
     let mut r = Registers::default();
     let p = m.vm.allocate(4096, 4096, 3).unwrap();
+    r.ymm_hi.fill(0x11);
     let sibling = m.thread(&r, [0x90100, p + 4096, 0, 0, p + 64, 0]).unwrap();
     m.futex([p, 128, 0, 0, 0, 0]).unwrap();
     m.rotate(&mut r, false).unwrap();
     assert_eq!(m.tid, sibling);
+    assert_eq!(r.ymm_hi, [0x11; 256]);
 
     m.tasks.pending.shrink_to_fit();
     assert_eq!(m.tasks.pending.capacity(), 1);
@@ -20,6 +22,7 @@ fn ticking_with_only_a_futex_waiter_needs_no_spare_queue_entry() {
     m.clear_tid = p + 128;
     r.rax = 42;
     r.fpu[48] = 123;
+    r.ymm_hi.fill(0x22);
     for _ in 0..100 {
         m.rotate(&mut r, true).unwrap();
         assert_eq!(m.tasks.pending.capacity(), 1);
@@ -36,8 +39,10 @@ fn ticking_with_only_a_futex_waiter_needs_no_spare_queue_entry() {
     assert_eq!(m.futex([p, 129, 1, 0, 0, 0]), Ok(1));
     m.rotate(&mut r, true).unwrap();
     assert_eq!((m.tid, r.rax, r.fs_base, m.clear_tid), (1, 0, 0, 0));
+    assert_eq!(r.ymm_hi, [0x11; 256]);
     assert_eq!(m.tasks.pending.capacity(), 1);
     m.rotate(&mut r, true).unwrap();
+    assert_eq!(r.ymm_hi, [0x22; 256]);
     assert_eq!(
         (m.tid, r.rax, r.fs_base, r.fpu[48]),
         (sibling, 42, p + 64, 123)

@@ -44,21 +44,29 @@ pub unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<Stop> {
 
 unsafe fn request(regs: &mut Registers, words: (u64, u64)) -> Option<Stop> {
     use orbita_abi::context;
-    for _ in 0..2 {
+    // Old kernels know only the x87/SSE prefix. Never truncate a live AVX
+    // context. CPUID and XGETBV stay off the successful syscall path.
+    let mut size = size_of::<Registers>();
+    let mut retried = false;
+    loop {
         match call(
             nr::CONTEXT_RUN,
             regs as *mut _ as u64,
-            size_of::<Registers>() as u64,
+            size as u64,
             words.0,
             words.1,
         ) {
             context::SYSCALL => return Some(Stop::Syscall),
             context::TIMER => return Some(Stop::Timer),
-            context::RETRY => continue,
+            context::RETRY if !retried => retried = true,
+            0 if size != context::LEGACY_SIZE
+                && regs.ymm_hi == [0; 256] && !context::avx_enabled() =>
+            {
+                size = context::LEGACY_SIZE;
+            }
             _ => return None,
         }
     }
-    None
 }
 
 /// Change one aligned range of private 4 KiB pages. Size must be positive

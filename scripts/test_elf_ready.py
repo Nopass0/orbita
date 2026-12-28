@@ -174,6 +174,23 @@ class Prepared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 measure(cold, bad)
 
+    def test_vector_mode_is_a_single_consistent_boot_decision(self):
+        parse = runpy.run_path(str(ROOT / "elf_telegram.py"))["vector_state"]
+        line = "Orbita OS: user vector state "
+        launch = "desktop: launcher requested telegram\n"
+        self.assertIsNone(parse(launch))
+        for avx, avx2 in ((True, True), (True, False), (False, False)):
+            bits = "7" if avx else "off"
+            mode = line + f"avx={str(avx).lower()} avx2={str(avx2).lower()} xcr0={bits}\r\n"
+            self.assertEqual(parse(mode + launch), dict(avx=avx, avx2=avx2, xcr0=7 if avx else 0))
+            for bad in (mode + mode, launch + mode, "extra " + mode, mode.strip() + "bad"):
+                with self.assertRaises(ValueError):
+                    parse(bad)
+        for bad in ("avx=false avx2=true xcr0=off", "avx=true avx2=false xcr0=off",
+                    "avx=false avx2=false xcr0=7", "avx=true avx2=true xcr0=3"):
+            with self.assertRaises(ValueError):
+                parse(line + bad)
+
     def test_admission_parts_partition_one_request_before_application_io(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         parse = module["admission_timings"]
@@ -194,6 +211,7 @@ class Prepared(unittest.TestCase):
                         job=150, load_log=1092, publish=48, grant_log=0)
         self.assertEqual(report["admission_parts_ns"], expected)
         self.assertNotIn("serial_mode", report)
+        self.assertNotIn("vectors", report)
         header = "Orbita OS: COM1 tx_batch="
         for size, mode in ((1, "byte"), (16, "kvm-out"), (16, "rep")):
             stamp_uart = f"{header}{size} tx_mode={mode}\r\n"

@@ -110,6 +110,9 @@ class GuestAccess(unittest.TestCase):
     def test_serial_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
         self.assert_paired_launch(" --serial", ORBITA_TELEGRAM_SERIAL="1")
 
+    def test_vectors_comparison_uses_the_same_abba_order_and_an_explicit_parser_mode(self):
+        self.assert_paired_launch(" --vectors", ORBITA_TELEGRAM_VECTORS="1")
+
     def assert_paired_launch(self, flags, **env):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control", **env)
@@ -127,13 +130,16 @@ class GuestAccess(unittest.TestCase):
 
     def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
-        for batch, serial, control in (
-                ("1", "0", ""), ("0", "1", ""), ("1", "1", "control"),
-                ("yes", "0", "control"), ("2", "0", "control"),
-                ("0", "yes", "control"), ("0", "2", "control")):
-            with self.subTest(batch=batch, serial=serial, control=control):
+        for batch, serial, vectors, control in (
+                ("1", "0", "0", ""), ("0", "1", "0", ""), ("0", "0", "1", ""),
+                ("1", "1", "0", "control"), ("1", "0", "1", "control"), ("0", "1", "1", "control"),
+                ("yes", "0", "0", "control"), ("2", "0", "0", "control"),
+                ("0", "yes", "0", "control"), ("0", "2", "0", "control"),
+                ("0", "0", "yes", "control"), ("0", "0", "2", "control")):
+            with self.subTest(batch=batch, serial=serial, vectors=vectors, control=control):
                 result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BATCH=batch,
-                                     ORBITA_TELEGRAM_SERIAL=serial, ORBITA_TELEGRAM_BASELINE=control)
+                                     ORBITA_TELEGRAM_SERIAL=serial, ORBITA_TELEGRAM_VECTORS=vectors,
+                                     ORBITA_TELEGRAM_BASELINE=control)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(self.events, [])
                 self.assertFalse((self.root / "proof").exists())
@@ -152,6 +158,9 @@ class GuestAccess(unittest.TestCase):
 
     def test_serial_never_compares_tcg_timings(self):
         self.assert_functional_only(ORBITA_TELEGRAM_SERIAL="1")
+
+    def test_vectors_never_compare_tcg_timings(self):
+        self.assert_functional_only(ORBITA_TELEGRAM_VECTORS="1")
 
     def assert_functional_only(self, **env):
         (self.root / "control").touch()

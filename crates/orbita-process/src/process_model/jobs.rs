@@ -53,10 +53,11 @@ pub enum SignalAction {
     Terminate,
 }
 
+const SIGCHLD: u32 = 17;
 const KILL: u32 = 1 << 8;
 const STOP: u32 = 1 << (SIGSTOP - 1);
 const CONT: u32 = 1 << (SIGCONT - 1);
-const DEFAULT_IGNORE: u32 = (1 << 16) | CONT | (1 << 27);
+const DEFAULT_IGNORE: u32 = (1 << (SIGCHLD - 1)) | CONT | (1 << 27);
 
 impl Job {
     pub(super) fn root(pid: Pid) -> Self {
@@ -181,6 +182,17 @@ impl ProcessTable {
     /// Apply a validated signal. A stopped slot retains its saved context.
     /// A blocked syscall already points back to its retry instruction.
     pub fn signal(&mut self, pid: Pid, signo: u32) -> SignalAction {
+        self.apply_signal(pid, signo, None)
+    }
+
+    /// Signal a family whose blocked slots hold rewound, interruptible syscalls.
+    /// A handler can run and drain pending bits before the first resumed instruction.
+    /// Commit the interruption on wake so the SDK can still decide on SA_RESTART.
+    pub fn signal_interrupting(&mut self, pid: Pid, signo: u32, result: u64) -> SignalAction {
+        self.apply_signal(pid, signo, Some(result))
+    }
+
+    fn apply_signal(&mut self, pid: Pid, signo: u32, interrupted: Option<u64>) -> SignalAction {
         let Some(slot) = self.slot_mut(pid) else {
             return SignalAction::Ignore;
         };
@@ -199,8 +211,16 @@ impl ProcessTable {
                 WCONTINUED
             }
             _ => {
-                if action == SignalAction::Pending {
-                    self.wake(pid);
+                if action == SignalAction::Pending && slot.state == SlotState::Blocked {
+                    // Let wait consume a ready child status first. Job control
+                    // and masked signals also keep the original retry frame.
+                    if let Some(result) = interrupted
+                        && !matches!(signo, SIGCHLD | SIGCONT)
+                        && slot.job.blocked & (1 << (signo - 1)) == 0
+                    {
+                        slot.context.interrupt_syscall(result);
+                    }
+                    slot.state = SlotState::Ready;
                 }
                 return action;
             }
@@ -209,7 +229,7 @@ impl ProcessTable {
         if let Some(parent) = slot.parent {
             if let Some(owner) = self.slot_mut(parent) {
                 if !owner.job.suppress_stop_notice {
-                    owner.job.send(17);
+                    owner.job.send(SIGCHLD);
                 }
             }
             self.wake(parent);
@@ -375,6 +395,68 @@ mod tests {
     }
 
     #[test]
+    fn pending_signal_drained_before_resume_still_interrupts_wait_and_pipes() {
+        const INTERRUPTED: u64 = (-13_i64) as u64;
+        for (operation, signo) in [(140, 14), (136, 10), (137, 14)] {
+            let mut t = ProcessTable::new(2);
+            let waiter = spawn(&mut t, None);
+            let peer = spawn(&mut t, Some(waiter));
+            let bit = 1 << (signo - 1);
+            t.slot_mut(waiter).unwrap().job.policy(0, bit, 0);
+            t.mark_running(waiter);
+            let mut frame = SavedUserContext::exec_image(0x9002, 0x7000);
+            frame.restart_syscall(operation, 0x1240, 0x9002);
+            t.save_frame(waiter, frame, &[42; 512], &[19; 256]);
+            assert_eq!(t.block(waiter), Some(peer));
+            t.mark_running(peer);
+            assert_eq!(t.signal_interrupting(waiter, signo, INTERRUPTED), SignalAction::Pending);
+            assert_eq!(t.next_ready(), Some(waiter));
+            // A second tick may enter the trampoline before the SDK sees RAX.
+            t.mark_ready(peer);
+            t.mark_running(waiter);
+            let slot = t.slot_mut(waiter).unwrap();
+            assert_eq!(slot.job.take_pending(), bit);
+            assert!(!slot.job.deliverable());
+            frame.rip = 0x9002;
+            frame.rax = INTERRUPTED;
+            assert_eq!(slot.context, frame);
+            assert_eq!(slot.fpu, [42; 512]);
+            assert_eq!(slot.ymm_hi, [19; 256]);
+        }
+    }
+
+    #[test]
+    fn masked_signals_child_status_and_normal_wakeup_preserve_retry() {
+        for (signo, masked) in [(14, true), (SIGCHLD, false), (SIGCONT, false)] {
+            let mut t = ProcessTable::new(2);
+            let waiter = spawn(&mut t, None);
+            let peer = spawn(&mut t, Some(waiter));
+            let bit = 1 << (signo - 1);
+            let blocked = if masked { bit } else { 0 };
+            t.slot_mut(waiter).unwrap().job.policy(blocked, bit, 0);
+            t.mark_running(waiter);
+            let mut frame = SavedUserContext::default();
+            frame.restart_syscall(140, 0x1240, 0x9002);
+            t.save_context(waiter, frame);
+            assert_eq!(t.block(waiter), Some(peer));
+            t.mark_running(peer);
+            assert_eq!(t.signal_interrupting(waiter, signo, 99), SignalAction::Pending);
+            assert_eq!(t.context(waiter), Some(frame));
+            assert_eq!(t.slot(waiter).unwrap().job.deliverable(), !masked);
+            // A normal wake can also win the race before a later signal.
+            let slot = t.slot_mut(waiter).unwrap();
+            slot.job.take_pending();
+            slot.job.policy(0, 1 << 13, 0);
+            t.mark_running(waiter);
+            t.mark_ready(peer);
+            assert_eq!(t.block(waiter), Some(peer));
+            t.retry_blocked();
+            assert_eq!(t.signal_interrupting(waiter, 14, 99), SignalAction::Pending);
+            assert_eq!(t.context(waiter), Some(frame));
+        }
+    }
+
+    #[test]
     fn stop_prevents_timer_and_pipe_wakeup_and_preserves_retry_frame() {
         let mut t = ProcessTable::new(3);
         let parent = spawn(&mut t, None);
@@ -382,19 +464,20 @@ mod tests {
         t.mark_running(child);
         let mut frame = SavedUserContext::default();
         frame.restart_syscall(136, 0x1240, 0x9002);
-        t.save_frame(child, frame, [42; 512]);
+        t.save_frame(child, frame, &[42; 512], &[0x4b; 256]);
         assert_eq!(t.block(child), Some(parent));
         t.mark_running(parent);
-        assert_eq!(t.signal(child, SIGSTOP), SignalAction::Stop);
+        assert_eq!(t.signal_interrupting(child, SIGSTOP, 99), SignalAction::Stop);
         assert_eq!(t.live_count(), 2);
         assert!(!t.wake(child));
         t.retry_blocked();
         assert_eq!(t.next_ready(), None);
-        assert_eq!(t.signal(child, SIGCONT), SignalAction::Ignore);
+        assert_eq!(t.signal_interrupting(child, SIGCONT, 99), SignalAction::Ignore);
         assert_eq!(t.next_ready(), Some(child));
         let slot = t.slot(child).unwrap();
         assert_eq!(slot.context, frame);
         assert_eq!(slot.fpu, [42; 512]);
+        assert_eq!(slot.ymm_hi, [0x4b; 256]);
         assert_eq!(slot.state, SlotState::Ready);
     }
 

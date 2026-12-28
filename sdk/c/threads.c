@@ -1,6 +1,7 @@
 /* Cooperative C11 threads on one kernel thread. A context switch saves the
  * SysV callee-saved registers on the running thread's own stack. */
 #include "threads.h"
+#include "thread_fp.h"
 #include "stdlib.h"
 #include "string.h"
 #include "errno.h"
@@ -25,7 +26,7 @@ enum wait_kind { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDITION, WAIT_JOIN, WAIT_ONCE
 
 typedef struct orb_thread {
     void *saved_rsp;
-    _Alignas(16) unsigned char fp_state[512];
+    orb_fp_state fp_state;
     int error_slot;
     unsigned char *stack;
     thrd_start_t start;
@@ -53,8 +54,8 @@ __asm__(
     "  pushq %r13\n"
     "  pushq %r14\n"
     "  pushq %r15\n"
-    "  fxsave64 (%rdx)\n"
-    "  fxrstor64 (%rcx)\n"
+    ORB_SAVE_FP("%rdx")
+    ORB_RESTORE_FP("%rcx")
     "  movq %rsp, (%rdi)\n"
     "  movq %rsi, %rsp\n"
     "  popq %r15\n"
@@ -71,14 +72,26 @@ static orb_thread *orb_slots[ORB_THREAD_LIMIT];
 static int orb_slot_count;
 static int orb_current_slot;
 static int orb_initialized;
+unsigned char orb_thread_avx;
 static orb_thread *orb_zombies;
 static tss_dtor_t orb_tss_destructors[ORB_TSS_LIMIT];
 static int orb_tss_used[ORB_TSS_LIMIT];
 
 static orb_thread *orb_current_thread(void);
 
-static void orb_ensure(void) {
+static int avx_enabled(void) {
+    const unsigned required = (1u << 26) | (1u << 27) | (1u << 28); /* XSAVE, OSXSAVE, AVX */
+    unsigned eax = 1, ecx = 0;
+    __asm__ volatile("cpuid" : "+a"(eax), "+c"(ecx) : : "rbx", "rdx");
+    if ((ecx & required) != required) return 0;
+    /* XGETBV would fault without OSXSAVE. Require both SSE and YMM in XCR0. */
+    __asm__ volatile("xgetbv" : "=a"(eax) : "c"(0) : "rdx");
+    return (eax & 6u) == 6u;
+}
+
+void orb_thread_init(void) {
     if (orb_initialized) return;
+    orb_thread_avx = avx_enabled();
     memset(&orb_main_thread, 0, sizeof orb_main_thread);
     orb_main_thread.state = THREAD_RUNNING;
     orb_slots[0] = &orb_main_thread;
@@ -88,7 +101,7 @@ static void orb_ensure(void) {
 }
 
 static orb_thread *orb_current_thread(void) {
-    orb_ensure();
+    orb_thread_init();
     return orb_slots[orb_current_slot];
 }
 
@@ -125,7 +138,7 @@ static void orb_switch_to(int index) {
     orb_thread *next = orb_slots[index];
     orb_current_slot = index;
     next->state = THREAD_RUNNING;
-    orb_switch(&previous->saved_rsp, next->saved_rsp, previous->fp_state, next->fp_state);
+    orb_switch(&previous->saved_rsp, next->saved_rsp, &previous->fp_state, &next->fp_state);
 }
 
 extern int64_t orb_net_sleep(uint64_t deadline, int check_only);
@@ -202,10 +215,11 @@ static int orb_prepare_stack(orb_thread *thread, size_t size) {
     frame[0] = (uint64_t)(uintptr_t)orb_thread_entry;
     frame -= 6; /* six saved-register slots below the return address */
     for (int i = 0; i < 6; ++i) frame[i] = 0;
-    __asm__ volatile("fxsave64 %0" : "=m"(thread->fp_state));
-    /* Inherit the creator's environment with an empty x87 register stack. */
-    thread->fp_state[4] = 0;
-    thread->fp_state[3] &= ~0x38u;
+    /* Inherit the creator's environment with an empty x87 register stack.
+     * Only fx is overwritten, leaving the calloc-initialized upper lanes zero. */
+    __asm__ volatile("fxsave64 %0" : "=m"(thread->fp_state.fx));
+    thread->fp_state.fx[4] = 0;
+    thread->fp_state.fx[3] &= ~0x38u;
     thread->saved_rsp = frame;
     return thrd_success;
 }
@@ -241,7 +255,7 @@ static void orb_thread_finish(int result) {
     orb_current_slot = next;
     target->state = THREAD_RUNNING;
     void *discard = NULL;
-    orb_switch(&discard, target->saved_rsp, self->fp_state, target->fp_state);
+    orb_switch(&discard, target->saved_rsp, &self->fp_state, &target->fp_state);
     __builtin_unreachable();
 }
 
@@ -256,7 +270,7 @@ int thrd_create(thrd_t *thread, thrd_start_t start, void *argument) {
 
 int orb_thrd_create_stack(thrd_t *thread, thrd_start_t start, void *argument, size_t size) {
     if (size < ORB_STACK_SIZE) size = ORB_STACK_SIZE;
-    orb_ensure();
+    orb_thread_init();
     orb_reap();
     if (thread == NULL || start == NULL) return thrd_error;
     int slot = -1;
@@ -280,7 +294,7 @@ int orb_thrd_create_stack(thrd_t *thread, thrd_start_t start, void *argument, si
 }
 
 int thrd_join(thrd_t handle, int *result) {
-    orb_ensure();
+    orb_thread_init();
     orb_thread *target = (orb_thread *)handle;
     if (target == NULL || target == orb_current_thread() || target->detached) return thrd_error;
     while (target->state != THREAD_FINISHED) {
@@ -300,7 +314,7 @@ int thrd_join(thrd_t handle, int *result) {
 }
 
 int thrd_detach(thrd_t handle) {
-    orb_ensure();
+    orb_thread_init();
     orb_thread *target = (orb_thread *)handle;
     if (target == NULL || target->detached) return thrd_error;
     target->detached = 1;

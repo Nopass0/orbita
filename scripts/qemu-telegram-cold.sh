@@ -11,11 +11,12 @@ accel=${ORBITA_QEMU_ACCEL:-kvm}
 proof="$5"
 baseline=${ORBITA_TELEGRAM_BASELINE:-}
 pair_args=()
-case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0}" in
-    0,0) ;;
-    1,0) pair_args=(--batch) ;;
-    0,1) pair_args=(--serial) ;;
-    *) echo "Set at most one of ORBITA_TELEGRAM_BATCH and ORBITA_TELEGRAM_SERIAL to 1, otherwise 0" >&2; exit 2 ;;
+case "${ORBITA_TELEGRAM_BATCH:-0},${ORBITA_TELEGRAM_SERIAL:-0},${ORBITA_TELEGRAM_VECTORS:-0}" in
+    0,0,0) ;;
+    1,0,0) pair_args=(--batch) ;;
+    0,1,0) pair_args=(--serial) ;;
+    0,0,1) pair_args=(--vectors) ;;
+    *) echo "Set at most one of ORBITA_TELEGRAM_{BATCH,SERIAL,VECTORS} to 1, otherwise 0" >&2; exit 2 ;;
 esac
 if (( ${#pair_args[@]} )) && [[ -z "$baseline" ]]; then
     echo "${pair_args[0]} requires ORBITA_TELEGRAM_BASELINE" >&2

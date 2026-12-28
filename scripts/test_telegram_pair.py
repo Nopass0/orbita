@@ -179,14 +179,87 @@ class TelegramPair(unittest.TestCase):
             with self.subTest(edits=edits), self.assertRaises(ValueError):
                 pair.sample(report, True, serial=True)
 
+    def vector_reports(self, mode="kvm-out", avx2=True):
+        for name, visible, avx in (("measure", 10, True), ("baseline1", 15, False),
+                                   ("baseline2", 14, False), ("repeat", 11, True)):
+            report = fixture(visible, 4, 3, mode=mode)
+            report["guest_timings"]["vectors"] = dict(avx=avx, avx2=avx and avx2, xcr0=7 if avx else 0)
+            self.paths[name].write_text(json.dumps(report))
+
+    def test_vectors_compare_avx_with_sse_and_keep_the_same_serial_and_scheduler_policies(self):
+        for mode, avx2 in (("kvm-out", True), ("rep", False)):
+            with self.subTest(mode=mode, avx2=avx2):
+                self.vector_reports(mode, avx2)
+                result = self.cli("--vectors")
+                self.assertEqual(result["comparison"], "vectors")
+                self.assertEqual(result["serial_modes"], dict.fromkeys(pair.BOOTS, mode))
+                avx = dict(avx=True, avx2=avx2, xcr0=7)
+                sse = dict(avx=False, avx2=False, xcr0=0)
+                self.assertEqual(result["vector_modes"], dict(measure=avx, baseline1=sse,
+                                                             baseline2=sse, repeat=avx))
+                for key in ("mean_enabled", "mean_baseline"):
+                    self.assertEqual(result[key]["guest_batch_handoffs"], 3)
+                    self.assertEqual(result[key]["guest_leader_turns"], 4)
+                    self.assertEqual(result[key]["guest_request_load_log_ns"], 1692)
+                self.assertEqual(result["mean_enabled_minus_baseline"]["host_launch_to_visible_ms"], -4)
+
+    def test_vectors_require_actual_avx_in_both_enabled_boots_and_sse_in_both_controls(self):
+        for name in pair.BOOTS:
+            self.vector_reports()
+            report = json.loads(self.paths[name].read_text())
+            other = name not in pair.ENABLED
+            report["guest_timings"]["vectors"] = dict(avx=other, avx2=False, xcr0=7 if other else 0)
+            self.paths[name].write_text(json.dumps(report))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                pair.compare(self.root, vectors=True)
+
+    def test_vectors_reject_malformed_states_and_inconsistent_measurements(self):
+        for name, field, value in (
+                ("measure", "vectors.avx", 1), ("measure", "vectors.avx2", 1),
+                ("measure", "vectors.xcr0", 7.0), ("measure", "vectors.xcr0", 3),
+                ("baseline1", "vectors.avx", 0), ("baseline1", "vectors.avx2", True),
+                ("baseline2", "vectors.xcr0", False), ("baseline2", "vectors.xcr0", 7),
+                ("repeat", "vectors.avx2", False), ("baseline2", "serial_mode", "rep"),
+                ("measure", "serial_mode", "byte"), ("baseline1", "admission_parts_ns.load_log", 0),
+                ("baseline2", "leader_turns", 0), ("baseline1", "batch_handoffs", 0),
+                ("measure", "stop.leader_turns", 2), ("repeat", "stop.batch_handoffs", 1),
+                ("measure", "vectors", None), ("repeat", "vectors.avx2", None),
+                ("baseline1", "serial_mode", None), ("baseline2", "batch_handoffs", None)):
+            self.vector_reports()
+            report = json.loads(self.paths[name].read_text())
+            row = report["guest_timings"]
+            parts = field.split(".")
+            for part in parts[:-1]:
+                row = row[part]
+            if value is None:
+                del row[parts[-1]]
+            else:
+                row[parts[-1]] = value
+            self.paths[name].write_text(json.dumps(report))
+            with self.subTest(name=name, field=field, value=value), self.assertRaisesRegex(ValueError, name):
+                pair.compare(self.root, vectors=True)
+
+    def test_other_comparisons_reject_a_change_in_vector_mode(self):
+        for name in pair.BOOTS:
+            report = json.loads(self.paths[name].read_text())
+            report["guest_timings"]["vectors"] = dict(avx=False, avx2=False, xcr0=0)
+            self.paths[name].write_text(json.dumps(report))
+        self.assertEqual(pair.compare(self.root)["comparison"], "rotation")
+        report["guest_timings"]["vectors"] = dict(avx=True, avx2=True, xcr0=7)
+        self.paths["repeat"].write_text(json.dumps(report))
+        with self.assertRaisesRegex(ValueError, "different vector modes"):
+            pair.compare(self.root)
+
     def test_comparisons_are_mutually_exclusive(self):
-        with self.assertRaisesRegex(ValueError, "one comparison"):
-            pair.compare(self.root, batch=True, serial=True)
-        result = subprocess.run([sys.executable, "-B", pair.__file__, self.root, "--batch", "--serial"],
-                                capture_output=True, text=True, timeout=10)
-        self.assertEqual(result.returncode, 2)
-        self.assertEqual(result.stdout, "")
-        self.assertIn("--serial", result.stderr)
+        for a, b in (("batch", "serial"), ("batch", "vectors"), ("serial", "vectors")):
+            with self.subTest(a=a, b=b):
+                with self.assertRaisesRegex(ValueError, "one comparison"):
+                    pair.compare(self.root, **{a: True, b: True})
+                result = subprocess.run([sys.executable, "-B", pair.__file__, self.root, "--" + a, "--" + b],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("--" + b, result.stderr)
 
     def test_missing_or_mixed_handoff_counters_are_not_an_implicit_control(self):
         for missing in ("first", "stop"):

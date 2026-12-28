@@ -1,6 +1,7 @@
 /* The compiler's normal C main enters Rust's lang_start and Termination.
  * Orbita dispatches orb_main from the ELF header. runtime.c owns that entry. */
 #include <stdint.h>
+#include "../c/thread_fp.h"
 
 extern void thrd_yield(void);
 extern int orb_std_set_quantum(uintptr_t, uintptr_t, uintptr_t);
@@ -19,11 +20,13 @@ __asm__(
     "  pushq %rax\n  pushq %rcx\n  pushq %rdx\n"
     "  pushq %rdi\n  pushq %rsi\n  pushq %r8\n  pushq %r9\n"
     "  pushq %r10\n  pushq %r11\n  pushq %rbp\n"
-    "  movq %rsp, %rbp\n  andq $-16, %rsp\n  subq $512, %rsp\n"
-    "  fxsave64 (%rsp)\n  cld\n"
+    "  movq %rsp, %rbp\n  andq $-16, %rsp\n  subq $768, %rsp\n"
+    ORB_SAVE_FP("%rsp")
+    "  cld\n"
     "  call orb_std_interrupted_pc\n  movq %rax, 88(%rbp)\n"
     "  call thrd_yield\n"
-    "  fxrstor64 (%rsp)\n  movq %rbp, %rsp\n"
+    ORB_RESTORE_FP("%rsp")
+    "  movq %rbp, %rsp\n"
     "  popq %rbp\n  popq %r11\n  popq %r10\n  popq %r9\n"
     "  popq %r8\n  popq %rsi\n  popq %rdi\n  popq %rdx\n"
     "  popq %rcx\n  popq %rax\n  popfq\n  ret\n"
@@ -32,6 +35,7 @@ __asm__(
 extern int orb_process_argv(char ***argv);
 extern int main(int argc, char **argv);
 int orb_app_main(void) {
+    orb_thread_init();
     orb_std_set_quantum((uintptr_t)__orb_preempt_start, (uintptr_t)__orb_preempt_end,
                         (uintptr_t)orb_thread_quantum);
     char **argv;

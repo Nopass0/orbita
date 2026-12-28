@@ -1041,21 +1041,27 @@ mod tests {
         m.vm.map(low, 4096, 3).unwrap();
         m.vm.put(low + 128, 42).unwrap();
         let mut r = Registers::default();
+        r.ymm_hi.fill(0x11);
         let pid = m
             .fork_process(&r, [VM | VFORK | SIGCHLD, p + 4096, 0, 0, 0, 0])
             .unwrap();
         r.rax = pid;
         m.rotate(&mut r, false).unwrap();
         assert_eq!((m.family.pid(), r.rsp), (pid, p + 4096));
+        assert_eq!(r.ymm_hi, [0x11; 256]);
+        r.ymm_hi.fill(0x22);
         m.vm.put(low + 128, 17).unwrap();
         assert_eq!(m.execve(&mut r, p + 9, 0, 0), Err(8));
+        assert_eq!(r.ymm_hi, [0x22; 256]);
         assert_eq!(m.vm.word(low + 128), Ok(17));
         assert_eq!(m.execve(&mut r, p, 0, 0), Ok(0));
+        assert_eq!(r.ymm_hi, [0; 256]);
         assert_eq!(r.rip, low + 128);
         assert_eq!(m.vm.read(r.rip, 1), Ok(vec![0xcc]));
         assert!(m.vm.put(r.rip, 0).is_err());
         m.rotate(&mut r, false).unwrap();
         assert_eq!((r.rax, m.family.pid()), (pid, 1));
+        assert_eq!(r.ymm_hi, [0x11; 256]);
         assert_eq!(m.vm.word(low + 128), Ok(17));
         m.rotate(&mut r, true).unwrap();
         assert_eq!(m.vm.read(r.rip, 1), Ok(vec![0xcc]));

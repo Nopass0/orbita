@@ -186,7 +186,7 @@ def build(manifest, name, output, *, native_browser=False):
     if "clang" in Path(compiler).stem.lower():
         cc.append("--target=x86_64-unknown-none-elf")
     # The C CRT and SDK must use the guest target's x86-64 baseline.
-    # Some host compilers default to AVX, which the guest does not enable.
+    # AVX is optional in the guest. The thread switch checks for it at runtime.
     cc += ["-m64", "-march=x86-64", "-mtune=generic", "-mno-red-zone",
            "-O2", "-DORBITA_STD_HEAP", "-ffreestanding", "-fno-stack-protector",
            "-ffunction-sections", "-fdata-sections", "-fno-pic", "-fno-pie",

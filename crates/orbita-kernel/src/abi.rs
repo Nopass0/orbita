@@ -658,6 +658,11 @@ unsafe extern "C" fn call_with_stack(entry: u64, arg: *const OrbAbi, stack_top: 
         "push rbx",
         "push rdi",
         "push rsi",
+        // RSP is aligned after three pushes. XMM6–15 and the FP control
+        // words are nonvolatile under Win64. The SysV callee may use all
+        // XMM registers. Upper YMM lanes are volatile under both ABIs.
+        "sub rsp, 512",
+        "fxsave64 [rsp]",
         "mov rbx, rsp",
         "mov r11, rcx",       // entry address (Win64 arg 1)
         "mov rsp, r8",        // switch stacks (Win64 arg 3)
@@ -665,6 +670,8 @@ unsafe extern "C" fn call_with_stack(entry: u64, arg: *const OrbAbi, stack_top: 
         "mov rdi, rdx",       // the ABI table — SysV first parameter
         "call r11",           // orb_main(table)
         "mov rsp, rbx",       // restore the kernel stack
+        "fxrstor64 [rsp]",
+        "add rsp, 512",
         "pop rsi",
         "pop rdi",
         "pop rbx",

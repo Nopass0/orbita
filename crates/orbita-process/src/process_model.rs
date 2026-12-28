@@ -31,6 +31,8 @@ pub struct SavedUserContext {
 }
 
 impl SavedUserContext {
+    const SYSCALL_BYTES: u64 = 2;
+
     /// Prepares a cooperative re-execution of a blocking syscall: the saved
     /// context resumes at the two-byte `syscall` instruction with the same
     /// operation number and request pointer. The user wrapper is none the
@@ -43,7 +45,13 @@ impl SavedUserContext {
     ) {
         self.rax = operation;
         self.rdi = request_pointer;
-        self.rip = rip_after_syscall.saturating_sub(2);
+        self.rip = rip_after_syscall.saturating_sub(Self::SYSCALL_BYTES);
+    }
+
+    // Complete an already rewound syscall before its caller becomes runnable.
+    fn interrupt_syscall(&mut self, result: u64) {
+        self.rip = self.rip.saturating_add(Self::SYSCALL_BYTES);
+        self.rax = result;
     }
 
     /// Child half of a fork: same registers and user stack, return value 0.
@@ -93,9 +101,10 @@ pub struct ProcessSlot {
     /// Top of the private kernel stack used for this process's syscalls.
     pub kernel_stack_top: u64,
     pub context: SavedUserContext,
-    /// FXSAVE64 image captured at syscall entry (512 bytes, 16-byte aligned
-    /// inside the slot when stored by the kernel scheduler).
+    /// FXSAVE64 bytes. Restoration uses the aligned architecture frame.
     pub fpu: [u8; 512],
+    /// Upper 128 bits of YMM0–YMM15, or zero on legacy CPUs.
+    pub ymm_hi: [u8; 256],
     pub state: SlotState,
 }
 
@@ -173,8 +182,25 @@ impl ProcessTable {
             kernel_stack_top,
             context,
             fpu: [0; 512],
+            ymm_hi: [0; 256],
             state: SlotState::Ready,
         });
+        Some(pid)
+    }
+
+    fn clone_context(
+        &mut self,
+        parent: Pid,
+        pml4: u64,
+        kernel_stack_top: u64,
+        context: SavedUserContext,
+    ) -> Option<Pid> {
+        let slot = self.slot(parent)?;
+        let (fpu, ymm_hi) = (slot.fpu, slot.ymm_hi);
+        let pid = self.spawn(Some(parent), pml4, kernel_stack_top, context)?;
+        let child = self.slot_mut(pid)?;
+        child.fpu = fpu;
+        child.ymm_hi = ymm_hi;
         Some(pid)
     }
 
@@ -186,7 +212,7 @@ impl ProcessTable {
         kernel_stack_top: u64,
     ) -> Option<Pid> {
         let context = self.slot(parent)?.context;
-        self.spawn(Some(parent), pml4, kernel_stack_top, context)
+        self.clone_context(parent, pml4, kernel_stack_top, context)
     }
 
     /// Cooperative fork of a running process: the parent keeps running with
@@ -205,7 +231,7 @@ impl ProcessTable {
             }
             parent_slot.context
         };
-        let child_pid = self.spawn(Some(parent), child_pml4, child_stack_top, parent_context.fork_child())?;
+        let child_pid = self.clone_context(parent, child_pml4, child_stack_top, parent_context.fork_child())?;
         if let Some(parent_slot) = self.slot_mut(parent) {
             parent_slot.context.rax = child_pid.0;
         }
@@ -226,7 +252,7 @@ impl ProcessTable {
         if self.slot(parent)?.state != SlotState::Running || child_pml4 == 0 {
             return None;
         }
-        self.spawn(Some(parent), child_pml4, child_stack_top, parent_context.fork_child())
+        self.clone_context(parent, child_pml4, child_stack_top, parent_context.fork_child())
     }
 
     /// Whether `parent` has at least one child that has not exited yet.
@@ -237,11 +263,18 @@ impl ProcessTable {
     }
 
     /// Saves the complete user context and FPU image atomically.
-    pub fn save_frame(&mut self, pid: Pid, context: SavedUserContext, fpu: [u8; 512]) -> bool {
+    pub fn save_frame(
+        &mut self,
+        pid: Pid,
+        context: SavedUserContext,
+        fpu: &[u8; 512],
+        ymm_hi: &[u8; 256],
+    ) -> bool {
         match self.slot_mut(pid) {
             Some(slot) => {
                 slot.context = context;
-                slot.fpu = fpu;
+                slot.fpu = *fpu;
+                slot.ymm_hi = *ymm_hi;
                 true
             }
             None => false,
@@ -255,14 +288,15 @@ impl ProcessTable {
         pid: Pid,
         cr3: u64,
         context: SavedUserContext,
-        fpu: [u8; 512],
+        fpu: &[u8; 512],
+        ymm_hi: &[u8; 256],
     ) -> Option<Pid> {
         let slot = self.slot(pid)?;
         if slot.state != SlotState::Running || slot.pml4 != cr3 {
             return None;
         }
         let next = self.next_ready()?;
-        self.save_frame(pid, context, fpu);
+        self.save_frame(pid, context, fpu, ymm_hi);
         self.mark_ready(pid);
         Some(next)
     }
@@ -525,10 +559,11 @@ mod tests {
         let mut fpu = [0u8; 512];
         fpu[0] = 0x7f;
         fpu[511] = 0x3f;
-        assert!(table.save_frame(pid, context(0x4242), fpu));
+        assert!(table.save_frame(pid, context(0x4242), &fpu, &[0x5a; 256]));
         assert_eq!(table.context(pid).unwrap().rip, 0x4242);
         assert_eq!(table.slot(pid).unwrap().fpu[0], 0x7f);
         assert_eq!(table.slot(pid).unwrap().fpu[511], 0x3f);
+        assert_eq!(table.slot(pid).unwrap().ymm_hi, [0x5a; 256]);
     }
 
     #[test]
@@ -557,6 +592,25 @@ mod tests {
     }
 
     #[test]
+    fn fork_copies_the_whole_vector_image_but_a_new_slot_starts_clean() {
+        let mut table = ProcessTable::new(5);
+        let parent = table.spawn(None, 0x1000, 0x9000, context(1)).unwrap();
+        table.mark_running(parent);
+        assert!(table.save_frame(parent, context(2), &[0xaa; 512], &[0x55; 256]));
+        let a = table.clone_from(parent, 0x2000, 0xa000).unwrap();
+        let b = table.fork_from_running(parent, 0x3000, 0xb000).unwrap();
+        let c = table.fork_with_context(parent, 0x4000, 0xc000, context(3)).unwrap();
+        let d = table.spawn(Some(parent), 0x5000, 0xd000, context(4)).unwrap();
+        table.slot_mut(parent).unwrap().ymm_hi.fill(0);
+        for child in [a, b, c] {
+            let slot = table.slot(child).unwrap();
+            assert_eq!(slot.fpu, [0xaa; 512]);
+            assert_eq!(slot.ymm_hi, [0x55; 256]);
+        }
+        assert_eq!(table.slot(d).unwrap().ymm_hi, [0; 256]);
+    }
+
+    #[test]
     fn timer_rotates_peers_and_preserves_interrupted_registers() {
         let mut table = ProcessTable::new(3);
         let a = table.spawn(None, 0x1000, 0x9000, context(1)).unwrap();
@@ -564,20 +618,25 @@ mod tests {
         let mut live = context(123);
         live.rcx = 7;
         live.r11 = 42;
-        assert_eq!(table.preempt(a, 0x1000, live, [9; 512]), None);
+        assert_eq!(table.preempt(a, 0x1000, live, &[9; 512], &[19; 256]), None);
         assert_eq!(table.slot(a).unwrap().state, SlotState::Running);
         let b = table.fork_with_context(a, 0x2000, 0x9000, live).unwrap();
         let c = table.fork_with_context(a, 0x3000, 0x9000, live).unwrap();
-        assert_eq!(table.preempt(a, 0x2000, live, [9; 512]), None);
-        assert_eq!(table.preempt(b, 0x2000, live, [9; 512]), None);
-        assert_eq!(table.preempt(a, 0x1000, live, [9; 512]), Some(b));
+        assert_eq!(table.preempt(a, 0x2000, live, &[9; 512], &[19; 256]), None);
+        assert_eq!(table.preempt(b, 0x2000, live, &[9; 512], &[19; 256]), None);
+        assert_eq!(table.preempt(a, 0x1000, live, &[9; 512], &[19; 256]), Some(b));
         let saved = table.slot(a).unwrap();
         assert_eq!(saved.state, SlotState::Ready);
         assert_eq!(saved.context, live);
         assert_eq!(saved.fpu, [9; 512]);
+        assert_eq!(saved.ymm_hi, [19; 256]);
+        assert_eq!(table.slot(b).unwrap().ymm_hi, [0; 256]);
         table.mark_running(b);
-        assert_eq!(table.preempt(b, 0x2000, live, [8; 512]), Some(c));
+        assert_eq!(table.preempt(b, 0x2000, live, &[8; 512], &[18; 256]), Some(c));
         table.mark_running(c);
-        assert_eq!(table.preempt(c, 0x3000, live, [7; 512]), Some(a));
+        assert_eq!(table.preempt(c, 0x3000, live, &[7; 512], &[17; 256]), Some(a));
+        assert_eq!(table.slot(a).unwrap().ymm_hi, [19; 256]);
+        assert_eq!(table.slot(b).unwrap().ymm_hi, [18; 256]);
+        assert_eq!(table.slot(c).unwrap().ymm_hi, [17; 256]);
     }
 }
