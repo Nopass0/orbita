@@ -90,7 +90,7 @@ jobs:
           for f in target/source-proof/*/*.ppm; do
             ffmpeg -nostdin -loglevel error -threads 1 -i "$f" -frames:v 1 -threads 1 -n "${f%.ppm}.png"
           done
-      - name: Keep measurements and screenshots only
+      - name: Keep measurements
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -101,4 +101,25 @@ jobs:
             target/source-proof/inputs.txt
             target/source-proof/comparison.json
             target/source-proof/*/results.json
-            target/source-proof/*/*.png
+      - name: Keep comparison frames
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: source-command-comparison
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            target/source-proof/control*/*.png
+            target/source-proof/direct*/*.png
+      - name: Keep file operation frames
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: source-command-files
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            target/source-proof/copy/*.png
+            target/source-proof/cat/*.png
+            target/source-proof/cksum/*.png
+            target/source-proof/wc/*.png
