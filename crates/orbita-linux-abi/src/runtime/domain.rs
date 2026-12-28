@@ -23,6 +23,13 @@ pub(super) struct Address {
     raw: Vec<u8>,
 }
 impl Address {
+    pub(super) fn path(&self) -> Option<&str> {
+        match &self.key {
+            Key::File(path) => Some(path),
+            Key::Abstract(_) => None,
+        }
+    }
+
     pub(super) fn read(
         vm: &Memory,
         fs: &Store,
@@ -279,6 +286,9 @@ impl Named {
         }
     }
 }
+
+#[cfg(test)]
+mod path_tests;
 
 #[cfg(test)]
 mod tests {

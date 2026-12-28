@@ -202,6 +202,10 @@ impl Machine<'_> {
     pub(super) fn watch_path(&self, at: u64, nofollow: bool, only_dir: bool) -> Result<String> {
         let path = self.key(CWD, &self.vm.string(at)?)?;
         let key = if nofollow { self.unfollowed(&path)? } else { self.fs.resolve(&path)? };
+        if self.domain.contains(&key) {
+            self.socket_access(&key, 4)?;
+            return if only_dir { Err(20) } else { Ok(key) };
+        }
         if !self.fs.dirs.contains(&key) {
             if !self.fs.files.contains_key(&key) && !self.fs.links.contains_key(&key) { return Err(2); }
             if only_dir { return Err(20); }
@@ -295,13 +299,25 @@ impl Machine<'_> {
         }
         self.fs.file(&key)
     }
-    pub(super) fn add(&mut self, desc: Descriptor, min: i32) -> Result<u64> {
-        let n = (min.max(0)..self.limits[7].0 as i32)
+    fn free_fd(&self, min: i32) -> Result<i32> {
+        (min.max(0)..self.limits[7].0 as i32)
             .find(|n| !self.fds.contains_key(n))
-            .ok_or(24)?;
+            .ok_or(24)
+    }
+    pub(super) fn add(&mut self, desc: Descriptor, min: i32) -> Result<u64> {
+        let n = self.free_fd(min)?;
         self.fds.insert(n, desc);
         Ok(n as u64)
     }
+    // Only canonical filesystem sockets have path permissions. Search the
+    // directories before checking the requested bits on the socket itself.
+    pub(super) fn socket_access(&self, key: &str, requested: u64) -> Result<()> {
+        for (end, _) in key.match_indices('/') {
+            self.check_owner(&key[..end.max(1)], 1)?;
+        }
+        self.check_owner(key, requested)
+    }
+
     fn check_owner(&self, key: &str, requested: u64) -> Result<()> {
         let key = self.fs.primary(key);
         if requested & !7 != 0 {
@@ -324,8 +340,16 @@ impl Machine<'_> {
     }
     fn open(&mut self, dir: i32, name: u64, flags: u64, mode: u64) -> Result<u64> {
         let raw = self.vm.string(name)?;
+        if raw.is_empty() {
+            return Err(2);
+        }
         let path = self.key(dir, &raw)?;
         let key = self.fs.resolve(&path)?;
+        // Path normalization removes the trailing slash. O_CREAT must
+        // never create or truncate a regular file through that spelling.
+        if flags & 64 != 0 && raw.ends_with('/') {
+            return Err(21);
+        }
         if key == "/proc/meminfo" {
             super::system::refresh(&mut self.fs);
         }
@@ -373,6 +397,7 @@ impl Machine<'_> {
             return self.open_audio(flags);
         }
         if self.domain.contains(&key) {
+            self.socket_access(&key, 0)?;
             return Err(if flags & 192 == 192 { 17 } else { 6 });
         }
         let directory = self.is_directory(&key);
@@ -389,6 +414,9 @@ impl Machine<'_> {
         if !directory && flags & 65536 != 0 {
             return Err(20);
         }
+        // This call owns the descriptor table until it returns. Check
+        // capacity before publishing a file or truncating existing data.
+        let num = self.free_fd(0)?;
         if !exists {
             if !matches!(
                 key.as_str(),
@@ -426,7 +454,8 @@ impl Machine<'_> {
         } else {
             0
         };
-        let mut desc = Descriptor::new(key, offset, flags);
+        // O_CREAT, O_EXCL and O_TRUNC are not persistent status flags.
+        let mut desc = Descriptor::new(key, offset, flags & !(64 | 128 | 512));
         if store::is_proc(&desc.path) {
             desc.proc_data = self.fs.files.get(&desc.path).cloned().map(ProcFile::Snapshot);
         }
@@ -434,11 +463,11 @@ impl Machine<'_> {
         if directory {
             desc.directory = Some(directory::Cursor::default());
         }
-        let num = self.add(desc, 0)?;
+        self.fds.insert(num, desc);
         if flags & 0x20_0000 == 0 {
-            self.changes.opened(&self.fds[&(num as i32)].path, directory);
+            self.changes.opened(&self.fds[&num].path, directory);
         }
-        Ok(num)
+        Ok(num as u64)
     }
 
     fn read(&mut self, n: i32, at: u64, want: u64, pos: Option<usize>) -> Result<u64> {
@@ -683,6 +712,9 @@ impl Machine<'_> {
             self.audio_permission()?;
             (0o20200, 0)
         } else if name == "anon_inode:[socket]" || self.domain.contains(&name) {
+            if name.starts_with('/') {
+                self.socket_access(&name, 0)?;
+            }
             (0o140777, 0)
         } else if name == "anon_inode:[pipe]" {
             (0o10600, 0)
@@ -841,14 +873,15 @@ impl Machine<'_> {
                 }
                 if self.is_directory(&key)
                     || self.fs.files.contains_key(&key)
-                    || self.domain.contains(&key)
                     || self.fs.command(&key).is_some()
                 {
                     self.check_owner(&key, requested)?;
-                    Ok(0)
+                } else if self.domain.contains(&key) {
+                    self.socket_access(&key, requested)?;
                 } else {
-                    Err(2)
+                    return Err(2);
                 }
+                Ok(0)
             }
             32 => self.duplicate_fd(fd, None, 0, false),
             33 => self.duplicate_fd(fd, Some(b as i32), 0, false),
@@ -1056,6 +1089,8 @@ impl Machine<'_> {
                 self.unlink_entry(&key);
                 Ok(0)
             }
+            // creat(path, mode) = open(path, O_WRONLY | O_CREAT | O_TRUNC, mode).
+            85 => self.open(CWD, a, 1 | 64 | 512, b),
             87 | 263 => {
                 let (dir, p) = if n == 87 { (CWD, a) } else { (fd, b) };
                 if n == 263 && c != 0 {
@@ -1437,6 +1472,75 @@ mod tests {
         assert_eq!(m.files(16, [alias, 0x5421, p, 0, 0, 0]), Ok(0));
         assert_eq!(m.files(72, [fd, 3, 0, 0, 0, 0]), Ok(2));
         assert_eq!(m.files(16, [999, 0x5421, p, 0, 0, 0]), Err(9));
+    }
+
+    fn creat(m: &mut Machine<'_>, path: u64, mode: u64) -> Result<u64> {
+        let mut regs = crate::runtime::Registers { rax: 85, ..Default::default() };
+        m.syscall(&mut regs, [path, mode, 0, 0, 0, 0])
+    }
+
+    #[test]
+    fn creat_uses_cwd_umask_and_independent_write_only_offsets() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/tmp\0draft\0").unwrap();
+        m.files(80, [p, 0, 0, 0, 0, 0]).unwrap();
+        m.files(95, [0o027, 0, 0, 0, 0, 0]).unwrap();
+        let first = creat(&mut m, p + 5, 0o666).unwrap();
+        assert_eq!(m.fs.permissions("/tmp/draft"), Some(0o640));
+        assert_eq!(m.files(72, [first, 1, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(72, [first, 3, 0, 0, 0, 0]).unwrap() & (3 | 64 | 512), 1);
+        assert_eq!(m.files(0, [first, p, 1, 0, 0, 0]), Err(9));
+        assert_eq!(m.files(1, [first, p + 5, 5, 0, 0, 0]), Ok(5));
+
+        let next = creat(&mut m, p + 5, 0o400).unwrap();
+        assert!(m.file_data(first as i32).unwrap().is_empty());
+        assert_eq!(m.fs.permissions("/tmp/draft"), Some(0o640));
+        assert_eq!(m.files(8, [first, 0, 1, 0, 0, 0]), Ok(5));
+        assert_eq!(m.files(8, [next, 0, 1, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(1, [next, p + 5, 1, 0, 0, 0]), Ok(1));
+        assert_eq!(&**m.file_data(first as i32).unwrap(), b"d");
+    }
+
+    #[test]
+    fn creat_rejects_bad_names_and_respects_write_checks_after_resolution() {
+        let mut fs = Store::new();
+        fs.insert("/tmp/locked", b"data".to_vec());
+        fs.modes.insert("/tmp/locked".into(), 0o400);
+        fs.links.insert("/tmp/link".into(), "locked".into());
+        fs.links.insert("/tmp/me".into(), "/proc/self".into());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        assert_eq!(creat(&mut m, 0, 0o600), Err(14));
+        for (name, errno) in [
+            ("", 2), ("/tmp", 21), ("/tmp/new/", 21), ("/tmp/missing/child", 2),
+            ("/tmp/link", 13), ("/tmp/me/setgroups", 13), ("/tmp/me/new", 13),
+        ] {
+            m.vm.write(p, format!("{name}\0").as_bytes()).unwrap();
+            assert_eq!(creat(&mut m, p, 0o600), Err(errno), "{name:?}");
+        }
+        assert_eq!(&**m.fs.file("/tmp/locked").unwrap(), b"data");
+        assert!(!m.fs.files.contains_key("/tmp/new"));
+        assert!(!m.fs.files.contains_key("/proc/self/new"));
+        assert_eq!(m.fds.len(), 3);
+    }
+
+    #[test]
+    fn creat_emfile_leaves_files_and_creation_metadata_untouched() {
+        let mut fs = Store::new();
+        fs.insert("/tmp/saved", b"keep".to_vec());
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.limits[7].0 = 3;
+        for name in ["/tmp/saved", "/tmp/new"] {
+            m.vm.write(p, format!("{name}\0").as_bytes()).unwrap();
+            assert_eq!(creat(&mut m, p, 0o600), Err(24));
+        }
+        assert_eq!(&**m.fs.file("/tmp/saved").unwrap(), b"keep");
+        assert!(!m.fs.files.contains_key("/tmp/new"));
+        assert!(!m.fs.modes.contains_key("/tmp/new"));
+        assert!(!m.fs.times.contains_key("/tmp/new"));
     }
 
     #[test]

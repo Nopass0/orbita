@@ -561,6 +561,12 @@ impl Machine<'_> {
         match n {
             42 => {
                 let dest = Address::read(&self.vm, &self.fs, &self.cwd, b, c, false)?;
+                if let Some(path) = dest.path()
+                    && self.domain.contains(path)
+                {
+                    // Connecting to a pathname socket requires write access.
+                    self.socket_access(path, 2)?;
+                }
                 let stream = named.connect(&self.domain, dest, pid)?;
                 s.connected = Endpoint::Local(stream);
                 Ok(0)

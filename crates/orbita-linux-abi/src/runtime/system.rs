@@ -71,6 +71,9 @@ pub(super) fn install(fs: &mut Store) {
         b"NAME=\"Orbita OS\"\nID=orbita\nPRETTY_NAME=\"Orbita OS\"\n".to_vec(),
     );
     fs.modes.insert("/etc/os-release".into(), 0o444);
+    for (path, limit) in super::events::inotify::PROC_LIMITS {
+        fs.insert(path, format!("{limit}\n").into_bytes());
+    }
     refresh(fs);
 }
 

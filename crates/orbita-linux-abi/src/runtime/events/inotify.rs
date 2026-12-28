@@ -37,6 +37,13 @@ const LIMIT: usize = 256;
 const CAPACITY: usize = 64 << 10;
 const INSTANCES: usize = 32;
 
+// One registry per application family. Every live instance has its own
+// watch table, including after dup, fork and descriptor passing.
+pub(in crate::runtime) const PROC_LIMITS: [(&str, usize); 2] = [
+    ("/proc/sys/fs/inotify/max_user_instances", INSTANCES),
+    ("/proc/sys/fs/inotify/max_user_watches", INSTANCES * LIMIT),
+];
+
 struct Watch {
     path: String,
     id: i32,
@@ -305,6 +312,43 @@ mod tests {
 
     fn word(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    fn read_limit(m: &mut Machine<'_>, p: u64, name: &str) -> usize {
+        let path = alloc::format!("/proc/sys/fs/inotify/{name}\0");
+        m.vm.write(p, path.as_bytes()).unwrap();
+        assert_eq!(m.files(2, [p, 1, 0, 0, 0, 0]), Err(13));
+        let fd = m.files(2, [p, 0x80000, 0, 0, 0, 0]).unwrap();
+        let len = m.files(0, [fd, p + 256, 32, 0, 0, 0]).unwrap();
+        let bytes = m.vm.read(p + 256, len as usize).unwrap();
+        assert_eq!(m.files(0, [fd, p + 256, 32, 0, 0, 0]), Ok(0));
+        assert_eq!(m.files(3, [fd, 0, 0, 0, 0, 0]), Ok(0));
+        let text = core::str::from_utf8(&bytes).unwrap();
+        text.strip_suffix('\n').unwrap().parse().unwrap()
+    }
+
+    #[test]
+    fn proc_reports_the_actual_private_inotify_capacity() {
+        let mut fs = Store::new();
+        crate::runtime::system::install(&mut fs);
+        let mut m = Machine::new(&mut fs, false);
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let instances = read_limit(&mut m, p, "max_user_instances");
+        let watches = read_limit(&mut m, p, "max_user_watches");
+        let mut queues = Vec::new();
+        for _ in 0..instances {
+            queues.push(m.changes.new_queue().unwrap());
+        }
+        assert_eq!(m.changes.new_queue().err(), Some(24));
+        let mut queue = queues[0].borrow_mut();
+        for n in 0..watches / instances {
+            queue.add(alloc::format!("/watched/{n}"), ATTRIB).unwrap();
+        }
+        assert_eq!(queue.descriptors.len() * instances, watches);
+        assert_eq!(queue.add("/full".into(), ATTRIB), Err(28));
+        assert_eq!(queue.add("/watched/0".into(), MODIFY), Ok(1));
+        queue.remove(1).unwrap();
+        assert!(queue.add("/new".into(), ATTRIB).is_ok());
     }
 
     #[test]
