@@ -114,6 +114,16 @@ fn command_environment(fs: &mut Store) -> Vec<String> {
 }
 
 impl Desktop<'static> {
+    /// Physical and deferred page counts for the protected initial stack.
+    /// Read the actual mappings while the new process is still stopped.
+    #[cfg(all(feature = "stack-profile", not(any(feature = "tools", target_os = "orbita"))))]
+    pub fn initial_stack_pages(&self) -> Option<(u64, u64)> {
+        if self.done.is_some() || self.machine.metrics.as_ref()?.calls != 0 {
+            return None;
+        }
+        self.machine.vm.initial_stack_pages(self.regs.rsp)
+    }
+
     /// Counters for this isolated v5 command and its children, if enabled.
     #[cfg(all(feature = "command-pages", not(any(feature = "tools", target_os = "orbita"))))]
     pub fn command_pages(&self) -> Option<crate::image::command::PageCounters> {
@@ -466,6 +476,26 @@ impl<'a> Desktop<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "stack-profile", feature = "command-pages",
+              not(any(feature = "tools", target_os = "orbita", feature = "parallel-quantum"))))]
+    #[test]
+    #[ignore = "requires the pinned ORBITA_TELEGRAM_READY volume"]
+    fn ordinary_telegram_reader_enters_with_measured_stack() {
+        use crate::profile::{COMMAND, Telegram};
+        let path = std::env::var_os("ORBITA_TELEGRAM_READY").unwrap();
+        let mut profile = Telegram::new(alloc::sync::Arc::new(std::fs::read(path).unwrap())).unwrap();
+        assert!(profile.mount().is_err());
+        while !profile.check_block().unwrap() {}
+        let fs = profile.mount().unwrap();
+        assert_eq!(Telegram::inventory(&fs), Ok((4, 384)));
+        let app = Desktop::open(fs, &[COMMAND.into()], true).unwrap();
+        assert!(app.command_pages().is_none());
+        assert!(!app.machine.vm.has_primary());
+        let expected = if cfg!(feature = "demand-stack") { (16, 2032) } else { (2048, 0) };
+        assert_eq!(app.initial_stack_pages(), Some(expected));
+    }
+
     #[test]
     fn a_graphical_command_has_its_own_xkb_search_root_but_no_external_layout_files() {
         let mut root = Store::new();

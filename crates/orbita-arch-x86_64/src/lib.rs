@@ -180,14 +180,19 @@ pub mod cpu {
         mov rcx, cr2
         mov rdx, [rsp + {fault_error}]
         .if {primary_stop}
-        # Only non-present CPL3 data reads and instruction fetches may
-        # suspend. The ordinary repair hook still handles protection faults.
+        # Only non-present CPL3 accesses may suspend. Stack writes are
+        # range-checked by the opt-in callback. The ordinary repair hook
+        # still handles protection faults, including private fork writes.
         cmp word ptr [rsp + {fault_cs}], 0x2b
         jne 41f
         cmp qword ptr [rip + {page_stop}], 0
         je 41f
         cmp rdx, 4
         je 40f
+        .if {stack_stop}
+        cmp rdx, 6
+        je 40f
+        .endif
         cmp rdx, 20
         jne 41f
     40:
@@ -243,6 +248,7 @@ pub mod cpu {
         fault_error = const FAULT_SCRATCH + 7 * 8,
         fault_cs = const FAULT_SCRATCH + 7 * 8 + 16,
         primary_stop = const cfg!(feature = "primary-stop") as usize,
+        stack_stop = const cfg!(feature = "stack-stop") as usize,
         page_stop = sym PAGE_STOP,
         page_handler = sym PAGE_HANDLER,
         cause = sym NET_CAUSE,

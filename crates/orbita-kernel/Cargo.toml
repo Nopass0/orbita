@@ -52,6 +52,10 @@ test-demand-reuse = ["test-demand-cluster", "orbita-linux-abi/demand-reuse"]
 test-demand-borrow = ["test-demand-cluster", "orbita-linux-abi/demand-borrow"]
 # Sparse checked v5 commands, independent of the Telegram medium and its test profile.
 command-pages = ["orbita-linux-abi/command-pages", "orbita-arch-x86_64/primary-stop"]
+# Only for directly owned v5 PIE and verified primary desktop experiments.
+test-demand-stack = ["test-stack-profile", "orbita-linux-abi/demand-stack", "orbita-arch-x86_64/stack-stop"]
+# Both measurement builds retain the same full-file reader and command services.
+test-stack-profile = ["test-kit", "command-pages", "orbita-linux-abi/stack-profile"]
 # Update the existing per-source digest while the next FAT batch is in flight.
 package-pipeline = []
 # Borrow verified desktop text only during a stopped BSP launch.

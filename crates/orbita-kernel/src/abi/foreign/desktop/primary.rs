@@ -21,6 +21,11 @@ fn page_owner() -> Option<u64> {
     }
 }
 
+#[cfg(feature = "test-demand-stack")]
+pub(super) fn stack_owner() -> bool {
+    !cfg!(feature = "parallel-quantum") && page_owner().is_some()
+}
+
 // #PF runs with interrupts masked. Never acquire locks, enable interrupts,
 // access process bytes, or call a device driver from this function.
 pub(super) extern "win64" fn capture(address: u64, error: u64) -> bool {
@@ -47,16 +52,21 @@ pub(super) extern "win64" fn capture(address: u64, error: u64) -> bool {
 pub(super) fn enter(
     regs: &mut abi::Registers,
     mut labels: Option<abi::linux::Linux>,
-    span: Range<u64>,
+    span: kernel::FaultRanges,
     resolve: &mut dyn FnMut(u64, u64) -> kernel::PrimaryFault,
 ) -> Option<(Stop, u16)> {
-    if cfg!(feature = "parallel-quantum") || span.start < sparse::BASE || span.end > sparse::END {
+    #[cfg(feature = "test-demand-stack")]
+    let (image, stack) = (span.image.as_ref(), span.stack.as_ref());
+    #[cfg(not(feature = "test-demand-stack"))]
+    let (image, stack) = (Some(&span), None);
+    let invalid = |r: &Range<u64>| r.start < sparse::BASE || r.end > sparse::END;
+    if cfg!(feature = "parallel-quantum") || image.is_some_and(invalid) || stack.is_some_and(invalid) {
         return None;
     }
     let root = page_owner()?;
     let mut completed = 0u16;
     loop {
-        if page_owner()? != root || !validated(root, regs) || !WINDOW.arm(root, &span) {
+        if page_owner()? != root || !validated(root, regs) || !WINDOW.arm_regions(root, image, stack) {
             return None;
         }
         let result = run_frame(root, regs, labels);
@@ -74,10 +84,10 @@ pub(super) fn enter(
         if let Some(stop) = stopped_reason(reason) {
             return (address == 0).then_some((stop, completed));
         }
-        let error = gate::fault(reason, address, &span, regs.rip)?;
+        let error = gate::fault_in(reason, address, image, stack, regs.rip)?;
         if !regs.sanitize()
             || !(sparse::BASE..=sparse::END).contains(&regs.rsp)
-            || ((error == 4 || regs.rip >> 12 != address >> 12)
+            || ((error != 20 || regs.rip >> 12 != address >> 12)
                 && !sparse::executable(&CloneFrames::new(), root, regs.rip))
         {
             return None;

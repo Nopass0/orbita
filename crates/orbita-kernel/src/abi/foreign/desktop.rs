@@ -84,6 +84,8 @@ pub(in crate::abi) fn install(notices: Notices, sound: Sound, heap_bytes: usize)
         enter,
         #[cfg(any(feature = "test-demand-primary", feature = "command-pages"))]
         enter_primary: primary::enter,
+        #[cfg(feature = "test-demand-stack")]
+        stack_owner: primary::stack_owner,
         #[cfg(feature = "parallel-quantum")]
         pair_available: pair::available,
         #[cfg(feature = "parallel-quantum")]

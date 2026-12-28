@@ -563,6 +563,15 @@ impl Machine<'_> {
         if self.family.count() >= (EXEC_SLOT - 1) as usize {
             return Err(11);
         }
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        {
+            if flags & (PARENT_TID | PIDFD) != 0 {
+                self.vm.prepare_tid(ptid)?;
+            }
+            if flags & (CHILD_TID | CLEAR_TID) != 0 {
+                self.vm.prepare_tid(ctid)?;
+            }
+        }
         let (space, parked) = if flags & VM != 0 {
             (self.family.active.space.clone(), None)
         } else {
@@ -949,6 +958,53 @@ impl Machine<'_> {
 mod tests {
     use super::*;
     use crate::image::tests::sample;
+
+    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", feature = "parallel-quantum", target_os = "orbita"))))]
+    #[test]
+    fn pending_stack_respects_mmap_replacement_and_tid_allocation_failure() {
+        use crate::image::command::tests::helper_fixture;
+        use crate::kernel::PrimaryFault;
+        use crate::memory::PAGE;
+        use alloc::sync::Arc;
+        let (mut fs, main) = Store::from_command(Arc::new(helper_fixture())).unwrap();
+        let mut machine = Machine::new(&mut fs, false);
+        let mut regs = machine.load(&[main], &[]).unwrap();
+        let span = machine.vm.stack_range().unwrap();
+        let p = span.start + 19 * PAGE;
+        let c = p + 5 * PAGE;
+        let count = machine.family.count();
+        machine.vm.page_probe = Some(|op, _, _, _| op != crate::context::COMMIT);
+        let fork = [SIGCHLD | CHILD_TID | PARENT_TID, 0, p, c, 0, 0];
+        assert_eq!(machine.fork_process(&regs, fork), Err(12));
+        assert_eq!(machine.family.count(), count);
+        assert_eq!(machine.vm.word(p), Ok(0));
+        assert_eq!(machine.vm.word(c), Ok(0));
+        machine.vm.page_probe = None;
+        let child = machine.fork_process(&regs, fork).unwrap();
+        assert_eq!(machine.vm.word(p), Ok(child));
+        regs.rax = child;
+        machine.rotate(&mut regs, false).unwrap();
+        assert_eq!(machine.family.pid(), child);
+        assert_eq!(machine.vm.word(c), Ok(child));
+        let at = span.start + 44 * PAGE;
+        regs.rax = 10;
+        assert_eq!(machine.syscall(&mut regs, [at, PAGE, 1, 0, 0, 0]), Ok(0));
+        assert_eq!(machine.primary_fault(at, 6), PrimaryFault::Denied);
+        regs.rax = 11;
+        assert_eq!(machine.syscall(&mut regs, [at, PAGE, 0, 0, 0, 0]), Ok(0));
+        assert_eq!(machine.primary_fault(at, 4), PrimaryFault::Denied);
+        regs.rax = 9;
+        assert_eq!(machine.syscall(&mut regs, [at, PAGE, 3, 0x32, u64::MAX, 0]), Ok(at));
+        machine.vm.write(at, b"new").unwrap();
+        assert_eq!(machine.primary_fault(at, 6), PrimaryFault::Failed);
+        assert_eq!(machine.vm.read(at, 3).unwrap(), b"new");
+        machine.exit = Some(0);
+        machine.rotate(&mut regs, false).unwrap();
+        assert_eq!(machine.family.pid(), 1);
+        assert_eq!(machine.vm.word(c), Ok(0));
+        assert_eq!(machine.vm.read(at, 3).unwrap(), [0; 3]);
+        assert_eq!(machine.primary_fault(at, 6), PrimaryFault::Resolved);
+    }
 
     #[cfg(not(feature = "tools"))]
     #[test]

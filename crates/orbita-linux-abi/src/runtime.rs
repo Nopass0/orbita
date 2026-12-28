@@ -182,6 +182,10 @@ impl<'a> Machine<'a> {
     #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
     fn primary_fault(&mut self, address: u64, error: u64) -> crate::kernel::PrimaryFault {
         use crate::kernel::PrimaryFault;
+        #[cfg(feature = "demand-stack")]
+        if let Some(result) = self.vm.stack_fault(address, error) {
+            return result;
+        }
         // Classify a user violation before touching the device. No failed
         // resolution can be reinterpreted as a recoverable child exit.
         if self.vm.primary_denied(address, error) {
@@ -367,7 +371,18 @@ impl<'a> Machine<'a> {
         } else {
             (0, exe.entry)
         };
-        let (rsp, aux) = stack::prepare(&mut self.vm, &exe, ld, args, env, self.family.userns().ids())
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        let deferred = !cfg!(feature = "parallel-quantum")
+            // An owned display also runs on a private root with the ordinary
+            // fully verified reader. The stopped kernel still admits the root.
+            && (self.fs.command_pages.is_some() || self.vm.has_primary()
+                || (matches!(self.fs, Root::Owned(_)) && self.display.is_some()))
+            && context::can_defer_stack();
+        #[cfg(not(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita")))))]
+        let deferred = false;
+        let (rsp, aux) = stack::prepare(
+            &mut self.vm, &exe, ld, args, env, self.family.userns().ids(), deferred,
+        )
             .map_err(|e| format!("stack setup errno={e}"))?;
         self.fs
             .links
@@ -935,7 +950,7 @@ impl<'a> Machine<'a> {
                 let reason = launch_time!(self, Enter, unsafe {
                     match local {
                         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
-                        _ if let Some(span) = self.vm.primary_range() => {
+                        _ if let Some(span) = self.vm.fault_ranges() => {
                             context::enter_primary(regs, local, span, &mut |addr, error| {
                                 self.primary_fault(addr, error)
                             })

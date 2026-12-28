@@ -22,6 +22,10 @@ demand-cluster = ["demand-readonly"]
 demand-reuse = ["demand-cluster"]
 demand-borrow = ["demand-cluster"]
 command-pages = ["demand-borrow"]
+# Guarded private stacks with sparse, zeroed pages on stopped BSP roots.
+demand-stack = ["command-pages"]
+# Count the real initial mappings in both arms of a cold desktop comparison.
+stack-profile = ["launch-profile"]
 desktop-network = ["dep:orbita-net"]
 # Opt-in aligned, verified program source for a stopped BSP launch.
 pinned-rx = ["desktop-profile"]

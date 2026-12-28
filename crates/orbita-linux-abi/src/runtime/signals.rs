@@ -759,6 +759,37 @@ mod tests {
         }
         assert_eq!(m.family.count(), 0);
     }
+    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+    #[test]
+    fn signal_frame_can_enter_a_missing_stack_page_and_return_to_the_original_context() {
+        use crate::{memory::PAGE, stack::SIZE};
+        let mut fs = Store::new();
+        let mut machine = Machine::new(&mut fs, false);
+        let low = machine.vm.allocate(SIZE + 2 * PAGE, PAGE, 0).unwrap() + PAGE;
+        machine.vm.reserve_stack(low, 512).unwrap();
+        let p = machine.vm.allocate(PAGE, PAGE, 3).unwrap();
+        let edge = machine.vm.stack_range().unwrap().end;
+        let mut regs = Registers {
+            rsp: edge + 16,
+            rip: p + 0x400,
+            rdi: 123,
+            ..Default::default()
+        };
+        machine.vm.put(p, p + 0x200).unwrap();
+        machine.vm.put(p + 16, p + 0x210).unwrap();
+        call(&mut machine, &mut regs, 13, [10, p, 0, 8]).unwrap();
+        call(&mut machine, &mut regs, 234, [1, 1, 10, 0]).unwrap();
+        regs.rax = 0x1234;
+        machine.deliver(&mut regs).unwrap();
+        assert!(regs.rsp < edge);
+        assert_eq!(regs.rdi, 10);
+        assert_eq!(machine.vm.word(regs.rsp).unwrap(), p + 0x210);
+        assert!(machine.vm.stack_range().unwrap().end <= regs.rsp);
+        regs.rsp += 8;
+        assert_eq!(call(&mut machine, &mut regs, 15, [0; 4]), Ok(0x1234));
+        assert_eq!((regs.rdi, regs.rip, regs.rsp), (123, p + 0x400, edge + 16));
+    }
+
     #[test]
     fn masked_raise_uses_signal_stack_and_sigreturn_restores_changed_context() {
         let mut fs = Store::new();

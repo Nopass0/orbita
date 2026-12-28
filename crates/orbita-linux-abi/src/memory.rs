@@ -39,6 +39,10 @@ pub(super) enum ProtectionDenial {
 mod initialized;
 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
 mod primary;
+#[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+mod deferred_stack;
+#[cfg(all(feature = "stack-profile", not(any(feature = "tools", target_os = "orbita"))))]
+mod initial_stack;
 mod program;
 #[cfg(not(feature = "tools"))]
 mod remap;
@@ -66,6 +70,8 @@ struct Area {
     hi: u64,
     prot: u32,
     backed: bool,
+    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+    stack: bool,
     anonymous: bool,
     dont_fork: bool,
     wipe_on_fork: bool,
@@ -76,6 +82,13 @@ struct Area {
 }
 
 impl Area {
+    fn deferred_stack(&self) -> bool {
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        { self.stack }
+        #[cfg(not(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita")))))]
+        { false }
+    }
+
     // Only reserve_primary can designate an unbacked immutable primary area.
     // MAP_FIXED replacement, PROT_NONE and anonymous allocations cannot
     // acquire this identity merely by reusing the same virtual address.
@@ -125,6 +138,7 @@ impl Area {
         self.hi == next.lo
             && self.prot == next.prot
             && self.backed == next.backed
+            && self.deferred_stack() == next.deferred_stack()
             && self.anonymous == next.anonymous
             && self.dont_fork == next.dont_fork
             && self.wipe_on_fork == next.wipe_on_fork
@@ -143,6 +157,8 @@ pub struct Memory {
     parked: u32,
     #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
     primary: Option<primary::Mapping>,
+    #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+    stack: Option<core::ops::Range<u64>>,
     program: Option<program::Program>,
     #[cfg(not(feature = "tools"))]
     last_file: Option<remap::FilePages>,
@@ -172,6 +188,14 @@ fn extent(at: u64, len: u64) -> Result<u64> {
 }
 
 impl Memory {
+    #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
+    fn stack_overlaps(&self, _at: u64, _end: u64) -> bool {
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        { self.stack.as_ref().is_some_and(|s| s.start < _end && _at < s.end) }
+        #[cfg(not(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita")))))]
+        { false }
+    }
+
     pub(super) fn slot(&self) -> u32 {
         self.parked
     }
@@ -246,6 +270,11 @@ impl Memory {
                 self.fork_chunk(&mut child, area, at, len, direct)?;
                 at += len;
             }
+        }
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        if self.stack.is_some() {
+            child.stack = self.stack.clone();
+            child.forget_stack(0, u64::MAX);
         }
         // All mappings succeeded. From here on either process must detach
         // the inherited private file pages before PROT_NONE or a write.
@@ -439,6 +468,10 @@ impl Memory {
         let bytes = up(len).ok_or(ENOMEM)?;
         let end = self.checked(at, bytes, 0).map_err(|_| ENOMEM)?;
         self.writable(out, (bytes / PAGE) as usize)?;
+        // Copyout can split stack metadata. Resolve the result range before
+        // keeping any index into the area list, including overlapping queries.
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        self.populate_stack(out, out + bytes / PAGE)?;
         // Validate both complete ranges before the first output byte. The
         // destination can overlap the query, so never read process contents.
         static ZERO: [u8; 4096] = [0; 4096];
@@ -621,6 +654,8 @@ impl Memory {
             hi: end,
             prot,
             backed: prot != 0,
+            #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+            stack: false,
             anonymous,
             dont_fork: false,
             wipe_on_fork: false,
@@ -718,6 +753,8 @@ impl Memory {
         self.areas.drain(first..last);
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         self.clear_released_primary(at, end);
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        self.forget_stack(at, end);
         if at >= MAP_BASE {
             self.prefix_end = self.prefix_end.min(at);
         }
@@ -816,12 +853,14 @@ impl Memory {
                 if self.areas[self.first(at)..]
                     .iter()
                     .take_while(|a| a.lo < end)
-                    .any(|a| (!a.backed && !a.deferred_primary()) || a.prot & needed == 0)
+                    .any(|a| (!a.backed && !a.deferred_primary() && !a.deferred_stack()) || a.prot & needed == 0)
                 {
                     return Err(EINVAL);
                 }
                 #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
                 self.populate_primary(at, end)?;
+                #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+                self.populate_stack(at, end)?;
             }
             _ => {}
         }
@@ -934,6 +973,8 @@ impl Memory {
         }
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         self.populate_primary(at, end)?;
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        self.populate_stack(at, end)?;
         let (first, last) = self.split_range(at, end)?;
         // Detach the entire range before allowing a single write. Also
         // detach before PROT_NONE: the kernel only copies readable pages.
@@ -1015,7 +1056,9 @@ impl Memory {
         }
         self.checked(at, out.len() as u64, if writable { 3 } else { 1 })?;
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
-        if !writable && self.has_primary() && self.copy_primary(at, out)? {
+        if ((!writable && self.has_primary()) || self.stack_overlaps(at, at + out.len() as u64))
+            && self.copy_primary(at, out)?
+        {
             return Ok(());
         }
         self.copy_backed(at, out)
@@ -1058,6 +1101,8 @@ impl Memory {
             return Ok(());
         }
         self.writable(at, bytes.len())?;
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        self.populate_stack(at, at + bytes.len() as u64)?;
         #[cfg(target_os = "uefi")]
         if !context::write(at, bytes) { return Err(EFAULT); }
         #[cfg(target_os = "orbita")]
@@ -1481,6 +1526,8 @@ mod lending_tests {
             lo: MAP_BASE, hi: MAP_BASE + PAGE, prot: 3, backed: true, anonymous: true,
             dont_fork:false, wipe_on_fork:false, noexec:false, immutable:false,
             file:FileSnapshot::None,shared:None,
+            #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+            stack:false,
         };
         assert!(a.can_lend());
         for prot in 0..=7 {

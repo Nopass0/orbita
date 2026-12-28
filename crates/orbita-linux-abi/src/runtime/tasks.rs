@@ -451,6 +451,15 @@ impl Machine<'_> {
         if flags & (CHILD_SET | CHILD_CLEAR) != 0 && child != 0 {
             self.vm.writable(child, 4)?
         }
+        #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
+        {
+            if flags & PARENT_TID != 0 {
+                self.vm.prepare_tid(parent)?;
+            }
+            if flags & CHILD_SET != 0 || (flags & CHILD_CLEAR != 0 && child != 0) {
+                self.vm.prepare_tid(child)?;
+            }
+        }
         let raw = self.family.id()?;
         let id = self.family.scope().local(raw.into()) as u32;
         if flags & CHILD_SET != 0 {

@@ -127,6 +127,26 @@ class DynamicCommands(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check(bad, [("proc-status", data)], sizes)
 
+    def test_stack_pages_require_matching_initial_residency_and_unmodified_guest_proof(self):
+        log = self.log.partition("native: ORBIMG command pid=9")[0]
+        sizes = {"orb-stack": 12345}
+        for name in ["stack-cold", "stack-eager"]:
+            cmd, arg, status, data, stderr = probe["CASES"][name]
+            self.assertEqual((cmd, arg, status, stderr),
+                             ("orb-stack", " " + name.split("-")[1], 0, 0))
+            self.assertNotIn(name, probe["DEFAULT_CASES"])
+            trace = log.replace("stdout=14", f"stdout={len(data)}")
+            self.assertEqual(check(trace, [(name, data)], sizes)[0]["status"], 0)
+            other = "stack-eager" if name == "stack-cold" else "stack-cold"
+            for wrong in (probe["CASES"][other][3], b"host stack reference only\n",
+                          data.replace(b"private fork", b"invalid fork"), data[:-1]):
+                with self.assertRaises(ValueError):
+                    check(log.replace("stdout=14", f"stdout={len(wrong)}"), [(name, wrong)], sizes)
+            for bad in (trace.replace("exit=0", "exit=2"), trace.replace("enosys=0", "enosys=1"),
+                        trace.replace("stderr=0", "stderr=1"), trace + trace):
+                with self.assertRaises(ValueError):
+                    check(bad, [(name, data)], sizes)
+
     def test_mremap_requires_all_steps_and_successful_native_exit(self):
         data = b"mremap ENOMEM intact, moved, neighbours intact, shrunk, grown, sparse PROT_NONE\n"
         log = self.log.partition("native: ORBIMG command pid=9")[0]

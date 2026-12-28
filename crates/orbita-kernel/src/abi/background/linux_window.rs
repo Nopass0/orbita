@@ -571,6 +571,13 @@ impl Session {
         view.text("elapsed", alloc::format!("{:02}:{:02}", self.seconds / 60, self.seconds % 60));
         port(|b| b.mount(view)).ok_or("Telegram window closed")?;
         log_line("linux: Telegram waiting for first window");
+        #[cfg(feature = "test-stack-profile")]
+        {
+            let (committed, pending) = app.initial_stack_pages().ok_or("invalid initial stack")?;
+            log_line_fmt(format_args!(
+                "linux: Telegram initial stack committed={committed} pending={pending} guards=2",
+            ));
+        }
         self.app = Some(Box::new(ParkedDesktop::isolated(app)));
         #[cfg(feature = "test-kit")]
         if let Some(app) = &mut self.app {

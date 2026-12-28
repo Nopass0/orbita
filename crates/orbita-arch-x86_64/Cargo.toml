@@ -11,6 +11,8 @@ test-serial-out = []
 parallel-quantum = []
 # Capture recoverable 64-bit CPL3 non-present faults as stopped frames.
 primary-stop = []
+# Route only CPL3 non-present writes to the stopped-stack range check.
+stack-stop = ["primary-stop"]
 
 [dependencies]
 spin.workspace = true

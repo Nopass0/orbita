@@ -21,7 +21,21 @@ pub enum Stop {
     UserFault,
 }
 
-/// Result of one captured, non-present user read or instruction fetch.
+/// Independently validated windows. The gap is never eligible, and an
+/// image write cannot be handled as demand allocation for a stack.
+#[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
+pub struct FaultRanges {
+    /// Non-present reads and instruction fetches in the immutable image.
+    pub image: Option<core::ops::Range<u64>>,
+    /// Non-present reads and writes in the private, non-executable stack.
+    pub stack: Option<core::ops::Range<u64>>,
+}
+
+/// An ordinary image-only demand build uses the original single range.
+#[cfg(all(feature = "demand-primary", not(any(feature = "demand-stack", target_os = "orbita"))))]
+pub type FaultRanges = core::ops::Range<u64>;
+
+/// Result of one captured, non-present user access.
 #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrimaryFault {
@@ -134,9 +148,12 @@ pub struct Services {
     pub enter_primary: fn(
         &mut Registers,
         Option<Linux>,
-        core::ops::Range<u64>,
+        FaultRanges,
         &mut dyn FnMut(u64, u64) -> PrimaryFault,
     ) -> Option<(Stop, u16)>,
+    /// May this stopped PIE root enter through the page-fault gate?
+    #[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
+    pub stack_owner: fn() -> bool,
     /// Can the stopped process be scheduled on two logical CPUs?
     #[cfg(feature = "parallel-quantum")]
     pub pair_available: fn() -> bool,

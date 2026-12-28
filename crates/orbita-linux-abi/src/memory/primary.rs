@@ -38,6 +38,17 @@ impl Memory {
         self.primary.as_ref().map(|m| m.base..m.end)
     }
 
+    pub(crate) fn fault_ranges(&self) -> Option<crate::kernel::FaultRanges> {
+        let image = self.primary_range();
+        #[cfg(feature = "demand-stack")]
+        {
+            let stack = self.stack_range();
+            (image.is_some() || stack.is_some()).then_some(crate::kernel::FaultRanges { image, stack })
+        }
+        #[cfg(not(feature = "demand-stack"))]
+        { image }
+    }
+
     pub(super) fn clear_released_primary(&mut self, at: u64, end: u64) {
         if self
             .primary
@@ -333,11 +344,11 @@ impl Memory {
     // device failure exposes no prefix to the caller. A kernel fault never
     // triggers any disk operation.
     pub(super) fn copy_primary(&self, at: u64, out: &mut [u8]) -> Result<bool> {
-        let Some(mapping) = self.primary.as_ref() else {
-            return Ok(false);
-        };
         let end = at.checked_add(out.len() as u64).ok_or(EFAULT)?;
-        if end <= mapping.base || at >= mapping.end {
+        let mapping = self.primary.as_ref();
+        if mapping.is_none_or(|m| end <= m.base || at >= m.end)
+            && !self.stack_overlaps(at, end)
+        {
             return Ok(false);
         }
         let areas = || {
@@ -345,7 +356,7 @@ impl Memory {
                 .iter()
                 .take_while(|a| a.lo < end)
         };
-        if !areas().any(|a| a.deferred_primary()) {
+        if !areas().any(|a| a.deferred_primary() || a.deferred_stack()) {
             return Ok(false);
         }
         if self.parked != 0 {
@@ -359,7 +370,11 @@ impl Memory {
             let limit = end.min(area.hi);
             let part = &mut staged[(begin - at) as usize..(limit - at) as usize];
             if area.deferred_primary() {
-                part.copy_from_slice(&mapping.read(begin, part.len())?);
+                part.copy_from_slice(&mapping.ok_or(EFAULT)?.read(begin, part.len())?);
+            } else if area.deferred_stack() {
+                // A fresh uncommitted stack page has no previous contents.
+                // The staging buffer already contains the required zeros.
+                continue;
             } else if area.backed {
                 self.copy_backed(begin, part)?;
             } else {

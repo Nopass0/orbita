@@ -10,6 +10,10 @@ pub(super) struct Window {
     root: AtomicU64,
     start: AtomicU64,
     end: AtomicU64,
+    #[cfg(feature = "test-demand-stack")]
+    stack_start: AtomicU64,
+    #[cfg(feature = "test-demand-stack")]
+    stack_end: AtomicU64,
     address: AtomicU64,
 }
 
@@ -19,33 +23,70 @@ impl Window {
             root: AtomicU64::new(0),
             start: AtomicU64::new(0),
             end: AtomicU64::new(0),
+            #[cfg(feature = "test-demand-stack")]
+            stack_start: AtomicU64::new(0),
+            #[cfg(feature = "test-demand-stack")]
+            stack_end: AtomicU64::new(0),
             address: AtomicU64::new(0),
         }
     }
 
-    pub(super) fn arm(&self, root: u64, span: &Range<u64>) -> bool {
+    #[cfg(test)]
+    fn arm(&self, root: u64, span: &Range<u64>) -> bool {
+        self.arm_regions(root, Some(span), None)
+    }
+
+    // One owner and one stop slot for both ranges. Never turn the gap
+    // between executable bytes and the stack into a capturable interval.
+    pub(super) fn arm_regions(
+        &self,
+        root: u64,
+        image: Option<&Range<u64>>,
+        stack: Option<&Range<u64>>,
+    ) -> bool {
+        let invalid =
+            |r: &Range<u64>| r.start == 0 || r.is_empty() || (r.start | r.end) & 4095 != 0;
         if root == 0
-            || span.start == 0
-            || span.is_empty()
-            || (span.start | span.end) & 4095 != 0
+            || (image.is_none() && stack.is_none())
+            || (!cfg!(feature = "test-demand-stack") && stack.is_some())
+            || image.is_some_and(invalid)
+            || stack.is_some_and(invalid)
+            || image
+                .zip(stack)
+                .is_some_and(|(a, b)| a.start < b.end && b.start < a.end)
             || self.root.load(Ordering::Acquire) != 0
         {
             return false;
         }
-        self.start.store(span.start, Ordering::Relaxed);
-        self.end.store(span.end, Ordering::Relaxed);
+        self.start
+            .store(image.map_or(0, |r| r.start), Ordering::Relaxed);
+        self.end
+            .store(image.map_or(0, |r| r.end), Ordering::Relaxed);
+        #[cfg(feature = "test-demand-stack")]
+        {
+            self.stack_start
+                .store(stack.map_or(0, |r| r.start), Ordering::Relaxed);
+            self.stack_end
+                .store(stack.map_or(0, |r| r.end), Ordering::Relaxed);
+        }
         self.root.store(root, Ordering::Release);
         true
     }
 
     pub(super) fn capture(&self, owner: u64, active: u64, address: u64, error: u64) -> Option<u64> {
-        if owner == 0
-            || owner != active
-            || self.root.load(Ordering::Acquire) != active
-            || !matches!(error, 4 | 20)
-            || !(self.start.load(Ordering::Relaxed)..self.end.load(Ordering::Relaxed))
-                .contains(&address)
-        {
+        if owner == 0 || owner != active || self.root.load(Ordering::Acquire) != active {
+            return None;
+        }
+        let image = matches!(error, 4 | 20)
+            && (self.start.load(Ordering::Relaxed)..self.end.load(Ordering::Relaxed))
+                .contains(&address);
+        #[cfg(feature = "test-demand-stack")]
+        let stack = matches!(error, 4 | 6)
+            && (self.stack_start.load(Ordering::Relaxed)..self.stack_end.load(Ordering::Relaxed))
+                .contains(&address);
+        #[cfg(not(feature = "test-demand-stack"))]
+        let stack = false;
+        if !image && !stack {
             return None;
         }
         self.address
@@ -60,7 +101,21 @@ impl Window {
     }
 }
 
-pub(super) fn fault(reason: u64, address: u64, span: &Range<u64>, pc: u64) -> Option<u64> {
+pub(super) fn fault_in(
+    reason: u64,
+    address: u64,
+    image: Option<&Range<u64>>,
+    stack: Option<&Range<u64>>,
+    pc: u64,
+) -> Option<u64> {
+    if cfg!(feature = "test-demand-stack") && stack.is_some_and(|s| s.contains(&address)) {
+        let error = reason ^ PAGE_STOP;
+        return matches!(error, 4 | 6).then_some(error);
+    }
+    fault(reason, address, image?, pc)
+}
+
+fn fault(reason: u64, address: u64, span: &Range<u64>, pc: u64) -> Option<u64> {
     if !span.contains(&address) {
         return None;
     }
@@ -76,6 +131,66 @@ pub(super) fn fault(reason: u64, address: u64, span: &Range<u64>, pc: u64) -> Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_only_does_not_admit_a_write_or_an_absent_envelope() {
+        let window = Window::new();
+        let image = 0x2000..0x6000;
+        assert!(!window.arm_regions(1, None, None));
+        assert!(window.arm_regions(1, Some(&image), None));
+        let reason = window.capture(1, 1, image.start, 4).unwrap();
+        let address = window.disarm();
+        assert_eq!(fault_in(reason, address, Some(&image), None, 0), Some(4));
+        assert_eq!(
+            fault_in(PAGE_STOP | 6, address, Some(&image), None, 0),
+            None
+        );
+    }
+
+    #[cfg(feature = "test-demand-stack")]
+    #[test]
+    fn private_stack_and_image_never_share_access_or_capture_the_gap() {
+        let window = Window::new();
+        let image = 0x2000..0x6000;
+        let stack = 0xa000..0xe000;
+        for bad in [0..4096, 0xa000..0xa000, 0xa001..0xe000, 0x5000..0xb000] {
+            assert!(!window.arm_regions(1, Some(&image), Some(&bad)));
+        }
+        assert!(window.arm_regions(1, Some(&image), Some(&stack)));
+        for at in [0, 0x1fff, 0x6000, 0x8000, 0x9fff, 0xe000, u64::MAX] {
+            for e in [4, 6, 20] {
+                assert_eq!(window.capture(1, 1, at, e), None);
+            }
+        }
+        assert_eq!(window.capture(1, 1, image.start, 6), None);
+        for e in (0..256).chain([u64::MAX]) {
+            if !matches!(e, 4 | 6) {
+                assert_eq!(window.capture(1, 1, stack.start, e), None);
+            }
+        }
+        assert_eq!(window.capture(1, 2, stack.start, 6), None);
+        let reason = window.capture(1, 1, stack.end - 1, 6).unwrap();
+        assert_eq!(window.capture(1, 1, image.start, 4), None);
+        let address = window.disarm();
+        assert_eq!(
+            fault_in(reason, address, Some(&image), Some(&stack), 0),
+            Some(6)
+        );
+        assert_eq!(fault_in(reason, address, Some(&image), None, 0), None);
+        assert_eq!(
+            fault_in(PAGE_STOP | 20, address, None, Some(&stack), address),
+            None
+        );
+        assert_eq!(window.capture(1, 1, address, 6), None);
+
+        assert!(window.arm_regions(2, None, Some(&stack)));
+        assert_eq!(window.capture(2, 2, image.start, 4), None);
+        assert!(window.capture(2, 2, stack.start, 4).is_some());
+        assert_eq!(window.disarm(), stack.start);
+        assert!(window.arm(2, &image));
+        assert_eq!(window.capture(2, 2, stack.start, 6), None);
+        assert_eq!(window.disarm(), 0);
+    }
 
     #[test]
     fn rejects_stale_foreign_supervisor_write_and_protection_faults() {

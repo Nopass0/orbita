@@ -780,3 +780,34 @@ fn window512_checks_the_original_digest_on_a_late_failed_transfer() {
     assert_eq!(traffic.reads(), failed);
     assert!(fs.pending.failed());
 }
+
+#[cfg(all(feature = "demand-stack", not(feature = "parallel-quantum")))]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn telegram_stack_misses_never_read_the_medium_or_change_primary_rights() {
+    use crate::kernel::PrimaryFault;
+    let launch = read_data();
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    let regs = m.load(&[COMMAND.into()], &[]).unwrap();
+    let ranges = m.vm.fault_ranges().unwrap();
+    let text = ranges.image.unwrap();
+    let stack = ranges.stack.unwrap();
+    assert!(text.end <= stack.start || stack.end <= text.start);
+    assert_eq!(stack.end - stack.start, crate::stack::SIZE - 16 * PAGE);
+    assert!(stack.end <= regs.rsp && regs.rsp < stack.end + 16 * PAGE);
+    let address = stack.end - PAGE - 1;
+    let before = traffic.reads();
+    assert_eq!(m.primary_fault(address, 20), PrimaryFault::Failed);
+    assert_eq!(m.primary_fault(address, 6), PrimaryFault::Resolved);
+    assert_eq!(m.vm.read(address, 8).unwrap(), [0; 8]);
+    m.vm.write(address, b"private").unwrap();
+    assert_eq!(m.vm.read(address, 7).unwrap(), b"private");
+    assert!(!m.vm.executable_at(address));
+    assert_eq!(m.vm.primary_range(), Some(text.clone()));
+    assert!(m.vm.write(text.start, b"x").is_err());
+    assert_eq!(traffic.reads(), before);
+    std::println!("stack deferred_bytes={} initial_bytes={} reads={before:?}",
+        stack.end - stack.start, crate::stack::SIZE - (stack.end - stack.start));
+}

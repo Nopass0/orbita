@@ -14,10 +14,17 @@ pub(super) unsafe fn enter(regs: &mut Registers) -> Option<(Stop, u16)> {
 pub(super) unsafe fn enter_primary(
     regs: &mut Registers,
     labels: Option<Linux>,
-    span: core::ops::Range<u64>,
+    span: crate::kernel::FaultRanges,
     resolve: &mut dyn FnMut(u64, u64) -> crate::kernel::PrimaryFault,
 ) -> Option<(Stop, u16)> {
     (services()?.enter_primary)(regs, labels, span, resolve)
+}
+
+#[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
+pub(super) fn can_defer_stack() -> bool {
+    // Host tests use the owned page simulator. Real entry requires the
+    // stopped kernel gate for the current root.
+    cfg!(all(test, not(target_os = "uefi"))) || services().is_some_and(|s| (s.stack_owner)())
 }
 
 pub(super) unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<(Stop, u16)> {
