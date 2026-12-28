@@ -32,6 +32,24 @@ def retained_source(worker):
             "retained source changed after another packet or UTF-8 fallback")
 
 
+def unicode_source(worker):
+    # Force two-, three- and four-byte characters across a 16 KiB block.
+    # Keep all functions observable after subsequent packets, including
+    # the first packet that does not fit the remaining external quota.
+    stream = [request(1, FLUSH, BOOT) + REPLY]
+    checks = []
+    cases = [("é", 1), ("★", 1), ("★", 2), ("😀", 1), ("😀", 2), ("😀", 3), ("я", 1)]
+    for index, (char, left) in enumerate(cases):
+        lead = f'globalThis.fn{index}=function(){{return "'
+        body = lead.rjust((16 << 10) - left) + char + '";};'
+        source = body + " " * ((1 << 20) - len(body.encode()))
+        stream.append(request(index + 2, FLUSH, [(0, source)]))
+        checks.append(f'if(fn{index}()!=="{char}"||!fn{index}.toString().includes("{char}"))throw 1;')
+    stream.append(request(len(stream) + 1, FLUSH, [(0, "".join(checks))]))
+    expected = LOOKUP + b"".join(done(i + 1, data=DOM) for i in range(len(stream)))
+    require(run(worker, b"".join(stream)) == expected, "UTF-8 split or source lifetime error")
+
+
 def check(worker):
     with worker.open("rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as image:
         require(image.find(b"OBV1:CLASSIC08MB") % 16 == 0, "missing aligned classic capability")
@@ -45,6 +63,7 @@ def check(worker):
     timed(result, LOOKUP, (1, 1, 2, 2, 0, 0, 1), data=DOM)
 
     retained_source(worker)
+    unicode_source(worker)
     for mode, size in [(0, CLASSIC + 1), (2, ORDINARY + 1), (6, ORDINARY + 1),
                        (4, ORDINARY + 1), (5, 2049)]:
         bad = request(1, FLUSH, BOOT + [(mode, " " * size)])
