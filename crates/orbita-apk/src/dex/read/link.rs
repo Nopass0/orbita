@@ -33,44 +33,50 @@ impl Budget {
 
 #[derive(Default)]
 pub(super) struct Links<'a> {
-    classes: BTreeSet<&'a str>,
     pub screens: BTreeMap<&'a str, usize>,
     pub helpers: BTreeMap<(&'a str, &'a str, &'a str), usize>,
+    pub base_methods: BTreeMap<(&'a str, &'a str, &'a str), usize>,
+    base_ids: BTreeSet<usize>,
     methods: usize,
     types: usize,
 }
 
 impl<'a> Links<'a> {
+    pub fn is_base_method(&self, id: usize) -> bool {
+        self.base_ids.contains(&id)
+    }
+
     pub fn declare(&mut self, unit: &'a Tables<'_>, symbols: &classes::Symbols) -> Result<()> {
-        let name = |i: usize| unit.strings[unit.types[i]].as_str();
-        // The class table and all its referenced indexes were checked by
-        // classes::read, including checks for app-local and reserved names.
-        for def in unit.d.section(96, 32, classes::MAX_CLASSES)? {
-            let id = unit.d.word(def)?;
-            if !self.classes.insert(name(id)) {
-                return Err(Error::Multidex);
+        // Hierarchy already rejected duplicate class definitions, including
+        // non-screen classes, before checking the per-file declarations.
+        for &id in symbols.screens.keys() {
+            if self.screens.len() >= 8 {
+                return Err(Error::Limit);
             }
-            if symbols.screens.contains_key(&id) {
-                if self.screens.len() >= 8 {
-                    return Err(Error::Limit);
-                }
-                self.screens.insert(name(id), self.types + id);
-            }
+            self.screens.insert(unit.class(id)?, self.types + id);
         }
         // Direct calls into another Activity are disallowed even if the
         // referenced method is static. Only a checked Intent may open it.
         for (&index, body) in &symbols.bodies {
             let m = &unit.methods[index];
-            if body.access & (8 | 2) != 8 || symbols.screens.contains_key(&m.class) {
-                continue;
-            }
             let method = unit.strings[m.name].as_str();
-            if matches!(method, "<init>" | "<clinit>") {
-                continue;
-            }
             let proto = unit.protos[m.signature].descriptor.as_str();
-            let key = (name(m.class), method, proto);
-            if self.helpers.insert(key, self.methods + index).is_some() {
+            let key = (unit.class(m.class)?, method, proto);
+            let id = self.methods + index;
+            if symbols.lineage.is_base(m.class) {
+                // Only these two non-static methods may be bound by an
+                // immediate child. Lineage checks each use after decoding.
+                if !matches!((method, proto), ("<init>", "()V") | ("onCreate", BUNDLE))
+                    || self.base_methods.insert(key, id).is_some()
+                {
+                    return Err(Error::Framework);
+                }
+                self.base_ids.insert(id);
+            } else if body.access & (8 | 2) == 8
+                && !symbols.screens.contains_key(&m.class)
+                && !matches!(method, "<init>" | "<clinit>")
+                && self.helpers.insert(key, id).is_some()
+            {
                 return Err(Bad);
             }
         }

@@ -1,9 +1,10 @@
-//! The two signed split APKs use exactly the same source as the single-DEX
+//! The signed split APKs use exactly the same source as the single-DEX
 //! examples. Repacked variants below are intentionally unsigned test data.
 use super::*;
 
 const JOT: &[u8] = include_bytes!("../../tests/jot/Jot-split.apk");
 const BASKET: &[u8] = include_bytes!("../../tests/basket/Basket-split.apk");
+const STEPS: &[u8] = include_bytes!("../../tests/inherited/StepsMulti.apk");
 
 fn repack(bytes: &[u8], second: &str, reverse: bool) -> Vec<u8> {
     let apk = Archive::open(bytes).unwrap();
@@ -63,6 +64,36 @@ fn static_helper_calls_resolve_by_owner_name_and_signature_in_either_order() {
         app.click(3).unwrap();
         app.click(10).unwrap();
         assert_eq!(app.views()[0].text, "В корзине 2\nСумма 14");
+    }
+}
+
+#[test]
+fn parent_and_child_share_one_activity_in_either_dex_order() {
+    for (signed, bytes) in [
+        (true, STEPS.to_vec()),
+        (false, repack(STEPS, "classes2.dex", true)),
+    ] {
+        let pkg = Package::inspect(bytes).unwrap();
+        assert_eq!(pkg.info().dex_files, 2);
+        assert_eq!(pkg.compatible(), Ok(()));
+        if signed {
+            assert!(matches!(pkg.signature(), Signature::V2(_)));
+            assert_eq!(pkg.installable(), Ok(()));
+        } else {
+            assert_eq!(pkg.installable(), Err(Error::SignerUnsupported));
+        }
+        let mut app = fixture_activity(pkg);
+        assert_eq!(app.depth(), 1);
+        // The parent sets the title. The child's views and listener must
+        // survive both calls into a different DEX on this same receiver.
+        assert_eq!(app.title(), "Reading log");
+        assert_eq!(app.views()[0].text, "Pages read today");
+        assert_eq!(app.views()[1].text, "0");
+        for value in ["1", "2"] {
+            app.click(2).unwrap();
+            assert_eq!(app.views()[1].text, value);
+            assert_eq!(app.title(), "Reading log");
+        }
     }
 }
 

@@ -199,14 +199,18 @@ impl Program {
         for bytes in files {
             let bytes = bytes.as_ref();
             remaining = remaining.checked_sub(bytes.len()).ok_or(Error::Limit)?;
-            let (unit, syms) = Tables::read(bytes, launcher, activities, package, &mut budget)?;
-            tables.push(unit);
+            tables.push(Tables::read(bytes, &mut budget)?);
+        }
+        // A superclass can be declared in a later file. Check all local
+        // tables before looking up its descriptor anywhere in the package.
+        let hierarchy = inheritance::Hierarchy::read(&tables, launcher, activities)?;
+        let mut links = link::Links::default();
+        for unit in &tables {
+            let syms = classes::read(unit, &hierarchy, package)?;
+            links.declare(unit, &syms)?;
             symbols.push(syms);
         }
-        let mut links = link::Links::default();
-        for (unit, syms) in tables.iter().zip(&symbols) {
-            links.declare(unit, syms)?;
-        }
+        drop(hierarchy);
         let mut out = Self {
             #[cfg(any(
                 test,
@@ -284,13 +288,7 @@ impl Program {
 }
 
 impl<'a> Tables<'a> {
-    fn read(
-        bytes: &'a [u8],
-        launcher: &str,
-        activities: &[String],
-        package: &str,
-        budget: &mut link::Budget,
-    ) -> Result<(Self, classes::Symbols)> {
+    fn read(bytes: &'a [u8], budget: &mut link::Budget) -> Result<Self> {
         let d = File(bytes);
         d.check(budget)?;
         let mut strings = Vec::new();
@@ -372,19 +370,24 @@ impl<'a> Tables<'a> {
             methods.push(m);
         }
 
-        let symbols = classes::read(
-            &d, launcher, activities, package, &strings, &types, &methods,
-        )?;
-        Ok((
-            Self {
-                d,
-                strings,
-                types: indices,
-                protos,
-                methods,
-            },
-            symbols,
-        ))
+        Ok(Self {
+            d,
+            strings,
+            types: indices,
+            protos,
+            methods,
+        })
+    }
+
+    fn class(&self, id: usize) -> Result<&str> {
+        Ok(self.strings[*self.types.get(id).ok_or(Bad)?].as_str())
+    }
+
+    fn type_names(&self) -> Vec<&str> {
+        self.types
+            .iter()
+            .map(|&i| self.strings[i].as_str())
+            .collect()
     }
 
     fn compile(
@@ -398,11 +401,11 @@ impl<'a> Tables<'a> {
         let Self {
             d,
             strings,
-            types: indices,
+            types: _,
             protos,
             methods,
         } = self;
-        let types: Vec<_> = indices.iter().map(|&i| strings[i].as_str()).collect();
+        let types = self.type_names();
         let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
         let class = |i: usize| types.get(i).copied().ok_or(Bad);
         let classes::Symbols {
@@ -451,6 +454,20 @@ impl<'a> Tables<'a> {
             let proto = &protos[m.signature];
             let Some(body) = bodies.get(&i) else {
                 let key = (class(m.class)?, name, proto.descriptor.as_str());
+                if let Some(&id) = links.base_methods.get(&key) {
+                    // A local duplicate method_id must not borrow another
+                    // slot's body. Only an external parent needs relocation.
+                    if (method_base..method_base + methods.len()).contains(&id) {
+                        return Err(Bad);
+                    }
+                    targets.push(Target {
+                        call: Call::Local(id),
+                        argc: proto.count + 1,
+                        is_static: false,
+                        returns: false,
+                    });
+                    continue;
+                }
                 if let Some(&id) = links.helpers.get(&key) {
                     targets.push(Target {
                         call: Call::Local(id),
@@ -724,7 +741,7 @@ impl<'a> Tables<'a> {
             {
                 return Err(Error::Version);
             }
-            lineage.validate(self, method_base, i, code, registers, &ops)?;
+            lineage.validate(self, links, i, code, registers, &ops)?;
             app.validate(i, registers, &ops)?;
             bases.relocate(&mut ops);
             if let Call::ListenerInit(id) = targets[i].call {

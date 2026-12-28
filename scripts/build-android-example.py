@@ -66,6 +66,9 @@ EXAMPLES = {
     "transit": ("Transit", "TransitActivity"),
 }
 
+# Only these examples have a separate class intended for classes2.dex.
+SECONDARY = {"jot": "PreviewActivity", "basket": "Price", "inherited": "BaseActivity"}
+
 
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
           update=None, legacy_cert=False, ecdsa=False, adaptive=False):
@@ -129,11 +132,9 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         classes_dir = root / "dev/orbita" / source.name
         dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "inherited"}
                        else [classes_dir / f"{name}.class"])
-        secondary = {"jot": "PreviewActivity", "basket": "Price"}.get(example)
-        # Both APKs share the very same sources and Android resources as
-        # the single-DEX build. Only the partition passed to D8 changes.
+        # Keep the single-DEX sources and resources. Only D8's inputs change.
         if multidex:
-            other = classes_dir / f"{secondary}.class"
+            other = classes_dir / f"{SECONDARY[example]}.class"
             dex_classes.remove(other)
             groups = [dex_classes, [other]]
         else:
@@ -285,7 +286,7 @@ if __name__ == "__main__":
                         help="with --alias add an adaptive launcher foreground and solid color")
     parser.set_defaults(example="counter")
     parser.add_argument("--multidex", action="store_true",
-                        help="put the second Activity or static helper in classes2.dex")
+                        help="put the second Activity, helper or Activity superclass in classes2.dex")
     parser.add_argument("--out", type=Path)
     certificates = parser.add_mutually_exclusive_group()
     certificates.add_argument("--ecdsa", action="store_true",
@@ -302,10 +303,12 @@ if __name__ == "__main__":
         parser.error("--adaptive requires --alias")
     if args.alias and args.example != "counter":
         parser.error("--alias requires the Counter example")
-    if args.multidex and args.example not in {"jot", "basket"}:
-        parser.error("--multidex requires --jot or --basket")
+    if args.multidex and args.example not in SECONDARY:
+        parser.error("--multidex requires --jot, --basket or --inherited")
     if args.out is None:
-        suffix = "-split.apk" if args.multidex else ".apk"
+        suffix = ".apk"
+        if args.multidex:
+            suffix = "Multi.apk" if args.example == "inherited" else "-split.apk"
         if args.alias:
             suffix = "-adaptive.apk" if args.adaptive else "-alias.apk"
         args.out = Path("target") / (EXAMPLES[args.example][0] + suffix)

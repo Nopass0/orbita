@@ -1,65 +1,64 @@
 //! Bind the constructor and onCreate of a package-private Activity chain.
 //! Parents are ordinary native call targets, never independent screens. No
-//! method is looked up at runtime, even when the class table is out of order.
+//! method is looked up at runtime, even when a parent lives in another DEX.
 use super::*;
 use alloc::collections::BTreeSet;
 
 const MAX_BASES: usize = 4;
 
-#[derive(Default)]
-pub(super) struct Lineage {
-    // Includes each leaf and its ancestors. The last edge ends at Activity.
-    next: BTreeMap<usize, usize>,
-    bases: BTreeSet<usize>,
+/// Names are the only shared identity between DEX files. No local type_id
+/// is compared with a number in another file.
+pub(super) struct Hierarchy<'a> {
+    pub launcher: String,
+    pub declared: BTreeSet<String>,
+    pub bases: BTreeSet<&'a str>,
 }
 
-impl Lineage {
-    pub fn read(
-        d: &File<'_>,
-        types: &[&str],
-        launcher: &str,
-        declared: &BTreeSet<String>,
-    ) -> Result<Self> {
+impl<'a> Hierarchy<'a> {
+    pub fn read(units: &'a [Tables<'_>], launcher: &str, activities: &[String]) -> Result<Self> {
+        let descriptor = |name: &str| format!("L{};", name.replace('.', "/"));
+        let mut tree = Self {
+            launcher: descriptor(launcher),
+            declared: activities.iter().map(|s| descriptor(s)).collect(),
+            bases: BTreeSet::new(),
+        };
         let mut edges = BTreeMap::new();
-        for at in d.section(96, 32, classes::MAX_CLASSES)? {
-            if edges.insert(d.word(at)?, d.word(at + 8)?).is_some() {
-                return Err(Bad);
+        for unit in units {
+            let mut local = BTreeSet::new();
+            for at in unit.d.section(96, 32, classes::MAX_CLASSES)? {
+                let name = unit.class(unit.d.word(at)?)?;
+                let parent = unit.class(unit.d.word(at + 8)?)?;
+                if !local.insert(name) {
+                    return Err(Bad);
+                }
+                if edges.insert(name, parent).is_some() {
+                    return Err(Error::Multidex);
+                }
             }
         }
-        let mut tree = Self::default();
-        for (&owner, &parent) in &edges {
-            let name = *types.get(owner).ok_or(Bad)?;
-            if (name == launcher || declared.contains(name))
-                && !matches!(*types.get(parent).ok_or(Bad)?, ACTIVITY | LIST_ACTIVITY)
+        for (&name, &parent) in &edges {
+            if (name == tree.launcher || tree.declared.contains(name))
+                && !matches!(parent, ACTIVITY | LIST_ACTIVITY)
             {
-                tree.connect(owner, &edges, types, launcher, declared)?;
+                tree.connect(name, &edges)?;
             }
         }
         Ok(tree)
     }
 
-    fn connect(
-        &mut self,
-        leaf: usize,
-        edges: &BTreeMap<usize, usize>,
-        types: &[&str],
-        launcher: &str,
-        declared: &BTreeSet<String>,
-    ) -> Result<()> {
+    fn connect(&mut self, leaf: &'a str, edges: &BTreeMap<&'a str, &'a str>) -> Result<()> {
         let mut owner = leaf;
         let mut seen = BTreeSet::new();
         for depth in 0..=MAX_BASES {
-            let parent = *edges.get(&owner).ok_or(Error::Framework)?;
-            let name = *types.get(parent).ok_or(Bad)?;
-            self.next.insert(owner, parent);
-            if name == ACTIVITY {
+            let parent = *edges.get(owner).ok_or(Error::Framework)?;
+            if parent == ACTIVITY {
                 return Ok(());
             }
             if depth == MAX_BASES
-                || name == launcher
-                || declared.contains(name)
-                || name.starts_with("Landroid/")
-                || name.starts_with("Ljava/")
+                || parent == self.launcher
+                || self.declared.contains(parent)
+                || parent.starts_with("Landroid/")
+                || parent.starts_with("Ljava/")
                 || !seen.insert(parent)
             {
                 return Err(Error::Framework);
@@ -69,13 +68,25 @@ impl Lineage {
         }
         Err(Error::Framework)
     }
+}
+
+#[derive(Default)]
+pub(super) struct Lineage {
+    // Local class_def owners and their original local superclass_idx.
+    next: BTreeMap<usize, usize>,
+    bases: BTreeSet<usize>,
+}
+
+impl Lineage {
+    pub fn record(&mut self, owner: usize, parent: usize, base: bool) {
+        self.next.insert(owner, parent);
+        if base {
+            self.bases.insert(owner);
+        }
+    }
 
     pub fn is_base(&self, id: usize) -> bool {
         self.bases.contains(&id)
-    }
-
-    pub fn contains(&self, id: usize) -> bool {
-        self.next.contains_key(&id)
     }
 
     /// Check the original opcode and the decoded receiver before relocation.
@@ -83,13 +94,13 @@ impl Lineage {
     pub fn validate(
         &self,
         unit: &Tables<'_>,
-        method_base: usize,
+        links: &link::Links<'_>,
         i: usize,
         code: &[u8],
         registers: usize,
         ops: &[Op],
     ) -> Result<()> {
-        if self.next.is_empty() {
+        if links.base_methods.is_empty() && self.next.is_empty() {
             return Ok(());
         }
         let current = &unit.methods[i];
@@ -110,10 +121,12 @@ impl Lineage {
             let op = *code.first().ok_or(Bad)?;
             let slot = u16::from_le_bytes(code.get(2..4).ok_or(Bad)?.try_into().unwrap()) as usize;
             let callee = unit.methods.get(slot).ok_or(Bad)?;
-            let expected = if self.is_base(owner) {
-                Call::Local(method_base + slot)
-            } else {
+            let descriptor = unit.class(owner)?;
+            let expected = if descriptor == ACTIVITY {
                 framework
+            } else {
+                let key = (descriptor, name, proto);
+                Call::Local(*links.base_methods.get(&key).ok_or(Error::Framework)?)
             };
             let receiver = registers.checked_sub(params).ok_or(Bad)?;
             if callee.class != owner
@@ -138,14 +151,8 @@ impl Lineage {
         for item in rest {
             if let Op::Invoke { target, .. } = item {
                 match *target {
-                    Call::Local(id) => {
-                        if let Some(method) = id
-                            .checked_sub(method_base)
-                            .and_then(|n| unit.methods.get(n))
-                            && self.is_base(method.class)
-                        {
-                            return Err(Error::Framework);
-                        }
+                    Call::Local(id) if links.is_base_method(id) => {
+                        return Err(Error::Framework);
                     }
                     Call::BaseInit | Call::BaseCreate if parent.is_some() => {
                         return Err(Error::Framework);
@@ -175,23 +182,134 @@ mod tests {
     }
 
     fn tables(bytes: &[u8]) -> (Tables<'_>, classes::Symbols) {
-        Tables::read(
-            bytes,
-            LAUNCHER,
-            &[],
-            "dev.orbita.inherited",
-            &mut link::Budget::default(),
-        )
-        .unwrap()
+        let unit = Tables::read(bytes, &mut link::Budget::default()).unwrap();
+        let tree = Hierarchy::read(core::slice::from_ref(&unit), LAUNCHER, &[]).unwrap();
+        let symbols = classes::read(&unit, &tree, "dev.orbita.inherited").unwrap();
+        (unit, symbols)
     }
 
     // Exercise the standalone DEX reader. Never install a modified APK.
-    fn parse(mut bytes: Vec<u8>) -> Result<Program> {
+    fn refresh_header(bytes: &mut [u8]) {
         let hash = Sha1::digest(&bytes[32..]);
         bytes[12..32].copy_from_slice(&hash);
         let adler = adler2::adler32_slice(&bytes[12..]);
         bytes[8..12].copy_from_slice(&adler.to_le_bytes());
+    }
+
+    fn parse(mut bytes: Vec<u8>) -> Result<Program> {
+        refresh_header(&mut bytes);
         Program::parse(&[bytes], LAUNCHER, &[])
+    }
+
+    fn split() -> [Vec<u8>; 2] {
+        let archive =
+            crate::Archive::open(include_bytes!("../../../tests/inherited/StepsMulti.apk"))
+                .unwrap();
+        ["classes.dex", "classes2.dex"].map(|n| archive.extract(n, 65_536).unwrap().unwrap())
+    }
+
+    #[test]
+    fn multidex_requires_one_non_screen_parent_with_an_accessible_constructor() {
+        let [child, parent] = split();
+        let parse = |files: &[Vec<u8>]| Program::parse(files, LAUNCHER, &[]).err();
+        assert_eq!(parse(core::slice::from_ref(&child)), Some(Error::Framework));
+        assert_eq!(
+            parse(&[child.clone(), parent.clone(), parent.clone()]),
+            Some(Error::Multidex)
+        );
+        assert!(matches!(
+            Program::parse(
+                &[child.clone(), parent.clone()],
+                LAUNCHER,
+                &[PARENT.to_string()]
+            ),
+            Err(Error::Framework)
+        ));
+        let d = File(&parent);
+        let mut pos = d.word(d.word(100).unwrap() + 24).unwrap();
+        for expected in [0, 0, 1, 1] {
+            assert_eq!(d.leb(&mut pos).unwrap(), expected);
+        }
+        d.leb(&mut pos).unwrap(); // constructor method_idx_diff
+        for flag in [2, 8, 16] {
+            let mut changed = parent.clone();
+            changed[pos] |= flag; // private, static, final
+            refresh_header(&mut changed);
+            assert_eq!(parse(&[child.clone(), changed]), Some(Error::Framework));
+        }
+    }
+
+    #[test]
+    fn multidex_cycle_between_two_base_definitions_is_rejected() {
+        let [child, parent] = split();
+        let mut budget = link::Budget::default();
+        let mut units =
+            [&child, &parent, &parent].map(|data| Tables::read(data, &mut budget).unwrap());
+        let base = "Ldev/orbita/inherited/BaseActivity;";
+        let other = "Ldev/orbita/inherited/OtherActivity;";
+        // Model the second and third declarations using their own local IDs.
+        // Both dictionary assignments are valid in isolation.
+        let rename = |unit: &mut Tables<'_>, old: &str, new: &str| {
+            *unit.strings.iter_mut().find(|s| *s == old).unwrap() = new.into();
+        };
+        rename(&mut units[1], ACTIVITY, other);
+        rename(&mut units[2], base, other);
+        assert!(Hierarchy::read(&units, LAUNCHER, &[]).is_ok());
+        rename(&mut units[2], ACTIVITY, base);
+        assert!(matches!(
+            Hierarchy::read(&units, LAUNCHER, &[]),
+            Err(Error::Framework)
+        ));
+    }
+
+    #[test]
+    fn multidex_super_calls_check_local_operands_and_reject_reentry_in_either_order() {
+        let files = split();
+        let mut budget = link::Budget::default();
+        let units = files
+            .each_ref()
+            .map(|data| Tables::read(data, &mut budget).unwrap());
+        let tree = Hierarchy::read(&units, LAUNCHER, &[]).unwrap();
+        let child = &units[0];
+        let symbols = classes::read(child, &tree, "dev.orbita.inherited").unwrap();
+        let entry = |name: &str| {
+            let (&id, body) = symbols
+                .bodies
+                .iter()
+                .find(|(id, _)| child.strings[child.methods[**id].name] == name)
+                .unwrap();
+            assert_eq!(child.methods[id].class, symbols.owner);
+            body.code + 16
+        };
+        let create = entry("onCreate");
+        let check = |mut changed: Vec<u8>, error| {
+            refresh_header(&mut changed);
+            let mut pair = [changed, files[1].clone()];
+            for _ in 0..2 {
+                assert_eq!(Program::parse(&pair, LAUNCHER, &[]).err(), Some(error));
+                pair.reverse();
+            }
+        };
+        let mut bad = files[0].clone();
+        bad[create] = 0x6e; // invoke-virtual instead of invoke-super
+        check(bad, Error::Framework);
+        let mut bad = files[0].clone();
+        bad[create + 4] = bad[create + 4].rotate_left(4);
+        check(bad, Error::Framework);
+        let mut bad = files[0].clone();
+        // A valid number in a combined array is out of bounds in this DEX.
+        bad[create + 2..create + 4].copy_from_slice(&(child.methods.len() as u16).to_le_bytes());
+        check(bad, Bad);
+        // Replace the last two-argument invoke in each body with another
+        // invoke-super to the same base, retaining valid register operands.
+        for start in [create, entry("onClick")] {
+            let words = child.d.word(start - 4).unwrap();
+            let last = start + (words - 4) * 2;
+            let mut bad = files[0].clone();
+            assert_eq!(&bad[last..last + 2], &[0x6e, 0x20]);
+            bad.copy_within(create..create + 4, last);
+            check(bad, Error::Framework);
+        }
     }
 
     fn entry(bytes: &[u8], name: &str) -> usize {
@@ -289,14 +407,15 @@ mod tests {
             .position(|m| m.class == syms.owner && unit.strings[m.name] == "onClick")
             .unwrap();
         let slot = unit.d.u16(pos + 2).unwrap();
-        let start = 29;
+        let mut links = link::Links::default();
+        links.declare(&unit, &syms).unwrap();
         let call = Op::Invoke {
-            target: Call::Local(start + slot),
+            target: Call::Local(slot),
             argc: 2,
             args: [2, 3, 0, 0, 0],
         };
         let check = |method, code: &[u8], ops: &[Op]| {
-            syms.lineage.validate(&unit, start, method, code, 4, ops)
+            syms.lineage.validate(&unit, &links, method, code, 4, ops)
         };
         let code = &bytes[pos..pos + 6];
         assert!(check(i, code, &[call]).is_ok());
@@ -319,7 +438,7 @@ mod tests {
         assert!(check(other, code, &[call]).is_err());
         assert!(check(i, &code[..2], &[call]).is_err());
         let bad = Op::Invoke {
-            target: Call::Local(start + i),
+            target: Call::Local(i),
             argc: 2,
             args: [2, 3, 0, 0, 0],
         };
@@ -328,31 +447,35 @@ mod tests {
 
     #[test]
     fn bounded_ancestry_is_order_independent_and_requires_an_activity_root() {
-        let names = [
-            "Lx/Screen;",
-            "Lx/A;",
-            "Lx/B;",
-            "Lx/C;",
-            "Lx/D;",
-            "Lx/E;",
-            ACTIVITY,
-            "Ljava/lang/Object;",
-        ];
-        let connect = |edges: BTreeMap<usize, usize>| {
-            let mut tree = Lineage::default();
-            tree.connect(0, &edges, &names, names[0], &BTreeSet::new())?;
+        let leaf = "Lx/Screen;";
+        let connect = |edges: BTreeMap<&'static str, &'static str>| {
+            let mut tree = Hierarchy::read(&[], "x.Screen", &[])?;
+            tree.connect(leaf, &edges)?;
             Ok::<_, Error>(tree)
         };
-        let mut edges = BTreeMap::from([(0, 3), (3, 1), (1, 4), (4, 2), (2, 6)]);
+        let mut edges = BTreeMap::from([
+            (leaf, "Lx/C;"),
+            ("Lx/C;", "Lx/A;"),
+            ("Lx/A;", "Lx/D;"),
+            ("Lx/D;", "Lx/B;"),
+            ("Lx/B;", ACTIVITY),
+        ]);
         let tree = connect(edges.clone()).unwrap();
         assert_eq!(tree.bases.len(), 4);
-        assert!(!tree.is_base(0) && !tree.is_base(6));
-        edges.insert(5, 6);
-        for next in [0, 1, 2, 5, 7, 100] {
-            edges.insert(2, next);
+        assert!(!tree.bases.contains(leaf) && !tree.bases.contains(ACTIVITY));
+        edges.insert("Lx/E;", ACTIVITY);
+        for next in [
+            leaf,
+            "Lx/A;",
+            "Lx/B;",
+            "Lx/E;",
+            "Ljava/lang/Object;",
+            "Lx/Missing;",
+        ] {
+            edges.insert("Lx/B;", next);
             assert!(connect(edges.clone()).is_err());
         }
-        edges.remove(&2);
+        edges.remove("Lx/B;");
         assert!(connect(edges).is_err());
     }
 }

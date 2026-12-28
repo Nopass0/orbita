@@ -3,6 +3,7 @@
 
 The signed example is assembled with Android's D8 and aapt2. Its parent
 initialises the title, its child provides the layout and button handler.
+Use --multidex to load the parent from classes2.dex in the same APK.
 """
 from functools import partial
 from pathlib import Path
@@ -17,12 +18,14 @@ release = runpy.run_path(str(HERE / "qemu-apk-release.py"))
 android, require, tap = release["android"], release["require"], release["tap"]
 fraction, contrast, SHEET = android["fraction"], android["contrast"], android["SHEET"]
 APK = HERE.parent / "crates/orbita-apk/tests/inherited/Steps.apk"
-SOURCE = "/home/user/Загрузки/Steps.apk"
 SAVED = "/home/user/Android/dev.orbita.inherited.apk"
 TITLE = (56, 60, 205, 119)
 HEADING = (90, 439, 390, 480)
 DIGIT = (210, 490, 270, 542)
 BUTTON = (132, 560, 347, 604)
+# (service calls, metered steps) for construction, onCreate and both taps.
+# Splitting the class definitions must preserve the same execution trace.
+EVENTS = ((4, 4), (35, 39), (8, 9), (8, 9))
 
 
 def counter(frame, number):
@@ -41,44 +44,61 @@ def counter(frame, number):
             and (contrast(frame, (210, 525, 270, 529), 72) >= 64) == (number == 2))
 
 
-def check_steps(log, arm):
-    """Match constructor, inherited onCreate and clicks on the two CPUs."""
+def check_steps(log, arm, count=len(EVENTS)):
+    """Check that each input has produced only its own native events."""
     if arm:
-        records = [arm_fixture.EVENT.fullmatch(line) for line in log.splitlines()]
-        records = [(int(r[2]), int(r[3])) for r in records if r]
+        records = [tuple(map(int, m.groups())) for line in log.splitlines()
+                   if (m := arm_fixture.EVENT.fullmatch(line))]
     else:
         events, calls, compute, ms = check_android_native.check(log)
-        print(f"X86_64_INHERITED events={events} services={calls} compute={compute} ms={ms}")
-        records = [(int(m[3]), int(m[4])) for m in check_android_native.ENTRY.finditer(log)]
-    require(len(records) == 4, "expected constructor, onCreate and two clicks")
-    require(records[1][0] > records[0][0] and records[2] == records[3]
-            and 0 < records[2][0] < records[2][1], "missing UI service or click arithmetic")
+        records = [tuple(map(int, m.groups()[1:4])) for m in check_android_native.ENTRY.finditer(log)]
+    require(tuple(event[1:] for event in records) == EVENTS[:count],
+            f"expected {EVENTS[:count]} after input, got {records}")
+    require(len({event[0] for event in records}) == 1, "native Activity image changed")
+    if count == len(EVENTS):
+        if arm:
+            print(f"ARM64_INHERITED code={records[0][0]}")
+        else:
+            print(f"X86_64_INHERITED events={events} services={calls} compute={compute} ms={ms}"
+                  f" code={records[0][0]}")
 
 
-def exercise(phone, read, wait, expected, *, arm):
-    require(read(SOURCE) == expected, "different input file")
+def exercise(phone, read, wait, expected, *, arm, source):
+    require(read(source) == expected, "different input file")
     before = android["review"](phone, False)
     require(read(SAVED) is None, "installed before approval")
     tap(phone, 340, 944, 2)
     wait()
     installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022)
     require(read(SAVED) == expected, "installed package differs")
-    if not arm:
-        check_android_native.check(phone.log.read_text(errors="replace"), review_only=True)
+    check_native = arm_fixture.check_native if arm else check_android_native.check
+    check_native(phone.log.read_text(errors="replace"), review_only=True)
     tap(phone, 340, 944, 2)
     zero = phone.frame("zero", lambda f: fraction(f, installed, SHEET) > 0.07 and counter(f, 0))
+    check_steps(phone.log.read_text(errors="replace"), arm, 2)
     for label, number in (("one", 1), ("two", 2)):
         tap(phone, 238, 582, 2)
         frame = phone.frame(label, lambda f: counter(f, number))
         require(all(fraction(frame, zero, area, 38) < 0.01 for area in (TITLE, HEADING, BUTTON)),
                 "unexpected layout change")
-    require(read(SAVED) == read(SOURCE) == expected, "package changed while open")
-    check_steps(phone.log.read_text(errors="replace"), arm)
+        require(read(SAVED) == read(source) == expected, "package changed while open")
+        check_steps(phone.log.read_text(errors="replace"), arm, 2 + number)
+
+
+def main():
+    parser = release["phone_arguments"](__doc__)
+    parser.add_argument("--multidex", action="store_true",
+                        help="run StepsMulti with BaseActivity in classes2.dex")
+    args = release["parse"](parser)
+    apk = APK.with_name("StepsMulti.apk") if args.multidex else APK
+    source = "/home/user/Загрузки/" + apk.name
+    name = "inherited_multidex" if args.multidex else "inherited"
+    seed = "seed-inherited-multidex" if args.multidex else "seed-inherited"
+    with tempfile.TemporaryDirectory(prefix="orbita-steps-") as temp:
+        release["check"](args, Path(temp).resolve(), apk, name=name, seed=seed,
+                         runner=partial(exercise, arm=args.arm, source=source),
+                         source=source, saved=SAVED)
 
 
 if __name__ == "__main__":
-    args = release["parse"](release["phone_arguments"](__doc__))
-    with tempfile.TemporaryDirectory(prefix="orbita-steps-") as temp:
-        release["check"](args, Path(temp).resolve(), APK, name="inherited",
-                         runner=partial(exercise, arm=args.arm), source=SOURCE,
-                         saved=SAVED, seed="seed-inherited")
+    main()

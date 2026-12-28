@@ -2,7 +2,6 @@
 //! Helpers expose static methods and constants. A single bounded WebChromeClient
 //! can retain a reference to its owning Activity and receive alert events.
 use super::*;
-use alloc::collections::BTreeSet;
 
 pub(super) const MAX_CLASSES: usize = 32;
 
@@ -160,26 +159,22 @@ fn resource_class(name: &str, root: &str) -> bool {
 }
 
 pub(super) fn read(
-    d: &File<'_>,
-    launcher: &str,
-    activities: &[String],
+    unit: &Tables<'_>,
+    hierarchy: &inheritance::Hierarchy<'_>,
     application_id: &str,
-    strings: &[String],
-    types: &[&str],
-    methods: &[Ref],
 ) -> Result<Symbols> {
+    let d = &unit.d;
+    let strings = &unit.strings;
+    let types = unit.type_names();
+    let methods = &unit.methods;
     let string = |i: usize| strings.get(i).map(String::as_str).ok_or(Bad);
     let class = |i: usize| types.get(i).copied().ok_or(Bad);
-    let activity = format!("L{};", launcher.replace('.', "/"));
+    let activity = hierarchy.launcher.as_str();
+    let declared = &hierarchy.declared;
     let package = activity.rsplit_once('/').map_or("", |(p, _)| p);
     let resources = format!("L{}/R", application_id.replace('.', "/"));
-    let mut owners = BTreeSet::new();
-    let declared: BTreeSet<String> = activities
-        .iter()
-        .map(|n| format!("L{};", n.replace('.', "/")))
-        .collect();
     let mut symbols = Symbols {
-        lineage: inheritance::Lineage::read(d, types, &activity, &declared)?,
+        lineage: inheritance::Lineage::default(),
         owner: usize::MAX,
         application: None,
         client: None,
@@ -203,16 +198,20 @@ pub(super) fn read(
     for def in d.section(96, 32, MAX_CLASSES)? {
         let owner = d.word(def)?;
         let name = class(owner)?;
-        let parent = class(d.word(def + 8)?)?;
+        let parent_id = d.word(def + 8)?;
+        let parent = class(parent_id)?;
         let entry = name == activity;
         let screen = entry || declared.contains(name);
-        let base = symbols.lineage.is_base(owner);
+        let base = hierarchy.bases.contains(name);
+        if base || (screen && !matches!(parent, ACTIVITY | LIST_ACTIVITY)) {
+            symbols.lineage.record(owner, parent_id, base);
+        }
         if base
             && (d.word(def + 4)? & 0x10 != 0 || d.word(def + 12)? != 0 || d.word(def + 28)? != 0)
         {
             return Err(Error::Framework);
         }
-        if !owners.insert(name) || d.word(def + 4)? & 0x600 != 0 {
+        if d.word(def + 4)? & 0x600 != 0 {
             return Err(Bad);
         }
         let client = !screen && parent == web::CHROME;
@@ -223,6 +222,7 @@ pub(super) fn read(
         // entry Activity lives in a different Java package. Only admit
         // field holders there. They cannot define helpers or Activities.
         let resource_only = !screen
+            && !base
             && !client
             && name.rsplit_once('/').map(|(p, _)| p) != Some(package)
             && !application_id.is_empty()
@@ -241,9 +241,6 @@ pub(super) fn read(
         if screen {
             if symbols.screens.len() >= 8 {
                 return Err(Error::Limit);
-            }
-            if !matches!(parent, ACTIVITY | LIST_ACTIVITY) && !symbols.lineage.contains(owner) {
-                return Err(Error::Framework);
             }
             symbols.screens.insert(
                 owner,

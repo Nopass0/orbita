@@ -260,7 +260,8 @@ fn main() {
             image.0.sync_all().unwrap();
         }
         "seed-android" | "seed-android-desktop" | "seed-calculator" | "seed-calculator-desktop"
-        | "seed-words" | "seed-words-desktop" | "seed-android-drop" | "seed-fetch" | "seed-inherited" => {
+        | "seed-words" | "seed-words-desktop" | "seed-android-drop" | "seed-fetch"
+        | "seed-inherited" | "seed-inherited-multidex" => {
             let mut image = Image(OpenOptions::new().read(true).write(true).create_new(true).open(path).unwrap());
             image.0.set_len(u64::from(SECTORS) * SECTOR as u64).unwrap();
             OrbitaDiskFs::format(&mut image, SECTORS).unwrap();
@@ -271,6 +272,8 @@ fn main() {
                 assert!(fs.write_file(&mut image, file, png));
                 assert_eq!(fs.read_file(&mut image, file).as_deref(), Some(png));
                 ("/home/user/inspector.apk", include_bytes!("../../orbita-apk/tests/inspector/Inspector.apk"))
+            } else if action == "seed-inherited-multidex" {
+                ("/home/user/Загрузки/StepsMulti.apk", include_bytes!("../../orbita-apk/tests/inherited/StepsMulti.apk"))
             } else if action == "seed-inherited" {
                 ("/home/user/Загрузки/Steps.apk", include_bytes!("../../orbita-apk/tests/inherited/Steps.apk"))
             } else if action == "seed-fetch" {
