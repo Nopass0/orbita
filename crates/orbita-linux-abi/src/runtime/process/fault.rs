@@ -7,9 +7,7 @@ impl Machine<'_> {
     pub(in crate::runtime) fn record_call(&mut self, nr: u64, error: Option<i32>) {
         let primary = self.family.pid() == 1;
         let call = self.tail.push(nr, self.tid == self.family.local_pid(), primary, error);
-        if !primary {
-            self.family.active.activity.push(call);
-        }
+        self.family.active.activity.push(call);
     }
 
     pub(in crate::runtime) fn retire_faulted_child(

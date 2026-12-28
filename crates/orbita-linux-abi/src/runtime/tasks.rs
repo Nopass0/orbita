@@ -13,6 +13,8 @@ pub(super) const BATCH_TURN: bool = !cfg!(any(
     feature = "baseline-batch", feature = "extended-batch"
 ));
 
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+mod census;
 mod clone3;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 pub(super) mod launch;

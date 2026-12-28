@@ -71,17 +71,36 @@ class YandexRenderer(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             run.assert_not_called()
 
+    def test_no_first_run_is_restricted_to_the_separate_yandex_document(self):
+        for options in (["--browser", "yandex"], ["--renderer-test"], ["--browser", "yandex", "--renderer-test"]):
+            args = ["probe", "--out", "unused", "--yandex-no-first-run", *options]
+            with patch.object(sys, "argv", args), patch("gui_fixture.run") as run, \
+                    contextlib.redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                runpy.run_path(probe["__file__"], run_name="__main__")
+            self.assertEqual(error.exception.code, 2)
+            run.assert_not_called()
+        trial = dict(PROOF, yandex_no_first_run=True)
+        self.assertFalse(probe["check"](LOG, dict(trial, renderer_test=False))["passed"])
+        self.assertFalse(probe["check"](LOG, dict(trial, document=None))["passed"])
+        self.assertFalse(probe["check"](LOG, dict(trial, url="about:blank"))["passed"])
+        self.drive(no_first_run=True)
+
     def test_unmodified_browser_receives_only_the_fixed_document_then_close_then_version(self):
+        self.drive(no_first_run=False)
+
+    def drive(self, *, no_first_run):
         main = probe["main"]
         steps = []
+        flag = "--no-first-run " if no_first_run else ""
         launch = ("bg --window yandex_browser --ozone-platform=wayland --window-size=960,600 "
-                  "--enable-logging=stderr " + document.URL)
+                  + flag + "--enable-logging=stderr " + document.URL)
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             serial = root / "serial.log"
             out = root / "report"
             opts = probe["arguments"]("").parse_args(["--out", str(out), "--cpu-accelerator", "kvm"])
             opts.browser, opts.renderer_test, opts.record_window = "yandex", True, True
+            opts.yandex_no_first_run = no_first_run
 
             def fixture(options, scenario, **settings):
                 self.assertEqual(settings, dict(cpus=1, network=False, desktop_mode=(1920, 1080, 4096)))
@@ -134,6 +153,7 @@ class YandexRenderer(unittest.TestCase):
             report = json.loads((out / "results.json").read_text())
             self.assertEqual(report["reason"], "document_verified")
             self.assertTrue(report["recorded"])
+            self.assertIs(report.get("yandex_no_first_run", False), no_first_run)
             self.assertTrue(document.prove(report["document"]))
             self.assertEqual(steps, ["echo " + launch + " > launch", "terminal", "sh launch", "window",
                                      (960, 590), "clicked", "close", "closed", "yandex_browser --version > version"])

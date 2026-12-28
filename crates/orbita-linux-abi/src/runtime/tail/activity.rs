@@ -9,10 +9,28 @@ use core::fmt::Write;
 pub(in crate::runtime) struct Activity {
     calls: Recent<10>,
     errors: Recent<4>,
+    seen: u32,
+    leader: u32,
 }
 
 impl Activity {
+    pub(in crate::runtime) fn progress(&self, text: &mut String, scope: Scope, primary: bool, init: bool) {
+        if primary {
+            text.push_str(" group=Primary");
+        } else {
+            let _ = write!(text, " group={:?}", Domain::new(scope, init));
+        }
+        let _ = write!(text, " calls={} main_calls={} recent", self.seen, self.leader);
+        self.calls.append_last(text, 3);
+        text.push_str(" errors");
+        self.errors.append_last(text, 2);
+    }
+
     pub(in crate::runtime) fn push(&mut self, call: Call) {
+        self.seen = self.seen.saturating_add(1);
+        if matches!(call.role, b'M' | b'C') {
+            self.leader = self.leader.saturating_add(1);
+        }
         self.calls.push(call);
         if call.error != 0 {
             self.errors.push(call);

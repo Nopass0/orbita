@@ -15,6 +15,14 @@ on:
         type: boolean
         required: false
         default: false
+      first_run:
+        description: First-run mode for the separate renderer test only
+        type: choice
+        required: true
+        default: unchanged
+        options:
+          - unchanged
+          - no-first-run
 
 permissions:
   contents: read
@@ -26,6 +34,11 @@ jobs:
     env:
       COMPARISON: ${{ inputs.comparison }}
     steps:
+      - name: Check the selected renderer mode
+        if: "!inputs.renderer_test && inputs.first_run != 'unchanged'"
+        run: |
+          echo "::error::A first-run experiment requires renderer_test"
+          exit 2
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
@@ -95,14 +108,20 @@ jobs:
         if: "!cancelled() && inputs.renderer_test && steps.kernels.outcome == 'success'"
         env:
           ACCELERATOR: ${{ steps.kernels.outputs.accelerator }}
+          FIRST_RUN: ${{ inputs.first_run }}
         run: |
           if [[ "$ACCELERATOR" != kvm ]]; then
             echo "::error::The requested Yandex renderer test requires KVM"
             exit 1
           fi
+          case "$FIRST_RUN" in
+            unchanged) extra=() ;;
+            no-first-run) extra=(--yandex-no-first-run) ;;
+            *) exit 2 ;;
+          esac
           accel=$(bash scripts/qemu-ci-cpu.sh kvm)
           python3 -B scripts/qemu-chromium-window.py --browser yandex --window-first --renderer-test \
-            --record-window --cpu-accelerator "$accel" --pkg target/orbita-commands-pkg.img \
+            "${extra[@]}" --record-window --cpu-accelerator "$accel" --pkg target/orbita-commands-pkg.img \
             --out target/yandex-proof/renderer
       - name: Convert guest screenshots
         if: always()

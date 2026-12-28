@@ -445,6 +445,12 @@ impl Session {
         {
             report.line(format_args!("linux: {label} policy {phase} {activity}"));
         }
+        if cfg!(feature = "test-kit") && !self.telegram() && self.frames != 0
+            && matches!(phase, "first" | "running")
+            && let Some(tasks) = app.task_activity()
+        {
+            report.record(format_args!("linux: {label} tasks {phase} {tasks}"));
+        }
         if cfg!(feature = "test-kit") && stats.child_faults > 0 {
             report.line(format_args!("linux: {label} child faults {phase} groups={}", stats.child_faults));
             if phase == "stop" && let Some(lookups) = app.child_lookups() {

@@ -309,6 +309,37 @@ class ChromiumChecks(unittest.TestCase):
             self.assertNotIn("child_capset_denied", row)
             self.assertNotIn("private", json.dumps(row))
 
+    def test_wait_samples_are_bounded_and_never_substitute_for_a_document(self):
+        sample = ("linux: Wayland tasks first groups=2"
+                  " group=Primary calls=11 main_calls=3 recent W444/38 M202 M47 errors W444/38"
+                  " main=Futex deadline=0 ready=1 futex=1 poll=0 epoll=0 read=0 write=0"
+                  " child=0 signal=0 sleep=0 other=0 timed=0"
+                  " group=PrivateInit calls=27 main_calls=4 recent C232 T47/11 errors T47/11"
+                  " main=Epoll deadline=1 ready=0 futex=0 poll=0 epoll=1 read=1 write=0"
+                  " child=0 signal=0 sleep=0 other=0 timed=1\r\n")
+        first = FIRST.replace("desktop: native window", sample + "desktop: native window")
+        running = FIRST.splitlines(keepends=True)[2].replace("Wayland first", "Wayland running")
+        series = "".join(running.replace("5432", str(t)) + sample.replace("tasks first", "tasks running")
+                         for t in range(6000, 6006))
+        row = check(BOOT + START + first + series + STOP, PROOF)
+        self.assertEqual([s["elapsed_ms"] for s in row["task_activity"]], [5432, 6004, 6005])
+        parent, child = row["task_activity"][0]["samples"]
+        self.assertEqual((parent["main"], parent["recent"]), ("Futex", ["W444/38", "M202", "M47"]))
+        self.assertEqual((child["main"], child["main_calls"], child["timed"]), ("Epoll", 4, 1))
+        self.assertFalse(check(BOOT + START + first + STOP, CONTROL)["passed"])
+        self.assertNotIn("task_activity", check(BOOT + START + first + STOP + sample, PROOF))
+        for before, after in (
+            ("groups=2", "groups=1"), ("groups=2", "groups=129"), ("first groups", "running groups"),
+            ("Primary", "Outer"), ("PrivateInit", "secret"), ("M202", "C202"), ("T47/11", "T47/136"),
+            ("C232", "C999"), ("M202", "M202x1"), ("errors W444/38", "errors W444"),
+            ("main_calls=4", "main_calls=40"), ("calls=27", "calls=4294967296"),
+            ("Epoll", "GuestName"), ("epoll=1", "epoll=0"), ("timed=1", "timed=2"),
+            ("deadline=0", "deadline=1"), ("T47/11", "private:/url"), ("T47/11", "0xDEAD"),
+        ):
+            with self.subTest(after=after):
+                row = check(BOOT + START + first.replace(before, after) + STOP, PROOF)
+                self.assertNotIn("task_activity", row)
+
     def test_memory_and_landlock_activity_is_bounded_and_bound_to_this_window(self):
         def sample(phase):
             return (f"linux: Wayland policy {phase} rw_rx=3 rx_rw=1 map_wx=0 map_rwx=0 protect_wx=0 "

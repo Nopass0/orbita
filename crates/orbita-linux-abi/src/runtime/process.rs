@@ -15,6 +15,8 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::Rc;
 use core::mem;
 
+#[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+mod census;
 #[cfg(not(feature = "tools"))]
 mod fault;
 mod fs;

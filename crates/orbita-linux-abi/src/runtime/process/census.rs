@@ -1,0 +1,122 @@
+//! Stable order across rotations, without publishing any task identifiers.
+//! Counters cover completed dispatch attempts only, excluding local replies.
+use super::*;
+use core::fmt::Write;
+
+const SAMPLES: usize = 8;
+
+impl Machine<'_> {
+    pub(in crate::runtime) fn task_activity(&self) -> Option<String> {
+        let mut text = String::new();
+        let count = self.family.queue.len() + 1;
+        text.try_reserve(32 + 400 * count.min(SAMPLES)).ok()?;
+        write!(text, "groups={count}").ok()?;
+        // The active group rotates at every handoff. Select the oldest
+        // groups in creation order, including the primary, without sorting
+        // or modifying the real scheduler queue.
+        let mut previous = 0;
+        for _ in 0..count.min(SAMPLES) {
+            let current = (!self.scheduler_parked).then_some(self.tid);
+            let active = (&self.family.active, &self.tasks, current);
+            let queued = self.family.queue.iter().map(|b| (&b.identity, &b.tasks, None));
+            let (identity, tasks, selected) = core::iter::once(active)
+                .chain(queued)
+                .filter(|(identity, ..)| identity.pid > previous)
+                .min_by_key(|(identity, ..)| identity.pid)?;
+            previous = identity.pid;
+            let leader = identity.scope.local(identity.pid);
+            identity.activity.progress(&mut text, identity.scope, identity.pid == 1, leader == 1);
+            tasks.append_waits(&mut text, leader, selected);
+        }
+        Some(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parked_epoll_does_not_invent_a_leader_or_consume_an_edge() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        let ep = m.event_syscall(291, [0; 6]).unwrap();
+        let fd = m.event_syscall(290, [0; 6]).unwrap();
+        m.vm.put(p, 1 | (1 << 31)).unwrap();
+        m.vm.put(p + 4, 0x1122334455667788).unwrap();
+        m.event_syscall(233, [ep, 1, fd, p, 0, 0]).unwrap();
+        m.event_syscall(232, [ep, p + 32, 1, 60_000, 0, 0]).unwrap();
+        m.rotate(&mut r, false).unwrap();
+        assert!(m.scheduler_parked);
+        let text = m.task_activity().unwrap();
+        assert!(text.contains("main=Epoll deadline=1 ready=0 futex=0 poll=0 epoll=1"));
+        assert!(text.ends_with("timed=1"));
+        m.events.write(fd as i32, &1u64.to_le_bytes(), 1).unwrap();
+        assert_eq!(m.task_activity(), Some(text));
+        assert_eq!(m.vm.word(p + 36), Ok(0));
+        m.poll_runnable(&mut r).unwrap();
+        assert!(!m.scheduler_parked);
+        assert_eq!(r.rax, 1);
+        assert_eq!(m.vm.word(p + 36), Ok(0x1122334455667788));
+        assert_eq!(m.event_syscall(232, [ep, p + 32, 1, 0, 0, 0]), Ok(0));
+    }
+
+    #[test]
+    fn runnable_worker_and_parked_main_have_separate_progress() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.thread(&r, [0x10100, p + 4096, 0, 0, 0, 0]).unwrap();
+        m.local.set_name(b"private-main");
+        m.futex([p, 128, 0, 0, 0, 0]).unwrap();
+        m.record_call(202, None);
+        m.rotate(&mut r, false).unwrap();
+        m.record_call(444, Some(38));
+        m.record_call(46, Some(11));
+        m.record_call(47, None);
+        let sample = m.task_activity().unwrap();
+        assert_eq!(sample, concat!(
+            "groups=1 group=Primary calls=4 main_calls=1 recent W444/38 W46/11 W47",
+            " errors W444/38 W46/11 main=Futex deadline=0 ready=1 futex=1",
+            " poll=0 epoll=0 read=0 write=0 child=0 signal=0 sleep=0 other=0 timed=0"
+        ));
+        assert_eq!(m.futex([p, 129, 1, 0, 0, 0]), Ok(1));
+        assert!(m.task_activity().unwrap().contains("main=Ready deadline=0 ready=2 futex=0"));
+    }
+
+    #[test]
+    fn private_init_is_local_and_rotation_preserves_order() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let mut r = Registers::default();
+        m.record_call(56, None);
+        m.fork_process(&r, [NEWUSER | NEWPID | SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
+        let before = m.task_activity().unwrap();
+        assert!(before.starts_with("groups=2 group=Primary calls=1 main_calls=1 recent M56 errors main=Ready"));
+        assert!(before.contains(" group=PrivateInit calls=0 main_calls=0 recent errors main=Ready"));
+        m.rotate(&mut r, false).unwrap();
+        assert_eq!(m.family.local_pid(), 1);
+        assert_eq!(m.task_activity(), Some(before));
+        m.record_call(u64::MAX, Some(i32::MAX));
+        let after = m.task_activity().unwrap();
+        assert!(after.contains(" group=PrivateInit calls=1 main_calls=1 recent C?/? errors C?/? main=Ready"));
+        assert!(!after.contains("2147483647"));
+    }
+
+    #[test]
+    fn stop_at_the_sample_limit_but_preserve_real_population() {
+        let mut store = Store::new();
+        let mut m = Machine::new(&mut store, false);
+        let r = Registers::default();
+        for _ in 0..SAMPLES {
+            m.fork_process(&r, [SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
+        }
+        let sample = m.task_activity().unwrap();
+        assert!(sample.starts_with("groups=9 group=Primary "));
+        assert_eq!(sample.matches(" group=").count(), SAMPLES);
+        assert_eq!(sample.matches(" group=Outer ").count(), SAMPLES - 1);
+    }
+}

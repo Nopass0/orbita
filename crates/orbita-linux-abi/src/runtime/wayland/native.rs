@@ -394,6 +394,15 @@ impl<'a> Desktop<'a> {
         None::<&str>
     }
 
+    /// Saved task states at a scheduler boundary. No event polling, user
+    /// memory reads, task names, addresses, descriptors or IDs.
+    pub fn task_activity(&self) -> Option<String> {
+        #[cfg(feature = "syscall-tail")]
+        return self.machine.task_activity();
+        #[cfg(not(feature = "syscall-tail"))]
+        None
+    }
+
     /// Confirmed permission transitions, denials and unsupported Landlock
     /// operations. No user text, pointers, object names or process IDs.
     pub fn policy_activity(&self) -> Option<impl core::fmt::Display + '_> {

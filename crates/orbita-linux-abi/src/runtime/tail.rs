@@ -49,9 +49,14 @@ impl<const N: usize> Recent<N> {
     }
 
     fn append(&self, text: &mut String) {
+        self.append_last(text, N);
+    }
+
+    fn append_last(&self, text: &mut String, limit: usize) {
         for call in self.records[self.next..]
             .iter()
             .chain(&self.records[..self.next])
+            .skip(N.saturating_sub(limit))
         {
             if call.repeats == 0 {
                 continue;

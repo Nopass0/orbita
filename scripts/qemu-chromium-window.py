@@ -200,6 +200,85 @@ def scanout(terminal, opened):
                 toolbar_cells=len(edges))
 
 
+def call_tokens(text, *, errors, primary=False):
+    """Only bounded syscall numbers, errno labels and repeat counts."""
+    role = "[MW]" if primary else "[CT]"
+    call = (role + r"(\?|0|[1-9][0-9]{0,2})(?:/(\?|[1-9][0-9]{0,2}))?"
+            r"(?:\((WritableCode|NoExec|SharedCeiling|ReadOnly|Filter)\))?"
+            r"(?:x([1-9][0-9]{0,2}))?")
+    tokens = text.split(" ")[1:]
+    for token in tokens:
+        m = re.fullmatch(call, token)
+        if not m:
+            return None
+        nr, error, denied, count = m.groups()
+        if (nr != "?" and int(nr) >= 512 or error not in (None, "?") and int(error) > 133
+                or errors and not error or denied and (nr, error) != ("10", "13")
+                or count and not 2 <= int(count) <= 255):
+            return None
+    return tokens
+
+
+def task_group(raw, primary):
+    """Saved scheduler state, never a thread name, TID, fd or address."""
+    categories = ("ready", "futex", "poll", "epoll", "read", "write", "child", "signal", "sleep", "other")
+    keys = ("deadline", *categories, "timed")
+    number = r"(0|[1-9][0-9]{0,9})"
+    fields = (rf"(Primary|Outer|PrivateInit|Private|NestedInit|Nested) calls={number} main_calls={number}"
+              r" recent((?: [^ \r\n]{2,40}){0,3}) errors((?: [^ \r\n]{2,40}){0,2})"
+              r" main=(Ready|Futex|Poll|Epoll|Read|Write|Child|Signal|Sleep|Other|Gone)"
+              + "".join(f" {key}={number}" for key in keys))
+    match = re.fullmatch(fields, raw)
+    if not match:
+        return None
+    domain, total, leader, calls, errors, main, *numbers = match.groups()
+    counts = dict(zip(keys, map(int, numbers)))
+    recent = call_tokens(calls, errors=False, primary=primary)
+    failed = call_tokens(errors, errors=True, primary=primary)
+    population = sum(counts[k] for k in categories)
+    timed_max = sum(counts[k] for k in ("futex", "poll", "epoll", "signal", "sleep", "other"))
+    if ((domain == "Primary") != primary or not int(leader) <= int(total) <= 0xffffffff
+            or recent is None or failed is None or bool(int(total)) != bool(recent)
+            or int(total) < max(len(recent), len(failed)) or not 0 < population <= 0xffffffff
+            or main != "Gone" and not counts[main.lower()]
+            or not counts["sleep"] <= counts["timed"] <= timed_max
+            or counts["deadline"] > min(1, counts["timed"])
+            or main in ("Ready", "Read", "Write", "Child", "Gone") and counts["deadline"]
+            or main == "Sleep" and not counts["deadline"]):
+        return None
+    return dict(domain=domain, calls=int(total), main_calls=int(leader), recent=recent, errors=failed,
+                main=main, **counts)
+
+
+def task_activity(body, expected):
+    """Keep the first post-frame snapshot and at most the last two updates."""
+    if not expected:
+        return None
+    prefix = "linux: Wayland tasks "
+    seen, rows, status = 0, [], None
+    for line in body.splitlines():
+        if sample := STATS.fullmatch(line):
+            status = sample
+        if not line.startswith(prefix):
+            continue
+        if not status or not int(status[8]) or len(line) > 4096:
+            return None
+        header, *parts = line[len(prefix):].split(" group=")
+        info = re.fullmatch(r"(first|running) groups=([1-9][0-9]{0,2})", header)
+        if (not info or info[1] != status[1] or info[1] != ("running" if seen else "first")
+                or int(info[2]) > 128 or len(parts) != min(int(info[2]), 8)
+                or rows and int(status[2]) < rows[-1]["elapsed_ms"]):
+            return None
+        groups = [task_group(part, i == 0) for i, part in enumerate(parts)]
+        if None in groups:
+            return None
+        if len(rows) == 3:
+            del rows[1]
+        rows.append(dict(phase=info[1], elapsed_ms=int(status[2]), groups=int(info[2]), samples=groups))
+        seen, status = seen + 1, None
+    return rows if seen == expected else None
+
+
 def child_activity(raw):
     """Accept only kernel categories and compact syscall/errno summaries."""
     entry = (r"(?:Open|Metadata|Access)/(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|"
@@ -226,21 +305,11 @@ def child_activity(raw):
         item["unix_control"] = unix.split(",")
     if domain:
         item.update(domain=domain, threads=threads)
-        call = (r"[CT](\?|0|[1-9][0-9]{0,2})(?:/(\?|[1-9][0-9]{0,2}))?"
-                r"(?:\((WritableCode|NoExec|SharedCeiling|ReadOnly|Filter)\))?"
-                r"(?:x([1-9][0-9]{0,2}))?")
         for key, text in (("calls", calls), ("errors", errors)):
-            item[key] = []
-            for token in text.split(" ")[1:]:
-                m = re.fullmatch(call, token)
-                if not m:
-                    return None
-                nr, error, denied, count = m.groups()
-                if (nr != "?" and int(nr) >= 512 or error not in (None, "?") and int(error) > 133
-                        or key == "errors" and not error or denied and (nr, error) != ("10", "13")
-                        or count and not 2 <= int(count) <= 255):
-                    return None
-                item[key].append(token)
+            tokens = call_tokens(text, errors=key == "errors")
+            if tokens is None:
+                return None
+            item[key] = tokens
     return item
 
 
@@ -303,6 +372,8 @@ def faults(log, mapped, job):
     # Boot includes an intentional ring-3 fault. Do not count that self-test.
     killed = "Orbita OS: user-mode fault - killing process, kernel continues"
     result = {"user_faults": body.count(killed)}
+    if tasks := task_activity(body, log.count("linux: Wayland tasks ")):
+        result["task_activity"] = tasks
     if activity := policy_activity(body, log.count("linux: Wayland policy ")):
         result["policy"] = activity
     if result["user_faults"]:
@@ -398,6 +469,8 @@ def check(log, proof):
     browser = proof.get("browser", "chromium")
     if browser not in BROWSERS:
         return fail("unknown_browser")
+    if proof.get("yandex_no_first_run") and (browser != "yandex" or proof.get("renderer_test") is not True):
+        return fail("invalid_renderer_mode")
     marker = MAPPED.replace("chromium", BROWSERS[browser])
     mapped = re.search("^" + re.escape(marker) + r"(\d+)\r?$", log, re.M)
     presented = re.search(r"^linux: Wayland view presented (\d+)x(\d+) elapsed_ms=(\d+)\r?$", log, re.M)
@@ -590,6 +663,10 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
         if browser != "chromium":
             raise ValueError("jitless diagnostics require Chromium")
         launch = launch.replace("--enable-logging", "--js-flags=--jitless --enable-logging")
+    if proof.get("yandex_no_first_run"):
+        if browser != "yandex" or not renderer:
+            raise ValueError("first-run switch requires the Yandex renderer test")
+        launch = launch.replace("--enable-logging", "--no-first-run --enable-logging")
     if renderer:
         if browser == "yandex" and proof.get("accelerator") != "kvm":
             raise ValueError("Yandex renderer tests require KVM")
@@ -731,6 +808,8 @@ def main(opts):
         proof["window_first"] = True
     if getattr(opts, "renderer_test", False):
         proof.update(renderer_test=True, window_first=True, url=document.URL)
+    if getattr(opts, "yandex_no_first_run", False):
+        proof["yandex_no_first_run"] = True
     if getattr(opts, "jitless", False):
         proof.update(diagnostic_jitless=True, window_first=True)
     try:
@@ -775,11 +854,15 @@ if __name__ == "__main__":
                         help="open the unprimed browser before running its version control (requires mtools)")
     parser.add_argument("--renderer-test", action="store_true",
                         help="verify a fixed offline page and JavaScript click (Yandex requires KVM)")
+    parser.add_argument("--yandex-no-first-run", action="store_true",
+                        help="request --no-first-run in the separate Yandex renderer test")
     parser.add_argument("--jitless", action="store_true",
                         help="request V8 jitless mode in a separate Chromium diagnostic")
     parser.add_argument("--record-window", action="store_true",
                         help="capture the offline guest display from the terminal through window close")
     opts = parser.parse_args()
+    if opts.yandex_no_first_run and not (opts.renderer_test and opts.browser == "yandex"):
+        parser.error("first-run switch requires the Yandex renderer test")
     if opts.jitless and opts.browser != "chromium":
         parser.error("jitless diagnostics require Chromium")
     if opts.renderer_test and opts.browser == "yandex" and opts.cpu_accelerator != "kvm":
