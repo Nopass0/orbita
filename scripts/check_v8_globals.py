@@ -179,6 +179,17 @@ def check_misses(worker):
     # Only the binding of the failed receiver qualifies for a second pass.
     gap = 'void 0;' * 126
     tests.extend([
+        ("var t=0,w=self,C=w.XPathResult;" + gap + "C.prototype", 1, [320]),
+        ("const t=Math.min(1,2),C=window.XPathResult;" + gap + "C.prototype", 1, [320]),
+        ("let t=0,k='XPathResult',C=window[k];" + gap + "C.prototype", 1, [320]),
+        ("function f(w){var t=0,C=w.XPathResult;" + gap + "C.prototype}f(window)", 1, [320]),
+        ("function f(C){C.prototype}var t=0,z=window.XPathResult;" + gap + "f(z)", 1, [320]),
+        ("let C;var t=0;t=1,C=window.XPathResult;" + gap + "C.prototype", 1, []),
+        ("let C;var t=Math.min(1,C=window.XPathResult);" + gap + "C.prototype", 1, []),
+        ("let t=0,C=window.XPathResult;C=undefined;" + gap + "C.prototype", 1, []),
+        ("let t=0,w={},C=w.XPathResult;" + gap + "C.prototype", 1, []),
+        ("let t=0,C=self.notAStandardInterface;" + gap + "C.prototype", 1, []),
+        ("let t=0,C=self.XPathResult;self.XPathResult=undefined;" + gap + "C.prototype", 1, []),
         ("const z=globalThis.XPathResult;" + gap + "function f(a,b){b.prototype}f(0,z)", 1, [320]),
         ("const w=window;let a=w.XPathResult;" + gap + "a.prototype", 1, [320]),
         ("const w={};let a=w.XPathResult;" + gap + "a.prototype", 1, []),

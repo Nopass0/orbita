@@ -239,7 +239,62 @@ static void test_aliases() {
     assert(total == 4097);
 }
 
+static void test_declaration_lists() {
+    // A long gap excludes the independent 256-unit proximity scan.
+    const auto gap = std::u16string(500, u' ');
+    unsigned id = 0;
+    for (View name : orbita::api_names) {
+        const std::u16string n(name.begin(), name.end());
+        const auto result = follow(u"var seed=0,w=window,C=w." + n + u";" +
+                                   gap + u"C.#prototype");
+        ++id;
+        assert(result.id == (id <= 320 ? id : 0));
+    }
+    for (Source accepted : {
+        u"var unused,C=window.XPathResult;", u"let x=0, C=globalThis.XPathResult;",
+        u"const a=f(1,g('x,y'),[0,1]), w=self, C=w['XPathResult'];",
+        u"var a=1, k='XPathResult', C=window[k];",
+        u"var a=1, k='XPathResult', A=window[k], C=A;",
+        u"let a=1, b=2, C=self.XPathResult;var another=0;",
+        u"const a=';var x=1,', C=self.XPathResult;",
+        u"function f(){var x=0,y=2,C=window.XPathResult;",
+    }) assert(follow(std::u16string(accepted) + gap + u"C.#prototype").id == 320);
+    auto alias = follow(u"function fn(w){var t=42,C=w.XPathResult;" + gap + u"C.#prototype");
+    assert(alias.slot == 1 && alias.host_slot == 1 && alias.member == 320);
+    assert(follow(u"#fn(globalThis)", alias).id == 320);
+    assert(!follow(u"#fn({})", alias).id);
+    const auto caller = follow(u"function fn(C){C.#prototype");
+    assert(follow(u"let x=0,v=window.XPathResult;" + gap + u"#fn(v)", caller).id == 320);
+    for (Source rejected : {
+        u"let C; var a=0; a=1,C=self.XPathResult;",
+        u"let C; var a=0\na=1,C=self.XPathResult;",
+        u"let C; var a=0\u2028a=1,C=window.XPathResult;",
+        u"let C; var a=0\u2029a=1,C=window.XPathResult;",
+        u"let C; var z=f(1,C=window.XPathResult);",
+        u"let C; var z=[1,C=window.XPathResult];",
+        u"let C; var z=(1,C=window.XPathResult);",
+        u"let C; var z=f([0),C=window.XPathResult;",
+        u"let C; x(';var z=1,',C=window.XPathResult);",
+        u"let C; x(/*;var v=1,*/1,C=window.XPathResult);",
+        u"let C; var x=0; /*var z=0,*/z=0,C=window.XPathResult;",
+        u"let t=1, C=window.XPathResult; C=undefined;",
+        u"var x=0,w={}, C=w.XPathResult;",
+        u"var t=1,w=window;w={};var x=0,C=w.XPathResult;",
+        u"var x=1, C=window['XPathResult'+privateValue];",
+        u"var x=1, C=window.privateName;",
+        u"var x=1, C=window.prototype;",
+        u"var x=1, C=window.XPathResult;void C;",
+        u"let C;f(1, C=window.XPathResult);",
+    }) {
+        auto bad = follow(std::u16string(rejected) + gap + u"C.#prototype");
+        assert(!bad.id && !bad.slot);
+    }
+    const auto deep = u"var t=" + std::u16string(33, u'(') + u"1" + std::u16string(33, u')');
+    assert(!follow(deep + u",C=window.XPathResult;C.#prototype").id);
+}
+
 int main() {
+    test_declaration_lists();
     test_aliases();
     test_nearby();
     // Exhaust the closed vocabulary. A bare variable with the spelling of

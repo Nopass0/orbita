@@ -338,6 +338,42 @@ private:
         if (!host || !key || host == key) return {};
         return {0, key, true, host};
     }
+    // A minifier may merge consecutive declarations. Accept a comma only
+    // after complete declarators in the same statement. In particular, a
+    // comma inside a call, array or expression must not establish a binding.
+    static bool declaration_list(View s) {
+        // Non-ASCII code units use 0x7f in the bounded view. They can
+        // include JS line separators and hide an implicit semicolon.
+        if (s.find_first_of("\r\n\x7f") != View::npos) return false;
+        s = trim(s);
+        if (!s.ends_with(',')) return false;
+        const auto word = s.find_first_of(" \t\v\f");
+        const auto kind = slice(s, 0, word);
+        if (word == View::npos || (kind != "var" && kind != "let" && kind != "const"))
+            return false;
+        char closers[32];
+        size_t depth = 0, start = word + 1;
+        for (size_t i = start; i < s.size(); ++i) {
+            const auto end = lexical_end(s, i);
+            if (end == View::npos) return false;
+            if (end != i) { i = end; continue; }
+            const auto c = s[i];
+            if (c == '(' || c == '[') {
+                if (depth == std::size(closers)) return false;
+                closers[depth++] = c == '(' ? ')' : ']';
+            } else if (c == ')' || c == ']') {
+                if (!depth || closers[--depth] != c) return false;
+            } else if (!depth && c == ',') {
+                const auto binding = trim(slice(s, start, i - start));
+                const auto eq = binding.find('=');
+                if (!identifier(trim(slice(binding, 0, eq)))) return false;
+                if (eq == View::npos ? kind == "const" : trim(slice(binding, eq + 1)).empty())
+                    return false;
+                start = i + 1;
+            }
+        }
+        return !depth && start == s.size();
+    }
     static Alias resolve(View before, View value, bool key) {
         unsigned member_id = 0;
         for (unsigned hop = 0; hop < 4; ++hop) {
@@ -372,13 +408,16 @@ private:
             if (!identifier(value) || value.size() > 63) return {};
             // Require the most recent use in this block to be the exact
             // declaration. A write or another mention invalidates the link.
-            struct Scope { size_t open = 0, found = View::npos; };
+            struct Scope { size_t open = 0, found = View::npos, group = 0; };
             Scope scopes[32];
+            size_t statement = 0;
             unsigned depth = 0;
             for (size_t i = 0; i < before.size(); ++i) {
                 const auto last = lexical_end(before, i);
                 if (last == View::npos) return {};
                 if (last != i) { i = last; continue; }
+                if (before[i] == ';' || before[i] == '{' || before[i] == '}')
+                    statement = i + 1;
                 if (before[i] == '{') {
                     if (depth + 1 == std::size(scopes)) return {};
                     scopes[++depth] = {i};
@@ -391,11 +430,13 @@ private:
                 } else if (part(before[i])) {
                     const auto first = i;
                     while (i + 1 < before.size() && part(before[i + 1])) ++i;
-                    if (slice(before, first, i - first + 1) == value)
+                    if (slice(before, first, i - first + 1) == value) {
                         scopes[depth].found = first;
+                        scopes[depth].group = statement;
+                    }
                 }
             }
-            const auto [open, found] = scopes[depth];
+            const auto [open, found, group] = scopes[depth];
             if (found == before.size()) return {};
             if (found == View::npos) {
                 if (!depth) return {};
@@ -405,10 +446,15 @@ private:
                 return {0, slot, key};
             }
             auto prefix = trim(slice(before, 0, found));
-            const auto kind = pop_word(prefix);
-            if (kind != "const" && kind != "let" && kind != "var") return {};
-            if (!prefix.empty() && !space(prefix.back()) &&
-                View("({;").find(prefix.back()) == View::npos) return {};
+            if (prefix.ends_with(',')) {
+                // Retain the earlier declarations for a second alias hop.
+                if (!declaration_list(slice(before, group, found - group))) return {};
+            } else {
+                const auto kind = pop_word(prefix);
+                if (kind != "const" && kind != "let" && kind != "var") return {};
+                if (!prefix.empty() && !space(prefix.back()) &&
+                    View("({;").find(prefix.back()) == View::npos) return {};
+            }
             auto rhs = trim(slice(before, found + value.size()));
             if (!rhs.starts_with('=')) return {};
             rhs.remove_prefix(1);
