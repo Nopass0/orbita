@@ -3,6 +3,9 @@
 use crate::prelude::*;
 use core::fmt::Write;
 
+mod files;
+pub(super) use files::{History, Operation};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Call {
     number: u16,
@@ -69,6 +72,7 @@ impl<const N: usize> Recent<N> {
 pub(super) struct Tail {
     calls: Recent<32>,
     errors: Recent<16>,
+    pub(super) child: Option<History>,
 }
 
 impl Tail {

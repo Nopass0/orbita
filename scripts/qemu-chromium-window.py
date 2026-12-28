@@ -95,7 +95,7 @@ def redirect(path, name):
         return bytes(data[:length]) if block == 0 else None
 
 
-def diagnostic(log, data):
+def diagnostic(log, data, details=None):
     """Return only a fixed category from the matching job's untrusted stderr."""
     jobs = list(JOB.finditer(log))
     lines = data.splitlines()
@@ -117,12 +117,35 @@ def diagnostic(log, data):
         ("library_load", rb"error while loading shared libraries|cannot open shared object file"),
         ("profile_directory", rb"cannot create.*profile|failed to create.*user data directory"),
         ("memory_allocation", rb"out of memory|cannot allocate memory"),
+        ("zygote_host", rb"\bzygote_host_impl_linux\.cc\b"),
+        ("zygote_channel", rb"\bzygote_communication_linux\.cc\b|failed to communicate with zygote"),
+        ("zygote_start", rb"\bzygote(?:_main)?_linux\.cc\b"),
+        ("namespace_setup", rb"\bnamespace_sandbox\.cc\b"),
+        ("credentials", rb"\bcredentials\.cc\b"),
+        ("thread_state", rb"\bthread_helpers\.cc\b"),
+        ("sandbox_setup", rb"\b(?:sandbox_linux|sandbox_seccomp_bpf_linux|sandbox_bpf)\.cc\b"),
+        ("child_launch", rb"\b(?:child_process_launcher_helper_linux|launch_posix)\.cc\b"),
+        ("graphics_start", rb"\b(?:gpu_init|gpu_process_host|gpu_data_manager_impl_private)\.cc\b"),
     )
-    for line in reversed(lines[:-1]):
-        for category, pattern in patterns:
-            if re.search(pattern, line, re.I):
-                return category
-    return "unclassified"
+    # Chromium can report an absent render node before an independent
+    # FATAL. Do not let either an earlier or a later warning hide a fatal
+    # whose source is unknown. Never use application output as a pass gate.
+    labels = []
+    for raw in lines[:-1]:
+        line = raw.removeprefix(b"stderr  ")
+        severity = re.match(rb"(?:\[[^\[\]\r\n]{0,96}:|\[)?(FATAL|ERROR|WARNING|INFO):", line, re.I)
+        level = severity[1].lower().decode("ascii") if severity else "unmarked"
+        failed = bool(re.search(rb"\b[DP]?CHECK failed:", line, re.I))
+        category = next((key for key, pattern in patterns if re.search(pattern, line, re.I)), None)
+        if category is None:
+            category = ("fatal_unclassified" if level == "fatal" else
+                        "check_failed" if failed else "unclassified")
+        labels.append(dict(category=category, severity=level, check_failed=failed))
+    if details is not None:
+        details["stderr_diagnostics"] = labels
+    return max(reversed(labels), key=lambda entry: (
+        entry["severity"] == "fatal", entry["check_failed"], entry["category"] != "unclassified",
+    ))["category"]
 
 
 def scanout(terminal, opened):
@@ -196,6 +219,14 @@ def faults(log, mapped, job):
             phase = None
         if seen != log.count(tag):
             result["invalid_child_faults"] = True
+    # Keep only labels shared with the diagnostic kernel. Ignore unsolicited
+    # data, extra records and malformed fields instead of copying file text.
+    lookup = "linux: Wayland first child fault lookups="
+    if previous and lookup in body and log.count(lookup) == 1:
+        entry = (r"(?:Open|Metadata|Access)/(?:Proc|TaskList|Task|Files|Status|Namespace|UserMap|"
+                 r"ProcOther|Drm|Cpu|System|Device|Other)")
+        if match := re.search("^" + re.escape(lookup) + rf"({entry}(?:,{entry}){{0,7}})\r?$", body, re.M):
+            result["child_lookups"] = match[1].split(",")
     result["child_faults"] = previous
     return result
 
@@ -411,7 +442,7 @@ def exercise(qmp, out, root, verifier, *, proof, sizes):
     if job and int(job[2]) != 0:
         # Never cat the job output. Its contents are supplied by Chromium.
         gui["wait_for_gui_cycles"](serial, 1)
-        hint = diagnostic(log, result("jobs > reason", "reason"))
+        hint = diagnostic(log, result("jobs > reason", "reason"), proof)
         if hint:
             proof["stderr_category"] = hint
 

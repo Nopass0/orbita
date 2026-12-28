@@ -109,6 +109,8 @@ struct Identity {
     // A successful exec seals only maps created before that exec.
     initializing_maps: bool,
     proc: ProcFiles,
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    files: super::tail::History,
     userns: Namespace,
 }
 
@@ -157,6 +159,8 @@ impl Default for Family {
                 execed: false,
                 initializing_maps: false,
                 proc: ProcFiles::default(),
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                files: super::tail::History::default(),
                 userns: Namespace::default(),
             },
             queue: VecDeque::new(),
@@ -171,6 +175,13 @@ impl Default for Family {
 }
 
 impl Family {
+    #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+    pub(super) fn probe_file(&mut self, op: super::tail::Operation, path: &str) {
+        if self.pid() != 1 {
+            self.active.files.observe(op, path);
+        }
+    }
+
     // A vfork peer may share the active space without a parked root.
     #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
     pub(super) fn private_primary(&self) -> bool {
@@ -523,6 +534,8 @@ impl Machine<'_> {
                 execed: false,
                 initializing_maps: new_user.is_some(),
                 proc,
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                files: super::tail::History::default(),
                 userns: new_user.map_or_else(|| self.family.userns().clone(), |p| p.child(pid)),
             },
             parked,

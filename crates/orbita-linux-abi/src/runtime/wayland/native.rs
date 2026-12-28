@@ -346,6 +346,15 @@ impl<'a> Desktop<'a> {
             .unwrap_or_default()
     }
 
+    /// Fixed classes of the first faulted child's last file lookups.
+    /// Available only with `syscall-tail`. No filenames or arguments.
+    pub fn child_lookups(&self) -> Option<impl core::fmt::Display + '_> {
+        #[cfg(feature = "syscall-tail")]
+        return self.machine.tail.child.as_ref();
+        #[cfg(not(feature = "syscall-tail"))]
+        None::<&str>
+    }
+
     /// Enable aggregate syscall-number counts on scheduler stops. No
     /// timestamps, arguments, memory addresses or input values are recorded.
     pub fn count_scheduled_calls(&mut self) {

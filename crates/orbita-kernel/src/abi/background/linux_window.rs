@@ -417,6 +417,9 @@ impl Session {
         }
         if cfg!(feature = "test-kit") && stats.child_faults > 0 {
             report.line(format_args!("linux: {label} child faults {phase} groups={}", stats.child_faults));
+            if phase == "stop" && let Some(lookups) = app.child_lookups() {
+                report.line(format_args!("linux: {label} first child fault lookups={lookups}"));
+            }
         }
         if cfg!(feature = "test-kit") && stats.local > 0 {
             report.line(format_args!("linux: {label} local {phase} calls={}", stats.local));

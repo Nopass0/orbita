@@ -111,6 +111,23 @@ class ChromiumChecks(unittest.TestCase):
                           log.replace("faults stop", "faults running"), log.replace("groups=2", "groups=no")):
             self.assertEqual(check(malformed, PROOF)["reason"], "invalid_child_faults")
 
+    def test_child_lookups_are_bounded_and_never_copy_arbitrary_file_text(self):
+        child = "linux: Wayland child faults stop groups=1\r\n"
+        label = "linux: Wayland first child fault lookups="
+        events = "Open/Proc,Metadata/TaskList,Access/Other"
+        def result(text, count=child):
+            return check(LOG.replace("desktop job", count + label + text + "\r\ndesktop job"), PROOF)
+        row = result(events)
+        self.assertEqual(row["child_lookups"], events.split(","))
+        self.assertFalse(row["passed"])
+        self.assertNotIn("child_lookups", result(events, ""))
+        for payload in ("Open/private", "Open/Proc,Access/Other\x00private",
+                        events + "\r\n" + label + events, ",".join(["Open/Proc"] * 9)):
+            row = result(payload)
+            self.assertNotIn("child_lookups", row)
+            self.assertNotIn("private", json.dumps(row))
+            self.assertFalse(row["passed"])
+
     def test_connection_and_protocol_failures_do_not_imply_a_visible_surface(self):
         row = check(BOOT + START + EXIT.replace("clients=0", "clients=1"), CONTROL)
         self.assertEqual(row["stage"], "connected")
@@ -168,6 +185,38 @@ class ChromiumChecks(unittest.TestCase):
                         data.replace(b"stderr  ", b""), data + b"\nextra", b"", data * 2):
                 self.assertIsNone(diagnostic(log, bad))
             self.assertIsNone(diagnostic(log + EXIT, data))
+
+    def test_fatal_wins_over_render_warning_regardless_of_order_without_leaking_output(self):
+        diagnostic = probe["diagnostic"]
+        drm = "[ERROR:drm_render_node_path_finder.cc:51] /dev/dri No such file"
+        for cause, expected in (
+            ("[123:124:1228/090912.123:FATAL:zygote_communication_linux.cc:82] secret", "zygote_channel"),
+            ("[FATAL:zygote_host_impl_linux.cc:201] Check failed: secret", "zygote_host"),
+            ("FATAL:unknown.cc:999 /home/private secret", "fatal_unclassified"),
+            ("[FATAL:namespace_sandbox.cc:5] secret", "namespace_setup"),
+            ("[FATAL:credentials.cc:42] secret", "credentials"),
+        ):
+            for pair in ((drm, cause), (cause, drm)):
+                details = {}
+                data = f"stderr  {pair[0]}\nstderr  {pair[1]}\n{FOOTER}".encode()
+                self.assertEqual(diagnostic(BOOT + START + EXIT, data, details), expected)
+                labels = details["stderr_diagnostics"]
+                self.assertEqual(labels[pair.index(drm)]["severity"], "error")
+                self.assertEqual(labels[pair.index(cause)]["severity"], "fatal")
+                self.assertEqual(labels[pair.index(cause)]["check_failed"], "Check failed" in cause)
+                for private in ("secret", "private", "unknown.cc", "/dev/dri", "123:124"):
+                    self.assertNotIn(private, json.dumps(details))
+
+    def test_check_and_untrusted_text_cannot_invent_an_explicit_fatal_prefix(self):
+        diagnostic = probe["diagnostic"]
+        details = {}
+        data = (f"stderr  [WARNING:zygote_linux.cc:5] example FATAL: from the payload\n"
+                f"stderr  Check failed: private\n{FOOTER}").encode()
+        self.assertEqual(diagnostic(BOOT + START + EXIT, data, details), "check_failed")
+        self.assertEqual([x["severity"] for x in details["stderr_diagnostics"]], ["warning", "unmarked"])
+        rejected = {}
+        self.assertIsNone(diagnostic(BOOT + START + EXIT, data.replace(b"pid=7", b"pid=9"), rejected))
+        self.assertFalse(rejected)
 
     def test_early_sync_does_not_cut_short_guest_command_or_reset_the_budget(self):
         read = probe["persisted_result"]

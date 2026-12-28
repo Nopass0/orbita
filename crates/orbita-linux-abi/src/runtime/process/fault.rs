@@ -12,6 +12,8 @@ impl Machine<'_> {
         }
         // FAULT_KILL_SENTINEL has Orbita's conventional signal 11 status.
         // Keep it distinct from an application returning exit code 139.
+        #[cfg(feature = "syscall-tail")]
+        self.tail.child.get_or_insert(self.family.active.files);
         self.terminate_signal(11);
         self.flush(true);
         self.rotate(regs, false)?;
@@ -25,6 +27,32 @@ impl Machine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "syscall-tail")]
+    #[test]
+    fn first_fault_keeps_only_its_own_resolved_file_categories() {
+        let mut fs = Store::new();
+        let mut m = Machine::new(&mut fs, false);
+        let mut r = Registers::default();
+        let p = m.vm.allocate(4096, 4096, 3).unwrap();
+        m.vm.write(p, b"/proc\0self/task/\0").unwrap();
+        for n in 0..2 {
+            m.fork_process(&r, [SIGCHLD, 0, 0, 0, 0, 0]).unwrap();
+            m.rotate(&mut r, false).unwrap();
+            if n == 0 {
+                let dir = m.files(257, [(-100i64) as u64, p, 65536, 0, 0, 0]).unwrap();
+                assert_eq!(m.files(262, [dir, p + 6, p + 128, 0, 0, 0]), Ok(0));
+                m.vm.write(p + 20, b"/home/secret\0").unwrap();
+                assert_eq!(m.files(21, [p + 20, 0, 0, 0, 0, 0]), Err(2));
+            }
+            assert!(m.retire_faulted_child(&mut r).unwrap());
+            assert_eq!(m.family.pid(), 1);
+            assert_eq!(
+                m.tail.child.unwrap().to_string(),
+                "Open/Proc,Metadata/TaskList,Access/Other"
+            );
+        }
+    }
 
     #[test]
     fn parent_waits_for_a_signal_and_never_executes_the_stale_frame() {

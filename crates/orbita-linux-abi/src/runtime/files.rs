@@ -381,6 +381,8 @@ impl Machine<'_> {
             return Err(21);
         }
         let key = self.resolve_proc(&path)?;
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        self.family.probe_file(super::tail::Operation::Open, &key);
         if key == "/proc/meminfo" {
             super::system::refresh(&mut self.fs);
         }
@@ -741,6 +743,8 @@ impl Machine<'_> {
             let raw = self.unfollowed(&key)?;
             self.fs.hardlinks.get(&raw).cloned().unwrap_or(raw)
         };
+        #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+        self.family.probe_file(super::tail::Operation::Metadata, &name);
         if directory && !self.is_directory(&name) {
             return Err(self.directory_error(&name));
         }
@@ -931,6 +935,8 @@ impl Machine<'_> {
                 }
                 let raw = self.at_name(dir, p, if n == 439 { d as u32 } else { 0 })?;
                 let key = self.resolve_proc(&self.key(dir, &raw)?)?;
+                #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
+                self.family.probe_file(super::tail::Operation::Access, &key);
                 if lookup::directory_suffix(&raw) && !self.is_directory(&key) {
                     return Err(self.directory_error(&key));
                 }
