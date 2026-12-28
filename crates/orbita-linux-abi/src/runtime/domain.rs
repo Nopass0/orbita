@@ -3,7 +3,7 @@
 //! descriptor closes the queue, while a filesystem name lives until unlink.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
-use super::{Memory, Result, events::IN, unix::Local};
+use super::{Memory, Result, events::IN, process::pids::Actor, unix::Local};
 use crate::store::{self, Store};
 use core::cell::RefCell;
 use alloc::collections::{BTreeMap, VecDeque};
@@ -124,7 +124,7 @@ impl Namespace {
 struct Queue {
     kind: u64,
     name: Vec<u8>,
-    owner: u32,
+    owner: Actor,
     limit: usize,
     available: Option<usize>,
     pending: VecDeque<(Local, Vec<u8>)>,
@@ -154,7 +154,7 @@ impl Named {
         &mut self,
         registry: &mut Namespace,
         address: Address,
-        pid: u64,
+        pid: impl Into<Actor>,
     ) -> Result<u64> {
         if self.bound.is_some() || self.peer.is_some() {
             return Err(22);
@@ -175,7 +175,7 @@ impl Named {
         let queue = Rc::new(RefCell::new(Queue {
             kind: self.kind,
             name: address.raw.clone(),
-            owner: pid as u32,
+            owner: pid.into(),
             limit: 0,
             available: None,
             pending: VecDeque::new(),
@@ -185,13 +185,13 @@ impl Named {
         self.bound = Some(queue);
         Ok(0)
     }
-    pub(super) fn listen(&self, backlog: u64, pid: u64) -> Result<u64> {
+    pub(super) fn listen(&self, backlog: u64, pid: impl Into<Actor>) -> Result<u64> {
         if self.peer.is_some() {
             return Err(22);
         }
         let mut queue = self.bound.as_ref().ok_or(22)?.borrow_mut();
         queue.limit = (backlog as u32 as usize).clamp(1, MAX_PENDING);
-        queue.owner = pid as u32;
+        queue.owner = pid.into();
         Ok(0)
     }
     /// Reserved listeners have a fixed number of sessions. Count queued
@@ -221,7 +221,7 @@ impl Named {
         &mut self,
         registry: &Namespace,
         address: Address,
-        pid: u64,
+        pid: impl Into<Actor>,
     ) -> Result<Local> {
         if self.peer.is_some() {
             return Err(106);
@@ -250,7 +250,7 @@ impl Named {
         if q.pending.len() >= q.limit {
             return Err(11);
         }
-        let (left, right) = Local::connection(self.kind, pid as u32, q.owner)?;
+        let (left, right) = Local::connection(self.kind, pid, q.owner)?;
         left.set_passcred(self.passcred);
         q.pending.push_back((right, self.local.clone()));
         self.peer = Some(q.name.clone());
@@ -373,8 +373,8 @@ mod tests {
         let peer = a.connect(&ns, abstract_address(), 33).unwrap();
         assert!(matches!(b.connect(&ns, abstract_address(), 22), Err(11)));
         let (_, incoming) = server.accept(|_| Ok(())).unwrap();
-        assert_eq!(peer.peer_credentials((1000, 1000))[..4], 11u32.to_le_bytes());
-        assert_eq!(incoming.peer_credentials((1000, 1000))[..4], 33u32.to_le_bytes());
+        assert_eq!(peer.peer_credentials(crate::runtime::process::pids::Scope::ROOT, (1000, 1000))[..4], 11u32.to_le_bytes());
+        assert_eq!(incoming.peer_credentials(crate::runtime::process::pids::Scope::ROOT, (1000, 1000))[..4], 33u32.to_le_bytes());
         assert!(b.connect(&ns, abstract_address(), 22).is_ok());
         drop(server);
         replacement.bind(&mut ns, abstract_address(), 22).unwrap();

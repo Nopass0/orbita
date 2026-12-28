@@ -4,6 +4,7 @@ use crate::prelude::*;
 use super::{
     MAX_IO, Machine, Result,
     userns::{self, Control, Namespace},
+    process::pids::{PID, Scope},
     locks::{Record, Request},
 };
 use crate::store::{self, Bytes};
@@ -30,7 +31,29 @@ mod timestamps;
 enum ProcFile {
     Snapshot(Bytes),
     Control(Control),
-    Namespace(Namespace),
+    Namespace(NamespaceLink),
+}
+
+#[derive(Clone)]
+pub(super) enum NamespaceLink {
+    User(Namespace),
+    Pid(Scope),
+}
+
+impl NamespaceLink {
+    fn inode(&self) -> u64 {
+        match self {
+            Self::User(ns) => ns.inode(),
+            Self::Pid(ns) => ns.inode(),
+        }
+    }
+
+    fn target(&self) -> String {
+        match self {
+            Self::User(ns) => ns.target(),
+            Self::Pid(ns) => ns.target(),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -70,7 +93,7 @@ impl Descriptor {
             audio: None,
         }
     }
-    pub(super) fn user_namespace(&self) -> Option<&Namespace> {
+    pub(super) fn namespace(&self) -> Option<&NamespaceLink> {
         match &self.proc_data {
             Some(ProcFile::Namespace(namespace)) => Some(namespace),
             _ => None,
@@ -190,7 +213,7 @@ impl Machine<'_> {
             cmd == 5,
         )?;
         if cmd == 5 {
-            lease.query(wanted, &mut raw);
+            lease.query(wanted, &mut raw, |id| self.family.lock_owner(id));
             self.vm.write(buf, &raw)?;
             return Ok(0);
         }
@@ -393,7 +416,7 @@ impl Machine<'_> {
         if !directory && (flags & lookup::DIRECTORY != 0 || lookup::directory_suffix(&raw)) {
             return Err(self.directory_error(&key));
         }
-        if key == userns::USER {
+        if key == userns::USER || key == PID {
             // This handle identifies and pins one namespace. It is never
             // an ordinary file in the overlay or a writable mapping.
             if flags & 192 == 192 { return Err(17); }
@@ -402,8 +425,13 @@ impl Machine<'_> {
             if flags & !(0x20_0000 | CLOEXEC | 0x8000 | 0x800 | 256 | 64) != 0 {
                 return Err(22);
             }
+            let ns = if key == PID {
+                NamespaceLink::Pid(self.family.scope())
+            } else {
+                NamespaceLink::User(self.family.userns().clone())
+            };
             let mut desc = Descriptor::new(key, 0, flags);
-            desc.proc_data = Some(ProcFile::Namespace(self.family.userns().clone()));
+            desc.proc_data = Some(ProcFile::Namespace(ns));
             return self.add(desc, 0);
         }
         if let Some(control) = self.family.userns().control(&key) {
@@ -612,7 +640,7 @@ impl Machine<'_> {
     }
     fn write_bytes(&mut self, n: i32, data: &[u8], pos: Option<usize>) -> Result<u64> {
         if self.events.has(n) {
-            return self.events.write(n, data, self.family.pid() as u32);
+            return self.events.write(n, data, self.family.actor());
         }
         if self.fd(n)?.console() && self.fd(n)?.status() & 3 != 0 {
             #[cfg(not(feature = "tools"))]
@@ -760,9 +788,11 @@ impl Machine<'_> {
         };
         let task = self.task_directory(&name);
         let ns = if let Some(ProcFile::Namespace(ns)) = pinned {
-            Some(ns)
+            Some(ns.inode())
         } else if name == userns::USER && follow {
-            Some(self.family.userns())
+            Some(self.family.userns().inode())
+        } else if name == PID && follow {
+            Some(self.family.scope().inode())
         } else {
             None
         };
@@ -770,7 +800,7 @@ impl Machine<'_> {
             (0o100444, 0)
         } else if name == proc_status::THREAD_SELF {
             (0o120777, self.thread_target().len())
-        } else if name == userns::USER {
+        } else if name == userns::USER || name == PID {
             (0o120777, 0)
         } else if proc_status::status_name(&name)
             && (matches!(pinned, Some(ProcFile::Snapshot(_))) || self.status_tid(&name).is_some())
@@ -816,7 +846,7 @@ impl Machine<'_> {
         } else {
             return Err(self.missing_path(&name));
         };
-        let mode = if control_ro.is_some() || task || name == userns::USER
+        let mode = if control_ro.is_some() || task || name == userns::USER || name == PID
             || name == proc_status::THREAD_SELF
         {
             mode
@@ -825,7 +855,7 @@ impl Machine<'_> {
         };
         let mut b = [0; 144];
         let inode = match ns {
-            Some(ns) => ns.inode(),
+            Some(inode) => inode,
             None => self.locks.inode(&name),
         };
         for (off, value) in [
@@ -941,7 +971,7 @@ impl Machine<'_> {
                     return Err(self.directory_error(&key));
                 }
                 let requested = if n == 21 { b } else { c };
-                if key == userns::USER {
+                if key == userns::USER || key == PID {
                     return match requested {
                         0 | 4 => Ok(0),
                         1..=7 => Err(13),
@@ -1266,6 +1296,7 @@ impl Machine<'_> {
                 // EINVAL for an existing non-link and ENOENT for a missing path.
                 let target = match self.fs.links.get(&k) {
                     None if k == userns::USER => Cow::Owned(self.family.userns().target()),
+                    None if k == PID => Cow::Owned(self.family.scope().target()),
                     None if k == proc_status::THREAD_SELF => Cow::Owned(self.thread_target()),
                     Some(target) => Cow::Borrowed(target.as_str()),
                     None if self.fs.has_file(&k)
@@ -1281,7 +1312,7 @@ impl Machine<'_> {
                         let fd = number.parse::<i32>().ok().filter(|&n| n >= 0).ok_or(2)?;
                         let path = self.fds.get(&fd).ok_or(2)?;
                         let name = path.current_path();
-                        if let Some(ns) = path.user_namespace() {
+                        if let Some(ns) = path.namespace() {
                             Cow::Owned(ns.target())
                         } else if name.starts_with('\0') {
                             Cow::Owned(format!("{} (deleted)", path.path))

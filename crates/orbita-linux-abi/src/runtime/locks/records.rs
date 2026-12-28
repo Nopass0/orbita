@@ -74,7 +74,12 @@ impl Record {
 }
 
 impl Lease {
-    pub(in crate::runtime) fn query(&self, wanted: Record, buf: &mut [u8; 32]) {
+    pub(in crate::runtime) fn query(
+        &self,
+        wanted: Record,
+        buf: &mut [u8; 32],
+        visible: impl FnOnce(u64) -> u64,
+    ) {
         if let Some(lock) = wanted.conflict(&self.state.borrow().records) {
             let len = if lock.until == EOF {
                 0
@@ -85,7 +90,7 @@ impl Lease {
             buf[2..4].fill(0);
             buf[8..16].copy_from_slice(&lock.from.to_le_bytes());
             buf[16..24].copy_from_slice(&len.to_le_bytes());
-            buf[24..28].copy_from_slice(&(lock.owner as i32).to_le_bytes());
+            buf[24..28].copy_from_slice(&(visible(lock.owner) as i32).to_le_bytes());
         } else {
             buf[..2].copy_from_slice(&UNLOCK.to_le_bytes());
         }

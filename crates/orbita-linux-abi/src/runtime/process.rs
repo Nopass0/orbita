@@ -18,6 +18,8 @@ use core::mem;
 #[cfg(not(feature = "tools"))]
 mod fault;
 pub(super) mod pidfd;
+pub(super) mod pids;
+use pids::{Actor, NEWPID, Scope};
 mod priority;
 pub(super) mod scripts;
 #[cfg(test)]
@@ -102,8 +104,9 @@ struct Identity {
     pid: u64,
     umask: u64,
     parent: u64,
-    group: u64,
-    session: u64,
+    scope: Scope,
+    group: Actor,
+    session: Actor,
     child_tid: u64,
     execed: bool,
     // A successful exec seals only maps created before that exec.
@@ -153,8 +156,9 @@ impl Default for Family {
                 pid: 1,
                 umask: 0o022,
                 parent: 0,
-                group: 1,
-                session: 1,
+                scope: Scope::ROOT,
+                group: Actor::from(1),
+                session: Actor::from(1),
                 child_tid: 0,
                 execed: false,
                 initializing_maps: false,
@@ -189,7 +193,12 @@ impl Family {
     }
 
     pub(super) fn process_count(&self) -> u16 {
-        (self.queue.len() + 1).min(u16::MAX as usize) as u16
+        let count = if self.scope() == Scope::ROOT {
+            self.queue.len()
+        } else {
+            self.queue.iter().filter(|b| b.identity.scope == self.scope()).count()
+        };
+        (count + 1).min(u16::MAX as usize) as u16
     }
 
     pub(super) fn parked_dirs(&mut self) -> impl Iterator<Item = &mut String> {
@@ -213,24 +222,25 @@ impl Family {
 
     // PID-directed signals never escape this runtime or address a sibling
     // through a descriptor inherited from the common parent.
-    pub(super) fn direct_child(&mut self, pid: u64) -> Result<(&mut Tasks, &[Action; 64])> {
-        let caller = self.pid();
+    pub(super) fn direct_child(&mut self, pid: u64) -> Result<(&mut Tasks, &[Action; 64], u64)> {
+        let caller = self.actor();
+        let pid = self.scope().candidate(pid);
         let child = self
             .queue
             .iter_mut()
-            .find(|p| p.identity.pid == pid && p.identity.parent == caller)
+            .find(|p| p.identity.pid == pid && p.identity.parent == caller.id())
             .ok_or(3)?;
-        Ok((&mut child.tasks, &child.actions))
+        Ok((&mut child.tasks, &child.actions, child.identity.scope.visible(caller)))
     }
 
     fn member(&self, pid: u64) -> Result<&Identity> {
-        if pid == 0 || pid == self.pid() {
+        if pid == 0 || pid == self.local_pid() {
             return Ok(&self.active);
         }
         self.queue
             .iter()
             .map(|b| &b.identity)
-            .find(|i| i.pid == pid)
+            .find(|i| self.scope().sees(i.scope) && i.pid == self.scope().candidate(pid))
             .ok_or(3)
     }
 
@@ -238,17 +248,17 @@ impl Family {
     /// A detached helper remains a child that the same parent can reap.
     pub(super) fn groups(&mut self, n: u64, pid: u64, group: u64) -> Result<u64> {
         match n {
-            111 => Ok(self.active.group),
-            121 => Ok(self.member(pid)?.group),
-            124 => Ok(self.member(pid)?.session),
+            111 => Ok(self.scope().visible(self.active.group)),
+            121 => Ok(self.scope().visible(self.member(pid)?.group)),
+            124 => Ok(self.scope().visible(self.member(pid)?.session)),
             112 => {
-                let pid = self.pid();
+                let pid = self.actor();
                 if self.active.group == pid || self.queue.iter().any(|b| b.identity.group == pid) {
                     return Err(1);
                 }
                 self.active.session = pid;
                 self.active.group = pid;
-                Ok(pid)
+                Ok(self.local_pid())
             }
             109 => {
                 if (group as i32) < 0 {
@@ -264,18 +274,25 @@ impl Family {
                         return Err(13);
                     }
                 }
-                if target.session != self.active.session || target.session == id {
+                if target.session != self.active.session || target.session.id() == id {
                     return Err(1);
                 }
-                let requested = if group == 0 { id } else { group };
-                if requested != id
-                    && self.active.group != requested
-                    && !self.queue.iter().any(|b| {
-                        b.identity.group == requested && b.identity.session == self.active.session
-                    })
-                {
-                    return Err(1);
-                }
+                let requested = if group == 0 || self.scope().candidate(group) == id {
+                    target.scope.actor(id)
+                } else if self.scope().visible(self.active.group) == group {
+                    self.active.group
+                } else {
+                    self.queue
+                        .iter()
+                        .map(|b| &b.identity)
+                        .find(|i| {
+                            self.scope().sees(i.scope)
+                                && self.scope().visible(i.group) == group
+                                && i.session == self.active.session
+                        })
+                        .ok_or(1)?
+                        .group
+                };
                 if id == self.pid() {
                     self.active.group = requested;
                 } else {
@@ -355,9 +372,9 @@ impl Family {
         let alive = self
             .queue
             .iter()
-            .find(|b| matches(b.identity.pid, b.identity.parent, b.identity.group));
+            .find(|b| matches(b.identity.pid, b.identity.parent, b.identity.group.id()));
         if let (Report::ResumeOnExec, Target::Pid(id)) = (req.report, req.target) {
-            return Ok(alive.is_none_or(|b| b.identity.execed).then_some(id));
+            return Ok(alive.is_none_or(|b| b.identity.execed).then_some(self.scope().local(id)));
         }
         if let Some((&id, &(_, _, status))) = self
             .zombies
@@ -368,7 +385,7 @@ impl Family {
             match req.report {
                 Report::Status(p) if p != 0 => vm.write(p, &status.to_le_bytes())?,
                 Report::Info { address, .. } if address != 0 => {
-                    let info = super::signals::Local::exit_info(id, status, self.userns().uid());
+                    let info = super::signals::Local::exit_info(self.scope().local(id), status, self.userns().uid());
                     vm.write(address, &info)?;
                 }
                 _ => {}
@@ -385,7 +402,7 @@ impl Family {
             return Ok(Some(if matches!(req.report, Report::Info { .. }) {
                 0
             } else {
-                id
+                self.scope().local(id)
             }));
         }
         if alive.is_some() { Ok(None) } else { Err(10) }
@@ -430,8 +447,14 @@ impl Machine<'_> {
         if self.script.is_some() {
             return Err(1);
         }
-        let new_user = if flags & NEWUSER != 0 {
-            if flags != (NEWUSER | SIGCHLD) || clear_handlers {
+        // A private PID view requires a fresh unprivileged user namespace.
+        // Do not accept joins, shared images or a third PID level.
+        let new_pid = flags & NEWPID != 0;
+        let new_user = if flags & (NEWUSER | NEWPID) != 0 {
+            if !pids::namespace_clone(flags) || clear_handlers {
+                return Err(22);
+            }
+            if new_pid && self.family.scope() != Scope::ROOT {
                 return Err(22);
             }
             Some(self.family.userns().parent()?)
@@ -442,7 +465,7 @@ impl Machine<'_> {
             return Err(22);
         }
         if flags & 255 != SIGCHLD
-            || flags & !(255 | VM | PIDFD | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID | NEWUSER) != 0
+            || flags & !(255 | VM | PIDFD | VFORK | PARENT_TID | CLEAR_TID | CHILD_TID | NEWUSER | NEWPID) != 0
             || flags & VM != 0 && flags & VFORK == 0
         {
             return Err(38);
@@ -492,6 +515,8 @@ impl Machine<'_> {
         };
         let id = self.family.id()?;
         let pid = u64::from(id);
+        let scope = if new_pid { Scope::child(id) } else { self.family.scope() };
+        let visible = self.family.scope().local(pid);
         let mut child = *regs;
         child.rax = 0;
         if stack != 0 {
@@ -506,14 +531,14 @@ impl Machine<'_> {
         let tasks = Tasks::forked(
             child,
             local,
-            pid,
+            scope.local(pid),
             if flags & CLEAR_TID != 0 { ctid } else { 0 },
         );
         // The child's descriptor table predates the parent's new pidfd.
         let fds = self.fds.clone();
         let events = self.events.clone();
         if flags & PARENT_TID != 0 {
-            self.vm.write(ptid, &id.to_le_bytes())?;
+            self.vm.write(ptid, &(visible as u32).to_le_bytes())?;
         } else if flags & PIDFD != 0 {
             self.clone_pidfd(pid, ptid)?;
         }
@@ -528,6 +553,7 @@ impl Machine<'_> {
                 pid,
                 umask: self.family.active.umask,
                 parent: self.family.pid(),
+                scope,
                 group: self.family.active.group,
                 session: self.family.active.session,
                 child_tid: if flags & CHILD_TID != 0 { ctid } else { 0 },
@@ -554,7 +580,7 @@ impl Machine<'_> {
             });
         }
         self.family.rotate = true;
-        Ok(pid)
+        Ok(visible)
     }
 
     pub(super) fn wait4(&mut self, [pid, status, options, usage, _, _]: [u64; 6]) -> Result<u64> {
@@ -567,9 +593,9 @@ impl Machine<'_> {
         let req = Wait {
             target: match pid as i32 {
                 -1 => Target::Any,
-                0 => Target::Group(self.family.active.group),
-                id if id < -1 => Target::Group(u64::from(id.unsigned_abs())),
-                id => Target::Pid(id as u64),
+                0 => Target::Group(self.family.active.group.id()),
+                id if id < -1 => Target::Group(self.family.scope().candidate(id.unsigned_abs().into())),
+                id => Target::Pid(self.family.scope().candidate(id as u64)),
             },
             report: Report::Status(status),
             usage,
@@ -586,6 +612,9 @@ impl Machine<'_> {
     /// The executing thread must already be saved into its process queue
     /// or have exited. Receives a ready-to-poll queue, never another stack.
     pub(super) fn switch_process(&mut self, dead: Option<i32>) -> core::result::Result<(), String> {
+        if dead.is_some() {
+            self.family.retire_namespace();
+        }
         let mut b = self.family.queue.pop_front().ok_or("process queue empty")?;
         if !Rc::ptr_eq(&self.family.active.space, &b.identity.space) {
             // The first queued member need not be the one that last parked
@@ -632,32 +661,33 @@ impl Machine<'_> {
         if let Some(status) = dead {
             let id = b.identity.pid;
             let parent = b.identity.parent;
+            let reaper = b.identity.scope.init();
             for desc in b.fds.values() {
                 desc.release_pid(id);
             }
             self.family
                 .zombies
-                .insert(id, (parent, b.identity.group, status));
+                .insert(id, (parent, b.identity.group.id(), status));
             if let Some(handle) = self.family.pidfds.get(&id) {
                 handle.exited();
             }
             for (p, _, _) in self.family.zombies.values_mut() {
                 if *p == id {
-                    *p = 1;
+                    *p = reaper;
                 }
             }
             if self.family.parent() == id {
-                self.family.active.parent = 1;
+                self.family.active.parent = reaper;
             }
             if self.family.pid() == parent {
-                self.tasks.child_exit(id, status);
+                self.tasks.child_exit(self.family.scope().local(id), status);
             }
             for branch in &mut self.family.queue {
                 if branch.identity.parent == id {
-                    branch.identity.parent = 1;
+                    branch.identity.parent = reaper;
                 }
                 if branch.identity.pid == parent {
-                    branch.tasks.child_exit(id, status);
+                    branch.tasks.child_exit(branch.identity.scope.local(id), status);
                 }
             }
         } else {
@@ -666,7 +696,7 @@ impl Machine<'_> {
         let tid = mem::take(&mut self.family.active.child_tid);
         if tid != 0 {
             self.vm
-                .write(tid, &(self.family.pid() as u32).to_le_bytes())
+                .write(tid, &(self.family.local_pid() as u32).to_le_bytes())
                 .map_err(|_| "copying child tid")?;
         }
         Ok(())
@@ -786,11 +816,11 @@ impl Machine<'_> {
             });
             self.family.active.space = Rc::new(());
         }
-        self.tid = self.family.pid();
+        self.tid = self.family.local_pid();
         #[cfg(all(feature = "parallel-quantum", not(feature = "tools")))]
         if self.parallel.enabled() {
             // A successful exec has already discarded rseq and TLS.
-            self.local.after_pair_exec(previous, self.tid == 1);
+            self.local.after_pair_exec(previous, self.family.pid() == 1);
         }
         self.clear_tid = 0;
         self.family.active.execed = true;

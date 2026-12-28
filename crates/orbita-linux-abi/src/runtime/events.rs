@@ -1,7 +1,7 @@
 //! Descriptor-backed wakeups for libuv and other user-mode event loops.
 #[cfg(not(feature = "tools"))]
 use crate::prelude::*;
-use super::{Instant, Machine, Memory, Result, files::Descriptor};
+use super::{Instant, Machine, Memory, Result, files::Descriptor, process::pids::Actor};
 use core::cell::RefCell;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::rc::{Rc, Weak};
@@ -278,7 +278,7 @@ impl Events {
         self.reset_edge(fd);
         Ok(size as u64)
     }
-    pub(super) fn write(&mut self, fd: i32, bytes: &[u8], pid: u32) -> Result<u64> {
+    pub(super) fn write(&mut self, fd: i32, bytes: &[u8], pid: impl Into<Actor>) -> Result<u64> {
         if let Some(s) = self.socket(fd) {
             let result = s.borrow_mut().write(bytes, None, pid);
             self.reset_edge(fd);
@@ -465,7 +465,7 @@ impl Machine<'_> {
         // watches into a different process where the numbers may be reused.
         // Namespace handles and controls cannot be delegated using SCM_RIGHTS.
         if descriptor.user_control().is_some()
-            || descriptor.user_namespace().is_some()
+            || descriptor.namespace().is_some()
             || matches!(src, Some(Source::Queue(_)))
         {
             return Err(95);

@@ -38,7 +38,7 @@ impl Machine<'_> {
         let (base, rest) = tail.split_at(tail.find('/').unwrap_or(tail.len()));
         let path = if base == "thread-self" {
             format!("{TASKS}/{}{rest}", self.tid)
-        } else if decimal(base) == Some(self.family.pid()) {
+        } else if decimal(base) == Some(self.family.local_pid()) {
             // Only the current group. A child cannot read its parent's
             // live state or any file in another application's tree.
             format!("/proc/self{rest}")
@@ -52,7 +52,7 @@ impl Machine<'_> {
     }
 
     pub(super) fn thread_target(&self) -> String {
-        format!("{}/task/{}", self.family.pid(), self.tid)
+        format!("{}/task/{}", self.family.local_pid(), self.tid)
     }
 
     fn status_local(&self, tid: u64) -> Option<&Local> {
@@ -65,7 +65,7 @@ impl Machine<'_> {
 
     pub(super) fn status_tid(&self, path: &str) -> Option<u64> {
         let tid = if path == STATUS {
-            self.family.pid()
+            self.family.local_pid()
         } else {
             task_status(path)?
         };
@@ -75,8 +75,8 @@ impl Machine<'_> {
     pub(super) fn status_snapshot(&self, tid: u64) -> Result<Bytes> {
         let local = self.status_local(tid).ok_or(2)?;
         let (uid, gid) = self.family.userns().ids();
-        let pid = self.family.pid();
-        let parent = self.family.parent();
+        let pid = self.family.local_pid();
+        let parent = self.family.local_parent();
         let threads = self.tasks.siblings().len() + 1;
         let nnp = u8::from(local.no_new_privs);
         #[cfg(not(feature = "tools"))]
@@ -103,6 +103,7 @@ impl Machine<'_> {
             format!(
                 "\nTgid:\t{pid}\nPid:\t{tid}\nPPid:\t{parent}\n\
                 Uid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t{gid}\t{gid}\t{gid}\t{gid}\n\
+                NStgid:\t{pid}\nNSpid:\t{tid}\n\
                 Threads:\t{threads}\nNoNewPrivs:\t{nnp}\n\
                 Seccomp:\t{mode}\nSeccomp_filters:\t{filters}\n\
                 Cpus_allowed:\t{cpus:08x}\nCpus_allowed_list:\t{list}\n"

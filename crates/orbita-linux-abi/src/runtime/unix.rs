@@ -5,6 +5,7 @@
 use crate::prelude::*;
 use super::{
     Machine, Memory, Result,
+    process::pids::{Actor, Scope},
     events::{ERR, HUP, IN, OUT, Passed},
 };
 use core::cell::RefCell;
@@ -23,7 +24,7 @@ const SEQPACKET: u64 = 5;
 struct Packet {
     bytes: Vec<u8>,
     rights: Vec<Passed>,
-    pid: u32,
+    pid: Actor,
 }
 
 #[derive(Default)]
@@ -31,7 +32,7 @@ struct Received {
     size: usize,
     truncated: usize,
     rights: Vec<Passed>,
-    pid: Option<u32>,
+    pid: Option<Actor>,
 }
 
 #[derive(Default)]
@@ -47,7 +48,7 @@ struct Inbox {
 
 pub(super) struct Local {
     pub(super) kind: u64,
-    creator: u32,
+    creator: Actor,
     inbox: Rc<RefCell<Inbox>>,
     remote: Weak<RefCell<Inbox>>,
     write_closed: bool,
@@ -59,11 +60,12 @@ impl Local {
         Self::pair_for(kind, 1)
     }
 
-    pub(super) fn pair_for(kind: u64, creator: u64) -> Result<(Self, Self)> {
-        Self::connection(kind, creator as u32, creator as u32)
+    pub(super) fn pair_for(kind: u64, creator: impl Into<Actor>) -> Result<(Self, Self)> {
+        let creator = creator.into();
+        Self::connection(kind, creator, creator)
     }
 
-    pub(super) fn connection(kind: u64, client: u32, server: u32) -> Result<(Self, Self)> {
+    pub(super) fn connection(kind: u64, client: impl Into<Actor>, server: impl Into<Actor>) -> Result<(Self, Self)> {
         if !matches!(kind, STREAM | DGRAM | SEQPACKET) {
             return Err(94);
         }
@@ -71,14 +73,14 @@ impl Local {
         let right = Rc::new(RefCell::new(Inbox::default()));
         let a = Self {
             kind,
-            creator: server,
+            creator: server.into(),
             inbox: left.clone(),
             remote: Rc::downgrade(&right),
             write_closed: false,
         };
         let b = Self {
             kind,
-            creator: client,
+            creator: client.into(),
             inbox: right,
             remote: Rc::downgrade(&left),
             write_closed: false,
@@ -94,8 +96,8 @@ impl Local {
         self.inbox.borrow().passcred
     }
 
-    pub(super) fn peer_credentials(&self, ids: (u32, u32)) -> [u8; 12] {
-        credentials(self.creator, ids)
+    pub(super) fn peer_credentials(&self, scope: Scope, ids: (u32, u32)) -> [u8; 12] {
+        credentials(scope.visible(self.creator) as u32, ids)
     }
 
     pub(super) fn ready(&self) -> u32 {
@@ -152,7 +154,7 @@ impl Local {
         self.enqueue(bytes, vec![], self.creator)
     }
 
-    pub(super) fn enqueue(&self, bytes: &[u8], rights: Vec<Passed>, pid: u32) -> Result<u64> {
+    pub(super) fn enqueue(&self, bytes: &[u8], rights: Vec<Passed>, pid: impl Into<Actor>) -> Result<u64> {
         let peer = self.remote.upgrade().ok_or(32)?;
         if !rights.is_empty() {
             check_graph(&peer, &rights)?;
@@ -181,7 +183,7 @@ impl Local {
         q.packets.push_back(Packet {
             bytes: bytes[..n].to_vec(),
             rights,
-            pid,
+            pid: pid.into(),
         });
         q.bytes += n;
         Ok(n as u64)
@@ -359,7 +361,7 @@ impl Machine<'_> {
                 (1, 2) => {
                     let ns = self.family.userns();
                     if ns.mapped(false).is_none() || ns.mapped(true).is_none()
-                        || body != credentials(self.family.pid() as u32, ns.ids())
+                        || body != credentials(self.family.local_pid() as u32, ns.ids())
                     {
                         return Err(1);
                     }
@@ -380,7 +382,12 @@ impl Machine<'_> {
         };
         if let Some(pid) = received.pid {
             if capacity >= 28 {
-                append_control(&mut out, capacity, 2, &credentials(pid, self.family.userns().ids()));
+                append_control(
+                    &mut out,
+                    capacity,
+                    2,
+                    &credentials(self.family.scope().visible(pid) as u32, self.family.userns().ids()),
+                );
             } else {
                 return (out, status | MSG_CTRUNC);
             }
@@ -500,7 +507,7 @@ impl Machine<'_> {
                     data.extend_from_slice(&self.vm.read(p, len)?);
                 }
             }
-            let pid = self.family.pid() as u32;
+            let pid = self.family.actor();
             if local {
                 let rights = self.control_in(word(32), word(40))?;
                 socket.borrow().pair().unwrap().enqueue(&data, rights, pid)

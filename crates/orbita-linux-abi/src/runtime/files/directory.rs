@@ -41,6 +41,11 @@ impl Machine<'_> {
                 kind: 10,
                 inode: self.locks.inode(super::userns::USER),
             });
+            items.push(Item {
+                name: "pid".into(),
+                kind: 10,
+                inode: self.locks.inode(super::PID),
+            });
             return items;
         }
         if dir == super::proc_tasks::TASKS {

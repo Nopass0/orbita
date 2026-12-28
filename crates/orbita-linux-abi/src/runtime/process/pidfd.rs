@@ -69,6 +69,7 @@ impl Machine<'_> {
             return Err(22);
         }
         let caller = self.family.pid();
+        let pid = self.family.scope().candidate(pid);
         let exited = self.family.zombies.get(&pid).is_some_and(|z| z.0 == caller);
         if !exited
             && pid != caller
@@ -103,9 +104,9 @@ impl Machine<'_> {
         let mut nonblocking = false;
         let target = match kind {
             0 => Target::Any,
-            1 if id > 0 && id <= i32::MAX as u64 => Target::Pid(id),
-            2 if id == 0 => Target::Group(self.family.active.group),
-            2 if id <= i32::MAX as u64 => Target::Group(id),
+            1 if id > 0 && id <= i32::MAX as u64 => Target::Pid(self.family.scope().candidate(id)),
+            2 if id == 0 => Target::Group(self.family.active.group.id()),
+            2 if id <= i32::MAX as u64 => Target::Group(self.family.scope().candidate(id)),
             3 => {
                 let fd = i32::try_from(id).map_err(|_| 9)?;
                 let desc = self.fds.get(&fd).ok_or(9)?;

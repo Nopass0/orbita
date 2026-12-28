@@ -72,7 +72,7 @@ fn both_clone_forms_reject_unsupported_sharing_before_any_publication() {
         0x0200_0000,
         0x0400_0000,
         0x0800_0000,
-        0x2000_0000,
+        0x2000_0000 | 0x100,
         0x4000_0000,
         1 << 32,
     ] {
@@ -584,7 +584,7 @@ fn namespace_handles_pin_the_open_identity_across_fork_unshare_and_fd_reuse() {
     let p = m.vm.allocate(4096, 4096, 3).unwrap();
     let stat = p + 512;
     let target = p + 1024;
-    for name in ["pid", "net", "mnt", "ipc", "uts"] {
+    for name in ["net", "mnt", "ipc", "uts"] {
         assert_eq!(open(&mut m, p, &format!("{DIRECTORY}/{name}"), 0), Err(2));
     }
     assert_eq!(open(&mut m, p, USER, 1), Err(13));
@@ -598,7 +598,8 @@ fn namespace_handles_pin_the_open_identity_across_fork_unshare_and_fd_reuse() {
     let link_ino = m.vm.word(stat + 8).unwrap();
     let dir = open(&mut m, p, DIRECTORY, 65536).unwrap();
     let len = call(&mut m, 217, [dir, stat, 256, 0, 0, 0]).unwrap();
-    assert_eq!(len, 72);
+    assert_eq!(len, 96);
+    assert_eq!(m.vm.read(stat + 90, 5).unwrap(), b"\x0apid\0");
     assert_eq!(m.vm.word(stat + 48).unwrap(), link_ino);
     assert_eq!(m.vm.read(stat + 66, 6).unwrap(), b"\x0auser\0");
     m.vm.write(p, b"user\0").unwrap();

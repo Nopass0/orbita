@@ -451,7 +451,8 @@ impl Machine<'_> {
         if flags & (CHILD_SET | CHILD_CLEAR) != 0 && child != 0 {
             self.vm.writable(child, 4)?
         }
-        let id = self.family.id()?;
+        let raw = self.family.id()?;
+        let id = self.family.scope().local(raw.into()) as u32;
         if flags & CHILD_SET != 0 {
             self.vm.write(child, &id.to_le_bytes())?
         }

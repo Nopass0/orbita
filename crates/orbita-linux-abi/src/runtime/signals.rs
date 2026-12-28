@@ -186,7 +186,7 @@ impl Local {
     }
 
     fn info(&self, sig: u64, family: &Family) -> [u8; 128] {
-        let pid = family.pid();
+        let pid = family.local_pid();
         let bit = 1 << (sig - 1);
         let sender = self.senders.iter().find(|(b, _)| *b == bit).map_or(pid, |(_, p)| *p);
         Self::encode_info(sig, sender, family.userns().uid(), self.child_status)
@@ -390,14 +390,18 @@ impl Machine<'_> {
             15 => return self.return_signal(r),
             62 | 200 | 234 => {
                 let (tid, sig) = match r.rax {
-                    62 if a == 0 || a == self.family.pid() => (self.tid, b),
+                    62 if a == 0 || a == self.family.local_pid() => (self.tid, b),
                     62 if a <= i32::MAX as u64 => {
                         if b > 64 { return Err(22); }
-                        let caller = self.family.pid();
-                        let (tasks, dispositions) = self.family.direct_child(a)?;
+                        let (tasks, dispositions, caller) = self.family.direct_child(a)?;
                         if b == 0 { return Ok(0); }
                         if b == STOP { return Err(95); }
                         let handler = dispositions[b as usize - 1].handler;
+                        // A direct parent outside the child's PID namespace
+                        // can only force SIGKILL. Stop isn't implemented.
+                        if caller == 0 && b != KILL && handler == 0 {
+                            return Ok(0);
+                        }
                         if handler == 1 || (handler == 0 && matches!(b, 17 | 18 | 23 | 28)) {
                             return Ok(0);
                         }
@@ -406,7 +410,7 @@ impl Machine<'_> {
                         return Ok(0);
                     }
                     200 => (a, b),
-                    234 if a == self.family.pid() => (b, c),
+                    234 if a == self.family.local_pid() => (b, c),
                     _ => return Err(3),
                 };
                 if sig > 64 {

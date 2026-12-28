@@ -636,7 +636,7 @@ impl<'a> Machine<'a> {
             230 if a <= 1 && b <= 1 => self.nanosleep(c, b != 0, a == 0),
             // Namespace creation is restricted to a private, fork-like
             // CLONE_NEWUSER child. Never pass a namespace bit to thread().
-            56 if a & userns::NAMESPACES != 0 && a != (userns::NEWUSER | 17) => Err(22),
+            56 if a & userns::NAMESPACES != 0 && !process::pids::namespace_clone(a) => Err(22),
             // Linux clone(2) shares parent_tid with the process descriptor.
             // Thread pidfds and passing both outputs aren't supported here.
             56 if a & 0x1000 != 0 && a & (0x10000 | 0x100000) != 0 => Err(22),
@@ -666,7 +666,7 @@ impl<'a> Machine<'a> {
             // exhaustion. Bits 0 and 1 disable access and writes, respectively.
             330 if a != 0 || b & !3 != 0 => Err(22),
             330 => Err(28),
-            39 => Ok(self.family.pid()),
+            39 => Ok(self.family.local_pid()),
             231 => {
                 self.exit = Some((a & 255) as i32);
                 Ok(0)
@@ -676,11 +676,11 @@ impl<'a> Machine<'a> {
             97 => self.limit(a, 0, b),
             99 => self.sysinfo(a),
             160 => self.limit(a, b, 0),
-            302 if a == 0 || a == self.family.pid() => self.limit(b, c, d),
+            302 if a == 0 || a == self.family.local_pid() => self.limit(b, c, d),
             125 | 126 => self.capabilities(r.rax == 126, a, b),
             140 | 141 | 143 | 145 | 204 => self.scheduling(r.rax, args),
             102 | 104..=108 | 115..=120 => self.credentials(r.rax, args),
-            110 => Ok(self.family.parent()),
+            110 => Ok(self.family.local_parent()),
             109 | 111 | 112 | 121 | 124 => self.family.groups(r.rax, a, b),
             158 => match a {
                 0x1002 if b == 0 || (context::MAP_BASE..context::HIGH).contains(&b) => {
@@ -766,7 +766,7 @@ impl<'a> Machine<'a> {
         self.clock_origin
             .filter(|_| self.family.userns().initial() && !self.trace
                 && (!cfg!(feature = "tools") || self.metrics.is_none()))
-            .and_then(|start| context::Linux::new(self.family.pid(), tid, start))
+            .and_then(|start| context::Linux::new(self.family.local_pid(), tid, start))
     }
 
     // The scheduler owns all stopped calls, including the second call
@@ -968,7 +968,7 @@ impl<'a> Machine<'a> {
                 continue;
             };
             #[cfg(all(feature = "syscall-tail", not(feature = "tools")))]
-            self.tail.push(n, self.tid == self.family.pid(), self.family.pid() == 1, result.err());
+            self.tail.push(n, self.tid == self.family.local_pid(), self.family.pid() == 1, result.err());
             if self.trace && !matches!(n, 72 | 13 | 14 | 3 | 228 | 39 | 186) {
                 let key = (n, args, self.tid, result);
                 if previous != Some(key) {

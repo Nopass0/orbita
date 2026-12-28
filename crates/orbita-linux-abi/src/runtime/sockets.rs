@@ -11,7 +11,7 @@ mod options;
 use super::{
     MAX_IO, Machine, Memory, Result,
     domain::{Address, Named},
-
+    process::pids::Actor,
 };
 #[cfg(feature = "tools")]
 use super::{
@@ -185,7 +185,7 @@ impl Socket {
         self.pair().ok_or(107)?.recv(dst, peek)
     }
 
-    pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: u32) -> Result<u64> {
+    pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: impl Into<Actor>) -> Result<u64> {
         if addr.is_some() {
             return Err(97);
         }
@@ -516,7 +516,7 @@ impl Socket {
         Ok(count as u64)
     }
     #[cfg(feature = "tools")]
-    pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: u32) -> Result<u64> {
+    pub(super) fn write(&mut self, data: &[u8], addr: Option<SocketAddr>, pid: impl Into<Actor>) -> Result<u64> {
         if self.udp
             && self.local.is_ipv4()
             && (addr == Some(ADDRESS) || addr.is_none() && self.resolver.connected)
@@ -549,7 +549,7 @@ impl Socket {
 impl Machine<'_> {
     fn named_call(&mut self, s: &mut Socket, n: u64, b: u64, c: u64, d: u64) -> Result<u64> {
         let named = s.named.as_mut().ok_or(97)?;
-        let pid = self.family.pid();
+        let pid = self.family.actor();
         let output_name = |vm: &mut Memory, raw: &[u8]| -> Result<()> {
             let length = (integer(vm, c)? as usize).min(raw.len());
             vm.writable(c, 4)?;
@@ -652,7 +652,7 @@ impl Machine<'_> {
                 return Err(93);
             }
             self.vm.writable(d, 8)?;
-            let (left, right) = super::unix::Local::pair_for(b & !0x80800, self.family.pid())?;
+            let (left, right) = super::unix::Local::pair_for(b & !0x80800, self.family.actor())?;
             let local_socket = |pair| Socket {
                 stalled: (0, 0),
                 local: (Ipv4Addr::UNSPECIFIED, 0).into(),
@@ -756,7 +756,7 @@ impl Machine<'_> {
                     return Err(90);
                 }
                 let bytes = self.vm.read(b, (c as usize).min(MAX_IO))?;
-                s.write(&bytes, target, self.family.pid() as u32)
+                s.write(&bytes, target, self.family.actor())
             }
             45 => {
                 if d & !(2 | 0x40 | 0x100) != 0 {
@@ -949,7 +949,7 @@ impl Machine<'_> {
                     (1, 17) if s.pair().is_some() => {
                         let len = integer(&self.vm, e)?.min(12);
                         self.vm.writable(e, 4)?;
-                        let credentials = s.pair().unwrap().peer_credentials(self.family.userns().ids());
+                        let credentials = s.pair().unwrap().peer_credentials(self.family.scope(), self.family.userns().ids());
                         self.vm.write(d, &credentials[..len as usize])?;
                         self.vm.write(e, &len.to_le_bytes())?;
                         return Ok(0);

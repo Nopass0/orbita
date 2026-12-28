@@ -29,7 +29,7 @@ fn connect(m: &mut Machine<'_>, p: u64) -> crate::runtime::Result<Local> {
     let name = b"\x01\0/run/user/1000/wayland-0\0";
     m.vm.write(p, name)?;
     let address = Address::read(&m.vm, &m.fs, "/home", p, name.len() as u64, false)?;
-    Named::new(1)?.connect(&m.domain, address, m.family.pid())
+    Named::new(1)?.connect(&m.domain, address, m.family.actor())
 }
 
 fn output(m: &mut Machine<'_>, stream: &Local) -> Vec<u8> {

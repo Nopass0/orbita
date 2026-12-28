@@ -46,6 +46,8 @@ CASES.update({
                b"DONTFORK hole reused, DOFORK private, parent intact\n"
                b"WIPEONFORK zeroed, KEEPONFORK copied\n"
                b"POPULATE rights checked, pkey_alloc ENOSPC\n", 0),
+    "pid-scope": ("orb-pid", "", 0,
+                  b"PID namespace init 1, parent 0, inner wait, outer SCM_CREDENTIALS after reap\n", 0),
     "child-fault": ("orb-child", "", 0,
                     b"wait4 SIGSEGV, exit 139 distinct, parent memory and queue intact\n", 0),
     "proc-status": ("orb-status", "", 0,

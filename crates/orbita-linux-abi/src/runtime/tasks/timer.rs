@@ -237,7 +237,7 @@ fn hangup_and_signal_take_effect_on_the_next_tick() {
         if hangup {
             assert!(m.close_fd(writer));
         } else {
-            let (tasks, _) = m.family.direct_child(child).unwrap();
+            let (tasks, _, _) = m.family.direct_child(child).unwrap();
             tasks.signal_from_parent(1 << 9, 1).unwrap();
         }
         m.rotate(&mut r, true).unwrap();

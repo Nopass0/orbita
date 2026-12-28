@@ -25,7 +25,11 @@ impl Machine<'_> {
                 .family
                 .queue
                 .iter()
-                .any(|branch| branch.tasks.exists(id))
+                .any(|branch| {
+                    let scope = branch.identity.scope;
+                    self.family.scope().sees(scope)
+                        && branch.tasks.exists(scope.local(self.family.scope().candidate(id)))
+                })
     }
 
     pub(in crate::runtime) fn scheduling(
@@ -39,12 +43,15 @@ impl Machine<'_> {
                 0 => self.live_task(id),
                 1 => {
                     id == 0
-                        || id == self.family.active.group
+                        || id == self.family.scope().visible(self.family.active.group)
                         || self
                             .family
                             .queue
                             .iter()
-                            .any(|branch| branch.identity.group == id)
+                            .any(|branch| {
+                                self.family.scope().sees(branch.identity.scope)
+                                    && self.family.scope().visible(branch.identity.group) == id
+                            })
                 }
                 2 => id == 0 || self.family.userns().mapped(false) == Some(id as u32),
                 _ => return Err(22),
