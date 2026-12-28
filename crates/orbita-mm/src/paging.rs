@@ -326,13 +326,25 @@ impl PageTableMapper {
     }
 
     fn restrict_leaves(
-        &self, mem: &mut dyn FrameMemory, start: Virt, len: u64, hidden: bool, change: fn(u64) -> u64,
+        &self,
+        mem: &mut dyn FrameMemory,
+        start: Virt,
+        len: u64,
+        hidden: bool,
+        change: impl Fn(u64) -> u64,
     ) -> Option<()> {
         let end = start.0.checked_add(len)?;
         if len == 0 || (start.0 | len) & (PAGE_SIZE as u64 - 1) != 0 || end > 1 << 47 {
             return None;
         }
-        let pages = (start.0..end).step_by(PAGE_SIZE);
+        // Walk the parent chain once per leaf table, including partial
+        // first and last tables on either side of a PML4 boundary.
+        let first_table = start.0 & !(PAGE_SIZE_2M - 1);
+        let runs = (first_table..end).step_by(PAGE_SIZE_2M as usize).map(|base| {
+            let at = Virt(base.max(start.0));
+            let limit = (end - base).min(PAGE_SIZE_2M) / PAGE_SIZE as u64;
+            (at, index_at(at, 3)..limit as usize)
+        });
         let table = |memory: &dyn FrameMemory, va| {
             let mut frame = self.pml4_frame;
             for level in 0..3 {
@@ -344,19 +356,27 @@ impl PageTableMapper {
             }
             Some(frame)
         };
-        // Validate the entire range before changing even its first page.
-        for at in pages.clone() {
-            let va = Virt(at);
-            let leaf = mem.frame(table(mem, va)?)?[index_at(va, 3)];
-            if leaf & PRESENT == 0 || (leaf & USER == 0 && !(hidden && leaf & ADDR_MASK == at)) {
-                return None;
+        // Validate every leaf even if the whole reservation is already
+        // hidden. A direct root then needs no mutable table access.
+        let mut needs_update = false;
+        for (va, slots) in runs.clone() {
+            let pt = table(mem, va)?;
+            for (i, &leaf) in mem.frame(pt)?[slots].iter().enumerate() {
+                let at = va.0 + i as u64 * PAGE_SIZE as u64;
+                if leaf & PRESENT == 0 || (leaf & USER == 0 && !(hidden && leaf & ADDR_MASK == at)) {
+                    return None;
+                }
+                needs_update |= change(leaf) != leaf;
             }
         }
-        for at in pages {
-            let va = Virt(at);
+        if !needs_update {
+            return Some(());
+        }
+        for (va, slots) in runs {
             let pt = table(mem, va)?;
-            let slot = &mut mem.frame_mut(pt)?[index_at(va, 3)];
-            *slot = change(*slot);
+            for slot in &mut mem.frame_mut(pt)?[slots] {
+                *slot = change(*slot);
+            }
         }
         Some(())
     }
@@ -487,6 +507,7 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
+    mod restrictions;
     mod sdk_image;
 
     /// In-memory frame store: frame 0..N, zero-initialized.
