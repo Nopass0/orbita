@@ -7,7 +7,11 @@ use orbita_platform::log_line_fmt;
 // A queued AP frame or a clean pass must not release a pending profile.
 static PRESENTED: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn presented(stamp: orbita_ui::gfx::timing::FrameStamp) {
+pub(crate) static SUBMISSION: super::telegram_log::submission::Meter =
+    super::telegram_log::submission::Meter::new();
+
+pub(super) fn presented(stamp: orbita_ui::gfx::timing::FrameStamp, done: f64) {
+    SUBMISSION.present(stamp.started(), done);
     PRESENTED.store(stamp.started().to_bits(), Relaxed);
 }
 
@@ -107,7 +111,7 @@ pub(super) fn input(stamp: Option<f64>) {
     INPUT_NS.store(stamp.map_or(0, |s| (s * 1_000_000_000.) as u64), Relaxed);
 }
 
-pub(super) fn now_ns() -> u64 {
+pub(crate) fn now_ns() -> u64 {
     (super::now_s() * 1_000_000_000.) as u64
 }
 
@@ -150,6 +154,7 @@ impl Admission {
 // this boundary are synchronous and charged to their actual intervals.
 pub(super) fn admission_parts(pid: u32, request: u64, grant: Option<u64>) {
     let end = now_ns();
+    SUBMISSION.reset(request);
     let mut previous = request;
     let [identity, request_log, session, root, job, load_log] = ADMISSION.each_ref().map(|stamp| {
         let next = stamp.load(Relaxed);

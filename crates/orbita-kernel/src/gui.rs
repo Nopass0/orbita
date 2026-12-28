@@ -1952,9 +1952,10 @@ pub(crate) fn run(
         () => {
             if let Some((updated, elapsed, stamp)) = pipeline.as_mut().and_then(|p| p.present(framebuffer, outputs.as_mut().filter(|h| !h.direct_gop()))) {
                 if updated {
-                    timings.presented(stamp, now());
+                    let submitted = now();
+                    timings.presented(stamp, submitted);
                     #[cfg(feature = "test-kit")]
-                    between::presented(stamp);
+                    between::presented(stamp, submitted);
                 }
                 if !logged_first {
                     println!("Orbita OS: gui first frame (software) async AP");
@@ -2587,7 +2588,7 @@ pub(crate) fn run(
         if pipeline.is_none() && updated {
             timings.presented(stamp, t2);
             #[cfg(feature = "test-kit")]
-            between::presented(stamp);
+            between::presented(stamp, t2);
         }
         let committed_wallpaper = desktop.committed_wallpaper();
         // The actual first composed preset is the baseline, not a reason to

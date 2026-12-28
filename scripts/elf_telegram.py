@@ -997,6 +997,26 @@ def admission_timings(log, launcher, tcp):
     return result
 
 
+def frame_submission(log, first, admission):
+    """First changed scene submitted after the client buffer, on the BSP clock."""
+    tag = "linux: Telegram submit "
+    if tag not in log:
+        return None  # Older kernels and the terminal path have no desktop clock.
+    field = r"(0|[1-9][0-9]{0,19})"
+    names = ("to_surface", "wait_scene", "scene", "total")
+    row = re.search("^" + tag + "ns " + " ".join(k + "=" + field for k in names) + r"\r?$", log, re.M)
+    stop = log.find("linux: Telegram stop ")
+    if (not row or log.count(tag) != 1 or row.start() <= first
+            or 0 <= stop < row.end() or admission is None):
+        raise ValueError("missing direct launch or invalid submission order")
+    elapsed = dict(zip(names, map(int, row.groups())))
+    if (elapsed["to_surface"] < admission["request"] or not elapsed["wait_scene"]
+            or elapsed["total"] >= 1 << 64
+            or elapsed["total"] != sum(elapsed[k] for k in names[:-1])):
+        raise ValueError("inconsistent submission times")
+    return elapsed
+
+
 def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, *, repeat=False):
     """Check the origin of the window independently of its pixels."""
     if tcp and (not closed or repeat):
@@ -1125,6 +1145,8 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
                                         "linux: Telegram left standby")):
         raise ValueError("the launch must not use background preparation")
     result.update(admission_timings(log, launcher, tcp))
+    if (elapsed := frame_submission(log, when, result.get("admission_ns"))) is not None:
+        result["submission_ns"] = elapsed
     if (mode := serial_mode(log)) is not None:
         result["serial_mode"] = mode
     if (vectors := vector_state(log)) is not None:

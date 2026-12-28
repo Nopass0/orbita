@@ -31,6 +31,150 @@ impl Display for Record {
     }
 }
 
+
+// Only the BSP handles launches, stage_frame and display completion. An AP
+// can finish an older snapshot after the new surface was accepted. Keep the
+// first newer submission until the next scheduler turn, even if several
+// frames complete before then. A cancelled session never emits this record.
+#[cfg(any(feature = "test-kit", test))]
+pub(crate) mod submission {
+    use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+    pub(crate) struct Meter {
+        request: AtomicU64,
+        staged: AtomicU64,
+        started: AtomicU64,
+        submitted: AtomicU64,
+    }
+
+    impl Meter {
+        pub(crate) const fn new() -> Self {
+            Self {
+                request: AtomicU64::new(0),
+                staged: AtomicU64::new(0),
+                started: AtomicU64::new(0),
+                submitted: AtomicU64::new(0),
+            }
+        }
+
+        // Only a successful direct launch has a request timestamp. Reset
+        // even for a terminal job, so it cannot inherit an abandoned one.
+        pub(crate) fn reset(&self, request: u64) {
+            self.request.store(request, Relaxed);
+            self.staged.store(0, Relaxed);
+            self.started.store(0, Relaxed);
+            self.submitted.store(0, Relaxed);
+        }
+
+        pub(crate) fn accept(&self, at: u64) {
+            let request = self.request.load(Relaxed);
+            if request != 0 && at >= request && self.staged.load(Relaxed) == 0 {
+                self.staged.store(at, Relaxed);
+            }
+        }
+
+        pub(crate) fn present(&self, scene: f64, done: f64) {
+            let stage = self.staged.load(Relaxed);
+            if stage == 0 || self.submitted.load(Relaxed) != 0 {
+                return;
+            }
+            if !(scene.is_finite() && done.is_finite() && done >= scene) {
+                return;
+            }
+            let start = (scene * 1e9) as u64;
+            let end = (done * 1e9) as u64;
+            if start > stage && end != u64::MAX {
+                self.started.store(start, Relaxed);
+                self.submitted.store(end, Relaxed);
+            }
+        }
+
+        pub(crate) fn take(&self) -> Option<Intervals> {
+            let end = self.submitted.load(Relaxed);
+            if end == 0 {
+                return None;
+            }
+            let start = self.started.load(Relaxed);
+            let stage = self.staged.load(Relaxed);
+            let request = self.request.load(Relaxed);
+            self.reset(0);
+            Some(Intervals {
+                to_surface: stage - request,
+                wait_scene: start - stage,
+                scene: end - start,
+                total: end - request,
+            })
+        }
+    }
+
+    pub(crate) struct Intervals {
+        to_surface: u64,
+        wait_scene: u64,
+        scene: u64,
+        total: u64,
+    }
+
+    impl super::Display for Intervals {
+        fn fmt(&self, f: &mut super::Formatter<'_>) -> super::fmt::Result {
+            write!(
+                f,
+                "linux: Telegram submit ns to_surface={} wait_scene={} scene={} total={}",
+                self.to_surface, self.wait_scene, self.scene, self.total
+            )
+        }
+    }
+}
+
+#[cfg(test)]
+mod submission_tests {
+    use super::alloc::string::ToString;
+    use super::submission::Meter;
+
+    #[test]
+    fn scene_before_buffer_and_later_completions_do_not_replace_the_first_update() {
+        let meter = Meter::new();
+        meter.reset(1_000_000_000);
+        meter.present(1.25, 1.5);
+        assert!(meter.take().is_none());
+        meter.accept(1_500_000_000);
+        meter.accept(2_000_000_000);
+        for (start, end) in [
+            (1.25, 1.75),
+            (1.50, 1.60),
+            (1.75, 1.50),
+            (1.75, f64::NAN),
+            (f64::INFINITY, f64::INFINITY),
+            (1e12, 1e13),
+        ] {
+            meter.present(start, end);
+            assert!(meter.take().is_none());
+        }
+        meter.present(1.75, 1.875);
+        meter.present(2., 3.);
+        assert_eq!(
+            meter.take().unwrap().to_string(),
+            "linux: Telegram submit ns to_surface=500000000 wait_scene=250000000 scene=125000000 total=875000000"
+        );
+        assert!(meter.take().is_none());
+    }
+
+    #[test]
+    fn abandoned_snapshot_and_shell_launch_do_not_publish_a_desktop_sample() {
+        let meter = Meter::new();
+        meter.reset(1);
+        meter.accept(2);
+        meter.present(1., 2.);
+        meter.reset(0);
+        meter.accept(42);
+        meter.present(4., 5.);
+        assert!(meter.take().is_none());
+        meter.reset(3_000_000_000);
+        meter.accept(2_000_000_000);
+        meter.present(4., 5.);
+        assert!(meter.take().is_none());
+    }
+}
+
 // Capture only the fixed set of first-frame diagnostics. No application
 // strings, pointers, window handles or borrows survive the scheduling turn.
 #[cfg(any(feature = "test-kit", test))]

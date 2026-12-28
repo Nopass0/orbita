@@ -97,6 +97,8 @@ pub(crate) fn start(
         return Err("Telegram is already running".into());
     }
     let job = Session::new(delivery::open(fs)?, tcp);
+    #[cfg(feature = "test-kit")]
+    crate::gui::between::SUBMISSION.reset(0);
     launch(
         NAME,
         String::new(),
@@ -656,6 +658,10 @@ impl Session {
                 app.recycle(frame);
                 self.frames += 1;
                 if self.frames == 1 {
+                    #[cfg(feature = "test-kit")]
+                    if matches!(&self.source, Source::Telegram(_)) {
+                        crate::gui::between::SUBMISSION.accept(crate::gui::between::now_ns());
+                    }
                     log_line_fmt(format_args!(
                         "linux: Wayland view presented {w}x{h} elapsed_ms={}",
                         self.elapsed()

@@ -58,6 +58,9 @@ impl Launch {
         // Drain on the BSP before switching roots, outside the measured
         // interval. An AP may have completed a previous recording instead.
         if self.first_report.pending() {
+            if let Some(sample) = between::SUBMISSION.take() {
+                self.first_report.line(format_args!("{sample}"));
+            }
             self.first_report.presented(between::displayed_start(), log_line);
         }
         if self.started == 0 { return; }

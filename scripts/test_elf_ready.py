@@ -339,6 +339,28 @@ class Prepared(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse(bad, "first", 18)
 
+    def test_screen_submission_is_separate_from_host_visibility_and_strictly_ordered(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        parse = module["frame_submission"]
+        first = "linux: Telegram first elapsed_ms=12\n"
+        stop = "linux: Telegram stop elapsed_ms=42\n"
+        row = "linux: Telegram submit ns to_surface=610 wait_scene=9 scene=8 total=627\r\n"
+        admit = dict(request=600)
+        self.assertIsNone(parse(first + stop, 0, admit))
+        self.assertEqual(parse(first + row + stop, 0, admit),
+                         dict(to_surface=610, wait_scene=9, scene=8, total=627))
+        for bad, boundary in (
+                (first + row, None), (row + first, admit), (first + stop + row, admit),
+                (first + row + row, admit), (first + row, dict(request=611)),
+                (first + row.rstrip() + " extra=0", admit),
+                (first + row.replace("ns", "ms"), admit),
+                (first + row.replace("=610", "=0610"), admit),
+                (first + row.replace("total=627", "total=626"), admit),
+                (first + row.replace("=9", "=0").replace("627", "618"), admit),
+                (first + row.replace("610", str(2**64 - 17)).replace("627", str(2**64)), admit)):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad, 0, boundary)
+
     def test_first_frame_profile_reconciles_runtime_dispatch_and_timer_samples(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))
         collect = module["native_measurements"]
