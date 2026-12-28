@@ -7,7 +7,7 @@ authors.workspace = true
 
 [features]
 # A missing or invalid worker must not enable an in-kernel JavaScript VM.
-default = ["v8-browser", "desktop-screenshots"]
+default = ["v8-browser", "desktop-screenshots", "package-pipeline"]
 # Compare vector state on identical cold boots before selecting a release default.
 test-avx = ["test-kit"]
 # Use one AHCI block per command to compare with ordinary two-CPU boots.
