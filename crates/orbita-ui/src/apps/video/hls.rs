@@ -4,9 +4,11 @@
 mod master;
 mod prefix;
 mod program;
+mod ranges;
 use alloc::{string::String, vec::Vec};
 pub(crate) use master::Variants;
 pub(crate) use prefix::Prefix;
+pub(crate) use ranges::SingleFile;
 
 const SEGMENTS: usize = 16;
 const MAX_SECONDS: f64 = 600.;
@@ -23,6 +25,7 @@ pub(crate) struct Manifest {
     pub(crate) target: u32,
     pub(crate) ended: bool,
     program: program::ProgramTimes,
+    pub(crate) single: Option<SingleFile>,
 }
 
 fn reference(value: &str) -> Option<String> {
@@ -69,7 +72,8 @@ impl Manifest {
 
     /// Accept a complete media playlist with an optional initialization
     /// section. Reject unknown EXT directives, including any encryption,
-    /// byte-range, discontinuity and alternate rendition directives.
+    /// discontinuity and alternate rendition directives. Byte ranges
+    /// must cover a single complete file with no gaps or overlaps.
     pub(crate) fn parse(input: &[u8]) -> Option<Self> {
         Self::read(input, false, false)
     }
@@ -96,6 +100,7 @@ impl Manifest {
         let mut ended = false;
         let mut playlist = None;
         let mut pending = false;
+        let mut single: Option<SingleFile> = None;
         let mut program = program::ProgramTimes::default();
         let mut mapped = false;
         let mut target = None;
@@ -106,12 +111,29 @@ impl Manifest {
             if ended || line.len() > 2304 || line.chars().any(char::is_control) {
                 return None;
             }
-            if let Some(map) = line.strip_prefix("#EXT-X-MAP:URI=\"") {
+            if let Some(map) = line.strip_prefix("#EXT-X-MAP:") {
                 if !parts.is_empty() || pending {
                     return None;
                 }
+                let mut uri = None;
+                for (key, value) in master::fields(map)? {
+                    match key {
+                        "URI" => uri = Some(reference(value)?),
+                        "BYTERANGE" if !rolling => {
+                            single.get_or_insert_default().add(0, true, value)?
+                        }
+                        _ => return None,
+                    }
+                }
                 mapped = true;
-                parts.push(reference(map.strip_suffix('"')?)?);
+                parts.push(uri?);
+            } else if let Some(value) = line.strip_prefix("#EXT-X-BYTERANGE:") {
+                if rolling || !pending {
+                    return None;
+                }
+                single
+                    .get_or_insert_default()
+                    .add(parts.len(), mapped, value)?;
             } else if let Some(value) = line.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:") {
                 // The tag may occur before EXTINF or between EXTINF and the URI.
                 program.attach(parts.len() - usize::from(mapped), value)?;
@@ -172,7 +194,9 @@ impl Manifest {
         }
         let independent = independent || inherited;
         let target = target?;
-        if !program.valid(durations.len()) {
+        if !program.valid(durations.len())
+            || single.as_ref().is_some_and(|file| !file.covers(&parts))
+        {
             return None;
         }
         if rolling {
@@ -202,6 +226,7 @@ impl Manifest {
             mapped,
             seconds: total,
             program,
+            single,
         })
     }
 }

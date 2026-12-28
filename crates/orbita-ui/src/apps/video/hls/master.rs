@@ -48,9 +48,9 @@ fn codecs(s: &str) -> bool {
     video
 }
 
-// Quoted codec lists and rendition names may contain commas. Check
-// duplicate keys and quoting before interpreting either kind of tag.
-fn fields(mut s: &str) -> Option<Vec<(&str, &str)>> {
+// Quoted URIs, codec lists and rendition names may contain commas.
+// Reject duplicate keys and invalid quoting before interpreting the tag.
+pub(super) fn fields(mut s: &str) -> Option<Vec<(&str, &str)>> {
     let mut fields = Vec::new();
     while !s.is_empty() {
         let (key, rest) = s.split_once('=')?;
@@ -63,7 +63,13 @@ fn fields(mut s: &str) -> Option<Vec<(&str, &str)>> {
         } else {
             rest.split_at(rest.find(',').unwrap_or(rest.len()))
         };
-        if quoted != matches!(key, "CODECS" | "VIDEO" | "GROUP-ID" | "NAME") || value.is_empty() {
+        if quoted
+            != matches!(
+                key,
+                "CODECS" | "VIDEO" | "GROUP-ID" | "NAME" | "URI" | "BYTERANGE"
+            )
+            || value.is_empty()
+        {
             return None;
         }
         fields.push((key, value));

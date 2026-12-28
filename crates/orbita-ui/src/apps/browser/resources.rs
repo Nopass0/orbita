@@ -1536,6 +1536,11 @@ impl Resources {
             }
             let pending = self.loading.swap_remove(index);
             use super::inspect::Reply;
+            let complete = outcome.as_ref().is_ok_and(|reply| {
+                self.playlist
+                    .as_ref()
+                    .is_none_or(|stream| stream.accepts_reply(&pending.request, reply))
+            });
             let response = match &outcome {
                 Ok(reply @ HttpProgress::Complete { url, .. })
                     if pending.request.valid_reply(page, url, self.external) =>
@@ -1572,6 +1577,21 @@ impl Resources {
                             content_range,
                             body,
                         );
+                        continue;
+                    }
+                    // Preserve the actual status in Network and charge bytes
+                    // even if a single-file plan receives a partial object.
+                    if !complete {
+                        if self.current(doc, &pending.request) {
+                            self.used = self.used.saturating_add(body.len());
+                            #[cfg(feature = "web-timing")]
+                            {
+                                self.diagnostics.http += 1;
+                                self.diagnostics
+                                    .rejected_request(&pending.request, Missing::Http);
+                            }
+                            self.failed(pending.request);
+                        }
                         continue;
                     }
                     if pending.request.role == Role::Part

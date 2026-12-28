@@ -18,18 +18,96 @@ A, B = "/v/part0.m4s", "/v/part1.m4s"
 
 def fixture(dated):
     return SimpleNamespace(responses=HLS["live_site"](dated), seen=[], adaptive=False,
-                           progressive=False, live=True, program_date_time=dated,
+                           progressive=False, live=True, single_file=False, program_date_time=dated,
                            first_sent=threading.Event(), sent_playlists=[] if dated else None)
 
 
-def request(server, path, sink=None):
-    handler = SimpleNamespace(server=server, path=path, send_response=Mock(),
+def request(server, path, sink=None, headers=None):
+    handler = SimpleNamespace(server=server, path=path, send_response=Mock(), headers=headers or {},
                               send_header=Mock(), end_headers=Mock(), wfile=sink or BytesIO())
     HLS["Site"].do_GET(handler)
     handler.send_response.assert_called_once_with(200)
     payload = handler.wfile.getvalue()
     handler.send_header.assert_any_call("Content-Length", str(len(payload)))
     return payload
+
+
+class SingleFile(unittest.TestCase):
+    @staticmethod
+    def site(ts):
+        return SimpleNamespace(responses=HLS["single_file_site"](ts), seen=[], receipts=[],
+                               live=False, adaptive=False, progressive=False, single_file=True)
+
+    def test_exact_offsets_cover_the_unmodified_audio_and_video_bytes(self):
+        for ts in (False, True):
+            server = self.site(ts)
+            index = "/v/whole.m3u8"
+            name = "whole.ts" if ts else "whole.m4s"
+            body = "/v/" + name
+            self.assertEqual(list(server.responses), ["/", index, body])
+            self.assertIn(b'src="v/whole.m3u8"', request(server, "/"))
+            text = request(server, index).decode("ascii")
+            lines = text.splitlines()
+            self.assertEqual(lines[-1], "#EXT-X-ENDLIST")
+            self.assertEqual(lines.count(name), 2)
+            data = request(server, body)
+            HLS["check_single_file_delivery"](server)
+            offset = 0
+            folder = HLS["FIXTURES"]
+            if ts:
+                self.assertNotIn("#EXT-X-MAP", text)
+            else:
+                init = (folder / "init.mp4").read_bytes()
+                offset = len(init)
+                self.assertIn(f'#EXT-X-MAP:URI="{name}",BYTERANGE="{offset}@0"', lines)
+                self.assertEqual(data[:offset], init)
+            ranges = [i for i, line in enumerate(lines) if line.startswith("#EXT-X-BYTERANGE:")]
+            self.assertEqual(len(ranges), 2)
+            for n, i in enumerate(ranges):
+                part = (folder / (f"ts{n}.ts" if ts else f"part{n}.m4s")).read_bytes()
+                self.assertEqual(lines[i - 1:i + 2], [
+                    "#EXTINF:1.000000,", f"#EXT-X-BYTERANGE:{len(part)}@{offset}", name])
+                self.assertEqual(data[offset:offset + len(part)], part)
+                offset += len(part)
+            self.assertEqual(len(data), offset)
+
+    def test_header_retry_missing_body_and_short_write_are_rejected(self):
+        for error in ("range", "retry", "missing", "short"):
+            server = self.site(False)
+            page, index, body = server.responses
+            request(server, page)
+            request(server, index)
+            if error == "range":
+                request(server, body, headers={"Range": "bytes=0-1023"})
+            elif error == "retry":
+                request(server, body)
+                request(server, body)
+            elif error == "short":
+                writer = Mock()
+                writer.write.return_value = 1
+                writer.getvalue.return_value = server.responses[body][1]
+                request(server, body, sink=writer)
+            with self.assertRaises(RuntimeError):
+                HLS["check_single_file_delivery"](server)
+
+    def test_flags_require_complete_vod(self):
+        main = HLS["main"]
+        for options in ([], ["--ts"], ["--progressive"], ["--ts", "--progressive"],
+                        ["--master"], ["--live"], ["--dash"], ["--adaptive"],
+                        ["--mp4", "av1"], ["--webm", "vp9"], ["--captions"],
+                        ["--in-band-video"], ["--program-date-time"]):
+            args = ["qemu-hls.py", "--out", ".", "--single-file", *options]
+            sentinel = Mock(side_effect=AssertionError)
+            valid = options in ([], ["--ts"])
+            with (patch.object(sys, "argv", args), redirect_stderr(StringIO()),
+                  patch.dict(main.__globals__, ThreadingHTTPServer=sentinel),
+                  self.assertRaises(AssertionError if valid else SystemExit) as error):
+                main()
+            if valid:
+                sentinel.assert_called_once()
+            else:
+                sentinel.assert_not_called()
+                self.assertEqual(error.exception.code, 2)
 
 
 class DatedLive(unittest.TestCase):

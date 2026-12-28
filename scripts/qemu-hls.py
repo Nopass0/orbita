@@ -62,6 +62,39 @@ FRAMES = {
 }
 
 
+def single_file_site(ts):
+    """The same VOD timeline in one contiguous object, indexed by byte."""
+    name = "whole.ts" if ts else "whole.m4s"
+    mime = "video/mp2t" if ts else "video/mp4"
+    parts = [TS_RESPONSES[path][1] for path in ("/v/ts0.ts", "/v/ts1.ts")] if ts else [
+        RESPONSES[path][1] for path in ("/v/part0.m4s", "/v/part1.m4s")]
+    init = b"" if ts else RESPONSES["/v/init.mp4"][1]
+    playlist = [
+        "#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-TARGETDURATION:1",
+        "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-INDEPENDENT-SEGMENTS",
+    ]
+    if init:
+        playlist.append(f'#EXT-X-MAP:URI="{name}",BYTERANGE="{len(init)}@0"')
+    offset = len(init)
+    for part in parts:
+        playlist.extend(("#EXTINF:1.000000,", f"#EXT-X-BYTERANGE:{len(part)}@{offset}", name))
+        offset += len(part)
+    playlist.extend(("#EXT-X-ENDLIST", ""))
+    return {
+        "/": ("text/html; charset=utf-8", PAGE.replace(b"chart.m3u8", b"whole.m3u8")),
+        "/v/whole.m3u8": ("application/vnd.apple.mpegurl", "\n".join(playlist).encode("ascii")),
+        "/v/" + name: (mime, init + b"".join(parts)),
+    }
+
+
+def check_single_file_delivery(server):
+    """Require exactly three ordered, complete responses and no Range header."""
+    expected = [(path, None, len(payload)) for path, (_, payload) in server.responses.items()]
+    if (len(expected) != 3 or server.seen != list(server.responses)
+            or server.receipts != expected):
+        raise RuntimeError(f"unexpected single-file delivery {server.seen!r} {server.receipts!r}")
+
+
 def caption_site():
     """Two language choices in the movie's own origin."""
     tracks = b"""<track kind="subtitles" src="v/ru.vtt" srclang="ru" default>
@@ -257,7 +290,9 @@ class Site(BaseHTTPRequestHandler):
                     break
                 self.wfile.write(data[:1])
                 data = data[1:]
-        self.wfile.write(data)
+        sent = self.wfile.write(data)
+        if self.server.single_file:
+            self.server.receipts.append((self.path, self.headers.get("Range"), sent))
         if self.server.live and self.server.program_date_time:
             if self.path == "/v/part0.m4s":
                 self.server.first_sent.set()
@@ -462,6 +497,10 @@ def exercise(qmp, out, root, reader, server):
         if server.program_date_time:
             print("verified overlapping UTC dates and one GET per segment", flush=True)
         orders = None
+    elif server.single_file:
+        check_single_file_delivery(server)
+        print("verified HLS byte ranges, one complete media GET without Range", flush=True)
+        orders = None
     elif server.captions:
         # The three requests can arrive in any order on the broker's
         # independent lanes. Reject duplicate or unexpected requests.
@@ -497,11 +536,16 @@ def main():
     source.add_argument("--adaptive", action="store_true",
                         help="throttle the first body and require a matching lower rendition")
     source.add_argument("--ts", action="store_true", help="use two MPEG-TS media segments")
+    parser.add_argument("--single-file", action="store_true",
+                        help="one HLS VOD file split by byte ranges, optionally with --ts")
     parser.add_argument("--progressive", action="store_true",
                         help="require the first frame while the final HTTP body is incomplete")
     parser.add_argument("--program-date-time", action="store_true",
                         help="require --live with overlapping, UTC-equivalent program dates")
     args = parser.parse_args()
+    if args.single_file and any((args.master, args.in_band_video, args.dash, args.captions,
+                                 args.webm, args.mp4, args.live, args.adaptive, args.progressive)):
+        parser.error("--single-file accepts only --ts among the other media options")
     if args.program_date_time and not args.live:
         parser.error("--program-date-time requires --live")
     if (args.mp4 or args.webm or args.live or args.captions) and args.progressive:
@@ -511,7 +555,12 @@ def main():
         server.adaptive = args.adaptive
         server.live = args.live
         server.captions = args.captions
-        if args.live:
+        server.single_file = args.single_file
+        if args.single_file:
+            server.kind = "single-file HLS " + ("MPEG-TS" if args.ts else "fMP4")
+            server.responses = single_file_site(args.ts)
+            server.receipts = []
+        elif args.live:
             server.program_date_time = args.program_date_time
             server.kind = "dated live HLS" if args.program_date_time else "live HLS"
             server.responses = live_site(args.program_date_time)

@@ -173,6 +173,25 @@ impl Scan {
     }
 }
 
+/// Validate complete top-level box boundaries at each declared end
+/// without copying any fragment. Keep the file-relative address space.
+pub(in crate::apps::video) fn hls_ranges(bytes: &[u8], ends: &[usize]) -> Option<()> {
+    let mut scan = Scan::default();
+    for (i, &end) in ends.iter().enumerate() {
+        let previous = scan.parts;
+        scan.read(bytes.get(..end)?, 0, false).ok()?;
+        if scan.cursor != end || scan.open || scan.header.is_none() {
+            return None;
+        }
+        // The first slice is the initialization section only. Each
+        // following slice must contain at least one complete fragment.
+        if (i == 0 && scan.parts != 0) || (i != 0 && scan.parts == previous) {
+            return None;
+        }
+    }
+    (scan.parts > 0 && scan.cursor == bytes.len()).then_some(())
+}
+
 #[derive(Default)]
 struct Input {
     bytes: Vec<u8>,

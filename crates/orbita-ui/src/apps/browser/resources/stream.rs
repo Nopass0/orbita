@@ -3,11 +3,13 @@
 //! so a late reply cannot replace a newer source in the same DOM element.
 mod adapt;
 mod options;
+#[cfg(all(test, any(not(target_os = "uefi"), target_feature = "sse2")))]
+mod single_file;
 use super::{Document, Embedded, MAX_VIDEO, Request, Resources, Role, Surface, SystemPort, Work};
 use crate::apps::video::{
     DecodeReply,
     dash::Plan,
-    hls::{Manifest, Prefix, Variants},
+    hls::{Manifest, Prefix, SingleFile, Variants},
 };
 use alloc::{boxed::Box, collections::VecDeque, string::String, sync::Arc, vec::Vec};
 use core::task::Poll;
@@ -23,6 +25,7 @@ pub(super) struct Playlist {
     pub(super) key: u32,
     pub(super) urls: VecDeque<String>,
     dash: Option<Plan>,
+    file: Option<SingleFile>,
     variants: Option<Variants>,
     quality: adapt::Adapt,
     selection: options::Selection,
@@ -80,11 +83,40 @@ impl Playlist {
         self.pending.is_some()
     }
 
+    // The dedicated HLS single-file plan requests a whole object,
+    // never an HTTP range. A partial response cannot satisfy the plan.
+    pub(super) fn accepts_reply(&self, request: &Request, response: &super::HttpProgress) -> bool {
+        self.file.is_none()
+            || request.role != Role::Part
+            || request.key != self.key
+            || matches!(
+                response,
+                super::HttpProgress::Complete {
+                    status: 200,
+                    content_range: None,
+                    ..
+                }
+            )
+    }
+
     pub(super) fn accept(&mut self, request: &Request, bytes: Vec<u8>) -> bool {
         if bytes.is_empty() || bytes.len() > MAX_VIDEO - self.bytes || self.indexing() {
             return false;
         }
+        if let Some(file) = &self.file
+            && (!self.urls.is_empty() || bytes.len() != file.size())
+        {
+            return false;
+        }
         self.bytes += bytes.len();
+        if let Some(file) = self.file.take() {
+            let mapped = self.mapped;
+            self.pending = Some((
+                Request::local(request.key, Role::Part, request.url.clone()),
+                Work::new(move |_| file.index(bytes, mapped).map(Indexed::Stream)),
+            ));
+            return true;
+        }
         self.chunks.push(Arc::new(bytes));
         if let Some(plan) = &self.dash {
             let Some(window) = plan.ready(self.chunks.len()) else {
@@ -158,12 +190,13 @@ impl Resources {
             self.playlist = Some(Playlist::master(key, variants));
             return self.next_part();
         }
-        let Some(manifest) = Manifest::parse(body) else {
-            // Only an original media list or the first selected child
-            // may establish a live feed. Never promote a quality retry.
-            if let Some(active) = self.playlist.as_ref()
-                && (active.key != key || active.quality.timeline.is_some() || !active.selecting())
-            {
+        // Only an original media list or the first selected child
+        // may establish a live feed or a complete single-file source.
+        let retry = self.playlist.as_ref().is_some_and(|active| {
+            active.key != key || active.quality.timeline.is_some() || !active.selecting()
+        });
+        let Some(mut manifest) = Manifest::parse(body) else {
+            if retry {
                 return false;
             }
             let inherited = self
@@ -173,6 +206,29 @@ impl Resources {
                 .is_some_and(|m| m.independent);
             return self.register_live(key, url, body, inherited);
         };
+        if let Some(file) = manifest.single.take() {
+            // Every URI has already been checked for exact equality.
+            // Resolve it once and charge one request before enqueueing.
+            let remaining = super::TOTAL.saturating_sub(self.used);
+            if retry
+                || self.attempts >= super::REQUESTS
+                || file.size() > remaining.min(MAX_VIDEO).min(orbita_web::HTTP_BODY_BYTES)
+            {
+                return false;
+            }
+            let Some(address) = manifest
+                .parts
+                .first()
+                .and_then(|part| super::same_origin(url, part))
+            else {
+                return false;
+            };
+            self.attempts += 1;
+            let mut stream = Playlist::new(key, VecDeque::from([address]), &manifest);
+            stream.file = Some(file);
+            self.playlist = Some(stream);
+            return self.next_part();
+        }
         let Some(urls) = manifest
             .parts
             .iter()
