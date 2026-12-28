@@ -414,6 +414,8 @@ jobs:
            contains(github.event.head_commit.message, '[telegram-quad]') ||
            contains(github.event.head_commit.message, '[telegram-pinned-rx]') ||
            contains(github.event.head_commit.message, '[telegram-paired-buffer]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-combined]') ||
+           contains(github.event.head_commit.message, '[telegram-demand-combined-direct]') ||
            contains(github.event.head_commit.message, '[telegram-demand-stack]') ||
            contains(github.event.head_commit.message, '[telegram-demand-libraries]') ||
            contains(github.event.head_commit.message, '[telegram-demand-reuse]') ||
@@ -435,6 +437,8 @@ jobs:
           TELEGRAM_QUAD: ${{ contains(github.event.head_commit.message, '[telegram-quad]') }}
           TELEGRAM_PINNED_RX: ${{ contains(github.event.head_commit.message, '[telegram-pinned-rx]') }}
           TELEGRAM_PAIRED_BUFFER: ${{ contains(github.event.head_commit.message, '[telegram-paired-buffer]') }}
+          TELEGRAM_DEMAND_COMBINED: ${{ contains(github.event.head_commit.message, '[telegram-demand-combined]') }}
+          TELEGRAM_DEMAND_COMBINED_DIRECT: ${{ contains(github.event.head_commit.message, '[telegram-demand-combined-direct]') }}
           TELEGRAM_DEMAND_STACK: ${{ contains(github.event.head_commit.message, '[telegram-demand-stack]') }}
           TELEGRAM_DEMAND_LIBRARIES: ${{ contains(github.event.head_commit.message, '[telegram-demand-libraries]') }}
           TELEGRAM_DEMAND_REUSE: ${{ contains(github.event.head_commit.message, '[telegram-demand-reuse]') }}
@@ -500,6 +504,20 @@ jobs:
               exit 2
             fi
             TELEGRAM_BATCH=paired-buffer
+          fi
+          if [[ "$TELEGRAM_DEMAND_COMBINED" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=demand-combined
+          fi
+          if [[ "$TELEGRAM_DEMAND_COMBINED_DIRECT" == true ]]; then
+            if [[ "$TELEGRAM_BATCH" != false ]]; then
+              echo "Select one Telegram comparison per run" >&2
+              exit 2
+            fi
+            TELEGRAM_BATCH=demand-combined-direct
           fi
           if [[ "$TELEGRAM_DEMAND_STACK" == true ]]; then
             if [[ "$TELEGRAM_BATCH" != false ]]; then
@@ -585,6 +603,15 @@ jobs:
               accel=kvm
               control="$features"
               features+=,test-demand-reuse
+              ;;
+            false,demand-combined,false,false,false,false|false,demand-combined-direct,false,false,false,false)
+              export ORBITA_TELEGRAM_BATCH="$TELEGRAM_BATCH"
+              accel=kvm
+              control="$features"
+              if [[ "$TELEGRAM_BATCH" == demand-combined-direct ]]; then
+                control+=,test-demand-reuse,test-demand-window512,test-demand-borrow
+              fi
+              features+=,test-demand-sector,test-demand-block
               ;;
             false,demand-direct,false,false,false,false)
               export ORBITA_TELEGRAM_BATCH=demand-direct
@@ -693,6 +720,8 @@ jobs:
         if: >-
           always() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
           !contains(github.event.head_commit.message, '[telegram-paired-buffer]') &&
+          !contains(github.event.head_commit.message, '[telegram-demand-combined]') &&
+          !contains(github.event.head_commit.message, '[telegram-demand-combined-direct]') &&
           (contains(github.event.head_commit.message, '[telegram-smoke]') ||
            contains(github.event.head_commit.message, '[telegram-batch]') ||
            contains(github.event.head_commit.message, '[telegram-batch-turn]') ||

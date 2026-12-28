@@ -472,3 +472,105 @@ fn reuse_rejects_written_pages_replacements_changed_rights_and_different_files()
         &peer.pages[&(at + 3 * PAGE)]
     ));
 }
+
+#[cfg(feature = "demand-block")]
+#[test]
+fn digest_span_never_crosses_a_table_or_changed_mapping_and_retries_one_leaf_atomically() {
+    use crate::context::MAP_CHUNK;
+
+    const SIZE: u64 = 64 * PAGE;
+    #[derive(Default)]
+    struct Authenticated {
+        wide: Cell<bool>,
+        visits: Cell<usize>,
+        short: Cell<bool>,
+    }
+    impl Reader for Authenticated {
+        fn failed(&self) -> bool {
+            false
+        }
+        fn use_full_block(&self) -> bool {
+            self.wide.get()
+        }
+        fn primary_block(&self, _: &str, offset: usize) -> Option<Range<usize>> {
+            assert!(offset < SIZE as usize);
+            Some(0..SIZE as usize)
+        }
+        fn load(&self, _: &str, range: Range<usize>, _: Option<u32>) -> Result<Option<Vec<u8>>> {
+            assert!(range.end <= SIZE as usize && range.len() == PAGE as usize);
+            Ok(Some(alloc::vec![0x47; range.len()]))
+        }
+        fn visit_primary(
+            &self,
+            _: &str,
+            range: Range<usize>,
+            install: &mut dyn FnMut(&[u8]) -> Result<u64>,
+        ) -> Result<Option<u64>> {
+            assert!(range.start < range.end && range.end <= SIZE as usize);
+            self.visits.set(self.visits.get() + 1);
+            let mut bytes = alloc::vec![0u8; range.len()];
+            for (n, chunk) in bytes.chunks_exact_mut(PAGE as usize).enumerate() {
+                let index = range.start / PAGE as usize + n;
+                chunk.fill(1 + index as u8);
+            }
+            if self.short.get() {
+                bytes.pop();
+            }
+            let installed = install(&bytes)?;
+            bytes.fill(0xcc);
+            Ok(Some(installed))
+        }
+    }
+    let build = |base| {
+        let provider = Rc::new(Authenticated::default());
+        provider.wide.set(true);
+        let file = Rc::new(Member::new("/image".into(), SIZE as usize, provider.clone()));
+        let mut vm = Memory::default();
+        vm.map(base, SIZE, 0).unwrap();
+        vm.reserve_primary(base, SIZE, None, file).unwrap();
+        (vm, provider)
+    };
+    let base = MAP_BASE + MAP_CHUNK;
+    let (mut vm, source) = build(base);
+    source.wide.set(false);
+    assert!(vm.fault_primary(base, 20));
+    assert_eq!((vm.pages.len(), source.visits.get()), (16, 1));
+
+    // No permission widening, no optional leaves on a short view, and a
+    // one-leaf fallback from the same view when just one frame remains.
+    let (mut vm, source) = build(base);
+    let address = base + 37 * PAGE;
+    assert!(!vm.fault_primary(address, 6));
+    assert_eq!(source.visits.get(), 0);
+    source.short.set(true);
+    assert!(!vm.fault_primary(address, 20));
+    assert!(vm.pages.is_empty());
+    source.short.set(false);
+    vm.budget = Some(1);
+    assert!(vm.fault_primary(address + 1, 20));
+    assert_eq!((vm.pages.len(), source.visits.get()), (1, 2));
+    assert_eq!(vm.read(address, 5).unwrap(), [38; 5]);
+    assert!(vm.write(address, &[1]).is_err());
+    assert!(!vm.fault_primary(base, 20));
+    assert_eq!(vm.pages.len(), 1);
+
+    let (mut vm, source) = build(base - 19 * PAGE);
+    assert!(vm.fault_primary(base - PAGE, 20));
+    assert_eq!(vm.pages.len(), 19);
+    assert!(vm.fault_primary(base, 20));
+    assert_eq!((vm.pages.len(), source.visits.get()), (64, 2));
+    assert_eq!(vm.read(base, 1).unwrap(), [20]);
+    assert!(vm.read(base + 45 * PAGE, 1).is_err());
+
+    let (mut vm, source) = build(base);
+    vm.protect(base + 4 * PAGE, PAGE, 1).unwrap();
+    vm.release(base + 56 * PAGE, PAGE).unwrap();
+    assert!(vm.fault_primary(address, 20));
+    assert_eq!(vm.pages.len(), 52);
+    assert_eq!(source.visits.get(), 1);
+    assert_eq!(vm.read(base + 4 * PAGE, 1).unwrap(), [0x47]);
+    assert!(!vm.executable_at(base + 4 * PAGE));
+    assert!(!vm.fault_primary(base + 56 * PAGE, 4));
+    assert!(!vm.executable_at(base + 57 * PAGE));
+    assert_eq!(vm.read(base + 55 * PAGE, 1).unwrap(), [56]);
+}

@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 if __package__:
     from . import telegram_pair as pair
@@ -936,6 +937,119 @@ class TelegramPair(unittest.TestCase):
         second.write_bytes(first.read_bytes())
         with self.assertRaisesRegex(ValueError, "duplicate sparse TLB serial"):
             pair.compare(self.root, cpus=2, paging="sparse-invlpg")
+
+    def combined_fixture(self, combined, cpus=2, visible=21):
+        sample = self.direct_fixture(cpus, visible)
+        medium = sample["launch_medium"]
+        if combined:
+            medium.update(demand_sector=True, demand_block=True)
+        for phase, count, size, extended in (("inventory", 136, 35_425_280, 32),
+                                             ("loading", 203, 52_965_888, 35),
+                                             ("mapped", 204, 53_228_544, 36),
+                                             ("first", 798, 209_143_296, 429),
+                                             ("stop", 907, 237_767_680, 528)):
+            row = medium["phases"][phase]
+            row.update(completed_bytes=size, packages_reads=count if combined else count + extended)
+            if combined:
+                row.update(extended=extended)
+            if phase != "inventory":
+                row.update(requested_bytes=size, requests=count)
+                medium["primary_pages"][phase]["requested_bytes"] = size - 52_965_888
+                if combined:
+                    snapshot = medium["primary_pages"][phase]
+                    snapshot["readonly_distinct"] = snapshot["readonly_pages"]
+                cost = medium["primary_costs"][phase]
+                cost["paging"]["blocks"] = count - 1
+                if combined and phase in ("first", "stop"):
+                    cost["cluster"]["max_pages"] = 63
+        medium["read_bytes"] = medium["metadata_bytes"] + medium["phases"]["stop"]["completed_bytes"]
+        medium["after_read"] = medium["before_enter"] + medium["read_bytes"]
+        return sample
+
+    def test_combined_checks_both_readers_boot_order_and_repaint(self):
+        for cpus in (1, 2):
+            for direct in (False, True):
+                paging = "combined-direct" if direct else "combined"
+                for i, (name, path) in enumerate(self.paths.items()):
+                    active = name in pair.ENABLED
+                    row = (self.combined_fixture(active, cpus, 21 + i) if active or direct
+                           else self.library_fixture(False, cpus, 17 + i))
+                    path.write_text(json.dumps(row))
+                    path.with_name("serial.log").write_text("private-" + name)
+                with mock.patch.object(pair, "validate_reader_boot") as verify:
+                    result = pair.compare(self.root, cpus=cpus, paging=paging)
+                self.assertEqual([(call.args[0], call.args[2]) for call in verify.call_args_list],
+                                 [("private-" + name, direct or name in pair.ENABLED) for name in pair.BOOTS])
+                self.assertNotIn("private-", json.dumps(result))
+                self.assertEqual(result["comparison"], "demand_" + paging.replace("-", "_"))
+                self.assertEqual(result["device_reads"]["baseline1"]["through"], "stop" if direct else "volume")
+                self.assertEqual(result["mean_enabled"]["host_release_to_repaint_ms"], 1)
+                for name in pair.BOOTS:
+                    for key in ("guest_first_frame_ms", "host_launch_to_frame_ms",
+                                "host_launch_to_input_repaint_ms", "host_press_to_repaint_ms"):
+                        self.assertGreater(result["runs"][name][key], 0)
+                    for key in ("primary_costs", "primary_snapshots", "reader_phases"):
+                        self.assertEqual(name in result[key], direct or name in pair.ENABLED)
+                self.assertEqual(result["reader_phases"]["repeat"]["first"]["extended"], 429)
+                self.assertEqual(result["primary_costs"]["measure"]["first"]["cluster"]["max_pages"], 63)
+                self.paths["repeat"].with_name("serial.log").write_text("private-measure")
+                with mock.patch.object(pair, "validate_reader_boot"), self.assertRaisesRegex(ValueError, "duplicate"):
+                    pair.compare(self.root, cpus=cpus, paging=paging)
+
+    def test_combined_proof_rejects_a_missing_or_overcounted_distinct_page_total(self):
+        for value in (None, 0, False, 43, 23_428, 42.0):
+            row = self.combined_fixture(True)
+            row["launch_medium"]["primary_pages"]["first"]["readonly_distinct"] = value
+            with self.assertRaises(ValueError):
+                pair.sample(row, True, cpus=2, paging="combined")
+
+    def test_combined_rejects_wrong_flags_unexercised_policies_and_changed_control(self):
+        for key in ("demand_sector", "demand_block", "demand_window512", "demand_borrow"):
+            row = self.combined_fixture(True)
+            del row["launch_medium"][key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                pair.sample(row, True, cpus=2, paging="combined")
+        for phase, key, value in (("loading", "packages_reads", 238), ("mapped", "extended", 35),
+                                  ("first", "extended", 36), ("first", "extended", True)):
+            row = self.combined_fixture(True)
+            row["launch_medium"]["phases"][phase][key] = value
+            with self.subTest(phase=phase, key=key, value=value), self.assertRaises(ValueError):
+                pair.sample(row, True, cpus=2, paging="combined")
+        for peak in (16, 64):
+            row = self.combined_fixture(True)
+            row["launch_medium"]["primary_costs"]["first"]["cluster"]["max_pages"] = peak
+            with self.assertRaises(ValueError):
+                pair.sample(row, True, cpus=2, paging="combined")
+        with self.assertRaises(ValueError):
+            pair.sample(self.combined_fixture(True), True, cpus=2, paging="direct")
+        initial = {key: self.combined_fixture(key == "enabled")["launch_medium"]["phases"]
+                   for key in ("enabled", "baseline")}
+        pair.check_direct_control(initial)
+        initial["baseline"]["mapped"]["packages_reads"] += 1
+        with self.assertRaises(ValueError):
+            pair.check_direct_control(initial)
+
+    def test_reader_replays_private_serial_and_compares_every_guest_counter(self):
+        if __package__:
+            from . import test_elf_ready
+        else:
+            import test_elf_ready
+        evidence = test_elf_ready.DemandLibraries()
+        evidence.setUp()
+        log, medium = evidence.sector_log()
+        log = ("Orbita OS: UEFI entry reached\nOrbita OS: smp AP bring-up started_cpus=2 firmware_aps=1\n"
+               "Orbita OS: user vector state avx=false avx2=false xcr0=off\n" + log)
+        guest = pair.elf_telegram.native_measurements(log, True, True, demand_medium=medium)
+        row = dict(guest_timings=guest, cpus=2, launch_medium=medium)
+        pair.validate_reader_boot(log, row, True)
+        for broken in (log + log, log + "PANIC:", log + "linux: Telegram sparse tlb first ",
+                       log.replace("extended=36", "extended=37"),
+                       log.replace("started_cpus=2", "started_cpus=1"), log.replace("exit=0 ", "exit=1 ")):
+            with self.assertRaises(ValueError):
+                pair.validate_reader_boot(broken, row, True)
+        guest["first_frame_ms"] += 1
+        with self.assertRaisesRegex(ValueError, "disagree"):
+            pair.validate_reader_boot(log, row, True)
 
     def test_direct_read_compares_all_cpu_and_firmware_pairs(self):
         for cpus in (1, 2):

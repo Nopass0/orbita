@@ -17,6 +17,8 @@ struct Totals {
 
 #[derive(Default)]
 pub(super) struct Meter {
+    #[cfg(feature = "demand-block")]
+    pub(super) coverage: core::cell::OnceCell<super::coverage::Coverage>,
     // 1,408 distinct 256 KiB body blocks cover the entire pinned profile.
     seen: [Cell<u64>; 22],
     totals: Cell<Totals>,
@@ -149,6 +151,8 @@ mod tests {
         }
         for fault_ns in [0, 8000, 9000, 5500] {
             meter.published(Installed {
+                #[cfg(feature = "demand-block")]
+                first_page: 0,
                 hardware: (fault_ns != 0).then_some(20),
                 rights: 5,
                 pages: 1,

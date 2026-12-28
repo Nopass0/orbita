@@ -7,6 +7,8 @@ use core::{cell::OnceCell, ops::Range};
 #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
 #[derive(Clone, Copy)]
 pub(crate) struct Installed {
+    #[cfg(feature = "demand-block")]
+    pub(crate) first_page: u64,
     pub(crate) hardware: Option<u64>,
     pub(crate) rights: u32,
     pub(crate) pages: u64,
@@ -23,6 +25,9 @@ pub(crate) trait Reader {
     fn failed(&self) -> bool;
     #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
     fn finish_window(&self) -> bool { false }
+    // Only an explicit authenticated provider may exceed the ordinary 16-page group.
+    #[cfg(all(feature = "demand-block", not(any(feature = "tools", target_os = "orbita"))))]
+    fn use_full_block(&self) -> bool { false }
     // A single digest block containing this complete page. No sector access.
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
     fn primary_block(&self, _name: &str, _offset: usize) -> Option<Range<usize>> {
@@ -73,6 +78,11 @@ impl Member {
     #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
     pub(crate) fn installed_primary(&self, completed: Installed) {
         self.reader.installed_primary(completed);
+    }
+
+    #[cfg(all(feature = "demand-block", not(any(feature = "tools", target_os = "orbita"))))]
+    pub(crate) fn use_full_block(&self) -> bool {
+        self.reader.use_full_block()
     }
 
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]

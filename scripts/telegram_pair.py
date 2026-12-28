@@ -319,7 +319,8 @@ def parallel_metrics(guest, enabled):
 
 def primary_traffic(medium, guest, mode):
     """Check page demand against the reviewed x86-64 v4 file and independent sector totals."""
-    direct = mode == "direct"
+    combined = mode == "combined"
+    direct = combined or mode == "direct"
     reused = direct or mode == "reuse"
     clustered = reused or mode == "cluster"
     data = clustered or mode == "readonly"
@@ -339,6 +340,8 @@ def primary_traffic(medium, guest, mode):
     fields = ("pages", "read_faults", "fetch_faults", "requested_bytes")
     if data:
         fields += ("readonly_pages", "readonly_faults")
+    if combined:
+        fields += ("readonly_distinct",)
     traffic = medium["phases"]
     base = 52_965_888 if data else 148_123_136
     if (traffic["loading"]["requested_bytes"] != base
@@ -361,15 +364,18 @@ def primary_traffic(medium, guest, mode):
                 or (phase in ("first", "stop") and (not fetches or pages < 2 + reads + fetches))):
             raise ValueError("inconsistent primary faults or transfers")
         if data:
-            ro_pages, ro_faults = values[4:]
-            if (ro_faults > min(ro_pages, reads) or ro_pages > 23_427
+            ro_pages, ro_faults = values[4:6]
+            if combined:
+                elf_telegram.check_readonly_coverage(ro_pages, values[6], prior[4], prior[6])
+            if (ro_faults > min(ro_pages, reads) or (not combined and ro_pages > 23_427)
                     or (phase == "mapped" and ro_pages)
                     or (phase in ("first", "stop") and (not ro_faults or pages < ro_pages + 2 + fetches))):
                 raise ValueError("inconsistent read-only faults")
         for stage in (costs[phase], guest["primary_costs"][phase]):
             elf_telegram.verify_costs(stage, previous_cost, row, traffic[phase]["requests"],
                                       traffic[phase]["requested_bytes"], clustered, reused,
-                                      window=direct, visible=phase in ("first", "stop"), borrowed=direct)
+                                      window=direct, visible=phase in ("first", "stop"), borrowed=direct,
+                                      block=combined)
         previous_cost = costs[phase]
         prior = values
     if clustered and not costs["first"]["cluster"]["batches"]:
@@ -399,10 +405,14 @@ def library_traffic(medium, guest, *, primary=None):
     if (not isinstance(phases, dict) or set(phases) != set(names)
             or phases != guest["library_reads"]):
         raise ValueError("missing or conflicting library read counters")
+    combined = primary == "combined"
+    prior = {}
     reads = done = requests = 0
     for phase in names:
         row = phases[phase]
         keys = {"packages_reads", "completed_bytes"}
+        if combined:
+            keys.add("extended")
         if phase != "inventory":
             keys.update(("requests", "requested_bytes"))
         if (not isinstance(row, dict) or row.keys() != keys
@@ -411,7 +421,12 @@ def library_traffic(medium, guest, *, primary=None):
         calls = counter(row, "packages_reads")
         size = counter(row, "completed_bytes")
         delta = calls - reads
-        if size % 512 or not delta * 512 <= size - done <= delta * (256 << 10):
+        if combined:
+            counter(row, "extended")
+            elf_telegram.verify_sector(phase, row, prior)
+            prior = row
+        limit = (256 << 10) + (512 if combined else 0)
+        if size % 512 or not delta * 512 <= size - done <= delta * limit:
             raise ValueError("inconsistent library read size or packet count")
         if phase != "inventory":
             count = counter(row, "requests")
@@ -506,7 +521,7 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
            private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False,
            paired_buffer=False):
     if paging is not None:
-        if paging not in ("primary", "readonly", "cluster", "reuse", "direct") or demand_libraries:
+        if paging not in ("primary", "readonly", "cluster", "reuse", "direct", "combined") or demand_libraries:
             raise ValueError("select one primary paging experiment")
         demand_libraries = True
     full_reader = demand_stack or paired_buffer
@@ -522,6 +537,9 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
         raise ValueError("--cpus only applies to cold comparisons")
     single = private_fork or pinned_rx or batch_turn
     two_cpus = parallel or shared_read or private_paired or cpus == 2
+    combined = enabled and paging == "combined"
+    if any(report["launch_medium"].get(key, False) is not combined for key in ("demand_sector", "demand_block")):
+        raise ValueError("unexpected sector or publication policy")
     cold = cold_launch(report, parallel=two_cpus, demand=demand_libraries and enabled)
     guest = report["guest_timings"]
     stop = guest["stop"]
@@ -632,11 +650,47 @@ def sample(report, enabled, *, batch=False, serial=False, vectors=False, budget=
     return geometry, metrics
 
 
+def validate_reader_boot(log, report, demand):
+    """Bind the result to this one cold boot. Never return or echo the serial log."""
+    cpus = report["cpus"]
+    topology = f"Orbita OS: smp AP bring-up started_cpus={cpus} firmware_aps={cpus - 1}"
+    forbidden = ("PANIC:", "Exception Type", "linux: Telegram idle ",
+                 "linux: Telegram prepared in dock", "linux: Telegram left standby",
+                 "linux: Telegram sparse tlb ", "linux: Telegram paired buffers",
+                 "linux: Telegram initial stack ")
+    if (log.count("UEFI entry reached") != 1 or log.count("Orbita OS: smp AP bring-up ") != 1
+            or "Orbita OS: UEFI entry reached" not in log.splitlines() or topology not in log.splitlines()
+            or log.count("desktop job telegram exit=") != 1 or any(tag in log for tag in forbidden)):
+        raise ValueError("expected one cold boot with the selected CPU count and reader")
+    medium = report["launch_medium"].copy() if demand else None
+    try:
+        observed = elf_telegram.native_measurements(log, True, True, demand_medium=medium)
+    except (KeyError, TypeError, AttributeError, IndexError, OverflowError, ValueError):
+        raise ValueError("failed to verify the cold launch serial counters") from None
+    guest = report["guest_timings"]
+    check_vectors(guest["vectors"], False)
+    if (json.dumps(observed, sort_keys=True, allow_nan=False) != json.dumps(guest, sort_keys=True, allow_nan=False)
+            or (demand and medium != report["launch_medium"])):
+        raise ValueError("cold launch report and serial counters disagree")
+
+
+def check_direct_control(initial):
+    """Same verified ranges. Only the old reader needs one extra command per split tail."""
+    for phase in ("inventory", "loading", "mapped"):
+        split, joined = (initial[arm][phase] for arm in ("baseline", "enabled"))
+        if (split["completed_bytes"] != joined["completed_bytes"]
+                or split.get("requests") != joined.get("requests")
+                or split["packages_reads"] != joined["packages_reads"] + joined["extended"]):
+            raise ValueError("different initial transfers or split tail counts for the direct control")
+
+
 def compare(root, *, batch=False, serial=False, vectors=False, budget=False, quad=False,
             parallel=False, shared_read=False, private_fork=False, pinned_rx=False, batch_turn=False,
             private_paired=False, demand_libraries=False, cpus=None, paging=None, demand_stack=False,
             paired_buffer=False):
     full_reader = demand_stack or paired_buffer
+    direct_control = paging == "combined-direct"
+    combined = direct_control or paging == "combined"
     tlb_limit = {"sparse-invlpg": 16, "sparse-invlpg4": 4}.get(paging)
     tlb = {}
     serial_logs_seen = set()
@@ -658,21 +712,32 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
             # In a TLB comparison every boot must prove the full direct
             # reader contract, including authenticated reuse and borrowing.
             direct = tlb_limit is not None
-            current, runs[name] = sample(report, direct or name in ENABLED, batch=batch, serial=serial,
+            active = direct or direct_control or name in ENABLED
+            mode = "combined" if combined else paging
+            if direct or (direct_control and name not in ENABLED):
+                mode = "direct"
+            current, runs[name] = sample(report, active, batch=batch, serial=serial,
                                          vectors=vectors, budget=budget, quad=quad,
                                          parallel=parallel, shared_read=shared_read,
                                          private_fork=private_fork, pinned_rx=pinned_rx, batch_turn=batch_turn,
                                          private_paired=private_paired, demand_libraries=demand_libraries,
-                                         cpus=cpus, paging="direct" if direct else paging,
+                                         cpus=cpus, paging=mode,
                                          demand_stack=demand_stack, paired_buffer=paired_buffer)
-            if direct or full_reader:
+            if direct or full_reader or combined:
                 log = paths[0].with_name("serial.log").read_text(encoding="utf-8", errors="replace")
                 if log in serial_logs_seen:
                     kind = "initial stack" if demand_stack else "sparse TLB"
                     if paired_buffer:
                         kind = "paired buffer"
+                    if combined:
+                        kind = "combined reader"
                     raise ValueError(f"duplicate {kind} serial log")
                 serial_logs_seen.add(log)
+            if combined:
+                validate_reader_boot(log, report, active)
+                host = report["host_timings_ms"]
+                runs[name].update(host_press_to_repaint_ms=host["press_to_repaint"],
+                                  host_release_to_repaint_ms=host["release_to_repaint"])
             if full_reader:
                 paired = (report["launch_medium"], elf_telegram.profile_geometry()[0]) if paired_buffer else None
                 runs[name].update(telegram_stack.full_boot(
@@ -736,7 +801,9 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
     if private_paired:
         comparison = "private_paired"
     if library_series:
-        comparison = "demand_" + (paging or "libraries")
+        comparison = "demand_" + (paging or "libraries").replace("-", "_")
+    if direct_control:
+        check_direct_control(initial)
     if full_reader:
         if initial["enabled"] != initial["baseline"]:
             raise ValueError("different initial transfers in full reader builds")
@@ -757,15 +824,18 @@ def compare(root, *, batch=False, serial=False, vectors=False, budget=False, qua
         result["serial_modes"] = {name: r["guest_timings"]["serial_mode"] for name, r in zip(BOOTS, reports)}
     if library_series or full_reader:
         result["initial_transfers"] = initial
+        if combined:
+            result["reader_phases"] = {name: r["launch_medium"]["phases"]
+                                       for name, r in zip(BOOTS, reports) if direct_control or name in ENABLED}
         if paging:
             result["primary_costs"] = {name: r["guest_timings"]["primary_costs"]
-                                       for name, r in zip(BOOTS, reports) if tlb or name in ENABLED}
+                                       for name, r in zip(BOOTS, reports) if tlb or direct_control or name in ENABLED}
             result["primary_snapshots"] = {name: r["guest_timings"]["primary_pages"]
-                                           for name, r in zip(BOOTS, reports) if tlb or name in ENABLED}
+                                           for name, r in zip(BOOTS, reports) if tlb or direct_control or name in ENABLED}
         # QMP is sampled at different endpoints for these two readers.
         # Retain the raw observations per boot, never subtract unlike windows.
         result["device_reads"] = {
-            name: dict(through="stop" if tlb or (library_series and name in ENABLED) else "volume",
+            name: dict(through="stop" if tlb or direct_control or (library_series and name in ENABLED) else "volume",
                        read_bytes=r["launch_medium"]["read_bytes"],
                        metadata_bytes=r["launch_medium"]["metadata_bytes"])
             for name, r in zip(BOOTS, reports)}
@@ -800,6 +870,10 @@ if __name__ == "__main__":
                       help="compare fresh sparse INVLPG through 16 pages with CR3 on direct boots")
     mode.add_argument("--sparse-invlpg4", dest="paging", action="store_const", const="sparse-invlpg4",
                       help="compare fresh sparse INVLPG through 4 pages with CR3 on direct boots")
+    mode.add_argument("--demand-combined", dest="paging", action="store_const", const="combined",
+                      help="compare the full reader with 513-sector reads and verified block publication")
+    mode.add_argument("--demand-combined-direct", dest="paging", action="store_const", const="combined-direct",
+                      help="compare direct with 513-sector reads and verified block publication")
     mode.add_argument("--demand-direct", dest="paging", action="store_const", const="direct",
                       help="compare the combined borrowed, trimmed and reused reader to full verification")
     mode.add_argument("--demand-reuse", dest="paging", action="store_const", const="reuse",

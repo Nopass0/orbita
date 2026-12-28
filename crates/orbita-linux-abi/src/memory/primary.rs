@@ -153,7 +153,19 @@ impl Memory {
         const GROUP: u64 = 16 * PAGE;
         let area = self.areas.get(self.first(page))?;
         let block = m.file.primary_block(page.checked_sub(m.base)? as usize)?;
-        let group = page - page % GROUP;
+        // initialize() is atomic on a single PT. Never combine leaves
+        // across PTs even when the authenticated span straddles a boundary.
+        let limit = GROUP;
+        #[cfg(feature = "demand-block")]
+        let limit = if m.file.use_full_block() {
+            if block.len() > (64 * PAGE) as usize {
+                return None;
+            }
+            crate::context::MAP_CHUNK
+        } else {
+            limit
+        };
+        let group = page - page % limit;
         let start = m
             .base
             .checked_add(block.start as u64)?
@@ -163,7 +175,7 @@ impl Memory {
             .base
             .checked_add(block.end as u64)?
             .min(area.hi)
-            .min(group.checked_add(GROUP)?);
+            .min(group.checked_add(limit)?);
         (start <= page
             && page.checked_add(PAGE)? <= end
             && start >= m.base
@@ -228,7 +240,7 @@ impl Memory {
         at: u64,
         prot: u32,
         bytes: &[u8],
-    ) -> Result<(u64, u64)> {
+    ) -> Result<(u64, u64, u64)> {
         let len = bytes.len() as u64;
         let publishing = crate::time::Instant::now();
         let pages = match self.initialize(at, len, prot, bytes, true) {
@@ -244,11 +256,14 @@ impl Memory {
             }
             Err(e) => return Err(e),
         };
-        Ok((pages, publishing.elapsed().as_nanos() as u64))
+        // On ENOMEM only the faulting page was installed, even if the
+        // original authenticated slice started several leaves earlier.
+        let first = if pages == 1 { page } else { at };
+        Ok((pages, publishing.elapsed().as_nanos() as u64, first))
     }
 
     #[cfg(feature = "demand-borrow")]
-    fn borrow_primary(&mut self, page: u64, prot: u32) -> Result<Option<(u64, u64)>> {
+    fn borrow_primary(&mut self, page: u64, prot: u32) -> Result<Option<(u64, u64, u64)>> {
         // The same approved VMA, PT and block limits apply to borrowed
         // bytes as to a staged read. No disk failure permits a retry.
         let m = self.primary.as_ref().ok_or(EFAULT)?;
@@ -289,7 +304,7 @@ impl Memory {
         };
         #[cfg(not(feature = "demand-borrow"))]
         let direct = None;
-        let (pages, publish_ns) = if let Some(result) = direct {
+        let (pages, publish_ns, _first) = if let Some(result) = direct {
             result
         } else {
             let (at, bytes) = self.primary_bytes(page, hardware)?;
@@ -297,6 +312,8 @@ impl Memory {
         };
         if let Some(m) = &self.primary {
             m.file.installed_primary(crate::store::pending::Installed {
+                #[cfg(feature = "demand-block")]
+                first_page: (_first - m.base) / PAGE,
                 #[cfg(feature = "demand-reuse")]
                 reused: false,
                 hardware: hardware.then_some(error),

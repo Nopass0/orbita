@@ -443,11 +443,15 @@ def boot(args):
     restore = getattr(args, "telegram_restore", False)
     cold = getattr(args, "require_cold", False)
     sector = getattr(args, "telegram_demand_sector", False)
-    shared = sector or getattr(args, "telegram_demand_shared_window", False)
+    block = getattr(args, "telegram_demand_block", False)
+    if block and any(getattr(args, "telegram_demand_" + key, False) for key in
+                     ("libraries", "primary", "readonly", "cluster", "window512", "reuse", "shared_window")):
+        raise ValueError("--telegram-demand-block selects the full direct reader")
+    shared = block or sector or getattr(args, "telegram_demand_shared_window", False)
     window = shared or getattr(args, "telegram_demand_window512", False)
     reuse = shared or getattr(args, "telegram_demand_reuse", False)
     cluster = window or reuse or getattr(args, "telegram_demand_cluster", False)
-    borrow = sector or getattr(args, "telegram_demand_borrow", False)
+    borrow = block or sector or getattr(args, "telegram_demand_borrow", False)
     if borrow and not cluster:
         raise ValueError("--telegram-demand-borrow requires a clustered demand profile")
     readonly = cluster or getattr(args, "telegram_demand_readonly", False)
@@ -531,6 +535,8 @@ def boot(args):
                             medium["demand_borrow"] = True
                         if sector:
                             medium["demand_sector"] = True
+                        if block:
+                            medium["demand_block"] = True
                         if reuse:
                             medium["demand_reuse"] = True
                     log = desktop["desktop"](qmp, out, serial, helper, args.timeout,
@@ -651,6 +657,8 @@ def main():
                         help="dismiss Telegram Settings with Escape, then reopen and use its close button")
     parser.add_argument("--telegram-preview", action="store_true",
                         help="also capture hover over the active offline client in the dock")
+    parser.add_argument("--telegram-demand-block", action="store_true",
+                        help="verify the direct reader publishes full eligible pages from one digest")
     parser.add_argument("--telegram-demand-borrow", action="store_true",
                         help="also check direct publication from a verified block in a clustered profile")
     lazy = parser.add_mutually_exclusive_group()

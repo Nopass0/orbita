@@ -46,6 +46,8 @@ test-demand-primary = ["test-demand-libraries", "orbita-linux-abi/demand-primary
 test-demand-readonly = ["test-demand-primary", "orbita-linux-abi/demand-readonly"]
 # A larger on-demand window can spend only the saved read-only segment budget.
 test-demand-window512 = ["test-demand-cluster", "orbita-linux-abi/demand-window512"]
+# Publish a larger eligible span from the same primary digest and page table.
+test-demand-block = ["test-demand-borrow", "test-demand-window512", "test-demand-reuse", "orbita-linux-abi/demand-block"]
 # No additional sectors. Publish at most one verified 64 KiB group per fault.
 test-demand-cluster = ["test-demand-readonly", "orbita-linux-abi/demand-cluster"]
 # Share verified, unchanged leaves with a stopped relative on an actual miss.

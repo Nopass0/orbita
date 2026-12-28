@@ -811,3 +811,187 @@ fn telegram_stack_misses_never_read_the_medium_or_change_primary_rights() {
     std::println!("stack deferred_bytes={} initial_bytes={} reads={before:?}",
         stack.end - stack.start, crate::stack::SIZE - (stack.end - stack.start));
 }
+
+#[cfg(feature = "demand-block")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn whole_digest_installs_only_complete_same_rights_pages_without_read_ahead() {
+    use crate::context::MAP_CHUNK;
+    let launch = finish(
+        LibraryLaunch::open_block(fs::File::open(medium()).unwrap()).unwrap(),
+        (203, 52_965_888),
+    );
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    let mut regs = m.load(&[COMMAND.into()], &[]).unwrap();
+    assert_eq!(traffic.reads(), (204, 53_228_544));
+    let base = m.vm.primary_base();
+    let file = m.fs.primary_plan(COMMAND).unwrap().unwrap().file.clone();
+    let origin = 75_679_744u64;
+    let block = 256u64 << 10;
+    let mut chosen = Vec::new();
+    for (offset, error) in [(64u64 << 20, 20), (192u64 << 20, 4)] {
+        // Pick an actual complete span which is not divided by a PT.
+        let mut lo = ((origin + offset).next_multiple_of(block) - origin).next_multiple_of(PAGE);
+        while (base + lo) % MAP_CHUNK + 63 * PAGE > MAP_CHUNK {
+            lo += block;
+        }
+        chosen.push((lo, error));
+        let before = traffic.reads();
+        let n = 63 * PAGE;
+        let joined = lo + n;
+        let at = base + lo;
+        let mut called = false;
+        // Adding one crossing page is not allowed to fetch a second block.
+        assert!(file.visit_primary(lo as usize..(joined + PAGE) as usize, &mut |_| {
+            called = true;
+            Ok(64)
+        }).is_err());
+        assert!(!called);
+        assert_eq!(traffic.reads(), before);
+        if error == 4 {
+            assert!(!m.vm.fault_primary(at, 20));
+            assert_eq!(traffic.reads(), before);
+        }
+        assert!(m.vm.fault_primary(at + 37 * PAGE + 3, error));
+        assert_eq!(traffic.reads(), (before.0 + 1, before.1 + 262_656));
+        let after = traffic.reads();
+        let expected = file.read(lo as usize, n as usize).unwrap();
+        assert_eq!(m.vm.read(at, n as usize).unwrap(), expected);
+        for p in 0..63 {
+            let addr = at + p * PAGE;
+            assert_eq!(m.vm.executable_at(addr), error == 20);
+            assert!(m.vm.writable(addr, 1).is_err());
+            assert!(!m.vm.fault_primary(addr, error));
+        }
+        assert_eq!(traffic.reads(), after);
+        assert!(!m.vm.executable_at(at - PAGE));
+        assert!(!m.vm.executable_at(at + n));
+    }
+    assert_eq!(traffic.clusters(), (2, 126, 63));
+    assert_eq!(traffic.borrowed(), (2, 126, 0));
+    assert_eq!(traffic.readonly(), (63, 1));
+
+    // A crossing page still needs two verified blocks and no neighbours.
+    let boundary = (origin + (96 << 20)).next_multiple_of(block) - origin;
+    let cross = base + crate::memory::down(boundary);
+    let before = traffic.reads();
+    assert!(m.vm.fault_primary(cross, 20));
+    assert_eq!(traffic.reads().0, before.0 + 2);
+    assert_eq!(traffic.borrowed(), (2, 126, 1));
+    let after = traffic.reads();
+    assert!(m.vm.fault_primary(cross - PAGE, 20));
+    assert!(m.vm.fault_primary(cross + PAGE, 20));
+    assert_eq!(traffic.reads(), after);
+
+    // On a second exec neither the original PT nor the destination PT
+    // may be crossed even if the two bases are differently aligned.
+    let path = m.vm.allocate(PAGE, PAGE, 3).unwrap();
+    m.vm.write(path, b"/proc/self/exe\0").unwrap();
+    regs.rax = m.fork_process(&regs, [17, 0, 0, 0, 0, 0]).unwrap();
+    m.rotate(&mut regs, false).unwrap();
+    m.execve(&mut regs, path, 0, 0).unwrap();
+    let active = m.vm.primary_base();
+    let before = traffic.reads();
+    for (lo, rights) in chosen {
+        let at = active + lo;
+        assert!(m.vm.fault_primary_from(at, rights, m.family.parked_memory()));
+        if at % MAP_CHUNK + 63 * PAGE > MAP_CHUNK {
+            assert!(m.vm.fault_primary_from(at + 62 * PAGE, rights, m.family.parked_memory()));
+        }
+        assert_eq!(m.vm.executable_at(at), rights == 20);
+        assert!(m.vm.write(at, b"!").is_err());
+    }
+    assert_eq!(traffic.reuse().1, 126);
+    assert_eq!(traffic.reads(), before);
+    std::println!("digest={:?} borrowed={:?} reuse={:?} reads={before:?}",
+                  traffic.clusters(), traffic.borrowed(), traffic.reuse());
+}
+
+#[cfg(feature = "demand-block")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn whole_digest_refuses_every_leaf_on_corruption_outside_the_faulting_page() {
+    let fault = Arc::new(AtomicUsize::new(0));
+    let launch = finish(
+        LibraryLaunch::open_block(Fault {
+            file: fs::File::open(medium()).unwrap(),
+            count: fault.clone(),
+        }).unwrap(),
+        (203, 52_965_888),
+    );
+    let traffic = launch.traffic();
+    let mut fs = launch.test_mount().unwrap();
+    let mut m = Machine::new(&mut fs, false);
+    m.load(&[COMMAND.into()], &[]).unwrap();
+    let origin = 75_679_744u64;
+    let first = ((origin + (64 << 20)).next_multiple_of(256 << 10) - origin).next_multiple_of(PAGE);
+    let at = m.vm.primary_base() + first;
+    let before = traffic.reads();
+    // The source flips a byte near the middle of the next device request.
+    // The fault targets the very first page. Checking only that page fails this test.
+    fault.store(1, Ordering::Relaxed);
+    assert!(!m.vm.fault_primary(at, 20));
+    assert!(m.fs.pending.failed());
+    for n in 0..63 {
+        assert!(!m.vm.executable_at(at + n * PAGE));
+        assert!(!m.vm.fault_primary(at + n * PAGE, 20));
+    }
+    assert_eq!(traffic.reads().0, before.0 + 1);
+    assert_eq!(traffic.primary().0, 2);
+    assert_eq!(traffic.borrowed(), (0, 0, 0));
+}
+
+#[cfg(feature = "demand-block")]
+#[test]
+#[ignore = "requires the exact ORBITA_TELEGRAM_READY image"]
+fn whole_digest_reduces_faults_for_the_same_dense_trace_and_same_disk_requests() {
+    let mut reference = None;
+    for wide in [false, true] {
+        let disk = fs::File::open(medium()).unwrap();
+        let source = if wide {
+            LibraryLaunch::open_block(disk)
+        } else {
+            LibraryLaunch::open_window512(disk)
+        };
+        let launch = finish(source.unwrap(), (203, 52_965_888));
+        let traffic = launch.traffic();
+        let mut fs = launch.test_mount().unwrap();
+        let mut m = Machine::new(&mut fs, false);
+        m.load(&[COMMAND.into()], &[]).unwrap();
+        let base = m.vm.primary_base();
+        let file = m.fs.primary_plan(COMMAND).unwrap().unwrap().file.clone();
+        let mut visited = 0;
+        let mut faults = 0;
+        let origin = 75_679_744u64;
+        // A controlled dense trace, not an estimate of actual application locality.
+        for (offset, error) in [(64u64 << 20, 20), (192u64 << 20, 4)] {
+            for index in 0..8 {
+                let boundary = (origin + offset).next_multiple_of(256 << 10) - origin;
+                let start = boundary.next_multiple_of(PAGE) + index * (512 << 10);
+                let at = base + start;
+                for n in 0..63 {
+                    if m.vm.fault_primary(at + n * PAGE, error) {
+                        faults += 1;
+                    }
+                    visited += 1;
+                }
+                assert_eq!(traffic.primary().0, 2 + visited);
+                let size = (63 * PAGE) as usize;
+                assert_eq!(m.vm.read(at, size).unwrap(), file.read(start as usize, size).unwrap());
+            }
+        }
+        assert_eq!(traffic.reads(), (220, 53_228_544 + 16 * 262_656));
+        let (pages, reads, fetches, bytes) = traffic.primary();
+        assert_eq!(pages, 2 + 1008);
+        assert_eq!(faults, reads + fetches);
+        std::println!("wide={wide} pages={visited} faults={faults} traffic={:?}", traffic.reads());
+        if let Some((narrow, charged)) = reference {
+            assert_eq!(bytes, charged);
+            assert!(faults * 2 <= narrow);
+        } else {
+            reference = Some((faults, bytes));
+        }
+    }
+}

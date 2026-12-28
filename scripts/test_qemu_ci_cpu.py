@@ -36,6 +36,7 @@ python3() {
         return
     fi
     echo "$*" >> events
+    if [[ "$2" == scripts/telegram_pair.py && "$3" == proof/cpu-2 && "${PAIR_EXIT:-0}" == late ]]; then return 2; fi
     if [[ "$2" == scripts/telegram_pair.py && "${PAIR_EXIT:-0}" == 2 ]]; then return 2; fi
     echo "${RESET:-denied}" > state
     if [[ "$*" == *--record-click* ]]; then
@@ -144,6 +145,28 @@ class GuestAccess(unittest.TestCase):
     def test_direct_reader_changes_only_the_two_experimental_boots_per_cpu(self):
         self.check_demand_series("demand-direct", "--telegram-demand-shared-window --telegram-demand-borrow")
 
+    def test_combined_compares_against_the_full_reader_on_eight_cold_boots(self):
+        self.check_demand_series("demand-combined", "--telegram-demand-sector --telegram-demand-block")
+
+    def test_combined_compares_against_direct_on_eight_cold_boots(self):
+        self.check_demand_series("demand-combined-direct", "--telegram-demand-sector --telegram-demand-block",
+                                 control="--telegram-demand-shared-window --telegram-demand-borrow")
+
+    def test_combined_requires_kvm_and_does_not_publish_a_failed_comparison(self):
+        (self.root / "control").touch()
+        for mode in ("demand-combined", "demand-combined-direct"):
+            for accelerator in ("tcg", "kvm:tcg"):
+                result = self.launch(*TELEGRAM, ORBITA_QEMU_ACCEL=accelerator,
+                                     ORBITA_TELEGRAM_BASELINE="control", ORBITA_TELEGRAM_BATCH=mode)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.events, [])
+        result = self.launch(*TELEGRAM, PAIR_EXIT="late", ORBITA_TELEGRAM_BASELINE="control",
+                             ORBITA_TELEGRAM_BATCH="demand-combined-direct")
+        self.assertEqual(result.returncode, 2)
+        self.assertFalse((self.root / "proof/cpu-1/pair.txt").exists())
+        self.assertTrue((self.root / "proof/cpu-2").is_dir())
+        self.assertFalse((self.root / "proof/cpu-2/pair.txt").exists())
+
     def test_stack_compares_full_readers_on_eight_unpolled_offline_boots(self):
         self.check_demand_series("demand-stack", "", same_reader=True)
 
@@ -186,7 +209,7 @@ class GuestAccess(unittest.TestCase):
         self.check_demand_series("sparse-invlpg4", "--telegram-demand-shared-window --telegram-demand-borrow",
                                  same_reader=True)
 
-    def check_demand_series(self, mode, candidate=None, *, same_reader=False, cpu_counts=(1, 2)):
+    def check_demand_series(self, mode, candidate=None, *, same_reader=False, cpu_counts=(1, 2), control=""):
         (self.root / "control").touch()
         result = self.launch(*TELEGRAM, ORBITA_TELEGRAM_BASELINE="control",
                              ORBITA_QEMU_ACCEL="auto", ORBITA_TELEGRAM_BATCH=mode)
@@ -201,7 +224,8 @@ class GuestAccess(unittest.TestCase):
                 if expected:
                     expected.append(ACL)
                 args = f"--telegram-{mode}" if candidate is None else candidate
-                flags = " " + args if args and (kernel == "efi" or same_reader) else ""
+                selected = args if kernel == "efi" or same_reader else control
+                flags = " " + selected if selected else ""
                 expected.extend(["open", command.format(kernel) + name + " --require-cold" + flags])
             expected.append(f"-B scripts/telegram_pair.py proof/cpu-{n} --{mode} --cpus {n}")
             self.assertTrue((self.root / f"proof/cpu-{n}/pair.txt").is_file())
@@ -230,6 +254,10 @@ class GuestAccess(unittest.TestCase):
     def test_comparisons_require_a_control_and_reject_unknown_or_combined_modes_before_boot(self):
         (self.root / "control").touch()
         for batch, serial, vectors, control in (
+                ("demand-combined", "0", "0", ""), ("demand-combined", "1", "0", "control"),
+                ("demand-combined", "0", "1", "control"),
+                ("demand-combined-direct", "0", "0", ""), ("demand-combined-direct", "1", "0", "control"),
+                ("demand-combined-direct", "0", "1", "control"),
                 ("paired-buffer", "0", "0", ""), ("paired-buffer", "1", "0", "control"),
                 ("paired-buffer", "0", "1", "control"),
                 ("demand-stack", "0", "0", ""), ("demand-stack", "1", "0", "control"),

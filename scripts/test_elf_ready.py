@@ -1032,6 +1032,57 @@ desktop job telegram exit=0 slices=310 pid=1
                 lines.append(f"linux: Telegram borrow {phase} faults={live*3} pages={live*12} joined={live}")
         return "\r\n".join(lines) + "\r\n", medium
 
+    def test_larger_publication_needs_a_confirmed_direct_span_in_exactly_one_digest(self):
+        base, medium = self.sector_log()
+        check = self.guest["native_measurements"]
+        medium["demand_block"] = True
+        with self.assertRaises(ValueError):
+            check(base, True, True, demand_medium=medium.copy())
+        import re
+        log = base.replace("batches=2 pages=14 max_pages=9", "batches=2 pages=68 max_pages=63")
+        without_coverage = log
+        log = re.sub(r"(linux: Telegram readonly [a-z]+ pages=(\d+) read_faults=\d+)",
+                     r"\1 distinct=\2", log)
+        self.assertNotEqual(without_coverage, log)
+        for phase, pages, count in (("running", 20, 3), ("first", 30, 7), ("stop", 30, 7)):
+            log = log.replace(f"primary {phase} pages={pages}", f"primary {phase} pages={70+count}")
+            log = log.replace(f"borrow {phase} faults=3 pages=12", f"borrow {phase} faults={count} pages={62+count}")
+        result = check(log, True, True, demand_medium=medium.copy())
+        self.assertEqual(result["primary_costs"]["first"]["cluster"]["max_pages"], 63)
+        first = result["primary_pages"]["first"]
+        self.assertEqual(first["readonly_distinct"], first["readonly_pages"])
+        for bad in (re.sub(r" distinct=\d+", "", log),
+                    log.replace("distinct=0", "distinct=1", 1),
+                    re.sub(r"distinct=\d+", "distinct=23428", log),
+                    re.sub(r"distinct=\d+", "distinct=0", log)):
+            with self.assertRaises(ValueError):
+                check(bad, True, True, demand_medium=medium.copy())
+        for old, new in (("max_pages=63", "max_pages=64"), ("max_pages=63", "max_pages=16"),
+                         ("batches=2 pages=68", "batches=2 pages=127"),
+                         ("borrow running faults=3 pages=65", "borrow running faults=1 pages=65"),
+                         ("reuse running faults=1 pages=5", "reuse running faults=1 pages=64")):
+            with self.assertRaises(ValueError):
+                check(log.replace(old, new), True, True, demand_medium=medium.copy())
+        for value in (False, 1, "true"):
+            with self.assertRaises(ValueError):
+                check(log, True, True, demand_medium=dict(medium, demand_block=value))
+
+        # The mapping experiment is also independent of 513-sector commands.
+        original = "\n".join(line for line in log.splitlines() if not line.startswith("linux: Telegram sector "))
+        for count, wide in ((136, 32), (203, 35), (204, 36), (798, 429), (907, 528)):
+            original = original.replace(f"packages_reads={count}", f"packages_reads={count+wide}")
+        result = check(original, True, True, demand_medium=dict(medium, demand_sector=False))
+        self.assertNotIn("extended", result["library_reads"]["first"])
+
+    def test_file_coverage_is_unique_across_processes_but_publications_can_repeat(self):
+        check = self.guest["native_measurements"].__globals__["check_readonly_coverage"]
+        check(24_979, 14_609, 10_370, 10_370)
+        check(25_484, 14_609, 24_979, 14_609)
+        for broken in ((24_979, 23_428, 0, 0), (12, 6, 11, 3), (8, 0, 0, 0),
+                       (8, 9, 0, 0), (8, 4, 7, 5), (1, True, 0, 0)):
+            with self.assertRaisesRegex(ValueError, "distinct"):
+                check(*broken)
+
     def test_one_command_per_requested_block_keeps_the_full_direct_profile(self):
         log, medium = self.sector_log()
         check = self.guest["native_measurements"]

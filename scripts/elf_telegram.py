@@ -500,8 +500,13 @@ def cost_row(lines, at, tag, phase, keys):
 
 
 def verify_costs(cost, previous, observed, requests, total, clustered, reused=False, *,
-                 window=False, visible=False, borrowed=False):
+                 window=False, visible=False, borrowed=False, block=False):
     """Times are nested, never sum page publication and its containing device wait."""
+    if block and not (window and reused and clustered and borrowed):
+        raise ValueError("digest spans require the direct reader")
+    # Telegram 7.5.4 starts halfway through a page. At most 63 full
+    # pages fit inside one authenticated 256 KiB block.
+    limit = 63 if block else 16
     prior = previous or {}
     def checked(row, fields, last):
         if (not isinstance(row, dict) or set(row) != set(fields)
@@ -544,14 +549,15 @@ def verify_costs(cost, previous, observed, requests, total, clustered, reused=Fa
     checked(cluster, CLUSTER_FIELDS, prior.get("cluster", {}))
     batches, pages, peak = (cluster[key] for key in CLUSTER_FIELDS)
     if (batches > faults or (not batches and (pages or peak))
-            or (batches and not 2 <= peak <= min(16, pages))
+            or (batches and not 2 <= peak <= min(limit, pages))
+            or (block and visible and peak <= 16)
             or not 2 * batches <= pages <= peak * batches
             or pages + faults - batches > observed["pages"]):
         raise ValueError("impossible cluster size or number of installed pages")
     if reused:
         copy = cost["reuse"]
         checked(copy, REUSE_FIELDS, prior.get("reuse", {}))
-        if (copy["faults"] > faults or not copy["faults"] <= copy["pages"] <= 16 * copy["faults"]
+        if (copy["faults"] > faults or not copy["faults"] <= copy["pages"] <= limit * copy["faults"]
                 or copy["pages"] > observed["pages"]):
             raise ValueError("impossible number of reused pages or faults")
     if borrowed:
@@ -561,18 +567,27 @@ def verify_costs(cost, previous, observed, requests, total, clustered, reused=Fa
         shared = cost.get("reuse", {})
         # A crossing page is joined in a checked scratch buffer and counted once.
         # Reused pages and freshly installed pages must be disjoint.
-        if (not count <= direct_pages <= 16 * count
+        if (not count <= direct_pages <= limit * count
                 or count + joined + shared.get("faults", 0) > faults
                 or direct_pages + joined + shared.get("pages", 0) > observed["pages"]):
             raise ValueError("impossible total of directly published pages or faults")
 
 
+def check_readonly_coverage(pages, distinct, prior_pages, prior_distinct):
+    """One file offset may be installed once per image after re-exec."""
+    if (type(distinct) is not int or not prior_distinct <= distinct <= min(pages, 23_427)
+            or bool(pages) != bool(distinct)
+            or distinct - prior_distinct > pages - prior_pages):
+        raise ValueError("impossible distinct read-only page count")
+
+
 def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False,
-                  window=False, borrowed=False, costs=None):
+                  window=False, borrowed=False, costs=None, block=False):
     """Pair each primary snapshot with the sector record from the same guest milestone."""
     lines = log.splitlines()
     history = (0, 0, 0, 0)
     data_history = (0, 0)
+    prior_distinct = 0
     previous_cost = None
     if (window or reused or borrowed) and not clustered:
         raise ValueError("the selected paging profile requires clusters")
@@ -603,13 +618,18 @@ def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False,
         item = dict(pages=pages, read_faults=reads, fetch_faults=fetches, requested_bytes=issued)
         if readonly:
             extra = lines[i + 1] if i + 1 < len(lines) else ""
+            suffix = r" distinct=([0-9]{1,18})" if block else ""
             data = re.fullmatch(re.escape(READONLY_TAG + phase) +
-                                r" pages=([0-9]{1,18}) read_faults=([0-9]{1,18})", extra)
+                                r" pages=([0-9]{1,18}) read_faults=([0-9]{1,18})" + suffix, extra)
             if not data:
                 raise ValueError("expected read-only counters after each primary snapshot")
-            ro_pages, ro_reads = map(int, data.groups())
+            ro_pages, ro_reads = map(int, data.groups()[:2])
+            if block:
+                distinct = int(data[3])
+                check_readonly_coverage(ro_pages, distinct, data_history[0], prior_distinct)
+                item["readonly_distinct"] = prior_distinct = distinct
             if (ro_pages < data_history[0] or ro_reads < data_history[1]
-                    or ro_reads > min(ro_pages, reads) or ro_pages > 23_427
+                    or ro_reads > min(ro_pages, reads) or (not block and ro_pages > 23_427)
                     or (phase in ("loading", "mapped") and ro_pages)
                     or (phase in ("first", "stop") and not ro_reads)
                     or (phase != "loading" and pages < ro_pages + 2 + fetches)):
@@ -631,7 +651,7 @@ def primary_pages(log, rows, *, readonly=False, clustered=False, reused=False,
             requests = int(re.search(r" requests=(\d+) ", lines[i - 1])[1])
             verify_costs(cost, previous_cost, item, requests, total, clustered, reused,
                          window=window, visible=phase == "first" or "first" in result,
-                         borrowed=borrowed)
+                         borrowed=borrowed, block=block)
             if window and "first" in result and (
                     cost["window"]["trim_us"] != previous_cost["window"]["trim_us"]
                     or cost["window"]["released_blocks"] != previous_cost["window"]["released_blocks"]):
@@ -708,10 +728,13 @@ def library_reads(log, medium):
         raise ValueError("mixed or out-of-order library demand launch")
 
     sector = medium.get("demand_sector", False)
-    if type(sector) is not bool or (sector and not all(medium.get(k) is True for k in (
+    block = medium.get("demand_block", False)
+    if type(sector) is not bool or type(block) is not bool:
+        raise ValueError("invalid direct reader flag")
+    if (block or sector) and not all(medium.get(k) is True for k in (
             "demand_primary", "demand_readonly", "demand_cluster", "demand_reuse",
-            "demand_window512", "demand_borrow"))):
-        raise ValueError("extended sectors require the direct reader")
+            "demand_window512", "demand_borrow")):
+        raise ValueError("expected the direct reader")
     raw = log.splitlines()
     lines = [(i, s.removeprefix(DEMAND_TAG)) for i, s in enumerate(raw) if s.startswith(DEMAND_TAG)]
     if len(lines) != log.count(DEMAND_TAG) or log.count(SECTOR_TAG) != (len(lines) if sector else 0):
@@ -769,7 +792,7 @@ def library_reads(log, medium):
             log, rows, readonly=bool(medium.get("demand_readonly")),
             clustered=bool(medium.get("demand_cluster")), reused=bool(medium.get("demand_reuse")),
             window=bool(medium.get("demand_window512")), borrowed=bool(medium.get("demand_borrow")),
-            costs=costs)
+            costs=costs, block=block)
         if costs:
             medium["primary_costs"] = costs
     elif (any(tag in log for tag in (PRIMARY_TAG, READONLY_TAG, PAGING_TAG, WINDOW_TAG, CLUSTER_TAG, REUSE_TAG, BORROW_TAG))

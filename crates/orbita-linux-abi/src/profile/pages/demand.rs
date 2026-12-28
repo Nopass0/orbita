@@ -21,6 +21,8 @@ use core::{
 mod readonly;
 #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
 mod cost;
+#[cfg(all(feature = "demand-block", not(target_os = "orbita")))]
+mod coverage;
 
 type Checked<T> = core::result::Result<T, String>;
 
@@ -130,10 +132,19 @@ impl<R: TelegramSectors> TelegramSectors for Counted<R> {
     }
 }
 
+#[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Cluster {
+    Single,
+    Group,
+    #[cfg(feature = "demand-block")]
+    Block,
+}
+
 struct Owner<R>(
     RefCell<TelegramDirectory<Counted<R>>>,
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
-    bool,
+    Cluster,
 );
 
 impl<R: TelegramSectors> Reader for Owner<R> {
@@ -142,9 +153,14 @@ impl<R: TelegramSectors> Reader for Owner<R> {
         Some((r.wait_ns, r.blocks))
     }
 
+    #[cfg(all(feature = "demand-block", not(any(feature = "tools", target_os = "orbita"))))]
+    fn use_full_block(&self) -> bool {
+        self.1 == Cluster::Block
+    }
+
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
     fn primary_block(&self, name: &str, offset: usize) -> Option<Range<usize>> {
-        if !self.1 || name != COMMAND {
+        if self.1 == Cluster::Single || name != COMMAND {
             return None;
         }
         let dir = self.0.try_borrow().ok()?;
@@ -197,6 +213,10 @@ impl<R: TelegramSectors> Reader for Owner<R> {
         let counters = &dir.window.disk.1;
         #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
         if completed.rights == 1 {
+            #[cfg(feature = "demand-block")]
+            if let Some(bitmap) = counters.2.coverage.get() {
+                bitmap.record(completed.first_page, completed.pages);
+            }
             let (pages, reads) = counters.readonly();
             counters.3.set((pages.saturating_add(completed.pages), reads.saturating_add(u64::from(hardware == Some(4)))));
         }
@@ -227,9 +247,12 @@ impl<R: TelegramSectors> Reader for Owner<R> {
         range: Range<usize>,
         install: &mut dyn FnMut(&[u8]) -> crate::memory::Result<u64>,
     ) -> crate::memory::Result<Option<u64>> {
-        if !self.1 {
-            return Ok(None);
-        }
+        let limit = match self.1 {
+            Cluster::Single => return Ok(None),
+            Cluster::Group => 16 * PAGE as usize,
+            #[cfg(feature = "demand-block")]
+            Cluster::Block => BLOCK,
+        };
         // The directory is immutable. Recheck the original member and
         // owner's health even if the requested block is already resident.
         let mut dir = self.0.try_borrow_mut().map_err(|_| 5)?;
@@ -245,7 +268,12 @@ impl<R: TelegramSectors> Reader for Owner<R> {
             || member.start != PRIMARY
             || range.is_empty()
             || range.end > member.len()
-            || range.len() > 16 * page
+            || range.len() > limit
+            // A straddling page needs two verified blocks. Never extend
+            // such a read into a larger transaction or read a second block
+            // just to obtain optional neighbours.
+            || (range.len() > page
+                && (member.start + range.start) % BLOCK + range.len() > BLOCK)
             || !(range.start | range.end).is_multiple_of(page)
         {
             return Err(5);
@@ -344,7 +372,7 @@ pub struct LibraryLaunch<R> {
     #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
     extra: Option<readonly::Extra>,
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
-    cluster: bool,
+    cluster: Cluster,
     traffic: LibraryTraffic,
 }
 
@@ -417,7 +445,7 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
             #[cfg(all(feature = "demand-readonly", not(target_os = "orbita")))]
             extra: None,
             #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
-            cluster: false,
+            cluster: Cluster::Single,
             traffic,
         })
     }
@@ -449,7 +477,7 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
     pub fn open_cluster(disk: R) -> Checked<Self> {
         let mut launch = Self::open_readonly(disk)?;
-        launch.cluster = true;
+        launch.cluster = Cluster::Group;
         Ok(launch)
     }
 
@@ -471,6 +499,20 @@ impl<R: TelegramSectors + Send + 'static> LibraryLaunch<R> {
         if !window.extend_cold(saved, used) {
             return Err("cold window budget exceeded".into());
         }
+        Ok(launch)
+    }
+
+    /// Allow an individual hardware miss to populate the remaining complete
+    /// pages inside its digest, VMA and page table. No additional I/O or
+    /// address-space reservation takes place when selecting the policy.
+    #[cfg(all(feature = "demand-block", not(target_os = "orbita")))]
+    pub fn open_block(disk: R) -> Checked<Self> {
+        let mut launch = Self::open_window512(disk)?;
+        let (image, _, _) = launch.primary.as_ref().ok_or("missing primary")?;
+        let (_, data) = image.primary_data().ok_or("missing read-only data")?;
+        let coverage = coverage::Coverage::new(data).ok_or("read-only coverage allocation")?;
+        launch.traffic.2.coverage.set(coverage).map_err(|_| "duplicate coverage")?;
+        launch.cluster = Cluster::Block;
         Ok(launch)
     }
 

@@ -72,6 +72,8 @@ impl Memory {
             };
             // A revoked device or foreign root invalidates even cached bytes.
             let file = active.file.clone();
+            #[cfg(feature = "demand-block")]
+            let first_page = (run.target - active.base) / PAGE;
             if !file.primary_authorized() {
                 return false;
             }
@@ -83,6 +85,8 @@ impl Memory {
                 return false;
             }
             file.installed_primary(Installed {
+                #[cfg(feature = "demand-block")]
+                first_page,
                 hardware: Some(error),
                 rights,
                 pages: run.len / PAGE,

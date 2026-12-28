@@ -120,6 +120,14 @@ impl Counters {
         #[cfg(feature = "test-demand-readonly")]
         {
             let (pages, reads) = self.logical.readonly();
+            #[cfg(feature = "test-demand-block")]
+            {
+                let distinct = self.logical.distinct_readonly_pages().unwrap_or(u64::MAX);
+                output.line(format_args!(
+                    "linux: Telegram readonly {phase} pages={pages} read_faults={reads} distinct={distinct}"
+                ));
+            }
+            #[cfg(not(feature = "test-demand-block"))]
             output.line(format_args!(
                 "linux: Telegram readonly {phase} pages={pages} read_faults={reads}"
             ));
@@ -189,7 +197,9 @@ impl Session {
                 transfers: state.transfers.clone(),
             };
             self.launch.begin_reading(desktop::now_us());
-            #[cfg(feature = "test-demand-window512")]
+            #[cfg(feature = "test-demand-block")]
+            let open = LibraryLaunch::open_block(disk);
+            #[cfg(all(feature = "test-demand-window512", not(feature = "test-demand-block")))]
             let open = LibraryLaunch::open_window512(disk);
             #[cfg(all(feature = "test-demand-cluster", not(feature = "test-demand-window512")))]
             let open = LibraryLaunch::open_cluster(disk);
