@@ -24,6 +24,43 @@ fn page() -> impl FnMut(Mode, &str) -> String {
 }
 
 #[test]
+fn adopting_the_active_root_hides_its_layout_and_pending_resources() {
+    let mut eval = page();
+    eval(
+        Mode::Message,
+        r#"[3,1,[390,804,true,true,false,"en"],[[4,[5,100,40,12,0,0,40,12]]],null,null]"#,
+    );
+    eval(
+        Mode::Script,
+        r#"
+        const other=document.implementation.createHTMLDocument(), link=document.links[0];
+        if(document.elementFromPoint(6,101)!==link) throw Error("missing initial geometry");
+        const host=document.body.appendChild(document.createElement("div"));
+        const shadow=host.attachShadow({mode:"closed"});
+        const input=shadow.appendChild(document.createElement("input"));
+        input.value="private";
+        input.focus();
+        other.replaceChild(document.documentElement,other.documentElement);
+        const script=document.createElement("script");
+        script.src="/hidden.js";
+        other.body.append(script);
+        if(document.documentElement || document.head || document.body || document.activeElement ||
+           shadow.activeElement || input.ownerDocument!==other || !input.isConnected ||
+           link.getClientRects().length || document.elementFromPoint(6,101) || window.doc===link)
+            throw Error("adopted node still visible");
+        link.scrollIntoView();
+        let visible=null, width=0;
+        new IntersectionObserver(([e])=>visible=e.isIntersecting).observe(link);
+        new ResizeObserver(([e])=>width=e.contentRect.width).observe(link);
+        "#,
+    );
+    assert_eq!(eval(Mode::Value, "[visible,width].join()"), "false,0");
+    let change = super::super::Change::decode(&eval(Mode::Value, "__orbita.flush()")).unwrap();
+    assert!(change.scripts.is_empty() && change.values.is_empty() && change.scroll.is_none());
+    assert_eq!(change.tree.unwrap().nodes.len(), 3);
+}
+
+#[test]
 fn no_cookie_mode_still_supports_guards_links_and_open_state() {
     let mut eval = page();
     eval(

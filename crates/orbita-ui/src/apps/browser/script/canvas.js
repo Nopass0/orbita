@@ -4,7 +4,7 @@
 const nativeCanvas=win.__orbitaCanvas;
 const canvasChanges=new Set();
 function queueCanvas(node) {
-    if(canvasChanges.size<8 && node.isConnected) canvasChanges.add(node);
+    if(canvasChanges.size<8 && nodeDocument(node)===doc && node.isConnected) canvasChanges.add(node);
 }
 const canvasAPI=win.__installCanvas(Element,queueCanvas,
     (name,message)=>new DOMException(message,name),

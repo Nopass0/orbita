@@ -403,7 +403,7 @@ class OriginTests(TestCase):
             self.assertEqual(old, dict(script=ordinal, operation="read_undefined", api=api,
                                        source_kind="external_classic"))
             for code, receiver in [(0, "unknown"), (1, "short_identifier"), (37, "plugins"),
-                                   (96, "prototype")]:
+                                   (63, "implementation"), (96, "prototype")]:
                 self.assertEqual(first(clue + source + f"web-online: js-receiver 2 {code}\n" + end),
                                  dict(old, receiver=receiver))
             for invalid in (row + source + end, source + end + row, source + row * 2 + end,

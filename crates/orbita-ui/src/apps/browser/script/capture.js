@@ -10,7 +10,7 @@ const cameraDevices=new EventTarget();
 function captureUpdate() {
     const c=captureState;
     if(!c?.stream) return;
-    const target=c.video && c.video._playing && c.video.isConnected ? c.video._key : 0;
+    const target=c.video && c.video._playing && nodeDocument(c.video)===doc && c.video.isConnected ? c.video._key : 0;
     const state=c.track.enabled?2:3;
     if(c.target!==target || c.state!==state || c.photo?.id!==c.sent) {
         c.target=target;

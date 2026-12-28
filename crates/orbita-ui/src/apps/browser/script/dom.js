@@ -5,6 +5,33 @@
 const win = globalThis;
 let doc, nextKey = 1, dirty = false, errors = 0;
 const fields = new Map();
+// The active document is implicit, including on lazily materialized nodes.
+// Other documents have no native handles. Keep their owners across removal,
+// and transfer the entire subtree only on a cross-document move.
+let otherOwners;
+function nodeDocument(node) {
+    return node.nodeType===9?node:otherOwners?.get(node) || doc;
+}
+function owned(node,owner) {
+    if(nodeDocument(node)===owner) return node;
+    const owners=otherOwners??=new WeakMap();
+    for(const n of withShadow(node)) {
+        if(owner===doc) {
+            owners.delete(n);
+            if(roots.has(n)) hasPageShadow=true;
+            // The original native subtree may have changed while away, even
+            // if both moves happened between two publications.
+            if(handles instanceof InitialTree && handles.initial(n)) handles.missing[n._key]=1;
+        } else {
+            owners.set(n,owner);
+            if(n===focusedNode) { doc.activeElement=focusedNode=null; focus=0; }
+            if(fields.size) fields.delete(n._key);
+            if(canvasChanges.size) canvasChanges.delete(n);
+        }
+        if(n instanceof HTMLTemplateElement && n._content) owned(n._content,owner);
+    }
+    return node;
+}
 let baseVersion=0, classVersion=0, hasShadow=false;
 // Small changes to connected text and attributes can be sent without
 // serializing the entire document. Structural edits retain the full path.
@@ -16,7 +43,7 @@ function mark(node,attribute) {
         if(!node.isConnected) return;
     }
     if(node.localName==="base") baseVersion++;
-    if(dirty) return;
+    if(dirty || otherOwners?.has(node)) return;
     if(!incremental) {dirty=true;return;}
     if(handles.get(node._key)!==node) {
         if(node.isConnected) dirty=true;
@@ -248,7 +275,7 @@ function notify(node, ev, capture, phase) {
         const source = node.getAttribute?.(key);
         if (typeof handler === "function") {
             if (safe(() => handler.call(node,ev)) === false) ev.preventDefault();
-        } else if (source && handler === undefined) {
+        } else if (source && handler === undefined && nodeDocument(node)===doc) {
             if (safe(() => Function("event", source).call(node,ev)) === false) ev.preventDefault();
         }
     }
@@ -365,7 +392,7 @@ function compound(token) {
             const condition={
                 target:el=>el===fragmentTarget(),
                 checked:el=>el.checked || el.selected, disabled:el=>el.disabled,
-                enabled:el=>!el.disabled, root:el=>el===doc.documentElement, focus:el=>el===focusedNode || el===doc.activeElement,
+                enabled:el=>!el.disabled, root:el=>el===nodeDocument(el).documentElement, focus:el=>el===focusedNode || el===doc.activeElement,
                 "first-child":el=>!el.previousElementSibling, "last-child":el=>!el.nextElementSibling,
                 "only-child":el=>!el.nextElementSibling && !el.previousElementSibling,
                 empty:el=>!el._raw && !el.childNodes.some(n=>n.nodeType===1 || n.nodeType===3 && n._raw)
@@ -454,21 +481,41 @@ function selectorPlan(source) {
 function matches(el,selector) { return !!selectorPlan(selector)(el); }
 function asNode(v) { return v instanceof Node ? v : new Text(v); }
 function requireParent(node) {
-    if(node instanceof CharacterData)
-        throw new DOMException("Character data cannot have children","HierarchyRequestError");
+    if(node instanceof CharacterData || node.nodeType===10)
+        throw new DOMException("Node cannot have children","HierarchyRequestError");
 }
 function converted(values,parent) {
     if (values.length===1) return asNode(values[0]);
     // Building the fragment moves existing nodes out of their parents.
-    if(parent) requireParent(parent);
-    const fragment=new DocumentFragment();
+    requireParent(parent);
+    const fragment=owned(new DocumentFragment(),nodeDocument(parent));
     for(const v of values) fragment.appendChild(asNode(v));
     return fragment;
 }
-function detached(target,node) {
+function detached(target,node,before=null,replaced=null) {
     if (!(node instanceof Node) || (hasShadow?roots.has(node)||inclusiveContains(node,target):node.contains(target)))
         throw new DOMException("Invalid insertion","HierarchyRequestError");
-    if (node.nodeType!==11) { node.remove(); return [node]; }
+    if(node.nodeType===9 || node.nodeType===10 && target.nodeType!==9)
+        throw new DOMException("Invalid parent","HierarchyRequestError");
+    if(target.nodeType===9) {
+        // Validate before removing a doctype or element from another document.
+        const items=node.nodeType===11?node.childNodes:[node];
+        let element=false, type=false;
+        function check(n) {
+            if(n.nodeType===3 || n.nodeType===1 && element || n.nodeType===10 && (type || element))
+                throw new DOMException("Invalid document child","HierarchyRequestError");
+            if(n.nodeType===1) element=true;
+            if(n.nodeType===10) type=true;
+        }
+        if(replaced!==target) for(const n of target.childNodes) {
+            if(n===before) items.forEach(check);
+            if(n!==node && n!==replaced) check(n);
+        }
+        if(!before) items.forEach(check);
+    }
+    if(node.nodeType!==11) node.remove();
+    owned(node,nodeDocument(target));
+    if(node.nodeType!==11) return [node];
     const items=node.childNodes.slice();
     node.childNodes.length=0;
     for (const item of items) item.parentNode=null;
@@ -476,12 +523,14 @@ function detached(target,node) {
     return items;
 }
 function changedChildren(target,added,removed,prev,next) {
+    const active=nodeDocument(target)===doc;
     if(added.some(n=>n.nodeType===1) || removed.some(n=>n.nodeType===1)) {
         baseVersion++;
-        if(handles instanceof InitialTree) handles.structure(target,added,removed);
-        if(documentIds.size) documentIds.clear();
+        if(handles instanceof InitialTree && (active || handles.initial(target)))
+            handles.structure(target,added,removed);
+        if(active && documentIds.size) documentIds.clear();
     }
-    if (!dirty && incremental && added.length===1 && removed.length===1 &&
+    if (active && !dirty && incremental && added.length===1 && removed.length===1 &&
         added[0].nodeType===3 && removed[0].nodeType===3 &&
         handles.get(removed[0]._key)===removed[0] && !handles.has(added[0]._key)) {
         // Preserve JS identities (including MutationRecord.removedNodes).
@@ -491,7 +540,7 @@ function changedChildren(target,added,removed,prev,next) {
         after._key=slot;
         handles.set(slot,after);
         if(before._raw!==after._raw || edits.has(slot)) mark(after);
-    } else if(!incremental || handles.get(target._key)===target || target.isConnected) {
+    } else if(active && (handles.get(target._key)===target || target.isConnected)) {
         if(handles instanceof InitialTree) {
             for(const n of removed) if(n.nodeType===3 && handles.initial(n)) {
                 handles.originalOrder=false;
@@ -506,7 +555,7 @@ function changedChildren(target,added,removed,prev,next) {
         captionChildren(target,true);
     if (mutationJobs.size && (added.length || removed.length))
         mutation("childList",target,null,null,added,removed,prev,next);
-    if (definitions.size && target.isConnected) {
+    if (active && definitions.size && target.isConnected) {
         if(removed.length) reactions(removed,false);
         if(added.length) reactions(added,true);
     }
@@ -521,8 +570,13 @@ class Node extends EventTarget {
         this.childNodes = list([]);
         this._raw = "";
     }
-    get baseURI() { return doc.baseURI; }
-    get ownerDocument() { return this === doc ? null : doc; }
+    get baseURI() { return nodeDocument(this).baseURI; }
+    get ownerDocument() { return this.nodeType===9?null:nodeDocument(this); }
+    // Legacy Node feature checks have the same result as hasFeature().
+    isSupported(feature,version) {
+        if(!(this instanceof Node)) throw TypeError("Illegal invocation");
+        return true;
+    }
     get parentElement() { return this.parentNode?.nodeType === 1 ? this.parentNode : null; }
     get children() { return list(this.childNodes.filter(n => n.nodeType === 1)); }
     get childElementCount() { return this.children.length; }
@@ -544,7 +598,10 @@ class Node extends EventTarget {
     get nextElementSibling() {
         let n=this.nextSibling; while (n && n.nodeType !== 1) n=n.nextSibling; return n;
     }
-    get isConnected() { return hasShadow?inclusiveContains(doc,this):doc.contains(this); }
+    get isConnected() {
+        const owner=nodeDocument(this);
+        return hasShadow?inclusiveContains(owner,this):owner.contains(this);
+    }
     getRootNode(options) {
         let n=this;
         const composed=hasShadow && !!options?.composed;
@@ -588,7 +645,7 @@ class Node extends EventTarget {
         requireParent(this);
         if (before && before.parentNode!==this) throw Error("NotFoundError");
         if (before===n) return n;
-        const items=detached(this,n);
+        const items=detached(this,n,before);
         if (!items.length) return n;
         let slot=before?this.childNodes.indexOf(before):this.childNodes.length;
         const prev=this.childNodes[slot-1];
@@ -612,7 +669,7 @@ class Node extends EventTarget {
         requireParent(this);
         if (old.parentNode!==this) throw Error("NotFoundError");
         if (n===old) return old;
-        const items=detached(this,n);
+        const items=detached(this,n,old,old);
         const prev=old.previousSibling,next=old.nextSibling;
         let i=this.childNodes.indexOf(old);
         this.childNodes.splice(i,1);
@@ -625,14 +682,14 @@ class Node extends EventTarget {
         return old;
     }
     remove() { this.parentNode?.removeChild(this); }
-    replaceWith(...a) { this.parentNode?.replaceChild(converted(a),this); }
+    replaceWith(...a) { this.parentNode?.replaceChild(converted(a,this.parentNode),this); }
     append(...a) { if (a.length) this.appendChild(converted(a,this)); }
     prepend(...a) { if (a.length) this.insertBefore(converted(a,this),this.firstChild); }
-    before(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this); }
-    after(...a) { if (a.length) this.parentNode?.insertBefore(converted(a),this.nextSibling); }
+    before(...a) { if (a.length) this.parentNode?.insertBefore(converted(a,this.parentNode),this); }
+    after(...a) { if (a.length) this.parentNode?.insertBefore(converted(a,this.parentNode),this.nextSibling); }
     replaceChildren(...a) {
         requireParent(this);
-        const items=a.length?detached(this,converted(a)):[];
+        const items=a.length?detached(this,converted(a,this),null,this):[];
         const removed=this.childNodes.slice();
         for (const n of removed) n.parentNode=null;
         this.childNodes.length=0;
@@ -640,12 +697,17 @@ class Node extends EventTarget {
         for (const n of items) {this.childNodes.push(n);n.parentNode=this;}
         changedChildren(this,items,removed);
     }
-    cloneNode(deep=false) { return clone(this,deep,false); }
+    cloneNode(deep=false) {
+        const owner=nodeDocument(this);
+        return owned(clone(this,deep,owner!==doc),owner);
+    }
     get textContent() {
+        if(this.nodeType===9 || this.nodeType===10) return null;
         if (this.nodeType === 3 || this.nodeType === 8) return this._raw;
         return this._raw + this.childNodes.map(n => n.nodeType === 8 ? "" : n.textContent).join("");
     }
     set textContent(value) {
+        if(this.nodeType===9 || this.nodeType===10) return;
         const s=`${value ?? ""}`;
         if (this.nodeType===3 || this.nodeType===8) {
             setCharacterData(this,s);
@@ -690,7 +752,8 @@ class Node extends EventTarget {
         return result;
     }
 }
-Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_FRAGMENT_NODE:11});
+Object.assign(Node, {ELEMENT_NODE:1,TEXT_NODE:3,COMMENT_NODE:8,DOCUMENT_NODE:9,DOCUMENT_TYPE_NODE:10,DOCUMENT_FRAGMENT_NODE:11});
+Object.defineProperty(Node.prototype,"DOCUMENT_TYPE_NODE",{value:10,enumerable:true});
 // Initial snapshots and fragment clones also use these prototypes. Keep
 // the same backing string and mutation path for all character data.
 function setCharacterData(node,value) {
@@ -759,7 +822,7 @@ class Text extends CharacterData {
     splitText(offset) {
         if(!(this instanceof Text) || !arguments.length) throw TypeError("Expected text and offset");
         offset>>>=0;
-        const data=dataAt(this,offset), tail=new Text(data.slice(offset));
+        const data=dataAt(this,offset), tail=owned(new Text(data.slice(offset)),nodeDocument(this));
         this.parentNode?.insertBefore(tail,this.nextSibling);
         setCharacterData(this,data.slice(0,offset));
         return tail;

@@ -3,7 +3,9 @@
 const shadows=new WeakMap(), roots=new WeakMap(), sheets=new WeakMap(), adopted=new WeakMap();
 const shadowToken=Symbol(), waitingSlots=new Set(), eventRoutes=new WeakMap();
 const shadowHosts=new Set("article aside blockquote body div footer h1 h2 h3 h4 h5 h6 header main nav p section span".split(" "));
-let focusedNode=null, hasAdopted=false;
+// Detached documents also have composed events and slots. Only a shadow
+// tree belonging to the active document affects native serialization.
+let focusedNode=null, hasPageShadow=false, renderedSheets;
 
 function inclusiveParent(node) { return node.parentNode || roots.get(node)?.host; }
 function inclusiveContains(root,n) {
@@ -123,7 +125,7 @@ function invalidateRoot(root) {
     const data=roots.get(root);
     if(!data) return;
     data.current=null;
-    if(root.isConnected) dirty=true;
+    if(nodeDocument(root)===doc && root.isConnected) dirty=true;
     if(data.pending) return;
     data.pending=true;
     enqueueMicrotask(()=>{
@@ -182,7 +184,7 @@ class ShadowRoot extends DocumentFragment {
         return retarget(focusedNode,this);
     }
     get innerHTML(){return this.childNodes.map(html).join("");}
-    set innerHTML(value){this.replaceChildren(parseFragment(value));}
+    set innerHTML(value){this.replaceChildren(parseFragment(value,nodeDocument(this)!==doc));}
     cloneNode(){throw new DOMException("Cannot clone a shadow root","NotSupportedError");}
 }
 Object.defineProperties(Element.prototype,{
@@ -198,10 +200,13 @@ Object.defineProperties(Element.prototype,{
             (options.slotAssignment!==undefined && options.slotAssignment!=="named") ||
             definitionsFor.get(this)?.ctor?.disabledFeatures?.includes("shadow"))
             throw new DOMException("Cannot attach a shadow root","NotSupportedError");
-        const root=new ShadowRoot(shadowToken,this,mode,!!options.delegatesFocus);
+        const root=owned(new ShadowRoot(shadowToken,this,mode,!!options.delegatesFocus),nodeDocument(this));
         hasShadow=true;
         shadows.set(this,root);
-        if(this.isConnected) dirty=true;
+        if(nodeDocument(this)===doc) {
+            hasPageShadow=true;
+            if(this.isConnected) dirty=true;
+        }
         return root;
     }}
 });
@@ -219,14 +224,17 @@ function adoptedList(owner) {
                 if(typeof key!=="string" || !/^(?:0|[1-9]\d?)$/.test(key) || +key>=64)
                     throw new RangeError("Sheet index");
                 if(!constructed(value)) throw new TypeError("Expected a CSSStyleSheet");
-                sheets.get(value).used=true;
             }
             target[key]=value;
-            hasAdopted=dirty=true;
+            if(nodeDocument(owner)===doc) dirty=true;
             return true;
         },
         defineProperty(){return false;},
-        deleteProperty(target,key) {delete target[key];dirty=true;return true;}
+        deleteProperty(target,key) {
+            delete target[key];
+            if(nodeDocument(owner)===doc) dirty=true;
+            return true;
+        }
     });
     state={raw,list,keys:[]};
     adopted.set(owner,state);
@@ -252,7 +260,9 @@ function appendSheets(container,parent,rows) {
     if(!state) return;
     for(let i=0;i<state.raw.length;++i) {
         const sheet=sheets.get(state.raw[i]);
-        if(!sheet || sheet.disabled) continue;
+        if(!sheet) continue;
+        (renderedSheets??=new WeakSet()).add(sheet);
+        if(sheet.disabled) continue;
         const text=cssTextFor(sheet);
         if(!text) continue;
         const key=state.keys[i]??=nextKey++;

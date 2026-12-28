@@ -105,6 +105,11 @@ fn deferred_scripts_see_interactive_before_dom_content_loaded() {
 }
 
 #[test]
+fn html_document_factory_isolates_nodes_and_resources() {
+    check(include_str!("../script/tests/implementation.js"));
+}
+
+#[test]
 fn character_data_uses_utf16_and_notifies_observers() {
     check(include_str!("../script/tests/character_data.js"));
 }

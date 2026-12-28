@@ -16,12 +16,26 @@
         get("status").textContent = "V8  /  " + document.readyState;
         get("period").textContent = period + "  ·  Скорость ветра";
         get("speed").textContent = "До " + peak + " м/с";
-        get("chart").replaceChildren(...values.map(value => {
-            const bar = document.createElement("i");
+        // Build off-page, as clients do when staging a fragment. The HTTP
+        // proof rejects even a single request for these inert resources.
+        const draft = document.implementation.createHTMLDocument(period);
+        if (draft.defaultView !== null || draft.title !== period) fail();
+        const script = draft.createElement("script");
+        script.src = "/unexpected-script.js";
+        const image = draft.createElement("img");
+        image.src = "/unexpected-image.png";
+        draft.body.append(script, image);
+        const bars = values.map(value => {
+            const bar = draft.createElement("i");
             if (value === peak) bar.className = "peak";
             bar.style.height = value * 5 + "px";
+            draft.body.appendChild(bar);
             return bar;
-        }));
+        });
+        if (bars.some(bar => bar.ownerDocument !== draft)) fail();
+        get("chart").replaceChildren(...bars);
+        if (bars.some(bar => bar.ownerDocument !== document) ||
+            script.ownerDocument !== draft || draft.body.querySelector("i")) fail();
         get("action").textContent = action;
     }
 

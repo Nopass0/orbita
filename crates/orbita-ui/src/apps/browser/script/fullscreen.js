@@ -15,7 +15,7 @@ function fullRequest(el) {
         return denied("Fullscreen unavailable");
     let video=null;
     if(el) {
-        if(!mediaGesture || childURL || !el.isConnected)
+        if(!mediaGesture || childURL || nodeDocument(el)!==doc || !el.isConnected)
             return denied("Click on the active page required");
         if(el instanceof HTMLVideoElement) video=el;
         else {
@@ -35,7 +35,9 @@ Object.defineProperty(Element.prototype,"requestFullscreen",{
 Object.defineProperties(Document.prototype,{
     fullscreenEnabled:{get(){return this===doc},configurable:true},
     fullscreenElement:{get(){return this===doc?fullOwner:null},configurable:true},
-    exitFullscreen:{value:function(){return fullRequest(null)},configurable:true,writable:true}
+    exitFullscreen:{value:function(){
+        return this===doc?fullRequest(null):Promise.reject(TypeError("Inactive document"));
+    },configurable:true,writable:true}
 });
 function receiveFullscreen(key,token,ok) {
     const completing=fullPending && fullPending.token===token ? fullPending : null;

@@ -76,9 +76,12 @@ class CSSStyleDeclaration {
     }
     removeProperty(k) { const old=this.getPropertyValue(k); this.setProperty(k,""); return old; }
 }
+function layoutBox(el) {
+    return nodeDocument(el)===doc?geometry.get(el._key):undefined;
+}
 class ComputedStyle extends CSSStyleDeclaration {
     getPropertyValue(key) {
-        const id=this.el._key, box=geometry.get(id), layer=levels.get(id);
+        const id=this.el._key, box=layoutBox(this.el), layer=levels.get(id);
         if (box) switch (key) {
             case "position": return ["static","relative","absolute","fixed","sticky"][layer?.[0]||0];
             case "z-index": return string(layer?.[1]??"auto");
@@ -188,7 +191,7 @@ function html(n) {
     }
 }
 function field(el) {
-    fields.set(el._key,[el._key,el.value,el.checked]);
+    if(nodeDocument(el)===doc) fields.set(el._key,[el._key,el.value,el.checked]);
 }
 class Element extends Node {
     constructor(tag,key) {
@@ -223,7 +226,7 @@ class Element extends Node {
         const old=this._attrs.get(k);
         if (old!==v) {
             this._attrs.set(k,v);
-            if(k==="id") {
+            if(k==="id" && nodeDocument(this)===doc) {
                 documentIds.delete(old);
                 documentIds.delete(v);
             }
@@ -241,7 +244,7 @@ class Element extends Node {
         k=string(k).toLowerCase();
         const old=this._attrs.get(k);
         if (this._attrs.delete(k)) {
-            if(k==="id") documentIds.delete(old);
+            if(k==="id" && nodeDocument(this)===doc) documentIds.delete(old);
             if(k==="class") classVersion++;
             mark(this,k);
             if(hasShadow && (k==="slot" || k==="name")) invalidateSlots(this,k);
@@ -266,7 +269,7 @@ class Element extends Node {
     get innerHTML() { return this._raw + this.childNodes.map(html).join(""); }
     set innerHTML(v) {
         if (raw.has(this.localName)) this.textContent=v;
-        else this.replaceChildren(parseFragment(v));
+        else this.replaceChildren(parseFragment(v,nodeDocument(this)!==doc));
     }
     get outerHTML() {
         let s="<"+this.localName;
@@ -274,7 +277,7 @@ class Element extends Node {
         s+=">";
         return empty.has(this.localName) ? s : s+this.innerHTML+"</"+this.localName+">";
     }
-    set outerHTML(markup) { this.replaceWith(parseFragment(markup)); }
+    set outerHTML(markup) { this.replaceWith(parseFragment(markup,nodeDocument(this)!==doc)); }
     insertAdjacentElement(where,n) {
         switch (where.toLowerCase()) {
             case "beforebegin": this.before(n); break;
@@ -286,9 +289,9 @@ class Element extends Node {
         return n;
     }
     insertAdjacentText(where,s) { this.insertAdjacentElement(where,new Text(s)); }
-    insertAdjacentHTML(where,markup) { this.insertAdjacentElement(where,parseFragment(markup)); }
+    insertAdjacentHTML(where,markup) { this.insertAdjacentElement(where,parseFragment(markup,nodeDocument(this)!==doc)); }
     focus(options) {
-        if (focusedNode===this) return;
+        if (focusedNode===this || nodeDocument(this)!==doc) return;
         const shadow=hasShadow?shadows.get(this):null;
         if(shadow?.delegatesFocus) {
             const first=shadow.querySelector('input:enabled,button:enabled,textarea:enabled,select:enabled,[tabindex]');
@@ -390,7 +393,7 @@ class Element extends Node {
     get form() { return this.closest("form"); }
     get elements() { return this.querySelectorAll("input,textarea,select,button"); }
     getBoundingClientRect() {
-        const rect=geometry.get(this._key);
+        const rect=layoutBox(this);
         if(!rect) return new DOMRect();
         const [x,y,width,height]=rect;
         const scroll=env[7]||0;
@@ -398,7 +401,7 @@ class Element extends Node {
         const dy=pin?Math.max(pin[1],Math.min(pin[2],scroll-pin[0])):0;
         return new DOMRect(x,y+geometryOrigin-scroll+dy,width,height);
     }
-    getClientRects() { return list(geometry.has(this._key)?[this.getBoundingClientRect()]:[]); }
+    getClientRects() { return list(layoutBox(this)?[this.getBoundingClientRect()]:[]); }
     get scrollTop() { return this===doc.documentElement || this===doc.body?win.scrollY:0; }
     set scrollTop(v) { if(this===doc.documentElement || this===doc.body) scrollRequest(v,false); }
     get scrollLeft() { return 0; }
@@ -408,7 +411,7 @@ class Element extends Node {
             Math.max(win.innerHeight,env[9]||0):this.clientHeight;
     }
     scrollIntoView(options={}) {
-        if (!this.isConnected || !geometry.has(this._key)) return;
+        if (!this.isConnected || !layoutBox(this)) return;
         const r=this.getBoundingClientRect(), block=options===false?"end":options?.block;
         if(block==="nearest" && r.top>=0 && r.bottom<=win.innerHeight) return;
         const delta=block==="center"?r.top+(r.height-win.innerHeight)*0.5:
@@ -419,7 +422,7 @@ class Element extends Node {
     get clientHeight() { return this.getBoundingClientRect().height; }
     get offsetParent() {
         if(this===doc.body || this===doc.documentElement || levels.get(this._key)?.[0]===3 ||
-            !geometry.has(this._key)) return null;
+            !layoutBox(this)) return null;
         for(let p=this.parentElement;p;p=p.parentElement) {
             if(p===doc.body || levels.get(p._key)?.[0]) return p;
         }
@@ -444,7 +447,7 @@ for (const name of ["id","className","name","slot","type","src","srcset","sizes"
             if (value!=null && name==="href" && this.localName!=="base")
                 return linkAddress(this,value)?.href??value;
             if (value!=null && (name==="src" || name==="href" || name==="action"))
-                return URL.parse(value,this.localName==="base"?doc.URL:doc.baseURI)?.href??value;
+                return URL.parse(value,this.localName==="base"?nodeDocument(this).URL:this.baseURI)?.href??value;
             return value??"";
         },
         set(v) { this.setAttribute(attr,v); }, configurable:true
@@ -513,7 +516,7 @@ class HTMLAreaElement extends Element {
 const linkAddresses=new WeakMap();
 function linkAddress(el,raw=el.getAttribute("href")) {
     if(raw===null) return null;
-    const base=doc.baseURI, old=linkAddresses.get(el);
+    const base=el.baseURI, old=linkAddresses.get(el);
     if(old && old.raw===raw && old.base===base) return old.url;
     const url=URL.parse(raw,base);
     linkAddresses.set(el,{raw,base,url});
@@ -681,7 +684,8 @@ class HTMLImageElement extends Element {
     }
     decode() {
         const failure=()=>new DOMException("The image could not be decoded","EncodingError");
-        if (this.complete || !this.isConnected) return this.naturalWidth?Promise.resolve():Promise.reject(failure());
+        if (this.complete || nodeDocument(this)!==doc || !this.isConnected)
+            return this.naturalWidth?Promise.resolve():Promise.reject(failure());
         return new Promise((resolve,reject)=>{
             const done=event=>{
                 this.removeEventListener("load",done);
@@ -751,66 +755,150 @@ KeyboardEvent.prototype.initKeyboardEvent=function initKeyboardEvent(type,bubble
     this.repeat=false;
     setEventModifiers(this,ctrl,alt,shift,meta);
 };
-const documents=new WeakSet();
-class Document extends Node {
-    constructor() {
-        super("#document",9,0);
-        documents.add(this);
-        this.readyState="loading";
-        this.defaultView=win;
-        this.activeElement=null;
-        this.visibilityState="visible";
-        this.hidden=false;
-        this.compatMode="CSS1Compat";
-        this.characterSet="UTF-8";
+const documents=new WeakSet(), implementations=new WeakMap();
+const documentToken=Symbol(), activeDocumentToken=Symbol();
+class DocumentType extends Node {
+    constructor(token,owner,name,publicId,systemId) {
+        if(token!==documentToken) throw TypeError("Illegal constructor");
+        super(name,10);
+        Object.defineProperties(this,{
+            name:{value:name,enumerable:true}, publicId:{value:publicId,enumerable:true},
+            systemId:{value:systemId,enumerable:true}
+        });
+        owned(this,owner);
     }
+    get [Symbol.toStringTag]() { return "DocumentType"; }
+}
+// XML NameStartChar and NameChar, excluding ':' inside the two QName parts.
+const xmlNameStart="A-Z_a-z\\xC0-\\xD6\\xD8-\\xF6\\xF8-\\u02FF\\u0370-\\u037D\\u037F-\\u1FFF"+
+    "\\u200C\\u200D\\u2070-\\u218F\\u2C00-\\u2FEF\\u3001-\\uD7FF\\uF900-\\uFDCF\\uFDF0-\\uFFFD\\u{10000}-\\u{EFFFF}";
+const namePart=new RegExp("^["+xmlNameStart+"][-.0-9\\xB7\\u0300-\\u036F\\u203F\\u2040"+xmlNameStart+"]*$","u");
+class DOMImplementation {
+    #owner;
+    constructor(token,owner) {
+        if(token!==documentToken) throw TypeError("Illegal constructor");
+        this.#owner=owner;
+    }
+    get [Symbol.toStringTag]() { return "DOMImplementation"; }
+    hasFeature() {
+        // DOM's legacy feature probe always returns true, ignoring arguments.
+        void this.#owner;
+        return true;
+    }
+    createDocumentType(name,publicId,systemId) {
+        const owner=this.#owner;
+        if(arguments.length<3) throw TypeError("Expected name and public and system identifiers");
+        name=`${name}`; publicId=`${publicId}`; systemId=`${systemId}`;
+        const parts=name.split(":",3);
+        if(parts.length>2 || !parts.every(p=>namePart.test(p)))
+            throw new DOMException("Invalid document type","InvalidCharacterError");
+        return new DocumentType(documentToken,owner,name,publicId,systemId);
+    }
+    createHTMLDocument(title=undefined) {
+        void this.#owner;
+        if(title!==undefined) title=`${title}`;
+        const owner=new HTMLDocument(documentToken);
+        owner.appendChild(new DocumentType(documentToken,owner,"html","",""));
+        const root=owner.appendChild(owner.createElement("html"));
+        const head=root.appendChild(owner.createElement("head"));
+        if(title!==undefined)
+            head.appendChild(owner.createElement("title")).appendChild(owner.createTextNode(title));
+        root.appendChild(owner.createElement("body"));
+        return owner;
+    }
+}
+class Document extends Node {
+    constructor(token) {
+        const active=token===activeDocumentToken;
+        super("#document",9,active?0:undefined);
+        documents.add(this);
+        this.readyState=active?"loading":"complete";
+        this.defaultView=active?win:null;
+        this.activeElement=null;
+        this.visibilityState=active?"visible":"hidden";
+        this.hidden=!active;
+        this.compatMode="CSS1Compat";
+        this.characterSet=this.charset=this.inputEncoding="UTF-8";
+        if(!active) Object.defineProperty(this,"location",{value:null});
+    }
+    get documentElement() { return this.childNodes.find(n=>n.nodeType===1)||null; }
+    get head() { return this.documentElement?.childNodes.find(n=>htmlTag(n,"head"))||null; }
+    get body() {
+        return this.documentElement?.childNodes.find(n=>htmlTag(n,"body") || htmlTag(n,"frameset"))||null;
+    }
+    set body(node) {
+        if(!this.documentElement || !(htmlTag(node,"body") || htmlTag(node,"frameset")))
+            throw new DOMException("Invalid document body","HierarchyRequestError");
+        const previous=this.body;
+        if(previous) previous.replaceWith(node);
+        else this.documentElement.appendChild(node);
+    }
+    get implementation() {
+        if(!documents.has(this)) throw TypeError("Illegal invocation");
+        if(!implementations.has(this)) implementations.set(this,new DOMImplementation(documentToken,this));
+        return implementations.get(this);
+    }
+    get doctype() { return this.childNodes.find(n=>n.nodeType===10)||null; }
+    get documentURI() { return this.URL; }
     // The browser advertises navigator.cookieEnabled=false. Code using the
     // standard document.cookie.split(...) path still needs a string.
     get cookie() { return ""; }
     set cookie(value) { string(value); }
-    get contentType() { return "text/html"; }
+    get contentType() { return this instanceof HTMLDocument?"text/html":"application/xml"; }
     hasFocus() { return this===doc && !this.hidden; }
     get scrollingElement() { return this.documentElement; }
     get forms() { return this.querySelectorAll("form"); }
     get links() { return this.querySelectorAll("a[href]"); }
     get scripts() { return this.querySelectorAll("script"); }
     get images() { return this.querySelectorAll("img"); }
-    get title() { return this.head.querySelector("title")?.textContent || ""; }
+    get title() {
+        const value=this.head?.querySelector("title")?.textContent || "";
+        return value.replace(/[\t\n\f\r ]+/g," ").replace(/^ | $/g,"");
+    }
     set title(v) {
-        let title=this.head.querySelector("title");
-        if (!title) this.head.appendChild(title=new Element("title"));
+        const head=this.head;
+        if(!head) return;
+        let title=head.querySelector("title");
+        if (!title) head.appendChild(title=this.createElement("title"));
         title.textContent=v;
     }
-    get URL() { return this.location.href; }
+    get URL() { return this===doc?this.location.href:"about:blank"; }
     get baseURI() {
         const address=this.URL;
         if(this._baseVersion===baseVersion && this._baseAddress===address) return this._base;
         const raw=this.querySelector("base[href]")?.getAttribute("href")?.trim();
-        const next=raw?URL.parse(raw,address):null;
+        const next=raw?URL.parse(raw,this===doc?address:undefined):null;
         this._baseVersion=baseVersion;
         this._baseAddress=address;
-        if(next && next.origin===this.location.origin) {
+        if(next && (this!==doc || next.origin===this.location.origin)) {
             next.hash="";
             return this._base=next.href;
         }
         return this._base=address;
     }
-    createElement(tag) { return scriptElement(string(tag).toLowerCase()); }
+    createElement(tag) {
+        tag=string(tag).toLowerCase();
+        return this===doc?scriptElement(tag):owned(plainElement(tag),this);
+    }
     createTreeWalker(root,show,filter) { return new TreeWalker(root,show,filter); }
-    importNode(node,deep=false) { return clone(node,!!deep,false); }
+    importNode(node,deep=false) {
+        if(!(node instanceof Node)) throw TypeError("Expected a node");
+        if(roots.has(node)) throw new DOMException("Cannot import a shadow root","NotSupportedError");
+        return owned(clone(node,!!deep,this!==doc),this);
+    }
     adoptNode(node) {
         if(!(node instanceof Node) || node.nodeType===9 || roots.has(node)) throw new DOMException("Cannot adopt node","NotSupportedError");
         node.remove();
-        return node;
+        return owned(node,this);
     }
     createElementNS(ns,tag) {
-        if(ns===svgNS) return new SVGElement(tag);
-        if(ns===mathNS) return new MathMLElement(tag);
+        if(ns===svgNS) return owned(new SVGElement(tag),this);
+        if(ns===mathNS) return owned(new MathMLElement(tag),this);
         const n=this.createElement(tag); n.namespaceURI=ns; return n;
     }
-    createTextNode(value) { return new Text(value); }
-    createComment(value) { return new Comment(value); }
-    createDocumentFragment() { return new DocumentFragment(); }
+    createTextNode(value) { return owned(new Text(value),this); }
+    createComment(value) { return owned(new Comment(value),this); }
+    createDocumentFragment() { return owned(new DocumentFragment(),this); }
     createEvent(type) {
         if(!(this instanceof Document) || !arguments.length) throw TypeError("Expected document and event interface");
         // The argument names an interface. The event type is set by init*Event.
@@ -835,7 +923,7 @@ class Document extends Node {
     }
     elementsFromPoint(x,y) {
         const result=[];
-        if (!Number.isFinite(x) || !Number.isFinite(y) || x<0 || y<0 ||
+        if (nodeDocument(this)!==doc || !Number.isFinite(x) || !Number.isFinite(y) || x<0 || y<0 ||
             x>=win.innerWidth || y>=win.innerHeight) return result;
         const stack=paintOrder.length?paintOrder:Array.from(geometry.keys());
         for(let i=stack.length-1;i>=0;--i) {
@@ -854,6 +942,13 @@ class Document extends Node {
     write(...args) { this.body.insertAdjacentHTML("beforeend",args.join("")); }
     writeln(...args) { this.write(...args,"\n"); }
 }
+class HTMLDocument extends Document {
+    constructor(token) {
+        if(token!==documentToken && token!==activeDocumentToken) throw TypeError("Illegal constructor");
+        super(token);
+    }
+    get [Symbol.toStringTag]() { return "HTMLDocument"; }
+}
 // Navigation supplies no referring URL. Never derive one from the current
 // address, history or another tab.
 Object.defineProperty(Document.prototype,"referrer",{
@@ -868,7 +963,7 @@ Object.assign(win, {
     HTMLFormElement, SVGAElement, SVGAnimatedString,
     HTMLAnchorElement, HTMLAreaElement, HTMLDetailsElement, HTMLSelectElement, HTMLCollection,
     HTMLOptionsCollection, HTMLOptionElement, Option:HTMLOptionElement,
-    Text, Comment, Document, DocumentFragment,
+    Text, Comment, Document, HTMLDocument, DocumentType, DOMImplementation, DocumentFragment,
     Event, NodeList, UIEvent, FocusEvent, KeyboardEvent, MouseEvent, CustomEvent, EventTarget, CSSStyleDeclaration, DOMTokenList,
     getComputedStyle: el => new Proxy(new ComputedStyle(el),styleProxy)
 });

@@ -50,6 +50,13 @@ fn lazy_documents_cross_mailbox_boundaries_and_reuse_intact_subtrees() {
     let raw = run(
         &doc,
         r##"
+        const inert=document.implementation.createHTMLDocument();
+        const shadow=inert.body.attachShadow({mode:"open"});
+        const sheet=new CSSStyleSheet();
+        shadow.adoptedStyleSheets=[sheet];
+        sheet.replaceSync("i {color:red}");
+        shadow.innerHTML="<style>b {color:blue}</style><slot></slot>";
+        shadow.styleSheets[0].insertRule("p {color:red}");
         const link=document.querySelector("a[href]");
         if(link!==document.getElementById("next") || link!==window.next ||
            link!==document.querySelector(".end") ||
@@ -130,6 +137,32 @@ fn packed_ids_reparenting_and_svg_are_consistent_with_the_eager_path() {
             .parent,
         tree.body
     );
+}
+
+#[test]
+fn packed_adoption_rebuilds_returning_subtrees_and_drops_hidden_video() {
+    let old = Tree::parse(&format!(
+        "<body><main>{}</main><p>old</p><video></video></body>",
+        "<br>".repeat(99)
+    ))
+    .unwrap();
+    let raw = run(
+        &old,
+        r#"
+        const other=document.implementation.createHTMLDocument();
+        const video=document.querySelector("video"), p=document.querySelector("p");
+        other.body.append(video,p);
+        video.src=URL.createObjectURL(new MediaSource());
+        video.requestVideoFrameCallback(()=>{});
+        p.innerHTML="<b>fresh</b>";
+        document.body.append(p);
+        "#,
+    );
+    let change = Change::decode(&raw).unwrap();
+    assert!(change.source.is_none() && change.video_watch.is_empty());
+    let tree = old.splice(change.splice.as_deref().unwrap()).unwrap();
+    assert_eq!(tree.contents(tree.body), "fresh");
+    assert!(!tree.nodes.iter().any(|n| n.tag == "video"));
 }
 
 #[test]

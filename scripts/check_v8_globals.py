@@ -92,6 +92,7 @@ def check_receiver(worker):
     tests = [
         ("const n={}; n.plugins.length", 3, 511, 37),
         ("const n={}; n.plugins[0]", 3, 0, 37),
+        ("const n={}; n.implementation.createHTMLDocument('draft')", 3, 0, 63),
         ("void '😀'; let x; x.privateName", 3, 0, 1),
         ("const n={}; n.privateName.length", 3, 511, 3),
         ("const n=[]; n[495].length", 3, 511, 4),

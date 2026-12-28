@@ -7,7 +7,7 @@ function initialize(rows,url,view,rects,stamp,compact=false,storage,charset="UTF
     edits.clear();
     now=stamp;
     documentIds.clear();
-    doc=win.document=new Document();
+    doc=win.document=new HTMLDocument(activeDocumentToken);
     doc.characterSet=doc.charset=doc.inputEncoding=charset;
     handles.set(0,doc);
     if(rows===null) {
@@ -76,6 +76,14 @@ function initialNode(key,parent,tag,attrs,value,namespace) {
     }
     return el;
 }
+function exposeId(id) {
+    if(!id || id in win) return;
+    Object.defineProperty(win,id,{
+        configurable:true,
+        get(){return doc.getElementById(id)??undefined;},
+        set(value){Object.defineProperty(win,id,{value,writable:true,configurable:true});}
+    });
+}
 function appendInitial(rows) {
     for(const [key,up,tag,attrs,value] of rows) {
         const parent=handles.get(up);
@@ -86,14 +94,11 @@ function appendInitial(rows) {
             // id never replaces the first matching element in the index.
             if(id && id.length<=MAX_ID_LENGTH && documentIds.size<MAX_IDS && !documentIds.has(id))
                 documentIds.set(id,el);
-            if (id && !(id in win)) Object.defineProperty(win,id,{value:el,writable:true,configurable:true});
+            exposeId(id);
         }
         handles.set(key,el);
         if (key>=nextKey) nextKey=key+1;
         parent.childNodes.push(el);
-        if (tag==="html") doc.documentElement=el;
-        else if (tag==="head") doc.head=el;
-        else if (tag==="body") doc.body=el;
     }
 }
 function finishInitial(url,view,rects) {
@@ -135,7 +140,7 @@ function input([type,key,value,checked,x,y,submitter,stroke,gesture=0]) {
         return;
     }
     const el=handles.get(key);
-    if (!el) { prevented=true; return; }
+    if (!el || nodeDocument(el)!==doc) { prevented=true; return; }
     if (stroke && (type==="keydown" || type==="keyup")) {
         const [keyName,code,keyCode,shiftKey,repeat,cancelable]=stroke;
         const event=new KeyboardEvent(type,{key:keyName,code,keyCode,shiftKey,repeat,cancelable,
@@ -210,19 +215,30 @@ function cycle(stamp,view,rects,event,reply,media,hidden,storage,source,videoFra
     if(!hidden) runTimers();
 }
 function flatten() {
+    renderedSheets=null;
     const rows=[];
-    const compact=handles instanceof InitialTree && !hasShadow && !hasAdopted;
+    const compact=handles instanceof InitialTree && !hasPageShadow && !adopted.get(doc)?.raw.length;
     const index=compact?handles:new Map([[0,doc]]);
+    const root=doc.documentElement, head=doc.head, body=doc.body;
     if(compact) {
-        for(const el of handles.exposed) if(el.isConnected) handles.touch(el);
-        handles.touch(doc.head);
-        handles.touch(doc.body);
+        for(const el of handles.exposed) if(nodeDocument(el)===doc && el.isConnected) handles.touch(el);
+        handles.touch(root);
+        handles.touch(head);
+        handles.touch(body);
     }
-    const stack=[[doc.documentElement,0]];
+    // The renderer requires an HTML/head/body skeleton even while a page
+    // has removed or adopted one of those nodes. Empty rows have no handles.
+    const stack=[[htmlTag(root,"html")?root:"html",0]];
     while (stack.length) {
         const [n,parent,projected,sheetOwner]=stack.pop();
         if(sheetOwner) {
             appendSheets(sheetOwner,parent,rows);
+            continue;
+        }
+        if(typeof n==="string") {
+            const key=nextKey++;
+            rows.push([key,parent,n,[],""]);
+            if(n==="html") stack.push(["body",key],["head",key]);
             continue;
         }
         if (compact && typeof n==="number") {
@@ -245,7 +261,11 @@ function flatten() {
         if(shadow || projected) row.push((shadow?1:0)|(projected?2:0));
         rows.push(row);
         if (terminal || empty.has(tag)) continue;
-        if(hasAdopted && (n===doc.head || shadow))
+        if(n===root) {
+            stack.push([htmlTag(body,"body")?body:"body",n._key],[head||"head",n._key]);
+            continue;
+        }
+        if((n===head || shadow) && adopted.has(shadow||doc))
             stack.push([null,n._key,false,shadow||doc]);
         if(compact && handles.lazyChildren.has(n)) {
             handles.pushInitial(stack,n._key);

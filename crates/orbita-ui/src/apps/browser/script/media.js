@@ -14,7 +14,7 @@ function mediaWrite(el) {
 function mediaPacket() {
     const rows=[];
     for(const [el,command] of mediaWrites) {
-        if(handles.get(el._key)===el) rows.push(command);
+        if(nodeDocument(el)===doc && handles.get(el._key)===el) rows.push(command);
         else el._cancelPlay("The element was removed");
     }
     mediaWrites.clear();
@@ -210,7 +210,7 @@ function videoTargets() {
     if(!frameObservers.size) return null;
     const ids=[];
     for(const el of frameObservers.keys()) {
-        if(handles.get(el._key)===el) ids.push(el._key);
+        if(nodeDocument(el)===doc && handles.get(el._key)===el) ids.push(el._key);
         else frameObservers.delete(el);
     }
     return ids.length?ids:null;
@@ -375,7 +375,7 @@ function pictureRequest(el) {
     const denied=message=>Promise.reject(new DOMException(message,"InvalidStateError"));
     if(picturePending || fullPending || fullOwner || doc.hidden) return denied("Picture-in-picture unavailable");
     if(el) {
-        if(!(el instanceof HTMLVideoElement) || el.disablePictureInPicture ||
+        if(!(el instanceof HTMLVideoElement) || nodeDocument(el)!==doc || el.disablePictureInPicture ||
             !el.videoWidth || handles.get(el._key)!==el)
             return denied("No active video");
         if(el===pictureOwner) return Promise.resolve(pictureWindow);
@@ -392,9 +392,11 @@ Object.defineProperties(HTMLVideoElement.prototype,{
         set(value){this.toggleAttribute("disablepictureinpicture",!!value)},configurable:true}
 });
 Object.defineProperties(Document.prototype,{
-    pictureInPictureEnabled:{get(){return true},configurable:true},
+    pictureInPictureEnabled:{get(){return this===doc},configurable:true},
     pictureInPictureElement:{get(){return this===doc?pictureOwner:null},configurable:true},
-    exitPictureInPicture:{value:function(){return pictureRequest(null)},configurable:true,writable:true}
+    exitPictureInPicture:{value:function(){
+        return this===doc?pictureRequest(null):Promise.reject(new DOMException("Inactive document","InvalidStateError"));
+    },configurable:true,writable:true}
 });
 Object.assign(win,{PictureInPictureEvent,PictureInPictureWindow});
 function receivePicture(key,w,h,token,ok) {

@@ -105,7 +105,8 @@ class HTMLTemplateElement extends Element {
     constructor() { super("template"); }
     get content() {
         if(!this._content) {
-            this._content=this._source?parseFragment(this._source,true):new DocumentFragment();
+            const content=this._source?parseFragment(this._source,true):new DocumentFragment();
+            this._content=owned(content,nodeDocument(this));
             this._source="";
         }
         return this._content;
@@ -114,17 +115,8 @@ class HTMLTemplateElement extends Element {
     set innerHTML(value){
         const fragment=parseFragment(value??"",true);
         if(this._content) this._content.replaceChildren(fragment);
-        else this._content=fragment;
+        else this._content=owned(fragment,nodeDocument(this));
         this._source="";
-    }
-    cloneNode(deep=false){
-        const copy=new HTMLTemplateElement();
-        copy._attrs=new Map(this._attrs);
-        if(deep) {
-            if(this._content) copy._content=cloneChildren(this._content,new DocumentFragment(),true);
-            else copy._source=this._source;
-        }
-        return copy;
     }
 }
 
@@ -155,12 +147,21 @@ function cloneChildren(old,copy,inert) {
 function clone(node,deep,inert) {
     if(node.nodeType===3) return fragmentText(node._raw);
     if(node.nodeType===8) return fragmentText(node._raw,true);
+    if(node.nodeType===10) return new DocumentType(documentToken,doc,node.name,node.publicId,node.systemId);
     if(node.nodeType===11) {
         const copy=new DocumentFragment();
         return deep?cloneChildren(node,copy,inert):copy;
     }
     if(node.nodeType!==1) throw new DOMException("Cannot clone this node","NotSupportedError");
-    if(node instanceof HTMLTemplateElement) return node.cloneNode(deep);
+    if(node instanceof HTMLTemplateElement) {
+        const copy=new HTMLTemplateElement();
+        copy._attrs=new Map(node._attrs);
+        if(deep) {
+            if(node._content) copy._content=cloneChildren(node._content,new DocumentFragment(),true);
+            else copy._source=node._source;
+        }
+        return copy;
+    }
     const ns=node.namespaceURI===svgNS?1:node.namespaceURI===mathNS?2:0;
     const tag=node.localName;
     let copy;

@@ -194,13 +194,13 @@ class InitialTree extends Map {
                 this.removed.add(n);
             }
         }
-        if(target.isConnected) this.touch(target);
+        if(nodeDocument(target)===doc && target.isConnected) this.touch(target);
     }
     publish() {
         // A subtree which was absent from the last native document cannot
         // be referenced by its old key alone. Reattachment must transmit
         // it in full, even if no attributes were changed in the meantime.
-        for(const n of this.removed) if(!n.isConnected)
+        for(const n of this.removed) if(nodeDocument(n)!==doc || !n.isConnected)
             this.missing.fill(1,n._key,this.end(n._key)+1);
         this.removed.clear();
         this.paths.clear();
@@ -312,21 +312,8 @@ class InitialTree extends Map {
 function finishPacked(count,head,body,index) {
     const tree=handles=new InitialTree(loading.parts,count,index);
     nextKey=count+1;
-    doc.documentElement=tree.get(1);
-    doc.childNodes.push(doc.documentElement);
-    if(head) doc.head=tree.get(head);
-    if(body) doc.body=tree.get(body);
-    for(const name of Object.keys(index)) {
-        if(name[0]!=="#") continue;
-        const id=name.slice(1);
-        if(!id || id in win) continue;
-        const key=index[name][0];
-        Object.defineProperty(win,id,{
-            configurable:true,
-            get(){return tree.get(key);},
-            set(value){Object.defineProperty(win,id,{value,writable:true,configurable:true});}
-        });
-    }
+    doc.childNodes.push(tree.get(1));
+    for(const name of Object.keys(index)) if(name[0]==="#") exposeId(name.slice(1));
     const args=loading.args;
     loading=null;
     finishInitial(...args);

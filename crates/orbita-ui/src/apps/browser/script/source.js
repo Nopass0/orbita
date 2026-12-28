@@ -212,7 +212,8 @@ Object.assign(win,{MediaSource,SourceBuffer,SourceBufferList});
 // sequence discard stale completions after a DOM replacement or abort.
 function sourcePacket(packet,media) {
     let s=activeSource;
-    if(s && (handles.get(s._key)!==s._element || s._element.getAttribute("src")!==s._url)) {
+    if(s && (nodeDocument(s._element)!==doc || handles.get(s._key)!==s._element ||
+        s._element.getAttribute("src")!==s._url)) {
         activeSource=null;
         s._close();
         s=null;
@@ -220,7 +221,7 @@ function sourcePacket(packet,media) {
     }
     if(!s && objectURLs.size) {
         for(const [key,el] of handles) {
-            if(!(el instanceof HTMLVideoElement)) continue;
+            if(!(el instanceof HTMLVideoElement) || nodeDocument(el)!==doc) continue;
             const url=el.getAttribute("src"), match=objectURLs.get(url);
             if(!match) continue;
             s=activeSource=match;

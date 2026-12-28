@@ -101,6 +101,9 @@ class CSSRule {
 Object.assign(CSSRule,ruleTypes);
 Object.assign(CSSRule.prototype,ruleTypes);
 
+function sheetChanged(sheet) {
+    if(sheet.owner?nodeDocument(sheet.owner)===doc:renderedSheets?.has(sheet)) dirty=true;
+}
 function rewriteRule(data,selector,body) {
     const text=selector+" { "+body+" }";
     const parsed=cssPieces(text,true,true);
@@ -112,7 +115,7 @@ function rewriteRule(data,selector,body) {
             checkSize(size);
             sheet.size=size;
             sheet.text=null;
-            dirty=true;
+            sheetChanged(sheet);
         }
     }
     data.text=text;
@@ -156,7 +159,7 @@ function resetSheet(d,text){
     d.text=text;
     d.rules=null;
     d.size=text.length;
-    if(d.used) dirty=true;
+    sheetChanged(d);
 }
 function syncSheet(sheet){
     const d=sheets.get(sheet);
@@ -198,7 +201,7 @@ class StyleSheet {
     set disabled(value){
         const d=sheets.get(this);
         if(d.owner) d.owner.disabled=!!value;
-        else if(d.disabled!==!!value){d.disabled=!!value;if(d.used)dirty=true;}
+        else if(d.disabled!==!!value){d.disabled=!!value;sheetChanged(d);}
     }
 }
 class CSSStyleSheet extends StyleSheet {
@@ -206,7 +209,7 @@ class CSSStyleSheet extends StyleSheet {
         super(cssToken);
         const media=string(options?.media??"");
         checkSize(media.length);
-        sheets.set(this,{media,owner:null,text:"",size:0,disabled:!!options?.disabled,used:false});
+        sheets.set(this,{media,owner:null,text:"",size:0,disabled:!!options?.disabled});
     }
     get ownerRule(){return null;}
     get cssRules(){
@@ -226,7 +229,7 @@ class CSSStyleSheet extends StyleSheet {
         rows.splice(i,0,item);
         d.text=null;
         d.size=size;
-        if(d.used) dirty=true;
+        sheetChanged(d);
         return i;
     }
     deleteRule(index){
@@ -236,7 +239,7 @@ class CSSStyleSheet extends StyleSheet {
         ruleData.get(item).sheet=null;
         d.size-=ruleData.get(item).text.length+1;
         d.text=null;
-        if(d.used) dirty=true;
+        sheetChanged(d);
     }
     replaceSync(value) {
         const d=sheets.get(this);
@@ -255,7 +258,7 @@ function nodeSheet(owner,external) {
     if(!sheet){
         sheet=new CSSStyleSheet();
         const text=external?"":owner.textContent;
-        Object.assign(sheets.get(sheet),{owner,external,used:true,original:text,text,size:text.length});
+        Object.assign(sheets.get(sheet),{owner,external,original:text,text,size:text.length});
         sheetNodes.set(owner,sheet);
     }
     return sheet;

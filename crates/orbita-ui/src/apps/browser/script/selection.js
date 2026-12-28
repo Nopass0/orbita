@@ -72,7 +72,10 @@ class Range {
         return !n.parentNode || (rangeOrder(rangeNeighbor(n,false),this._end)<0 &&
             rangeOrder(rangeNeighbor(n,true),this._start)>0);
     }
-    createContextualFragment(markup) { return parseFragment(string(markup)); }
+    createContextualFragment(markup) {
+        const owner=nodeDocument(this.startContainer);
+        return owned(parseFragment(string(markup),owner!==doc),owner);
+    }
     toString() {
         const root=this.commonAncestorContainer;
         if(!root || this.collapsed) return "";
@@ -166,5 +169,9 @@ class Selection {
 let documentSelection;
 function getSelection() { return documentSelection??=new Selection(selectionToken); }
 Document.prototype.getSelection=function(){return this===doc?getSelection():null;};
-Document.prototype.createRange=function(){return new Range();};
+Document.prototype.createRange=function(){
+    const range=new Range();
+    if(this!==doc) range.setStart(this,0);
+    return range;
+};
 Object.assign(win,{Range,Selection,getSelection});

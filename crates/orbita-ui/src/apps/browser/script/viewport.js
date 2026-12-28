@@ -82,7 +82,7 @@ class ResizeObserver {
     _deliver() {
         const entries=[];
         for (const [target,state] of this._targets) {
-            const dims=target.isConnected?geometry.get(target._key):null;
+            const dims=target.isConnected?layoutBox(target):null;
             if (!dims && !state.size) continue;
             const entry=new ResizeObserverEntry(target,dims||[]);
             const box=state.box==="border-box"?entry.borderBoxSize:
@@ -111,7 +111,7 @@ class IntersectionObserverEntry {
         this.target=target;
         this.rootBounds=bounds;
         this.boundingClientRect=rect;
-        this.isIntersecting=target.isConnected && geometry.has(target._key) &&
+        this.isIntersecting=target.isConnected && !!layoutBox(target) &&
             (!root || root.contains(target)) && w>=0 && h>=0;
         this.intersectionRect=this.isIntersecting?new DOMRectReadOnly(x,y,w,h):new DOMRectReadOnly();
         const area=rect.width*rect.height;
