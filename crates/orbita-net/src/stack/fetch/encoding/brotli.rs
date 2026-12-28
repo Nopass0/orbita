@@ -131,6 +131,7 @@ impl Decoder {
         &mut self,
         input: &[u8],
         output: &mut [u8],
+        output_limit: usize,
     ) -> Result<(usize, usize, bool), &'static str> {
         let mut available_in = input.len();
         let mut available_out = output.len();
@@ -148,7 +149,7 @@ impl Decoder {
         if self.account.denied.load(Ordering::Relaxed) {
             return Err(MEMORY);
         }
-        if self.total > super::LIMIT {
+        if self.total > output_limit.min(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES) {
             return Err(LARGE);
         }
         let done = match status {
@@ -177,12 +178,12 @@ mod tests {
         let input = [91, 255, 127, 1, 64, 34, 44, 30, 11, 36, 247, 46, 0];
         let mut small = Decoder::with_limit(&input, 1024).unwrap();
         let account = small.account.clone();
-        assert_eq!(small.advance(&input, &mut [0; 32]), Err(MEMORY));
+        assert_eq!(small.advance(&input, &mut [0; 32], 32), Err(MEMORY));
         drop(small);
         assert_eq!(account.bytes.load(Ordering::Relaxed), 0);
         let mut valid = Decoder::new(&input).unwrap();
         let account = valid.account.clone();
-        let (_, n, finished) = valid.advance(&input, &mut [0; 32]).unwrap();
+        let (_, n, finished) = valid.advance(&input, &mut [0; 32], 32).unwrap();
         assert_eq!((n, finished), (32, false));
         assert!(account.bytes.load(Ordering::Relaxed) > 0);
         drop(valid);

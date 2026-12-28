@@ -78,7 +78,7 @@ public:
         Value n = field(field(frame, "location"), "lineNumber");
         if (!n->IsUint32()) return 0;
         const auto line = n.As<v8::Uint32>()->Value();
-        return line <= kBundle ? line + 1 : 0;
+        return line <= kClassic ? line + 1 : 0;
     }
     void label(Bytes &out, Value value, const char *fallback, bool quote = false) {
         char buf[96];

@@ -65,9 +65,7 @@ impl super::Request {
             }
             (None, None) => {
                 if group != 0 && self.classic(doc) {
-                    let max_bytes = assets
-                        .script_room(true)
-                        .min(super::TOTAL.saturating_sub(assets.used));
+                    let max_bytes = assets.script_room(true).min(assets.classic_page_room());
                     if max_bytes > orbita_web::HTTP_BODY_BYTES {
                         return Some(BrowserRequest::ClassicScript {
                             document: page,

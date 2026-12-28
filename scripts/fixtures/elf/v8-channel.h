@@ -22,7 +22,16 @@ using U32 = std::uint32_t;
 
 constexpr size_t kBody = 512u << 10;
 constexpr size_t kBundle = 4u << 20;
-constexpr size_t kRequest = kBundle + kBody;
+constexpr size_t kLegacyRequest = kBundle + kBody;
+#if defined(ORBITA_V8_STATIC) && defined(ORBITA_NATIVE_V8)
+__attribute__((used,retain,aligned(16)))
+static const char wide_classic_protocol[] = "OBV1:CLASSIC08MB";
+static_assert(sizeof(wide_classic_protocol) - 1 == 16);
+constexpr size_t kClassic = 8u << 20;
+#else
+constexpr size_t kClassic = kBundle;
+#endif
+constexpr size_t kRequest = kClassic + kBody;
 constexpr size_t kHeader = 9;
 enum : Byte { kDone = 0, kBatch = 1, kInvalid = 2, kCapacity = 3,
               kUrl = 16, kCss = 17, kEntropy = 18, kCanvas = 19,
@@ -57,17 +66,25 @@ inline bool transmit(const Bytes &data) {
         && ::syscall(kWrite, data.data(), data.size()) == kAck;
 }
 
-inline bool receive(Bytes &data, U32 expected, Byte kind) {
+inline bool receive(Bytes &data, U32 expected, Byte kind, size_t limit = kLegacyRequest) {
     // A worker has one thread and only one in-flight request. Avoid
-    // touching the full 4.5 MiB allowance on every nested URL/CSS query.
+    // touching the entire allowance on every nested URL/CSS query.
     // Copy only the bytes the kernel actually wrote. No pointer into
     // this scratch area survives a nested callback or a parked read.
     static Byte scratch[kRequest];
+    static size_t ceiling = kRequest;
+    limit = std::min(limit, ceiling);
     long n;
     do {
-        n = ::syscall(kRead, scratch, sizeof(scratch));
+        n = ::syscall(kRead, scratch, limit);
+        // Older kernels reject an oversized read capacity before touching
+        // the channel. Retry only the very first read, never page execution.
+        if (n == -1 && expected == 1 && limit > kLegacyRequest) {
+            ceiling = limit = kLegacyRequest;
+            n = kReady;
+        }
     } while (n == kReady);
-    if (n < long(kHeader) || n > long(sizeof(scratch))) return false;
+    if (n < long(kHeader) || n > long(limit)) return false;
     data.assign(scratch, scratch + n);
     return !std::memcmp(data.data(), "OBV1", 4)
         && number(data.data() + 4) == expected && data[8] == kind;
@@ -100,11 +117,11 @@ inline bool transmit(const Bytes &data) {
     return write_exact(length.data(), length.size()) && write_exact(data.data(), data.size());
 }
 
-inline bool receive(Bytes &data, U32 expected, Byte kind) {
+inline bool receive(Bytes &data, U32 expected, Byte kind, size_t limit = kLegacyRequest) {
     Byte length[4];
     if (!read_exact(length, 4)) return false;
     const U32 n = number(length);
-    if (n < kHeader || n > kRequest) return false;
+    if (n < kHeader || n > std::min(limit, kRequest)) return false;
     data.resize(n);
     return read_exact(data.data(), n) && !std::memcmp(data.data(), "OBV1", 4)
         && number(data.data() + 4) == expected && data[8] == kind;

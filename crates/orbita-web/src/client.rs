@@ -5,8 +5,11 @@ use crate::{ByteRange, Post};
 /// Ordinary HTTP payload limit before decoding content encodings.
 pub const HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
 
-/// Maximum size of one external classic script at the transport and VM boundary.
+/// Maximum external classic script accepted by baseline workers.
 pub const CLASSIC_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
+/// Ceiling for a typed external classic script with an explicitly negotiated
+/// native worker and sufficient memory. Not a default HTTP or SDK allowance.
+pub const WIDE_CLASSIC_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
 
 /// JavaScript MIME type essence from the MIME Sniffing standard.
 /// Neither filenames nor an untyped body authorize script transport or execution.

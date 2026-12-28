@@ -175,6 +175,59 @@ mod tests {
     }
 
     #[test]
+    fn wide_document_shares_fourteen_mib_with_late_chunks_and_preserves_inline_room() {
+        const START: &str =
+            "<script>0</script><script src='a.js'></script><script src='b.js'></script>";
+        const BEFORE: usize = 6_026_947;
+        const CHUNK: usize = orbita_web::WIDE_CLASSIC_SCRIPT_BYTES;
+        const LAST: usize = (14 << 20) - BEFORE - CHUNK;
+        let mut initial = Document::html(START, true).unwrap();
+        let mut r = Resources::default();
+        r.select_script_budget(|| true);
+        r.scan(&mut initial, PAGE, Default::default());
+        for size in [3_000_000, BEFORE - 3_000_000] {
+            r.respond_script(&mut initial, "text/javascript", 200, size);
+        }
+        let page = Page {
+            stores: &mut Default::default(),
+            doc: &initial,
+            layout: &Default::default(),
+            url: PAGE,
+            lang: Default::default(),
+            region: "US",
+            scroll: 0.,
+            zoom: 100,
+        };
+        let mut session = Session::default();
+        session.configure(&initial, true);
+        (
+            session.errors,
+            session.script_count,
+            session.script_bytes,
+            session.asynchronous,
+        ) = page.scripts(&mut r, &mut Batch::default(), PAGE, None);
+        assert_eq!(session.script_bytes.classic, BEFORE);
+        assert_eq!(session.script_bytes.ordinary, 1);
+        let html = format!(
+            "{START}<script src='c.js'></script><script src='d.js'></script><script src='e.js'></script>"
+        );
+        let mut doc = Document::html(&html, true).unwrap();
+        r.scan(&mut doc, PAGE, Default::default());
+        session.prepare_scripts(&mut r, &doc.tree, PAGE, added(&doc, 3));
+        for size in [CHUNK, LAST, 1] {
+            r.respond_script(&mut doc, "application/javascript", 200, size);
+        }
+        assert_eq!((r.failures, r.scripts.len()), (1, 2));
+        assert_eq!(sources(&mut session, &mut r, &doc), [CHUNK, LAST, 0]);
+        let bytes = &mut session.script_bytes;
+        assert_eq!((bytes.classic, bytes.ordinary), (14 << 20, 1));
+        assert!(!bytes.charge(1, true));
+        assert!(!bytes.charge(MESSAGE_BYTES + 1, false));
+        assert!(bytes.charge_source(SCRIPT_BYTES - 1, false));
+        assert!(!bytes.charge_source(1, false));
+    }
+
+    #[test]
     fn late_classic_uses_only_the_reserve_left_by_the_initial_batch() {
         const START: &str = "<script>0</script><script src='start.js'></script>";
         let mut initial = Document::html(START, true).unwrap();

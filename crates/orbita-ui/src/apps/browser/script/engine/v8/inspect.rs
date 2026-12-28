@@ -4,7 +4,7 @@
 use super::{ANSWER, CallStep, Fault, PAUSE, header};
 use alloc::{boxed::Box, string::String, sync::Arc, vec::Vec};
 use core::str;
-use orbita_js::{BUNDLE_BYTES, CallSite, Debugger, Local, Point, Trace};
+use orbita_js::{CallSite, Debugger, Local, Point, Trace};
 
 pub(super) struct Inspector {
     controls: Arc<Debugger>,
@@ -73,7 +73,10 @@ impl Inspector {
         let mut trace = Box::<Trace>::default();
         for index in 0..frames {
             let line = u32::from_le_bytes(input.bytes()?);
-            if line == 0 || line > BUNDLE_BYTES as u32 + 1 || (index == 0 && line > last) {
+            if line == 0
+                || line > orbita_web::WIDE_CLASSIC_SCRIPT_BYTES as u32 + 1
+                || (index == 0 && line > last)
+            {
                 return Err(Fault::Message);
             }
             trace.frames.push(CallSite {

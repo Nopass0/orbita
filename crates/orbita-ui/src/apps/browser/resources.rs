@@ -162,7 +162,9 @@ const TOTAL: usize = 12 * 1024 * 1024;
 // The same document-wide budget includes every stylesheet and import.
 // Compiled rule, declaration and candidate counts remain independent.
 const STYLES: usize = TOTAL / 2;
-use super::script::{CLASSIC_BYTES, SCRIPT_BYTES};
+#[cfg(test)]
+use super::script::CLASSIC_BYTES;
+use super::script::{ClassicBudget, SCRIPT_BYTES};
 const INLINE_BYTES: usize = 384 * 1024;
 const PAGE_PIXELS: usize = 1536 * 1024;
 const ALL_PIXELS: usize = 4 * 1024 * 1024;
@@ -369,7 +371,11 @@ pub(super) struct Resources {
     pub failures: usize,
     #[cfg(feature = "web-timing")]
     diagnostics: diagnostics::Assets,
+    // Keep the original 12 MiB shared allowance, with at most 8 MiB
+    // additional response bytes usable only by external classic scripts.
     used: usize,
+    classic_extension: usize,
+    script_budget: Option<ClassicBudget>,
     css_bytes: usize,
     pending_style_since: Option<u64>,
     waiting_for_styles: Option<u64>,
@@ -1212,7 +1218,19 @@ impl Resources {
             return;
         }
         let n = body.len();
-        self.used = self.used.saturating_add(n);
+        // Debit raw bytes before SRI and never refund failed verification.
+        // A script still pays the larger of raw/UTF-8 sizes on admission.
+        let extended = if status == 200
+            && req.classic(doc)
+            && orbita_web::javascript_mime(ty)
+            && n <= self.script_room(true)
+        {
+            n.min(self.classic_extension_left())
+        } else {
+            0
+        };
+        self.classic_extension += extended;
+        self.used = self.used.saturating_add(n - extended);
         if self.used > TOTAL || !(200..300).contains(&status) {
             #[cfg(feature = "web-timing")]
             if !(200..300).contains(&status) {
@@ -1339,7 +1357,8 @@ impl Resources {
                     let charge = text.len().max(n);
                     self.script_bytes += charge;
                     if classic {
-                        self.classic_bytes = (self.classic_bytes + charge).min(CLASSIC_BYTES);
+                        self.classic_bytes =
+                            (self.classic_bytes + charge).min(self.script_budget().reserve());
                     }
                     #[cfg(feature = "web-timing")]
                     {
@@ -1633,7 +1652,11 @@ impl Resources {
             if !self.current(doc, &request) || self.reuse_picture(doc, &request) {
                 continue;
             }
-            if self.used >= TOTAL {
+            let classic = request.classic(doc);
+            if classic {
+                self.select_script_budget(|| sys.wide_classic_scripts());
+            }
+            if self.used >= TOTAL && (!classic || self.classic_page_room() == 0) {
                 #[cfg(feature = "web-timing")]
                 {
                     self.diagnostics.total += 1;

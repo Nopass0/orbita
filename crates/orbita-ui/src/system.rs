@@ -256,7 +256,8 @@ pub enum DebugUsb {
 
 /// Largest V8 request including its protocol header. A large classic source
 /// is sent separately from the document snapshot.
-pub const V8_REQUEST_LIMIT: usize = orbita_abi::nr::SCRIPT_REQUEST_LIMIT;
+pub const V8_REQUEST_LIMIT: usize =
+    orbita_web::WIDE_CLASSIC_SCRIPT_BYTES + orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 /// Browser messages must fit the same response budget as the Wasm engine.
 pub const V8_REPLY_LIMIT: usize = orbita_abi::nr::SCRIPT_REPLY_LIMIT;
 // Only an instrumented browser recognizes the optional OBV1 startup flags.
@@ -334,6 +335,12 @@ pub enum DesktopProgram {
 
 /// Порт системы — всё, что оболочке нужно от ОС.
 pub trait SystemPort {
+    /// Only a compatible native V8 worker with sufficient free memory can
+    /// expand the browser's external classic script allowance. WebViews,
+    /// ordinary SDK clients and other engines keep the baseline by default.
+    fn wide_classic_scripts(&self) -> bool {
+        false
+    }
     /// Reserve an isolated browser worker for this navigation. A port unable
     /// to enforce process isolation, cancellation, memory and time limits
     /// returns None before any source or document state leaves the browser.

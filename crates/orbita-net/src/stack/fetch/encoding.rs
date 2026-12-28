@@ -139,7 +139,10 @@ impl Inflating {
         script: Option<usize>,
     ) -> Result<Self, &'static str> {
         let (limit, large) = script.map_or((LIMIT, LARGE), |n| {
-            (n.min(LIMIT), super::decode::SCRIPT_LARGE)
+            (
+                n.min(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES),
+                super::decode::SCRIPT_LARGE,
+            )
         });
         let (pos, end, stream, gzip) = match coding {
             Coding::Gzip => {
@@ -203,7 +206,7 @@ impl Inflating {
             &mut out[at..]
         };
         let result = match &mut self.stream {
-            Stream::Brotli(decoder) => decoder.advance(input, buffer),
+            Stream::Brotli(decoder) => decoder.advance(input, buffer, self.limit),
             Stream::Deflate(stream) => {
                 let r = inflate(stream, input, buffer, MZFlush::None);
                 let (read, written) = (r.bytes_consumed, r.bytes_written);

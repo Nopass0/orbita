@@ -29,7 +29,10 @@ impl Page<'_> {
         mut recording: Option<&mut Recording>,
     ) -> (u32, usize, ScriptBytes, AsyncScripts) {
         let nodes = &self.doc.tree.nodes;
-        let mut bytes = ScriptBytes::default();
+        let mut bytes = ScriptBytes {
+            budget: r.script_budget(),
+            ..ScriptBytes::default()
+        };
         let (mut count, mut errors, mut slots) = (0, 0, CLASSIC_TAGS);
         let mut asynchronous = AsyncScripts::default();
         #[cfg(feature = "web-timing")]

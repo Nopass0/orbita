@@ -61,6 +61,14 @@ fn footprint(start: u64, size: u64) -> Option<u64> {
 }
 
 impl ScriptMemory {
+    /// A larger browser source may overlap six compressed inputs, their
+    /// outputs, integrity checks and a pending IPC copy. Require additional
+    /// free kernel heap and a full worker growth margin above normal admission.
+    /// This is an eligibility check, not a reservation or a change of quota.
+    pub fn wide_classic(frames: u64, heap: usize) -> bool {
+        frames >= LARGE + HEADROOM && heap >= HEAP + (160 << 20)
+    }
+
     /// Plan only a validated, import-free Linux PIE. A low fixed image
     /// needs a separate lease, so its original threshold stays in force.
     /// `app_bytes` and `jobs` come from the kernel's desktop configuration.
@@ -160,6 +168,16 @@ impl Compact {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn wide_classics_require_both_heap_and_physical_headroom() {
+        let frames = LARGE + HEADROOM;
+        let heap = HEAP + (160 << 20);
+        assert!(ScriptMemory::wide_classic(frames, heap));
+        assert!(!ScriptMemory::wide_classic(frames - 1, heap));
+        assert!(!ScriptMemory::wide_classic(frames, heap - 1));
+        assert!(ScriptMemory::default().admit(LARGE, HEAP).is_some());
+    }
+
     const SDK: u64 = 16 * MIB;
 
     fn sample() -> ScriptMemory {

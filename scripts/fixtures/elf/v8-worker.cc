@@ -81,7 +81,7 @@ bool commands(const Bytes &input, std::vector<Command> &steps) {
         }
         if (length > input.size() - offset) return false;
         switch (mode) {
-            case 0: if (length > kBundle) return false; break;
+            case 0: if (length > kClassic) return false; break;
 #ifdef ORBITA_V8_STATIC
             case 2: case 6: if (length > kBody) return false; break;
 #endif
@@ -187,7 +187,8 @@ class Page {
             return true;
         }
         Text value;
-        if (bridge.IsEmpty() || !text(vm, step.data, step.length, value)) return false;
+        if (bridge.IsEmpty() || !text(vm, step.data, step.length, value,
+                                    step.mode == 0 ? kClassic : kBody)) return false;
         if (step.mode == 5) {
             filename.Reset(vm, value);
             return true;
@@ -270,7 +271,7 @@ public:
         if (++link.seq == 0) return false;
         link.calls = 0;
         Bytes input;
-        if (!receive(input, link.seq, kBatch)) return false;
+        if (!receive(input, link.seq, kBatch, kRequest)) return false;
 #ifdef ORBITA_V8_STATIC
         // The isolate already exists. Count only setup after the first
         // request, never time spent waiting for the next fragment.

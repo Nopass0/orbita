@@ -19,7 +19,9 @@ impl Resources {
     /// Parser hints never enter this path. An actual import can extend the
     /// reserved tickets up to the evaluator's remaining import ceiling.
     pub(super) fn admit_late(&mut self, role: Role) -> bool {
-        if self.cancelled || self.used >= TOTAL {
+        if self.cancelled
+            || self.used >= TOTAL && (role != Role::Script || self.classic_page_room() == 0)
+        {
             return false;
         }
         let imports = self.import_limit();

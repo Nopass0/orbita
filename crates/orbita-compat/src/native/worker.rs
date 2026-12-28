@@ -5,6 +5,8 @@ use super::{Platform, Program, Region};
 /// The optional protocols advertised by a static worker in its read-only data.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ScriptProtocols {
+    /// Optional 8 MiB external classic sources on the browser channel only.
+    pub wide_classic: bool,
     /// ES module loading through the document broker.
     pub modules: bool,
     /// Interactive source inspection.
@@ -47,8 +49,32 @@ impl ScriptProtocols {
     // A new protocol must be considered here even if it is not mandatory
     // for boot. Link order may move its marker well past the baseline.
     fn found_all(self) -> bool {
-        let Self { modules, inspector, stepping, exception_kinds, timing, globals, clues, receiver, misses, console, client } = self;
-        modules && inspector && stepping && exception_kinds && timing && globals && clues && receiver && misses && console && client
+        let Self {
+            wide_classic,
+            modules,
+            inspector,
+            stepping,
+            exception_kinds,
+            timing,
+            globals,
+            clues,
+            receiver,
+            misses,
+            console,
+            client,
+        } = self;
+        wide_classic
+            && modules
+            && inspector
+            && stepping
+            && exception_kinds
+            && timing
+            && globals
+            && clues
+            && receiver
+            && misses
+            && console
+            && client
     }
 
     fn scan(regions: &[Region<'_>]) -> Self {
@@ -59,6 +85,7 @@ impl ScriptProtocols {
                     continue;
                 }
                 match block {
+                    b"OBV1:CLASSIC08MB" => protocols.wide_classic = true,
                     b"OBV1:ES-MODULES1" => protocols.modules = true,
                     b"OBV1:INSPECTOR01" => protocols.inspector = true,
                     b"OBV1:STEPSTACK01" => protocols.stepping = true,
@@ -98,6 +125,29 @@ mod tests {
             data: Cow::Borrowed(bytes),
             rights,
         }
+    }
+
+    #[test]
+    fn large_classics_are_optional_and_require_an_aligned_read_only_marker() {
+        let base = b"OBV1:ES-MODULES1OBV1:CONSOLE-JS1OBV1:INSPECTOR01OBV1:WEB-CLIENT1";
+        let marker = b"OBV1:CLASSIC08MB";
+        let scan = ScriptProtocols::scan;
+        let old = scan(&[segment(base, 1)]);
+        assert!(old.complete() && !old.wide_classic);
+        for bad in [
+            segment(marker, 3),
+            segment(marker, 5),
+            segment(&marker[..15], 1),
+            segment(b"xOBV1:CLASSIC08MB", 1),
+        ] {
+            assert_eq!(scan(&[segment(base, 1), bad]), old);
+        }
+        let new = ScriptProtocols {
+            wide_classic: true,
+            ..old
+        };
+        assert_eq!(scan(&[segment(base, 1), segment(marker, 1)]), new);
+        assert_eq!(scan(&[segment(marker, 1), segment(base, 1)]), new);
     }
 
     #[test]
@@ -187,9 +237,16 @@ mod tests {
         assert!(!scan(&[segment(marker, 1), segment(globals, 1), segment(clues, 1),
                         segment(misses, 1)]).misses);
         for flags in [0, 1, 3, 5, 7] {
-            let current = scan(&[segment(old, 1), segment(marker, 1), segment(timing, 1),
-                                 segment(globals, 1), segment(clues, 1), segment(receiver, 1),
-                                 segment(misses, flags)]);
+            let current = scan(&[
+                segment(old, 1),
+                segment(marker, 1),
+                segment(timing, 1),
+                segment(globals, 1),
+                segment(clues, 1),
+                segment(receiver, 1),
+                segment(misses, flags),
+                segment(b"OBV1:CLASSIC08MB", 1),
+            ]);
             assert_eq!(current.found_all(), flags == 1);
         }
         assert!(!scan(&[segment(clues, 1), segment(marker, 1)]).clues);

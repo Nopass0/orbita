@@ -65,6 +65,9 @@ fn encode(
             Mode::Browser => 0,
             Mode::Message => MESSAGE_BYTES,
             Mode::Base => URL_LIMIT,
+            Mode::Script if step.bundle && capacity == V8_REQUEST_LIMIT => {
+                orbita_web::WIDE_CLASSIC_SCRIPT_BYTES
+            }
             Mode::Script if step.bundle => BUNDLE_BYTES,
             Mode::Script => MESSAGE_BYTES,
             Mode::Module => MESSAGE_BYTES,
@@ -228,7 +231,7 @@ impl Remote {
         }
     }
     fn send(&mut self, bytes: Vec<u8>) -> Result<(), Fault> {
-        if bytes.len() > V8_REQUEST_LIMIT {
+        if bytes.len() > self.port.request_limit().min(V8_REQUEST_LIMIT) {
             return Err(Fault::Capacity);
         }
         if !self.port.send(bytes) {
@@ -574,6 +577,35 @@ mod tests {
     }
 
     #[test]
+    fn wide_source_does_not_use_legacy_framing_slack() {
+        let mut batch = Batch::default();
+        batch.script(
+            String::new(),
+            " ".repeat(BUNDLE_BYTES + 1),
+            false,
+            true,
+            None,
+        );
+        assert!(matches!(
+            frame(1, &mut batch, orbita_abi::nr::SCRIPT_REQUEST_LIMIT),
+            Err(Fault::Capacity)
+        ));
+        let (_, count) = frame(1, &mut batch, V8_REQUEST_LIMIT).unwrap();
+        assert_eq!(count, 1);
+        batch.script(
+            String::new(),
+            " ".repeat(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES + 1),
+            false,
+            true,
+            None,
+        );
+        assert!(matches!(
+            frame(2, &mut batch, V8_REQUEST_LIMIT),
+            Err(Fault::Capacity)
+        ));
+    }
+
+    #[test]
     fn batch_has_one_install_and_flush_and_keeps_external_source_limits() {
         let mut batch = Batch::default();
         batch.boot();
@@ -583,7 +615,7 @@ mod tests {
         for _ in 0..2 {
             batch.script(
                 "https://example.test/app.js".into(),
-                "a".repeat(BUNDLE_BYTES),
+                "a".repeat(orbita_web::WIDE_CLASSIC_SCRIPT_BYTES),
                 false,
                 true,
                 None,

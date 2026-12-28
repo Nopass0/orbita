@@ -48,7 +48,7 @@ impl V8Port for Port {
     }
     fn request_limit(&self) -> usize {
         if self.local {
-            V8_REQUEST_LIMIT
+            orbita_abi::nr::SCRIPT_REQUEST_LIMIT
         } else {
             2_621_440
         }

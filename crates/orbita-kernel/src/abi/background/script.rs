@@ -5,7 +5,7 @@ use super::*;
 use core::task::Poll;
 use orbita_abi::nr;
 use orbita_compat::native::{ScriptMemory, ScriptProtocols, ScriptQuota};
-use orbita_ui::system::{V8Port, script::Exchange};
+use orbita_ui::system::{V8_REPLY_LIMIT, V8_REQUEST_LIMIT, V8Port, script::Exchange};
 
 const NAME: &str = "v8-engine";
 const TEST_DOCUMENT: &str = "http://10.0.2.2:18167/v8";
@@ -47,7 +47,11 @@ pub(crate) fn pin(fs: &MemoryVolume) {
                 protocols,
                 memory,
                 bundle: image,
-                source_limit: 4 << 20,
+                source_limit: if protocols.wide_classic {
+                    V8_REQUEST_LIMIT - V8_REPLY_LIMIT
+                } else {
+                    nr::SCRIPT_REQUEST_LIMIT - V8_REPLY_LIMIT
+                },
             });
             orbita_platform::log_line("desktop: v8 runtime pinned (direct ORBIMG)");
             if protocols.inspector {
@@ -67,6 +71,21 @@ pub(crate) fn pin(fs: &MemoryVolume) {
             }
         }
     }
+}
+
+/// No document or remote source can opt in by itself. Old workers and
+/// machines below either memory threshold retain the previous budgets.
+pub(crate) fn wide_classic() -> bool {
+    let supported = cfg!(feature = "v8-browser")
+        && RUNTIME
+            .lock()
+            .as_ref()
+            .is_some_and(|p| p.protocols.wide_classic);
+    supported
+        && ScriptMemory::wide_classic(
+            crate::scheduler::available_frames(),
+            crate::ALLOCATOR.stats().free_bytes,
+        )
 }
 
 /// A one-document endpoint. Dropping a tab cancels even a worker executing
@@ -110,7 +129,7 @@ impl V8Port for Browser {
         self.1
     }
     fn send(&mut self, packet: Vec<u8>) -> bool {
-        self.0.lock().send(packet, monotonic_ms())
+        packet.len() <= self.1 && self.0.lock().send(packet, monotonic_ms())
     }
     fn receive(&mut self) -> Poll<Result<Vec<u8>, ()>> {
         self.0.lock().receive(monotonic_ms()).map(|m| m.ok_or(()))
@@ -161,7 +180,11 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
         }
         (
             pinned.bundle.clone(),
-            pinned.source_limit + (512 << 10),
+            if max_source > nr::SCRIPT_REQUEST_LIMIT - V8_REPLY_LIMIT {
+                pinned.source_limit + V8_REPLY_LIMIT
+            } else {
+                nr::SCRIPT_REQUEST_LIMIT
+            },
             pinned.protocols,
             pinned.memory,
         )
@@ -170,7 +193,11 @@ pub(crate) fn open(url: &str, max_source: usize) -> Option<Box<dyn V8Port>> {
     let quota = if !fixture {
         let frames = crate::scheduler::available_frames();
         let heap = crate::ALLOCATOR.stats().free_bytes;
-        let allowance = memory.admit_shared(frames, heap, source.shared_pages());
+        let allowance = memory
+            .admit_shared(frames, heap, source.shared_pages())
+            .filter(|_| {
+                limit <= nr::SCRIPT_REQUEST_LIMIT || ScriptMemory::wide_classic(frames, heap)
+            });
         // Use the same snapshot as the admission check. Never expose the URL.
         #[cfg(feature = "web-online-trace")]
         orbita_platform::log_line_fmt(format_args!(
@@ -274,7 +301,7 @@ pub(in crate::abi) fn direct(
     if !EXECUTING.load(Ordering::Relaxed)
         || !RING3_EXEC.load(Ordering::Relaxed)
         || len == 0
-        || len > nr::SCRIPT_REQUEST_LIMIT as u64
+        || len > V8_REQUEST_LIMIT as u64
     {
         return rejected;
     }

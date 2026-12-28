@@ -39,12 +39,13 @@ inline bool utf8(v8::Isolate *vm, Value value, size_t max, Bytes &out) {
 #endif
 }
 
-inline bool text(v8::Isolate *vm, const Byte *data, size_t len, Text &out) {
+inline bool text(v8::Isolate *vm, const Byte *data, size_t len, Text &out,
+                 size_t limit = kBundle) {
     if (!len) {
         out = v8::String::Empty(vm);
         return true;
     }
-    return len <= kBundle && v8::String::NewFromUtf8(vm, reinterpret_cast<const char *>(data),
+    return len <= limit && v8::String::NewFromUtf8(vm, reinterpret_cast<const char *>(data),
         v8::NewStringType::kNormal, int(len)).ToLocal(&out);
 }
 

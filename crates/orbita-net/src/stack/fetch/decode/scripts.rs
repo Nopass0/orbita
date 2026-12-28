@@ -3,7 +3,7 @@ use super::super::encoding::{Inflating, tests::packed};
 use super::*;
 use alloc::{format, vec};
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use orbita_web::{Address, CLASSIC_SCRIPT_BYTES};
+use orbita_web::{Address, CLASSIC_SCRIPT_BYTES, WIDE_CLASSIC_SCRIPT_BYTES};
 
 const TYPE: &str = "Content-Type: Application/JavaScript; charset=utf-8\r\n";
 const ROOM: usize = BODY + 12345;
@@ -47,7 +47,11 @@ fn final_headers_and_a_native_request_are_both_required() {
         script(ROOM).feed(fixed(ROOM + 1).as_bytes(), false),
         Err(SCRIPT_LARGE)
     );
-    for n in [CLASSIC_SCRIPT_BYTES + 1, usize::MAX] {
+    assert_eq!(
+        script(CLASSIC_SCRIPT_BYTES).feed(fixed(CLASSIC_SCRIPT_BYTES + 1).as_bytes(), false),
+        Err(SCRIPT_LARGE)
+    );
+    for n in [WIDE_CLASSIC_SCRIPT_BYTES + 1, usize::MAX] {
         let mut d = script(usize::MAX);
         assert_eq!(d.feed(fixed(n).as_bytes(), false), Err(SCRIPT_LARGE));
         assert_eq!(d.body.capacity(), 0);
@@ -128,7 +132,7 @@ fn decode(wire: Vec<u8>, coding: Coding, limit: usize) -> Result<usize, &'static
 
 #[test]
 fn non_power_of_two_budget_applies_to_encoded_and_decoded_bytes() {
-    // This Brotli stream expands to precisely one byte over the VM limit.
+    // This Brotli stream expands to one byte over the baseline VM limit.
     let over = vec![155, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
     assert_eq!(
         decode(over, Coding::Brotli, CLASSIC_SCRIPT_BYTES),
@@ -156,4 +160,59 @@ fn non_power_of_two_budget_applies_to_encoded_and_decoded_bytes() {
         assert_eq!(decode(wire.clone(), coding, ROOM), Ok(ROOM));
         assert_eq!(decode(wire, coding, ROOM - 1), Err(SCRIPT_LARGE));
     }
+}
+
+#[test]
+fn eight_mib_classic_requires_final_script_headers_and_grows_only_on_input() {
+    let cap = WIDE_CLASSIC_SCRIPT_BYTES;
+    for headers in [
+        format!("HTTP/1.1 200 OK\r\n{TYPE}Content-Disposition: attachment\r\n"),
+        format!("HTTP/1.1 403 Forbidden\r\n{TYPE}"),
+        String::from("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"),
+    ] {
+        let mut d = script(cap);
+        let wire = format!("{headers}Content-Length: {cap}\r\n\r\n");
+        assert_eq!(d.feed(wire.as_bytes(), false), Err(LARGE));
+        assert_eq!(d.body.capacity(), 0);
+    }
+    let mut d = script(cap);
+    assert_eq!(d.feed(fixed(cap).as_bytes(), false), Ok(false));
+    assert_eq!(d.body.capacity(), 0);
+    let block = [b' '; 8192];
+    for i in 1..=cap / block.len() {
+        assert_eq!(d.feed(&block, false), Ok(i * block.len() == cap));
+        assert_eq!(d.body.capacity(), (i * block.len()).next_power_of_two());
+    }
+    assert_eq!(d.body.len(), cap);
+}
+
+#[test]
+fn expanded_output_is_per_response_for_brotli_gzip_and_deflate() {
+    let cap = WIDE_CLASSIC_SCRIPT_BYTES;
+    // libbrotli, quality 7, lgwin 22. Decoded input is 8 MiB of a's,
+    // then the same input with one more byte. No larger window is needed.
+    let exact = vec![
+        155, 255, 255, 127, 0, 36, 194, 226, 177, 64, 114, 239, 255, 0,
+    ];
+    let over = vec![
+        203, 255, 255, 63, 0, 36, 194, 226, 177, 64, 114, 239, 255, 0, 0, 16, 97, 3,
+    ];
+    let plain = vec![b'a'; cap];
+    for (coding, wire) in [
+        (Coding::Brotli, exact),
+        (Coding::Deflate, compress_to_vec_zlib(&plain, 6)),
+        (Coding::Gzip, packed(&plain)),
+    ] {
+        assert_eq!(decode(wire.clone(), coding, cap), Ok(cap));
+        assert_eq!(decode(wire.clone(), coding, cap - 1), Err(SCRIPT_LARGE));
+        let ordinary = Inflating::new(wire, coding, None).and_then(|mut stream| {
+            let mut out = Vec::new();
+            while !stream.step(&mut out)? {
+                assert!(out.capacity() <= CLASSIC_SCRIPT_BYTES);
+            }
+            Ok(out.len())
+        });
+        assert_eq!(ordinary, Err("После распаковки ответ превышает 4 МиБ"));
+    }
+    assert_eq!(decode(over, Coding::Brotli, usize::MAX), Err(SCRIPT_LARGE));
 }

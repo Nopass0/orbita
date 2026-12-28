@@ -205,7 +205,7 @@ public:
             const auto *p = data + 2 + i * 6;
             unsigned src = unsigned(p[0]) | (unsigned(p[1]) << 8);
             U32 line = number(p + 2);
-            if (!src || !line || line > kBundle + 1) return false;
+            if (!src || !line || line > kClassic + 1) return false;
             marks.push_back({src, line, {}});
         }
         for (auto b : bindings) install(b);

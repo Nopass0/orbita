@@ -116,7 +116,7 @@ impl Resources {
     /// Called only after a size check or a type guard has rejected an asset.
     pub(super) fn rejected_type_or_size(&mut self, role: Role, bytes: usize, classic: bool) {
         let limit = if classic {
-            orbita_js::BUNDLE_BYTES
+            self.script_budget().source()
         } else {
             orbita_js::MESSAGE_BYTES
         };
@@ -161,7 +161,7 @@ impl Resources {
             (self.failures as u32).saturating_sub(counted),
             self.script_bytes as u32,
             self.css_bytes as u32,
-            self.used as u32,
+            self.used.saturating_add(self.classic_extension) as u32,
         ]
     }
 }

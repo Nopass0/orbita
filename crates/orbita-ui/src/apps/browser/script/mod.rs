@@ -38,6 +38,38 @@ pub(super) const MAX_IMPORTS: usize = 64;
 pub(super) const SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 // Initial and late external classic scripts share this additional byte pool.
 pub(super) const CLASSIC_BYTES: usize = 5 * 1024 * 1024;
+
+/// Selected once before the first script request or VM launch. The wide
+/// profile never spends the 2 MiB ordinary pool on external classic code.
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClassicBudget {
+    pub(super) wide: bool,
+}
+
+impl ClassicBudget {
+    pub(super) fn source(self) -> usize {
+        if self.wide {
+            orbita_web::WIDE_CLASSIC_SCRIPT_BYTES
+        } else {
+            orbita_js::BUNDLE_BYTES
+        }
+    }
+
+    pub(super) fn reserve(self) -> usize {
+        if self.wide { 14 << 20 } else { CLASSIC_BYTES }
+    }
+
+    pub(super) fn room(self, spent: usize, ordinary: usize) -> usize {
+        let remaining = self.reserve().saturating_sub(spent);
+        let shared = if self.wide { 0 } else { ordinary };
+        (remaining + shared).min(self.source())
+    }
+
+    pub(super) fn page_extension(self) -> usize {
+        if self.wide { 8 << 20 } else { 0 }
+    }
+}
+
 // Initial classic scripts share these slots, with downloaded sources first.
 const CLASSIC_TAGS: usize = 32;
 const MAX_EVENTS: usize = 32;
@@ -67,6 +99,7 @@ struct ScriptErrors {
 // for inline code and imports, and must not renew the reserve between batches.
 #[derive(Default)]
 struct ScriptBytes {
+    budget: ClassicBudget,
     ordinary: usize,
     classic: usize,
 }
@@ -80,14 +113,18 @@ impl ScriptBytes {
     // The parser can submit a complete inline classic source through the
     // bundle transport. It still pays every byte from the ordinary pool.
     fn charge_source(&mut self, len: usize, external_classic: bool) -> bool {
+        let remaining = SCRIPT_BYTES.saturating_sub(self.ordinary);
         let reserved = if external_classic {
-            len.min(CLASSIC_BYTES - self.classic)
+            if len > self.budget.room(self.classic, remaining) {
+                return false;
+            }
+            len.min(self.budget.reserve().saturating_sub(self.classic))
         } else {
+            if len > remaining {
+                return false;
+            }
             0
         };
-        if len > orbita_js::BUNDLE_BYTES || len - reserved > SCRIPT_BYTES - self.ordinary {
-            return false;
-        }
         self.classic += reserved;
         self.ordinary += len - reserved;
         true
@@ -570,6 +607,7 @@ impl Session {
         initial::queue(&mut batch, &p.doc.tree, &env)?;
         batch.debugger = self.recording.as_ref().map(|r| r.controls.clone());
         self.import_count = 0;
+        r.select_script_budget(|| sys.wide_classic_scripts());
         (
             self.errors,
             self.script_count,
@@ -584,9 +622,9 @@ impl Session {
         // or cancelled process is never retried in another engine.
         // An event handler or console on a script-free document also
         // needs a V8 context. The nonzero minimum requests this capability.
-        let largest = if pending {
-            // A still unknown external classic can use the full transport.
-            orbita_js::BUNDLE_BYTES
+        let largest = if pending || self.script_bytes.budget.wide {
+            // Pending and dynamically inserted classics share this realm.
+            self.script_bytes.budget.source()
         } else {
             batch.largest_source().max(1)
         };
@@ -604,7 +642,8 @@ impl Session {
         } else {
             None
         };
-        self.native = port.is_some() || !cfg!(feature = "quickjs");
+        // A wide source must never fall back to a smaller Wasm compiler.
+        self.native = port.is_some() || self.script_bytes.budget.wide || !cfg!(feature = "quickjs");
         if self.native && port.is_none() {
             return Err(Fault::Engine);
         }

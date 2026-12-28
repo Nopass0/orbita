@@ -92,14 +92,37 @@ impl Resources {
         });
     }
 
+    pub(in crate::apps::browser) fn select_script_budget(
+        &mut self,
+        enabled: impl FnOnce() -> bool,
+    ) {
+        self.script_budget
+            .get_or_insert_with(|| super::ClassicBudget { wide: enabled() });
+    }
+
+    pub(in crate::apps::browser) fn script_budget(&self) -> super::ClassicBudget {
+        self.script_budget.unwrap_or_default()
+    }
+
+    pub(super) fn classic_extension_left(&self) -> usize {
+        self.script_budget()
+            .page_extension()
+            .saturating_sub(self.classic_extension)
+    }
+
+    pub(super) fn classic_page_room(&self) -> usize {
+        super::TOTAL
+            .checked_sub(self.used)
+            .map_or(0, |room| room + self.classic_extension_left())
+    }
+
     // The reserve also counts against the shared document budget.
     // A response must fit before integrity verification and again after it.
     pub(super) fn script_room(&self, classic: bool) -> usize {
         let remaining = super::SCRIPT_BYTES
             .saturating_sub(self.script_bytes.saturating_sub(self.classic_bytes));
         if classic {
-            (remaining + super::CLASSIC_BYTES.saturating_sub(self.classic_bytes))
-                .min(orbita_js::BUNDLE_BYTES)
+            self.script_budget().room(self.classic_bytes, remaining)
         } else {
             remaining.min(orbita_js::MESSAGE_BYTES)
         }
@@ -280,6 +303,81 @@ mod tests {
         r.script_bytes += r.classic_bytes;
         assert_eq!(r.script_room(true), 0);
         assert_eq!(r.script_room(false), 0);
+    }
+
+    #[test]
+    fn late_request_after_six_million_bytes_requires_a_negotiated_profile() {
+        use orbita_web::{BrowserRequest, WIDE_CLASSIC_SCRIPT_BYTES as CAP};
+        const PAGE: &str = "https://news.example.org/";
+        const BEFORE: usize = 6_026_947;
+        let mut doc = Document::html("<script src='/part.js'></script>", true).unwrap();
+        for wide in [false, true] {
+            let mut r = Resources::default();
+            r.select_script_budget(|| wide);
+            r.select_script_budget(|| panic!("a document cannot renegotiate its budget"));
+            r.scan(&mut doc, PAGE, Default::default());
+            r.classic_bytes = BEFORE.min(r.script_budget().reserve());
+            r.script_bytes = BEFORE;
+            r.classic_extension = if wide { BEFORE } else { 0 };
+            r.used = 6_128_875 - r.classic_extension;
+            let mut req = r.next_dispatch().unwrap();
+            let request = req.transport(PAGE, &doc, &r, 9);
+            if !wide {
+                assert_eq!(r.script_room(true), 1_313_085);
+                assert!(matches!(request, Some(BrowserRequest::Asset(PAGE, 9))));
+                continue;
+            }
+            assert!(matches!(
+                request,
+                Some(BrowserRequest::ClassicScript {
+                    document: PAGE,
+                    anonymous: false,
+                    max_bytes: CAP,
+                })
+            ));
+            let url = req.url.clone();
+            r.receive(
+                &mut doc,
+                req,
+                200,
+                url,
+                "text/javascript",
+                alloc::vec![b' '; CAP],
+            );
+            assert_eq!(r.script_bytes, BEFORE + CAP);
+            assert_eq!(r.script_room(true), (14 << 20) - BEFORE - CAP);
+            assert_eq!(r.script_room(false), orbita_js::MESSAGE_BYTES);
+            assert_eq!(r.used + r.classic_extension, 6_128_875 + CAP);
+            #[cfg(feature = "web-timing")]
+            assert_eq!(r.asset_counts()[15], (6_128_875 + CAP) as u32);
+            assert_eq!(r.failures, 0);
+        }
+    }
+
+    #[test]
+    fn only_successful_typed_classic_responses_use_the_document_extension() {
+        use super::super::TOTAL;
+        const PAGE: &str = "https://news.example.org/";
+        for (tag, mime, status, accepted) in [
+            ("", "text/javascript", 200, true),
+            ("", "text/plain", 200, false),
+            ("", "text/javascript", 404, false),
+            ("type=module", "application/javascript", 200, false),
+        ] {
+            let html = alloc::format!("<script {tag} src='/part.js'></script>");
+            let mut doc = Document::html(&html, true).unwrap();
+            let mut r = Resources::default();
+            r.select_script_budget(|| true);
+            r.scan(&mut doc, PAGE, Default::default());
+            r.used = TOTAL - 1;
+            r.classic_extension = (8 << 20) - 1;
+            assert_eq!(r.classic_page_room(), 2);
+            r.respond_script(&mut doc, mime, status, 2);
+            assert_eq!(r.scripts.len(), usize::from(accepted));
+            assert_eq!(r.classic_extension, (8 << 20) - usize::from(!accepted));
+            assert_eq!(r.classic_page_room(), 0);
+            assert_eq!(r.used + r.classic_extension, 20 << 20);
+        }
     }
 
     #[test]
