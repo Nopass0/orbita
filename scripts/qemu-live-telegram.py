@@ -50,7 +50,7 @@ def screenshot_proof(cmd, out, timeout, hashes):
     return result
 
 
-def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False):
+def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False, release_commands=False):
     log = out / "serial.log"
     wait = VM["wait_for"]
     wait(log, timeout, USB["started"], "UEFI entry")
@@ -100,6 +100,9 @@ def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False):
     if expect_commands:
         result["command_pids"] = COMMANDS["commands"](q, out, log, gui)
         text = VM["read_serial"](log)
+    if release_commands:
+        result["release_command_pids"] = COMMANDS["commands"](q, out, log, gui, release=True)
+        text = VM["read_serial"](log)
     for denied in ("driver ahci-storage bound", "orbitafs medium=", "vfs sync wrote",
                    "kernel fault", "Orbita OS panic", "PANIC:", "Exception Type"):
         if denied in text:
@@ -119,14 +122,17 @@ def main():
     parser.add_argument("--qemu", default="qemu-system-x86_64")
     parser.add_argument("--timeout", type=int, default=1200)
     parser.add_argument("--expect-v8", action="store_true")
-    parser.add_argument("--expect-commands", action="store_true",
-                        help="also check a Windows to Linux binary pipe using xxd-win, xxd and hello")
+    commands = parser.add_mutually_exclusive_group()
+    commands.add_argument("--expect-release-commands", action="store_true",
+                          help="verify the binary pipe and exact Hello bytes on release firmware")
+    commands.add_argument("--expect-commands", action="store_true",
+                          help="also check a Windows to Linux binary pipe using xxd-win, xxd and hello")
     parser.add_argument("--low-memory", action="store_true",
                         help="force the 1.5 GiB fallback, check the desktop and missing launcher")
     parser.add_argument("--screenshots", action="store_true",
                         help="test read-only capture, history and preview in a separate Live boot")
     args = parser.parse_args()
-    if args.screenshots and (args.low_memory or args.expect_v8 or args.expect_commands):
+    if args.screenshots and (args.low_memory or args.expect_v8 or args.expect_commands or args.expect_release_commands):
         parser.error("run --screenshots separately from the Telegram and low-memory checks")
     image, code, variables, out = [p.resolve() for p in (args.image, args.code, args.variables, args.output)]
     if not all(p.is_file() and "," not in str(p) for p in (image, code, variables)) or "," in str(out):
@@ -171,7 +177,8 @@ def main():
         try:
             q = VM["Qmp"](proc.stdout, proc.stdin)
             try:
-                result = proof(q, out, args.timeout, args.expect_v8, args.low_memory, args.expect_commands)
+                result = proof(q, out, args.timeout, args.expect_v8, args.low_memory,
+                               args.expect_commands, args.expect_release_commands)
             except Exception:
                 if proc.poll() is None:
                     q.call("screendump", filename=str(out / "failure.ppm"))

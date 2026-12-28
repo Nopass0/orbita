@@ -53,6 +53,58 @@ class LiveCommands(unittest.TestCase):
                 self.assertIn("xxd-win.orbimg", lines[0])
                 self.assertIn("&& /pkg/hello.orbimg", lines[1])
 
+    def test_release_honours_witness_order_and_never_accepts_debug_logs(self):
+        commands = runpy.run_path(str(Path(__file__).with_name("usb_commands.py")))
+        check = commands["check_release_commands"]
+        boot = "Orbita OS: UEFI entry reached\r\n"
+        win = "native: Windows ring3 pid=2 calls=19 exit=0 load_ms=9 run_ms=23 peak_threads=1 unknown=0\r\n"
+        app = "desktop: native window opened calculator pid=6 mount_ms=152\r\n"
+        valid = boot + win + app
+        self.assertEqual(check(valid), {"xxd_win": 2, "calculator": 6})
+        with self.assertRaises(ValueError):
+            commands["check_commands"](valid)
+        for log in (boot + app, boot + win, boot + app + win, valid + app,
+                    valid + boot, valid + win, valid + "PANIC:", valid + "compat offloaded",
+                    valid + "native: ORBIMG streams stdout=7 stderr=0",
+                    valid.replace("unknown=0", "unknown=1"), valid.replace("exit=0", "exit=1"),
+                    valid.replace("pid=6", "pid=2"), valid.replace("pid=2", "pid=0")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                check(log)
+
+    def test_release_compares_both_outputs_before_starting_calculator(self):
+        commands = runpy.run_path(str(Path(__file__).with_name("usb_commands.py")))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            serial = out / "serial.log"
+            initial = "Orbita OS: UEFI entry reached\n"
+            windows = "native: Windows ring3 pid=2 calls=19 exit=0 load_ms=8 run_ms=20 peak_threads=1 unknown=0\n"
+            opened = "desktop: native window opened calculator pid=6 mount_ms=201\n"
+            lines = []
+
+            def enter(line, _):
+                lines.append(line)
+                with serial.open("a") as f:
+                    if "xxd-win" in line:
+                        f.write(windows)
+                    if "bg calculator" in line:
+                        f.write(opened)
+
+            class Monitor:
+                def call(self, *args, **kwargs):
+                    pass
+
+            gui = {"type_console_text": enter, "wait_for_gui_cycles": lambda *args, **kwargs: None}
+            serial.write_text(initial)
+            self.assertEqual(commands["commands"](Monitor(), out, serial, gui, release=True),
+                             {"xxd_win": 2, "calculator": 6})
+            self.assertIn("/pkg/xxd-win.orbimg -r -p | /pkg/xxd.orbimg -p", lines[0])
+            self.assertIn("= 00ff4180001782 && /pkg/hello.orbimg > reply", lines[1])
+            self.assertIn("cat reply | /pkg/xxd.orbimg -p > check", lines[2])
+            self.assertEqual(lines[3], "test $(cat check) = 48656c6c6f2c20776f726c64210a && bg calculator")
+            serial.write_text(initial + opened)
+            with self.assertRaisesRegex(ValueError, "already open"):
+                commands["commands"](Monitor(), out, serial, gui, release=True)
+
     def test_require_the_whole_pipeline_and_distinct_native_processes(self):
         check = runpy.run_path(str(Path(__file__).with_name("usb_commands.py")))["check_commands"]
         serial = """Orbita OS: UEFI entry reached
