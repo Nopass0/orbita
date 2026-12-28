@@ -4,6 +4,9 @@
 use super::*;
 use crate::shell::{Notice, Status};
 
+mod query;
+mod requests;
+
 const FILTER: usize = 0;
 const COPY: usize = 1;
 const SAVE: usize = 2;
@@ -53,6 +56,8 @@ pub(super) struct Journal {
     applied: String,
     signature: Option<(u64, usize)>,
     pub visible: Vec<usize>,
+    choice: requests::Choice,
+    counts: [usize; 4],
     selected: Option<u64>,
     pub detail: bool,
     pub detail_scroll: f32,
@@ -88,7 +93,11 @@ impl Journal {
         }
         self.signature = Some(next);
         self.visible.clear();
-        if self.applied.trim().is_empty() {
+        if panel == NETWORK {
+            self.counts =
+                self.choice
+                    .collect(&tab.resources.network, &self.applied, &mut self.visible);
+        } else if self.applied.trim().is_empty() {
             self.visible.extend(0..next.1);
         } else {
             let query = self.applied.to_lowercase();
@@ -148,7 +157,10 @@ impl Journal {
                 if panel == CONSOLE {
                     l.text("Текст или уровень", "Text or level")
                 } else {
-                    l.text("Адрес, тип или статус", "URL, type or status")
+                    l.text(
+                        "Поиск · type:fetch status:4xx",
+                        "Filter · type:fetch status:4xx",
+                    )
                 },
                 Some(Icon::ISearch),
             )
@@ -212,6 +224,7 @@ impl Journal {
             if input.pressed(Key::Enter) && panel == NETWORK {
                 self.detail = true;
                 self.detail_scroll = 0.;
+                ui.anims.mark_active();
             } else {
                 let _ = ui.clipboard.set_text(&line(tab, panel, self.visible[at]));
             }
@@ -257,6 +270,14 @@ impl Inspector {
             ui.focus = Some(table(scope, panel));
         } else if ui.input.pressed(Key::Escape) && log.open {
             log.dismiss(ui, scope, panel);
+        } else if panel == NETWORK
+            && ui.input.pressed(Key::Escape)
+            && log.choice != requests::Choice::default()
+        {
+            log.choice = requests::Choice::default();
+            log.signature = None;
+            self.scroll[NETWORK] = 0.;
+            ui.focus = Some(table(scope, NETWORK));
         } else if ui.input.ctrl('f') && actions.contains(FILTER) {
             self.enter = false;
             log.focus(ui, scope, panel);
@@ -290,8 +311,13 @@ impl Inspector {
         }
         let body = log.edit(ui, scope, panel, l, body);
         log.update(tab, panel, &mut self.scroll[panel]);
+        let body = if panel == NETWORK {
+            log.request_bar(ui, scope, tab, body, &mut self.scroll[NETWORK])
+        } else {
+            body
+        };
         let total = revision(tab, panel).1;
-        let count = if log.open {
+        let count = if log.open || log.choice.narrowed() {
             format!("{} / {total}", log.visible.len())
         } else {
             format!("{total}")

@@ -390,6 +390,9 @@ pub const BROWSER_DEBUG: [&str; 9] = [
 /// Local journal actions, always scoped to the active inspector and tab.
 pub const BROWSER_LOG: [&str; 4] = ["filter", "copy", "save", "clear"];
 
+/// Filters and ordering for completed requests in the native inspector.
+pub const BROWSER_REQUESTS: [&str; 6] = ["all", "errors", "fetch", "media", "duration", "bytes"];
+
 /// Quick links on a local new tab.
 pub const BROWSER_HOME: [&str; 6] = [
     "bookmarks", "history", "downloads", "settings", "files", "readme",
@@ -649,6 +652,7 @@ pub fn allows(slot: &str, name: &str) -> bool {
         "browser-menu" => &BROWSER_MENU,
         "browser-inspect" => &BROWSER_INSPECT,
         "browser-log" => &BROWSER_LOG,
+        "browser-requests" => &BROWSER_REQUESTS,
         "browser-debug" => &BROWSER_DEBUG,
         "browser-home" => &BROWSER_HOME,
         "browser-library" => &BROWSER_LIBRARY,
@@ -687,7 +691,7 @@ mod tests {
             "desktop-options",
             "display-options",
             "monitor-actions",
-            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect", "browser-log", "browser-debug",
+            "browser-tools", "browser-phone", "browser-menu", "browser-home", "browser-library", "browser-inspect", "browser-log", "browser-requests", "browser-debug",
             "terminal-tabs", "terminal-menu", "terminal-keys", "terminal-start", "terminal-guide",
             "editor-tools", "editor-phone", "editor-file", "editor-edit", "editor-view", "editor-status", "editor-reader",
         ]) {
@@ -711,6 +715,10 @@ mod tests {
         assert!(allows("browser-debug","out"));
         assert!(!allows("browser-debug","execute"));
         assert!(allows("browser-log","save"));
+        assert!(allows("browser-requests","errors"));
+        assert!(allows("browser-requests","duration"));
+        assert!(!allows("browser-requests","save"));
+        assert!(!allows("browser-requests","clear"));
         assert!(!allows("browser-log","execute"));
         assert!(!allows("browser-inspect","paste"));
         assert!(allows("phone-recents", "close"));

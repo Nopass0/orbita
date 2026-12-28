@@ -510,6 +510,11 @@ AC’97, он включён в `scripts/qemu-run.cmd`. Фото можно от
 [инструменты разработчика](docs/browser-devtools.md). Ctrl+Shift+J открывает консоль.
 Разметка страницы, изображения, TLS и JavaScript обрабатываются внутри Orbita.
 
+Во [вкладке «Сеть»](docs/screenshots.md#dec28-devtools-network) можно найти
+ответы по коду, методу и типу, сравнить размеры и сохранить выбранные строки.
+
+<img src="docs/media/orbita-dec28-network-size.webp" width="640" alt="Сортировка ответов Fetch по размеру в браузере Orbita">
+
 | Страницы в Orbita | Инструменты разработчика и React |
 | --- | --- |
 | ![Браузер с внешними стилями и карточками](docs/media/orbita-browser-styles.png) | ![Консоль с ошибкой и сообщениями страницы](docs/media/orbita-browser-console.png) |

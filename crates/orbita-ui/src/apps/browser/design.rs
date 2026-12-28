@@ -13,6 +13,9 @@ pub(crate) struct Design {
     pub(super) code_line: f32,
     pub(super) code_gutter: f32,
     pub(super) log: Order<4>,
+    pub(super) requests: Order<6>,
+    pub(super) requests_height: f32,
+    pub(super) requests_radius: f32,
     pub(super) filter_height: f32,
     pub(super) network_height: f32,
     pub(super) inspect_position: usize,
@@ -141,6 +144,17 @@ impl Design {
             )?,
             log: doc.nav_or_default("browser-log", sdk::BROWSER_LOG, &[])?,
             debug: doc.nav_or_default("browser-debug", sdk::BROWSER_DEBUG, &["run"])?,
+            requests: doc.optional_nav("browser-requests", sdk::BROWSER_REQUESTS)?,
+            requests_height: if s.has("--inspect-requests-height") {
+                s.px("--inspect-requests-height", 32, 52)?
+            } else {
+                38.
+            },
+            requests_radius: if s.has("--inspect-requests-radius") {
+                s.px("--inspect-requests-radius", 0, 24)?
+            } else {
+                10.
+            },
             code_line: if s.has("--inspect-code-line") {
                 s.px("--inspect-code-line", 20, 40)?
             } else {
@@ -412,6 +426,8 @@ mod tests {
             ("inspect-code-line: 26px", "inspect-code-line: 4px"),
             ("inspect-code-gutter: 54px", "inspect-code-gutter: 99px"),
             ("inspect-filter-height: 38px", "inspect-filter-height: 20px"),
+            ("inspect-requests-height: 38px", "inspect-requests-height: 1px"),
+            ("inspect-requests-radius: 10px", "inspect-requests-radius: 64px"),
             (
                 "inspect-network-height: 70px",
                 "inspect-network-height: 1024px",
@@ -456,6 +472,24 @@ mod tests {
         assert!(Design::parse(&order, CSS).unwrap().log.iter().eq([2, 0]));
         for invalid in ["play", "launch", "execute", "inspect"] {
             assert!(Design::parse(&order.replace("save", invalid), CSS).is_err());
+        }
+    }
+
+    #[test]
+    fn request_controls_can_move_or_be_omitted_without_enabling_other_actions() {
+        let base = HTML.split_once("<nav id=\"browser-requests\">").unwrap().0;
+        let old = alloc::format!("{base}</main>");
+        let previous = Design::parse(&old, CSS).unwrap();
+        assert_eq!(previous.requests.iter().len(), 0);
+        let stock = Design::parse(HTML, CSS).unwrap();
+        assert!(stock.requests.iter().eq(0..6));
+        let custom = alloc::format!(
+            "{base}<nav id=\"browser-requests\"><button data-action=\"bytes\"></button>\
+             <button data-action=\"errors\"></button></nav></main>"
+        );
+        assert!(Design::parse(&custom, CSS).unwrap().requests.iter().eq([5, 1]));
+        for action in ["bytes", "clear", "save", "run", "share"] {
+            assert!(Design::parse(&custom.replace("errors", action), CSS).is_err());
         }
     }
 

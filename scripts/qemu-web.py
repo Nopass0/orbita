@@ -677,20 +677,28 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
         if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
             raise RuntimeError("guest restarted")
         return
+    # Start from the first quick category after All. Narrow it using
+    # metadata, not the digits in the request URL or response length.
+    press("f6")
+    capture("network-errors")
     press("ctrl", "f")
-    command("404")
+    command("type:fetch status:4xx")
     gui["wait_for_gui_cycles"](serial, 2)
     press("down")
     press("ret")
     capture("network-response")
     press("ctrl", "shift", "s")
     log = persisted("Загрузки/Orbita-Network-1.txt").decode("utf-8")
-    if (not log.startswith("GET Fetch " + base + "/tide HTTP 404 ")
-            or "ERROR Content-Type=text/html" not in log or "ticket" in log
-            or "private" in log or log.count("\n") != 1):
-        raise RuntimeError(f"unexpected HTTP export {log!r}")
-    press("esc")
-    press("esc")
+    from web_journal import verify_errors, verify_fetch_order
+    verify_errors(log, base)
+    press("esc")  # Back to the filtered table.
+    press("esc")  # Clear the text filter, keep the Errors group.
+    press("f6")   # Fetch only. Its three entries completed in a different order.
+    press("f8")   # Largest decoded response first.
+    capture("network-bytes")
+    press("ctrl", "shift", "s")
+    ordered = persisted("Загрузки/Orbita-Network-2.txt").decode("utf-8")
+    verify_fetch_order(ordered, base)
     press("ctrl", "shift", "j")
     gui["wait_for_gui_cycles"](serial, 4)
     capture("console")
@@ -708,6 +716,7 @@ def check_journal(tap, key, server, command, capture, persisted, serial, base):
     if serial.read_text(errors="replace").count("UEFI entry reached") != 1:
         raise RuntimeError("guest restarted")
     print("BROWSER_JOURNAL_PASS filtered HTTP 404 and warning saved on OrbitaFS", flush=True)
+    print("BROWSER_REQUESTS_PASS typed filters, 3 Fetch rows by size, no extra traffic", flush=True)
 
 
 def check_inspector(tap, key, server, command, capture, serial, base):
@@ -979,6 +988,10 @@ def exercise(qmp, out, root, server, verifier, portrait=False):
         return
     if getattr(server, "journal", False):
         check_journal(tap, key, server, command, capture, persisted, serial, base)
+        if getattr(server, "v8_journal", False):
+            from web_v8 import direct_evidence
+            direct_evidence(serial.read_text(errors="replace"), 1)
+            print("BROWSER_V8_JOURNAL_PASS one native document", flush=True)
         return
     if server.inspect:
         check_inspector(tap, key, server, command, capture, serial, base)
@@ -1195,6 +1208,8 @@ def main():
     scenario.add_argument("--persistent", action="store_true", help="check HTTP/1.1 transport reuse and tab isolation")
     parser.add_argument("--stack-steps", action="store_true",
                         help="with --v8-inspector --stack, enter nested calls and step out")
+    parser.add_argument("--v8-journal", action="store_true",
+                        help="require direct ORBIMG execution for --journal or --storage")
     parser.add_argument("--v8-inspector", action="store_true",
                         help="require the direct V8 inspector with --sources or --stack")
     parser.add_argument("--v8-direct", action="store_true",
@@ -1221,6 +1236,8 @@ def main():
         parser.error("build gui_workflow_disk or provide --verifier")
     if args.stack_steps and not (args.v8_inspector and args.stack):
         parser.error("--stack-steps requires --v8-inspector --stack")
+    if args.v8_journal and not (args.journal or args.storage):
+        parser.error("--v8-journal requires --journal or --storage")
     if args.v8_inspector and not (args.sources or args.stack):
         parser.error("--v8-inspector requires --sources or --stack")
     if args.v8_shared:
@@ -1315,6 +1332,7 @@ def main():
             }
         server.storage = args.storage
         server.journal = args.journal or args.storage
+        server.v8_journal = args.v8_journal
         if server.journal:
             article = (TEST_SITE / "journal.html").read_bytes()
             if server.storage:
@@ -1342,7 +1360,8 @@ def main():
         worker = threading.Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
-            machine = {"cpus": 2, "memory_mib": 3072} if server.v8 or args.v8_inspector else {}
+            native = server.v8 or args.v8_inspector or args.v8_journal
+            machine = {"cpus": 2, "memory_mib": 3072} if native else {}
             if args.memory_mib is not None:
                 machine["memory_mib"] = args.memory_mib
             run(args, lambda qmp, out, root, reader: exercise(qmp, out, root, server, reader, args.phone),

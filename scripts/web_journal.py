@@ -1,0 +1,33 @@
+"""Validate only the known loopback requests without publishing guest strings."""
+import re
+
+
+def _row(line, base, path, status, mime):
+    error = " ERROR" if status >= 400 else ""
+    prefix = re.escape(f"GET Fetch {base}/{path} HTTP {status} ")
+    pattern = prefix + rf"(\d+) B{error} Content-Type={re.escape(mime)}"
+    result = re.fullmatch(pattern + r"(?: Content-Length=(\d+))?(?: \d+ ms)?", line, re.ASCII)
+    # The three controlled responses are not compressed, and the paths are
+    # known. No query parameters or arbitrary headers belong in these lines.
+    if not result or (result[2] is not None and result[2] != result[1]):
+        raise RuntimeError(f"unexpected diagnostic record for {path}")
+    return int(result[1])
+
+
+def verify_errors(log, base):
+    """The 4xx group includes exactly one sanitized error on this page."""
+    if not log.endswith("\n") or log.count("\n") != 1:
+        raise RuntimeError("expected a single HTTP error")
+    _row(log[:-1], base, "tide", 404, "text/html")
+
+
+def verify_fetch_order(log, base):
+    """Validate the exported byte ordering against the uncompressed fixture."""
+    if not log.endswith("\n") or log.count("\n") != 3:
+        raise RuntimeError("expected three completed Fetch requests")
+    first, second, third = log[:-1].split("\n")
+    large = _row(first, base, "tide", 404, "text/html")
+    report = _row(second, base, "report", 200, "application/json")
+    ready = _row(third, base, "ready", 200, "text/plain")
+    if not (large > report > ready and report == len(b'{"wind":13}') and ready == len(b"ok")):
+        raise RuntimeError("wrong decoded byte order")

@@ -24,6 +24,26 @@ impl Inspector {
         let step = ui.views.browser.network_height;
         if !log.detail {
             log.navigate(ui, scope, NETWORK, tab, step, r, &mut self.scroll[NETWORK]);
+        } else if !ui.keys_taken && ui.focus == Some(journal::table(scope, NETWORK)) {
+            // Browse the same filtered order as the table without leaving
+            // the detail pane. Modified arrows stay with browser navigation.
+            let plain = |k| ui.input.pressed_with(k, |m| m == Default::default());
+            if (plain(Key::Left) || plain(Key::Right))
+                && let Some(at) = log.visible.iter().position(|i| log.picked(*i))
+            {
+                let next = if plain(Key::Left) {
+                    at.saturating_sub(1)
+                } else {
+                    (at + 1).min(log.visible.len() - 1)
+                };
+                if at != next {
+                    log.select(log.visible[next]);
+                    let y = next as f32 * step;
+                    self.scroll[NETWORK] = y;
+                    ui.anims.mark_active();
+                }
+                ui.keys_taken = true;
+            }
         }
         if log.detail
             && let Some(i) = log.selection()
@@ -132,6 +152,7 @@ impl Inspector {
             ) {
                 log.activate(ui, scope, NETWORK, index);
                 log.detail = true;
+                ui.anims.mark_active();
             }
         }
     }
@@ -160,11 +181,25 @@ fn details(
         false,
     ) {
         log.detail = false;
+        ui.anims.mark_active();
     }
     let title = if let Some(error) = req.failure {
         format!("{}  ·  {error}", req.verb)
     } else {
         format!("{}  ·  HTTP {}", req.verb, req.status)
+    };
+    let head = if log.visible.len() > 1 && head.w > ui.p.measure(&text::LABEL_MD, &title) + 78. {
+        let (area, counter) = head.split_right(72.);
+        if let Some(pos) = log.visible.iter().position(|i| log.picked(*i)) {
+            let count = format!("{} / {}", pos + 1, log.visible.len());
+            ui.p.text_in(counter, &text::MONO_SM, &count, t.ink_muted, 0.5);
+            if counter.contains(ui.mouse) {
+                ui.show_tooltip(l.text("Запросы  ←  →", "Requests  ←  →"), counter);
+            }
+        }
+        area
+    } else {
+        head
     };
     ui.p.text_in(head, &text::LABEL_MD, &title, t.ink, 0.);
     let owns = !ui.keys_taken && ui.focus == Some(journal::table(scope, NETWORK));
