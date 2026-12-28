@@ -750,6 +750,45 @@ class ColdDelivery(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse(start + ahci + end + detail)
 
+    def test_reading_profile_separates_the_desktop_from_reader_and_context_switches(self):
+        parse = runpy.run_path(str(ROOT / "elf_telegram.py"))["body_transfers"]
+        prefix = ("linux: Telegram first sectors bytes=43520\r\n"
+                  "linux: Telegram AHCI body commands=678 paired=676 bytes=354918400\r\n")
+        detail = ("linux: Telegram body us requests=678 work_calls=678 receive_calls=678 "
+                  "elapsed=150 stream=87 work=70 receive=7 transport=10\r\n")
+        draw = ("linux: Telegram reading draw us submitted=2 build=4 render=7 "
+                "clean=1 clean_build=1 clean_render=2 quiet=0\r\n")
+        gaps = ("linux: Telegram reading gaps us polls=6 draw=19 service=1 network=1 disk=1 "
+                "display=2 keyboard=6 pointer=5 poll=9 bridge=7 changes=1 layout=4 idle=4\r\n")
+        times = ("linux: Telegram reading launch us=150 turns=5 outside=60 enter=1 inside=88 "
+                 "leave=1 max_gap=30\r\n")
+        end = ("linux: Telegram DMA verification prefix=1353\r\n"
+               "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=1\r\n")
+        profile = draw + gaps + times
+        row = parse(prefix + detail + profile + end)
+        self.assertEqual(row["reading_us"]["reader"], 1)
+        self.assertEqual(row["reading_gaps_us"]["draw"], 19)
+        self.assertEqual(row["reading_draw_us"]["submitted"], 2)
+        self.assertEqual(row["body_us"]["between"],
+                         sum(row["reading_us"][k] for k in ("outside", "enter", "leave", "reader")))
+        self.assertNotIn("reading_us", parse(prefix + detail + end))
+        # Several requests in one quantum have reader time but no desktop turn.
+        zero = ("linux: Telegram reading draw us submitted=0 build=0 render=0 "
+                "clean=0 clean_build=0 clean_render=0 quiet=0\n"
+                "linux: Telegram reading gaps us polls=0 draw=0 service=0 network=0 disk=0 "
+                "display=0 keyboard=0 pointer=0 poll=0 bridge=0 changes=0 layout=0 idle=0\n"
+                "linux: Telegram reading launch us=150 turns=0 outside=0 enter=0 inside=150 "
+                "leave=0 max_gap=0\n")
+        self.assertEqual(parse(prefix + detail + zero + end)["reading_us"]["reader"], 63)
+        for bad in (profile, detail + gaps + draw + times, detail + profile * 2,
+                    detail + draw + times, detail + profile.replace("draw=19", "draw=20"),
+                    detail + profile.replace("us=150 turns", "us=151 turns").replace("inside=88", "inside=89"),
+                    detail + profile.replace("inside=88 leave=1", "inside=86 leave=3")):
+            with self.assertRaises(ValueError):
+                parse(prefix + bad + end)
+        with self.assertRaises(ValueError):
+            parse(prefix + detail + end + profile)
+
     def test_process_phases_preserve_the_clock_domain_and_the_last_complete_stage(self):
         phases = runpy.run_path(str(ROOT / "elf_telegram.py"))["process_phases"]
         source = "linux: Telegram desktop table pinned bytes=354961776 elapsed_ms=12137\r\n"

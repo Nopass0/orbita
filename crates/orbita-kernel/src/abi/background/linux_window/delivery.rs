@@ -186,7 +186,12 @@ impl Session {
                 self.wake = monotonic_ms().saturating_add(1);
                 return Ok(());
             }
-            if let Some(profile) = read.next()? {
+            let next = read.next()?;
+            #[cfg(feature = "test-kit")]
+            if read.body.commands != 0 {
+                self.launch.begin_reading(read.body.first);
+            }
+            if let Some(profile) = next {
                 let received = read.reader.bytes_read();
                 let early = read.reader.verified_blocks();
                 let parallel = read.parallel;
@@ -204,6 +209,7 @@ impl Session {
                         )),
                     }
                     log_line_fmt(format_args!("linux: Telegram body us {}", read.body));
+                    self.launch.finish_reading(read.body.last);
                 }
                 #[cfg(feature = "test-kit")]
                 if early != 0 && !parallel {

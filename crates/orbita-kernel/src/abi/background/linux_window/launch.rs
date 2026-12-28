@@ -26,6 +26,26 @@ impl Launch {
         between::begin(self.last);
     }
 
+    // These phases never overlap. The first command is already complete
+    // when we adopt its timestamp. Start charging desktop work only after
+    // this turn exits, excluding the header and the first window transition.
+    pub(super) fn begin_reading(&mut self, first: u64) {
+        if self.started == 0 {
+            self.started = first;
+            self.last = first;
+            between::begin(0);
+        }
+    }
+
+    pub(super) fn finish_reading(&mut self, last: u64) {
+        self.inside += last.saturating_sub(self.last);
+        self.last = last;
+        self.finish("reading ");
+        // First-frame profiling starts later, after mapping. Neither the
+        // final checks nor subsequent turns inherit the reading counters.
+        *self = Self::default();
+    }
+
     fn interval(&mut self) -> u64 {
         let next = now();
         let delta = next.saturating_sub(self.last);
@@ -105,11 +125,15 @@ impl Launch {
     pub(in crate::abi::background) fn first(&mut self) {
         if self.started == 0 { return; }
         self.yielded();
+        self.finish("");
+    }
+
+    fn finish(&mut self, phase: &str) {
         let elapsed = self.last.saturating_sub(self.started);
         self.started = 0;
-        between::finish();
+        between::finish(phase);
         log_line_fmt(format_args!(
-            "linux: Telegram launch us={elapsed} turns={} outside={} enter={} inside={} leave={} max_gap={}",
+            "linux: Telegram {phase}launch us={elapsed} turns={} outside={} enter={} inside={} leave={} max_gap={}",
             self.turns, self.outside, self.enter, self.inside, self.leave, self.max_gap
         ));
     }

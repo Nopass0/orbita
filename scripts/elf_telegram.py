@@ -482,9 +482,9 @@ def scheduled(log, phase, calls):
                 top=[dict(number=nr, count=count) for nr, count in top])
 
 
-def desktop_intervals(log, intervals):
+def desktop_intervals(log, intervals, phase=""):
     """Where the desktop spent time between scheduling turns, if reported."""
-    prefix = "linux: Telegram gaps "
+    prefix = f"linux: Telegram {phase}gaps "
     lines = [line for line in log.splitlines() if line.startswith(prefix)]
     if not lines:
         return None
@@ -501,9 +501,9 @@ def desktop_intervals(log, intervals):
     return row
 
 
-def draw_intervals(log, gaps):
+def draw_intervals(log, gaps, phase=""):
     """Count clean builds separately from updates submitted by the desktop."""
-    prefix = "linux: Telegram draw "
+    prefix = f"linux: Telegram {phase}draw "
     lines = [line for line in log.splitlines() if line.startswith(prefix)]
     if not lines:
         return None
@@ -520,9 +520,9 @@ def draw_intervals(log, gaps):
     return row
 
 
-def launch_intervals(log):
+def launch_intervals(log, phase=""):
     """Time spent running, entering and leaving the client after mapping."""
-    prefix = "linux: Telegram launch "
+    prefix = f"linux: Telegram {phase}launch "
     lines = [line for line in log.splitlines()
              if line.startswith(prefix) and line != prefix + "source registered"]
     if not lines:
@@ -535,7 +535,9 @@ def launch_intervals(log):
     intervals = dict(zip(("total", "turns", "outside", "enter", "inside", "leave", "max_gap"),
                          map(int, match.groups())))
     total = sum(intervals[key] for key in ("outside", "enter", "inside", "leave"))
-    if (not intervals["turns"] or not total or intervals["total"] != total
+    # A transfer can finish in one slice, without returning to the desktop.
+    if (not intervals["turns"] and (phase != "reading " or intervals["inside"] != total)
+            or not total or intervals["total"] != total
             or intervals["max_gap"] > intervals["outside"]
             or intervals["max_gap"] * intervals["turns"] < intervals["outside"]):
         raise ValueError("inconsistent Telegram launch intervals")
@@ -765,11 +767,35 @@ def profile_geometry():
 
 
 BODY_US = "linux: Telegram body us "
+READING = "linux: Telegram reading "
+
+
+def reading_intervals(log, body, after, before):
+    """Separate desktop, context changes and reader work between device calls."""
+    if READING not in log:
+        return {}
+    tags = [READING + item for item in ("draw ", "gaps ", "launch ")]
+    offsets = [log.find(tag) for tag in tags]
+    if (log.count(READING) != 3 or not after < offsets[0] < offsets[1] < offsets[2] < before):
+        raise ValueError("incomplete or misplaced reading profile")
+    times = launch_intervals(log, "reading ")
+    gaps = desktop_intervals(log, times, "reading ")
+    frames = draw_intervals(log, gaps, "reading ")
+    if (not times or not gaps or not frames or times["total"] != body["elapsed"]
+            or not times["turns"] and (any(gaps.values()) or any(frames.values()))
+            or times["inside"] < body["stream"]
+            or any(n >= 1 << 64 for row in (times, gaps, frames) for n in row.values())):
+        raise ValueError("inconsistent reading profile")
+    # Unlike outside, the remainder also includes gaps within the same turn.
+    return {"reading_us": dict(times, reader=times["inside"] - body["stream"]),
+            "reading_gaps_us": gaps, "reading_draw_us": frames}
 
 
 def body_times(log, commands, after, pinned):
     """Partition all stream calls, from the first request to the last return."""
     if BODY_US not in log:
+        if READING in log:
+            raise ValueError("reading profile without body timings")
         return {}
     names = ("requests", "work_calls", "receive_calls", "elapsed",
              "stream", "work", "receive", "transport")
@@ -786,7 +812,9 @@ def body_times(log, commands, after, pinned):
             or v["work"] + v["receive"] + v["transport"] != v["stream"]
             or v["stream"] > v["elapsed"] or v["elapsed"] > (int(pinned[1]) + 1) * 1000):
         raise ValueError("inconsistent Telegram body timing counters")
-    return {"body_us": dict(v, between=v["elapsed"] - v["stream"])}
+    before = checked if checked >= 0 else pinned.start()
+    return {"body_us": dict(v, between=v["elapsed"] - v["stream"]),
+            **reading_intervals(log, v, row.end(), before)}
 
 
 def body_transfers(log):
@@ -796,7 +824,7 @@ def body_transfers(log):
         raise ValueError("conflicting Telegram transfer devices")
     tag = usb if usb in log else ahci
     if tag not in log:
-        if BODY_US in log:
+        if BODY_US in log or READING in log:
             raise ValueError("Telegram body timings without a device")
         return {}
     body, length, physical = profile_geometry()

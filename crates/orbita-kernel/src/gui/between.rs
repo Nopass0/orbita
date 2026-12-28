@@ -71,17 +71,17 @@ pub(crate) fn pause(at: u64) {
     }
 }
 
-pub(crate) fn finish() {
+pub(crate) fn finish(phase: &str) {
     let [draw,service,network,disk,display,keyboard,pointer,poll,bridge,changes,layout,idle] =
         SUM.each_ref().map(|n| n.load(Relaxed));
     let polls = POLLS.load(Relaxed);
     let [submitted, build, render, clean, clean_build, clean_render, quiet] =
         DRAW.each_ref().map(|n| n.load(Relaxed));
     log_line_fmt(format_args!(
-        "linux: Telegram draw us submitted={submitted} build={build} render={render} clean={clean} clean_build={clean_build} clean_render={clean_render} quiet={quiet}"
+        "linux: Telegram {phase}draw us submitted={submitted} build={build} render={render} clean={clean} clean_build={clean_build} clean_render={clean_render} quiet={quiet}"
     ));
     log_line_fmt(format_args!(
-        "linux: Telegram gaps us polls={polls} draw={draw} service={service} network={network} disk={disk} display={display} keyboard={keyboard} pointer={pointer} poll={poll} bridge={bridge} changes={changes} layout={layout} idle={idle}"
+        "linux: Telegram {phase}gaps us polls={polls} draw={draw} service={service} network={network} disk={disk} display={display} keyboard={keyboard} pointer={pointer} poll={poll} bridge={bridge} changes={changes} layout={layout} idle={idle}"
     ));
 }
 
