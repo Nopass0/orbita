@@ -194,8 +194,12 @@ impl State {
         let arg = |i| args.get(i).copied().ok_or(Bad);
         let first = arg(0)?;
         let answer = match op {
-            Files | Cache if first == This => b.files.push(File(Path::root(op == Cache)))?,
-            StreamPath | Remove | OpenInput | OpenOutput if first == This => {
+            Files | Cache if matches!(first, This | Value::Application) => {
+                b.files.push(File(Path::root(op == Cache)))?
+            }
+            StreamPath | Remove | OpenInput | OpenOutput
+                if matches!(first, This | Value::Application) =>
+            {
                 let name = self.name(p, arg(1)?, b)?;
                 let path = Path::root(false).child(&name)?;
                 match op {

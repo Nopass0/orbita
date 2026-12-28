@@ -276,6 +276,7 @@ impl State {
             content: None,
             title: None,
             initialized: false,
+            attached: false,
             created: false,
         };
         // Nested intents share the running Application. Only a fresh
@@ -287,6 +288,12 @@ impl State {
             }
         }
         state.event(p, screen.init, &[Value::This])?;
+        // Android attaches the Application after construction and before
+        // entering onCreate, even if onCreate has not called super yet.
+        if !state.initialized {
+            return Err(Bad);
+        }
+        state.attached = true;
         state.event(p, screen.create, &[Value::This, Value::Int(0)])?;
         state.select_initial(p)?;
         // onCreate redirects would recursively consume budgets without input.
@@ -587,7 +594,7 @@ impl State {
                 b.charge(value.len())?;
                 self.keep_text(&value, &mut b.live)?
             }
-            (Init, Value::Intent(i)) if arg(1)? == Value::This => {
+            (Init, Value::Intent(i)) if matches!(arg(1)?, Value::This | Value::Application) => {
                 let Value::Class(target) = arg(2)? else {
                     return Err(Bad);
                 };

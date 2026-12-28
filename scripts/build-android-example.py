@@ -24,6 +24,7 @@ EXAMPLES = {
     "density": ("Density", "DensityActivity"),
     "beacon": ("Beacon", "BeaconActivity"),
     "inherited": ("Steps", "StepActivity"),
+    "stepsapp": ("StepsApp", "PageActivity"),
     "calculator": ("Integer", "CalcActivity"),
     "words": ("Words", "WordsActivity"),
     "basket": ("Basket", "BasketActivity"),
@@ -67,7 +68,12 @@ EXAMPLES = {
 }
 
 # Only these examples have a separate class intended for classes2.dex.
-SECONDARY = {"jot": "PreviewActivity", "basket": "Price", "inherited": "BaseActivity"}
+SECONDARY = {
+    "jot": "jot/PreviewActivity",
+    "basket": "basket/Price",
+    "inherited": "inherited/BaseActivity",
+    "stepsapp": "reading/BaseActivity",
+}
 
 
 def build(tools, output, verify_only=False, example="counter", multidex=False, alias=False,
@@ -87,7 +93,7 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         if non_final_ids:
             link.append("--non-final-ids")
         classes = [source / f"{name}.java"]
-        if example == "inherited":
+        if example in {"inherited", "stepsapp"}:
             classes.append(source / "BaseActivity.java")
         if example == "application":
             classes.extend((source / "JournalApplication.java", source / "NextActivity.java"))
@@ -135,9 +141,10 @@ def build(tools, output, verify_only=False, example="counter", multidex=False, a
         dex_classes = (sorted(classes_dir.glob("*.class")) if example in {"basket", "jot", "fares", "web", "pin", "relay", "viewport", "charge", "envelope", "application", "inherited"}
                        else [classes_dir / f"{name}.class"])
         # Keep the single-DEX sources and resources. Only D8's inputs change.
-        if multidex:
-            other = classes_dir / f"{SECONDARY[example]}.class"
-            dex_classes.remove(other)
+        if multidex or example == "stepsapp":
+            other = root / "dev/orbita" / f"{SECONDARY[example]}.class"
+            if other.parent == classes_dir:
+                dex_classes.remove(other)
             groups = [dex_classes, [other]]
             if non_final_ids:
                 # Keep references in both directions. One DEX has D8's
@@ -208,6 +215,8 @@ if __name__ == "__main__":
                          help="compile Density with both DEX float comparisons")
     samples.add_argument("--inherited", action="store_const", dest="example", const="inherited",
                          help="compile Steps with a private Activity superclass")
+    samples.add_argument("--steps-app", action="store_const", dest="example", const="stepsapp",
+                         help="build StepsApp with a public abstract parent in another package and DEX")
     samples.add_argument("--calculator", action="store_const", dest="example", const="calculator",
                          help="compile Integer with Android XML resources")
     samples.add_argument("--words", action="store_const", dest="example", const="words",
@@ -314,12 +323,12 @@ if __name__ == "__main__":
     if args.alias and args.example != "counter":
         parser.error("--alias requires the Counter example")
     if args.multidex and args.example not in SECONDARY:
-        parser.error("--multidex requires --jot, --basket or --inherited")
+        parser.error("--multidex requires --jot, --basket, --inherited or --steps-app")
     if args.non_final_ids and (args.example != "jot" or not args.multidex):
         parser.error("--non-final-ids requires --jot --multidex")
     if args.out is None:
         suffix = ".apk"
-        if args.multidex:
+        if args.multidex and args.example != "stepsapp":
             suffix = "Multi.apk" if args.example == "inherited" else "-split.apk"
         if args.non_final_ids:
             suffix = "-ids.apk"

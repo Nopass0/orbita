@@ -23,7 +23,7 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, signature: &str) -> Op
     use Access::*;
     Some(match (owner, name, signature) {
         (_, "getSharedPreferences", "(Ljava/lang/String;I)Landroid/content/SharedPreferences;")
-            if own || matches!(owner, ACTIVITY | CONTEXT | LIST_ACTIVITY | APPLICATION) =>
+            if context_owner(owner, own) =>
         {
             Open
         }

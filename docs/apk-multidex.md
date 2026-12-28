@@ -174,6 +174,29 @@ Orbita [скомпилировала методы DEX](apk-native.md) в маш�
 QEMU запускал саму Orbita. Для приложения не требовались Android,
 ART или Dalvik.
 
+## Общий контекст приложения
+
+В [StepsApp](apk.md#наследование-activity) экран и абстрактный родитель
+находятся в разных DEX и в разных Java-пакетах внутри одного APK.
+Ниже приведены команды пересборки и независимых проверок на двух архитектурах.
+Они проверяют отсутствие событий при установке, имя пакета в заголовке,
+изменение счётчика от нуля до двух и совпадение файла до и после запуска.
+Для x86-64 нужен образ `phone,v8-browser,test-kit` с журналом событий ring 3.
+
+[Кадры двух проверок](screenshots.md#dec28-stepsapp) от 28 декабря сняты
+с одного APK с SHA-256 `97424f3beaa944aee059b4a63649a203078fe6d405774e503544deb4a448dab2`.
+В каждом прогоне зарегистрированы четыре события, 62 обращения к службам
+и десять вычислительных шагов. Размер машинного кода составил 1375 байт
+для x86-64 и 1904 байта для ARM64.
+
+```sh
+python3 -B scripts/build-android-example.py --tools "$SDK" --steps-app
+python3 -B scripts/qemu-apk-inherited.py --steps-app --efi "$PHONE_EFI" \
+  --pkg "$PKG" --verifier "$VERIFIER" --out target/steps-app-x86
+python3 -B scripts/qemu-apk-inherited.py --steps-app --arm --cpus 2 --ram 384 \
+  --image "$ARM_IMAGE" --verifier "$VERIFIER" --out target/steps-app-arm64
+```
+
 ## Воспроизводимые примеры
 
 Сборки используют те же исходники, ресурсы, AAPT2 и D8, что и

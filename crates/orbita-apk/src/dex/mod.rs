@@ -97,6 +97,12 @@ const ONE_VIEW: &str = "(Landroid/view/View;)V";
 pub(super) const ANDROID_LIST: u32 = 0x0102_000a;
 pub(super) const MAX_REGISTERS: usize = 48;
 
+// Methods inherited from Context may have the concrete receiver class
+// as their DEX owner. Activity-only methods must check their own owner.
+fn context_owner(owner: &str, own: bool) -> bool {
+    own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT | APPLICATION)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Node {
     Text,
@@ -223,6 +229,7 @@ pub(super) enum Call {
     OnItem,
     Format,
     Integer,
+    GetApplication,
     ApplicationContext,
     GetPackageName,
     GetResources,
@@ -669,17 +676,15 @@ impl Target {
             ("Ljava/lang/Object;", "<init>", "()V") => (ObjectInit, false),
             ("Ljava/lang/Integer;", "valueOf", "(I)Ljava/lang/Integer;") => (Integer, true),
             (_, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;")
-                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+                if context_owner(owner, own) =>
             {
                 (Format, false)
             }
-            (_, "getPackageName", "()Ljava/lang/String;")
-                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT | APPLICATION) =>
-            {
+            (_, "getPackageName", "()Ljava/lang/String;") if context_owner(owner, own) => {
                 (GetPackageName, false)
             }
             (_, "getResources", "()Landroid/content/res/Resources;")
-                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT) =>
+                if context_owner(owner, own) =>
             {
                 (GetResources, false)
             }
@@ -688,18 +693,23 @@ impl Target {
             (RESOURCES, "getString", "(I[Ljava/lang/Object;)Ljava/lang/String;") => {
                 (ResourceFormat, false)
             }
+            (_, "getApplication", "()Landroid/app/Application;")
+                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY) =>
+            {
+                (GetApplication, false)
+            }
             (_, "getApplicationContext", "()Landroid/content/Context;")
-                if own || matches!(owner, ACTIVITY | CONTEXT | APPLICATION) =>
+                if context_owner(owner, own) =>
             {
                 (ApplicationContext, false)
             }
             (_, "getContentResolver", "()Landroid/content/ContentResolver;")
-                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+                if context_owner(owner, own) =>
             {
                 (Resolver, false)
             }
             (_, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;")
-                if own || matches!(owner, ACTIVITY | CONTEXT) =>
+                if context_owner(owner, own) =>
             {
                 (GetService, false)
             }
@@ -772,7 +782,7 @@ impl Target {
             (_, "setTitle", "(I)V") if own || owner == ACTIVITY => (TitleResource, false),
             (_, "getString", "(I)Ljava/lang/String;")
             | (_, "getText", "(I)Ljava/lang/CharSequence;")
-                if own || matches!(owner, ACTIVITY | LIST_ACTIVITY | CONTEXT) =>
+                if context_owner(owner, own) =>
             {
                 (GetString, false)
             }
@@ -888,6 +898,7 @@ impl Target {
                 ToString
                     | Integer
                     | Format
+                    | GetApplication
                     | ApplicationContext
                     | GetPackageName
                     | GetResources

@@ -115,9 +115,77 @@ class InheritedActivity(unittest.TestCase):
                     self.assertEqual(options["source"], "/home/user/Загрузки/" + apk.name)
                     self.assertEqual(options["seed"], "seed-inherited-multidex" if multi else "seed-inherited")
                     self.assertEqual(options["name"], "inherited_multidex" if multi else "inherited")
-                    self.assertEqual(options["runner"].keywords, dict(arm=arm, source=options["source"]))
+                    self.assertEqual(options["saved"], steps["SAVED"])
+                    self.assertEqual(options["runner"].keywords,
+                                     dict(arm=arm, source=options["source"], application=False))
 
-    def events(self, arm, records, count=4):
+    def test_steps_app_uses_a_public_abstract_parent_and_reads_the_application(self):
+        child = "Ldev/orbita/stepsapp/PageActivity;"
+        parent = "Ldev/orbita/reading/BaseActivity;"
+        with ZipFile(steps["APP_APK"]) as apk:
+            self.assertCountEqual([n for n in apk.namelist() if n.endswith(".dex")],
+                                  ["classes.dex", "classes2.dex"])
+            self.assertEqual(definitions(apk.read("classes.dex")), [(child, parent)])
+            data = apk.read("classes2.dex")
+        self.assertEqual(definitions(data), [(parent, "Landroid/app/Activity;")])
+        word = lambda at: unpack_from("<I", data, at)[0]
+        class_def = word(0x64)
+        self.assertEqual(word(class_def + 4), 0x401)
+        cursor = word(class_def + 24)
+
+        def leb():
+            nonlocal cursor
+            value = 0
+            for shift in range(0, 35, 7):
+                byte = data[cursor]
+                cursor += 1
+                value |= (byte & 127) << shift
+                if byte < 128:
+                    return value
+            self.fail("invalid class data")
+
+        self.assertEqual([leb() for _ in range(4)], [0, 0, 1, 1])
+        _, constructor, _ = leb(), leb(), leb()
+        _, on_create, code = leb(), leb(), leb()
+        self.assertEqual((constructor, on_create), (0x10004, 4))
+        words = unpack_from("<7H", data, code + 16)
+        # invoke-super, invoke-virtual and move-result-object, in that order.
+        self.assertEqual([words[i] & 255 for i in (0, 3, 6)], [0x6f, 0x6e, 0x0c])
+        owner, proto, name = unpack_from("<HHI", data, word(0x5c) + 8 * words[4])
+        result, params = unpack_from("<II", data, word(0x4c) + 12 * proto + 4)
+
+        def string(index):
+            offset = word(word(0x3c) + index * 4)
+            return data[offset + 1:offset + 1 + data[offset]].decode("ascii")
+
+        def descriptor(index):
+            return string(word(word(0x44) + 4 * index))
+
+        self.assertEqual((descriptor(owner), string(name), params, descriptor(result)),
+                         ("Landroid/app/Activity;", "getApplication", 0, "Landroid/app/Application;"))
+        self.assertNotIn(b"dev.orbita.stepsapp", data)
+
+    def test_steps_app_selects_its_own_disk_and_package_on_both_cpus(self):
+        for arm in (False, True):
+            argv = ["steps", "--out", "target/test", "--steps-app"]
+            if arm:
+                argv.append("--arm")
+            run = Mock()
+            with self.subTest(arm=arm), patch.object(sys, "argv", argv), \
+                    patch.dict(steps["release"], check=run):
+                steps["main"]()
+                run.assert_called_once()
+                (args, _, apk), options = run.call_args
+                self.assertEqual(args.arm, arm)
+                self.assertEqual(apk.name, "StepsApp.apk")
+                self.assertEqual(options["source"], "/home/user/Загрузки/StepsApp.apk")
+                self.assertEqual(options["saved"], "/home/user/Android/dev.orbita.stepsapp.apk")
+                self.assertEqual(options["seed"], "seed-inherited-application")
+                self.assertEqual(options["name"], "inherited_application")
+                self.assertEqual(options["runner"].keywords,
+                                 dict(arm=arm, source=options["source"], application=True))
+
+    def events(self, arm, records, count=4, *, application=False):
         lines = [READY] if arm else ["UEFI entry reached", "android offloaded to AP worker"]
         for pid, (calls, cost) in enumerate(records, 1):
             if arm:
@@ -126,7 +194,7 @@ class InheritedActivity(unittest.TestCase):
                 lines.append(f"native: Android ring3 pid={pid} code=840 calls={calls}"
                              f" steps={cost} elapsed_ms=2")
         with redirect_stdout(io.StringIO()) as output:
-            steps["check_steps"]("\r\n".join(lines), arm, count)
+            steps["check_steps"]("\r\n".join(lines), arm, count, application=application)
         return output.getvalue()
 
     def test_no_early_clicks_or_missing_parent_calls(self):
@@ -152,6 +220,36 @@ class InheritedActivity(unittest.TestCase):
                         good[:3] + [(9, 10)]):
                 with self.subTest(arm=arm, bad=bad), self.assertRaises(RuntimeError):
                     self.events(arm, bad)
+
+    def test_steps_app_rejects_a_skipped_identity_check_or_an_old_trace(self):
+        records = [(4, 4), (42, 50), (8, 9), (8, 9)]
+        for arm in (False, True):
+            for count in (2, 3, 4):
+                output = self.events(arm, records[:count], count, application=True)
+                if count == 4 and not arm:
+                    self.assertIn("events=4 services=62 compute=10", output)
+            for wrong in [(35, 39), (42, 49), (41, 50)]:
+                with self.subTest(arm=arm, wrong=wrong), self.assertRaises(RuntimeError):
+                    self.events(arm, [records[0], wrong, *records[2:]], application=True)
+            with self.assertRaises(RuntimeError):
+                self.events(arm, records)
+
+    def test_application_requires_a_title_longer_than_the_fallback_or_old_title(self):
+        # Keep the numeral and child controls identical in both cases.
+        contrast = steps["counter"].__globals__
+        def pixels(frame, area, delta):
+            if area == steps["DIGIT"]:
+                return 317
+            if area == (210, 525, 270, 529):
+                return 0
+            if area == steps["APP_TITLE"]:
+                return frame
+            return 1000
+
+        with patch.dict(contrast, contrast=pixels):
+            self.assertTrue(steps["counter"](1000, 0))
+            self.assertFalse(steps["counter"](1000, 0, application=True))
+            self.assertTrue(steps["counter"](1200, 0, application=True))
 
     def test_content_free_frames_can_never_prove_a_counter_change(self):
         for number in range(3):

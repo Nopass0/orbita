@@ -171,7 +171,7 @@ impl State {
         {
             return self.intent_extras(*receiver, b).map(Some);
         }
-        if let (Check, [Value::This, name]) = (op, args)
+        if let (Check, [Value::This | Value::Application, name]) = (op, args)
             && name.string_ref(p, self)? == network::PERMISSION
         {
             return Ok(Some(Value::Int(if p.network_access { 0 } else { -1 })));
@@ -181,7 +181,9 @@ impl State {
         }
         let granted = self.camera.granted;
         let answer = match (op, args) {
-            (Check, [Value::This, name]) if name.string_ref(p, self)? == PERMISSION => {
+            (Check, [Value::This | Value::Application, name])
+                if name.string_ref(p, self)? == PERMISSION =>
+            {
                 Value::Int(if granted && p.camera_declared { 0 } else { -1 })
             }
             (Names, [name]) if name.string_ref(p, self)? == PERMISSION => Value::PermissionNames,

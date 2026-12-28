@@ -146,16 +146,17 @@ impl State {
                 array
             }
             (Integer, [Value::Int(i)]) => Value::Integer(*i),
-            (ApplicationContext, [This]) => This,
+            (GetApplication, [This]) if !self.attached => Value::Int(0),
+            (GetApplication | ApplicationContext, [This]) if self.attached => Value::Application,
             (ApplicationContext, [Value::Application]) => Value::Application,
             (GetPackageName, [This | Value::Application]) if !p.package_name.is_empty() => {
                 Value::PackageName
             }
-            (GetResources, [This]) => Value::Resources,
+            (GetResources, [This | Value::Application]) => Value::Resources,
             (ResourceString, [Value::Resources, Value::Int(id)]) => {
                 Value::Resource(p.resources.reference(*id as u32)?)
             }
-            (Resolver, [This]) => Value::Resolver,
+            (Resolver, [This | Value::Application]) => Value::Resolver,
             (SecureSetting, [Value::Resolver, key]) => {
                 let key = key.string_ref(p, self)?;
                 b.charge(key.len())?;
@@ -165,7 +166,7 @@ impl State {
                 }
                 Value::Int(0)
             }
-            (GetService, [This, key]) => {
+            (GetService, [This | Value::Application, key]) => {
                 let key = key.string_ref(p, self)?;
                 b.charge(key.len())?;
                 match key.as_ref() {
@@ -215,7 +216,14 @@ impl State {
                 self.private_clip = Some(text.into_owned());
                 return Ok(None);
             }
-            (MakeToast | MakeTextToast, [This, value, Value::Int(duration @ (0 | 1))]) => {
+            (
+                MakeToast | MakeTextToast,
+                [
+                    This | Value::Application,
+                    value,
+                    Value::Int(duration @ (0 | 1)),
+                ],
+            ) => {
                 if b.messages.len() >= ARRAY_COUNT {
                     return Err(Error::Budget);
                 }
@@ -252,7 +260,14 @@ impl State {
                 self.toast = Some(message);
                 return Ok(None);
             }
-            (Format, [This, Value::Int(id), Value::Array(slot)])
+            (
+                Format,
+                [
+                    This | Value::Application,
+                    Value::Int(id),
+                    Value::Array(slot),
+                ],
+            )
             | (ResourceFormat, [Value::Resources, Value::Int(id), Value::Array(slot)]) => {
                 let raw = p.resources.text(p.resources.reference(*id as u32)?)?;
                 b.charge(raw.len())?;
@@ -304,6 +319,118 @@ mod tests {
             .unwrap()
             .launch()
             .unwrap()
+    }
+
+    #[test]
+    fn application_is_attached_before_on_create_and_is_not_an_activity() {
+        use Call::*;
+        use Value::{Application, This};
+        let mut app = basket();
+        let state = &mut app.state;
+        let mut budget = Budget::new(state).unwrap();
+        let p = &app.program;
+        state.created = false;
+        state.attached = false;
+        assert_eq!(
+            state.platform(p, GetApplication, &[This], &mut budget),
+            Ok(Some(Value::Int(0)))
+        );
+        assert!(
+            state
+                .platform(p, ApplicationContext, &[This], &mut budget)
+                .is_err()
+        );
+        state.attached = true;
+        for (call, receiver) in [
+            (GetApplication, This),
+            (ApplicationContext, This),
+            (ApplicationContext, Application),
+        ] {
+            assert_eq!(
+                state.platform(p, call, &[receiver], &mut budget),
+                Ok(Some(Application))
+            );
+        }
+        for receiver in [
+            Application,
+            Value::Object(0),
+            Value::Int(0),
+            Value::Resources,
+        ] {
+            assert!(
+                state
+                    .platform(p, GetApplication, &[receiver], &mut budget)
+                    .is_err()
+            );
+        }
+        assert_eq!(
+            state.platform(p, GetResources, &[Application], &mut budget),
+            Ok(Some(Value::Resources))
+        );
+        assert!(
+            state
+                .framework(
+                    p,
+                    SetTitle,
+                    &[Application, Value::Int(0)],
+                    &mut budget.text_bytes
+                )
+                .is_err()
+        );
+        assert!(
+            state
+                .framework(
+                    p,
+                    BaseCreate,
+                    &[Application, Value::Int(0)],
+                    &mut budget.text_bytes
+                )
+                .is_err()
+        );
+        assert!(!state.created);
+    }
+
+    #[test]
+    fn nested_activities_share_the_application_without_repeating_its_bootstrap() {
+        let bytes = include_bytes!("../../tests/application/Application.apk");
+        let mut app = crate::Package::inspect(bytes.to_vec())
+            .unwrap()
+            .launch()
+            .unwrap();
+        // Dispatch the same one-receiver call followed by move-result-object
+        // through a host frame without rewriting any signed APK method.
+        let id = app.program.methods.len();
+        app.program.methods.push(Some(crate::dex::Method {
+            guard: None,
+            registers: 2,
+            params: 1,
+            ops: vec![
+                Op::Invoke {
+                    target: Call::GetApplication,
+                    argc: 1,
+                    args: [1, 0, 0, 0, 0],
+                },
+                Op::Result(0),
+                Op::Return(Some(0)),
+            ],
+        }));
+        for depth in [1, 2, 1] {
+            assert_eq!(app.depth(), depth);
+            let mut budget = Budget::new(&app.state).unwrap();
+            let p = &app.program;
+            let frame = Frame::new(p, id, &[Value::This]).unwrap();
+            let receiver = app.state.run(p, frame, &mut budget).unwrap().unwrap();
+            assert_eq!(receiver, Value::Application);
+            let name = app
+                .state
+                .platform(p, Call::GetPackageName, &[receiver], &mut budget)
+                .unwrap()
+                .unwrap();
+            assert_eq!(name.text(p, &app.state).unwrap(), "dev.orbita.application");
+            assert_eq!(app.views()[2].text, "1");
+            drop(budget);
+            app.click(3).unwrap();
+        }
     }
 
     #[test]

@@ -207,7 +207,8 @@ impl State {
                 (ItemAt, [Value::Clip(i), Int(0)]) if usize::from(*i) < b.clips.len() => {
                     Value::ClipItem(*i)
                 }
-                (Text, [Value::ClipItem(i)]) | (Coerce, [Value::ClipItem(i), Value::This]) => {
+                (Text, [Value::ClipItem(i)])
+                | (Coerce, [Value::ClipItem(i), Value::This | Value::Application]) => {
                     *b.clips.get(usize::from(*i)).ok_or(Bad)?
                 }
                 (Uri, [Value::ClipItem(i)]) if usize::from(*i) < b.clips.len() => Int(0),
@@ -265,7 +266,9 @@ impl State {
             (String, [Obj(Ref::Uri)]) => Value::Platform("content://orbita.local/selection"),
             (Type, [Value::Resolver, Obj(Ref::Uri)]) => Value::Platform(mime),
             (Text, [Obj(Ref::Item)]) => Int(0),
-            (Coerce, [Obj(Ref::Item), Value::This]) if mime.starts_with("text/") => {
+            (Coerce, [Obj(Ref::Item), Value::This | Value::Application])
+                if mime.starts_with("text/") =>
+            {
                 let n = grant.bytes.len();
                 if n > 1024 {
                     return Err(Error::Budget);

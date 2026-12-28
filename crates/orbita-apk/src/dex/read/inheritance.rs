@@ -1,4 +1,4 @@
-//! Bind the constructor and onCreate of a package-private Activity chain.
+//! Bind the constructor and onCreate of an APK-local Activity chain.
 //! Parents are ordinary native call targets, never independent screens. No
 //! method is looked up at runtime, even when a parent lives in another DEX.
 use super::*;
@@ -6,12 +6,39 @@ use alloc::collections::BTreeSet;
 
 const MAX_BASES: usize = 4;
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct BaseAccess {
+    // Any immediate subclass in a different Java package requires public
+    // visibility, even if the same base has other, local children.
+    pub needs_public: bool,
+    outside_launcher: bool,
+}
+
+fn namespace(owner: &str) -> &str {
+    owner.rsplit_once('/').map_or("", |(name, _)| name)
+}
+
+fn valid_base(name: &str) -> bool {
+    let Some(path) = name.strip_prefix('L').and_then(|s| s.strip_suffix(';')) else {
+        return false;
+    };
+    !matches!(
+        path.split('/').next(),
+        Some("android" | "java" | "javax" | "dalvik")
+    ) && path.split('/').all(|part| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+    })
+}
+
 /// Names are the only shared identity between DEX files. No local type_id
 /// is compared with a number in another file.
 pub(super) struct Hierarchy<'a> {
     pub launcher: String,
     pub declared: BTreeSet<String>,
-    pub bases: BTreeSet<&'a str>,
+    pub bases: BTreeMap<&'a str, BaseAccess>,
 }
 
 impl<'a> Hierarchy<'a> {
@@ -20,7 +47,7 @@ impl<'a> Hierarchy<'a> {
         let mut tree = Self {
             launcher: descriptor(launcher),
             declared: activities.iter().map(|s| descriptor(s)).collect(),
-            bases: BTreeSet::new(),
+            bases: BTreeMap::new(),
         };
         let mut edges = BTreeMap::new();
         for unit in units {
@@ -57,13 +84,14 @@ impl<'a> Hierarchy<'a> {
             if depth == MAX_BASES
                 || parent == self.launcher
                 || self.declared.contains(parent)
-                || parent.starts_with("Landroid/")
-                || parent.starts_with("Ljava/")
+                || !valid_base(parent)
                 || !seen.insert(parent)
             {
                 return Err(Error::Framework);
             }
-            self.bases.insert(parent);
+            let access = self.bases.entry(parent).or_default();
+            access.needs_public |= namespace(owner) != namespace(parent);
+            access.outside_launcher = namespace(&self.launcher) != namespace(parent);
             owner = parent;
         }
         Err(Error::Framework)
@@ -74,19 +102,19 @@ impl<'a> Hierarchy<'a> {
 pub(super) struct Lineage {
     // Local class_def owners and their original local superclass_idx.
     next: BTreeMap<usize, usize>,
-    bases: BTreeSet<usize>,
+    bases: BTreeMap<usize, BaseAccess>,
 }
 
 impl Lineage {
-    pub fn record(&mut self, owner: usize, parent: usize, base: bool) {
+    pub fn record(&mut self, owner: usize, parent: usize, access: Option<BaseAccess>) {
         self.next.insert(owner, parent);
-        if base {
-            self.bases.insert(owner);
+        if let Some(access) = access {
+            self.bases.insert(owner, access);
         }
     }
 
     pub fn is_base(&self, id: usize) -> bool {
-        self.bases.contains(&id)
+        self.bases.contains_key(&id)
     }
 
     /// Check the original opcode and the decoded receiver before relocation.
@@ -148,10 +176,16 @@ impl Lineage {
             }
             rest = tail;
         }
+        // Outside the launcher package only the first, already checked
+        // super call can enter APK code. Other helpers may be package-private.
+        let outside = self
+            .bases
+            .get(&current.class)
+            .is_some_and(|a| a.outside_launcher);
         for item in rest {
             if let Op::Invoke { target, .. } = item {
                 match *target {
-                    Call::Local(id) if links.is_base_method(id) => {
+                    Call::Local(id) if outside || links.is_base_method(id) => {
                         return Err(Error::Framework);
                     }
                     Call::BaseInit | Call::BaseCreate if parent.is_some() => {
@@ -323,7 +357,7 @@ mod tests {
     }
 
     #[test]
-    fn bases_are_never_screens_and_cannot_be_final_or_abstract() {
+    fn bases_are_never_screens_and_cannot_be_final_or_interfaces() {
         let bytes = dex();
         assert!(parse(bytes.clone()).is_ok());
         assert!(matches!(
@@ -341,7 +375,7 @@ mod tests {
             .unwrap()
             .find(|&at| syms.lineage.is_base(unit.d.word(at).unwrap()))
             .unwrap();
-        for flag in [0x10u32, 0x200, 0x400] {
+        for flag in [0x10u32, 0x200, 0x600, 0x410, 2, 4] {
             let mut changed = bytes.clone();
             changed[pos + 4..pos + 8].copy_from_slice(&flag.to_le_bytes());
             assert!(parse(changed).is_err());
@@ -445,6 +479,147 @@ mod tests {
         assert!(check(i, code, &[bad]).is_err());
     }
 
+    // Move only the standalone DEX fixture's base descriptor. Equal-length
+    // names preserve all section offsets. Neither signed APK is modified.
+    fn moved_base(bytes: &mut [u8], new: &[u8], flags: u32, constructor: u8) {
+        const OLD: &[u8] = b"Ldev/orbita/inherited/BaseActivity;";
+        let unit = Tables::read(bytes, &mut link::Budget::default()).unwrap();
+        let def = unit
+            .d
+            .section(96, 32, 2)
+            .unwrap()
+            .find(|&at| unit.class(unit.d.word(at).unwrap()).unwrap().as_bytes() == OLD);
+        if let Some(at) = def {
+            let mut cursor = unit.d.word(at + 24).unwrap();
+            for count in [0, 0, 1, 1] {
+                assert_eq!(unit.d.leb(&mut cursor).unwrap(), count);
+            }
+            unit.d.leb(&mut cursor).unwrap();
+            bytes[cursor] |= constructor;
+            bytes[at + 4..at + 8].copy_from_slice(&flags.to_le_bytes());
+        }
+        let at = bytes.windows(OLD.len()).position(|s| s == OLD).unwrap();
+        bytes[at..at + OLD.len()].copy_from_slice(new);
+        refresh_header(bytes);
+    }
+
+    #[test]
+    fn public_bases_in_other_packages_run_both_bodies_on_the_same_activity() {
+        for name in [
+            b"Lapp_orbita_inherited_BaseActivity;",
+            b"Landroidx/activity/TheBaseActivity;",
+        ] {
+            for (flags, constructor) in [(0x401, 1), (1, 4)] {
+                let mut single = dex();
+                moved_base(&mut single, name, flags, constructor);
+                let mut pair = split();
+                for bytes in &mut pair {
+                    moved_base(bytes, name, flags, constructor);
+                }
+                let check = |files: &[Vec<u8>]| {
+                    let program = Program::parse(files, LAUNCHER, &[]).unwrap();
+                    let mut app =
+                        crate::Activity::new(program, crate::Preferences::default()).unwrap();
+                    assert_eq!(app.title(), "Reading log");
+                    app.click(2).unwrap();
+                    assert_eq!(app.views()[1].text, "1");
+                    assert_eq!(app.depth(), 1);
+                };
+                check(&[single]);
+                check(&pair);
+                pair.reverse();
+                check(&pair);
+            }
+        }
+    }
+
+    #[test]
+    fn a_cross_package_base_and_its_constructor_must_both_be_accessible() {
+        let name = b"Lapp_orbita_inherited_BaseActivity;";
+        for (flags, constructor) in [(0, 1), (0x400, 4), (1, 0), (0x401, 2), (1, 8), (1, 16)] {
+            let mut pair = split();
+            for bytes in &mut pair {
+                moved_base(bytes, name, flags, constructor);
+            }
+            for _ in 0..2 {
+                assert_eq!(
+                    Program::parse(&pair, LAUNCHER, &[]).err(),
+                    Some(Error::Framework)
+                );
+                pair.reverse();
+            }
+        }
+    }
+
+    #[test]
+    fn a_base_outside_the_launcher_package_cannot_call_local_helpers() {
+        let mut bytes = dex();
+        moved_base(&mut bytes, b"Lapp_orbita_inherited_BaseActivity;", 0x401, 1);
+        let (unit, syms) = tables(&bytes);
+        let mut links = link::Links::default();
+        links.declare(&unit, &syms).unwrap();
+        let (&id, body) = syms
+            .bodies
+            .iter()
+            .find(|(id, _)| {
+                let m = &unit.methods[**id];
+                syms.lineage.is_base(m.class) && unit.strings[m.name] == "<init>"
+            })
+            .unwrap();
+        let invoke = |target| Op::Invoke {
+            target,
+            argc: 1,
+            args: [0; 5],
+        };
+        let init = invoke(Call::BaseInit);
+        let check = |ops: &[Op]| {
+            syms.lineage
+                .validate(&unit, &links, id, &bytes[body.code + 16..], 1, ops)
+        };
+        assert!(check(&[init]).is_ok());
+        let helper = unit.methods.len();
+        assert_eq!(
+            check(&[init, invoke(Call::Local(helper))]),
+            Err(Error::Framework)
+        );
+    }
+
+    #[test]
+    fn package_boundaries_are_checked_for_each_immediate_child() {
+        let edges = BTreeMap::from([
+            ("Lx/Entry;", "Ljo;"),
+            ("Ljo;", "Lf52;"),
+            ("Lf52;", "Landroidx/activity/ComponentActivity;"),
+            ("Landroidx/activity/ComponentActivity;", "Lx/Back;"),
+            ("Lx/Sibling;", "Lx/Back;"),
+            ("Lx/Back;", ACTIVITY),
+        ]);
+        let mut tree = Hierarchy::read(&[], "x.Entry", &[]).unwrap();
+        tree.connect("Lx/Entry;", &edges).unwrap();
+        tree.connect("Lx/Sibling;", &edges).unwrap();
+        assert!(tree.bases["Ljo;"].needs_public);
+        assert!(!tree.bases["Lf52;"].needs_public);
+        assert!(tree.bases["Landroidx/activity/ComponentActivity;"].needs_public);
+        assert!(tree.bases["Lx/Back;"].needs_public);
+        for malformed in [
+            "L;",
+            "L/Name;",
+            "Lx//Name;",
+            "Lx/;",
+            "Lbad.name;",
+            "Lx;Z;",
+            "[Lx;",
+            "I",
+            "Landroid/app/Other;",
+            "Ljava/lang/Object;",
+            "Ljavax/io/Other;",
+            "Ldalvik/system/Other;",
+        ] {
+            let edges = BTreeMap::from([("Lx/Entry;", malformed), (malformed, ACTIVITY)]);
+            assert_eq!(tree.connect("Lx/Entry;", &edges), Err(Error::Framework));
+        }
+    }
+
     #[test]
     fn bounded_ancestry_is_order_independent_and_requires_an_activity_root() {
         let leaf = "Lx/Screen;";
@@ -462,7 +637,7 @@ mod tests {
         ]);
         let tree = connect(edges.clone()).unwrap();
         assert_eq!(tree.bases.len(), 4);
-        assert!(!tree.bases.contains(leaf) && !tree.bases.contains(ACTIVITY));
+        assert!(!tree.bases.contains_key(leaf) && !tree.bases.contains_key(ACTIVITY));
         edges.insert("Lx/E;", ACTIVITY);
         for next in [
             leaf,

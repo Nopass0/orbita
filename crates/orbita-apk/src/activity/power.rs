@@ -106,9 +106,11 @@ impl State {
         use PowerOp::*;
         use Value::{BatteryFilter, BatteryManager, Int, This};
         Ok(Some(match (op, args) {
-            (Service, [This, Value::BatteryClass]) => BatteryManager,
-            (Service, [This, Value::ConnectivityClass]) => Value::ConnectivityManager,
-            (Service, [This, Value::DownloadClass]) => Value::DownloadManager,
+            (Service, [This | Value::Application, Value::BatteryClass]) => BatteryManager,
+            (Service, [This | Value::Application, Value::ConnectivityClass]) => {
+                Value::ConnectivityManager
+            }
+            (Service, [This | Value::Application, Value::DownloadClass]) => Value::DownloadManager,
             (Property, [BatteryManager, Int(key)]) => {
                 Int(property(p.battery, *key, p.legacy_power))
             }
@@ -122,7 +124,7 @@ impl State {
                 budget.filters.initialize(*slot, &action)?;
                 return Ok(None);
             }
-            (Sticky, [This, receiver, BatteryFilter(slot)]) => {
+            (Sticky, [This | Value::Application, receiver, BatteryFilter(slot)]) => {
                 budget.filters.snapshot(*slot, *receiver, p.battery)?
             }
             _ => return Err(Bad),

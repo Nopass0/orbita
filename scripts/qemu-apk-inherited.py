@@ -4,6 +4,8 @@
 The signed example is assembled with Android's D8 and aapt2. Its parent
 initialises the title, its child provides the layout and button handler.
 Use --multidex to load the parent from classes2.dex in the same APK.
+With --steps-app the abstract parent is in a different Java package and
+the title comes from Activity.getApplication().getPackageName().
 """
 from functools import partial
 from pathlib import Path
@@ -19,6 +21,9 @@ android, require, tap = release["android"], release["require"], release["tap"]
 fraction, contrast, SHEET = android["fraction"], android["contrast"], android["SHEET"]
 APK = HERE.parent / "crates/orbita-apk/tests/inherited/Steps.apk"
 SAVED = "/home/user/Android/dev.orbita.inherited.apk"
+APP_APK = APK.parent.parent / "stepsapp/StepsApp.apk"
+APP_SAVED = "/home/user/Android/dev.orbita.stepsapp.apk"
+APP_TITLE = (56, 60, 305, 119)
 TITLE = (56, 60, 205, 119)
 HEADING = (90, 439, 390, 480)
 DIGIT = (210, 490, 270, 542)
@@ -26,9 +31,12 @@ BUTTON = (132, 560, 347, 604)
 # (service calls, metered steps) for construction, onCreate and both taps.
 # Splitting the class definitions must preserve the same execution trace.
 EVENTS = ((4, 4), (35, 39), (8, 9), (8, 9))
+# Both onCreate bodies query the context. The parent's success path
+# takes three identity tests and jumps over the literal error title.
+APP_EVENTS = ((4, 4), (42, 50), (8, 9), (8, 9))
 
 
-def counter(frame, number):
+def counter(frame, number, *, application=False):
     """Check the parent title, child content and each distinct numeral.
 
     The same 480x1040 font rasterizer is used on both targets. Also check
@@ -38,13 +46,19 @@ def counter(frame, number):
     if any(contrast(frame, area, 72) < pixels for area, pixels in
            ((TITLE, 520), (HEADING, 970), (BUTTON, 540))):
         return False
+    if application:
+        # Compare from the same left margin so each scanline has the
+        # same background. Only the package name extends past x=180.
+        prefix = (56, 60, 180, 119)
+        if contrast(frame, APP_TITLE, 72) - contrast(frame, prefix, 72) < 100:
+            return False
     value = contrast(frame, DIGIT, 72)
     low, high = ((297, 337), (117, 157), (247, 287))[number]
     return (low <= value <= high
             and (contrast(frame, (210, 525, 270, 529), 72) >= 64) == (number == 2))
 
 
-def check_steps(log, arm, count=len(EVENTS)):
+def check_steps(log, arm, count=len(EVENTS), *, application=False):
     """Check that each input has produced only its own native events."""
     if arm:
         records = [tuple(map(int, m.groups())) for line in log.splitlines()
@@ -52,10 +66,11 @@ def check_steps(log, arm, count=len(EVENTS)):
     else:
         events, calls, compute, ms = check_android_native.check(log)
         records = [tuple(map(int, m.groups()[1:4])) for m in check_android_native.ENTRY.finditer(log)]
-    require(tuple(event[1:] for event in records) == EVENTS[:count],
-            f"expected {EVENTS[:count]} after input, got {records}")
+    expected = APP_EVENTS if application else EVENTS
+    require(tuple(event[1:] for event in records) == expected[:count],
+            f"expected {expected[:count]} after input, got {records}")
     require(len({event[0] for event in records}) == 1, "native Activity image changed")
-    if count == len(EVENTS):
+    if count == len(expected):
         if arm:
             print(f"ARM64_INHERITED code={records[0][0]}")
         else:
@@ -63,41 +78,51 @@ def check_steps(log, arm, count=len(EVENTS)):
                   f" code={records[0][0]}")
 
 
-def exercise(phone, read, wait, expected, *, arm, source):
+def exercise(phone, read, wait, expected, *, arm, source, application=False):
+    saved = APP_SAVED if application else SAVED
+    title = APP_TITLE if application else TITLE
     require(read(source) == expected, "different input file")
     before = android["review"](phone, False)
-    require(read(SAVED) is None, "installed before approval")
+    require(read(saved) is None, "installed before approval")
     tap(phone, 340, 944, 2)
     wait()
     installed = phone.frame("installed", lambda f: fraction(f, before, SHEET, 35) > 0.022)
-    require(read(SAVED) == expected, "installed package differs")
+    require(read(saved) == expected, "installed package differs")
     check_native = arm_fixture.check_native if arm else check_android_native.check
     check_native(phone.log.read_text(errors="replace"), review_only=True)
     tap(phone, 340, 944, 2)
-    zero = phone.frame("zero", lambda f: fraction(f, installed, SHEET) > 0.07 and counter(f, 0))
-    check_steps(phone.log.read_text(errors="replace"), arm, 2)
+    zero = phone.frame("zero", lambda f: fraction(f, installed, SHEET) > 0.07
+                       and counter(f, 0, application=application))
+    check_steps(phone.log.read_text(errors="replace"), arm, 2, application=application)
     for label, number in (("one", 1), ("two", 2)):
         tap(phone, 238, 582, 2)
-        frame = phone.frame(label, lambda f: counter(f, number))
-        require(all(fraction(frame, zero, area, 38) < 0.01 for area in (TITLE, HEADING, BUTTON)),
+        frame = phone.frame(label, lambda f: counter(f, number, application=application))
+        require(all(fraction(frame, zero, area, 38) < 0.01 for area in (title, HEADING, BUTTON)),
                 "unexpected layout change")
-        require(read(SAVED) == read(source) == expected, "package changed while open")
-        check_steps(phone.log.read_text(errors="replace"), arm, 2 + number)
+        require(read(saved) == read(source) == expected, "package changed while open")
+        check_steps(phone.log.read_text(errors="replace"), arm, 2 + number, application=application)
 
 
 def main():
     parser = release["phone_arguments"](__doc__)
     parser.add_argument("--multidex", action="store_true",
                         help="run StepsMulti with BaseActivity in classes2.dex")
+    parser.add_argument("--steps-app", action="store_true",
+                        help="use StepsApp with two DEX files and verify Application identity")
     args = release["parse"](parser)
-    apk = APK.with_name("StepsMulti.apk") if args.multidex else APK
+    if args.steps_app:
+        apk, name, saved = APP_APK, "inherited_application", APP_SAVED
+    elif args.multidex:
+        apk, name, saved = APK.with_name("StepsMulti.apk"), "inherited_multidex", SAVED
+    else:
+        apk, name, saved = APK, "inherited", SAVED
     source = "/home/user/Загрузки/" + apk.name
-    name = "inherited_multidex" if args.multidex else "inherited"
-    seed = "seed-inherited-multidex" if args.multidex else "seed-inherited"
+    seed = "seed-" + name.replace("_", "-")
     with tempfile.TemporaryDirectory(prefix="orbita-steps-") as temp:
         release["check"](args, Path(temp).resolve(), apk, name=name, seed=seed,
-                         runner=partial(exercise, arm=args.arm, source=source),
-                         source=source, saved=SAVED)
+                         runner=partial(exercise, arm=args.arm, source=source,
+                                        application=args.steps_app),
+                         source=source, saved=saved)
 
 
 if __name__ == "__main__":

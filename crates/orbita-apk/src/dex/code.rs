@@ -406,6 +406,7 @@ impl Compiler<'_> {
                         return Err(Bad);
                     }
                     if info.call == Call::Initializer
+                        || (info.call == Call::GetApplication && !matches!(code, 0x6e | 0x74))
                         || (info.call == Call::AppInit && !matches!(code, 0x70 | 0x76))
                         || (info.call == Call::AppCreate && !matches!(code, 0x6f | 0x75))
                         || (info.call == Call::BaseConfiguration && !matches!(code, 0x6f | 0x75))
@@ -512,6 +513,15 @@ mod tests {
     }
 
     fn with_fields(code: &[u16], fields: &[Field]) -> Result<Vec<Op>> {
+        decode(code, fields, &[], &[])
+    }
+
+    fn decode(
+        code: &[u16],
+        fields: &[Field],
+        methods: &[Ref],
+        targets: &[Target],
+    ) -> Result<Vec<Op>> {
         let bytes = code
             .iter()
             .flat_map(|word| word.to_le_bytes())
@@ -525,19 +535,85 @@ mod tests {
             launcher: 0,
             file_callback: false,
             screens: &Default::default(),
-            methods: &[],
+            methods,
             field_owners: &[],
             words: &bytes,
             registers: 4,
             outs: 2,
             types: &["[Ljava/lang/Object;"],
-            targets: &[],
+            targets,
             fields,
             strings: &[],
             returns: false,
         }
         .compile(None)
         .map(|(ops, _)| ops)
+    }
+
+    #[test]
+    fn get_application_requires_a_virtual_activity_call_and_exact_result_type() {
+        let resolve = |owner, own, result: &str| {
+            Target::framework(
+                owner,
+                own,
+                "getApplication",
+                &Proto {
+                    descriptor: result.into(),
+                    count: 0,
+                },
+            )
+        };
+        let result = "()Landroid/app/Application;";
+        let reference = Ref {
+            class: 1,
+            name: 0,
+            signature: 0,
+        };
+        for (owner, own) in [
+            (ACTIVITY, false),
+            (LIST_ACTIVITY, false),
+            ("Ldev/Screen;", true),
+        ] {
+            let target = resolve(owner, own, result).unwrap();
+            assert_eq!(target.call, Call::GetApplication);
+            assert!(!target.is_static && target.returns && target.argc == 1);
+            let invoke = |op| {
+                decode(
+                    &[op, 0, 2, 0x010c, 0x000e],
+                    &[],
+                    core::slice::from_ref(&reference),
+                    &[target],
+                )
+            };
+            for op in [0x106e, 0x0174] {
+                assert!(matches!(
+                    invoke(op).unwrap().as_slice(),
+                    [
+                        Op::Invoke {
+                            target: Call::GetApplication,
+                            argc: 1,
+                            args: [2, ..]
+                        },
+                        Op::Result(1),
+                        Op::Return(None)
+                    ]
+                ));
+            }
+            for op in [
+                0x106f, 0x1070, 0x1071, 0x1072, 0x0175, 0x0176, 0x0177, 0x0178, 0x206e,
+            ] {
+                assert!(invoke(op).is_err());
+            }
+        }
+        for owner in [
+            CONTEXT,
+            APPLICATION,
+            "Landroid/app/Service;",
+            "Ldev/Screen;",
+        ] {
+            assert!(resolve(owner, false, result).is_err());
+        }
+        assert!(resolve(ACTIVITY, false, "()Landroid/content/Context;").is_err());
     }
 
     #[test]

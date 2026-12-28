@@ -105,6 +105,34 @@ fn parent_and_child_share_one_activity_in_either_dex_order() {
 }
 
 #[test]
+fn signed_steps_app_resolves_an_abstract_parent_and_the_application_context() {
+    let bytes = include_bytes!("../../tests/stepsapp/StepsApp.apk");
+    let pkg = Package::inspect(bytes.to_vec()).unwrap();
+    assert!(matches!(pkg.signature(), Signature::V2(_)));
+    assert_eq!(pkg.installable(), Ok(()));
+    assert_eq!(pkg.info().dex_files, 2);
+    assert!(!pkg.info().custom_application);
+    assert_eq!(pkg.info().id, "dev.orbita.stepsapp");
+    assert_eq!(
+        pkg.info().launcher.as_deref(),
+        Some("dev.orbita.stepsapp.PageActivity")
+    );
+    let mut app = pkg.launch().unwrap();
+    for pages in ["0", "1", "2"] {
+        if pages != "0" {
+            app.click(2).unwrap();
+        }
+        // Only the public abstract parent can supply this name. A null
+        // Application or an Activity alias makes its onCreate set "Error".
+        assert_eq!(app.title(), "dev.orbita.stepsapp");
+        assert_eq!(app.depth(), 1);
+        assert_eq!(app.views()[0].text, "Pages read today");
+        assert_eq!(app.views()[1].text, pages);
+        assert_eq!(app.views()[2].text, "Finished a page");
+    }
+}
+
+#[test]
 fn missing_aliased_and_excess_dex_numbers_block_review_and_shortcuts() {
     for name in [
         "classes0.dex",

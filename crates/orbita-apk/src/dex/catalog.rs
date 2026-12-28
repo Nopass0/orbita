@@ -53,12 +53,12 @@ pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<T
     use CatalogOp::*;
     let op = match (owner, name, p.descriptor.as_str()) {
         (_, "getPackageManager", "()Landroid/content/pm/PackageManager;")
-            if own || matches!(owner, ACTIVITY | CONTEXT) =>
+            if context_owner(owner, own) =>
         {
             Manager
         }
         (_, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;")
-            if own || matches!(owner, ACTIVITY | CONTEXT) =>
+            if context_owner(owner, own) =>
         {
             Owner
         }

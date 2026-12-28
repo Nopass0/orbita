@@ -561,6 +561,7 @@ struct State {
     content: Option<usize>,
     title: Option<Value>,
     initialized: bool,
+    attached: bool,
     created: bool,
 }
 
@@ -957,7 +958,7 @@ impl State {
             BaseInit if this == Value::This && !self.initialized => self.initialized = true,
             BaseCreate
                 if this == Value::This
-                    && self.initialized
+                    && self.attached
                     && !self.created
                     && arg(1)? == Value::Int(0) =>
             {
@@ -965,7 +966,9 @@ impl State {
             }
             Inflate if this == Value::This => self.inflate(p, arg(1)?.int()? as u32)?,
             FindView if this == Value::This => return Ok(Some(self.find(arg(1)?.int()?)?)),
-            TitleResource | GetString if this == Value::This => {
+            TitleResource | GetString
+                if this == Value::This || (call == GetString && this == Value::Application) =>
+            {
                 let text = Value::Resource(p.resources.reference(arg(1)?.int()? as u32)?);
                 if call == GetString {
                     return Ok(Some(text));
@@ -985,7 +988,7 @@ impl State {
                     src.snapshot(self)?
                 });
             }
-            Construct(kind) if arg(1)? == Value::This => {
+            Construct(kind) if matches!(arg(1)?, Value::This | Value::Application) => {
                 let o = self.objects.get_mut(this.object()?).ok_or(Bad)?;
                 if o.kind != kind || o.ready {
                     return Err(Bad);
@@ -1711,6 +1714,7 @@ impl State {
                         }
                         Call::FilledArray
                         | Call::Format
+                        | Call::GetApplication
                         | Call::ApplicationContext
                         | Call::GetPackageName
                         | Call::GetResources

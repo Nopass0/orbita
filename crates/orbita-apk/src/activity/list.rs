@@ -66,7 +66,7 @@ impl Budget {
                 Call::AdapterInit,
                 [
                     Value::Adapter(i),
-                    Value::This,
+                    Value::This | Value::Application,
                     Value::Int(layout),
                     Value::Strings(key),
                 ],

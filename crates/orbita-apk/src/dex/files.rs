@@ -79,7 +79,7 @@ impl FileOp {
 
 pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<Target> {
     use FileOp::*;
-    let context = own || matches!(owner, ACTIVITY | CONTEXT | LIST_ACTIVITY);
+    let context = context_owner(owner, own);
     let op = match (owner, name, p.descriptor.as_str()) {
         (_, "getFilesDir", "()Ljava/io/File;") if context => Files,
         (_, "getCacheDir", "()Ljava/io/File;") if context => Cache,

@@ -16,7 +16,7 @@ pub(crate) enum PowerOp {
 
 pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<Target> {
     use PowerOp::*;
-    let context = own || matches!(owner, ACTIVITY | CONTEXT | LIST_ACTIVITY);
+    let context = context_owner(owner, own);
     let op = match (owner, name, p.descriptor.as_str()) {
         (_, "getSystemService", "(Ljava/lang/Class;)Ljava/lang/Object;") if context => Service,
         (MANAGER, "getIntProperty", "(I)I") => Property,

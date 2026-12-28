@@ -25,11 +25,7 @@ pub(crate) enum CameraOp {
 pub(super) fn resolve(owner: &str, own: bool, name: &str, p: &Proto) -> Option<Target> {
     use CameraOp::*;
     let op = match (owner, name, p.descriptor.as_str()) {
-        (_, "checkSelfPermission", "(Ljava/lang/String;)I")
-            if own || matches!(owner, ACTIVITY | CONTEXT) =>
-        {
-            Check
-        }
+        (_, "checkSelfPermission", "(Ljava/lang/String;)I") if context_owner(owner, own) => Check,
         (_, "requestPermissions", "([Ljava/lang/String;I)V") if own || owner == ACTIVITY => Request,
         (intents::INTENT, "getExtras", "()Landroid/os/Bundle;") => Extras,
         ("Landroid/os/Bundle;", "get", "(Ljava/lang/String;)Ljava/lang/Object;")

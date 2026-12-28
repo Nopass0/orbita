@@ -207,16 +207,24 @@ pub(super) fn read(
         let parent = class(parent_id)?;
         let entry = name == activity;
         let screen = entry || declared.contains(name);
-        let base = hierarchy.bases.contains(name);
+        let access = hierarchy.bases.get(name).copied();
+        let base = access.is_some();
+        let needs_public = access.is_some_and(|a| a.needs_public);
         if base || (screen && !matches!(parent, ACTIVITY | LIST_ACTIVITY)) {
-            symbols.lineage.record(owner, parent_id, base);
+            symbols.lineage.record(owner, parent_id, access);
         }
+        let flags = d.word(def + 4)?;
+        // A base is never instantiated. It can be abstract, but both
+        // lifecycle methods below still need concrete, verified bodies.
         if base
-            && (d.word(def + 4)? & 0x10 != 0 || d.word(def + 12)? != 0 || d.word(def + 28)? != 0)
+            && (flags & !(0x1000 | 0x400 | 1) != 0 // synthetic, abstract, public
+                || (needs_public && flags & 1 == 0)
+                || d.word(def + 12)? != 0
+                || d.word(def + 28)? != 0)
         {
             return Err(Error::Framework);
         }
-        if d.word(def + 4)? & 0x600 != 0 {
+        if !base && flags & 0x600 != 0 {
             return Err(Bad);
         }
         let client = !screen && parent == web::CHROME;
@@ -233,6 +241,7 @@ pub(super) fn read(
             && !application_id.is_empty()
             && resource_class(name, &resources);
         if !entry
+            && !base
             && !client
             && !resource_only
             && (package.is_empty()
@@ -478,6 +487,7 @@ pub(super) fn read(
                         && (access & 8 != 0
                             || !matches!(string(method.name)?, "onClick" | "<init>")))
                     || (base && access & 0x10 != 0)
+                    || (needs_public && !matches!(access & 7, 1 | 4))
                     || (base
                         && if direct_method {
                             !matches!(access & 15, 0 | 1 | 4) || string(method.name)? != "<init>"

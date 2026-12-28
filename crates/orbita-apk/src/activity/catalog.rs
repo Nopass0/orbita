@@ -155,8 +155,12 @@ impl State {
             ApplicationInfo as App, InstalledPackages as List, Int, PackageManager as Pm, This,
         };
         Ok(match (op, params) {
-            (Manager, [This]) => Pm,
-            (Owner, [This]) if p.catalog.first().is_some_and(|v| v.id == p.package_name) => App(0),
+            (Manager, [This | Value::Application]) => Pm,
+            (Owner, [This | Value::Application])
+                if p.catalog.first().is_some_and(|v| v.id == p.package_name) =>
+            {
+                App(0)
+            }
             (Archive, [Pm, Value::ArchivePath, Int(0)]) if b.archive.is_some() => {
                 Value::PackageInfo(SELECTED)
             }
