@@ -110,6 +110,7 @@ impl BrowserApp {
         let tab = &mut self.tabs[self.active];
         if shield || !overlay.owns(ui, window) {
             overlay.drag = None;
+            overlay.scrub.cancel();
         }
         overlay.frame(pane, tab.pip_source(overlay.key)?, ui);
         tab.resources.pip = Some(overlay);
@@ -141,6 +142,7 @@ impl BrowserApp {
             Action::Pin => {
                 overlay.pin = None;
                 overlay.drag = None;
+                overlay.scrub.cancel();
                 overlay.now = -1.;
                 tab.resources.pip = Some(overlay);
                 true

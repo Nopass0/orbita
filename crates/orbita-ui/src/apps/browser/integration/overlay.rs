@@ -154,6 +154,41 @@ fn pip_press_and_scroll_share_one_owner_and_the_same_video_clock() {
 }
 
 #[test]
+fn pip_seek_uses_the_original_player_and_commits_only_on_release() {
+    let _lock = JS_SLOT.lock().unwrap();
+    for phone in [false, true] {
+        let mut d = Driver::new(PAGE, phone);
+        d.open();
+        let area = d.bounds();
+        let decoder = d.player() as *const _;
+        let requests = d.sys.requests.clone();
+        let initial = d.player().position();
+        let center = Vec2::new(area.center().x, area.bottom() - 26.);
+        d.step(Some(center), true);
+        for dx in [-18., 18., -14., 14.] {
+            d.step(Some(Vec2::new(center.x + dx, center.y)), true);
+            assert_eq!(d.player().position(), initial);
+            assert_eq!(d.bounds(), area);
+        }
+        d.step(Some(center), false);
+        let halfway = d.player().duration() / 2.;
+        assert!((d.player().position() - halfway).abs() < 0.001);
+        assert!(!d.player().playing() && d.player().muted());
+        // Lifting the finger away from the bar cancels the drag.
+        d.step(Some(Vec2::new(center.x - 18., center.y)), true);
+        d.step(Some(area.center()), false);
+        assert!((d.player().position() - halfway).abs() < 0.001);
+        assert_eq!(d.bounds(), area);
+        assert_eq!(d.player() as *const _, decoder);
+        assert_eq!(d.sys.requests, requests);
+        assert_eq!(d.app.tabs[0].scroll, 0.);
+        d.input(None, false, Some(crate::input::Key::Escape));
+        assert!(d.app.tabs[0].pip_node().is_none());
+        assert!((d.player().position() - halfway).abs() < 0.001);
+    }
+}
+
+#[test]
 fn pip_move_resize_rotate_and_dismiss_do_not_dispatch_page_clicks() {
     let _lock = JS_SLOT.lock().unwrap();
     let mut d = Driver::new(PAGE, true);
@@ -430,6 +465,28 @@ mod window {
                 guest.frame()
             }
             assert_eq!(guest.clip().position(), time);
+        }
+    }
+
+    #[test]
+    fn pinned_seek_above_another_window_keeps_its_focus_and_decoder() {
+        for phone in [false, true] {
+            let mut guest = Guest::new(phone);
+            guest.pin();
+            guest.d.set_minimized(guest.w, true);
+            let other = guest.d.open(AppKind::Calculator, None);
+            for _ in 0..5 {
+                guest.frame();
+            }
+            let r = guest.rect();
+            let decoder = guest.clip() as *const _;
+            guest.click(Vec2::new(r.center().x, r.bottom() - 26.));
+            assert_eq!(guest.d.focused, Some(other));
+            assert!(guest.browser().picture_pinned(win_key(guest.w, 0)));
+            assert_eq!(guest.clip() as *const _, decoder);
+            assert!((guest.clip().position() - guest.clip().duration() / 2.).abs() < 0.001);
+            assert!(!guest.clip().playing() && guest.clip().muted());
+            assert_eq!(guest.rect(), r);
         }
     }
 

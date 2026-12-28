@@ -239,6 +239,12 @@ Hypervisor Platform, Linux x86-64 использует KVM. Доступен о�
 локальный поток H.264/AAC через MediaSource. В госте проверены мини-плеер,
 возврат на страницу, перемотка и звук при скорости 1,25×.
 
+Позицию видео можно менять прямо в окне «Картинка в картинке».
+Перетащите ползунок и отпустите его. Esc возвращает плеер на страницу
+с выбранным кадром. [Проверка на паузе](docs/screenshots.md#dec28-pip-seek).
+
+![Перемотка в мини-плеере](docs/media/orbita-dec28-pip-seek.webp)
+
 [Оконные приложения Linux](docs/linux-commands.md#окна-wayland)
 запускаются через `bg --window`. Проверены анимация `weston-simple-shm`,
 ресурсы и шрифты [Weston Clickdot](docs/screenshots.md#dec27-clickdot),

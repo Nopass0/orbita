@@ -104,7 +104,7 @@ def large_segments():
                 for p in [root / "init.mp4", *parts]}
 
 
-def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
+def sources(mse=None, pip=False, frames=False, preserve_pitch=True, pip_seek=False):
     fixtures = web["TEST_SITE"]
     paths = {
         "/": ("text/html; charset=utf-8", fixtures / "player.html"),
@@ -174,6 +174,11 @@ def sources(mse=None, pip=False, frames=False, preserve_pitch=True):
     if frames and not preserve_pitch:
         mime, html = data["/"]
         data["/"] = (mime, html.replace(b"<video ", b"<video data-resample ", 1))
+    if pip_seek:
+        pip = True
+        mime, html = data["/"]
+        data["/"] = (mime, html.replace(b"<video ", b"<video data-pip-seek ", 1))
+        data["/studio-scrubbed"] = ("text/plain", b"ack")
     probes = [(pip, "picture.js", ("floating", "inline")),
               (frames, "frames.js", ("frame", "rate"))]
     for enabled, name, states in probes:
@@ -228,6 +233,43 @@ def check_overlay(before, after):
     if count < 1700:
         raise RuntimeError(f"missing floating test chart ({count} new colored pixels)")
     print(f"verified floating chart outside original bounds ({count} colored pixels)", flush=True)
+
+
+def pip_origin(before, overlay):
+    """Locate the changed yellow bar of the paused 3:2 FFmpeg test image."""
+    if before.size != (1920, 1080) or overlay.size != before.size:
+        raise RuntimeError("PiP rail proof needs a 1920x1080 desktop")
+    red, green, blue = overlay.split()
+    yellow = ImageChops.subtract(ImageChops.darker(red, green), blue)
+    delta = ImageChops.difference(overlay, before).convert("L")
+    mask = ImageChops.darker(yellow.point(lambda x: 255 if x >= 180 else 0),
+                             delta.point(lambda x: 255 if x >= 75 else 0))
+    # The yellow stripe ends at the horizontal midpoint. Avoid one stray
+    # colored pixel moving a test click outside the controller.
+    cols = mask.resize((overlay.width, 1), Image.Resampling.BOX).tobytes()
+    rows = mask.resize((1, overlay.height), Image.Resampling.BOX).tobytes()
+    xs = [i for i, n in enumerate(cols) if n > 8]
+    ys = [i for i, n in enumerate(rows) if n > 4]
+    if not (48 <= len(xs) <= 58 and xs[-1] - xs[0] < 59 and len(ys) >= 36):
+        raise RuntimeError("floating chart stripe not visible")
+    # The stripe ends halfway across the 328 x 219 desktop fixture.
+    return xs[-1] + 1 - 164, ys[-1] + 1 - 219
+
+
+def seek_picture(shot, x, y):
+    """Allow asynchronous decode to catch up with the reported clock."""
+    # Rows 22..44 of the 64-line chart avoid both rows of controls.
+    # They correspond to the last two of the four FFmpeg reference rows.
+    region = (x, y + 75, x + 328, y + 150)
+    target = video["FRAMES"][11][-48:]
+    for _ in range(6):
+        frame = shot("floating-seek")
+        sample = frame.crop(region).resize((8, 2), Image.Resampling.BOX).tobytes()
+        error = sum(abs(a - b) for a, b in zip(sample, target)) / len(target)
+        if error <= 8:
+            print(f"verified floating frame 11, RGB mean error {error:.1f}", flush=True)
+            return frame
+    raise RuntimeError(f"floating frame 11 not presented, RGB mean error {error:.1f}")
 
 
 def exercise(qmp, out, root, reader, server, mobile):
@@ -314,17 +356,23 @@ def exercise(qmp, out, root, reader, server, mobile):
         # enterpictureinpicture event. Verify the pixels at that point.
         overlay = shot("floating")
         check_overlay(first, overlay)
+        if server.pip_seek:
+            x, y = pip_origin(first, overlay)
+            # Tap just inside the right end of the 212 px rail.
+            touch(qmp, x + 262, y + 194)
+            wait("scrubbed")
+            check_overlay(first, seek_picture(shot, x, y))
         key("esc")
         wait("inline")
         first = shot("restored-inline")
-        video["verify_frame"](first, locate(first), 0)
+        video["verify_frame"](first, locate(first), 11 if server.pip_seek else 0)
     press(first, (101, 73, 149))
     wait("sound")
     if mobile:
         hub["tilt"](phone, "right", 90)
         wide = True
     active = shot("sound")
-    video["verify_frame"](active, locate(active), 0)
+    video["verify_frame"](active, locate(active), 11 if server.pip_seek else 0)
     press(active, (52, 89, 140))
     wait("seek")
     if server.frames:
@@ -378,6 +426,8 @@ def main():
     parser.add_argument("--v8-direct", action="store_true",
                         help="require the native V8 process and its first successful publication")
     parser.add_argument("--phone", action="store_true", help="tilt a phone through portrait and landscape")
+    parser.add_argument("--pip-seek", action="store_true",
+                        help="seek a paused muted film in the desktop PiP player and check frame 11 after Escape")
     parser.add_argument("--pip", action="store_true",
                         help="verify the embedded picture detaches before normal playback")
     parser.add_argument("--frames", action="store_true",
@@ -390,12 +440,16 @@ def main():
     parser.add_argument("--memory-mib", type=int, choices=(512, 768, 1024, 1536, 2048, 3072, 4096),
                         help="guest RAM in MiB (default 3072 for V8, otherwise 768)")
     args = parser.parse_args()
+    if args.pip_seek and args.phone:
+        parser.error("--pip-seek uses the desktop test chart")
+    args.pip |= args.pip_seek
     if not args.preserve_pitch and not args.frames:
         parser.error("--no-preserve-pitch requires --frames")
     audio = ["-audiodev", "wav,id=sink,path=guest.wav,out.frequency=48000,out.channels=2,out.format=s16",
              "-device", "AC97,audiodev=sink"]
     with ThreadingHTTPServer(("127.0.0.1", 0), PlayerSite) as server:
-        server.sources = sources(args.mse, args.pip, args.frames, args.preserve_pitch)
+        server.sources = sources(args.mse, args.pip, args.frames, args.preserve_pitch, args.pip_seek)
+        server.pip_seek = args.pip_seek
         server.seen, server.posts = [], {}
         server.preserve_pitch = args.preserve_pitch
         server.pip = args.pip

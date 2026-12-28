@@ -138,6 +138,11 @@ impl Embedded {
         }
     }
 
+    /// First available timestamp after removal of older MediaSource frames.
+    pub(in crate::apps) fn buffered_start(&self) -> f64 {
+        self.buffer.spans.first().map_or(0., |span| span.at)
+    }
+
     /// End of the last verified span. Incomplete HTTP responses never
     /// count towards the playable range.
     pub fn buffered(&self) -> f64 {
@@ -252,7 +257,7 @@ impl Embedded {
     }
 
     pub(super) fn jump(&mut self, seconds: f64, resume: bool) {
-        let start = self.buffer.spans.first().map_or(0., |s| s.at);
+        let start = self.buffered_start();
         let target = seconds.clamp(start, self.duration());
         self.freeze();
         self.break_frame_sequence();

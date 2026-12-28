@@ -1,6 +1,7 @@
 //! Picture-in-picture belongs to a single visible page. Keep a node id
 //! here, never a second player, a copy of decoded media or a stream handle.
 mod floating;
+mod seek;
 use super::{
     BrowserApp, Panel, Tab,
     resources::{Resources, Surface},
@@ -24,6 +25,7 @@ pub(super) struct Overlay {
     bottom: bool,
     large: bool,
     drag: Option<Grab>,
+    scrub: seek::Scrub,
     pin: Option<Owner>,
     now: f64,
 }
@@ -45,6 +47,7 @@ impl Overlay {
             bottom: true,
             large: false,
             drag: None,
+            scrub: seek::Scrub::default(),
             pin: None,
             now: -1.,
         }
@@ -169,6 +172,11 @@ impl Overlay {
         let dt = (ui.now - self.now).max(0.).min(0.1) as f32;
         let first = self.now < 0.;
         self.now = ui.now;
+        if self.scrub.held() {
+            // Do not slide the rail out from under a held finger.
+            self.bounds = Self::constrain(self.bounds, pane);
+            return;
+        }
         if let Some(grab) = &mut self.drag {
             let delta = ui.mouse.sub(grab.origin);
             if !grab.moved && delta.length() >= if ui.touch { 8. } else { 4. } {
@@ -389,6 +397,7 @@ impl BrowserApp {
                 let ui = &mut *cx.ui;
                 if !cx.focused || !pip.owns(ui, cx.wid) || ui.popup.is_some() {
                     pip.drag = None;
+                    pip.scrub.cancel();
                 }
                 pip.frame(pane, aspect, ui);
                 shield = pip.drag.is_some()
@@ -448,6 +457,7 @@ impl BrowserApp {
         if action == Action::Pin && !tab.private && cx.focused {
             overlay.pin = Some(Owner::for_tab(cx.wid, tab));
             overlay.drag = None;
+            overlay.scrub.cancel();
         }
         if matches!(action, Action::Keep | Action::Pin) {
             tab.resources.show_live(overlay.key, true);
@@ -475,7 +485,7 @@ impl Overlay {
     fn owns(self, ui: &Ui, owner: u64) -> bool {
         let scope = self.scope(owner);
         ui.active
-            .is_some_and(|a| (0..=5).any(|i| id2(scope, i) == a))
+            .is_some_and(|a| (0..=6).any(|i| id2(scope, i) == a))
     }
 
     fn draw(
@@ -519,7 +529,12 @@ impl Overlay {
         let right = top.split_right(controls).1;
         let play = bottom.split_left(controls).0;
         let sound = bottom.split_right(controls).1;
-        let safe = if show && area.h > 120. {
+        let window = if show && ui.views.browser.media().any(|action| action == 1) {
+            seek::Span::new(movie.buffered_start(), movie.buffered(), movie.live(), movie.loading())
+        } else {
+            None
+        };
+        let safe = if show && (area.h > 120. || window.is_some()) {
             area.split_bottom(controls).0
         } else {
             area
@@ -602,9 +617,20 @@ impl Overlay {
                 movie.set_muted(!muted);
                 ui.anims.mark_active();
             }
+            if let Some(span) = window {
+                let seek = id2(scope, 6);
+                let slot = bottom.inset_xy(controls, 0.);
+                self.scrub.draw(ui, seek, slot, span, movie);
+                if self.scrub.held() && ui.left_pressed() {
+                    ui.capture_gesture(seek);
+                }
+            }
             ui.p.pop_opacity();
         }
-        if movie.duration() > 0. {
+        if window.is_none() {
+            self.scrub.cancel();
+        }
+        if window.is_none() && movie.duration() > 0. {
             let rail = Rect::new(
                 area.x + radius,
                 area.bottom() - 4.,
