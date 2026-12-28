@@ -44,6 +44,8 @@ pub use cursor::CursorLayer;
 pub use scene::{SavedScene, ThemePreview};
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
 mod shadow_sse;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod solid_sse;
 
 /// Предумноженный цвет на время смешивания.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -2402,20 +2404,17 @@ fn highlight_clear_core(inst: &Instance, area: Rect) -> Option<Rect> {
     shifted.rect[1] += shift;
     // The same conservative margin as the ordinary rectangle core covers
     // half-pixel centres and the bounded difference in subtraction order.
-    rounded_coverage_core(&shifted, area, 0.0)
+    coverage_core(&shifted, area, 0.0, true)
 }
 
 /// Return an integer subregion of `area` where a rectangle `inst` has
 /// exactly unit shape/clip coverage and no visible border contribution.
-/// The inset of each shape is conservative: both SDF coordinates stay
-/// inside the straight edges, beyond the active corner radius, border
-/// width and antialiasing margin. Fall back for unbounded or unusual
-/// geometry, highlights, or when the remaining core is too small.
+/// Fall back for unbounded or unusual geometry, highlights, or a small core.
 fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
     if inst.extra[3] != 0.0 || !inst.border.iter().all(|&v| (0.0..=1.0).contains(&v)) {
         return None;
     }
-    rounded_coverage_core(inst, area, inst.params[1])
+    coverage_core(inst, area, inst.params[1], inst.grad0[0] == 0.)
 }
 
 /// Find a conservative integer region in `area` with both shape and clip
@@ -2424,6 +2423,12 @@ fn flat_rect_core(inst: &Instance, area: Rect) -> Option<Rect> {
 /// interior. Bounded inputs keep half-pixel coordinates precise; invalid
 /// geometry or a core narrower than eight pixels uses the generic path.
 fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Option<Rect> {
+    // Shadow exclusion also extends whole rows through the straight sides.
+    // Those spans need the original full-radius margin on the opposite axis.
+    coverage_core(inst, area, inset_extra, false)
+}
+
+fn coverage_core(inst: &Instance, area: Rect, inset_extra: f32, diagonal: bool) -> Option<Rect> {
     let bounded = |v: f32| math::abs(v) <= 65_536.0;
     if !inst.rect.iter().chain(&inst.clip).copied().all(bounded)
         || !inst.radii.iter().copied().chain([inst.extra[0], inset_extra]).all(|v| bounded(v) && v >= 0.0)
@@ -2433,8 +2438,20 @@ fn rounded_coverage_core(inst: &Instance, area: Rect, inset_extra: f32) -> Optio
     let [x, y, w, h] = inst.rect;
     let [cx0, cy0, cx1, cy1] = inst.clip;
     let r = inst.radii.iter().copied().fold(0.0, math::max);
-    let inset = r + inset_extra + 2.0;
-    let clip_inset = inst.extra[0] + 2.0;
+    // For large solid fills, strokes and inset highlights, the four
+    // corners of the inner box may lie within the curved portion. With
+    // a 0.30r inset both SDF components are at most 0.70r. Their length
+    // is below r (0.70 * sqrt(2) < 1). Then apply the border and the same
+    // two-pixel allowance on both axes, including on the straight runs.
+    let factor = if diagonal && area.w * area.h >= 32_768.
+        && 2. * r <= w.min(h) && 2. * inst.extra[0] <= (cx1 - cx0).min(cy1 - cy0)
+    {
+        0.30
+    } else {
+        1.
+    };
+    let inset = r * factor + inset_extra + 2.0;
+    let clip_inset = inst.extra[0] * factor + 2.0;
     let left = math::ceil(math::max(area.x, math::max(x + inset, cx0 + clip_inset)));
     let top = math::ceil(math::max(area.y, math::max(y + inset, cy0 + clip_inset)));
     let right = math::floor(math::min(area.right(), math::min(x + w - inset, cx1 - clip_inset)));
@@ -2454,8 +2471,20 @@ fn blend_solid_rows(src: Px, area: Rect, target: &mut [u32], rows: Rows) {
     let y1 = area.bottom() as usize;
     if (x1 - x0).saturating_mul(y1 - y0) >= 8192 {
         let color = solid_blend_map(src);
+        #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+        let blend = if x1 - x0 >= 128 && (x1 - x0).saturating_mul(y1 - y0) >= 131_072 {
+            solid_sse::Blend::fit(src.a, &color)
+        } else {
+            None
+        };
         for y in y0..y1 {
-            for dst in &mut target[rows.at(y) + x0..rows.at(y) + x1] {
+            let row = &mut target[rows.at(y) + x0..rows.at(y) + x1];
+            #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+            let row = match &blend {
+                Some(op) => op.row(row),
+                None => row,
+            };
+            for dst in row {
                 let b = (*dst & 0xff) as usize;
                 let g = ((*dst >> 8) & 0xff) as usize;
                 let r = ((*dst >> 16) & 0xff) as usize;
@@ -3833,6 +3862,50 @@ mod tests {
         let mut b = a;
         b[8] = [1.0, 2.0, 3.0, 5.0];
         assert_ne!(inst_hash(&inst, &a), inst_hash(&inst, &b));
+    }
+
+    #[test]
+    fn large_panes_keep_full_coverage_at_the_new_inner_corners() {
+        let area = Rect::new(0., 0., 720., 600.);
+        let mut inst = Instance {
+            rect: [0., 0., area.w, area.h],
+            clip: [0., 0., area.w, area.h],
+            radii: [18.; 4],
+            ..Default::default()
+        };
+        assert_eq!(flat_rect_core(&inst, area), Some(Rect::new(8., 8., 704., 584.)));
+        inst.grad0 = inst.rect;
+        inst.grad1 = inst.radii;
+        assert_eq!(shadow_exclusion_core(&inst, area), Some(Rect::new(20., 20., 680., 560.)));
+    }
+
+    #[test]
+    fn inset_border_and_highlight_match_full_sampling_on_large_clipped_panes() {
+        let atlas = &Painter::new().fonts.atlas;
+        let area = Rect::new(3., 2., 288., 217.);
+        let stride = 299_usize;
+        let seed: Vec<_> = (0..stride * 223)
+            .map(|i| (i as u32).wrapping_mul(0x6d2b_79f5)).collect();
+        for (radius, clip) in [(18., 0.), (0., 44.), (102.5, 71.75)] {
+            for (alpha, border, shift) in [(1., 0., 0.), (0.41, 3.25, 0.), (0., 1., 0.), (0.7, 0., 1.5)] {
+                let inst = Instance {
+                    rect: [3.125, 2.875, 286.5, 215.75],
+                    clip: [8.25, 4.25, 288.125, 216.75],
+                    radii: [radius, 0., radius * 0.5, radius],
+                    extra: [clip, 0., 0., shift],
+                    params: [Kind::Rect as u32 as f32, border, 0., 0.],
+                    border: [0.4, 0.5, 0.7, 0.91],
+                    color0: [0.31, 0.4, 0.87, alpha],
+                    ..Default::default()
+                };
+                let mut expected = seed.clone();
+                let mut actual = seed.clone();
+                let bg = |_, _| Px::default();
+                draw_sampled(&inst, &[], atlas, area, &mut expected, stride.into(), &bg);
+                draw_instance(&inst, &[], atlas, area, &mut actual, stride.into(), &bg, &mut Vec::new());
+                assert!(actual == expected, "{radius} {clip} {alpha} {border} {shift}");
+            }
+        }
     }
 
     #[test]

@@ -44,9 +44,8 @@ pub(super) fn visible_rows(
     visible
 }
 
-/// Pick a split only when at least two large shadowed surfaces overlap the
-/// display list. The shadow marks where to start redrawing the front surface.
-/// Nothing about its opacity, shape, position or content is assumed.
+/// Replay a moving front surface, or a full-screen fade over a window,
+/// using the lower display list and its changes as the retained prefix.
 pub(super) fn stable_prefix(
     frame: &Frame,
     background: Option<(usize, usize)>,
@@ -58,6 +57,26 @@ pub(super) fn stable_prefix(
         Some((0, end)) => end,
         _ => return None,
     };
+    // A changing full-screen tint forces full damage, including the dock
+    // and top bar. Retain the scene immediately before the tint. Retained
+    // still repairs every changed lower command, including a moving window.
+    // The tint, sheet and pointer are composited anew over those pixels.
+    if let Some(window) = &frame.foreground {
+        let screen = Rect::new(0., 0., frame.width as f32, frame.height as f32);
+        for (split, pair) in frame.instances.windows(2).enumerate().skip(window.end.max(offset)) {
+            let (tint, shadow) = (&pair[0], &pair[1]);
+            if shadow.params[0] == Kind::Shadow as u32 as f32
+                && shadow.grad0[2] * shadow.grad0[3] >= MIN_AREA
+                && tint.params[0] == Kind::Rect as u32 as f32
+                && tint.grad0[0] == 0. && tint.params[1] == 0. && tint.extra[3] == 0.
+                && tint.color0[3] > 0. && tint.color0[3] < 1.
+                && super::fully_covered_rect(tint, screen)
+                && !frame.previews.iter().any(|p| p.position == split)
+            {
+                return Some((split, split - offset));
+            }
+        }
+    }
     // At 150% scale the dock and wide popups can exceed MIN_AREA. They
     // are painted after the window and must not become the cache split:
     // their "stable" prefix would include the moving window itself.
@@ -337,6 +356,62 @@ mod tests {
             SoftRenderer::new(w, h).render(frame, atlas, &mut expected, w as usize);
             assert!(actual == expected, "frame {i}");
             assert_eq!(damage.iter().all(|r| r.y >= 38.), i == 1, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn full_screen_fade_repairs_the_moving_window_without_replaying_the_whole_desktop() {
+        let (w, h, stride) = (772, 432, 779_usize);
+        let mut p = Painter::new();
+        let mut renderer = SoftRenderer::new(w, h);
+        let mut actual = vec![7; stride * h as usize];
+        let mut expected = actual.clone();
+        let mut trial = actual.clone();
+        let mut retained = Retained::default();
+        let shadow = Shadow::new(0., 3., 12., -1., Color::BLACK);
+        for (step, alpha) in [0.9, 0.72, 0.54, 0.32, 0.71, 0.42, 0.2, 0.1, 0.].into_iter().enumerate() {
+            p.begin_frame(w, h, 1., Color::BLACK);
+            let key = if step < 5 { 91 } else { 92 };
+            p.begin_cached(key);
+            p.rect(p.screen, 0., Paint::Solid(if key == 91 { Color::BLACK } else { Color::WHITE }));
+            p.end_cached();
+            let start = p.instance_count();
+            let window = Rect::new(116.5 + step as f32 * 1.5, 69.25, 275., 189.);
+            p.push_opacity(1. - alpha);
+            p.shadow(window, 16., shadow);
+            p.rect(window, 16., Paint::Solid(Color::WHITE));
+            p.pop_opacity();
+            p.window_surface(start);
+            p.rect(Rect::new(0., 0., 772., 31.), 0., Paint::Solid(Color::hex(0x2277bb88)));
+            if step == 3 {
+                p.rect(Rect::new(661., 12., 38., 16.), 3., Paint::Solid(Color::WHITE));
+            }
+            let split = p.instance_count();
+            if alpha > 0. {
+                p.push_opacity(alpha);
+                p.rect(p.screen, 0., Paint::Solid(Color::hex(0x03091765)));
+                let menu = Rect::new(211., 92.25 + step as f32, 326., 225.);
+                p.shadow(menu, 19., shadow);
+                p.rect(menu, 19., Paint::Solid(Color::hex(0x73a8e5ac)));
+                p.pop_opacity();
+            }
+            p.rect(Rect::new(42. + step as f32, 71., 8., 12.), 2., Paint::Solid(Color::WHITE));
+            p.end_frame();
+            let (frame, atlas) = (p.frame(), &p.fonts.atlas);
+            let damage = renderer.render(frame, atlas, &mut actual, stride);
+            SoftRenderer::new(w, h).render(frame, atlas, &mut expected, stride);
+            assert!(actual == expected, "frame {step}");
+            assert_eq!(damage, [p.screen]);
+            let active = !matches!(step, 0 | 5) && alpha > 0.;
+            assert_eq!(renderer.layer_end, active.then_some((split, split - 1)));
+            let mut replay = 0.;
+            retained.compose(&renderer, p.screen, &mut trial, stride.into(), h as usize, usize::MAX,
+                |_, area, commands| {
+                    if commands.start == 0 { replay += area.w * area.h; }
+                }, frame.instances.len());
+            if matches!(step, 2 | 3 | 4 | 7) {
+                assert!(replay >= window.w * window.h && replay < p.screen.w * p.screen.h * 0.4);
+            }
         }
     }
 
