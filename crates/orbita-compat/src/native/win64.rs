@@ -107,6 +107,12 @@ table! {
     FindFirstEx => FindFirstFileExW,
     Attributes => GetFileAttributesW,
     AttributesEx => GetFileAttributesExW,
+    OpenA => CreateFileA,
+    AttributesA => GetFileAttributesA,
+    AttributesExA => GetFileAttributesExA,
+    Information => GetFileInformationByHandle,
+    FinalPathA => GetFinalPathNameByHandleA,
+    FinalPathW => GetFinalPathNameByHandleW,
 }
 
 impl WinCall {

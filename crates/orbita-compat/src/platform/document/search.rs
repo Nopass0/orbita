@@ -30,7 +30,7 @@ impl Searches {
 
 // WIN32_FILE_ATTRIBUTE_DATA is also the first 36 bytes of WIN32_FIND_DATAW
 // on both ABIs. The snapshot has no filesystem times, aliases or reparse tag.
-fn metadata(source: &Selected) -> [u8; 36] {
+pub(super) fn metadata(source: &Selected) -> [u8; 36] {
     let mut data = [0; 36];
     let length = source.data.len() as u64;
     data[..4].copy_from_slice(&READONLY.to_le_bytes());
@@ -87,6 +87,7 @@ impl Console {
         mem: &mut Memory,
         name: u64,
         extended: Option<(u32, u64)>,
+        wide: bool,
     ) -> Result<Reply> {
         let invalid = if extended.is_some() {
             0
@@ -103,7 +104,7 @@ impl Console {
         }
         self.document.check_name()?;
         let source = self.document.source.as_ref().ok_or(Error::Service)?;
-        if !Document::matches(source, mem, name)? {
+        if !Document::matches(source, mem, name, wide)? {
             self.last_error = FILE_NOT_FOUND;
             return Ok(Reply::Value(invalid));
         }

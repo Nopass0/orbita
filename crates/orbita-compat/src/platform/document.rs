@@ -1,5 +1,6 @@
 //! One explicitly selected PE input, never a VFS path or host handle.
 //! Every invocation starts closed and may open only this private snapshot.
+mod information;
 mod search;
 use super::{Console, Error, Memory, Reply, Result};
 use crate::{MAX_INPUT, Selected};
@@ -48,23 +49,35 @@ impl Document {
         Ok(self.source.as_ref().ok_or(Error::Service)?.data.len() as u64)
     }
 
-    // Check one UTF-16 unit at a time, stopping at the first difference.
-    // No user-supplied path is normalized or handed back to the kernel.
-    fn matches(source: &Selected, mem: &Memory, mut at: u64) -> Result<bool> {
+    // Exact UTF-8 (A) or UTF-16LE (W). Comparing the encoded name directly
+    // avoids allocation, locale fallback and reading past the first mismatch.
+    fn matches(source: &Selected, mem: &Memory, at: u64, wide: bool) -> Result<bool> {
+        if wide {
+            Self::match_units(source.name.encode_utf16(), mem, at, 2)
+        } else {
+            Self::match_units(source.name.bytes().map(u16::from), mem, at, 1)
+        }
+    }
+
+    fn match_units(
+        mut name: impl Iterator<Item = u16>,
+        mem: &Memory,
+        mut at: u64,
+        width: usize,
+    ) -> Result<bool> {
         let next = |at: &mut u64| -> Result<u16> {
-            let ch = mem.number(*at, 2)? as u16;
-            *at = at.checked_add(2).ok_or(Error::Address)?;
+            let ch = mem.number(*at, width)? as u16;
+            *at = at.checked_add(width as u64).ok_or(Error::Address)?;
             Ok(ch)
         };
         let mut first = next(&mut at)?;
-        if first == u16::from(b'C') && mem.number(at, 2)? == u64::from(b':') {
+        if first == u16::from(b'C') && mem.number(at, width)? == u64::from(b':') {
             next(&mut at)?;
             if !matches!(next(&mut at)?, 47 | 92) {
                 return Ok(false);
             }
             first = next(&mut at)?;
         }
-        let mut name = source.name.encode_utf16();
         if name.next() != Some(first) {
             return Ok(false);
         }
@@ -88,6 +101,7 @@ impl Console {
         mem: &Memory,
         [name, access, share, attributes]: [u64; 4],
         sp: u64,
+        wide: bool,
     ) -> Result<Reply> {
         if self.document.source.is_none() {
             return self.open_error(ACCESS_DENIED);
@@ -105,7 +119,7 @@ impl Console {
         }
         self.document.check_name()?;
         let source = self.document.source.as_ref().ok_or(Error::Service)?;
-        if !Document::matches(source, mem, name)? {
+        if !Document::matches(source, mem, name, wide)? {
             return self.open_error(2);
         }
         if self.document.handle.is_some() {
@@ -230,6 +244,135 @@ mod tests {
         };
         m.store(SP + 40, 8, 0).unwrap();
         h
+    }
+
+    #[test]
+    fn narrow_lookups_share_the_exact_name_and_never_open_an_alias() {
+        let (mut c, mut m) = setup();
+        let mut empty = Console::default();
+        let invalid = Ok(Reply::Value(u32::MAX as u64));
+        let fail = Ok(Reply::Value(0));
+        let ok = Ok(Reply::Value(1));
+        let args = [PATH, READ as u64, 1, 0];
+        assert_eq!(
+            empty.windows(&mut m, Api::CreateFileA, [u64::MAX; 4], u64::MAX),
+            Ok(Reply::Value(u64::MAX))
+        );
+        assert_eq!(empty.last_error, ACCESS_DENIED);
+        assert_eq!(
+            empty.windows(&mut m, Api::GetFileAttributesA, [u64::MAX; 4], SP),
+            invalid
+        );
+        assert_eq!(empty.last_error, ACCESS_DENIED);
+        m.store(SP + 40, 8, 3).unwrap();
+        m.write(DATA, &[0xa5; 36]).unwrap();
+        for name in [
+            "отчёт.pc\0".as_bytes(),
+            "Отчёт.pc.\0".as_bytes(),
+            "C:Отчёт.pc\0".as_bytes(),
+            "../Отчёт.pc\0".as_bytes(),
+            "\\\\?\\C:\\Отчёт.pc\0".as_bytes(),
+            "\\\\server\\Отчёт.pc\0".as_bytes(),
+            b"*\0",
+            b"\xff\0",
+            b"\0",
+        ] {
+            m.write(PATH, name).unwrap();
+            assert_eq!(
+                c.windows(&mut m, Api::GetFileAttributesA, args, SP),
+                invalid
+            );
+            assert_eq!(
+                c.windows(&mut m, Api::GetFileAttributesExA, [PATH, 0, DATA, 0], SP),
+                fail
+            );
+            assert_eq!(
+                c.windows(&mut m, Api::CreateFileA, args, SP),
+                Ok(Reply::Value(u64::MAX))
+            );
+            assert_eq!(c.last_error, 2);
+            assert_eq!(m.read(DATA, 36).unwrap(), &[0xa5; 36]);
+        }
+        m.write(PATH, "C:/Отчёт.pc\0".as_bytes()).unwrap();
+        assert_eq!(c.windows(&mut m, Api::GetFileAttributesA, args, SP), ok);
+        assert_eq!(
+            c.windows(&mut m, Api::CreateFileA, args, SP),
+            Ok(Reply::Value(BASE))
+        );
+        assert_eq!(open(&mut c, &mut m, "Отчёт.pc"), u64::MAX);
+        assert_eq!(c.last_error, 32);
+        c.document.checked = 127;
+        assert_eq!(
+            c.windows(&mut m, Api::GetFinalPathNameByHandleA, [BASE, 0, 0, 4], SP),
+            Ok(Reply::Value(("Отчёт.pc".len() + 2) as u64))
+        );
+        assert_eq!(
+            c.windows(&mut m, Api::GetFileAttributesW, args, SP),
+            Err(Error::Limit)
+        );
+        assert_eq!(
+            c.windows(&mut m, Api::GetFileAttributesA, args, SP),
+            Err(Error::Limit)
+        );
+    }
+
+    #[test]
+    fn handle_queries_validate_flags_and_bounds_and_keep_the_snapshot_identity() {
+        let (mut c, mut m) = setup();
+        let name = "x".repeat(128);
+        c.attach(Some(Arc::new(Selected {
+            name: name.clone(),
+            data: alloc::vec![],
+        })));
+        let h = open(&mut c, &mut m, &name);
+        let fail = Ok(Reply::Value(0));
+        let ok = Ok(Reply::Value(1));
+        m.write(DATA, &[0xcc; 273]).unwrap();
+        for api in [
+            Api::GetFinalPathNameByHandleA,
+            Api::GetFinalPathNameByHandleW,
+        ] {
+            for (dst, flags) in [(0, 0), (DATA, 1), (DATA, 2), (DATA, 5), (DATA, 16)] {
+                assert_eq!(c.windows(&mut m, api, [h, dst, 136, flags], SP), fail);
+                assert_eq!(c.last_error, 87);
+            }
+            assert_eq!(
+                c.windows(&mut m, api, [h, u64::MAX, 136, 0], SP),
+                Err(Error::Address)
+            );
+            assert_eq!(
+                c.windows(&mut m, api, [h, DATA, 135, 0], SP),
+                Ok(Reply::Value(136))
+            );
+        }
+        assert_eq!(m.read(DATA, 273).unwrap(), &[0xcc; 273]);
+        assert_eq!(
+            c.windows(
+                &mut m,
+                Api::GetFinalPathNameByHandleW,
+                [h, DATA, 136, 0],
+                SP
+            ),
+            Ok(Reply::Value(135))
+        );
+        assert_eq!(m.read(DATA + 268, 5).unwrap(), &[b'x', 0, 0, 0, 0xcc]);
+        let info = Api::GetFileInformationByHandle;
+        assert_eq!(c.windows(&mut m, info, [h, 0, 0, 0], SP), fail);
+        assert_eq!(c.last_error, 87);
+        assert_eq!(
+            c.windows(&mut m, info, [h, u64::MAX, 0, 0], SP),
+            Err(Error::Address)
+        );
+        assert_eq!(c.windows(&mut m, info, [h, DATA, 0, 0], SP), ok);
+        let saved = m.read(DATA, 52).unwrap().to_vec();
+        assert_eq!(&saved[32..40], &[0; 8]);
+        assert_eq!(c.close_document(h), ok);
+        let second = open(&mut c, &mut m, &name);
+        assert_ne!(second, h);
+        assert_eq!(c.windows(&mut m, info, [h, DATA + 64, 0, 0], SP), fail);
+        assert_eq!(c.last_error, BAD_HANDLE);
+        assert_eq!(c.windows(&mut m, info, [second, DATA + 64, 0, 0], SP), ok);
+        assert_eq!(m.read(DATA + 64, 52).unwrap(), saved);
     }
 
     #[test]

@@ -154,6 +154,8 @@ fn main() {
             || action.starts_with("import-filt=")
             || action.starts_with("seed-filt=")
             || action.starts_with("import-w64=")
+            || action.starts_with("import-finfo=")
+            || action.starts_with("seed-finfo=")
             || action.starts_with("import-project=")
             || action.starts_with("import-config=")
             || action.starts_with("seed-w64=")
@@ -179,6 +181,8 @@ fn main() {
                 &[("nsis.exe", b"MZ")]
             } else if kind == "seed-launcher" {
                 &[("w64devkit.exe", b"MZ")]
+            } else if kind == "seed-finfo" {
+                &[("finfo.exe", b"MZ"), ("source.txt", b"Orbita"), ("hidden.txt", b"Hidden")]
             } else if kind == "seed-project" {
                 &[("pkg-config.exe", b"MZ"), ("app.pc", b"Name: "), ("lib.pc", b"Name: ")]
             } else if kind == "seed-config" {

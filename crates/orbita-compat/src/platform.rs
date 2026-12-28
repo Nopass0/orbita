@@ -22,6 +22,12 @@ pub(super) enum Api {
     GetFileType,
     GetFileSizeEx,
     CreateFileW,
+    CreateFileA,
+    GetFileAttributesA,
+    GetFileAttributesExA,
+    GetFileInformationByHandle,
+    GetFinalPathNameByHandleA,
+    GetFinalPathNameByHandleW,
     SetFilePointerEx,
     GetLastError,
     SetLastError,
@@ -69,26 +75,33 @@ impl Api {
             | Self::CloseHandle
             | Self::FindClose
             | Self::GetFileAttributesW
+            | Self::GetFileAttributesA
             | Self::GetStdHandle
             | Self::ExitProcess => 1,
             Self::FindFirstFileW
             | Self::FindNextFileW
             | Self::GetFileSizeEx
+            | Self::GetFileInformationByHandle
             | Self::ArgvW
             | Self::DirectoryW
             | Self::ConsoleMode
             | Self::SetConsoleMode => 2,
             Self::GetModuleFileNameW
             | Self::GetEnvironmentVariableW
-            | Self::GetFileAttributesExW => 3,
-            Self::MessageBoxW | Self::VirtualAlloc | Self::UnDecorateSymbolName => 4,
+            | Self::GetFileAttributesExW
+            | Self::GetFileAttributesExA => 3,
+            Self::MessageBoxW
+            | Self::VirtualAlloc
+            | Self::UnDecorateSymbolName
+            | Self::GetFinalPathNameByHandleA
+            | Self::GetFinalPathNameByHandleW => 4,
             Self::ReadFile
             | Self::WriteFile
             | Self::WriteConsoleA
             | Self::WriteConsoleW
             | Self::SetFilePointerEx => 5,
             Self::MultiByteToWideChar | Self::FindFirstFileExW => 6,
-            Self::CreateFileW => 7,
+            Self::CreateFileW | Self::CreateFileA => 7,
             Self::WideCharToMultiByte => 8,
             Self::Window(w) => match w {
                 W::InitCommonControls => 0,
@@ -182,6 +195,12 @@ impl Api {
             b"GetFileType" => Self::GetFileType,
             b"GetFileSizeEx" => Self::GetFileSizeEx,
             b"CreateFileW" => Self::CreateFileW,
+            b"CreateFileA" => Self::CreateFileA,
+            b"GetFileAttributesA" => Self::GetFileAttributesA,
+            b"GetFileAttributesExA" => Self::GetFileAttributesExA,
+            b"GetFileInformationByHandle" => Self::GetFileInformationByHandle,
+            b"GetFinalPathNameByHandleA" => Self::GetFinalPathNameByHandleA,
+            b"GetFinalPathNameByHandleW" => Self::GetFinalPathNameByHandleW,
             b"SetFilePointerEx" => Self::SetFilePointerEx,
             b"GetLastError" => Self::GetLastError,
             b"SetLastError" => Self::SetLastError,
@@ -219,6 +238,12 @@ impl Api {
             Self::GetFileType => "GetFileType",
             Self::GetFileSizeEx => "GetFileSizeEx",
             Self::CreateFileW => "CreateFileW",
+            Self::CreateFileA => "CreateFileA",
+            Self::GetFileAttributesA => "GetFileAttributesA",
+            Self::GetFileAttributesExA => "GetFileAttributesExA",
+            Self::GetFileInformationByHandle => "GetFileInformationByHandle",
+            Self::GetFinalPathNameByHandleA => "GetFinalPathNameByHandleA",
+            Self::GetFinalPathNameByHandleW => "GetFinalPathNameByHandleW",
             Self::SetFilePointerEx => "SetFilePointerEx",
             Self::GetLastError => "GetLastError",
             Self::SetLastError => "SetLastError",
@@ -437,8 +462,15 @@ impl Console {
             Api::FindFirstFileExW => self.find_first(mem, a, c, Some((b as u32, d as u32, sp))),
             Api::FindNextFileW => self.find_next(a),
             Api::FindClose => self.find_close(a),
-            Api::GetFileAttributesW => self.attributes(mem, a, None),
-            Api::GetFileAttributesExW => self.attributes(mem, a, Some((b as u32, c))),
+            Api::GetFileAttributesW | Api::GetFileAttributesA => {
+                self.attributes(mem, a, None, api == Api::GetFileAttributesW)
+            }
+            Api::GetFileAttributesExW | Api::GetFileAttributesExA => self.attributes(
+                mem,
+                a,
+                Some((b as u32, c)),
+                api == Api::GetFileAttributesExW,
+            ),
             Api::ReadFile | Api::WriteFile | Api::WriteConsoleA | Api::WriteConsoleW
                 if document::Document::search_token(a) =>
             {
@@ -450,7 +482,13 @@ impl Console {
                 Ok(Reply::Value(0))
             }
             // The only possible file is the user-selected immutable snapshot.
-            Api::CreateFileW => self.open_document(mem, args, sp),
+            Api::CreateFileW | Api::CreateFileA => {
+                self.open_document(mem, args, sp, api == Api::CreateFileW)
+            }
+            Api::GetFileInformationByHandle => self.document_info(mem, a, b),
+            Api::GetFinalPathNameByHandleA | Api::GetFinalPathNameByHandleW => {
+                self.final_path(mem, args, api == Api::GetFinalPathNameByHandleW)
+            }
             Api::ReadFile if document::Document::token(a) => self.read_document(mem, args, sp),
             Api::WriteFile | Api::WriteConsoleW | Api::WriteConsoleA
                 if document::Document::token(a) =>

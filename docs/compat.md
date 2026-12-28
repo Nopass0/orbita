@@ -704,9 +704,9 @@ Windows GUI. Импорт функций возможен только по им
 |---|---|
 | `KERNEL32.dll` | `GetStdHandle`, `ReadFile` только из виртуального stdin или явно выбранной копии, `WriteFile` только синхронно в стандартные потоки, `WriteConsoleA/W`, `GetCommandLineA/W`, `ExitProcess`, `VirtualAlloc` для приватной памяти данных, `GetCurrentDirectoryW`, `GetConsoleMode`, `SetConsoleMode` и `GetFileType` |
 | `KERNEL32.dll`, состояние задачи | `GetModuleFileNameW`, `CloseHandle`, `GetEnvironmentVariableW` для локального окружения |
-| `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesW` и `GetFileAttributesExW` |
+| `KERNEL32.dll`, выбранный снимок | `FindFirstFileW`, `FindFirstFileExW`, `FindNextFileW`, `FindClose`, `GetFileAttributesA/W` и `GetFileAttributesExA/W` |
 | `KERNEL32.dll`, кодировки | `MultiByteToWideChar` и `WideCharToMultiByte` для UTF-8 и UTF-16LE |
-| `KERNEL32.dll`, файлы | `CreateFileW` только для чтения выбранной копии, `GetFileSizeEx` и `SetFilePointerEx` для её открытого дескриптора |
+| `KERNEL32.dll`, файлы | `CreateFileA/W` только для чтения выбранной копии, `GetFileSizeEx`, `SetFilePointerEx`, `GetFileInformationByHandle` и `GetFinalPathNameByHandleA/W` для её открытого дескриптора |
 | `KERNEL32.dll`, ошибки | `GetLastError` и `SetLastError` на одну задачу |
 | `KERNEL32.dll`, параметры | `SetEnvironmentVariableW`, `ExpandEnvironmentStringsW`, `GetFullPathNameW`, `SetCurrentDirectoryW`, `GetWindowsDirectoryW`, `GetVersion`, `VirtualFree` |
 | `KERNEL32.dll`, явный отказ | `CreateProcessW`, `GetExitCodeProcess`, `WaitForSingleObject`, `SetConsoleTitleW` |
@@ -746,19 +746,39 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 
 `GetFileType` сообщает `FILE_TYPE_PIPE` для трёх стандартных потоков
 задачи и `FILE_TYPE_DISK` для открытой копии документа. Запрос
-`CreateFileW` не обращается к файловой системе. Без `--input` возвращаются
+`CreateFileA/W` не обращается к файловой системе. Без `--input` возвращаются
 `INVALID_HANDLE_VALUE` и `ERROR_ACCESS_DENIED` даже для имени, совпадающего
 с файлом в домашнем каталоге пользователя.
 
 [Виртуальный дескриптор документа](../crates/orbita-compat/src/platform/document.rs)
 требует `GENERIC_READ`, `OPEN_EXISTING` и точное имя вместе с регистром
-букв. Допустим также префикс `C:\` или `C:/`. Перебор каталогов, переход
+букв. Вариант A сравнивает байты UTF-8, вариант W сравнивает кодовые
+единицы UTF-16LE. Допустим также префикс `C:\` или `C:/`. Перебор каталогов, переход
 к родителю, имена устройств Windows, потоки по двоеточию, перезапись
 и асинхронный ввод запрещены. Одновременно разрешено одно открытие.
 Повторное открытие после `CloseHandle` выдаёт новый номер и начинает с
 нулевого смещения. Пределы задачи включают 128 проверок имени,
 64 открытия и 64 КиБ суммарного чтения. Закрытый дескриптор
 остаётся недействительным.
+
+[Данные открытой копии](../crates/orbita-compat/src/platform/document/information.rs)
+доступны в PE32 и PE32+ через дескриптор, выданный после проверки имени.
+`GetFileInformationByHandle` заполняет 52 байта `BY_HANDLE_FILE_INFORMATION`.
+Размер совпадает с данными поиска, у копии одна ссылка и признак «только чтение».
+Внутри задачи есть один локальный том и один файл с номером 1. Их номера
+сохраняются при повторном открытии и не идентифицируют исходное хранилище.
+
+`GetFinalPathNameByHandleA/W` сообщает имя в виртуальном пространстве задачи.
+Для `source.txt` результат по умолчанию равен `\\?\C:\source.txt`.
+С флагом `VOLUME_NAME_NONE` возвращается `\source.txt`.
+Флаг `FILE_NAME_OPENED` допустим в обоих режимах. Поскольку копия
+не имеет псевдонимов, результат тот же. Запросы NT и GUID отклоняются.
+Путь для справки не расширяет список допустимых префиксов при открытии.
+Вариант A считает байты UTF-8, W считает единицы UTF-16. При нехватке
+места возвращается требуемая длина с нулём на конце, буфер не меняется.
+При успехе завершающий ноль записан, но в длину не входит.
+Запросы пути входят в общий предел 128 проверок имени. Чтение данных
+по дескриптору после запросов продолжается с прежнего смещения.
 
 `GetFileSizeEx` выдаёт размер копии в байтах без изменения позиции.
 `SetFilePointerEx` принимает 64-битное смещение от начала файла,
@@ -779,9 +799,20 @@ Windows к нему не подключается. `GetConsoleMode` и `SetConso
 потока закрывает его только в текущей задаче. Следующее обращение
 возвращает ошибку недействительного дескриптора.
 
+Небольшая [проверка для Win64](../scripts/fixtures/windows-fileinfo/finfo.rs)
+собирается командой `python3 scripts/fixtures/windows-fileinfo/build.py --out /tmp/finfo`.
+Ей нужен новый каталог. На готовой сборке с тестовой консолью запустите
+`python3 scripts/qemu-win-fileinfo.py --fixture /tmp/finfo --out /tmp/pe-test`.
+Для второго прогона выберите другой выходной каталог и добавьте
+`--import-files`. На этом диске из исполняемых файлов теста остаётся только
+`finfo.orbimg`. В обоих случаях программа читает сведения о выданном
+`source.txt`. Она проверяет, что сведения о соседнем файле недоступны.
+Без выдачи файла ожидается код 5. Тест читает сохранённые ответы в OrbitaFS
+и проверяет завершение каждого процесса в журнале ядра.
+
 [Поиск файла](../crates/orbita-compat/src/platform/document/search.rs)
-ограничен снимком `--input`. В `GetFileAttributesW` и `GetFileAttributesExW`
-передают такое же точное имя, как в `CreateFileW`. Копия доступна только
+ограничен снимком `--input`. В `GetFileAttributesA/W` и `GetFileAttributesExA/W`
+передают такое же точное имя, как в `CreateFileA/W`. Копия доступна только
 для чтения. В `WIN32_FILE_ATTRIBUTE_DATA` записывается её размер.
 Метки времени, которых нет у снимка, равны нулю.
 

@@ -100,6 +100,123 @@ fn both_windows_abis_decode_a_symbol_ending_at_the_last_mapped_byte() {
     }
 }
 
+fn invoke_abi(
+    engine: &mut Services,
+    host: &mut User,
+    ia32: bool,
+    call: WinCall,
+    args: &[u64],
+) -> Action {
+    let sp = LOW + 2 * PAGE;
+    assert_eq!(call.api().x86_cleanup(), 4 * args.len() as u64);
+    let mut regs = [0; 4];
+    for (i, &arg) in args.iter().enumerate() {
+        if ia32 {
+            assert!(host.write(sp + 4 * (i as u64 + 1), &(arg as u32).to_le_bytes()));
+        } else if i < 4 {
+            regs[i] = arg;
+        } else {
+            assert!(host.write(sp + 8 * (i as u64 + 1), &arg.to_le_bytes()));
+        }
+    }
+    if ia32 {
+        engine.call32(host, call, sp)
+    } else {
+        engine.call(host, call, regs, sp)
+    }
+}
+
+#[test]
+fn both_abis_query_the_same_open_snapshot_without_moving_its_cursor() {
+    use WinCall::*;
+    let imports = [
+        OpenA,
+        AttributesA,
+        AttributesExA,
+        Information,
+        FinalPathA,
+        FinalPathW,
+        Read,
+        Close,
+        LastError,
+    ];
+    let task = Task::new(
+        "reader.exe",
+        include_bytes!("../../../tests/examples/reader.exe").to_vec(),
+        &[],
+    )
+    .unwrap()
+    .with_input("a🪐", b"sample".to_vec())
+    .unwrap();
+    let stack = Stack::windows(b"reader.exe\0", &imports).unwrap();
+    for ia32 in [true, false] {
+        let mut engine = Services::windows(&stack, Some(&task), &imports, None).unwrap();
+        let mut host = User::new();
+        let mut invoke =
+            |host: &mut User, call, args: &[u64]| invoke_abi(&mut engine, host, ia32, call, args);
+        let top = LOW + 4 * PAGE;
+        let name = "C:\\a🪐\0".as_bytes();
+        let path = top - name.len() as u64;
+        let high = 1u64 << 32;
+        let ok = Action::Resume(1);
+        assert!(host.write(path, name));
+        assert_eq!(invoke(&mut host, AttributesA, &[path]), ok);
+        assert_eq!(invoke(&mut host, AttributesExA, &[path, high, LOW]), ok);
+        assert_eq!(host.read(LOW + 32, 4).unwrap(), 6u32.to_le_bytes());
+        let mut args = [path, high | 0x8000_0000, 1, 0, high | 3, 0, 1];
+        assert_eq!(invoke(&mut host, OpenA, &args), Action::Resume(u64::MAX));
+        assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(5));
+        args[6] = 0;
+        let Action::Resume(h) = invoke(&mut host, OpenA, &args) else {
+            panic!()
+        };
+        let read = [h, LOW + 64, 1, LOW + 68, 0];
+        assert_eq!(invoke(&mut host, Read, &read), ok);
+        assert_eq!(host.read(LOW + 64, 1).unwrap(), b"s");
+        assert_eq!(invoke(&mut host, Information, &[h, top - 52]), ok);
+        let expected: Vec<u8> = [1u32, 0, 0, 0, 0, 0, 0, 1, 0, 6, 1, 0, 1]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert_eq!(host.read(top - 52, 52).unwrap(), expected);
+        for (flags, text) in [(0, "\\\\?\\C:\\a🪐\0"), (4, "\\a🪐\0")] {
+            for (api, width) in [(FinalPathA, 1), (FinalPathW, 2)] {
+                let bytes = if width == 1 {
+                    text.as_bytes().to_vec()
+                } else {
+                    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+                };
+                let required = (bytes.len() / width) as u64;
+                let dst = top - bytes.len() as u64;
+                let size = Action::Resume(required);
+                assert_eq!(invoke(&mut host, api, &[h, 0, 0, flags]), size);
+                assert_eq!(invoke(&mut host, api, &[h, top, required - 1, flags]), size);
+                assert_eq!(
+                    invoke(&mut host, api, &[h, dst, high | required, high | flags | 8]),
+                    Action::Resume(required - 1)
+                );
+                assert_eq!(host.read(dst, bytes.len()).unwrap(), bytes);
+            }
+        }
+        assert_eq!(invoke(&mut host, Read, &read), ok);
+        assert_eq!(host.read(LOW + 64, 1).unwrap(), b"a");
+        assert_eq!(invoke(&mut host, Close, &[h]), ok);
+        for invalid in [h, 0, 1, 2, 0x100, 0x3_0000] {
+            assert_eq!(
+                invoke(&mut host, Information, &[invalid, top]),
+                Action::Resume(0)
+            );
+            assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(6));
+            assert_eq!(
+                invoke(&mut host, FinalPathA, &[invalid, top, 100, 0]),
+                Action::Resume(0)
+            );
+            assert_eq!(invoke(&mut host, LastError, &[]), Action::Resume(6));
+        }
+        assert!(engine.finish(0).is_ok());
+    }
+}
+
 #[test]
 fn file_discovery_uses_both_abis_and_checks_all_six_search_arguments() {
     let imports = [
@@ -124,27 +241,10 @@ fn file_discovery_uses_both_abis_and_checks_all_six_search_arguments() {
         let mut host = User::new();
         let path = LOW;
         let result = LOW + 4 * PAGE - 592;
-        let sp = LOW + 2 * PAGE;
         let named: Vec<_> = "a🪐\0".encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert!(host.write(path, &named));
-        let mut invoke = |host: &mut User, call: WinCall, args: &[u64]| {
-            assert_eq!(call.api().x86_cleanup(), 4 * args.len() as u64);
-            let mut regs = [0; 4];
-            for (i, &arg) in args.iter().enumerate() {
-                if ia32 {
-                    assert!(host.write(sp + 4 * (i as u64 + 1), &(arg as u32).to_le_bytes()));
-                } else if i < 4 {
-                    regs[i] = arg;
-                } else {
-                    assert!(host.write(sp + 8 * (i as u64 + 1), &arg.to_le_bytes()));
-                }
-            }
-            if ia32 {
-                engine.call32(host, call, sp)
-            } else {
-                engine.call(host, call, regs, sp)
-            }
-        };
+        let mut invoke =
+            |host: &mut User, call, args: &[u64]| invoke_abi(&mut engine, host, ia32, call, args);
         let ok = Action::Resume(1);
         assert_eq!(invoke(&mut host, WinCall::Attributes, &[path]), ok);
         let out = LOW + 4 * PAGE - 36;

@@ -293,19 +293,35 @@ mod tests {
         check_windows_import("GetFileAttributesExW", WinCall::AttributesEx, 72, 12);
     }
 
+    #[test]
+    fn snapshot_imports_share_pe32_and_win64_gate_definitions() {
+        check_windows_import("CreateFileA", WinCall::OpenA, 73, 28);
+        check_windows_import("GetFileAttributesA", WinCall::AttributesA, 74, 4);
+        check_windows_import("GetFileAttributesExA", WinCall::AttributesExA, 75, 12);
+        check_windows_import("GetFileInformationByHandle", WinCall::Information, 76, 8);
+        check_windows_import("GetFinalPathNameByHandleA", WinCall::FinalPathA, 77, 16);
+        check_windows_import("GetFinalPathNameByHandleW", WinCall::FinalPathW, 78, 16);
+    }
+
     fn check_windows_import(symbol: &str, call: WinCall, id: u8, cleanup: u16) {
         let win32 = include_bytes!("../../tests/examples/hello32.exe").as_slice();
         for (source, lookup, iat) in [(win32, 0x5c, 0x6c), (WIN64, 0x60, 0x80)] {
-            // Point the second import at an IMAGE_IMPORT_BY_NAME in the
-            // greeting's space at RVA 0x2000. Only inspect these copies.
+            // In these test copies extend .rdata into its zero padding.
+            // This leaves the greeting and debug/import directories intact
+            // even for names longer than the original greeting.
             let mut bytes = source.to_vec();
-            let data = &mut bytes[0x600..];
+            let section = bytes.windows(8).position(|s| s == b".rdata\0\0").unwrap();
+            assert_eq!(word(&bytes, section + 12), 0x2000);
+            assert_eq!(word(&bytes, section + 20), 0x600);
+            assert!(word(&bytes, section + 8) <= 0x100);
+            assert!(word(&bytes, section + 16) >= 0x200);
+            bytes[section + 8..section + 12].copy_from_slice(&0x200u32.to_le_bytes());
+            let data = &mut bytes[0x600..0x800];
             let name = alloc::format!("\0\0{symbol}\0");
-            assert!(name.len() <= 24);
-            assert!(data.starts_with(b"Hello from Windows\r\n"));
-            data[..name.len()].copy_from_slice(name.as_bytes());
+            assert!(data[0x100..].iter().all(|&b| b == 0));
+            data[0x100..0x100 + name.len()].copy_from_slice(name.as_bytes());
             for at in [lookup, iat] {
-                data[at..at + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+                data[at..at + 4].copy_from_slice(&0x2100u32.to_le_bytes());
             }
             let calls = [WinCall::Exit, call, WinCall::Write];
             let task = crate::Task::new("mode.exe", bytes.clone(), &[]).unwrap();
@@ -327,7 +343,7 @@ mod tests {
                 encoded[pos + 1] = 68;
                 assert_eq!(read(&encoded).unwrap().imports()[1], WinCall::Undecorate);
             }
-            bytes[0x602] = bytes[0x602].to_ascii_lowercase();
+            bytes[0x702] = bytes[0x702].to_ascii_lowercase();
             assert!(matches!(
                 crate::image::Plan::read(&bytes),
                 Err(Error::Import)
