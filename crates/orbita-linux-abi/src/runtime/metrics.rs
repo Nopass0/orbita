@@ -111,7 +111,7 @@ impl Counters {
             | 274
             | 334
             | 435 => &mut self.tasks,
-            35 | 96 | 201 | 228..=230 | 283 | 286 | 287 => &mut self.clock,
+            35 | 96 | 98 | 201 | 228..=230 | 283 | 286 | 287 => &mut self.clock,
             _ => &mut self.other,
         };
         *category += 1;

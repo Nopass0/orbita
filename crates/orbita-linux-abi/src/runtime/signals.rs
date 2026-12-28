@@ -78,6 +78,8 @@ impl Alt {
 
 #[derive(Default)]
 pub(super) struct Local {
+    #[cfg(not(feature = "tools"))]
+    pub(super) usage: super::process::usage::Counts,
     pub(super) name: [u8; 16],
     pub(super) robust_head: u64,
     pub(super) rseq: Option<super::tasks::Registration>,

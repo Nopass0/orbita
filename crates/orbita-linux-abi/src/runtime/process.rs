@@ -23,6 +23,8 @@ pub(super) mod pidfd;
 pub(super) mod pids;
 use pids::{Actor, NEWPID, Scope};
 mod priority;
+#[cfg(not(feature = "tools"))]
+pub(super) mod usage;
 pub(super) mod scripts;
 #[cfg(test)]
 mod vfork;
@@ -105,6 +107,8 @@ impl ProcFiles {
 }
 
 struct Identity {
+    #[cfg(not(feature = "tools"))]
+    usage: usage::Group,
     // Equality is by pointer. A PID may outlive or detach from its old
     // image, including a sibling exec while a vfork child is still alive.
     space: Rc<()>,
@@ -149,10 +153,19 @@ struct Branch {
     limits: [(u64, u64); 16],
 }
 
+#[derive(Clone, Copy)]
+struct Zombie {
+    parent: u64,
+    group: u64,
+    status: i32,
+    #[cfg(not(feature = "tools"))]
+    usage: usage::Counts,
+}
+
 pub(super) struct Family {
     active: Identity,
     queue: VecDeque<Branch>,
-    zombies: BTreeMap<u64, (u64, u64, i32)>,
+    zombies: BTreeMap<u64, Zombie>,
     pidfds: BTreeMap<u64, Rc<pidfd::Handle>>,
     next: u32,
     pub(super) rotate: bool,
@@ -164,6 +177,8 @@ impl Default for Family {
     fn default() -> Self {
         Self {
             active: Identity {
+                #[cfg(not(feature = "tools"))]
+                usage: usage::Group::default(),
                 space: Rc::new(()),
                 pid: 1,
                 umask: 0o022,
@@ -418,11 +433,15 @@ impl Family {
         if let (Report::ResumeOnExec, Target::Pid(id)) = (req.report, req.target) {
             return Ok(alive.is_none_or(|b| b.identity.execed).then_some(self.scope().local(id)));
         }
-        if let Some((&id, &(_, _, status))) = self
+        if let Some((&id, &child)) = self
             .zombies
             .iter()
-            .find(|&(&id, &(p, g, _))| matches(id, p, g))
+            .find(|&(&id, z)| matches(id, z.parent, z.group))
         {
+            let status = child.status;
+            if req.usage != 0 {
+                vm.writable(req.usage, 144)?;
+            }
             // Complete every guest write before consuming the child's status.
             match req.report {
                 Report::Status(p) if p != 0 => vm.write(p, &status.to_le_bytes())?,
@@ -433,9 +452,14 @@ impl Family {
                 _ => {}
             }
             if req.usage != 0 {
+                #[cfg(not(feature = "tools"))]
+                vm.write(req.usage, &child.usage.encoded())?;
+                #[cfg(feature = "tools")]
                 vm.write(req.usage, &[0; 144])?;
             }
             if !matches!(req.report, Report::Info { keep: true, .. }) {
+                #[cfg(not(feature = "tools"))]
+                self.active.usage.children.include(child.usage);
                 self.zombies.remove(&id);
                 if let Some(handle) = self.pidfds.remove(&id) {
                     handle.reaped();
@@ -657,6 +681,8 @@ impl Machine<'_> {
         let fs_group = self.family.fork_fs(flags, id);
         self.family.queue.push_front(Branch {
             identity: Identity {
+                #[cfg(not(feature = "tools"))]
+                usage: usage::Group::default(),
                 space,
                 pid,
                 umask: self.family.active.umask,
@@ -724,6 +750,8 @@ impl Machine<'_> {
     /// The executing thread must already be saved into its process queue
     /// or have exited. Receives a ready-to-poll queue, never another stack.
     pub(super) fn switch_process(&mut self, dead: Option<i32>) -> core::result::Result<(), String> {
+        #[cfg(not(feature = "tools"))]
+        let peak = self.vm.peak_resident_kib();
         if dead.is_some() {
             self.family.retire_namespace();
         }
@@ -777,15 +805,19 @@ impl Machine<'_> {
             for desc in b.fds.values() {
                 desc.release_pid(id);
             }
-            self.family
-                .zombies
-                .insert(id, (parent, b.identity.group.id(), status));
+            self.family.zombies.insert(id, Zombie {
+                parent,
+                group: b.identity.group.id(),
+                status,
+                #[cfg(not(feature = "tools"))]
+                usage: b.identity.usage.at_exit(peak),
+            });
             if let Some(handle) = self.family.pidfds.get(&id) {
                 handle.exited();
             }
-            for (p, _, _) in self.family.zombies.values_mut() {
-                if *p == id {
-                    *p = reaper;
+            for z in self.family.zombies.values_mut() {
+                if z.parent == id {
+                    z.parent = reaper;
                 }
             }
             if self.family.parent() == id {
@@ -931,6 +963,8 @@ impl Machine<'_> {
         self.vm.exchange(&mut old)?;
         let saved = (self.brk_min, self.brk_max, self.brk);
         let mut local = self.local.child();
+        #[cfg(not(feature = "tools"))]
+        { local.usage = self.local.usage; }
         local.private = Default::default();
         let previous = mem::replace(&mut self.local, local);
         match self.load_path(&path, &args, &env, Some(&old)) {
@@ -947,6 +981,8 @@ impl Machine<'_> {
                 return Err(8);
             }
         }
+        #[cfg(not(feature = "tools"))]
+        self.family.active.usage.remember_image(old.peak_resident_kib());
         if let Some(i) = peer {
             let (brk_min, brk_max, brk) = saved;
             self.family.queue[i].parked = Some(Parked {

@@ -21,6 +21,46 @@ pub enum Stop {
     UserFault,
 }
 
+/// CPU time charged by one or more completed hardware entries. Includes
+/// same-root replies. Dispatch and page-in work are metered by the owner.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CpuTime {
+    /// Nanoseconds in the user interval, excluding local replies.
+    pub user_ns: u64,
+    /// Nanoseconds handling a trap or a same-root reply on this CPU.
+    pub system_ns: u64,
+}
+
+impl CpuTime {
+    /// Split a single CPU entry using timestamps from the same clock.
+    /// Local replies are already included before the final trap. Convert the
+    /// total once so rounding the two buckets cannot lose another nanosecond.
+    #[inline]
+    pub fn from_ticks(
+        start: u64,
+        trap: u64,
+        end: u64,
+        local: u64,
+        ns: impl Fn(u64) -> u64,
+    ) -> Self {
+        let leave = if trap != 0 && (start..=end).contains(&trap) { trap } else { end };
+        let user_ns = ns(leave.saturating_sub(start).saturating_sub(local));
+        Self {
+            user_ns,
+            system_ns: ns(end.saturating_sub(start)).saturating_sub(user_ns),
+        }
+    }
+
+    /// Add a distinct execution interval, retaining sub-microsecond time.
+    pub fn add(&mut self, part: Self) {
+        self.user_ns = self.user_ns.saturating_add(part.user_ns);
+        self.system_ns = self.system_ns.saturating_add(part.system_ns);
+    }
+}
+
+/// Stop reason, completed local replies and time for this CPU alone.
+pub type Entry = (Stop, u16, CpuTime);
+
 /// Independently validated windows. The gap is never eligible, and an
 /// image write cannot be handled as demand allocation for a stack.
 #[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
@@ -65,6 +105,8 @@ pub enum PairResult {
         peer: Stop,
         /// The measured entry intervals overlapped on distinct processors.
         overlap: bool,
+        /// Separate current and peer intervals, excluding the join.
+        cpu: [CpuTime; 2],
     },
     /// A frame may have run. Discard the session and never replay it.
     Failed,
@@ -72,7 +114,7 @@ pub enum PairResult {
 
 /// Entry with a stable logical CPU ID, including single-threaded turns.
 #[cfg(feature = "parallel-quantum")]
-pub type EnterOn = fn(&mut Registers, Option<Linux>, u32) -> Option<(Stop, u16)>;
+pub type EnterOn = fn(&mut Registers, Option<Linux>, u32) -> Option<Entry>;
 
 /// Enter the bootstrap and peer threads and return only after both have stopped.
 #[cfg(feature = "parallel-quantum")]
@@ -141,7 +183,7 @@ pub struct Services {
     /// A rejected entry or inconsistent kernel context returns `None` and
     /// invalidates the whole invocation.
     /// The count includes only completed same-root calls before this stop.
-    pub enter: fn(&mut Registers, Option<Linux>) -> Option<(Stop, u16)>,
+    pub enter: fn(&mut Registers, Option<Linux>) -> Option<Entry>,
     /// The checked direct owner may resolve an image miss only after a complete
     /// return to kernel context, without changing root or retaining buffers.
     #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
@@ -150,7 +192,7 @@ pub struct Services {
         Option<Linux>,
         FaultRanges,
         &mut dyn FnMut(u64, u64) -> PrimaryFault,
-    ) -> Option<(Stop, u16)>,
+    ) -> Option<Entry>,
     /// May this stopped PIE root enter through the page-fault gate?
     #[cfg(all(feature = "demand-stack", not(target_os = "orbita")))]
     pub stack_owner: fn() -> bool,
@@ -243,5 +285,30 @@ pub(crate) mod notification {
     }
     pub fn close(id: u32) -> Result<(), i64> {
         (center()?.close)(id)
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::CpuTime;
+
+    #[test]
+    fn local_replies_and_trap_are_charged_once() {
+        let split = CpuTime::from_ticks(100, 111, 119, 5, |ticks| ticks / 4);
+        assert_eq!(split, CpuTime { user_ns: 1, system_ns: 3 });
+        let mut cpu = CpuTime::from_ticks(1, 11, 21, 2, |ticks| ticks);
+        let next = 1_000_000_000_000;
+        cpu.add(CpuTime::from_ticks(next, next + 43, next + 50, 3, |ticks| ticks));
+        assert_eq!(cpu, CpuTime { user_ns: 48, system_ns: 22 });
+    }
+
+    #[test]
+    fn missing_trap_and_invalid_samples_cannot_extend_a_slice() {
+        let split = |trap, end, local| CpuTime::from_ticks(100, trap, end, local, |ticks| ticks);
+        for trap in [0, 99, 131] {
+            assert_eq!(split(trap, 130, 2), CpuTime { user_ns: 28, system_ns: 2 });
+        }
+        assert_eq!(split(104, 110, 19), CpuTime { user_ns: 0, system_ns: 10 });
+        assert_eq!(split(92, 98, 5), CpuTime::default());
     }
 }

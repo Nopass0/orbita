@@ -45,6 +45,7 @@ pub(super) extern "win64" fn capture(address: u64, error: u64) -> bool {
     ) else {
         return false;
     };
+    STOP_TICK.store(timestamp(), Ordering::Relaxed);
     REASON.store(reason, Ordering::Relaxed);
     true
 }
@@ -54,7 +55,7 @@ pub(super) fn enter(
     mut labels: Option<abi::linux::Linux>,
     span: kernel::FaultRanges,
     resolve: &mut dyn FnMut(u64, u64) -> kernel::PrimaryFault,
-) -> Option<(Stop, u16)> {
+) -> Option<kernel::Entry> {
     #[cfg(feature = "test-demand-stack")]
     let (image, stack) = (span.image.as_ref(), span.stack.as_ref());
     #[cfg(not(feature = "test-demand-stack"))]
@@ -65,6 +66,7 @@ pub(super) fn enter(
     }
     let root = page_owner()?;
     let mut completed = 0u16;
+    let mut cpu = kernel::CpuTime::default();
     loop {
         if page_owner()? != root || !validated(root, regs) || !WINDOW.arm_regions(root, image, stack) {
             return None;
@@ -72,7 +74,8 @@ pub(super) fn enter(
         let result = run_frame(root, regs, labels);
         // Close the gate even on kill or an invalid captured frame.
         let address = WINDOW.disarm();
-        let (reason, count) = result?;
+        let (reason, count, part) = result?;
+        cpu.add(part);
         if page_owner()? != root {
             return None;
         }
@@ -82,7 +85,7 @@ pub(super) fn enter(
             labels = None;
         }
         if let Some(stop) = stopped_reason(reason) {
-            return (address == 0).then_some((stop, completed));
+            return (address == 0).then_some((stop, completed, cpu));
         }
         let error = gate::fault_in(reason, address, image, stack, regs.rip)?;
         if !regs.sanitize()
@@ -96,7 +99,7 @@ pub(super) fn enter(
             kernel::PrimaryFault::Resolved => {}
             kernel::PrimaryFault::Denied if page_owner() == Some(root) => {
                 // Never replay the denied instruction or dispatch its registers.
-                return Some((Stop::UserFault, completed));
+                return Some((Stop::UserFault, completed, cpu));
             }
             kernel::PrimaryFault::Denied | kernel::PrimaryFault::Failed => return None,
         }

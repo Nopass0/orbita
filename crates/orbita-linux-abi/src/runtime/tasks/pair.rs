@@ -159,7 +159,7 @@ impl Machine<'_> {
         };
         #[cfg(feature = "launch-profile")]
         let started = self.launch.start();
-        let (bsp, replies, ap) = match enter(worker, labels, leader) {
+        let (bsp, replies, ap, cpu) = match enter(worker, labels, leader) {
             PairResult::Unavailable => return Ok(false),
             PairResult::Failed
             | PairResult::Completed { current: Stop::UserFault, .. }
@@ -171,8 +171,9 @@ impl Machine<'_> {
                 current,
                 local,
                 peer,
+                cpu,
                 ..
-            } => (current, local, peer),
+            } => (current, local, peer, cpu),
         };
         // Count both hardware stops before a syscall can close a display
         // phase, alter executable mappings or replace the image.
@@ -204,6 +205,10 @@ impl Machine<'_> {
                 }
             }
         }
+        // Both intervals elapsed before either request can read CPU totals.
+        let [current_cpu, next_cpu] = if leader_first { [cpu[1], cpu[0]] } else { cpu };
+        self.family.charge_cpu(&mut self.local, current_cpu);
+        self.family.charge_cpu(&mut self.tasks.pending[i].local, next_cpu);
         // These stops are consumed in the original scheduling order. There
         // is no poll, yield, signal delivery or user entry between calls.
         let (first, second) = if leader_first { (ap, bsp) } else { (bsp, ap) };

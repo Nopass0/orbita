@@ -42,6 +42,7 @@ fn calls() -> PairResult {
         local: 0,
         peer: Stop::Syscall,
         overlap: true,
+        cpu: Default::default(),
     }
 }
 
@@ -95,6 +96,7 @@ fn both_queue_orders_preserve_tls_vectors_ids_and_local_batch_accounting() {
                     local: 64,
                     peer: Stop::Syscall,
                     overlap: false,
+                    cpu: Default::default(),
                 }
             })
             .unwrap();
@@ -333,6 +335,7 @@ fn two_stop_samples_share_one_wall_interval_even_with_the_leader_in_the_active_s
                     local: if current == Stop::Timer { 0 } else { 64 },
                     peer: Stop::Timer,
                     overlap: true,
+                    cpu: Default::default(),
                 }
             })
             .unwrap()
@@ -439,12 +442,46 @@ fn a_fault_on_either_cpu_forbids_dispatch_and_replay_of_both_frames() {
         let outcome = m.with_pair(&mut r, |worker, _, leader| {
             worker.rax = 231;
             leader.rax = 231;
-            PairResult::Completed { current, local: 0, peer, overlap: true }
+            PairResult::Completed { current, local: 0, peer, overlap: true, cpu: Default::default() }
         });
         assert_eq!(outcome, Err(FAILED.into()));
         assert_eq!(m.resume(&mut r), Err(FAILED.into()));
         assert_eq!(m.exit, None);
         let stats = m.metrics.as_ref().unwrap();
         assert_eq!((stats.calls, stats.timers, stats.child_faults), (0, 0, 0));
+    }
+}
+
+#[test]
+fn cpu_intervals_follow_their_threads_in_both_dispatch_orders() {
+    use crate::kernel::CpuTime;
+    for first in [1, 2] {
+        let mut fs = Store::new();
+        let (mut m, mut r, p) = desktop(&mut fs);
+        if first == 2 {
+            m.rotate(&mut r, true).unwrap();
+        }
+        let ran = m.with_pair(&mut r, |worker, _, leader| {
+            // Query RUSAGE_THREAD on each CPU before either frame resumes.
+            call(worker, 98, [1, p + 512, 0]);
+            call(leader, 98, [1, p + 768, 0]);
+            PairResult::Completed {
+                current: Stop::Syscall,
+                local: 0,
+                peer: Stop::Syscall,
+                overlap: true,
+                cpu: [
+                    CpuTime { user_ns: 123_000, system_ns: 7_000 },
+                    CpuTime { user_ns: 33_000, system_ns: 0 },
+                ],
+            }
+        }).unwrap();
+        assert!(ran);
+        assert_eq!(m.vm.word(p + 512 + 8), Ok(123));
+        assert_eq!(m.vm.word(p + 512 + 24), Ok(7));
+        assert_eq!(m.vm.word(p + 768 + 8), Ok(33));
+        assert_eq!(m.vm.word(p + 768 + 24), Ok(0));
+        assert_eq!(m.getrusage(0, p + 1024), Ok(0));
+        assert_eq!(m.vm.word(p + 1024 + 8), Ok(156));
     }
 }

@@ -44,6 +44,7 @@ mod deferred_stack;
 #[cfg(all(feature = "stack-profile", not(any(feature = "tools", target_os = "orbita"))))]
 mod initial_stack;
 mod program;
+mod resident;
 #[cfg(not(feature = "tools"))]
 mod remap;
 mod resize;
@@ -163,6 +164,7 @@ pub struct Memory {
     #[cfg(not(feature = "tools"))]
     last_file: Option<remap::FilePages>,
     areas: Vec<Area>,
+    resident: resident::Resident,
     // Only search hints, never mappings, pointers, or protection bits.
     // Threads revisiting a poll table often access the same few pages.
     recent: [core::sync::atomic::AtomicUsize; 8],
@@ -270,6 +272,7 @@ impl Memory {
                 self.fork_chunk(&mut child, area, at, len, direct)?;
                 at += len;
             }
+            child.resident.add(area.hi - area.lo);
         }
         #[cfg(all(feature = "demand-stack", not(any(feature = "tools", target_os = "orbita"))))]
         if self.stack.is_some() {
@@ -673,6 +676,7 @@ impl Memory {
         }
         if prot != 0 {
             self.change(COMMIT, at, end, prot)?;
+            self.resident.add(end - at);
         }
         match (joins_left, joins_right) {
             (false, false) => self.areas.insert(index, fresh),
@@ -744,12 +748,15 @@ impl Memory {
     pub fn release(&mut self, at: u64, len: u64) -> Result<()> {
         let end = extent(at, len)?;
         let (first, last) = self.split_range(at, end)?;
+        let mut released = 0;
         for i in first..last {
             let a = self.areas[i];
             if a.backed {
                 self.change(RELEASE, a.lo, a.hi, 0)?;
+                released += a.hi - a.lo;
             }
         }
+        self.resident.remove(released);
         self.areas.drain(first..last);
         #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
         self.clear_released_primary(at, end);
@@ -895,6 +902,7 @@ impl Memory {
             if a.prot == 0 {
                 self.change(RELEASE, a.lo, a.hi, 0)?;
                 self.areas[i].backed = false;
+                self.resident.remove(a.hi - a.lo);
                 continue;
             }
             #[cfg(target_os = "uefi")]
@@ -1017,7 +1025,10 @@ impl Memory {
         }
         for a in &mut self.areas[first..last] {
             a.prot = prot;
-            a.backed |= prot != 0;
+            if !a.backed && prot != 0 {
+                self.resident.add(a.hi - a.lo);
+                a.backed = true;
+            }
             a.immutable &= prot != 0 && prot & 2 == 0;
             if prot == 0 || prot & 2 != 0 {
                 a.file = FileSnapshot::None;

@@ -63,6 +63,8 @@ CASES.update({
                    b"stack cold, zero read, direct write, private fork, protection restored\n", 0),
     "stack-eager": ("orb-stack", " eager", 0,
                     b"stack eager, zero read, direct write, private fork, protection restored\n", 0),
+    "rusage": ("orb-cpu", "", 0,
+               b"rusage cpu sleep excluded, thread, child RSS, WNOWAIT and wait4 agree\n", 0),
     "mremap": ("orb-move", "", 0,
                b"mremap ENOMEM intact, moved, neighbours intact, shrunk, grown, sparse PROT_NONE\n", 0),
     "fd-list": ("orb-list", "", 0,

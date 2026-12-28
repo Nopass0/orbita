@@ -132,7 +132,7 @@ pub(super) fn enter_on(
     regs: &mut abi::Registers,
     labels: Option<abi::linux::Linux>,
     id: u32,
-) -> Option<(Stop, u16)> {
+) -> Option<super::kernel::Entry> {
     let root = stopped()?;
     if id > 1 || smp_ap::apic_id() != BSP.load(Ordering::Acquire) || !validated(root, regs) {
         return None;
@@ -199,7 +199,7 @@ fn attempt(current: &mut abi::Registers, peer: &mut abi::Registers) -> PairResul
     // occurs until the accepted peer has left the shared root.
     let returned = unsafe { user_timer::join_peer(|| ap_user::collect_peer(slot, token)) };
     IN_FLIGHT.store(false, Ordering::Release);
-    let Some((reason, local)) = stop else {
+    let Some((reason, local, bsp_time)) = stop else {
         return PairResult::Failed;
     };
     let completion = returned.completion;
@@ -227,5 +227,10 @@ fn attempt(current: &mut abi::Registers, peer: &mut abi::Registers) -> PairResul
         local,
         peer: peer_stop,
         overlap: interval.overlap(completion.interval) != 0,
+        cpu: [bsp_time, super::kernel::CpuTime {
+            // No local replies and no syscall service on the peer.
+            user_ns: crate::gui::tsc_ns(completion.interval.end.saturating_sub(completion.interval.start)),
+            system_ns: 0,
+        }],
     }
 }

@@ -70,7 +70,7 @@ impl Machine<'_> {
         }
         let caller = self.family.pid();
         let pid = self.family.scope().candidate(pid);
-        let exited = self.family.zombies.get(&pid).is_some_and(|z| z.0 == caller);
+        let exited = self.family.zombies.get(&pid).is_some_and(|z| z.parent == caller);
         if !exited
             && pid != caller
             && !self

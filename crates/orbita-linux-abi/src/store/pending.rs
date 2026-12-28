@@ -17,6 +17,9 @@ pub(crate) struct Installed {
 }
 
 pub(crate) trait Reader {
+    // Cumulative device wait nanoseconds and successful 512-byte reads.
+    // In-memory snapshots never wait for storage.
+    fn io_usage(&self) -> Option<(u64, u64)> { Some((0, 0)) }
     fn failed(&self) -> bool;
     #[cfg(all(feature = "demand-window512", not(target_os = "orbita")))]
     fn finish_window(&self) -> bool { false }

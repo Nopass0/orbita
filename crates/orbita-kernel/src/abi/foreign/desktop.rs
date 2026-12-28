@@ -11,7 +11,7 @@ use core::{
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 use orbita_abi::{SyscallReq, context as abi, nr};
-use orbita_arch_x86_64::smp_ap;
+use orbita_arch_x86_64::{ap_user::timestamp, smp_ap};
 use orbita_linux_abi::kernel::{self, LocalCalls, Notices, Services, Sound, Stop};
 use orbita_mm::paging::{PageTableMapper, Virt, fixed, sparse};
 use spin::Once;
@@ -35,7 +35,10 @@ static FIXED: AtomicBool = AtomicBool::new(false);
 static REASON: AtomicU64 = AtomicU64::new(0);
 // Only set while one verified user entry is in flight on the BSP.
 // The mutex is never held across a transition into user mode.
-static LOCAL: spin::Mutex<Option<LocalCalls>> = spin::Mutex::new(None);
+static LOCAL: spin::Mutex<Option<(LocalCalls, u64)>> = spin::Mutex::new(None);
+// Written only by the BSP for one in-flight frame. The AP reports its
+// own interval. A kill without a resumable frame ends at the trampoline.
+static STOP_TICK: AtomicU64 = AtomicU64::new(0);
 static EPOCH: Once<(u64, u64)> = Once::new();
 
 // Convert one calibrated sample. The fractional part must survive both
@@ -369,12 +372,13 @@ pub(super) fn syscall(number: u64) -> bool {
     if !RUNNING.load(Ordering::Relaxed) {
         return false;
     }
+    let trap = timestamp();
     if LocalCalls::accepts(number) {
         #[cfg(feature = "test-kit")]
         let total = REPLY_US.load(Ordering::Relaxed);
         #[cfg(feature = "test-kit")]
         let started = (total != u64::MAX).then(now_us);
-        if local_reply(number).is_some() {
+        if local_reply(number, trap).is_some() {
             #[cfg(feature = "test-kit")]
             if let Some(started) = started {
                 let elapsed = now_us().saturating_sub(started);
@@ -383,12 +387,12 @@ pub(super) fn syscall(number: u64) -> bool {
             return true;
         }
     }
-    stop(abi::SYSCALL)
+    finish_stop(abi::SYSCALL, trap)
 }
 
-fn local_reply(number: u64) -> Option<()> {
+fn local_reply(number: u64, trap: u64) -> Option<()> {
     let mut slot = LOCAL.lock();
-    let calls = slot.as_mut()?;
+    let (calls, ticks) = slot.as_mut()?;
     let mut frame = syscall::captured_frame();
     let root = frame.cr3;
     let mem = CloneFrames::new();
@@ -422,6 +426,7 @@ fn local_reply(number: u64) -> Option<()> {
     // SAFETY: same thread, trusted root, checked executable return PC and
     // canonical stack. Neither TLS nor the mapping changed. IF stays set.
     unsafe { syscall::request_context_switch(&frame) };
+    *ticks = ticks.saturating_add(timestamp().saturating_sub(trap));
     Some(())
 }
 
@@ -431,6 +436,11 @@ pub(super) fn stop(reason: u64) -> bool {
     if !RUNNING.load(Ordering::Relaxed) {
         return false;
     }
+    finish_stop(reason, timestamp())
+}
+
+fn finish_stop(reason: u64, trap: u64) -> bool {
+    STOP_TICK.store(trap, Ordering::Relaxed);
     REASON.store(reason, Ordering::Relaxed);
     syscall::finish_ring3(0);
     true
@@ -439,7 +449,7 @@ pub(super) fn stop(reason: u64) -> bool {
 fn enter(
     regs: &mut abi::Registers,
     labels: Option<abi::linux::Linux>,
-) -> Option<(Stop, u16)> {
+) -> Option<kernel::Entry> {
     let root = stopped()?;
     validated(root, regs).then_some(())?;
     run_validated(root, regs, labels)
@@ -460,9 +470,9 @@ fn run_validated(
     root: u64,
     regs: &mut abi::Registers,
     labels: Option<abi::linux::Linux>,
-) -> Option<(Stop, u16)> {
-    let (reason, completed) = run_frame(root, regs, labels)?;
-    stopped_reason(reason).map(|stop| (stop, completed))
+) -> Option<kernel::Entry> {
+    let (reason, completed, cpu) = run_frame(root, regs, labels)?;
+    stopped_reason(reason).map(|stop| (stop, completed, cpu))
 }
 
 fn stopped_reason(reason: u64) -> Option<Stop> {
@@ -478,18 +488,21 @@ fn run_frame(
     root: u64,
     regs: &mut abi::Registers,
     labels: Option<abi::linux::Linux>,
-) -> Option<(u64, u16)> {
+) -> Option<(u64, u16, kernel::CpuTime)> {
     let frame = context::frame_for(root, regs);
-    *LOCAL.lock() = labels.map(LocalCalls::new);
+    *LOCAL.lock() = labels.map(|labels| (LocalCalls::new(labels), 0));
+    STOP_TICK.store(0, Ordering::Relaxed);
     REASON.store(0, Ordering::Relaxed);
     RUNNING.store(true, Ordering::Relaxed);
     // SAFETY: sanitized registers, verified executable leaf, kernel-selected
     // selectors and CR3. All preceding page edits completed invalidation.
     // The IRQ and syscall handlers always unwind this exact trampoline.
-    let code = unsafe {
+    let (code, start, end) = unsafe {
         msr::write(FS_BASE, regs.fs_base);
         syscall::request_context_switch(&frame);
-        syscall::enter_ring3(frame.rip, frame.rsp)
+        let start = timestamp();
+        let code = syscall::enter_ring3(frame.rip, frame.rsp);
+        (code, start, timestamp())
     };
     RUNNING.store(false, Ordering::Relaxed);
     // SAFETY: interrupts are masked again. Restore the per-slice base
@@ -499,7 +512,15 @@ fn run_frame(
         msr::write(FS_BASE, 0);
         fs
     };
-    let completed = LOCAL.lock().take().map_or(0, |batch| batch.completed());
+    let (completed, local) = LOCAL.lock().take()
+        .map_or((0, 0), |(batch, ticks)| (batch.completed(), ticks));
+    let time = kernel::CpuTime::from_ticks(
+        start,
+        STOP_TICK.load(Ordering::Relaxed),
+        end,
+        local,
+        crate::gui::tsc_ns,
+    );
     if cpu::read_cr3() != root {
         return None;
     }
@@ -510,12 +531,12 @@ fn run_frame(
         return (stopped() == Some(root)
             && !syscall::switch_pending()
             && REASON.load(Ordering::Relaxed) == 0)
-            .then_some((syscall::FAULT_KILL_SENTINEL, completed));
+            .then_some((syscall::FAULT_KILL_SENTINEL, completed, time));
     }
     let captured = syscall::captured_frame();
     if captured.cr3 != root || captured.rip >= 1 << 47 || captured.rsp >= 1 << 47 {
         return None;
     }
     *regs = context::registers(captured, fs);
-    Some((REASON.load(Ordering::Relaxed), completed))
+    Some((REASON.load(Ordering::Relaxed), completed, time))
 }

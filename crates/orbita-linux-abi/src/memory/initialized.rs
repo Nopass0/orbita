@@ -74,6 +74,7 @@ impl Memory {
         let last = self.split(end);
         self.areas[first].prot = prot;
         self.areas[first].backed = true;
+        self.resident.add(end - at);
         self.merge(first, last);
         Ok(())
     }

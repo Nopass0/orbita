@@ -53,6 +53,7 @@ impl Memory {
             self.stack = Some(low..start);
         }
         self.areas[last].backed = true;
+        self.resident.add(top - start);
         self.areas[last].prot = 3;
         Ok(())
     }
@@ -139,6 +140,7 @@ impl Memory {
         let last = self.split(hi);
         self.areas[first].stack = false;
         self.areas[first].backed = true;
+        self.resident.add(hi - lo);
         self.merge(first, last);
         Ok(())
     }

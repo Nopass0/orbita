@@ -195,3 +195,22 @@ fn commit_failure_leaves_zero_contents_guards_and_metadata_intact() {
     vm.write(low, b"x").unwrap();
     assert_eq!(vm.read(low, 2).unwrap(), [b'x', 0]);
 }
+
+#[test]
+fn stack_residency_counts_initial_commit_and_grow_on_fault_without_guards() {
+    let (mut vm, low) = initial();
+    let kib = |pages: usize| pages as u64 * PAGE / 1024;
+    assert_eq!(vm.resident_kib(), kib(16));
+    vm.write(low + PAGE, b"x").unwrap();
+    assert_eq!(vm.resident_kib(), kib(17));
+    let at = low + 128 * PAGE;
+    assert_eq!(vm.stack_fault(at, 6), Some(PrimaryFault::Resolved));
+    let peak = kib(vm.pages.len());
+    assert!(peak > kib(17));
+    assert_eq!(vm.resident_kib(), peak);
+    let child = vm.fork(1).unwrap();
+    assert_eq!(child.resident_kib(), peak);
+    vm.release(low - PAGE, SIZE + 2 * PAGE).unwrap();
+    assert_eq!(vm.resident_kib(), 0);
+    assert_eq!(vm.peak_resident_kib(), peak);
+}

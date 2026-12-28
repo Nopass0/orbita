@@ -130,9 +130,9 @@ impl Family {
         if scope == Scope::ROOT || self.pid() != scope.init() {
             return;
         }
-        self.zombies.retain(|pid, (parent, _, _)| {
-            if *parent == scope.init() || self.queue.iter().any(|b| {
-                b.identity.pid == *parent && scope.sees(b.identity.scope)
+        self.zombies.retain(|pid, child| {
+            if child.parent == scope.init() || self.queue.iter().any(|b| {
+                b.identity.pid == child.parent && scope.sees(b.identity.scope)
             }) {
                 if let Some(handle) = self.pidfds.remove(pid) {
                     handle.reaped();

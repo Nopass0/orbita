@@ -6,7 +6,7 @@ pub(crate) use orbita_abi::context::{
     Registers, linux::Linux,
 };
 
-pub(super) unsafe fn enter(regs: &mut Registers) -> Option<(Stop, u16)> {
+pub(super) unsafe fn enter(regs: &mut Registers) -> Option<crate::kernel::Entry> {
     (services()?.enter)(regs, None)
 }
 
@@ -16,7 +16,7 @@ pub(super) unsafe fn enter_primary(
     labels: Option<Linux>,
     span: crate::kernel::FaultRanges,
     resolve: &mut dyn FnMut(u64, u64) -> crate::kernel::PrimaryFault,
-) -> Option<(Stop, u16)> {
+) -> Option<crate::kernel::Entry> {
     (services()?.enter_primary)(regs, labels, span, resolve)
 }
 
@@ -27,7 +27,7 @@ pub(super) fn can_defer_stack() -> bool {
     cfg!(all(test, not(target_os = "uefi"))) || services().is_some_and(|s| (s.stack_owner)())
 }
 
-pub(super) unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<(Stop, u16)> {
+pub(super) unsafe fn enter_linux(regs: &mut Registers, labels: Linux) -> Option<crate::kernel::Entry> {
     (services()?.enter)(regs, Some(labels))
 }
 
@@ -52,7 +52,7 @@ pub(super) unsafe fn enter_on(
     regs: &mut Registers,
     local: Option<Linux>,
     cpu: u32,
-) -> Option<(Stop, u16)> {
+) -> Option<crate::kernel::Entry> {
     (services()?.enter_on)(regs, local, cpu)
 }
 

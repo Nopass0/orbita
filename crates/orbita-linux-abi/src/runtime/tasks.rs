@@ -755,6 +755,8 @@ impl Machine<'_> {
     }
 
     fn enqueue_current(&mut self, r: &Registers) {
+        #[cfg(not(feature = "tools"))]
+        self.account_switch(self.tasks.wait.is_some());
         self.tasks.pending.push_back(Paused {
             regs: *r,
             tid: self.tid,

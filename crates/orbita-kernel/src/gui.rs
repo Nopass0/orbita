@@ -1271,6 +1271,12 @@ pub(crate) fn now_s() -> f64 {
     if hz > 0.0 { rdtsc() as f64 / hz } else { 0.0 }
 }
 
+/// Convert an interval read on a single CPU using the boot calibration.
+pub(crate) fn tsc_ns(ticks: u64) -> u64 {
+    let hz = f64::from_bits(TSC_HZ.load(core::sync::atomic::Ordering::Relaxed));
+    if hz > 0.0 { (ticks as f64 * 1_000_000_000.0 / hz) as u64 } else { 0 }
+}
+
 pub(crate) fn init_clock() {
     // SAFETY: BSP boot, before other CPUs and audio can touch PIT channel two.
     let frequency = unsafe { orbita_arch_x86_64::tsc::calibrate() };

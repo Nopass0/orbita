@@ -86,6 +86,9 @@ impl LocalCalls {
             228 if a <= 7 => {
                 let t = match a {
                     0 | 5 => wall()?,
+                    // Process and thread CPU clocks need the owner's totals,
+                    // including the current entry and all local replies.
+                    2 | 3 => return None,
                     _ => self.labels.elapsed_ns(now())?,
                 };
                 let fraction = t % SECOND;
@@ -339,7 +342,7 @@ mod tests {
                 );
             }
         }
-        for clock in [0, 5, 8, u64::MAX] {
+        for clock in [0, 2, 3, 5, 8, u64::MAX] {
             assert_eq!(
                 batch.reply(228, [clock, 0, 0], || unreachable!(), |_, _| unreachable!()),
                 None

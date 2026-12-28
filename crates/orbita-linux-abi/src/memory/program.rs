@@ -213,6 +213,7 @@ impl Memory {
         let last = self.split(target + len);
         for area in &mut self.areas[first..last] {
             area.backed = true;
+            self.resident.add(area.hi - area.lo);
             area.prot = prot;
             area.immutable = true;
         }

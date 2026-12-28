@@ -182,19 +182,23 @@ impl<'a> Machine<'a> {
     #[cfg(all(feature = "demand-primary", not(any(feature = "tools", target_os = "orbita"))))]
     fn primary_fault(&mut self, address: u64, error: u64) -> crate::kernel::PrimaryFault {
         use crate::kernel::PrimaryFault;
+        let started = self.start_system();
         #[cfg(feature = "demand-stack")]
         if let Some(result) = self.vm.stack_fault(address, error) {
+            self.finish_system(started, result == PrimaryFault::Resolved);
             return result;
         }
         // Classify a user violation before touching the device. No failed
         // resolution can be reinterpreted as a recoverable child exit.
         if self.vm.primary_denied(address, error) {
+            self.finish_system(started, false);
             return PrimaryFault::Denied;
         }
         #[cfg(feature = "demand-reuse")]
         let ok = self.vm.fault_primary_from(address, error, self.family.parked_memory());
         #[cfg(not(feature = "demand-reuse"))]
         let ok = self.vm.fault_primary(address, error);
+        self.finish_system(started, ok);
         if ok { PrimaryFault::Resolved } else { PrimaryFault::Failed }
     }
 
@@ -570,7 +574,11 @@ impl<'a> Machine<'a> {
             0 | 5 => SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_err(|_| 5)?,
-            1..=4 | 6 | 7 => self.start.elapsed(),
+            #[cfg(not(feature = "tools"))]
+            2 | 3 => self.cpu_duration(clock == 3),
+            #[cfg(feature = "tools")]
+            2 | 3 => self.start.elapsed(),
+            1 | 4 | 6 | 7 => self.start.elapsed(),
             _ => return Err(22),
         };
         let fraction = match (clock, usecs) {
@@ -717,6 +725,8 @@ impl<'a> Machine<'a> {
             63 => self.utsname(a),
             96 => self.clock(0, a, true),
             97 => self.limit(a, 0, b),
+            #[cfg(not(feature = "tools"))]
+            98 => self.getrusage(a, b),
             99 => self.sysinfo(a),
             160 => self.limit(a, b, 0),
             302 if a == 0 || a == self.family.local_pid() => self.limit(b, c, d),
@@ -818,14 +828,19 @@ impl<'a> Machine<'a> {
     fn dispatch(&mut self, regs: &mut Registers, args: [u64; 6]) -> Option<Result<u64>> {
         let n = regs.rax;
         #[cfg(not(feature = "tools"))]
+        let system_start = self.start_system();
+        #[cfg(not(feature = "tools"))]
         if let Err(errno) = self.check_filter(regs, &args) {
             #[cfg(feature = "syscall-tail")]
             if n == 10 && errno == 13 {
                 self.tail.protection = Some(crate::memory::ProtectionDenial::Filter);
             }
+            self.finish_system(system_start, false);
             return Some(Err(errno));
         }
         let result = launch_time!(self, Dispatch(n), self.allowed_call(regs, args));
+        #[cfg(not(feature = "tools"))]
+        self.finish_system(system_start, false);
         #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
         if matches!(n, 9 | 10 | 11 | 25) && let Ok(value) = result {
             self.launch.mapping(self.family.pid(), n, args, value, &self.fds);
@@ -964,7 +979,8 @@ impl<'a> Machine<'a> {
                     }
                 });
                 #[cfg(not(feature = "tools"))]
-                let reason = reason.map(|(stop, completed)| {
+                let reason = reason.map(|(stop, completed, cpu)| {
+                    self.family.charge_cpu(&mut self.local, cpu);
                     local_replies = completed;
                     #[cfg(feature = "launch-profile")]
                     if stop != Stop::UserFault {

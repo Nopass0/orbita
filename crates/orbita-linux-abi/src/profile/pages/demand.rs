@@ -24,11 +24,19 @@ mod cost;
 
 type Checked<T> = core::result::Result<T, String>;
 
+#[derive(Default, Clone, Copy)]
+struct Reads {
+    requests: u64,
+    bytes: u64,
+    wait_ns: u64,
+    blocks: u64,
+}
+
 /// Cumulative reads issued to a single file-relative sector device.
 /// A clone holds counters only, without retaining the device or its buffers.
 #[derive(Default, Clone)]
 pub struct LibraryTraffic(
-    Rc<Cell<(u64, u64)>>,
+    Rc<Cell<Reads>>,
     #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
     Rc<Cell<(u64, u64, u64, u64)>>,
     #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
@@ -79,7 +87,8 @@ impl LibraryTraffic {
     /// Return the number of sector requests and the requested bytes, including
     /// padding, the authenticated table, and repeated reads.
     pub fn reads(&self) -> (u64, u64) {
-        self.0.get()
+        let r = self.0.get();
+        (r.requests, r.bytes)
     }
 }
 
@@ -103,16 +112,20 @@ impl<R: TelegramSectors> TelegramSectors for Counted<R> {
         if !self.0.active() {
             return Err("inactive profile owner");
         }
-        let (reads, bytes) = self.1.reads();
-        self.1.0.set((
-            reads.saturating_add(1),
-            bytes.saturating_add(dst.len() as u64),
-        ));
-        #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
+        let mut reads = self.1.0.get();
+        reads.requests = reads.requests.saturating_add(1);
+        reads.bytes = reads.bytes.saturating_add(dst.len() as u64);
         let io = crate::time::Instant::now();
-        let n = self.0.read_sectors(offset, dst)?;
+        let result = self.0.read_sectors(offset, dst);
+        let elapsed_ns = io.elapsed().as_nanos() as u64;
+        reads.wait_ns = reads.wait_ns.saturating_add(elapsed_ns);
+        if let Ok(n) = result {
+            reads.blocks = reads.blocks.saturating_add(n.div_ceil(super::SECTOR) as u64);
+        }
+        self.1.0.set(reads);
+        let n = result?;
         #[cfg(all(feature = "demand-primary", not(target_os = "orbita")))]
-        self.1.2.sectors(io.elapsed().as_nanos() as u64);
+        self.1.2.sectors(elapsed_ns);
         self.0.active().then_some(n).ok_or("inactive profile owner")
     }
 }
@@ -124,6 +137,11 @@ struct Owner<R>(
 );
 
 impl<R: TelegramSectors> Reader for Owner<R> {
+    fn io_usage(&self) -> Option<(u64, u64)> {
+        let r = self.0.try_borrow().ok()?.window.disk.1.0.get();
+        Some((r.wait_ns, r.blocks))
+    }
+
     #[cfg(all(feature = "demand-cluster", not(target_os = "orbita")))]
     fn primary_block(&self, name: &str, offset: usize) -> Option<Range<usize>> {
         if !self.1 || name != COMMAND {

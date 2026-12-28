@@ -161,6 +161,21 @@ class DynamicCommands(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     check(bad, [(name, data)], sizes)
 
+    def test_rusage_requires_all_checks_and_successful_native_exit(self):
+        data = b"rusage cpu sleep excluded, thread, child RSS, WNOWAIT and wait4 agree\n"
+        log = self.log.partition("native: ORBIMG command pid=9")[0]
+        trace = log.replace("stdout=14", f"stdout={len(data)}")
+        sizes = {"orb-cpu": 12345}
+        self.assertEqual(check(trace, [("rusage", data)], sizes)[0]["status"], 0)
+        self.assertNotIn("rusage", probe["DEFAULT_CASES"])
+        for wrong in ("cpu sleep excluded", "child RSS", "WNOWAIT", "wait4 agree"):
+            partial = data.replace(wrong.encode(), b"")
+            with self.assertRaises(ValueError):
+                check(log.replace("stdout=14", f"stdout={len(partial)}"), [("rusage", partial)], sizes)
+        for bad in (trace.replace("exit=0", "exit=6"), trace.replace("enosys=0", "enosys=1")):
+            with self.assertRaises(ValueError):
+                check(bad, [("rusage", data)], sizes)
+
     def test_mremap_requires_all_steps_and_successful_native_exit(self):
         data = b"mremap ENOMEM intact, moved, neighbours intact, shrunk, grown, sparse PROT_NONE\n"
         log = self.log.partition("native: ORBIMG command pid=9")[0]
