@@ -21,6 +21,7 @@
 extern crate alloc;
 
 mod native;
+pub(crate) mod telegram_log;
 #[cfg(feature = "test-kit")]
 pub(crate) mod between;
 #[cfg(feature = "test-kit")]
@@ -136,20 +137,19 @@ impl KernelPort {
         let uid = unsafe { &*self.k.env }.login_uid().unwrap_or(1000);
         #[cfg(feature = "test-kit")]
         between::Admission::RequestLog.begin();
-        raster::log_desktop(format_args!("desktop: launcher requested telegram"));
+        // The loader runs synchronously on the BSP. Keep both short records
+        // on that same writer so an AP cannot report the request after load.
+        orbita_platform::log_record_fmt(format_args!("{}", telegram_log::Record::Request));
         #[cfg(feature = "test-kit")]
         between::Admission::Session.begin();
         let pid = crate::abi::linux_window::start(fs, uid, Some(reserved), tcp)?;
         #[cfg(feature = "test-kit")]
         let grant = tcp.then(between::now_ns);
         if tcp {
-            raster::log_desktop(format_args!("desktop: launcher granted telegram public TCP once"));
+            orbita_platform::log_record_fmt(format_args!("{}", telegram_log::Record::Grant));
         }
         #[cfg(feature = "test-kit")]
-        {
-            let end = between::admitted("telegram", pid, request);
-            between::admission_parts(pid, request, grant, end);
-        }
+        between::admission_parts(pid, request, grant);
         Ok(pid)
     }
 

@@ -143,6 +143,14 @@ class Prepared(unittest.TestCase):
             collect(cold + dma, True, True)
         pair = measure(cold, log)
         self.assertEqual((pair["first_pid"], pair["second_pid"]), (8, 9))
+        warm = log.replace("desktop: launcher requested telegram\ndesktop: load telegram pid=9",
+                           "TG1 request\nTG1 pid=9 1 0")
+        initial = ("UEFI entry reached\nTG1 request\nTG1 pid=8 3 0\n" + module["NATIVE_CHECKS"][0]
+                   + "\n" + totals + "linux: Telegram verified 100%\n"
+                   + warm.split("\n", 2)[2].replace("pid=9", "pid=8"))
+        compact = measure(initial, warm)
+        self.assertEqual((compact["first_pid"], compact["second_pid"]), (8, 9))
+        self.assertEqual(compact["guest_timings"]["mapping_ms"], 1)
         self.assertEqual((pair["mount_saved_ms"], pair["first_frame_saved_ms"]), (182, 230))
         self.assertEqual(module["native_measurements"](cold, True, True)["verification"]["offloaded"], 839)
         ready = "linux: Telegram idle blocks=62 mode=single\n"
@@ -244,6 +252,68 @@ class Prepared(unittest.TestCase):
                     request + load + stamp + "linux: verified profile=telegram files=1\n" + parts):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 parse(bad, True, False)
+
+    def test_compact_launch_keeps_all_timing_boundaries_and_records_actual_wire_checks(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        parse = module["admission_timings"]
+        launch = "TG1 request\r\nTG1 pid=8 0 0\r\n"
+        times = "TG1 ns 8 2300 30001 10 600 100 300 150 1092 48 0\r\n"
+        report = parse(launch + times, True, False)
+        self.assertEqual(report["admission_ns"], dict(request=2300, input=30001))
+        self.assertEqual(report["admission_parts_ns"], dict(
+            identity=10, request_log=600, session=100, root=300, job=150,
+            load_log=1092, publish=48, grant_log=0))
+        self.assertEqual(parse(launch, True, False), dict(admission_format="TG1", mapping_ms=0, sdk_pages=0))
+        maximum = launch.replace("8 0 0", "4294967295 18446744073709551615 0")
+        self.assertEqual(parse(maximum, True, False)["mapping_ms"], 2**64 - 1)
+        online = launch + "TG1 TCP once\r\n" + times.replace("48 0", "8 40")
+        self.assertEqual(parse(online, True, True)["admission_parts_ns"]["grant_log"], 40)
+        self.assertIsNone(parse(launch + times.replace("30001", "0"), True, False)["admission_ns"]["input"])
+        self.assertEqual(len(launch), 28)
+        native = module["native_checks"](compact=True)
+        self.assertEqual(native[1], "TG1 pid=")
+        self.assertEqual(module["native_checks"]()[1], "desktop: load telegram pid=")
+        tail = "\n".join(native[2:]).replace("pid=", "pid=8")
+        tail = tail.replace("profile=telegram ", "profile=telegram files=1019 mount_ms=305")
+        rest = (native[0] + "\n" + tail + "\nlinux: Telegram first elapsed_ms=1390 calls=1579 "
+                "timers=20 enosys=0 clients=2 protocol_errors=0 frames=1 releases=0 notices=0 last=none\n")
+        for suffix in ("", times):
+            log = launch + suffix + rest
+            full = module["native_measurements"](log, False, launcher=True)
+            self.assertEqual(full["admission_format"], "TG1")
+            self.assertEqual("admission_parts_ns" in full, bool(suffix))
+            self.assertEqual(full["sdk_pages"], 0)
+        with self.assertRaises(ValueError):
+            parse(launch + times, False, False)
+        with self.assertRaises(ValueError):
+            parse(launch + times, True, True)
+        with self.assertRaises(ValueError):
+            parse(online, True, False)
+
+    def test_compact_launch_rejects_reordered_mixed_truncated_and_invalid_records(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        parse = module["admission_timings"]
+        request, load = "TG1 request\n", "TG1 pid=8 0 0\n"
+        times = "TG1 ns 8 2300 30001 10 600 100 300 150 1092 48 0\n"
+        log = request + load + times
+        for bad in (request, load, times, request + times, load + request + times, log * 2,
+                    request + log, log + times, "junk " + log, log + "TG1 unknown\n",
+                    log.replace("pid=8", "pid=0"), log.replace("pid=8", "pid=4294967296"),
+                    log.replace("pid=8 0", "pid=8 18446744073709551616"),
+                    log.replace("pid=8 0 0", "pid=8 0 1"), log.replace("ns 8", "ns 3"),
+                    log.replace("2300", "2299"), log.replace("30001", "2299"),
+                    log.replace("1092", "-1"), log.replace("48 0", "47 1"),
+                    log.replace("48 0", "48"), log.replace("48 0", "48 0 0"),
+                    log + "desktop: admitted telegram pid=8 request_ns=2300 input_ns=30001\n",
+                    "desktop: launcher requested telegram\n" + log,
+                    log + "desktop: load telegram pid=8\n",
+                    request + load + "linux: Telegram package read path=x\n" + times):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                parse(bad, True, False)
+        for name, marker in (("serial_mode", "Orbita OS: COM1 tx_batch=16 tx_mode=rep\n"),
+                             ("vector_state", "Orbita OS: user vector state avx=false avx2=false xcr0=off\n")):
+            with self.assertRaises(ValueError):
+                module[name](log + marker)
 
     def test_scheduler_stops_are_bounded_ordered_and_distinct_from_local_replies(self):
         parse = runpy.run_path(str(ROOT / "elf_telegram.py"))["scheduled"]
@@ -590,6 +660,35 @@ class DesktopLatency(unittest.TestCase):
         self.assertEqual(buttons, [True, False])
         self.assertEqual(pauses, [.35, .9])
 
+    def test_short_welcome_input_still_delivers_both_edges_exactly_once(self):
+        module = runpy.run_path(str(ROOT / "elf_telegram.py"))
+        for quick, waits in [(False, [.35, .9]), (True, [.025, .065])]:
+            events_seen, pauses = [], []
+
+            class Qmp:
+                def call(self, operation, *, events):
+                    events_seen.extend(events)
+
+            module["welcome_input"](Qmp(), 601, 380, quick, pauses.append)
+            self.assertEqual([e["type"] for e in events_seen], ["abs", "abs", "btn", "btn"])
+            self.assertEqual([e["data"]["down"] for e in events_seen[2:]], [True, False])
+            self.assertEqual(pauses, waits)
+
+    def test_short_click_requires_consistent_observations_including_the_login(self):
+        measure = runpy.run_path(str(ROOT / "qemu-elf.py"))["input_observations"]
+        timings = dict(launch_to_stable_controls=1900, launch_to_input_down=1926,
+                       launch_to_input_up=1992.001, launch_to_input_repaint=2000, launch_to_login=2222,
+                       press_to_repaint=74, release_to_repaint=8, release_to_login=230)
+        self.assertEqual(measure(timings, True), dict(
+            mode="short", target_to_down_ms=26, hold_ms=66.001,
+            release_to_repaint_ms=8, release_to_login_ms=230))
+        self.assertEqual(measure(timings, False)["mode"], "standard")
+        for key, value in (("launch_to_input_down", 1899), ("launch_to_input_up", 1989),
+                           ("release_to_repaint", True), ("press_to_repaint", 73.99),
+                           ("launch_to_login", float("inf")), ("release_to_login", None)):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                measure({**timings, key: value}, True)
+
     def test_small_final_configure_keeps_same_welcome_target(self):
         same = runpy.run_path(str(ROOT / "elf_telegram.py"))["restored_button"]
         original = (901, 616, 291)
@@ -606,6 +705,7 @@ linux: Telegram mapped private root sdk=0 network=offline
 linux: Wayland view presented 720x500 elapsed_ms=432
 """
         self.assertEqual(same(log), 41)
+        self.assertEqual(same("TG1 request\nTG1 pid=41 3 0\n" + log.split("\n", 1)[1]), 41)
         for invalid in [log + log, log.replace("opened telegram pid=41", "opened telegram pid=42"),
                         log + "desktop job telegram exit=0", log + "linux: Wayland view presented 720x500",
                         log.replace("mapped private root", "unavailable")]:
@@ -892,6 +992,11 @@ class ColdDelivery(unittest.TestCase):
             observed = stats.copy()
             verify(good, observed)
             self.assertEqual(observed["first_bytes"], 43520)
+            compact = good.replace("desktop: launcher requested telegram\r\ndesktop: load telegram pid=7",
+                                   "TG1 request\r\nTG1 pid=7 0 0")
+            verify(compact, stats.copy())
+            with self.assertRaises(ValueError):
+                verify(compact.replace("TG1 request", "desktop: launcher requested telegram"), stats.copy())
             for bad in (sector_line + "\n" + log, log + "\n" + sector_line,
                         good.replace("=43520", "=43376"), good.replace("=43520", "=0"),
                         good + "\n" + sector_line):

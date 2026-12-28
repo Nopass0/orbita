@@ -195,10 +195,11 @@ fn prepare(
     linux: Option<linux_window::Session>,
     #[cfg(feature = "v8-runtime")] worker: Option<script::Worker>,
 ) -> Result<Box<Job>, String> {
+    // Only a reserved, kernel-selected Telegram session uses the launcher
+    // format. A matching package name or a shell launch is insufficient.
+    let launcher = reserved.is_some() && linux.as_ref().is_some_and(|s| s.channel() == Channel::Telegram);
     #[cfg(feature = "test-kit")]
-    let measure = reserved.is_some() && linux.as_ref().is_some_and(|s| s.channel() == Channel::Telegram);
-    #[cfg(feature = "test-kit")]
-    if measure { Admission::Root.begin(); }
+    if launcher { Admission::Root.begin(); }
     let started = monotonic_ms();
     let source = crate::paging_setup::current_user_pml4().ok_or("bg: ring 3 unavailable")?;
     if !user_timer::available() {
@@ -260,7 +261,7 @@ fn prepare(
         (root, image.entry(), JobTables::Sdk(tables))
     };
     #[cfg(feature = "test-kit")]
-    if measure { Admission::Job.begin(); }
+    if launcher { Admission::Job.begin(); }
     let pid = startup.pid;
     // Only the kernel-selected, pinned session can display Telegram's badge.
     // In particular no SDK package name, path or argv can claim a profile.
@@ -315,12 +316,18 @@ fn prepare(
         })),
     });
     #[cfg(feature = "test-kit")]
-    if measure { Admission::LoadLog.begin(); }
-    orbita_platform::log_record_fmt(format_args!(
-        "desktop: load {name} pid={pid} mapping+image={}ms sdk_pages={pages}", monotonic_ms().saturating_sub(started)
-    ));
+    if launcher { Admission::LoadLog.begin(); }
+    let mapping_ms = monotonic_ms().saturating_sub(started);
+    if launcher {
+        let record = crate::gui::telegram_log::Record::Load { pid, mapping_ms, sdk_pages: pages };
+        orbita_platform::log_record_fmt(format_args!("{record}"));
+    } else {
+        orbita_platform::log_record_fmt(format_args!(
+            "desktop: load {name} pid={pid} mapping+image={mapping_ms}ms sdk_pages={pages}"
+        ));
+    }
     #[cfg(feature = "test-kit")]
-    if measure { Admission::Publish.begin(); }
+    if launcher { Admission::Publish.begin(); }
     Ok(job)
 }
 

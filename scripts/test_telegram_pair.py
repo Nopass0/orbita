@@ -62,6 +62,28 @@ class TelegramPair(unittest.TestCase):
             path.write_text(json.dumps(fixture(visible, leader)))
             self.paths[name] = path
 
+    def test_requires_matching_click_modes_and_measured_edges(self):
+        reports = {}
+        for name, path in self.paths.items():
+            report = json.loads(path.read_text())
+            host = report["host_timings_ms"]
+            host.update(launch_to_input_down=host["launch_to_stable_controls"],
+                        launch_to_input_up=host["launch_to_input_repaint"] - 1)
+            report["first_click"] = pair.input_observations(host, True)
+            path.write_text(json.dumps(report))
+            reports[name] = report
+        pair.compare(self.root)
+        last = reports["repeat"]
+        for bad in ({"mode": "standard"}, {"hold_ms": True}, {"release_to_login_ms": 2}):
+            changed = {**last, "first_click": {**last["first_click"], **bad}}
+            self.paths["repeat"].write_text(json.dumps(changed))
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "click"):
+                pair.compare(self.root)
+        del last["first_click"]
+        self.paths["repeat"].write_text(json.dumps(last))
+        with self.assertRaisesRegex(ValueError, "click"):
+            pair.compare(self.root)
+
     def cli(self, *flags):
         line = subprocess.check_output([sys.executable, "-B", pair.__file__, self.root, *flags],
                                        text=True, timeout=10)
@@ -81,6 +103,19 @@ class TelegramPair(unittest.TestCase):
         delta = result["mean_enabled_minus_baseline"]
         self.assertEqual(delta["host_launch_to_visible_ms"], 1.5625)
         self.assertEqual(delta["guest_run_until_frame_ms"], 0)
+
+    def test_compare_requires_consistent_launcher_markers_in_all_four_boots(self):
+        for name, path in self.paths.items():
+            report = json.loads(path.read_text())
+            report["guest_timings"]["admission_format"] = "TG1"
+            with self.assertRaises(ValueError):
+                pair.cold_launch(report)
+            report["checks"] = pair.elf_telegram.native_checks(compact=True)
+            path.write_text(json.dumps(report))
+            if name == "measure":
+                with self.assertRaisesRegex(ValueError, "different launcher record formats"):
+                    pair.compare(self.root)
+        self.assertEqual(pair.compare(self.root)["runs"]["repeat"]["guest_admission_ns"], 12345)
 
     def test_batch_changes_only_worker_handoffs_and_reports_where_time_moved(self):
         for name, visible, handoffs in zip(pair.BOOTS, (10, 15, 14, 11), (128, 0, 0, 92)):

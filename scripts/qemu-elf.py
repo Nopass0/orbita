@@ -381,6 +381,26 @@ def cold_observations(timings, costs, medium):
                 login_ms=timings["launch_to_login"])
 
 
+def input_observations(timings, quick):
+    """Validate the first button edges and the observed response on a single host clock."""
+    import math
+    keys = ("launch_to_stable_controls", "launch_to_input_down", "launch_to_input_up",
+            "launch_to_input_repaint", "launch_to_login", "press_to_repaint",
+            "release_to_repaint", "release_to_login")
+    data = [timings.get(name) for name in keys]
+    if not all(type(t) in (int, float) and math.isfinite(t) and t > 0 for t in data):
+        raise ValueError("missing first click timestamps")
+    stable, down, up, repaint, login, pressed, released, visible = data
+    # Millisecond samples are individually rounded to the nearest microsecond.
+    if (not stable <= down < up <= repaint <= login
+            or any(abs(a - b - delta) > .00151 for a, b, delta in (
+                (repaint, down, pressed), (repaint, up, released), (login, up, visible)))):
+        raise ValueError("inconsistent first click timestamps")
+    return dict(mode="short" if quick else "standard", target_to_down_ms=round(down - stable, 3),
+                hold_ms=round(up - down, 3), release_to_repaint_ms=released,
+                release_to_login_ms=visible)
+
+
 def boot(args):
     timings = {}
     stats = getattr(args, "elf_stats", False)
@@ -411,6 +431,9 @@ def boot(args):
     record = getattr(args, "record_click", False)
     restore = getattr(args, "telegram_restore", False)
     cold = getattr(args, "require_cold", False)
+    quick = getattr(args, "telegram_quick_input", False)
+    if quick and not cold:
+        raise ValueError("--telegram-quick-input requires --require-cold")
     if tcp and (restore or preview or record or repeat):
         raise ValueError("--telegram-tcp needs a single session without restore or preview")
     if cold and (not (native and launcher and settings) or restore or preview or record or repeat):
@@ -475,7 +498,8 @@ def boot(args):
                                              timings=timings, stats=stats, settings=settings,
                                              record=record, preview=preview, direct=direct,
                                              native=native, launcher=launcher, tcp=tcp, keyboard=keyboard,
-                                             restore=restore, medium=medium, require_cold=cold)
+                                             restore=restore, medium=medium, require_cold=cold,
+                                             quick_input=quick)
                     if repeat:
                         # Keep QEMU and all disks alive. Only events after the
                         # first teardown can count for the second process.
@@ -525,10 +549,11 @@ def boot(args):
         report["telegram_native"] = True
         if medium is not None:
             report["launch_medium"] = medium
-        report["checks"] = desktop["native_checks"](tcp)
         costs = desktop["native_measurements"](log, settings, launcher, tcp, keyboard)
+        report["checks"] = desktop["native_checks"](tcp, compact=costs.get("admission_format") == "TG1")
         if cold:
             report["cold_launch"] = cold_observations(timings, costs, medium)
+            report["first_click"] = input_observations(timings, quick)
         if keyboard:
             report["telegram_keyboard"] = "dismissed Settings with Escape, reopened with pointer"
         if tcp:
@@ -586,6 +611,8 @@ def main():
                         help="also capture hover over the active offline client in the dock")
     parser.add_argument("--require-cold", action="store_true",
                         help="require test-kit sector counts, admission, client, input and clean exit")
+    parser.add_argument("--telegram-quick-input", action="store_true",
+                        help="cold proof with one short welcome click after target calibration")
     parser.add_argument("--record-click", action="store_true",
                         help="record the offline Telegram click with ffmpeg, without audio")
     boot(parser.parse_args())

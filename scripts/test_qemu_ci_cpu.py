@@ -98,7 +98,7 @@ class GuestAccess(unittest.TestCase):
                    "--memory 3072 --timeout 900 --telegram-native --telegram-launcher "
                    "--telegram-settings --accel kvm --output proof/")
         self.assertEqual(self.events, [
-            ACL, "open", command + "measure --require-cold",
+            ACL, "open", command + "measure --require-cold --telegram-quick-input",
             ACL, "open", command + "interaction --record-click"])
 
     def test_paired_kvm_changes_only_the_kernel_and_separates_recording(self):

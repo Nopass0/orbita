@@ -99,15 +99,18 @@ pub(super) fn now_ns() -> u64 {
     (super::now_s() * 1_000_000_000.) as u64
 }
 
-pub(super) fn admitted(name: &str, pid: u32, request: u64) -> u64 {
-    let end = now_ns();
+fn since_input(end: u64) -> u64 {
     let input = INPUT_NS.load(Relaxed);
-    let elapsed = if input == 0 { 0 } else { end.saturating_sub(input) };
+    if input == 0 { 0 } else { end.saturating_sub(input) }
+}
+
+pub(super) fn admitted(name: &str, pid: u32, request: u64) {
+    let end = now_ns();
+    let elapsed = since_input(end);
     log_line_fmt(format_args!(
         "desktop: admitted {name} pid={pid} request_ns={} input_ns={elapsed}",
         end.saturating_sub(request)
     ));
-    end
 }
 
 // Only the BSP enters the launcher. Every successful Telegram request
@@ -131,10 +134,10 @@ impl Admission {
 }
 
 // Take adjacent differences on the same integer timestamps as request_ns.
-// The optional TCP grant is logged after publishing the job. Request and
-// grant include only submission when the diagnostics worker accepts them.
-// The loader always writes its own record synchronously.
-pub(super) fn admission_parts(pid: u32, request: u64, grant: Option<u64>, end: u64) {
+// The optional TCP grant follows publication. All launcher writes before
+// this boundary are synchronous and charged to their actual intervals.
+pub(super) fn admission_parts(pid: u32, request: u64, grant: Option<u64>) {
+    let end = now_ns();
     let mut previous = request;
     let [identity, request_log, session, root, job, load_log] = ADMISSION.each_ref().map(|stamp| {
         let next = stamp.load(Relaxed);
@@ -145,7 +148,11 @@ pub(super) fn admission_parts(pid: u32, request: u64, grant: Option<u64>, end: u
     let published = grant.unwrap_or(end);
     let publish = published.saturating_sub(previous);
     let grant_log = end.saturating_sub(published);
-    orbita_platform::log_record_fmt(format_args!(
-        "desktop: admission telegram pid={pid} ns identity={identity} request_log={request_log} session={session} root={root} job={job} load_log={load_log} publish={publish} grant_log={grant_log}"
-    ));
+    let record = super::telegram_log::Record::Timing {
+        pid,
+        request: end.saturating_sub(request),
+        input: since_input(end),
+        parts: [identity, request_log, session, root, job, load_log, publish, grant_log],
+    };
+    orbita_platform::log_record_fmt(format_args!("{record}"));
 }

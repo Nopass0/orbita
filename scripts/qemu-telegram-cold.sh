@@ -49,7 +49,11 @@ run_guest() {
 
 # Screen recording deliberately polls the display. Start it only after
 # measuring the first guest, and use a separate disk, NVRAM and process.
-run_guest measure --require-cold
+# Single measurements probe a short click. Keep the established input
+# cadence identical on all four boots of each paired comparison.
+input_args=()
+if [[ -z "$baseline" ]]; then input_args=(--telegram-quick-input); fi
+run_guest measure --require-cold "${input_args[@]}"
 if [[ -n "$baseline" && "$accel" == kvm ]]; then
     # ABBA balances the order of the variants across the four fresh guests.
     # No screen recording or compilation between the timed samples.

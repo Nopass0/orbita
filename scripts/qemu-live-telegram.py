@@ -71,7 +71,7 @@ def proof(q, out, timeout, expect_v8, low_memory, expect_commands=False):
         key("ret")
         gui["wait_for_gui_cycles"](log, 2)
         text = VM["read_serial"](log)
-        if "desktop: load telegram" in text or "launcher requested telegram" in text:
+        if "TG1 " in text or "desktop: load telegram" in text or "launcher requested telegram" in text:
             raise ValueError("missing package appeared as a runnable program")
     if expect_commands:
         result["command_pids"] = COMMANDS["commands"](q, out, log, gui)

@@ -14,7 +14,9 @@ else:
 
 
 HERE = Path(__file__).parent
-cold_observations = runpy.run_path(str(HERE / "qemu-elf.py"))["cold_observations"]
+_runner = runpy.run_path(str(HERE / "qemu-elf.py"))
+cold_observations = _runner["cold_observations"]
+input_observations = _runner["input_observations"]
 BOOTS = ("measure", "baseline1", "baseline2", "repeat")
 ENABLED = ("measure", "repeat")
 
@@ -56,17 +58,25 @@ def cold_launch(report):
     """Recheck the runner's milestones and the complete interaction after the first frame."""
     other_modes = ("relaunch", "telegram_click_recording", "telegram_preview_capture",
                    "telegram_dock_restore", "telegram_tcp", "telegram_keyboard")
+    wire = report["guest_timings"].get("admission_format")
     if (report["suite"] != "telegram-desktop" or report["accelerator"] != "kvm"
             or counter(report, "cpus") != 1 or counter(report, "memory_mib") != 3072
             or report["telegram_native"] is not True or report["telegram_direct"] is not True
             or report["telegram_settings_closed"] is not True or report["elf_stats"] is not False
             or report["telegram_launcher"] != "launcher.ppm"
             or report["telegram_confirm"] != "enter"
-            or report["checks"] != elf_telegram.native_checks()
+            or wire not in (None, "TG1")
+            or report["checks"] != elf_telegram.native_checks(compact=wire == "TG1")
             or any(key in report for key in other_modes)):
         raise ValueError("expected KVM launcher and Settings with 1 CPU and 3072 MiB")
     host = report["host_timings_ms"]
     cold = cold_observations(host, report["guest_timings"], report["launch_medium"])
+    if ("first_click" in report or "launch_to_input_down" in host or "launch_to_input_up" in host):
+        click = report.get("first_click")
+        if (not isinstance(click, dict) or click.get("mode") not in ("short", "standard")
+                or any(type(value) is bool for value in click.values())
+                or click != input_observations(host, click["mode"] == "short")):
+            raise ValueError("first click summary differs from measurements")
     summary = report["cold_launch"]
     if summary != cold or any(type(v) is bool for v in summary.values()):
         raise ValueError("cold launch summary differs from measurements")
@@ -186,6 +196,10 @@ def compare(root, *, batch=False, serial=False, vectors=False):
                 raise ValueError("duplicate boot report")
             current, runs[name] = sample(report, name in ENABLED, batch=batch, serial=serial, vectors=vectors)
             if reports:
+                if reports[0].get("first_click", {}).get("mode") != report.get("first_click", {}).get("mode"):
+                    raise ValueError("different first click modes")
+                if reports[0]["checks"] != report["checks"]:
+                    raise ValueError("different launcher record formats")
                 first, guest = reports[0]["guest_timings"], report["guest_timings"]
                 if vectors and first["serial_mode"] != guest["serial_mode"]:
                     raise ValueError("different serial modes")
