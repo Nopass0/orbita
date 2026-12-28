@@ -6,10 +6,30 @@ from pathlib import Path
 
 from check_v8_client import batch as sdk_batch, run as sdk_run
 from check_v8_inspector import require
-from check_v8_timing import BOOT, DOM, FLUSH, LOOKUP, REPLY, TIMING, request, run, timed
+from check_v8_timing import BOOT, DOM, FLUSH, LOOKUP, REPLY, TIMING, done, request, run, timed
 
 CLASSIC = 8 << 20
 ORDINARY = 512 << 10
+
+
+def retained_source(worker):
+    # Later batches must not invalidate the source backing a live function.
+    # Keep the aggregate within the same 14 MiB external classic budget.
+    end = "globalThis.saved=function keep(){return 42};"
+    source = " " * (CLASSIC - len(end)) + end
+    first = request(1, FLUSH, BOOT) + REPLY
+    setup = [(4, "[1,4,false,true]"), (5, "https://example.test/s.js")]
+    second = request(2, FLUSH, setup + [(0, source)])
+    # When the owner budget is full the next source takes the original path.
+    extra = " " * (1 << 20)
+    third = request(3, FLUSH, [(0, extra + "globalThis.more=23;")])
+    fourth = request(4, FLUSH, [(0, extra + 'globalThis.label="рендер★";')])
+    check = ('if(saved()!==42||more!==23||label!=="рендер★"||'
+             '!saved.toString().includes("function keep"))throw 1;')
+    fifth = request(5, FLUSH, [(0, extra + "saved();"), (0, check)])
+    expected = LOOKUP + b"".join(done(index, data=DOM) for index in range(1, 6))
+    require(run(worker, first + second + third + fourth + fifth) == expected,
+            "retained source changed after another packet or UTF-8 fallback")
 
 
 def check(worker):
@@ -24,6 +44,7 @@ def check(worker):
     result = run(worker, request(1, TIMING | FLUSH, steps) + REPLY)
     timed(result, LOOKUP, (1, 1, 2, 2, 0, 0, 1), data=DOM)
 
+    retained_source(worker)
     for mode, size in [(0, CLASSIC + 1), (2, ORDINARY + 1), (6, ORDINARY + 1),
                        (4, ORDINARY + 1), (5, 2049)]:
         bad = request(1, FLUSH, BOOT + [(mode, " " * size)])

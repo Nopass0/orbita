@@ -2,6 +2,7 @@
 // runtime, filesystem loader, network binding or JIT.
 #include <libplatform/libplatform.h>
 #include "v8-codec.h"
+#include "v8-source-owner.h"
 #include "v8-sources.inc"
 #ifdef ORBITA_V8_STATIC
 #include "v8-exceptions.h"
@@ -178,7 +179,7 @@ class Page {
         bridge.Reset(vm, root.As<v8::Object>());
         return method(dispatch, "dispatch") && method(flush, "flush") && method(finish, "finishScript");
     }
-    bool run(Command step, U32 &errors) {
+    bool run(Command step, U32 &errors, [[maybe_unused]] Bytes &packet) {
         v8::HandleScope scope(vm);
         v8::TryCatch caught(vm);
         if (step.mode == 3) {
@@ -189,8 +190,14 @@ class Page {
             return true;
         }
         Text value;
-        if (bridge.IsEmpty() || !text(vm, step.data, step.length, value,
-                                    step.mode == 0 ? kClassic : kBody)) return false;
+        if (bridge.IsEmpty()) return false;
+#if defined(ORBITA_V8_STATIC) && defined(ORBITA_NATIVE_V8)
+        if (step.mode == 0) {
+            if (!ScriptText::read(vm, step.data, step.length, packet, value)) return false;
+        } else
+#endif
+        if (!text(vm, step.data, step.length, value, step.mode == 0 ? kClassic : kBody))
+            return false;
         if (step.mode == 5) {
             filename.Reset(vm, value);
             return true;
@@ -305,12 +312,14 @@ public:
             && !inspector.configure(input.data() + 12, 2 + 6 * input[13])) return false;
         if (timed && link.seq == 1) link.timing->pause();
 #endif
+        // A final large classic command can move input into a V8 string.
+        const bool flush_requested = input[9] & 1;
         U32 errors = 0;
         for (const auto step : steps) {
 #ifdef ORBITA_V8_STATIC
             if (timed) link.timing->begin(phase(step));
 #endif
-            if (!run(step, errors)) {
+            if (!run(step, errors, input)) {
                 if (!link.failed) transmit(header(link.seq, kInvalid));
                 return false;
             }
@@ -320,7 +329,7 @@ public:
         }
         Bytes response = header(link.seq, kDone);
         append(response, errors);
-        if (input[9] & 1) {
+        if (flush_requested) {
             Value result;
 #ifdef ORBITA_V8_STATIC
             if (timed) link.timing->begin(Timing::Flush);
