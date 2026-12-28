@@ -59,6 +59,25 @@ fn fixture() -> Vec<u8> {
 }
 
 #[test]
+fn direct_console_keeps_the_original_pe_and_rebuilds_identical_private_tls() {
+    let source = Arc::new(fixture());
+    let saved = image::import(&source).unwrap();
+    let expected = image::read(&saved).unwrap();
+    image::prepare(&source, |image| {
+        assert!(Arc::ptr_eq(&image.version(), &source));
+        let plan = image.program();
+        assert_eq!(plan.thread_environment(), Some(TEB));
+        assert_eq!(plan.regions().len(), expected.regions().len());
+        for (a, b) in plan.regions().iter().zip(expected.regions()) {
+            assert_eq!((a.address(), a.length(), a.rights()), (b.address(), b.length(), b.rights()));
+            assert_eq!(a.data(), b.data());
+        }
+    })
+    .unwrap();
+    assert_eq!(source.as_slice(), fixture());
+}
+
+#[test]
 fn pe_and_saved_image_rebuild_private_static_data_after_relocation() {
     let source = fixture();
     let original = source.clone();

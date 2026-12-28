@@ -50,8 +50,9 @@ pub fn import(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(output)
 }
 
-/// A validated console launch. The kernel receives the program and the
-/// exact same ORBIMG version for /proc/self/exe. Neither field is replaceable.
+/// A validated console launch tied to its immutable source version.
+/// Linux pins the same ORBIMG for /proc/self/exe. Win64 may borrow its
+/// original executable directly. Neither field is replaceable.
 pub struct ConsoleImage<'a> {
     version: &'a Arc<Vec<u8>>,
     program: Program<'a>,
@@ -63,27 +64,81 @@ impl<'a> ConsoleImage<'a> {
         &self.program
     }
 
-    /// Retain the immutable version for process-local file access.
+    /// Retain the exact source version (ORBIMG or original Win64 PE).
     pub fn version(&self) -> Arc<Vec<u8>> {
         self.version.clone()
     }
 }
 
-/// Admit an existing ORBIMG by reference or import a PE file once.
-/// No user instruction runs before the complete output has been checked.
-/// A failed admission never calls the launcher, even on partial imports.
+/// Validate an explicit Win64 executable or ORBIMG directly from its pinned
+/// source. Executable sections remain borrowed unless relocation or import
+/// patching requires private data. No serialized image is built for launch.
 pub fn prepare<T>(source: &Arc<Vec<u8>>, run: impl FnOnce(ConsoleImage<'_>) -> T) -> Result<T> {
-    let converted;
-    let version = if source.starts_with(b"ORBIMG") {
-        source
+    let program = if source.starts_with(b"ORBIMG") {
+        read(source)?
     } else if source.starts_with(b"MZ") {
-        converted = Arc::new(encode(source)?);
-        &converted
+        direct_pe(source)?
     } else {
         return Err(Error::Format);
     };
-    let program = read(version)?;
-    Ok(run(ConsoleImage { version, program }))
+    Ok(run(ConsoleImage { version: source, program }))
+}
+
+// Program::parse validates PE headers, relative addresses, relocation sites,
+// imports, TLS and the private TEB. Apply the same console limits as v2 to
+// the resulting typed plan without encoding and decoding all its sections.
+fn direct_pe(bytes: &[u8]) -> Result<Program<'_>> {
+    let program = Program::parse(bytes)?;
+    if program.platform != Platform::Windows || program.ia32() {
+        return Err(Error::Architecture);
+    }
+    if program.regions.len() > LIMIT || program.imports.len() > (PAGE / STRIDE) as usize {
+        return Err(Error::Limit);
+    }
+    if program.phdr.is_some() || program.tls_directory == Some(0) || program.imports.is_empty() {
+        return Err(Error::Layout);
+    }
+    check_imports(true, &program.imports)?;
+    // Only the final, kernel-created TLS region lies outside the PE window.
+    // All user-provided fields fit in u32 because the entire window does.
+    const _: () = assert!(GATES - BASE <= u32::MAX as u64);
+    let nr = program.regions.len()
+        .checked_sub(usize::from(program.tls_directory.is_some()))
+        .ok_or(Error::Layout)?;
+    let mut lower = BASE;
+    let mut has_entry = false;
+    for region in &program.regions[..nr] {
+        has_entry |= check_region(region, &mut lower, GATES, program.entry)?;
+    }
+    if !has_entry {
+        return Err(Error::Layout);
+    }
+    Ok(program)
+}
+
+fn check_imports(windows: bool, imports: &[WinCall]) -> Result<()> {
+    // A console image cannot request an interactive window capability.
+    if imports.iter().any(|call| call.interactive()) {
+        return Err(Error::WindowRequired);
+    }
+    if windows && !imports.iter().any(|call| call.exits()) {
+        return Err(Error::Import);
+    }
+    Ok(())
+}
+
+// Check every page, including zero-filled tails, even after finding entry.
+fn check_region(region: &Region<'_>, lower: &mut u64, upper: u64, entry: u64) -> Result<bool> {
+    let Region { address, length, rights, .. } = *region;
+    let initialized = region.data.len() as u64;
+    let end = address.checked_add(length).ok_or(Error::Layout)?;
+    if address < *lower || end > upper || length == 0 || (address | length) % PAGE != 0
+        || initialized > length || !matches!(rights, 1 | 3 | 5)
+    {
+        return Err(Error::Layout);
+    }
+    *lower = end;
+    Ok(rights == 5 && (address..address + initialized).contains(&entry))
 }
 
 fn encode(bytes: &[u8]) -> Result<Vec<u8>> {
@@ -197,13 +252,7 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
     for &name in names {
         imports.push(*CALLS.get(name as usize).ok_or(Error::Import)?);
     }
-    // A console image cannot request an interactive window capability.
-    if imports.iter().any(|call| call.interactive()) {
-        return Err(Error::WindowRequired);
-    }
-    if windows && !imports.iter().any(|call| call.exits()) {
-        return Err(Error::Import);
-    }
+    check_imports(windows, &imports)?;
     let mut has_entry = false;
     let mut has_table = false;
     let mut regions = Vec::with_capacity(nr);
@@ -217,29 +266,16 @@ pub fn read(bytes: &[u8]) -> Result<Program<'_>> {
             6 => 3,
             _ => return Err(Error::Layout),
         };
-        if address < lower
-            || address + length > upper
-            || length == 0
-            || (address | length) % PAGE != 0
-            || initialized > length
-        {
-            return Err(Error::Layout);
-        }
         let (part, rest) = data
             .split_at_checked(initialized as usize)
             .ok_or(Error::Layout)?;
+        let region = Region { address, length, rights, data: Cow::Borrowed(part) };
+        has_entry |= check_region(&region, &mut lower, upper, entry)?;
         if !windows && part.starts_with(b"\x7fELF") {
             return Err(Error::Format);
         }
-        has_entry |= rights == 5 && (address..address + initialized).contains(&entry);
         has_table |= address <= phdr && phdr + 56 * count <= address + initialized;
-        regions.push(Region {
-            address,
-            length,
-            rights,
-            data: Cow::Borrowed(part),
-        });
-        lower = address + length;
+        regions.push(region);
         data = rest;
     }
     if !has_entry || count != 0 && !has_table || !data.is_empty() {
@@ -270,28 +306,43 @@ mod tests {
     const WIN64: &[u8] = include_bytes!("../../tests/examples/hello.exe");
 
     #[test]
-    fn kernel_entry_always_borrows_a_matching_checked_orbimg_version() {
+    fn kernel_entry_borrows_checked_orbimg_versions() {
         for input in [LINUX, WIN64] {
-            let linux = input == LINUX;
-            let source = Arc::new(if linux { import(input).unwrap() } else { input.to_vec() });
-            let saved = prepare(&source, |image| {
-                let ready = image.version();
-                assert!(ready.starts_with(&MAGIC));
-                assert_eq!(Arc::ptr_eq(&ready, &source), linux);
-                assert_eq!(image.program().entry(), read(&ready).unwrap().entry());
+            let source = Arc::new(import(input).unwrap());
+            prepare(&source, |image| {
+                assert!(Arc::ptr_eq(&image.version(), &source));
+                assert_eq!(image.program().entry(), read(&source).unwrap().entry());
                 for region in image.program().regions() {
                     let bytes = region.data.as_ref();
-                    assert!(bytes.is_empty() || ready.as_ptr_range().contains(&bytes.as_ptr()));
+                    assert!(bytes.is_empty() || source.as_ptr_range().contains(&bytes.as_ptr()));
                 }
-                ready
-            })
-            .unwrap();
-            assert_eq!(source.as_slice(), if linux { saved.as_slice() } else { input });
-            assert_eq!(saved.as_slice(), import(input).unwrap());
-            prepare(&saved, |image| {
-                assert!(Arc::ptr_eq(&image.version(), &saved));
-            })
-            .unwrap();
+            }).unwrap();
+        }
+    }
+
+    #[test]
+    fn explicit_win64_borrows_the_original_version_and_keeps_patches_private() {
+        for input in [WIN64, include_bytes!("../../tests/examples/reader.exe")] {
+            let source = Arc::new(input.to_vec());
+            let saved = import(input).unwrap();
+            let expected = read(&saved).unwrap();
+            prepare(&source, |image| {
+                assert!(Arc::ptr_eq(&image.version(), &source));
+                let plan = image.program();
+                assert_eq!(plan.entry(), expected.entry());
+                assert_eq!(plan.imports(), expected.imports());
+                assert_eq!(plan.regions().len(), expected.regions().len());
+                let mut borrowed_code = false;
+                let mut private_data = false;
+                for (a, b) in plan.regions().iter().zip(expected.regions()) {
+                    assert_eq!((a.address, a.length, a.rights), (b.address, b.length, b.rights));
+                    assert_eq!(a.data, b.data);
+                    borrowed_code |= a.rights == 5 && source.as_ptr_range().contains(&a.data.as_ptr());
+                    private_data |= matches!(a.data, Cow::Owned(_));
+                }
+                assert!(borrowed_code && private_data);
+            }).unwrap();
+            assert_eq!(source.as_slice(), input);
         }
     }
 

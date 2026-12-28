@@ -264,9 +264,8 @@ pub trait ShellHost {
         None
     }
 
-    /// Execute a checked foreground ORBIMG. Even when the original file
-    /// was a Linux or Windows binary, the version and mapping here refer
-    /// to the same immutable Orbita image.
+    /// Execute a checked foreground ORBIMG or Win64 executable. The
+    /// version and mapping refer to the same immutable source file.
     /// The live volume is borrowed only for foreground execution.
     /// Only hosts without a direct process facility should return None.
     fn exec_console(
@@ -2376,7 +2375,7 @@ mod file_command_tests {
             if !self.console { return None; }
             let program = image.program();
             let version = image.version();
-            assert_eq!(orbita_compat::native::image::read(&version).unwrap().entry(), program.entry());
+            assert_eq!(orbita_compat::native::Program::parse(&version).unwrap().entry(), program.entry());
             assert!(!self.background);
             self.launched = Some(version);
             if self.fail { return Some(Err("run: private memory unavailable".into())); }
@@ -2933,6 +2932,8 @@ mod file_command_tests {
             let (status, out) = run_with_host(&mut fs, &mut host, command);
             assert_eq!(status, code, "{command}: {out}");
             assert_eq!(out.trim_end(), output);
+            let path = output.split('|').next().unwrap();
+            assert!(Arc::ptr_eq(&host.launched.take().unwrap(), &fs.file_version(path).unwrap()));
         }
         for (src, dst, status) in [("/work/tool", "cached", 23), ("/work/alias", "win", 27)] {
             let input = fs.file_version(src).unwrap();

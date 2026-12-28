@@ -820,7 +820,9 @@ fn kernel_main(
                         }
                         // A command in the catalog needs an inode, not its payload.
                         // A first open shares the original version with the process.
-                        if entry.name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("orbimg")) {
+                        if entry.name.rsplit_once('.').is_some_and(|(_, ext)| {
+                            ext.eq_ignore_ascii_case("orbimg") || ext.eq_ignore_ascii_case("exe")
+                        }) {
                             match source_disk.attach(&mut shell_fs, &target, entry) {
                                 Ok(()) => staged += 1,
                                 Err(e) => println!("Orbita OS: package attach failed {target}: {e:?}"),

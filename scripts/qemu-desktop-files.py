@@ -33,10 +33,10 @@ def inspect(disk, raw_pe=False):
                 raise ValueError("expected an x86-64 PE32+ console executable")
         elif data[:12] != b"ORBIMG\x02\x01" + kind.to_bytes(4, "little"):
             raise ValueError(f"unexpected console image: {name}")
-    return f"/pkg/{windows}"
+    return f"/pkg/{windows}", len(data) if raw_pe else None
 
 
-def check(log):
+def check(log, pe_bytes=None):
     errors = ["PANIC:", "Exception Type", "paging: rejected unowned frame",
               "native: Windows rejected service=", "native: unsupported syscall"]
     if log.count("UEFI entry reached") != 1 or any(s in log for s in errors):
@@ -52,10 +52,25 @@ def check(log):
             raise AssertionError(f"{platform} failed or skipped file operations: {rows!r}")
         results[platform] = dict(pid=int(pid), calls=int(calls), exit=int(status),
                                  load_ms=int(load), run_ms=int(elapsed))
+    if pe_bytes is not None:
+        # The second file must first be read after the Linux task exits,
+        # and the plan must still point to those PE bytes on ring-3 entry.
+        demand = list(re.finditer(r"packages: read on demand bytes=(\d+) cluster=(\d+)", log))
+        images = list(re.finditer(r"native: (ORBIMG|PE32\+) console bytes=(\d+) regions=(\d+)", log))
+        exits = list(re.finditer(pattern, log))
+        if (len(demand) != 2 or len(images) != 2
+                or demand[0][2] == demand[1][2]
+                or images[0][1] != "ORBIMG" or images[0][2] != demand[0][1]
+                or images[1][1] != "PE32+" or images[1][2] != demand[1][1]
+                or int(demand[1][1]) != pe_bytes or int(images[1][3]) < 1
+                or not (demand[0].start() < images[0].start() < exits[0].start()
+                        < demand[1].start() < images[1].start() < exits[1].start())):
+            raise AssertionError("Win64 did not start directly from its own on-demand PE")
+        results["Windows"].update(pe_bytes=pe_bytes, direct=True, regions=int(images[1][3]))
     return results
 
 
-def exercise(qmp, out, root, verifier, *, windows):
+def exercise(qmp, out, root, verifier, *, windows, pe_bytes):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "desktop-files")
 
@@ -95,7 +110,7 @@ def exercise(qmp, out, root, verifier, *, windows):
         verify(f"{tag}report", report)
         verify(f"{tag}result", data)
         verify(f"{tag}copy", data)
-    results = check(serial.read_text(errors="replace"))
+    results = check(serial.read_text(errors="replace"), pe_bytes)
     results["Windows"]["source"] = windows
     (out / "desktop-files.json").write_text(json.dumps(results, indent=2) + "\n")
     print("Live home verified with Linux and Win64 foreground commands", flush=True)
@@ -106,6 +121,6 @@ if __name__ == "__main__":
     parser.add_argument("--raw-pe", action="store_true",
                         help="require only the original /pkg/winhome.exe for the Windows step")
     options = parser.parse_args()
-    source = inspect(options.pkg, options.raw_pe)
-    run(options, lambda *ctx: exercise(*ctx, windows=source),
+    source, pe_bytes = inspect(options.pkg, options.raw_pe)
+    run(options, lambda *ctx: exercise(*ctx, windows=source, pe_bytes=pe_bytes),
         seed=lambda disk: create(disk, 8), cpus=1, memory_mib=1536)

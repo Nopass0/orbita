@@ -674,9 +674,14 @@ fn foreground(
     origin: Origin<'_>,
     stdin: Option<Arc<Vec<u8>>>,
 ) -> Result<orbita_shell::ConsoleOutput, String> {
+    let kind = if cfg!(feature = "test-kit") && image.version().starts_with(b"MZ") {
+        "PE32+"
+    } else {
+        "ORBIMG"
+    };
     if cfg!(feature = "test-kit") {
         orbita_platform::log_line_fmt(format_args!(
-            "native: ORBIMG console bytes={} regions={}",
+            "native: {kind} console bytes={} regions={}",
             image.version().len(),
             image.program().regions().len()
         ));
@@ -686,7 +691,7 @@ fn foreground(
     let (stdout, stderr) = console.into_streams();
     if cfg!(feature = "test-kit") {
         orbita_platform::log_line_fmt(format_args!(
-            "native: ORBIMG streams stdout={} stderr={}", stdout.len(), stderr.len()
+            "native: {kind} streams stdout={} stderr={}", stdout.len(), stderr.len()
         ));
     }
     Ok(orbita_shell::ConsoleOutput { status, stdout, stderr })
