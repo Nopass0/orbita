@@ -896,7 +896,14 @@ fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
         r##"
         const byId=id=>document.getElementById(id);
         const a=byId("one"), b=byId("two"), missing=byId("next")===null;
+        // The namespace-aware setter preserves case even for null. An
+        // uppercase attribute must not overwrite the lowercase HTML id.
         a.setAttributeNS(null,"ID","next");
+        const upper=a.getAttributeNS(null,"ID")==="next" && a.getAttributeNS(null,"id")==="one"
+            && a.id==="one" && byId("one")===a && byId("next")===null
+            && document.querySelector("#next")===null;
+        a.removeAttributeNS(null,"ID");
+        a.setAttributeNS(null,"id","next");
         const renamed=byId("one")===null && document.querySelector("#next")===a;
         a.id="two";
         const duplicate=byId("two")===a && byId("next")===null;
@@ -909,12 +916,12 @@ fn document_id_hits_and_misses_follow_renames_replacements_and_scope() {
         c.id="next";
         document.body.replaceChild(c,b);
         const replaced=byId("next")===c && byId("two")===null;
-        [missing,renamed,duplicate,removed,scoped,replaced].join("/")
+        [missing,upper,renamed,duplicate,removed,scoped,replaced].join("/")
         "##,
         Mode::Value,
     )
     .unwrap();
-    assert_eq!(result, "true/true/true/true/true/true");
+    assert_eq!(result, "true/true/true/true/true/true/true");
     let classes = eval(
         &mut realm,
         r##"
