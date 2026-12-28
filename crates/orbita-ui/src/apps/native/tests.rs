@@ -1165,6 +1165,12 @@ fn application_start_shows_real_progress_without_frame_or_shell_actions() {
 #[test]
 fn application_reading_uses_system_art_and_never_advertises_verification() {
     let mut view = NativeView::reading_application("A & B").unwrap();
+    let tile = crate::apps::icon_pack::package_mark().unwrap();
+    let logo = &view.resources.images[0].1;
+    assert_eq!(logo.0, tile.0);
+    assert!(alloc::sync::Arc::ptr_eq(&logo.1, &tile.1));
+    let other = NativeView::reading_application("Other").unwrap();
+    assert!(alloc::sync::Arc::ptr_eq(&other.resources.images[0].1.1, &logo.1));
     assert!(!view.interactive_frame() && !view.accepts_frame());
     assert!(!view.has_label("checked") && !view.has_label("verified"));
     assert!(view.nodes.iter().all(|n| n.action.is_none() && n.double_action.is_none()));

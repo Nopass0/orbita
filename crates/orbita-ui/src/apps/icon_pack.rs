@@ -365,6 +365,25 @@ pub(crate) fn accent(ui: &mut Ui, r: Rect, icon: Icon) {
     ui.icon_w(icon, r.inset(r.w * 0.225), ink, 1.12);
 }
 
+/// The neutral package mark is already part of the shell's stock set.
+/// Share only these built-in pixels. Imported replacements, night tiles
+/// and application-provided icons never enter this cell.
+pub(crate) fn package_mark() -> Option<Tile> {
+    static MARK: spin::Once<Option<Tile>> = spin::Once::new();
+    MARK.call_once(|| {
+        let (_, png, _) = TILES.iter().find(|(name, _, _)| *name == "packages")?;
+        decode(png)
+    }).clone()
+}
+
+fn day_tile((name, day, _): &(&str, &[u8], &[u8])) -> Option<Tile> {
+    if *name == "packages" {
+        package_mark()
+    } else {
+        decode(day)
+    }
+}
+
 pub(crate) fn decode(raw: &[u8]) -> Option<Tile> {
     android(raw, None)
 }
@@ -398,7 +417,7 @@ impl Icons {
                 .extend(documents::NIGHT.iter().map(|p| decode(p)));
         }
         if self.stock.is_empty() {
-            self.stock.extend(TILES.iter().map(|(_, day, _)| decode(day)));
+            self.stock.extend(TILES.iter().map(day_tile));
             self.dark.extend(TILES.iter().map(|(_, _, night)| decode(night)));
         }
         for kind in Target::all() {

@@ -190,9 +190,7 @@ impl NativeView {
     /// The package is still on the medium. Use the system package mark
     /// until the application provides its own independently checked art.
     pub fn reading_application(title: &str) -> Option<Self> {
-        let icon = crate::view_updates::WindowIcon::parse(
-            include_bytes!("../../../../assets/icons/tide/ui/packages.png"),
-        )?;
+        let icon = crate::view_updates::WindowIcon(super::icon_pack::package_mark()?);
         Self::launch_scene(title, &icon,
             include_str!("../../../../assets/ui/app-start/reading.html"),
             include_str!("../../../../assets/ui/app-start/reading.css"))
