@@ -229,6 +229,40 @@ mod tests {
         assert_eq!(install(&mut p.fs), Ok(0));
     }
     #[test]
+    fn live_upgrade_uses_the_restored_lab_version_and_survives_another_boot() {
+        use orbita_fs::Profile;
+        let mut old = ShellPort::demo("x86_64", "GOP");
+        let profile = Profile::capture(&old.fs);
+        old.fs.create_dir_all(APPS).unwrap();
+        old.fs.create_file_path(READERS, b"1").unwrap();
+        let edited = "/home/user/Lab/Apps/note.txt";
+        let deleted = "/home/user/Lab/Apps/hello.exe";
+        let added = "/home/user/Lab/Apps/hello.orbimg";
+        old.fs.create_file_path(edited, b"my note").unwrap();
+        let wire = profile.encode(&old.fs, b"cfg", 1024 * 1024).unwrap();
+
+        let mut live = ready();
+        let stock = Profile::capture(&live.fs);
+        stock.restore(&mut live.fs, &wire, |_| Some(())).unwrap();
+        assert!(live.fs.stat_path_nofollow(added).is_err());
+        let restored = live.fs.revision();
+        assert_eq!(install(&mut live.fs), Ok(1));
+        assert_ne!(live.fs.revision(), restored);
+        let wire = stock.encode(&live.fs, b"cfg", 1024 * 1024).unwrap();
+
+        let mut next = ready();
+        let stock = Profile::capture(&next.fs);
+        stock.restore(&mut next.fs, &wire, |_| Some(())).unwrap();
+        let restored = next.fs.revision();
+        assert_eq!(install(&mut next.fs), Ok(0));
+        assert_eq!(next.fs.revision(), restored);
+        assert_eq!(next.fs.read_file_path(edited).unwrap(), b"my note");
+        assert!(next.fs.stat_path_nofollow(deleted).is_err());
+        assert!(next.fs.stat_path_nofollow(added).is_ok());
+        assert!(next.fs.stat_path_nofollow(MARKER).is_ok());
+    }
+
+    #[test]
     fn fresh_kit_contains_no_raw_linux_program_or_alternate_loader_instructions() {
         let mut p = ready();
         for &(name, data) in FILES {

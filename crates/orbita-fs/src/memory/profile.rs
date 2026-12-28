@@ -229,6 +229,39 @@ impl Profile {
         self.restore_stream(fs, &mut source, decode)
     }
 
+    /// Decode a bank for [`crate::portable::Store::load_stream`]. Reject damaged
+    /// records with `Ok(None)`. A valid snapshot that needs a missing factory
+    /// file must remain intact until it can be opened with a compatible image.
+    pub fn restore_bank<T>(
+        &self,
+        fs: &mut MemoryVolume,
+        source: &mut dyn SnapshotSource,
+        decode: impl FnOnce(&[u8]) -> Option<T>,
+        rejected: impl FnOnce(&'static str),
+    ) -> Result<Option<T>> {
+        let reason = match self.restore_stream(fs, source, decode) {
+            Ok(value) => return Ok(Some(value)),
+            Err(e @ "USB state out of memory") => return Err(e),
+            Err(e @ "missing Live resource") => {
+                // A damaged filename can also miss the stock lookup. Finish
+                // the CRC check without allocating the remaining file bodies.
+                let mut discard = [0; 1024];
+                while source.remaining() != 0 {
+                    let n = source.remaining().min(discard.len());
+                    source.read_into(&mut discard[..n])?;
+                }
+                match source.finish() {
+                    Ok(()) => return Err(e),
+                    Err(mismatch @ "USB checksum mismatch") => mismatch,
+                    Err(other) => return Err(other),
+                }
+            }
+            Err(e) => e,
+        };
+        rejected(reason);
+        Ok(None)
+    }
+
     /// Restore directly into tentative file bodies. The previous filesystem
     /// remains intact until structure and media checks both succeed.
     pub fn restore_stream<T>(

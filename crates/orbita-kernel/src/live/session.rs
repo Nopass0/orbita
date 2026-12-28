@@ -273,14 +273,10 @@ impl Session {
                 println!("usb: profile needs {len} bytes, restore budget={budget}");
                 return Err("USB state out of memory");
             }
-            match profile.restore_stream(fs, source, Settings::from_portable) {
-                Ok(settings) => Ok(Some((settings, len))),
-                Err(e @ "USB state out of memory") => Err(e),
-                Err(reason) => {
-                    println!("usb: rejected profile ({reason})");
-                    Ok(None)
-                }
-            }
+            let settings = profile.restore_bank(fs, source, Settings::from_portable, |reason| {
+                println!("usb: rejected profile ({reason})");
+            })?;
+            Ok(settings.map(|s| (s, len)))
         })? {
             bytes = len;
             desktop.settings = settings;
@@ -301,11 +297,24 @@ impl Session {
             desktop.settings.cursor_size,
             desktop.settings.keyboard_layout.label()
         ));
+        // Record the restored revision before applying any lab upgrade so
+        // the ordinary two-bank save also persists the new version marker.
+        let saved = (fs.revision(), desktop.settings);
+        #[cfg(feature = "test-kit")]
+        if store.revision() != 0 {
+            // Startup seeding supplied factory files for decoding. Restore
+            // replaced the home tree, including its actual lab version.
+            match orbita_ui::shell::resources::samples::install(fs) {
+                Ok(0) => {}
+                Ok(n) => println!("Orbita OS: test-kit updated, new files={n}"),
+                Err(err) => println!("Orbita OS: test-kit unavailable {err:?}"),
+            }
+        }
         WRITABLE.store(true, Ordering::Release);
         Ok(Self {
             store,
             profile,
-            saved: (fs.revision(), desktop.settings),
+            saved,
             pending: None,
             due: None,
             manual: false,

@@ -701,6 +701,66 @@ mod tests {
     }
 
     #[test]
+    fn missing_factory_resource_protects_an_intact_bank_but_bad_crc_still_falls_back() {
+        use crate::{BlockSize, FsCapabilities, MemoryVolume, Profile, VolumeId};
+        let volume = || {
+            MemoryVolume::new(
+                VolumeId(1),
+                BlockSize(512),
+                2048,
+                FsCapabilities {
+                    block_size: BlockSize(512),
+                    features: &[],
+                },
+            )
+        };
+        let mut store = mount(disk());
+        let mut old = volume();
+        let first = Profile::capture(&old)
+            .encode(&old, &[1], store.limit())
+            .unwrap();
+        old.create_file_path("/a-factory", &[7; 8192]).unwrap();
+        let factory = Profile::capture(&old);
+        // The missing reference comes before a second transport buffer.
+        old.create_file_path("/z-private", &vec![9; 70000]).unwrap();
+        let latest = factory.encode(&old, &[2], store.limit()).unwrap();
+        for bytes in [first, latest.clone()] {
+            store.begin(bytes).unwrap();
+            while !store.step().unwrap() {}
+        }
+        let body = store.sector(store.current) + 1;
+        let mut media = store.dev;
+        media.writes.clear();
+        media.flushed = 0;
+        let mut store = mount(media);
+        let mut fs = volume();
+        fs.create_file_path("/present", b"initial").unwrap();
+        let profile = Profile::capture(&fs);
+        let decode = |bytes: &[u8]| bytes.first().copied();
+        let result = store.load_stream(|source| {
+            profile.restore_bank(&mut fs, source, decode, |_| panic!("unexpected fallback"))
+        });
+        assert_eq!(result, Err("missing Live resource"));
+        assert_eq!(fs.read_file_path("/present").unwrap(), b"initial");
+        assert!(store.begin(vec![3]).is_err());
+        assert!(store.dev.writes.is_empty());
+        assert_eq!(store.dev.flushed, 0);
+        let mut check = mount(store.dev);
+        assert_eq!(check.load().unwrap(), Some(latest));
+
+        let mut media = check.dev;
+        media.sectors.get_mut(&(body + 128)).unwrap()[0] ^= 1;
+        let mut store = mount(media);
+        let mut rejected = Vec::new();
+        let result = store.load_stream(|source| {
+            profile.restore_bank(&mut fs, source, decode, |e| rejected.push(e))
+        });
+        assert_eq!(result, Ok(Some(1)));
+        assert_eq!(store.revision(), 1);
+        assert_eq!(rejected, ["USB checksum mismatch"]);
+    }
+
+    #[test]
     fn a_verified_restore_primes_only_the_bank_that_was_read() {
         let mut s = mount(disk());
         s.begin(vec![0x2a; 3 * BLOCK]).unwrap();
