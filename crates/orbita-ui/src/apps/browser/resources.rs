@@ -1322,7 +1322,7 @@ impl Resources {
                 }
             }
             Role::Script | Role::Import
-                if n <= self.script_room(classic) && scripts::javascript_response(&mime) =>
+                if n <= self.script_room(classic) && orbita_web::javascript_mime(&mime) =>
             {
                 // JavaScript modules always use UTF-8. Classic scripts
                 // may inherit their document's original character set.
@@ -1638,45 +1638,13 @@ impl Resources {
             } else {
                 "GET"
             };
-            let result = match (request.body.take(), request.range) {
-                (Some(post), None) if request.role == Role::Fetch && !request.anonymous => sys
-                    .http_browser(
-                        &request.url,
-                        client,
-                        orbita_web::BrowserRequest::Post(page, post),
-                    ),
-                (None, Some(range))
-                    if request.role == Role::Fetch && (!request.anonymous || self.external) =>
-                {
-                    sys.http_browser(
-                        &request.url,
-                        client,
-                        orbita_web::BrowserRequest::Range(page, range, request.anonymous),
-                    )
-                }
-                (None, None) if request.anonymous && self.external => sys.http_browser(
-                    &request.url,
-                    client,
-                    orbita_web::BrowserRequest::Anonymous(page),
-                ),
-                (None, None) if !request.anonymous && request.role == Role::Fetch => sys
-                    .http_browser(
-                        &request.url,
-                        client,
-                        orbita_web::BrowserRequest::Resource(page),
-                    ),
-                (None, None) if !request.anonymous => sys.http_browser(
-                    &request.url,
-                    client,
-                    orbita_web::BrowserRequest::Asset(page, client.document),
-                ),
-                _ => {
-                    #[cfg(feature = "web-timing")]
-                    self.diagnostics.rejected_request(&request, Missing::Policy);
-                    self.failed(request);
-                    continue;
-                }
+            let Some(action) = request.transport(page, doc, self, client.document) else {
+                #[cfg(feature = "web-timing")]
+                self.diagnostics.rejected_request(&request, Missing::Policy);
+                self.failed(request);
+                continue;
             };
+            let result = sys.http_browser(&request.url, client, action);
             match result {
                 Ok(ticket) => self.loading.push(Loading {
                     method,

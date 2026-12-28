@@ -1,0 +1,159 @@
+//! A typed request is necessary but insufficient for a larger script.
+use super::super::encoding::{Inflating, tests::packed};
+use super::*;
+use alloc::{format, vec};
+use miniz_oxide::deflate::compress_to_vec_zlib;
+use orbita_web::{Address, CLASSIC_SCRIPT_BYTES};
+
+const TYPE: &str = "Content-Type: Application/JavaScript; charset=utf-8\r\n";
+const ROOM: usize = BODY + 12345;
+
+fn script(limit: usize) -> Decoder {
+    let mut d = Decoder::default();
+    d.browser_script(limit);
+    d
+}
+
+fn fixed(n: usize) -> String {
+    format!("HTTP/1.1 200 OK\r\nContent-Length: {n}\r\n{TYPE}\r\n")
+}
+
+#[test]
+fn final_headers_and_a_native_request_are_both_required() {
+    let length = format!("Content-Length: {ROOM}\r\n\r\n");
+    let early = format!("HTTP/1.1 103 Hints\r\n{TYPE}\r\n");
+    for fields in [
+        format!("{early}HTTP/1.1 200 OK\r\n"),
+        String::from("HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n"),
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/css\r\n{TYPE}"),
+        format!("HTTP/1.1 200 OK\r\nContent-Disposition: attachment\r\n{TYPE}"),
+        format!("HTTP/1.1 302 Found\r\nLocation: /done\r\n{TYPE}"),
+        format!("HTTP/1.1 404 Not Found\r\n{TYPE}"),
+    ] {
+        let mut d = script(ROOM);
+        assert_eq!(d.feed((fields + &length).as_bytes(), false), Err(LARGE));
+        assert_eq!(d.body.capacity(), 0);
+    }
+    for mut d in [Decoder::default(), script(0), script(BODY)] {
+        assert_eq!(d.feed(fixed(ROOM).as_bytes(), false), Err(LARGE));
+    }
+    let mut d = script(ROOM);
+    assert!(
+        !d.feed(format!("HTTP/1.1 200 OK\r\n{TYPE}\r\n").as_bytes(), false)
+            .unwrap()
+    );
+    assert_eq!(d.body_end(ROOM), Err(LARGE));
+    assert_eq!(
+        script(ROOM).feed(fixed(ROOM + 1).as_bytes(), false),
+        Err(SCRIPT_LARGE)
+    );
+    for n in [CLASSIC_SCRIPT_BYTES + 1, usize::MAX] {
+        let mut d = script(usize::MAX);
+        assert_eq!(d.feed(fixed(n).as_bytes(), false), Err(SCRIPT_LARGE));
+        assert_eq!(d.body.capacity(), 0);
+    }
+}
+
+#[test]
+fn anonymous_scripts_need_a_final_cors_grant_before_receiving_bytes() {
+    for allow in [false, true] {
+        let origin = CorsOrigin::between(
+            &Address::parse("https://read.example.org/").unwrap(),
+            &Address::parse("https://static.example.net/site.js").unwrap(),
+        )
+        .unwrap();
+        let mut d = Decoder::with_origin(Some(origin));
+        d.browser_script(ROOM);
+        let cors = "Access-Control-Allow-Origin: https://read.example.org\r\n";
+        let grant = if allow { cors } else { "" };
+        let response = format!(
+            "HTTP/1.1 103 Hints\r\n{cors}\r\nHTTP/1.1 200 OK\r\n{TYPE}{grant}Content-Length: {ROOM}\r\n\r\nx"
+        );
+        if allow {
+            assert_eq!(d.feed(response.as_bytes(), false), Ok(false));
+            assert_eq!(d.body, b"x");
+            assert!(!d.reusable);
+            assert!(d.feed(b"", true).is_err());
+        } else {
+            assert_eq!(d.feed(response.as_bytes(), false), Err(DENIED));
+            assert_eq!(d.body.capacity(), 0);
+        }
+    }
+}
+
+#[test]
+fn fragmented_chunked_scripts_respect_the_remaining_budget_without_preallocation() {
+    let headers =
+        format!("HTTP/1.1 200 OK\r\n{TYPE}Transfer-Encoding: chunked\r\n\r\n{BODY:x}\r\n");
+    for excess in [false, true] {
+        let mut d = script(ROOM);
+        for byte in headers.bytes() {
+            assert!(!d.feed(&[byte], false).unwrap());
+        }
+        assert_eq!(d.body.capacity(), 0);
+        let block = [b' '; 8192];
+        for _ in 0..BODY / block.len() {
+            assert!(!d.feed(&block, false).unwrap());
+            assert!(d.body.capacity() <= BODY);
+        }
+        assert_eq!(d.body_end(usize::MAX), Err(SCRIPT_LARGE));
+        assert!(
+            !d.feed(format!("\r\n{:x}\r\n", ROOM - BODY).as_bytes(), false)
+                .unwrap()
+        );
+        assert!(!d.feed(&vec![b' '; ROOM - BODY], false).unwrap());
+        assert_eq!((d.body.len(), d.body.capacity()), (ROOM, ROOM));
+        assert!(!d.downloading());
+        if excess {
+            assert_eq!(d.feed(b"\r\n1\r\nx", false), Err(SCRIPT_LARGE));
+            assert_eq!(d.body.len(), ROOM);
+        } else {
+            assert!(d.feed(b"\r\n0\r\n\r\n", true).unwrap());
+        }
+    }
+}
+
+fn decode(wire: Vec<u8>, coding: Coding, limit: usize) -> Result<usize, &'static str> {
+    let mut stream = Inflating::new(wire, coding, Some(limit))?;
+    let mut out = Vec::new();
+    for _ in 0..600 {
+        let step = stream.step(&mut out);
+        assert!(out.capacity() <= limit);
+        if step? {
+            return Ok(out.len());
+        }
+    }
+    panic!("decoder did not terminate");
+}
+
+#[test]
+fn non_power_of_two_budget_applies_to_encoded_and_decoded_bytes() {
+    // This Brotli stream expands to precisely one byte over the VM limit.
+    let over = vec![155, 0, 0, 64, 0, 36, 194, 226, 177, 64, 116, 239, 127, 0];
+    assert_eq!(
+        decode(over, Coding::Brotli, CLASSIC_SCRIPT_BYTES),
+        Err(SCRIPT_LARGE)
+    );
+    let plain = vec![b' '; ROOM];
+    let wire = compress_to_vec_zlib(&plain, 0);
+    assert!(wire.len() > BODY);
+    let mut d = script(CLASSIC_SCRIPT_BYTES);
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\nContent-Encoding: deflate\r\n{TYPE}Content-Length: {}\r\n\r\n",
+        wire.len()
+    );
+    assert!(!d.feed(headers.as_bytes(), false).unwrap());
+    assert_eq!(d.body.capacity(), 0);
+    assert!(d.feed(&wire, true).unwrap());
+    assert_eq!(
+        decode(d.body, d.encoding.unwrap(), CLASSIC_SCRIPT_BYTES),
+        Ok(ROOM)
+    );
+    for (coding, wire) in [
+        (Coding::Gzip, packed(&plain)),
+        (Coding::Deflate, compress_to_vec_zlib(&plain, 6)),
+    ] {
+        assert_eq!(decode(wire.clone(), coding, ROOM), Ok(ROOM));
+        assert_eq!(decode(wire, coding, ROOM - 1), Err(SCRIPT_LARGE));
+    }
+}

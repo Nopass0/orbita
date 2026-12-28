@@ -4,7 +4,12 @@ use alloc::{string::String, vec::Vec};
 use orbita_web::{ByteRange, ContentRange, CorsOrigin};
 
 const HEADERS: usize = 16 * 1024;
-const BODY: usize = 2 * 1024 * 1024;
+const BODY: usize = orbita_web::HTTP_BODY_BYTES;
+pub(super) const SCRIPT_LARGE: &str = "Превышен размер внешнего скрипта";
+
+#[cfg(test)]
+mod scripts;
+
 // Matches orbita_apk::MAX_APK. The transport does not depend on DEX or ZIP.
 // The browser still validates the ZIP directory before offering a download.
 const APK_BODY: usize = 8 * 1024 * 1024;
@@ -52,6 +57,7 @@ pub(super) struct Decoder {
     pub(super) content_range: Option<ContentRange>,
     partial_length: Option<usize>,
     apk: Apk,
+    script: Option<usize>,
     attachment: bool,
     interim: u8,
     framing: Framing,
@@ -65,6 +71,16 @@ impl Decoder {
             origin,
             ..Self::default()
         }
+    }
+
+    /// Only a typed browser request can opt in. Final response headers
+    /// must also qualify before a single byte enters the body buffer.
+    pub(super) fn browser_script(&mut self, max_bytes: usize) {
+        self.script = (max_bytes > BODY).then_some(max_bytes.min(orbita_web::CLASSIC_SCRIPT_BYTES));
+    }
+
+    pub(super) fn script_limit(&self) -> Option<usize> {
+        self.script
     }
 
     /// Discard incoming bytes immediately after validating HTTP framing.
@@ -150,6 +166,8 @@ impl Decoder {
         }
         let (limit, error) = if self.apk == Apk::Framed {
             (APK_BODY, APK_LARGE)
+        } else if let Some(bytes) = self.script {
+            (bytes, SCRIPT_LARGE)
         } else {
             (BODY, LARGE)
         };
@@ -169,7 +187,8 @@ impl Decoder {
             self.counted = Some(end);
             return Ok(());
         }
-        if end > BODY && self.body.len() <= BODY
+        let large_apk = self.apk == Apk::Framed && end > BODY;
+        if large_apk && self.body.len() <= BODY
             && !self.body.iter().chain(bytes).take(4).copied().eq(*b"PK\x03\x04")
         {
             return Err(INVALID);
@@ -178,15 +197,16 @@ impl Decoder {
             // Grow from bytes actually received. Doubling a capacity seeded
             // by an arbitrary packet length can overshoot even the body cap.
             // Only a checked APK crossing 2 MiB may reserve its full length.
-            let target = if end > BODY {
+            let target = if large_apk {
                 self.total.unwrap_or_else(|| end.next_power_of_two())
             } else {
-                let bound = self.total.or(self.partial_length).unwrap_or(BODY).min(BODY);
+                let limit = self.script.unwrap_or(BODY);
+                let bound = self.total.or(self.partial_length).unwrap_or(limit).min(limit);
                 end.max(8).next_power_of_two().min(bound)
             };
             let extra = target.checked_sub(self.body.len()).ok_or(INVALID)?;
             self.body.try_reserve_exact(extra).map_err(|_| {
-                if end > BODY { "Недостаточно памяти для APK" }
+                if large_apk { "Недостаточно памяти для APK" }
                 else { "Недостаточно памяти для ответа HTTP" }
             })?;
         }
@@ -343,6 +363,20 @@ impl Decoder {
         // the first byte of an unapproved body enters the decoder buffer.
         if self.origin.is_some() && !allowed {
             return Err(DENIED);
+        }
+        // A URL suffix, a 103 hint or a redirect cannot select the script
+        // budget. Require one authoritative MIME type and unambiguous framing.
+        if self.script.is_some()
+            && (self.status != 200
+                || !chunked && self.total.is_none()
+                || duplicate_type
+                || self.attachment
+                || self.range.is_some()
+                || self.counted.is_some()
+                || self.apk != Apk::Disabled
+                || !orbita_web::javascript_mime(&self.content_type))
+        {
+            self.script = None;
         }
         // A connection closed midway through an unframed response must
         // never turn a partial transfer into a large install candidate.

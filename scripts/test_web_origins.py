@@ -273,6 +273,16 @@ class OriginTests(TestCase):
         for item in ["private-value", "site.test"]:
             self.assertNotIn(item, repr(report))
 
+    def test_resource_policy_and_decode_limits_do_not_hide_other_transport_failures(self):
+        labels = ("RESOURCE_DENIED", "ORIGIN_BLOCKED", "TICKET_MISSING", "HTTP_CLOSING",
+                  "DECODED_SIZE", "BROTLI_WINDOW", "BROTLI_MEMORY", "INVALID_URL",
+                  "INVALID_HOST", "APK_SIZE", "ISOLATED_HTTPS")
+        events = "".join(f"web-online: error {i} {code}\r\n"
+                         for i, code in enumerate(labels, 1))
+        report = diagnostics(START + events + "web-online: error 22 RESOURCE_DENIED /secret\n")
+        self.assertEqual(report["transport_errors"], dict.fromkeys(labels, 1) | {"NETWORK": 1})
+        self.assertNotIn("secret", repr(report))
+
     def test_failed_requests_only_export_approved_categories(self):
         lines = ("web-online: error 1 TLS_CERTIFICATE\r\n"
                  "web-online: error 2 BODY_TRUNCATED\nweb-online: error 2 BODY_TRUNCATED\n"

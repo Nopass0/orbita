@@ -225,6 +225,14 @@ impl SystemPort for Broker {
                 assert_eq!(group, client.document);
                 self.http_asset(url, page, group)
             }
+            Request::ClassicScript { document, anonymous, max_bytes } => {
+                assert!(max_bytes > orbita_web::HTTP_BODY_BYTES && max_bytes <= orbita_js::BUNDLE_BYTES);
+                if anonymous {
+                    self.http_anonymous(url, document)
+                } else {
+                    self.http_asset(url, document, client.document)
+                }
+            }
             Request::Anonymous(page) => self.http_anonymous(url, page),
             Request::Range(page, range, cors) => self.http_range(url, page, range, cors),
         }

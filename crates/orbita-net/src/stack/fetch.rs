@@ -22,6 +22,8 @@ mod proxy;
 compile_error!("Online and offline HTTPS probes require different guests");
 #[cfg(test)]
 mod request_tests;
+#[cfg(test)]
+mod script_tests;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
 mod secure;
 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
@@ -372,7 +374,12 @@ impl NetworkStack {
         // Do not use an empty key to share the result with a later lease.
         let mut scope = if scope.group().is_some() && target.address.is_none()
             && dns.servers().next().is_none() && self.awaiting_boot_dns() {
-            Scope::SameOrigin
+            match scope {
+                Scope::ClassicScript { origin, max_bytes, .. } => {
+                    Scope::ClassicScript { group: 0, origin, max_bytes }
+                }
+                _ => Scope::SameOrigin,
+            }
         } else { scope };
         let group = scope.group().filter(|_| hops == 0 && post.is_none());
         let identity = self.fetch.grants.identity(&target.url, &scope, client);
@@ -382,6 +389,13 @@ impl NetworkStack {
             && self.cached_asset(group, dns, &target.url, ticket, identity)
         {
             return Ok(());
+        }
+        // An idle socket contributes no state to the response decoder.
+        // Apply the request's own origin and size policy on both paths.
+        let mut decoder = Decoder::with_origin(scope.cors().cloned());
+        decoder.range = scope.range();
+        if let Scope::ClassicScript { max_bytes, .. } = &scope {
+            decoder.browser_script(*max_bytes);
         }
         let profile = group.map(|group| Profile { group, dns, identity });
         if let Some(idle) = profile.and_then(|key| self.take_idle(&target.url, key)) {
@@ -400,7 +414,7 @@ impl NetworkStack {
                 tunnel: None,
                 reused: idle.count,
                 sent: 0,
-                decoder: Decoder::default(),
+                decoder,
                 #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
                 tls: idle.tls,
             });
@@ -419,8 +433,6 @@ impl NetworkStack {
             return Err(scope::DENIED);
         }
         let connection = if group.is_some() { "keep-alive" } else { "close" };
-        let mut decoder = Decoder::with_origin(scope.cors().cloned());
-        decoder.range = scope.range();
         if let Scope::Measure { first, .. } = &mut scope {
             *first = None;
             decoder.measure();
@@ -713,7 +725,9 @@ impl NetworkStack {
                     let raw = core::mem::take(&mut job.decoder.body);
                     let received = raw.len();
                     let total = job.decoder.total;
-                    job.endpoint = Endpoint::Decoding(Inflating::new(raw, coding)?);
+                    job.endpoint = Endpoint::Decoding(Inflating::new(
+                        raw, coding, job.decoder.script_limit(),
+                    )?);
                     #[cfg(any(not(target_os = "uefi"), target_feature = "sse2"))]
                     {
                         job.tls = None;

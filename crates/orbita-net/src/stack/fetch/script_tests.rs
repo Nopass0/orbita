@@ -1,0 +1,215 @@
+//! Loopback only. No page source, account or external transport is involved.
+use super::*;
+use orbita_web::{CLASSIC_SCRIPT_BYTES, HTTP_BODY_BYTES};
+
+const PAGE: &str = "http://localhost:8080/index.html";
+const URL: &str = "http://localhost:8080/app.js";
+const SIZE: usize = 3_465_823;
+
+fn client() -> BrowserClient {
+    let mut client = BrowserClient::default();
+    client.document = 9;
+    client
+}
+
+fn script(max_bytes: usize) -> BrowserRequest<'static> {
+    BrowserRequest::ClassicScript {
+        document: PAGE,
+        anonymous: false,
+        max_bytes,
+    }
+}
+
+fn send(net: &mut NetworkStack, peer: usize, bytes: &[u8]) {
+    for packet in bytes.chunks(512) {
+        assert!(net.tcp_send(peer, packet));
+        net.tcp_pump();
+    }
+}
+
+fn reused(net: &mut NetworkStack, ticket: u64, peer: usize) {
+    assert!(net.fetch.idle.is_empty());
+    assert!(matches!(
+        net.fetch_poll(ticket),
+        Ok(FetchProgress::Receiving { .. })
+    ));
+    net.tcp_pump();
+    let bytes = net.tcp_take_rx(peer);
+    assert!(bytes.starts_with(b"GET /app.js HTTP/1.1\r\n"));
+}
+
+#[test]
+fn classic_script_uncompressed_size_seen_on_watch_page() {
+    let mut net = NetworkStack::new();
+    let listener = net.tcp_listen(8080);
+    let ticket = net
+        .fetch_browser(URL, client(), script(CLASSIC_SCRIPT_BYTES), None)
+        .unwrap();
+    let peer = tests::request(&mut net, listener, ticket, "/app.js");
+    let headers = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {SIZE}\r\nContent-Type: application/javascript\r\n\r\n"
+    );
+    send(&mut net, peer, headers.as_bytes());
+    assert!(matches!(
+        net.fetch_poll(ticket),
+        Ok(FetchProgress::Receiving {
+            total: Some(SIZE),
+            ..
+        })
+    ));
+    let block = [b' '; 8192];
+    for written in (0..SIZE).step_by(block.len()) {
+        let end = (written + block.len()).min(SIZE);
+        send(&mut net, peer, &block[..end - written]);
+        let progress = net.fetch_poll(ticket).unwrap();
+        net.tcp_pump();
+        if end < SIZE {
+            assert!(
+                matches!(progress, FetchProgress::Receiving { received, .. } if received == end)
+            );
+        } else {
+            let FetchProgress::Complete {
+                status: 200,
+                wire_length: Some(SIZE),
+                body,
+                ..
+            } = progress
+            else {
+                panic!("incomplete response")
+            };
+            assert_eq!((body.len(), body.capacity()), (SIZE, SIZE));
+            assert!(body.iter().all(|&b| b == b' '));
+        }
+    }
+    // The next same-origin request can reuse the connection but not the grant.
+    assert_eq!(net.fetch.idle.len(), 1);
+    let ordinary = net
+        .fetch_browser(URL, client(), BrowserRequest::Asset(PAGE, 9), None)
+        .unwrap();
+    reused(&mut net, ordinary, peer);
+    send(&mut net, peer, headers.as_bytes());
+    assert!(matches!(
+        net.fetch_poll(ordinary),
+        Err("Размер ответа превышает 2 МиБ")
+    ));
+}
+
+#[test]
+fn idle_reuse_preserves_the_new_script_budget_through_brotli() {
+    let mut net = NetworkStack::new();
+    let listener = net.tcp_listen(8080);
+    let first = net
+        .fetch_browser(URL, client(), BrowserRequest::Asset(PAGE, 9), None)
+        .unwrap();
+    let peer = tests::request(&mut net, listener, first, "/app.js");
+    send(
+        &mut net,
+        peer,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nx=1",
+    );
+    assert!(matches!(
+        net.fetch_poll(first),
+        Ok(FetchProgress::Complete { .. })
+    ));
+    net.tcp_pump();
+    assert_eq!(net.fetch.idle.len(), 1);
+    let ticket = net
+        .fetch_browser(URL, client(), script(HTTP_BODY_BYTES + 1), None)
+        .unwrap();
+    reused(&mut net, ticket, peer);
+    // Same 4 MiB repeating-letter fixture as the ordinary Brotli limit test.
+    send(&mut net, peer, b"HTTP/1.1 200 OK\r\nContent-Encoding: br\r\nContent-Type: text/javascript\r\nContent-Length: 14\r\n\r\n");
+    send(
+        &mut net,
+        peer,
+        &[
+            155, 255, 255, 63, 0, 36, 194, 226, 177, 64, 114, 239, 127, 0,
+        ],
+    );
+    for _ in 0..300 {
+        match net.fetch_poll(ticket) {
+            Ok(FetchProgress::Receiving { .. }) => {}
+            Err(decode::SCRIPT_LARGE) => return,
+            _ => panic!("script exceeded its decoded budget"),
+        }
+    }
+    panic!("decoder did not terminate");
+}
+
+#[test]
+fn native_owner_origin_and_redirect_checks_precede_script_body() {
+    let mut net = NetworkStack::new();
+    let listener = net.tcp_listen(8080);
+    assert_eq!(
+        net.fetch_typed(URL, None, script(SIZE), None),
+        Err(scope::DENIED)
+    );
+    assert_eq!(
+        net.fetch_browser(URL, BrowserClient::default(), script(SIZE), None),
+        Err(scope::DENIED)
+    );
+    assert_eq!(
+        net.fetch_browser("http://localhost:8090/app.js", client(), script(SIZE), None),
+        Err(scope::DENIED)
+    );
+    let anonymous = BrowserRequest::ClassicScript {
+        document: PAGE,
+        anonymous: true,
+        max_bytes: SIZE,
+    };
+    assert_eq!(
+        net.fetch_browser(URL, client(), anonymous, None),
+        Err(scope::DENIED)
+    );
+    assert!(net.fetch.jobs.is_empty());
+    let ticket = net
+        .fetch_browser(URL, client(), script(SIZE), None)
+        .unwrap();
+    let peer = tests::request(&mut net, listener, ticket, "/app.js");
+    send(
+        &mut net,
+        peer,
+        b"HTTP/1.1 302 Found\r\nLocation: /next.js\r\nContent-Length: 0\r\n\r\n",
+    );
+    assert!(matches!(
+        net.fetch_poll(ticket),
+        Ok(FetchProgress::Receiving { .. })
+    ));
+    let other = tests::request(&mut net, listener, ticket, "/next.js");
+    assert_eq!(net.fetch.jobs[0].decoder.script_limit(), Some(SIZE));
+    send(&mut net, other, b"HTTP/1.1 302 Found\r\nLocation: http://localhost:8090/app.js\r\nContent-Length: 0\r\n\r\n");
+    assert!(net.fetch_poll(ticket).is_err());
+    assert!(net.fetch.jobs.is_empty());
+}
+
+#[test]
+fn cross_origin_script_never_uses_document_pool_or_forwards_private_url() {
+    let mut net = NetworkStack::new();
+    net.set_fetch_clock(|| Some(1_800_000_000));
+    net.udp_bind(Ipv4Address::LOCALHOST, 5300).unwrap();
+    let script = BrowserRequest::ClassicScript {
+        document: "https://read.example.org/private?token=page",
+        anonymous: true,
+        max_bytes: SIZE,
+    };
+    let ticket = net
+        .fetch_browser(
+            "https://static.example.net/site.js",
+            client(),
+            script,
+            Some((Ipv4Address::LOCALHOST, 5300)),
+        )
+        .unwrap();
+    let job = &net.fetch.jobs[0];
+    assert!(job.scope.group().is_none());
+    assert_eq!(job.scope.destination(&net, Ipv4Address::LOCALHOST), Err(scope::DENIED));
+    let wire = core::str::from_utf8(&job.request).unwrap();
+    assert!(wire.contains("\r\nOrigin: https://read.example.org\r\n"));
+    for excluded in ["private", "token", "Cookie", "Referer", "Authorization", "keep-alive"] {
+        assert!(!wire.contains(excluded));
+    }
+    let reply = b"HTTP/1.1 200 OK\r\nContent-Type: text/javascript\r\nContent-Length: 1\r\n\r\nx";
+    assert_eq!(net.fetch.jobs[0].decoder.feed(reply, true), Err(scope::DENIED));
+    net.fetch_cancel(ticket);
+    assert!(net.fetch.jobs.is_empty());
+}

@@ -9,7 +9,7 @@ pub const MESSAGE_BYTES: usize = 512 * 1024;
 pub const SEED_BYTES: usize = 64;
 
 /// Maximum UTF-8 length of one external classic script.
-pub const BUNDLE_BYTES: usize = 4 * 1024 * 1024;
+pub const BUNDLE_BYTES: usize = orbita_web::CLASSIC_SCRIPT_BYTES;
 /// Keep smaller scripts on the existing single-call path.
 pub const BUNDLE_THRESHOLD: usize = 256 * 1024;
 

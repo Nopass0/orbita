@@ -4,7 +4,7 @@
 //! authenticated, anonymous GET and explicit CORS permission in the stack.
 use super::{Address, Role, location};
 use alloc::string::String;
-use orbita_web::CorsOrigin;
+use orbita_web::{BrowserRequest, CorsOrigin};
 
 pub(super) struct Destination {
     pub url: String,
@@ -43,6 +43,51 @@ impl Destination {
 }
 
 impl super::Request {
+    /// Only the resource queue can request the larger wire allowance. The
+    /// final size checks run again on receipt and after integrity verification
+    /// because other resources can complete while this ticket is in flight.
+    pub(super) fn transport<'a>(
+        &mut self,
+        page: &'a str,
+        doc: &super::Document,
+        assets: &super::Resources,
+        group: u64,
+    ) -> Option<BrowserRequest<'a>> {
+        if self.anonymous && !assets.external {
+            return None;
+        }
+        Some(match (self.body.take(), self.range) {
+            (Some(post), None) if self.role == Role::Fetch && !self.anonymous => {
+                BrowserRequest::Post(page, post)
+            }
+            (None, Some(range)) if self.role == Role::Fetch => {
+                BrowserRequest::Range(page, range, self.anonymous)
+            }
+            (None, None) => {
+                if group != 0 && self.classic(doc) {
+                    let max_bytes = assets
+                        .script_room(true)
+                        .min(super::TOTAL.saturating_sub(assets.used));
+                    if max_bytes > orbita_web::HTTP_BODY_BYTES {
+                        return Some(BrowserRequest::ClassicScript {
+                            document: page,
+                            anonymous: self.anonymous,
+                            max_bytes,
+                        });
+                    }
+                }
+                if self.anonymous {
+                    BrowserRequest::Anonymous(page)
+                } else if self.role == Role::Fetch {
+                    BrowserRequest::Resource(page)
+                } else {
+                    BrowserRequest::Asset(page, group)
+                }
+            }
+            _ => return None,
+        })
+    }
+
     /// Do not accept a redirect to a second CDN, even if that host could
     /// otherwise be reached by a separate anonymous request.
     pub(super) fn valid_reply(&self, page: &str, final_url: &str, external: bool) -> bool {

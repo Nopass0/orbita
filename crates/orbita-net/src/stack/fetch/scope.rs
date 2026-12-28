@@ -12,6 +12,11 @@ pub(super) enum Scope {
     // resource queue and is never supplied by JS or a response header.
     Asset(u64),
     Anonymous(CorsOrigin),
+    ClassicScript {
+        group: u64,
+        origin: Option<CorsOrigin>,
+        max_bytes: usize,
+    },
     Range(ByteRange, Option<CorsOrigin>),
 }
 
@@ -20,14 +25,17 @@ pub(super) const DENIED: &str = "Доступ к внешнему ресурсу
 impl Scope {
     pub(super) fn group(&self) -> Option<u64> {
         match self {
-            Self::Asset(n) if *n != 0 => Some(*n),
+            Self::Asset(n) | Self::ClassicScript { group: n, origin: None, .. }
+                if *n != 0 => Some(*n),
             _ => None,
         }
     }
 
     pub(super) fn cors(&self) -> Option<&CorsOrigin> {
         match self {
-            Self::Anonymous(origin) | Self::Range(_, Some(origin)) => Some(origin),
+            Self::Anonymous(origin)
+            | Self::Range(_, Some(origin))
+            | Self::ClassicScript { origin: Some(origin), .. } => Some(origin),
             _ => None,
         }
     }
@@ -194,6 +202,14 @@ impl NetworkStack {
             let (owner, dest) = pair(doc, DENIED)?;
             CorsOrigin::between(&owner, &dest).ok_or(DENIED)
         };
+        let checked_origin = |doc: &str, cors: bool| -> Result<_, &'static str> {
+            if cors {
+                Ok(Some(anonymous(doc)?))
+            } else {
+                same(doc).map_err(|_| DENIED)?;
+                Ok(None)
+            }
+        };
         let mut post = None;
         let scope = match request {
             BrowserRequest::Navigate => Scope::Navigation,
@@ -214,14 +230,16 @@ impl NetworkStack {
                 Scope::Asset(group)
             }
             BrowserRequest::Anonymous(doc) => Scope::Anonymous(anonymous(doc)?),
+            BrowserRequest::ClassicScript { document, anonymous, max_bytes } => {
+                let group = client.map(|c| c.document).filter(|&n| n != 0).ok_or(DENIED)?;
+                Scope::ClassicScript {
+                    group,
+                    origin: checked_origin(document, anonymous)?,
+                    max_bytes,
+                }
+            }
             BrowserRequest::Range(doc, range, cors) => {
-                let origin = if cors {
-                    Some(anonymous(doc)?)
-                } else {
-                    same(doc).map_err(|_| DENIED)?;
-                    None
-                };
-                Scope::Range(range, origin)
+                Scope::Range(range, checked_origin(doc, cors)?)
             }
         };
         self.fetch_with_scope(url, dns.into(), scope, post, client)

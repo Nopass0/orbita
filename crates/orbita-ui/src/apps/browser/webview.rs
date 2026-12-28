@@ -173,6 +173,7 @@ impl SystemPort for Port<'_> {
             HttpRequest::Navigate => HttpRequest::Resource(self.origin.as_str()),
             HttpRequest::Resource(page)
             | HttpRequest::Asset(page, _)
+            | HttpRequest::ClassicScript { document: page, anonymous: false, .. }
             | HttpRequest::Range(page, _, false)
             | HttpRequest::Post(page, _) => {
                 self.check(page)?;

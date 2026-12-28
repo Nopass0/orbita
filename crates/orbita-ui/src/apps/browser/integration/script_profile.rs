@@ -18,6 +18,7 @@ impl Site {
     pub(super) fn approve(&self, url: &str, req: BrowserRequest<'_>) -> bool {
         let page = match req {
             BrowserRequest::Asset(page, id) if id != 0 => page,
+            BrowserRequest::ClassicScript { document, anonymous: false, .. } => document,
             BrowserRequest::Resource(page) => page,
             _ => return false,
         };

@@ -2,6 +2,38 @@
 //! field or a free-form language, region, device or product name.
 use crate::{ByteRange, Post};
 
+/// Ordinary HTTP payload limit before decoding content encodings.
+pub const HTTP_BODY_BYTES: usize = 2 * 1024 * 1024;
+
+/// Maximum size of one external classic script at the transport and VM boundary.
+pub const CLASSIC_SCRIPT_BYTES: usize = 4 * 1024 * 1024;
+
+/// JavaScript MIME type essence from the MIME Sniffing standard.
+/// Neither filenames nor an untyped body authorize script transport or execution.
+pub fn javascript_mime(content_type: &str) -> bool {
+    let essence = content_type.split(';').next().unwrap_or("").trim();
+    [
+        "text/javascript",
+        "application/javascript",
+        "application/ecmascript",
+        "text/ecmascript",
+        "application/x-ecmascript",
+        "application/x-javascript",
+        "text/javascript1.0",
+        "text/javascript1.1",
+        "text/javascript1.2",
+        "text/javascript1.3",
+        "text/javascript1.4",
+        "text/javascript1.5",
+        "text/jscript",
+        "text/livescript",
+        "text/x-ecmascript",
+        "text/x-javascript",
+    ]
+    .iter()
+    .any(|name| essence.eq_ignore_ascii_case(name))
+}
+
 /// A browser HTTP request. All non-navigation requests carry the URL of
 /// their issuing document for transport-level origin validation.
 pub enum BrowserRequest<'a> {
@@ -11,6 +43,17 @@ pub enum BrowserRequest<'a> {
     Resource(&'a str),
     /// A static asset. Its group belongs to the current live document.
     Asset(&'a str, u64),
+    /// A parser or DOM request for an external classic script. The browser
+    /// supplies a remaining byte budget, never a page-specified header.
+    /// Scope, anonymous CORS, MIME and final admission still apply.
+    ClassicScript {
+        /// Issuing document URL, checked on the same basis as a regular asset.
+        document: &'a str,
+        /// Use the anonymous, credential-free cross-origin transport.
+        anonymous: bool,
+        /// Smaller of the source allowance and the remaining document budget.
+        max_bytes: usize,
+    },
     /// CORS-protected, credential-free cross-origin HTTPS request.
     Anonymous(&'a str),
     /// One validated interval. The final flag requests anonymous CORS.
@@ -78,6 +121,30 @@ impl BrowserClient {
 #[cfg(test)]
 mod tests {
     use super::BrowserClient;
+
+    #[test]
+    fn classic_scripts_require_an_explicit_mime_essence() {
+        for ty in [
+            "TEXT/JAVASCRIPT",
+            " application/javascript ; charset=utf-8",
+            "text/javascript1.5",
+            "text/x-ecmascript",
+            "application/x-javascript",
+        ] {
+            assert!(super::javascript_mime(ty), "{ty}");
+        }
+        for ty in [
+            "",
+            "text/plain",
+            "application/json",
+            "application/octet-stream",
+            "text/javascript2.0",
+            "text/javascript, text/css",
+            "text/css; text/javascript",
+        ] {
+            assert!(!super::javascript_mime(ty), "{ty}");
+        }
+    }
 
     #[test]
     fn region_is_a_subtag_not_a_header_fragment_or_location() {

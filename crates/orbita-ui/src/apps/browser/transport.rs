@@ -22,6 +22,23 @@ pub fn category(reason: &str) -> &'static str {
         | "Прокси закрыл соединение"
         | "Некорректный ответ HTTPS-прокси" => "PROXY_CONNECT",
         "Истекло время ожидания HTTP" => "HTTP_TIMEOUT",
+        "Доступ к внешнему ресурсу HTTPS запрещён" => {
+            "RESOURCE_DENIED"
+        }
+        "Загрузка ресурса с другого источника заблокирована" => {
+            "ORIGIN_BLOCKED"
+        }
+        "Загрузка не найдена" => "TICKET_MISSING",
+        "Ожидание закрытия соединений HTTP" => "HTTP_CLOSING",
+        "После распаковки ответ превышает 4 МиБ" => "DECODED_SIZE",
+        "Окно Brotli превышает 4 МиБ" => "BROTLI_WINDOW",
+        "Недостаточно памяти для распаковки Brotli" => {
+            "BROTLI_MEMORY"
+        }
+        "Некорректный адрес HTTP" => "INVALID_URL",
+        "Недопустимое имя сервера HTTPS" => "INVALID_HOST",
+        "Размер APK превышает 8 МиБ" => "APK_SIZE",
+        "Изолированный тест HTTPS" => "ISOLATED_HTTPS",
         "Размер ответа превышает 2 МиБ" => "BODY_SIZE",
         "Превышен размер внешнего скрипта" => "SCRIPT_SIZE",
         "Заголовки HTTP превышают 16 КиБ" => "HEADER_SIZE",
@@ -61,6 +78,13 @@ pub(super) fn phase(code: &str, l: orbita_abi::appearance::Language) -> Option<&
         "DNS" | "NO_DNS" | "DNS_TIMEOUT" | "DNS_NXDOMAIN" => "DNS",
         "TLS" | "TLS_CERTIFICATE" | "TLS_RANDOM" | "TLS_CLOCK" => "TLS",
         "TCP_CLOSED" => "TCP",
+        "RESOURCE_DENIED" | "ORIGIN_BLOCKED" | "CORS" => {
+            l.text("Политика доступа", "Access policy")
+        }
+        "TICKET_MISSING" => l.text("Запрос", "Request"),
+        "ISOLATED_HTTPS" => l.text("Профиль теста", "Test profile"),
+        "BROTLI_MEMORY" | "BROTLI_WINDOW" | "DECODED_SIZE" => l.text("Распаковка", "Decompression"),
+        "INVALID_URL" | "INVALID_HOST" | "HTTP_CLOSING" | "APK_SIZE" => "HTTP",
         "BODY_SIZE" | "SCRIPT_SIZE" | "HEADER_SIZE" | "BODY_TRUNCATED" | "CONTENT_ENCODING"
         | "REDIRECT_POLICY" | "REDIRECT_LIMIT" | "HTTP_MEMORY" | "HTTP_BUSY" | "HTTP_FRAMING"
         | "HTTP_TIMEOUT" => "HTTP",
@@ -75,6 +99,23 @@ mod tests {
     #[test]
     fn report_transport_stage_without_server_text_or_urls() {
         for (error, code) in [
+            (
+                "Доступ к внешнему ресурсу HTTPS запрещён",
+                "RESOURCE_DENIED",
+            ),
+            (
+                "Загрузка ресурса с другого источника заблокирована",
+                "ORIGIN_BLOCKED",
+            ),
+            ("Загрузка не найдена", "TICKET_MISSING"),
+            ("Ожидание закрытия соединений HTTP", "HTTP_CLOSING"),
+            ("После распаковки ответ превышает 4 МиБ", "DECODED_SIZE"),
+            ("Окно Brotli превышает 4 МиБ", "BROTLI_WINDOW"),
+            ("Недостаточно памяти для распаковки Brotli", "BROTLI_MEMORY"),
+            ("Некорректный адрес HTTP", "INVALID_URL"),
+            ("Недопустимое имя сервера HTTPS", "INVALID_HOST"),
+            ("Размер APK превышает 8 МиБ", "APK_SIZE"),
+            ("Изолированный тест HTTPS", "ISOLATED_HTTPS"),
             ("Размер ответа превышает 2 МиБ", "BODY_SIZE"),
             ("Превышен размер внешнего скрипта", "SCRIPT_SIZE"),
             ("Обрыв ответа HTTP", "BODY_TRUNCATED"),
@@ -85,6 +126,10 @@ mod tests {
             ("Слишком много перенаправлений HTTP", "REDIRECT_LIMIT"),
         ] {
             assert_eq!(category(error), code);
+            assert_eq!(
+                category(&alloc::format!("{error} /private/path")),
+                "NETWORK"
+            );
             assert!(phase(code, orbita_abi::appearance::Language::English).is_some());
         }
         assert_eq!(category("TLS https://private.test/file?q=token"), "TLS");

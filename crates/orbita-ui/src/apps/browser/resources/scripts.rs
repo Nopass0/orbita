@@ -33,31 +33,6 @@ pub(super) fn external_source(node: &Node) -> Option<&str> {
     node.attr("src").filter(|src| !src.trim().is_empty())
 }
 
-/// https://mimesniff.spec.whatwg.org/#javascript-mime-type
-/// Only a recognized response essence is executable. In particular, a .js
-/// suffix, generic text or a binary body cannot override the received type.
-pub(super) fn javascript_response(mime: &str) -> bool {
-    matches!(
-        mime,
-        "text/javascript"
-            | "application/javascript"
-            | "application/ecmascript"
-            | "text/ecmascript"
-            | "application/x-ecmascript"
-            | "application/x-javascript"
-            | "text/javascript1.0"
-            | "text/javascript1.1"
-            | "text/javascript1.2"
-            | "text/javascript1.3"
-            | "text/javascript1.4"
-            | "text/javascript1.5"
-            | "text/jscript"
-            | "text/livescript"
-            | "text/x-ecmascript"
-            | "text/x-javascript"
-    )
-}
-
 impl Request {
     pub(super) fn classic(&self, doc: &super::Document) -> bool {
         self.role == Role::Script
@@ -305,6 +280,105 @@ mod tests {
         r.script_bytes += r.classic_bytes;
         assert_eq!(r.script_room(true), 0);
         assert_eq!(r.script_room(false), 0);
+    }
+
+    #[test]
+    fn classic_transport_uses_headroom_and_rechecks_competing_completions() {
+        use super::super::{CLASSIC_BYTES, SCRIPT_BYTES, TOTAL};
+        use orbita_web::{BrowserRequest, HTTP_BODY_BYTES};
+
+        const PAGE: &str = "https://news.example.org/";
+        const SOURCE: usize = 3_465_823;
+        let mut doc = Document::html("<script src='/bundle.js'></script>", true).unwrap();
+        let mut r = Resources::default();
+        let prefs = Preferences {
+            scripts: true,
+            ..Default::default()
+        };
+        r.scan(&mut doc, PAGE, prefs);
+        let mut req = r.next_dispatch().unwrap();
+        assert!(matches!(
+            req.transport(PAGE, &doc, &r, 0),
+            Some(BrowserRequest::Asset(PAGE, 0))
+        ));
+        for room in [orbita_js::BUNDLE_BYTES, SOURCE] {
+            r.used = TOTAL - room;
+            assert!(matches!(req.transport(PAGE, &doc, &r, 7),
+                Some(BrowserRequest::ClassicScript {
+                    document: PAGE, anonymous: false, max_bytes,
+                }) if max_bytes == room
+            ));
+        }
+        r.used = 0;
+        r.classic_bytes = CLASSIC_BYTES - (SOURCE - SCRIPT_BYTES);
+        r.script_bytes = r.classic_bytes;
+        assert!(matches!(
+            req.transport(PAGE, &doc, &r, 7),
+            Some(BrowserRequest::ClassicScript {
+                max_bytes: SOURCE,
+                ..
+            })
+        ));
+        r.classic_bytes = CLASSIC_BYTES;
+        r.script_bytes = CLASSIC_BYTES + SCRIPT_BYTES - HTTP_BODY_BYTES;
+        assert!(matches!(
+            req.transport(PAGE, &doc, &r, 7),
+            Some(BrowserRequest::Asset(PAGE, 7))
+        ));
+        let url = req.url.clone();
+        r.receive(
+            &mut doc,
+            req,
+            200,
+            url,
+            "text/javascript",
+            alloc::vec![b' '; SOURCE],
+        );
+        assert!(r.scripts.is_empty());
+        assert_eq!(r.failures, 1);
+        let admitted = response("application/javascript", 200, SOURCE);
+        assert_eq!((admitted.scripts.len(), admitted.script_bytes), (1, SOURCE));
+    }
+
+    #[test]
+    fn classic_transport_respects_revocation_and_leaves_modules_and_fetch_alone() {
+        use orbita_web::BrowserRequest;
+
+        const PAGE: &str = "https://news.example.org/";
+        let mut doc = Document::html(
+            "<script src='https://cdn.example.org/a.js'></script><script type=module src='/b.js'></script>",
+            true,
+        ).unwrap();
+        let mut r = Resources::default();
+        let prefs = Preferences {
+            scripts: true,
+            external: true,
+            ..Default::default()
+        };
+        r.scan(&mut doc, PAGE, prefs);
+        let mut cross = r
+            .queue
+            .remove(r.queue.iter().position(|q| q.anonymous).unwrap())
+            .unwrap();
+        assert!(matches!(
+            cross.transport(PAGE, &doc, &r, 7),
+            Some(BrowserRequest::ClassicScript {
+                anonymous: true,
+                ..
+            })
+        ));
+        r.external = false;
+        assert!(cross.transport(PAGE, &doc, &r, 7).is_none());
+        let mut module = r.next_dispatch().unwrap();
+        assert!(matches!(
+            module.transport(PAGE, &doc, &r, 7),
+            Some(BrowserRequest::Asset(PAGE, 7))
+        ));
+        module.role = Role::Fetch;
+        assert!(matches!(
+            module.transport(PAGE, &doc, &r, 7),
+            Some(BrowserRequest::Resource(PAGE))
+        ));
     }
 
     #[test]

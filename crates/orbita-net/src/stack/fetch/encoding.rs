@@ -56,7 +56,11 @@ fn u16_le(bytes: &[u8], offset: usize) -> Result<usize, &'static str> {
 // RFC 1952. Do not allocate from the unauthenticated length in the footer.
 // One member per response. Optional metadata is bounded and never used as
 // a filename or rendered to the user.
-fn gzip(bytes: &[u8]) -> Result<(usize, usize, Gzip), &'static str> {
+fn gzip(
+    bytes: &[u8],
+    limit: usize,
+    large: &'static str,
+) -> Result<(usize, usize, Gzip), &'static str> {
     if bytes.len() < 20 || bytes[..3] != [31, 139, 8] || bytes[3] & 0xe0 != 0 {
         return Err(BAD);
     }
@@ -90,8 +94,8 @@ fn gzip(bytes: &[u8]) -> Result<(usize, usize, Gzip), &'static str> {
     }
     let expected = u32::from_le_bytes(bytes[end..end + 4].try_into().unwrap());
     let size = u32::from_le_bytes(bytes[end + 4..].try_into().unwrap()) as usize;
-    if size > LIMIT {
-        return Err(LARGE);
+    if size > limit {
+        return Err(large);
     }
     Ok((
         pos,
@@ -115,6 +119,8 @@ pub(super) struct Inflating {
     pos: usize,
     end: usize,
     gzip: Option<Gzip>,
+    limit: usize,
+    large: &'static str,
 }
 
 impl core::fmt::Debug for Inflating {
@@ -127,10 +133,17 @@ impl core::fmt::Debug for Inflating {
 }
 
 impl Inflating {
-    pub(super) fn new(input: Vec<u8>, coding: Coding) -> Result<Self, &'static str> {
+    pub(super) fn new(
+        input: Vec<u8>,
+        coding: Coding,
+        script: Option<usize>,
+    ) -> Result<Self, &'static str> {
+        let (limit, large) = script.map_or((LIMIT, LARGE), |n| {
+            (n.min(LIMIT), super::decode::SCRIPT_LARGE)
+        });
         let (pos, end, stream, gzip) = match coding {
             Coding::Gzip => {
-                let (pos, end, data) = gzip(&input)?;
+                let (pos, end, data) = gzip(&input, limit, large)?;
                 (
                     pos,
                     end,
@@ -161,6 +174,8 @@ impl Inflating {
             pos,
             end,
             gzip,
+            limit,
+            large,
         })
     }
 
@@ -172,14 +187,18 @@ impl Inflating {
         let at = out.len();
         let end = self.end.min(self.pos + BLOCK);
         let input = &self.input[self.pos..end];
-        // At exactly LIMIT, consume a final marker or checksum without
-        // growing a 4 MiB Vec for the one-byte overflow probe.
+        // At the exact limit, consume a final marker or checksum without
+        // growing the output buffer for the one-byte overflow probe.
         let mut probe = [0];
-        let buffer = if at == LIMIT {
+        let buffer = if at == self.limit {
             &mut probe[..]
         } else {
-            let cap = LIMIT.checked_sub(at).ok_or(LARGE)?.min(BLOCK);
-            out.try_reserve(cap).map_err(|_| LARGE)?;
+            let cap = self.limit.checked_sub(at).ok_or(self.large)?.min(BLOCK);
+            if out.capacity() < at + cap {
+                // The document can have a non-power-of-two budget left.
+                let target = (at + cap).next_power_of_two().min(self.limit);
+                out.try_reserve_exact(target - at).map_err(|_| self.large)?;
+            }
             out.resize(at + cap, 0);
             &mut out[at..]
         };
@@ -199,12 +218,13 @@ impl Inflating {
             Ok(values) => values,
             Err(e) => {
                 out.truncate(at);
-                return Err(e);
+                // Brotli also enforces its own absolute output limit.
+                return Err(if e == LARGE { self.large } else { e });
             }
         };
         self.pos += read;
-        if at + written > LIMIT {
-            return Err(LARGE);
+        if at + written > self.limit {
+            return Err(self.large);
         }
         out.truncate(at + written);
         if let Some(data) = &mut self.gzip {
@@ -242,7 +262,7 @@ pub(super) mod tests {
     }
 
     fn unpack(bytes: Vec<u8>, coding: Coding) -> Result<Vec<u8>, &'static str> {
-        let mut stream = Inflating::new(bytes, coding)?;
+        let mut stream = Inflating::new(bytes, coding, None)?;
         let mut out = Vec::new();
         for _ in 0..600 {
             let before = out.len();

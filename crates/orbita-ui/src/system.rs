@@ -514,11 +514,23 @@ pub trait SystemPort {
     fn wss_cancel(&mut self, _ticket: u64) {}
     /// Start a browser request with native device and language preferences.
     /// Ports without metadata support retain the original transport checks.
-    fn http_browser(&mut self, url: &str, _client: HttpClient, request: HttpRequest<'_>) -> Result<u64, String> {
+    fn http_browser(
+        &mut self,
+        url: &str,
+        client: HttpClient,
+        request: HttpRequest<'_>,
+    ) -> Result<u64, String> {
         match request {
             HttpRequest::Navigate => self.http_start(url),
             HttpRequest::Resource(page) => self.http_resource(url, page),
             HttpRequest::Asset(page, group) => self.http_asset(url, page, group),
+            HttpRequest::ClassicScript { document, anonymous, .. } => {
+                if anonymous {
+                    self.http_anonymous(url, document)
+                } else {
+                    self.http_asset(url, document, client.document)
+                }
+            }
             HttpRequest::Post(page, body) => self.http_post(url, page, body),
             HttpRequest::Range(page, range, anonymous) => self.http_range(url, page, range, anonymous),
             HttpRequest::Anonymous(page) => self.http_anonymous(url, page),
