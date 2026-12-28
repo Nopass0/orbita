@@ -19,6 +19,21 @@ fn show_signature(signature: orbita_apk::Signature) {
     }
 }
 
+// Reserve once for this file, plus one byte to detect a concurrent append.
+// The caller has already applied the size limit for the selected operation.
+fn read_snapshot(file: impl Read, length: usize) -> Result<Vec<u8>, String> {
+    let bound = length.checked_add(1).ok_or("file too large")?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(bound).map_err(|e| e.to_string())?;
+    file.take(bound as u64)
+        .read_to_end(&mut data)
+        .map_err(|e| e.to_string())?;
+    if data.len() != length {
+        return Err("the source changed during reading".into());
+    }
+    Ok(data)
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
     let usage = "usage: inspect-apk [--checksum | --review | --android-api | --java-api | --lifecycle] path/to/file.apk | --manifest AndroidManifest.xml";
@@ -56,13 +71,7 @@ fn main() -> Result<(), String> {
         }
         .into());
     }
-    let mut data = Vec::new();
-    file.take(limit as u64 + 1)
-        .read_to_end(&mut data)
-        .map_err(|e| e.to_string())?;
-    if data.len() as u64 != stat.len() {
-        return Err("the source changed during reading".into());
-    }
+    let data = read_snapshot(file, stat.len() as usize)?;
     #[cfg(not(any(unix, windows)))]
     if api {
         return Err("Android API inspection requires a Unix or Windows host".into());
@@ -179,4 +188,23 @@ fn main() -> Result<(), String> {
         println!("Requested {name}");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_reserves_for_the_actual_length_and_rejects_short_or_growing_files() {
+        let length = 1024 * 1024 + 17;
+        let bytes = vec![42; length];
+        let data = read_snapshot(bytes.as_slice(), length).unwrap();
+        assert_eq!(data, bytes);
+        assert_eq!(data.capacity(), length + 1);
+        assert!(read_snapshot(bytes.as_slice(), length + 1).is_err());
+        let mut growing = bytes.as_slice();
+        assert!(read_snapshot(&mut growing, 32).is_err());
+        assert_eq!(growing.len(), length - 33);
+        assert!(read_snapshot(&[][..], usize::MAX).is_err());
+    }
 }

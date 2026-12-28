@@ -139,3 +139,24 @@ fn send_only_entry_can_live_in_a_second_dex_but_cannot_be_duplicated() {
     *other.last_mut().unwrap() ^= 1;
     assert_eq!(report(&other), Err(Error::Integrity));
 }
+
+#[test]
+fn lifecycle_and_preview_can_share_large_directory_rules_without_admission() {
+    let (manifest, dex) = parts();
+    let names: Vec<_> = (0..2047).map(|i| format!("assets/item{i}")).collect();
+    let mut files = alloc::vec![
+        ("AndroidManifest.xml", manifest.as_slice()),
+        ("classes.dex", dex.as_slice()),
+    ];
+    files.extend(names.iter().map(|name| (name.as_str(), &[][..])));
+    let mut bytes = zip(&files);
+    assert!(bytes.len() < MAX_APK);
+    assert!(matches!(Package::inspect(bytes.clone()), Err(Error::Limit)));
+    let info = Info::preview(&bytes).unwrap();
+    assert_eq!(info.id, "dev.orbita.counter");
+    assert_eq!(info.dex_files, 1);
+    assert!(AndroidApi::lifecycle(&bytes).unwrap()[0].contains("CounterActivity"));
+    bytes[30 + "AndroidManifest.xml".len()] ^= 1;
+    assert_eq!(Info::preview(&bytes), Err(Error::Integrity));
+    assert_eq!(AndroidApi::lifecycle(&bytes), Err(Error::Integrity));
+}

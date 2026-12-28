@@ -17,11 +17,7 @@ fn require_directory(fs: &MemoryVolume, path: &str) -> Result<()> {
     }
 }
 
-fn literal<'a>(fs: &'a MemoryVolume, path: &str) -> Result<&'a [u8]> {
-    literal_limit(fs, path, MAX_APK)
-}
-
-fn literal_limit<'a>(fs: &'a MemoryVolume, path: &str, limit: usize) -> Result<&'a [u8]> {
+fn literal_size(fs: &MemoryVolume, path: &str, limit: usize) -> Result<u64> {
     if !user_apk(path) {
         return Err(Error::Storage);
     }
@@ -35,48 +31,57 @@ fn literal_limit<'a>(fs: &'a MemoryVolume, path: &str, limit: usize) -> Result<&
     if meta.size_bytes > limit as u64 {
         return Err(Error::Limit);
     }
-    let bytes = fs
-        .regular_file_range(meta.inode, 0, limit)
-        .map_err(|_| Error::Storage)?;
-    if bytes.len() as u64 != meta.size_bytes {
+    Ok(meta.size_bytes)
+}
+
+// A range borrowed from the volume keeps a deferred file resident until
+// the next mutation. Let the actual readers own this version instead.
+fn version(fs: &MemoryVolume, path: &str, size: u64) -> Result<Arc<Vec<u8>>> {
+    let bytes = fs.file_version(path).map_err(|_| Error::Storage)?;
+    if bytes.len() as u64 != size {
         return Err(Error::Changed);
     }
     Ok(bytes)
 }
 
-/// Read an immutable file snapshot after checking the entire directory
-/// chain and rejecting symbolic links.
-pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
-    // Pin the same immutable file version after the no-follow checks.
-    // A user edit will detach it, not alter the pending review.
-    literal(fs, path)?;
+fn literal(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Arc<Vec<u8>>> {
+    version(fs, path, literal_size(fs, path, limit)?)
+}
+
+fn review(fs: &MemoryVolume, path: &str, limit: usize) -> Result<Arc<Vec<u8>>> {
+    let size = literal_size(fs, path, limit)?;
+    // Reject aliases before starting any I/O, in the same volume borrow.
     fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
-    fs.file_version(path).map_err(|_| Error::Storage)
+    version(fs, path, size)
+}
+
+/// Read an immutable file snapshot after checking the entire directory
+/// chain and rejecting symbolic links and files with multiple names.
+pub fn snapshot(fs: &MemoryVolume, path: &str) -> Result<Arc<Vec<u8>>> {
+    review(fs, path, MAX_APK)
 }
 
 /// Pin just one regular, non-aliased file for incremental read-only review.
 /// The metadata size budget does not apply to installation or execution.
 pub fn preview(fs: &MemoryVolume, path: &str) -> Result<Preview> {
-    literal_limit(fs, path, orbita_zip::MAX_INDEX)?;
-    fs.metadata_single_file(path).map_err(|_| Error::Storage)?;
-    Preview::new(fs.file_version(path).map_err(|_| Error::Storage)?)
+    Preview::new(review(fs, path, orbita_zip::MAX_INDEX)?)
 }
 
 /// Fallback for a file that exceeds the ordinary review limits. The
-/// borrowed bytes stay in this profile. Only manifest facts cross into UI.
+/// read pin expires here. Only display metadata crosses into the UI.
 pub fn metadata(fs: &MemoryVolume, path: &str) -> Result<(Info, usize)> {
-    let bytes = literal_limit(fs, path, orbita_zip::MAX_INDEX)?;
-    Ok((Info::preview(bytes)?, bytes.len()))
+    let bytes = literal(fs, path, orbita_zip::MAX_INDEX)?;
+    Ok((Info::preview(&bytes)?, bytes.len()))
 }
 
 /// Inspect a local manifest without copying the full file or executing DEX.
 pub fn inspect(fs: &MemoryVolume, path: &str) -> Result<Info> {
-    Info::inspect(literal(fs, path)?)
+    Info::inspect(literal(fs, path, MAX_APK)?.as_slice())
 }
 
 /// Inspect the same local manifest, resolving its label in one language.
 pub fn inspect_language(fs: &MemoryVolume, path: &str, tag: &str) -> Result<Info> {
-    Info::inspect_language(literal(fs, path)?, tag)
+    Info::inspect_language(literal(fs, path, MAX_APK)?.as_slice(), tag)
 }
 
 fn entries(fs: &MemoryVolume) -> Result<(Vec<String>, u64)> {
@@ -109,7 +114,7 @@ fn entries(fs: &MemoryVolume) -> Result<(Vec<String>, u64)> {
 /// validated package IDs, never arbitrary file paths from a menu skin.
 pub fn shortcut(fs: &MemoryVolume, id: &str, language: &str) -> Result<Shortcut> {
     let path = installed_path(id).ok_or(Error::Storage)?;
-    Shortcut::entry(literal(fs, &path)?, id, language)
+    Shortcut::entry(literal(fs, &path, MAX_APK)?.as_slice(), id, language)
 }
 
 /// Names of files eligible for review. A launch always checks the current

@@ -11,8 +11,8 @@ impl AndroidApi {
     /// straight-line prefix. A known signature is only a resolver match.
     /// APK admission, callbacks and JNI are separate.
     pub fn lifecycle(bytes: &[u8]) -> Result<Vec<String>> {
-        let info = crate::Info::metadata(bytes)?;
         let index = orbita_zip::Index::open(bytes)?;
+        let (info, _) = crate::Info::indexed_manifest(&index)?;
         let mut entries = Vec::new();
         if let Some((_, app)) = info.components.iter().find(|(k, _)| *k == "Application") {
             entries.push(Entry::new("Application", app));

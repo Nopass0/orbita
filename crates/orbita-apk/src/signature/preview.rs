@@ -28,6 +28,8 @@ impl Preview {
     pub fn new(bytes: Arc<Vec<u8>>) -> Result<Self> {
         let (index, layout) = orbita_zip::Index::open_with_layout(&bytes)?;
         let info = Info::from_index(&index, true)?;
+        // The signer needs only the validated offsets and this exact snapshot.
+        drop(index);
         let (verdict, content) = match super::inspect(&bytes, layout) {
             Ok(check) => (None, Some(check)),
             Err(reason) => (Some(reason), None),

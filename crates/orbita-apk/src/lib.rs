@@ -353,11 +353,17 @@ impl Info {
         Self::from_index(&index, visuals)
     }
 
-    fn from_index(index: &orbita_zip::Index<'_>, visuals: bool) -> Result<Self> {
+    // Free the manifest buffer before looking up a large table or an icon.
+    // Host lifecycle analysis needs these facts, but no header previews.
+    fn indexed_manifest(index: &orbita_zip::Index<'_>) -> Result<(Self, Option<u32>)> {
         let raw = index
             .metadata("AndroidManifest.xml")?
             .ok_or(Error::Manifest)?;
-        let (mut info, label) = Self::entries(&raw, index.names())?;
+        Self::entries(&raw, index.names())
+    }
+
+    fn from_index(index: &orbita_zip::Index<'_>, visuals: bool) -> Result<Self> {
+        let (mut info, label) = Self::indexed_manifest(index)?;
         if visuals && (label.is_some() || info.icon.is_some()) {
             // A malformed optional table must not hide the manifest or
             // change the executable-package validation path.

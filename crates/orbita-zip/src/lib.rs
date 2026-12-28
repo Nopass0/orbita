@@ -20,6 +20,9 @@ pub const MAX_ARCHIVE: usize = 8 * 1024 * 1024;
 pub const MAX_INDEX: usize = 64 * 1024 * 1024;
 const MAX_EXPANDED: usize = 24 * 1024 * 1024;
 const MAX_ENTRIES: usize = 2048;
+// Only Index can exceed the ordinary archive entry count. One fallible
+// allocation covers its entire directory, including overlap checks.
+const MAX_INDEX_ENTRIES: usize = 5120;
 const NAME_BYTES: usize = 240;
 const METADATA: usize = 256 * 1024;
 
@@ -45,7 +48,7 @@ pub enum Error {
     Limit,
 }
 type Result<T> = core::result::Result<T, Error>;
-use alloc::{borrow::Cow, collections::BTreeMap, vec::Vec};
+use alloc::{borrow::Cow, vec::Vec};
 use miniz_oxide::inflate::{
     TINFLStatus,
     core::{
@@ -84,8 +87,21 @@ pub struct Header {
     pub prefix: Option<Vec<u8>>,
 }
 
+// Names borrow validated UTF-8 from the central directory. Keep two ZIP32
+// offsets, not a second slice and copies of the CRC, method and lengths.
+struct Record<'a> {
+    name: &'a str,
+    central: u32,
+    end: u32, // exclusive end of the local record, including any descriptor
+}
+
+const _: () = assert!(MAX_INDEX_ENTRIES * core::mem::size_of::<Record<'static>>() <= 120 * 1024);
+
 /// Validated ZIP32 directory referencing immutable, untrusted input.
-pub struct Archive<'a>(BTreeMap<&'a str, Entry<'a>>);
+pub struct Archive<'a> {
+    bytes: &'a [u8],
+    records: Vec<Record<'a>>,
+}
 
 /// Checked ZIP32 boundaries for an outer package signature. All offsets
 /// refer to the exact slice passed to [Archive::open_with_layout] or
@@ -107,7 +123,8 @@ pub struct Index<'a> {
 }
 
 impl<'a> Index<'a> {
-    /// Validate the same names, offsets, bounds and headers as Archive.
+    /// Validate the same names, offsets and headers as Archive. This read-only
+    /// directory accepts at most 5120 entries and 128 MiB of declared output.
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
         Self::open_with_layout(bytes).map(|(index, _)| index)
     }
@@ -116,7 +133,8 @@ impl<'a> Index<'a> {
     /// offsets for outer package signature verification. Does not confer access
     /// to Archive's extraction methods or raise the installation size limit.
     pub fn open_with_layout(bytes: &'a [u8]) -> Result<(Self, Layout)> {
-        let (archive, layout) = Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024)?;
+        let (archive, layout) =
+            Archive::checked(bytes, MAX_INDEX, 128 * 1024 * 1024, MAX_INDEX_ENTRIES)?;
         Ok((Self { archive }, layout))
     }
 
@@ -143,15 +161,7 @@ impl<'a> Index<'a> {
             2..=32 => alloc::format!("classes{number}.dex"),
             _ => return Err(Error::Limit),
         };
-        if self
-            .archive
-            .0
-            .get(name.as_str())
-            .is_some_and(|e| e.packed.len() > MAX + 64 * 1024)
-        {
-            return Err(Error::Limit);
-        }
-        self.archive.extract(&name, MAX.min(remaining))
+        self.read_owned(&name, MAX.min(remaining), MAX + 64 * 1024)
     }
 
     /// Borrow a stored Android resource table for indexed, read-only
@@ -159,11 +169,14 @@ impl<'a> Index<'a> {
     /// No other member gets this larger budget. CRC is checked both ways.
     pub fn android_resources(&self) -> Result<Option<Cow<'a, [u8]>>> {
         const NAME: &str = "resources.arsc";
-        let Some(entry) = self.archive.0.get(NAME) else {
+        let Some(entry) = self.archive.entry(NAME)? else {
             return Ok(None);
         };
         if entry.deflated {
-            return Ok(self.metadata(NAME)?.map(Cow::Owned));
+            if entry.packed.len() > METADATA + 4096 {
+                return Err(Error::Limit);
+            }
+            return entry.checked_data(METADATA).map(Some);
         }
         entry.checked_data(4 * 1024 * 1024).map(Some)
     }
@@ -171,15 +184,17 @@ impl<'a> Index<'a> {
     /// Read one small metadata entry, checking the compressed size as
     /// well as the inflated size. No unbounded stream can reach inflate.
     pub fn metadata(&self, name: &str) -> Result<Option<Vec<u8>>> {
-        if self
-            .archive
-            .0
-            .get(name)
-            .is_some_and(|e| e.packed.len() > METADATA + 4096)
-        {
+        self.read_owned(name, METADATA, METADATA + 4096)
+    }
+
+    fn read_owned(&self, name: &str, limit: usize, packed: usize) -> Result<Option<Vec<u8>>> {
+        let Some(entry) = self.archive.entry(name)? else {
+            return Ok(None);
+        };
+        if entry.packed.len() > packed {
             return Err(Error::Limit);
         }
-        self.archive.extract(name, METADATA)
+        entry.owned_data(limit).map(Some)
     }
 }
 
@@ -191,10 +206,15 @@ impl<'a> Archive<'a> {
 
     /// Return the same validated archive and its checked ZIP boundaries.
     pub fn open_with_layout(bytes: &'a [u8]) -> Result<(Self, Layout)> {
-        Self::checked(bytes, MAX_ARCHIVE, MAX_EXPANDED)
+        Self::checked(bytes, MAX_ARCHIVE, MAX_EXPANDED, MAX_ENTRIES)
     }
 
-    fn checked(bytes: &'a [u8], file_limit: usize, total_limit: usize) -> Result<(Self, Layout)> {
+    fn checked(
+        bytes: &'a [u8],
+        file_limit: usize,
+        total_limit: usize,
+        entry_limit: usize,
+    ) -> Result<(Self, Layout)> {
         if bytes.len() > file_limit {
             return Err(Error::Limit);
         }
@@ -204,30 +224,36 @@ impl<'a> Archive<'a> {
             .find(|&n| &bytes[n..n + 4] == b"PK\x05\x06" && short(bytes, n + 20) == Ok(last - n))
             .ok_or(Bad)?;
         let count = short(bytes, end + 10)?;
-        if count > MAX_ENTRIES {
+        if count > entry_limit {
             return Err(Error::Limit);
         }
         let mut pos = long(bytes, end + 16)?;
         let central = pos;
+        let directory_len = long(bytes, end + 12)?;
+        // A valid central record needs 46 fixed bytes and a nonempty name.
+        // Reject an impossible count before reserving the directory.
         if count == 0
+            || directory_len < count * 47
             || short(bytes, end + 8)? != count
             || long(bytes, end + 4)? != 0
-            || pos.checked_add(long(bytes, end + 12)?) != Some(end)
+            || pos.checked_add(directory_len) != Some(end)
         {
             return Err(Bad);
         }
         let prefix = bytes.get(..central).ok_or(Bad)?;
-        let mut files = BTreeMap::new();
-        let mut ranges = Vec::with_capacity(count);
+        let mut records = Vec::new();
+        records.try_reserve_exact(count).map_err(|_| Error::Limit)?;
+        let mut records_end = 0;
+        let mut ordered = true;
         let mut total = 0usize;
         for _ in 0..count {
+            let directory_at = pos;
             let entry = bytes.get(pos..end).ok_or(Bad)?;
             if !entry.starts_with(b"PK\x01\x02") || short(entry, 34)? != 0 {
                 return Err(Bad);
             }
             let flags = short(entry, 8)?;
             let method = short(entry, 10)?;
-            let crc = long(entry, 16)?;
             let compressed = long(entry, 20)?;
             let size = long(entry, 24)?;
             let n = short(entry, 28)?;
@@ -261,7 +287,7 @@ impl<'a> Archive<'a> {
             }
             let offset = 30 + n + short(local, 28)?;
             let mut stop = offset.checked_add(compressed).ok_or(Bad)?;
-            let packed = local.get(offset..stop).ok_or(Bad)?;
+            local.get(offset..stop).ok_or(Bad)?;
             if flags & 8 != 0 {
                 let signature = long(local, stop)? == 0x08074b50;
                 if signature {
@@ -280,39 +306,72 @@ impl<'a> Archive<'a> {
             } else if local.get(14..26) != entry.get(16..28) {
                 return Err(Bad);
             }
-            ranges.push((origin, origin + stop));
-            let record = Entry {
-                packed,
-                size,
-                crc: crc as u32,
-                deflated: method == 8,
-            };
-            if files.insert(name, record).is_some() {
-                return Err(Bad);
+            ordered &= origin >= records_end;
+            records_end = origin + stop;
+            records.push(Record {
+                name,
+                central: u32::try_from(directory_at).map_err(|_| Bad)?,
+                end: u32::try_from(records_end).map_err(|_| Bad)?,
+            });
+        }
+        if pos != end {
+            return Err(Bad);
+        }
+        if !ordered {
+            // A central directory need not follow local record order. Valid
+            // nonempty, disjoint ranges have the same start and end order.
+            // Sort this same buffer in place, then check every boundary.
+            records.sort_unstable_by_key(|r| r.end);
+            records_end = 0;
+            for record in &records {
+                if long(bytes, record.central as usize + 42)? < records_end {
+                    return Err(Bad);
+                }
+                records_end = record.end as usize;
             }
         }
-        ranges.sort_unstable();
-        if pos != end || ranges.windows(2).any(|r| r[0].1 > r[1].0) {
+        records.sort_unstable_by(|a, b| a.name.cmp(b.name));
+        if records.windows(2).any(|r| r[0].name == r[1].name) {
             return Err(Bad);
         }
         let layout = Layout {
-            records_end: ranges.last().ok_or(Bad)?.1,
+            records_end,
             central,
             eocd: end,
         };
-        Ok((Self(files), layout))
+        Ok((Self { bytes, records }, layout))
     }
 
     /// Enumerate UTF-8 names with no implicit extraction or I/O.
     pub fn names(&self) -> impl Iterator<Item = &'a str> + '_ {
-        self.0.keys().copied()
+        self.records.iter().map(|record| record.name)
+    }
+
+    // Revisit only previously validated fields in the same immutable slice.
+    // With a data descriptor the sizes and CRC come from the central record.
+    fn entry(&self, name: &str) -> Result<Option<Entry<'a>>> {
+        let Ok(i) = self.records.binary_search_by(|r| r.name.cmp(name)) else {
+            return Ok(None);
+        };
+        let record = &self.records[i];
+        let central = self.bytes.get(record.central as usize..).ok_or(Bad)?;
+        let origin = long(central, 42)?;
+        let local = self.bytes.get(origin..record.end as usize).ok_or(Bad)?;
+        let offset = 30 + record.name.len() + short(local, 28)?;
+        let stop = offset.checked_add(long(central, 20)?).ok_or(Bad)?;
+        Ok(Some(Entry {
+            packed: local.get(offset..stop).ok_or(Bad)?,
+            size: long(central, 24)?,
+            crc: long(central, 16)? as u32,
+            deflated: short(central, 10)? == 8,
+        }))
     }
 
     /// Show a small, unverified prefix for diagnostics. Unlike extract,
     /// this never expands a full large entry, verifies CRC or permits a
     /// caller to choose the offset or amount of data processed.
     pub fn header(&self, name: &str) -> Option<Header> {
-        let e = self.0.get(name)?;
+        let e = self.entry(name).ok()??;
         let n = e.size.min(HEADER_BYTES);
         let prefix = if n == 0 {
             Some(Vec::new())
@@ -343,27 +402,30 @@ impl<'a> Archive<'a> {
     /// Validate the complete member's length and CRC within `limit` bytes.
     /// Stored data borrows the original archive. Deflate returns an owned buffer.
     pub fn extract_cow(&self, name: &str, limit: usize) -> Result<Option<Cow<'a, [u8]>>> {
-        self.0.get(name).map(|e| e.checked_data(limit)).transpose()
+        self.entry(name)?.map(|e| e.checked_data(limit)).transpose()
     }
 
     /// Check a single entry's length and CRC and decompress up to `limit` bytes.
     pub fn extract(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
-        match self.extract_cow(name, limit)? {
-            None => Ok(None),
-            Some(Cow::Owned(data)) => Ok(Some(data)),
-            Some(Cow::Borrowed(data)) => {
+        self.entry(name)?.map(|e| e.owned_data(limit)).transpose()
+    }
+}
+
+impl<'a> Entry<'a> {
+    fn owned_data(&self, limit: usize) -> Result<Vec<u8>> {
+        match self.checked_data(limit)? {
+            Cow::Owned(data) => Ok(data),
+            Cow::Borrowed(data) => {
                 // Keep allocation failure recoverable for callers needing a copy.
                 let mut out = Vec::new();
                 out.try_reserve_exact(data.len())
                     .map_err(|_| Error::Limit)?;
                 out.extend_from_slice(data);
-                Ok(Some(out))
+                Ok(out)
             }
         }
     }
-}
 
-impl<'a> Entry<'a> {
     fn checked_data(&self, limit: usize) -> Result<Cow<'a, [u8]>> {
         if self.size > limit {
             return Err(Error::Limit);
@@ -402,34 +464,33 @@ mod tests {
         let bytes = alloc::vec![0x5a; 8193];
         let packed = miniz_oxide::deflate::compress_to_vec(&bytes, 6);
         for deflated in [false, true] {
-            let mut archive = Archive(BTreeMap::new());
-            archive.0.insert(
-                "member",
-                Entry {
-                    packed: if deflated { &packed } else { &bytes },
-                    size: bytes.len(),
-                    crc: crc32fast::hash(&bytes),
-                    deflated,
-                },
-            );
+            let mut entry = Entry {
+                packed: if deflated { &packed } else { &bytes },
+                size: bytes.len(),
+                crc: crc32fast::hash(&bytes),
+                deflated,
+            };
+            let raw = member("member", &entry);
+            let archive = Archive::open(&raw).unwrap();
             assert_eq!(archive.extract_cow("missing", 0), Ok(None));
             let limit = bytes.len();
             assert_eq!(archive.extract_cow("member", limit - 1), Err(Error::Limit));
             let view = archive.extract_cow("member", limit).unwrap().unwrap();
             assert_eq!(view.as_ref(), bytes.as_slice());
             assert_eq!(matches!(view, Cow::Borrowed(_)), !deflated);
-            assert_eq!(core::ptr::eq(view.as_ref(), bytes.as_slice()), !deflated);
+            let start = 30 + "member".len();
+            let payload = &raw[start..start + entry.packed.len()];
+            assert_eq!(core::ptr::eq(view.as_ref(), payload), !deflated);
             let copy = archive.extract("member", limit).unwrap().unwrap();
             assert_eq!(copy, bytes);
-            assert_ne!(copy.as_ptr(), bytes.as_ptr());
+            assert_ne!(copy.as_ptr(), payload.as_ptr());
 
-            archive.0.get_mut("member").unwrap().size += 1;
-            assert_eq!(
-                archive.extract_cow("member", limit + 1),
-                Err(Error::Integrity)
-            );
-            archive.0.get_mut("member").unwrap().size = limit;
-            archive.0.get_mut("member").unwrap().crc ^= 1;
+            entry.size += 1;
+            assert_eq!(entry.checked_data(limit + 1), Err(Error::Integrity));
+            entry.size = limit;
+            entry.crc ^= 1;
+            let raw = member("member", &entry);
+            let archive = Archive::open(&raw).unwrap();
             assert_eq!(archive.extract_cow("member", limit), Err(Error::Integrity));
             assert_eq!(archive.extract("member", limit), Err(Error::Integrity));
         }
@@ -454,17 +515,16 @@ mod tests {
         let bytes: Vec<u8> = (0..9000).map(|i| (i % 251) as u8).collect();
         let packed = miniz_oxide::deflate::compress_to_vec(&bytes, 6);
         for deflated in [false, true] {
-            let mut entries = BTreeMap::new();
-            entries.insert(
+            let raw = member(
                 "a",
-                Entry {
+                &Entry {
                     packed: if deflated { &packed } else { &bytes },
                     size: bytes.len(),
                     crc: 0, // intentionally unverified
                     deflated,
                 },
             );
-            let zip = Archive(entries);
+            let zip = Archive::open(&raw).unwrap();
             let summary = zip.header("a").unwrap();
             assert_eq!(summary.declared, bytes.len());
             assert_eq!(summary.prefix.as_deref(), Some(&bytes[..HEADER_BYTES]));
@@ -479,15 +539,14 @@ mod tests {
         let bytes = alloc::vec![80; METADATA + 1];
         let packed = miniz_oxide::deflate::compress_to_vec(&bytes, 6);
         for deflated in [false, true] {
-            let value = Entry {
+            let mut value = Entry {
                 packed: if deflated { &packed } else { &bytes },
                 size: bytes.len(),
                 crc: crc32fast::hash(&bytes),
                 deflated,
             };
-            let mut archive = Archive(BTreeMap::new());
-            archive.0.insert("classes.dex", value);
-            let mut index = Index { archive };
+            let raw = member("classes.dex", &value);
+            let index = Index::open(&raw).unwrap();
             assert_eq!(index.metadata("classes.dex"), Err(Error::Limit));
             assert_eq!(index.android_dex(0, usize::MAX), Err(Error::Limit));
             assert_eq!(index.android_dex(33, usize::MAX), Err(Error::Limit));
@@ -497,9 +556,14 @@ mod tests {
                 index.android_dex(1, bytes.len()).unwrap().as_deref(),
                 Some(bytes.as_slice())
             );
-            index.archive.0.get_mut("classes.dex").unwrap().crc ^= 1;
+            value.crc ^= 1;
+            let raw = member("classes.dex", &value);
+            let index = Index::open(&raw).unwrap();
             assert_eq!(index.android_dex(1, usize::MAX), Err(Error::Integrity));
-            index.archive.0.get_mut("classes.dex").unwrap().size = 16 * 1024 * 1024 + 1;
+            value.deflated = true;
+            value.size = 16 * 1024 * 1024 + 1;
+            let raw = member("classes.dex", &value);
+            let index = Index::open(&raw).unwrap();
             assert_eq!(index.android_dex(1, usize::MAX), Err(Error::Limit));
         }
     }
@@ -507,52 +571,51 @@ mod tests {
     #[test]
     fn large_resource_previews_borrow_only_the_exact_stored_table_after_crc() {
         let raw = alloc::vec![7; METADATA + 1];
-        let mut index = Index {
-            archive: Archive(BTreeMap::new()),
-        };
-        let entry = || Entry {
+        let mut entry = Entry {
             packed: &raw,
             size: raw.len(),
             crc: crc32fast::hash(&raw),
             deflated: false,
         };
-        index.archive.0.insert("nested/resources.arsc", entry());
-        assert_eq!(index.android_resources(), Ok(None));
-        index.archive.0.insert("resources.arsc", entry());
-        assert_eq!(index.metadata("resources.arsc"), Err(Error::Limit));
+        let nested = member("nested/resources.arsc", &entry);
+        assert_eq!(Index::open(&nested).unwrap().android_resources(), Ok(None));
+        let name = "resources.arsc";
+        let bytes = member(name, &entry);
+        let index = Index::open(&bytes).unwrap();
+        assert_eq!(index.metadata(name), Err(Error::Limit));
         let view = index.android_resources().unwrap().unwrap();
-        assert!(core::ptr::eq(&*view, raw.as_slice()));
-        fn resource<'a, 'b>(i: &'a mut Index<'b>) -> &'a mut Entry<'b> {
-            i.archive.0.get_mut("resources.arsc").unwrap()
-        }
-        resource(&mut index).deflated = true;
-        assert_eq!(index.android_resources(), Err(Error::Limit));
-        resource(&mut index).deflated = false;
-        resource(&mut index).crc ^= 1;
-        assert_eq!(index.android_resources(), Err(Error::Integrity));
-        resource(&mut index).size = 4 * 1024 * 1024 + 1;
-        assert_eq!(index.android_resources(), Err(Error::Limit));
+        let start = 30 + name.len();
+        assert!(core::ptr::eq(&*view, &bytes[start..start + raw.len()]));
+        let read = |e: &Entry<'_>| {
+            let bytes = member(name, e);
+            Index::open(&bytes).unwrap().android_resources().map(|_| ())
+        };
+        entry.deflated = true;
+        assert_eq!(read(&entry), Err(Error::Limit));
+        entry.deflated = false;
+        entry.crc ^= 1;
+        assert_eq!(read(&entry), Err(Error::Integrity));
+        let large = alloc::vec![0; 4 * 1024 * 1024 + 1];
+        entry.packed = &large;
+        entry.size = large.len();
+        assert_eq!(read(&entry), Err(Error::Limit));
     }
 
     #[test]
     fn empty_or_unreadable_streams_never_supply_truncated_header_data() {
-        let mut entries = BTreeMap::new();
         for (name, size, packed) in [("bad", 512, &[0, 1][..]), ("small", 0, &[][..])] {
-            entries.insert(
+            let bytes = member(
                 name,
-                Entry {
+                &Entry {
                     packed,
                     size,
                     crc: 0,
                     deflated: true,
                 },
             );
+            let zip = Index::open(&bytes).unwrap();
+            assert_eq!(zip.header(name).unwrap().prefix, (size == 0).then(Vec::new));
         }
-        let zip = Index {
-            archive: Archive(entries),
-        };
-        assert!(zip.header("bad").unwrap().prefix.is_none());
-        assert_eq!(zip.header("small").unwrap().prefix, Some(Vec::new()));
     }
 
     #[test]
@@ -567,29 +630,164 @@ mod tests {
         assert!(Index::open_with_layout(&bytes).is_err());
     }
 
-    // A self-contained ZIP32 file with one stored, zero-length member.
+    // ZIP32 test input, independent of the writer's count and path checks.
+    #[derive(Default)]
+    struct Fixture {
+        body: Vec<u8>,
+        directory: Vec<u8>,
+        count: u16,
+    }
+
+    impl Fixture {
+        fn push(&mut self, name: &str, entry: &Entry<'_>) {
+            let at = self.body.len();
+            self.body.extend_from_slice(b"PK\x03\x04");
+            let method = if entry.deflated { 8 } else { 0 };
+            self.body
+                .extend_from_slice(&[20, 0, 0, 0, method, 0, 0, 0, 0, 0]);
+            self.body.extend_from_slice(&entry.crc.to_le_bytes());
+            self.body
+                .extend_from_slice(&(entry.packed.len() as u32).to_le_bytes());
+            self.body
+                .extend_from_slice(&(entry.size as u32).to_le_bytes());
+            self.body
+                .extend_from_slice(&(name.len() as u16).to_le_bytes());
+            self.body.extend_from_slice(&[0; 2]);
+            self.directory.extend_from_slice(b"PK\x01\x02\x14\x00");
+            self.directory.extend_from_slice(&self.body[at + 4..]);
+            self.directory.extend_from_slice(&[0; 10]);
+            self.directory.extend_from_slice(&(at as u32).to_le_bytes());
+            self.directory.extend_from_slice(name.as_bytes());
+            self.body.extend_from_slice(name.as_bytes());
+            self.body.extend_from_slice(entry.packed);
+            self.count += 1;
+        }
+
+        fn finish(mut self) -> Vec<u8> {
+            let start = self.body.len();
+            self.body.extend_from_slice(&self.directory);
+            self.body.extend_from_slice(b"PK\x05\x06");
+            self.body.extend_from_slice(&[0; 4]);
+            self.body.extend_from_slice(&self.count.to_le_bytes());
+            self.body.extend_from_slice(&self.count.to_le_bytes());
+            self.body
+                .extend_from_slice(&(self.directory.len() as u32).to_le_bytes());
+            self.body.extend_from_slice(&(start as u32).to_le_bytes());
+            self.body.extend_from_slice(&[0; 2]);
+            self.body
+        }
+    }
+
+    fn member(name: &str, entry: &Entry<'_>) -> Vec<u8> {
+        let mut fixture = Fixture::default();
+        fixture.push(name, entry);
+        fixture.finish()
+    }
+
+    fn stored(data: &[u8]) -> Entry<'_> {
+        Entry {
+            packed: data,
+            size: data.len(),
+            crc: crc32fast::hash(data),
+            deflated: false,
+        }
+    }
+
     fn archive(name: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend_from_slice(b"PK\x03\x04");
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_slice(&[0; 20]);
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&[0; 2]);
-        out.extend_from_slice(name.as_bytes());
-        let start = out.len();
-        out.extend_from_slice(b"PK\x01\x02");
-        out.extend_from_slice(&20u16.to_le_bytes());
-        out.extend_from_within(4..30);
-        out.extend_from_slice(&[0; 14]);
-        out.extend_from_slice(name.as_bytes());
-        let size = out.len() - start;
-        out.extend_from_slice(b"PK\x05\x06");
-        out.extend_from_slice(&[0; 4]);
-        out.extend_from_slice(&[1, 0, 1, 0]);
-        out.extend_from_slice(&(size as u32).to_le_bytes());
-        out.extend_from_slice(&(start as u32).to_le_bytes());
-        out.extend_from_slice(&[0; 2]);
-        out
+        member(name, &stored(&[]))
+    }
+
+    #[test]
+    fn compact_index_count_and_memory_are_separate_from_archive_admission() {
+        let build = |count| {
+            let mut fixture = Fixture::default();
+            for i in (0..count).rev() {
+                fixture.push(&alloc::format!("item{i:04}"), &stored(&[42]));
+            }
+            fixture.finish()
+        };
+        let bytes = build(MAX_INDEX_ENTRIES);
+        assert!(matches!(Archive::open(&bytes), Err(Error::Limit)));
+        let index = Index::open(&bytes).unwrap();
+        assert_eq!(index.names().count(), MAX_INDEX_ENTRIES);
+        assert_eq!(index.names().next(), Some("item0000"));
+        assert_eq!(index.names().last(), Some("item5119"));
+        assert_eq!(index.metadata("item4888").unwrap().unwrap(), [42]);
+        let record_size = core::mem::size_of::<Record<'_>>();
+        assert!(index.archive.records.capacity() * record_size <= 120 * 1024);
+        assert!(matches!(
+            Index::open(&build(MAX_INDEX_ENTRIES + 1)),
+            Err(Error::Limit)
+        ));
+
+        // The larger directory budget must not hide a late malformed record.
+        let mut invalid = bytes;
+        let last = invalid.len() - 22 - (46 + "item0000".len());
+        invalid[last + 46] = b'/';
+        let local = long(&invalid, last + 42).unwrap();
+        invalid[local + 30] = b'/';
+        assert!(matches!(Index::open(&invalid), Err(Error::Archive)));
+    }
+
+    #[test]
+    fn compact_index_orders_by_name_after_validating_every_physical_range() {
+        for shuffled in [false, true] {
+            let make = |last| {
+                let mut fixture = Fixture::default();
+                for (name, data) in [("c", b'3'), ("a", b'1'), (last, b'2')] {
+                    fixture.push(name, &stored(&[data]));
+                }
+                if shuffled {
+                    fixture.directory.rotate_left(47);
+                }
+                fixture
+            };
+            let mut fixture = make("b");
+            let end = fixture.body.len();
+            fixture.body.extend_from_slice(&[0; 16]); // gap before central directory
+            let bytes = fixture.finish();
+            let (index, layout) = Index::open_with_layout(&bytes).unwrap();
+            assert_eq!(layout.records_end, end);
+            assert_eq!(layout.central, end + 16);
+            assert!(index.names().eq(["a", "b", "c"]));
+            assert_eq!(index.metadata("c").unwrap().unwrap().as_slice(), b"3");
+            let duplicate = make("c").finish();
+            assert!(matches!(Index::open(&duplicate), Err(Error::Archive)));
+            let mut overlap = make("b");
+            // The first member includes one byte of the next local header.
+            let directory_at = if shuffled { 94 } else { 0 };
+            for offset in [0, 4] {
+                overlap.body[18 + offset] = 2;
+                overlap.directory[directory_at + 20 + offset] = 2;
+            }
+            let bytes = overlap.finish();
+            assert!(matches!(Index::open(&bytes), Err(Error::Archive)));
+            assert!(matches!(Archive::open(&bytes), Err(Error::Archive)));
+        }
+    }
+
+    #[test]
+    fn compact_index_revisits_payload_after_extra_fields_and_data_descriptors() {
+        for signed in [false, true] {
+            let mut fixture = Fixture::default();
+            fixture.push("a", &stored(b"hello"));
+            fixture.body[6] = 8;
+            fixture.directory[8] = 8;
+            fixture.body[14..26].fill(0);
+            fixture.body[28] = 4;
+            fixture.body.splice(31..31, [0x12, 0x34, 0, 0]);
+            if signed {
+                fixture.body.extend_from_slice(b"PK\x07\x08");
+            }
+            fixture.body.extend_from_slice(&fixture.directory[16..28]);
+            let end = fixture.body.len();
+            let mut bytes = fixture.finish();
+            let (zip, layout) = Index::open_with_layout(&bytes).unwrap();
+            assert_eq!(layout.records_end, end);
+            assert_eq!(zip.metadata("a").unwrap().unwrap().as_slice(), b"hello");
+            bytes[end - 1] ^= 1;
+            assert!(matches!(Index::open(&bytes), Err(Error::Archive)));
+        }
     }
 
     #[test]

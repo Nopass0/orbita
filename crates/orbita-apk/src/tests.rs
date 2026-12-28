@@ -244,6 +244,107 @@ mod stored {
         volume
     }
 
+    struct DeferredApk {
+        reads: core::sync::atomic::AtomicUsize,
+        bytes: &'static [u8],
+    }
+
+    impl DeferredApk {
+        fn new(bytes: &'static [u8]) -> Arc<Self> {
+            Arc::new(Self {
+                reads: Default::default(),
+                bytes,
+            })
+        }
+
+        fn reads(&self) -> usize {
+            self.reads.load(core::sync::atomic::Ordering::Relaxed)
+        }
+    }
+
+    impl orbita_fs::FileSource for DeferredApk {
+        fn load(&self) -> core::result::Result<Arc<Vec<u8>>, orbita_fs::FsError> {
+            self.reads
+                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            Ok(Arc::new(self.bytes.to_vec()))
+        }
+    }
+
+    #[test]
+    fn deferred_apk_is_released_on_close_and_on_checksum_completion() {
+        let mut fs = volume();
+        let path = "/home/user/Counter.apk";
+        let source = DeferredApk::new(COUNTER);
+        fs.install_source(path, COUNTER.len(), source.clone())
+            .unwrap();
+        let revision = fs.revision();
+        for complete in [false, true] {
+            let mut preview = storage::preview(&fs, path).unwrap();
+            let reader = storage::snapshot(&fs, path).unwrap();
+            let weak = Arc::downgrade(&reader);
+            assert_eq!(Arc::strong_count(&reader), 2);
+            drop(reader);
+            assert!(weak.upgrade().is_some());
+            if complete {
+                for _ in 0..16 {
+                    if preview.advance() {
+                        break;
+                    }
+                }
+                assert!(preview.file_sha256().is_some());
+                assert!(weak.upgrade().is_none());
+                assert_eq!(preview.info.id, "dev.orbita.counter");
+            }
+            drop(preview);
+            assert!(weak.upgrade().is_none());
+        }
+        assert_eq!(source.reads(), 2);
+        assert_eq!(fs.revision(), revision);
+    }
+
+    #[test]
+    fn deferred_apk_bad_archive_does_not_keep_the_rejected_buffer() {
+        let mut fs = volume();
+        let path = "/home/user/bad.apk";
+        let source = DeferredApk::new(b"bad");
+        fs.install_source(path, 3, source.clone()).unwrap();
+        assert_eq!(storage::preview(&fs, path).err(), Some(Error::Archive));
+        assert_eq!(storage::metadata(&fs, path).err(), Some(Error::Archive));
+        assert_eq!(source.reads(), 2);
+    }
+
+    #[test]
+    fn deferred_apk_checks_aliases_and_size_before_reading_and_drops_inspection_pins() {
+        let mut fs = volume();
+        let id = "dev.orbita.counter";
+        let path = installed_path(id).unwrap();
+        fs.create_dir_all(DIRECTORY).unwrap();
+        let source = DeferredApk::new(COUNTER);
+        fs.install_source(&path, MAX_APK + 1, source.clone())
+            .unwrap();
+        assert_eq!(storage::snapshot(&fs, &path).err(), Some(Error::Limit));
+        assert_eq!(storage::inspect(&fs, &path), Err(Error::Limit));
+        fs.install_source(&path, COUNTER.len(), source.clone())
+            .unwrap();
+        let alias = "/home/user/alias.apk";
+        fs.create_hard_link_path(&path, alias).unwrap();
+        assert_eq!(storage::snapshot(&fs, &path).err(), Some(Error::Storage));
+        assert_eq!(storage::preview(&fs, alias).err(), Some(Error::Storage));
+        fs.remove_path(alias).unwrap();
+        fs.create_symlink_path(alias, &path).unwrap();
+        assert_eq!(storage::preview(&fs, alias).err(), Some(Error::Storage));
+        assert_eq!(source.reads(), 0);
+        let reader = fs.file_version(&path).unwrap();
+        let weak = Arc::downgrade(&reader);
+        assert_eq!(storage::inspect(&fs, &path).unwrap().id, id);
+        assert_eq!(storage::inspect_language(&fs, &path, "de").unwrap().id, id);
+        assert_eq!(storage::metadata(&fs, &path).unwrap().0.id, id);
+        assert_eq!(storage::shortcut(&fs, id, "de").unwrap().id, id);
+        drop(reader);
+        assert!(weak.upgrade().is_none());
+        assert_eq!(source.reads(), 1);
+    }
+
     #[test]
     fn metadata_is_readable_above_install_limits_without_creating_a_snapshot() {
         let (xml, _) = parts();

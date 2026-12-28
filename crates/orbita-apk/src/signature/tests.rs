@@ -196,15 +196,56 @@ fn android_apksig_ecdsa_p256_der_and_content_are_bound_to_the_same_file() {
 #[test]
 #[ignore = "requires ORBITA_TELEGRAM_X_APK with the official 0.29.1.1817 release"]
 fn telegram_x_review_reports_the_rejected_key_size_without_installing() {
-    extern crate std;
-    let path = std::env::var_os("ORBITA_TELEGRAM_X_APK").expect("path to the published APK");
-    let bytes = std::fs::read(path).unwrap();
-    assert_eq!(bytes.len(), 47_891_189);
-    assert_eq!(
-        fingerprint(Sha256::digest(&bytes).into()),
-        "28b0cf4008329355f271e4780cbabde30b41938d97df800f1cd0c62226c4f56c"
+    check_telegram_x(
+        "ORBITA_TELEGRAM_X_APK",
+        47_891_189,
+        "28b0cf4008329355f271e4780cbabde30b41938d97df800f1cd0c62226c4f56c",
+        1396,
+        1_817_300,
+        3,
+        (47_790_480, 47_806_864, 47_891_167),
     );
-    let (_, layout) = orbita_zip::Index::open_with_layout(&bytes).unwrap();
+}
+
+#[test]
+#[ignore = "requires ORBITA_TELEGRAM_X_1752_APK with the 0.27.10.1752 universal release"]
+fn telegram_x_review_reads_4889_entries_without_admission() {
+    check_telegram_x(
+        "ORBITA_TELEGRAM_X_1752_APK",
+        50_095_076,
+        "d89c91f5b8f12e08848400f255b0c15b5543955d403f28b61487e3240d4e4c59",
+        4889,
+        1_752_000,
+        4,
+        (49_797_718, 49_810_006, 50_095_054),
+    );
+}
+
+fn check_telegram_x(
+    variable: &str,
+    length: usize,
+    hash: &str,
+    entries: usize,
+    version_code: u32,
+    dex_files: usize,
+    expected_offsets: (usize, usize, usize),
+) {
+    extern crate std;
+    let path = std::env::var_os(variable).expect("path to the published APK");
+    let bytes = std::fs::read(path).unwrap();
+    assert_eq!(bytes.len(), length);
+    assert_eq!(fingerprint(Sha256::digest(&bytes).into()), hash);
+    let (index, layout) = orbita_zip::Index::open_with_layout(&bytes).unwrap();
+    assert_eq!(index.names().count(), entries);
+    assert_eq!(
+        (layout.records_end, layout.central, layout.eocd),
+        expected_offsets
+    );
+    assert!(matches!(
+        index.android_resources().unwrap(),
+        Some(alloc::borrow::Cow::Borrowed(_))
+    ));
+    drop(index);
     assert!(matches!(
         Archive::open(&bytes),
         Err(orbita_zip::Error::Limit)
@@ -213,6 +254,13 @@ fn telegram_x_review_reports_the_rejected_key_size_without_installing() {
     let source = alloc::sync::Arc::new(bytes);
     let mut preview = Preview::new(source.clone()).unwrap();
     assert_eq!(preview.info.id, "org.thunderdog.challegram");
+    assert_eq!(preview.info.version_code, version_code);
+    assert_eq!(preview.info.dex_files, dex_files);
+    assert_eq!(
+        preview.info.launcher.as_deref(),
+        Some("org.thunderdog.challegram.MainActivity")
+    );
+    assert_eq!(preview.info.abis, ["arm64-v8a", "armeabi-v7a"]);
     assert_eq!(preview.signature(), Some(Signature::RsaSize(1024)));
     for _ in 1..source.len().div_ceil(CHUNK / 4) {
         assert!(!preview.advance());
@@ -225,6 +273,49 @@ fn telegram_x_review_reports_the_rejected_key_size_without_installing() {
     );
     assert_eq!(alloc::sync::Arc::strong_count(&source), 1);
     assert_eq!(preview.signature(), Some(Signature::RsaSize(1024)));
+    #[cfg(feature = "storage")]
+    check_deferred_review(&source);
+}
+
+#[cfg(feature = "storage")]
+fn check_deferred_review(source: &alloc::sync::Arc<Vec<u8>>) {
+    use alloc::sync::Arc;
+    use orbita_fs::{BlockSize, FileSource, FsCapabilities, FsError, MemoryVolume, VolumeId};
+
+    struct Delivery(Arc<Vec<u8>>);
+    impl FileSource for Delivery {
+        fn load(&self) -> core::result::Result<Arc<Vec<u8>>, FsError> {
+            Ok(Arc::clone(&self.0))
+        }
+    }
+
+    let block_size = BlockSize(4096);
+    let mut fs = MemoryVolume::new(
+        VolumeId(1),
+        block_size,
+        24 * 1024,
+        FsCapabilities {
+            block_size,
+            features: &[],
+        },
+    );
+    let path = "/home/user/source.apk";
+    fs.create_dir_all("/home/user").unwrap();
+    fs.install_source(path, source.len(), Arc::new(Delivery(Arc::clone(source))))
+        .unwrap();
+    let owners = Arc::strong_count(source);
+    assert_eq!(
+        crate::storage::snapshot(&fs, path).err(),
+        Some(crate::Error::Limit)
+    );
+    let mut card = crate::storage::preview(&fs, path).unwrap();
+    assert_eq!(card.size(), source.len());
+    assert!(!card.advance());
+    assert_eq!(Arc::strong_count(source), owners + 1);
+    drop(card);
+    assert_eq!(Arc::strong_count(source), owners);
+    assert_eq!(crate::storage::metadata(&fs, path).unwrap().1, source.len());
+    assert_eq!(Arc::strong_count(source), owners);
 }
 
 #[test]
