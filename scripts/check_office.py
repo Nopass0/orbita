@@ -13,6 +13,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.shared import RGBColor
 from openpyxl import Workbook, load_workbook
 from pptx import Presentation
+from pptx.enum.shapes import PP_PLACEHOLDER
 
 
 # SpreadsheetML expressions and their independently expected cached values.
@@ -97,14 +98,60 @@ def check_table(path):
                 f"wrong cached {address} value {cell.value!r}, type {cell.data_type}")
 
 
+def check_fields(slide, title, body):
+    layout = slide.slide_layout
+    for part in (slide, layout, layout.slide_master):
+        fields = [(s.placeholder_format.idx, s.placeholder_format.type)
+                  for s in part.placeholders]
+        require(sorted(fields) == [(0, PP_PLACEHOLDER.TITLE), (1, PP_PLACEHOLDER.BODY)],
+                f"unexpected placeholders in {part.part.partname} {fields!r}")
+    require(slide.shapes.title.text == title and slide.placeholders[1].text == body,
+            f"wrong title or body in {slide.part.partname}")
+    texts = [s.text for s in slide.shapes if s.has_text_frame and s.text]
+    require(texts == [t for t in (title, body) if t], f"slide changed {texts!r}")
+
+
 def check_slides(path):
     deck = Presentation(path)
     require(len(deck.slides) == 2, "wrong slide count")
     for slide, wanted in zip(deck.slides, [["Берег", "Северная гавань\nЮжная гавань"],
                                            ["За неделю", "72 пассажира"]], strict=True):
-        texts = [s.text for s in slide.shapes if s.has_text_frame and s.text]
-        require(texts == wanted, f"slide changed {texts!r}")
-        require(slide.slide_layout.slide_master is not None, "lost layout")
+        check_fields(slide, *wanted)
+
+
+def exchange_file(exchange, source, dest):
+    before = source.read_bytes()
+    subprocess.run([exchange.resolve(), source, dest], check=True, timeout=30)
+    require(before == source.read_bytes(), "input was modified")
+    with ZipFile(dest) as archive:
+        require(archive.testzip() is None, "member CRC mismatch")
+
+
+def edit_slides(exchange, folder):
+    def geometry(shape):
+        return shape.left, shape.top, shape.width, shape.height
+
+    deck = Presentation(folder / "orbita.pptx")
+    first = deck.slides[0]
+    first.shapes.title.name = "Заголовок"
+    first.shapes.title.text = "Ветер & волны"
+    fresh = deck.slides.add_slide(first.slide_layout)
+    check_fields(fresh, "", "")
+    for idx in (0, 1):
+        inherited = geometry(fresh.placeholders[idx])
+        require(inherited == geometry(first.placeholders[idx]) and all(inherited),
+                f"new placeholder {idx} lost its position or size")
+    fresh.placeholders[1].text = "Утро\n\nВечер"
+    src = folder / "edited.pptx"
+    dest = folder / "reopened.pptx"
+    deck.save(src)
+    exchange_file(exchange, src, dest)
+    reopened = Presentation(dest)
+    for slide, wanted in zip(reopened.slides, [("Ветер & волны", "Северная гавань\nЮжная гавань"),
+                                               ("За неделю", "72 пассажира"),
+                                               ("", "Утро\n\nВечер")], strict=True):
+        check_fields(slide, *wanted)
+    print("OFFICE_PPTX_EDIT_PASS 3 slides, renamed title and new slide from layout")
 
 
 def check_guest(folder):
@@ -133,10 +180,8 @@ def check_guest(folder):
     for slide, wanted in zip(deck.slides, [["North Harbor", "Daily report"],
                                            ["42 departures", "Morning   18\nEvening   24"]],
                              strict=True):
-        texts = [s.text for s in slide.shapes if s.has_text_frame and s.text]
-        require(texts == wanted, f"guest slide changed {texts!r}")
-        require(slide.slide_layout.slide_master is not None, "lost guest slide master")
-    print("GUEST_PPTX_PASS 2 slides, 2 layouts checked")
+        check_fields(slide, *wanted)
+    print("GUEST_PPTX_PASS 2 slides, title and body on slides, layout and master")
 
 
 def main():
@@ -157,13 +202,10 @@ def main():
     for ext, verify in (("docx", check_text), ("xlsx", check_table), ("pptx", check_slides)):
         source = args.out / f"coast.{ext}"
         dest = args.out / f"orbita.{ext}"
-        before = source.read_bytes()
-        subprocess.run([args.exchange.resolve(), source, dest], check=True, timeout=30)
-        require(before == source.read_bytes(), "input was modified")
-        with ZipFile(dest) as archive:
-            require(archive.testzip() is None, "member CRC mismatch")
+        exchange_file(args.exchange, source, dest)
         verify(dest)
         print(f"OFFICE_INTEROP_PASS {ext} {dest.stat().st_size} bytes", flush=True)
+    edit_slides(args.exchange, args.out)
 
 
 if __name__ == "__main__":

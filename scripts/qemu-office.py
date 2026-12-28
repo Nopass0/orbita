@@ -29,6 +29,20 @@ def part(data, path):
         return XML.fromstring(package.read(path))
 
 
+def slide_fields(tree):
+    fields = {}
+    for shape in tree.findall("{*}cSld/{*}spTree/{*}sp"):
+        ph = shape.find("{*}nvSpPr/{*}nvPr/{*}ph")
+        if ph is None:
+            continue
+        key = (ph.get("type"), ph.get("idx", "0"))
+        if key in fields:
+            raise ValueError(f"duplicate placeholder {key}")
+        fields[key] = "\n".join("".join(t.text or "" for t in p.findall(".//{*}t"))
+                                for p in shape.findall("{*}txBody/{*}p"))
+    return fields
+
+
 def exercise(qmp, out, root, verifier):
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "office")
@@ -138,12 +152,14 @@ def exercise(qmp, out, root, verifier):
     type_text("42 departures\nMorning   18\nEvening   24")
     deck = saved("Slides-001.pptx")
     capture("slides")
+    for path in ("ppt/slideLayouts/slideLayout1.xml", "ppt/slideMasters/slideMaster1.xml"):
+        if slide_fields(part(deck, path)) != {("title", "0"): "", ("body", "1"): ""}:
+            raise ValueError(f"missing or non-empty placeholder in {path}")
     for n, title, body in [(1, "North Harbor", "Daily report"),
-                           (2, "42 departures", "Evening   24")]:
-        tree = part(deck, f"ppt/slides/slide{n}.xml")
-        words = [t.text for t in tree.findall(".//{*}t")]
-        if title not in words or body not in words:
-            raise ValueError(f"wrong slide {n}: {words}")
+                           (2, "42 departures", "Morning   18\nEvening   24")]:
+        fields = slide_fields(part(deck, f"ppt/slides/slide{n}.xml"))
+        if fields != {("title", "0"): title, ("body", "1"): body}:
+            raise ValueError(f"wrong slide {n} fields {fields!r}")
     tool(0)
     tool(7)
     for i, color in [(1, b"\x15\x57\xbe"), (2, b"\x13\x23\x39")]:
@@ -153,26 +169,35 @@ def exercise(qmp, out, root, verifier):
         if shot[2][offset:offset+3] != color:
             raise RuntimeError(f"wrong presentation page {i}")
         key("right" if i == 1 else "esc")
-    key("alt", "f4")
-    gui["wait_for_gui_cycles"](serial, 2)
-    key("ctrl", "shift", "n")
-    gui["wait_for_gui_cycles"](serial, 1)
-    key("ctrl", "f")
-    type_text("xlsx")
-    capture("explorer")
-    key("ret")
-    mounted("reopened")
+
+    def reopen(extension, name, expected_windows):
+        key("alt", "f4")
+        gui["wait_for_gui_cycles"](serial, 2)
+        key("ctrl", "shift", "n")
+        gui["wait_for_gui_cycles"](serial, 1)
+        key("ctrl", "f")
+        key("ctrl", "a")
+        type_text(extension)
+        capture("explorer" if expected_windows == 2 else "find-" + extension)
+        key("ret")
+        mounted(name)
+        if serial.read_text(errors="replace").count("native window opened office") != expected_windows:
+            raise RuntimeError("expected a fresh window from Files for " + extension)
+
+    reopen("xlsx", "reopened", 2)
     saved("Sheet-002.csv", export=True, expected=csv)
-    if serial.read_text(errors="replace").count("native window opened office") != 2:
-        raise RuntimeError("expected a fresh window from Files")
+    reopen("pptx", "slides-reopened", 3)
+    saved("Slides-001.txt", export=True,
+          expected=b"North Harbor\nDaily report\n\n42 departures\nMorning   18\nEvening   24")
+    saved("Slides-002.pptx", expected=deck)
     key("alt", "f4")
     until = time.monotonic() + 60
     while True:
         codes = re.findall(r"desktop job office exit=(\d+)", serial.read_text(errors="replace"))
-        if codes == ["0", "0"]:
+        if codes == ["0", "0", "0"]:
             break
         if any(c != "0" for c in codes) or time.monotonic() > until:
-            raise RuntimeError(f"expected two clean exits, got {codes}")
+            raise RuntimeError(f"expected three clean exits, got {codes}")
         time.sleep(0.25)
     print("OFFICE_EDITORS_PASS", flush=True)
 

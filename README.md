@@ -27,6 +27,12 @@
 
 <img src="docs/media/orbita-dec28-office-formulas.webp" width="640" alt="Таблица с формулами и значениями разного типа в Orbita Office">
 
+В презентациях заголовок и основной текст связаны с полями макета.
+[Проверили открытие и повторное сохранение PPTX](docs/screenshots.md#dec28-office-reopen)
+через Проводник, а также отдельный экспорт текста слайдов.
+
+<img src="docs/media/orbita-dec28-slides-reopen.webp" width="640" alt="Сохранённая презентация в новом окне Office">
+
 [Orbita Paint](docs/paint.md) входит в набор приложений рабочего стола.
 [Рисование и сохранение двух слоёв в Orbita](docs/screenshots.md#dec26-paint)
 проверены в QEMU. Открыть новый холст можно командой `bg paint`.

@@ -98,6 +98,51 @@ fn shape_text(body: Node<'_, '_>) -> String {
     text
 }
 
+// Explicit placeholder roles survive renaming and changes in drawing order.
+// Older Orbita files used shape names, and plain text boxes have no roles.
+fn slide_text(tree: Node<'_, '_>) -> (String, String) {
+    let mut title = None;
+    let mut legacy_title = None;
+    let mut has_body = false;
+    let mut blocks = vec![];
+    for shape in tree.descendants().filter(|n| n.has_tag_name((P, "sp"))) {
+        let Some(text) = child(shape, P, "txBody") else {
+            continue;
+        };
+        let header = child(shape, P, "nvSpPr");
+        let role = header
+            .and_then(|n| child(n, P, "nvPr"))
+            .and_then(|n| child(n, P, "ph"))
+            .map(|n| n.attribute("type").unwrap_or("obj"));
+        let name = header
+            .and_then(|n| child(n, P, "cNvPr"))
+            .and_then(|n| n.attribute("name"));
+        match (role, name) {
+            (Some("title" | "ctrTitle"), _) if title.is_none() => title = Some(blocks.len()),
+            (None, Some("Orbita Title")) if legacy_title.is_none() => {
+                legacy_title = Some(blocks.len())
+            }
+            (Some("body" | "subTitle" | "obj"), _) | (None, Some("Orbita Body")) => has_body = true,
+            _ => {}
+        }
+        blocks.push(shape_text(text));
+    }
+    // A deleted title must not move a long body into the 1 KiB title field.
+    let title = title
+        .or(legacy_title)
+        .or_else(|| {
+            if has_body {
+                None
+            } else {
+                blocks.iter().position(|t| !t.is_empty())
+            }
+        })
+        .map(|i| blocks.remove(i))
+        .unwrap_or_default();
+    blocks.retain(|text| !text.is_empty());
+    (title, blocks.join("\n"))
+}
+
 impl Slide {
     fn read(input: &Input<'_>, path: &str) -> Result<Self> {
         let data = input.text(path)?;
@@ -116,41 +161,8 @@ impl Slide {
             .into_iter()
             .find(|t| Some(t.colors()[0]) == background)
             .unwrap_or(Theme::Paper);
-        let mut title = None;
-        let mut blocks = vec![];
-        for shape in tree.descendants().filter(|n| n.has_tag_name((P, "sp"))) {
-            let Some(text) = child(shape, P, "txBody") else {
-                continue;
-            };
-            let header = child(shape, P, "nvSpPr");
-            let role = header
-                .and_then(|n| child(n, P, "nvPr"))
-                .and_then(|n| child(n, P, "ph"))
-                .and_then(|n| n.attribute("type"));
-            let name = header
-                .and_then(|n| child(n, P, "cNvPr"))
-                .and_then(|n| n.attribute("name"));
-            let contents = shape_text(text);
-            if title.is_none()
-                && (matches!(role, Some("title" | "ctrTitle")) || name == Some("Orbita Title"))
-            {
-                title = Some(contents);
-            } else if !contents.is_empty() {
-                blocks.push(contents);
-            }
-        }
-        let title = title.unwrap_or_else(|| {
-            if blocks.is_empty() {
-                String::new()
-            } else {
-                blocks.remove(0)
-            }
-        });
-        Ok(Self {
-            title,
-            body: blocks.join("\n"),
-            theme,
-        })
+        let (title, body) = slide_text(tree);
+        Ok(Self { title, body, theme })
     }
 }
 
@@ -207,5 +219,66 @@ impl Presentation {
         let result = Self { slides };
         result.check()?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    fn read_shapes(shapes: &[(&str, &str, &str)]) -> (String, String) {
+        let mut tree = format!(r#"<p:spTree xmlns:p="{P}" xmlns:a="{A}">"#);
+        for (name, ph, text) in shapes {
+            write!(
+                tree,
+                r#"<p:sp><p:nvSpPr><p:cNvPr name="{name}"/><p:nvPr>{ph}</p:nvPr></p:nvSpPr>
+                <p:txBody><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:txBody></p:sp>"#
+            )
+            .unwrap();
+        }
+        tree.push_str("</p:spTree>");
+        slide_text(xml::parse(&tree).unwrap().root_element())
+    }
+
+    #[test]
+    fn explicit_title_wins_over_shape_names_and_drawing_order() {
+        let (title, body) = read_shapes(&[
+            ("Orbita Title", "", "A"),
+            ("Orbita Title", r#"<p:ph type="body" idx="1"/>"#, "B"),
+            ("Заголовок", r#"<p:ph type="ctrTitle"/>"#, "C"),
+        ]);
+        assert_eq!(title, "C");
+        assert_eq!(body, "A\nB");
+    }
+
+    #[test]
+    fn missing_or_empty_title_keeps_text_in_the_body() {
+        let long = "А".repeat(600);
+        for ph in [
+            r#"<p:ph type="body"/>"#,
+            r#"<p:ph type="subTitle"/>"#,
+            r#"<p:ph idx="1"/>"#,
+        ] {
+            let (title, body) = read_shapes(&[("Orbita Title", ph, &long)]);
+            assert!(title.is_empty());
+            assert_eq!(body, long);
+        }
+        let (title, body) = read_shapes(&[
+            ("Заголовок", r#"<p:ph type="title"/>"#, ""),
+            ("Поле", "", "Текст"),
+        ]);
+        assert!(title.is_empty());
+        assert_eq!(body, "Текст");
+    }
+
+    #[test]
+    fn legacy_named_shapes_and_ordinary_text_boxes_still_open() {
+        let (title, body) = read_shapes(&[("Orbita Body", "", "B"), ("Orbita Title", "", "A")]);
+        assert_eq!(title, "A");
+        assert_eq!(body, "B");
+        let (title, body) = read_shapes(&[("", "", ""), ("", "", "A"), ("", "", "B")]);
+        assert_eq!(title, "A");
+        assert_eq!(body, "B");
     }
 }
