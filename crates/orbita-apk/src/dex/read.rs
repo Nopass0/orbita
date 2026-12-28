@@ -1,9 +1,9 @@
-#[cfg(any(unix, windows))]
 mod api;
 mod application;
 mod arrays;
 #[cfg(any(unix, windows))]
 pub use api::AndroidApi;
+pub use api::{DexClass, DexIndex, DexMethod};
 pub(crate) use application::Application;
 mod classes;
 pub(super) mod fields;

@@ -32,6 +32,7 @@ mod read;
 #[cfg(any(unix, windows))]
 pub use read::AndroidApi;
 pub(crate) use read::SECTIONS;
+pub use read::{DexClass, DexIndex, DexMethod};
 mod web;
 pub(crate) use web::WebCall;
 mod spans;

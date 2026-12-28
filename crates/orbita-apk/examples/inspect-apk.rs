@@ -34,16 +34,65 @@ fn read_snapshot(file: impl Read, length: usize) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
+#[cfg(any(unix, windows))]
+fn show_class(data: &[u8], owner: &str) -> Result<(), String> {
+    let index = orbita_apk::DexIndex::inspect(data).map_err(|e| e.describe(false))?;
+    let class = index
+        .class(owner)
+        .map_err(|e| e.describe(false))?
+        .ok_or("class not defined")?;
+    let path = index
+        .lineage(owner)
+        .map_err(|e| e.describe(false))?
+        .join(" -> ");
+    println!("Static DEX declarations. Signature unverified. No code executed.");
+    println!(
+        "{} classes | {} DEX bytes | {} index bytes",
+        index.classes(),
+        index.dex_bytes(),
+        index.directory_bytes()
+    );
+    println!("DEX {} | {}", class.file, path.escape_default());
+    let direct = class.methods.iter().filter(|m| m.direct).count();
+    println!(
+        "{} interfaces | fields {} static {} instance | methods {} direct {} virtual",
+        class.interfaces.len(),
+        class.static_fields,
+        class.instance_fields,
+        direct,
+        class.methods.len() - direct
+    );
+    for m in class.methods {
+        let kind = if m.direct { "direct" } else { "virtual" };
+        print!(
+            "{kind} {}{} access=0x{:x} ",
+            m.name.escape_default(),
+            m.signature.escape_default(),
+            m.access
+        );
+        match m.code_offset {
+            Some(at) => println!("code@0x{at:x} units={}", m.code_units),
+            None => println!("native/abstract"),
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args_os().skip(1);
-    let usage = "usage: inspect-apk [--checksum | --review | --android-api | --java-api | --lifecycle] path/to/file.apk | --manifest AndroidManifest.xml";
+    let usage = "usage: inspect-apk [--checksum | --review | --android-api | --java-api | --lifecycle | --class DEX_DESCRIPTOR] path/to/file.apk | --manifest AndroidManifest.xml";
     let first = args.next().ok_or(usage)?;
     let checksum = first == "--checksum";
     let manifest = first == "--manifest";
     let review = first == "--review";
     let java = first == "--java-api";
     let lifecycle = first == "--lifecycle";
-    let api = java || lifecycle || first == "--android-api";
+    let class = if first == "--class" {
+        Some(args.next().ok_or(usage)?.into_string().map_err(|_| usage)?)
+    } else {
+        None
+    };
+    let api = java || lifecycle || class.is_some() || first == "--android-api";
     let path = PathBuf::from(if manifest || review || api || checksum {
         args.next().ok_or(usage)?
     } else {
@@ -75,6 +124,10 @@ fn main() -> Result<(), String> {
     #[cfg(not(any(unix, windows)))]
     if api {
         return Err("Android API inspection requires a Unix or Windows host".into());
+    }
+    #[cfg(any(unix, windows))]
+    if let Some(owner) = class {
+        return show_class(&data, &owner);
     }
     #[cfg(any(unix, windows))]
     if lifecycle {

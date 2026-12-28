@@ -1,0 +1,456 @@
+//! Small, sorted references into immutable DEX members. No method graph,
+//! instruction decoding, execution, permission grants or signer decisions.
+use super::*;
+use alloc::borrow::Cow;
+
+const NAME_BYTES: usize = 4 * 1024 * 1024;
+const CLASSES: usize = 65_536;
+const DEPTH: usize = 64;
+const MEMBERS: usize = 4096;
+const TEXT: usize = 512 * 1024;
+
+#[derive(Clone, Copy)]
+struct Row {
+    start: u32,
+    len: u16,
+    file: u16,
+    ordinal: u16,
+}
+
+impl Row {
+    // These offsets are established by class_name() before publishing a row.
+    fn name<'a>(self, parts: &'a [Cow<'_, [u8]>]) -> &'a [u8] {
+        let start = self.start as usize;
+        &parts[self.file as usize][start..start + self.len as usize]
+    }
+
+    fn offset(self, d: &File<'_>) -> Result<usize> {
+        Ok(d.word(100)? + self.ordinal as usize * 32)
+    }
+}
+
+/// Indexed class definitions in one immutable application. Only the bytes of
+/// the DEX files and a fixed-width row per definition remain in the index.
+/// A lookup describes declarations, never a verified executable target.
+pub struct DexIndex<'a> {
+    parts: Vec<Cow<'a, [u8]>>,
+    rows: Vec<Row>,
+}
+
+/// Metadata for one class, excluding inherited members and instruction data.
+#[derive(Debug)]
+pub struct DexClass {
+    /// Canonical DEX number, starting at 1 for classes.dex.
+    pub file: usize,
+    /// Owner in DEX notation, e.g. Ldev/example/MainActivity;.
+    pub descriptor: String,
+    /// Direct superclass. It may be external to the APK.
+    pub parent: Option<String>,
+    /// Uninterpreted class access flags.
+    pub access: usize,
+    /// Declared interface descriptors, in definition order.
+    pub interfaces: Vec<String>,
+    /// Number of class fields.
+    pub static_fields: usize,
+    /// Number of object fields.
+    pub instance_fields: usize,
+    /// Declarations ordered by name and complete prototype.
+    pub methods: Vec<DexMethod>,
+}
+
+/// A single method declaration. Checked instruction bounds do not establish
+/// the validity or safety of any instruction in the indicated range.
+#[derive(Debug)]
+pub struct DexMethod {
+    /// DEX method name.
+    pub name: String,
+    /// Full descriptor including arguments and return type.
+    pub signature: String,
+    /// Direct method list (true) or virtual method list (false).
+    pub direct: bool,
+    /// Uninterpreted method access flags.
+    pub access: usize,
+    /// Byte offset of the code_item in its own DEX, absent for native or abstract methods.
+    pub code_offset: Option<usize>,
+    /// Number of 16-bit units in the instruction array.
+    pub code_units: usize,
+}
+
+impl DexMethod {
+    fn key(&self) -> (&str, &str) {
+        (&self.name, &self.signature)
+    }
+}
+
+impl DexClass {
+    /// Find a declaration on this class by exact name and prototype.
+    pub fn method(&self, name: &str, signature: &str) -> Option<&DexMethod> {
+        let i = self
+            .methods
+            .binary_search_by(|m| m.key().cmp(&(name, signature)))
+            .ok()?;
+        self.methods.get(i)
+    }
+}
+
+impl crate::Package {
+    /// Inspect declarations in the same reviewed snapshot after the normal
+    /// installability checks. Launch does not build or depend on this index.
+    pub fn class_index(&self) -> Result<DexIndex<'_>> {
+        self.installable()?;
+        let zip = crate::Archive::open(&self.bytes)?;
+        let names = self.info.dex_names(&zip)?;
+        DexIndex::build(names.len(), crate::DEX_LIMIT, |n, left| {
+            zip.extract_cow(names[n - 1], left)?.ok_or(Error::Multidex)
+        })
+    }
+}
+
+impl<'a> DexIndex<'a> {
+    /// Host-only static inspection of a local, possibly untrusted archive.
+    /// ZIP CRCs and DEX headers are checked. No publisher trust is inferred.
+    #[cfg(any(unix, windows))]
+    pub fn inspect(bytes: &[u8]) -> Result<Self> {
+        let zip = orbita_zip::Index::open(bytes)?;
+        let (info, _) = crate::Info::indexed_manifest(&zip)?;
+        Self::build(info.dex_files, TOTAL_BYTES, |n, left| {
+            Ok(Cow::Owned(
+                zip.android_dex(n, left)?.ok_or(Error::Multidex)?,
+            ))
+        })
+    }
+
+    fn build(
+        files: usize,
+        mut remaining: usize,
+        mut read: impl FnMut(usize, usize) -> Result<Cow<'a, [u8]>>,
+    ) -> Result<Self> {
+        if !(1..=32).contains(&files) {
+            return Err(Error::Multidex);
+        }
+        let mut parts = Vec::with_capacity(files);
+        let mut rows = Vec::new();
+        let mut names = NAME_BYTES;
+        for file in 0..files {
+            let bytes = read(file + 1, remaining)?;
+            remaining = remaining.checked_sub(bytes.len()).ok_or(Error::Limit)?;
+            let d = File(&bytes);
+            let mut symbols = Symbols::read(&d, &mut names)?;
+            let defs = d.section(96, 32, CLASSES - rows.len())?;
+            rows.try_reserve_exact(defs.len())
+                .map_err(|_| Error::Limit)?;
+            for (ordinal, def) in defs.enumerate() {
+                let (start, len) = symbols.class_name(d.word(def)?)?;
+                rows.push(Row {
+                    start: start as u32,
+                    len: len as u16,
+                    file: file as u16,
+                    ordinal: ordinal as u16,
+                });
+            }
+            parts.push(bytes);
+        }
+        // DEX definitions are ordered by dependency, not by descriptor.
+        // Reject aliases by name even across independent type-id spaces.
+        rows.sort_unstable_by(|a, b| a.name(&parts).cmp(b.name(&parts)));
+        for pair in rows.windows(2) {
+            if pair[0].name(&parts) == pair[1].name(&parts) {
+                return Err(if pair[0].file == pair[1].file {
+                    Bad
+                } else {
+                    Error::Multidex
+                });
+            }
+        }
+        Ok(Self { parts, rows })
+    }
+
+    /// Number of distinct class definitions in all members.
+    pub fn classes(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Total length of retained DEX members, including any borrowed slices.
+    pub fn dex_bytes(&self) -> usize {
+        self.parts.iter().map(|p| p.len()).sum()
+    }
+
+    /// Allocated directory capacity excluding DEX members and query results.
+    pub fn directory_bytes(&self) -> usize {
+        self.rows.capacity() * core::mem::size_of::<Row>()
+            + self.parts.capacity() * core::mem::size_of::<Cow<'_, [u8]>>()
+    }
+
+    fn find(&self, owner: &str) -> Option<Row> {
+        let pos = self
+            .rows
+            .binary_search_by(|r| r.name(&self.parts).cmp(owner.as_bytes()))
+            .ok()?;
+        Some(self.rows[pos])
+    }
+
+    /// Return the owner and successive parents, including the first external
+    /// superclass. An absent starting class yields an empty vector. No
+    /// interfaces or external definitions are searched.
+    pub fn lineage(&self, owner: &str) -> Result<Vec<String>> {
+        if owner.len() > 3072 {
+            return Err(Error::Limit);
+        }
+        if !valid_class(owner) {
+            return Err(Bad);
+        }
+        let mut path = Vec::new();
+        let mut name = String::from(owner);
+        let mut work = TEXT;
+        loop {
+            let Some(row) = self.find(&name) else {
+                if !path.is_empty() {
+                    path.push(name);
+                }
+                break;
+            };
+            if path.contains(&name) {
+                return Err(Bad);
+            }
+            if path.len() == DEPTH {
+                return Err(Error::Limit);
+            }
+            let d = File(&self.parts[row.file as usize]);
+            let mut symbols = Symbols::checked(&d, &mut work)?;
+            let parent = symbols.parent(row.offset(&d)?, &name)?;
+            path.push(name);
+            let Some(parent) = parent else { break };
+            name = parent;
+        }
+        Ok(path)
+    }
+
+    /// Check the requested class's local parent chain, field and method IDs,
+    /// descriptors and code spans. Unrelated method bodies are never read.
+    pub fn class(&self, owner: &str) -> Result<Option<DexClass>> {
+        let path = self.lineage(owner)?;
+        let Some(row) = self.find(owner) else {
+            return Ok(None);
+        };
+        let d = File(&self.parts[row.file as usize]);
+        let mut work = TEXT;
+        let mut symbols = Symbols::checked(&d, &mut work)?;
+        let def = row.offset(&d)?;
+        let mut class = DexClass {
+            file: row.file as usize + 1,
+            descriptor: String::from(owner),
+            parent: path.get(1).cloned(),
+            access: d.word(def + 4)?,
+            interfaces: Vec::new(),
+            static_fields: 0,
+            instance_fields: 0,
+            methods: Vec::new(),
+        };
+        symbols.members(def, &mut class)?;
+        Ok(Some(class))
+    }
+}
+
+fn valid_class(name: &str) -> bool {
+    name.strip_prefix('L')
+        .and_then(|s| s.strip_suffix(';'))
+        .is_some_and(|path| path.split('/').all(valid_identifier))
+}
+
+fn valid_identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(c, '_' | '$' | '-' | '\u{a1}'..='\u{1fff}'
+            | '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{d7ff}' | '\u{e000}'..='\u{ffef}')
+        })
+}
+
+impl Symbols<'_, '_> {
+    // DEX uses MUTF-8. For BMP characters other than NUL the bytes agree
+    // with canonical UTF-8. Reject surrogate pairs in indexed descriptors.
+    fn class_name(&mut self, id: usize) -> Result<(usize, usize)> {
+        let index = self.d.word(self.types.at(id)?)?;
+        let mut p = self.d.data(self.d.word(self.strings.at(index)?)?, 1)?;
+        let units = self.d.leb(&mut p)?;
+        if units > 1024 {
+            return Err(Error::Limit);
+        }
+        let len = self.d.0[p..]
+            .iter()
+            .take(units * 3 + 1)
+            .position(|&b| b == 0)
+            .ok_or(Bad)?;
+        let s = core::str::from_utf8(self.d.at(p, len)?).map_err(|_| Bad)?;
+        if s.chars().count() != units || !valid_class(s) {
+            return Err(Bad);
+        }
+        *self.work = self.work.checked_sub(len + 1).ok_or(Error::Limit)?;
+        Ok((p, len))
+    }
+
+    fn parent(&mut self, def: usize, owner: &str) -> Result<Option<String>> {
+        let id = self.d.word(def + 8)?;
+        if id == u32::MAX as usize {
+            return if owner == "Ljava/lang/Object;" {
+                Ok(None)
+            } else {
+                Err(Bad)
+            };
+        }
+        let parent = self.ty(id)?;
+        if owner == "Ljava/lang/Object;" || !valid_class(&parent) {
+            return Err(Bad);
+        }
+        Ok(Some(parent))
+    }
+}
+
+pub(super) fn type_letter(s: &str, allow_void: bool) -> Result<u8> {
+    let element = s.trim_start_matches('[');
+    let rank = s.len() - element.len();
+    if rank > 255
+        || !(matches!(element, "B" | "C" | "D" | "F" | "I" | "J" | "S" | "Z")
+            || (allow_void && s == "V")
+            || valid_class(element))
+    {
+        return Err(Bad);
+    }
+    Ok(if rank == 0 {
+        element.as_bytes()[0]
+    } else {
+        b'L'
+    })
+}
+
+impl Symbols<'_, '_> {
+    fn members(&mut self, def: usize, class: &mut DexClass) -> Result<()> {
+        let d = self.d;
+        let owner = d.word(def)?;
+        let interfaces = d.word(def + 12)?;
+        if interfaces != 0 {
+            d.data(interfaces, 4)?;
+            let count = d.word(interfaces)?;
+            if count > MEMBERS {
+                return Err(Error::Limit);
+            }
+            for i in 0..count {
+                let index = d.u16(interfaces + 4 + 2 * i)?;
+                if index == owner {
+                    return Err(Bad);
+                }
+                let interface = self.ty(index)?;
+                if !valid_class(&interface) || interface == class.descriptor {
+                    return Err(Bad);
+                }
+                class.interfaces.push(interface);
+            }
+            // Interfaces retain declaration order, which may differ from type-id order.
+            let mut names: Vec<_> = class.interfaces.iter().collect();
+            names.sort_unstable();
+            if names.windows(2).any(|w| w[0] == w[1]) {
+                return Err(Bad);
+            }
+        }
+        let mut p = d.word(def + 24)?;
+        if p == 0 {
+            return Ok(());
+        }
+        d.data(p, 1)?;
+        class.static_fields = d.leb(&mut p)?;
+        class.instance_fields = d.leb(&mut p)?;
+        let direct = d.leb(&mut p)?;
+        let virtuals = d.leb(&mut p)?;
+        let fields = Table::read(d, 80, 8)?;
+        let field_count = class
+            .static_fields
+            .checked_add(class.instance_fields)
+            .ok_or(Bad)?;
+        let methods = direct.checked_add(virtuals).ok_or(Bad)?;
+        if field_count > fields.count || methods > self.methods.count {
+            return Err(Bad);
+        }
+        if field_count > MEMBERS || methods > MEMBERS {
+            return Err(Error::Limit);
+        }
+        let mut ids = Vec::with_capacity(field_count);
+        for (static_field, count) in [(true, class.static_fields), (false, class.instance_fields)] {
+            let mut id = 0;
+            for i in 0..count {
+                id = next_id(d, &mut p, id, i)?;
+                let at = fields.at(id)?;
+                if d.u16(at)? != owner || (d.leb(&mut p)? & 8 != 0) != static_field {
+                    return Err(Bad);
+                }
+                type_letter(&self.ty(d.u16(at + 2)?)?, false)?;
+                if !valid_identifier(&self.symbol(d.word(at + 4)?)?) {
+                    return Err(Bad);
+                }
+                ids.push(id as u16);
+            }
+        }
+        ids.sort_unstable();
+        if ids.windows(2).any(|w| w[0] == w[1]) {
+            return Err(Bad);
+        }
+        class
+            .methods
+            .try_reserve_exact(methods)
+            .map_err(|_| Error::Limit)?;
+        for (direct, count) in [(true, direct), (false, virtuals)] {
+            let mut id = 0;
+            for i in 0..count {
+                id = next_id(d, &mut p, id, i)?;
+                let row = self.methods.at(id)?;
+                let access = d.leb(&mut p)?;
+                let code = d.leb(&mut p)?;
+                // Direct methods must be private, static or constructors.
+                if d.u16(row)? != owner || (access & 0x1000a != 0) != direct {
+                    return Err(Bad);
+                }
+                let (name, proto) = self.signature(row)?;
+                if !matches!(name.as_str(), "<init>" | "<clinit>") && !valid_identifier(&name) {
+                    return Err(Bad);
+                }
+                let absent = access & (0x100 | 0x400) != 0;
+                if (code == 0) != absent {
+                    return Err(Bad);
+                }
+                let mut code_units = 0;
+                if code != 0 {
+                    d.data(code, 4)?;
+                    code_units = d.word(code + 12)?;
+                    if code_units == 0 {
+                        return Err(Bad);
+                    }
+                    d.at(code + 16, code_units.checked_mul(2).ok_or(Bad)?)?;
+                }
+                class.methods.push(DexMethod {
+                    name,
+                    signature: proto.descriptor,
+                    direct,
+                    access,
+                    code_offset: (!absent).then_some(code),
+                    code_units,
+                });
+            }
+        }
+        class.methods.sort_unstable_by(|a, b| a.key().cmp(&b.key()));
+        if class
+            .methods
+            .windows(2)
+            .any(|pair| pair[0].key() == pair[1].key())
+        {
+            return Err(Bad);
+        }
+        Ok(())
+    }
+}
+
+fn next_id(d: &File<'_>, p: &mut usize, id: usize, i: usize) -> Result<usize> {
+    let delta = d.leb(p)?;
+    if i != 0 && delta == 0 {
+        return Err(Bad);
+    }
+    id.checked_add(delta).ok_or(Bad)
+}

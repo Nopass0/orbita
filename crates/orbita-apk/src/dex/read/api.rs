@@ -1,22 +1,32 @@
-//! Host-only cross-reference of Android method IDs for compatibility work.
+//! Shared checked DEX symbol tables and host-only method reports.
 //! A method ID does not imply execution, reachability, or a valid program.
 //! This parser cannot construct a Program and does not issue permissions.
+mod directory;
+pub use directory::{DexClass, DexIndex, DexMethod};
+#[cfg(any(unix, windows))]
 mod lifecycle;
 use super::*;
+#[cfg(any(unix, windows))]
 use alloc::collections::BTreeSet;
 
 const DEX_BYTES: usize = 16 * 1024 * 1024;
+#[cfg(any(unix, windows))]
 const TOTAL_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(any(unix, windows))]
 const METHODS: usize = 512 * 1024;
+#[cfg(any(unix, windows))]
 const SYMBOL_WORK: usize = 96 * 1024 * 1024;
+#[cfg(any(unix, windows))]
 const OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
+#[cfg(any(unix, windows))]
 #[derive(Clone, Copy)]
 enum Scope {
     Android,
     Java,
 }
 
+#[cfg(any(unix, windows))]
 impl Scope {
     fn includes(self, name: &str) -> bool {
         match self {
@@ -28,6 +38,7 @@ impl Scope {
     }
 }
 
+#[cfg(any(unix, windows))]
 /// Read-only, host-side comparison with the Android DEX method resolver.
 /// Each signature is listed once even if referenced from several DEX files.
 /// A matching resolver entry does not prove that the method's arguments,
@@ -42,12 +53,14 @@ pub struct AndroidApi {
     pub methods: BTreeMap<String, bool>,
 }
 
+#[cfg(any(unix, windows))]
 struct Limits {
     symbols: usize,
     methods: usize,
     output: usize,
 }
 
+#[cfg(any(unix, windows))]
 impl AndroidApi {
     /// Examine canonical classes.dex, classes2.dex, etc. in an in-memory APK.
     /// This checks ZIP CRC and DEX header integrity, not publisher signatures.
@@ -133,7 +146,7 @@ impl AndroidApi {
     }
 }
 
-/// The host reports share bounds, checksum checks and signature parsing.
+/// Checked symbol references shared by the directory and the host reports.
 struct Symbols<'d, 'b> {
     d: &'d File<'d>,
     strings: Table,
@@ -163,6 +176,11 @@ impl<'d, 'b> Symbols<'d, 'b> {
             return Err(Bad);
         }
         d.data(d.word(52)?, 4)?;
+        Self::checked(d, work)
+    }
+
+    // The directory retains the same immutable bytes after read() succeeds.
+    fn checked(d: &'d File<'d>, work: &'b mut usize) -> Result<Self> {
         let strings = Table::read(d, 56, 4)?;
         let types = Table::read(d, 64, 4)?;
         let protos = Table::read(d, 72, 12)?;
@@ -190,8 +208,11 @@ impl<'d, 'b> Symbols<'d, 'b> {
         let d = self.d;
         let name = self.symbol(d.word(row + 4)?)?;
         let at = self.protos.at(d.u16(row + 2)?)?;
-        self.strings.at(d.word(at)?)?;
+        let shorty = self.symbol(d.word(at)?)?;
         let ret = self.ty(d.word(at + 4)?)?;
+        if shorty.as_bytes().first() != Some(&directory::type_letter(&ret, true)?) {
+            return Err(Bad);
+        }
         let mut descriptor = String::from("(");
         let parameters = d.word(at + 8)?;
         let mut count = 0;
@@ -203,11 +224,17 @@ impl<'d, 'b> Symbols<'d, 'b> {
             }
             for i in 0..count {
                 let arg = self.ty(d.u16(parameters + 4 + i * 2)?)?;
+                if shorty.as_bytes().get(i + 1) != Some(&directory::type_letter(&arg, false)?) {
+                    return Err(Bad);
+                }
                 descriptor.push_str(&arg);
                 if descriptor.len() > 4096 {
                     return Err(Error::Limit);
                 }
             }
+        }
+        if shorty.len() != count + 1 {
+            return Err(Bad);
         }
         descriptor.push(')');
         descriptor.push_str(&ret);

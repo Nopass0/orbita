@@ -35,6 +35,7 @@ pub use activity::{
 };
 #[cfg(any(unix, windows))]
 pub use dex::AndroidApi;
+pub use dex::{DexClass, DexIndex, DexMethod};
 pub use headers::Diagnostic;
 pub use signature::{Preview, Signature};
 

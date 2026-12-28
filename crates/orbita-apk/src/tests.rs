@@ -10,6 +10,8 @@ mod camera;
 mod catalog;
 mod chooser;
 mod content;
+#[cfg(any(unix, windows))]
+mod dex_index;
 mod headers;
 mod keys;
 mod locale;
