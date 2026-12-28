@@ -73,6 +73,18 @@ impl TelegramReader {
         &mut self,
         transfer: impl FnOnce(usize, &mut dyn FnMut(), &mut dyn FnMut(&[u8]) -> bool) -> bool,
     ) -> Result<Option<Telegram>, &'static str> {
+        self.push_stream_after_dispatch(false, transfer)
+    }
+
+    /// Same transfer contract as [Self::push_stream]. If an idle worker
+    /// accepted a callback on the preceding step, give it one more transfer
+    /// to claim the most recent copy. This never grants verification credit
+    /// and does not wait for a callback. The tail is always checked.
+    pub fn push_stream_after_dispatch(
+        &mut self,
+        posted: bool,
+        transfer: impl FnOnce(usize, &mut dyn FnMut(), &mut dyn FnMut(&[u8]) -> bool) -> bool,
+    ) -> Result<Option<Telegram>, &'static str> {
         self.advance(|reader| {
             let (end, checks) = reader.stream_plan()?;
             let first = reader.first;
@@ -93,7 +105,11 @@ impl TelegramReader {
                     {
                         // A transport may call work late. Even after a receive
                         // the current DMA bytes are ineligible for this check.
-                        proof = Some(job.during_pair(&bytes.borrow()[..reader.offset], first));
+                        proof = Some(job.during_pair(
+                            &bytes.borrow()[..reader.offset],
+                            first,
+                            posted && end < reader.len,
+                        ));
                     } else if checks != 0 {
                         let prefix = bytes.borrow();
                         proof = Some((0..checks).try_for_each(|index| {

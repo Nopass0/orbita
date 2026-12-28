@@ -256,7 +256,11 @@ impl ReadVerification {
     // block so that a dispatched helper can still claim its copy. A delayed
     // callback can lose an unclaimed Ready slot, never a Busy one. Always
     // read the owner's immutable prefix, even when reclaiming a slot.
-    fn inline_claim(&self, full: usize) -> Result<Option<(usize, Vec<u8>)>, &'static str> {
+    fn inline_claim(
+        &self,
+        full: usize,
+        posted: bool,
+    ) -> Result<Option<(usize, Vec<u8>)>, &'static str> {
         let mut queue = self.queue.lock();
         if queue.sealed || queue.failed {
             return Err(FAILED);
@@ -266,7 +270,14 @@ impl ReadVerification {
         let Some(i) = slots
             .iter()
             .position(|s| matches!(s, Slot::Free(_)))
-            .or_else(|| slots.iter().position(|s| matches!(s, Slot::Ready(_))))
+            .or_else(|| {
+                // If the helper has just been posted, do not race it for
+                // the new copy after our own first check. Older holes are
+                // still reclaimed, even if the helper never started.
+                slots
+                    .iter()
+                    .position(|s| matches!(s, Slot::Ready(b) if !posted || b.number + 2 < full))
+            })
         else {
             return Ok(None);
         };
@@ -277,12 +288,17 @@ impl ReadVerification {
         Ok(Some((queue.verified + i, bytes)))
     }
 
-    pub(super) fn during_pair(&self, prefix: &[u8], first: usize) -> Result<(), &'static str> {
+    pub(super) fn during_pair(
+        &self,
+        prefix: &[u8],
+        first: usize,
+        posted: bool,
+    ) -> Result<(), &'static str> {
         let full = (prefix.len() - first) / BLOCK;
         // One ordinary check per pair. A second is allowed for an older
         // backlog or a helper that never started. Never spin on a claim.
-        for _ in 0..2 {
-            let Some((number, bytes)) = self.inline_claim(full)? else {
+        for pass in 0..2 {
+            let Some((number, bytes)) = self.inline_claim(full, posted && pass == 1)? else {
                 break;
             };
             let valid = Telegram::check_bytes(prefix, first, number * BLOCK) == Ok(BLOCK);

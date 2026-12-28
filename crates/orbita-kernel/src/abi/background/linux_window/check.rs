@@ -28,9 +28,11 @@ pub(super) fn share(source: Weak<ReadVerification>) {
     *READING.lock() = source;
 }
 
-pub(super) fn dispatch(pending: usize) {
+// This is a scheduling hint for the next transfer, never evidence of a
+// claimed or completed block. The worker might already have returned.
+pub(super) fn dispatch(pending: usize) -> bool {
     if pending == 0 {
-        return;
+        return false;
     }
     let mut remaining = pending;
     for id in 0..smp_ap::online_workers() as usize {
@@ -41,6 +43,7 @@ pub(super) fn dispatch(pending: usize) {
             }
         }
     }
+    remaining < pending
 }
 
 fn help() {

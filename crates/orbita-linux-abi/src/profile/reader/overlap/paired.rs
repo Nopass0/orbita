@@ -200,3 +200,97 @@ fn mixed_claims_missing_callbacks_and_the_tail_never_accept_damaged_bytes() {
         assert_eq!(error, Some(FAILED));
     }
 }
+
+// The callback may stay queued for the entire following DMA operation.
+// A duplicate work invocation must not consume a second turn.
+fn posted(reader: &mut TelegramReader, file: &[u8]) -> Result<Option<Telegram>, &'static str> {
+    let at = reader.offset;
+    reader.push_stream_after_dispatch(true, |len, work, receive| {
+        work();
+        work();
+        receive(&file[at..at + len])
+    })
+}
+
+#[test]
+fn a_late_helper_can_still_claim_its_copy_after_the_next_pair_arrives() {
+    let (mut reader, file) = opened(4 * BLOCK + SECTOR, None);
+    let job = shared(&mut reader);
+    assert!(next(&mut reader, &file).unwrap().is_none());
+    assert!(posted(&mut reader, &file).unwrap().is_none());
+    assert_eq!(reader.pending_checks(), 2);
+    assert_eq!(reader.verified_blocks(), 0);
+    let first = job.claim().unwrap();
+    assert_eq!(first.number, 0);
+    assert!(job.verify(first));
+    assert_eq!(reader.verified_blocks(), 2);
+    assert_eq!(reader.inline_overlap_blocks(), 1);
+    assert!(job.check_one());
+    assert_eq!(reader.verified_blocks(), 3);
+    let mut image = posted(&mut reader, &file).unwrap().unwrap();
+    assert_eq!(reader.verified_blocks(), 4);
+    assert_eq!(reader.inline_overlap_blocks(), 2);
+    assert!(!image.complete());
+    assert!(image.check_block().unwrap());
+}
+
+#[test]
+fn posted_callbacks_never_hold_an_older_hole_or_let_damage_through() {
+    for damage in [
+        None,
+        Some(0),
+        Some(2 * BLOCK),
+        Some(7 * BLOCK + 1),
+        Some(8 * BLOCK),
+    ] {
+        let (mut reader, file) = opened(8 * BLOCK + SECTOR, damage);
+        let job = shared(&mut reader);
+        assert!(next(&mut reader, &file).unwrap().is_none());
+        for n in 1..=4 {
+            let result = posted(&mut reader, &file);
+            if result.is_err() {
+                assert!(damage.is_some_and(|i| i < 8 * BLOCK));
+                assert_eq!(result.err(), Some(FAILED));
+                assert!(!job.check_one());
+                assert_eq!(reader.bytes.capacity(), 0);
+                break;
+            }
+            if n < 4 {
+                assert!(result.unwrap().is_none());
+                assert!(reader.verified_blocks() >= 2 * (n - 1));
+                if n == 1 {
+                    assert_eq!(reader.verified_blocks(), 0);
+                }
+            } else {
+                let image = result.unwrap().unwrap();
+                assert!(!job.check_one());
+                assert!(!image.complete());
+                let checks = Verification::new(&image);
+                while checks.check_one() {}
+                assert_eq!(checks.finish().is_err(), damage.is_some());
+            }
+        }
+    }
+}
+
+#[test]
+fn hint_expires_after_one_transfer_and_is_ignored_before_sealing() {
+    for size in [2 * BLOCK + SECTOR, 4 * BLOCK + SECTOR] {
+        let (mut reader, file) = opened(size, None);
+        let job = shared(&mut reader);
+        assert!(next(&mut reader, &file).unwrap().is_none());
+        let mut result = posted(&mut reader, &file).unwrap();
+        if result.is_none() {
+            assert_eq!(reader.verified_blocks(), 0);
+            result = next(&mut reader, &file).unwrap();
+        }
+        let image = result.unwrap();
+        assert!(reader.verified_blocks() >= 2);
+        assert_eq!(reader.verified_blocks(), reader.inline_overlap_blocks());
+        assert!(!image.complete());
+        assert!(!job.check_one());
+        let checks = Verification::new(&image);
+        while checks.check_one() {}
+        assert!(checks.finish().is_ok());
+    }
+}

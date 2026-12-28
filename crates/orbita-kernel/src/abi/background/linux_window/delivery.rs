@@ -66,7 +66,7 @@ pub(super) fn open(fs: &MemoryVolume) -> Result<Source, &'static str> {
         TelegramReader::new()
     };
     Ok(Source::Reading(Reading {
-        medium, len, first: None, reader, parallel: false,
+        medium, len, first: None, reader, parallel: false, posted: false,
         #[cfg(feature = "test-kit")]
         body: body::Transfers::default(),
     }))
@@ -83,6 +83,7 @@ pub(super) struct Reading {
     first: Option<u64>,
     reader: TelegramReader,
     parallel: bool,
+    posted: bool,
     #[cfg(feature = "test-kit")]
     body: body::Transfers,
 }
@@ -134,7 +135,7 @@ impl Reading {
             // Only the verified boot partition can select USB. A failed
             // command is terminal, with no second read or fallback.
             match stream {
-                Stream::Ahci => self.reader.push_stream(transfer)?,
+                Stream::Ahci => self.reader.push_stream_after_dispatch(self.posted, transfer)?,
                 #[cfg(feature = "live-telegram")]
                 Stream::Usb => self.reader.push_usb_stream(transfer)?,
             }
@@ -180,7 +181,7 @@ impl Reading {
                     }
                 }
             } else {
-                check::dispatch(self.reader.pending_checks());
+                self.posted = check::dispatch(self.reader.pending_checks());
             }
         }
         Ok(result)
