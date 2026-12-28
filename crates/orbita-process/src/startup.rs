@@ -118,18 +118,32 @@ impl Startup {
         args: impl IntoIterator<Item = &'a str>,
         vars: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Result<Self, &'static str> {
-        fn append(out: &mut Vec<u8>, text: &str, separator: u8) -> Result<(), &'static str> {
-            if text.as_bytes().contains(&0) || text.len() >= 32768 - out.len() {
+        // Count separators before growing. An eight-byte argv[0] used to
+        // grow twice just to append its trailing NUL. Keep the iterators
+        // single-pass and never reserve for subsequent launches.
+        fn append(out: &mut Vec<u8>, key: Option<&str>, text: &str) -> Result<(), &'static str> {
+            let prefix = key.map_or(0, |key| key.len() + 1);
+            let remaining = (SECTION_MAX - out.len()).saturating_sub(prefix);
+            if text.len() >= remaining
+                || text.as_bytes().contains(&0)
+                || key.is_some_and(|s| s.as_bytes().contains(&0))
+            {
                 return Err("invalid or oversized process launch data");
             }
+            out.try_reserve(prefix + text.len() + 1)
+                .map_err(|_| "process launch allocation failed")?;
+            if let Some(key) = key {
+                out.extend_from_slice(key.as_bytes());
+                out.push(b'=');
+            }
             out.extend_from_slice(text.as_bytes());
-            out.push(separator);
+            out.push(0);
             Ok(())
         }
         let mut arguments = Vec::new();
-        append(&mut arguments, name, 0)?;
+        append(&mut arguments, None, name)?;
         for arg in args {
-            append(&mut arguments, arg, 0)?;
+            append(&mut arguments, None, arg)?;
         }
         let mut environment = Vec::new();
         let mut cwd = "/";
@@ -140,8 +154,7 @@ impl Startup {
             if key.is_empty() || key.contains('=') {
                 return Err("invalid environment name");
             }
-            append(&mut environment, key, b'=')?;
-            append(&mut environment, value, 0)?;
+            append(&mut environment, Some(key), value)?;
         }
         let pid = allocate_pid().ok_or("process id space exhausted")?;
         Ok(Self {
@@ -417,6 +430,31 @@ mod tests {
         assert!(Startup::new("app", [], [("a=b", "x")]).is_err());
         assert!(Startup::new(&"x".repeat(32768), [], []).is_err());
     }
+    #[test]
+    fn launch_accounts_for_separators_at_growth_and_section_boundaries() {
+        for name in ["abcd123", "abcdefgh", "abcdefghi", "абвг"] {
+            let start = Startup::new(name, ["", "א"], [("PWD", "/home"), ("ABC", "")]).unwrap();
+            assert_ne!(start.pid, 0);
+            let bytes = name.len();
+            assert_eq!(&start.arguments[..bytes], name.as_bytes());
+            assert_eq!(&start.arguments[bytes..], "\0\0א\0".as_bytes());
+            assert_eq!(start.environment, b"PWD=/home\0ABC=\0");
+            assert_eq!(start.cwd, b"/home");
+        }
+        let full = "a".repeat(SECTION_MAX - 1);
+        let value = &full[2..];
+        let start = Startup::new(&full, [], [("K", value)]).unwrap();
+        assert_eq!(start.arguments.len(), SECTION_MAX);
+        assert_eq!(start.arguments.last(), Some(&0));
+        assert_eq!(start.environment.len(), SECTION_MAX);
+        assert_eq!(start.environment.last(), Some(&0));
+        assert!(Startup::new(&full, [""], []).is_err());
+        assert!(Startup::new("x", [], [("KK", value)]).is_err());
+        assert!(Startup::new("x", [], [("K", value), ("Y", "")]).is_err());
+        assert!(Startup::new("x", [], [("K\0", "")]).is_err());
+        assert!(Startup::new("x", [], [("K", "a\0b")]).is_err());
+    }
+
     #[test]
     fn packed_environment_is_inherited_and_validated() {
         let inherited = Startup::with_packed_environment("child", ["a"], b"PWD=/\0X=y\0").unwrap();
