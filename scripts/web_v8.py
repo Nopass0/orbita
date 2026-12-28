@@ -293,7 +293,7 @@ def second_tab(key, settle, tap, server, command, capture, serial, base, wait_fo
     again = capture("v8-second-retained")
     area(again, blue, 4500)
     tap(*center(again, blue, covered=True))
-    wait_for(server, SECOND, serial, timeout=100, count=2)
+    wait_for(server, SECOND, serial, timeout=100, count=2, closed_v8=1 if share else 0)
     area(capture("v8-second-clicked"), green, 4500)
     if [p for p in server.seen if p in (FIRST, SECOND)] != [FIRST, SECOND, FIRST, SECOND]:
         raise RuntimeError("unexpected counter update while switching tabs")

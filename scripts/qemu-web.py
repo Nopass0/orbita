@@ -333,16 +333,21 @@ class LayerSite(Site):
         super().serve()
 
 
-def wait_for(server, path, serial, timeout=100, *, count=1):
+def wait_for(server, path, serial, timeout=100, *, count=1, closed_v8=0):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
-        if server.seen.count(path) >= count:
-            return
         log = serial.read_text(errors="replace")
         if "PANIC" in log or log.count("UEFI entry reached") > 1:
             raise RuntimeError(f"guest failed while waiting for {path}")
-        if getattr(server, "v8", False) and "desktop: v8 worker stopped" in log:
-            raise RuntimeError("V8 worker stopped before the expected page update")
+        if getattr(server, "v8", False):
+            stopped = "desktop: v8 worker stopped"
+            # A deliberate tab close must already have been acknowledged.
+            # Count full cancellation records, including the exit status.
+            if (log.count(stopped) != closed_v8
+                    or log.splitlines().count(stopped + " exit=125") != closed_v8):
+                raise RuntimeError("V8 worker stopped before the expected page update")
+        if server.seen.count(path) >= count:
+            return
         time.sleep(0.20)
     raise TimeoutError(f"missing {path}, actual requests {server.seen!r}")
 

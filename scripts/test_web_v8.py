@@ -138,6 +138,22 @@ class V8Tab(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "V8 worker stopped"):
             wait_for(server, FIRST, serial, timeout=1)
 
+    def test_survivor_wait_accepts_only_the_acknowledged_cancellation(self):
+        wait_for = runpy.run_path(str(Path(__file__).with_name("qemu-web.py")))["wait_for"]
+        server = SimpleNamespace(seen=[FIRST, SECOND, FIRST], v8=True)
+        cancelled = FAILED + " exit=125\r\n"
+
+        def reply(**_):
+            server.seen.append(SECOND)
+            return "UEFI entry reached\n" + cancelled
+
+        wait_for(server, SECOND, SimpleNamespace(read_text=reply), timeout=1, count=2, closed_v8=1)
+        for log in ("", cancelled * 2, cancelled.replace("125", "0"),
+                    cancelled.replace("125", "1250"), cancelled + FAILED + " exit=1"):
+            with self.subTest(log=log), self.assertRaisesRegex(RuntimeError, "V8 worker stopped"):
+                serial = SimpleNamespace(read_text=lambda **_: log)
+                wait_for(server, SECOND, serial, timeout=1, count=2, closed_v8=1)
+
     def test_reject_fallback_or_interrupted_process(self):
         seen = [ROUTE, "/vue.js", "/counter.js", FIRST, SECOND]
         log = "\n".join(("UEFI entry reached", PINNED, STARTED, COMMITTED))
