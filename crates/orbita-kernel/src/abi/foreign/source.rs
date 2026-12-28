@@ -49,6 +49,10 @@ pub(crate) fn launch(
     #[cfg(feature = "test-source-embedded")]
     let bytes = EMBEDDED.as_slice();
     let reader = image::read(bytes).map_err(|_| DENIED)?;
+    // Both delivery paths authenticate the complete original v2 image.
+    // Only this reader is position independent. Never rebase the client.
+    #[cfg(feature = "test-source-high-page")]
+    let reader = reader.into_sparse_reader().map_err(|_| DENIED)?;
     let mut startup = Startup::new(READER, [], [])?.with_identity(uid, uid);
     startup.bounding_capabilities = 0;
     let pid = startup.pid;
@@ -65,6 +69,12 @@ pub(crate) fn launch(
         let spans = image.program().regions().len();
         let ready = micros();
         let result = run(fs, image);
+        #[cfg(feature = "test-source-direct-root")]
+        orbita_platform::log_line_fmt(format_args!(
+            "source-root: pid={pid} tables={} supervisor_2m={}",
+            orbita_mm::paging::DirectRoot::TABLE_COUNT,
+            crate::paging_setup::APP_REGION_SIZE as u64 / orbita_mm::paging::PAGE_SIZE_2M,
+        ));
         // The first-enter marker is taken immediately before enter_ring3.
         // Print the component timings only after the original command stops.
         orbita_platform::log_line_fmt(format_args!(
@@ -79,6 +89,10 @@ pub(crate) fn launch(
         orbita_platform::log_line_fmt(format_args!(
             "source-stack: pid={pid} committed_bytes={committed} initial_bytes={initial} free_bytes={}",
             committed - initial,
+        ));
+        #[cfg(feature = "test-source-high-page")]
+        orbita_platform::log_line_fmt(format_args!(
+            "source-code: pid={pid} sparse_rx_bytes={}", reader.regions()[0].length(),
         ));
         #[cfg(feature = "test-source-embedded")]
         orbita_platform::log_line_fmt(format_args!(

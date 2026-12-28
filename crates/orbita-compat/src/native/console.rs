@@ -133,6 +133,38 @@ impl Program<'_> {
 
 #[cfg(feature = "source-plan")]
 impl Program<'_> {
+    fn reader_text(&self) -> bool {
+        let [text] = self.regions.as_slice() else {
+            return false;
+        };
+        self.platform == Platform::Linux
+            && self.stack_base() == super::STACK_BASE
+            && self.imports.is_empty()
+            && self.phdr.is_none()
+            && self.tls_directory.is_none()
+            && text.prefix == 0
+            && !text.data.is_empty()
+            && text.data.len() as u64 <= super::PAGE
+            && matches!(text.data, alloc::borrow::Cow::Borrowed(_))
+            && (text.address, text.length, text.rights) == (self.entry, super::PAGE, 5)
+    }
+
+    /// Relocate the authenticated position-independent one-page reader.
+    /// The kernel must pin its entire image first. This checks the mapping,
+    /// not the identity or position independence of an arbitrary executable.
+    /// Only the two addresses change. The text remains borrowed and RX.
+    #[cfg(feature = "source-high-page")]
+    pub fn into_sparse_reader(mut self) -> crate::Result<Self> {
+        const _: () = assert!(super::BASE + super::PAGE < super::GATES
+            && super::GATES < super::STACK_BASE);
+        if self.entry != 0x400000 || !self.reader_text() {
+            return Err(crate::Error::Layout);
+        }
+        self.entry = super::BASE;
+        self.regions[0].address = self.entry;
+        Ok(self)
+    }
+
     /// Restrict both the hardware stack and the checked syscall ranges for
     /// the one-shot reader. The kernel first pins the entire reader by hash.
     /// No file-selected client or ordinary v2 command requests this profile.
@@ -141,14 +173,9 @@ impl Program<'_> {
         const BYTES: u64 = 2 * super::PAGE;
         // reader.S reserves 5120 bytes and makes no calls or pushes.
         const SCRATCH: u64 = 5120;
-        let [text] = self.regions.as_slice() else {
-            return Err(crate::Error::Layout);
-        };
-        if self.platform != Platform::Linux
-            || self.stack_base() != super::STACK_BASE
-            || !self.imports.is_empty()
-            || self.entry != 0x400000
-            || (text.address, text.length, text.rights) != (self.entry, super::PAGE, 5)
+        let valid_entry = self.entry == 0x400000
+            || cfg!(feature = "source-high-page") && self.entry == super::BASE;
+        if !valid_entry || !self.reader_text()
             || initial.pointer().checked_add(initial.data().len() as u64) != Some(TOP)
             || initial.pointer() < TOP - BYTES + SCRATCH
         {
@@ -199,6 +226,61 @@ fn reader_stack_is_a_fixed_guarded_suffix_in_both_access_maps() {
     assert!(program.reader_address_space(&large).is_err());
     let command = Program::parse(include_bytes!("../../tests/examples/hello.elf")).unwrap();
     assert!(command.reader_address_space(&stack).is_err());
+}
+
+#[cfg(all(test, feature = "source-high-page"))]
+#[test]
+fn sparse_reader_borrows_one_immutable_page_and_keeps_both_guards() {
+    use super::{BASE, GATES, PAGE, image};
+    let hex = include_str!("../../../../scripts/fixtures/source-command/reader.orbimg.hex");
+    let mut bytes = Vec::new();
+    for line in hex.split_ascii_whitespace() {
+        for pair in line.as_bytes().chunks(2) {
+            bytes.push(u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap());
+        }
+    }
+    let low = || image::read(&bytes).unwrap();
+    let high = low().into_sparse_reader().unwrap();
+    assert_eq!(low().entry(), 0x400000);
+    assert_eq!(high.entry(), BASE);
+    let [text] = high.regions() else { panic!() };
+    assert_eq!((text.address(), text.length(), text.rights()), (BASE, PAGE, 5));
+    assert_eq!(text.initial(), (0, &bytes[48..]));
+    assert_eq!(text.data().as_ptr(), bytes[48..].as_ptr());
+    let stack = high.stack(b"/sys/source-reader.orbimg\0", b"", 1000, 1000, None).unwrap();
+    let (space, len) = high.reader_address_space(&stack).unwrap();
+    for bad in [0x400000, BASE - 1, BASE + PAGE, GATES, STACK_BASE] {
+        assert!(!space.allows(bad, 1, false));
+    }
+    assert!(space.allows(BASE, PAGE as usize, false));
+    assert!(!space.allows(BASE, 1, true));
+    assert!(!space.allows(BASE + PAGE - 1, 2, false));
+    let top = STACK_BASE + STACK_SIZE;
+    assert_eq!(len, 2 * PAGE);
+    assert!(space.allows(top - len, len as usize, true));
+    assert!(!space.allows(top - len - 1, 1, false));
+    assert!(!space.allows(top, 1, false));
+    assert!(high.into_sparse_reader().is_err());
+
+    let bad: [fn(&mut Program<'_>); 10] = [
+        |p| p.entry += 1,
+        |p| p.regions[0].address += PAGE,
+        |p| p.regions[0].length += PAGE,
+        |p| p.regions[0].prefix = 1,
+        |p| p.regions[0].rights = 7,
+        |p| p.regions[0].data = alloc::borrow::Cow::Borrowed(&[]),
+        |p| p.phdr = Some((p.entry, 1)),
+        |p| p.tls_directory = Some(1),
+        |p| p.platform = Platform::Windows,
+        |p| p.regions.clear(),
+    ];
+    for change in bad {
+        let mut invalid = low();
+        change(&mut invalid);
+        assert!(invalid.into_sparse_reader().is_err());
+    }
+    let command = Program::parse(include_bytes!("../../tests/examples/hello.elf")).unwrap();
+    assert!(command.into_sparse_reader().is_err());
 }
 
 /// Captured standard streams and OS-visible identity for exactly one launch.

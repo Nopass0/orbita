@@ -44,11 +44,13 @@ if __name__ == "__main__":
     parser.add_argument("--archives", type=Path, required=True, help="local pinned sbase and Debian klibc archives")
     parser.add_argument("--sbase", choices=tuple(EXPECTED), default="cksum")
     parser.add_argument("--embedded", action="store_true", help="use the built-in reader and mode-only fixture")
+    DRIVER["reader_arguments"](parser)
     args = parser.parse_args()
     DRIVER["inspect"](args.pkg, embedded=args.embedded)
     with tempfile.TemporaryDirectory() as temp:
         root = Path(temp).resolve()
         case = fixture(args.archives, args.sbase, root)
         run(args, lambda *a: DRIVER["exercise"](*a, control=False, require_compact_stack=True,
+                                               reader_profile=args.reader_profile,
                                                embedded=args.embedded, file_command=case),
             cpus=1, seed="seed-source-copy=" + str(root))

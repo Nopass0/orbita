@@ -502,24 +502,32 @@ struct Root {
     efer: u64,
     fs: u64,
     gs: u64,
+    #[cfg(feature = "test-source-direct-root")]
+    direct: Option<orbita_mm::paging::DirectRoot>,
 }
 
 impl Root {
-    fn open(root: u64, entry: u64, stack: u64, startup: Startup) -> Result<Self, &'static str> {
+    fn capture() -> Self {
         // SAFETY: the foreground execution gate serializes entry on the BSP.
         // NXE is enabled before setting any NX leaf. The guard handles early
         // errors, normal exit, timeout, and the fault-kill trampoline.
-        let guard = unsafe {
+        unsafe {
             let saved = Root {
                 efer: msr::read(EFER),
                 fs: msr::read(FS_BASE),
                 gs: msr::read(GS_BASE),
+                #[cfg(feature = "test-source-direct-root")]
+                direct: None,
             };
             msr::write(EFER, saved.efer | NXE);
             msr::write(FS_BASE, 0);
             msr::write(GS_BASE, 0);
             saved
-        };
+        }
+    }
+
+    fn open(root: u64, entry: u64, stack: u64, startup: Startup) -> Result<Self, &'static str> {
+        let guard = Self::capture();
         if !paging_setup::enter_user_address_space() || cpu::read_cr3() != root {
             return Err("run: cannot enter user address space");
         }
@@ -530,6 +538,59 @@ impl Root {
         }
         Ok(guard)
     }
+
+    /// Use the SDK root for all clients. Only the isolated, pinned
+    /// one-shot reader may request the short-lived direct root.
+    fn console(source: u64, entry: u64, stack: u64, startup: Startup, reader: bool)
+        -> Result<(Self, u64), &'static str>
+    {
+        match reader {
+            #[cfg(feature = "test-source-direct-root")]
+            true => Self::reader(source, entry, stack, startup),
+            _ => Ok((Self::open(source, entry, stack, startup)?, source)),
+        }
+    }
+
+    #[cfg(feature = "test-source-direct-root")]
+    fn reader(source: u64, entry: u64, stack: u64, startup: Startup)
+        -> Result<(Self, u64), &'static str>
+    {
+        use orbita_mm::paging::{DirectRoot, UserSpaceLayout};
+        if paging_setup::current_user_pml4() != Some(source)
+            || !paging_setup::kernel_root_active()
+            || cpu::read_cr3() == source
+        {
+            return Err("run: inactive reader source required");
+        }
+        let layout = UserSpaceLayout {
+            base: paging_setup::APP_REGION_BASE,
+            size: paging_setup::APP_REGION_SIZE as u64,
+        };
+        let memory = CloneFrames::new();
+        let direct = DirectRoot::new(&memory, source, layout)
+            .ok_or("run: cannot allocate reader root")?;
+        let root = direct.address();
+        if direct.layout() != layout || !direct.validate(&memory) {
+            direct.release();
+            return Err("run: invalid reader root");
+        }
+        // Install the owner before switching. Every subsequent failure,
+        // including stack/image allocation and user faults, uses Root::drop.
+        let mut guard = Self::capture();
+        guard.direct = Some(direct);
+        // SAFETY: the gate holds the BSP, the checked private root retains
+        // the kernel identity map and denies the entire SDK window to CPL3.
+        unsafe { paging_setup::switch_cr3(root) };
+        if cpu::read_cr3() != root {
+            return Err("run: cannot enter reader root");
+        }
+        RING3_EXEC.store(true, Ordering::Relaxed);
+        scheduler::begin_private_root(guard.direct.as_ref().unwrap(), entry, stack, startup);
+        if !scheduler::owns_context(root) || !scheduler::direct_context(root) {
+            return Err("run: cannot reserve reader process");
+        }
+        Ok((guard, root))
+    }
 }
 
 impl Drop for Root {
@@ -539,7 +600,17 @@ impl Drop for Root {
         PROCESS.lock().take();
         RING3_EXEC.store(false, Ordering::Relaxed);
         paging_setup::restore_kernel_address_space();
+        #[cfg(feature = "test-source-direct-root")]
+        if let Some(direct) = &self.direct {
+            assert!(paging_setup::kernel_root_active() && cpu::read_cr3() != direct.address());
+        }
         scheduler::end_root();
+        #[cfg(feature = "test-source-direct-root")]
+        if let Some(direct) = self.direct.take() {
+            // The stopped heap detached sparse pages and any fixed
+            // overlay before ownership of these three tables ends.
+            direct.release();
+        }
         // SAFETY: all NX mappings belonged to the now detached root.
         // Restore the BSP exactly as it was before entering the program.
         unsafe {
@@ -1053,7 +1124,7 @@ fn execute(
         None
     };
     let _startup = StartupGuard;
-    let guard = Root::open(root, program.entry(), stack.pointer(), startup)?;
+    let (guard, root) = Root::console(root, program.entry(), stack.pointer(), startup, reader)?;
     let stack_bytes = compact.as_ref().map_or(STACK_SIZE, |(_, bytes)| *bytes);
     #[cfg(feature = "test-v2-stack")]
     let stack_bytes = stack_pages.as_ref().map_or(stack_bytes, v2_stack::Pages::bytes);

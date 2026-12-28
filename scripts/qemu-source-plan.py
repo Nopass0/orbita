@@ -26,8 +26,16 @@ class FileCommand(NamedTuple):
     regions: int
 
 
+PROFILES = ("baseline", "root", "high", "both")
+
+
+def reader_arguments(parser):
+    parser.add_argument("--reader-profile", choices=PROFILES, default="baseline",
+                        help="require exactly the selected direct root and sparse RX markers")
+
+
 def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact_stack=False,
-            embedded=False, file_command=None):
+            embedded=False, file_command=None, reader_profile="baseline"):
     """Check the entire selected launch, without printing paths or log contents."""
     if any(tag in serial for tag in ("PANIC:", "Exception Type", "compat offloaded", "desktop: load elf")):
         raise ValueError("unexpected launch or failure")
@@ -35,7 +43,14 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
     readers = [line for line in serial.splitlines() if line.startswith("source-reader:")]
     if len(readers) != int(embedded) or embedded and not source:
         raise ValueError("wrong reader delivery mode")
-    require_compact_stack |= embedded
+    if reader_profile not in PROFILES:
+        raise ValueError("invalid reader profile")
+    roots = [line for line in serial.splitlines() if line.startswith("source-root:")]
+    pages = [line for line in serial.splitlines() if line.startswith("source-code:")]
+    if (len(roots) != int(reader_profile in ("root", "both"))
+            or len(pages) != int(reader_profile in ("high", "both"))):
+        raise ValueError("unexpected source reader profile")
+    require_compact_stack |= embedded or reader_profile != "baseline"
     stacks = [line for line in serial.splitlines() if line.startswith("source-stack:")]
     if (not source and (stacks or copy_bytes or require_compact_stack)
             or collision and not copy_bytes or len(stacks) > 1 or require_compact_stack and not stacks):
@@ -101,6 +116,15 @@ def metrics(serial, *, source, copy_bytes=None, collision=False, require_compact
             if initial % 16 or initial + free != 8192 or free < 5120:
                 raise ValueError("inconsistent reader stack bounds")
             result.update(reader_stack_bytes=8192, reader_initial_bytes=initial, reader_free_bytes=free)
+        if roots:
+            if roots[0] != f"source-root: pid={reader_pid} tables=3 supervisor_2m=8":
+                raise ValueError("invalid source reader root")
+            result.update(reader_root_tables=3, reader_supervisor_pages_2m=8)
+        if pages:
+            if pages[0] != f"source-code: pid={reader_pid} sparse_rx_bytes=4096":
+                raise ValueError("invalid sparse reader text")
+            result.update(reader_sparse_rx_bytes=4096)
+        result.update(reader_profile=reader_profile)
         if embedded:
             if readers[0] != f"source-reader: pid={reader_pid} embedded_bytes=809":
                 raise ValueError("wrong embedded reader identity or size")
@@ -127,7 +151,7 @@ def inspect(pkg, *, embedded=False):
 
 
 def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_stack=False,
-             embedded=False, file_command=None):
+             embedded=False, file_command=None, reader_profile="baseline"):
     from gui_fixture import actions, gui
     serial = root / "serial.log"
     key, _, capture, persisted = actions(qmp, out, root, verifier, "source")
@@ -172,7 +196,8 @@ def exercise(qmp, out, root, verifier, *, control, copy=None, require_compact_st
         if not log.startswith(before) or log.count("UEFI entry reached") != 1:
             raise ValueError("source launch spans two boots")
         return metrics(log[len(before):], source=not control,
-                       require_compact_stack=require_compact_stack, embedded=embedded, **extra), log
+                       require_compact_stack=require_compact_stack, embedded=embedded,
+                       reader_profile=reader_profile, **extra), log
 
     if file_command is not None:
         command("./old sample > answer")
@@ -233,8 +258,9 @@ if __name__ == "__main__":
     parser.add_argument("--require-compact-stack", action="store_true", help="require the measured two-page reader")
     parser.add_argument("--embedded", action="store_true",
                         help="verify the reader-free package and, except in the control, require the built-in reader")
+    reader_arguments(parser)
     args = parser.parse_args()
-    if args.require_compact_stack and args.control:
+    if args.control and (args.require_compact_stack or args.reader_profile != "baseline"):
         parser.error("the v2 control has no reader")
     # The control sees the identical package disk, but must never execute a reader.
     inspect(args.pkg, embedded=args.embedded)
@@ -246,4 +272,5 @@ if __name__ == "__main__":
             seed = "seed-source-copy=" + str(Path(temp).resolve())
         run(args, lambda *a: exercise(*a, control=args.control, copy=copy,
                                       require_compact_stack=args.require_compact_stack,
+                                      reader_profile=args.reader_profile,
                                       embedded=args.embedded and not args.control), cpus=1, seed=seed)

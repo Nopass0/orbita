@@ -47,6 +47,31 @@ class Embedded(unittest.TestCase):
 
 
 class Counters(unittest.TestCase):
+    def test_reader_profile_requires_exact_root_and_rx_proofs_for_this_reader(self):
+        stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
+        root = "source-root: pid=2 tables=3 supervisor_2m=8\n"
+        high = "source-code: pid=2 sparse_rx_bytes=4096\n"
+        for profile, proof in (("baseline", ""), ("high", high), ("root", root), ("both", root + high)):
+            log = TRACE + stack + proof
+            result = CAPTURE(log, source=True, reader_profile=profile)
+            self.assertEqual(result["reader_profile"], profile)
+            self.assertEqual(result.get("reader_root_tables"), 3 if root in proof else None)
+            self.assertEqual(result.get("reader_sparse_rx_bytes"), 4096 if high in proof else None)
+            for wrong in (*DRIVER["PROFILES"], "unknown"):
+                if wrong != profile:
+                    with self.subTest(wrong=wrong, profile=profile), self.assertRaises(ValueError):
+                        CAPTURE(log, source=True, reader_profile=wrong)
+        for damaged in (root + high + root, high + high + root, root.replace("=3", "=4") + high,
+                        root.replace("=8", "=7") + high, root.replace("pid=2", "pid=3") + high,
+                        root + high.replace("4096", "8192"), root + high.replace("pid=2", "pid=3")):
+            with self.assertRaises(ValueError):
+                CAPTURE(TRACE + stack + damaged, source=True, reader_profile="both")
+        with self.assertRaises(ValueError):
+            CAPTURE(TRACE + root + high, source=True, reader_profile="both")
+        control = "\n".join(TRACE.splitlines()[2:6]).replace("source", "ORBIMG").replace("9040", "473")
+        with self.assertRaises(ValueError):
+            CAPTURE(control + "\n" + root + high, source=False, reader_profile="both")
+
     def test_embedded_reader_needs_a_compact_stack_one_exact_result_and_the_correct_pid(self):
         stack = "source-stack: pid=2 committed_bytes=8192 initial_bytes=192 free_bytes=8000\n"
         marker = "source-reader: pid=2 embedded_bytes=809\n"
@@ -119,16 +144,34 @@ class Reader(unittest.TestCase):
         subprocess.run(["ld", "-m", "elf_x86_64", "-nostdlib", "-static", "-z", "noexecstack",
                         "-Ttext", "0x400000", "-o", cls.helper, cls.root / "reader.o"], check=True)
 
+        cls.high = cls.root / "high-reader"
+        subprocess.run(["ld", "-m", "elf_x86_64", "-nostdlib", "-static", "-z", "noexecstack",
+                        "-Ttext", hex(80 << 39), "-o", cls.high, cls.root / "reader.o"], check=True)
+
     def consume(self, data, expected_status):
-        with tempfile.TemporaryFile() as f:
-            f.write(data)
-            f.seek(0)
-            run = subprocess.run([self.helper], stdin=f, capture_output=True, timeout=5)
-            self.assertEqual(run.returncode, expected_status)
-            self.assertEqual(run.stderr, b"")
-            if expected_status:
-                self.assertEqual(run.stdout, b"")
-            return f.tell(), run.stdout
+        # Exercise both addresses on every happy and refusal path. Identical
+        # code must read the same prefix and produce the same complete plan.
+        answers = []
+        for helper in (self.helper, self.high):
+            with tempfile.TemporaryFile() as f:
+                f.write(data)
+                f.seek(0)
+                run = subprocess.run([helper], stdin=f, capture_output=True, timeout=5)
+                self.assertEqual(run.returncode, expected_status)
+                self.assertEqual(run.stderr, b"")
+                if expected_status:
+                    self.assertEqual(run.stdout, b"")
+                answers.append((f.tell(), run.stdout))
+        self.assertEqual(answers[0], answers[1])
+        return answers[0]
+
+    def test_sparse_reader_has_no_relocations_or_address_fixups(self):
+        relocations = subprocess.check_output(["readelf", "-rW", self.root / "reader.o"])
+        self.assertNotIn(b"R_X86_64_", relocations)
+        for helper, entry in ((self.helper, 0x400000), (self.high, 80 << 39)):
+            raw = helper.read_bytes()
+            self.assertEqual(struct.unpack_from("<Q", raw, 24)[0], entry)
+            self.assertEqual(raw[4096:4096 + len(self.image) - 48], self.image[48:])
 
     def test_pin_and_private_abi(self):
         raw = TOOLS["SOURCE"].with_name("reader.orbimg.hex").read_bytes().replace(b"\r\n", b"\n")

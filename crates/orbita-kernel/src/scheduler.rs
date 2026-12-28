@@ -521,14 +521,19 @@ fn sdk_layout() -> UserSpaceLayout {
 /// A direct job owns its checked supervisor-only APP window until all
 /// user frames have returned and the kernel address space is restored.
 pub(crate) fn begin_direct_root(root: &DirectRoot, entry: u64, user_rsp: u64, startup: Startup) {
-    // The allocation has already been validated before publication.
-    // A future caller must not disable COW for a partial reservation.
-    assert_eq!(root.layout(), sdk_layout());
     #[cfg(feature = "test-kit")]
     orbita_platform::log_record_fmt(format_args!(
         "desktop: direct root pid={} tables={} supervisor_2m={}",
         startup.pid, DirectRoot::TABLE_COUNT, root.layout().size / orbita_mm::paging::PAGE_SIZE_2M
     ));
+    begin_private_root(root, entry, user_rsp, startup);
+}
+
+/// Both the desktop and one-shot reader supply a previously validated
+/// direct root. Reader diagnostics wait until after the client runs.
+pub(crate) fn begin_private_root(root: &DirectRoot, entry: u64, user_rsp: u64, startup: Startup) {
+    // A future caller must not disable COW for a partial reservation.
+    assert_eq!(root.layout(), sdk_layout());
     begin_family(root.address(), entry, user_rsp, startup, None);
 }
 

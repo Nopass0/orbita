@@ -1,6 +1,13 @@
 name: Direct file launch on Orbita
 on:
   workflow_dispatch:
+    inputs:
+      reader:
+        description: Test memory layout for the built-in user-mode reader
+        type: choice
+        default: baseline
+        required: true
+        options: [baseline, root, high, both]
 
 permissions:
   contents: read
@@ -9,6 +16,8 @@ jobs:
   console:
     runs-on: ubuntu-24.04
     timeout-minutes: 55
+    env:
+      READER: ${{ inputs.reader }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -28,8 +37,16 @@ jobs:
       - name: Build the tested kernel and the home disk tool
         run: |
           cargo build --release --locked -p orbita-build --example gui_workflow_disk
+          features=v8-browser,test-kit,test-source-embedded
+          case "$READER" in
+            baseline) ;;
+            root) features+=,test-source-direct-root ;;
+            high) features+=,test-source-high-page ;;
+            both) features+=,test-source-direct-root,test-source-high-page ;;
+            *) exit 2 ;;
+          esac
           RUSTFLAGS="-D warnings" cargo kernel --locked --no-default-features \
-            --features v8-browser,test-kit,test-source-embedded
+            --features "$features"
           mkdir -p target/source-proof
           python3 -B scripts/build-source-plan.py --fixture --embedded target/reader.img
           sha256sum target/reader.img target/x86_64-orbita-uefi/release/orbita-kernel.efi >target/source-proof/inputs.txt
@@ -37,16 +54,16 @@ jobs:
         run: |
           dest=target/source-proof
           for test in control1 direct1 direct2 control2 copy; do
-            extra=()
+            extra=(--reader-profile "$READER")
             case "$test" in
               control*) extra=(--control) ;;
-              copy) extra=(--copy) ;;
+              copy) extra+=(--copy) ;;
             esac
             bash scripts/qemu-ci-cpu.sh kvm
             python3 -B scripts/qemu-source-plan.py --cpu-accelerator kvm --embedded \
               --pkg target/reader.img --out "$dest/$test" "${extra[@]}"
           done
-          python3 -B scripts/source_measure.py --accelerator kvm --output "$dest/comparison.json" \
+          python3 -B scripts/source_measure.py --reader-profile "$READER" --accelerator kvm --output "$dest/comparison.json" \
             "$dest/control1" "$dest/direct1" "$dest/direct2" "$dest/control2"
           sha256sum -c "$dest/inputs.txt"
       - name: Exercise static sbase programs on new OrbitaFS volumes
@@ -62,7 +79,7 @@ jobs:
           failed=0
           for tool in cat cksum wc; do
             bash scripts/qemu-ci-cpu.sh kvm
-            python3 -B scripts/qemu-source-sbase.py --archives "$dir" --sbase "$tool" --cpu-accelerator kvm \
+            python3 -B scripts/qemu-source-sbase.py --archives "$dir" --sbase "$tool" --reader-profile "$READER" --cpu-accelerator kvm \
               --embedded --pkg target/reader.img --out "target/source-proof/$tool" || failed=1
           done
           exit "$failed"

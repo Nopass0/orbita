@@ -55,6 +55,18 @@ class Measure(unittest.TestCase):
                 (path / "results.json").write_text(json.dumps(result))
                 paths.append(path)
             self.assertEqual(m.compare(paths)["median_dispatch_to_entry_us"], {"source": 60, "ORBIMG": 60})
+            for mode in ("invalid", "root", "high", "both"):
+                with self.assertRaises(ValueError):
+                    m.compare(paths, mode)
+            for i in (1, 2):
+                path = paths[i] / "results.json"
+                path.write_text(json.dumps(dict(json.loads(path.read_text()), reader_profile="both")))
+                with self.assertRaises(ValueError):
+                    m.compare(paths)
+                if i == 1:
+                    with self.assertRaises(ValueError):
+                        m.compare(paths, "both")
+            self.assertEqual(m.compare(paths, "both")["reader_profile"], "both")
             for bad in (paths[:3], paths[:3]+[paths[0]], paths[1:]+paths[:1]):
                 with self.assertRaises(ValueError):
                     m.compare(bad)

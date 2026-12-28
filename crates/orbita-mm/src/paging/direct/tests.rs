@@ -4,6 +4,7 @@ use crate::{MemoryRegion, MemoryRegionKind};
 use core::cell::Cell;
 
 mod large;
+mod reader;
 
 const LAYOUT: UserSpaceLayout = UserSpaceLayout {
     base: 0x1000_0000,
