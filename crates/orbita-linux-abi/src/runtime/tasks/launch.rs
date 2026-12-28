@@ -52,9 +52,9 @@ fn classify_last_recorded_wait_without_polling_or_reordering() {
     profile.begin(|| 1);
     let mut observe = |tasks: &Tasks| {
         profile.record(0, Part::Enter);
-        profile.entry(1, 3, Stop::Timer, 64, 0, tasks);
+        profile.entry(1, 3, Stop::Timer, 64, (0, 0), tasks);
         // Classifying the same stop twice must never double-charge it.
-        profile.entry(1, 3, Stop::Timer, 64, 0, tasks);
+        profile.entry(1, 3, Stop::Timer, 64, (0, 0), tasks);
     };
     let mut tasks = Tasks::forked(Registers::default(), Default::default(), 2, 0);
     assert_eq!(tasks.main_wait(), MainWait::Missing);

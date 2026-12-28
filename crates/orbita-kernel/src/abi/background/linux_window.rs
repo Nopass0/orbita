@@ -344,7 +344,9 @@ impl Session {
         let mut report = Report::default();
         #[cfg(feature = "test-kit")]
         if phase == "first" && self.telegram() {
-            report.first = Some(crate::gui::telegram_log::FirstReport::begin(crate::gui::now_s()));
+            report.first = Some(crate::gui::telegram_log::FirstReport::begin(
+                crate::gui::now_s(), self.launch.intervals.take(),
+            ));
         }
         report.line(format_args!(
             "linux: {label} {phase} elapsed_ms={} calls={} timers={} enosys={} clients={} protocol_errors={} frames={} releases={} notices={} last={}",

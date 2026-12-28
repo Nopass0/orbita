@@ -21,6 +21,8 @@ pub struct WaylandStats {
     pub queued_full_us: u64,
     /// Leader entry microseconds with at least one runnable sibling queued.
     pub main_with_ready_peer_us: u64,
+    /// Primary leader entries ending at a timer without local replies.
+    pub leader_timers: super::LeaderTimers,
     /// Entries interrupted by the timer.
     pub timers: u64,
     /// Entries stopped by a syscall requiring the scheduler.
@@ -82,6 +84,9 @@ impl Active {
         if self.closed_phases < end {
             let totals = WaylandStats::snapshot(self);
             self.report.by_wayland[self.closed_phases..end].fill(totals);
+            // Runs are phase-local, not cumulative. A single pump can
+            // close several phases with no execution after the first.
+            self.report.by_wayland[self.closed_phases].leader_timers = self.entries.leader.take();
             self.closed_phases = end;
         }
     }

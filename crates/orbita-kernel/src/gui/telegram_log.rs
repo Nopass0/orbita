@@ -175,6 +175,37 @@ mod submission_tests {
     }
 }
 
+// One immutable snapshot of the existing launch, draw and gap counters.
+// Reading reports go straight to COM1. First-window reports retain their
+// original order and are released by the existing presentation gate.
+#[cfg(any(feature = "test-kit", test))]
+pub(crate) struct LaunchIntervals {
+    pub(crate) gaps: [u64; 12],
+    pub(crate) polls: u64,
+    pub(crate) frames: [u64; 7],
+    pub(crate) launch: [u64; 7],
+}
+
+#[cfg(any(feature = "test-kit", test))]
+impl LaunchIntervals {
+    pub(crate) fn emit(&self, phase: &str, mut emit: impl FnMut(fmt::Arguments<'_>)) {
+        let [draw, service, network, disk, display, keyboard, pointer, poll, bridge, changes, layout, idle] =
+            self.gaps;
+        let [submitted, build, render, clean, clean_build, clean_render, quiet] = self.frames;
+        let [elapsed, turns, outside, enter, inside, leave, max_gap] = self.launch;
+        let polls = self.polls;
+        emit(format_args!(
+            "linux: Telegram {phase}draw us submitted={submitted} build={build} render={render} clean={clean} clean_build={clean_build} clean_render={clean_render} quiet={quiet}"
+        ));
+        emit(format_args!(
+            "linux: Telegram {phase}gaps us polls={polls} draw={draw} service={service} network={network} disk={disk} display={display} keyboard={keyboard} pointer={pointer} poll={poll} bridge={bridge} changes={changes} layout={layout} idle={idle}"
+        ));
+        emit(format_args!(
+            "linux: Telegram {phase}launch us={elapsed} turns={turns} outside={outside} enter={enter} inside={inside} leave={leave} max_gap={max_gap}"
+        ));
+    }
+}
+
 // Capture only the fixed set of first-frame diagnostics. No application
 // strings, pointers, window handles or borrows survive the scheduling turn.
 #[cfg(any(feature = "test-kit", test))]
@@ -189,10 +220,18 @@ pub(crate) struct FirstReport {
 
 #[cfg(any(feature = "test-kit", test))]
 impl FirstReport {
-    pub(crate) fn begin(accepted: f64) -> Self {
-        // Reserve once for the usual 22 lines. Extra TCP and error records
-        // may grow the buffer and are never truncated.
-        Self { after: Some(accepted), text: alloc::string::String::with_capacity(4096) }
+    pub(crate) fn begin(accepted: f64, intervals: Option<LaunchIntervals>) -> Self {
+        // Keep room for the three extra lines and wider measured values.
+        // TCP and error records can still grow the buffer without truncation.
+        let capacity = if intervals.is_some() { 5 * 1024 } else { 4096 };
+        let mut report = Self {
+            after: Some(accepted),
+            text: alloc::string::String::with_capacity(capacity),
+        };
+        if let Some(intervals) = intervals {
+            intervals.emit("", |args| report.line(args));
+        }
+        report
     }
 
     pub(crate) fn line(&mut self, args: fmt::Arguments<'_>) {
@@ -223,7 +262,7 @@ impl FirstReport {
 #[cfg(test)]
 mod tests {
     extern crate alloc;
-    use super::{FirstReport, Record};
+    use super::{FirstReport, LaunchIntervals, Record};
     use alloc::string::ToString;
 
     #[test]
@@ -251,7 +290,7 @@ mod tests {
 
     #[test]
     fn first_report_keeps_original_snapshot_until_a_newer_recording_is_displayed() {
-        let mut report = FirstReport::begin(7.5);
+        let mut report = FirstReport::begin(7.5, None);
         let mut frames = 1;
         report.line(format_args!("first frames={frames}"));
         report.line(format_args!("runtime us first enter={}", u64::MAX));
@@ -271,12 +310,58 @@ mod tests {
 
     #[test]
     fn early_stop_drains_the_first_report_once_without_claiming_presentation() {
-        let mut report = FirstReport::begin(3.);
+        let mut report = FirstReport::begin(3., None);
         report.line(format_args!("first"));
         let mut lines = alloc::vec::Vec::new();
         report.flush(|line| lines.push(line.to_string()));
         lines.push("stop".to_string());
         report.presented(4., |_| panic!("stopped session"));
         assert_eq!(lines, ["first", "stop"]);
+    }
+
+    fn intervals() -> LaunchIntervals {
+        LaunchIntervals {
+            gaps: [12, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 1],
+            polls: 13,
+            frames: [1, 2, 3, 4, 0, 5, 0],
+            launch: [100, 13, 78, 4, 15, 3, 9],
+        }
+    }
+
+    #[test]
+    fn first_intervals_wait_for_a_new_frame_then_precede_the_original_report() {
+        let mut report = FirstReport::begin(7.5, Some(intervals()));
+        report.line(format_args!("first"));
+        report.line(format_args!("runtime"));
+        for old in [0., 7., 7.5, f64::NAN, f64::INFINITY] {
+            report.presented(old, |_| panic!("partial launch report"));
+        }
+        let mut lines = alloc::vec::Vec::new();
+        report.presented(7.6, |line| lines.push(line.to_string()));
+        assert_eq!(lines, [
+            "linux: Telegram draw us submitted=1 build=2 render=3 clean=4 clean_build=0 clean_render=5 quiet=0",
+            "linux: Telegram gaps us polls=13 draw=12 service=2 network=3 disk=4 display=5 keyboard=6 pointer=7 poll=8 bridge=9 changes=10 layout=11 idle=1",
+            "linux: Telegram launch us=100 turns=13 outside=78 enter=4 inside=15 leave=3 max_gap=9",
+            "first",
+            "runtime",
+        ]);
+        report.flush(|_| panic!("duplicate intervals"));
+    }
+
+    #[test]
+    fn reading_intervals_are_immediate_and_cancellation_drains_before_stop() {
+        let mut lines = alloc::vec::Vec::new();
+        intervals().emit("reading ", |args| lines.push(args.to_string()));
+        assert_eq!(lines.len(), 3);
+        let mut report = FirstReport::begin(4., Some(intervals()));
+        report.line(format_args!("first"));
+        report.flush(|line| lines.push(line.to_string()));
+        lines.push("stop".to_string());
+        for index in 0..3 {
+            assert_eq!(lines[index].replacen("reading ", "", 1), lines[index + 3]);
+        }
+        assert_eq!(lines[6..], ["first", "stop"]);
+        report.presented(5., |_| panic!("cancelled frame"));
+        report.flush(|_| panic!("duplicate shutdown report"));
     }
 }

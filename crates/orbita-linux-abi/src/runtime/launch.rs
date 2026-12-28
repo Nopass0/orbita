@@ -7,14 +7,24 @@ use alloc::{boxed::Box, vec::Vec};
 use core::ops::Range;
 
 mod entry;
+mod leader;
 mod wayland;
 pub use entry::EntryStats;
+pub use leader::LeaderTimers;
 pub use wayland::WaylandStats;
 
 /// Elapsed microseconds and timer sample counts from mapping to the first
 /// accepted window. The desktop's own work between turns is excluded.
 #[derive(Default)]
 pub struct LaunchProfile {
+    /// Successful private address-space forks before the first frame.
+    pub forks: u64,
+    /// Private copied anonymous extents by size, in (count, bytes) pairs.
+    /// Lower bounds in KiB are 0, 64, 256, 1024, 2048, 4096, 8192,
+    /// 16384, 32768 and 65536. No addresses or data enter the report.
+    pub anonymous_copies: [(u64, u64); 10],
+    /// Largest copied private anonymous extent in bytes.
+    pub max_anonymous_copy: u64,
     /// Full entry service, including register checks, traps and local replies.
     pub enter: u64,
     /// Breakdown of `enter` by stop (timer, syscall), then by thread
@@ -248,6 +258,20 @@ impl Monitor {
             Part::Parked => &mut p.report.parked,
         };
         *total = total.saturating_add(elapsed);
+    }
+
+    pub(super) fn forked(&mut self, vm: &crate::memory::Memory) {
+        let Some(p) = &mut self.active else { return };
+        let report = &mut p.report;
+        report.forks = report.forks.saturating_add(1);
+        const LOWER_KIB: [u64; 9] = [64, 256, 1024, 2048, 4096, 8192, 16384, 32768, 65536];
+        vm.private_fork_sizes(|bytes| {
+            let i = LOWER_KIB.partition_point(|&kib| kib * 1024 <= bytes);
+            let (count, total) = &mut report.anonymous_copies[i];
+            *count = count.saturating_add(1);
+            *total = total.saturating_add(bytes);
+            report.max_anonymous_copy = report.max_anonymous_copy.max(bytes);
+        });
     }
 
     pub(super) fn timer(&mut self, pid: u64, pc: u64) {

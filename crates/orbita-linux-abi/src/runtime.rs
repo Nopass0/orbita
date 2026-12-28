@@ -30,7 +30,7 @@ macro_rules! launch_time {
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
 mod launch;
 #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
-pub use launch::{EntryStats, LaunchProfile, WaylandStats};
+pub use launch::{EntryStats, LaunchProfile, LeaderTimers, WaylandStats};
 #[cfg(not(feature = "tools"))]
 pub mod console;
 mod capabilities;
@@ -827,6 +827,8 @@ impl<'a> Machine<'a> {
                 // trace must see every trap. Only the kernel service can
                 // report the number of completed in-place replies.
                 let local = self.linux_labels();
+                #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+                let start_pc = regs.rip;
                 // SAFETY: only approved programs in our private sparse area.
                 // No Rust borrows of guest buffers remain live across entry.
                 let reason = launch_time!(self, Enter, unsafe {
@@ -844,7 +846,7 @@ impl<'a> Machine<'a> {
                     local_replies = completed;
                     #[cfg(feature = "launch-profile")]
                     self.launch.entry(
-                        self.family.pid(), self.tid, stop, completed, regs.rip, &self.tasks,
+                        self.family.pid(), self.tid, stop, completed, (start_pc, regs.rip), &self.tasks,
                     );
                     if completed != 0 && let Some(stats) = &mut self.metrics {
                         stats.calls += u64::from(completed);

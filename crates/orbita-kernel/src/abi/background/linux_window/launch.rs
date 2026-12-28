@@ -2,7 +2,7 @@
 //! same calibrated clock, and each boundary ends one interval and starts
 //! the next. No user addresses, frame bytes or client strings are logged.
 use orbita_platform::{log_line, log_line_fmt};
-use crate::gui::between;
+use crate::gui::{between, telegram_log::LaunchIntervals};
 use super::desktop::{measure_replies, now_us as now};
 
 #[derive(Default)]
@@ -16,6 +16,7 @@ pub(in crate::abi::background) struct Launch {
     inside: u64,
     leave: u64,
     local_reply: u64,
+    pub(super) intervals: Option<LaunchIntervals>,
     pub(super) first_report: crate::gui::telegram_log::FirstReport,
 }
 
@@ -41,7 +42,7 @@ impl Launch {
     pub(super) fn finish_reading(&mut self, last: u64) {
         self.inside += last.saturating_sub(self.last);
         self.last = last;
-        self.finish("reading ");
+        self.finish().emit("reading ", log_line_fmt);
         // First-frame profiling starts later, after mapping. Neither the
         // final checks nor subsequent turns inherit the reading counters.
         *self = Self::default();
@@ -89,6 +90,10 @@ impl Launch {
             "linux: Telegram runtime us first enter={} dispatch={} service={} rotate_timer={} rotate_syscall={} parked={} local_reply={}",
             p.enter, p.dispatch, p.service, p.rotate_timer, p.rotate_syscall, p.parked, self.local_reply
         ));
+        report.line(format_args!(
+            "linux: Telegram fork first count={} max_anon_bytes={} anon_histogram={:?}",
+            p.forks, p.max_anonymous_copy, p.anonymous_copies
+        ));
         report.line(format_args!("linux: Telegram dispatch us first top={:?}", p.top));
         report.line(format_args!(
             "linux: Telegram timer samples first client={} linker={} libc={} qt={} text={} wayland={} other={}",
@@ -117,6 +122,12 @@ impl Launch {
                 "linux: Telegram peer first {phase} queued={queued} futex={futex} poll={poll} io={io} sleep={sleep} other={other} missing={missing} queued_full={} main_ready={}",
                 row.queued_full_us, row.main_with_ready_peer_us
             ));
+            let timers = &row.leader_timers;
+            let [exact, block, page, cross] = &timers.groups;
+            report.line(format_args!(
+                "linux: Telegram burst first {phase} paired={} runs={} redirected={} longest_us={} block_us={} exact={exact:?} block={block:?} page={page:?} cross={cross:?}",
+                timers.paired, timers.runs, timers.redirected, timers.longest_us, timers.block_us
+            ));
         }
     }
 
@@ -134,17 +145,15 @@ impl Launch {
     pub(in crate::abi::background) fn first(&mut self) {
         if self.started == 0 { return; }
         self.yielded();
-        self.finish("");
+        self.intervals = Some(self.finish());
     }
 
-    fn finish(&mut self, phase: &str) {
+    fn finish(&mut self) -> LaunchIntervals {
         let elapsed = self.last.saturating_sub(self.started);
         self.started = 0;
-        between::finish(phase);
-        log_line_fmt(format_args!(
-            "linux: Telegram {phase}launch us={elapsed} turns={} outside={} enter={} inside={} leave={} max_gap={}",
-            self.turns, self.outside, self.enter, self.inside, self.leave, self.max_gap
-        ));
+        between::finish([
+            elapsed, self.turns, self.outside, self.enter, self.inside, self.leave, self.max_gap,
+        ])
     }
 }
 

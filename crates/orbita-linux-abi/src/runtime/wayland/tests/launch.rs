@@ -8,7 +8,7 @@ use crate::{
 
 fn record(m: &mut Machine<'_>, pid: u64, tid: u64, stop: Stop, replies: u16, us: u64) {
     m.launch.record(100 - us, Part::Enter);
-    m.launch.entry(pid, tid, stop, replies, PAGE, &m.tasks);
+    m.launch.entry(pid, tid, stop, replies, (PAGE, PAGE), &m.tasks);
     if stop == Stop::Timer {
         m.launch.timer(pid, PAGE);
     }

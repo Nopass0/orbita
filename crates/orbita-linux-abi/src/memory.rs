@@ -159,6 +159,24 @@ impl Memory {
         Ok(space)
     }
 
+    // Child metadata after a successful fork. Never record addresses or data.
+    #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+    pub(crate) fn private_fork_sizes(&self, mut visit: impl FnMut(u64)) {
+        for a in &self.areas {
+            if a.backed
+                && a.lo >= MAP_BASE
+                && a.anonymous
+                && a.shared.is_none()
+                && !a.immutable
+                && !a.wipe_on_fork
+                && !a.dont_fork
+                && !a.direct_fork()
+            {
+                visit(a.hi - a.lo);
+            }
+        }
+    }
+
     pub(super) fn fork(&mut self, slot: u32) -> Result<Self> {
         if self.parked != 0 {
             return Err(95);

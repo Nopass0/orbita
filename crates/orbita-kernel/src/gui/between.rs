@@ -87,20 +87,16 @@ pub(crate) fn pause(at: u64) {
     }
 }
 
-pub(crate) fn finish(phase: &str) {
-    let [draw,service,network,disk,display,keyboard,pointer,poll,bridge,changes,layout,idle] =
-        SUM.each_ref().map(|n| n.load(Relaxed));
-    let polls = POLLS.load(Relaxed);
-    let [submitted, build, render, clean, clean_build, clean_render, quiet] =
-        DRAW.each_ref().map(|n| n.load(Relaxed));
-    log_line_fmt(format_args!(
-        "linux: Telegram {phase}draw us submitted={submitted} build={build} render={render} clean={clean} clean_build={clean_build} clean_render={clean_render} quiet={quiet}"
-    ));
-    log_line_fmt(format_args!(
-        "linux: Telegram {phase}gaps us polls={polls} draw={draw} service={service} network={network} disk={disk} display={display} keyboard={keyboard} pointer={pointer} poll={poll} bridge={bridge} changes={changes} layout={layout} idle={idle}"
-    ));
+// Read the counters at the existing boundary. Only the test-kit output
+// can be delayed. Another turn is free to reset the meter immediately.
+pub(crate) fn finish(launch: [u64; 7]) -> super::telegram_log::LaunchIntervals {
+    super::telegram_log::LaunchIntervals {
+        gaps: SUM.each_ref().map(|n| n.load(Relaxed)),
+        polls: POLLS.load(Relaxed),
+        frames: DRAW.each_ref().map(|n| n.load(Relaxed)),
+        launch,
+    }
 }
-
 
 // The frame input stamp is sampled before polling the devices. The
 // command boundary is the entry to KernelPort::start_window. Both use

@@ -467,6 +467,8 @@ impl Machine<'_> {
             (self.family.active.space.clone(), None)
         } else {
             let vm = self.vm.fork(self.family.slot()?)?;
+            #[cfg(all(feature = "launch-profile", not(feature = "tools")))]
+            self.launch.forked(&vm);
             let parked = Parked {
                 vm,
                 brk_min: self.brk_min,

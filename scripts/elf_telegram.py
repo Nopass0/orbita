@@ -643,12 +643,63 @@ def worker_wait_profile(log, result, runtime):
         raise ValueError("Telegram queued batches exceed worker time in full batches")
 
 
+def leader_timer_profile(log, result, main):
+    """Partition zero-reply leader timers, including any untimed paired stops."""
+    tag = "linux: Telegram burst "
+    if tag not in log:
+        return
+    if not result or log.count(tag) != len(result):
+        raise ValueError("incomplete Telegram leader timer profile")
+    fields = ("paired", "runs", "redirected", "longest_us", "block_us")
+    kinds = ("exact", "block", "page", "cross")
+    number = r"(0|[1-9][0-9]{0,19})"
+    triple = r"\[" + ", ".join([number] * 3) + r"\]"
+    pattern = " ".join([key + "=" + number for key in fields]
+                       + [key + "=" + triple for key in kinds])
+    count = elapsed = 0
+    lines = iter(log.splitlines())
+    for phase, row in result.items():
+        peer = f"linux: Telegram peer first {phase} "
+        if not any(line.startswith(peer) for line in lines):
+            raise ValueError("missing peer row for Telegram leader timers")
+        match = re.fullmatch(f"{tag}first {phase} {pattern}", next(lines, ""))
+        if not match or any(int(v) >= 1 << 64 for v in match.groups()):
+            raise ValueError("invalid Telegram leader timers")
+        values = iter(map(int, match.groups()))
+        info = dict(zip(fields, values))
+        n = us = ready = 0
+        for kind in kinds:
+            samples, duration, queued = next(values), next(values), next(values)
+            if queued > duration or (not samples and duration):
+                raise ValueError("inconsistent Telegram leader timer group")
+            info[kind] = dict(count=samples, us=duration, ready_us=queued)
+            n += samples
+            us += duration
+            ready += queued
+        runs, paired = info["runs"], info["paired"]
+        longest, block = info["longest_us"], info["block_us"]
+        nearby = info["exact"]["us"] + info["block"]["us"]
+        nearby_count = info["exact"]["count"] + info["block"]["count"]
+        waiting = row["main_with_ready_peer_us"]
+        if (runs > n or bool(runs) != bool(n) or info["redirected"] > max(0, runs - 1)
+                or not longest <= us <= runs * longest or block > longest
+                or not block <= nearby <= nearby_count * block
+                or n + paired > row["timers"] or n + 2 * paired > row["timers"] + row["syscalls"]
+                or ready > waiting or us - ready > row["main_us"] - waiting):
+            raise ValueError("inconsistent Telegram leader timer runs")
+        row["leader_timers"] = info
+        count += n + paired
+        elapsed += us
+    if count != main["zero"] or elapsed != main["zero_us"]:
+        raise ValueError("leader timers differ from zero-reply totals")
+
+
 def wayland_profile(log, first, runtime):
     """Split the same execution stops at milestones of the private display."""
     tag = "linux: Telegram Wayland phase "
     if tag not in log:
-        if "linux: Telegram peer first " in log:
-            raise ValueError("Telegram peer rows without execution phases")
+        if "linux: Telegram peer first " in log or "linux: Telegram burst " in log:
+            raise ValueError("Telegram timer or peer rows without execution phases")
         return None  # Older profiles ended after the execution breakdown.
     phases = ("connect", "configure", "snapshot", "accept")
     last_entry = log.rfind("linux: Telegram enter first ")
@@ -694,6 +745,7 @@ def wayland_profile(log, first, runtime):
                       result["configure"]["syscalls"], result["configure"]["local"] // 64):
         raise ValueError("batch handoffs exceed full preconfigure worker entries")
     worker_wait_profile(log, result, runtime)
+    leader_timer_profile(log, result, main)
     return result
 
 
@@ -1263,6 +1315,10 @@ def native_measurements(log, closed, launcher=False, tcp=False, keyboard=False, 
         result["stop"] = final
         if (pairs := parallel_counts(log, when, stop, first, final)) is not None:
             result["parallel"] = pairs
+        if wayland and "leader_timers" in wayland["connect"]:
+            paired = sum(row["leader_timers"]["paired"] for row in wayland.values())
+            if paired != (pairs["first"]["peer_timers"] if pairs else 0):
+                raise ValueError("paired leader timers differ from parallel report")
     if tcp:
         for phase in ("first", "stop"):
             matches = re.findall(

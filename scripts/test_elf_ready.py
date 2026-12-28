@@ -514,6 +514,32 @@ class Prepared(unittest.TestCase):
         self.assertEqual(annotated["snapshot"]["queued_full_us"], 20)
         self.assertEqual(annotated["accept"]["worker_wait_us"]["futex"], 12)
         self.assertEqual(annotated["connect"]["main_with_ready_peer_us"], 16)
+        self.assertNotIn("leader_timers", annotated["connect"])
+        bursts = [f"linux: Telegram burst first {phase} paired=0 runs={runs} redirected=0 "
+                  f"longest_us={us} block_us={us} exact=[{runs * 2}, {us}, {us}] "
+                  "block=[0, 0, 0] page=[0, 0, 0] cross=[0, 0, 0]\r\n"
+                  for phase, runs, us in (("connect", 1, 16), ("configure", 0, 0),
+                                          ("snapshot", 0, 0), ("accept", 0, 0))]
+        measured = "".join(a + b + c for a, b, c in zip(rows, peers, bursts))
+        details = collect(legacy + measured, False)["runtime_us"]["by_wayland"]
+        self.assertEqual(details["connect"]["leader_timers"]["exact"],
+                         dict(count=2, us=16, ready_us=16))
+        for bad in (bursts[0], measured + bursts[-1], measured.replace(bursts[0], ""),
+                    both + "".join(bursts), phases + "".join(bursts),
+                    measured.replace("burst first configure", "burst first connect"),
+                    measured.replace("runs=1", "runs=01"), measured.replace("runs=1", "runs=0"),
+                    measured.replace("longest_us=16", "longest_us=15"),
+                    measured.replace("block_us=16", "block_us=17"),
+                    measured.replace("redirected=0", "redirected=1", 1),
+                    measured.replace("[2, 16, 16]", "[2, 16, 17]"),
+                    measured.replace("[2, 16, 16]", "[2, 16, 15]"),
+                    measured.replace("[2, 16, 16]", "[1, 16, 16]"),
+                    measured.replace("[0, 0, 0]", "[0, 1, 0]", 1),
+                    measured.replace("paired=0", "paired=18446744073709551616", 1),
+                    measured.replace("paired=0", "paired=1", 1),
+                    measured.replace("cross=[0, 0, 0]", "cross=[0, 0, 0] extra=1")):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                collect(legacy + bad, False)
         for bad in (peers[0], both + peers[-1], both.replace(peers[1], ""),
                     phases + "".join(peers), both.replace("peer first accept", "peer first connect"),
                     both.replace("futex=12", "futex=13"), both.replace("main_ready=16", "main_ready=17"),
@@ -543,6 +569,26 @@ class Prepared(unittest.TestCase):
             shorter = rows[2].replace(f"{field}={value}", f"{field}={value - 1}")
             with self.subTest(field=field), self.assertRaises(ValueError):
                 collect(legacy + rows[0] + empty + shorter + rows[3], False)
+
+    def test_leader_timer_profile_separates_paired_stops_and_ready_neighbors(self):
+        read = runpy.run_path(str(ROOT / "elf_telegram.py"))["leader_timer_profile"]
+        log = ("linux: Telegram peer first configure queued=0\n"
+               "linux: Telegram burst first configure paired=1 runs=2 redirected=1 "
+               "longest_us=25 block_us=10 exact=[2, 3, 0] block=[1, 7, 2] "
+               "page=[1, 11, 11] cross=[1, 14, 0]\n")
+        row = dict(timers=6, syscalls=1, main_with_ready_peer_us=13, main_us=35)
+        main = dict(zero=6, zero_us=35)
+        phases = dict(configure=row.copy())
+        read(log, phases, main)
+        info = phases["configure"]["leader_timers"]
+        self.assertEqual(info["block"], dict(count=1, us=7, ready_us=2))
+        self.assertEqual((info["paired"], info["redirected"]), (1, 1))
+        for altered in (dict(row, timers=5), dict(row, syscalls=0),
+                        dict(row, main_with_ready_peer_us=12), dict(row, main_us=34)):
+            with self.assertRaises(ValueError):
+                read(log, dict(configure=altered), main)
+        with self.assertRaises(ValueError):
+            read(log, dict(configure=row.copy()), dict(main, zero_us=34))
 
     def test_native_measurements_require_the_kernel_window_and_matching_exit(self):
         module = runpy.run_path(str(ROOT / "elf_telegram.py"))

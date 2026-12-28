@@ -1,5 +1,5 @@
 //! Classify an already timed entry using the stop reported by the kernel.
-//! Sampling uses the interrupted timer PC only. The bounded history ends
+//! Sampling uses only entry and interrupted timer PCs. Bounded history ends
 //! with the monitor and never forms part of the public profile.
 use super::{Active, Monitor};
 use crate::{
@@ -59,6 +59,7 @@ struct Sample {
 pub(super) struct Tracker {
     // Consumed once after launch_time! returns the stop. No extra clock read.
     pub(super) elapsed: Option<u64>,
+    pub(super) leader: super::leader::Runs,
     pub(super) worker_wait_us: [u64; 7],
     pub(super) queued_full_us: u64,
     pub(super) main_with_ready_peer_us: u64,
@@ -69,6 +70,7 @@ impl Default for Tracker {
     fn default() -> Self {
         Self {
             elapsed: None,
+            leader: super::leader::Runs::default(),
             worker_wait_us: [0; 7],
             queued_full_us: 0,
             main_with_ready_peer_us: 0,
@@ -80,6 +82,7 @@ impl Default for Tracker {
 impl Tracker {
     pub(super) fn clear_samples(&mut self) {
         self.samples.fill(None);
+        self.leader.interrupt();
     }
 
     fn invalidate(&mut self, pid: u64, base: u64, bytes: u64) {
@@ -117,14 +120,21 @@ impl Monitor {
         tid: u64,
         stop: Stop,
         completed: u16,
-        pc: u64,
+        (start, pc): (u64, u64),
         tasks: &Tasks,
     ) {
         let Some(p) = &mut self.active else { return };
         let Some(elapsed) = p.entries.elapsed.take() else {
             return;
         };
-        p.observe((pid, tid), stop, completed, pc, elapsed, Some(tasks));
+        p.observe(
+            (pid, tid),
+            stop,
+            completed,
+            pc,
+            elapsed,
+            Some((tasks, start)),
+        );
     }
 
     #[cfg(feature = "parallel-quantum")]
@@ -156,7 +166,7 @@ impl Active {
         completed: u16,
         pc: u64,
         elapsed: u64,
-        tasks: Option<&Tasks>,
+        serial: Option<(&Tasks, u64)>,
     ) {
         let cause = usize::from(stop == Stop::Syscall);
         // Local replies cannot rotate or wake peers. The queue here is the
@@ -164,16 +174,29 @@ impl Active {
         // is serviced. An inactive monitor never scans the queue.
         let role = match (pid, tid) {
             (1, 1) => {
-                if tasks.is_some_and(Tasks::has_ready_peer) {
+                let ready = serial.is_some_and(|(tasks, _)| tasks.has_ready_peer());
+                if ready {
                     let total = &mut self.entries.main_with_ready_peer_us;
                     *total = total.saturating_add(elapsed);
+                }
+                if stop != Stop::Timer || completed != 0 {
+                    self.entries.leader.interrupt();
+                } else if let Some((_, start)) = serial {
+                    let previous = self.entries.samples[tid as usize % SLOTS]
+                        .filter(|s| s.pid == pid && s.tid == tid)
+                        .map(|s| s.page);
+                    self.entries
+                        .leader
+                        .timer(previous, start, pc, elapsed, ready);
+                } else {
+                    self.entries.leader.paired();
                 }
                 0
             }
             (1, _) => {
                 // In a pair the leader was runnable at admission, even
                 // when it occupied the active slot instead of the queue.
-                let state = tasks.map_or(MainWait::Queued, Tasks::main_wait);
+                let state = serial.map_or(MainWait::Queued, |(tasks, _)| tasks.main_wait());
                 let total = &mut self.entries.worker_wait_us[state as usize];
                 *total = total.saturating_add(elapsed);
                 if state == MainWait::Queued && completed == 64 {
