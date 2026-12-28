@@ -1,6 +1,7 @@
 //! Script-friendly preferences. Each operation consumes one already expanded
 //! shell argument. Values cannot be interpreted as another shell command.
 use super::super::{AccentChoice, IconStyle, Language, Settings, ThemeMode, Wallpaper};
+use crate::ui::MotionPace;
 use alloc::{format, string::String};
 
 fn choice(
@@ -133,6 +134,21 @@ impl Settings {
             "fps" => switch(&mut self.show_fps),
             "vsync" => switch(&mut self.vsync),
             "anim" => switch(&mut self.look.animations),
+            "motion" => {
+                if let Some(v) = value {
+                    self.look.motion_pace = match v {
+                        "standard" => MotionPace::Standard,
+                        "fast" => MotionPace::Fast,
+                        "calm" => MotionPace::Calm,
+                        _ => return Err("motion standard|fast|calm"),
+                    };
+                }
+                Ok(String::from(match self.look.motion_pace {
+                    MotionPace::Standard => "standard",
+                    MotionPace::Fast => "fast",
+                    MotionPace::Calm => "calm",
+                }))
+            }
             "noise" => switch(&mut self.look.noise),
             _ => Err("unknown preference"),
         }
@@ -142,6 +158,29 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_can_choose_a_pace_while_animations_are_off() {
+        let mut s = Settings::default();
+        assert_eq!(s.preference("motion", None).unwrap(), "standard");
+        for (name, factor) in [("fast", 0.70), ("calm", 1.40), ("standard", 1.0)] {
+            s.preference("anim", Some("off")).unwrap();
+            assert_eq!(s.preference("motion", Some(name)).unwrap(), name);
+            assert_eq!(s.look.motion_factor(), 0.);
+            let saved = s;
+            for invalid in ["", "off", "Fast", "fast extra", "calm; echo bad"] {
+                assert!(s.preference("motion", Some(invalid)).is_err());
+                assert_eq!(s, saved);
+            }
+            s = Settings::from_portable(&s.portable_bytes()).unwrap();
+            assert_eq!(s.preference("anim", None).unwrap(), "off");
+            assert_eq!(s.preference("motion", None).unwrap(), name);
+            assert_eq!(s, saved);
+            s.preference("anim", Some("on")).unwrap();
+            assert_eq!(s.look.motion_factor(), factor);
+        }
+    }
+
     #[test]
     fn script_reads_do_not_toggle_and_writes_survive_the_portable_format() {
         let mut settings = Settings::default();

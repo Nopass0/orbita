@@ -1,5 +1,5 @@
 use super::*;
-use crate::{input::MouseButtons, system::DemoSystem};
+use crate::{input::MouseButtons, system::DemoSystem, ui::MotionPace};
 
 fn phone(animate: bool) -> Desktop {
     let mut d = Desktop::new(DemoSystem::boxed());
@@ -30,6 +30,138 @@ fn progress(d: &Desktop) -> f32 {
 }
 fn page(d: &Desktop) -> Page {
     d.phone.as_ref().unwrap().panel.page
+}
+
+#[test]
+fn shade_and_page_switch_keep_the_pace_at_the_start_of_each_transition() {
+    for (pace, opening, switching) in [
+        (MotionPace::Fast, 0.280, 0.182),
+        (MotionPace::Standard, 0.400, 0.260),
+        (MotionPace::Calm, 0.560, 0.364),
+    ] {
+        let mut d = phone(true);
+        d.skin.style.panel_duration = 0.4;
+        d.settings.look.motion_pace = pace;
+        d.show_center(false);
+        step(&mut d, 42., 10., false, 0.01);
+        let other = if pace == MotionPace::Calm { MotionPace::Fast } else { MotionPace::Calm };
+        d.settings.look.motion_pace = other;
+        step(&mut d, 42., 10., false, opening / 2.);
+        assert!((progress(&d) - Ease::Out.apply(0.5)).abs() < 0.0001);
+        step(&mut d, 42., 10., false, opening / 2. + 0.001);
+        assert_eq!(progress(&d), 1.);
+
+        d.settings.look.motion_pace = pace;
+        tap(&mut d, 425., 18.);
+        assert_eq!(page(&d), Page::Controls);
+        let switch = |d: &Desktop| d.phone.as_ref().unwrap().panel.switch;
+        assert_eq!(switch(&d), 0.);
+        d.settings.look.motion_pace = other;
+        step(&mut d, 425., 18., false, switching / 2.);
+        assert!((switch(&d) - Ease::Out.apply(0.5)).abs() < 0.0001);
+        step(&mut d, 425., 18., false, switching / 2. + 0.001);
+        assert_eq!(switch(&d), 1.);
+    }
+}
+
+#[test]
+fn pace_does_not_change_pull_distance_or_flick_threshold() {
+    for pace in [MotionPace::Fast, MotionPace::Standard, MotionPace::Calm] {
+        let mut d = phone(true);
+        d.settings.look.motion_pace = pace;
+        // 104 pixels in 200 ms is the 520 px/s flick threshold.
+        for (dt, opens) in [(0.21, false), (0.19, true)] {
+            step(&mut d, 42., 10., true, 0.1);
+            step(&mut d, 42., 114., true, dt);
+            assert!((progress(&d) - 0.1).abs() < 0.0001);
+            step(&mut d, 42., 114., false, 0.01);
+            assert_eq!(d.center_open, opens);
+            step(&mut d, 42., 114., false, 1.);
+        }
+    }
+}
+
+#[test]
+fn notification_dismissal_keeps_its_duration_when_the_pace_changes() {
+    for (pace, duration) in [
+        (MotionPace::Fast, 0.154),
+        (MotionPace::Standard, 0.220),
+        (MotionPace::Calm, 0.308),
+    ] {
+        let mut d = phone(true);
+        d.settings.look.motion_pace = pace;
+        d.notify(Notice::new("Done", "Saved", Status::Success));
+        d.show_center(false);
+        step(&mut d, 180., 234., false, 0.01);
+        step(&mut d, 180., 234., false, 1.);
+        tap(&mut d, 180., 234.);
+        d.settings.look.motion_pace = MotionPace::Standard;
+        step(&mut d, 180., 234., false, duration - 0.001);
+        assert_eq!(d.notices.len(), 1);
+        step(&mut d, 180., 234., false, 0.002);
+        assert!(d.notices.is_empty());
+    }
+}
+
+#[test]
+fn rapid_swipes_do_not_restore_the_first_notification() {
+    // Swipe either the lower card first or twice at the same point as the list collapses.
+    for (first_y, first_index) in [(328., 1usize), (234., 0)] {
+        let mut d = phone(true);
+        d.settings.look.motion_pace = MotionPace::Calm;
+        let mut live = Notice::new("Transfer", "active", Status::Info);
+        live.progress = Some(45);
+        d.notify(live);
+        d.notify(Notice::new("Saved", "older", Status::Success));
+        d.notify(Notice::new("Saved", "newer", Status::Success));
+        let first = d.notices[first_index].id;
+        let second = d.notices[1 - first_index].id;
+        let pending = |d: &Desktop| d.phone.as_ref().unwrap().dismissing.map(|e| e.0);
+        d.show_center(false);
+        step(&mut d, 180., first_y, false, 0.01);
+        step(&mut d, 180., first_y, false, 1.);
+        step(&mut d, 180., first_y, true, 0.01);
+        step(&mut d, 350., first_y, false, 0.06);
+        assert_eq!(pending(&d), Some(first));
+
+        // 180 ms is shorter than the 308 ms Calm exit.
+        step(&mut d, 350., 234., true, 0.12);
+        step(&mut d, 180., 234., false, 0.06);
+        assert_eq!(pending(&d), Some(second));
+        assert!(d.notices.iter().all(|n| n.id != first));
+        step(&mut d, 180., 234., false, 0.31);
+        assert_eq!(pending(&d), None);
+        assert_eq!(d.notices.len(), 1);
+        assert_eq!(d.notices[0].progress, Some(45));
+    }
+}
+
+#[test]
+fn disabling_motion_finishes_the_shade_page_and_hidden_dismissal_permanently() {
+    let mut d = phone(true);
+    d.settings.look.motion_pace = MotionPace::Calm;
+    d.notify(Notice::new("Done", "Saved", Status::Success));
+    d.show_center(false);
+    step(&mut d, 180., 234., false, 0.01);
+    step(&mut d, 180., 234., false, 0.02);
+    assert!(progress(&d) > 0. && progress(&d) < 1.);
+    for enabled in [false, true] {
+        d.settings.look.animations = enabled;
+        step(&mut d, 180., 234., false, 0.01);
+        assert_eq!(progress(&d), 1.);
+    }
+    tap(&mut d, 180., 234.);
+    assert!(d.phone.as_ref().unwrap().dismissing.is_some());
+    d.show_center(true);
+    assert_eq!(d.phone.as_ref().unwrap().panel.switch, 0.);
+    for enabled in [false, true] {
+        d.settings.look.animations = enabled;
+        step(&mut d, 180., 234., false, 0.01);
+        assert_eq!(page(&d), Page::Controls);
+        assert_eq!(d.phone.as_ref().unwrap().panel.switch, 1.);
+        assert!(d.notices.is_empty());
+        assert!(d.phone.as_ref().unwrap().dismissing.is_none());
+    }
 }
 
 #[test]

@@ -428,6 +428,30 @@ pub struct Popup {
     pub opened: f64,
 }
 
+/// Темп переходов на рабочем столе и телефоне. Значения хранятся в профиле.
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MotionPace {
+    /// Длительность из дизайна.
+    #[default]
+    Standard = 0,
+    /// Переход занимает 70% исходного времени.
+    Fast = 1,
+    /// Переход занимает 140% исходного времени.
+    Calm = 2,
+}
+
+impl MotionPace {
+    /// Множитель длительности перехода. Задержки ввода и частота кадров не меняются.
+    pub const fn factor(self) -> f32 {
+        match self {
+            Self::Standard => 1.0,
+            Self::Fast => 0.70,
+            Self::Calm => 1.40,
+        }
+    }
+}
+
 /// Пользовательские настройки внешнего вида, влияющие на все компоненты.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Look {
@@ -439,6 +463,8 @@ pub struct Look {
     pub noise: bool,
     /// Анимации включены.
     pub animations: bool,
+    /// Выбранный темп сохраняется и при выключенных анимациях.
+    pub motion_pace: MotionPace,
     /// Акцентный набор курсоров.
     pub accent_cursor: bool,
     /// 0 follows the theme, 1 uses the accent, 2 uses custom PNGs, 3 forces light, 4 forces dark, 5 uses clear glass.
@@ -451,9 +477,21 @@ pub struct Look {
     pub hide_phone_labels: bool,
 }
 
+impl Look {
+    /// Множитель длительности перехода с учётом выключения анимаций.
+    /// Для переходов через [Anims] он уже применяется в [Ui::begin].
+    pub fn motion_factor(&self) -> f32 {
+        if self.animations { self.motion_pace.factor() } else { 0.0 }
+    }
+}
+
 impl Default for Look {
     fn default() -> Look {
-        Look { blur: 1.0, glass: 100, noise: true, animations: true, accent_cursor: false, icon_style: 0, icon_tone: 0, icon_size: 100, hide_phone_labels: false }
+        Look {
+            blur: 1.0, glass: 100, noise: true, animations: true,
+            motion_pace: MotionPace::default(), accent_cursor: false,
+            icon_style: 0, icon_tone: 0, icon_size: 100, hide_phone_labels: false,
+        }
     }
 }
 
@@ -578,7 +616,7 @@ pub struct Ui {
     pub keys_taken: bool,
     /// Текст-подсказка под курсором (рисуется поверх всего).
     pub tooltip: Option<(String, Rect)>,
-    tip_start: Option<(Id,f64)>,
+    tip_tag: Option<Id>,
 }
 
 /// Номер слоя для всплывающих меню (выше всего, кроме курсора).
@@ -660,7 +698,7 @@ impl Ui {
             popup_consumed_until_release: 0,
             keys_taken: false,
             tooltip: None,
-            tip_start:None,
+            tip_tag: None,
         }
     }
 
@@ -681,7 +719,7 @@ impl Ui {
         }
         self.now = input.time;
         self.dt = math::clamp((self.now - prev_time) as f32, 0.0, 0.1);
-        self.anims.speed = if self.look.animations { 1.0 } else { 0.0 };
+        self.anims.set_speed(self.look.motion_factor());
         self.input.mouse = input.mouse.map(|p| self.constrain_pointer(p,input.scale.max(0.01)));
         self.mouse = self.input.mouse.unwrap_or(Vec2::new(-1e6, -1e6));
         let shine = if self.look.animations && self.look.glass > 0 && self.look.blur > 0. {
@@ -975,7 +1013,7 @@ impl Ui {
         }
     }
 
-    /// Плавное значение 0/1 для hover/active (переход 140 мс).
+    /// Плавное значение 0/1 для hover/active (140 мс при стандартном темпе).
     pub fn hover_t(&mut self, id: Id, on: bool) -> f32 {
         let now = self.now;
         self.anims.to(id2(id, 0x40), if on { 1.0 } else { 0.0 }, motion::FAST, Ease::Soft, now)
@@ -1475,19 +1513,23 @@ impl Ui {
         let inner = r.inset(3.0);
         let n = options.len().max(1) as f32;
         let w = (inner.w - 2.0 * (n - 1.0)) / n;
+        let cell = |i: usize| Rect::new(inner.x + i as f32 * (w + 2.0), inner.y, w, inner.h);
         let mut changed = false;
+        // Handle selection before painting. With animations disabled this
+        // release frame can be the last one until the next input.
+        for i in 0..options.len() {
+            if self.interact(id2(id, 100 + i as u64), cell(i)).clicked && *selected != i {
+                *selected = i;
+                changed = true;
+            }
+        }
         // Плавно скользящая подложка выбранного сегмента.
         let pos = self.anim(id2(id, 3), *selected as f32, motion::BASE, Ease::Out);
         let pill = Rect::new(inner.x + pos * (w + 2.0), inner.y, w, inner.h);
         self.p.shadow(pill,radius::MD-3.,Shadow::new(0.,1.,3.,0.,t.shadow.fade(0.14)));
         self.p.rect(pill, radius::MD - 3.0, Paint::Solid(t.accent));
         for (i, opt) in options.iter().enumerate() {
-            let cell = Rect::new(inner.x + i as f32 * (w + 2.0), inner.y, w, inner.h);
-            let resp = self.interact(id2(id, 100 + i as u64), cell);
-            if resp.clicked && *selected != i {
-                *selected = i;
-                changed = true;
-            }
+            let cell = cell(i);
             let on = math::clamp(1.0 - (pos - i as f32).abs_f(), 0.0, 1.0);
             let fg = t.ink_muted.mix(t.on_accent, on);
             let style = tokens::TextStyle { face: crate::gfx::text::Face::Sans500, size: 13.0, line: 18.0, tracking: 0.0 };
@@ -1632,7 +1674,7 @@ impl Ui {
         if focused {
             let cx = x + carets[edit.cursor.min(carets.len() - 1)];
             let blink = ((self.now * 1.0 / 1.1).fract_f() < 0.56) || !self.look.animations;
-            self.anims.mark_active();
+            if self.look.animations { self.anims.mark_active(); }
             if blink {
                 self.p.rect(Rect::new(cx, ty + 1.0, 1.5, style.line - 2.0), 0.0, Paint::Solid(t.accent_text));
             }
@@ -2008,14 +2050,17 @@ impl Ui {
     /// Рисует подсказку (вызывается оболочкой поверх всего).
     pub fn draw_tooltip(&mut self) {
         let Some((txt,anchor))=self.tooltip.as_ref().filter(|_|self.popup.is_none() && self.active.is_none()) else {
-            self.tip_start=None;
+            self.tip_tag = None;
             return;
         };
         let tag=id2(id(txt),self.hot.unwrap_or(0));
-        let since=self.tip_start.filter(|(key,_)|*key==tag).map_or(self.now,|(_,t)|t);
-        self.tip_start=Some((tag,since));
-        let elapsed=(self.now-since)as f32;
-        let factor=if self.look.animations{((elapsed-0.24)/motion::FAST).clamp(0.,1.)}else{1.};
+        let fade = id("tooltip-fade");
+        if self.tip_tag != Some(tag) {
+            self.tip_tag = Some(tag);
+            // Дождаться наведения 240 мс независимо от длительности самого перехода.
+            self.anims.start(fade, 0., 1., motion::FAST, Ease::Linear, self.now + 0.24);
+        }
+        let factor = self.anims.get(fade, self.now).unwrap_or(1.);
         if factor<1. {self.anims.mark_active();}
         if factor<=0.{return}
         let t = self.theme;
@@ -2092,6 +2137,79 @@ mod tests {
 
     fn frame_input(mouse: Vec2, buttons: u8, time: f64) -> FrameInput {
         FrameInput { width: 400, height: 300, scale: 1.0, time, mouse: Some(mouse), buttons: MouseButtons(buttons), ..Default::default() }
+    }
+
+    #[test]
+    fn motion_off_updates_classic_selection_on_the_release_frame() {
+        let mut ui = Ui::new();
+        ui.look.animations = false;
+        ui.controls.liquid = false;
+        let mut selected = 0;
+        for (i, buttons) in [0, MouseButtons::LEFT, 0].into_iter().enumerate() {
+            ui.begin(&frame_input(Vec2::new(255., 32.), buttons, i as f64 * 0.1));
+            assert_eq!(ui.segmented(11, Rect::new(5., 8., 300., 46.),
+                &["Calm", "Standard", "Fast"], &mut selected), i == 2);
+            assert_eq!(selected, if i == 2 { 2 } else { 0 });
+            assert_eq!(ui.anims.get(id2(11, 3), ui.now), Some(selected as f32));
+            ui.end();
+        }
+    }
+
+    #[test]
+    fn motion_pace_scales_both_kinds_of_track_once_on_desktop_and_phone() {
+        for touch in [false, true] {
+            for (pace, seconds) in [
+                (MotionPace::Standard, 1.0), (MotionPace::Fast, 0.70), (MotionPace::Calm, 1.40),
+            ] {
+                let mut ui = Ui::new();
+                ui.touch = touch;
+                ui.look.motion_pace = pace;
+                ui.begin(&frame_input(Vec2::ZERO, 0, 0.));
+                assert_eq!(ui.anims.speed, seconds);
+                ui.anim(1, 0., 1., Ease::Linear);
+                ui.anim(1, 1., 1., Ease::Linear);
+                ui.anims.start(2, 0., 1., 1., Ease::Linear, 0.);
+                ui.end();
+                ui.begin(&frame_input(Vec2::ZERO, 0, f64::from(seconds) / 2.));
+                assert_eq!(ui.anim(1, 1., 1., Ease::Linear), 0.5);
+                assert_eq!(ui.anims.get(2, ui.now), Some(0.5));
+                ui.end();
+                ui.look.animations = false;
+                ui.begin(&frame_input(Vec2::ZERO, 0, f64::from(seconds) * 0.6));
+                assert_eq!(ui.anims.speed, 0.);
+                ui.end();
+                ui.look.animations = true;
+                ui.begin(&frame_input(Vec2::ZERO, 0, f64::from(seconds) * 0.7));
+                assert_eq!(ui.anims.speed, seconds);
+                assert_eq!(ui.anim(1, 1., 1., Ease::Linear), 1.);
+                assert_eq!(ui.anims.get(2, ui.now), Some(1.));
+                assert!(ui.anims.finished(2, ui.now));
+                ui.end();
+            }
+        }
+    }
+
+    #[test]
+    fn tooltip_pace_changes_only_the_fade_and_never_replays_a_finished_tip() {
+        for pace in [MotionPace::Standard, MotionPace::Fast, MotionPace::Calm] {
+            let mut ui = Ui::new();
+            ui.look.motion_pace = pace;
+            let mut step = |time, animations| {
+                ui.look.animations = animations;
+                ui.begin(&frame_input(Vec2::ZERO, 0, time));
+                let before = ui.p.instance_count();
+                ui.show_tooltip("Tip", Rect::new(20., 20., 40., 20.));
+                ui.draw_tooltip();
+                ui.end();
+                (ui.p.instance_count() > before, ui.anims.take_active())
+            };
+            assert_eq!(step(0., true), (false, true));
+            assert_eq!(step(0.23, true), (false, true));
+            assert_eq!(step(0.25, true), (true, true));
+            assert_eq!(step(0.35, true), (true, pace != MotionPace::Fast));
+            assert_eq!(step(0.36, false), (true, false));
+            assert_eq!(step(0.37, true), (true, false));
+        }
     }
 
     #[test]
@@ -2430,7 +2548,7 @@ mod tests {
         ui.open_popup(10,tip.center(),120.,alloc::vec![MenuItem::new("First",None)]);
         ui.draw_tooltip();
         assert_eq!(ui.p.instance_count(),base);
-        assert!(ui.tip_start.is_none());
+        assert!(ui.tip_tag.is_none());
     }
 
     #[test]

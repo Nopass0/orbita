@@ -136,7 +136,7 @@ pub(super) struct Phone {
     query_scroll: f32,
     query_index: Option<usize>,
     pub(super) control_scroll: f32,
-    dismissing: Option<(u64, f32, f64)>,
+    dismissing: Option<(u64, f32, crate::anim::Tween)>,
     order: Vec<usize>,
     editing: bool,
     icon_start: Option<(usize, Vec2, f64)>,
@@ -283,7 +283,7 @@ impl Desktop {
             } else {
                 pull::Page::Notices
             };
-            phone.panel.select(page, self.ui.now, self.ui.look.animations);
+            phone.panel.select(page, &self.ui);
         }
         self.center_open = true;
         self.launcher.open = false;
@@ -1104,7 +1104,7 @@ impl Desktop {
                 phone.icon_start = Some((idx, self.ui.mouse, self.ui.now));
                 self.ui.anims.mark_active();
             }
-            let grabbed = phone.editing && phone.icon_start.is_some_and(|(key, _, _)| key == idx);
+            let grabbed = phone.icon_start.filter(|(key, _, _)| phone.editing && *key == idx);
             let destination = tiles::preview(idx, dragging, drop_target);
             let pinned = destination >= grid_items && !is_apk;
             let (view,base) = slot(destination);
@@ -1112,7 +1112,7 @@ impl Desktop {
             let size = (base * fit).min(view.w - 7.).min(view.h - if pinned { 8. } else { 31. }).max(18.);
             let offset = if pinned || !show_names { 0. } else { 10. };
             let aim = view.center_box(size, size).translate(Vec2::new(0., -offset));
-            if grabbed {
+            if let Some((_, at, _)) = grabbed {
                 if let Some(to) = drop_target {
                     let (dest, tile) = slot(to);
                     let dy = if to < grid_items && show_names { -10. } else { 0. };
@@ -1120,7 +1120,7 @@ impl Desktop {
                     self.ui.p.rect_ex(outline, (outline.h*0.27).into(),Paint::Solid(t.ink.fade(0.08)),
                         1.5,t.ink.fade(0.42));
                 }
-                held = Some((idx, item, tiles::lift(&mut self.ui,key,aim), size));
+                held = Some((idx, item, tiles::lift(&mut self.ui, key, aim, at), size));
                 continue;
             }
             let mut icon = tiles::settle(&mut self.ui,key,aim,phone.editing);

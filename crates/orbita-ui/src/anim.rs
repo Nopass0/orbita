@@ -277,13 +277,27 @@ pub struct Anims {
     tracks: HashMap<u64, Tween>,
     /// Множитель длительностей: 1 — как в дизайне, 0 — анимации выключены.
     pub speed: f32,
-    active: bool,
+    tracks_active: bool,
+    external_active: bool,
 }
 
 impl Anims {
     /// Пустое хранилище (анимации включены).
     pub fn new() -> Anims {
-        Anims { tracks: HashMap::new(), speed: 1.0, active: false }
+        Anims { tracks: HashMap::new(), speed: 1.0, tracks_active: false, external_active: false }
+    }
+
+    /// При выключении завершаем и скрытые переходы, к которым в этом
+    /// кадре никто не обратится. Запросы перерисовки от других источников
+    /// (ввод, часы) остаются в силе.
+    pub(crate) fn set_speed(&mut self, speed: f32) {
+        if speed == 0.0 && self.speed != 0.0 {
+            for track in self.tracks.values_mut() {
+                *track = Tween::fixed(track.to);
+            }
+            self.tracks_active = false;
+        }
+        self.speed = speed;
     }
 
     /// Значение анимации `key`, плавно идущей к `target`.
@@ -319,7 +333,7 @@ impl Anims {
         } else { dur };
         tr.retarget(target, now, dur, ease);
         if !tr.done(now) {
-            self.active = true;
+            self.tracks_active = true;
         }
         tr.value(now)
     }
@@ -327,11 +341,12 @@ impl Anims {
     /// Начать анимацию «с нуля»: значение мгновенно ставится в `from`
     /// и идёт к `to` (для появлений: окно, меню, тост).
     pub fn start(&mut self, key: u64, from: f32, to: f32, duration: f32, ease: Ease, now: f64) {
+        let duration = duration * self.speed;
         self.tracks.insert(
             key,
-            Tween { from, to, start: now, duration: duration * self.speed, ease },
+            Tween { from, to, start: now, duration, ease },
         );
-        self.active |= duration * self.speed > 0.0 && from != to;
+        self.tracks_active |= duration > 0.0 && from != to;
     }
 
     /// Текущее значение без изменения цели (`None`, если ключа нет).
@@ -353,19 +368,22 @@ impl Anims {
     ///
     /// Сбрасывает флаг — вызывается один раз в конце кадра.
     pub fn take_active(&mut self) -> bool {
-        core::mem::replace(&mut self.active, false)
+        let active = self.active();
+        self.tracks_active = false;
+        self.external_active = false;
+        active
     }
 
     // Work can arrive between the compositor taking the last frame's flag
     // and its next poll. Inspect it without consuming the request.
     pub(crate) fn active(&self) -> bool {
-        self.active
+        self.tracks_active || self.external_active
     }
 
     /// Отмечает, что в кадре идёт анимация, которой нет в хранилище
     /// (пружины, мигание курсора).
     pub fn mark_active(&mut self) {
-        self.active = true;
+        self.external_active = true;
     }
 }
 
@@ -401,6 +419,27 @@ mod tests {
         a.speed = 0.0;
         a.to(7, 0.0, 1.0, Ease::Out, 0.0);
         assert_eq!(a.to(7, 1.0, 1.0, Ease::Out, 0.01), 1.0);
+    }
+
+    #[test]
+    fn disabling_tracks_preserves_independent_redraw_requests() {
+        let mut a = Anims::new();
+        for external in [false, true] {
+            a.set_speed(1.);
+            a.start(1, 0., 1., 1., Ease::Linear, 0.);
+            if external {
+                a.mark_active();
+            }
+            a.set_speed(0.);
+            assert_eq!(a.active(), external);
+            assert_eq!(a.take_active(), external);
+            assert!(!a.take_active());
+            a.start(2, 1., 0., 1., Ease::Linear, 0.);
+            a.set_speed(0.7);
+            assert_eq!(a.get(1, 0.1), Some(1.));
+            assert_eq!(a.get(2, 0.1), Some(0.));
+            assert!(!a.take_active());
+        }
     }
 
     #[test]

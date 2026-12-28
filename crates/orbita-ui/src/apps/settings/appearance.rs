@@ -3,6 +3,7 @@ use super::{design::Part, *};
 use crate::{
     apps::{AppKind, ShellDesign},
     tokens::Theme,
+    ui::MotionPace,
 };
 
 const GALLERY: [Wallpaper; Wallpaper::ALL.len()] = [
@@ -79,6 +80,69 @@ impl Gallery {
     }
 }
 
+const PACES: [MotionPace; 3] = [MotionPace::Calm, MotionPace::Standard, MotionPace::Fast];
+
+fn pace_labels(lang: Language) -> [&'static str; 3] {
+    PACES.map(|pace| match pace {
+        MotionPace::Calm => lang.text("Спокойно", "Calm"),
+        MotionPace::Standard => lang.text("Обычно", "Standard"),
+        MotionPace::Fast => lang.text("Быстро", "Fast"),
+    })
+}
+
+struct Effects {
+    sliders: [(f32, Rect); 2],
+    grain: Rect,
+    animations: Rect,
+    toggle: Rect,
+    pace: Rect,
+}
+
+impl Effects {
+    fn new(d: Design, a: Rect, touch: bool) -> Self {
+        let (slider_height, offset, width) = if a.w < 428. {
+            (102., 59., a.w - 36.)
+        } else {
+            (68., 26., (a.w * 0.43).min(258.))
+        };
+        let sliders = [a.y, a.y + slider_height].map(|y| {
+            (
+                y,
+                Rect::new(a.right() - 18. - width, y + offset, width, 20.),
+            )
+        });
+        let grain = Rect::new(a.x, a.y + 2. * slider_height, a.w, 66.);
+        let toggle = Rect::new(a.right() - 62., grain.bottom() + 20., 44., 26.);
+        let mut animations = Rect::new(a.x + 16., grain.bottom(), a.w - 78. - d.spacing, 66.);
+        // Classic segments inset the hit area by three pixels on each side.
+        let h = if touch { d.touch.max(44.) + 6. } else { 38. };
+        // Keep room for all three labels in both languages.
+        let w = d.control.max(240.);
+        let pace = if animations.w >= w + d.spacing + 116. {
+            animations.w -= w + d.spacing;
+            Rect::new(
+                animations.right() + d.spacing,
+                toggle.center().y - h / 2.,
+                w,
+                h,
+            )
+        } else {
+            Rect::new(animations.x, animations.bottom(), a.w - 32., h)
+        };
+        Self {
+            sliders,
+            grain,
+            animations,
+            toggle,
+            pace,
+        }
+    }
+
+    fn bottom(&self) -> f32 {
+        self.animations.bottom().max(self.pace.bottom()) + 8.
+    }
+}
+
 impl Part {
     fn height(self, d: Design, w: f32, touch: bool) -> f32 {
         match self {
@@ -88,10 +152,7 @@ impl Part {
                 base + if d.spectrum { 96. } else { 0. }
             }
             Part::Wallpaper => Gallery::new(d, w).row_height(),
-            Part::Effects => {
-                let full = if w < 428. { 344. } else { 276. };
-                if touch { full - 66. } else { full }
-            }
+            Part::Effects => Effects::new(d, Rect::new(0., 0., w, 0.), touch).bottom(),
             Part::Interface => {
                 if w < 428. {
                     200.
@@ -493,27 +554,24 @@ impl SettingsApp {
         let t = cx.ui.theme;
         let lang = cx.settings.language;
         group(cx.ui, a);
-        let narrow = a.w < 428.;
-        let sw = if narrow {
-            a.w - 36.
-        } else {
-            (a.w * 0.43).min(258.)
-        };
-        let mut y = a.y;
-        let height = if narrow { 102. } else { 68. };
-        for (key, label, mut value, scale) in [
-            ("blur", lang.text("Размытие стекла", "Glass blur"), cx.settings.look.blur / 1.5, 150.),
-            ("glass", lang.text("Жидкое стекло", "Liquid glass"), cx.settings.look.glass as f32 / 100., 100.),
-        ] {
+        let layout = Effects::new(cx.ui.settings_design, a, cx.ui.touch);
+        for ((y, slider), (key, label, mut value, scale)) in layout.sliders.into_iter().zip([
+            (
+                "blur",
+                lang.text("Размытие стекла", "Glass blur"),
+                cx.settings.look.blur / 1.5,
+                150.,
+            ),
+            (
+                "glass",
+                lang.text("Жидкое стекло", "Liquid glass"),
+                cx.settings.look.glass as f32 / 100.,
+                100.,
+            ),
+        ]) {
             if y > a.y {
                 divider(cx.ui, a, y);
             }
-            let slider = Rect::new(
-                a.right() - 18. - sw,
-                y + if narrow { 59. } else { 26. },
-                sw,
-                20.,
-            );
             let changed = cx.ui.slider(cx.id(key), slider, &mut value);
             let percent = (value * scale + 0.5) as u8;
             if changed {
@@ -524,49 +582,59 @@ impl SettingsApp {
                 }
             }
             row_label(cx.ui, a, y + 4., label, Some(&format!("{percent}%")));
-            y += height;
         }
-        for (i, (label, detail)) in [
-            (
-                lang.text("Зернистость", "Grain"),
-                lang.text(
-                    "Текстура прозрачных панелей",
-                    "Texture on translucent panels",
-                ),
-            ),
-            (
-                lang.text("Анимации", "Animations"),
-                lang.text("Окна, переходы и меню", "Windows, transitions and menus"),
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if i == 1 && cx.ui.touch {
-                break;
-            }
-            divider(cx.ui, a, y);
-            let (key, toggle) = if i == 0 {
-                (cx.id("noise"), &mut cx.settings.look.noise)
-            } else {
-                (cx.id("anim"), &mut cx.settings.look.animations)
-            };
-            let sub = cx
-                .ui
-                .p
-                .ellipsize(&text::BODY_SM, detail, (a.w - 100.).max(1.));
-            cx.ui
-                .p
-                .text(Vec2::new(a.x + 16., y + 11.), &text::LABEL_MD, label, t.ink);
-            cx.ui.p.text(
-                Vec2::new(a.x + 16., y + 32.),
-                &text::BODY_SM,
-                &sub,
-                t.ink_muted,
-            );
-            cx.ui
-                .toggle(key, Rect::new(a.right() - 62., y + 20., 44., 26.), toggle);
-            y += 66.;
+        let grain = layout.grain;
+        divider(cx.ui, a, grain.y);
+        let detail = lang.text(
+            "Текстура прозрачных панелей",
+            "Texture on translucent panels",
+        );
+        let sub = cx
+            .ui
+            .p
+            .ellipsize(&text::BODY_SM, detail, (grain.w - 100.).max(1.));
+        cx.ui.p.text(
+            Vec2::new(grain.x + 16., grain.y + 11.),
+            &text::LABEL_MD,
+            lang.text("Зернистость", "Grain"),
+            t.ink,
+        );
+        cx.ui.p.text(
+            Vec2::new(grain.x + 16., grain.y + 32.),
+            &text::BODY_SM,
+            &sub,
+            t.ink_muted,
+        );
+        cx.ui.toggle(
+            cx.id("noise"),
+            Rect::new(grain.right() - 62., grain.y + 20., 44., 26.),
+            &mut cx.settings.look.noise,
+        );
+
+        divider(cx.ui, a, layout.animations.y);
+        cx.ui.p.text_in(
+            layout.animations,
+            &text::LABEL_MD,
+            lang.text("Анимации", "Animations"),
+            t.ink,
+            0.,
+        );
+        cx.ui.toggle(
+            cx.id("anim"),
+            layout.toggle,
+            &mut cx.settings.look.animations,
+        );
+        let mut selected = PACES
+            .iter()
+            .position(|&p| p == cx.settings.look.motion_pace)
+            .unwrap_or(1);
+        if cx.ui.segmented(
+            cx.id("motion-pace"),
+            layout.pace,
+            &pace_labels(lang),
+            &mut selected,
+        ) {
+            cx.settings.look.motion_pace = PACES[selected];
         }
     }
 
@@ -649,6 +717,112 @@ impl SettingsApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_pace_and_switch_are_independent_on_phone_and_desktop() {
+        use crate::{FrameInput, MouseButtons, shell::Settings, system::NullSystem};
+
+        // Stock appearance page scrolled to its end, including the layout editor.
+        for (touch, language, body, toggle, pace_y, xs) in [
+            (
+                true,
+                Language::English,
+                Rect::new(0., 50., 360., 696.),
+                (300., 409.),
+                467.,
+                [84., 179., 274.],
+            ),
+            (
+                true,
+                Language::Russian,
+                Rect::new(0., 50., 480., 936.),
+                (420., 717.),
+                775.,
+                [104., 239., 374.],
+            ),
+            (
+                false,
+                Language::English,
+                Rect::new(0., 46., 900., 554.),
+                (824., 375.),
+                375.,
+                [590., 668., 746.],
+            ),
+        ] {
+            let mut ui = Ui::new();
+            ui.touch = touch;
+            ui.controls.liquid = touch;
+            let mut settings = Settings::default();
+            settings.language = language;
+            let mut app = SettingsApp::new(Some("appearance"));
+            app.scroll = f32::MAX;
+            let mut click = |x, y| {
+                for buttons in [MouseButtons::LEFT, 0] {
+                    ui.look = settings.look;
+                    ui.begin(&FrameInput {
+                        width: body.w as u32,
+                        height: body.bottom() as u32 + if touch { 54 } else { 0 },
+                        scale: 1.,
+                        time: ui.now + 0.5,
+                        mouse: Some(Vec2::new(x, y)),
+                        buttons: MouseButtons(buttons),
+                        ..Default::default()
+                    });
+                    app.ui(
+                        &mut AppCx {
+                            ui: &mut ui,
+                            sys: &mut NullSystem,
+                            settings: &mut settings,
+                            stats: &Default::default(),
+                            requests: &mut alloc::vec::Vec::new(),
+                            focused: true,
+                            wid: 7,
+                        },
+                        body,
+                    );
+                    ui.end();
+                }
+                (settings.look.animations, settings.look.motion_pace)
+            };
+            assert_eq!(click(xs[2], pace_y), (true, MotionPace::Fast));
+            assert_eq!(click(toggle.0, toggle.1), (false, MotionPace::Fast));
+            assert_eq!(click(xs[0], pace_y), (false, MotionPace::Calm));
+            assert_eq!(click(toggle.0, toggle.1), (true, MotionPace::Calm));
+            assert_eq!(click(xs[1], pace_y), (true, MotionPace::Standard));
+        }
+    }
+
+    #[test]
+    fn motion_targets_fit_phone_widths_and_custom_controls() {
+        let fonts = crate::gfx::text::Fonts::new();
+        let mut d = Design::default();
+        for (control, touch, spacing) in [(222., 44., 14.), (180., 40., 8.), (320., 56., 32.)] {
+            d.control = control;
+            d.touch = touch;
+            d.spacing = spacing;
+            for screen in (360..=480).chain([500, 600]) {
+                let w = screen as f32 - 38.; // Single-page navigation and scroll bar.
+                let area = Rect::new(18., 50., w, Part::Effects.height(d, w, true));
+                let layout = Effects::new(d, area, true);
+                let hit = layout.toggle.inset_xy(-4., -9.);
+                let pace = layout.pace;
+                assert!(pace.intersect(&hit).is_empty());
+                assert!(pace.intersect(&layout.animations).is_empty());
+                assert!(hit.intersect(&layout.animations).is_empty());
+                assert!(pace.y >= layout.grain.bottom() && hit.y >= layout.grain.bottom());
+                assert_eq!(area.intersect(&pace), pace);
+                assert_eq!(area.intersect(&hit), hit);
+                assert!(pace.inset(3.).h >= touch.max(44.));
+                for lang in [Language::Russian, Language::English] {
+                    for label in pace_labels(lang) {
+                        assert!(
+                            fonts.measure(&text::LABEL_MD, label, 1.) <= (pace.w - 10.) / 3. - 7.
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn grid_never_loses_a_preset_or_extends_past_its_scroll_area() {

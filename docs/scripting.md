@@ -915,6 +915,7 @@ prefs volume 23 && prefs sound on
 v=hide
 prefs previews $v > log && prefs previews
 prefs icons tinted
+prefs motion fast && prefs anim on
 prefs timezone 300
 prefs theme light
 ```
@@ -939,6 +940,7 @@ prefs theme light
 | `previews` | `hide` или `show` для содержимого уведомлений |
 | `camera-requests`, `microphone-requests` | `off` запрещает запросы устройства, `on` разрешает показать диалог |
 | `sound`, `dnd`, `fps`, `vsync`, `anim`, `noise` | `on` или `off` |
+| `motion` | `fast` (70 % длительности), `standard` (100 %) или `calm` (140 %). Не меняет `anim` |
 
 В разделе конфиденциальности настроек есть два независимых переключателя
 для камеры и микрофона. Например, `prefs camera-requests off` отменяет

@@ -1450,6 +1450,19 @@ pub(super) fn progress_bar(ui: &mut crate::ui::Ui, key: u64, track: Rect, percen
 /// Время жизни тоста, сек.
 const TOAST_LIFE: f64 = 6.0;
 
+// Both the compact phone hit area and the actual banner use this cutoff.
+// A progress notification stays until the associated operation is done.
+fn toast_leave(d: &Desktop, n: &Notice) -> f32 {
+    let elapsed = d.ui.now - n.time - TOAST_LIFE;
+    if n.progress.is_some() || elapsed < 0. {
+        return 0.;
+    }
+    if !d.ui.look.animations || n.toast_factor <= 0. {
+        return 1.;
+    }
+    math::clamp((elapsed / (0.3 * f64::from(n.toast_factor))) as f32, 0., 1.)
+}
+
 pub(super) fn toast_start(d: &Desktop, width: f32) -> f32 {
     let screen = d.ui.primary_screen();
     if let Some(r) = d.confirmation_rect()
@@ -1494,12 +1507,12 @@ pub fn toasts(d: &mut Desktop) {
         if !d.ui.anims.finished(key, now) {
             d.ui.anims.mark_active();
         }
-        let leave = if n.progress.is_none() && age > TOAST_LIFE { math::clamp(((age - TOAST_LIFE) / 0.3) as f32, 0.0, 1.0) } else { 0.0 };
+        let leave = toast_leave(d, &n);
         if leave >= 1.0 {
             expired.push(n.id);
             continue;
         }
-        if n.progress.is_none() && age <= TOAST_LIFE + 0.4 && d.ui.look.animations {
+        if n.progress.is_none() && d.ui.look.animations {
             d.ui.anims.mark_active();
         }
         let a = enter * (1.0 - leave);
@@ -1575,12 +1588,13 @@ pub const INTRO_FADE: f64 = 0.28;
 /// The boot planet continues its orbit while the desktop fades in.
 ///
 /// Рисуется поверх всего (кроме курсора) в первые
-/// `INTRO_HOLD + INTRO_FADE` секунд после первого кадра. Первый кадр
+/// `INTRO_HOLD + INTRO_FADE` секунд при обычном темпе. Первый кадр
 /// совпадает с ранней заставкой ядра (UEFI GOP), поэтому переход незаметен.
 pub fn intro(d: &mut Desktop) {
     let Some(t0) = d.intro_start else { return };
+    let factor = f64::from(d.ui.look.motion_factor());
     let t = d.ui.now - t0;
-    if t >= INTRO_HOLD + INTRO_FADE || !d.ui.look.animations ||
+    if t >= (INTRO_HOLD + INTRO_FADE) * factor || factor <= 0. ||
         d.ui.input.buttons.0 != 0 || !d.ui.input.keys.is_empty() {
         d.intro_start = None;
         return;
@@ -1589,6 +1603,7 @@ pub fn intro(d: &mut Desktop) {
     let screen = d.ui.primary_screen();
     let th = crate::tokens::DARK;
     // Растворение: 1 → 0 по кривой --ob-ease-soft.
+    let t = t / factor;
     let fade = if t < INTRO_HOLD { 1.0 } else { 1.0 - crate::anim::Ease::Soft.apply(((t - INTRO_HOLD) / INTRO_FADE) as f32) };
     d.ui.layer(90_000, if fade > 0.5 { screen } else { Rect::ZERO });
     d.ui.p.push_opacity(fade);

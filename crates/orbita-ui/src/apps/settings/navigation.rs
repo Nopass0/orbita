@@ -9,7 +9,7 @@ impl Section {
         }
         let words = match self {
             Self::Appearance => {
-                "тема фон обои картинка светлая тёмная темная акцент цвет интерфейс эффекты анимации blur theme light dark colour wallpaper background animation"
+                "тема фон обои картинка светлая тёмная темная акцент цвет интерфейс эффекты темп анимации скорость переходов blur theme light dark colour wallpaper background animations motion pace animation speed"
             }
             Self::Network => "сеть интернет ethernet wi-fi wifi адрес ip internet bluetooth блютуз ble nearby передача рядом hci",
             Self::Sound => "громкость динамики музыка микшер звук volume speakers mixer audio",

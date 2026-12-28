@@ -269,7 +269,7 @@ impl Desktop {
                     let wid = self.open(AppKind::Settings, Some("language"));
                     phone.motion.launched(wid, tile.center());
                 } else {
-                    phone.panel.select(pull::Page::Notices, self.ui.now, self.ui.look.animations);
+                    phone.panel.select(pull::Page::Notices, &self.ui);
                     self.show_center(false);
                 }
             }

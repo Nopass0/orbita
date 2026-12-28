@@ -1,6 +1,6 @@
 //! A single foreground confirmation or live operation in the phone title
 //! strip. Full messages and their separate actions remain in the center.
-use super::{Desktop, Notice, TOAST_LIFE, progress_bar};
+use super::{Desktop, Notice, progress_bar, toast_leave};
 use crate::{
     geom::{Rect, Vec2},
     shell::{phone::TOP, status_badge},
@@ -15,7 +15,7 @@ pub(in crate::shell) fn visible(d: &Desktop) -> bool {
         && !d.skin.style.phone_cards
         && d.toasts.iter().any(|id| {
             d.notices.iter().any(|n| {
-                n.id == *id && (n.progress.is_some() || d.ui.now - n.time < TOAST_LIFE + 0.30)
+                n.id == *id && toast_leave(d, n) < 1.
             })
         })
 }
@@ -113,6 +113,34 @@ mod tests {
     use crate::{
         FrameInput, apps::AppKind, input::MouseButtons, shell::Status, system::DemoSystem,
     };
+
+    #[test]
+    fn motion_changes_only_banner_exit_and_releases_the_phone_hit_area() {
+        use crate::ui::MotionPace;
+        for (pace, enabled) in [(MotionPace::Fast, true), (MotionPace::Calm, true), (MotionPace::Calm, false)] {
+            let mut d = Desktop::new(DemoSystem::boxed());
+            d.enable_phone();
+            d.ui.touch = true;
+            d.settings.look.motion_pace = pace;
+            d.settings.look.animations = enabled;
+            d.ui.look = d.settings.look.clone();
+            d.notify(Notice::new("Saved", "done", Status::Success));
+            let start = d.notices[0].time;
+            let duration = 0.3 * f64::from(d.settings.look.motion_factor());
+            d.ui.now = start + 5.99;
+            assert!(visible(&d));
+            assert_eq!(toast_leave(&d, &d.notices[0]), 0.);
+            d.ui.look.motion_pace = MotionPace::Standard;
+            if enabled {
+                d.ui.now = start + 6. + duration * 0.5;
+                assert!(visible(&d));
+                assert!((toast_leave(&d, &d.notices[0]) - 0.5).abs() < 0.001);
+            }
+            d.ui.now = start + 6. + duration + 0.001;
+            assert!(!visible(&d));
+            assert_eq!(toast_leave(&d, &d.notices[0]), 1.);
+        }
+    }
 
     #[test]
     fn compact_touch_alerts_leave_clock_bell_and_document_available() {

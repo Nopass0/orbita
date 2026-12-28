@@ -12,7 +12,7 @@ pub(in crate::shell) struct Editor {
     scroll: f32,
     grab: Option<Grab>,
     error: Option<String>,
-    start: f64,
+    motion: sheet_motion::SheetMotion,
     close: Option<f64>,
     last: f64,
 }
@@ -115,7 +115,7 @@ impl Editor {
             scroll: 0.,
             grab: None,
             error: None,
-            start: now,
+            motion: sheet_motion::SheetMotion::new(now),
             close: None,
             last: now,
         }
@@ -553,27 +553,15 @@ impl Desktop {
         let l = self.settings.language;
         let t = self.ui.theme;
         let phone = self.phone.is_some();
-        let duration = if self.ui.look.animations {
-            style.customize_duration as f64
-        } else {
-            0.
-        };
-        let now = self.ui.now;
-        let level = if let Some(start) = edit.close {
-            if duration <= 0. || now - start >= duration * 0.68 {
-                return;
-            }
-            1. - Ease::Soft.apply(((now - start) / (duration * 0.68)).clamp(0., 1.) as f32)
-        } else if duration > 0. {
-            Ease::Out.apply(((now - edit.start) / duration).clamp(0., 1.) as f32)
-        } else {
-            1.
-        };
         let ui = &mut self.ui;
+        let now = ui.now;
+        let Some(level) = edit
+            .motion
+            .level(ui, style.customize_duration, edit.close, 0.68)
+        else {
+            return;
+        };
         ui.layer(65_000, screen);
-        if level < 1. {
-            ui.anims.mark_active();
-        }
         let held = edit.close.is_some().then(|| ui.hold_input());
         let w = (screen.w - 20.).min(if phone {
             540.

@@ -15,7 +15,7 @@ struct Sheet {
     file: Option<(String, FileSnapshot)>,
     preparing: Option<files::Outgoing>,
     error: Option<&'static str>,
-    start: f64,
+    motion: sheet_motion::SheetMotion,
     closing: Option<f64>,
 }
 
@@ -25,7 +25,7 @@ impl Sheet {
             file: None,
             preparing: None,
             error: None,
-            start: now,
+            motion: sheet_motion::SheetMotion::new(now),
             closing: None,
         }
     }
@@ -519,26 +519,14 @@ impl Desktop {
         let blocked = self.airplane();
         let ui = &mut self.ui;
         let now = ui.now;
-        let duration = if ui.look.animations {
-            style.customize_duration as f64
-        } else {
-            0.
-        };
-        let level = if let Some(start) = sheet.closing {
-            if duration <= 0. || now - start >= duration * 0.66 {
-                return;
-            }
-            1. - Ease::Soft.apply(((now - start) / (duration * 0.66)).clamp(0., 1.) as f32)
-        } else if duration > 0. {
-            Ease::Out.apply(((now - sheet.start) / duration).clamp(0., 1.) as f32)
-        } else {
-            1.
+        let Some(level) = sheet
+            .motion
+            .level(ui, style.customize_duration, sheet.closing, 0.66)
+        else {
+            return;
         };
         let screen = ui.primary_screen();
         ui.layer(66_000, screen);
-        if level < 1. {
-            ui.anims.mark_active();
-        }
         let width = (screen.w - 20.).min(style.center_width.max(350.) + 12.);
         let h = (screen.h - 16.).min(350.);
         let y = if phone {

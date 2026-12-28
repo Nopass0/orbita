@@ -50,6 +50,42 @@ fn owners(d: &Desktop) -> Vec<u64> {
 }
 
 #[test]
+fn home_return_and_card_dismissal_scale_once_without_moving_the_hold_threshold() {
+    use crate::ui::MotionPace;
+    for (pace, duration) in [(MotionPace::Fast, 0.28), (MotionPace::Calm, 0.56)] {
+        let mut d = desktop(true);
+        d.settings.look.motion_pace = pace;
+        d.skin.style.return_duration = 0.4;
+        d.skin.style.recent_duration = 0.4;
+        let app = open(&mut d, AppKind::Calculator);
+        event(&mut d, 240., 1025., true, 0.1);
+        event(&mut d, 240., 1025., false, 0.44);
+        assert!(d.focused.is_none() && !d.phone.as_ref().unwrap().recent);
+        let area = Rect::new(0., TOP, 480., 1040. - TOP - BOTTOM);
+        let returning = |d: &mut Desktop| {
+            d.phone.as_mut().unwrap().motion.leaving(&mut d.ui, area).is_some()
+        };
+        d.settings.look.motion_pace = MotionPace::Standard;
+        event(&mut d, 240., 1025., false, duration - 0.001);
+        assert!(returning(&mut d));
+        event(&mut d, 240., 1025., false, 0.002);
+        assert!(!returning(&mut d));
+
+        d.settings.look.motion_pace = pace;
+        event(&mut d, 240., 1025., true, 0.1);
+        event(&mut d, 240., 1025., false, 0.46);
+        assert!(d.phone.as_ref().unwrap().recent);
+        idle(&mut d);
+        swipe(&mut d, 0., -218., 0.19);
+        d.settings.look.motion_pace = MotionPace::Standard;
+        event(&mut d, 240., 520., false, duration * 0.69 - 0.001);
+        assert_eq!(owners(&d), [app]);
+        event(&mut d, 240., 520., false, 0.002);
+        assert!(owners(&d).is_empty());
+    }
+}
+
+#[test]
 fn task_previews_reuse_real_frames_and_clear_for_redaction() {
     use alloc::sync::Arc;
     let mut d = desktop(false);

@@ -7,8 +7,10 @@ use crate::{
     anim::Ease,
     gfx::bitmap::crc32,
     tokens::{AccentChoice, Theme, ThemeMode, motion},
+    ui::MotionPace,
 };
 
+/// Version 10 stores Fast or Calm in bits 6..7 of byte 67. Standard retains the older version.
 /// Version 9 stores opt-outs for three application notice channels in bits 3..5 of byte 67.
 /// Version 8 uses bits 1 and 2 of byte 67 to block camera or microphone
 /// requests. Permission grants are scoped to a session and are never saved.
@@ -34,6 +36,10 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
     if s.blocked_notices & 7 != 0 {
         bytes[4] = 9;
         bytes[67] |= (s.blocked_notices & 7) << 3;
+    }
+    if s.look.motion_pace != MotionPace::Standard {
+        bytes[4] = 10;
+        bytes[67] |= (s.look.motion_pace as u8) << 6;
     }
     if let AccentChoice::Spectrum { hue, saturation } = s.accent {
         bytes[5] = AccentChoice::ALL.len() as u8;
@@ -94,14 +100,27 @@ pub fn encode(settings: &Settings) -> [u8; SIZE] {
 
 /// Apply a complete valid record or leave the previous settings intact.
 pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
+    let motion_pace = if b.len() == SIZE {
+        match (b[4], b[67]) {
+            (6, 0) | (7, 0..=1) | (8, 2..=7) | (9, 8..=63) => MotionPace::Standard,
+            (10, flags) => {
+                let Some(pace) = super::preferences::motion_override(flags >> 6) else {
+                    return false;
+                };
+                pace
+            }
+            _ => return false,
+        }
+    } else {
+        MotionPace::Standard
+    };
     let (levels, muted) = match b.len() {
         24 if b.starts_with(b"OBDP\x01") && b[17..20] == [0; 3] => ([100; 6], false),
         28 | 64 | 68 | SIZE
             if ((b.len() == 28 && b.starts_with(b"OBDP\x02"))
                 || (b.len() == 64 && b.starts_with(b"OBDP\x03"))
                 || (((b.len() == 68 && matches!(b[4],4 | 5))
-                    || (b.len() == SIZE && b.starts_with(b"OBDP")
-                        && matches!((b[4], b[67]), (6, 0) | (7, 0..=1) | (8, 2..=7) | (9, 8..=63))))
+                    || (b.len() == SIZE && b.starts_with(b"OBDP")))
                     && b[60] <= 100
                     && ((b.starts_with(b"OBDP\x04") && b[61..64] == [0; 3])
                         || ((b.starts_with(b"OBDP\x05") || b[4] >= 6) && b[61] <= 100 && b[62] <= 2
@@ -170,7 +189,8 @@ pub fn restore(s: &mut Settings, b: &[u8]) -> bool {
     s.look.icon_tone = if b[4] >= 5 { b[62] } else { 0 };
     s.look.hide_phone_labels = b[4] >= 7 && b[67] & 1 != 0;
     s.media_policy.restore(if b[4] >= 8 { (b[67] >> 1) & 3 } else { 0 });
-    s.blocked_notices = if b[4] == 9 { b[67] >> 3 } else { 0 };
+    s.blocked_notices = if b[4] >= 9 { (b[67] >> 3) & 7 } else { 0 };
+    s.look.motion_pace = motion_pace;
     s.look.icon_size = if b[4] >= 5 { b[63] } else { 100 };
     s.region = region;
     s.night_hours = hours;
@@ -211,6 +231,7 @@ pub(super) struct Palette {
     endpoints: Option<(Theme, Theme)>,
     cached: Option<(ThemeMode, AccentChoice, Theme)>,
     start: f64,
+    duration: f32,
 }
 
 impl Palette {
@@ -225,13 +246,16 @@ impl Palette {
         theme
     }
 
-    pub(super) fn sample(&mut self, target: Theme, now: f64, animate: bool) -> Theme {
+    pub(super) fn sample(&mut self, target: Theme, now: f64, factor: f32) -> Theme {
         let (from, to) = *self.endpoints.get_or_insert((target, target));
-        if !animate {
+        if factor <= 0. {
+            self.duration = 0.;
             self.endpoints = Some((target, target));
             return target;
         }
-        let k = ((now - self.start) as f32 / motion::BASE).clamp(0., 1.);
+        let k = if self.duration > 0. {
+            ((now - self.start) as f32 / self.duration).clamp(0., 1.)
+        } else { 1. };
         let current = if k >= 1. || from == to {
             to
         } else {
@@ -240,6 +264,7 @@ impl Palette {
         if to != target {
             self.endpoints = Some((current, target));
             self.start = now;
+            self.duration = motion::BASE * factor;
         }
         current
     }
@@ -252,6 +277,59 @@ mod tests {
     #[cfg(feature="system")]
     use crate::shell::Desktop;
     use crate::tokens::{DARK, LIGHT};
+
+    #[test]
+    fn motion_preserves_all_phone_label_device_and_notice_flags() {
+        for flags in 0..=63 {
+            let mut src = Settings::default();
+            src.look.animations = false;
+            src.look.hide_phone_labels = flags & 1 != 0;
+            src.allow_camera_requests(flags & 2 == 0);
+            src.allow_microphone_requests(flags & 4 == 0);
+            src.blocked_notices = flags >> 3;
+            let old = encode(&src);
+            let version = match flags {
+                0 => 6,
+                1 => 7,
+                2..=7 => 8,
+                _ => 9,
+            };
+            assert_eq!((old[4], old[67]), (version, flags));
+            let mut loaded = Settings::default();
+            for (pace, bits) in [(MotionPace::Fast, 0x40), (MotionPace::Calm, 0x80)] {
+                src.look.motion_pace = pace;
+                let b = encode(&src);
+                assert_eq!((b[4], b[67]), (10, flags | bits));
+                assert_eq!(b[5..67], old[5..67]);
+                assert!(restore(&mut loaded, &b));
+                assert_eq!(loaded, src);
+            }
+            assert!(restore(&mut loaded, &old));
+            assert_eq!(loaded.look.motion_pace, MotionPace::Standard);
+            assert_eq!(encode(&loaded), old);
+        }
+    }
+
+    #[test]
+    fn invalid_motion_codes_are_atomic_even_with_a_valid_checksum() {
+        let mut before = Settings::default();
+        before.look.motion_pace = MotionPace::Calm;
+        before.allow_microphone_requests(false);
+        before.blocked_notices = 5;
+        let mut loaded = before;
+        for (version, flags) in [
+            (6, 64), (7, 65), (8, 130), (9, 72), (10, 0), (10, 63),
+            (10, 192), (10, 255), (11, 64),
+        ] {
+            let mut b = encode(&Settings::default());
+            b[4] = version;
+            b[67] = flags;
+            let checksum = crc32(&b[..SIZE - 4]);
+            b[SIZE - 4..].copy_from_slice(&checksum.to_le_bytes());
+            assert!(!restore(&mut loaded, &b));
+            assert_eq!(loaded, before);
+        }
+    }
 
     #[test]
     fn custom_accent_validates_the_record_and_survives_script_errors() {
@@ -297,7 +375,9 @@ mod tests {
         legacy[61..64].fill(0);
         let checksum = crc32(&legacy[..64]);
         legacy[64..].copy_from_slice(&checksum.to_le_bytes());
+        out.look.motion_pace = MotionPace::Fast;
         assert!(restore(&mut out, &legacy));
+        assert_eq!(out.look.motion_pace, MotionPace::Standard);
         assert_eq!(out.brightness, 37);
         assert_eq!(out.look.glass, 100);
     }
@@ -442,17 +522,32 @@ mod tests {
     }
 
     #[test]
+    fn motion_palette_keeps_its_duration_until_the_next_transition() {
+        for pace in [MotionPace::Fast, MotionPace::Standard, MotionPace::Calm] {
+            let mut palette = Palette::default();
+            let duration = f64::from(motion::BASE * pace.factor());
+            assert_eq!(palette.sample(DARK, 0., 1.), DARK);
+            assert_eq!(palette.sample(LIGHT, 1., pace.factor()), DARK);
+            let mid = palette.sample(LIGHT, 1. + duration / 2., 1.);
+            assert_eq!(mid, DARK.blend(LIGHT, Ease::Soft.apply(0.5)));
+            assert_eq!(palette.sample(LIGHT, 1. + duration, 1.), LIGHT);
+            assert_eq!(palette.sample(DARK, 2., 0.), DARK);
+            assert_eq!(palette.sample(DARK, 2.01, pace.factor()), DARK);
+        }
+    }
+
+    #[test]
     fn palette_retarget_starts_at_current_color_and_reduced_motion_finishes_now() {
         let mut palette = Palette::default();
-        assert_eq!(palette.sample(DARK, 1., true), DARK);
-        assert_eq!(palette.sample(LIGHT, 2., true), DARK);
-        let half = palette.sample(LIGHT, 2.12, true);
+        assert_eq!(palette.sample(DARK, 1., 1.), DARK);
+        assert_eq!(palette.sample(LIGHT, 2., 1.), DARK);
+        let half = palette.sample(LIGHT, 2.12, 1.);
         assert_ne!(half, LIGHT);
         assert_ne!(half, DARK);
         let other = DARK.with_accent(AccentChoice::Rose);
-        assert_eq!(palette.sample(other, 2.12, true), half);
-        assert_eq!(palette.sample(other, 2.13, false), other);
-        assert_eq!(palette.sample(other, 3., true), other);
+        assert_eq!(palette.sample(other, 2.12, 1.), half);
+        assert_eq!(palette.sample(other, 2.13, 0.), other);
+        assert_eq!(palette.sample(other, 3., 1.), other);
     }
 
     #[test]

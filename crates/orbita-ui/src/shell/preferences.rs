@@ -2,13 +2,22 @@
 mod commands;
 use super::{AccentChoice, Settings, wallpaper};
 use crate::input::layout_shortcut::LayoutPreference;
+use crate::ui::MotionPace;
 use orbita_abi::appearance::Snapshot;
+
+/// UI03 and desktop v10 require a non-default pace. Standard uses the older formats.
+pub(super) fn motion_override(code: u8) -> Option<MotionPace> {
+    match code {
+        1 => Some(MotionPace::Fast),
+        2 => Some(MotionPace::Calm),
+        _ => None,
+    }
+}
 
 impl Settings {
     /// Stable, padding-independent preferences for portable storage.
     pub fn portable_bytes(&self) -> [u8; 80] {
         let mut b = [0; 80];
-        b[..4].copy_from_slice(b"UI01");
         b[4..12].copy_from_slice(
             &Snapshot {
                 appearance: self.appearance(),
@@ -46,24 +55,26 @@ impl Settings {
         }
         b[76] = self.icon_style as u8;
         b[77] = u8::from(self.redact);
-        // Preserve the old layout for unrestricted profiles. A device
-        // opt-out requires UI02 so older clients cannot misread its flags.
-        if self.media_policy.flags() != 0 {
-            b[..4].copy_from_slice(b"UI02");
-            b[78] = self.media_policy.flags();
-        }
+        b[78] = self.media_policy.flags();
+        b[79] = self.look.motion_pace as u8;
+        let version = match (self.look.motion_pace, b[78]) {
+            (MotionPace::Standard, 0) => b"UI01",
+            (MotionPace::Standard, _) => b"UI02",
+            _ => b"UI03",
+        };
+        b[..4].copy_from_slice(version);
         b
     }
-    /// Restore preferences from a checked UI01 or UI02 record. Grants stay ephemeral.
+    /// Restore preferences from a checked UI01, UI02 or UI03 record. Grants stay ephemeral.
     pub fn from_portable(b: &[u8]) -> Option<Self> {
-        if b.len() != 80
-            || !(b.starts_with(b"UI01") && b[78] == 0
-                || b.starts_with(b"UI02") && (1..=3).contains(&b[78]))
-            || b[66..76].iter().any(|v| *v > 1)
-            || b[77] > 1 || b[79] != 0
-        {
+        if b.len() != 80 || b[66..76].iter().any(|v| *v > 1) || b[77] > 1 {
             return None;
         }
+        let motion_pace = match (&b[..4], b[78], b[79]) {
+            (b"UI01", 0, 0) | (b"UI02", 1..=3, 0) => MotionPace::Standard,
+            (b"UI03", 0..=3, code) => motion_override(code)?,
+            _ => return None,
+        };
         let a = Snapshot::decode(u64::from_le_bytes(b[4..12].try_into().ok()?))?;
         if a.revision != 0 {
             return None;
@@ -88,6 +99,7 @@ impl Settings {
         }
         s.look.noise = b[66] != 0;
         s.look.animations = b[67] != 0;
+        s.look.motion_pace = motion_pace;
         s.look.accent_cursor = b[68] != 0;
         s.show_fps = b[69] != 0;
         s.vsync = b[70] != 0;
@@ -106,6 +118,46 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_only_changes_the_version_and_last_byte_for_each_device_policy() {
+        for flags in 0..=3 {
+            let mut settings = Settings::default();
+            settings.allow_camera_requests(flags & 1 == 0);
+            settings.allow_microphone_requests(flags & 2 == 0);
+            settings.look.animations = false;
+            let old = settings.portable_bytes();
+            assert_eq!(&old[..4], if flags == 0 { b"UI01" } else { b"UI02" });
+            assert_eq!(old[78..], [flags, 0]);
+            assert_eq!(Settings::from_portable(&old), Some(settings));
+            for (pace, code) in [(MotionPace::Fast, 1), (MotionPace::Calm, 2)] {
+                settings.look.motion_pace = pace;
+                let mut expected = old;
+                expected[..4].copy_from_slice(b"UI03");
+                expected[79] = code;
+                assert_eq!(settings.portable_bytes(), expected);
+                assert_eq!(Settings::from_portable(&expected), Some(settings));
+            }
+            settings.look.motion_pace = MotionPace::Standard;
+            assert_eq!(settings.portable_bytes(), old);
+        }
+    }
+
+    #[test]
+    fn portable_motion_rejects_reserved_bits_and_noncanonical_versions() {
+        let mut b = Settings::default().portable_bytes();
+        for (version, flags, code) in [
+            (b"UI01", 0, 1), (b"UI01", 1, 0), (b"UI02", 1, 2), (b"UI02", 0, 0),
+            (b"UI03", 0, 0), (b"UI03", 3, 0), (b"UI03", 0, 3), (b"UI03", 3, 255),
+            (b"UI03", 4, 1), (b"UI03", 255, 2), (b"UI04", 0, 1),
+        ] {
+            b[..4].copy_from_slice(version);
+            b[78] = flags;
+            b[79] = code;
+            assert_eq!(Settings::from_portable(&b), None);
+        }
+    }
+
     #[test]
     fn live_appearance_controls_and_audio_round_trip() {
         let mut s = Settings::default();

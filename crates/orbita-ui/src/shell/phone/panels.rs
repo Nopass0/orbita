@@ -20,6 +20,8 @@ fn header_motion(screen: Rect, header: Rect, k: f32) -> (f32, f32) {
 
 impl Desktop {
     pub(in crate::shell) fn draw_phone_panel(&mut self) {
+        // A dismissal must finish even after closing the shade or changing pages.
+        let exit = history::dismissing(self);
         let Some(panel) = self.phone.as_ref().map(|p| &p.panel) else {
             return;
         };
@@ -130,7 +132,7 @@ impl Desktop {
         );
         self.ui.p.push_opacity(0.45 + 0.55 * switching);
         match page {
-            Page::Notices => history::show(self, area, gap, now),
+            Page::Notices => history::show(self, area, gap, now, exit),
             Page::Controls => controls::show(self, area, gap),
         }
         self.ui.p.pop_opacity();

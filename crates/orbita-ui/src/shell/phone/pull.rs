@@ -68,7 +68,7 @@ impl Pull {
     fn settle(&mut self, open: bool, ui: &Ui, duration: f32) {
         let target = if open { 1. } else { 0. };
         let gap = (target - self.progress).abs();
-        self.motion = if !ui.look.animations || gap < 0.0001 {
+        self.motion = if duration <= 0. || gap < 0.0001 {
             Tween::fixed(target)
         } else {
             Tween {
@@ -84,23 +84,23 @@ impl Pull {
         self.progress = self.motion.value(ui.now);
     }
 
-    pub(super) fn select(&mut self, next: Page, now: f64, animate: bool) {
+    pub(super) fn select(&mut self, next: Page, ui: &Ui) {
         if self.page == next {
             return;
         }
         self.page = next;
-        self.change = if animate && self.progress > 0.9 {
+        self.change = if ui.look.animations && self.progress > 0.9 {
             Tween {
                 from: 0.,
                 to: 1.,
-                start: now,
-                duration: 0.26,
+                start: ui.now,
+                duration: 0.26 * ui.look.motion_factor(),
                 ease: Ease::Out,
             }
         } else {
             Tween::fixed(1.)
         };
-        self.switch = self.change.value(now);
+        self.switch = self.change.value(ui.now);
     }
 
     /// Resolve externally opened panels and direct manipulation in one
@@ -108,7 +108,7 @@ impl Pull {
     pub(super) fn update(&mut self, ui: &mut Ui, open: &mut bool, style: skin::Style, call: bool) {
         let screen = ui.screen();
         let now = ui.now;
-        let duration = style.panel_duration;
+        let duration = style.panel_duration * ui.look.motion_factor();
         let height = screen.h.max(1.);
         let point = ui.mouse;
         if !ui.look.animations {
@@ -171,7 +171,7 @@ impl Pull {
                 if !c.started && dy.abs() >= 7. && dy.abs() > ax && (dy > 0. || c.progress > 0.) {
                     c.started = true;
                     if c.top && (!c.was_open || dy > 0.) {
-                        self.select(c.page, now, ui.look.animations);
+                        self.select(c.page, ui);
                     }
                     ui.active = None;
                     ui.popup = None;
@@ -203,7 +203,7 @@ impl Pull {
                         false
                     } else if tap && c.top && !c.banner {
                         let show = !c.was_open || c.page != self.page;
-                        self.select(c.page, now, ui.look.animations);
+                        self.select(c.page, ui);
                         show
                     } else if tap && c.at.y >= screen.h - BOTTOM {
                         false

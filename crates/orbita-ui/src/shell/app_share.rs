@@ -27,7 +27,7 @@ pub(super) struct Chooser {
     payload: Payload,
     targets: Vec<Recipient>,
     selected: usize,
-    opened: f64,
+    motion: sheet_motion::SheetMotion,
     closing: Option<(f64, Option<usize>)>,
 }
 
@@ -121,7 +121,7 @@ impl Desktop {
             payload: Payload::File { path, stamp },
             targets,
             selected: 0,
-            opened: self.ui.now,
+            motion: sheet_motion::SheetMotion::new(self.ui.now),
             closing: None,
         });
         self.ui.anims.mark_active();
@@ -152,7 +152,7 @@ impl Desktop {
             payload: Payload::Text { line, pending },
             targets: Vec::new(),
             selected: 0,
-            opened: self.ui.now,
+            motion: sheet_motion::SheetMotion::new(self.ui.now),
             closing: None,
         });
         self.ui.anims.mark_active();
@@ -228,29 +228,22 @@ impl Desktop {
                 self.ui.anims.mark_active();
             }
         }
-        let duration = if self.ui.look.animations {
-            style.customize_duration as f64
-        } else {
-            0.
-        };
-        let level = if let Some((start, choice)) = sheet.closing {
-            if duration <= 0. || now - start >= duration * 0.65 {
-                if let Some(selected) = choice
-                    && !self.ask_recipient(&sheet, selected)
-                {
-                    self.notify(Notice::new(
-                        lang.text("Передать в приложение", "Share with app"),
-                        lang.text("Файл или приложение изменились", "The file or app changed"),
-                        Status::Warning,
-                    ));
-                }
-                return;
+        let Some(level) = sheet.motion.level(
+            &mut self.ui,
+            style.customize_duration,
+            sheet.closing.map(|(start, _)| start),
+            0.65,
+        ) else {
+            if let Some((_, Some(selected))) = sheet.closing
+                && !self.ask_recipient(&sheet, selected)
+            {
+                self.notify(Notice::new(
+                    lang.text("Передать в приложение", "Share with app"),
+                    lang.text("Файл или приложение изменились", "The file or app changed"),
+                    Status::Warning,
+                ));
             }
-            1. - Ease::Soft.apply(((now - start) / (duration * 0.65)) as f32)
-        } else if duration > 0. {
-            Ease::Out.apply(((now - sheet.opened) / duration).clamp(0., 1.) as f32)
-        } else {
-            1.
+            return;
         };
         let ui = &mut self.ui;
         let screen = ui.primary_screen();
@@ -281,7 +274,7 @@ impl Desktop {
         glass.fill = ui.theme.surface_base.with_alpha(style.center_edit_opacity);
         let shadows = ui.menu_shadow();
         ui.p.glass(rect, style.center_edit_radius + 6., &glass, &shadows);
-        let held = (level < 1. || sheet.closing.is_some() || now - sheet.opened < 0.18)
+        let held = (level < 1. || sheet.closing.is_some() || now - sheet.motion.opened < 0.18)
             .then(|| ui.hold_input());
         sheet.paint(ui, rect, lang, rows, style);
         ui.p.pop_transform();
@@ -475,6 +468,41 @@ impl Chooser {
 fn line(ui: &mut Ui, r: Rect, font: &tokens::TextStyle, value: &str, ink: Color, align: f32) {
     let text = ui.p.ellipsize(font, value, r.w.max(1.));
     ui.p.text_in(r, font, &text, ink, align);
+}
+
+#[test]
+fn picker_holds_input_for_180_ms_even_when_its_entrance_finishes_earlier() {
+    use crate::{KeyEvent, system::NullSystem, ui::MotionPace};
+
+    for (pace, enabled) in [
+        (MotionPace::Fast, true),
+        (MotionPace::Calm, true),
+        (MotionPace::Calm, false),
+    ] {
+        let mut d = Desktop::new(Box::new(NullSystem));
+        d.skin.style.customize_duration = 0.1;
+        d.ui.look.motion_pace = pace;
+        d.ui.look.animations = enabled;
+        d.show_text_share(SharedText::new("text".into()).unwrap());
+        for (time, closing) in [(0.16, false), (0.20, true)] {
+            let mut input = FrameInput {
+                width: 800,
+                height: 600,
+                scale: 1.,
+                time,
+                ..Default::default()
+            };
+            input.keys.push(KeyEvent {
+                key: Key::Escape,
+                down: true,
+                mods: Default::default(),
+            });
+            d.ui.begin(&input);
+            d.draw_app_share();
+            d.ui.end();
+            assert_eq!(d.app_share.as_ref().unwrap().closing.is_some(), closing);
+        }
+    }
 }
 
 #[cfg(all(test, feature = "system"))]

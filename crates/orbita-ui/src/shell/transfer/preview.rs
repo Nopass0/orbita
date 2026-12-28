@@ -78,6 +78,32 @@ fn bounds(screen: Rect, at: Vec2, width: f32, height: f32, gap: f32) -> Rect {
     )
 }
 
+#[derive(Default)]
+pub(super) struct Motion {
+    duration: Option<f32>,
+}
+
+impl Motion {
+    // One entrance per drag, even when switching from a folder to an app.
+    pub(super) fn prepare(&mut self, look: &Look, duration: f32) {
+        if self.duration.is_none() || !look.animations {
+            self.duration = Some(duration * look.motion_factor());
+        }
+    }
+
+    fn lift(&self, ui: &mut Ui, started: f64) -> f32 {
+        let duration = self.duration.unwrap_or_default();
+        if duration <= 0. {
+            return 0.;
+        }
+        let remaining = 1. - ((ui.now - started) as f32 / duration).clamp(0., 1.);
+        if remaining > 0. {
+            ui.anims.mark_active();
+        }
+        remaining * remaining * remaining
+    }
+}
+
 pub(super) fn paint(
     ui: &mut Ui,
     style: &ShellDesign,
@@ -130,16 +156,7 @@ pub(super) fn paint(
         return;
     }
 
-    let progress = if ui.look.animations && style.drag_duration > 0. {
-        ((ui.now - started) as f32 / style.drag_duration).clamp(0., 1.)
-    } else {
-        1.
-    };
-    let remaining = 1. - progress;
-    let lift = remaining * remaining * remaining;
-    if remaining > 0. {
-        ui.anims.mark_active();
-    }
+    let lift = selection.preview.lift(ui, started);
     ui.p.push_transform(panel.center(), 1. - 0.06 * lift, Vec2::new(0., pad * lift));
     ui.p.push_opacity(1. - 0.25 * lift);
     let corners = style.drag_radius.min(height * 0.5);
@@ -213,6 +230,47 @@ pub(super) fn paint(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_lift_scales_once_and_stops_requesting_frames() {
+        use crate::ui::MotionPace;
+
+        let mut ui = Ui::new();
+        for (pace, seconds) in [
+            (MotionPace::Fast, 0.7),
+            (MotionPace::Standard, 1.),
+            (MotionPace::Calm, 1.4),
+        ] {
+            let mut preview = Motion::default();
+            ui.look.motion_pace = pace;
+            preview.prepare(&ui.look, 1.);
+            ui.now = 2. + seconds / 2.;
+            assert_eq!(preview.lift(&mut ui, 2.), 0.125);
+            assert!(ui.anims.take_active());
+            ui.look.motion_pace = MotionPace::Calm;
+            preview.prepare(&ui.look, 1.);
+            ui.now = 2. + seconds;
+            assert_eq!(preview.lift(&mut ui, 2.), 0.);
+            assert!(!ui.anims.take_active());
+        }
+    }
+
+    #[test]
+    fn reenabling_motion_mid_drag_never_replays_the_preview() {
+        let mut ui = Ui::new();
+        let mut preview = Motion::default();
+        preview.prepare(&ui.look, 1.);
+        ui.now = 0.1;
+        assert!(preview.lift(&mut ui, 0.) > 0.);
+        assert!(ui.anims.take_active());
+        ui.look.animations = false;
+        preview.prepare(&ui.look, 1.);
+        assert_eq!(preview.lift(&mut ui, 0.), 0.);
+        ui.look.animations = true;
+        preview.prepare(&ui.look, 1.);
+        assert_eq!(preview.lift(&mut ui, 0.), 0.);
+        assert!(!ui.anims.take_active());
+    }
 
     #[test]
     fn preview_flips_at_edges_and_clips_to_small_screens() {

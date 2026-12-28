@@ -57,6 +57,7 @@ pub mod timezone;
 mod dock;
 mod client_window;
 mod quiet_wait;
+mod sheet_motion;
 pub(crate) mod skin;
 pub(crate) mod skin_views;
 pub use skin_views::APP_RESOURCES;
@@ -268,6 +269,8 @@ pub struct Notice {
     sender: Option<AppKind>,
     origin: Option<native_notices::Ticket>,
     refresh: bool,
+    // Keep the pace from the start of this banner, independent of its lifetime.
+    toast_factor: f32,
 }
 
 impl Notice {
@@ -285,7 +288,7 @@ impl Notice {
             Status::Warning => Icon::IBell,
             Status::Danger => Icon::IClose,
         };
-        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None, origin: None, refresh: false }
+        Notice { title: String::from(title), text: String::from(text), status, icon, time: 0.0, id: 0, capture: None, file: None, progress: None, transfer: None, indeterminate: false, sender: None, origin: None, refresh: false, toast_factor: 1. }
     }
 
     /// Refresh the same visible confirmation if the action is repeated.
@@ -467,7 +470,7 @@ pub struct Desktop {
     wallpaper_mode: ThemeMode,
     wallpaper_restored: bool,
     defer_wallpaper: bool,
-    wallpaper_transition: Option<(u32, f64)>,
+    wallpaper_transition: Option<(u32, f64, f32)>,
     bitmap_wallpaper: wallpaper::BitmapCache,
     custom: Option<background::Background>,
     background: Option<background::Job>,
@@ -1137,6 +1140,7 @@ impl Desktop {
         }
         self.notice_scroll = 0.;
         n.time = self.ui.now;
+        n.toast_factor = self.settings.look.motion_factor();
         n.id = self.next_notice;
         self.next_notice += 1;
         if !self.settings.dnd && !quiet {
@@ -1179,7 +1183,7 @@ impl Desktop {
     /// Применяет тему/акцент из настроек к UI.
     fn apply_settings(&mut self, now: f64) {
         let target = self.palette.target(self.settings.mode, self.settings.accent);
-        self.ui.theme = self.palette.sample(target, now, self.settings.look.animations);
+        self.ui.theme = self.palette.sample(target, now, self.settings.look.motion_factor());
         if self.ui.theme != target { self.ui.anims.mark_active(); }
         self.ui.look = self.settings.look;
         self.ui.popup_surface = self.design.popup_surface;
@@ -1600,14 +1604,14 @@ impl Desktop {
             None => (key, bitmap),
         };
         let fresh = self.wallpaper_transition.is_none();
-        let (last, since) = self.wallpaper_transition.get_or_insert((key, f64::NEG_INFINITY));
+        let (last, since, duration) = self.wallpaper_transition.get_or_insert((key, f64::NEG_INFINITY, 0.));
         if *last != key {
             *last = key;
             *since = input.time;
+            *duration = self.skin.style.wall_duration * self.settings.look.motion_factor();
         }
-        let duration = self.skin.style.wall_duration;
-        let phase = if self.settings.look.animations && duration > 0. {
-            ((input.time - *since) as f32 / duration).clamp(0., 1.)
+        let phase = if self.settings.look.animations && *duration > 0. {
+            ((input.time - *since) as f32 / *duration).clamp(0., 1.)
         } else {
             *since = f64::NEG_INFINITY;
             1.
@@ -2720,6 +2724,27 @@ mod focus_tests {
         d.dismiss_toast(latest);
         d.notify(make("/a",Status::Success));
         assert_ne!(d.notices[0].id,latest);
+    }
+
+    #[test]
+    fn motion_restored_before_first_window_opens() {
+        use crate::ui::MotionPace;
+        for (pace, enabled) in [(MotionPace::Fast, true), (MotionPace::Calm, true), (MotionPace::Calm, false)] {
+            let mut original = Desktop::new(crate::system::DemoSystem::boxed());
+            original.settings.look.motion_pace = pace;
+            original.settings.look.animations = enabled;
+            original.open(AppKind::Editor, None);
+            let mut restored = Desktop::new(crate::system::DemoSystem::boxed());
+            restored.ui.anims.set_speed(if enabled { 0. } else { 1. });
+            restored.restore_session(&original.save_session());
+            let key = win_key(restored.windows[0].id, 1);
+            let duration = f64::from(original.settings.look.motion_factor() * restored.design.window_open);
+            let now = restored.ui.now;
+            if enabled {
+                assert!(!restored.ui.anims.finished(key, now + 0.95 * duration));
+            }
+            assert!(restored.ui.anims.finished(key, now + 1.05 * duration));
+        }
     }
 
     #[test]

@@ -131,6 +131,9 @@ pub fn restore(d: &mut Desktop, text: &str) {
                     (true,AppKind::About,None)=>(AppKind::Settings,Some("about")),
                     _=>(kind,arg),
                 };
+                // Session windows open before Ui::begin has seen the restored
+                // preferences, including older sessions with only anim=0/1.
+                d.ui.anims.set_speed(s.look.motion_factor());
                 let id = d.open_at(kind, arg, rect, f[5] == "1");
                 if f[6] == "1" {
                     d.set_minimized(id, true);

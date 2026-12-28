@@ -76,6 +76,7 @@ pub(super) struct Dock {
     preset: Vec<AppKind>,
     hover: Option<Item>,
     hover_since: f64,
+    preview_duration: f32,
     // One continuous response per visible icon, including when a pointer
     // reverses over a cell before the preceding animation has ended.
     lifts: Vec<(Item, Spring)>,
@@ -91,7 +92,7 @@ impl Default for Dock {
         Self {
             preset: AppKind::DOCK.to_vec(),
             lifts: Vec::new(),
-            pins: AppKind::DOCK.to_vec(), hover: None, hover_since: 0.0,
+            pins: AppKind::DOCK.to_vec(), hover: None, hover_since: 0.0, preview_duration: 0.0,
             menu: None, loaded: false, custom: false, revealed: false, drag: None,
         }
     }
@@ -281,6 +282,7 @@ pub(super) fn hover(d: &mut Desktop, entry: Item) {
     if d.design.dock_preview && d.dock.hover != Some(entry) {
         d.dock.hover = Some(entry);
         d.dock.hover_since = d.ui.now;
+        d.dock.preview_duration = d.design.dock_preview_duration * d.ui.look.motion_factor();
     }
 }
 
@@ -318,6 +320,7 @@ pub(super) fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[Ite
         d.dock.hover = None;
         return;
     }
+    if !d.ui.look.animations { d.dock.preview_duration = 0.; }
     let age = (d.ui.now - d.dock.hover_since) as f32 - d.design.dock_preview_delay;
     if age < 0. {
         d.ui.anims.mark_active();
@@ -325,8 +328,8 @@ pub(super) fn thumbnails(d: &mut Desktop, dock: Rect, screen: Rect, kinds: &[Ite
     }
     d.ui.layer(LAYER, bridge);
     let t = d.ui.theme;
-    let duration = d.design.dock_preview_duration;
-    let shown = if d.ui.look.animations && duration > 0. {
+    let duration = d.dock.preview_duration;
+    let shown = if duration > 0. {
         math::smoothstep(0., duration, age)
     } else { 1. };
     if shown < 1. { d.ui.anims.mark_active(); }
@@ -577,7 +580,7 @@ pub(super) fn draw(d: &mut Desktop) {
         let lift = &mut d.dock.lifts[i];
         if lift.0 != entry { *lift = (entry, Spring::default()); }
         let m = if skin.desktop_flow {
-            let duration = if d.ui.look.animations { duration } else { 0. };
+            let duration = duration * d.ui.look.motion_factor();
             let value = follow_lift(&mut lift.1, target, d.ui.dt, duration);
             if !lift.1.settled(target) { d.ui.anims.mark_active(); }
             value

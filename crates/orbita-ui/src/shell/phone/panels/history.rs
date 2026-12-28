@@ -12,8 +12,16 @@ enum Action {
     Clear,
 }
 
+fn finish_dismissal(d: &mut Desktop) {
+    if let Some((id, _, _)) = d.phone.as_mut().and_then(|p| p.dismissing.take()) {
+        d.notices.retain(|n| n.id != id || n.progress.is_some());
+        d.dismiss_toast(id);
+    }
+}
+
 fn apply(d: &mut Desktop, id: u64, action: Action) {
     if matches!(action, Action::Clear) {
+        finish_dismissal(d);
         d.notices.retain(|n| n.progress.is_some());
         d.clear_toasts();
         d.notice_drag = None;
@@ -44,8 +52,18 @@ fn apply(d: &mut Desktop, id: u64, action: Action) {
         Action::Sender if n.sender.is_some() => chrome::center::focus_sender(d, n.sender.unwrap()),
         Action::Dismiss(shift) if n.progress.is_none() => {
             if d.ui.look.animations {
+                // A second swipe can finish before the first card leaves the screen.
+                // Commit the accepted dismissal before reusing its animation slot.
+                finish_dismissal(d);
                 if let Some(phone) = d.phone.as_mut() {
-                    phone.dismissing = Some((id, shift, d.ui.now));
+                    let exit = crate::anim::Tween {
+                        from: 0.,
+                        to: 1.,
+                        start: d.ui.now,
+                        duration: 0.22 * d.ui.look.motion_factor(),
+                        ease: Ease::Out,
+                    };
+                    phone.dismissing = Some((id, shift, exit));
                     d.ui.anims.mark_active();
                 }
             } else {
@@ -70,24 +88,26 @@ fn button(ui: &mut Ui, key: u64, r: Rect, title: &str) -> bool {
     hit.clicked
 }
 
-fn dismissing(d: &mut Desktop) -> Option<(u64, f32, f32)> {
-    let (id, start, time) = d.phone.as_ref()?.dismissing?;
-    let k = ((d.ui.now - time) as f32 / 0.22).clamp(0., 1.);
-    if k >= 1. || !d.ui.look.animations {
-        d.notices.retain(|n| n.id != id || n.progress.is_some());
-        d.dismiss_toast(id);
-        d.phone.as_mut()?.dismissing = None;
+pub(super) fn dismissing(d: &mut Desktop) -> Option<(u64, f32, f32)> {
+    let (id, start, exit) = d.phone.as_ref()?.dismissing?;
+    if exit.done(d.ui.now) || !d.ui.look.animations {
+        finish_dismissal(d);
         None
     } else {
         d.ui.anims.mark_active();
-        Some((id, start, Ease::Out.apply(k)))
+        Some((id, start, exit.value(d.ui.now)))
     }
 }
 
-pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::system::WallClock>) {
+pub(super) fn show(
+    d: &mut Desktop,
+    area: Rect,
+    gap: f32,
+    now: Option<crate::system::WallClock>,
+    exit: Option<(u64, f32, f32)>,
+) {
     let t = d.ui.theme;
     let l = d.settings.language;
-    let exit = dismissing(d);
     let options = d.center_layout.notices();
     let shrink = if options.compact { 20. } else { 0. };
     let gap = if options.compact {gap.min(7.)} else {gap};
@@ -191,6 +211,9 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
         }
         let ui = &mut d.ui;
         let key = id2(id("phone-notice"), n.id);
+        // The next card can already occupy the departing card's original hit area.
+        let row_exit = exit.filter(|e| e.0 == n.id);
+        let held = row_exit.is_some().then(|| ui.hold_input());
         let live = n.progress.is_some();
         let body = Rect::new(row.x, row.y, row.w, (if live { 94. } else { 82. }) - shrink);
         let hit = ui.interact(key, body);
@@ -209,7 +232,7 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
             if moving { 0. } else { motion::FAST },
             Ease::Out,
         );
-        let (shift, alpha) = if let Some((_, from, k)) = exit.filter(|e| e.0 == n.id) {
+        let (shift, alpha) = if let Some((_, from, k)) = row_exit {
             (from + (from.signum() * (width + gap) - from) * k, 1. - k)
         } else {
             (shift, 1. - shift.abs() / width * 0.65)
@@ -292,6 +315,9 @@ pub(super) fn show(d: &mut Desktop, area: Rect, gap: f32, now: Option<crate::sys
         }
         ui.p.pop_opacity();
         ui.p.pop_transform();
+        if let Some(input) = held {
+            ui.resume_input(input);
+        }
     }
     d.ui.pop_clip();
     if d.ui.left_released() {

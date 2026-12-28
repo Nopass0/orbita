@@ -20,12 +20,11 @@ fn place(ui: &mut Ui, key: u64, target: Rect, duration: f32) -> Rect {
 
 /// Follow the pointer immediately. A short lift animates size and vertical
 /// clearance only. Direct manipulation must never trail a moving finger.
-pub(super) fn lift(ui: &mut Ui, key: u64, origin: Rect) -> Rect {
+pub(super) fn lift(ui: &mut Ui, key: u64, origin: Rect, at: Vec2) -> Rect {
     let amount = ui.anim(id2(key, 684), 1., 0.17, Ease::Out);
     let n = origin.w * (1. + 0.21 * amount);
-    let center = origin
-        .center()
-        .add(ui.mouse.sub(origin.center()).scale(amount));
+    // Ease away the initial grab offset without scaling the finger's travel.
+    let center = ui.mouse.add(origin.center().sub(at).scale(1. - amount));
     let rect = Rect::new(
         center.x - n * 0.5,
         center.y - n * (0.5 + 0.21 * amount),
@@ -54,6 +53,27 @@ pub(super) fn settle(ui: &mut Ui, key: u64, target: Rect, editing: bool) -> Rect
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_a_held_tile_does_not_wait_for_its_lift_animation() {
+        use crate::ui::MotionPace;
+        let slot = Rect::new(30., 130., 64., 64.);
+        let at = slot.center();
+        for pace in [MotionPace::Fast, MotionPace::Standard, MotionPace::Calm] {
+            let mut ui = Ui::new();
+            ui.look.motion_pace = pace;
+            ui.begin(&FrameInput { width: 480, height: 1040, scale: 1., ..Default::default() });
+            settle(&mut ui, 22, slot, false);
+            ui.mouse = at;
+            lift(&mut ui, 22, slot, at);
+            ui.now += 0.02;
+            ui.mouse.x += 100.;
+            let tile = lift(&mut ui, 22, slot, at);
+            assert!((tile.center().x - ui.mouse.x).abs() < 0.001);
+            assert!(tile.w > slot.w && tile.w < 1.21 * slot.w);
+        }
+    }
+
     #[test]
     fn the_drop_preview_displaces_only_its_occupant() {
         assert_eq!(preview(2, Some(7), Some(2)), 7);

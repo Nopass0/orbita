@@ -24,6 +24,7 @@ struct Selection {
     primary: usize,
     icon: Icon,
     thumbnail: Option<Thumb>,
+    preview: preview::Motion,
 }
 
 struct Target {
@@ -68,6 +69,7 @@ impl DragState {
             // never decodes images or reopens the source path.
             self.selection = Some(Selection {
                 origin, owner, from: dir.into(), names, primary, icon, thumbnail: photo.cloned(),
+                preview: preview::Motion::default(),
             });
         }
     }
@@ -157,7 +159,7 @@ impl Desktop {
 
     pub(super) fn finish_file_drag(&mut self) {
         let mut drag = core::mem::take(&mut self.ui.files);
-        let Some(selection) = &drag.selection else { return };
+        let Some(selection) = &mut drag.selection else { return };
         let released = self.ui.left_released();
         if !drag.dragging {
             if !released { self.ui.files = drag; }
@@ -168,6 +170,9 @@ impl Desktop {
         if drag.media {
             if !selection.owner.is_some_and(|id| self.visible_library(id)) { return; }
         } else if !selection.owner.is_none_or(live) { return; }
+        if !released {
+            selection.preview.prepare(&self.ui.look, self.design.drag_duration);
+        }
         drag.receiver = drag.receiver.take().filter(|r| self.ui.unobscured(r.layer));
         if drag.receiver.is_some() || drag.media {
             self.finish_android_drag(drag, released);
