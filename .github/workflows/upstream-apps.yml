@@ -1,0 +1,39 @@
+name: Official application packages
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  source:
+    name: Inspect ${{ matrix.package }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        package: [yandex, discord, steam, telegram-android, telegram-linux]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify offline checks before using the network
+        run: PYTHONPATH=scripts python3 -B -m unittest test_upstream_apps test_deb_command
+      - name: Build the local Orbita manifest reader
+        if: matrix.package == 'telegram-android'
+        run: cargo build --locked --release -p orbita-apk --example inspect-apk
+      - name: Check the release transport and inspect the package without installing it
+        env:
+          VENDOR: ${{ matrix.package }}
+        run: |
+          python3 -B scripts/upstream_apps.py "$VENDOR" --report "$RUNNER_TEMP/$VENDOR.json"
+      - name: Retain only the static report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: upstream-${{ matrix.package }}
+          path: ${{ runner.temp }}/${{ matrix.package }}.json
+          if-no-files-found: error
+          retention-days: 1
